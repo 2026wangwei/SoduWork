@@ -215,8 +215,10 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
+    const providerId = String(options.providerId || '').trim();
     const query = '?agent=' + encodeURIComponent(agent) + (String(modelName || '').trim()
       ? '&model=' + encodeURIComponent(String(modelName).trim()) : '') +
+      (providerId ? '&provider=' + encodeURIComponent(providerId) : '') +
       (ignoreAgentPreference ? '&ignore_preference=1' : '');
     const res = await fetchWithDeviceAuthRetry(identity,
       hub + '/api/v1/ai-proxy/config' + query, {
