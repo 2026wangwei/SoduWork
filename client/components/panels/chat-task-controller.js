@@ -586,13 +586,13 @@
   }
 
   function _scheduleCollabPoll() {
-    if (ctx._collabPollTimer || !_collabEntries().some(entry => !entry.unavailable &&
-        (entry.transcriptPending || !_collabTerminal.has(_collabEntryStatus(entry))))) return;
+    const needsUpdate = entry => !entry.passive && !entry.unavailable &&
+      (entry.transcriptPending || _collabRunning.has(_collabEntryStatus(entry)));
+    if (ctx._collabPollTimer || !_collabEntries().some(needsUpdate)) return;
     const epoch = ctx._viewEpoch;
     ctx._collabPollTimer = setTimeout(async () => {
       try {
-        const entries = _collabEntries().filter(entry => !entry.unavailable &&
-          (entry.transcriptPending || !_collabTerminal.has(_collabEntryStatus(entry))));
+        const entries = _collabEntries().filter(needsUpdate);
         await Promise.all(entries.map(entry => entry.nativeTurn || entry.executionElsewhere ? _loadCollabTask(entry.taskId) : _loadCollabRun(entry.taskId)));
       } finally {
         if (epoch === ctx._viewEpoch) { ctx._collabPollTimer = null; _scheduleCollabPoll(); }
@@ -749,7 +749,8 @@
     const initialStatus = _collabStatus(task.status) || (isNew ? 'todo' : 'starting');
     const hasRunning = _collabEntries().some((entry) => _collabRunning.has(_collabEntryStatus(entry)));
     const queueState = previous.queueState || (isNew && queueMode === 'serial' && hasRunning ? 'queued' : initialStatus);
-    ctx._collabTasks.set(id,{...previous,taskId:id,task,controller,trace:previous.trace||null,queueState,projectId,repoId,queueMode,queueRemoved});
+    const passive = opts.passive === true && (isNew || previous.passive === true);
+    ctx._collabTasks.set(id,{...previous,taskId:id,task,controller,trace:previous.trace||null,queueState,projectId,repoId,queueMode,queueRemoved,passive});
     if (activate) {
       ctx._activeCollabTaskId=id; ctx._collaborationTaskId=id; ctx._collaborationTask=task; ctx._taskSession=controller; ctx._collaborationTrace=previous.trace||null;
       ctx._sessionOptions={...ctx._sessionOptions,taskRef:id,taskTitle:label,
@@ -771,7 +772,10 @@
         taskIds: Array.from(ctx._collabTasks.keys()), collaboration: true,
         state: ctx._pending ? 'starting' : status, status, live: Boolean(ctx._ref) });
     }
-    ctx._render(); _loadCollabTask(id); _scheduleCollabPoll(); if(opts.persist!==false&&ctx._ref)void _persistTaskBinding(id,label); return true;
+    ctx._render();
+    if (!opts.passive) { _loadCollabTask(id); _scheduleCollabPoll(); }
+    if (opts.persist !== false && ctx._ref) void _persistTaskBinding(id, label);
+    return true;
   }
 
   function _restoreCollaboration(sessionId, expectedTaskId) {
@@ -783,7 +787,7 @@
       const id = String(row.taskId || row.id || '').trim();
       if (!id || (expectedTaskId && !rows.some((item) => String(item.taskId || item.id) === String(expectedTaskId)))) return;
       _bindCollaborationTask(id, row.title || row.taskTitle || '当前协作需求', {
-        persist: false, taskMeta: row, projectId: row.projectId || '',
+        persist: false, passive: true, taskMeta: row, projectId: row.projectId || '',
         repoId: row.repoId || '', queueMode: row.queueMode || '',
       });
     });

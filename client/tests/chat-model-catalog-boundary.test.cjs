@@ -30,7 +30,7 @@ function fixture(settings = {}) {
       const item = { ...deferred(), options }; requests.push(item); return item.promise;
     } },
     soduWorkAPI: { conversationSession: {
-      runtimes: async () => settings.runtimes ? settings.runtimes() : ({ ok: true, runtimes: [{ id: 'pi', modelMode: 'managed' }, { id: 'qwen', modelMode: 'managed' }, { id: 'codex', modelMode: 'account' }] }),
+      runtimes: async options => settings.runtimes ? settings.runtimes(options) : ({ ok: true, runtimes: [{ id: 'pi', modelMode: 'managed' }, { id: 'qwen', modelMode: 'managed' }, { id: 'codex', modelMode: 'account' }] }),
       runtimeModels: async (id, ref) => { calls.push(id); return settings.runtimeModels ? settings.runtimeModels(id, ref) : { models: [{ id: 'account-choice' }] }; },
       selectModel: async (ref, name) => { selections.push({ ref, name });
         if (settings.selectModel) return settings.selectModel(ref, name);
@@ -297,6 +297,42 @@ test('sending fails closed on a storage error and an empty confirmed catalog wit
   assert.deepEqual(f.selections, [{ ref: 'chat', name: 'local:private' }]);
 });
 
+test('consecutive sends reuse a confirmed model until a directory change', async () => {
+  const f = fixture();
+  const ready = f.controls.waitForAccess(); await tick();
+  f.requests[0].resolve({ usable: [{ name: 'selected' }], revision: 'catalog-v1' });
+  assert.equal(await ready, true);
+  for (let i = 0; i < 10; i++) assert.equal(await f.controls.waitForAccess(), true);
+  assert.equal(f.requests.length, 1);
+  f.changed(); await tick();
+  const changed = f.controls.waitForAccess(); await tick();
+  f.requests[1].resolve({ usable: [{ name: 'replacement' }], revision: 'catalog-v2' });
+  assert.equal(await changed, true);
+  assert.equal(f.state.selection.name, 'replacement');
+});
+test('disabling the model cache revalidates each send while coalescing simultaneous reads', async t => {
+  const prior = process.env.SODUWORK_DISABLE_MODEL_CATALOG_CACHE;
+  process.env.SODUWORK_DISABLE_MODEL_CATALOG_CACHE = '1';
+  t.after(() => { if (prior === undefined) delete process.env.SODUWORK_DISABLE_MODEL_CATALOG_CACHE;
+    else process.env.SODUWORK_DISABLE_MODEL_CATALOG_CACHE = prior; });
+  const handlers = new Map();
+  require('../main/pi-session/environment-ipc').install({ app: {}, ipcMain: { handle: (id, fn) => handlers.set(id, fn) },
+    session: { runtimes: () => [{ id: 'qwen', modelMode: 'managed' }],
+      availableRuntimes() { assert.fail('catalog-only requests must not probe native runtimes'); } } });
+  const runtimes = options => handlers.get('pi-session-runtimes')({}, options);
+  const f = fixture({ runtimes });
+  for (let i = 0; i < 2; i++) {
+    const admitted = Promise.all([f.controls.waitForAccess(), f.controls.waitForAccess()]);
+    await tick(); assert.equal(f.requests.length, i + 1);
+    f.requests[i].resolve({ usable: [{ name: 'selected' }], revision: 'confirmed' });
+    assert.deepEqual(await admitted, [true, true]);
+  }
+  const beforeSwitch = f.controls.waitForAccess(); await tick();
+  f.owner('other-hub/device/bob');
+  f.requests[2].resolve({ usable: [{ name: 'old-account-choice' }], revision: 'old' });
+  assert.equal(await beforeSwitch, false); assert.deepEqual(f.selections, []);
+  f.controls.destroy();
+});
 test('concurrent send checks and an opened picker share one live catalog read', async () => {
   const f = fixture();
   const opened = f.open(), first = f.controls.waitForAccess(), second = f.controls.waitForAccess();

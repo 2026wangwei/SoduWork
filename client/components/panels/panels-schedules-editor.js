@@ -225,11 +225,11 @@ async function _schLoadExecutionAgents(context) {
   const loading = (async () => {
     if (SoduWorkAPI.taskExecutionOptions) {
       try {
-        const result = await SoduWorkAPI.taskExecutionOptions({
+        const [result, desktops] = await Promise.all([SoduWorkAPI.taskExecutionOptions({
           title: String((context || {}).title || ''),
           note: String((context || {}).note || ''),
           tags: [], repoId: String((context || {}).repoId || ''),
-        });
+        }), SoduWorkAPI.listScheduleDesktops?.().catch(() => []) || []]);
         if (scope === _schScope) {
           _schModelOptions = _schNormalizeModelOptions(result);
           _schLocalModelOptions = [];
@@ -253,6 +253,11 @@ async function _schLoadExecutionAgents(context) {
           }
         }
         const agents = _schNormalizeExecutionAgents(result);
+        for (const desktop of desktops) {
+          const existing = agents.find(item => item.id === desktop.id);
+          if (existing) Object.assign(existing, desktop);
+          else agents.push(desktop);
+        }
         if (scope !== _schScope) return [];
         _schAgentReason = String((((result || {}).availability || {}).agentReason) ||
           (!agents.length ? '当前设备还没有在线执行底座，请打开 Agent 管理确认 Runner 已启动' : ''));

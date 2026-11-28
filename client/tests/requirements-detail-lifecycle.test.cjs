@@ -391,9 +391,12 @@ for (const already of [false, true]) test(`manual review ${already ? 'retry rece
   submitReviewClick(f, button);
   await new Promise(setImmediate);
   assert.equal(button.disabled, true);
-  assert.deepEqual(submissions, [['submitted', '']]);
+  assert.equal(submissions.length, 1);
+  assert.deepEqual(submissions[0].slice(0, 3), ['submitted', '', task('submitted').requirementVersion]);
+  assert.equal(submissions[0][3](), true);
   receipt.resolve({ok: true, already});
   await new Promise(setImmediate);
+  assert.equal(submissions[0][3](), false);
   assert.equal(f.active(), undefined, 'the successful receipt closes the submitted requirement immediately');
   assert.equal(refreshes, 1);
   assert.ok(f.calls.some(row => row[0] === 'notice' && (already ? /已经在待验收/ : /已提交验收/).test(row[1])));

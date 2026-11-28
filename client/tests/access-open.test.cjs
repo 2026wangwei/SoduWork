@@ -21,6 +21,7 @@ function fixture(options = {}) {
     getURL: () => require('node:url').pathToFileURL(path.join(__dirname, '../desk.html')).href };
   const event = { sender, senderFrame: sender.mainFrame };
   const context = vm.createContext({
+    URL, prepareRequirementPartition: async () => {},
     _accountSync: options.accountSync,
     _sharedHistory: options.sharedHistory ? { ...options.sharedHistory, deliveryWorkspaceReady: options.deliveryWorkspaceReady || (async () => {}) } : null,
     _cloudHandoff: options.cloudHandoff || { observe() {} },
@@ -86,7 +87,7 @@ function fixture(options = {}) {
       if (name === '../conversation/execution-outcome.cjs') return require('../main/conversation/execution-outcome.cjs');
       if (name === '../conversation/device-local-continuation.cjs') return require('../main/conversation/device-local-continuation.cjs');
       if (name === '../agent-runtime/switchable-conversation') return require('../main/agent-runtime/switchable-conversation');
-      if (!['../native-locale.cjs', '../agent-runtime/runtime-catalog', '../access-control/policy', '../access-control/preferences', '../access-control/automation-access', '../platform-connections/runtime.cjs', '../conversation/history-access', '../conversation/requirement-context', '../conversation/acceptance-session', '../conversation/work-conversation-opening', '../conversation/delivery-workspace.cjs', '../conversation-connectors.cjs', './resume-cwd', './task-access'].includes(name)) throw Error('Unexpected dependency ' + name);
+      if (!['../native-locale.cjs', '../agent-runtime/runtime-catalog', '../access-control/policy', '../access-control/preferences', '../access-control/automation-access', '../platform-connections/runtime.cjs', '../conversation/history-access', '../conversation/requirement-partitions.cjs', '../conversation/requirement-context', '../conversation/acceptance-session', '../conversation/work-conversation-opening', '../conversation/delivery-workspace.cjs', '../conversation-connectors.cjs', './resume-cwd', './task-access'].includes(name)) throw Error('Unexpected dependency ' + name);
       return require(path.join(__dirname, '../main/pi-session', name));
     },
   });
@@ -173,6 +174,43 @@ test('history navigation reads the authorized transcript before credentials and 
   assert.equal(original.calls[0].resumeCwd, root);
   assert.equal(original.calls[0].resumePath, archive);
   assert.equal(original.calls[0].resumeAt, row.at);
+});
+
+test('a different account reopens the same requirement ID with only ordinary messages and a clean new model workspace', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'requirement-split-open-'));
+  const app = {getPath: () => root}, a = automationIdentity(), b = automationIdentity('second');
+  const id = 'local-requirement-id', row = {id, cwd:root, adapterId:'pi', count:2,
+    workOwner:require('../main/platform-connections/runtime.cjs').scope(a), creator:{account:'owner',hub:a.hub}};
+  const session = {findBySessionId: () => null, historyEntry: async () => ({ok:false,notFound:true}), archivedConversation: async () => null};
+  const history = require('../main/conversation/shared-history.cjs').create({app, session, identityOf: () => b});
+  t.after(async () => {await history.close(); fs.rmSync(root, {recursive:true,force:true});});
+  await history.register([row]);
+  const messages = [{role:'user', text:'ordinary'}, {role:'assistant', text:'ordinary result'}];
+  const partitions = require('../main/conversation/requirement-partitions.cjs');
+  await partitions.ensure({app, identity:a, handle:{sessionId:id, historyRow:() => row, snapshot:() => ({messages})},
+    store:history.store, workRoot:() => root, assertCurrent() {}});
+  await history.register([{...row, taskId:'private', historyProtection:'account', title:'secret'}]);
+  t.mock.method(require('../main/conversation/requirement-context'), 'cachedIdentity', () => b);
+  const f = fixture({app, session, identity:b, identityOf:async () => b, sharedHistory:history,
+    attachView: value => value, openReply: handle => ({ok:true, sessionId:handle.sessionId, snapshot:handle.uiSnapshot?.()})});
+  const preview = await f.open({chatId:id, historyIntent:'view'});
+  assert.equal(preview.ok, true, preview.reason);
+  assert.equal(preview.sessionId, id);
+  assert.deepEqual(preview.snapshot.messages.map(message => message.text), ['ordinary','ordinary result']);
+  assert.equal(preview.snapshot.execution.canContinueOnDevice, true);
+  assert.equal(f.calls.length, 0);
+  assert.equal((await f.open({chatId:id, taskRef:'private'})).ok, false);
+  const physical = partitions.read(app, id).ordinaryId;
+  assert.equal((await f.open({chatId:physical, taskRef:'injected'})).ok, false);
+  await assert.rejects(partitions.ensure({app, handle:{sessionId:physical}}), /需求入口/);
+  const resumed = await f.open({chatId:id, historyIntent:'continue', adapterId:'qwen', modelName:'current-model'});
+  assert.equal(resumed.ok, true, resumed.reason);
+  assert.equal(resumed.sessionId, id);
+  const opened = f.calls.at(-1);
+  assert.equal(opened.resumePath, '');
+  assert.notEqual(opened.cwd, root);
+  assert.deepEqual(opened.deviceHistoryRecovery.prefix.messages.map(x => x.text), ['ordinary','ordinary result']);
+  assert.equal(opened.deviceHistoryRecovery.prefix.tools.length, 0);
 });
 
 test('sidebar previews restore the owner’s model from the selected Pi branch across A → B → A', async t => {
@@ -1019,7 +1057,7 @@ test('manual worker choices compile real standard, readonly and confirmed full p
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const app = { getPath: () => root }, identity = automationIdentity(), f = fixture({ app, identityOf: async () => identity });
   for (const mode of ['standard', 'readonly', 'full']) {
-    fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 1, mode, revision: 1, fullConsentVersion: 1 }));
+    fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 2, mode, revision: 1, fullConsentVersion: 1 }));
     const options = { adapterId: 'pi' };
     const choice = f.captureAutomationAccess(options, identity, 'run-' + mode, 'manual');
     const opened = await f.openAutomation(options, identity, choice, 'run-' + mode);
@@ -1035,7 +1073,7 @@ test('unconfirmed full, timer, legacy and renderer-supplied automation choices d
   const app = { getPath: () => root }, identity = automationIdentity(), f = fixture({ app, identityOf: async () => identity });
   fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 1, mode: 'full', revision: 1 }));
   assert.equal(f.captureAutomationAccess({}, identity, 'unconfirmed', 'manual').mode, 'standard');
-  fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 1, mode: 'full', revision: 2, fullConsentVersion: 1 }));
+  fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 2, mode: 'full', revision: 2, fullConsentVersion: 1 }));
   for (const trigger of ['timer', 'retry', undefined, '']) assert.equal(f.captureAutomationAccess({}, identity, 'scheduled', trigger), null);
   assert.equal((await f.open({}, null)).ok, true);
   assert.equal(f.calls.at(-1).accessPolicy, null);
@@ -1048,7 +1086,7 @@ test('a frozen manual choice survives later default changes and rejects wrong ru
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const app = { getPath: () => root }, identity = automationIdentity(); let current = identity;
   const f = fixture({ app, identityOf: async () => current });
-  fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 1, mode: 'full', revision: 1, fullConsentVersion: 1 }));
+  fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 2, mode: 'full', revision: 1, fullConsentVersion: 1 }));
   const choice = f.captureAutomationAccess({ adapterId: 'pi' }, identity, 'manual', 'manual');
   fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 1, mode: 'readonly', revision: 2 }));
   assert.equal((await f.openAutomation({ adapterId: 'pi' }, identity, JSON.parse(JSON.stringify(choice)), 'manual')).ok, true);
@@ -1065,7 +1103,7 @@ test('account changes during preparation reject the manual choice before creatin
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-automation-switch-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const app = { getPath: () => root }, identity = automationIdentity(); let current = identity;
-  fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 1, mode: 'full', revision: 1, fullConsentVersion: 1 }));
+  fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 2, mode: 'full', revision: 1, fullConsentVersion: 1 }));
   const f = fixture({ app, identityOf: async () => current, resolve: async () => {
     current = automationIdentity('other-account'); return { catalog: {}, selectedSkills: [], capabilityIds: [] };
   } });
@@ -1088,7 +1126,7 @@ test('saved defaults reach real opening policy; explicit choices win and untrust
   }
   assert.equal((await f.open({ accessMode: 'standard' })).ok, true);
   assert.equal(f.calls.at(-1).accessPolicy.mode, 'standard');
-  fs.writeFileSync(destination, JSON.stringify({ schema: 1, mode: 'full', revision: 2, fullConsentVersion: 1 }));
+  fs.writeFileSync(destination, JSON.stringify({ schema: 2, mode: 'full', revision: 2, fullConsentVersion: 1 }));
   assert.equal((await f.open({})).ok, true);
   assert.equal(f.calls.at(-1).accessPolicy.mode, 'full');
   assert.equal(f.dialogs.length, 0);
@@ -1110,7 +1148,7 @@ test('本机新建需求继承系统权限，显式选择优先且后台派发�
   const f = fixture({ app: { getPath: () => root } });
   const task = { taskRef: 'fixture-task', taskSession: true };
   for (const mode of ['readonly', 'standard', 'full']) {
-    fs.writeFileSync(destination, JSON.stringify({ schema: 1, mode, revision: 1, fullConsentVersion: 1 }));
+    fs.writeFileSync(destination, JSON.stringify({ schema: 2, mode, revision: 1, fullConsentVersion: 1 }));
     for (const adapterId of ['pi', 'opencode', 'codex-harness', 'qwen']) {
       const result = await f.open({ ...task, adapterId });
       assert.equal(result.ok, true, result.reason);
@@ -1211,7 +1249,7 @@ test('仅表单会话首次运行继承系统权限及显式选择，真实历�
   fs.writeFileSync(file, JSON.stringify({ type: 'session', id: 'work' }) + '\n');
   const f = fixture({ app, identityOf: async () => owner, archive });
   for (const mode of ['standard', 'readonly', 'full']) {
-    fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 1, mode, revision: 1, fullConsentVersion: 1 }));
+    fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 2, mode, revision: 1, fullConsentVersion: 1 }));
     const result = await f.open({ chatId: 'work', modelName: 'selected-model' });
     assert.equal(result.ok, true, result.reason);
     assert.equal(f.calls.at(-1).accessPolicy?.mode, mode);

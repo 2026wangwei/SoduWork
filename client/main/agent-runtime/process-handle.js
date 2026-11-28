@@ -68,7 +68,7 @@ function createProcessHandle({ ref, invoke, setProperty, release, onClose, confi
   local.outputSnapshot = () => ({ ...outputs.scan(outputRoot(), local.outputSince ?? local.startedAt ?? 0,
     state.data?.state?.execution?.startedAt || 0), fileChanges: (local.deliveryWorkspace ? local.deliveryFileChanges : local.fileChanges) || null });
   for (const method of ['submit', 'continueGoal', 'pauseGoal', 'disableGoal', 'cancel', 'cancelQueued', 'updateQueue',
-    'setAccessPolicy', 'selectModel', 'setThinkingMode', 'bindTask', 'answerUi', 'toolDetail',
+    'setAccessPolicy', 'manageGrants', 'selectModel', 'setThinkingMode', 'bindTask', 'answerUi', 'toolDetail',
     'outputSnapshotAsync', 'appendTaskMessage', 'appendTaskTool',
     'appendTaskRuntimeEvent', 'appendTaskBatch', 'rememberWorkflowPlugin',
     'taskExecutionChanged', 'pluginDebugChanged', 'claimInterruptedTask', 'releaseInterruptedTask']) {

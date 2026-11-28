@@ -137,6 +137,8 @@ python3 quality_gate.py --list
 
 `live` 层可能连接真实 Hub、Runner、代码平台、模型或业务库，默认拒绝执行，不能用来替代离线发布门禁。详细口径见 [`../docs/release-scope.md`](../docs/release-scope.md)。
 
+登录的执行人通过 `GET /tasks/{id}/review-delivery` 核对当前轮次。新版桌面向 `submit-review` 传入已确认的清单指纹和选中成果 ID。Hub 绑定账号及需求版本，固化所选成果，并按原提交编号保留回执。
+
 人工提交验收将验收请求与通知任务放在同一事务中提交。HTTP 回执不等待设备通知发送，避免慢连接让已经成功提交的需求仍显示为可重试。现有通知工作进程会重试发送失败，并按接收人当前权限重新生成通知内容。运行 `py -m unittest test_local_requirement_delivery` 可验证回执、幂等与事务回滚。
 
 在 `client/` 目录运行 `node e2e/run-requirements-isolated.cjs /绝对路径/证据目录 /测试环境/python路径 requirements-manual-submit-race`，可通过隔离 Electron 与 HTTP 验证生产客户端超时和合成慢通知接收端的组合。测试使用独立数据库和文件，不使用真实账号，也不发送外部消息。
@@ -224,6 +226,11 @@ Codex ACP 协商带版本的 `sessionFailure` 能力，在接受 `end_turn` 前�
 
 在后端目录执行 `alembic upgrade head`。`0095_schedule_device_scope` 接在
 `0094_merge_proxy_peer_identity` 之后，为新建或明确更换执行目标的个人自动化记录设备范围。
+`0096_schedule_target_desktop` 记录明确选择的本人电脑和触发时的业务计划版本，同一版计划可供多次运行复用。
+目标电脑领取后在本机创建普通对话，独立云 Runner 继续使用云端会话。Hub 回执只含计划版本、执行位置和结果状态。
+删除计划后停止派发新运行。已受理的运行可按冻结版本完成，最后一次引用该版本的运行结束后会清理版本正文。
+升级前请备份应用和数据库。表中已有计划版本或已保存明确的目标电脑时，0096 会阻止降级。
+
 旧计划沿用保存时的目标。同账号的其他设备可以查看、暂停或删除计划。编辑、启用或立即执行
 需回到原设备。首次保存使用新设备范围的计划之前可降级。
 

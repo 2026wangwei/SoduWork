@@ -13,7 +13,7 @@ if (!parent && typeof process.send !== 'function') throw Error('Runtime must be 
 let app, engine, heartbeat, shuttingDown = false, powerEpoch = -1;
 const sessions = new Map(), publishers = new Map(), native = new WeakMap(), identities = new WeakMap();
 const METHODS = new Set(['submit', 'continueGoal', 'pauseGoal', 'disableGoal', 'cancel', 'cancelQueued', 'updateQueue',
-  'setAccessPolicy', 'selectModel', 'setThinkingMode', 'bindTask', 'answerUi', 'toolDetail', 'snapshot',
+  'setAccessPolicy', 'manageGrants', 'selectModel', 'setThinkingMode', 'bindTask', 'answerUi', 'toolDetail', 'snapshot',
   'outputSnapshotAsync', 'outputs', 'outputSnapshot', 'appendTaskMessage', 'appendTaskTool',
   'appendTaskRuntimeEvent', 'appendTaskBatch', 'rememberWorkflowPlugin',
   'taskExecutionChanged', 'pluginDebugChanged', 'claimInterruptedTask', 'releaseInterruptedTask', 'close']);

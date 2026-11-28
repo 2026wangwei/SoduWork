@@ -546,6 +546,24 @@ async function createRunnerHandle(request, defaults, initialSession) {
     if (!bound.ok) throw new Error(bound.reason);
   }
   const cwd = path.resolve(String(opts.cwd || process.cwd()));
+  const grantStore = require('../access-control/conversation-grants.cjs').create(app, identity,
+    opts.accessConversationId || opts.runtimeConversationId || runnerRef, cwd, adapterId);
+  const grantView = require('../access-control/grant-view.cjs');
+  const savedGrants = new Map(), grantOperations = new Set(), revoking = new Set();
+  try { for (const row of grantStore?.list() || []) savedGrants.set(row.key, row); } catch { /* Request explicit approval if unavailable. */ }
+  function permissionRpc(args) {
+    const pending = runtime.rpc('job.permission', args, 15000);
+    grantOperations.add(pending);
+    return Promise.resolve(pending).finally(() => grantOperations.delete(pending));
+  }
+  function grantKey(row) {
+    // Only the authenticated Runner approval channel computes this digest. Native questions and
+    // mandatory one-shot operations cannot be answered from a saved user choice.
+    return row?.ref === runnerRef && row.agent === adapterId && row.allowSession === true &&
+      row.action !== 'native.question' && /^[a-f0-9]{64}$/.test(row.grantDigest || '') &&
+      row.policyRevision === state.accessPolicy?.revision && row.expiresAt > Date.now() / 1000
+      ? row.grantDigest : '';
+  }
   const deliveryWorkspace = opts.deliveryWorkspace || null;
   const outputRoot = () => deliveryWorkspaces.root(cwd, deliveryWorkspace);
   const outputChanges = () => (deliveryWorkspace ? state.deliveryFileChanges : state.fileChanges) || null;
@@ -1297,7 +1315,19 @@ async function createRunnerHandle(request, defaults, initialSession) {
       state.accessRestorePending = false;
       state.appliedAccessPolicy = data.appliedAccessPolicy || state.appliedAccessPolicy;
       state.pendingPermissions = Array.isArray(data.pendingPermissions) ? data.pendingPermissions : [];
-      state.status = state.pendingPermissions.length ? 'waiting-user' : _status(data.status);
+      if (!readOnly && !state.accessChangePending && !state.nextAccessPolicy && savedGrants.size) {
+        // A restarted Runner has lost its in-memory set. Restore an exact pending operation once
+        // through its normal decision boundary, which checks the current policy and request again.
+        for (const row of state.pendingPermissions.slice()) {
+          if (unavailable() || stalePoll() || !savedGrants.has(grantKey(row)) || revoking.has(grantKey(row)) || !grantStore?.current()) continue;
+          const restored = await permissionRpc({ ref: runnerRef, requestId: row.requestId,
+            policyRevision: row.policyRevision, decision: 'session' });
+          if (unavailable() || stalePoll()) return;
+          if (restored?.ok && restored.data?.ok)
+            state.pendingPermissions = state.pendingPermissions.filter(item => item.requestId !== row.requestId);
+        }
+      }
+      state.status = state.pendingPermissions.length ? 'waiting-user' : data.status === 'waiting-permission' ? 'streaming' : _status(data.status);
       const observedGoal = taskGoalSupported
         ? taskGoal.observe(state, data.taskGoal, TERMINAL_STATES.has(data.status)) : null;
       state.queuePosition = Math.max(0, Number(data.queuePosition || 0));
@@ -2219,6 +2249,31 @@ async function createRunnerHandle(request, defaults, initialSession) {
       }
     },
     send(text, attachments, options) { return handle.submit(text, attachments, options).completion; },
+    async manageGrants(revision, key) {
+      const valid = () => !state.disposed && !state.accessChangePending && !state.nextAccessPolicy &&
+        state.accessPolicy?.revision === revision && (!grantStore || grantStore.current());
+      if (!valid() || key !== undefined && !grantView.valid(key)) throw Error('授权范围已变化');
+      if (key !== undefined) revoking.add(key);
+      try {
+        if (key !== undefined) {
+          await Promise.allSettled([...grantOperations]);
+          if (!valid()) throw Error('授权范围已变化');
+          grantStore?.remove(key);
+          savedGrants.delete(key);
+        }
+        let keys = [];
+        if (state.started || resumedRef) {
+          const reply = await runtime.rpc('job.grants', { ref: runnerRef, policyRevision: revision, key }, 5000);
+          if (!reply?.ok || !reply?.data?.ok || !valid()) throw Error('执行机未确认授权状态，请重试');
+          keys = reply.data.keys;
+        }
+        const result = new Map([...savedGrants].filter(([, row]) => !row.revision || row.revision === revision));
+        for (const nativeKey of keys || []) if (grantView.valid(nativeKey) && !result.has(nativeKey))
+          result.set(nativeKey, grantView.descriptor(nativeKey, { revision }));
+        if (key !== undefined) emit('permission');
+        return { ok: true, grants: [...result.values()] };
+      } finally { if (key !== undefined) revoking.delete(key); }
+    },
     async answerUi(value = {}) {
       const request = state.pendingPermissions.find(row => row.requestId === value.requestId);
       const question = request?.action === 'native.question';
@@ -2228,14 +2283,24 @@ async function createRunnerHandle(request, defaults, initialSession) {
       if (state.disposed || state.cancelRequested || state.stopSent || !request || request.policyRevision !== value.policyRevision || !validDecision) {
         return { ok: false, reason: '这条权限请求已失效，请使用当前请求' };
       }
-      const reply = await runtime.rpc('job.permission', { ref: state.runnerRef,
+      const key = value.decision === 'session' && grantKey(request);
+      if (key && revoking.has(key)) return { ok: false, reason: '授权正在撤销，请重新确认' };
+      const reply = await permissionRpc({ ref: state.runnerRef,
         requestId: value.requestId, policyRevision: value.policyRevision, decision: value.decision,
-        ...(question && value.decision === 'answer' ? { optionId: value.optionId } : {}) }, 15000);
+        ...(question && value.decision === 'answer' ? { optionId: value.optionId } : {}) });
       const result = reply?.data || reply;
       if (reply?.ok === false || result?.ok === false) return { ok: false, reason: result?.error || reply?.error || '权限确认失败，请重试' };
+      let savedLocally = false;
+      if (key && result?.ok === true && !revoking.has(key)) {
+        // The Runner already accepted this choice. An unavailable local index leaves the
+        // grant valid in that process and requires a fresh prompt after a restart.
+        const detail = grantView.describe(key, request, request.policyRevision);
+        savedGrants.set(key, detail);
+        try { if (grantStore) { grantStore.remember(key, detail); savedLocally = true; } } catch { /* The live channel already admitted this request. */ }
+      }
       state.pendingPermissions = state.pendingPermissions.filter(row => row.requestId !== value.requestId);
       emit('permission-answered');
-      return { ok: true };
+      return { ok: true, ...(key && !savedLocally ? {warning: '已在当前执行段允许。授权未写入本机，重新打开后会再次询问。'} : {}) };
     },
 
     cancel() {

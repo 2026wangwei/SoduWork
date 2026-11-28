@@ -91,6 +91,7 @@ function create({ app, session, history, BrowserWindow, shell, trash, resolveAli
         }
       }
       await options.assertCurrent?.(true);
+      if (!row.cached) require('../conversation/workspace-binding.cjs').forget(app, row.id);
       const deleted = await history.lifecycle(row.id, 'delete', identity);
       await assertResponseCurrent(row, captured, options);
       publish(deleted.conversation);

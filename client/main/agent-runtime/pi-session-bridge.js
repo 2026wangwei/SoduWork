@@ -224,7 +224,10 @@ function createPiSessionBridge(options) {
     // Only the bounded handover belongs in the native process. The transcript
     // and the desktop authorization grant stay with the logical conversation.
     const { deviceHistoryRecovery, deviceContinuationGrant, ...nativeOptions } = legacyOptions;
-    if (deviceHistoryRecovery) nativeOptions.startDeviceSegment = true;
+    if (deviceHistoryRecovery) {
+      nativeOptions.startDeviceSegment = true;
+      nativeOptions.accessConversationId = deviceHistoryRecovery.row.id;
+    }
     const request = { adapterId, consumer: legacyOptions.intent === 'goal' ? 'goal' : 'chat',
       runtimeId: String(legacyOptions.runtimeId || 'desktop'), runtime: { app: legacyOptions.app || opts.app },
       identity: legacyOptions.identity, native: { pi: { openOptions: nativeOptions }, runner: { openOptions: nativeOptions } } };
@@ -345,7 +348,7 @@ function createPiSessionBridge(options) {
           restored = { ...restored, prefix, segments: [...restored.segments, old],
             active: { ...old, sessionId: opened.raw.sessionId, ref: opened.raw.ref,
               path: opened.raw.sessionId, nativeDispatchId: opened.raw.historyRow().nativeDispatchId, started: false } };
-          await runtimeSegments.save(legacyOptions.app, restored);
+          await runtimeSegments.save(legacyOptions.app, restored, previous);
         } else {
           if (!canRecoverExpiredRunnerResume(error, legacyOptions, restored)) throw error;
           // The transcript is already in runtime-segments.prefix. Do not replay
@@ -612,21 +615,15 @@ function createPiSessionBridge(options) {
   }
 
   function missingHistoryManifest(app, id) {
-    const fs = require('node:fs'), crypto = require('node:crypto');
+    const crypto = require('node:crypto');
     if (!app?.getPath) throw Error('会话存档目录不可用');
     // The manifest cache is useful for rendering, but never evidence that a
     // missing transcript can be cleaned up. Read the fixed, private ID path.
     const root = path.resolve(app.getPath('userData'));
     const file = path.join(root, 'conversation-runtime-segments', crypto.createHash('sha256').update(id).digest('hex') + '.json');
-    let record;
-    try {
-      require('../plugin-resources').assertNoLinks(root, file);
-      if (!fs.lstatSync(file).isFile()) throw Error('invalid manifest');
-      record = JSON.parse(fs.readFileSync(file, 'utf8'));
-    } catch (error) {
-      if (error.code === 'ENOENT') return null;
-      throw Error('无法读取会话的 Agent 切换记录，请检查本地存储');
-    }
+    require('../plugin-resources').assertNoLinks(root, file);
+    const record = runtimeSegments.read(app, id);
+    if (!record) return null;
     if (record?.version !== 1 || record.id !== id || !Array.isArray(record.segments) ||
         !record.active?.adapterId || !record.active?.sessionId || record.segments.length > 1000)
       throw Error('无法读取会话的 Agent 切换记录，请检查本地存储');
@@ -679,15 +676,19 @@ function createPiSessionBridge(options) {
       const result = missing => { actor.guard(); return { ok: true, missing, aliasIds }; };
       if (missingHistoryBusy(app, aliasIds)) return { ok: false, reason: '这条会话还在执行，完成或停止后再操作' };
       if (typeof sessionModule.historyEntry !== 'function') throw Error('暂时无法读取会话存档');
+      let hasSealedHistory = false;
       for (const alias of aliasIds) {
         // A linked segment may also have its own manifest. An owner mismatch
         // must block cleanup even when every native transcript is absent.
         const linked = alias === wanted ? manifest : missingHistoryManifest(app, alias);
         if (linked && [linked.id, ...linked.segments.map(part => part.sessionId), linked.active.sessionId]
           .some(candidate => !aliasIds.includes(candidate))) throw Error('会话切换记录已变化，请重新打开会话');
+        if (['messages', 'tools', 'usageReceipts', 'turnMetrics'].some(key => linked?.prefix?.[key]?.length))
+          hasSealedHistory = true;
         try { require('../conversation/history-access').assertOwner(app, alias, actor.captured); }
         catch (error) { if (error.code !== 'HISTORY_OWNER_MISSING') throw error; }
       }
+      if (hasSealedHistory) return result(false);
       const failures = [];
       for (const alias of aliasIds) {
         const [piResult, runnerResult] = await Promise.allSettled([
@@ -730,8 +731,7 @@ function createPiSessionBridge(options) {
           state.write(root, flags);
         }
       } catch (error) { if (error.code !== 'ENOENT') throw error; }
-      // These helpers touch archive flags and the hashed manifest only. No
-      // transcript, working directory, title, or output file is deleted.
+      // Every native alias and the sealed archive were verified empty.
       await runtimeSegments.remove(app, id);
       return { ...checked, id, alreadyDeleted: true };
     } catch (error) { return { ok: false, reason: _reason(error) }; }
@@ -1161,6 +1161,7 @@ function createPiSessionBridge(options) {
     setDeviceTransfer(controller) { deviceTransfer = controller; },
     setReplicaHistory(source) { replicaHistory = source; },
     indexedHistoryRow(id) { return replicaHistory?.indexedRow(id) || null; },
+    readIndexedHistory(id, options) { return replicaHistory?.read(id, options) || null; },
     setExternalHistory(source) { externalHistory = source; },
     async archivedConversation(app, id, options = {}) {
       const wanted = String(id || '');

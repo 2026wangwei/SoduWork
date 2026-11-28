@@ -51,7 +51,7 @@ test('a stopped retired Claude inventory does not block a verified local transcr
   await piView.close();
   assert.equal((await cards.saveDraftSelection(row.id, { selection: {}, revision: 0 })).ok, false);
   current = { ...b, hub: 'https://other.invalid' };
-  assert.equal((await cards.read('old-native')).ok, false);
+  assert.deepEqual(await cards.read('old-native'), empty);
   current = b;
   for (const failed of [{ ok: false, reason: 'Index unreadable' }, { ok: true, entry: { id: 'mismatched' } },
     { ok: true, entry: { id: row.id, taskId: 'native-task' } }]) {
@@ -83,7 +83,7 @@ test('ordinary device history prepares an empty work-card view for another accou
   assert.deepEqual(await cards.read('native-segment'), empty, 'Use the verified canonical ID when opening a retained alias');
   native = row;
   current = { ...b, hub: 'https://other.invalid' };
-  assert.equal((await cards.read(row.id)).ok, false);
+  assert.deepEqual(await cards.read(row.id), empty);
   current = b;
   assert.equal((await cards.saveDraftSelection(row.id, { selection: {}, revision: 0 })).ok, false);
   const card = { id: 'task-card', actionId: 'work.requirement.create', prompt: 'Private form', seed: {}, state: {}, files: [] };

@@ -61,7 +61,11 @@ async function readRecentAsync(handles, app) {
     : { ok: false, reason: '最近的活动会话里还没有可安装的插件草稿' };
 }
 
-function readSession(handle, target, indexed, app) {
+function matchesDisplayedRevision(file, revision) {
+  return revision === undefined || (typeof revision === 'string' && file &&
+    revision === String(file.pluginRevision || file.at || 0));
+}
+function readSession(handle, target, indexed, app, revision) {
   if (!handle) return { ok: false, reason: '请重新打开制作插件的会话后安装' };
   if (passiveHistory(handle)) return { ok: false, reason: '这份插件草稿不属于当前会话成果，请刷新后重试' };
   if (typeof handle.inFlight === 'function' && handle.inFlight()) {
@@ -92,6 +96,7 @@ function readSession(handle, target, indexed, app) {
     }
     file = current;
   }
+  if (!matchesDisplayedRevision(file, revision)) return { ok: false, reason: '成果文件已改变，请重新选择成果' };
   return readCandidate({ handle, file, at: Number(file.at || 0) }, app);
 }
 
@@ -114,15 +119,18 @@ async function readHistoryPlugin(handle, history, file, app, identityOf) {
   return { ok: true, body, source };
 }
 
-async function readSessionAsync(handle, target, app, identityOf) {
-  const history = handle?.historyArtifacts;
-  if (history) {
+async function readSessionAsync(handle, target, app, identityOf, expectedRevision) {
+  if (handle?.historyArtifacts) {
+    const { reader: history, seen } = await handle.historyArtifacts.forInstallation?.(target) || { reader: handle.historyArtifacts };
     // Each passive reader is restricted to the exact recorded file versions.
     const { items } = await history.snapshotAsync();
     const file = items.find(item => item.artifactId === target);
     if (!file?.pluginDraft || file.pluginSuperseded || file.pluginValidation?.state !== 'ready') {
       return { ok: false, reason: '这份插件草稿不属于当前会话成果，请刷新后重试' };
     }
+    if (!matchesDisplayedRevision(file, expectedRevision) ||
+        seen && (file.relative !== seen.relative || (file.pluginRevision || file.pluginManifestDigest) !== seen.revision))
+      return { ok: false, reason: '成果文件已改变，请重新选择成果' };
     if (!candidates.SKILL_ARCHIVE.test(file.relative)) return readHistoryPlugin(handle, history, file, app, identityOf);
     if (!file.skillPackage) return { ok: false, reason: '这份插件草稿不属于当前会话成果，请刷新后重试' };
     const { bytes, revision } = await history.readSkill(file);
@@ -138,10 +146,11 @@ async function readSessionAsync(handle, target, app, identityOf) {
   const recorded = continuedPlugins(handle);
   const file = indexed.items.find(item => item.artifactId === target);
   if (recorded?.paths.includes(file?.path)) {
+    if (!matchesDisplayedRevision(file, expectedRevision)) return { ok: false, reason: '成果文件已改变，请重新选择成果' };
     if (handle.inFlight?.()) return { ok: false, reason: '插件还在制作中，请等本轮完成后安装' };
     return readHistoryPlugin(handle, recorded.view, file, app, identityOf);
   }
-  return readSession(handle, target, indexed, app);
+  return readSession(handle, target, indexed, app, expectedRevision);
 }
 
 function readCandidate(found, app, options = {}) {
@@ -205,11 +214,11 @@ function readCandidate(found, app, options = {}) {
 
 function installIpc(ipcMain, session, app, identityOf) {
   ipcMain.handle('pi-session-recent-plugin-draft', () => readRecentAsync(session.list(), app));
-  ipcMain.handle('pi-session-plugin-draft', async (event, ref, target) => {
+  ipcMain.handle('pi-session-plugin-draft', async (event, ref, target, expectedRevision) => {
     if (!require('../platform-connections/index.cjs').trustedSender(event)) {
       return { ok: false, reason: '只允许 SoduWork 客户端安装会话插件' };
     }
-    try { return await readSessionAsync(session.get(ref), target, app, identityOf); }
+    try { return await readSessionAsync(session.get(ref), target, app, identityOf, expectedRevision); }
     catch (error) { return { ok: false, reason: '插件草稿读取失败：' + error.message }; }
   });
 }

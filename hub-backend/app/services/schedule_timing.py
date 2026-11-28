@@ -223,7 +223,7 @@ def execution_snapshot(s) -> tuple:
     version = ((str(getattr(s, "personal_plugin_version_policy", "") or "latest"),
                 str(getattr(s, "personal_plugin_version", "") or ""),
                 str(getattr(s, "personal_plugin_checksum", "") or "")) if personal else ())
-    return (str(getattr(s, "assignee_id", "") or ""),
+    return (str(getattr(s, "assignee_id", "") or ""), str(getattr(s, "target_desktop_id", "") or ""),
             str(getattr(s, "model_name", "") or ""),
             str(getattr(s, "model_source", "") or "managed"),
             str(getattr(s, "plugin_binding_id", "") or ""),

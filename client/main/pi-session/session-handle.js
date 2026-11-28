@@ -424,6 +424,10 @@ updateQueue(id, action, value) {
       queueMicrotask(ctx._drainTurns);
       return { ok: true, snapshot: ctx._snapshot() };
     },
+manageGrants(revision, key) {
+      if (!ctx.access || ctx.accessChanges.pending()) return { ok: false, reason: '授权范围已变化' };
+      return ctx.access.broker.manageGrants(revision, key);
+    },
 answerUi(res) {
       if (res && res.requestId) return ctx.access ? ctx.access.broker.answer(res) : { ok: false, reason: '权限请求已失效' };
       ctx.acc.answerUi();

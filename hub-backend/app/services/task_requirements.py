@@ -24,7 +24,7 @@ def is_review_submitter(task, client):
     """Only the assigned executor account, or an unassigned execution owner, submits work."""
     from . import task_access
     assignee = str(task.assignee_user_id or "")
-    return bool(client.user_ref and assignee == str(client.user_ref)) if assignee else task_access.is_owner(task, client)
+    return bool(client.user_ref and (assignee == str(client.user_ref) if assignee else task_access.is_owner(task, client)))
 
 
 def ensure_executable(task):

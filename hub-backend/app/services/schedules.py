@@ -593,16 +593,25 @@ async def reconcile_runs(session: AsyncSession, *, schedule_id: str = "",
     return active
 
 
-def run_to_api(run) -> dict:
+def run_to_api(run, viewer_client_id="") -> dict:
     started = _run_time(run.started_at)
     finished = _run_time(run.finished_at)
     duration = max(0, int((finished - started).total_seconds())) if started and finished else None
+    receipt = sanitize_schedule_model_payload(dict(run.receipt or {}))
+    receipt.pop("conversationInput", None)
+    receipt.pop("inputSnapshot", None)
+    target = receipt.get("targetClientId") or getattr(run, "owner_client_id", None)
+    other_desktop = bool(viewer_client_id and target and target != viewer_client_id
+                         and receipt.get("executionMode") == "soduwork.automation-conversation/v1")
+    if other_desktop:
+        receipt.setdefault("targetClientId", target)
     return {
+        "onOtherDesktop": other_desktop,
         "id": run.id, "scheduleId": run.schedule_id, "trigger": run.trigger,
         "state": run.state, "attempt": int(run.attempt or 1),
         "startedAt": _run_iso(run.started_at),
         "finishedAt": _run_iso(run.finished_at), "durationSeconds": duration,
-        "error": run.error, "receipt": sanitize_schedule_model_payload(dict(run.receipt or {})),
+        "error": run.error, "receipt": receipt,
         "conversationId": dict(run.receipt or {}).get('conversationId', ''),
         "conversationTitle": dict(run.receipt or {}).get('conversationTitle', ''),
     }
@@ -610,7 +619,7 @@ def run_to_api(run) -> dict:
 
 async def list_runs(session: AsyncSession, schedule_id: str, *,
                     owner_client_id: str = "", owner_user_id: str | None = None,
-                    limit: int = 20) -> list[dict]:
+                    limit: int = 20, viewer_client_id: str = "") -> list[dict]:
     await reconcile_runs(session, schedule_id=schedule_id,
                          owner_client_id=owner_client_id, owner_user_id=owner_user_id)
     q = select(models.AiScheduleRun).where(
@@ -623,7 +632,7 @@ async def list_runs(session: AsyncSession, schedule_id: str, *,
     rows = list((await session.execute(
         q.order_by(models.AiScheduleRun.started_at.desc()).limit(
             max(1, min(100, int(limit or 20)))))).scalars().all())
-    return [run_to_api(item) for item in rows]
+    return [run_to_api(item, viewer_client_id) for item in rows]
 
 
 async def run_one(session: AsyncSession, s, who: str = "SoduWork（定时）",
@@ -646,11 +655,8 @@ async def run_one(session: AsyncSession, s, who: str = "SoduWork（定时）",
         return {"ok": False, "error": str(exc)[:300]}
 
     from . import schedule_conversations
-    # Mobile/Web schedules may target another personal desktop or an
-    # independent cloud Runner. Use the account-scoped cloud conversation path
-    # directly so the target does not depend on the creator device's inbox.
-    # The request id is deterministic per occurrence, so retrying resumes one
-    # handoff instead of dispatching twice.
+    # An explicitly selected desktop owns the native conversation. Only independent
+    # cloud Runners use the cloud-conversation handoff.
     aid = str(s.assignee_id or '')
     if aid.startswith('runner:'):
         from . import cloud_conversations, runner_hub
@@ -679,9 +685,33 @@ async def run_one(session: AsyncSession, s, who: str = "SoduWork（定时）",
                 return {'ok': False, 'code': 'CLOUD_AUTOMATION_UNSUPPORTED_BINDING',
                         'error': '云端自动化当前只支持普通会话；个人插件和企业工作流请选择已授权的执行端'}
             cli = parts[2]
-            # Cloud handoff identifiers allow only letters, digits and hyphens.
             occurrence = str(s.id) + ':' + str(schedule_run_id)
             request_id = 'schedule-' + hashlib.sha256(occurrence.encode('utf-8')).hexdigest()
+            legacy_handoff = False
+            if runner.client_id and not getattr(s, "target_desktop_id", ""):
+                # An old release may have committed a cloud handoff on this PC before
+                # committing its receipt. Recover it instead of dispatching a second chat.
+                from ..conversation_handoff_models import ConversationHandoff
+                from .conversation_handoffs import identity
+                legacy_handoff = bool(await session.scalar(select(ConversationHandoff.id).where(
+                    ConversationHandoff.id == identity(client.id, request_id))))
+            if runner.client_id and not legacy_handoff:
+                from .schedule_execution import desktop_target
+                try:
+                    target = await desktop_target(session, client, runner, cli,
+                        clean_required_capabilities(s.required_capabilities))
+                    target_repo = await resolve_repo(session, s, client=target)
+                    adapter = schedule_conversations.adapter_for(s, target)
+                    if not adapter:
+                        raise ValueError("目标电脑不支持所选的普通会话底座")
+                    result = await schedule_conversations.prepare(session, s, target, target_repo,
+                        schedule_run_id, adapter, {}, target={
+                            "targetClientId": target.id, "targetRunnerId": runner.id,
+                            "targetRunnerKind": "work-computer", "targetName": target.name or runner.host})
+                except (ValueError, HTTPException) as exc:
+                    return {"ok": False, "code": "AUTOMATION_TARGET_UNAVAILABLE",
+                            "error": str(getattr(exc, "detail", exc))[:300]}
+                return {**result, "onOtherDesktop": True, "targetName": target.name or runner.host}
             title = str(s.title or '自动化')
             instruction = title + '\n\n' + str(s.note or '')
             if repo:
@@ -691,7 +721,7 @@ async def run_one(session: AsyncSession, s, who: str = "SoduWork（定时）",
             instruction = instruction_prefix + format_trigger_time(s, run.started_at)
             from .schedule_instruction import for_run
             required = clean_required_capabilities(s.required_capabilities)
-            runner_kind = 'work-computer' if runner.client_id else 'cloud'
+            runner_kind = 'work-computer' if legacy_handoff else 'cloud'
             request = {
                 'sessionId': request_id, 'agentId': cli,
                 'model': str(getattr(s, 'model_name', '') or ''),

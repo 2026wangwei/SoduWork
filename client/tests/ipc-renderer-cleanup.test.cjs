@@ -28,7 +28,10 @@ test('failed renderer finalization cancels pending frames, unwires, and releases
     _streamTransport: stream, _releaseTimers: release,
     _uiWindow: { reset() { reset++; } }, artifactRuntime: { closeRef() { artifacts++; } },
     clearTimeout() { cleared++; }, _push() {}, _scheduleRelease() { throw Error('must not schedule release'); },
-    require(name) { assert.equal(name, './app-mcp-grant.cjs'); return grants; } });
+    require(name) {
+      if (name === '../conversation/send-timing.cjs') return { enabled: false };
+      assert.equal(name, './app-mcp-grant.cjs'); return grants;
+    } });
   for (const [start, end] of [
     ['function _clearRelease(', 'function _scheduleRelease('],
     ['function _wire(', 'function _bindUsage('],

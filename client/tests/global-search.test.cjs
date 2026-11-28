@@ -202,7 +202,8 @@ test('desktop search finds an ordinary local transcript after an account switch 
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const app = { getPath: () => root };
   const { identity } = require('./helpers/platform-session-fixture.cjs');
-  const current = identity('two'), creator = { account: 'one', hub: current.hub };
+  let current = identity('two');
+  const creator = { account: 'one', hub: current.hub };
   t.mock.method(require('../main/conversation/requirement-context'), 'cachedIdentity', () => current);
   t.mock.method(require('../main/app-menu-info.cjs'), 'createTrustedWindow', () => () => true);
   const bridge = require('../main/agent-runtime/pi-session-bridge');
@@ -222,6 +223,10 @@ test('desktop search finds an ordinary local transcript after an account switch 
   assert.equal(results.chats[0].serverMatched, true);
   const metadata = await handlers['conversation-search-history']({ sender });
   assert.deepEqual(metadata.items.map(row => row.id), [ordinary.id]);
+  current = null;
+  const signedOut = await handlers['conversation-search']({ sender }, 'two-account fixture');
+  assert.deepEqual(signedOut.chats.map(hit => hit.id), [ordinary.id]);
+  assert.deepEqual((await handlers['conversation-search-history']({ sender })).items.map(row => row.id), [ordinary.id]);
   fs.appendFileSync(ordinary.path, JSON.stringify({ type: 'custom', customType: 'soduwork.task.binding',
     data: { taskId: 'private-task', taskTitle: 'Private task' } }) + '\n');
   assert.deepEqual((await handlers['conversation-search']({ sender }, 'two-account fixture')).chats, [],

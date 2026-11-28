@@ -324,8 +324,7 @@ def _new_run(s, trigger: str, idempotency_key: str = ""):
         trigger=trigger, attempt=attempt, state="starting",
         receipt={"schema": "soduwork.automation-receipt/v1", "mode": mode,
                  "conversationTitle": automation_conversation_title(s, started_at),
-                 "plugin": plugin, "inputSnapshot": clean_plugin_inputs(
-                     getattr(s, "plugin_inputs", {}) or {}),
+                 "plugin": plugin,
                  "route": {"requested": requested}, "timing": snapshot(s), **origin},
         started_at=started_at,
     )

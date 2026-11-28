@@ -620,7 +620,7 @@ function _paintSetup() {
       sidebarProjectName: String(options.sidebarProjectName || '').trim() };
   }
   // A draft carries only a main-process consent receipt, never a trusted flag.
-  function createAccessConsent({ api, select, paint, say, remember = () => {} }) {
+  function createAccessConsent({ api, select, paint, say }) {
     let draftId = '', consentId = '', pending = null, generation = 0;
     function revoke(id) {
       if (id) Promise.resolve().then(() => api()?.revokeNewChatAccess?.({ draftId: id })).catch(() => {});
@@ -633,12 +633,12 @@ function _paintSetup() {
     function choose(mode, adapterId, anchor) {
       if (mode !== 'full') {
         reset(); select(mode); paint();
-        return Promise.resolve().then(() => remember(mode)).catch(() => {}).then(() => true);
+        return Promise.resolve(true);
       }
       if (pending) return pending;
       if (consentId) {
         select(mode); paint();
-        return Promise.resolve().then(() => remember(mode)).catch(() => {}).then(() => true);
+        return Promise.resolve(true);
       }
       const version = ++generation;
       const id = global.crypto?.randomUUID?.() || 'draft-' + Date.now() + '-' + Math.random().toString(36).slice(2);
@@ -654,7 +654,6 @@ function _paintSetup() {
         }
         consentId = result.consentId;
         select('full');
-        await remember('full');
         return true;
       }).catch(error => {
         if (version === generation) say(String(error?.message || '完全访问确认失败，请重试'));

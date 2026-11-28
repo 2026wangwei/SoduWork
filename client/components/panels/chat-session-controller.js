@@ -102,14 +102,13 @@ async function _ensure(chatId, previewRef = '', firstIntentId = '', firstAttempt
     }
   }
 
-function retirePendingHistory(ref, api, reason) {
+function retirePendingHistory(ref, api, reason, code = 'HISTORY_PENDING_USER_TAIL_CHANGED') {
     // Release the stale handle, keeping the historical identity and the editable
     // draft for the normal reopen action. The caller has checked its view and owner.
     ctx._off?.(); ctx._off = null; ctx._ref = '';
     void Promise.resolve().then(() => api?.release?.(ref)).catch(() => {});
-    const code = 'HISTORY_PENDING_USER_TAIL_CHANGED';
     ctx._snap = { ...ctx._snap, openBlocked: true, sessionOpenCode: code,
-      historyRecovery: { mode: 'device-history', reasonCode: code, reason },
+      ...(code === 'HISTORY_PENDING_USER_TAIL_CHANGED' ? { historyRecovery: { mode: 'device-history', reasonCode: code, reason } } : {}),
       execution: { ...ctx._snap?.execution, canContinueOnDevice: false } };
   }
 
@@ -156,7 +155,7 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
           ...(selected.thinkingLevel ? { thinkingLevel: selected.thinkingLevel } : {}),
           accessMode: selected.accessMode || 'standard' }
         : chatId
-        ? { ...selected, chatId, ...(!ctx._snap?.workOnly ? { historyIntent: 'view' } : {}),
+        ? { ...selected, chatId, ...(!ctx._snap?.workOnly && !selected.relocateWorkspace ? { historyIntent: 'view' } : {}),
           requireTaskBinding: !resumeAsOrdinary && Boolean(selected.taskRef) }
         : { ...ctx._sessionOptions };
       let openTimedOut = false;
@@ -310,7 +309,7 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
       ctx._sessionInputs = got.inputAttachments || ctx._sessionInputs;
       serverTaskRows.forEach((row) => {
         const id = String(row && (row.taskId || row.id) || '').trim();
-        if (id) ctx._bindCollaborationTask(id, row.title || row.taskTitle || (id === expectedTaskId ? ctx._sessionOptions.taskTitle : '当前协作需求'), { persist: false });
+        if (id) ctx._bindCollaborationTask(id, row.title || row.taskTitle || (id === expectedTaskId ? ctx._sessionOptions.taskTitle : '当前协作需求'), { persist: false, passive: true });
       });
       const serverActive = resumeAsOrdinary ? '' : String(got.activeTaskId || expectedTaskId || got.taskId || '').trim();
       if (serverActive && ctx._collabTasks.has(serverActive)) ctx._selectCollabTask(serverActive, { keepPicker: true });
@@ -471,6 +470,13 @@ async function _retryOpenChat() {
     if (ctx._snap?.sessionOpenCode === 'WORK_CARDS_BLOCKED') {
       return Boolean(await ctx.enter('', chatId, { ...previous }));
     }
+    if (ctx._snap?.sessionOpenCode === 'WORKSPACE_RELOCATION_REQUIRED') {
+      // Keep the original task binding and unsent draft while opening the
+      // authenticated native session through its workspace resolver.
+      ctx._sessionOptions = { ...previous, relocateWorkspace: true };
+      try { return Boolean(await _ensure(chatId)); }
+      finally { delete ctx._sessionOptions.relocateWorkspace; }
+    }
     const options = { ...previous, resumeAsOrdinary: true };
     delete options.taskSession;
     delete options.taskRef; delete options.taskTitle; delete options.requireTaskBinding;
@@ -549,7 +555,11 @@ async function _sendCore(textOverride, sendOptions) {
     }
     const useComposer = textOverride == null || sendOptions?.useComposer === true;
     const homeDraft = sendOptions?.homeDraft;
-    const pendingTask = ctx._collabTasks?.get(ctx._activeCollabTaskId);
+    const acceptanceSession = ctx._sessionOptions?.acceptanceSession === true || ctx._sessionOptions?.acceptanceExecutionSession === true;
+    const reworkSession = ctx._sessionOptions?.reworkSession === true;
+    const taskEntry = acceptanceSession || reworkSession || Boolean(ctx._snap?.cloudHandoff);
+    const requestedTaskId = sendOptions?.taskId || (taskEntry ? ctx._activeCollabTaskId : '') || '';
+    const pendingTask = requestedTaskId && ctx._collabTasks?.get(requestedTaskId);
     const pendingBrief = pendingTask && !pendingTask.queueRemoved && (!pendingTask.nativeTurn || pendingTask.queueState === 'failed') &&
       pendingTask.task?.status === 'todo' ? pendingTask.task.note || pendingTask.task.description || pendingTask.task.title : '';
     const composerInput = String(input?.value || ''), composerRevision = input?.dataset?.editRevision;
@@ -590,17 +600,15 @@ async function _sendCore(textOverride, sendOptions) {
     const sendProjectId = ctx._sessionOptions.projectId || '';
     // Attachment preparation and the submit queue may outlive this view.
     // Keep task ownership with the retained session, not the newly active tab.
-    const activeTaskId = pendingTask?.queueRemoved ? '' : ctx._activeCollabTaskId;
-    const sendTaskId = sendOptions?.taskId || activeTaskId || '';
-    const reworkSession = ctx._sessionOptions?.reworkSession === true;
+    const sendTaskId = pendingTask?.queueRemoved && !sendOptions?.taskId ? '' : requestedTaskId;
     const sendTaskExecution = sendOptions?.taskExecution ||
-      ((ctx._sessionOptions?.acceptanceSession === true || ctx._sessionOptions?.acceptanceExecutionSession === true) && sendTaskId ? { acceptanceOnly: true,
+      (acceptanceSession && sendTaskId ? { acceptanceOnly: true,
         acceptanceMode: ctx._sessionOptions.acceptanceMode, approvalId: ctx._sessionOptions.approvalId,
         ...(typeof ctx._sessionOptions.acceptanceDraft === 'string' ? {acceptanceDraft:ctx._sessionOptions.acceptanceDraft} : {}),
         ...(typeof ctx._sessionOptions.acceptanceInstruction === 'string' ? {acceptanceInstruction:ctx._sessionOptions.acceptanceInstruction} : {}),
         ...(ctx._sessionOptions?.acceptanceExecutionSession === true ? {acceptanceExecutionSession: true} : {}),
         ...(ctx._sessionOptions.acceptanceAttachmentIds ? {acceptanceAttachmentIds: ctx._sessionOptions.acceptanceAttachmentIds.slice()} : {}) } :
-        activeTaskId ? { reuseConversation: true, followUp: !pendingBrief && !reworkSession,
+        sendTaskId ? { reuseConversation: true, followUp: !pendingBrief && !reworkSession,
           ...(reworkSession ? { reworkSession: true } : {}) } : undefined);
     const selectedPlugins = fromComposer && ctx._pluginMention ? ctx._pluginMention.selected() : []; let resolvedPlugins = Array.isArray(sendOptions && sendOptions.plugins) ? sendOptions.plugins.slice() : [];
     try {
@@ -643,7 +651,7 @@ async function _sendCore(textOverride, sendOptions) {
       delete open.attachments;
       const turn = { inputPreparation: sendOptions?.inputPreparation || (!retrySource && open.inputPreparation) || {
         userText: composerText, ...(!composerText.trim() && attachmentNames.length ? { fallback: true } : {}) },
-        plugins: resolvedPlugins, skills: skillSubmission.skills, sentAt, projectId: sendProjectId };
+        plugins: resolvedPlugins, skills: skillSubmission.skills, sentAt, requestedAt: sendOptions?.requestedAt, projectId: sendProjectId };
       const token = ctx._beginSendState?.();
       const submittedInput = useComposer ? composerInput : homeDraft?.text;
       const inputRevision = useComposer ? composerRevision : entryRevision;
@@ -839,8 +847,7 @@ async function _sendCore(textOverride, sendOptions) {
           ...( !composerText.trim() && attachmentRefs.length ? { fallback: true } : {}),
         },
         submissionId,
-        // Ordinary follow-up messages in task sessions also retain task receipts and output collection;
-        // corrections after a completed run can create additional task deliverables.
+        // Only an explicit requirement action can create a task receipt.
         taskId: sendTaskId,
         taskExecution: sendTaskExecution,
         retry: Boolean(sendOptions && sendOptions.retry),
@@ -898,9 +905,9 @@ async function _sendCore(textOverride, sendOptions) {
       if (!r || !r.ok) {
         retainFailure(r && r.reason || '发送未能确认，请重试');
         ctx._submissionDrafts.delete(submissionId);
-        if (r?.notSent === true && r.accepted === false && r.code === 'HISTORY_PENDING_USER_TAIL_CHANGED') {
+        if (r?.notSent === true && r.accepted === false && ['HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED'].includes(r.code)) {
           ctx._localQueue = ctx._localQueue.filter(row => row !== localQueue);
-          retirePendingHistory(submissionRef, api, r.reason);
+          retirePendingHistory(submissionRef, api, r.reason, r.code);
           ctx._fail('这一轮没发出去', r.reason, failedDraft, r);
         } else if (!wasRunning) ctx._fail('这一轮没发出去', r && r.reason, failedDraft, r);
         else if (!global.SoduWorkQuotaNotice?.show(r) && typeof petSay === 'function') petSay((r && r.reason) || '排队消息没有发出去');

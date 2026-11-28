@@ -257,7 +257,7 @@
       if (decision.blocked) { notify('需求状态已变化，看板已刷新。'); await refresh(); return; }
       if (decision.action === 'assign') { await global.RequirementAssignment?.open(id); return; }
       if (decision.action === 'triage') await global.SoduWorkAPI.patchTask(id, decision.patch);
-      else if (decision.action === 'submit-review') await global.SoduWorkAPI.submitTaskReview(id);
+      else if (decision.action === 'submit-review') await global.SoduWorkAPI.submitTaskReview(id, '', task.requirementVersion, current);
       else await global.SoduWorkAPI.reviewTask(id);
       if (request === epoch && key === storageKey()) await refresh();
     } catch (error) {

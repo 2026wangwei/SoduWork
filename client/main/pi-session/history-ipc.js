@@ -80,6 +80,7 @@ function install({ app, ipcMain, session, BrowserWindow, dialog, shell, cloudHis
     const sources = [...new Set([...guard.aliasIds, ...(guard.row?.historyAliasIds || []), ...(synced.aliasIds || [])])];
     const copies = await sharedHistory?.deleteCloudCaches(sources) || [];
     guard();
+    if (guard.nativeId && !guard.accountOnly && !guard.cacheOnly) require('../conversation/workspace-binding.cjs').forget(app, guard.nativeId);
     if (guard.nativeId) retireFirstSends?.(guard.captured, guard.nativeId);
     // These IDs describe this completed deletion, not permanent identity aliases.
     return guard.complete('delete', result, { ...synced, aliasIds: [...(synced.aliasIds || []), ...copies] });
@@ -117,7 +118,23 @@ function install({ app, ipcMain, session, BrowserWindow, dialog, shell, cloudHis
   function removeTitles(ids) {
     for (const id of ids) conversationTitles.remove(app, id);
   }
-  ipcMain.handle('pi-session-history-rename', async (_event, rawId, rawTitle) => {
+  function desktopLifecycle(name, handle) {
+    ipcMain.handle(name, async (event, rawId, ...options) => {
+      try {
+        const trusted = require('../access-control/preferences').isTrusted(event);
+        const access = require('../conversation/history-access');
+        const actor = trusted && access.actor(app);
+        const physical = trusted ? require('../conversation/requirement-partitions.cjs').physicalId(app, rawId, actor) : rawId;
+        const result = await handle(event, physical, ...options);
+        if (physical === rawId) return result;
+        access.assertLocalCurrent(app, actor);
+        return { ...result, ...(result?.id === physical ? { id: rawId } : {}),
+          ...(result?.sessionId === physical ? { sessionId: rawId } : {}),
+          ...(Array.isArray(result?.aliasIds) ? { aliasIds: result.aliasIds.map(id => id === physical ? rawId : id) } : {}) };
+      } catch (error) { return { ok: false, reason: String(error.message || error) }; }
+    });
+  }
+  desktopLifecycle('pi-session-history-rename', async (_event, rawId, rawTitle) => {
     try {
       if (typeof rawId !== 'string' || !rawId.trim() || rawId.length > 512) throw Error('会话标识无效');
       const guard = await authorize(rawId);
@@ -140,7 +157,7 @@ function install({ app, ipcMain, session, BrowserWindow, dialog, shell, cloudHis
       return { ok: false, reason: '改名未保存：' + String(error.message || error) };
     }
   });
-  ipcMain.handle('pi-session-history-delete', async (event, rawId, rawOptions) => {
+  desktopLifecycle('pi-session-history-delete', async (event, rawId, rawOptions) => {
     const requestedId = String(rawId || '').trim();
     if (!requestedId) return { ok: false, reason: '没有指定要删除的会话' };
     let staged, target;
@@ -272,7 +289,7 @@ function install({ app, ipcMain, session, BrowserWindow, dialog, shell, cloudHis
       catch (_) { return failed; }
     }
   });
-  ipcMain.handle('pi-session-history-archive', async (_event, rawId) => {
+  desktopLifecycle('pi-session-history-archive', async (_event, rawId) => {
     const id = String(rawId || '').trim();
     if (!id) return { ok: false, reason: '没有指定要归档的会话' };
     try {
@@ -295,7 +312,7 @@ function install({ app, ipcMain, session, BrowserWindow, dialog, shell, cloudHis
       return { ok: false, reason: '归档没有完成：' + String(error && error.message || error) };
     }
   });
-  ipcMain.handle('pi-session-history-restore', async (_event, rawId) => {
+  desktopLifecycle('pi-session-history-restore', async (_event, rawId) => {
     const id = String(rawId || '').trim();
     if (!id) return { ok: false, reason: '没有指定要恢复的会话' };
     try {
@@ -318,17 +335,18 @@ function install({ app, ipcMain, session, BrowserWindow, dialog, shell, cloudHis
       const { isTrusted } = require('../access-control/preferences'), desktop = isTrusted(event);
       const captured = historyAccess.actor(app);
       const result = await session.archivedHistory(app);
-      historyAccess.assertCurrent(app, captured);
+      if (desktop && !captured.readScope) historyAccess.assertLocalCurrent(app, captured);
+      else historyAccess.assertCurrent(app, captured);
       const identity = require('../conversation/requirement-context').cachedIdentity(app);
       if (desktop && !isTrusted(event)) throw Error('页面已变化，请重新读取会话');
       const rows = require('../conversation/work-conversation-cards').visibleHistory(app, result.chats || [], identity, desktop);
-      return { ...result, chats: rows.map(row => conversationTitles.decorate(app,
-        require('../conversation/requirement-context').decorate(app, row, identity))) };
+      const chats = rows.map(row => conversationTitles.decorate(app, require('../conversation/requirement-context').decorate(app, row, identity)));
+      return { ...result, chats: desktop ? require('../conversation/requirement-partitions.cjs').visibleRows(app, chats, captured) : chats };
     } catch (error) {
       return { ok: false, reason: '读取归档历史失败：' + String(error && error.message || error), chats: [] };
     }
   });
-  ipcMain.handle('pi-session-history-permanent-delete', async (_event, rawId) => {
+  desktopLifecycle('pi-session-history-permanent-delete', async (_event, rawId) => {
     const id = String(rawId || '').trim();
     if (!id) return { ok: false, reason: '没有指定要彻底删除的会话' };
     let staged, target;

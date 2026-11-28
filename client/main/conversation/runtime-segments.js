@@ -10,6 +10,7 @@ const { replaceFile } = require('../verified-file-replace.cjs');
 const { scope, scopeMatches } = require('../platform-connections/runtime.cjs');
 const harnesses = require('./used-harnesses');
 const metadataSnapshot = require('./metadata-snapshot.cjs');
+const archivedPrefix = require('./runtime-prefix.cjs');
 const root = app => path.join(app.getPath('userData'), 'conversation-runtime-segments');
 const location = (app, id) => path.join(root(app), crypto.createHash('sha256').update(String(id)).digest('hex') + '.json');
 const cache = new Map();
@@ -17,23 +18,29 @@ const cacheStamps = new Map();
 const writes = new Map();
 const MAX_SEGMENTS = 1000;
 
-function read(app, id) {
+function read(app, id, metadataOnly = false) {
   if (!app?.getPath || !id) return null;
-  return readFile(app, location(app, id), id);
+  return readFile(app, location(app, id), id, metadataOnly);
 }
-function readFile(app, file, id) {
-  const record = snapshot(app, file).record;
+function readFile(app, file, id, metadataOnly) {
+  const record = snapshot(app, file, metadataOnly).record;
   if (record && id && record.id !== id) throw Error('无法读取会话的 Agent 切换记录，请检查本地存储');
   return record;
 }
-function snapshot(app, file) {
+function snapshot(app, file, metadataOnly = false) {
+  let exists = false;
   try {
     if (path.dirname(path.resolve(file)) !== path.resolve(root(app)) || !/^[a-f0-9]{64}\.json$/.test(path.basename(file)))
       throw Error('Invalid runtime manifest path');
     // Prefix history can be large. A warm authority check hashes it in bounded
     // chunks and reuses the parsed manifest only when its bytes still match.
     const { revision, stat } = metadataSnapshot.digest(root(app), file);
-    if (cache.has(file) && cacheStamps.get(file) === revision) return { revision, record: cache.get(file) };
+    exists = true;
+    if (cache.has(file) && cacheStamps.get(file) === revision) {
+      const record = cache.get(file);
+      if (!metadataOnly) archivedPrefix.check(file, record.prefix);
+      return { revision, record };
+    }
     const observedSize = Number(stat.size);
     if (!Number.isSafeInteger(observedSize)) throw Error('Invalid runtime manifest size');
     const value = metadataSnapshot.read(root(app), file,
@@ -41,24 +48,37 @@ function snapshot(app, file) {
     if (value.revision !== revision) throw Error('Runtime manifest changed');
     const bytes = value.bytes;
     const row = JSON.parse(bytes.toString('utf8'));
-    if (row.version !== 1 || typeof row.id !== 'string' || !row.id ||
+    if (![1, 2].includes(row.version) || typeof row.id !== 'string' || !row.id ||
         location(app, row.id) !== file || !row.active?.adapterId || !row.active?.sessionId ||
         !Array.isArray(row.segments) || row.segments.length > MAX_SEGMENTS) throw Error('invalid');
+    const parts = row.version === 2 && row.prefixParts;
+    if (row.version === 2) {
+      if (Object.hasOwn(row, 'prefix')) throw Error('Invalid prefix manifest');
+      archivedPrefix.validate(parts);
+      delete row.prefixParts;
+      row.version = 1;
+      // Ownership and native aliases are fully attested by this manifest.
+      // Catalog queries do not read or parse immutable message bodies.
+      if (metadataOnly) return { revision, record: row };
+      row.prefix = archivedPrefix.read(file, parts);
+    }
     if (row.prefix) row.prefix = require('./native-agent-source.cjs').restoreRunnerSources(row.prefix,
       [{ id: row.id, adapterId: row.originAdapter }, ...row.segments]);
+    if (parts) archivedPrefix.remember(row.prefix, file, row.owner, parts);
     cache.set(file, row); cacheStamps.set(file, revision); return { revision, record: row };
   } catch (error) {
     cache.delete(file); cacheStamps.delete(file);
-    if (error.code === 'ENOENT') return { revision: 'missing', record: null };
+    if (!exists && error.code === 'ENOENT') return { revision: 'missing', record: null };
     throw Error('无法读取会话的 Agent 切换记录，请检查本地存储');
   }
 }
-async function write(app, row) {
+async function write(app, row, previousPrefix) {
   if (row.segments?.length > MAX_SEGMENTS) throw Error('会话执行段已达到上限，已保留原有历史');
   const file = location(app, row.id), temporary = file + '.' + crypto.randomUUID() + '.tmp';
   await fsp.mkdir(root(app), { recursive: true });
   try {
-    await fsp.writeFile(temporary, JSON.stringify(row), { mode: 0o600, flag: 'wx' });
+    const stored = await archivedPrefix.encode(file, row, previousPrefix);
+    await fsp.writeFile(temporary, JSON.stringify(stored), { mode: 0o600, flag: 'wx', flush: true });
     // Windows indexers can hold the destination briefly. Retry the same atomic
     // operation; never bypass access errors by unlinking or copying over it.
     for (let attempt = 0; ; attempt++) {
@@ -68,16 +88,19 @@ async function write(app, row) {
         await new Promise(resolve => setTimeout(resolve, 25 * 2 ** attempt));
       }
     }
+    if (stored.version === 2) archivedPrefix.remember(row.prefix, file, row.owner, stored.prefixParts);
     // A successful write is not a verified read snapshot. Revalidate its bytes
     // before caching so timestamp collisions cannot reuse an older authority.
     cache.delete(file); cacheStamps.delete(file);
   } finally { await fsp.unlink(temporary).catch(() => {}); }
 }
-function save(app, row) {
-  const file = location(app, row.id);
-  const job = (writes.get(file) || Promise.resolve()).catch(() => {}).then(() => write(app, row))
+function enqueue(file, action) {
+  const job = (writes.get(file) || Promise.resolve()).catch(() => {}).then(action)
     .finally(() => { if (writes.get(file) === job) writes.delete(file); });
   writes.set(file, job); return job;
+}
+function save(app, row, previousPrefix) {
+  return enqueue(location(app, row.id), () => write(app, row, previousPrefix));
 }
 async function flush(app, id) { await writes.get(location(app, id)); }
 function assertOwner(app, row, identity) {
@@ -98,15 +121,15 @@ function assertOwner(app, row, identity) {
   if (row.owner !== owner && !scopeMatches(row.owner, identity, auth.profiles(app)))
     throw Error('这条会话属于另一个账号或服务，请切回原账号');
 }
-function list(app) {
+function list(app, metadataOnly = false) {
   if (!app?.getPath) return [];
   try {
     return fs.readdirSync(root(app)).filter(n => /^[a-f0-9]{64}\.json$/.test(n))
-      .map(n => readFile(app, path.join(root(app), n))).filter(Boolean);
+      .map(n => snapshot(app, path.join(root(app), n), metadataOnly).record).filter(Boolean);
   } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
 }
 function identities(app) {
-  return list(app).map(record => ({ version: record.version, id: record.id, owner: record.owner,
+  return list(app, true).map(record => ({ version: record.version, id: record.id, owner: record.owner,
     segments: record.segments.map(part => ({ sessionId: part.sessionId })), active: { sessionId: record.active.sessionId } }));
 }
 function title(record) {
@@ -140,11 +163,13 @@ function mergeHistory(app, rows) {
   }
   return rows;
 }
-async function remove(app, id) {
-  await flush(app, id);
-  await fsp.unlink(location(app, id)).catch(e => { if (e.code !== 'ENOENT') throw e; });
-  cache.delete(location(app, id));
-  cacheStamps.delete(location(app, id));
+function remove(app, id) {
+  const file = location(app, id);
+  return enqueue(file, async () => {
+    await fsp.unlink(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    await archivedPrefix.remove(file);
+    cache.delete(file); cacheStamps.delete(file);
+  });
 }
 function brief(snapshot) {
   const lines = (snapshot.messages || []).filter(m => ['user', 'assistant'].includes(m.role)).map(m => {

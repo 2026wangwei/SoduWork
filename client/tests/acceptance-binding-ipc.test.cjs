@@ -43,7 +43,7 @@ function fixture(t) {
   const main = vm.createContext({ require: name => { assert.ok(modules[name], name); return modules[name]; },
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) }, app, path,
     session: { get: ref => ref === handle.ref ? handle : null },
-    sendIdentityOf: async () => identity, identityOf: async () => identity,
+    sendIdentityOf: async () => identity, identityOf: async () => identity, prepareRequirementPartition: async () => {},
     memories: { assertOwner() {} }, updateWorkloads: { guard: () => ({ ok: true }) },
     _cloudHandoff: { guard: () => false }, workDir: () => root, startReceipts: {},
     firstTurnTitle: { prepare: () => null, accepted() {} },

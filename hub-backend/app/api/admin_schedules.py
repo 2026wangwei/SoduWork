@@ -167,7 +167,8 @@ async def delete_ai_schedule(sid: str, user: User = Depends(require_perm("task.d
 
     from ..models import AiSchedule
     s = await _scoped_ai_schedule(session, sid, user)
-    await session.delete(s)
+    from ..services.schedule_content import delete_plan
+    await delete_plan(session, s)
     await session.commit()
     await audit.log(session, user, "schedule.delete", "schedule", sid, s.title, {})
     return {"ok": True}

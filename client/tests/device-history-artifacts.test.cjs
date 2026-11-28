@@ -380,6 +380,55 @@ test('legacy receipts restore only the current verified skill revision as an ins
   assert.ok(!(await view.snapshotAsync()).items.some(item => item.relative === 'v2/demo.skill'));
 });
 
+test('an opened skill card authorizes its displayed package after another message, and rejects a replaced package', async t => {
+  let history;
+  const f = fixture(t, () => history?.close()), app = { getPath: () => f.workRoot };
+  const actor = require('./helpers/platform-session-fixture.cjs').identity();
+  const pathName = path.join(f.workRoot, 'pi-agent', 'sessions', 'skill.jsonl');
+  fs.mkdirSync(path.dirname(pathName), { recursive: true });
+  fs.writeFileSync(pathName, [
+    { type: 'session', id: 'skill', cwd: f.cwd },
+    { type: 'message', message: { role: 'user', content: 'Create a skill' } },
+    { type: 'message', message: { role: 'assistant', content: 'Created demo.skill' } },
+  ].map(row => JSON.stringify(row)).join('\n'));
+  const row = { id: 'skill', adapterId: 'pi', cwd: f.cwd, path: pathName, count: 2,
+    creator: { account: 'one', hub: actor.hub } };
+  const store = require('../main/conversation/replica-store.cjs').create(path.join(f.workRoot, 'history.sqlite'));
+  history = require('../main/conversation/shared-history.cjs').create({ app, store, identityOf: () => actor,
+    workRoot: () => f.workRoot, session: { findBySessionId: () => null,
+      historyEntry: async () => ({ ok: true, entry: row }), archivedConversation: async () => null } });
+  const bytes = require('../main/conversation/zip-archive').createEntriesSync([{ name: 'SKILL.md',
+    bytes: Buffer.from('---\nname: history-example\ndescription: Local test skill\n---\n# Example\n') }]);
+  f.write('demo.skill', bytes);
+  await history.register([row]);
+  await history.backfill(row.id, { journal: { cwd: f.cwd, turnId: 'one', files: [{ path: 'demo.skill', action: 'created',
+    after: { path: 'demo.skill', exists: true, size: bytes.length, hash: crypto.createHash('sha256').update(bytes).digest('hex') } }] } });
+  const view = await history.open(row.id, { historyPreview: true });
+  const card = (await runtime.snapshotAsync(view)).items.find(item => item.pluginDraft);
+  assert.ok(card, 'A verified skill has an install action');
+  const { digest, savedAt, ...original } = await store.deviceHistory(row.id);
+  const index = await store.get(row.id);
+  const updated = { ...original, snapshot: { ...original.snapshot, messages: [...original.snapshot.messages,
+    { role: 'user', text: 'A separate question' }] } };
+  assert.equal((await store.saveDeviceHistory(row.id, updated, { expectedRevision: index.replicaRevision, expectedHistoryDigest: digest })).ok, true);
+  const drafts = require('../main/pi-session/plugin-draft');
+  assert.equal((await drafts.readSessionAsync(view, card.artifactId, app, () => actor, 'old-rendered-card')).ok, false);
+  const installed = await drafts.readSessionAsync(view, card.artifactId, app, () => actor, card.pluginRevision);
+  assert.equal(installed.ok, true, installed.reason);
+  assert.equal(installed.kind, 'skill');
+  const replacement = require('../main/conversation/zip-archive').createEntriesSync([{ name: 'SKILL.md',
+    bytes: Buffer.from('---\nname: history-example\ndescription: Changed example\n---\n# Replacement\n') }]);
+  f.write('demo.skill', replacement);
+  await history.backfill(row.id, { journal: { cwd: f.cwd, turnId: 'two', files: [{ path: 'demo.skill', action: 'modified',
+    after: { path: 'demo.skill', exists: true, size: replacement.length,
+      hash: crypto.createHash('sha256').update(replacement).digest('hex') } }] } });
+  assert.equal((await drafts.readSessionAsync(view, card.artifactId, app, () => actor)).ok, false);
+  await store.saveDeviceHistory(row.id, { ...updated, localArtifactHistory: { ...updated.localArtifactHistory, items: [] } },
+    { expectedRevision: index.replicaRevision });
+  const removed = await drafts.readSessionAsync(view, card.artifactId, app, () => actor);
+  assert.equal(removed.ok, false);
+  await view.close();
+});
 test('SQLite history opened by a second local account keeps verified outputs after native cleanup', async t => {
   let history;
   const f = fixture(t, () => history?.close()), app = { getPath: () => f.workRoot }, { identity } = require('./helpers/platform-session-fixture.cjs');
@@ -461,6 +510,11 @@ test('SQLite history opened by a second local account keeps verified outputs aft
   const next = await history.open(row.id, { historyPreview: true });
   assert.equal((await runtime.snapshotAsync(next)).items.length, 1);
   const saved = await store.deviceHistory(row.id), latest = await store.get(row.id);
+  const { digest: unchangedDigest, savedAt: checkpoint, ...unchangedArtifacts } = saved;
+  assert.equal((await store.saveDeviceHistory(row.id, { ...unchangedArtifacts,
+    snapshot: { ...saved.snapshot, messages: [...saved.snapshot.messages, { role: 'user', text: 'Unrelated follow-up' }] } },
+    { expectedRevision: latest.replicaRevision, expectedHistoryDigest: unchangedDigest })).ok, true);
+  assert.equal((await runtime.action(next, next.ref, id, 'read', {})).text, 'result');
   await store.saveDeviceHistory(row.id, { snapshot: saved.snapshot, coverage: saved.coverage, historyProtection: 'account' },
     { expectedRevision: latest.replicaRevision });
   await assert.rejects(runtime.snapshotAsync(next), /版本|归属/);

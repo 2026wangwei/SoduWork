@@ -91,7 +91,13 @@ function assertOwner(app, handle, identity) {
       throw Error('这条需求会话属于另一个账号或服务，请切回原账号');
     try { rewriteOwner(app, handle.sessionId, record, owner); } catch (_) { /* Retry convergence later if rewriting fails; do not block opening. */ }
   }
-  if (record.cwd !== canonical(handle.cwd) || ![String(handle.adapterId || 'pi'), ...(handle.runtimeAdapters || [])].includes(record.adapterId))
+  const cwd = canonical(handle.cwd);
+  if (record.cwd !== cwd && require('./workspace-binding.cjs').matches(handle.workspaceBinding, record.cwd)) {
+    require('./workspace-binding.cjs').check(handle.workspaceBinding, cwd);
+    record.cwd = cwd;
+    rewriteOwner(app, handle.sessionId, record, owner);
+  }
+  if (record.cwd !== cwd || ![String(handle.adapterId || 'pi'), ...(handle.runtimeAdapters || [])].includes(record.adapterId))
     throw Error('这条会话的工作目录或 Agent 已变化，请重新打开原会话');
   handle.requirementContext = { projectId: record.projectId, repoId: record.repoId };
   return { ...record, owner };
@@ -132,7 +138,15 @@ async function repository(task, spec, runtime, request) {
   const relative = path.relative(root, target);
   if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
     throw Error('工程本地目录超出工作目录，暂不能沿用当前会话');
-  const resolved = canonical(target), actualRelative = path.relative(root, resolved);
+  const binding = runtime.handle.workspaceBinding;
+  let resolved;
+  const saved = binding && read(runtime.app, runtime.handle.sessionId);
+  if (saved && saved.projectId === wanted.projectId && saved.repoId === wanted.repoId &&
+      require('./workspace-binding.cjs').matches(binding, target)) {
+    require('./workspace-binding.cjs').check(binding, runtime.handle.cwd);
+    resolved = canonical(binding.cwd);
+  } else resolved = canonical(target);
+  const actualRelative = path.relative(root, resolved);
   if (actualRelative === '..' || actualRelative.startsWith('..' + path.sep) || path.isAbsolute(actualRelative))
     throw Error('工程本地目录指向工作目录之外，暂不能沿用当前会话');
   if (resolved !== canonical(runtime.handle.cwd))
@@ -189,7 +203,7 @@ async function validate({ app, handle, identity, workRoot, identityOf }, task, r
   const owner = identityMatches(handle, identity);
   accessible(task, identity, true);
   nativeOnly(task, requested, spec, handle);
-  const wanted = await repository(task, spec, { handle, workRoot }, request);
+  const wanted = await repository(task, spec, { app, handle, workRoot }, request);
   const current = assertOwner(app, handle, identity);
   if (current) same(current, wanted);
   else {

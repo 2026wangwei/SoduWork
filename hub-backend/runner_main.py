@@ -816,7 +816,7 @@ class Runner:
             return {"ok": True}
         allowed = {
             "job.dispatch", "job.has", "job.status", "job.info", "job.session",
-            "job.open_dir", "job.stop", "job.comment", "job.authorize", "job.permission", "job.access",
+            "job.open_dir", "job.stop", "job.comment", "job.authorize", "job.permission", "job.grants", "job.access",
         }
         if op not in allowed:
             return {"ok": False, "error": "\u672c\u673a\u63a7\u5236\u901a\u9053\u4e0d\u5141\u8bb8\u8fd9\u4e2a\u64cd\u4f5c"}
@@ -1850,6 +1850,12 @@ class Runner:
                 str(m.get("ref") or ""), m.get("accessPolicy"), m.get("expectedRevision"))
             return {"ok": bool(result.get("ok")), "data": result,
                     "error": result.get("error", ""), "code": result.get("code", "")}
+        if op == "job.grants":
+            if m.get("_localParent") is not True:
+                return {"ok": False, "error": "Only the local desktop can manage conversation permissions"}
+            from app.services import access_broker
+            result = access_broker.manage_grants(str(m.get("ref") or ""), m.get("policyRevision"), m.get("key"))
+            return {"ok": result["ok"], "data": result, "error": result.get("error", "")}
         if op == "job.permission":
             from app.services import access_broker
             result = access_broker.respond(

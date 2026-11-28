@@ -166,6 +166,7 @@
     "正在读取默认授权模式…": "Loading default access mode…",
     "仅保存在此设备，用于支持统一授权的新建对话；已有会话、任务和自动化保持原有权限。": "Saved on this device for new chats with supported agents. Existing chats, issues and automations keep their own permissions.",
     "新建对话将默认完全访问，请仅执行可信任的任务。": "New chats will use full access by default. Only run tasks you trust.",
+    "旧版完全访问的授权范围不明确。新对话暂用标准权限，请在此确认新的默认模式。": "The scope of the old full-access grant is unknown. New chats use standard access until you confirm a new device default here.",
     "新建对话会使用此模式，开始前仍可单独调整。": "New chats use this mode. You can adjust it before starting each chat.",
     "无法读取默认授权模式，请重试": "Could not load the default access mode. Try again.",
     "默认授权模式未保存，请重试": "Default access mode was not saved. Try again.",

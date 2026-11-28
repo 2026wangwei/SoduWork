@@ -138,7 +138,7 @@ async function fixture(t, status = 'idle') {
 test('control: completed native history survives signout and same-account cold reload without process loss', async t => {
   const f = await fixture(t); await f.capture();
   assert.deepEqual(await f.states(), [['first', 'completed'], ['second', 'completed']]);
-  f.signOut(); assert.deepEqual(await f.states(), []);
+  f.signOut(); assert.deepEqual(await f.states(), [['first', 'completed'], ['second', 'completed']]);
   f.signIn(); await f.reload();
   assert.deepEqual(await f.states(), [['first', 'completed'], ['second', 'completed']]);
 });

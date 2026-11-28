@@ -98,7 +98,7 @@ function create({ app, safeStorage, deviceAuth, fetchImpl = global.fetch, onChan
     const old = rows.find(row => row.deviceId === peer.deviceId);
     if (old && old.keyFingerprint !== peer.keyFingerprint) throw Error('设备公钥已变化，未替换原配对');
     doc.peers[key] = [...rows.filter(row => row.deviceId !== peer.deviceId), {
-      deviceId: peer.deviceId, keyFingerprint: peer.keyFingerprint, role: peer.role }];
+      deviceId: peer.deviceId, keyFingerprint: peer.keyFingerprint, role: peer.role, readOnlyPair: peer.readOnlyPair === true }];
     write(doc);
   }
   const unsubscribe = deviceAuth.onSessionIssued(issued);

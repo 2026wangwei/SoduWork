@@ -23,7 +23,7 @@ async function ownerStamp(app) {
         hash.update(name + '/' + file + ':' + snapshot.revision + '\n');
         entries.push({ name, file, value: snapshot.summary });
       } else if (name === 'conversation-runtime-segments') {
-        const snapshot = require('./runtime-segments').snapshot(app, full);
+        const snapshot = require('./runtime-segments').snapshot(app, full, true);
         hash.update(name + '/' + file + ':' + snapshot.revision + '\n');
         const { version, id, owner, hub, segments, active } = snapshot.record;
         entries.push({ name, file, value: { version, id, owner, hub,

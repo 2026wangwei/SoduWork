@@ -17,15 +17,16 @@
     });
     const note = document.getElementById('defaultAccessStatus');
     if (note) {
-      note.textContent = t(message || (saving ? '正在保存…' : state.mode === 'full'
-        ? '新建对话将默认完全访问，请仅执行可信任的任务。' : '新建对话会使用此模式，开始前仍可单独调整。'));
+      note.textContent = t(message || (saving ? '正在保存…' : state.needsDefaultConfirmation
+        ? '旧版完全访问的授权范围不明确。新对话暂用标准权限，请在此确认新的默认模式。' : state.mode === 'full'
+        ? '新建对话将默认完全访问，请仅执行可信任的任务。' : '此设备的新对话使用此模式。已开始的对话保留各自的权限。'));
       note.classList.toggle('is-error', error);
       note.classList.toggle('is-full', state.mode === 'full' && !error);
     }
   }
   function accept(value) {
     if (!['standard', 'readonly', 'full'].includes(value?.mode) || !Number.isSafeInteger(value.revision)) return;
-    state = { mode: value.mode, revision: value.revision }; loaded = true;
+    state = { mode: value.mode, revision: value.revision, needsDefaultConfirmation: value.needsDefaultConfirmation === true }; loaded = true;
     paint(); listeners.forEach(listener => listener({ ...state }));
   }
   async function refresh() {
@@ -39,7 +40,7 @@
     return pending;
   }
   async function choose(mode, button) {
-    if (saving || !loaded || state.mode === mode) return;
+    if (saving || !loaded || (state.mode === mode && !state.needsDefaultConfirmation)) return;
     saving = true; ++serial; paint();
     try {
       const rect = button.getBoundingClientRect();
@@ -54,14 +55,6 @@
       saving = false; paint();
     } catch (error) { saving = false; paint(error.message, true); }
   }
-  async function remember(mode) {
-    if (!['standard', 'readonly', 'full'].includes(mode)) return { ok: false };
-    try {
-      const reply = await api()?.remember?.(mode);
-      if (reply?.ok) accept(reply);
-      return reply || { ok: false };
-    } catch (error) { return { ok: false, reason: error.message }; }
-  }
   const host = document.getElementById('defaultAccessModes');
   host?.addEventListener('click', event => {
     const button = event.target.closest('[data-default-access]');
@@ -72,7 +65,6 @@
   global.AccessPreferences = Object.freeze({ refresh,
     ready: () => loaded ? Promise.resolve({ ...state }) : refresh(),
     snapshot: () => ({ ...state }),
-    remember,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
   });
   void refresh();

@@ -51,7 +51,7 @@ function descriptor(raw, history = raw.historyRow?.()) {
     path: raw.resumeLocation?.() || (raw.adapterId !== 'pi' ? raw.sessionId : '') };
 }
 function resumeOptions(options) {
-  const row = segments.read(options.app, options.runtimeConversationId);
+  let row = segments.read(options.app, options.runtimeConversationId);
   if (!row) return { options, row: null };
   if (options.deviceContinuationGrant) {
     const granted = require('../conversation/device-local-continuation.cjs').assert(
@@ -62,6 +62,12 @@ function resumeOptions(options) {
     segments.assertOwner(options.app, row, options.identity);
     if (row.deviceShared && row.executionOwner !== segments.scope(options.identity))
       throw Error('执行账号已变化，请在本机桌面重新打开会话');
+  }
+  if (options.workspaceBinding) {
+    const workspaces = require('../conversation/workspace-binding.cjs');
+    workspaces.check(options.workspaceBinding);
+    row = { ...row, cwd: options.workspaceBinding.cwd,
+      accessPolicy: workspaces.rebasePolicy(row.accessPolicy, options.workspaceBinding) };
   }
   const runner = row.active.adapterId !== 'pi';
   const canResume = runner ? row.active.path : row.active.path && fs.existsSync(row.active.path);
@@ -213,6 +219,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
         modelName = carried || implicitDeviceModel(identity, agentId);
       }
       const nextOptions = { ...options, ref: 'chat-' + crypto.randomUUID(), cwd: raw.cwd, adapterId: agentId,
+        accessConversationId: publicId,
         sessionTitle: segments.title(record) || raw.historyRow?.()?.title || '',
         modelName, reasoningEffort: '', resumePath: '', resumeCwd: '', runtimeConversationId: '',
         nativeDispatchId: '', nativeSessionStarted: undefined, verifyLegacySegment: false,
@@ -240,14 +247,17 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
       await selection.validate?.();
       switchIdentity(selection);
       if (closed || busy(raw)) throw Error(closed ? '会话已关闭，本次切换已取消' : BUSY);
-      const historical = clone({ messages: before.messages || [], tools: before.tools || [],
-        usageReceipts: before.usageReceipts || [], turnMetrics: before.turnMetrics || [] });
-      // Native tools may reuse small IDs. Namespace only the newly-finished
-      // segment, keeping previously displayed IDs stable across later switches.
-      const ids = new Map(historical.tools.slice(prefix.tools.length).map(t => [t.id, old.sessionId + ':' + t.id]));
-      for (const tool of historical.tools.slice(prefix.tools.length)) tool.id = ids.get(tool.id);
-      for (const message of historical.messages.slice(prefix.messages.length)) for (const block of message.blocks || [])
+      // The sealed prefix is immutable. Copy only this runtime's new messages
+      // before namespacing native IDs, keeping old references stable.
+      const messages = clone((before.messages || []).slice(prefix.messages.length));
+      const tools = clone((before.tools || []).slice(prefix.tools.length));
+      const ids = new Map(tools.map(tool => [tool.id, old.sessionId + ':' + tool.id]));
+      for (const tool of tools) tool.id = ids.get(tool.id);
+      for (const message of messages) for (const block of message.blocks || [])
         if (block.toolCall?.id && ids.has(block.toolCall.id)) block.toolCall.id = ids.get(block.toolCall.id);
+      const historical = { messages: [...prefix.messages, ...messages], tools: [...prefix.tools, ...tools],
+        usageReceipts: [...(prefix.usageReceipts || []), ...clone((before.usageReceipts || []).slice(prefix.usageReceipts?.length || 0))],
+        turnMetrics: [...(prefix.turnMetrics || []), ...clone((before.turnMetrics || []).slice(prefix.turnMetrics?.length || 0))] };
       const nextRecord = { version: 1, id: publicId, owner: record?.deviceShared ? record.owner : owner,
         ...(record?.deviceShared ? { deviceShared: true, executionOwner: owner } : {}),
         ...(record?.deviceHistoryComplete ? { deviceHistoryComplete: true, usedHarnesses: record.usedHarnesses, deviceTransferId: record.deviceTransferId || '',
@@ -262,7 +272,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
           ...(agentId === 'codex' ? { reasoningEffort: next.snapshot()?.thinking?.level || '' } : {}),
           started: false, usedHarnesses: [] } };
       if (closed) throw Error('会话已关闭，本次切换已取消');
-      await segments.save(options.app, nextRecord);
+      await segments.save(options.app, nextRecord, prefix);
       if (closed) {
         if (record) await segments.save(options.app, record);
         else await segments.remove(options.app, publicId);
@@ -397,7 +407,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
           continuation.assert(options.deviceContinuationGrant, options.app, options.identity, publicId);
           continuation.assertSelections(key === 'bindTask' ? { taskId: args[0] } : args[2]);
         }
-        if ((closed || switching) && ['send', 'submit', 'selectModel', 'setThinkingLevel', 'setAccessPolicy', 'bindTask'].includes(key)) {
+        if ((closed || switching) && ['send', 'submit', 'selectModel', 'setThinkingLevel', 'setAccessPolicy', 'manageGrants', 'bindTask'].includes(key)) {
           const result = { ok: false, reason: closed ? '会话已关闭，请重新打开' : '正在切换 Agent，请稍候再发送' };
           return key === 'submit' ? { accepted: false, result } : result;
         }

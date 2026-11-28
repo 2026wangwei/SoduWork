@@ -274,7 +274,7 @@ test('ordinary local lifecycle cannot publish completion after signout', async t
   assert.equal(deliveries.length, 0);
   const retained = await f.store.get(f.row.id);
   assert.equal(retained.archived, true, 'an accepted local mutation is retained without publishing to a new actor');
-  assert.equal(await f.history.resolve(f.row.id), null);
+  assert.equal((await f.history.resolve(f.row.id)).archived, true);
   const access = require('../main/conversation/history-access');
   assert.throws(() => access.assertOwner(f.app, f.row.id, access.actor(f.app, null), retained), /登录/);
 });
@@ -460,8 +460,10 @@ test('verified same-account native history remains readable and manageable offli
   assert.equal((await f.history.lifecycle(f.row.id, 'archive')).conversation.archived, true);
   assert.equal((await f.history.lifecycle(f.row.id, 'restore')).conversation.archived, false);
   f.identity = { ...f.identityOf(), hub: 'https://another.invalid' };
-  assert.equal(await f.history.open(f.row.id), null);
-  assert.equal(await f.history.lifecycle(f.row.id, 'delete'), null);
+  const switched = await f.history.open(f.row.id);
+  assert.equal(switched.snapshot().messages[0].text, 'saved by Alice');
+  await switched.close();
+  await assert.rejects(f.history.lifecycle(f.row.id, 'delete'), /账号或服务/);
   assert.equal((await f.store.get(f.row.id)).deleted, false);
 });
 

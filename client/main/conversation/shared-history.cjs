@@ -22,13 +22,17 @@ function cloudCacheSourceId(row, identity) {
 
 function create({ app, session, workRoot, identityOf = () => require('./requirement-context').cachedIdentity(app), store = require('./replica-store.cjs').createWorker(
   path.join(app.getPath('userData'), 'conversation-replicas', 'history.sqlite')) }) {
+  const useTailIndex = process.env.SODUWORK_DISABLE_HISTORY_TAIL_INDEX !== '1';
   const observed = new Map();
+  const receipts = new (require('node:events').EventEmitter)();
+  receipts.setMaxListeners(0);
   const artifactArchive = require('./device-artifact-archive.cjs');
   void artifactArchive.reclaim(app.getPath('userData')).catch(() => {});
   let closed = false, closing;
   const scoped = require('./history-scope.cjs').create({ app, store, identityOf });
   const ordinaryDeviceChat = row => !row.cached && !row.historyProtection && access.usesDeviceChatContext(app, { chatId: row.id }, row);
   const deviceHistory = require('./device-history.cjs').create({ app, session, store, resolve, identityOf, register, workRoot,
+    onToolsSettled: id => receipts.emit(id),
     allowsArtifacts: ordinaryDeviceChat, usesDeviceDialogue: ordinaryDeviceChat,
     authorize: row => access.assertOwner(app, row.id, scoped.actor(), row),
     authorizeContinuation: row => {
@@ -359,7 +363,20 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
   function artifactGuards(row, content, captured, current) {
     if (!row || row.deleted || row.cached || !content?.localArtifactHistory || content.historyProtection) return null;
     const received = require('./device-history.cjs').locallyReceivedArtifacts(row, content);
-    const { imported, digest } = content;
+    const { imported } = content;
+    let verified = { digest: content.digest, localArtifactHistory: content.localArtifactHistory };
+    const sameReceipts = (previous = [], latest = [], name) => {
+      const byName = new Map(latest.map(item => [name(item), JSON.stringify(item)]));
+      return previous.every(item => byName.get(name(item)) === JSON.stringify(item));
+    };
+    const retainsArtifacts = latest => {
+      const old = content.localArtifactHistory, next = latest?.localArtifactHistory;
+      return next && !latest.historyProtection && latest.imported?.transferId === imported?.transferId &&
+        old.root === next.root && old.archive?.generation === next.archive?.generation &&
+        sameReceipts(old.items, next.items, item => item.metadata.relative) &&
+        sameReceipts(old.resources, next.resources, item => item.metadata.relative) &&
+        sameReceipts(old.archive?.files, next.archive?.files, item => item.relative);
+    };
     function readable(candidate) {
       if (!received) return !imported && ordinaryDeviceChat(candidate);
       if (candidate.deviceTransferId !== imported.transferId) return false;
@@ -372,11 +389,19 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       access.assertDeviceReadable(app, row.id, currentActor(captured), row);
       if (!readable(row)) throw Error('会话归属已变化，请重新打开成果');
     };
-    const authorize = async () => {
+    const currentArtifacts = async () => {
       const latest = await resolve(row.id, captured);
-      if (!latest || latest.deleted || latest.cwd !== row.cwd || !readable(latest) ||
-          await store.deviceHistoryVersion(row.id) !== digest)
-        throw Error('会话归属或历史版本已变化，请重新打开成果');
+      if (!latest || latest.deleted || latest.cwd !== row.cwd || !readable(latest))
+        throw Error('会话归属已变化，请重新打开成果');
+      const version = await store.deviceHistoryVersion(row.id);
+      if (!version || version !== verified.digest) {
+        const saved = await store.deviceHistory(row.id);
+        if (!saved?.digest || saved.digest !== version || saved.historyProtection || !saved.localArtifactHistory ||
+            saved.imported?.transferId !== imported?.transferId ||
+            saved.localArtifactHistory.root !== content.localArtifactHistory.root)
+          throw Error('会话归属或成果版本已变化，请重新打开成果');
+        verified = { digest: version, localArtifactHistory: saved.localArtifactHistory, imported: saved.imported };
+      }
       if (!received && row.adapterId === 'pi') await require('./device-history-native.cjs').probe({ app, session, row: latest,
         guard: evidence => {
           guard();
@@ -384,8 +409,14 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
         } });
       guard();
       if (!readable(latest)) throw Error('会话归属已变化，请重新打开成果');
+      return verified;
     };
-    return { guard, authorize, deliveryLink: require('./delivery-workspace.cjs').historyLinks(row, content.localArtifactHistory) };
+    const authorize = async () => {
+      const latest = await currentArtifacts();
+      if (latest.digest !== content.digest && !retainsArtifacts(latest))
+        throw Error('成果版本已变化，请重新打开成果');
+    };
+    return { guard, authorize, currentArtifacts, deliveryLink: require('./delivery-workspace.cjs').historyLinks(row, content.localArtifactHistory) };
   }
   function bindTurnArtifacts(handle, getId, captured, current) {
     const runtime = require('./artifact-runtime');
@@ -441,7 +472,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       return reader;
     });
   }
-  async function open(id, { historyPreview = false, allowContinuation = false, previewReason = '' } = {}) {
+  async function open(id, { historyPreview = false, allowContinuation = false, previewReason = '' } = {}, followReceipts = true) {
     const captured = scoped.actor(), row = await resolve(id, captured);
     if (!row || row.deleted) return null;
     let content = null, bodyMissing = false;
@@ -470,7 +501,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
         require('./tool-terminal-receipts.cjs').hasUnresolvedTools(content)
           ? (retired ? 'available' : 'unresolved-tools') : 'available' } : {}),
       ...(bodyMissing ? { historyContentState: 'missing' } : {}) };
-    const canContinue = allowContinuation && previewRow.historyContentState === 'available' &&
+    const canContinue = allowContinuation && Boolean(actor.readScope) && previewRow.historyContentState === 'available' &&
       !row.cached && !content?.historyProtection && !nativeUnavailable &&
       access.usesDeviceChatContext(app, { chatId: row.id }, row);
     const choice = historyPreview && canContinue ? await previewChoice(row, actor, shared) : null;
@@ -480,12 +511,83 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
         .nativeAccessPolicy(app, row, actor, session, choice.adapterId, row.cwd).catch(() => null);
       if (policy) choice.accessMode = policy.mode;
     }
+    // A materialized native snapshot already has final stream positions. Read a single
+    // window from it. Unmaterialized event logs still use the delta-aware replay reader.
+    const native = require('./device-history-native.cjs');
+    const reusable = body => store.deviceHistoryVersion && body?.digest && !body.historyProtection && !body.imported && !body.nativeReadError &&
+      body.coverage?.complete && body.coverage.sources?.length && body.coverage.sources.every(source => source.adapterId === 'pi' && /^[a-f0-9]{64}$/.test(source.revision)) &&
+      deviceHistory.indexVersion(body.snapshot?.messages) === body.digest;
+    let lastVerified = useTailIndex && reusable(content) && native.matchesPiWindow(app, row, content.coverage.sources) ? new WeakRef(content) : null;
+    let firstWindow = true;
+    const readWindow = useTailIndex && content?.snapshot && !content.historyProtection && !row.cached ? async function loadWindow(limit, before, retried = false) {
+      let body = openingBody || (firstWindow || Number.isSafeInteger(before) ? lastVerified?.deref() : null);
+      firstWindow = false;
+      if (body && body !== openingBody && await store.deviceHistoryVersion(row.id) !== body.digest)
+        body = null;
+      const borrowed = body && body !== openingBody;
+      if (!body) body = await deviceHistory.saved(row.id, { preferRecorded: !shared, refresh: !!shared });
+      if (!body?.snapshot || body.historyProtection) throw Error('会话归属已变化，请重新打开历史');
+      const { messages, tools } = body.snapshot;
+      const end = Math.min(before ?? messages.length, messages.length), start = Math.max(0, end - limit);
+      const indexed = deviceHistory.indexVersion(messages);
+      const anchor = start && indexed && store.deviceHistoryAnchor
+        ? await store.deviceHistoryAnchor(row.id, indexed, start - 1) : null;
+      let userIndex;
+      if (Number.isSafeInteger(anchor) && messages[anchor]?.role === 'user') userIndex = anchor;
+      else for (let i = start - 1; i >= 0; i--) {
+        if (messages[i].role === 'user') { userIndex = i; break; }
+      }
+      const groups = new Map();
+      for (const tool of tools) {
+        const pos = Number(tool.after || 0);
+        if (pos < start || pos >= end) continue;
+        if (!groups.has(pos)) groups.set(pos, []);
+        groups.get(pos).push(tool);
+      }
+      const items = await Promise.all(messages.slice(start, end).map(async (message, i) => ({ ...message,
+        position: start + i, id: message.id || row.id + ':' + (start + i), historyTools: groups.get(start + i) || [],
+        ...(message.attachments?.length ? { attachments: await deviceHistory.attachments(message) } : {}) })));
+      const latest = await resolve(row.id, captured);
+      if (!latest || latest.deleted) throw Error('会话归属已变化，请重新打开历史');
+      if (reusable(body)) {
+        // An earlier page describes the already-open snapshot. Recheck its
+        // generation and fresh native ownership after all attachment I/O.
+        // Runner journals have no equivalent lightweight ownership probe.
+        let evidence = latest;
+        const mustVerifyNative = access.assertDeviceReadable(app, row.id, currentActor(captured), latest)?.sharedOnDevice;
+        let confirmed;
+        if (Boolean(mustVerifyNative) !== Boolean(shared)) throw Error('会话归属已变化，请重新打开历史');
+        if (shared) {
+          try {
+            confirmed = await native.probe({ app, session, row: latest, expectedPiSources: body.coverage.sources,
+              guard: source => {
+                evidence = mergeNativeEvidence(evidence, source);
+                access.assertDeviceReadable(app, row.id, currentActor(captured), evidence);
+              } });
+          } catch (error) {
+            if (!borrowed || retried || error.code !== 'NATIVE_HISTORY_CHANGED') throw error;
+            // An otherwise ordinary chat may have gained new turns. Let the
+            // native reader classify its actual bytes once before retrying.
+            lastVerified = null;
+            return loadWindow(limit, before, true);
+          }
+        } else confirmed = native.matchesPiWindow(app, latest, body.coverage.sources);
+        if (!confirmed && borrowed) throw Error('会话底座已变化，请重新打开历史');
+        if (await store.deviceHistoryVersion(row.id) !== body.digest) throw Error('会话正文已变化，请重新打开历史');
+        if (borrowed && !native.matchesPiWindow(app, latest, body.coverage.sources)) throw Error('会话底座已变化，请重新打开历史');
+        access.assertLocalCurrent(app, captured, latest, identityOf());
+        access.assertDeviceReadable(app, row.id, currentActor(captured), evidence);
+        lastVerified = confirmed ? new WeakRef(body) : null;
+      }
+      return { items, start, end, total: messages.length, userIndex, turnStartedAt: require('./message-time').epoch(messages[userIndex]?.sentAt),
+        nextIsUser: messages[end]?.role === 'user' };
+    } : undefined;
     const view = await require('./local-history-view.cjs').create({ historyPreview, allowContinuation: canContinue, choice,
       pendingUserTail: canContinue && !shared ? content?.pendingUserTail : null, retiredTools: Boolean(retired),
       unconfirmedUserTail: content?.unconfirmedUserTail === true,
       previewReason: busyReason || (['TRANSCRIPT_CHECKSUM_MISMATCH', 'NATIVE_SEGMENT_UNAVAILABLE', 'RUNNER_HISTORY_BUSY'].includes(content?.nativeReadError?.code)
         ? content.nativeReadError.reason : nativeUnavailable ? '可查看已有本机记录。原始档案暂时无法核验，请恢复后再继续' : previewReason),
-      row: previewRow,
+      row: previewRow, readWindow,
       read: bodyMissing ? async () => ({ items: [], nextCursor: null }) : (id, options) => read(id, options, captured, openingBody) });
     openingBody = null;
     scoped.guard(captured);
@@ -504,6 +606,30 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
         view.close = async () => { disposed = true; return close(); };
         view.historyArtifacts = require('./device-history-artifacts.cjs').archivedView(
           app.getPath('userData'), row.id, row.cwd, content.localArtifactHistory, guards.guard, guards.authorize);
+        const publications = new Map(), history = view.historyArtifacts;
+        const list = history.snapshotAsync;
+        history.snapshotAsync = async () => {
+          const result = await list();
+          for (const item of result.items) {
+            const revision = item.pluginRevision || item.pluginManifestDigest;
+            if (item.pluginDraft && revision) publications.set(item.artifactId, { revision, relative: item.relative });
+          }
+          return result;
+        };
+        history.forInstallation = async target => {
+          const seen = publications.get(target);
+          if (!seen) return { reader: history };
+          const latest = await guards.currentArtifacts();
+          // Resolve an old card against the current archive. A new generation may
+          // contain other outputs; the caller can read only the selected revision.
+          const authorize = async () => {
+            const now = await guards.currentArtifacts();
+            if (now.localArtifactHistory !== latest.localArtifactHistory && !require('node:util').isDeepStrictEqual(
+              now.localArtifactHistory, latest.localArtifactHistory)) throw Error('成果版本已变化，请重新选择成果');
+          };
+          return { reader: require('./device-history-artifacts.cjs').archivedView(
+            app.getPath('userData'), row.id, row.cwd, latest.localArtifactHistory, guards.guard, authorize), seen };
+        };
         view.historyArtifacts.deliveryLink = guards.deliveryLink;
       }
     }
@@ -514,6 +640,54 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       scoped.guard(captured);
       return page;
     };
+    if (followReceipts && historyPreview && allowContinuation && !shared &&
+        previewRow.historyContentState === 'unresolved-tools') {
+      const close = view.close, listeners = new Set();
+      let disposed = false, replacement, timer, watcher, refreshing = false, dirty = false;
+      const stop = () => {
+        receipts.off(row.id, changed); watcher?.close(); clearTimeout(timer);
+      };
+      const refresh = async () => {
+        if (disposed || replacement || refreshing) return;
+        refreshing = true;
+        try {
+          do {
+            dirty = false;
+            scoped.guard(captured);
+            const fresh = await open(row.id, { historyPreview, allowContinuation, previewReason }, false);
+            if (!fresh) return;
+            if (disposed || !fresh.snapshot().execution.canContinueOnDevice) { await fresh.close(); continue; }
+            scoped.guard(captured);
+            replacement = fresh;
+            for (const name of ['snapshot', 'uiSnapshot', 'historyRow', 'loadHistory']) view[name] = fresh[name];
+            view.historyArtifacts = fresh.historyArtifacts;
+            stop();
+            for (const notify of listeners) notify({ kind: 'history' }, fresh.snapshot());
+          } while (dirty && !disposed && !replacement);
+        } catch (_) { /* The authoritative receipt or the original owner must be available. */ }
+        finally { refreshing = false; }
+      };
+      function changed() {
+        dirty = true;
+        if (disposed || refreshing || replacement) return;
+        clearTimeout(timer); timer = setTimeout(refresh, 50); timer.unref?.();
+      }
+      view.on = fn => { listeners.add(fn); return () => listeners.delete(fn); };
+      view.close = async () => {
+        disposed = true; stop(); listeners.clear(); await replacement?.close(); return close();
+      };
+      receipts.on(row.id, changed);
+      if (row.adapterId === 'pi' && row.path) {
+        try {
+          require('../plugin-resources').assertNoLinks(app.getPath('userData'), row.path);
+          watcher = require('node:fs').watch(row.path, { persistent: false }, changed);
+          watcher.on('error', () => watcher.close());
+        } catch (_) { /* The native journal is optional for a stored history. */ }
+      }
+      // Native notifications can race installation of the watch. Reconcile once
+      // after subscribing so an already-written terminal receipt is visible.
+      changed();
+    }
     return view;
   }
   async function preserveLegacyOutbox(job, identity) {

@@ -91,6 +91,8 @@ For ordinary local chats, the desktop saves visible user input and assistant tex
 
 The desktop also backfills messages and tool receipts from readable native archives. These records provide the execution evidence needed to resume or transfer a chat. The desktop checks ownership and distinguishes a missing archive from a temporary read failure. If only saved text survives, the desktop can display it. Starting a new native execution segment in the same chat requires a verified complete history with settled tools. A sidebar title alone cannot recover text or files that were already removed from every local copy before upgrading.
 
+On an Agent switch, the desktop archives the newly completed messages, tools, and usage records in a local segment. The next switch upgrades a legacy archive. For a manual backup, copy the entire `conversation-runtime-segments` directory from user data, including each JSON manifest and its adjoining `.json.parts` directory. The desktop verifies each segment’s SHA-256 when reading the conversation.
+
 Opening a saved ordinary chat displays its messages and tool records before starting a model or Agent. To continue, choose an available Agent and model for the signed-in account and send a message. The new turn keeps the conversation ID and earlier messages. If a tool's final result is unknown, the desktop displays the saved conversation and pauses execution and transfer until it can verify the result. For older Codex Harness chats, the desktop can verify a missing image-read result against the matching call in the local Codex archive. If that archive is later removed, the desktop can still use a previously verified receipt for the same session and unchanged Runner journal. When a result remains unknown, the composer stays visible in read-only mode.
 
 For older Qwen chats, the desktop can also use the matching local Qwen receipt to confirm that a file write was cancelled before it started. Continuing the conversation preserves that cancellation.
@@ -123,13 +125,31 @@ Runner conversations distinguish queue waiting, execution-environment startup an
 
 Closing a conversation automation form preserves a draft card at its original position in the transcript, with **Continue editing** to restore the saved fields. Reopening the conversation retains that entry and its collapsed state. Closing or reopening a draft does not create a schedule.
 
+## Local conversation history and access
+
+Ordinary conversations, requirement conversations and schedules targeting a personal computer keep their messages, tool receipts and workspace on the executing computer. The Hub owns the business requirement, versioned schedule definition, run status and explicitly submitted deliverables. Cloud conversations use cloud storage. A desktop can authorize another paired desktop to view its history through a directional read-only connection.
+
+For manual review, the executor confirms the requirement version and chooses the current files, evidence and delivery link. An empty delivery requires confirmation. After an interrupted submission, open the requirement’s More menu to check its receipt. A retry preserves the selected items and submission ID. Changes to the inventory or version require a new confirmation.
+
+Each new chat takes a snapshot of its selected access mode. Changing the device default affects future chats. The permission menu shows the applied mode, pending changes and revocable chat grants. When the runtime requests approval, the user can deny the operation, allow it once or grant the displayed scope for this conversation when supported. Scheduled runs use their plan's permissions.
+
+Verified ordinary history remains locally readable across a business sign-out or Hub switch. Private requirement data and imported history retain their own access checks. When a working directory moves, the desktop verifies its identity before resuming. In an ordinary local chat the owner can explicitly select a different directory at a new path. This clears previous grants and resets full access to standard for that workspace. Run `node scripts/benchmark-history-open.cjs 20` from the client directory to measure opening indexed histories of 200, 2,184 and 10,000 messages with cold and warm SQLite workers. Run `node e2e/chat-model-picker-presentation.cjs <output-directory> --benchmark` for 20 cached model menu samples in isolated Electron. The report measures click to the first animation frame with a visible model row and counts repeated catalog reads.
+
+For local diagnostics, set any of these environment variables to `1` before starting the desktop. Each takes effect independently. Unset it and restart to restore the default.
+
+| Variable | Behavior while disabled |
+| --- | --- |
+| `SODUWORK_DISABLE_HISTORY_TAIL_INDEX` | Opens history through the paged reader and pauses turn-index updates. The next indexed read rebuilds an outdated index. |
+| `SODUWORK_DISABLE_MODEL_CATALOG_CACHE` | Rechecks the selected model at each send or picker opening. Simultaneous checks still share one request. |
+| `SODUWORK_DISABLE_INCREMENTAL_SEGMENTS` | Writes the next runtime switch as one complete local snapshot. Existing segmented histories remain readable and checksum-verified. |
+
 ## Direct device connection
 
 Open **My account → Login devices → Device direct connection and conversation transfer** on the receiving desktop. Enable the listener and share the displayed address and one-time pairing information with the other device. Both desktops must be online and the address directly reachable. Confirm the peer in the native dialog. From the open local conversation, use **Add and settings → Transfer to my device**, select any workspace files to include and confirm. The initial selection is empty. The receiving user approves each transfer. Queued work, unresolved approvals, active goal execution, uncertain tool outcomes or an unavailable target runtime block handoff. After granting execution, the source retains a read-only record. Reconnect to the same target and use **Transfer recovery** to reconcile a lost receipt.
 
 If the workspace exceeds the inventory limits or its contents cannot be safely listed, the preview offers a history-only transfer. The current source and target exchange the conversation, files and signed grant directly. A returning PC verifies the chain of grants against its own earlier receipt and checks its retained history for conflicting edits. Prior devices can be offline. The recipient opens selected files in a separate workspace. Each transfer supports 24 MiB of conversation history and up to 4,000 files totaling 96 MiB. A conversation can have up to 256 successive grants within a 256 KiB ancestor-chain budget.
 
-Signing in or enrolling issues a 30-minute device certificate. Local sign-out or an account switch invalidates direct requests immediately. Offline peers can continue to accept an issued certificate until expiry. Direct operations use the current certificate and require signing in again after expiry. The signed role identifies a registered application device. A paired mobile client can read and continue conversations on the selected desktop. The desktop deduplicates message IDs and checks the original requirement permissions before submitting follow-ups. This repository supplies the desktop service and protocol for a future mobile client. Run `node --test tests/device-peer-transport.test.cjs` with the isolated backend Python for real loopback TLS checks. The regular `npm test` suite covers large history reads, Runner handoff and transfers with persisted history. The Electron fixture `e2e/device-direct-ui.cjs` accepts an absolute evidence directory and exercises the UI with synthetic callbacks.
+Signing in or enrolling issues a 30-minute device certificate. Local sign-out or an account switch invalidates direct requests immediately. Offline peers can continue to accept an issued certificate until expiry. Direct operations use the current certificate and require signing in again after expiry. The signed role identifies a registered application device. A paired mobile client can read and continue conversations on the selected desktop. The desktop deduplicates message IDs and routes ordinary follow-ups to the local runtime. Claiming, reading, refreshing or submitting a requirement checks the current account and requirement version with the Hub. This repository supplies the desktop service and protocol for a future mobile client. Run `node --test tests/device-peer-transport.test.cjs` with the isolated backend Python for real loopback TLS checks. The regular `npm test` suite covers large history reads, Runner handoff and transfers with persisted history. The Electron fixture `e2e/device-direct-ui.cjs` accepts an absolute evidence directory and exercises the UI with synthetic callbacks.
 
 ## Run and verify
 
@@ -252,3 +272,23 @@ Unattended local automations resolve the same fallback before opening their conv
 Cloud conversations, remote dispatch and Hub-controlled workflows do not accept device-owned model references. Local Agent tests execute through the desktop's private Runner pipe and do not publish model configuration or test logs to Hub. Pi can generate images directly with a local OpenAI-compatible image model; output stays in the local workspace and accepts base64 image data or same-origin result URLs. Local video generation is not provided. Legacy automation model mappings without verifiable account ownership are retained in encrypted storage and require explicit model reselection. The local-model admission E2E exercises default selection, deletion, account isolation and quota behavior with real Electron processes and synthetic loopback services.
 
 See [release scope](../docs/release-scope.en.md), [plugin authoring](../docs/plugin-authoring.en.md), and the [H5 SDK](sdk/README.md).
+
+### Local conversation latency on Windows
+
+Exit the desktop app, then set a fresh local directory in PowerShell.
+
+```powershell
+$env:SODUWORK_CONVERSATION_TIMINGS_DIR = Join-Path $env:TEMP ('soduwork-chat-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+```
+
+Launch the desktop app from that shell. Send new ordinary chats on Pi and on the Runner you are measuring. Keep the selected model, network, and attachment sizes consistent. `click_to_durable` measures the first send until the local draft and its inputs are durably written. `dispatch_to_first_output` starts when the native turn leaves its queue after preflight and stops on its first nonempty assistant text or thinking output. Runs without model output contribute no output sample. Logs contain timings, the runtime family, and a per-process hashed attempt ID. Each process writes up to 5 MiB.
+
+```powershell
+Get-ChildItem $env:SODUWORK_CONVERSATION_TIMINGS_DIR -Filter 'conversation-timing-*.jsonl' |
+  Get-Content | ForEach-Object { $_ | ConvertFrom-Json } |
+  Group-Object runtime,metric | ForEach-Object {
+    $samples = @($_.Group.ms | Sort-Object)
+    [pscustomobject]@{ Group = $_.Name; Count = $samples.Count; P95ms = $samples[[math]::Ceiling($samples.Count * 0.95) - 1] }
+  }
+Remove-Item Env:SODUWORK_CONVERSATION_TIMINGS_DIR
+```

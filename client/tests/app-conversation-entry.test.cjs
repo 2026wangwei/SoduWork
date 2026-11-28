@@ -236,8 +236,10 @@ test('a stale main renderer release cannot detach the original application compo
   const end = source.indexOf('\n  });', start) + 6;
   const owner = { mainFrame: {} }, other = { mainFrame: {} }, handle = { sessionId: 'one', attachedWindow: { webContents: owner } };
   let release, detached = 0;
-  vm.runInNewContext(source.slice(start, end), {
-    ipcMain: { handle: (_name, fn) => { release = fn; } }, session: { get: () => handle },
+  const lookup = source.slice(source.indexOf('  const guestHistory ='), source.indexOf('  const firstTurnTitle ='));
+  vm.runInNewContext(lookup + source.slice(start, end), {
+    ipcMain: { handle: (_name, fn) => { release = fn; } }, runtimeSession: { get: () => handle },
+    _sessionOwners: { canAccess: value => value === handle },
     _detach: () => { detached++; }, _isActive: () => true,
   });
   release({ sender: other, senderFrame: other.mainFrame }, 'one'); assert.equal(detached, 0);

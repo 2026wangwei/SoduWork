@@ -29,7 +29,7 @@ from app.schema_migrations import (
 
 OLD_MERGE = "0067_merge_release_account_ownership"
 CANONICAL_MERGE = "0067_merge_account_ownership"
-CURRENT_HEAD = "0095_schedule_device_scope"
+CURRENT_HEAD = "0096_schedule_target_desktop"
 
 
 class IntegratedMigrationHistoryTests(unittest.TestCase):
@@ -131,6 +131,7 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
         script = ScriptDirectory.from_config(_config())
         self.assertEqual(script.get_heads(), [CURRENT_HEAD])
         expected = {
+            "0096_schedule_target_desktop": "0095_schedule_device_scope",
             "0095_schedule_device_scope": "0094_merge_proxy_peer_identity",
             "0094_merge_proxy_peer_identity": ("0093_proxy_usage_shadow", "0093_device_peer_identity"),
             "0093_device_peer_identity": "0092_task_text_storage",
@@ -346,6 +347,7 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
                             for row in actual:
                                 self.assertEqual(row.pop("model_source"), "managed")
                                 self.assertEqual(row.pop("device_bound_runner"), 0)
+                                self.assertEqual(row.pop("target_desktop_id"), "")
                                 self.assertEqual(json.loads(row.pop("source_requirement")),
                                                  expected_source if row["id"] == "schedule-enabled" else {})
                             self.assertEqual(actual, old_schedules)

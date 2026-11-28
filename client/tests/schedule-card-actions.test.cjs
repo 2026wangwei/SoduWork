@@ -122,6 +122,18 @@ test('run entries open the ordinary automation conversation without task binding
   assert.equal(JSON.stringify(c.opened[1]),JSON.stringify({tab:'chat',chatId:'chat-1',chatTitle:'自动化 · Work · 2026-10-26 10:20',source:'schedule-run',sessionTitle:'自动化 · Work · 2026-10-26 10:20'}));
 });
 
+test('a cross-desktop receipt opens only the paired machine history, never a local execution', async () => {
+  const direct = [], c = { WorkspaceHost: { open() { throw Error('unexpected local session'); } } };
+  vm.createContext(c); vm.runInContext(runs, c);
+  const receipt = { state: 'succeeded', onOtherDesktop: true, conversationId: 'chat-on-b',
+    receipt: { targetClientId: 'device-b' } };
+  assert.equal(await c._schOpenRunEntryConversation(receipt), false);
+  c.DeviceDirect = { open: options => direct.push(JSON.parse(JSON.stringify(options))) };
+  assert.equal(await c._schOpenRunEntryConversation(receipt), true);
+  assert.deepEqual(direct, [{ history: { deviceId: 'device-b', sessionId: 'chat-on-b' } }]);
+  assert.equal(await c._schOpenRunEntryConversation({ ...receipt, receipt: {} }), false);
+});
+
 test('failed, cancelled and uncreated conversations cannot navigate even with stale ids', async () => {
   let opened = 0;
   const c = { WorkspaceHost: { open: () => { opened++; return true; } } };

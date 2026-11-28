@@ -319,25 +319,65 @@ class ScheduleRunnerDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [])
         self.assertIsNone(await self.session.scalar(select(models.AiScheduleRun)))
 
-    async def test_phone_schedule_pins_own_online_pc_through_the_same_handoff(self):
+    async def test_explicit_desktop_plan_runs_only_in_selected_native_inbox(self):
         await self.cloud_target()
-        pc = models.Client(id='own-pc', user_ref='owner', auth_state='active')
+        pc = models.Client(id='own-pc', user_ref='owner', auth_state='active', platform='win32',
+                           name='Windows PC', last_seen_at=datetime.now(timezone.utc))
         self.session.add(pc)
         node = await self.session.get(am.RunnerNode, 'cloud')
-        node.client_id = 'own-pc'
-        self.runner.client_id = 'own-pc'
+        node.client_id = pc.id
+        self.runner.client_id = pc.id
+        self.runner.caps.append('desktopCapabilities1')
         self.runner.tags = [runner_hub.CLIENT_TAG]
         await self.session.commit()
-        result = await self.preflight()
-        self.assertEqual(result['state'], 'ready', result)
-        async def dispatch(task_id, body, client, session):
-            return {'ok': True, 'ref': 'fixture-own-pc'}
-        with patch.object(task_dispatch, 'dispatch', dispatch):
-            result = await personal_schedules.run_my_schedule('schedule', body={}, client=self.client, session=self.session)
-        self.assertTrue(result['ok'], result)
-        handoff = await self.session.scalar(select(ConversationHandoff))
-        self.assertEqual(handoff.options['targetRunnerId'], 'cloud')
-        self.assertEqual(handoff.options['targetRunnerKind'], 'work-computer')
+        targets = await personal_schedules.schedule_desktop_targets(self.client, self.session)
+        target = targets['items'][0]
+        self.assertEqual(target['targetDesktopId'], pc.id)
+        plan = await personal_schedules.create_my_schedule({'title': 'Cross device',
+            'note': 'Only the selected desktop should receive this input', 'assigneeId': target['id'],
+            'targetDesktopId': pc.id}, self.client, self.session)
+        preflight = await personal_schedules.preflight_my_schedule({'id': plan['id']}, self.client, self.session)
+        self.assertEqual(preflight['state'], 'ready', preflight)
+        self.assertEqual(preflight['executionMode'], schedule_conversations.PROTOCOL)
+        result = await personal_schedules.run_my_schedule(plan['id'], {'instanceId': 'origin-ui'}, self.client, self.session)
+        self.assertTrue(result['onOtherDesktop'])
+        self.assertEqual(result['conversationInput'], {})
+        retry = await personal_schedules.run_my_schedule(plan['id'], {'instanceId': 'origin-ui'}, self.client, self.session)
+        self.assertEqual(retry['scheduleRunId'], result['scheduleRunId'])
+        self.assertTrue(retry['onOtherDesktop'])
+        self.assertEqual(retry['conversationInput'], {})
+        await self.session.refresh(pc)
+        await self.session.refresh(self.client)
+        run = await self.session.get(models.AiScheduleRun, result['scheduleRunId'])
+        self.assertEqual(run.receipt['targetClientId'], pc.id)
+        self.assertNotIn('selected desktop should receive', str(run.receipt))
+        self.assertNotIn('origin-ui', str(run.receipt))
+        self.assertIsNone(await self.session.scalar(select(ConversationHandoff)))
+        self.assertIsNone(await self.session.scalar(select(models.Task)))
+        self.assertFalse(await schedule_conversations.inbox(self.session, self.client))
+        with self.assertRaises(HTTPException):
+            await schedule_conversations.claim(self.session, self.client, run.id, 'origin-ui')
+        self.assertEqual((await schedule_conversations.inbox(self.session, pc))[0]['id'], run.id)
+        node.dispatch_mode = 'disabled'
+        await self.session.commit()
+        with self.assertRaises(HTTPException):
+            await schedule_conversations.claim(self.session, pc, run.id, 'target-worker')
+        node.dispatch_mode = 'accepting'
+        await self.session.commit()
+        claim = await schedule_conversations.claim(self.session, pc, run.id, 'target-worker', structured=True)
+        self.assertNotIn('text', claim['input'])
+        self.assertIn('selected desktop should receive', ''.join(claim['input']['instructionParts']))
+        self.assertTrue((await schedule_conversations.claim(self.session, pc, run.id, 'second'))['busy'])
+        await schedule_conversations.acknowledge(self.session, pc, run.id, {'instanceId': 'target-worker',
+            'conversationId': 'native-chat', 'state': 'succeeded'})
+        history = await personal_schedules.my_schedule_runs(plan['id'], 20, self.client, self.session)
+        self.assertTrue(history['items'][0]['onOtherDesktop'])
+        self.assertNotIn('conversationInput', history['items'][0]['receipt'])
+        self.assertEqual(history['items'][0]['receipt']['targetName'], 'Windows PC')
+        pc.user_ref = None
+        await self.session.commit()
+        with self.assertRaises(HTTPException):
+            await schedule_conversations.claim(self.session, pc, run.id, 'target-worker')
 
     async def test_due_phone_timer_keeps_offline_pc_target_even_with_available_cloud(self):
         await self.cloud_target()
@@ -518,7 +558,7 @@ class ScheduleRunnerDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run.state, "waiting")
         self.assertEqual(run.owner_user_id, "owner")
         self.assertFalse(run.task_id or run.workflow_run_id)
-        return run, run.receipt["conversationInput"]
+        return run, result["conversationInput"]
 
     async def test_desktop_native_account_queues_without_a_hub_local_cli(self):
         ctx = await ai_exec.load(self.session, force=True)

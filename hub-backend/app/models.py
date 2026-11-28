@@ -692,6 +692,7 @@ class AiSchedule(Base):
 
     # Employee selection is restricted to the frozen owner device at save and every dispatch.
     # Older explicit mobile handoffs and administrator schedules retain their original routing.
+    target_desktop_id: Mapped[str] = mapped_column(String(64), default="", server_default="")
     device_bound_runner: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     owner_client_id: Mapped[str] = mapped_column(String(36), default="")  # Client that owns the task.
     owner_user_id: Mapped[str | None] = mapped_column(String(36), default=None, index=True)
@@ -716,6 +717,15 @@ def _freeze_schedule_owner_on_insert(mapper, connection, schedule):
 def _freeze_schedule_owner_on_transfer(mapper, connection, schedule):
     if inspect(schedule).attrs.owner_client_id.history.has_changes():
         _freeze_schedule_owner_on_insert(mapper, connection, schedule)
+
+
+class AiSchedulePlanVersion(Base):
+    """Business instructions frozen once per plan edit, shared by all of its occurrences."""
+    __tablename__ = "ai_schedule_plan_version"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # An admitted occurrence can outlive the editable schedule.
+    schedule_id: Mapped[str] = mapped_column(String(36), index=True)
+    definition: Mapped[dict] = mapped_column(JSON)
 
 
 class AiScheduleRun(Base):

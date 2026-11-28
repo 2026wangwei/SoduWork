@@ -38,8 +38,9 @@ function pendingTailChanged() {
   return Object.assign(Error('最后一条消息的发送状态已变化，请重新打开会话后确认。'), { code: 'HISTORY_PENDING_USER_TAIL_CHANGED' });
 }
 function create({ app, session, store, resolve, guard, authorize, authorizeContinuation = authorize,
-  requiresNativeEvidence = () => false, usesDeviceDialogue = () => false, allowsArtifacts = () => false, workRoot, identityOf, register, runtime }) {
+  onToolsSettled = () => {}, requiresNativeEvidence = () => false, usesDeviceDialogue = () => false, allowsArtifacts = () => false, workRoot, identityOf, register, runtime }) {
   const pending = new Map(), writers = new Map();
+  const indexedMessages = new WeakMap();
   let background = Promise.resolve();
   const scheduled = new Set();
   function readGuard(row, verify) {
@@ -216,7 +217,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       } else await archive.retire(profile, row.id, prior?.archive, backup?.archive, false).catch(() => {});
     }
   }
-  async function refresh(id, { verify, journal } = {}) {
+  async function refresh(id, { verify, journal } = {}, priorBody) {
     // A stricter caller must inspect its own native ownership receipt instead
     // of borrowing a background read authorized only for the local desktop.
     const key = verify || journal ? Symbol(id) : id;
@@ -236,7 +237,11 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
           throw Object.assign(Error('交接历史尚未完整接收，请先完成迁移'), { code: 'HISTORY_IMPORT_PENDING' });
         }
       }
-      let previous = await store.deviceHistory(row.id); check();
+      // saved() already read and validated these bytes. A second SQLite
+      // process may have published another body before this refresh began.
+      let previous = priorBody?.digest && store.deviceHistoryVersion && await store.deviceHistoryVersion(row.id) === priorBody.digest
+        ? priorBody : await store.deviceHistory(row.id);
+      check();
       // Local receipt hashes are stored outside portable snapshots and coverage.
       // An imported transcript cannot certify tools from the receiving desktop.
       const previousToolReceipts = previous?.imported || row.deviceTransferId ? [] : previous?.localToolReceipts ?? previous?.localImageReceipts;
@@ -360,6 +365,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       }
       check();
       if (!saved.ok) throw Object.assign(Error('历史记录已变化，请重新读取'), { code: 'HISTORY_CONCURRENT_UPDATE' });
+      indexedMessages.set(data.snapshot.messages, saved.digest);
       data = { ...data, digest: saved.digest };
       if (original && !data.historyProtection && allowsArtifacts(check.evidence())) {
         try { data = await saveOriginalPi(row, data, original, check); }
@@ -373,6 +379,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       await register([{ ...current, deviceHistory: true, historyContentState: 'available',
         ...replayedUsage(data.snapshot, current),
         ...(data.historyProtection ? { historyProtection: data.historyProtection } : {}) }], { expectedRevision: current.revision }); check();
+      if (hasUnresolvedTools(previous) && !hasUnresolvedTools(data)) onToolsSettled(row.id);
       return data;
     })().finally(() => {
       pending.delete(key);
@@ -393,8 +400,14 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     const row = await resolve(id);
     if (!row || row.deleted || row.cached) return null;
     const check = readGuard(row, verify); check();
-    let data = await store.deviceHistory(row.id); check();
+    const priorBody = await store.deviceHistory(row.id); check();
+    let data = priorBody;
+    if (data?.snapshot?.messages && data.digest) indexedMessages.set(data.snapshot.messages, data.digest);
     check(data?.historyProtection ? { historyProtection: data.historyProtection } : undefined);
+    // Until its first real execution, this isolated segment has only a proven
+    // public prefix. There is no native archive to probe or private alias to follow.
+    if (data?.requirementOrdinarySeed && require('./requirement-partitions.cjs').read(app, row.id)?.ordinaryId === row.id &&
+        !require('./runtime-segments').read(app, row.id)) return data;
     if (onlyUpgrade && !data?.localArtifactHistory) {
       if (data?.digest) await store.markArchiveReviewed(row.id, data.digest);
       return data;
@@ -445,7 +458,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     if (!onlyUpgrade && !localDisplay && (update || legacyPi || !data || !data.coverage?.complete || hadDormantSegment || transcriptError)) {
       try {
         // A background read can predate a late receipt or a change to a dormant segment.
-        data = await refresh(row.id, { verify: checkTail || verifyReceipts ? check : verify });
+        data = await refresh(row.id, { verify: checkTail || verifyReceipts ? check : verify }, priorBody);
         refreshed = true;
         if (checkTail || continuationPreview) inspected = false;
       }
@@ -527,8 +540,11 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     if (data?.nativeConflict) data = { ...data, nativeReadError: data.nativeConflict };
     check(data?.historyProtection ? { historyProtection: data.historyProtection } : undefined);
     await readDialogue();
-    if (data?.snapshot && Array.isArray(data.coverage?.sources) && data.coverage.sources.length)
+    if (data?.snapshot && Array.isArray(data.coverage?.sources) && data.coverage.sources.length) {
+      const indexed = indexedMessages.get(data.snapshot.messages);
       data = { ...data, snapshot: require('./native-agent-source.cjs').restoreRunnerSources(data.snapshot, data.coverage.sources) };
+      if (indexed) indexedMessages.set(data.snapshot.messages, indexed);
+    }
     if (data && transcriptError) return { ...data, coverage: { ...data.coverage, complete: false },
       nativeReadError: { code: transcriptError.code, reason: '设备对话记录校验失败，已显示可读取的执行记录' } };
     if (!dialogue.length || !usesDeviceDialogue(check.evidence()) || localDisplay && recorded?.coverage?.complete) return data;
@@ -818,7 +834,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       });
     }
   }
-  return { captureTurn, refresh, saved, schedule, transferSources, exportPortable, importPortable, prepareContinuation, verifyRecoverySend,
+  return { indexVersion: messages => indexedMessages.get(messages), captureTurn, refresh, saved, schedule, transferSources, exportPortable, importPortable, prepareContinuation, verifyRecoverySend,
     retiredRunnerSources, verifyRetiredToolSend, checkpointRetiringRunner,
     attachments: message => attachments({ messages: [message] }),
     async close() { await background; await Promise.allSettled([...pending.values(), ...writers.values()]); } };

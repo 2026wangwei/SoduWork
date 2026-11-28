@@ -233,13 +233,14 @@ const archiveState = require('./archive-state');
 const _historyIndexes = new Map();
 // Keep execution choices off sidebar rows shared with other local accounts.
 const _archiveModels = new WeakMap(), _archivePolicies = new WeakMap();
-async function archivedAccessPolicy(app, id, cwd) {
+async function archivedAccessPolicy(app, id, cwd, binding) {
   const { entry } = await historyEntry(app, id, { strict: true });
   const state = _archivePolicies.get(entry);
   if (!state || !cwd) return null;
   const rules = require('../access-control/policy');
-  const selected = rules.restoreState(state.current, state.pending, cwd);
-  const latest = rules.restoreState(state.last, state.lastPending, cwd);
+  const rebase = value => require('../conversation/workspace-binding.cjs').rebasePolicy(value, binding);
+  const selected = rules.restoreState(rebase(state.current), rebase(state.pending), cwd);
+  const latest = rules.restoreState(rebase(state.last), rebase(state.lastPending), cwd);
   const branch = selected.nextAccessPolicy || selected.accessPolicy, last = latest.nextAccessPolicy || latest.accessPolicy;
   if (!branch || !last) return null;
   // A branch-local grant cannot override a later revocation elsewhere in the session.

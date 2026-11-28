@@ -29,6 +29,10 @@ app.whenReady().then(async () => {
   assert.equal(await js('document.querySelector("[data-preview]").disabled'), true);
   await click('[data-offer]'); await until('!document.querySelector("[data-offer-box]").hidden');
   assert.equal(await js('JSON.parse(document.querySelector("[data-offer-value]").value).deviceId'), 'desktop-a');
+  await click('[data-read-offer]'); await until('calls.some(row=>row[0]==="offer" && row[1]?.access==="history-read")');
+  await click('[data-browse-history]'); await until('document.querySelector("[data-history-body] button")');
+  await click('[data-history-body] button'); await until('document.querySelector("[data-history-body] article p")?.textContent==="<remote output>"');
+  assert.equal(await js('document.querySelector("[data-target] option[value=reader-c]")'), null);
   await js('document.querySelector("[data-target]").value="desktop-b";document.querySelector("[data-target]").dispatchEvent(new Event("change"));void 0');
   await click('[data-preview]'); await until('document.querySelectorAll(".device-direct-files input").length===2');
   assert.equal(await js('document.querySelectorAll(".device-direct-files input:checked").length'), 0);
@@ -53,6 +57,6 @@ app.whenReady().then(async () => {
   await fs.writeFile(path.join(output, 'report.json'), JSON.stringify({ ok: true,
     verification: 'Real Electron renderer with synthetic direct-service callbacks; no live devices or model calls',
     checks: ['desktop-only migration targets', 'files opt in', 'workspace notice as text', 'selected file submission', 'durable operation reference', 'scope fencing', 'narrow layout'] }, null, 2));
-  console.log('device-direct-ui: 7 checks passed');
+  console.log('device-direct-ui: migration and read-only history checks passed');
   win.destroy(); app.quit();
 }).catch(error => { console.error(error); win?.destroy(); app.exit(1); });

@@ -371,6 +371,7 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
         // tests. Production always delegates SDK work to the runtime process.
         if (load) { sdk = await load(app); await guard(captured); }
         const cwd = newCwd(raw);
+        const workspaces = require('./workspace-binding.cjs'), workspace = workspaces.capture(cwd);
         if (sdk) {
           const manager = sdk.SessionManager.create(cwd,
             sdk.getDefaultSessionDir(cwd, path.join(app.getPath('userData'), 'pi-agent')));
@@ -406,6 +407,7 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
         await guard(captured);
         const presence = publicPresence({ id, title, cwd, adapterId: 'pi', at: Date.now(), count: 0,
           usedHarnesses: [], state: 'idle', workOnly: true }, selected.draftSelection);
+        workspaces.write(app, id, workspace, null);
         notify({ kind: 'work-conversation-created', sessionId: id, ref: '', presence });
         return { ok: true, sessionId: id, title, presence, workOnly: true,
           draftSelection: selected.draftSelection, draftSelectionRevision: selected.draftSelectionRevision,
@@ -424,14 +426,23 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
       }
     });
   }
-  async function read(rawId) {
+  async function read(rawId, deviceActor) {
     return attempt(async () => {
       let id = sessionId(rawId);
-      const captured = await auth();
       // Cached local transcripts have no native work-card archive. Their scoped
       // index authorizes passive preparation only, never card writes or execution.
       const lookupIndex = key => sharedHistory?.store ? sharedHistory.store.get(key) : session.indexedHistoryRow?.(key);
       const emptyCards = sessionId => ({ ok: true, sessionId, cards: [], workOnly: false, draftSelection: null, draftSelectionRevision: 0 });
+      if (deviceActor && !deviceActor.readScope) {
+        const access = require('./history-access');
+        const row = await lookupIndex(id);
+        access.assertLocalCurrent(app, deviceActor);
+        if (!row || row.deleted || !require('./shared-history.cjs').isLocalIdentity(row, id) ||
+            !access.usesDeviceChatContext(app, { chatId: row.id }, row)) throw Error('请先登录后查看工作表单');
+        access.assertDeviceReadable(app, row.id, deviceActor, row);
+        return emptyCards(row.id);
+      }
+      const captured = await auth();
       const cached = await lookupIndex(id);
       await guard(captured);
       const { isLocalIdentity } = require('./shared-history.cjs');
@@ -595,8 +606,12 @@ function install({ ipcMain, BrowserWindow, ...options }) {
   for (const [channel, method] of [['pi-session-reserve-work', 'reserve'], ['pi-session-work-cards', 'read'],
     ['pi-session-save-work-card', 'save'], ['pi-session-save-work-draft-selection', 'saveDraftSelection'],
     ['pi-session-find-task-creation', 'findTaskCreation']]) {
-    ipcMain.handle(channel, (event, ...args) => require('../access-control/preferences').isTrusted(event)
-      ? controller[method](...args) : { ok: false, reason: '请在 SoduWork 工作区中操作工作表单' });
+    ipcMain.handle(channel, (event, ...args) => {
+      if (!require('../access-control/preferences').isTrusted(event))
+        return { ok: false, reason: '请在 SoduWork 工作区中操作工作表单' };
+      if (method === 'read') return controller.read(args[0], require('./history-access').actor(options.app));
+      return controller[method](...args);
+    });
   }
   return controller;
 }

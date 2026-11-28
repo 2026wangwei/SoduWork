@@ -527,16 +527,59 @@ async function originalPiJournal({ app, session, row, record, guard, previousSou
   }
   return null;
 }
-async function probe({ app, session, row, guard }) {
-  const record = require('./runtime-segments').read(app, row.id);
+function nativeAliases(app, row, metadataOnly) {
+  const record = require('./runtime-segments').read(app, row.id, metadataOnly);
   const parts = record ? [...record.segments, record.active] : [{ sessionId: row.id, adapterId: row.adapterId || 'pi' }];
-  for (const part of [...new Map(parts.map(value => [value.sessionId, value])).values()]) {
+  return [...new Map(parts.map(value => [value.sessionId, value])).values()];
+}
+function samePiSources(parts, sources) {
+  return Array.isArray(sources) && parts.length === sources.length && parts.every((part, index) =>
+    part.adapterId === 'pi' && sources[index]?.adapterId === 'pi' && part.sessionId === sources[index].id);
+}
+function matchesPiWindow(app, row, sources) { return samePiSources(nativeAliases(app, row, true), sources); }
+async function matchesPiRevision(app, archive, source) {
+  const base = path.join(app.getPath('userData'), 'pi-agent');
+  const checkedPath = require('../app-readonly-history.cjs').plainArchivePath;
+  const file = await checkedPath(base, archive);
+  const handle = await fs.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    const before = await handle.stat({ bigint: true });
+    if (!before.isFile() || before.size > BigInt(MAX_BYTES) ||
+        Number.isSafeInteger(source.byteLength) && before.size !== BigInt(source.byteLength)) return false;
+    const hash = crypto.createHash('sha256'), buffer = Buffer.alloc(64 * 1024);
+    let bytes = 0;
+    while (bytes < Number(before.size)) {
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, Number(before.size) - bytes), bytes);
+      if (!bytesRead) return false;
+      hash.update(buffer.subarray(0, bytesRead));
+      bytes += bytesRead;
+    }
+    const now = await fs.lstat(await checkedPath(base, archive), { bigint: true });
+    return now.isFile() && ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].every(key => before[key] === now[key]) &&
+      hash.digest('hex') === source.revision;
+  } finally { await handle.close(); }
+}
+async function probe({ app, session, row, guard, expectedPiSources }) {
+  const parts = nativeAliases(app, row, Boolean(expectedPiSources));
+  if (expectedPiSources && !samePiSources(parts, expectedPiSources)) return false;
+  for (const [index, part] of parts.entries()) {
     if (part.adapterId !== 'pi') continue;
     const found = await session.historyEntry(app, part.sessionId, { strict: true });
     if (!found?.ok && found?.notFound) { guard(); continue; }
     if (!found?.ok || found.entry?.id !== part.sessionId)
       throw failure('NATIVE_HISTORY_UNAVAILABLE', found?.reason || '无法核验原生会话的最新归属');
     guard(found.entry);
+    // A same-size rewrite can retain all timestamps on Windows. A cached
+    // directory row alone cannot attest the current native ownership markers.
+    if (expectedPiSources) {
+      try {
+        if (await matchesPiRevision(app, found.entry.path, expectedPiSources[index])) continue;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+      throw failure('NATIVE_HISTORY_CHANGED', '原生会话归属或正文已变化，请重新打开历史');
+    }
   }
+  return true;
 }
-module.exports = { read, probe, originalPiJournal, retiredPiOrigin, publicSnapshot, unresolvedTools, retiredTailAbsent, MAX_BYTES };
+module.exports = { read, probe, matchesPiWindow, originalPiJournal, retiredPiOrigin, publicSnapshot, unresolvedTools, retiredTailAbsent, MAX_BYTES };

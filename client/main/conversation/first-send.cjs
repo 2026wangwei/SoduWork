@@ -136,6 +136,7 @@ function create({ root, actor, assertCurrent, open, send, received, notify }) {
         attachmentWarnings = staged.warnings;
         update(files, row, { files: staged.files, attachmentNames: staged.files.map(file => file.name), ready: true });
       }
+      require('./send-timing.cjs').durable(row.adapterId, row.nativeSubmissionId || row.attemptId || row.intentId, request?.turn?.requestedAt);
       prepared(attachmentWarnings);
       await assertCurrent(context);
       const freshOptions = { ...row.options, attachments: row.files, ...select(request.open, ['accessDraftId', 'accessConsentId']) };

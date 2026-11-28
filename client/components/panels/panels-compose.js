@@ -68,7 +68,7 @@
   let _accessExplicit = false, _legacyMode = 'full';
   const _accessConsent = global.ComposeSurface.createAccessConsent?.({ api: _setupApi,
     select: mode => { _mode = mode; _accessExplicit = true; },
-    remember: mode => global.AccessPreferences?.remember?.(mode), paint: _paintSetup,
+    paint: _paintSetup,
     say: message => { if (typeof petSay === 'function') petSay(message); } });
   global.AccessPreferences?.subscribe?.(value => {
     if (!_accessExplicit && !_accessConsent?.busy()) { _mode = value.mode; _paintSetup(); }
@@ -183,7 +183,7 @@
         return rect ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height,
           screenX: Number(global.screenX) + rect.left, screenY: Number(global.screenY) + rect.top } : undefined;
       })());
-      if (mode !== 'full') { _mode = mode; _accessExplicit = true; void global.AccessPreferences?.remember?.(mode); _paintSetup(); }
+      if (mode !== 'full') { _mode = mode; _accessExplicit = true; _paintSetup(); }
     });
   }
   function _closeSetupPops() {
@@ -686,6 +686,7 @@
     } finally { if (button) button.disabled = false; }
   }
   async function makeDraft() {
+    const requestedAt = Date.now();
     const input = document.getElementById('cpInput');
     const submittedInput = input?.value;
     const originalText = _attachments?.submissionText?.(input?.value) ?? String(input?.value || '');
@@ -782,6 +783,7 @@
       }
     } else {
       accepted = await _enterChat(text, '', {
+        requestedAt,
         inputPreparation,
         ...(intent.mode === 'goal' ? {
         intent: 'goal', goal: intent.goal, acceptance: intent.acceptance,

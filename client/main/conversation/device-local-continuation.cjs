@@ -57,17 +57,20 @@ async function nativeAccessPolicy(app, row, actor, session, adapterId, cwd) {
   const record = segments.read(app, row.id);
   if (record?.deviceShared) return null;
   const rules = require('../access-control/policy');
+  const workspaces = require('./workspace-binding.cjs');
+  const stored = workspaces.read(app, row.id);
+  const binding = stored && workspaces.at(stored, cwd) ? stored : null;
   const live = session.findBySessionId(row.id);
   if (live && !live.localReplica) {
     const owner = live.usageIdentity;
     if (live.adapterId !== adapterId || !owner || owner.accountScope !== actor.owner ||
         owner.clientId !== actor.identity?.clientId || owner.hub !== actor.identity?.hub) return null;
     const snap = live.snapshot();
-    return rules.normalize(snap.nextAccessPolicy || snap.accessPolicy, cwd);
+    return rules.normalize(workspaces.rebasePolicy(snap.nextAccessPolicy || snap.accessPolicy, binding), cwd);
   }
   if ((record?.active.adapterId || row.adapterId || 'pi') !== adapterId) return null;
-  if (adapterId === 'pi') return require('../pi-session/session').archivedAccessPolicy(app, record?.active.sessionId || row.id, cwd);
-  return rules.normalize(record?.accessPolicy, cwd);
+  if (adapterId === 'pi') return require('../pi-session/session').archivedAccessPolicy(app, record?.active.sessionId || row.id, cwd, binding);
+  return rules.normalize(workspaces.rebasePolicy(record?.accessPolicy, binding), cwd);
 }
 function matchesLiveSelection(handle, options, identity, owner) {
   const actor = handle.usageIdentity;

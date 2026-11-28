@@ -403,12 +403,13 @@ test('annotation-only submissions retain an empty composer draft instead of the 
   assert.equal([...f.ctx._submissionDrafts.values()][0].text, '');
 });
 
-test('收到的未发送需求使用完整任务准备，不误标为后续追问', async () => {
+test('在含待执行需求的会话中普通讨论不触发首次执行', async () => {
   const f=fixture(); f.ctx._activeCollabTaskId='todo';
   f.ctx._collabTasks=new Map([['todo',{task:{id:'todo',status:'todo',note:'完整需求'},nativeTurn:false}]]);
-  f.input.value='请开始';
+  f.input.value='请开始讨论';
   assert.equal(await f.ctx._sendCore(),true);
-  assert.equal(f.requests[0][3].taskExecution.followUp,false);
+  assert.equal(f.requests[0][3].taskId,'');
+  assert.equal(f.requests[0][3].taskExecution,undefined);
 });
 
 test('从会话释放的需求不再被普通消息隐式执行', async () => {
@@ -436,12 +437,12 @@ test('会话打开被拒绝后保留输入与附件，禁止误建新会话或�
   }
 });
 
-test('首次通过输入框发送需求失败后仍保留任务归属和完整准备语义', async () => {
+test('首次显式执行需求失败后仍保留任务归属和完整准备语义', async () => {
   const f=fixture({send:async()=>({ok:false,reason:'隔离失败'})});
   f.ctx._activeCollabTaskId='todo';
   f.ctx._collabTasks=new Map([['todo',{task:{id:'todo',status:'todo',note:'完整需求'}}]]);
   f.input.value='请开始';
-  assert.equal(await f.ctx._sendCore(),false);
+  assert.equal(await f.ctx._sendCore(undefined,{taskId:'todo'}),false);
   const draft=f.ctx._failedConversationDrafts.get('archive-a').draft;
   assert.equal(draft.requirement.taskId,'todo');
   assert.equal(draft.requirement.taskExecution.followUp,false);
@@ -455,11 +456,11 @@ test('从新会话切换到底座后，首条消息仍携带创建页选择的�
   assert.deepEqual(f.requests[0][2], refs);
 });
 
-test('发送需求按钮失败后从输入框重发仍准备完整需求材料', async () => {
+test('显式重试失败的需求仍准备完整需求材料', async () => {
   const f=fixture(); f.ctx._activeCollabTaskId='todo';
   f.ctx._collabTasks=new Map([['todo',{task:{id:'todo',status:'todo',note:'完整需求'},nativeTurn:true,queueState:'failed'}]]);
   f.input.value='重新开始';
-  assert.equal(await f.ctx._sendCore(),true);
+  assert.equal(await f.ctx._sendCore(undefined,{taskId:'todo'}),true);
   assert.equal(f.requests[0][3].taskExecution.followUp,false);
 });
 
@@ -545,7 +546,7 @@ for (const waiting of ['attachments', 'prior-send']) {
       const gate = deferred(), f = fixture({ attachments: waiting === 'attachments' ? gate.promise : undefined });
       if (waiting === 'prior-send') f.ctx._submitTail = gate.promise;
       f.ctx._activeCollabTaskId = taskId;
-      f.input.value = 'A original message'; const pending = f.ctx._sendCore(); await flush();
+      f.input.value = 'A original message'; const pending = f.ctx._sendCore(undefined, {taskId}); await flush();
       assert.equal(f.requests.length, 0);
       const snapshot = f.switchTo('b', 'B unsent message'); f.ctx._activeCollabTaskId = 'task-b';
       gate.resolve([{ id: 'attachment-a' }]);
@@ -946,11 +947,11 @@ test('an accepted task send releases the optimistic bubble even when the echo te
   const f = fixture({ send: () => gate.promise });
   f.ctx._activeCollabTaskId = 'task-a';
   f.input.value = '调整';
-  const pending = f.ctx._sendCore(null, {});
+  const pending = f.ctx._sendCore(null, {taskId: 'task-a'});
   await flush();
   assert.equal(f.ctx._pending, '调整', 'while the send is in flight the optimistic bubble is up');
   const options = f.requests[0][3];
-  assert.equal(options.taskId, 'task-a', 'composer follow-up binds the active collaboration task');
+  assert.equal(options.taskId, 'task-a', 'an explicitly requested follow-up binds the selected collaboration task');
   assert.equal(options.taskExecution && options.taskExecution.followUp, true);
   assert.equal(options.taskExecution && options.taskExecution.reuseConversation, true);
   gate.resolve({ ok: true });

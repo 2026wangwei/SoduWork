@@ -181,6 +181,7 @@ _WANT_COLUMNS = {
         ("model_name", "VARCHAR(300) NOT NULL DEFAULT ''"),
         ("model_source", "VARCHAR(16) NOT NULL DEFAULT 'managed'"),
         ("device_bound_runner", "BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("target_desktop_id", "VARCHAR(64) NOT NULL DEFAULT ''"),
         ("created_by", "VARCHAR(36)"),
         ("time_zone", "VARCHAR(64) NOT NULL DEFAULT 'Asia/Shanghai'"),
         ("required_capabilities", "{json} NOT NULL DEFAULT '[]'"),

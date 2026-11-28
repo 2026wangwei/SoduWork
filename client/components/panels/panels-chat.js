@@ -429,7 +429,7 @@
       el.setAttribute('aria-label', workspace.name || '工作位置');
     }
     const md = document.getElementById('nchatModeName');
-    if (md) md.textContent = (_snap?.nextAccessPolicy || _snap?.accessPolicy) ? WorkComposer.permissionLabel((_snap.nextAccessPolicy || _snap.accessPolicy).mode) : (_mode === 'readonly' ? '只读' : '兼容权限');
+    if (md) md.textContent = _snap?.accessPolicy ? WorkComposer.permissionLabel(_snap.accessPolicy.mode) : (_mode === 'readonly' ? '只读' : '兼容权限');
     const ability = document.getElementById('nchatAbilityName');
     if (ability) {
       ability.textContent = _sessionCaps.length ? (_sessionCaps.length + ' 项能力') : '基础对话';
@@ -682,6 +682,7 @@
       const result = method === 'permission' && global.AccessControls ? await AccessControls.answer(button, api, answerRef) : await api.answerUi(answerRef, res);
       if (answerEpoch !== _viewEpoch || answerRef !== _ref) return;
       if (value === 'full' && result?.snapshot) { _snap = result.snapshot; _scheduleRender(); }
+      if (result?.warning && typeof petSay === 'function') petSay(result.warning);
       if (result?.ok === false && !result.cancelled && !result.canceled && typeof petSay === 'function') petSay(result.reason || '权限确认失败，请重试');
     } catch (error) {
       if (answerEpoch === _viewEpoch && answerRef === _ref && typeof petSay === 'function') petSay('权限确认失败，请重试');
@@ -736,6 +737,8 @@
     _rememberConversationDraft();
     if (!first && !chatId && !_ref && _sessionId) chatId = _sessionId;
     const launchOptions = { ...(options || {}) };
+    const requestedAt = launchOptions.requestedAt;
+    delete launchOptions.requestedAt;
     if (!first && chatId && !launchOptions.taskRef && !launchOptions.taskSession && !launchOptions.requireTaskBinding && _api()?.openApplication) {
       const capturedEpoch = _viewEpoch;
       const result = await _api().openApplication(String(chatId)).catch(error => ({ ok: false, reason: error.message }));
@@ -819,7 +822,7 @@
       // first mount, so relying on it drops files when switching to a Runner
       // runtime (Qwen/DeepSeek/Codex) before sending.
       const accepted = await _send(first, {
-        homeDraft,
+        requestedAt, homeDraft,
         plugins: initialPlugins,
         skills: initialSkills,
         attachments: Array.isArray(_sessionOptions.attachments) ? _sessionOptions.attachments : [],

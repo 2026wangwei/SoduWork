@@ -39,6 +39,39 @@ function fixture(t) {
     identity: () => current, setIdentity: value => { current = value; }, deny: () => { denied = true; },
     async restart() { await history.close(); open(); } };
 }
+test('a linked requirement has a clean ordinary segment under the same sidebar ID for another account', async t => {
+  const f = fixture(t), partitions = require('../main/conversation/requirement-partitions.cjs');
+  const access = require('../main/conversation/history-access');
+  f.write(2);
+  await f.history.projectRows([f.row]);
+  let messages = [{role: 'user', text: 'ordinary question'}, {role: 'assistant', text: 'ordinary answer'}];
+  const handle = {sessionId: f.row.id, historyRow: () => f.row, snapshot: () => ({messages, tools: []})};
+  const setup = {app: f.app, handle, identity: f.identity(), store: f.store, workRoot: () => f.root, assertCurrent() {}};
+  await partitions.ensure(setup);
+  const part = partitions.read(f.app, f.row.id);
+  messages.push({role: 'user', text: 'private requirement'}, {role: 'assistant', text: 'private answer'});
+  f.row.taskId = 'restricted';
+  await f.history.projectRows([f.row]);
+  await partitions.ensure(setup);
+  f.setIdentity(identity('two'));
+  const actor = access.actor(f.app, f.identity());
+  assert.equal(partitions.physicalId(f.app, f.row.id, actor), part.ordinaryId);
+  const page = await f.history.read(part.ordinaryId, {limit: 10});
+  assert.deepEqual(page.items.map(row => row.text), ['ordinary question', 'ordinary answer']);
+  const recovery = await f.history.prepareContinuation(part.ordinaryId, {refresh: true});
+  assert.deepEqual(recovery.prefix.messages.map(row => row.text), page.items.map(row => row.text));
+  assert.notEqual(recovery.row.cwd, f.row.cwd);
+  assert.deepEqual(recovery.prefix.tools, []);
+  assert.equal(partitions.visibleRows(f.app, [recovery.row], actor)[0].id, f.row.id);
+  const originalOwner = access.actor(f.app, setup.identity);
+  assert.equal(partitions.visibleRows(f.app, [recovery.row], originalOwner).length, 0);
+  partitions.markOrdinaryActive(f.app, part.ordinaryId);
+  assert.equal(partitions.physicalId(f.app, f.row.id, originalOwner), part.ordinaryId);
+  assert.equal(partitions.physicalId(f.app, f.row.id, originalOwner, true), f.row.id);
+  assert.equal(partitions.physicalId(f.app, f.row.id, actor, true), part.ordinaryId);
+  assert.deepEqual(partitions.visibleRows(f.app, [f.row, recovery.row], originalOwner).map(row => row.id), [f.row.id]);
+});
+
 test('native backfill retains the full transcript and tools independently of native archives', async t => {
   const f = fixture(t); f.write(); await f.history.projectRows([f.row]);
   await f.history.backfill('one');
@@ -501,6 +534,76 @@ test('an unpaired native tool call remains readable but blocks recovery and migr
   fs.unlinkSync(f.file);
   assert.equal((await require('../main/conversation/native-history-opening.cjs').resolve({ ...f, history: f.history })).readOnly, true);
   assert.match((await f.history.open('one')).snapshot().historyRecovery.reason, /缺少终结回执/);
+});
+test('a visible preview receives a late native tool receipt without reopening the chat', async t => {
+  const f = fixture(t); f.write(2);
+  const lines = fs.readFileSync(f.file, 'utf8').trimEnd().split('\n');
+  const receipt = lines.pop();
+  fs.writeFileSync(f.file, lines.join('\n') + '\n');
+  await f.history.register([f.row]);
+  const preview = await f.history.open('one', { historyPreview: true, allowContinuation: true });
+  t.after(() => preview.close());
+  assert.equal(preview.snapshot().execution.canContinueOnDevice, false);
+  const arrived = Promise.withResolvers();
+  const timer = setTimeout(() => arrived.reject(Error('Late receipt was not delivered')), 5000);
+  t.after(() => clearTimeout(timer));
+  preview.on((_event, snapshot) => { if (snapshot.execution.canContinueOnDevice) arrived.resolve(snapshot); });
+  await new Promise(resolve => setTimeout(resolve, 180));
+  fs.appendFileSync(f.file, receipt + '\n');
+  const fresh = await arrived.promise;
+  assert.equal(fresh.tools.at(-1).state, 'done');
+  assert.equal(preview.snapshot().execution.canContinueOnDevice, true);
+});
+test('a materialized 10000-message native chat opens and pages by turn position', async t => {
+  const f = fixture(t); f.write(10000);
+  await f.history.register([f.row]); await f.history.backfill(f.row.id);
+  const anchor = t.mock.method(f.store, 'deviceHistoryAnchor');
+  const view = await f.history.open(f.row.id, { historyPreview: true });
+  const snapshot = view.snapshot();
+  assert.equal(snapshot.messages.length, 100);
+  assert.ok(snapshot.history.totalMessages >= 10000);
+  assert.equal(snapshot.messages.at(-2).text, 'Message 9999');
+  const older = await view.loadHistory({ messageEnd: 200, messageLimit: 100 });
+  assert.equal(older.messages[0].text, 'Message 100');
+  assert.equal(older.messages.at(-1).text, 'Message 199');
+  assert.equal(anchor.mock.callCount(), 2);
+  await view.close();
+});
+test('tail-index rollback reads existing history without maintaining or querying its index', async t => {
+  const f = fixture(t), options = { historyPreview: true };
+  f.write(320); await f.history.register([f.row]); await f.history.backfill(f.row.id);
+  const indexVersion = () => {
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(path.join(f.root, 'history.sqlite'), {readOnly: true});
+    try { return db.prepare('SELECT digest FROM history_turn_version WHERE replica=?').get(f.row.id)?.digest; }
+    finally { db.close(); }
+  };
+  const original = indexVersion();
+  const recentAndPrevious = async () => {
+    const view = await f.history.open(f.row.id, options);
+    try {
+      const recent = view.snapshot(), previous = await view.loadHistory({messageEnd: 152, messageLimit: 80});
+      return [recent, previous].map(page => ({messages: page.messages, tools: page.tools, history: page.history}));
+    } finally { await view.close(); }
+  };
+  const indexed = await recentAndPrevious();
+  const prior = process.env.SODUWORK_DISABLE_HISTORY_TAIL_INDEX;
+  const restore = () => { if (prior === undefined) delete process.env.SODUWORK_DISABLE_HISTORY_TAIL_INDEX;
+    else process.env.SODUWORK_DISABLE_HISTORY_TAIL_INDEX = prior; };
+  t.after(restore);
+  process.env.SODUWORK_DISABLE_HISTORY_TAIL_INDEX = '1'; await f.restart();
+  const anchor = t.mock.method(f.store, 'deviceHistoryAnchor');
+  assert.deepEqual(await recentAndPrevious(), indexed);
+  // Add a real user turn after the previous tool result.
+  fs.appendFileSync(f.file, JSON.stringify({type:'message', id:'extra', message:{role:'user', content:'extra turn'}}) + '\n');
+  await f.history.backfill(f.row.id);
+  const changed = await recentAndPrevious();
+  assert.equal(changed[0].messages.at(-1).text, 'extra turn');
+  assert.equal(anchor.mock.callCount(), 0);
+  assert.equal(indexVersion(), original);
+  restore(); await f.restart();
+  assert.deepEqual(await recentAndPrevious(), changed);
+  assert.notEqual(indexVersion(), original);
 });
 test('a continuation preview rechecks an unresolved replica after the terminal receipt arrives', async t => {
   const f = fixture(t);

@@ -66,7 +66,9 @@ test('only the desktop can read a different account’s verified ordinary native
     ids: [], historyProtection: 'account' });
   assert.throws(() => read({ ...row, id: 'auto-memory' }));
   f.switch(null);
-  assert.throws(() => access.assertDeviceReadable(f.app, row.id, access.actor(f.app), row));
+  assert.deepEqual(access.assertDeviceReadable(f.app, row.id, access.actor(f.app), row),
+    { sharedOnDevice: true, originalOwner: scope(original) });
+  assert.throws(() => access.assertReadable(f.app, row.id, access.actor(f.app), row));
 });
 
 test('owned history survives expiry but stays isolated across accounts and signout', t => {

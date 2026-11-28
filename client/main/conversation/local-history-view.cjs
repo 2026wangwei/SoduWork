@@ -5,7 +5,7 @@ const { epoch } = require('./message-time');
 
 // Passive history never constructs a runtime or imports source credentials.
 // Retain only message indexes and page cursors between bounded window reads.
-async function create({ row, read, historyPreview = false, allowContinuation = false, previewReason = '', choice,
+async function create({ row, read, readWindow, historyPreview = false, allowContinuation = false, previewReason = '', choice,
   pendingUserTail, unconfirmedUserTail = false, retiredTools = false }) {
   const MAX_BYTES = 8 * 1024 * 1024, MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
   let closed = false, pending, indexed = false;
@@ -39,7 +39,7 @@ async function create({ row, read, historyPreview = false, allowContinuation = f
   const keyFor = (page, item, cursor, index) => page.format === 'events'
     ? 'stream:' + String(item.streamId || item.id || cursor + ':' + index)
     : 'message:' + cursor + ':' + index;
-  function window(limit) {
+  function window(limit, total = () => entries.length, entryAt = index => entries[index]) {
     const messages = new Map(); let bytes = 2;
     function apply(entry, item) {
       const evicted = [];
@@ -58,18 +58,18 @@ async function create({ row, read, historyPreview = false, allowContinuation = f
       }
       return evicted;
     }
-    return { apply, has: index => messages.has(index), snapshot(end = entries.length) {
+    return { apply, has: index => messages.has(index), snapshot(end = total()) {
       const indices = [...messages.keys()].sort((a, b) => a - b);
       const visible = indices.map(index => messages.get(index));
       const tools = row.importedHistory || row.deviceHistory ? visible.flatMap((message, after) =>
         (Array.isArray(message.historyTools) ? message.historyTools : []).map(tool => ({ ...tool, after }))) : [];
-      const first = entries[indices[0]], leadingUserSentAt = first?.turnStartedAt;
+      const first = entryAt(indices[0]), leadingUserSentAt = first?.turnStartedAt;
       return { ...value, messages: visible, tools, history: {
-        totalMessages: entries.length, messageLimit: limit, messageIndices: indices,
-        messageStart: indices[0] ?? end, messageEnd: end, truncated: indices.length < entries.length,
+        totalMessages: total(), messageLimit: limit, messageIndices: indices,
+        messageStart: indices[0] ?? end, messageEnd: end, truncated: indices.length < total(),
         ...(!first?.isUser && Number.isSafeInteger(first?.userIndex) ? { leadingUserMessageIndex: first.userIndex } : {}),
         ...(leadingUserSentAt ? { leadingUserSentAt } : {}),
-        ...(end < entries.length && entries[end].isUser ? { nextIsUser: true } : {}) } };
+        ...(end < total() && entryAt(end)?.isUser ? { nextIsUser: true } : {}) } };
     } };
   }
   async function index(limit) {
@@ -116,12 +116,34 @@ async function create({ row, read, historyPreview = false, allowContinuation = f
     }
     if (!closed) return output.snapshot(end);
   }
+  async function indexedWindow(limit, end) {
+    const page = await readWindow(limit, end);
+    if (closed) return;
+    const positions = new Map(), output = window(limit, () => page.total, i => positions.get(i));
+    let userIndex = page.userIndex, turnStartedAt = page.turnStartedAt;
+    for (const [offset, item] of page.items.entries()) {
+      const index = page.start + offset, isUser = item.role === 'user';
+      if (isUser) { userIndex = index; turnStartedAt = epoch(item.sentAt); }
+      const entry = { index, id: String(item.streamId || item.id || 'message:' + index), isUser, userIndex, turnStartedAt };
+      positions.set(index, entry); output.apply(entry, item);
+    }
+    positions.set(page.end, { isUser: page.nextIsUser });
+    return output.snapshot(page.end);
+  }
   async function loadHistory(options = {}) {
     const limit = Math.min(2000, Math.max(80, Number(options.messageLimit) || 100));
     const previous = pending;
     const job = (async () => {
       if (previous) await previous;
       if (closed) return;
+      if (readWindow) {
+        const explicit = Number.isSafeInteger(options.messageEnd) && options.messageEnd >= 0;
+        if (!explicit && value.history?.messageLimit === limit) return;
+        const result = await indexedWindow(limit, explicit ? options.messageEnd : undefined);
+        if (explicit) return result;
+        if (result) value = result;
+        return;
+      }
       if (!indexed) await index(limit);
       if (closed) return;
       if (Number.isSafeInteger(options.messageEnd) && options.messageEnd >= 0)

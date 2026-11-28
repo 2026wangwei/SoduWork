@@ -147,13 +147,14 @@ function createTurnQueue(now, onCompleted) {
     try {
       if (typeof item.options.beforeTurn === 'function') await item.options.beforeTurn({ modelName: item.options.modelName });
       record('running');
+      const endTiming = item.options.observeDispatch?.();
       try {
         enteredSend = true;
         result = await send();
       } catch (error) {
         if (!item.stopRequested) throw error;
         result = { ok: true, cancelled: true, manualStop: true };
-      }
+      } finally { endTiming?.(); }
       let status = resultState(result);
       if (item.stopRequested && status !== 'completed') {
         status = 'stopped';
