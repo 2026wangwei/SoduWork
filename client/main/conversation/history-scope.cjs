@@ -58,16 +58,29 @@ async function ownerEvidence(app, entries) {
 }
 function create({ app, store, identityOf }) {
   let selected, epoch = 0, cached, flight;
+  let deviceSelection, deviceEpoch = 0;
+  const sameDevice = (left, right) => left && left.connectionEpoch === right.connectionEpoch && left.readScope === right.readScope &&
+    left.identity?.hub === right.identity?.hub && left.identity?.clientId === right.identity?.clientId;
   function actor() {
     const captured = access.actor(app, identityOf());
+    if (!sameDevice(deviceSelection, captured)) { deviceSelection = captured; deviceEpoch++; }
     const key = JSON.stringify([captured.readScope, captured.epoch]);
     if (key !== selected) { selected = key; epoch++; cached = null; flight = null; }
-    return { ...captured, historyEpoch: epoch };
+    return { ...captured, historyEpoch: epoch, deviceEpoch };
   }
   function guard(captured) {
     const current = actor();
     if (current.historyEpoch !== captured.historyEpoch || current.readScope !== captured.readScope ||
         current.epoch !== captured.epoch) throw Error('账号或服务已切换，请重新读取会话');
+  }
+  // Protected reads continue to use guard(). A device-owned write may finish
+  // offline when the same enrolled connection retains its authenticated owner.
+  function captureActor(captured, ordinary) {
+    const current = actor();
+    if (current.deviceEpoch !== captured.deviceEpoch || !sameDevice(current, captured) ||
+        (current.historyEpoch !== captured.historyEpoch || current.epoch !== captured.epoch) &&
+        !(current.readScope && ordinary())) throw Error('账号或服务已切换，请重新读取会话');
+    return current;
   }
   function readable(row, captured) {
     if (automaticAccountCache(row)) return false;
@@ -171,6 +184,6 @@ function create({ app, store, identityOf }) {
     const view = await catalog(captured), rows = await store.lifecycleRows();
     await assertCatalogCurrent(captured, view); return rows.filter(row => view.allowed.has(row.id));
   }
-  return { actor, guard, readable, page, list, directory, lifecycleRows };
+  return { actor, guard, captureActor, readable, page, list, directory, lifecycleRows };
 }
 module.exports = { create };

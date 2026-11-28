@@ -47,8 +47,14 @@
     const allowSession = request.allowSession === true && !missingInput && !payload.inputIncomplete &&
       (!request.sessionScope || previewScope);
     const source = [request.agent === 'pi' ? 'Pi' : request.agent, request.tool].filter(Boolean).join(' · ');
-    const scopeNote = allowSession ? text(previewScope ? '会话授权范围：页面预览与截图' :
-      '本会话允许仅记住相同操作，不会开启完全访问。') + (previewScope ? ' · ' + text('本会话内允许页面预览、滚动和截图，截图仅保存到工作区；其他命令仍需确认。') : '') : text('仅允许这一次操作。');
+    let scopeNote = text('仅允许这一次操作。');
+    if (allowSession) {
+      if (previewScope) scopeNote = text('会话授权范围：页面预览与截图') + ' · ' +
+        text('本会话内允许页面预览、滚动和截图，截图仅保存到工作区；其他命令仍需确认。');
+      else if (command && request.agent === 'pi' && request.tool === 'bash')
+        scopeNote = text('本会话会记住上面这条完整命令。命令或参数改变时会重新询问。');
+      else scopeNote = text('本会话允许仅记住相同操作，不会开启完全访问。');
+    }
     const button = (decision, label, className = '') =>
       '<button type="button" class="nask-btn ' + className +
       '" data-ui-answer="permission" data-ui-value="' + decision + '" data-permission-request="' + esc(request.requestId) +

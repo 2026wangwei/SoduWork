@@ -426,6 +426,8 @@
         '<button type="button" class="wc-more-row" id="nchatMoreGoal" disabled>' +
           '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M22 12h-3M12 22v-3M2 12h3"/></svg>' +
           '<span><b>设定目标</b><i>请在新对话发送前设置</i></span></button>' +
+        '<button type="button" class="wc-more-row" data-list-grants hidden aria-haspopup="dialog">' + ICONS.shield +
+          '<span><b>' + esc(tx('查看本会话授权')) + '</b></span></button>' +
         '<button type="button" class="wc-more-row" data-device-direct-transfer>' + ICONS.folder +
           '<span><b>迁移到本人设备</b><i>选择本次内容并由接收电脑确认</i></span></button>' +
       '</div></span>';
@@ -484,6 +486,7 @@
       closeMore(); if (input) input.click();
     });
     bindScreenshot(next && next.querySelector('#nchatScreenshot'), closeMore);
+    next?.querySelector('[data-list-grants]')?.addEventListener('click', closeMore);
     const plugins = next && next.querySelector('#nchatPlugins');
     if (plugins) plugins.addEventListener('click', () => {
       closeMore();

@@ -47,12 +47,31 @@ function create(app, identity, conversationId, cwd, adapter = 'pi') {
   if (!directory) return null;
   const view = require('./grant-view.cjs');
   const scope = createHash('sha256').update(JSON.stringify([owner, conversationId, adapter, directory])).digest('hex');
+  const { hub, clientId } = identity;
+  let admittedToken = identity.session;
+  const runtime = require('../agent-runtime/process-context').current();
+  const lifetime = (runtime?.grantLifetime || require('../device-auth-request').grantLifetime)(identity);
+  function ownerCurrent() {
+    if (lifetime?.aborted || identity.hub !== hub || identity.clientId !== clientId) return false;
+    // The opening token already proved this local owner. Its clock expiry
+    // cannot change that owner, but a replacement credential must prove it.
+    if (identity.session === admittedToken) return true;
+    try {
+      if (connectionScope(identity) !== owner) return false;
+      admittedToken = identity.session;
+      return true;
+    } catch { return false; }
+  }
+  function assertCurrent() {
+    if (!ownerCurrent()) throw Object.assign(Error('当前登录身份已变化，请重新打开会话'), {code:'GRANT_OWNER_CHANGED'});
+    try { if (directoryIdentity(cwd) === directory) return; } catch { /* Cannot verify the original directory. */ }
+    throw Object.assign(Error('原工作目录已变化，请重新定位工作目录'), {code:'GRANT_WORKSPACE_CHANGED'});
+  }
   function current() {
-    try { return directoryIdentity(cwd) === directory && connectionScope(identity) === owner; }
-    catch { return false; }
+    try { assertCurrent(); return true; } catch { return false; }
   }
   return {
-    current,
+    current, ownerCurrent, assertCurrent,
     load() {
       return database(app, false, db => db.prepare('SELECT fingerprint FROM grants WHERE scope=?')
         .all(scope).map(row => row.fingerprint));
@@ -72,7 +91,7 @@ function create(app, identity, conversationId, cwd, adapter = 'pi') {
       });
     },
     remember(key, detail) {
-      if (!current()) throw Error('工作目录或账号已变化');
+      assertCurrent();
       if (!view.valid(key)) throw Error('授权标识无效');
       const row = view.descriptor(key, detail);
       database(app, true, db => {

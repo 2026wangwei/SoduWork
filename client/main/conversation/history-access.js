@@ -226,10 +226,11 @@ function actor(app, identity) {
   // A retained offline owner is evidence from a previous Hub login, not an
   // anonymous device identity. Logout clears it; token expiry alone does not.
   if (!identity && owner) identity = auth.identity(app);
-  return { identity, owner, candidates: [identity, ...auth.profiles(app)].filter(Boolean), readScope: readScope(identity, owner),
+  const connectionEpoch = auth.historyEpoch?.(identity);
+  return { identity, owner, connectionEpoch, candidates: [identity, ...auth.profiles(app)].filter(Boolean), readScope: readScope(identity, owner),
     // Credential expiry changes protected-read authority even when the saved
     // account/Hub still permits ordinary offline history. Invalidate cached views.
-    epoch: JSON.stringify([auth.historyEpoch?.(identity), authenticated]) };
+    epoch: JSON.stringify([connectionEpoch, authenticated]) };
 }
 function saved(app, directory, id) {
   const file = path.join(app.getPath('userData'), directory,

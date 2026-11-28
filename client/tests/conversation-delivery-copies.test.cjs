@@ -37,6 +37,56 @@ test('live delivery link checks share the output I/O limit and resolve each webs
   assert.equal(artifacts.at(-1).deliveryRelativePath, undefined);
 });
 
+for (const mode of ['signed out', 'renewed', 'expired offline']) {
+  test('ordinary local turn can finish when the opening credential is ' + mode, async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'local-turn-archive-')));
+    const cwd = path.join(root, 'project'), profile = path.join(root, 'profile');
+    await Promise.all([fs.mkdir(cwd), fs.mkdir(profile)]);
+    const app = { getPath: () => profile }, row = { id: 'ordinary', cwd, adapterId: 'pi' };
+    const openedAt = Date.now();
+    let now = openedAt, current = mode === 'signed out' ? null : identity();
+    const auth = require('../main/device-auth');
+    let retained = '';
+    if (mode === 'expired offline') {
+      retained = require('../main/platform-connections/runtime.cjs').scope(current);
+      const { hub, clientId } = current;
+      t.mock.method(auth, 'localOwner', () => retained);
+      t.mock.method(auth, 'identity', () => ({ hub, clientId }));
+    }
+    t.mock.method(Date, 'now', () => now);
+    const session = { historyEntry: async () => ({ ok: false, notFound: true }), archivedConversation: async () => row };
+    const history = createHistory({ app, session, identityOf: () => current });
+    t.after(async () => { await history.close(); await fs.rm(root, { recursive: true, force: true }); });
+    const workspace = workspaces.allocate(cwd), draft = workspaces.ensure(cwd, workspace);
+    const messages = [{ role: 'user', submissionId: 'one' }, { role: 'assistant', done: true }];
+    const handle = { cwd, ref: 'ref-ordinary', sessionId: row.id, deliveryWorkspace: workspace,
+      snapshot: () => ({ messages }), historyRow: () => row };
+    // A signed-out desktop can continue an existing ordinary conversation
+    // whose creator is already attested in this profile.
+    if (mode === 'signed out') await history.register([{ ...row, creator: { account: 'one', hub: identity().hub } }]);
+    history.observe(handle, current);
+    await history.deliveryWorkspaceReady(handle);
+    const before = await journal.snapshot(draft);
+    await fs.writeFile(path.join(draft, 'index.html'), '<title>Test</title>');
+    const change = journal.compare(before, await journal.snapshot(draft), { turnId: 'one' });
+    if (mode !== 'signed out') {
+      now += 3600 * 1000;
+      current = mode === 'renewed' ? identity('renewed') : null;
+    }
+    await handle.captureArtifactTurn(change);
+    const saved = await history.store.deviceHistory(row.id);
+    assert.deepEqual(versions.list(saved.localArtifactHistory.archive).map(row => [row.turnId, row.relative]), [['one', 'index.html']]);
+    if (mode === 'expired offline') {
+      await history.register([{ ...row, historyProtection: 'account' }]);
+      await assert.rejects(handle.captureArtifactTurn(change), /切换/);
+      retained = '';
+      await assert.rejects(handle.captureArtifactTurn(change), /切换/);
+    }
+    current = identity('two');
+    await assert.rejects(handle.captureArtifactTurn(change), /切换/);
+  });
+}
+
 test('overlapping desktop chats retain separate turn originals, exported copies and restart downloads', async t => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'soduwork-overlapping-artifacts-')));
   const cwd = path.join(root, 'project'), profile = path.join(root, 'profile');

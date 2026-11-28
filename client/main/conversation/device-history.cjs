@@ -43,8 +43,8 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
   const indexedMessages = new WeakMap();
   let background = Promise.resolve();
   const scheduled = new Set();
-  function readGuard(row, verify) {
-    const check = guard(row); let evidence = row;
+  function readGuard(row, verify, capturingTurn = false) {
+    const check = guard(row, capturingTurn); let evidence = row;
     const combined = nativeRow => {
       try {
         evidence = mergeNativeEvidence(evidence, nativeRow);
@@ -118,7 +118,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       await predecessor?.catch(() => {});
       const row = await resolve(id);
       if (!row || row.deleted || row.cached || row.cloud) return;
-      const check = readGuard(row, assertCurrent);
+      const check = readGuard(row, assertCurrent, true);
       const priorBody = await store.deviceHistory(row.id);
       check(priorBody?.historyProtection ? { historyProtection: priorBody.historyProtection } : undefined);
       if (row.historyProtection || priorBody?.historyProtection) return;

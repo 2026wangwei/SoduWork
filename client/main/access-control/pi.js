@@ -49,7 +49,7 @@ function install(session, value, cwd, changed, { readScope = () => undefined, gr
     }
     const allowed = await broker.authorize(operation, signal);
     if (suspended) return blockForChange(context);
-    if (!allowed) return { block: true, reason: 'Access denied by user or policy. Do not retry the same operation or bypass the restriction.' };
+    if (!allowed || grantStore?.ownerCurrent?.() === false) return { block: true, reason: 'Access denied by user or policy. Do not retry the same operation or bypass the restriction.' };
     // Resolve aliases and read fallbacks again after the human delay. Neither a
     // renamed junction nor a newly selected filename may reuse old consent.
     try { checkWorkspace?.(); } catch (error) { return { block: true, terminate: true, reason: error.message }; }

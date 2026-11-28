@@ -17,6 +17,9 @@ test('tool approval offers only scopes supported by the pending request', () => 
   const choices = extra => [...f.controls.render({ ...request, ...extra }, String, { ref: 'chat-a', fullRevision: 3 })
     .matchAll(/data-ui-value="([^"]+)"/g)].map(row => row[1]);
   assert.deepEqual(choices({ allowSession: true }), ['deny', 'once', 'session']);
+  const pi = { ...request, agent: 'pi', allowSession: true };
+  assert.match(f.controls.render(pi, String), /完整命令/);
+  assert.doesNotMatch(f.controls.render({ ...pi, allowSession: false }, String), /完整命令/);
   for (const detail of [{}, { allowSession: false }, { allowSession: true, sessionScope: { kind: 'unknown' } },
     { allowSession: true, arguments: { inputIncomplete: true } }]) assert.deepEqual(choices(detail), ['deny', 'once']);
 });

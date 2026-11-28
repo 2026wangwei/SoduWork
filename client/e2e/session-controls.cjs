@@ -43,14 +43,24 @@ if (typeof electron === 'string') {
       window.grantCalls=[];soduWorkAPI.conversationSession.manageGrants=async (ref,adapter,rev,key)=>{
         grantCalls.push({ref,adapter,rev,key});if(key)grantRows=grantRows.filter(g=>g.key!==key);
         return {ok:true,grants:grantRows};};controls.render();void 0;`);
-    await click('#nchatMode'); await click('[data-list-grants]');
+    await click('#nchatMode');
+    assert.deepEqual(await js("Array.from(document.querySelectorAll('#nchatAccessPop button'), b => b.dataset.accessMode)"), ['standard','full','readonly']);
+    assert.equal(await js('grantCalls.length'), 0);
+    await shot('original-permission-picker');
+    await click('#nchatMode'); await click('#nchatMore'); await click('[data-list-grants]');
+    assert.equal(await js('document.querySelector("#nchatMorePop").hidden'), true);
+    assert.equal(await js('document.querySelector(".nchat-grants-dialog").matches(":modal")'), true);
     await until("document.querySelectorAll('[data-revoke-grant]').length===2");
     assert.match(await js("document.querySelector('[data-grant-list]').textContent"), /docs\/b\.md/);
     await click('[data-revoke-grant]'); await until("document.querySelectorAll('[data-revoke-grant]').length===1");
     assert.deepEqual(await js('grantCalls[1]'), {ref:'chat-a',adapter:'codex-harness',rev:2,key:'a'.repeat(64)});
-    await click('#nchatMode');
+    await click('[data-close-grants]');
+    assert.equal(await js('document.activeElement.id'), 'nchatMore');
+    await click('#nchatMore'); await click('[data-list-grants]');
     await js("state.accessPolicy={mode:'readonly',revision:1};controls.render();void 0;");
-    report.cases.push('The chat permissions menu lists distinct targets and revokes only the selected permission');
+    assert.equal(await js('document.querySelector(".nchat-grants-dialog")'), null);
+    assert.equal(await js('document.querySelector("[data-list-grants]").hidden'), true);
+    report.cases.push('The release permission picker keeps its three actions; Add and settings opens a separate grant manager that revokes only the selected target');
     await click('#nchatMode'); await click('[data-access-mode=standard]');
     assert.deepEqual(await js('calls[0]'), { ref: 'chat-a', mode: 'standard', revision: 1 });
     assert.equal(await js('state.accessPolicy.mode'), 'readonly');

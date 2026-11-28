@@ -99,6 +99,91 @@ test('durable Pi grants survive reopening only for the same account, chat, works
   assert.equal(fs.readFileSync(path.join(root, 'conversation-access', 'grants.sqlite')).includes('private-value'), false);
 });
 
+test('a verified local command survives token expiry, while account changes revoke grants and pending answers', async t => {
+  const fs = require('node:fs'), path = require('node:path');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sw-local-grant-')));
+  const app = { getPath: () => root }, auth = require('../main/device-auth-request');
+  const login = new AbortController();
+  let admissions = 0;
+  auth.setRequestAdmission(() => { admissions++; return {signal: login.signal}; });
+  t.after(() => { auth.setRequestAdmission(null); fs.rmSync(root, {recursive:true, force:true}); });
+  const initialTime = Date.now(), now = Math.floor(initialTime / 1000);
+  const identity = require('./helpers/platform-session-fixture.cjs').identity();
+  const token = (uid, exp) => Buffer.from(JSON.stringify({ typ:'device', cid:identity.clientId,
+    uid, iat:now - 100, exp })).toString('base64url') + '.' + 'a'.repeat(64);
+  identity.session = token('one', now + 2);
+  const store = require('../main/access-control/conversation-grants.cjs').create(app, identity, 'chat', root);
+  const policy = policies.create('standard', root), broker = create({ policy, grantStore: store });
+  t.after(() => broker.close());
+  const op = cmd => policies.operation(policy, 'bash', {command: cmd}, root);
+  const check = op('which python3; python3 --version'), fonts = op('ls /System/Library/Fonts/ | head -5');
+  const first = broker.authorize(check);
+  assert.equal(broker.answer({...broker.pending()[0], decision:'session'}).ok, true);
+  assert.equal(await first, true);
+  t.mock.method(Date, 'now', () => initialTime + 5000);
+  assert.equal(await broker.authorize(check), true);
+  const second = broker.authorize(fonts);
+  assert.equal(broker.pending().length, 1);
+  assert.equal(broker.answer({...broker.pending()[0], decision:'session'}).ok, true);
+  assert.equal(await second, true);
+  broker.close();
+  identity.session = token('one', now + 120);
+  const reopened = create({ policy, grantStore: require('../main/access-control/conversation-grants.cjs').create(app, identity, 'chat', root) });
+  t.after(() => reopened.close());
+  assert.equal(await reopened.authorize(fonts), true);
+  assert.equal(await reopened.authorize(check), true);
+  assert.equal(admissions, 2, 'only opening/reopening captures the login lifetime');
+  const third = reopened.authorize(op('which another-program'));
+  const request = reopened.pending()[0];
+  login.abort();
+  assert.equal(reopened.answer({...request, decision:'session'}).ok, false);
+  assert.equal(await third, false);
+  assert.equal(await reopened.authorize(check), false);
+  assert.equal(admissions, 2);
+});
+test('when a persistent grant scope cannot be established an operation offers only once or deny', async () => {
+  const policy = policies.create('standard', os.tmpdir()), broker = create({policy, grantStore: null});
+  const waiting = broker.authorize({ action:'command.execute', tool:'bash', arguments:{command:'echo sample'}, verdict:'ask' });
+  const request = broker.pending()[0];
+  assert.equal(request.allowSession, false);
+  assert.deepEqual(request.choices, ['once','deny']);
+  assert.equal(broker.answer({...request, decision:'session'}).ok, false);
+  assert.equal(broker.answer({...request, decision:'once'}).ok, true);
+  assert.equal(await waiting, true); broker.close();
+});
+
+test('a locked SQLite grant is retryable, while replacing the original directory invalidates the pending approval', async t => {
+  const fs = require('node:fs'), path = require('node:path'), { DatabaseSync } = require('node:sqlite');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sw-grant-lock-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const workspace = path.join(root, 'work');
+  fs.mkdirSync(workspace);
+  const store = require('../main/access-control/conversation-grants.cjs').create({ getPath: () => root },
+    require('./helpers/platform-session-fixture.cjs').identity(), 'test-chat', workspace);
+  const policy = policies.create('standard', workspace), broker = create({ policy, grantStore: store });
+  t.after(() => broker.close());
+  const approve = () => broker.answer({ ...broker.pending()[0], decision: 'session' });
+  const operation = name => policies.operation(policy, 'bash', { command: 'which ' + name }, workspace);
+  const first = broker.authorize(operation('first'));
+  assert.equal(approve().ok, true);
+  assert.equal(await first, true);
+  const pending = broker.authorize(operation('second'));
+  const connection = new DatabaseSync(path.join(root, 'conversation-access', 'grants.sqlite'));
+  try {
+    connection.exec('BEGIN IMMEDIATE');
+    assert.equal(approve().code, 'GRANT_STORE_BUSY');
+    assert.equal(broker.pending().length, 1);
+    assert.equal(store.list().length, 1);
+  } finally { connection.close(); }
+  assert.equal(approve().ok, true);
+  assert.equal(await pending, true);
+  const changed = broker.authorize(operation('third'));
+  fs.renameSync(workspace, workspace + '-old');
+  fs.mkdirSync(workspace);
+  assert.equal(approve().code, 'GRANT_WORKSPACE_CHANGED');
+  assert.equal(await changed, false);
+});
+
 test('failure to persist a session grant leaves the operation pending for a one-time decision', async () => {
   const policy = policies.create('standard', os.tmpdir()), broker = create({ policy,
     grantStore: { load: () => [], remember() { throw Error('full disk'); } } });

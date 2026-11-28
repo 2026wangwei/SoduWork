@@ -21,8 +21,6 @@
         '<button type="button" data-access-mode="' + mode + '" aria-pressed="false"><span><b>' + text(title) + '</b><small>' + text(detail) + '</small></span>' +
         '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 10 3.2 3.2L15 6.5"/></svg></button>').join('') +
       '</div><p class="nchat-access-note">' + text('新权限将在下一轮生效。') + '</p>' +
-      '<div data-grant-controls hidden><button type="button" data-list-grants>' + text('查看本会话授权') +
-      '</button><div data-grant-list aria-live="polite"></div></div>' +
       '<p class="nchat-access-current" data-access-current></p><p class="nchat-access-status" role="status" hidden></p></div>');
     const pop = host.querySelector('#nchatAccessPop'), status = pop.querySelector('[role=status]');
     button.disabled = false; button.classList.remove('muted');
@@ -41,19 +39,21 @@
       pop.style.top = upwards ? 'auto' : (r.bottom + 8) + 'px';
       pop.style.bottom = upwards ? (global.innerHeight - r.top + 8) + 'px' : 'auto';
     }
-    let grantRequest = 0, grantScope = '';
-    function clearGrants() {
+    const grantsButton = el.querySelector('[data-list-grants]');
+    let grantRequest = 0, grantScope = '', grantDialog = null;
+    const canManageGrants = state => !!(state.ref && !state.draftOnly && !state.cloudHandoff &&
+      state.accessPolicy?.mode === 'standard' && !state.nextAccessPolicy && api()?.manageGrants);
+    function closeGrants() {
       grantRequest++;
-      const list = pop.querySelector('[data-grant-list]');
-      if (list) list.textContent = '';
+      if (grantDialog) { grantDialog.close(); grantDialog.remove(); grantDialog = null; }
     }
     async function manageGrants(key) {
-      const current = options.state(), token = ++grantRequest;
-      const context = () => !destroyed && !pop.hidden && token === grantRequest &&
-        options.state().ref === current.ref && options.state().adapterId === current.adapterId &&
+      const current = options.state(), token = ++grantRequest, dialog = grantDialog;
+      const context = () => !destroyed && dialog === grantDialog && token === grantRequest &&
+        canManageGrants(options.state()) && options.state().ref === current.ref && options.state().adapterId === current.adapterId &&
         options.state().accessPolicy?.revision === current.accessPolicy?.revision;
-      const list = pop.querySelector('[data-grant-list]');
-      if (!list || !current.ref || !current.accessPolicy || !api()?.manageGrants) return;
+      if (!dialog || !context()) return;
+      const list = dialog.querySelector('[data-grant-list]');
       list.textContent = '';
       try {
         const result = await api().manageGrants(current.ref, current.adapterId, current.accessPolicy.revision, key);
@@ -61,13 +61,29 @@
         if (!result?.ok) throw Error(result?.reason || '授权列表暂不可用');
         const labels = { 'file.read': '读取文件', 'file.write': '写入文件', 'command.execute': '运行命令', 'tool.execute': '调用工具' };
         list.innerHTML = result.grants.length ? result.grants.map(row =>
-          '<p>' + text(labels[row.action] || labels['tool.execute']) + (row.label ? ' <span data-user-content>' + esc(row.label) + '</span>' : '') + ' <code>' + esc(row.key.slice(0, 8)) +
-          '</code> <button type="button" data-revoke-grant="' + esc(row.key) + '">' + text('撤销授权') + '</button></p>'
+          '<div class="nchat-grant"><span>' + text(labels[row.action] || labels['tool.execute']) + (row.label ? ' <span data-user-content>' + esc(row.label) + '</span>' : '') + ' <code>' + esc(row.key.slice(0, 8)) +
+          '</code></span><button type="button" data-revoke-grant="' + esc(row.key) + '">' + text('撤销授权') + '</button></div>'
         ).join('') : text('本会话暂无已记住的授权');
-        position();
       } catch (error) { if (context()) list.textContent = global.SoduWorkI18n?.t?.(error.message) || error.message; }
     }
-    function close(focus = false) { clearGrants(); pop.hidden = true; button.setAttribute('aria-expanded', 'false'); if (focus) button.focus(); }
+    if (grantsButton) on(grantsButton, 'click', () => {
+      if (grantDialog || !canManageGrants(options.state())) return;
+      const dialog = document.createElement('dialog');
+      dialog.className = 'nchat-grants-dialog';
+      dialog.setAttribute('aria-label', global.SoduWorkI18n?.t?.('查看本会话授权') || '查看本会话授权');
+      dialog.innerHTML = '<header><strong>' + text('查看本会话授权') + '</strong><button type="button" data-close-grants>' +
+        text('关闭') + '</button></header><div data-grant-list aria-live="polite"></div>';
+      const dismiss = () => { closeGrants(); el.querySelector('#nchatMore')?.focus(); };
+      dialog.addEventListener('cancel', event => { event.preventDefault(); dismiss(); });
+      dialog.addEventListener('click', event => {
+        if (event.target.closest('[data-close-grants]')) return dismiss();
+        const revoke = event.target.closest('[data-revoke-grant]');
+        if (revoke) void manageGrants(revoke.dataset.revokeGrant);
+      });
+      grantDialog = dialog; el.appendChild(dialog); dialog.showModal(); void manageGrants();
+    });
+    on(global, 'soduwork-data-scope-changed', closeGrants);
+    function close(focus = false) { pop.hidden = true; button.setAttribute('aria-expanded', 'false'); if (focus) button.focus(); }
     function message(value = '') { capabilityNotice = false; status.hidden = !value; status.textContent = value; }
     function supported(state) {
       if (state.draftOnly) return !!(options.draft && state.accessControl?.supported && state.accessControl.schema === 'soduwork.access-policy/v1');
@@ -114,9 +130,8 @@
         pop.hidden = true;
       }
       const grantOwner = JSON.stringify([state.ref, state.adapterId, state.accessPolicy?.revision, state.nextAccessPolicy?.revision]);
-      if (grantScope !== grantOwner) { clearGrants(); grantScope = grantOwner; }
-      const controls = pop.querySelector('[data-grant-controls]');
-      if (controls) controls.hidden = !(state.ref && state.accessPolicy?.mode === 'standard' && !state.nextAccessPolicy && api()?.manageGrants);
+      if (grantScope !== grantOwner || (grantDialog && !canManageGrants(state))) { closeGrants(); grantScope = grantOwner; }
+      if (grantsButton) grantsButton.hidden = !canManageGrants(state);
       const current = pop.querySelector('[data-access-current]');
       current.textContent = '当前权限：' + global.WorkComposer.permissionLabel(state.accessPolicy?.mode || (state.mode === 'readonly' ? 'readonly' : 'legacy'));
       pop.querySelectorAll('[data-access-mode]').forEach(row => {
@@ -133,8 +148,6 @@
     on(button, 'click', event => { event.stopPropagation(); const open = pop.hidden; close(); if (open) { render(); pop.hidden = false; button.setAttribute('aria-expanded', 'true'); position(); } });
     on(pop, 'click', event => {
       event.stopPropagation();
-      const grant = event.target.closest('[data-list-grants], [data-revoke-grant]');
-      if (grant) { void manageGrants(grant.dataset.revokeGrant); return; }
       const row = event.target.closest('[data-access-mode]'), state = options.state();
       if (!row || row.disabled || saving || !supported(state)) return;
       const selected = state.nextAccessPolicy || state.accessPolicy;
@@ -183,7 +196,7 @@
     on(button, 'keydown', event => { if (event.key === 'ArrowDown') { event.preventDefault(); if (pop.hidden) button.click(); pop.querySelector('button:not(:disabled)')?.focus(); } });
     on(global, 'resize', position); on(global, 'soduwork-locale-change', render);
     render();
-    return { render, wait: () => request || Promise.resolve(true), reset() { generation++; saving = false; request = null; close(); render(); }, destroy() { destroyed = true; generation++; close(); life.abort(); } };
+    return { render, wait: () => request || Promise.resolve(true), reset() { generation++; saving = false; request = null; closeGrants(); close(); render(); }, destroy() { destroyed = true; generation++; closeGrants(); close(); life.abort(); } };
   }
   global.ChatSessionControls = { create };
 })(window);

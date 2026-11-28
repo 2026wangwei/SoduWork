@@ -286,6 +286,23 @@
   function assignDeliveryTurns(root, snapshot, files) {
     const turns = deliveryTurns(snapshot, files);
     const prefix = snapshot.historyRecovery?.prefixMessageCount;
+    const unassigned = files.filter(file => file.versionId && /^(?:legacy|pi)-archive:/.test(file.turnId) &&
+      !Number.isSafeInteger(file.userMessageIndex));
+    const journal = snapshot.fileChanges || snapshot.execution?.fileChanges;
+    const liveBackups = [];
+    let journalOwnsUser = false;
+    if (!snapshot.localReplica && unassigned.length && journal?.turnId && !journal.truncated) {
+      const user = (snapshot.messages || []).findLastIndex(row => row?.role === 'user');
+      const absolute = snapshot.history?.messageIndices?.[user] ?? ((snapshot.history?.messageStart || 0) + user);
+      journalOwnsUser = user >= 0 && journal.userMessageIndex === absolute;
+      const hashes = new Map((journal.files || []).filter(change => change.after?.exists && change.path === change.after.path)
+        .map(change => [change.path, change.after.hash]));
+      const located = new Set(files.filter(file => file.versionId && file.turnId === journal.turnId).map(file => file.originalArtifactId));
+      for (const file of unassigned) {
+        if (!located.has(file.originalArtifactId) && /^[a-f0-9]{64}$/.test(file.versionHash) && hashes.get(file.relative) === file.versionHash)
+          liveBackups.push(key(file));
+      }
+    }
     const replies = [];
     for (const message of root.querySelectorAll('.nmsg.ai')) {
       const match = /^message:(\d+)$/.exec(message.dataset.chatNode || '');
@@ -297,19 +314,24 @@
       if (restored) message.dataset.deliveryRestored = 'true';
       else delete message.dataset.deliveryRestored;
       delete message.dataset.deliveryArchiveIds;
+      // A session backup can arrive before native replay locates its turn.
+      // The completed turn's content receipt can already identify those bytes.
+      if (liveBackups.length && !restored && message.dataset.deliveryFinal === 'true' && message.dataset.deliveryCurrent === 'true' &&
+          (turns[index] === journal.turnId || !turns[index] && journalOwnsUser)) {
+        message.dataset.deliveryArchiveIds = liveBackups.join(' ');
+      }
       if ((restored || snapshot.localReplica && prefix == null) && message.dataset.deliveryFinal !== 'false')
         replies.push(message);
     }
     // Legacy files without a recorded turn may have only a verified session
     // copy. Attribute a unique reference within the restored transcript, never
     // a reference from the new execution segment or an incomplete page.
-    const unassigned = files.filter(file => file.versionId && /^(?:legacy|pi)-archive:/.test(file.turnId) &&
-      !Number.isSafeInteger(file.userMessageIndex));
-    if (!unassigned.length || !replies.length || root.querySelector('[data-load-older]') || snapshot.historyRecovery?.incomplete ||
+    const historical = liveBackups.length ? unassigned.filter(file => !liveBackups.includes(key(file))) : unassigned;
+    if (!historical.length || !replies.length || root.querySelector('[data-load-older]') || snapshot.historyRecovery?.incomplete ||
         snapshot.history?.truncated || snapshot.history?.messageStart > 0 ||
         (snapshot.history?.totalMessages != null && snapshot.history.totalMessages !== turns.length)) return;
-    const index = buildLinkIndex(unassigned);
-    const byId = new Map(unassigned.map(file => [key(file), file]));
+    const index = buildLinkIndex(historical);
+    const byId = new Map(historical.map(file => [key(file), file]));
     const owners = new Map();
     for (const message of replies) {
       const named = new Set();
@@ -319,14 +341,14 @@
         if (references.length) {
           for (const ref of prose.querySelectorAll('[data-staged-output]')) ref.remove();
           for (const ref of references) {
-            const file = stagedTarget(ref.dataset.stagedOutput, unassigned);
+            const file = stagedTarget(ref.dataset.stagedOutput, historical);
             if (file) named.add(file);
           }
         }
         for (const hit of mentions(prose.textContent || '', index, '', true)) named.add(hit.file);
         for (const anchor of body.querySelectorAll('a')) {
           const target = anchor.getAttribute('data-output-href') || anchor.getAttribute('href');
-          const file = workspaceFileTarget(target, unassigned);
+          const file = workspaceFileTarget(target, historical);
           if (file) named.add(file);
         }
         for (const link of body.querySelectorAll('[data-open-app]')) {
@@ -337,7 +359,7 @@
       for (const file of named) owners.set(file, owners.has(file) ? null : message);
     }
     const singleTurn = (snapshot.messages || []).slice(0, prefix).filter(message => message?.role === 'user').length === 1;
-    for (const file of unassigned) {
+    for (const file of historical) {
       const owner = owners.has(file) ? owners.get(file) : singleTurn && replies.length === 1 && replies[0];
       if (owner && !files.some(row => row.versionId && row.turnId === owner.dataset.deliveryTurn &&
           row.originalArtifactId === file.originalArtifactId)) {
@@ -470,9 +492,9 @@
   }
   /* Everything the settled decorate path reads from the snapshot: isSettled,
      the delivery decorators and the library fallback. messages/tools/notices
-     are replaced by cheap projections; fileChanges reach decorate only through
-     the merged files list, which carries its own signature. */
-  function decorateStateSignature(snapshot) {
+     are replaced by cheap projections. Only an unlocated backup needs the
+     live journal to establish whether this turn delivered those bytes. */
+  function decorateStateSignature(snapshot, files = []) {
     const s = snapshot || {};
     const messages = Array.isArray(s.messages) ? s.messages : [];
     let latestUser = -1;
@@ -483,7 +505,10 @@
         leadingUserMessageIndex: s.history.leadingUserMessageIndex,
         truncated: s.history.truncated, totalMessages: s.history.totalMessages } : undefined };
     if (s.execution && typeof s.execution === 'object') slim.execution = { ...s.execution, fileChanges: undefined };
-    return JSON.stringify([slim, latestUser, runningTools, messages.flatMap((m, i) => m?.role === 'user'
+    const journal = s.fileChanges || s.execution?.fileChanges;
+    const journalReceipt = !s.localReplica && journal && files.some(file => file.versionHash) && [journal.turnId, journal.userMessageIndex, journal.truncated,
+      journal.files?.map(change => [change.path, change.after?.path, change.after?.exists, change.after?.hash])];
+    return JSON.stringify([slim, latestUser, runningTools, journalReceipt, messages.flatMap((m, i) => m?.role === 'user'
       ? [[i, m.sentAt || m.timestamp || 0, m.submissionId || '']] : m?.role === 'assistant' && (s.localReplica || m.done !== false && m.completedAt)
         ? [[i, m.completedAt || 0, m.done !== false]] : [])]);
   }
@@ -498,7 +523,7 @@
     // A passive history refresh must honor the newly verified file list.
     const carrySig = snapshot.localReplica ? '' : carryFingerprint(previousRoot);
     const filesSig = JSON.stringify(files);
-    const stateSig = JSON.stringify([decorateStateSignature(snapshot), global.LibraryTransfer?.revision?.() || 0]);
+    const stateSig = JSON.stringify([decorateStateSignature(snapshot, files), global.LibraryTransfer?.revision?.() || 0]);
     if (!LEGACY && decorateMemo && decorateMemo.ref === String(ref || '') && decorateMemo.html === html &&
         decorateMemo.filesSig === filesSig && decorateMemo.stateSig === stateSig && decorateMemo.carrySig === carrySig)
       return decorateMemo.decorated;

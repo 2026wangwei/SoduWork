@@ -42,14 +42,14 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       else access.assertOwner(app, row.id, captured, row);
     },
     requiresNativeEvidence: row => access.assertDeviceReadable(app, row.id, scoped.actor(), row)?.sharedOnDevice === true,
-    guard(row) {
+    guard(row, capturingTurn) {
       const captured = scoped.actor();
       let evidence = row;
       return nativeRow => {
         try {
-          const current = currentActor(captured);
-          access.assertLocalCurrent(app, captured, row, identityOf());
           evidence = mergeNativeEvidence(evidence, nativeRow);
+          const current = capturingTurn ? scoped.captureActor(captured, () => ordinaryDeviceChat(evidence)) : currentActor(captured);
+          if (!capturingTurn) access.assertLocalCurrent(app, captured, row, identityOf());
           access.assertDeviceReadable(app, row.id, current, evidence);
         } catch (error) { error.historyAccessFailure = true; throw error; }
       };
@@ -714,21 +714,20 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     await save();
     if (job.body.deleted) await store.lifecycle(id, 'delete', { account: accountId(identity), hub: job.hub });
   }
-  async function recordDialogue(row, snapshot, original, identity, retry = true) {
-    if (!identity || row?.id !== original.id || row.deleted || row.cached || row.deviceTransferId) return;
+  async function recordDialogue(row, snapshot, original, actor, retry = true) {
+    if (row?.id !== original.id || row.deleted || row.cached || row.deviceTransferId) return;
     const evidence = mergeNativeEvidence(row, original.taskProjectionId ? { ...original, taskId: original.taskProjectionId } : original);
-    const actor = access.actor(app, identity);
     // The registry may still deliver a closing handle after a profile switch.
-    try {
-      access.assertCurrent(app, actor, identityOf());
-    } catch (_) { return; }
+    let current;
+    try { current = scoped.captureActor(actor, () => ordinaryDeviceChat(evidence)); }
+    catch (_) { return; }
     if (evidence.historyProtection) {
       if (!row.historyProtection) await register([{ ...row, historyProtection: evidence.historyProtection }],
         { expectedRevision: row.revision });
       return;
     }
     if (!ordinaryDeviceChat(evidence) || snapshot.history?.truncated || Number(snapshot.history?.messageStart || 0) !== 0) return;
-    try { access.assertDeviceReadable(app, row.id, actor, evidence); } catch (_) { return; }
+    try { access.assertDeviceReadable(app, row.id, current, evidence); } catch (_) { return; }
     const messages = conversationTranscriptEntries(snapshot.messages);
     if (!messages.length) return;
     const result = await store.saveConversationTranscript(row.id, messages, {
@@ -738,9 +737,10 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     // Native capture can advance the catalog while the worker is saving text.
     // Reauthorize the new row before retrying the same append once.
     if (result?.stale && retry)
-      await recordDialogue(await store.get(row.id), snapshot, original, identity, false);
+      await recordDialogue(await store.get(row.id), snapshot, original, actor, false);
   }
-  async function capture(handle, identity, { initialReplay = false, onRegistered, completedJournal } = {}) {
+  async function capture(handle, identity, { initialReplay = false, onRegistered, completedJournal,
+    openingActor = { ...scoped.actor(), ...access.actor(app, identity) } } = {}) {
     if (closed || handle.localReplica || typeof handle.snapshot !== 'function') return;
     const snapshot = handle.snapshot(), original = handle.historyRow?.(snapshot);
     if (!original?.id) return;
@@ -748,6 +748,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     if (previousImport?.deviceTransferId &&
         require('./runtime-segments').read(app, previousImport.id)?.deviceTransferId !== previousImport.deviceTransferId) return;
     if (original.accountProjection && !original.cloud) return;
+    if (completedJournal) scoped.captureActor(openingActor, () => ordinaryDeviceChat(mergeNativeEvidence(previousImport || original, original)));
     // A cache has its own identity so deleting it cannot delete or hide the
     // account-authorized cloud original in the cloud directory.
     const remote = original.cloud || original.accountProjection;
@@ -794,19 +795,16 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     if (!remote) {
       // Commit user-visible dialogue before any potentially slow native replay.
       if (!initialReplay && !onRegistered) {
-        try { await recordDialogue(row, snapshot, displayed, identity); }
+        try { await recordDialogue(row, snapshot, displayed, openingActor); }
         catch (failure) { handle.localHistoryError = failure.message; }
       }
       if (completedJournal) {
-        const captured = scoped.actor();
         const userIndex = (snapshot.messages || []).findLastIndex(message => message.role === 'user');
         const userMessageIndex = userIndex >= 0 ? snapshot.history?.messageIndices?.[userIndex] ??
           (snapshot.history?.messageStart || 0) + userIndex : completedJournal.userMessageIndex;
         await deviceHistory.captureTurn(row.id, { workspace, ref: handle.ref,
-          journal: { ...completedJournal, userMessageIndex }, snapshot, assertCurrent: () => {
-            scoped.guard(captured);
-            access.assertCurrent(app, access.actor(app, identity), identityOf());
-          } });
+          journal: { ...completedJournal, userMessageIndex }, snapshot,
+          assertCurrent: evidence => scoped.captureActor(openingActor, () => ordinaryDeviceChat(evidence)) });
         return;
       }
       try { await deviceHistory.refresh(row.id, { journal: workspace ? undefined : handle.fileChanges || snapshot.fileChanges }); }
@@ -851,15 +849,18 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       failWorkspace = reject;
     });
     workspaceReady?.catch(() => {});
+    // Capture the actor while the opening credential is current. A renewed
+    // credential must not invalidate a running turn from the same account.
     const captured = scoped.actor();
+    const openingActor = { ...captured, ...access.actor(app, identity) };
     const current = () => {
       if (disposed || closed) throw Error('会话已关闭，请重新打开成果');
       scoped.guard(captured);
     };
     bindTurnArtifacts(handle, () => dialogueId || handle.sessionId, captured, current);
     handle.captureArtifactTurn = async journal => {
-      current();
-      await capture(handle, identity, { completedJournal: journal });
+      if (disposed || closed) throw Error('会话已关闭，请重新打开成果');
+      await capture(handle, identity, { completedJournal: journal, openingActor });
     };
     const checkpoint = () => {
       if (!dialogueId || !executionObserved) return;
@@ -871,7 +872,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
           const snapshot = handle.snapshot(), original = handle.historyRow?.(snapshot);
           if (original?.id !== dialogueId || original.cloud || original.accountProjection || original.remoteProjection) continue;
           const row = await store.get(original.id);
-          if (row) await recordDialogue(row, snapshot, original, identity);
+          if (row) await recordDialogue(row, snapshot, original, openingActor);
         }
       })().catch(failure => { handle.localHistoryError = failure.message; }).finally(() => { writing = null; });
     };
@@ -895,7 +896,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
         while (dirty) {
           dirty = false;
           try {
-            await capture(handle, identity, { initialReplay: !executionObserved, onRegistered });
+            await capture(handle, identity, { initialReplay: !executionObserved, onRegistered, openingActor });
             if (confirmWorkspace) failWorkspace(Error('无法确认本机会话标识'));
             error = '';
           } catch (failure) {
