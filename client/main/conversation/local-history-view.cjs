@@ -65,7 +65,7 @@ async function create({ row, read, readWindow, historyPreview = false, allowCont
         (Array.isArray(message.historyTools) ? message.historyTools : []).map(tool => ({ ...tool, after }))) : [];
       const first = entryAt(indices[0]), leadingUserSentAt = first?.turnStartedAt;
       return { ...value, messages: visible, tools, history: {
-        totalMessages: total(), messageLimit: limit, messageIndices: indices,
+        totalMessages: total(), messageLimit: limit, pageBytes: bytes, messageIndices: indices,
         messageStart: indices[0] ?? end, messageEnd: end, truncated: indices.length < total(),
         ...(!first?.isUser && Number.isSafeInteger(first?.userIndex) ? { leadingUserMessageIndex: first.userIndex } : {}),
         ...(leadingUserSentAt ? { leadingUserSentAt } : {}),
@@ -128,7 +128,9 @@ async function create({ row, read, readWindow, historyPreview = false, allowCont
       positions.set(index, entry); output.apply(entry, item);
     }
     positions.set(page.end, { isUser: page.nextIsUser });
-    return output.snapshot(page.end);
+    const result = output.snapshot(page.end);
+    if (page.pageRevision) result.history.pageRevision = page.pageRevision;
+    return result;
   }
   async function loadHistory(options = {}) {
     const limit = Math.min(2000, Math.max(80, Number(options.messageLimit) || 100));

@@ -396,7 +396,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     catch (_) { return false; }
   }
   async function saved(id, { refresh: update = false, verify, preferRecorded = false, onlyUpgrade = false,
-    continuationPreview = false, allowUndispatchedTail = continuationPreview } = {}) {
+    continuationPreview = false, allowUndispatchedTail = continuationPreview, onStoredBody } = {}) {
     const row = await resolve(id);
     if (!row || row.deleted || row.cached) return null;
     const check = readGuard(row, verify); check();
@@ -404,6 +404,9 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     let data = priorBody;
     if (data?.snapshot?.messages && data.digest) indexedMessages.set(data.snapshot.messages, data.digest);
     check(data?.historyProtection ? { historyProtection: data.historyProtection } : undefined);
+    // This freshly decoded SQLite result is private to the caller. A local
+    // preview can retain it only after all native/ledger checks agree.
+    onStoredBody?.(priorBody);
     // Until its first real execution, this isolated segment has only a proven
     // public prefix. There is no native archive to probe or private alias to follow.
     if (data?.requirementOrdinarySeed && require('./requirement-partitions.cjs').read(app, row.id)?.ordinaryId === row.id &&

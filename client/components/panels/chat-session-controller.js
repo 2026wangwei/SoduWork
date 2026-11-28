@@ -449,6 +449,7 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
         try { previousListener?.(); } catch (_) { /* The completed switch no longer needs the preview listener. */ }
         if (previewRef !== openedRef) void Promise.resolve(api.release?.(previewRef)).catch(() => {});
       }
+      if ((!chatId || previewRef) && !ctx._snap?.cloudHandoff) ctx._bindHistoryReading?.(ctx._sessionId, ownerScope);
       return true;
     } catch (e) {
       return failOpen('开对话时出错', String((e && e.message) || e), e);

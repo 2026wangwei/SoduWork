@@ -24,6 +24,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
   path.join(app.getPath('userData'), 'conversation-replicas', 'history.sqlite')) }) {
   const useTailIndex = process.env.SODUWORK_DISABLE_HISTORY_TAIL_INDEX !== '1';
   const observed = new Map();
+  const previewCache = require('./history-preview-cache.cjs').create();
   const receipts = new (require('node:events').EventEmitter)();
   receipts.setMaxListeners(0);
   const artifactArchive = require('./device-artifact-archive.cjs');
@@ -472,13 +473,64 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       return reader;
     });
   }
+  async function previewBody(row, captured, historyPreview, allowContinuation) {
+    let stored;
+    const normal = () => deviceHistory.saved(row.id, { refresh: true, preferRecorded: true,
+      continuationPreview: historyPreview && allowContinuation, onStoredBody: body => { stored = body; } });
+    previewCache.select(captured.historyEpoch);
+    if (!historyPreview || !useTailIndex || !store.previewGeneration || row.adapterId !== 'pi' ||
+        row.deviceTransferId || !captured.readScope || !ordinaryDeviceChat(row) ||
+        access.assertDeviceReadable(app, row.id, currentActor(captured), row)?.sharedOnDevice) return normal();
+    const version = await store.previewGeneration(row.id);
+    const scope = captured.historyEpoch, key = JSON.stringify([row.id, allowContinuation]);
+    currentActor(captured);
+    const cached = previewCache.get(key, scope, JSON.stringify(version));
+    const native = require('./device-history-native.cjs');
+    const currentStamp = cached && await native.currentPreviewSource(app, row, cached.body.coverage.sources[0], cached.sourceStamp);
+    if (currentStamp) {
+      const latest = await resolve(row.id, captured);
+      if (latest && !latest.deleted && ordinaryDeviceChat(latest) &&
+          !access.assertDeviceReadable(app, row.id, currentActor(captured), latest)?.sharedOnDevice &&
+          JSON.stringify(await store.previewGeneration(row.id)) === JSON.stringify(version)) {
+        currentActor(captured);
+        cached.sourceStamp = currentStamp;
+        return cached.body;
+      }
+    }
+    if (cached) previewCache.discard(key, cached);
+    const body = await normal();
+    const source = body?.coverage?.sources?.[0], artifacts = body?.localArtifactHistory;
+    // Preserve the normal upgrade/recovery flows, including filesystem-backed
+    // artifact availability and archives whose native source is unavailable.
+    if (version && previewCache.accepts(version.bytes * 3) && stored?.digest === version.digest && version.digest === body?.digest && body.coverage?.complete &&
+        !body.historyProtection && !body.nativeConflict && !body.nativeReadError && !body.imported &&
+        !body.pendingUserTail && !body.unconfirmedUserTail && !body.requirementOrdinarySeed &&
+        !artifacts?.archive && !artifacts?.archivePending && !artifacts?.items?.length && !artifacts?.resources?.length &&
+        !require('./tool-terminal-receipts.cjs').hasUnresolvedTools(body) &&
+        source?.id === row.id && source.adapterId === 'pi' && body.coverage.sources.length === 1 &&
+        deviceHistory.indexVersion(body.snapshot?.messages) === body.digest) {
+      // A journal replay already has a verified physical stamp. A body read
+      // solely from SQLite stays a candidate until its first actual reuse.
+      const sourceStamp = native.verifiedPreviewStamp(source);
+      const after = await store.previewGeneration(row.id);
+      // Native replay may refresh the catalog row without changing its text.
+      // The next open still verifies its current owner and canonical source.
+      if (after && after.digest === version.digest && after.dialogue === version.dialogue &&
+          after.external === version.external && after.lifecycle === version.lifecycle) {
+        currentActor(captured);
+        // Charge for parsed objects as well as string data. No full-body
+        // serialization or clone is needed on subsequent visits.
+        previewCache.set(key, scope, JSON.stringify(after), after.bytes * 3, sourceStamp, stored);
+      }
+    }
+    return body;
+  }
   async function open(id, { historyPreview = false, allowContinuation = false, previewReason = '' } = {}, followReceipts = true) {
     const captured = scoped.actor(), row = await resolve(id, captured);
     if (!row || row.deleted) return null;
     let content = null, bodyMissing = false;
     if (!row.cached) {
-      try { content = await deviceHistory.saved(row.id, { refresh: true, preferRecorded: true,
-        continuationPreview: historyPreview && allowContinuation }); }
+      try { content = await previewBody(row, captured, historyPreview, allowContinuation); }
       catch (error) { if (error.code !== 'NATIVE_HISTORY_MISSING') throw error; bodyMissing = true; }
     }
     const nativeUnavailable = content?.nativeReadError && content.nativeReadError.code !== 'NATIVE_HISTORY_MISSING';
@@ -549,7 +601,8 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
         ...(message.attachments?.length ? { attachments: await deviceHistory.attachments(message) } : {}) })));
       const latest = await resolve(row.id, captured);
       if (!latest || latest.deleted) throw Error('会话归属已变化，请重新打开历史');
-      if (reusable(body)) {
+      const checkedPi = reusable(body);
+      if (checkedPi) {
         // An earlier page describes the already-open snapshot. Recheck its
         // generation and fresh native ownership after all attachment I/O.
         // Runner journals have no equivalent lightweight ownership probe.
@@ -579,7 +632,14 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
         access.assertDeviceReadable(app, row.id, currentActor(captured), evidence);
         lastVerified = confirmed ? new WeakRef(body) : null;
       }
-      return { items, start, end, total: messages.length, userIndex, turnStartedAt: require('./message-time').epoch(messages[userIndex]?.sentAt),
+      // Only immutable SQLite-indexed projections share renderer pages across
+      // opens. Attachment availability is obtained from the filesystem per read.
+      const stablePage = historyPreview && !shared && !latest.deviceTransferId && !body.imported && !body.nativeReadError &&
+        body.coverage?.complete && indexed && indexed === body.digest && ordinaryDeviceChat(latest) &&
+        !items.some(item => item.attachments?.some(file => file.path));
+      const pageRevision = stablePage && (checkedPi || await store.deviceHistoryVersion?.(row.id) === indexed) &&
+        !access.assertDeviceReadable(app, row.id, currentActor(captured), latest)?.sharedOnDevice ? indexed : undefined;
+      return { items: previewCache.owns(messages) ? structuredClone(items) : items, pageRevision, start, end, total: messages.length, userIndex, turnStartedAt: require('./message-time').epoch(messages[userIndex]?.sentAt),
         nextIsUser: messages[end]?.role === 'user' };
     } : undefined;
     const view = await require('./local-history-view.cjs').create({ historyPreview, allowContinuation: canContinue, choice,
@@ -988,7 +1048,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     close() { return closing ||= (async () => {
       for (const entry of observed.values()) entry.dispose();
       await Promise.all([...observed.values()].map(entry => entry.flush()));
-      closed = true; observed.clear(); await upgradeWork; await deviceHistory.close(); await store.close();
+      closed = true; previewCache.clear(); observed.clear(); await upgradeWork; await deviceHistory.close(); await store.close();
     })(); } };
 }
 // Source locators permit passive transcript recovery, not lifecycle ownership

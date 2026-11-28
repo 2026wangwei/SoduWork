@@ -61,6 +61,8 @@
     get rich() { return rich; },
     get _alignEarlier() { return _readingPosition?.alignEarlier; },
     get _openEarlierPage() { return _readingPosition?.openEarlier; },
+    get _rememberExpandedPage() { return _readingPosition?.rememberExpandedPage; },
+    get _bindHistoryReading() { return _readingPosition?.bind; },
     get _earliestLiveIndex() { return _readingPosition?.earliestLiveIndex(); },
     get _messageFooter() { return _messageFooter; },
     get _finalReplyIndexes() { return _finalReplyIndexes; },
@@ -232,15 +234,19 @@
     let hubLabel = '';
     if (owner && snapshot.execution?.canContinueOnDevice === true && selection?.name && !selection.model?.unavailable && !selection.model?.localOnly) {
       if (confirmedHubLabel) hubLabel = selection.model?.label || '';
-      else if (previous?.owner === owner && previous.snapshot.adapterId === snapshot.adapterId &&
-          previous.snapshot.modelSelection?.name === selection.name) hubLabel = previous.hubLabel;
+      else if (previous?.owner === owner && previous.adapterId === snapshot.adapterId &&
+          previous.modelName === selection.name) hubLabel = previous.hubLabel;
       // Native history can return only the saved ID. Reuse its verified display
       // name on this renderer snapshot until a successful directory read updates it.
       if (hubLabel && (!selection.model?.label || selection.model.label === selection.name))
         snapshot.modelSelection = { ...selection, model: { ...selection.model, label: hubLabel } };
     }
     _conversationSnapshots.delete(key);
-    _conversationSnapshots.set(key, { owner, snapshot, hubLabel });
+    // Reopened read-only history is admitted by the main process. Its pages
+    // have a separate byte budget; this LRU only needs its model identity.
+    const preview = snapshot.localReplica && snapshot.execution?.readOnly;
+    _conversationSnapshots.set(key, { owner, adapterId: snapshot.adapterId, modelName: selection?.name,
+      snapshot: preview ? null : snapshot, hubLabel });
     while (_conversationSnapshots.size > MAX_CONVERSATION_SNAPSHOTS) {
       _conversationSnapshots.delete(_conversationSnapshots.keys().next().value);
     }
@@ -248,7 +254,7 @@
   function _cachedConversationSnapshot(id) {
     const key = String(id || '').trim();
     const entry = _conversationSnapshots.get(key);
-    if (!entry || entry.owner !== _draftOwnerScope()) return null;
+    if (!entry?.snapshot || entry.owner !== _draftOwnerScope()) return null;
     _conversationSnapshots.delete(key);
     _conversationSnapshots.set(key, entry);
     return entry.snapshot;
@@ -736,7 +742,10 @@
     const entryRequest = ++_entryRequest;
     _rememberConversationDraft();
     if (!first && !chatId && !_ref && _sessionId) chatId = _sessionId;
+    const openingHistory = !first && chatId && (!_ref || String(chatId) !== _sessionId);
     const launchOptions = { ...(options || {}) };
+    const restoreReading = launchOptions.restoreReadingPosition !== false;
+    delete launchOptions.restoreReadingPosition;
     const requestedAt = launchOptions.requestedAt;
     delete launchOptions.requestedAt;
     if (!first && chatId && !launchOptions.taskRef && !launchOptions.taskSession && !launchOptions.requireTaskBinding && _api()?.openApplication) {
@@ -811,10 +820,14 @@
       _render();
     } else if (_snap) _render();                 // Render restored messages immediately instead of flashing an empty conversation.
     else if (chatId) _paintOpening();
-    const focusLater = () => setTimeout(() => {
-      const i = document.getElementById('nchatInput');
-      if (i) i.focus();
-    }, 40);
+    const focusLater = () => {
+      const previousFocus = document.activeElement;
+      setTimeout(() => {
+        if (entryRequest !== _entryRequest || document.activeElement !== previousFocus) return;
+        if (chatId && document.getElementById('nchatScroll')?.__soduworkScrollFollow?.follow === false) return;
+        document.getElementById('nchatInput')?.focus({ preventScroll: true });
+      }, 40);
+    };
     if (first) {
       // The first turn is sent after the new runtime is opened. Carry the
       // compose-stage attachment references into that send explicitly; the
@@ -831,6 +844,8 @@
       return accepted;
     }
     const cardEpoch = _viewEpoch;
+    const scrollInteraction = () => document.getElementById('nchatScroll')?.__soduworkScrollFollow?.interaction || 0;
+    const openingInteraction = openingHistory ? scrollInteraction() : 0;
     let workCards;
     try { workCards = chatId && typeof _workCards !== 'undefined' ? await _workCards?.restore(chatId) : null; }
     catch (error) { workCards = {blocked: true, reason: String(error?.message || error || '')}; }
@@ -843,6 +858,7 @@
       const failedSessionId = String(chatId || _sessionId || '').trim();
       const failedSessionOptions = { ..._sessionOptions };
       reset();
+      _readingPosition?.clear?.(failedSessionId, _draftOwnerScope());
       _draftKey = failedDraftKey;
       // Keep the historical identity and its launch options attached to the
       // error state.  reset() normally clears them because navigation to a
@@ -856,7 +872,10 @@
       _fail('打不开对话', _taskOpenError);
       return false;
     }
-    if (!workCards?.workOnly && !(await _ensure(chatId))) return false;
+    if (!workCards?.workOnly && !(await _ensure(chatId))) {
+      if (cardEpoch === _viewEpoch && chatId) _readingPosition?.clear?.(String(chatId), _draftOwnerScope());
+      return false;
+    }
     if (cardEpoch !== _viewEpoch) return false;
     if (workCards && !workCards.workOnly) await _workCards?.restoreActive?.();
     if (cardEpoch !== _viewEpoch) return false;
@@ -868,6 +887,16 @@
     global.SoduWorkQuotaNotice?.modelChanged?.(_snap?.modelSelection?.model || _model,
       _snap?.adapterId || _sessionOptions.adapterId || 'pi', document.querySelector('#cpChat .work-composer'));
     _render();
+    if (openingHistory && !workCards?.workOnly && !_snap?.cloudHandoff && _readingPosition) {
+      const current = () => entryRequest === _entryRequest && cardEpoch === _viewEpoch;
+      if (restoreReading) {
+        await _readingPosition.resume(String(chatId), _draftOwnerScope(),
+          () => current() && openingInteraction === scrollInteraction());
+      } else {
+        _readingPosition.bind(String(chatId), _draftOwnerScope());
+      }
+      if (!current()) return false;
+    }
     if (inputFiles.length) _rememberConversationDraft(_sessionId);
     if (previewInput) global.ChatWorkbench?.openInput(previewInput);
     if (inputTitle && _sessionId && _api()?.renameHistory) {
@@ -877,6 +906,7 @@
     return true;
   }
   function reset() {
+    if (_ref && _sessionId) _readingPosition?.leave?.(_sessionId, _draftOwnerScope());
     _readingPosition?.closeEarlier();
     global.SoduWorkQuotaNotice?.modelChanged?.();
     _workCards?.detach();

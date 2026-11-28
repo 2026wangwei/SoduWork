@@ -191,3 +191,16 @@ test('real Pi revoked queued skill sends no model request and preserves later in
   assert.deepEqual(handle.snapshot().messages.filter(row => row.role === 'user').map(row => row.text),
     ['Create an isolated report', 'First', '#revoked Do not silently omit', 'Later original input']);
 });
+
+test('downloadable turn selections skip local discovery and retain the policy version', async () => {
+  const owner = identity(), row = { name: 'remote', checksum: 'published', downloadable: true };
+  const resolve = skills.resolver({ identity: owner, identityOf: async () => owner,
+    skillDirs: () => assert.fail('downloadable skills have no local fallback'),
+    fetchPolicy: async () => ({ ok: true, skills: [row, { name: 'another' }], enabled: ['another'] }),
+    ensure: async opts => {
+      assert.deepEqual(opts.localDirs, []); assert.equal(opts.selectedOnly, true);
+      assert.deepEqual(opts.policy.skills, [row]); assert.deepEqual(opts.names, ['remote']);
+      return { ok: true, contracts: [{ ...row, path: '/trusted/published', installed: true }] };
+    } });
+  assert.equal((await resolve(['remote'])).items[0].checksum, 'published');
+});

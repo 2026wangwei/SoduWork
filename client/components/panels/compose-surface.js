@@ -235,7 +235,7 @@
         formAnchor: () => p.querySelector('.cp-box'),
         inputText: () => ctx._attachments?.submissionText?.(input.value) ?? input.value,
         inputContext: () => ({ attachmentNames: ctx._attachments ? ctx._attachments.names() : [] }),
-        catalog: () => SoduWorkAPI.pluginCatalog(),
+        catalog: ({ fresh } = {}) => global.WorkComposer?.loadMenuPlugins?.(fresh, 5000) || SoduWorkAPI.pluginCatalog(),
         actions: () => global.PluginUIHost ? PluginUIHost.actions() : [],
         createPlugin: (seed, context) => PluginBuilderEntry.open(seed, context),
         onChange: () => ctx._rememberComposeDraft(),

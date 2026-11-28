@@ -254,6 +254,8 @@
     "文件已引用到对话输入框": "File added to the chat input",
     "暂时没能复制，请选中文字后按 Ctrl+C": "Could not copy. Select the text and press Ctrl+C.",
     "正在加载更早记录…": "Loading earlier messages…",
+    "加载后续记录": "Load newer messages",
+    "加载失败，点击重试": "Couldn’t load messages. Try again",
     "更早的对话暂时加载失败，请稍后重试": "Could not load earlier messages. Try again later.",
     "选个文件夹": "Choose a folder",
     "· 点击打开": "· Click to open",

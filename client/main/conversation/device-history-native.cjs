@@ -8,7 +8,8 @@ const crypto = require('node:crypto');
 const MAX_BYTES = 128 * 1024 * 1024;
 const EMPTY_JOURNAL = crypto.createHash('sha256').digest('hex');
 const failure = (code, message) => Object.assign(Error(message), { code });
-const stamp = stat => [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
+const stamp = stat => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+const verifiedPiStamps = new WeakMap();
 const { unresolvedTools } = require('./tool-terminal-receipts.cjs');
 const runnerHistory = require('../agent-runtime/runner-dispatch-absence.cjs');
 function distinguishPiCalls(entries) {
@@ -127,10 +128,17 @@ async function pi(app, session, id, guard, previous, row, { retired = false } = 
   if (!found?.ok || !found.entry?.path) throw failure(found?.notFound ? 'NATIVE_HISTORY_MISSING' : 'NATIVE_HISTORY_UNAVAILABLE',
     found?.reason || '原生会话暂时无法读取');
   if (found.entry.id !== id) throw failure('NATIVE_HISTORY_UNAVAILABLE', '原生会话标识不匹配');
-  const file = await require('../app-readonly-history.cjs').plainArchivePath(path.join(app.getPath('userData'), 'pi-agent'), found.entry.path);
-  const before = await fs.stat(file);
-  if (before.size > MAX_BYTES) throw failure('HISTORY_TOO_LARGE', '历史超过本机完整保存上限，原档案保持不变');
-  const bytes = await fs.readFile(file); guard();
+  const root = path.join(app.getPath('userData'), 'pi-agent'), checkedPath = require('../app-readonly-history.cjs').plainArchivePath;
+  const file = await checkedPath(root, found.entry.path);
+  const handle = await fs.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  let before, bytes;
+  try {
+    before = await handle.stat({ bigint: true });
+    if (!before.isFile()) throw failure('NATIVE_HISTORY_UNAVAILABLE', '原生档案不是文件');
+    if (before.size > MAX_BYTES) throw failure('HISTORY_TOO_LARGE', '历史超过本机完整保存上限，原档案保持不变');
+    bytes = await handle.readFile();
+  } finally { await handle.close(); }
+  guard();
   const entries = [];
   for (const line of bytes.toString('utf8').split('\n')) {
     if (!line.trim()) continue;
@@ -139,7 +147,7 @@ async function pi(app, session, id, guard, previous, row, { retired = false } = 
     if (entries.length % 500 === 0) { await new Promise(resolve => setImmediate(resolve)); guard(); }
   }
   if (entries[0]?.type !== 'session' || entries[0]?.id !== id) throw failure('NATIVE_HISTORY_UNAVAILABLE', '原生档案标识不匹配');
-  if (stamp(before) !== stamp(await fs.stat(file))) throw failure('NATIVE_HISTORY_CHANGED', '会话正在更新，请稍后重试');
+  if (stamp(before) !== stamp(await fs.lstat(await checkedPath(root, file), { bigint: true }))) throw failure('NATIVE_HISTORY_CHANGED', '会话正在更新，请稍后重试');
   // Authorization must describe the bytes being replayed, not only the earlier
   // directory summary. A task binding may have been appended between those reads.
   const binding = require('../pi-session/session')._taskBindingFromEntries(entries);
@@ -170,7 +178,9 @@ async function pi(app, session, id, guard, previous, row, { retired = false } = 
   // The retired segment's indexed native cwd, not a newer logical chat's cwd,
   // must agree with the JSONL before a write can be verified on disk.
   const workspace = retired ? { id: row.id, cwd: found.entry.cwd } : row;
-  return { snapshot, source: { id, adapterId: 'pi', revision, byteLength: bytes.length, artifactEvidenceVersion: 2 },
+  const source = { id, adapterId: 'pi', revision, byteLength: bytes.length, artifactEvidenceVersion: 2 };
+  if (before.nlink === 1n) verifiedPiStamps.set(source, stamp(before));
+  return { snapshot, source,
     ...(retired || id === row.id && !row.deliveryWorkspaceKey
       ? require('./pi-history-artifacts.cjs').evidence(entries, workspace, revision, turns) : {}) };
 }
@@ -537,7 +547,7 @@ function samePiSources(parts, sources) {
     part.adapterId === 'pi' && sources[index]?.adapterId === 'pi' && part.sessionId === sources[index].id);
 }
 function matchesPiWindow(app, row, sources) { return samePiSources(nativeAliases(app, row, true), sources); }
-async function matchesPiRevision(app, archive, source) {
+async function matchesPiRevision(app, archive, source, previousStamp) {
   const base = path.join(app.getPath('userData'), 'pi-agent');
   const checkedPath = require('../app-readonly-history.cjs').plainArchivePath;
   const file = await checkedPath(base, archive);
@@ -546,18 +556,33 @@ async function matchesPiRevision(app, archive, source) {
     const before = await handle.stat({ bigint: true });
     if (!before.isFile() || before.size > BigInt(MAX_BYTES) ||
         Number.isSafeInteger(source.byteLength) && before.size !== BigInt(source.byteLength)) return false;
-    const hash = crypto.createHash('sha256'), buffer = Buffer.alloc(64 * 1024);
+    const generation = stamp(before);
+    // On Windows an in-place write can retain the timestamps. Never use its
+    // physical stamp alone as evidence of matching bytes.
+    const trusted = process.platform !== 'win32' && before.ino !== 0n && before.ctimeNs % 1000000n !== 0n &&
+      before.nlink === 1n && previousStamp === generation;
+    const hash = trusted ? null : crypto.createHash('sha256');
+    const buffer = trusted ? null : Buffer.alloc(64 * 1024);
     let bytes = 0;
-    while (bytes < Number(before.size)) {
+    while (hash && bytes < Number(before.size)) {
       const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, Number(before.size) - bytes), bytes);
       if (!bytesRead) return false;
       hash.update(buffer.subarray(0, bytesRead));
       bytes += bytesRead;
     }
     const now = await fs.lstat(await checkedPath(base, archive), { bigint: true });
-    return now.isFile() && ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].every(key => before[key] === now[key]) &&
-      hash.digest('hex') === source.revision;
+    if (!now.isFile() || stamp(now) !== generation || hash && hash.digest('hex') !== source.revision) return false;
+    return generation;
   } finally { await handle.close(); }
+}
+// An independently reopened preview needs positive evidence that its one original
+// journal still exists. A missing file takes the usual recovery path.
+async function currentPreviewSource(app, row, source, previousStamp) {
+  if (!row.path || source.id !== row.id || !matchesPiWindow(app, row, [source])) return false;
+  // Its verified digest binds the embedded ID and owner. The canonical path
+  // can be checked directly even when native history discovery is blocked.
+  try { return await matchesPiRevision(app, row.path, source, previousStamp || verifiedPiStamps.get(source)); }
+  catch (_) { return false; }
 }
 async function probe({ app, session, row, guard, expectedPiSources }) {
   const parts = nativeAliases(app, row, Boolean(expectedPiSources));
@@ -582,4 +607,5 @@ async function probe({ app, session, row, guard, expectedPiSources }) {
   }
   return true;
 }
-module.exports = { read, probe, matchesPiWindow, originalPiJournal, retiredPiOrigin, publicSnapshot, unresolvedTools, retiredTailAbsent, MAX_BYTES };
+module.exports = { read, probe, matchesPiWindow, currentPreviewSource,
+  verifiedPreviewStamp: source => verifiedPiStamps.get(source), originalPiJournal, retiredPiOrigin, publicSnapshot, unresolvedTools, retiredTailAbsent, MAX_BYTES };

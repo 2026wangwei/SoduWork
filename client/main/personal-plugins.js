@@ -519,7 +519,7 @@ function normalizeBuiltinBody(body) {
 }
 
 function builtinPlugins(app, ids) {
-  const items = [builderPlugin()];
+  const items = !ids || ids.includes(BUILDER_ID) ? [builderPlugin()] : [];
   if (!ids || ids.includes(APP_DEVELOPER_ID)) {
     try {
       const body = normalizeBuiltinBody(require('./app-developer-plugin.cjs').body(app)), version = build(body);
@@ -733,9 +733,24 @@ function configure(app, pluginId, checksum, config) {
   return { ok: true, plugin: publicPlugin(plugin, true) };
 }
 
-function resolve(app, rawIds, options = {}) {
+async function resolveForUse(app, ids, options = {}) {
+  let plugins = read(app).plugins;
+  const sources = sourceAccess.sourcesForIds(plugins, ids);
+  if (sources.length) {
+    await sourceAccess.check({ app, identityOf: options.identityOf, fetchImpl: options.fetchImpl,
+      timeoutMs: options.timeoutMs, action: 'use', sourceIds: sources });
+    // An enterprise check can outlive a local install or disable. Resolve
+    // the latest selections and admit only sources checked on this turn.
+    plugins = read(app).plugins;
+    if (sourceAccess.sourcesForIds(plugins, ids).some(id => !sources.includes(id)))
+      throw Error('插件来源已变化，请重新选择插件');
+  }
+  return resolve(app, ids, options, plugins);
+}
+
+function resolve(app, rawIds, options = {}, plugins = read(app).plugins) {
   const ids = [...new Set((Array.isArray(rawIds) ? rawIds : []).map(String))].slice(0, 3);
-  const all = [...builtinPlugins(app, ids), ...read(app).plugins];
+  const all = [...builtinPlugins(app, ids), ...plugins];
   const readRoots = [], resourceBundles = [];
   const items = ids.map((id) => {
     const plugin = all.find((row) => row.id === id);
@@ -857,9 +872,7 @@ function install({ app, ipcMain, dialog, safeStorage, identityOf, fetchImpl }) {
     await access.ids([pluginId], 'use'); return setVersion(app, pluginId, version);
   });
   ipcMain.handle('personal-plugin-delete', (_event, pluginId) => remove(app, pluginId));
-  ipcMain.handle('personal-plugin-resolve', async (_event, ids) => {
-    await access.ids(ids, 'use'); return resolve(app, ids);
-  });
+  ipcMain.handle('personal-plugin-resolve', (_event, ids) => resolveForUse(app, ids, { identityOf, fetchImpl }));
   ipcMain.handle('personal-plugin-export', async (_event, pluginId) => {
     await access.ids([pluginId], 'edit'); return exportToFile(app, dialog, pluginId);
   });
@@ -871,7 +884,7 @@ function install({ app, ipcMain, dialog, safeStorage, identityOf, fetchImpl }) {
 
 module.exports = {
   BUILDER_ID, APP_DEVELOPER_ID, SKILL_STUDIO_ID, MCP_STUDIO_ID, PRODUCT_INCUBATOR_ID, build, catalog, get, create, preflight, resolve, setVersion,
-  exportDraft, exportToFile, install, publisherIdentity, signPayload, normalizeInstallSetup, configure, pruneUnavailableInherited,
+  resolveForUse, exportDraft, exportToFile, install, publisherIdentity, signPayload, normalizeInstallSetup, configure, pruneUnavailableInherited,
   preflightArchive, preflightCandidate, service,
   _canonicalBytes: canonicalBytes, _read: read, _publicPlugin: publicPlugin,
 };

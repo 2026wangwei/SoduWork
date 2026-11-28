@@ -83,7 +83,9 @@
       restoring = 0;
       return open('create', { newSession: true }, opener);
     }
-    const opened = await opener(viewKey, payload);
+    // A restored window has its own saved destination, including following
+    // the latest message. A second per-chat seek could fetch the wrong page.
+    const opened = await opener(viewKey, saved.chatId ? { ...payload, restoreReadingPosition: false } : payload);
     if (!active(ticket)) return false;
     const verified = await readContext(true);
     if (!active(ticket)) return false;

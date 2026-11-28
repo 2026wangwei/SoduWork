@@ -107,13 +107,32 @@
   }
 
   // Display-only cache. Selection and Send still resolve current permissions.
-  // Warm both composer surfaces before opening; never reuse another account's catalog.
+  // Share presentation data between both composers; each picker owns its selections.
   let menuCatalog = null, menuCatalogAt = 0, menuCatalogFlight = null, menuCatalogRevision = 0;
-  function peekMenuPlugins() { return menuCatalog; }
+  const catalogScope = () => global.SoduWorkAPI?.taskStorageKey?.('ops') || '';
+  let menuScope = catalogScope();
+  function peekMenuPlugins() { return menuScope === catalogScope() ? menuCatalog : null; }
   function menuPluginRevision() { return menuCatalogRevision; }
-  function loadMenuPlugins(force = false) {
+  function fitsMenuCache(result) {
+    // Bound object traversal and retained strings. An oversized response can still
+    // render the current menu; avoid duplicating it for later sessions.
+    let available = 2 * 1024 * 1024;
+    function fits(value, depth) {
+      available -= 32 + (typeof value === 'string' ? value.length * 2 : 0);
+      if (available < 0 || depth > 64) return false;
+      if (value && typeof value === 'object') for (const key in value) {
+        available -= key.length * 2;
+        if (!fits(value[key], depth + 1)) return false;
+      }
+      return true;
+    }
+    return fits(result, 0);
+  }
+  function loadMenuPlugins(force = false, maxAge = 30000) {
+    const owner = catalogScope();
+    if (menuScope !== owner) invalidateMenuPlugins();
     if (menuCatalogFlight) return menuCatalogFlight;
-    if (!force && menuCatalog && Date.now() - menuCatalogAt < 30000) return Promise.resolve(menuCatalog);
+    if (!force && menuCatalog && Date.now() - menuCatalogAt < maxAge) return Promise.resolve(menuCatalog);
     const revision = menuCatalogRevision;
     let timer;
     const flight = Promise.race([
@@ -123,8 +142,9 @@
       }),
       new Promise((_, reject) => { timer = setTimeout(() => reject(Error('Plugin catalog timeout')), 12000); }),
     ]).then(result => {
-      if (revision !== menuCatalogRevision) throw Error('Plugin catalog scope changed');
-      menuCatalog = result; menuCatalogAt = Date.now();
+      if (revision !== menuCatalogRevision || owner !== catalogScope()) throw Error('Plugin catalog scope changed');
+      menuCatalog = !result?.remoteError && result?.personalComplete !== false && fitsMenuCache(result) ? result : null;
+      menuCatalogAt = Date.now();
       return result;
     }).finally(() => {
       clearTimeout(timer);
@@ -134,6 +154,7 @@
     return flight;
   }
   function invalidateMenuPlugins() {
+    menuScope = catalogScope();
     menuCatalogRevision++; menuCatalog = null; menuCatalogAt = 0; menuCatalogFlight = null;
     document.querySelectorAll('#cpMorePop,#nchatMorePop').forEach(pop => {
       pop.hidden = true; pop.classList.remove('show');
@@ -142,7 +163,7 @@
     });
     document.querySelectorAll('#cpMore,#nchatMore').forEach(button => button.setAttribute('aria-expanded', 'false'));
   }
-  ['soduwork-data-scope-changed', 'soduwork:plugins-changed', 'soduwork-plugin-policy']
+  ['soduwork-data-scope-changed', 'soduwork:plugins-changed', 'soduwork-plugin-policy', 'soduwork-locale-change']
     .forEach(name => global.addEventListener(name, invalidateMenuPlugins));
 
   function pluginSection(listId, allId) {
@@ -220,7 +241,6 @@
         if (valid()) render();
       }
     });
-    void load();
     return () => {
       const state = o.state?.() || {};
       const goal = node.querySelector('#nchatMoreGoal');

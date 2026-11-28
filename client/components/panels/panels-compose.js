@@ -290,10 +290,10 @@
     return Promise.race([Promise.resolve(value), timeout]).finally(() => clearTimeout(timer));
   }
   function _enrichSkillIcons(skills, requestKey) {
-    if (!global.ComposeSkills || typeof ComposeSkills.withPluginIcons !== 'function' ||
+    if (!skills.some(item => !item.icon) || !global.ComposeSkills || typeof ComposeSkills.withPluginIcons !== 'function' ||
         !global.SoduWorkAPI || typeof SoduWorkAPI.pluginCatalog !== 'function') return;
     const iconSeq = ++_skillIconSeq;
-    Promise.resolve().then(() => SoduWorkAPI.pluginCatalog()).then((catalog) => {
+    Promise.resolve().then(() => (global.WorkComposer?.loadMenuPlugins?.() || global.SoduWorkAPI.pluginCatalog())).then((catalog) => {
       if (iconSeq !== _skillIconSeq || requestKey !== _capabilityRequestKey) return;
       const decorated = ComposeSkills.withPluginIcons(skills, catalog);
       _skills = decorated;
@@ -934,6 +934,7 @@
       p.dataset.stage = 'chat';
       setTab();
       return Promise.resolve(_enterChat('', String(q.chatId), {
+        ...(q.restoreReadingPosition === false || q.focusApproval || q.taskId ? { restoreReadingPosition: false } : {}),
         taskSession, chatTitle: q.chatTitle || '', projectId: q.projectId || '', repoId: q.repoId || '',
         sidebarProjectId: q.sidebarProjectId || '', sidebarProjectName: q.sidebarProjectName || '',
         queueMode: q.queueMode || '', task: q.task || null,

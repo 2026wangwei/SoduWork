@@ -161,7 +161,13 @@
   function create(ctx) {
   let resetHistoryLoad;
   let skillLoading = null, skillLoadingPicker = null, skillRefreshQueued = false;
-  const refreshSkills = () => { if (ctx._skillPicker) void _loadChatSkills(true); };
+  const refreshSkills = () => {
+    const picker = ctx._skillPicker;
+    if (!picker) return;
+    ctx._skillLoadSeq++;
+    if (picker.invalidate?.() === false) skillRefreshQueued = false;
+    else void _loadChatSkills(true);
+  };
   global.addEventListener?.('soduwork:skills-changed', refreshSkills);
   global.addEventListener?.('soduwork-data-scope-changed', () => {
     resetHistoryLoad?.();
@@ -329,9 +335,9 @@ function _loadChatSkills(force) {
       // before asking the network for optional plugin icons, otherwise a slow or
       // offline catalog leaves the palette stuck on its loading spinner.
       picker.setItems(skills);
-      if (global.ComposeSkills && typeof ComposeSkills.withPluginIcons === 'function' &&
+      if (skills.some(item => !item.icon) && global.ComposeSkills && typeof ComposeSkills.withPluginIcons === 'function' &&
           global.SoduWorkAPI && typeof SoduWorkAPI.pluginCatalog === 'function') {
-        Promise.resolve().then(() => SoduWorkAPI.pluginCatalog()).then((catalog) => {
+        Promise.resolve().then(() => (global.WorkComposer?.loadMenuPlugins?.() || global.SoduWorkAPI.pluginCatalog())).then((catalog) => {
           if (seq !== ctx._skillLoadSeq) return;
           picker.setItems(ComposeSkills.withPluginIcons(skills, catalog));
         }).catch(() => { /* catalog is optional */ });
@@ -453,6 +459,7 @@ function bindHistoryScroll(el) {
         const anchor = scroll.__soduworkScrollFollow?.follow ? null : [...el.querySelectorAll('#nchatList > [data-message-owner]')]
           .find(node => node.getBoundingClientRect().bottom > bounds.top);
         const offset = anchor?.getBoundingClientRect().top, messageOwner = anchor?.dataset.messageOwner;
+        ctx._rememberExpandedPage?.(snapshot);
         ctx._messageWindowSize = nextSize; ctx._snap = snapshot; ctx._render();
         if (messageOwner != null) {
           const same = el.querySelector('#nchatList > [data-message-owner="' + messageOwner + '"]');
@@ -486,8 +493,8 @@ function _bind(el) {
     const input = el.querySelector('#nchatInput');
     if (global.ComposeSkills) {
       ctx._skillPicker = ComposeSkills.create({
-        host: el.querySelector('.nbox'), input,
-        onRefresh: () => _loadChatSkills(true),
+        host: el.querySelector('.nbox'), input, loading: false,
+        onRefresh: force => _loadChatSkills(force),
         onChange: names => {
           el.dataset.skillCount = String(names.length);
           ChatTools.paintSendButton(el, ctx._runtimeBusy(), ctx._messageAttachments, ctx._stopState, _canStop(), ctx._sendState);
@@ -495,7 +502,6 @@ function _bind(el) {
         },
         say: (message) => { if (typeof petSay === 'function') petSay(message); },
       });
-      void _loadChatSkills(false);
     }
     if (global.ChatPluginMention) {
       ctx._pluginMention = ChatPluginMention.create({
@@ -507,9 +513,9 @@ function _bind(el) {
           attachmentNames: ctx._messageAttachments ? ctx._messageAttachments.names() : [],
           ..._pluginConversationContext(ctx),
         }),
-        catalog: async () => {
+        catalog: async ({ fresh } = {}) => {
           if (!global.SoduWorkAPI || typeof SoduWorkAPI.pluginCatalog !== 'function') throw new Error('Plugin service unavailable');
-          return SoduWorkAPI.pluginCatalog();
+          return global.WorkComposer?.loadMenuPlugins?.(fresh, 5000) || SoduWorkAPI.pluginCatalog();
         },
         actions: () => global.PluginUIHost ? PluginUIHost.actions() : [],
         createPlugin: (seed, context) => _openPluginBuilder(seed, context),

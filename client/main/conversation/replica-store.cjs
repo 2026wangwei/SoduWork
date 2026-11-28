@@ -12,7 +12,7 @@ const { needsBackup } = require('./device-artifact-archive.cjs');
 
 const METHODS = ['register', 'join', 'importChunk', 'importPlan', 'importPage', 'sealImport', 'discardImport', 'get', 'sourceCopies', 'nativeRows', 'list', 'catalog', 'page', 'directory', 'lifecycleRows', 'remoteLifecycleRows', 'lifecycle', 'cache', 'messages', 'changes', 'ack', 'workspace', 'close'];
 const REMOTE_LIFECYCLE = "deleted=0 AND revision>0 AND json_extract(data,'$.cached')=1 AND coalesce(json_extract(data,'$.taskId'),'')<>''";
-METHODS.push('archiveUpgradePage', 'markArchiveReviewed', 'saveDeviceHistory', 'deviceHistory', 'deviceHistoryVersion', 'deviceHistoryAnchor', 'saveConversationTranscript', 'conversationTranscript', 'conversationTranscriptDigest');
+METHODS.push('archiveUpgradePage', 'markArchiveReviewed', 'saveDeviceHistory', 'deviceHistory', 'deviceHistoryVersion', 'previewGeneration', 'deviceHistoryAnchor', 'saveConversationTranscript', 'conversationTranscript', 'conversationTranscriptDigest');
 function key(value) {
   if (typeof value !== 'string' || !value.trim() || value.length > 512 || /[\x00-\x1f]/.test(value))
     throw Error('Invalid local conversation identity');
@@ -544,6 +544,15 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
       }
       return db.prepare('SELECT max(position) AS position FROM history_turn_index WHERE replica=? AND position<=?')
         .get(row.id, position).position;
+    },
+    // Keep the metadata and the external-connection change counter in one SQLite read.
+    // A second process can rewrite stored bytes without changing their recorded digest.
+    previewGeneration(id) {
+      return db.prepare(`SELECT h.digest, octet_length(h.data) AS bytes, r.catalog_revision AS catalog,
+        r.revision AS lifecycle, v.data_version AS external,
+        (SELECT digest FROM conversation_transcript WHERE replica=h.replica ORDER BY position DESC LIMIT 1) AS dialogue
+        FROM device_history h JOIN replicas r ON r.id=h.replica CROSS JOIN pragma_data_version v
+        WHERE h.replica=? AND r.deleted=0`).get(key(id));
     },
     deviceHistoryVersion(id) {
       const row = resolve(id);

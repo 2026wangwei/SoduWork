@@ -773,13 +773,22 @@ test('a cold desktop preview paints committed dialogue while the native history 
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   const lookup = f.session.historyEntry;
+  const native = require('../main/conversation/device-history-native.cjs');
+  const verification = t.mock.method(native, 'currentPreviewSource');
   f.session.historyEntry = async (...args) => { await gate; return lookup(...args); };
   let timer;
   try {
-    const view = await Promise.race([f.history.open('one', { historyPreview: true }),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(Error('Preview waited for the native runtime')), 2000); })]);
-    assert.deepEqual(view.snapshot().messages.map(m => m.text), messages.map(m => m.text));
-    await view.close();
+    const blocked = new Promise((_, reject) => { timer = setTimeout(() => reject(Error('Preview waited for the native runtime')), 2000); });
+    // A warm re-open must not turn optional cache validation into a runtime dependency.
+    for (let visit = 0; visit < 3; visit++) {
+      const view = await Promise.race([f.history.open('one', { historyPreview: true, allowContinuation: true }), blocked]);
+      assert.deepEqual(view.snapshot().messages.map(m => m.text), messages.map(m => m.text));
+      await view.close();
+      assert.equal(verification.mock.callCount(), visit, 'only visits reusing a cached input verify the original journal');
+    }
+    const [first, next] = verification.mock.calls;
+    assert.equal(first.arguments[3], undefined, 'SQLite supplied no process-local physical stamp');
+    assert.equal(next.arguments[3], await first.result, 'only the first reuse needs to establish the journal proof');
   } finally { clearTimeout(timer); release(); }
 });
 

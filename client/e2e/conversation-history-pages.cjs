@@ -81,10 +81,15 @@ app.whenReady().then(async () => {
     archivedConversation: async (_app, id) => rows.find(row => row.id === id) };
   require('../main/conversation/requirement-context').cachedIdentity = () => actor;
   const store = require('../main/conversation/replica-store.cjs').create(path.join(profile, 'history.sqlite'));
+  const dbReads = { deviceHistory: 0, conversationTranscript: 0, deviceHistoryVersion: 0, deviceHistoryAnchor: 0, previewGeneration: 0 };
+  for (const method of Object.keys(dbReads)) {
+    const original = store[method];
+    store[method] = function (...args) { dbReads[method]++; return original.apply(this, args); };
+  }
   history = require('../main/conversation/shared-history.cjs').create({ app, session, store, identityOf: () => actor });
   await history.register(rows);
   const views = new Map(), reads = [];
-  let intercept;
+  let intercept, nextOpen, snapshotCalls = 0;
   function holdNextRead() {
     const started = Promise.withResolvers(), release = Promise.withResolvers();
     intercept = async payload => {
@@ -95,12 +100,14 @@ app.whenReady().then(async () => {
   }
   ipcMain.handle('pi-session-open', async (_event, options) => {
     assert.equal(options.historyIntent, 'view');
+    if (nextOpen) { const wait = nextOpen; nextOpen = null; await wait(); }
     const view = await history.open(options.chatId, { historyPreview: true, allowContinuation: true });
     views.set(view.ref, view);
     return require('../main/pi-session/open-reply').openReply(app, view);
   });
   ipcMain.handle('pi-session-release', async (_event, ref) => { await views.get(ref)?.close(); views.delete(ref); return { ok: true }; });
   ipcMain.handle('pi-session-snapshot', async (_event, ref, options = {}) => {
+    snapshotCalls++;
     const view = views.get(ref), snapshot = await view.loadHistory(options) || view.snapshot();
     if (options.messageLimit) reads.push({ options, start: snapshot.history.messageStart, end: snapshot.history.messageEnd });
     if (options.messageLimit && intercept) {
@@ -249,7 +256,107 @@ app.whenReady().then(async () => {
       'Recover old bookmarks without restoring the entire 2,000-message live window');
     assert.equal(await js('NativeChat.readingPosition().anchor.index'), 104);
   }
+  const [other, selected] = rows;
+  const paint = () => js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  async function revisit(index) {
+    assert.equal(await enter(selected.id), true);
+    assert.equal(await js('NativeChat.restoreReadingPosition(' + JSON.stringify({ follow: false,
+      messageStart: selected.count - 160, messageLimit: 160, anchor: { index, offset: -5 } }) + ')'), true);
+    const before = await js('NativeChat.readingPosition()');
+    assert.equal(before.anchor.index, index);
+    assert.equal(await enter(other.id), true);
+    assert.equal(await js(contains('#nchatScroll', marker(selected.id, index))), false, 'Another chat has its own history');
+    await paint();
+    const previous = { ...dbReads }, cursor = reads.length, beforeReturnSnapshots = snapshotCalls, started = performance.now();
+    assert.equal(await enter(selected.id), true);
+    await paint();
+    const after = await js('NativeChat.readingPosition()');
+    const elapsed = Math.round(performance.now() - started);
+    const difference = Object.fromEntries(Object.entries(dbReads).map(([key, count]) => [key, count - previous[key]]));
+    const pages = reads.slice(cursor).filter(read => Number.isInteger(read.options.messageEnd));
+    console.log(JSON.stringify({ index, returnedIndex: after.anchor?.index, follow: after.follow,
+      elapsedMs: elapsed, cursorRequests: pages.length, snapshotRequests: snapshotCalls - beforeReturnSnapshots,
+      sqliteCalls: difference }));
+    assert.equal(after.anchor?.index, index, 'Return to the same message');
+    assert.ok(Math.abs(after.anchor.offset - before.anchor.offset) < 3, 'Return to the same viewport offset');
+    assert.ok(pages.every(page => page.options.messageLimit <= 80), 'Earlier pages stay bounded');
+    return { pages, difference };
+  }
+  await js("NativeChat.reset(); dispatchEvent(new Event('soduwork-data-scope-changed'))");
+  for (const index of [selected.count - 315, 25]) {
+    const { pages, difference } = await revisit(index);
+    assert.equal(pages.length, 0, 'A warm bookmark reuses its cached cursor page');
+    assert.equal(difference.deviceHistory, 0, 'An unchanged warm Pi preview avoids reading the full SQLite body');
+    assert.equal(difference.conversationTranscript, 0, 'An unchanged preview avoids reading the full dialogue');
+  }
+  // Expire only the renderer's detached page cache; the reading position survives.
+  await enter(other.id);
+  const expired = reads.length;
+  await js('window.originalNow=Date.now; Date.now=()=>originalNow()+600000; void 0');
+  try { assert.equal(await enter(selected.id), true); }
+  finally { await js('Date.now=window.originalNow; delete window.originalNow; void 0'); }
+  assert.equal(await js('NativeChat.readingPosition().anchor.index'), 25);
+  assert.equal(reads.slice(expired).filter(read => Number.isInteger(read.options.messageEnd)).length, 1,
+    'An expired deep bookmark fetches only its visible page');
+  const gap = '.nchat-history-gap';
+  const nextIndex = Number(await js("document.querySelector('.nchat-history-page:last-of-type [data-history-index]:last-child').dataset.historyIndex")) + 1;
+  // Drive native keyboard activation without bringing the hidden fixture window forward.
+  const keyboard = win.webContents.debugger;
+  keyboard.attach();
+  try {
+    await keyboard.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await js(node(gap) + '.focus({preventScroll:true})');
+    const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
+    await keyboard.sendCommand('Input.dispatchKeyEvent', { type: 'keyDown', text: '\r', ...key });
+    await keyboard.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', ...key });
+    await until(contains('.nchat-archive', marker(selected.id, nextIndex)), 'Enter loads the next contiguous message');
+    assert.equal(await js('document.activeElement === ' + node(gap)), true, 'The reader can request another page by keyboard');
+  } finally { keyboard.detach(); }
+  await js("document.querySelector('.nchat-jump-latest').click()");
+  await until("NativeChat.readingPosition()?.follow", 'The reader returned to latest');
+  await enter(other.id);
+  const followed = reads.length;
+  await enter(selected.id);
+  assert.equal(await js('NativeChat.readingPosition().follow'), true);
+  assert.equal(reads.length, followed, 'Returning at latest avoids fetching earlier pages');
   assert.deepEqual(rows.map(row => digest(row.path)), initialDigests);
+
+  const oldIndex = selected.count - 315;
+  const bookmark = { follow: false, messageLimit: 160, messageStart: selected.count - 160,
+    anchor: { index: oldIndex, offset: 0 } };
+  assert.equal(await js('NativeChat.restoreReadingPosition(' + JSON.stringify(bookmark) + ')'), true);
+  const revision = () => js('NativeChat.sessionInfo().ref').then(ref => views.get(ref).snapshot().history.pageRevision);
+  const previousRevision = await revision();
+  assert.ok(previousRevision);
+  await enter(other.id);
+  const oldTail = marker(selected.id, selected.count - 1), newTail = 'New reply while another chat was open.';
+  const newEntries = ['A new question while away.', newTail].map((text, offset) => {
+    const index = selected.count + offset, timestamp = Date.UTC(2026, 0, 3) + offset * 1000;
+    return { type: 'message', id: 'm' + index, parentId: 'm' + (index - 1), timestamp: new Date(timestamp).toISOString(),
+      message: { role: offset ? 'assistant' : 'user', timestamp, content: [{ type: 'text', text }],
+        ...(offset ? { stopReason: 'stop', completedAt: timestamp } : {}) } };
+  });
+  fs.appendFileSync(selected.path, newEntries.map(entry => JSON.stringify(entry)).join('\n') + '\n');
+  const priorRevisionReads = reads.length;
+  const started = Promise.withResolvers(), proceed = Promise.withResolvers();
+  nextOpen = () => { started.resolve(); return proceed.promise; };
+  await js("window.pendingVisit=NativeChat.enter('', " + JSON.stringify(selected.id) + "); void 0");
+  await started.promise;
+  try {
+    assert.equal(await js(contains('#nchatScroll', oldTail)), false, 'Reopening waits for the validated local preview');
+  } finally { proceed.resolve(); }
+  assert.equal(await js('pendingVisit'), true);
+  await until(contains(list, newTail), 'An extended native history produces the new tail');
+  assert.notEqual(await revision(), previousRevision, 'An appended turn invalidates the old page revision');
+  assert.equal(await js('NativeChat.restoreReadingPosition(' + JSON.stringify(bookmark) + ')'), true);
+  assert.ok(reads.slice(priorRevisionReads).some(read => Number.isInteger(read.options.messageEnd)),
+    'A new history revision fetches fresh cursor pages for the bookmark');
+  assert.equal(await js(contains('.nchat-archive', marker(selected.id, oldIndex))), true);
+  await enter(other.id);
+  await js("SoduWorkAPI.taskStorageKey=()=> 'another-fixture-scope'; dispatchEvent(new Event('soduwork-data-scope-changed'))");
+  await enter(selected.id);
+  assert.equal(await js('NativeChat.readingPosition().follow'), true, 'An account change discards the previous bookmark');
+  assert.equal(await js(node('.nchat-archive') + ' === null'), true, 'Another account receives no retained pages');
   assert.deepEqual(await js('errors'), []);
   console.log('PASS historical paging, elapsed time, reasoning, cancelled tools, retry, account switch and late snapshot handling.');
 }).catch(error => { console.error(error); process.exitCode = 1; })

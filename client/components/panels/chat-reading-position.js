@@ -1,10 +1,129 @@
 /* A UI bookmark into the runtime transcript. Loading history never sends a turn. */
 (function (global) {
   'use strict';
+  // Cache only the message-page projection authorized by a fresh preview. A workspace
+  // bookmark is small and useful even after every page for that conversation expires.
+  function createPageCache({ budget = 32 * 1024 * 1024, ttl = 10 * 60 * 1000 } = {}) {
+    const chats = new Map(), bookmarks = new Map();
+    let active = '', bytes = 0, timer = null;
+    function drop(key) {
+      const row = chats.get(key);
+      if (row) { bytes -= row.bytes; chats.delete(key); }
+    }
+    function expire() {
+      global.clearTimeout?.(timer); timer = null;
+      let next = Infinity;
+      for (const [key, row] of chats) {
+        if (key === active) continue;
+        if (row.expires <= Date.now()) drop(key);
+        else next = Math.min(next, row.expires);
+      }
+      if (Number.isFinite(next)) timer = global.setTimeout?.(expire, Math.max(1, next - Date.now()));
+    }
+    function clear(key) {
+      if (key) {
+        drop(key); bookmarks.delete(key);
+        if (active === key) active = '';
+      } else {
+        chats.clear(); bookmarks.clear(); active = ''; bytes = 0;
+      }
+      expire();
+    }
+    function leave(key, reading) {
+      if (!key || key !== active) return;
+      bookmarks.delete(key);
+      if (reading && !reading.follow) {
+        bookmarks.set(key, reading);
+        if (bookmarks.size > 64) bookmarks.delete(bookmarks.keys().next().value);
+      }
+      const row = chats.get(key);
+      if (row) row.expires = Date.now() + ttl;
+      active = '';
+      while (chats.size > 4) drop(chats.keys().next().value);
+      expire();
+    }
+    function enter(key, revision) {
+      if (active && active !== key) leave(active, bookmarks.get(active));
+      expire();
+      active = key;
+      const row = chats.get(key);
+      if (!revision || row?.revision !== revision) drop(key);
+      else if (row) { chats.delete(key); chats.set(key, row); }
+      return bookmarks.get(key);
+    }
+    function save(key, revision, snap) {
+      if (!key || key !== active || !revision || snap.history?.pageRevision !== revision) return;
+      const { history, messages, tools, turnMetrics } = snap;
+      if (!Array.isArray(history.messageIndices) || !(history.messageEnd > history.messageStart)) return;
+      // Estimate retained JS data conservatively from the bounded IPC payload. No
+      // traversal of older pages, nor serialization of the chat, on navigation.
+      const page = { history, messages, tools, turnMetrics };
+      const size = 512 + (Number.isSafeInteger(history.pageBytes) && history.pageBytes > 0
+        ? 4 * history.pageBytes : 2 * JSON.stringify(page).length);
+      if (size > budget) return;
+      let row = chats.get(key);
+      if (!row || row.revision !== revision) {
+        drop(key); chats.set(key, row = { revision, bytes: 0, pages: new Map() });
+      }
+      const end = history.messageEnd, previous = row.pages.get(end);
+      if (previous) { row.bytes -= previous.size; bytes -= previous.size; row.pages.delete(end); }
+      row.pages.set(end, { page, size }); row.bytes += size; bytes += size;
+      while (bytes > budget || row.pages.size > 128) {
+        const oldest = chats.keys().next().value;
+        if (row.pages.size <= 128 && oldest !== key) { drop(oldest); continue; }
+        const first = row.pages.keys().next().value, removed = row.pages.get(first).size;
+        row.pages.delete(first); row.bytes -= removed; bytes -= removed;
+      }
+    }
+    function find(key, revision, predicate) {
+      const row = chats.get(key);
+      if (!key || key !== active || !revision || row?.revision !== revision) return null;
+      for (const [end, entry] of row.pages) {
+        if (!predicate(entry.page.history)) continue;
+        row.pages.delete(end); row.pages.set(end, entry); return entry.page;
+      }
+      return null;
+    }
+    return { enter, leave, save, find, clear };
+  }
   function create(ctx) {
-    let archive, tail, boundary;
-    function closeEarlier() { archive?.remove(); archive = tail = null; }
-    global.addEventListener?.('soduwork-data-scope-changed', closeEarlier);
+    const cache = createPageCache();
+    let archive, tail, boundary, gap, gapStart, observeGap, binding, pageGeneration = 0;
+    function removeGap() {
+      observeGap?.disconnect(); observeGap = null;
+      gap?.remove(); gap = null;
+    }
+    function closeEarlier() { removeGap(); archive?.remove(); archive = tail = null; }
+    const keyFor = (id, scope) => id && scope ? JSON.stringify([scope, id]) : '';
+    const key = () => binding && binding.ref === ctx._ref && binding.epoch === ctx._draftScopeEpoch ? binding.key : '';
+    const revisionOf = snap => snap?.localReplica === true && typeof snap.history?.pageRevision === 'string'
+      ? snap.history.pageRevision : '';
+    const revision = () => binding?.stale ? '' : revisionOf(ctx._snap);
+    function clear(id, scope) {
+      const target = keyFor(id, scope);
+      if (id && !target) return;
+      if (!target || target === binding?.key) { pageGeneration++; closeEarlier(); binding = null; }
+      cache.clear(target);
+    }
+    global.addEventListener?.('soduwork-data-scope-changed', () => clear());
+    function leave(id, scope) {
+      const target = keyFor(id, scope);
+      if (!target || target !== key()) return;
+      cache.leave(target, scrollOf()?.__soduworkScrollFollow?.follow ? null : capture());
+      binding = null;
+    }
+    function bind(id, scope) {
+      const target = keyFor(id, scope);
+      if (!target || !ctx._ref) return null;
+      if (binding && binding.ref !== ctx._ref) { closeEarlier(); pageGeneration++; }
+      binding = { key: target, ref: ctx._ref, epoch: ctx._draftScopeEpoch, revision: revisionOf(ctx._snap) };
+      return cache.enter(target, revision());
+    }
+    async function resume(id, scope, isCurrent = () => true) {
+      const reading = bind(id, scope);
+      return reading && isCurrent() ? restore(reading, isCurrent, true) : false;
+    }
+    function rememberExpandedPage(snap) { cache.save(key(), revision(), snap); }
     const tr = value => global.SoduWorkI18n?.translateText?.(value) || value;
     function pageMessages(snap, start, end) {
       const history = snap.history;
@@ -85,8 +204,19 @@
       return snap?.history?.messageIndices?.[first] ?? (Number(snap?.history?.messageStart) || 0) + first;
     }
     function alignEarlier(snap, first) {
+      const next = revisionOf(snap);
+      if (key() && next !== binding.revision) {
+        pageGeneration++; binding.revision = next; binding.stale = false;
+        cache.enter(binding.key, next);
+      }
       if (!archive) return;
+      if (revisionOf(tail) !== next) { closeEarlier(); return; }
       // A bounded live tail can slide past messages the reader has already loaded.
+      if (gap) {
+        boundary = first; tail = snap;
+        if (gapStart < first) return;
+        removeGap(); boundary = gapStart;
+      }
       if (first > boundary) {
         const previous = tail?.history;
         // The cursor bounds cover hidden internal messages too. Only visible
@@ -110,7 +240,7 @@
       const page = document.createElement('div');
       page.className = 'nchat-history-page'; page.append(fragment);
       if (prepend) archive.prepend(page);
-      else archive.append(page);
+      else archive.insertBefore(page, gap || null);
       global.ChatMedia?.hydrate(page);
       global.ConversationAttachments?.hydrateMessageImages?.(page, { ref: ctx._ref, api: ctx._api() });
       // Measure the new block once. Chromium can now skip layout for distant
@@ -118,26 +248,106 @@
       page.style.containIntrinsicBlockSize = 'auto ' + page.getBoundingClientRect().height + 'px';
       page.style.contentVisibility = 'auto';
     }
+    async function readPage(end, current) {
+      const cached = cache.find(key(), revision(), h => h.messageEnd === end ||
+        (h.messageEnd > end && h.messageStart <= Math.max(0, end - 80)));
+      if (cached) return cached;
+      const version = revisionOf(ctx._snap), generation = pageGeneration;
+      const reply = await ctx._api().snapshot(ctx._ref, { messageEnd: end, messageLimit: 80, toolLimit: 160 });
+      if (!current() || generation !== pageGeneration) return null;
+      const snap = reply?.snapshot, history = snap?.history;
+      if (!reply?.ok || history?.messageEnd !== end || !(history.messageStart < end))
+        throw Error(reply?.reason || tr('更早的对话暂时加载失败，请稍后重试'));
+      if (version && history.pageRevision && version !== history.pageRevision) {
+        closeEarlier(); pageGeneration++;
+        if (key()) { binding.stale = true; cache.enter(binding.key, ''); }
+        throw Error(tr('更早的对话暂时加载失败，请稍后重试'));
+      }
+      cache.save(key(), revision(), snap);
+      return snap;
+    }
+    function mountPage(list, snap, start, end, prepend) {
+      if (!archive) {
+        archive = document.createElement('div'); archive.className = 'nchat-inner nchat-archive';
+        boundary = earliestLiveIndex(); tail = ctx._snap; list.before(archive);
+      }
+      insertPage(pageMessages(snap, start, end), prepend);
+      if (prepend) archive.dataset.historyStart = start;
+    }
     // Earlier pages share the scroll container, without replacing the live snapshot.
     async function openEarlier(end, current) {
       const scroll = scrollOf(), list = scroll?.querySelector('#nchatList');
       if (!list || end <= 0) return;
-      const reply = await ctx._api().snapshot(ctx._ref, { messageEnd: end, messageLimit: 80, toolLimit: 160 });
-      if (!current() || !list.isConnected || scroll.__soduworkScrollFollow?.follow) return;
-      const snap = reply?.snapshot, history = snap?.history;
-      if (!reply?.ok || history?.messageEnd !== end || !(history.messageStart < end))
-        throw Error(reply?.reason || tr('更早的对话暂时加载失败，请稍后重试'));
+      const generation = pageGeneration, snap = await readPage(end, current);
+      if (!snap || generation !== pageGeneration || !current() || !list.isConnected || scroll.__soduworkScrollFollow?.follow) return;
       if (end !== Number(archive?.dataset.historyStart ?? earliestLiveIndex())) return;
-      const fragment = pageMessages(snap, history.messageStart, end);
       const anchor = archive?.firstElementChild || list;
       const previous = anchor.getBoundingClientRect().top;
-      if (!archive) {
-        archive = document.createElement('div'); archive.className = 'nchat-inner nchat-archive';
-        boundary = end; tail = ctx._snap; list.before(archive);
-      }
-      insertPage(fragment, true);
-      archive.dataset.historyStart = history.messageStart;
+      mountPage(list, snap, Math.max(snap.history.messageStart, end - 80), end, true);
       if (!scroll.__soduworkScrollFollow?.follow) scroll.scrollTop += anchor.getBoundingClientRect().top - previous;
+    }
+    // Jump directly to an old bookmark. Keep an explicit control between
+    // disjoint ranges so scrolling never presents them as adjacent messages.
+    function showGap(start) {
+      gapStart = start;
+      const button = document.createElement('button');
+      gap = button; button.type = 'button'; button.className = 'nchat-history-gap';
+      button.textContent = tr('加载后续记录'); archive.append(button);
+      const current = () => gap === button && button.isConnected && !scrollOf()?.__soduworkScrollFollow?.follow;
+      let loading = false;
+      async function loadNext() {
+        if (!current() || loading) return;
+        loading = true; button.setAttribute('aria-busy', 'true');
+        try {
+          let end = Math.min(boundary, gapStart + 80);
+          // A byte-limited page may start after the gap. Shrink the request
+          // toward our cursor until its leading boundary covers the next row.
+          while (current() && end > gapStart) {
+            const snap = await readPage(end, current);
+            if (!snap || !current()) return;
+            if (snap.history.messageStart > gapStart) {
+              if (end <= gapStart + 1) throw Error('Non-advancing history page');
+              end = gapStart + Math.max(1, Math.floor((end - gapStart) / 2));
+              continue;
+            }
+            const until = Math.min(end, boundary);
+            insertPage(pageMessages(snap, gapStart, until), false); gapStart = until;
+            if (until >= boundary) removeGap();
+            else button.textContent = tr('加载后续记录');
+            break;
+          }
+        } catch {
+          if (current()) button.textContent = tr('加载失败，点击重试');
+        } finally { loading = false; button.removeAttribute('aria-busy'); }
+      }
+      button.onclick = loadNext;
+      // While reading down, fill one page when the next range enters view.
+      // Browser geometry notifications avoid a layout read on every scroll tick.
+      const scroll = scrollOf(), state = scroll?.__soduworkScrollFollow, interaction = state?.interaction || 0;
+      if (global.IntersectionObserver && state) {
+        observeGap = new global.IntersectionObserver(entries => {
+          if (entries.some(item => item.isIntersecting) && state.interaction > interaction &&
+              (state.userIntent === 'down' || state.pointerActive) && button.textContent === tr('加载后续记录')) void loadNext();
+        }, { root: scroll, rootMargin: '0px 0px 96px' });
+        observeGap.observe(button);
+      }
+    }
+    async function openAnchor(index, current) {
+      const scroll = scrollOf(), list = scroll?.querySelector('#nchatList'), first = earliestLiveIndex();
+      if (!list || archive || index >= first || index < 0) return;
+      const generation = pageGeneration;
+      let snap = cache.find(key(), revision(), h => h.messageIndices.includes(index));
+      let end = Math.min(first, snap ? snap.history.messageEnd : index + 40);
+      if (!snap) snap = await readPage(end, current);
+      if (!snap || !current()) return;
+      if (snap.history.messageStart > index) {
+        end = index + 1; snap = await readPage(end, current);
+      }
+      if (!snap || generation !== pageGeneration || !current() || archive || !list.isConnected || !snap.history.messageIndices.includes(index)) return;
+      end = Math.min(end, earliestLiveIndex());
+      if (end <= index) return;
+      mountPage(list, snap, snap.history.messageStart, end, true);
+      if (end < boundary) showGap(end);
     }
     const scrollOf = () => ctx._mount()?.querySelector('#nchatScroll');
     const messageNodes = scroll => [...(scroll?.querySelectorAll('[data-chat-node^="message:"]') || [])]
@@ -151,6 +361,7 @@
       const reading = { top: Math.max(0, Number(scroll.scrollTop) || 0),
         follow: scroll.__soduworkScrollFollow?.follow === true,
         messageLimit: Math.min(2000, Math.max(80, windowSize())), messageStart: start };
+      if (reading.follow) return reading;
       const bounds = scroll.getBoundingClientRect();
       const visible = item => {
         const box = item.getBoundingClientRect(); return box.bottom > bounds.top && box.top < bounds.bottom;
@@ -173,7 +384,7 @@
         offset: node.getBoundingClientRect().top - bounds.top };
       return reading;
     }
-    async function restore(reading, isCurrent = () => true) {
+    async function restore(reading, isCurrent = () => true, direct = false) {
       if (!reading || reading.follow !== false || !ctx._ref) return false;
       const scroll = scrollOf(), ref = ctx._ref, epoch = ctx._viewEpoch, scope = ctx._draftScopeEpoch;
       const interaction = scroll?.__soduworkScrollFollow?.interaction || 0;
@@ -187,7 +398,8 @@
       const cap = Number.isSafeInteger(reading.anchor?.index) && ctx._openEarlierPage &&
         Number.isSafeInteger(ctx._snap?.history?.messageEnd) ? 160 : 2000;
       const limit = Math.min(cap, Math.max(80, Number(reading.messageLimit) || 80, total - start));
-      if (limit > windowSize()) {
+      const seek = direct && Number.isSafeInteger(reading.anchor?.index) && Number.isSafeInteger(ctx._snap?.history?.messageEnd);
+      if (!seek && limit > windowSize()) {
         for (let attempt = 0; attempt < 3; attempt++) {
           const before = ctx._snap;
           const reply = await ctx._api()?.snapshot(ref, { messageLimit: limit, toolLimit: limit * 2 });
@@ -204,7 +416,11 @@
       if (Number.isSafeInteger(reading.anchor?.index)) {
         let end = Number(archive?.dataset.historyStart ?? earliestLiveIndex());
         try {
-          while (current() && reading.anchor.index < end) {
+          if (seek && reading.anchor.index < end) {
+            await openAnchor(reading.anchor.index, current);
+            if (!current() || !archive) return false;
+          }
+          while (!seek && current() && reading.anchor.index < end) {
             await openEarlier(end, current);
             const start = Number(archive?.dataset.historyStart);
             if (!(start < end)) return false;
@@ -254,7 +470,7 @@
       const absolute = ctx._snap?.history?.messageIndices?.[index] ?? (Number(ctx._snap?.history?.messageStart) || 0) + index;
       return restore({ follow: false, messageStart: absolute, anchor: { index: absolute, offset: 24 } }, current);
     }
-    return { capture, restore, revealSearchMatch, earliestLiveIndex, openEarlier, closeEarlier, alignEarlier };
+    return { bind, leave, resume, clear, rememberExpandedPage, capture, restore, revealSearchMatch, earliestLiveIndex, openEarlier, closeEarlier, alignEarlier };
   }
-  global.ChatReadingPosition = { create };
+  global.ChatReadingPosition = { create, createPageCache };
 })(window);

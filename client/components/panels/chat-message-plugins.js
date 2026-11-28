@@ -3,7 +3,8 @@
   'use strict';
   function create(ctx, refresh) {
     let owner = '', generation = 0, catalog = new Map(), applications = new Map();
-    const scope = () => JSON.stringify([ctx._ref || '', global.SoduWorkAPI?.taskStorageKey?.('plugins') || '']);
+    const scope = () => JSON.stringify([ctx._ref || '', global.SoduWorkAPI?.taskStorageKey?.('plugins') || '',
+      global.WorkComposer?.menuPluginRevision?.() || 0]);
     function reset() { generation++; owner = ''; catalog = new Map(); applications = new Map(); }
     function html(items) {
       const rows = (items || []).filter(Boolean);
@@ -13,7 +14,7 @@
         reset(); owner = currentScope;
         const token = generation;
         // Catalog metadata is presentation-only; preserve historical names, versions, and per-turn authorization. Use a readable fallback icon on failure.
-        if (global.SoduWorkAPI?.pluginCatalog) Promise.resolve().then(() => global.SoduWorkAPI.pluginCatalog())
+        if (global.SoduWorkAPI?.pluginCatalog) Promise.resolve().then(() => (global.WorkComposer?.loadMenuPlugins?.() || global.SoduWorkAPI.pluginCatalog()))
           .then(result => {
             if (generation !== token || scope() !== currentScope) return;
             const normalize = global.ChatPluginMention?.normalizeCatalog || global.ChatPluginMentionModel?.normalizeCatalog;
