@@ -118,7 +118,7 @@
     // Raw streaming HTML can carry forward this reply's mounted cards and their
     // scope. Decorated HTML and reused slots must use the incoming reply's scope.
     if (!opts.preserveDeco || !sameOwner || next.dataset.deliveryFinal === 'false' || next.dataset.deliveryTurn !== undefined) {
-      attributes.push('deliveryTurn', 'deliveryArchiveIds', 'deliveryRestored');
+      attributes.push('deliveryTurn', 'deliverySubmission', 'deliveryArchiveIds', 'deliveryRestored');
     }
     for (const name of attributes) {
       if (next.dataset[name] !== undefined && current.dataset[name] !== next.dataset[name]) current.dataset[name] = next.dataset[name];

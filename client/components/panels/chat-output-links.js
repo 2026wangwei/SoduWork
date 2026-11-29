@@ -273,7 +273,7 @@
     }
     // A bounded historical page can start halfway through a turn. Only the
     // indexed user boundary from the host can identify its archived files.
-    let turn = recorded.get(snapshot.history?.leadingUserMessageIndex) || '';
+    let turn = recorded.get(snapshot.history?.leadingUserMessageIndex) || snapshot.history?.leadingUserSubmissionId || '';
     return (snapshot.messages || []).map((message, index) => {
       if (message?.role === 'user') {
         const absolute = snapshot.history?.messageIndices?.[index] ?? ((snapshot.history?.messageStart || 0) + index);
@@ -285,6 +285,7 @@
   }
   function assignDeliveryTurns(root, snapshot, files) {
     const turns = deliveryTurns(snapshot, files);
+    const submissions = files.some(file => file.publishedTurnId) ? deliveryTurns(snapshot, []) : null;
     const prefix = snapshot.historyRecovery?.prefixMessageCount;
     const unassigned = files.filter(file => file.versionId && /^(?:legacy|pi)-archive:/.test(file.turnId) &&
       !Number.isSafeInteger(file.userMessageIndex));
@@ -309,6 +310,8 @@
       if (!match) continue;
       const index = Number(match[1]);
       message.dataset.deliveryTurn = turns[index] || '';
+      if (submissions) message.dataset.deliverySubmission = submissions[index] || '';
+      else delete message.dataset.deliverySubmission;
       const absolute = snapshot.history?.messageIndices?.[index] ?? ((snapshot.history?.messageStart || 0) + index);
       const restored = Number.isSafeInteger(prefix) && absolute < prefix;
       if (restored) message.dataset.deliveryRestored = 'true';
@@ -373,6 +376,9 @@
     const rowTask = node.closest('.noutput-library-row')?.dataset?.outputTaskId;
     const ownerTask = owner?.outputTask;
     if (rowTask && ownerTask && rowTask !== ownerTask) return [];
+    if (!rowTask && owner?.deliverySubmission !== undefined) {
+      files = files.filter(file => !file.publishedTurnId || file.publishedTurnId === owner.deliverySubmission);
+    }
     if (!owner && !rowTask) return files;
     const taskId = rowTask || ownerTask;
     if (!taskId) {
@@ -404,12 +410,12 @@
   function linkify(root, files, filesSig = '', strictPaths = false, snapshot) {
     files = asFiles(files);
     if (!root) return 0;
-    const hasVersions = files.some(file => file.versionId);
-    if (snapshot && (hasVersions || snapshot.historyRecovery?.prefixMessageCount) &&
+    const hasTurnFiles = files.some(file => file.versionId || file.publishedTurnId);
+    if (snapshot && (hasTurnFiles || snapshot.historyRecovery?.prefixMessageCount) &&
         root.querySelector?.('.nmsg.ai[data-chat-node]:not([data-delivery-turn])')) assignDeliveryTurns(root, snapshot, files);
     if (!files.length) return 0;
     const doc=root.ownerDocument, filter=doc.defaultView.NodeFilter;
-    const byMessage = new Map(), versioned = hasVersions || Boolean(root.querySelector?.('[data-delivery-restored]'));
+    const byMessage = new Map(), versioned = hasTurnFiles || Boolean(root.querySelector?.('[data-delivery-restored]'));
     function localFiles(node) {
       if (!versioned) return scoped(node, files);
       const owner = node.closest('[data-output-task]');
@@ -502,7 +508,8 @@
     const runningTools = (Array.isArray(s.tools) ? s.tools : []).filter(t => t && t.state === 'running').map(t => Number(t.after) || 0);
     const slim = { ...s, messages: undefined, tools: undefined, notices: undefined, fileChanges: undefined,
       history: s.history ? { messageStart: s.history.messageStart, messageIndices: s.history.messageIndices,
-        leadingUserMessageIndex: s.history.leadingUserMessageIndex,
+        leadingUserMessageIndex: s.history.leadingUserMessageIndex, leadingUserSubmissionId: s.history.leadingUserSubmissionId,
+        messageEnd: s.history.messageEnd, nextIsUser: s.history.nextIsUser,
         truncated: s.history.truncated, totalMessages: s.history.totalMessages } : undefined };
     if (s.execution && typeof s.execution === 'object') slim.execution = { ...s.execution, fileChanges: undefined };
     const journal = s.fileChanges || s.execution?.fileChanges;
@@ -531,7 +538,7 @@
     if (!files.length && !historyMedia && !snapshot?.artifactUrl && !snapshot?.cloudHandoff?.artifactUrl && !snapshot?.execution?.artifactUrl && !carrySig) return html;
     const root = document.createElement('div'); root.innerHTML = html;
     const hasVersions = files.some(file => file.versionId);
-    if (hasVersions || snapshot.historyRecovery?.prefixMessageCount) assignDeliveryTurns(root, snapshot, files);
+    if (hasVersions || files.some(file => file.publishedTurnId) || snapshot.historyRecovery?.prefixMessageCount) assignDeliveryTurns(root, snapshot, files);
     if (carrySig) {
       const messageKey = node => node.dataset.messageOwner != null
         ? 'owner:' + node.dataset.messageOwner : node.dataset.chatNode;
@@ -545,7 +552,8 @@
         const frozen = message.dataset.deliveryRestored || message.dataset.deliveryArchiveIds ||
           hasVersions && files.some(file => file.versionId && file.turnId === message.dataset.deliveryTurn);
         [...old.children].filter(node => node.matches('.ndelivery,.noutput-library,.noutput-image,.noutput-video,.nplugin-draft'))
-          .filter(node => (!frozen || node.classList.contains('nplugin-draft')) && !supersededDraftCard(node, files))
+          .filter(node => !node.dataset.publishedSubmission && (!frozen || node.classList.contains('nplugin-draft')) &&
+            !supersededDraftCard(node, files))
           .filter(node => !node.classList.contains('nplugin-draft') || draftPlacement?.matchesOwner(node, message, snapshot) !== false)
           .forEach(node => message.appendChild(node.cloneNode(true)));
       });
@@ -565,7 +573,9 @@
       global.ChatDeliveries.decorate(root, files, ref, snapshot);
       // Ordinary task attachments still use the existing library action;
       // they are not cloud conversation deliveries or local output fallbacks.
-      if (!snapshot.localReplica && !snapshot.cloudHandoff?.taskId) global.LibraryTransfer?.decorateOutputs(root, files.filter(file => file.taskId), ref, snapshot);
+      if (!snapshot.cloudHandoff?.taskId && (!snapshot.localReplica || files.some(file => file.publishedTurnId))) {
+        global.LibraryTransfer?.decorateOutputs(root, files.filter(file => file.taskId && (!snapshot.localReplica || file.publishedTurnId)), ref, snapshot, files);
+      }
     }
     else global.LibraryTransfer?.decorateOutputs(root,files,ref,snapshot);
     // Media belongs to its review result, including carried nodes from earlier renders.
@@ -1054,7 +1064,7 @@
   function taskOutputId(taskId, attachmentId) {
     return taskId && attachmentId ? 'task-output:' + encodeURIComponent(taskId) + ':' + encodeURIComponent(attachmentId) : '';
   }
-  async function load(api, ref, taskIds, previous, hub) {
+  async function load(api, ref, taskIds, previous, hub, { conversationId = '', currentTurnId = '', historyOnly = false } = {}) {
     const local = await api.outputs(ref);
     if (!local || local.ok === false) throw Error('成果索引暂时不可用');
     // `artifacts` is intentionally a compact primary list (for example an
@@ -1079,7 +1089,12 @@
       if (!hub || typeof hub.listAttachments !== 'function') return [];
       try {
         const rows=await hub.listAttachments(taskId);
-        return (rows||[]).filter(isOutput).map(row=>({
+        return (rows || []).filter(row => {
+          if (!isOutput(row)) return false;
+          const meta = rowEvidenceMeta(row);
+          if (meta.conversationId && conversationId && meta.conversationId !== conversationId) return false;
+          return !historyOnly || Boolean(conversationId && meta.conversationId === conversationId && meta.identifier);
+        }).map(row=>({
           // Keep the server's role/evidence metadata on the opaque client
           // entry. Cloud attachment rows predate `primary`; deriving it from
           // role prevents validation screenshots from becoming deliverables,
@@ -1088,7 +1103,10 @@
             const meta = rowEvidenceMeta(row);
             const evidence = isValidationEvidence(row);
             const role = String(row.role || '').toLowerCase();
+            const publishedTurnId = conversationId && meta.conversationId === conversationId && String(meta.submissionId || meta.identifier || '');
             return {
+              ...(publishedTurnId ? { publishedTurnId } : {}),
+              changedInTurn: role === 'output' && (!publishedTurnId || publishedTurnId === currentTurnId),
               primary: !evidence && String(meta.category || row.category || '') !== 'supporting' &&
                 (row.primary == null ? role === 'output' : row.primary !== false),
               processEvidence: evidence,
@@ -1103,9 +1121,13 @@
           // Task outputs are immutable remote deliverables. Mark the current
           // output explicitly so a generated HTML site is opened once in the
           // right-side workbench as soon as the cloud task settles.
-          changedInTurn: String(row.role || '').toLowerCase() === 'output', kind:'task-file', sourceRef:row.sourceRef||'', role:row.role, round: Number(row.evidenceMeta?.round) || 0,
+          kind:'task-file', sourceRef:row.sourceRef||'', role:row.role, round: Number(row.evidenceMeta?.round) || 0,
         }));
-      } catch (_) { return (previous||[]).filter(file=>file.taskId===taskId); }
+      } catch (error) {
+        if ([401, 403, 404].includes(Number(error?.status || error?.statusCode))) return [];
+        return (previous || []).filter(file => file.taskId === taskId &&
+          (!historyOnly || file.publishedTurnId && file.evidenceMeta?.conversationId === conversationId));
+      }
     }));
     // A settled cloud task is copied into the passive view's local result
     // directory. Merge its attachment metadata without retaining taskId on
@@ -1119,7 +1141,9 @@
     const newest = new Map();
     const claimed = new Set();
     tasks.flat().forEach(row => {
-      const id = row.taskId + ':' + normalize(row.relative).toLowerCase();
+      // Native requirement uploads are immutable and a later submission
+      // may publish another index.html for the same task.
+      const id = JSON.stringify([row.taskId, row.publishedTurnId || '', normalize(row.relative).toLowerCase()]);
       if (!newest.has(id) || row.at >= newest.get(id).at) newest.set(id, row);
     });
     [...newest.values()].forEach(row => {
@@ -1147,6 +1171,10 @@
         local.processEvidence = Boolean(local.processEvidence || row.processEvidence);
         local.primary = row.primary && !local.processEvidence;
         local.evidenceMeta = row.evidenceMeta;
+      } else if (row.publishedTurnId) {
+        // Name and size do not establish that a mutable local path still
+        // contains this submission's bytes. Open the immutable attachment.
+        remote.push(row);
       } else if (!local && !cloudConversation) {
         // Local-session delivery sync has no proof receipt, but its workspace is authoritative.
         // A unique name-and-size match can identify the local and remote rows for the same

@@ -152,7 +152,7 @@ def _delivery_hint(reason: str, files: list[str]) -> str:
 
 
 async def deliver_artifacts(session, task, *, conversation_id: str, turn_id: str,
-                            provider: str = "", files: list,
+                            provider: str = "", files: list, submission_id: str = "",
                             categories: dict | None = None,
                             outcome: str = "completed") -> dict:
     """Ingest conversation-turn outputs through shared classification, validation, versioning, and
@@ -165,7 +165,7 @@ async def deliver_artifacts(session, task, *, conversation_id: str, turn_id: str
 
     from sqlalchemy import select
     from ..models import Attachment, TaskEvent
-    from . import delivery_manifest, storage
+    from . import delivery_manifest, storage, turn_correlation
     from .ai_exec import EV_ARTIFACTS
 
     if not files:
@@ -177,6 +177,9 @@ async def deliver_artifacts(session, task, *, conversation_id: str, turn_id: str
     if (current.get("turnId") != turn_id or
             current.get("conversationId") != conversation_id):
         raise HTTPException(409, "需求执行标识已变化，请刷新会话后重试")
+    anchor = turn_correlation.submission_fields(submission_id) if submission_id != turn_id else {}
+    if submission_id and submission_id != turn_id and not anchor:
+        raise HTTPException(422, "交付的会话消息编号无效")
     if current.get("state") not in {"running", "waiting"}:
         raise HTTPException(409, "这项需求的当前轮次已经结束，产出不重复收取")
     if len(files) > MAX_DELIVERY_FILES:
@@ -269,7 +272,7 @@ async def deliver_artifacts(session, task, *, conversation_id: str, turn_id: str
             evidence_meta={"provider": provider or "conversation",
                            "sha256": hashlib.sha256(data).hexdigest(),
                            "identifier": turn_id, "round": round_no,
-                           "conversationId": conversation_id,
+                           "conversationId": conversation_id, **anchor,
                            "category": category, "verification": verification},
             created_at=datetime.now(timezone.utc)))
         got.append(fn)

@@ -131,7 +131,8 @@ test('Runner reconciles each multiline submission with its own persisted user ev
     await until(() => !getRunnerSessionDetails(session).handle.inFlight());
   }
   assert.equal(h.calls.filter(row => row.op === 'job.dispatch').length, 1);
-  assert.equal(h.calls.filter(row => row.op === 'job.comment').length, 1);
+  const comments = h.calls.filter(row => row.op === 'job.comment');
+  assert.deepEqual(comments.map(row => row.payload.conversationSubmissionId), ['user-1']);
   assert.deepEqual(session.snapshot().messages.filter(row => row.role === 'user')
     .map(row => [row.submissionId, row.sentAt, row.text, row.runnerPersisted]),
   stamps.map((sentAt, index) => ['user-' + index, sentAt, text, true]));

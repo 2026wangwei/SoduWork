@@ -6,6 +6,7 @@ import logging
 import re
 import uuid
 from types import SimpleNamespace
+from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -616,6 +617,7 @@ async def conversation_task_delivery(
     outcome: str = Form(default="completed"),
     client: Client = Depends(authenticated_client),
     session: AsyncSession = Depends(get_session),
+    submission_id: Annotated[str, Form(alias="submissionId")] = "",
 ):
     """Import completed conversation-turn artifacts under the delivery contract, record
     ai.artifacts evidence, freeze candidate versions, and notify the creator for review.
@@ -660,7 +662,7 @@ async def conversation_task_delivery(
         provider = "" if is_local_model_reference(model) else model[:80]
         result = await conversation_turns.deliver_artifacts(
             session, task, conversation_id=conversation_id[:180],
-            turn_id=turn_id[:120], provider=provider, files=prepared,
+            turn_id=turn_id[:120], submission_id=submission_id, provider=provider, files=prepared,
             categories=prepared_categories,
             outcome=normalized_outcome)
     except HTTPException:

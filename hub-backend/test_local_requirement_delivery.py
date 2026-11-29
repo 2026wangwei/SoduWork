@@ -39,16 +39,29 @@ class LocalRequirementDeliveryTests(unittest.IsolatedAsyncioTestCase):
             await session.commit()
         return tid
 
-    async def deliver(self, tid, model=""):
+    async def deliver(self, tid, model="", **fields):
         result = await self.call("POST", "tasks/" + tid + "/conversation-delivery",
             data={"conversationId": "chat", "turnId": "turn", "paths": "report.md",
-                  "categories": "primary", "outcome": "completed", "model": model},
+                  "categories": "primary", "outcome": "completed", "model": model, **fields},
             files={"files": ("report.md", b"Complete report with verification evidence", "text/markdown")})
         if result.status_code == 200:
             settled = await self.call("POST", "tasks/" + tid + "/conversation-turn", json={
                 "conversationId": "chat", "turnId": "turn", "executor": "native", "action": "complete"})
             self.assertEqual(settled.status_code, 200, settled.text)
         return result
+
+    async def test_reclaimed_delivery_links_its_submission_without_replacing_business_receipt(self):
+        tid = await self.create_running("manual")
+        invalid = await self.deliver(tid, submissionId="not a message id")
+        self.assertEqual(invalid.status_code, 422, invalid.text)
+        delivered = await self.deliver(tid, submissionId="resumed-2")
+        self.assertEqual(delivered.status_code, 200, delivered.text)
+        async with self.sessions() as session:
+            (row,) = (await session.execute(select(models.Attachment).where(
+                models.Attachment.task_id == tid, models.Attachment.role == "output"))).scalars().all()
+            self.assertEqual(row.evidence_meta["submissionId"], "resumed-2")
+            self.assertEqual(row.evidence_meta["identifier"], "turn")
+            self.assertEqual(row.evidence_meta["conversationId"], "chat")
 
     async def assert_pending_creator_review(self, tid):
         detail = await self.call("GET", "tasks/" + tid)

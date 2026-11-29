@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * Materialize the current delivery batch into an account- and session-scoped cache before local
+ * Materialize the selected delivery batch into an account- and session-scoped cache before local
  * preview. Include output and supporting assets, exclude process evidence, deduplicate
  * names, and verify evidence_meta.sha256. Keep limits, temporary writes, and symlink
  * protections aligned with cloud-output-cache.materialize.
@@ -18,7 +18,11 @@ const deliveryContract = require('../conversation/delivery-contract');
 const EVIDENCE = new Set(['evidence', 'deploy_screenshot', 'screenshot', 'screen_shot',
   'screen_capture', 'verification', 'test_evidence', 'internal']);
 
-function currentGroup(items, taskId) {
+function manifestEntry(row) {
+  return JSON.stringify([row.id, row.filename, row.size, row.sha256 || row.evidenceMeta?.sha256 || '']);
+}
+
+function currentGroup(items, taskId, attachmentId) {
   // Group conversation deliveries by evidence_meta.identifier.
   // Round numbers restart within each delivery batch.
   // Selecting the global maximum round could select an older rejected batch.
@@ -49,21 +53,35 @@ function currentGroup(items, taskId) {
     if (!groups.has(id)) groups.set(id, []);
     groups.get(id).push(row);
   }
-  let best = null;
-  for (const [id, members] of groups) {
-    if (!id) continue;
-    const newest = Math.max(...members.map(stamp));
-    if (!best || newest > best.newest) best = { members, newest };
+  const selected = attachmentId && valid.find(row => row.id === attachmentId);
+  if (attachmentId && !selected) throw Error('这份成果已更新或暂无查看权限，请刷新后重试');
+  let members;
+  if (selected) {
+    const identifier = selected.evidenceMeta?.identifier || '';
+    const round = Number(selected.evidenceMeta?.round) || 0;
+    members = groups.get(String(identifier)).filter(row => (row.sourceRef || '') === (selected.sourceRef || '') &&
+      (Number(row.evidenceMeta?.round || 0) === round || (!row.evidenceMeta?.round &&
+        (row.role === 'supporting' || row.evidenceMeta?.category === 'supporting'))));
+    // Without a delivery marker, duplicate names cannot identify sibling versions.
+    if (!identifier && !selected.sourceRef && !round &&
+        new Set(members.map(row => row.filename.toLowerCase())).size < members.length) members = [selected];
+  } else {
+    let best = null;
+    for (const [id, batch] of groups) {
+      if (!id) continue;
+      const newest = Math.max(...batch.map(stamp));
+      if (!best || newest > best.newest) best = { batch, newest };
+    }
+    members = best?.batch || groups.get('') || [];
   }
-  if (!best && groups.has('')) best = { members: groups.get(''), newest: 0 };
-  if (!best) return [];
   const latest = new Map();
-  for (const row of best.members) {
+  for (const row of members) {
     const key = row.filename.toLowerCase();
     if (!latest.has(key) || stamp(row) >= stamp(latest.get(key))) latest.set(key, row);
   }
+  if (selected) latest.set(selected.filename.toLowerCase(), selected);
   if (latest.size > 200) throw Error('成果文件过多，无法完整保存');
-  return [...latest.values()];
+  return { batch: [...latest.values()], authorizedFiles: new Set(valid.map(manifestEntry)) };
 }
 
 const FILE_LIMIT = 64 * 1024 * 1024, TOTAL_LIMIT = 128 * 1024 * 1024;
@@ -116,28 +134,35 @@ async function checksum(target, expectedSize) {
 
 function create({ app, identityOf, sessionOf, fetch = fetchWithDeviceAuthRetry,
   ownerOf = app => require('../device-auth').localOwner(app) } = {}) {
-  async function resolveScope(ref) {
+  async function resolveScope(ref, taskId) {
     const handle = sessionOf ? sessionOf(String(ref || '')) : null;
     const cwd = handle && typeof handle.cwd === 'string' ? handle.cwd : '';
-    if (!cwd) throw Error('会话已结束或属于云端环境，请刷新会话后重试');
+    const history = handle?.localReplica === true && handle.readOnly === true;
+    function checkHistoryTask() {
+      const ids = handle.snapshot?.()?.historyOutputTaskIds;
+      if (!Array.isArray(ids) || !ids.includes(taskId)) throw Error('成果不属于当前本机历史会话');
+    }
+    if (history) checkHistoryTask();
+    else if (!cwd) throw Error('会话已结束或属于云端环境，请刷新会话后重试');
     let real = '';
-    try { real = fs.realpathSync(cwd); } catch (_) { throw Error('会话工作区不可用'); }
+    try { if (!history) real = fs.realpathSync(cwd); } catch (_) { throw Error('会话工作区不可用'); }
     const resolved = identityOf ? await identityOf(app) : null;
     if (!resolved?.hub || !resolved.session) throw Error('请先连接 SoduWork 服务并登录');
     const identity = { ...resolved }, owner = await ownerOf(app);
     const assertCurrent = async () => {
-      if (sessionOf(String(ref)) !== handle || handle.cwd !== cwd) throw Error('会话已变化，请重新打开成果');
+      if (sessionOf(String(ref)) !== handle || (handle.cwd || '') !== cwd) throw Error('会话已变化，请重新打开成果');
       const current = await identityOf(app);
-      if (!owner || handle.deliveryOwner !== owner || await ownerOf(app) !== owner ||
+      if (!owner || (!history && handle.deliveryOwner !== owner) || await ownerOf(app) !== owner ||
           !current?.session || current.hub !== identity.hub || current.clientId !== identity.clientId) {
         throw Error('账号或服务已变化，请重新打开原会话');
       }
-      if (sessionOf(String(ref)) !== handle || handle.cwd !== cwd) throw Error('会话已变化，请重新打开成果');
+      if (sessionOf(String(ref)) !== handle || (handle.cwd || '') !== cwd) throw Error('会话已变化，请重新打开成果');
+      if (history) checkHistoryTask();
       // Same-account renewal may happen while a large batch is downloading.
       identity.session = current.session;
     };
     await assertCurrent();
-    return { cwd: real, identity, owner, handle, assertCurrent };
+    return { cwd: real, identity, owner, handle, history, assertCurrent };
   }
 
   async function listAttachments(identity, taskId) {
@@ -196,12 +221,25 @@ function create({ app, identityOf, sessionOf, fetch = fetchWithDeviceAuthRetry,
     }
   }
 
-  async function materializeBatch({ ref, taskId, previewOnly = false } = {}) {
+  async function materializeBatch({ ref, taskId, attachmentId, previewOnly = false } = {}) {
     if (!ref || !taskId) throw Error('这份成果缺少任务归属，请刷新会话后重试');
     if (!/^[A-Za-z0-9-]{1,64}$/.test(String(taskId))) throw Error('任务标识无效，请刷新会话后重试');
-    const { cwd, identity, owner, handle, assertCurrent } = await resolveScope(ref);
-    cacheAccess.revoke(handle, taskId);
-    const batch = currentGroup(await listAttachments(identity, taskId), taskId);
+    if (attachmentId != null && (typeof attachmentId !== 'string' || !attachmentId || attachmentId.length > 512))
+      throw Error('成果标识无效，请刷新会话后重试');
+    const { cwd, identity, owner, handle, history, assertCurrent } = await resolveScope(ref, taskId);
+    if (history && (!attachmentId || !handle.sessionId)) throw Error('请从当前历史会话选择已交付的成果');
+    let batch;
+    try {
+      const rows = await listAttachments(identity, taskId);
+      const published = history ? rows.filter(row => row?.evidenceMeta?.conversationId === handle.sessionId &&
+        row.evidenceMeta.identifier) : rows;
+      const group = currentGroup(published, taskId, attachmentId);
+      cacheAccess.revoke(handle, taskId, group.authorizedFiles);
+      batch = group.batch;
+    } catch (error) {
+      cacheAccess.revoke(handle, taskId);
+      throw error;
+    }
     const attachments = previewOnly ? batch.filter(outputCache.canPreview) : batch;
     await assertCurrent();
     if (!attachments.length) throw Error('这份成果暂无可保存的文件');
@@ -213,7 +251,10 @@ function create({ app, identityOf, sessionOf, fetch = fetchWithDeviceAuthRetry,
       total += expected;
     }
     const userData = fs.realpathSync(app.getPath('userData'));
-    const destination = cacheAccess.directory(app, owner, identity.hub, handle.sessionId || ref, taskId);
+    // Hash the authorized manifest, including supporting files, so two same-named
+    // pages from different rounds can stay open with their own relative assets.
+    const manifest = attachmentId && batch.map(manifestEntry).sort();
+    const destination = cacheAccess.directory(app, owner, identity.hub, handle.sessionId || ref, taskId, manifest);
     const root = await ensureDirectory(userData, path.relative(app.getPath('userData'), destination).split(path.sep).join('/'));
     const artifacts = [], stamps = new Map();
     for (const row of attachments) {
@@ -252,7 +293,7 @@ function create({ app, identityOf, sessionOf, fetch = fetchWithDeviceAuthRetry,
     }
     await assertCurrent();
     if (!artifacts.length) throw Error('成果未能保存到本地，请重试');
-    cacheAccess.publish(handle, ref, taskId, root, stamps, assertCurrent);
+    cacheAccess.publish(handle, ref, taskId, root, stamps, assertCurrent, attachmentId ? attachments.map(manifestEntry) : null);
     return { ok: true, cwd, taskId, artifacts };
   }
 
@@ -260,14 +301,14 @@ function create({ app, identityOf, sessionOf, fetch = fetchWithDeviceAuthRetry,
   // manual file action. Serialize writes and grant publication for that handle.
   const pending = new WeakMap();
   function materialize(request = {}) {
-    const { ref, taskId, previewOnly = false } = request;
+    const { ref, taskId, attachmentId, previewOnly = false } = request;
     const handle = sessionOf?.(String(ref || ''));
     if (!handle) return materializeBatch(request);
     let tasks = pending.get(handle);
     if (!tasks) { tasks = new Map(); pending.set(handle, tasks); }
     const previous = tasks.get(taskId);
-    if (previous?.ref === ref && previous?.previewOnly === previewOnly) return previous.promise;
-    const job = { ref, previewOnly };
+    if (previous?.ref === ref && previous?.attachmentId === attachmentId && previous?.previewOnly === previewOnly) return previous.promise;
+    const job = { ref, attachmentId, previewOnly };
     job.promise = (previous?.promise.catch(() => {}) || Promise.resolve()).then(() => {
       if (sessionOf(String(ref || '')) !== handle) throw Error('会话已变化，请重新打开成果');
       return materializeBatch(request);

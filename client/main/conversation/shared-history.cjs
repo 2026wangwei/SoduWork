@@ -639,10 +639,17 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
         !items.some(item => item.attachments?.some(file => file.path));
       const pageRevision = stablePage && (checkedPi || await store.deviceHistoryVersion?.(row.id) === indexed) &&
         !access.assertDeviceReadable(app, row.id, currentActor(captured), latest)?.sharedOnDevice ? indexed : undefined;
-      return { items: previewCache.owns(messages) ? structuredClone(items) : items, pageRevision, start, end, total: messages.length, userIndex, turnStartedAt: require('./message-time').epoch(messages[userIndex]?.sentAt),
+      return { items: previewCache.owns(messages) ? structuredClone(items) : items, pageRevision, start, end, total: messages.length, userIndex, userSubmissionId: messages[userIndex]?.submissionId, turnStartedAt: require('./message-time').epoch(messages[userIndex]?.sentAt),
         nextIsUser: messages[end]?.role === 'user' };
     } : undefined;
+    // Only an authorized native original can advertise business attachments. A
+    // downloaded copy or another account's ordinary branch is a local archive.
+    const historyOutputTaskIds = !shared && actor.readScope && isNative(row) && !row.accountConversation && !row.source && !row.cached &&
+      !row.importedHistory && !row.deviceTransferId ? [...new Set([
+        row.taskId, row.activeTaskId, ...(row.taskIds || []), ...(row.taskBindings || []).map(binding => binding?.taskId),
+      ].filter(id => typeof id === 'string' && id))] : [];
     const view = await require('./local-history-view.cjs').create({ historyPreview, allowContinuation: canContinue, choice,
+      historyOutputTaskIds,
       pendingUserTail: canContinue && !shared ? content?.pendingUserTail : null, retiredTools: Boolean(retired),
       unconfirmedUserTail: content?.unconfirmedUserTail === true,
       previewReason: busyReason || (['TRANSCRIPT_CHECKSUM_MISMATCH', 'NATIVE_SEGMENT_UNAVAILABLE', 'RUNNER_HISTORY_BUSY'].includes(content?.nativeReadError?.code)

@@ -89,11 +89,37 @@
   function create(ctx) {
     const cache = createPageCache();
     let archive, tail, boundary, gap, gapStart, observeGap, binding, pageGeneration = 0;
+    const publicationOwners = new Map();
+    let outputIndex, published = new Map();
+    function refreshPublished() {
+      if (outputIndex === ctx._outs) return;
+      outputIndex = ctx._outs;
+      const previous = published;
+      published = new Map();
+      const snap = ctx._snap || {};
+      if (!snap.cloudHandoff?.taskId && snap.delivery?.presentation !== 'summary' &&
+          snap.deliveryPresentation !== 'summary' && snap.deliveryMode !== 'git') {
+        for (const file of outputIndex || []) {
+          if (!file.taskId || !file.publishedTurnId || file.processEvidence || file.primary === false) continue;
+          if (!published.has(file.publishedTurnId)) published.set(file.publishedTurnId, []);
+          published.get(file.publishedTurnId).push(file);
+        }
+      }
+      // Revisit only mounted owners of changed/removed receipts. The page
+      // index contains DOM references and never performs another Hub lookup.
+      for (const turn of new Set([...previous.keys(), ...published.keys()])) {
+        const row = publicationOwners.get(turn);
+        if (row) global.LibraryTransfer?.renderPublishedReply(row, published.get(turn) || [], ctx._ref, turn);
+      }
+    }
     function removeGap() {
       observeGap?.disconnect(); observeGap = null;
       gap?.remove(); gap = null;
     }
-    function closeEarlier() { removeGap(); archive?.remove(); archive = tail = null; }
+    function closeEarlier() {
+      removeGap(); archive?.remove(); archive = tail = null;
+      publicationOwners.clear(); published.clear(); outputIndex = undefined;
+    }
     const keyFor = (id, scope) => id && scope ? JSON.stringify([scope, id]) : '';
     const key = () => binding && binding.ref === ctx._ref && binding.epoch === ctx._draftScopeEpoch ? binding.key : '';
     const revisionOf = snap => snap?.localReplica === true && typeof snap.history?.pageRevision === 'string'
@@ -125,13 +151,14 @@
     }
     function rememberExpandedPage(snap) { cache.save(key(), revision(), snap); }
     const tr = value => global.SoduWorkI18n?.translateText?.(value) || value;
-    function pageMessages(snap, start, end) {
+    function pageMessages(snap, start, end, nextIsUser = false) {
+      refreshPublished();
       const history = snap.history;
       const fragment = document.createDocumentFragment();
       const summaries = global.ChatTurnSummary;
       const tools = global.ChatTools?.displayTools?.(snap) || snap.tools || [];
       const last = history.messageIndices.at(-1);
-      const endsTurn = history.nextIsUser || snap.turnMetrics?.some(turn => turn.toMessage === last);
+      const endsTurn = history.nextIsUser || (nextIsUser && end === history.messageEnd) || snap.turnMetrics?.some(turn => turn.toMessage === last);
       const finals = ctx._finalReplyIndexes(snap.messages, tools, endsTurn);
       const turns = new Map(summaries.project(snap, finals).filter(turn => !turn.outcome ||
         snap.turnMetrics.some(metric => metric.outcome === turn.outcome && metric.toMessage === history.messageIndices[turn.to]))
@@ -141,7 +168,9 @@
         if (!byMessage.has(tool.after)) byMessage.set(tool.after, []);
         byMessage.get(tool.after).push(tool);
       }
+      let submission = history.leadingUserSubmissionId || '';
       for (const [index, message] of snap.messages.entries()) {
+        if (message.role === 'user') submission = message.submissionId || '';
         const absolute = history.messageIndices[index];
         if (absolute < start || absolute >= end) continue;
         const row = document.createElement('div');
@@ -196,6 +225,13 @@
         if (turn?.outcome === 'stopped') add('small', summaries.stoppedText(turn.elapsedMs));
         else if (turn?.outcome === 'interrupted') add('small', tr('本轮已中断'));
         else if (turn) add('small', tr('用时') + ' ' + summaries.formatDuration(turn.elapsedMs));
+        const next = snap.messages[index + 1];
+        if (submission && !user && (next ? next.role === 'user' : endsTurn)) {
+          row.dataset.historyPublishedTurn = submission;
+          publicationOwners.set(submission, row);
+          const files = published.get(submission);
+          if (files) global.LibraryTransfer?.renderPublishedReply(row, files, ctx._ref, submission);
+        }
       }
       return fragment;
     }
@@ -211,6 +247,7 @@
       }
       if (!archive) return;
       if (revisionOf(tail) !== next) { closeEarlier(); return; }
+      refreshPublished();
       // A bounded live tail can slide past messages the reader has already loaded.
       if (gap) {
         boundary = first; tail = snap;
@@ -222,12 +259,15 @@
         // The cursor bounds cover hidden internal messages too. Only visible
         // owners are present in messageIndices, so first - 1 can be absent.
         if (!previous?.messageIndices?.includes(boundary) || !(first <= previous.messageEnd)) { closeEarlier(); return; }
-        insertPage(pageMessages(tail, boundary, first), false);
+        const nextIndex = snap.history?.messageIndices?.indexOf(first) ?? -1;
+        insertPage(pageMessages(tail, boundary, first, snap.messages?.[nextIndex]?.role === 'user'), false);
       } else if (first < boundary) {
         while (archive.lastElementChild) {
           const page = archive.lastElementChild;
-          while (page.lastElementChild && Number(page.lastElementChild.dataset.historyIndex) >= first)
+          while (page.lastElementChild && Number(page.lastElementChild.dataset.historyIndex) >= first) {
+            publicationOwners.delete(page.lastElementChild.dataset.historyPublishedTurn);
             page.lastElementChild.remove();
+          }
           if (page.childElementCount) break;
           page.remove();
         }

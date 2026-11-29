@@ -41,6 +41,22 @@ function selectTools(tools, messageStart, toolLimit, pageEnd = null) {
     .sort((a, b) => a - b).map(index => tools[index]);
 }
 
+// The existing per-turn ranges index the omitted user row. Avoid walking an
+// arbitrarily long turn for each live paint.
+function leadingSubmission(messages, ranges, first, archived) {
+  if (messages[first]?.role !== 'assistant' || !ranges?.length) return {};
+  let low = 0, high = ranges.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (ranges[mid].toMessage < first) low = mid + 1;
+    else high = mid;
+  }
+  const start = ranges[low]?.fromMessage;
+  if (!Number.isSafeInteger(start) || start > first) return {};
+  const id = messages[start]?.role === 'user' ? messages[start].submissionId : start <= 0 && archived;
+  return id ? { leadingUserSubmissionId: id } : {};
+}
+
 function limitSnapshot(snapshot, options, { windowTurnMetrics = false } = {}) {
   const source = snapshot && typeof snapshot === 'object' ? snapshot : {};
   const { messageLimit, toolLimit } = limits(options);
@@ -71,6 +87,7 @@ function limitSnapshot(snapshot, options, { windowTurnMetrics = false } = {}) {
     loadedMessages: visibleMessages.length,
     loadedTools: visibleTools.length,
     messageStart, messageEnd,
+    ...(visibleMessages.length ? leadingSubmission(messages, source.turnMetrics, messageStart, archive?.leadingUserSubmissionId) : {}),
     ...(cursor !== null && messages[messageEnd]?.role === 'user' ? { nextIsUser: true } : {}),
     messageLimit, messageIndices: visibleMessages.map((_, index) => messageStart + index),
   };
@@ -103,4 +120,4 @@ function seedBounds(sequence, maxMessages, finalType) {
   return { tailStart, lastFinalEntry };
 }
 
-module.exports = { limitSnapshot, seedBounds, limits, selectTools, requestedEnd };
+module.exports = { leadingSubmission, limitSnapshot, seedBounds, limits, selectTools, requestedEnd };

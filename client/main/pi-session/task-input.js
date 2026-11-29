@@ -342,6 +342,11 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
       const delivery = await require('./task-delivery.cjs').capture(runtime?.handle, outcome, {taskId,...scope}, {requiresFiles});
       require('../requirement-diagnostics.cjs').record('native.capture', {taskId,...scope,outcome,
         fileCount:delivery?.files?.length || 0});
+      // Recovery can reuse a business receipt or mint a new one for the same
+      // visible submission. Freeze that display anchor alongside the bytes.
+      if (delivery && turnId !== scope.turnId && /^[A-Za-z0-9_-]{1,64}$/.test(turnId)) {
+        delivery.submissionId = turnId;
+      }
       capturedSettlement = {body: {action, ...(submissionMode ? {submissionMode} : {})}, delivery};
       return startReceipt
         ? await persistCaptured()

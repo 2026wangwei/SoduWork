@@ -314,6 +314,8 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
       for (let i = first - 1; i >= 0; i--) {
         if (prefix.messages[i]?.role !== 'user') continue;
         page.history.leadingUserMessageIndex = i;
+        if (prefix.messages[i].submissionId) page.history.leadingUserSubmissionId = prefix.messages[i].submissionId;
+        else delete page.history.leadingUserSubmissionId;
         break;
       }
     }
@@ -341,7 +343,8 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
       messages, tools, turnMetrics: [...(earlier?.turnMetrics || []), ...(page.turnMetrics || []).map(turn => ({
         ...turn, fromMessage: offset + turn.fromMessage, toMessage: offset + turn.toMessage }))],
       toolPreparations: (page.toolPreparations || []).map(row => ({ ...row, after: leading + row.after })),
-      history: { ...nativeHistory, ...(end < offset ? { nextIsUser: prefix.messages[end]?.role === 'user' } : {}),
+      history: { ...nativeHistory, ...(leading ? { leadingUserSubmissionId: earlier.history.leadingUserSubmissionId } : {}),
+        ...(end < offset ? { nextIsUser: prefix.messages[end]?.role === 'user' } : {}),
         messageLimit, messageStart: start, messageEnd: end, messageIndices: indices, totalMessages: total, totalTools,
         loadedMessages: messages.length, loadedTools: tools.length, truncated: start > 0 || end < total || tools.length < totalTools } });
   }

@@ -103,7 +103,7 @@ Conversation project synchronization shares only verified cloud members and thei
 
 When a saved reply contains a screenshot gallery, the desktop matches each relative path against the conversation’s file index. A missing or ambiguous match displays an unavailable preview. Verified primary outputs appear with the relevant reply or under **Chat output** when the index identifies only the conversation.
 
-Screenshots of the result can be previewed in the reply. To receive an image file as a deliverable, request it explicitly. After closing a single-file preview or saving the file to the library, click its original card title or icon to reopen that turn’s version.
+Screenshots of the result can be previewed in the reply. To receive an image file as a deliverable, request it explicitly. After closing a single-file preview or saving the file to the library, click its original card title or icon to reopen that turn’s version. When a requirement delivery records its conversation and submission IDs, its card stays with the turn that produced it. Opening that card retrieves the original delivery even after a later review attaches a file with the same name.
 
 Work-form conversations show their saved runtime selection in the sidebar before execution, labelled “Selected runtime”. Selection changes and reopening preserve this icon independently of actual execution provenance. Legacy drafts without a saved selection do not infer it from their archive format. Run `node e2e/workspace-runtime-label.cjs /absolute/evidence/directory` to check draft updates, history restoration and narrow sidebar layouts in isolated Electron.
 

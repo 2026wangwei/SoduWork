@@ -10,9 +10,13 @@ def key(value):
 
 
 def desktop_submission(cfg, context):
-    submission = context.get("conversationSubmissionId")
-    if (cfg.get("_eventDestination") == "local" and isinstance(submission, str)
-            and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", submission)):
+    if cfg.get("_eventDestination") != "local":
+        return {}
+    return submission_fields(context.get("conversationSubmissionId"))
+
+
+def submission_fields(submission):
+    if isinstance(submission, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", submission):
         return {"submissionId": submission}
     return {}
 

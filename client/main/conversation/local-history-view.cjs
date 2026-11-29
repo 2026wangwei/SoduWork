@@ -6,12 +6,13 @@ const { epoch } = require('./message-time');
 // Passive history never constructs a runtime or imports source credentials.
 // Retain only message indexes and page cursors between bounded window reads.
 async function create({ row, read, readWindow, historyPreview = false, allowContinuation = false, previewReason = '', choice,
-  pendingUserTail, unconfirmedUserTail = false, retiredTools = false }) {
+  pendingUserTail, unconfirmedUserTail = false, retiredTools = false, historyOutputTaskIds = [] }) {
   const MAX_BYTES = 8 * 1024 * 1024, MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
   let closed = false, pending, indexed = false;
   const entries = [], streams = new Map();
   const adapterId = choice?.adapterId || row.adapterId || 'pi';
   let value = { messages: [], tools: [], status: 'idle', adapterId,
+    ...(historyOutputTaskIds.length ? { historyOutputTaskIds } : {}),
     displayName: (adapterId === row.adapterId && row.displayName) ||
       require('../agent-runtime/runtime-catalog').runtime(adapterId)?.displayName || adapterId,
     modelSelection: choice?.name ? { name: choice.name, model: { id: choice.name, label: choice.label,
@@ -39,7 +40,7 @@ async function create({ row, read, readWindow, historyPreview = false, allowCont
   const keyFor = (page, item, cursor, index) => page.format === 'events'
     ? 'stream:' + String(item.streamId || item.id || cursor + ':' + index)
     : 'message:' + cursor + ':' + index;
-  function window(limit, total = () => entries.length, entryAt = index => entries[index]) {
+  function window(limit, total = () => entries.length, entryAt = index => entries[index], priorSubmission = '') {
     const messages = new Map(); let bytes = 2;
     function apply(entry, item) {
       const evicted = [];
@@ -64,11 +65,14 @@ async function create({ row, read, readWindow, historyPreview = false, allowCont
       const tools = row.importedHistory || row.deviceHistory ? visible.flatMap((message, after) =>
         (Array.isArray(message.historyTools) ? message.historyTools : []).map(tool => ({ ...tool, after }))) : [];
       const first = entryAt(indices[0]), leadingUserSentAt = first?.turnStartedAt;
+      const leadingUser = first && !first.isUser && Number.isSafeInteger(first.userIndex) && entryAt(first.userIndex);
+      const leadingSubmission = first && !first.isUser && (leadingUser ? leadingUser.submissionId : priorSubmission);
       return { ...value, messages: visible, tools, history: {
         totalMessages: total(), messageLimit: limit, pageBytes: bytes, messageIndices: indices,
         messageStart: indices[0] ?? end, messageEnd: end, truncated: indices.length < total(),
         ...(!first?.isUser && Number.isSafeInteger(first?.userIndex) ? { leadingUserMessageIndex: first.userIndex } : {}),
         ...(leadingUserSentAt ? { leadingUserSentAt } : {}),
+        ...(leadingSubmission ? { leadingUserSubmissionId: leadingSubmission } : {}),
         ...(end < total() && entryAt(end)?.isUser ? { nextIsUser: true } : {}) } };
     } };
   }
@@ -84,7 +88,7 @@ async function create({ row, read, readWindow, historyPreview = false, allowCont
         if (fresh) {
           if (item.role === 'user') { turnStartedAt = epoch(item.sentAt); userIndex = entries.length; }
           entry = { index: entries.length, id: String(item.streamId || item.id || key), pages: new Set(),
-            isUser: item.role === 'user', turnStartedAt, userIndex };
+            isUser: item.role === 'user', turnStartedAt, userIndex, ...(item.role === 'user' && item.submissionId ? { submissionId: item.submissionId } : {}) };
           entries.push(entry); streams.set(key, entry);
         }
         entry.pages.add(after);
@@ -119,12 +123,12 @@ async function create({ row, read, readWindow, historyPreview = false, allowCont
   async function indexedWindow(limit, end) {
     const page = await readWindow(limit, end);
     if (closed) return;
-    const positions = new Map(), output = window(limit, () => page.total, i => positions.get(i));
+    const positions = new Map(), output = window(limit, () => page.total, i => positions.get(i), page.userSubmissionId);
     let userIndex = page.userIndex, turnStartedAt = page.turnStartedAt;
     for (const [offset, item] of page.items.entries()) {
       const index = page.start + offset, isUser = item.role === 'user';
       if (isUser) { userIndex = index; turnStartedAt = epoch(item.sentAt); }
-      const entry = { index, id: String(item.streamId || item.id || 'message:' + index), isUser, userIndex, turnStartedAt };
+      const entry = { index, id: String(item.streamId || item.id || 'message:' + index), isUser, userIndex, turnStartedAt, ...(isUser && item.submissionId ? { submissionId: item.submissionId } : {}) };
       positions.set(index, entry); output.apply(entry, item);
     }
     positions.set(page.end, { isUser: page.nextIsUser });

@@ -76,6 +76,7 @@ async function send(identity, route, scope, payload) {
   const form = new FormData();
   // Sanitize again when replaying receipts saved by an older desktop version.
   for (const [key, value] of Object.entries({...scope, model: remoteModel(payload.model), outcome: payload.outcome})) form.append(key, value);
+  if (payload.submissionId && payload.submissionId !== scope.turnId) form.append('submissionId', payload.submissionId);
   for (const file of payload.files) {
     form.append('paths', file.name); form.append('categories', file.category);
     form.append('files', new Blob([Buffer.from(file.data, 'base64')], {type: file.contentType}), file.name);

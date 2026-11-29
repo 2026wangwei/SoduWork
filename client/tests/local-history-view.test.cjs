@@ -76,14 +76,22 @@ test('expanded windows use indexed pages rather than rescanning all prior messag
 
 test('a partial archived turn keeps its own saved send time in the first window', async () => {
   const summary = require('../components/panels/chat-turn-summary');
-  const items = [{ role: 'user', sentAt: 1000 }, ...Array.from({ length: 120 }, () => ({
+  const items = [{ role: 'user', sentAt: 1000, submissionId: 'original' }, ...Array.from({ length: 120 }, () => ({
     role: 'assistant', text: 'Progress', completedAt: 3000 })), { role: 'user' },
     { role: 'assistant', text: 'Another turn', completedAt: 7000 }];
   const view = await create({ row: { id: 'clock' }, read: source(items).read });
   const snap = view.snapshot(), last = snap.messages.length - 1;
   assert.equal(snap.messages[0].role, 'assistant');
   assert.equal(snap.history.leadingUserMessageIndex, 0);
+  assert.equal(snap.history.leadingUserSubmissionId, 'original');
   assert.deepEqual(summary.project(snap, new Set([last - 2, last])).map(turn => turn.elapsedMs), [2000, null]);
+  await view.close();
+});
+test('an indexed page beginning inside a turn carries its submission without reading prior pages', async () => {
+  const view = await create({ row: { id: 'indexed' }, read() { throw Error('unexpected prior-page read'); },
+    readWindow: async () => ({ start: 130, end: 131, total: 131, userIndex: 0, userSubmissionId: 'original',
+      items: [{ role: 'assistant', text: 'Delivered' }] }) });
+  assert.equal(view.snapshot().history.leadingUserSubmissionId, 'original');
   await view.close();
 });
 test('byte-bound eviction never resurrects a message without its original delta prefix', async () => {

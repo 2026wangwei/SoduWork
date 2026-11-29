@@ -622,7 +622,7 @@ async function preview(session, ref, artifactId) {
 }
 
 async function previewInput(session, ref, rawTarget, cacheAccess) {
-  if (!session?.cwd) return { ok: false, reason: '这条会话已经结束' };
+  if (!session || (!session.cwd && !cacheAccess)) return { ok: false, reason: '这条会话已经结束' };
   const target = path.resolve(String(rawTarget || ''));
   if (!cacheAccess && !outputs.inside(session.cwd, target)) return { ok: false, reason: '只能预览当前会话工作区里的文件' };
   let entry, stat;

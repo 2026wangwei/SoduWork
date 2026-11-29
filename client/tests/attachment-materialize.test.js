@@ -169,7 +169,7 @@ test('current-round deliverables materialize as a group with verified bytes', as
   assert.equal(css.relative, 'assets/style.css');
   assert.equal(await fs.readFile(css.path, 'utf8'), f.bytes.get('css'));
   assert.deepEqual(await fs.readdir(f.cwd), []);
-  assert.ok(page.path.startsWith(path.join(f.userData, materializeModule.CACHE_DIR) + path.sep));
+  assert.ok(page.path.startsWith(path.join(await fs.realpath(f.userData), materializeModule.CACHE_DIR) + path.sep));
   const shot = result.artifacts.find(row => row.name === 'shot-dark.png');
   assert.equal(shot.attachmentId, 'shot');
 });
@@ -338,4 +338,78 @@ test('artifact IPC accepts exact current cached files, preserves legacy paths an
   f.state.owner = 'another-owner';
   assert.equal((await call('read-output', css)).ok, false);
   assert.equal((await call('read-output-binary', css)).ok, false);
+});
+
+test('historical requirement cards load their exact page and supporting files when opened concurrently', async t => {
+  const f = await fixture(t), ref = 'reader', access = require('../main/pi-session/task-attachment-access.cjs');
+  const open = attachmentId => f.controller.materialize({ ref, taskId: 'task', attachmentId });
+  const add = (id, filename, body, round, role) => {
+    f.bytes.set(id, body);
+    f.rows.push(attachment(id, filename, body, { role, evidenceMeta: { identifier: 'same-run', round } }));
+  };
+  add('first', 'index.html', '<h1>first</h1>', 1, 'output');
+  add('first-css', 'style.css', 'body{color:red}', 1, 'supporting');
+  add('next', 'index.html', '<h1>next</h1>', 2, 'output');
+  add('next-css', 'style.css', 'body{color:blue}', 2, 'supporting');
+  const [first, next] = await Promise.all([open('first'), open('next')]);
+  assert.deepEqual(first.artifacts.map(row => row.attachmentId), ['first', 'first-css']);
+  assert.deepEqual(next.artifacts.map(row => row.attachmentId), ['next', 'next-css']);
+  assert.notEqual(first.artifacts[0].path, next.artifacts[0].path);
+  for (const row of [...first.artifacts, ...next.artifacts]) {
+    assert.equal(await fs.readFile(row.path, 'utf8'), f.bytes.get(row.attachmentId));
+    assert.ok(await access.authorize(f.config.app, f.state.handle, ref, row.path));
+  }
+  assert.equal((await open('first')).artifacts[0].path, first.artifacts[0].path);
+  assert.equal(f.calls.filter(url => url.includes('/attachments/first?')).length, 1);
+  f.rows.splice(f.rows.findIndex(row => row.id === 'first-css'), 1);
+  await open('next');
+  await assert.rejects(access.authorize(f.config.app, f.state.handle, ref, first.artifacts[0].path));
+  await assert.rejects(open('missing'), /权限|刷新/);
+});
+
+test('ambiguous unversioned files preserve the requested attachment ID without borrowing sibling assets', async t => {
+  const f = await fixture(t);
+  f.rows.splice(0, f.rows.length);
+  for (const [id, name] of [['old', 'index.html'], ['new', 'index.html'], ['style', 'style.css']]) {
+    f.bytes.set(id, id);
+    f.rows.push(attachment(id, name, id));
+  }
+  const old = await f.controller.materialize({ ref: 'r', taskId: 'task', attachmentId: 'old' });
+  assert.deepEqual(old.artifacts.map(row => row.attachmentId), ['old']);
+  assert.equal(await fs.readFile(old.artifacts[0].path, 'utf8'), 'old');
+});
+
+test('an owner-authorized passive history can open only its published task attachments without a workspace', async t => {
+  const f = await fixture(t), access = require('../main/pi-session/task-attachment-access.cjs');
+  let allowed = [];
+  const handle = f.state.handle = { localReplica: true, readOnly: true, sessionId: 'reader',
+    snapshot: () => ({ historyOutputTaskIds: allowed }) };
+  const open = () => f.controller.materialize({ ref: 'r', taskId: 'task', attachmentId: 'page' });
+  await assert.rejects(open(), /不属于/);
+  assert.equal(f.calls.length, 0);
+  allowed = ['task'];
+  await assert.rejects(f.controller.materialize({ ref: 'r', taskId: 'task' }), /选择/);
+  assert.equal(f.calls.length, 0);
+  const taskRows = f.rows.filter(row => row.evidenceMeta?.identifier === 'ui-new-3');
+  for (const row of taskRows) row.evidenceMeta.conversationId = handle.sessionId;
+  for (const [id, meta] of [['foreign', { identifier: 'ui-new-3', conversationId: 'other' }],
+    ['unbound', { identifier: 'ui-new-3' }], ['no-turn', { conversationId: handle.sessionId }]]) {
+    f.rows.push(attachment(id, id + '.txt', 'private', { evidenceMeta: meta }));
+    await assert.rejects(f.controller.materialize({ ref: 'r', taskId: 'task', attachmentId: id }), /权限|刷新/);
+  }
+  const { artifacts, cwd } = await open();
+  assert.equal(cwd, '');
+  assert.deepEqual(artifacts.map(row => row.attachmentId), taskRows.map(row => row.id));
+  const page = artifacts.find(row => row.attachmentId === 'page');
+  const grant = await access.authorize(f.config.app, handle, 'r', page.path);
+  const runtime = require('../main/conversation/artifact-runtime');
+  assert.equal((await runtime.previewInput(handle, 'r', page.path)).ok, false);
+  const preview = await runtime.previewInput(handle, 'r', page.path, grant);
+  t.after(() => runtime.closeRef('r'));
+  assert.equal(preview.ok, true, preview.reason);
+  const resource = new URL('assets/style.css', preview.url);
+  assert.equal(await (await fetch(resource)).text(), f.bytes.get('css'));
+  allowed = [];
+  assert.equal((await fetch(resource)).status, 404);
+  await assert.rejects(access.authorize(f.config.app, handle, 'r', page.path));
 });

@@ -22,6 +22,7 @@
   });
   let lastList = null, lastMessageCount = 0, lastHistoryStart = 0;
   let outputScope = '';
+  let publicationIndex = null, publishedFiles = [];
   let liveStreamShape = null;
   let approvalMarkup = '';
   let streamMarkup = new WeakMap();
@@ -68,7 +69,7 @@
     _releaseScrollFollow();
     markdown.reset();
     global.ChatOutputLinks?.resetDecorateCache?.();
-    lastList = null; lastMessageCount = 0; liveStreamShape = null; thinkingRef = null; outputScope = '';
+    lastList = null; lastMessageCount = 0; liveStreamShape = null; thinkingRef = null; outputScope = ''; publicationIndex = null; publishedFiles = [];
     streamMarkup = new WeakMap();
     liveThinkingKeys.clear();
     acceptance.reset();
@@ -518,6 +519,14 @@
     const toolStart = Math.max(0, allTools.length - windowSize * 2);
     const visibleTools = allTools.filter((tool, index) => index >= toolStart || tool.state === 'running');
     ctx._renderQueue(el);
+    // _pullOuts replaces the array only when the authorized index changes.
+    // Ordinary structural updates and token paints need no extra DOM scan.
+    const hadPublications = publishedFiles.length > 0;
+    if (publicationIndex !== ctx._outs) {
+      publicationIndex = ctx._outs;
+      publishedFiles = (publicationIndex || []).filter(file => file.taskId && file.publishedTurnId);
+      if (hadPublications || publishedFiles.length) liveStreamShape = null;
+    }
     // One index per frame, rather than rescanning the transcript DOM for every
     // work card. Missing slots still force the full structural renderer.
     const mountedCardIds = workCards.length
@@ -902,6 +911,9 @@
     else list.innerHTML = messageHtml;
     ctx._workCards?.paint?.();
     if (carriedCards && global.ChatDecorateCarry) ChatDecorateCarry.reconcile(list, ctx._outs, carriedCards, deliverySnapshot);
+    if (!settledNow && !deliverySnapshot.cloudHandoff?.taskId && (publishedFiles.length || hadPublications)) {
+      global.LibraryTransfer?.decorateOutputs(list, publishedFiles, ctx._ref, deliverySnapshot, publicationIndex || []);
+    }
     finishThinkingFold?.();
     turnSummary?.apply(list);
     restoreReading();

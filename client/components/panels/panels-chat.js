@@ -316,10 +316,22 @@
   let _outs = [];
   let _outAt = '';
   let _outRequest = 0, _outRetryTimer = null;
+  function refreshTaskOutputs() {
+    const ref = _ref, epoch = _viewEpoch;
+    clearTimeout(_outRetryTimer);
+    _outRetryTimer = setTimeout(() => {
+      if (ref === _ref && epoch === _viewEpoch) void _pullOuts();
+    }, 150);
+  }
   if (typeof global.addEventListener === 'function') global.addEventListener('soduwork-work-task-change', event => {
     const detail = event.detail || {}, id = String(detail.taskId || '');
+    if (!_ref || detail.type !== 'task.updated' || !id) return;
+    if (_snap?.localReplica) {
+      if (_snap.historyOutputTaskIds?.includes(id)) refreshTaskOutputs();
+      return;
+    }
     const hasMessageTask = ((_snap || {}).messages || []).some(m => String(m.taskId || '') === id);
-    if (!_ref || detail.type !== 'task.updated' || !id || (!_collabTasks.has(id) && !hasMessageTask)) return;
+    if (!_collabTasks.has(id) && !hasMessageTask) return;
     /*
      * History messages may restore before collaboration bindings. Create an inactive binding
      * rather than dropping events, then fetch current task and approval state.
@@ -344,11 +356,7 @@
     if (hadBinding && _collabTasks.has(id) && typeof _loadCollabTask === 'function') {
       void Promise.resolve(_loadCollabTask(id)).catch(() => {});
     }
-    const ref = _ref, epoch = _viewEpoch;
-    clearTimeout(_outRetryTimer);
-    _outRetryTimer = setTimeout(() => {
-      if (ref === _ref && epoch === _viewEpoch) void _pullOuts();
-    }, 150);
+    refreshTaskOutputs();
   });
   async function _pullOuts(retry = 0) {
     const api = _api(), ref = _ref, epoch = _viewEpoch, request = ++_outRequest;
@@ -368,15 +376,23 @@
     // or a file journal, then retry only twice within the same render scope.
     const localOutputMayBeLate = Boolean(_snap?.fileChanges || _snap?.execution?.fileChanges || currentTurnTools);
     try {
-      const taskIds = _snap?.localReplica ? [] : [..._collabTasks.keys(), ...((_snap || {}).messages || []).map(m => m.taskId).filter(Boolean)];
+      const taskIds = _snap?.localReplica ? (_snap.historyOutputTaskIds || []) : [...new Set([
+        ..._collabTasks.keys(), _snap?.taskId, _snap?.activeTaskId, ...(_snap?.taskIds || []),
+        ...(_snap?.taskBindings || []).map(binding => binding?.taskId),
+        ...(_snap?.messages || []).map(message => message.taskId),
+      ].filter(Boolean))];
       // Remote attachments can arrive after the task's completion event.
       // A successful local scan is already complete; do not sweep the same
       // workspace twice more whenever a conversation is opened or settles.
-      shouldRetry = taskIds.length > 0 || Boolean(_snap?.cloudHandoff?.taskId ||
+      shouldRetry = (taskIds.length > 0 && !_snap?.localReplica) || Boolean(_snap?.cloudHandoff?.taskId ||
         _snap?.snapshot?.cloudHandoff?.taskId || _snap?.execution?.cloud) ||
         (localOutputMayBeLate && (!_snap?.localReplica || _snap.artifactBackupIncomplete));
       let files = global.ChatOutputLinks
-        ? await ChatOutputLinks.load(api, ref, taskIds, _outs, global.SoduWorkAPI)
+        ? await ChatOutputLinks.load(api, ref, taskIds, _outs, global.SoduWorkAPI, {
+          conversationId: _sessionId, currentTurnId: latestUser >= 0
+            ? _snap.messages[latestUser].submissionId : _snap?.history?.leadingUserSubmissionId,
+          historyOnly: Boolean(_snap?.localReplica),
+        })
         : await api.outputs(ref).then(r => {
           if (!r || r.ok === false) throw Error('成果索引暂时不可用');
           const payload = r && typeof r === 'object' ? r : {};

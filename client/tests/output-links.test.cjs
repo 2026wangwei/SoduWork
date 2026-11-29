@@ -82,6 +82,33 @@ test('task files merge with local files; inputs and tickets stay out of rendered
   assert.equal(result[0].remoteMaterialized,true);
   assert(!JSON.stringify(result).includes('private'));assert(!JSON.stringify(result).includes('input.pdf'));
 });
+test('reopened requirement history keeps immutable uploads per submission and excludes unrelated task files', async () => {
+  const row = (id, evidenceMeta) => ({ id, filename: 'index.html', role: 'output', size: 9, evidenceMeta });
+  const shared = { conversationId: 'chat', identifier: 'send-one', category: 'primary' };
+  const hub = { listAttachments: async () => [row('old-site', shared), row('new-site', { ...shared, identifier: 'retry-operation', submissionId: 'send-two' }),
+    row('other-site', { ...shared, conversationId: 'other' }), row('legacy', {}),
+    row('no-turn', { conversationId: 'chat' })] };
+  const local = { artifactId: 'local-file', relative: 'index.html', size: 9 };
+  const api = { outputs: async () => ({ artifacts: [local] }) };
+  const options = { conversationId: 'chat', currentTurnId: 'send-two', historyOnly: true };
+  const rows = await links.load(api, 'resume', ['task'], [], hub, options);
+  assert.deepEqual(rows.map(file => file.attachmentId), [undefined, 'old-site', 'new-site']);
+  assert.deepEqual(rows.slice(1).map(file => [file.publishedTurnId, file.changedInTurn]), [['send-one', false], ['send-two', true]]);
+  assert.equal(local.taskId, undefined, 'same filename and size cannot substitute for a published attachment');
+  for (const [turn, expected] of [['send-one', 'old-site'], ['send-two', 'new-site'], ['', undefined]]) {
+    const source = { closest: selector => selector === '[data-output-task]' ? { dataset: { deliverySubmission: turn } } : null };
+    assert.deepEqual(links.scoped(source, rows).filter(file => file.taskId).map(file => file.attachmentId), expected ? [expected] : []);
+  }
+  for (const status of [401, 403, 404]) {
+    const unavailable = { listAttachments: async () => { throw Object.assign(Error('denied'), { status }); } };
+    assert.deepEqual(await links.load(api, 'resume', ['task'], rows, unavailable, options), [local]);
+  }
+});
+test('a bounded turn uses the host submission until a new user message starts', () => {
+  const page = { history: { leadingUserSubmissionId: 'first' },
+    messages: [{ role: 'assistant' }, { role: 'user' }, { role: 'assistant' }] };
+  assert.deepEqual(links.deliveryTurns(page, []), ['first', '', '']);
+});
 test('remote validation screenshots stay evidence while declared output images remain deliverables',async()=>{
   const hub={listAttachments:async taskId=>[
     {id:'shot',taskId,filename:'homepage.png',role:'output',evidenceMeta:{kind:'deploy_screenshot',category:'evidence'}},

@@ -786,10 +786,21 @@ function _bind(el) {
       }
       return false;
     }
+    function handleLibraryAction(target) {
+      const save = target.closest('[data-library-output]');
+      const bundle = target.closest('[data-library-bundle]');
+      if (bundle) { void global.LibraryTransfer?.downloadBundle(bundle); return true; }
+      if (!save) return false;
+      if (!save.disabled) void global.LibraryTransfer?.saveDecorated(save);
+      return true;
+    }
     // Archived pages expose reading actions. Live task and session commands
     // stay delegated to the active message list.
     el.querySelector('#nchatScroll').addEventListener('click', event => {
-      if (event.target.closest('.nchat-archive') && !handleMessageContent(event)) openMarkdownLink(event);
+      if (!event.target.closest('.nchat-archive') || handleMessageContent(event) || openMarkdownLink(event)) return;
+      if (!event.target.closest('.noutput-library[data-published-submission]') || handleLibraryAction(event.target)) return;
+      const preview = outputPreviewButton(event.target);
+      if (preview) global.ChatWorkbench?.openOutput(preview.dataset.openApp, { source: preview });
     });
     el.querySelector('#nchatList').addEventListener('click', (e) => {
       const crewAnchor = e.target.closest('[data-crew-run]');
@@ -879,10 +890,7 @@ function _bind(el) {
       if (openMarkdownLink(e)) return;
       const deliveryAction = e.target.closest('[data-delivery-export-version],[data-delivery-reveal],[data-delivery-archive],[data-delivery-retry],[data-delivery-local],[data-cloud-artifact-url]');
       if (deliveryAction) { void global.ChatDeliveries?.handle(deliveryAction, ctx._api(), ctx._ref); return; }
-      const librarySave = e.target.closest('[data-library-output]');
-      const libraryBundle = e.target.closest('[data-library-bundle]');
-      if (libraryBundle) { void global.LibraryTransfer?.downloadBundle(libraryBundle); return; }
-      if (librarySave) { if (!librarySave.disabled) void global.LibraryTransfer?.saveDecorated(librarySave); return; }
+      if (handleLibraryAction(e.target)) return;
       const preview = outputPreviewButton(e.target);
       const pluginDraft = e.target.closest('[data-install-plugin-draft]');
       if (pluginDraft) {

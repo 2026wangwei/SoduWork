@@ -3,7 +3,7 @@ const goalQuality = require('../conversation/goal-quality');
 const modelErrors = require('./model-errors');
 const preparation = require('./tool-preparation');
 const toolDetail = require('./tool-detail');
-const { selectTools, requestedEnd } = require('./snapshot-window');
+const { selectTools, requestedEnd, leadingSubmission } = require('./snapshot-window');
 const agentSource = require('../conversation/agent-source.cjs');
 const turnMetrics = require('./turn-metrics');
 
@@ -231,11 +231,13 @@ function snapshot(state, options, { SCOPES, deriveStatus, statusText }) {
       loadedTools: tools.length,
       messageStart: startRawIndex, messageEnd,
       messageLimit, messageIndices,
+      ...leadingSubmission(state.messages, rawMetrics, messageIndices[0], state.leadingTurn?.submissionId),
     };
   }
   if (state.archivePrefix) {
     const offset = state.archivePrefix.messages;
-    const archive = { totalMessages: offset + state.messages.length,
+    const archive = { ...(state.leadingTurn?.submissionId ? { leadingUserSubmissionId: state.leadingTurn.submissionId } : {}),
+      totalMessages: offset + state.messages.length,
       totalTools: state.archivePrefix.tools + state.tools.length,
       messageIndices: messageIndices.map(index => offset + index),
       turnMetrics: rawMetrics.map(row => ({ ...row, fromMessage: offset + row.fromMessage, toMessage: offset + row.toMessage })) };

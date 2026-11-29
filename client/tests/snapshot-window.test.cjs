@@ -32,6 +32,15 @@ test('limitSnapshot keeps the tail and remaps tool positions', () => {
   });
 });
 
+test('Runner pages use the existing turn ranges to resolve the preceding user', () => {
+  const source = { messages: [{ role: 'user', submissionId: 'early' }, { role: 'assistant' },
+    { role: 'user' }, { role: 'assistant' }, { role: 'user', submissionId: 'latest' }, { role: 'assistant' }],
+    turnMetrics: [{fromMessage:0, toMessage:1}, {fromMessage:2, toMessage:3}, {fromMessage:4, toMessage:5}] };
+  const owner = end => limitSnapshot(source, { messageLimit: 1, messageEnd: end }).history.leadingUserSubmissionId;
+  assert.equal(owner(2), 'early');
+  assert.equal(owner(4), undefined);
+  assert.equal(owner(6), 'latest');
+});
 test('limitSnapshot preserves running tools even when they are older than the message window', () => {
   const result = limitSnapshot({
     messages: Array.from({ length: 100 }, () => ({ role: 'assistant', blocks: [] })),

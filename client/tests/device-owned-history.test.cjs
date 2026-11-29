@@ -53,9 +53,16 @@ test('a linked requirement has a clean ordinary segment under the same sidebar I
   f.row.taskId = 'restricted';
   await f.history.projectRows([f.row]);
   await partitions.ensure(setup);
+  const ownerView = await f.history.open(f.row.id);
+  assert.deepEqual(ownerView.snapshot().historyOutputTaskIds, ['restricted']);
   f.setIdentity(identity('two'));
   const actor = access.actor(f.app, f.identity());
   assert.equal(partitions.physicalId(f.app, f.row.id, actor), part.ordinaryId);
+  assert.throws(() => ownerView.snapshot(), /账号|会话|服务/);
+  await ownerView.close();
+  const ordinaryView = await f.history.open(part.ordinaryId);
+  assert.equal(ordinaryView.snapshot().historyOutputTaskIds, undefined);
+  await ordinaryView.close();
   const page = await f.history.read(part.ordinaryId, {limit: 10});
   assert.deepEqual(page.items.map(row => row.text), ['ordinary question', 'ordinary answer']);
   const recovery = await f.history.prepareContinuation(part.ordinaryId, {refresh: true});
