@@ -786,3 +786,64 @@ test('persisted personal decisions identify historical review positions without 
   assert.match(result.html, /data-acceptance-operation/);
   assert.doesNotMatch(result.html, /data-tfd-approval-action/);
 });
+
+test('an owner reopens the original operation card offline at its saved message', async () => {
+  const f = fixture(), disk = new Map();
+  f.window.localStorage = { getItem: key => disk.get(key), setItem: (key, value) => disk.set(key, value) };
+  let reads = 0, scope = 'owner-one';
+  const entry = { taskId: 'requirement', task: { title: 'Saved task' } };
+  const trace = { task: { ...entry.task, id: entry.taskId, reviewedAt: 40 }, approvals: [
+    { id: 'review', action: 'review', status: 'approved', createdAt: 25,
+      decisions: [{ userId: 'one', decision: 'approve', note: 'Verified evidence' }] },
+  ] };
+  f.window.SoduWorkAPI = { taskStorageKey: () => scope, clientAuthSnapshot: () => ({ user: { id: 'one' } }),
+    taskTrace: async () => { reads++; return { trace }; } };
+  f.window.TaskTraceApproval = { html() { throw Error('History cannot mount an approval form'); } };
+  const messages = [{ role: 'user', sentAt: 10 }, { role: 'assistant', sentAt: 20, taskOutputKey: 'output-id' },
+    { role: 'user', sentAt: 30 }];
+  f.ctx._sessionId = 'on-device';
+  f.ctx._collabTasks = new Map([[entry.taskId, entry]]);
+  f.ctx._snap = { messages, execution: { requirementPreview: true }, history: { pageRevision: 'complete' },
+    requirementDeliveryReceipts: { tasks: { requirement: [{}] } } };
+  const helper = f.create();
+  assert.equal(helper.timeline([entry], messages).length, 0);
+  helper.timeline([entry], messages);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 1);
+  const live = helper.timeline([{ ...entry, trace }], messages)[0];
+  helper.reset();
+  f.window.SoduWorkAPI.taskTrace = () => { throw Error('unexpected network read'); };
+  const restored = helper.timeline([entry], messages)[0];
+  assert.equal(restored.index, live.index);
+  for (const html of [live.html, restored.html]) {
+    assert.match(html, /data-acceptance-operation="review"/);
+    assert.match(html, /Verified evidence/);
+    assert.doesNotMatch(html, /data-acceptance-result-action/);
+  }
+  assert.equal(helper.timeline([entry], messages.slice(2), 0, { history: { messageStart: 2 } }, true).length, 0);
+  scope = 'owner-two';
+  assert.equal(helper.timeline([entry], messages, 0, f.ctx._snap, true).length, 0);
+});
+
+test('a still-pending review gets its original controls only after the owner trace resolves', async () => {
+  const runtime = await require('./fixtures/acceptance-analysis-runtime.cjs').create({ cwd: __dirname });
+  await runtime.run();
+  const f = fixture(), { review } = runtime;
+  const snapshot = runtime.acc.snapshot();
+  f.ctx._snap = { ...snapshot, execution: { requirementPreview: true } };
+  f.ctx._sessionId = 'review-chat';
+  const entry = { taskId: review.task.id, task: { title: 'Pending' } };
+  f.ctx._collabTasks = new Map([[entry.taskId, entry]]);
+  f.window.TaskTraceApproval = { html: () => '' };
+  f.window.SoduWorkAPI = { taskStorageKey: () => 'owner', taskTrace: async () => ({
+    task: { ...review.task, canReview: true }, approvals: [
+      { id: review.approvalId, action: 'review', status: 'pending', artifactVersionId: review.artifactVersionId },
+    ],
+  }) };
+  const helper = f.create(), text = snapshot.messages.at(-1).blocks[0].text;
+  assert.doesNotMatch(helper.html(text, '2:0', 2), /data-acceptance-result-action/);
+  helper.timeline([entry], snapshot.messages);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(helper.html(text, '2:0', 2), /data-acceptance-result-action="approve"/);
+  assert.doesNotMatch(helper.html(text, '2:0', 2, snapshot, true), /data-acceptance-result-action/);
+});

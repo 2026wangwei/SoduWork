@@ -36,9 +36,7 @@ function create({ app, session, identityOf, preview, history, accountHistory, re
   async function navigate(event, id) {
     if (!trusted(event)) throw Error('请在 SoduWork 主窗口中打开会话');
     if (typeof id !== 'string' || !id || id.length > 512) throw Error('会话标识无效');
-    // Shared requirement views have a separate passive reader and are never
-    // a native application runtime, even when application chats also exist.
-    if (require('./shared-requirement-view.cjs').isViewId(id)) return { ok: true, handled: false };
+    if (id.startsWith('rq-view-')) throw Error('请切回原账号打开需求会话');
     const fromDirectory = accountHistory?.isAccountConversation?.(id);
     const ordinary = { ok: true, handled: false };
     if (!fromDirectory && !origins.hasBindings(app)) return ordinary;

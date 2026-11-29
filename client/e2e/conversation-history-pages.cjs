@@ -126,7 +126,7 @@ app.whenReady().then(async () => {
     .replace('<title>', '<link rel="stylesheet" href="../../components/panels/chat-collaboration.css"><title>')
     .replace('<meta charset="utf-8">', '<meta charset="utf-8"><base href="' +
     pathToFileURL(path.dirname(fixture) + path.sep).href + '">').replace('<script src="../../components/panels/chat-message-renderer.js">', tag =>
-    ['compose-candidate-navigation', 'chat-plugin-mention-model', 'chat-plugin-mention', 'chat-turn-summary', 'chat-reading-position']
+    ['compose-candidate-navigation', 'chat-plugin-mention-model', 'chat-plugin-mention', 'chat-turn-summary', 'chat-reading-position', 'chat-tool-details']
       .map(name => '<script src="../../components/panels/' + name + '.js"></script>').join('') + tag);
   const file = path.join(profile, 'long-history.html');
   fs.writeFileSync(file, html);
@@ -192,8 +192,8 @@ app.whenReady().then(async () => {
     await until(contains(first, marker(row.id, 104)), 'Nearest prior page is above the live transcript');
     assert.equal(await js(contains(region + ' > :last-child', '用时 23s')), true);
     assert.equal(await js(contains(region, 'Saved early reasoning')), true);
-    await js('[...' + node(region) + '.querySelectorAll("summary")].find(item => item.textContent.includes("权限已调整，未执行")).click()');
-    await until(contains(region + ' details[open] pre', '此操作在执行前因权限调整而取消'), 'Read the archived tool receipt inline');
+    await js(node(region + ' [data-tool="history-long:cancelled-edit"]') + '.click()');
+    await until(contains(region + ' .ntool.open pre', '此操作在执行前因权限调整而取消'), 'Read the archived tool receipt inline');
     const anchorSelector = '[data-history-index="104"]';
     const anchorTop = await scrollEarlier(anchorSelector);
     await until(contains(first, marker(row.id, 24)), 'Previous page');
@@ -357,6 +357,38 @@ app.whenReady().then(async () => {
   await enter(selected.id);
   assert.equal(await js('NativeChat.readingPosition().follow'), true, 'An account change discards the previous bookmark');
   assert.equal(await js(node('.nchat-archive') + ' === null'), true, 'Another account receives no retained pages');
+  // Exercise both tool cursor controls with real DOM, IPC and detached page
+  // lifecycles. The backend's projection and budget are covered separately.
+  const ref = await js('NativeChat.sessionInfo().ref'), original = views.get(ref).snapshot();
+  const tool = id => ({ id, name:'inspect_data', args:{}, state:'done', after:1, detailsDeferred:true, detailVersion:'1' });
+  const at = (snapshot, id) => ({...tool(id),after:snapshot.messages.length - 2});
+  const marked = snapshot => ({ ...snapshot, tools:[at(snapshot,'retained')], history:{...snapshot.history, toolPageBefore:'retained'} });
+  const continueTools = ({snapshot}) => ({ok:true,snapshot:{...snapshot,tools:[at(snapshot,'expanded'),at(snapshot,'retained')]}});
+  let detailReads = 0;
+  ipcMain.handle('pi-session-tool-detail',(_event,_ref,id) => {
+    detailReads++;
+    return {ok:true,tool:{...tool(id),name:'inspect_data',result:'Verified detailed receipt',detailsDeferred:false}};
+  });
+  win.webContents.send('pi-session-event',{ref,kind:'settled',snapshot:marked(original)});
+  const button = '[data-earlier-tools]';
+  async function expandTools(root) {
+    await until('Boolean('+node(root+' '+button)+')','An earlier-operation button is visible');
+    intercept = continueTools;
+    await js(node(root+' '+button)+'.click()');
+    const target = root+' [data-tool="expanded"]';
+    await until('Boolean('+node(target)+')','An earlier operation is mounted');
+    assert.equal(await js('document.querySelectorAll('+JSON.stringify(root+' [data-tool="retained"]')+').length'),1);
+    await js(node(target)+'.click()');
+    await until(contains(root,'Verified detailed receipt'),'Expanded operation can load its detail');
+    assert.equal(await js(node(root+' '+button)+' === null'), true);
+  }
+  await expandTools(list);
+  await scrollEarlier();
+  await until(contains(list,marker(selected.id,selected.count+2-160)),'Live message window is expanded');
+  intercept = ({snapshot})=>({ok:true,snapshot:marked(snapshot)});
+  await scrollEarlier();
+  await expandTools('.nchat-archive');
+  assert.equal(detailReads,2);
   assert.deepEqual(await js('errors'), []);
   console.log('PASS historical paging, elapsed time, reasoning, cancelled tools, retry, account switch and late snapshot handling.');
 }).catch(error => { console.error(error); process.exitCode = 1; })

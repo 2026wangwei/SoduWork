@@ -127,13 +127,12 @@ function create({ app, identityOf, conversation, session, peer, transfer,
     const action = method === 'history.list' ? 'list' : 'read';
     const partitions = desktopRead && require('./conversation/requirement-partitions.cjs');
     const actor = desktopRead && require('./conversation/history-access').actor(app, identity);
-    const physical = desktopRead && action === 'read' && textId(params?.id) ? partitions.physicalId(app, params.id, actor) : null;
-    const result = await conversation.history({ ...(params || {}), ...(physical ? {id: physical} : {}), action }, guard, identityOf);
+    if (desktopRead && action === 'read' && textId(params?.id)) partitions.assertVisible(app, params.id, actor);
+    const result = await conversation.history({ ...(params || {}), action }, guard, identityOf);
     const describe = desktopRead ? item => ({ ...item, canContinue: false, continuationId: '' }) : item => metadata(item, guard);
     if (action === 'list') result.items = await Promise.all((result.items || []).map(describe));
     else result.conversation = await describe(result.conversation);
     if (desktopRead && action === 'list') result.items = partitions.visibleRows(app, result.items, actor);
-    if (desktopRead && physical && physical !== params.id) result.conversation = { ...result.conversation, id: params.id, sourceSessionId: params.id };
     await guard();
     return result;
   }

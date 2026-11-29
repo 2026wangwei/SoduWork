@@ -1,16 +1,16 @@
 /* Dispatch reuses the original conversation state, view generation, and persistent binding without copying controller state. */
 (function (global) {
   'use strict';
+  const idleExecution = new Set(['', 'failed', 'cancelled', 'canceled', 'stopped', 'interrupted']);
   function isPickableTask(task) {
     if (!task || !task.id || task.readOnly || task.canViewExecution === false || task.archivedAt ||
         task.requirementStage === 'reviewing' ||
         ['intake', 'clarifying'].includes(task.triageStage) || task.status !== 'todo') return false;
-    const idle = new Set(['', 'failed', 'cancelled', 'canceled', 'stopped', 'interrupted']);
     const receipt = (task.workRouting || {}).conversationTurn || {};
     const ai = task.ai || {};
-    return idle.has(String(receipt.state || '').toLowerCase()) &&
-      idle.has(String(ai.state || '').toLowerCase()) &&
-      idle.has(String(ai.executionState || '').toLowerCase());
+    return idleExecution.has(String(receipt.state || '').toLowerCase()) &&
+      idleExecution.has(String(ai.state || '').toLowerCase()) &&
+      idleExecution.has(String(ai.executionState || '').toLowerCase());
   }
 
   function dispatchScope(task) {
@@ -121,7 +121,8 @@
             throw new Error('这条需求暂时不能开始，请先在需求池确认准备阶段和执行权限');
         } else if (indexOnly) throw new Error('需求详情暂时无法读取，请重新打开后重试');
         if (item.readOnly || item.canViewExecution === false || item.archivedAt ||
-            ['intake', 'clarifying'].includes(item.triageStage)) {
+            ['intake', 'clarifying'].includes(item.triageStage) ||
+            (opts.fromComposer && !opts.retry && !isPickableTask(item))) {
           if (typeof global.petSay === 'function') global.petSay('这条需求暂时不能开始，请先在需求池确认准备阶段和执行权限');
           return false;
         }
@@ -194,6 +195,7 @@
         });
         if (!current()) return Boolean(accepted);
         if (!accepted) _setCollabEntryStatus(entry, 'failed', 'failed');
+        else if (entry.queueState === 'queued') _setCollabEntryStatus(entry, 'queued');
         ctx._render(); ctx.refreshHistory(); return Boolean(accepted);
       } catch (error) {
         if (!current()) return false;

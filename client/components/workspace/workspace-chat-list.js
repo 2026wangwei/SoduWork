@@ -407,7 +407,10 @@ async function deleteHistoryChat(id) {
     const applied = applyLifecycle({ ...got, deleted: true }, key, startedAt);
     if (!applied) return true;
     if (!forgetPinned(applied.ids)) return false;
-    for (const id of applied.ids) ctx.chatNames?.delete(id);
+    for (const id of applied.ids) {
+      ctx.chatNames?.delete(id);
+      global.ChatAcceptanceResults?.forget?.(id);
+    }
     if (global.ChatCollaborationStore && typeof ChatCollaborationStore.remove === 'function') {
       // The conversation is gone; its requirement bindings must not survive it,
       // or the next "open conversation" would try to resume a missing archive.

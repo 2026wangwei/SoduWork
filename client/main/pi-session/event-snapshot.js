@@ -3,6 +3,7 @@ const goalQuality = require('../conversation/goal-quality');
 const modelErrors = require('./model-errors');
 const preparation = require('./tool-preparation');
 const toolDetail = require('./tool-detail');
+const taskTools = require('./requirement-tool-page.cjs');
 const { selectTools, requestedEnd, leadingSubmission } = require('./snapshot-window');
 const agentSource = require('../conversation/agent-source.cjs');
 const turnMetrics = require('./turn-metrics');
@@ -165,12 +166,16 @@ function snapshot(state, options, { SCOPES, deriveStatus, statusText }) {
     markVisibleAfter(messageIndex, messages.length - 1);
   }
   // The live tail owns active calls; a one-time history page owns only its own receipts.
-  const selectedTools = bounded ? selectTools(state.tools, startRawIndex, toolLimit, cursor === null ? null : messageEnd) : state.tools;
+  const end = cursor === null ? null : messageEnd;
+  const taskPage = bounded && opts.requirementTools
+    ? taskTools.page(state.tools, startRawIndex, end, taskTools.cursor(opts)) : null;
+  const selectedTools = taskPage?.tools || (bounded ? selectTools(state.tools, startRawIndex, toolLimit, end) : state.tools);
   const tools = selectedTools.map((tool) => {
     const rawAfter = Math.max(0, Number(tool.after) || 0);
     const mapped = bounded
       ? (rawAfter < startRawIndex ? 0 : (visibleAfter.has(rawAfter) ? visibleAfter.get(rawAfter) : messages.length - 1))
       : (rawAfter < visibleAfter.length ? visibleAfter[rawAfter] : messages.length - 1);
+    if (taskPage) return { ...tool, after: Math.max(0, mapped) };
     let normalized = tool.state === 'running' ? null : cache.tools.get(tool);
     if (!normalized) {
       normalized = { ...tool };
@@ -224,7 +229,8 @@ function snapshot(state, options, { SCOPES, deriveStatus, statusText }) {
   };
   if (bounded) {
     result.history = {
-      truncated: startRawIndex > 0 || messageEnd < state.messages.length || state.tools.length > tools.length,
+      ...(taskPage?.before ? { toolPageBefore: taskPage.before } : {}),
+      truncated: startRawIndex > 0 || messageEnd < state.messages.length || !taskPage && state.tools.length > tools.length,
       totalMessages: state.messages.length,
       totalTools: state.tools.length,
       loadedMessages: messages.length,

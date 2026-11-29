@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const segments = require('../conversation/runtime-segments');
 const titles = require('../conversation/titles');
 const windowed = require('../pi-session/snapshot-window');
+const taskTools = require('../pi-session/requirement-tool-page.cjs');
 const clone = value => JSON.parse(JSON.stringify(value));
 const nativeSource = require('../conversation/native-agent-source.cjs');
 const harnesses = require('../conversation/used-harnesses');
@@ -302,7 +303,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
   }
   function segmentWindow(value) {
     const end = windowed.requestedEnd(value);
-    return { ...windowed.limits(value), ...(end === null ? {} : { messageEnd: Math.max(0, end - prefix.messages.length) }) };
+    return { ...windowed.limits(value), toolBefore: value?.toolBefore, ...(end === null ? {} : { messageEnd: Math.max(0, end - prefix.messages.length) }) };
   }
   function recoveryPage(page) {
     if (!record.historyRecovery) return page;
@@ -329,13 +330,17 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
     // A synchronous Pi process projection may contain only its latest 240 raw
     // rows. Never put frozen prefix entries on the other side of an unread gap.
     const prefixCount = nativeHistory.messageStart === 0 ? prefixEnd - Math.max(0, end - messageLimit) : 0;
+    const requirement = taskTools.bound(page), cursor = requirement && taskTools.cursor(value);
+    const cursorInPrefix = cursor && prefix.tools.some(tool => tool.id === cursor);
     const earlier = prefixCount > 0 ? windowed.limitSnapshot(prefix, {
-      messageEnd: prefixEnd, messageLimit: prefixCount, toolLimit,
-    }) : null;
+      messageEnd: prefixEnd, messageLimit: prefixCount, toolLimit, ...(cursorInPrefix ? { toolBefore: cursor } : {}),
+    }, { requirementTools: requirement }) : null;
     const leading = earlier?.messages.length || 0;
     const messages = [...(earlier?.messages || []), ...page.messages];
-    const tools = windowed.selectTools([...(earlier?.tools || []),
-      ...page.tools.map(tool => ({ ...tool, after: leading + tool.after }))], 0, toolLimit);
+    const laterTools = page.tools.map(tool => ({ ...tool, after: leading + tool.after }));
+    const joined = requirement && taskTools.join({ tools: earlier?.tools || [], before: earlier?.history?.toolPageBefore },
+      { tools: laterTools, before: nativeHistory.toolPageBefore });
+    const tools = joined ? joined.tools : windowed.selectTools([...(earlier?.tools || []), ...laterTools], 0, toolLimit);
     const indices = [...(earlier?.history.messageIndices || []), ...nativeHistory.messageIndices.map(index => offset + index)];
     const start = earlier?.history.messageStart ?? Math.min(end, offset + nativeHistory.messageStart);
     const totalTools = prefix.tools.length + nativeHistory.totalTools;
@@ -343,10 +348,10 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
       messages, tools, turnMetrics: [...(earlier?.turnMetrics || []), ...(page.turnMetrics || []).map(turn => ({
         ...turn, fromMessage: offset + turn.fromMessage, toMessage: offset + turn.toMessage }))],
       toolPreparations: (page.toolPreparations || []).map(row => ({ ...row, after: leading + row.after })),
-      history: { ...nativeHistory, ...(leading ? { leadingUserSubmissionId: earlier.history.leadingUserSubmissionId } : {}),
+      history: { ...nativeHistory, ...(requirement ? { toolPageBefore: joined.before } : {}), ...(leading ? { leadingUserSubmissionId: earlier.history.leadingUserSubmissionId } : {}),
         ...(end < offset ? { nextIsUser: prefix.messages[end]?.role === 'user' } : {}),
         messageLimit, messageStart: start, messageEnd: end, messageIndices: indices, totalMessages: total, totalTools,
-        loadedMessages: messages.length, loadedTools: tools.length, truncated: start > 0 || end < total || tools.length < totalTools } });
+        loadedMessages: messages.length, loadedTools: tools.length, truncated: start > 0 || end < total || !requirement && tools.length < totalTools } });
   }
   const own = {
     selectAgent: beginSwitch, snapshot,

@@ -6,102 +6,6 @@
     const current = Number(currentSize) || 80, grown = current + addedCount;
     return Math.max(current, Math.min(grown, current <= 400 ? 400 : 2000));
   }
-  function sharedMessageHtml(message, esc) {
-    const user = message.role === 'user';
-    let blocks = message.blocks || [];
-    if (user) blocks = message.text ? [{kind:'text', text:message.text}] : blocks.filter(block => block.kind === 'text');
-    else if (message.text && !blocks.some(block => block.kind === 'text' && block.text))
-      blocks = [...blocks, {kind:'text', text:message.text}];
-    const parts = [];
-    for (const block of blocks) {
-      if (!block?.text) continue;
-      if (block.kind === 'thinking') {
-        parts.push('<details class="nchat-shared-thinking"><summary>深度思考</summary><p data-user-content>' +
-          esc(block.text) + '</p></details>');
-      } else if (block.kind === 'text') {
-        const marker = !user && global.ChatAcceptanceResults.resultMarker(block.text);
-        if (marker) {
-          const body = (block.text.slice(0, marker.index) + block.text.slice(marker.index + marker[0].length)).trim();
-          parts.push('<section class="nacceptance-result"><header><span><b>' + esc(marker[2]) +
-            '</b><small>历史记录</small></span></header><div class="nacceptance-result-body" data-user-content>' +
-            esc(body) + '</div></section>');
-        } else parts.push('<div class="' + (user ? 'nbubble' : 'ntext') + '" data-user-content>' + esc(block.text) + '</div>');
-      }
-    }
-    for (const tool of message.historyTools || []) {
-      if (tool?.name) parts.push('<p class="nchat-shared-tool">工具 · <span data-user-content>' + esc(tool.name) +
-        '</span>' + (tool.isError || tool.state === 'error' ? ' · 失败' : '') + '</p>');
-    }
-    const files = (message.attachments || []).filter(file => file?.name);
-    if (files.length) parts.push('<div class="nuser-atts" aria-label="本条消息附件">' +
-      files.map(file => '<span class="nuser-att" data-user-content>' + esc(file.name) + '</span>').join('') + '</div>');
-    return parts.join('');
-  }
-  function sharedPageHtml(snap, start, end, live, esc, nextIsUser = false) {
-    const history = snap.history || {}, slots = new Map(), parts = [];
-    for (const record of snap.execution.sharedRequirementRecords || []) {
-      const after = record.anchor?.after;
-      const slot = Number.isSafeInteger(after) && after >= -1 ? after : null;
-      if (!slots.has(slot)) slots.set(slot, []);
-      slots.get(slot).push(record);
-    }
-    const addRecords = slot => {
-      for (const row of slots.get(slot) || []) {
-        const title = row.title || '需求';
-        const labels = {draft:'草稿', succeeded:'已创建', cancelled:'已取消', error:'需要处理', submitting:'正在保存'};
-        const status = (typeof STATUS !== 'undefined' && Object.hasOwn(STATUS, row.status) && STATUS[row.status]) ||
-          (Object.hasOwn(labels, row.status) && labels[row.status]) || row.status;
-        const action = row.id ? '<button type="button" class="cp-ghost" data-open-shared-requirement="' +
-          esc(row.id) + '">打开需求</button>' : '';
-        parts.push('<section class="nacceptance-result" data-chat-node="shared-requirement:' + esc(row.key || row.id) +
-          '"><header><span><b data-user-content>' + esc(title) + '</b><small>需求记录 · 只读</small></span>' +
-          (status ? '<em>' + esc(status) + '</em>' : '') + action + '</header>' +
-          (row.description ? '<p class="nacceptance-result-body" data-user-content>' + esc(row.description) + '</p>' : '') + '</section>');
-      }
-    };
-    const outputs = new Map();
-    for (const [index, file] of (snap.execution.sharedRequirementArtifacts || []).entries()) {
-      const turn = file.submissionId || '';
-      if (!outputs.has(turn)) outputs.set(turn, []);
-      outputs.get(turn).push({index, file});
-    }
-    function addOutputs(turn) {
-      for (const {index, file} of outputs.get(turn) || []) {
-        parts.push('<article class="ndelivery" data-chat-node="shared-output:' + index + '"><header>' +
-          '<div class="ndelivery-heading"><small>会话成果</small><b data-user-content>' + esc(file.title || file.name) +
-          '</b>' + (file.title && file.name && file.title !== file.name ? '<span class="ndelivery-meta" data-user-content>' +
-            esc(file.name) + '</span>' : '') + '</div></header></article>');
-      }
-      outputs.delete(turn);
-    }
-    if (live && snap.historyRecovery?.bodyMissing) {
-      parts.push('<p class="nruntime-notice" role="status" data-chat-node="missing-transcript">' +
-        esc(snap.historyRecovery.reason || '本机未找到这条会话的聊天记录') + '</p>');
-    }
-    if (live && snap.execution.sharedRequirementCardsUnavailable) {
-      parts.push('<p class="nruntime-notice" role="status" data-chat-node="missing-requirement-cards">这条会话的部分历史卡片暂时无法读取</p>');
-    }
-    if (live) addRecords(null);
-    if (!start) addRecords(-1);
-    let submission = history.leadingUserSubmissionId || '';
-    for (const [index, message] of snap.messages.entries()) {
-      if (message.role === 'user') submission = message.submissionId || '';
-      const absolute = history.messageIndices?.[index] ?? (Number(history.messageStart) || 0) + index;
-      if (absolute < start || absolute >= end || !['user', 'assistant'].includes(message.role)) continue;
-      parts.push('<div class="nmsg ' + (message.role === 'user' ? 'user' : 'ai') +
-        (live ? '" data-chat-node="message:' + index + '" data-message-owner="' : '" data-history-index="') +
-        esc(absolute) + '">' + sharedMessageHtml(message, esc) + '</div>');
-      addRecords(absolute);
-      const following = snap.messages[index + 1];
-      const endsTurn = following ? following.role === 'user' : history.nextIsUser || nextIsUser ||
-        (history.messageEnd ?? snap.messages.length) === (history.totalMessages ?? snap.messages.length);
-      if (submission && endsTurn) addOutputs(submission);
-    }
-    // A missing local body can still retain independently saved work cards.
-    if (live && !snap.messages.length) for (const slot of slots.keys()) if (slot != null && slot >= 0) addRecords(slot);
-    if (live) addOutputs('');
-    return parts.join('');
-  }
   function create(ctx) {
   const uiText = value => global.SoduWorkI18n?.translateText?.(value) || value;
   const pluginBadges = global.ChatMessagePlugins?.create(ctx, () => { liveStreamShape = null; _render(); });
@@ -409,13 +313,41 @@
     return true;
   }
 
-  function _blockHtml(mi, b, blockIndex) {
+  function userMessageHtml(message, goal = {}, deliveryUnconfirmed = false) {
+    const { text, attachments, plugins, sentAt } = message;
+    const footer = _messageFooter({ role: 'user', sentAt, deliveryUnconfirmed }, text);
+    const files = global.ConversationAttachments ? ConversationAttachments.messageHtml(attachments) : '';
+    const badges = pluginBadges?.html(plugins) || (plugins || []).map(item => '<span class="nmessage-plugin"><span class="nmessage-plugin-label">' + ctx.esc(item.name || item.key || 'Plugin') + '</span></span>').join('');
+    const tail = (badges ? '<div class="nmessage-plugins">' + badges + '</div>' : '') + files + footer + _workflowSlot(message);
+    return global.WorkIntent && typeof WorkIntent.userMessage === 'function'
+      ? WorkIntent.userMessage(text, goal, tail)
+      : '<div class="nmsg user"><div class="nbubble"><span data-user-content>' + ctx.esc(text) + '</span>' +
+        '</div>' + tail + '</div>';
+  }
+
+  // Older pages are mounted separately to preserve the scroll anchor. Build
+  // their message bodies with the same block, footer and evidence components.
+  function _historyMessageHtml(snapshot, index, final, lastTool) {
+    const message = snapshot.messages[index], owner = _messageOwner(index, snapshot);
+    if (message.role === 'user') return userMessageHtml(message, owner === '0' ? ctx._sessionOptions : {});
+    const blocks = message.blocks || [];
+    const text = blocks.slice(lastTool + 1).filter(block => block.kind === 'text').map(block => block.text).join('\n\n');
+    return '<div class="nmsg ai" data-chat-node="message:' + index + '" data-message-owner="' + owner +
+      '" data-delivery-current="false" data-delivery-final="' + final + '" data-output-task="' + ctx.esc(message.taskId || '') + '">' +
+      blocks.map((block, at) => _blockHtml(index, block, at, snapshot, true)).join('') +
+      (final ? _messageFooter(message, text, lastTool, owner) : '') + _workflowSlot(message) + '</div>';
+  }
+  function _historyReviewCards(snap) {
+    return acceptance.timeline(ctx._collabEntries(), snap.messages, 0, snap, true);
+  }
+
+  function _blockHtml(mi, b, blockIndex, snapshot = ctx._snap, historicalPage = false) {
     if (b.kind === 'thinking') {
       if (thinkingRef !== ctx._ref) { thinkingRef = ctx._ref; liveThinkingKeys.clear(); }
-      const k = mi + ':' + (b.index ?? blockIndex);
-      const messages = ctx._snap?.messages || [];
+      const k = (historicalPage ? 'history-' + _messageOwner(mi, snapshot) : mi) + ':' + (b.index ?? blockIndex);
+      const messages = snapshot?.messages || [];
       const message = messages[mi];
-      const active = ctx._snap?.status === 'streaming' && mi === messages.length - 1 &&
+      const active = !historicalPage && snapshot?.status === 'streaming' && mi === messages.length - 1 &&
         !message?.done && !b.done && blockIndex === (message?.blocks || []).length - 1;
       if (active) liveThinkingKeys.add(k);
       else if (liveThinkingKeys.delete(k)) { ctx._openThink.delete(k); ctx._closedThink?.delete(k); }
@@ -426,13 +358,13 @@
         '<div class="nthink-body" data-thinking-body="' + k + '" data-user-content>' + ctx.esc(b.text) + '</div></div>';
     }
     if (b.kind === 'text') {
-      if (acceptance.supersededText(mi, blockIndex)) return '';
+      if (acceptance.supersededText(mi, blockIndex, snapshot)) return '';
       // Stream Markdown at a bounded rate without discarding earlier content;
       // settled blocks use the ordinary sanitized Markdown cache.
-      const streaming = ctx._snap && ctx._snap.status === 'streaming' &&
+      const streaming = !historicalPage && snapshot?.status === 'streaming' &&
         ctx._liveTextKey === mi + ':' + blockIndex;
       const content = streaming ? _streamText(b.text) :
-        (acceptance.html(b.text, _messageOwner(mi, ctx._snap) + ':' + blockIndex, mi) || rich(b.text));
+        (acceptance.html(b.text, _messageOwner(mi, snapshot) + ':' + blockIndex, mi, snapshot, historicalPage) || rich(b.text));
       return '<div class="ntext" data-block="' + blockIndex + '">' + assistantMarkup(content, streaming) + '</div>';
     }
     return '';        // Tool cards already represent toolcall blocks; do not render them twice.
@@ -524,8 +456,6 @@
     const el = ctx._mount();
     if (!el) return;
     const input = el.querySelector('#nchatInput');
-    const sharedRequirement = ctx._snap?.execution?.sharedRequirementHistory === true;
-    el.classList?.toggle('nchat-shared-requirement', sharedRequirement);
     const viewOnly = ctx._snap?.localReplica === true && ctx._snap.execution?.canContinueOnDevice !== true;
     if (input && input.disabled !== viewOnly) {
       input.disabled = viewOnly;
@@ -578,20 +508,6 @@
     const visibleMessages = allMessages.slice(messageStart).map((message, offset) => ({
       message, index: messageStart + offset,
     }));
-    if (sharedRequirement) {
-      // Projected history contains display text only. Keep links, command blocks
-      // and acceptance-looking text inert, including on earlier cursor pages.
-      if (messageStart || ctx._snap.history?.truncated) parts.push('<span hidden data-chat-node="history-older" data-load-older></span>');
-      const start = ctx._snap.history?.messageIndices?.[messageStart] ?? historyStart + messageStart;
-      parts.push(sharedPageHtml(ctx._snap, start, Infinity, true, ctx.esc));
-      const restore = _preserveReadingPosition(scroll, list);
-      if (global.ChatTools?.patchList) global.ChatTools.patchList(list, parts.join(''));
-      else list.innerHTML = parts.join('');
-      restore();
-      if (stick && scrollState) _followLatest(scrollState, false);
-      else _updateScrollButton(scrollState);
-      return;
-    }
     const workCards = ctx._workCards?.timeline?.(allMessages, messageStart) || [];
     const approvalCards = acceptance.timeline(ctx._collabEntries(), allMessages, messageStart);
     const nextApprovalMarkup = JSON.stringify(approvalCards);
@@ -628,8 +544,10 @@
         ctx._liveTextKey = index + ':' + blockIndex;
       }
     }
-    const toolStart = Math.max(0, allTools.length - windowSize * 2);
-    const visibleTools = allTools.filter((tool, index) => index >= toolStart || tool.state === 'running');
+    // A single visible message may own hundreds of receipts. Keep it intact
+    // when paging and retain active operations that started on an older page.
+    const visibleTools = messageStart ? allTools.filter(tool =>
+      (Number(tool.after) || 0) >= messageStart || tool.state === 'running') : allTools;
     ctx._renderQueue(el);
     // _pullOuts replaces the array only when the authorized index changes.
     // Ordinary structural updates and token paints need no extra DOM scan.
@@ -655,9 +573,10 @@
     }
     streamMarkup = new WeakMap(); // The full renderer may replace cached node contents.
     const history = ctx._snap.history || {};
-    if (messageStart > 0 || toolStart > 0 || history.truncated) {
+    if (messageStart > 0 || history.truncated) {
       parts.push('<span hidden data-chat-node="history-older" data-load-older></span>');
     }
+    if (history.toolPageBefore && global.ChatToolDetails) parts.push(global.ChatToolDetails.earlierButton(ctx._snap));
     const goalMode = ctx._sessionOptions.intent === 'goal' || ctx._sessionOptions.mode === 'goal';
     const snapshotTools = (ctx._snap && ctx._snap.tools) || [];
     _syncComputerGlow(snapshotTools.some((tool) => tool && tool.state === 'running' && _computerTool(tool)));
@@ -728,18 +647,10 @@
     const keyed = (html, key, index) => String(html).replace('<div class="nmsg',
       '<div data-chat-node="' + ctx.esc(key) + '"' + (index === undefined ? '' : ' data-message-owner="' + _messageOwner(index) + '"') + ' class="nmsg');
     const userHtml = (message, key, index, deliveryUnconfirmed = false) => {
-      const { text, attachments, plugins, sentAt } = message;
       const goal = firstUser && (ctx._sessionOptions.intent === 'goal' || ctx._sessionOptions.mode === 'goal')
         ? ctx._sessionOptions : {};
       firstUser = false;
-      const footer = _messageFooter({ role: 'user', sentAt, deliveryUnconfirmed }, text);
-      const files = global.ConversationAttachments ? ConversationAttachments.messageHtml(attachments) : '';
-      const badges = pluginBadges?.html(plugins) || (plugins || []).map(item => '<span class="nmessage-plugin"><span class="nmessage-plugin-label">' + ctx.esc(item.name || item.key || 'Plugin') + '</span></span>').join('');
-      const tail = (badges ? '<div class="nmessage-plugins">' + badges + '</div>' : '') + files + footer + _workflowSlot(message);
-      const html = global.WorkIntent && typeof WorkIntent.userMessage === 'function'
-        ? WorkIntent.userMessage(text, goal, tail)
-        : '<div class="nmsg user"><div class="nbubble"><span data-user-content>' + ctx.esc(text) + '</span>' +
-          '</div>' + tail + '</div>';
+      const html = userMessageHtml(message, goal, deliveryUnconfirmed);
       return keyed(html, key, index);
     };
 
@@ -1135,7 +1046,7 @@
     return '<div class="nask-ui show"><b>' + title + '</b>' + (msg ? '<i>' + msg + '</i>' : '') +
       '<div class="nask-btns">' + btns + '</div></div>';
   }
-    return { reset, _messageFooter, _finalReplyIndexes, rich, _richPlain, CARET, _ensureHlCss, _inject, _blockHtml, _MCP_SAY, _friendlyTool, _toolHtml, _render, _ctxText, _tokenText, _ctxHtml, _uiHtml };
+    return { reset, _messageFooter, _historyMessageHtml, _historyReviewCards, _finalReplyIndexes, rich, _richPlain, CARET, _ensureHlCss, _inject, _blockHtml, _MCP_SAY, _friendlyTool, _toolHtml, _render, _ctxText, _tokenText, _ctxHtml, _uiHtml };
   }
-  global.ChatMessageRenderer = { create, sharedPageHtml, _growMessageWindow: growMessageWindow };
+  global.ChatMessageRenderer = { create, _growMessageWindow: growMessageWindow };
 })(window);

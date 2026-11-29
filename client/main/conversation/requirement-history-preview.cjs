@@ -10,61 +10,78 @@ function taskIds(row) {
     ...(Array.isArray(row.taskBindings) ? row.taskBindings.map(binding => binding?.taskId) : [])]
     .filter(id => typeof id === 'string' && id && id.length <= 320 && !Object.hasOwn(Object.prototype, id) && id !== 'prototype'))];
 }
-function eligible(row) {
+function localRow(row) {
   return row && !row.deleted && !row.cached && !row.cloud && !row.accountConversation &&
     !row.remoteProjection && !row.accountProjection && !row.source && !row.deviceTransferId &&
     !row.importedHistory && !row.importDigest && !row.sourceSessionId && !row.sourceClientId && !row.sourceLocalId &&
     (!row.location || row.location === 'local') && (!row.locationMode || row.locationMode === 'local') &&
-    row.adapterId !== 'account-sync' && (taskIds(row).length > 0 || Boolean(row.acceptanceReview || row.requirementContext));
+    row.adapterId !== 'account-sync' && !row.id?.startsWith('rq-ordinary-') && !row.id?.startsWith('rq-view-');
+}
+function eligible(row) {
+  return localRow(row) && (taskIds(row).length > 0 || Boolean(row.acceptanceReview || row.requirementContext));
 }
 
 // Called in the SQLite worker after verifying the checksum of the stored bytes.
 // Only a bounded display window crosses into the main process.
-function window(body, limit, before) {
+function window(body, limit, before, toolBefore) {
   if (!body?.snapshot || body.imported) return null;
   const { messages, tools } = body.snapshot;
   const end = Math.min(before ?? messages.length, messages.length);
   let start = Math.max(0, end - limit);
-  const slice = require('./native-agent-source.cjs').restoreRunnerSources({
-    messages: messages.slice(start, end), tools: tools.filter(tool => {
-      const index = Number(tool.after || 0);
-      return index >= start && index < end;
-    }),
-  }, body.coverage?.sources || []);
+  const toolPages = require('../pi-session/requirement-tool-page.cjs');
+  const sources = body.coverage?.sources || [];
+  const project = require('./history-message.cjs').project;
+  const visible = [];
+  let messageBytes = 2;
+  // Reserve the rest of the 8 MiB IPC envelope for the separately paged tool
+  // receipts and their ownership arrays. Tool navigation keeps these rows fixed.
+  for (let index = end - 1; index >= start; index--) {
+    const message = project(messages[index]);
+    const size = Buffer.byteLength(JSON.stringify(message)) + 1;
+    if (size > 2 * 1024 * 1024) throw Error('单条历史消息过大，请在原执行底座查看完整内容');
+    if (messageBytes + size + 32 > 6 * 1024 * 1024) break;
+    messageBytes += size + 32; visible.push(message);
+  }
+  start = end - visible.length;
+  const selected = toolPages.page(tools, start, end, toolPages.cursor({ toolBefore }));
+  const slice = require('./native-agent-source.cjs').restoreRunnerSources({ messages: visible.reverse(), tools: selected.tools }, sources);
   const groups = new Map();
   for (const tool of slice.tools) {
     const index = Number(tool.after || 0);
     if (!groups.has(index)) groups.set(index, []);
     groups.get(index).push(tool);
   }
-  const items = [];
-  let bytes = 2;
-  for (let index = end - 1; index >= start; index--) {
-    const item = { ...slice.messages[index - start], historyTools: groups.get(index) || [] };
-    const size = Buffer.byteLength(JSON.stringify(item));
-    if (size > 2 * 1024 * 1024) throw Error('单条历史消息过大，请在原执行底座查看完整内容');
-    if (bytes + size + 1 > 8 * 1024 * 1024) break;
-    bytes += size + 1;
-    items.push(item);
-  }
-  items.reverse();
-  start = end - items.length;
+  const items = slice.messages.map((message, i) => ({ ...message, historyTools: groups.get(start + i) || [] }));
+  const bytes = Buffer.byteLength(JSON.stringify(items));
+  if (bytes > 8 * 1024 * 1024) throw Error('需求历史窗口超过传输上限，请缩小窗口');
   let userIndex;
   for (let index = start - 1; index >= 0; index--) {
     if (messages[index].role === 'user') { userIndex = index; break; }
   }
-  return { items, start, end, total: messages.length, bytes, digest: body.digest, userIndex,
-    partial: !body.coverage?.complete || Boolean(body.nativeConflict || body.nativeReadError),
+  const metrics = require('../pi-session/turn-metrics').collector(body.snapshot, {}, start, end);
+  for (let i = start; i < end; i++) metrics.visit(messages[i], i);
+  const saved = new Map((body.snapshot.turnMetrics || []).map(row => [row.fromMessage, row]));
+  const turnMetrics = metrics.finish().map(row => {
+    const receipt = saved.get(row.fromMessage);
+    return receipt ? { ...row, ...receipt, toMessage: row.toMessage } : row;
+  });
+  return { items, turnMetrics, toolPageBefore: selected.before, start, end, total: messages.length, bytes, digest: body.digest, userIndex,
+    partial: !body.coverage?.complete || Boolean(body.nativeConflict || body.nativeReadError || body.taskOutputIncomplete),
     modelName: body.snapshot.modelSelection?.name,
     userSubmissionId: messages[userIndex]?.submissionId, turnStartedAt: epoch(messages[userIndex]?.sentAt),
     nextIsUser: messages[end]?.role === 'user' };
 }
 
-async function create({ app, row, captured, currentActor, store, cache, attachments, materialize }) {
+async function create({ app, row, captured, currentActor, store, cache, workRoot, attachments, materialize }) {
   if (!eligible(row) || !captured.readScope || !store.requirementHistoryWindow) return null;
   const authorize = () => access.assertReadable(app, row.id, currentActor(captured), row);
   authorize();
-  let firstVersion = await store.previewGeneration(row.id);
+  const profile = app.getPath('userData');
+  const record = require('./runtime-segments').read(app, row.id, true);
+  const segments = record ? [...record.segments, record.active] : [{ adapterId: row.adapterId, sessionId: row.id }];
+  const refs = [...new Set(segments.filter(part => part?.adapterId && part.adapterId !== 'pi').map(part => part.sessionId))];
+  const generationOf = () => store.previewGeneration(row.id, profile, refs);
+  let firstVersion = await generationOf();
   let unavailable = false;
   if (!firstVersion && materialize) {
     // Older sessions can have just their original journal. Materialization is
@@ -77,41 +94,47 @@ async function create({ app, row, captured, currentActor, store, cache, attachme
     row = await store.get(row.id);
     if (!eligible(row)) throw Error('会话归属已变化，请重新打开');
     authorize();
-    firstVersion = await store.previewGeneration(row.id);
+    firstVersion = await generationOf();
   }
   const bodyMissing = !firstVersion;
-  let openedDigest, partial = false, snapshotModel;
+  let openedDigest, openedJournals, partial = false, snapshotModel;
   const scope = captured.historyEpoch;
-  async function readWindow(limit, before) {
+  async function readWindow(limit, before, toolBefore) {
     if (bodyMissing) return { items: [], start: 0, end: 0, total: 0 };
-    const version = firstVersion || await store.previewGeneration(row.id);
+    const version = firstVersion || await generationOf();
     firstVersion = null;
     if (!version || openedDigest && version.digest !== openedDigest || version.catalog !== row.revision)
       throw changed();
+    const journals = JSON.stringify(version.taskJournals || []);
+    if (openedJournals && openedJournals !== journals) throw changed();
     const generation = JSON.stringify(version);
-    const key = JSON.stringify(['requirement', row.id, limit, before]);
+    const key = JSON.stringify(['requirement', row.id, limit, before, toolBefore]);
     cache.select(scope);
     let page = cache.get(key, scope, generation)?.body;
     if (!page) {
-      page = await store.requirementHistoryWindow(row.id, limit, before);
+      page = await store.requirementHistoryWindow(row.id, limit, before, profile, version.taskJournals, toolBefore);
       if (!page || page.digest !== version.digest)
         throw changed();
       currentActor(captured);
       cache.set(key, scope, generation, page.bytes * 3, null, page);
     }
     openedDigest = page.digest;
+    openedJournals = journals;
     partial = page.partial;
     snapshotModel = page.modelName;
-    const items = await Promise.all(page.items.map(async item => item.attachments?.length
-      ? { ...item, attachments: await attachments(item) } : item));
-    const latest = await store.previewGeneration(row.id);
-    if (latest?.catalog !== version.catalog || latest?.digest !== version.digest || latest.external !== version.external)
+    const items = await Promise.all(page.items.map(async item => {
+      if (!item.attachments?.length) return item;
+      const files = await attachments(item);
+      const visible = require('../pi-session/attachment-contract').publicFiles(files);
+      return { ...item, attachments: visible.map((file, index) => ({ ...file, availability: files[index].availability })) };
+    }));
+    const latest = await generationOf();
+    if (JSON.stringify(latest?.taskJournals || []) !== journals || latest?.catalog !== version.catalog || latest?.digest !== version.digest || latest.external !== version.external)
       throw changed();
     authorize();
     return { ...page, items: cache.accepts(page.bytes * 3) ? structuredClone(items) : items };
   }
   const ids = taskIds(row);
-  const record = require('./runtime-segments').read(app, row.id, true);
   const active = record?.active;
   const name = active?.modelName || require('./model-selection').preference(app, active?.sessionId || row.id).read() || row.modelName;
   const adapterId = active?.adapterId || row.adapterId || 'pi';
@@ -132,19 +155,75 @@ async function create({ app, row, captured, currentActor, store, cache, attachme
     readWindow, historyPreview: true, allowContinuation: canContinue, requirementPreview: true,
     choice: { adapterId, name, label: name, accessMode }, historyOutputTaskIds: ids }),
     store.requirementOutputReceipts(app.getPath('userData'), captured.identity?.hub, captured.owner, row.id)]);
-  if (row.cwd && record?.artifactHistory?.items?.length) {
-    let closed = false;
+  view.toolDetail = async id => {
+    authorize();
+    const before = await generationOf();
+    if (!before || before.catalog !== row.revision || before.digest !== openedDigest || JSON.stringify(before.taskJournals || []) !== openedJournals)
+      throw changed();
+    const detail = await store.requirementToolDetail(row.id, id, profile, before.taskJournals);
+    if (JSON.stringify(await generationOf()) !== JSON.stringify(before) || detail && detail.digest !== openedDigest)
+      throw changed();
+    authorize();
+    return detail?.tool || null;
+  };
+  if (row.cwd && (!bodyMissing || record?.artifactHistory?.items?.length)) {
+    let closed = false, loading, versionReaders, archive, checking;
     const guard = () => {
       if (closed) throw Error('会话已关闭，请重新打开成果');
       currentActor(captured);
     };
     const verify = async () => {
-      const latest = await store.get(row.id);
       guard();
-      if (!eligible(latest) || latest.cwd !== row.cwd) throw Error('会话成果来源已变化');
+      // A visible gallery can ask for several authorized previews in the same frame.
+      // Share only the in-flight read. A later access checks the current generation.
+      if (!checking) checking = Promise.all([store.get(row.id), store.deviceHistoryVersion(row.id)])
+        .finally(() => { checking = null; });
+      const [latest, digest] = await checking;
+      guard();
+      if (!eligible(latest) || latest.cwd !== row.cwd || digest !== (openedDigest || null)) throw changed();
       access.assertReadable(app, row.id, currentActor(captured), latest);
     };
-    view.historyArtifacts = require('./device-history-artifacts.cjs').view(row.cwd, record.artifactHistory, guard, verify);
+    const artifacts = require('./device-history-artifacts.cjs');
+    const cwd = row.deliveryWorkspaceKey ? require('./delivery-workspace.cjs').resolve(row.cwd, row.deliveryWorkspaceKey).draftRoot : row.cwd;
+    let reader = artifacts.view(cwd, record?.artifactHistory, guard, verify);
+    const load = async () => {
+      guard();
+      if (!loading) loading = (async () => {
+        if (!openedDigest || !store.requirementArtifactHistory) return;
+        const key = JSON.stringify(['requirement-files', row.id]);
+        const version = JSON.stringify([row.revision, row.cwd, record?.at, openedDigest, openedJournals, require('node:crypto').createHash('sha256')
+          .update(JSON.stringify(requirementDeliveryReceipts)).digest('hex')]);
+        cache.select(scope);
+        let history = cache.get(key, scope, version)?.body;
+        if (!history) {
+          history = await store.requirementArtifactHistory(row.id, openedDigest, { profile, row: { id: row.id, cwd: row.cwd, taskIds: ids,
+            deliveryWorkspaceKey: row.deliveryWorkspaceKey, retained: record?.artifactHistory }, receipts: requirementDeliveryReceipts,
+            journals: JSON.parse(openedJournals || '[]'), workRoot: workRoot?.() });
+          await verify();
+          if (history) cache.set(key, scope, version, Buffer.byteLength(JSON.stringify(history)) * 3, null, history);
+        }
+        if (history) {
+          archive = history.archive;
+          reader = artifacts.archivedView(profile, row.id, cwd, history, guard, verify);
+          reader.deliveryLink = require('./delivery-workspace.cjs').historyLinks(row, history);
+        }
+      })().catch(error => { loading = null; throw error; });
+      await loading;
+      guard();
+    };
+    view.historyArtifacts = {
+      authorize: verify, prepare: file => reader.prepare(file), contains: file => reader.contains(file),
+      verify: (...args) => reader.verify(...args), snapshot: () => reader.snapshot(),
+      async snapshotAsync() { await load(); return reader.snapshotAsync(); },
+      readSkill: item => reader.readSkill(item), readPlugin: item => reader.readPlugin(item),
+      verifyPlugin: item => reader.verifyPlugin(item), deliveryLink: (...args) => reader.deliveryLink?.(...args),
+    };
+    require('./artifact-runtime').bindTurnArchives(view, async () => {
+      await load();
+      if (!versionReaders) versionReaders = require('./artifact-versions.cjs').readers(profile, row.id, archive, guard, verify)
+        .catch(error => { versionReaders = null; throw error; });
+      return versionReaders;
+    });
     const close = view.close;
     view.close = async () => { closed = true; return close(); };
   }
@@ -185,4 +264,4 @@ async function create({ app, row, captured, currentActor, store, cache, attachme
   return view;
 }
 
-module.exports = { taskIds, eligible, window, create };
+module.exports = { localRow, eligible, window, create };

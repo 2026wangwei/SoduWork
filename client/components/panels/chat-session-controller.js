@@ -363,7 +363,7 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
         const eventTaskId = String(p.taskId || p.task_id || (p.scope || {}).taskId || '').trim();
         let eventEntry = eventTaskId ? ctx._collabTasks.get(eventTaskId) : null;
         if (eventTaskId && !eventEntry) {
-          ctx._bindCollaborationTask(eventTaskId, p.taskTitle || '当前协作需求', { persist: false });
+          ctx._bindCollaborationTask(eventTaskId, p.taskTitle || '当前协作需求', { persist: false, pendingSend:false });
           eventEntry = ctx._collabTasks.get(eventTaskId);
         }
         const eventController = eventEntry && eventEntry.controller;
@@ -444,7 +444,7 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
       };
       ctx._off = (api.onEventBatch || api.onEvent)(handleEvent);
       ctx._render();
-      if (!openedSnapshot.execution?.requirementPreview && !openedSnapshot.execution?.sharedRequirementHistory && typeof api.snapshot === 'function') {
+      if (!openedSnapshot.execution?.requirementPreview && typeof api.snapshot === 'function') {
         const initialSnapshot = ctx._snap;
         (async () => {
           try {

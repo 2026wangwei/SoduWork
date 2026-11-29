@@ -303,7 +303,7 @@ function _nativeExecution(adapterId, options) {
   };
 }
 
-function _snapshot(state) {
+function _snapshot(state, forWindow = false) {
   const turn = state.turnQueue?.active();
   const controlled = turn?.options.controlled && !turn.options.pluginDebug &&
     state.taskExecutions?.find(row => row.taskId === turn.options.taskId);
@@ -354,7 +354,7 @@ function _snapshot(state) {
       attachments: attachmentContract.publicFiles(row.attachments),
       blocks: Array.isArray(row.blocks) ? row.blocks.map((block) => ({ ...block })) : row.blocks })),
     turnMetrics: metrics.finish(),
-    tools: state.tools.map((row) => ({ ...row })),
+    tools: forWindow ? state.tools : state.tools.map((row) => ({ ...row })),
     toolPreparations: require('../pi-session/tool-preparation').list(state),
     // `usage` is cumulative consumption, while `contextUsage`/`tokens` is
     // the current context watermark returned by the runner. Keep both so the
@@ -728,12 +728,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     await taskJournal.restore(through, row => {
       if (row.kind === 'plugin-selection') state.activePluginIds = _pluginIds(row.pluginIds);
       else if (row.kind === 'tool') chatEvents.apply(state, row.event);
-      else if (row.kind === 'message') state.messages.push(row.role === 'user'
-        ? { role: 'user', text: row.text, attachments: row.files || [], taskId: row.taskId,
-          taskOutputKey: row.taskOutputKey, sentAt: messageTime.epoch(row.sentAt), plugins: publicPluginBadges(row.plugins) }
-        : { role: 'assistant', taskId: row.taskId, taskOutputKey: row.taskOutputKey,
-          ...agentSource.fields(row.sourceAgent),
-          completedAt: messageTime.epoch(row.completedAt), blocks: [{ kind: row.blockKind === 'thinking' ? 'thinking' : 'text', text: row.text }], done: true });
+      else if (row.kind === 'message') state.messages.push(taskOutputJournal.message(row));
     });
   }
   await restoreTaskOutput(0);
@@ -2049,7 +2044,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     on(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     snapshot() { return _snapshot(state); },
     toolDetail(id) { return require('../pi-session/tool-detail').find(state.tools, id); },
-    uiSnapshot(options) { return require('../pi-session/snapshot-window').limitSnapshot(_snapshot(state), options); },
+    uiSnapshot(options) { return require('../pi-session/snapshot-window').limitSnapshot(_snapshot(state, true), options); },
     async setAccessPolicy(value, expectedRevision) {
       const rules = require('../access-control/policy');
       if (state.disposed || state.accessRestorePending || !state.accessControl?.supported || !state.accessControl?.canChangeDuringSession) return { ok: false, reason: '执行机尚未支持会话权限切换，请更新执行机' };

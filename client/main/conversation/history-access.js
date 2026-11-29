@@ -74,12 +74,11 @@ function classify(app, id, row, metadata) {
   const canonical = String(row.id || row.sessionId || '');
   const ids = new Set([canonical, ...(Array.isArray(row.historyAliasIds) ? row.historyAliasIds : [])].filter(Boolean));
   const authority = [], clouds = [];
-  let hasRequirementCard = false;
   let protectedData = Boolean(row.cloud || row.remoteProjection || row.accountProjection || row.accountConversation ||
     row.acceptanceReview || row.requirementContext || row.taskId || row.taskRef || row.activeTaskId ||
     row.taskIds?.length || row.taskBindings?.length || row.historyProtection === 'account');
   const result = (kind, invalid = false) => Object.freeze({ kind, id: canonical, ids: Object.freeze([...ids]), row,
-    authority: Object.freeze(authority), clouds: Object.freeze(clouds), invalid, hasRequirementCard,
+    authority: Object.freeze(authority), clouds: Object.freeze(clouds), invalid,
     ownership: target => ({ records: ['session-memory-bindings', 'requirement-session-context', 'conversation-runtime-segments']
       .map(directory => metadata(directory, target)).filter(Boolean), legacy: metadata(LEGACY_OWNER_DIRECTORY, target) }) });
   if (!app?.getPath || !canonical || typeof id !== 'string' || ids.size > 1001) return result('unknown', true);
@@ -129,7 +128,6 @@ function classify(app, id, row, metadata) {
       const forms = metadata.contains('conversation-work-cards', current)
         ? (metadata.protection ? metadata.protection(current) : require('./work-conversation-cards').protection(app, current)) : null;
       if (forms) {
-        hasRequirementCard ||= forms.hasRequirement === true;
         if (forms.invalid || forms.unknown && (typeof forms.owner !== 'string' || !forms.owner)) return result('unknown', true);
         if (forms.hasRequirement || forms.hasPrivateCards || forms.unknown) {
           if (typeof forms.owner !== 'string' || !forms.owner) return result('unknown', true);
@@ -215,13 +213,10 @@ function catalogChecker(app, captured, entries) {
   // The stamp, ownership evidence and classification must describe the same
   // bytes, even if a file changes and changes back while the query yields.
   const snapshotActor = { ...captured, readMetadata: metadata };
-  const classification = row => classify(app, row.id, row, metadata);
-  const canRead = (row, checked = classification(row)) => {
-    try { assertClassifiedReadable(app, row.id, snapshotActor, row, checked, true); return true; }
+  return row => {
+    try { assertClassifiedReadable(app, row.id, snapshotActor, row, classify(app, row.id, row, metadata), true); return true; }
     catch (_) { return false; }
   };
-  canRead.classify = classification;
-  return canRead;
 }
 function connectionActor(app, identity) {
   const auth = require('../device-auth');
@@ -546,4 +541,4 @@ function assertSameActor(captured, current) {
 }
 module.exports = { assertLocalCurrent, assertLocalMutation, actor, assertOwner, assertReadable, assertCurrent, assertSameActor,
   assertDeviceReadable, usesDeviceChatContext, requestsAccountContext, visible, visibleOnDevice,
-  authorizedRows, visibleAsync, isOwnerlessNativeArchive, classifyLocal, catalogChecker, readScope, nativeOwners, validLegacyOwner };
+  authorizedRows, visibleAsync, isOwnerlessNativeArchive, classifyLocal, catalogChecker, readScope };

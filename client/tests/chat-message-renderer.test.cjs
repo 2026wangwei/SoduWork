@@ -1096,65 +1096,6 @@ test('work-card access failures keep the historical session reopen action', () =
   assert.doesNotMatch(list.innerHTML, /data-plugin-retry/);
 });
 
-test('shared requirement history paints authorized records and inert text without command, file or review actions', () => {
-  const {renderer, ctx, list, sandbox} = setupRender();
-  sandbox.STATUS = {doing:'进行中'};
-  ctx._pending = '';
-  ctx._snap = {status:'idle', localReplica:true, execution:{readOnly:true, sharedRequirementHistory:true,
-    sharedRequirementArtifacts:[{name:'site.html', title:'星空探索'}], sharedRequirementRecords:[{id:'t<1', title:'A < B', description:'First line\n<img alt=x>', status:'doing'}]},
-    messages:[{role:'user', text:'[document](file:///private/local)', attachments:[{name:'requirements.md'}]}, {role:'assistant', blocks:[
-      {kind:'text', text:'【验收分析结果】 <button>接受</button>'}, {kind:'thinking', text:'saved thinking'}], historyTools:[{name:'write', state:'done'}]}], tools:[]};
-  renderer._render();
-  assert.match(list.innerHTML,/需求记录 · 只读/);
-  assert.match(list.innerHTML,/A &lt; B/);
-  assert.match(list.innerHTML,/First line\n&lt;img alt=x&gt;/);
-  assert.match(list.innerHTML,/进行中/);
-  assert.match(list.innerHTML,/验收分析结果.*历史记录.*&lt;button&gt;/);
-  for (const text of ['requirements.md','saved thinking','write','星空探索','site.html']) assert.ok(list.innerHTML.includes(text));
-  assert.match(list.innerHTML,/data-open-shared-requirement="t&lt;1">打开需求/);
-  assert.equal((list.innerHTML.match(/<button/g) || []).length, 1);
-  assert.doesNotMatch(list.innerHTML,/<a\b|<img|data-task-|data-acceptance-|private thinking/);
-  ctx._snap.execution.sharedRequirementRecords = [];
-  ctx._snap.execution.sharedRequirementArtifacts = [];
-  ctx._snap.messages = [];
-  renderer._render();
-  assert.equal(list.innerHTML, '');
-});
-
-test('shared older messages display block-only user input and a saved assistant reply alongside thinking', () => {
-  const {sandbox} = setupRender();
-  const snap = {execution:{}, messages:[
-    {role:'user',blocks:[{kind:'text',text:'Saved request'}]},
-    {role:'assistant',text:'Final reply',blocks:[{kind:'thinking',text:'Earlier thought'}]},
-  ]};
-  const html = sandbox.ChatMessageRenderer.sharedPageHtml(snap, 0, 2, true, escapeHtml);
-  for (const text of ['Saved request','Earlier thought','Final reply']) assert.ok(html.includes(text));
-});
-
-test('shared work cards keep their original position on earlier pages and only bound records offer the normal detail entry', () => {
-  const {sandbox} = setupRender();
-  const snap = {messages:[{role:'user',text:'first'},{role:'assistant',text:'second'}],
-    history:{messageIndices:[0,1]}, execution:{sharedRequirementRecords:[
-      {key:'draft-key',id:'',title:'Saved draft',anchor:{after:0}}, {key:'real-key',id:'task',title:'Bound',anchor:{after:1}}
-    ]}};
-  const page = sandbox.ChatMessageRenderer.sharedPageHtml(snap, 0, 1, false, escapeHtml);
-  const live = sandbox.ChatMessageRenderer.sharedPageHtml(snap, 1, Infinity, true, escapeHtml);
-  assert.ok(page.indexOf('first') < page.indexOf('Saved draft'));
-  assert.doesNotMatch(page,/打开需求|Bound|second/);
-  assert.ok(live.includes('打开需求') && live.includes('Bound') && !live.includes('Saved draft'));
-  const source = require('node:fs').readFileSync(path.join(__dirname,'../components/panels/chat-composer-bindings.js'),'utf8');
-  const callback = source.slice(source.indexOf("el.querySelector('#nchatScroll').addEventListener('click'"),
-    source.indexOf("el.querySelector('#nchatList').addEventListener('click'"));
-  const opens = [];
-  let click;
-  const ctx = {_snap:{execution:{...snap.execution,sharedRequirementHistory:true}}};
-  vm.runInNewContext(callback,{ctx,global:{WorkspaceHost:{open:(view,payload)=>opens.push([view,payload.requirementId])}},
-    el:{querySelector:()=>({addEventListener(_event,fn){click=fn;}})}});
-  const dispatch = id => click({target:{closest:()=>({dataset:{openSharedRequirement:id}})}});
-  dispatch('other'); dispatch(''); dispatch('task');
-  assert.deepEqual(opens,[['history','task']]);
-});
-
 test('permanent plugin capability denials offer a new chat handoff instead of same-session resume', () => {
   const { renderer, ctx, list } = setupRender();
   ctx._pending = '';
@@ -1192,21 +1133,29 @@ test('permanent plugin denials never render a generic resume action', () => {
   assert.doesNotMatch(list.innerHTML, /data-plugin-retry|data-plugin-new-session/);
 });
 
-test('shared published outputs follow their submission across pages and local unanchored files appear once', () => {
-  const {sandbox} = setupRender();
-  const shared = {sharedRequirementArtifacts:[
-    {name:'index.html',title:'First edition',submissionId:'first'}, {name:'index.html',title:'Second edition',submissionId:'second'},
-    {name:'archive.html',title:'Local archive'}, {name:'absent.html',submissionId:'different'},
-  ]};
-  const render = (messages, history, live) => sandbox.ChatMessageRenderer.sharedPageHtml({execution:shared,messages,history}, 0, Infinity, live, escapeHtml);
-  const cut = render([{role:'user',text:'begin',submissionId:'first'}], {messageEnd:1,totalMessages:4}, false);
-  assert.doesNotMatch(cut,/edition|archive.html/);
-  const older = render([{role:'assistant',text:'end'}], {messageStart:1,messageEnd:2,totalMessages:4,leadingUserSubmissionId:'first',nextIsUser:true}, false);
-  assert.equal((older.match(/First edition/g) || []).length,1);
-  assert.doesNotMatch(older,/Second edition|archive.html|absent.html/);
-  const current = render([{role:'user',text:'again',submissionId:'second'},{role:'assistant',text:'last'}],
-    {messageStart:2,messageEnd:4,totalMessages:4}, true);
-  assert.equal((current.match(/Second edition/g) || []).length,1);
-  assert.equal((current.match(/Local archive/g) || []).length,1);
-  assert.doesNotMatch(current,/First edition|absent.html/);
+test('the visible message keeps all 400 tool receipts without adding a spurious earlier page', () => {
+  const { ctx, renderer, list, sandbox } = setupRender();
+  sandbox.ChatTools.appendTimeline = (parts, tools) => {
+    for (const tool of tools) parts.push('<div data-test-receipt="' + tool.id + '"></div>');
+  };
+  ctx._pending = '';
+  ctx._sessionOptions = {};
+  const message = { role: 'assistant', done: true, blocks: [{ kind: 'text', text: 'Done' }] };
+  const receipts = Array.from({ length: 400 }, (_, i) => ({ id: 'receipt-' + i, after: 0, state: 'done' }));
+  ctx._snap = { status: 'idle', messages: [message], tools: receipts };
+  renderer._render();
+  assert.deepEqual([...list.innerHTML.matchAll(/data-test-receipt="([^"]+)"/g)].map(match => match[1]), receipts.map(tool => tool.id));
+  assert.doesNotMatch(list.innerHTML, /data-load-older/);
+
+  const preceding = Array.from({ length: 80 }, (_, i) => ({ role: 'user', text: 'Message ' + i }));
+  ctx._snap = { status: 'idle', messages: [...preceding, message], tools: [
+    { id: 'off-page', after: 0, state: 'done' }, ...receipts.map(tool => ({ ...tool, after: 80 })),
+  ] };
+  renderer._render();
+  assert.doesNotMatch(list.innerHTML, /data-test-receipt="off-page"/);
+  assert.match(list.innerHTML, /data-load-older/);
+  assert.equal([...list.innerHTML.matchAll(/data-test-receipt=/g)].length, 400);
+  ctx._messageWindowSize = 160;
+  renderer._render();
+  assert.equal([...list.innerHTML.matchAll(/data-test-receipt=/g)].length, 401);
 });

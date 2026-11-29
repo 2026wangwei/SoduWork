@@ -208,10 +208,12 @@
     if (typeof row.cached === 'boolean') out.cached = row.cached;
     return out;
   }
+  const retiredRequirementView = id => typeof id === 'string' && id.startsWith('rq-view-');
   function visibleSavedRow(row) {
+    if (retiredRequirementView(row.id)) return false;
     const localDirectory = localHistory || global.soduWorkAPI?.conversationSession?.localHistorySupported === true;
     const accountSnapshot = row.adapterId === 'account-sync' || /^(?:acct-|account:)/.test(row.id);
-    if (!accountSnapshot && (row.cloud && !row.cached || !localDirectory && !/^rq-view-/.test(row.id))) return true;
+    if (!accountSnapshot && (row.cloud && !row.cached || !localDirectory)) return true;
     // Retired account snapshots are not history authority, including before
     // async local discovery completes. Keep their bytes for recovery; only a
     // currently authorized native/import record may make them visible again.
@@ -560,7 +562,7 @@
     }
     function view(items) {
       refresh();
-      items = (items || []).filter(Boolean);
+      items = (items || []).filter(row => row && !retiredRequirementView(row.id));
       sourceRows = items;
       const current = new Map((items || []).filter(row => row?.id).map(row => [String(row.id), row]));
       let rows = [...(items || []).filter(Boolean), ...state.rows.filter(row =>

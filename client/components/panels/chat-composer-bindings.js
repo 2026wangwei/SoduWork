@@ -798,22 +798,24 @@ function _bind(el) {
     // Archived pages expose reading actions. Live task and session commands
     // stay delegated to the active message list.
     el.querySelector('#nchatScroll').addEventListener('click', event => {
-      if (ctx._snap?.execution?.sharedRequirementHistory) {
-        const id = event.target.closest('[data-open-shared-requirement]')?.dataset.openSharedRequirement;
-        if (id && ctx._snap.execution.sharedRequirementRecords?.some(record => record.id === id)) {
-          // The detail drawer checks the current account before it enables an action.
-          if (global.WorkspaceHost) global.WorkspaceHost.open('history', {requirementId:id});
-          else global.RequirementsDetail?.open(id);
-        }
-        return;
-      }
       if (!event.target.closest('.nchat-archive') || handleMessageContent(event) || openMarkdownLink(event)) return;
-      if (!event.target.closest('.noutput-library[data-published-submission]') || handleLibraryAction(event.target)) return;
+      if (handleLibraryAction(event.target)) return;
+      const version = event.target.closest('[data-delivery-export-version],[data-delivery-reveal],[data-delivery-local]');
+      if (version) { void global.ChatDeliveries?.handle(version, ctx._api(), ctx._ref); return; }
       const preview = outputPreviewButton(event.target);
       if (preview) global.ChatWorkbench?.openOutput(preview.dataset.openApp, { source: preview });
     });
     el.querySelector('#nchatList').addEventListener('click', (e) => {
-      if (ctx._snap?.execution?.sharedRequirementHistory) return;
+      const olderTools = e.target.closest('[data-earlier-tools]');
+      if (olderTools) {
+        const before = ctx._snap;
+        void global.ChatToolDetails?.loadEarlier(ctx, before, olderTools, () => ctx._snap === before, updated => {
+          ctx._snap = updated;
+          ctx._rememberExpandedPage?.(updated);
+          ctx._render();
+        });
+        return;
+      }
       const crewAnchor = e.target.closest('[data-crew-run]');
       if (crewAnchor) {
         const taskId = crewAnchor.getAttribute('data-crew-task');

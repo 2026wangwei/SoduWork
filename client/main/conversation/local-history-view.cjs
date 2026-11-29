@@ -49,7 +49,7 @@ async function create({ row, read, readWindow, historyPreview = false, allowCont
       const message = project({ ...item, id: entry.id, done: true,
         text: item.delta === true ? (old?.text || '') + (item.text || '') : item.text || '' });
       const size = Buffer.byteLength(JSON.stringify(message));
-      if (size > MAX_MESSAGE_BYTES) throw Error('单条历史消息过大，请在原执行底座查看完整内容');
+      if (size > MAX_MESSAGE_BYTES * (requirementPreview ? 2 : 1)) throw Error('单条历史消息过大，请在原执行底座查看完整内容');
       // Account for the JSON array brackets and separators sent over IPC.
       bytes += size - (old ? Buffer.byteLength(JSON.stringify(old)) : 0) + (!old && messages.size ? 1 : 0);
       messages.set(entry.index, message);
@@ -68,7 +68,12 @@ async function create({ row, read, readWindow, historyPreview = false, allowCont
       const first = entryAt(indices[0]), leadingUserSentAt = first?.turnStartedAt;
       const leadingUser = first && !first.isUser && Number.isSafeInteger(first.userIndex) && entryAt(first.userIndex);
       const leadingSubmission = first && !first.isUser && (leadingUser ? leadingUser.submissionId : priorSubmission);
-      return { ...value, messages: visible, tools, history: {
+      const publicMessages = visible.map(message => {
+        if (!Object.hasOwn(message, 'historyTools')) return message;
+        const { historyTools, ...publicMessage } = message;
+        return publicMessage;
+      });
+      return { ...value, messages: publicMessages, tools, history: {
         totalMessages: total(), messageLimit: limit, pageBytes: bytes, messageIndices: indices,
         messageStart: indices[0] ?? end, messageEnd: end, truncated: indices.length < total(),
         ...(!first?.isUser && Number.isSafeInteger(first?.userIndex) ? { leadingUserMessageIndex: first.userIndex } : {}),
@@ -121,8 +126,8 @@ async function create({ row, read, readWindow, historyPreview = false, allowCont
     }
     if (!closed) return output.snapshot(end);
   }
-  async function indexedWindow(limit, end) {
-    const page = await readWindow(limit, end);
+  async function indexedWindow(limit, end, toolBefore) {
+    const page = await readWindow(limit, end, toolBefore);
     if (closed) return;
     const positions = new Map(), output = window(limit, () => page.total, i => positions.get(i), page.userSubmissionId);
     let userIndex = page.userIndex, turnStartedAt = page.turnStartedAt;
@@ -135,10 +140,13 @@ async function create({ row, read, readWindow, historyPreview = false, allowCont
     positions.set(page.end, { isUser: page.nextIsUser });
     const result = output.snapshot(page.end);
     if (page.pageRevision) result.history.pageRevision = page.pageRevision;
+    if (page.toolPageBefore) result.history.toolPageBefore = page.toolPageBefore;
+    if (page.turnMetrics) result.turnMetrics = page.turnMetrics;
     return result;
   }
   async function loadHistory(options = {}) {
-    const limit = Math.min(2000, Math.max(80, Number(options.messageLimit) || 100));
+    const minimum = requirementPreview && options.toolBefore ? 1 : 80;
+    const limit = Math.min(2000, Math.max(minimum, Number(options.messageLimit) || 100));
     const previous = pending;
     const job = (async () => {
       if (previous) await previous;
@@ -146,7 +154,7 @@ async function create({ row, read, readWindow, historyPreview = false, allowCont
       if (readWindow) {
         const explicit = Number.isSafeInteger(options.messageEnd) && options.messageEnd >= 0;
         if (!explicit && value.history?.messageLimit === limit) return;
-        const result = await indexedWindow(limit, explicit ? options.messageEnd : undefined);
+        const result = await indexedWindow(limit, explicit ? options.messageEnd : undefined, options.toolBefore);
         if (explicit) return result;
         if (result) value = result;
         return;

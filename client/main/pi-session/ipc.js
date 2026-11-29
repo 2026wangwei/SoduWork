@@ -75,11 +75,8 @@ function _send(win, handle, touched, snapshot, includeSnapshot, presenceSnapshot
   const safePluginAuthorization = includeSnapshot && typeof eventPublication.pluginAuthorization === 'function'
     ? eventPublication.pluginAuthorization(touched?.pluginAuthorization) : undefined;
   try {
-    const partition = handle.sessionId?.startsWith('rq-ordinary-') &&
-      require('../conversation/requirement-partitions.cjs').read(_app, handle.sessionId);
-    const sessionId = partition?.logicalId || handle.sessionId;
     win.webContents.send('pi-session-event', {
-      ref: handle.ref, sessionId,
+      ref: handle.ref, sessionId: handle.sessionId,
       kind: touched && touched.kind,
       reason: touched && touched.reason,
       failureKind: includeSnapshot && touched && touched.failureKind || '',
@@ -89,7 +86,7 @@ function _send(win, handle, touched, snapshot, includeSnapshot, presenceSnapshot
       ...(safePluginAuthorization ? { pluginAuthorization: safePluginAuthorization } : {}),
       snapshot: includeSnapshot ? _contextSnapshot(handle, snapshot) : null,
       presence: conversationTitles.decorate(_app, typeof handle.historyRow === 'function'
-        ? { ...handle.historyRow(presenceSnapshot || snapshot), ...(partition ? { id: sessionId } : {}), ...(handle.requirementContext ? { requirementContext: handle.requirementContext } : {}) } : null),
+        ? { ...handle.historyRow(presenceSnapshot || snapshot), ...(handle.requirementContext ? { requirementContext: handle.requirementContext } : {}) } : null),
       ...(handle.requirementContext ? { requirementContext: handle.requirementContext } : {}),
       taskId: String(touched && touched.taskId || snapshot && snapshot.execution && snapshot.execution.turnQueue && snapshot.execution.turnQueue.activeTaskId || ''),
       taskTitle: String(handle.taskTitle || ''),
@@ -460,42 +457,12 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     const trusted = raw?.chatId && event && !expectedIdentity && !automationContext &&
       require('../access-control/preferences').isTrusted(event) && !raw.nativeRelay && !raw.appRequestId &&
       !require('../work-preview').appContextFor(event.sender);
-    if (typeof raw?.chatId === 'string' && raw.chatId.startsWith('rq-view-')) {
-      const access = require('../conversation/history-access');
-      if (!trusted || raw.historyIntent !== 'view' || access.requestsAccountContext(raw))
-        return { ok: false, reason: '请从本机历史列表查看需求会话' };
-      let projection, handle;
-      try {
-        const captured = access.actor(app);
-        projection = await _sharedHistory.openSharedRequirement(raw.chatId, captured);
-        access.assertCurrent(app, captured);
-        if (!require('../access-control/preferences').isTrusted(event)) throw Error('页面已变化，请重新打开');
-        handle = session.attachView(projection, { historyPreview: true });
-        // This window may only page and release the historical view. Mutation
-        // handlers use session.get(), which excludes these passive handles.
-        guestHistory.set(handle, { captured, sender: event.sender, sharedRequirement: true });
-        _attach(handle, require('../conversation/app-surfaces.cjs').forSender(BrowserWindow, event.sender));
-        return _openReply(handle, { resumed: true, attached: true, localReplica: true });
-      } catch (error) {
-        if (handle) _discardRenderer(handle);
-        await (handle || projection)?.close();
-        return { ok: false, reason: String(error.message || error) };
-      }
-    }
+    if (typeof raw?.chatId === 'string' && raw.chatId.startsWith('rq-view-'))
+      return { ok: false, reason: '请切回原账号打开需求会话' };
     if (trusted) {
       try {
-        const partitions = require('../conversation/requirement-partitions.cjs');
-        const actor = require('../conversation/history-access').actor(app);
-        const business = require('../conversation/history-access').requestsAccountContext(raw);
-        const id = partitions.physicalId(app, raw.chatId, actor, business);
-        if (id !== raw.chatId) {
-          if (business)
-            return { ok: false, reason: '请切回获取这项需求的账号与服务。' };
-          const reply = await openPhysicalConversation(event, { ...raw, chatId: id }, expectedIdentity, automationContext);
-          require('../conversation/history-access').assertLocalCurrent(app, actor);
-          if (reply?.ok) return { ...reply, sessionId: raw.chatId };
-          return reply;
-        }
+        require('../conversation/requirement-partitions.cjs').assertVisible(app, raw.chatId,
+          require('../conversation/history-access').actor(app));
       } catch (error) { return { ok: false, reason: String(error.message || error) }; }
     }
     return openPhysicalConversation(event, raw, expectedIdentity, automationContext);
@@ -1343,7 +1310,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
   function prepareRequirementPartition(handle, identity) {
     const access = require('../conversation/history-access'), actor = access.actor(app, identity);
     return require('../conversation/requirement-partitions.cjs').ensure({ app, handle, identity,
-      store: _sharedHistory?.store, workRoot: () => workDir(app), assertCurrent: async () => {
+      assertCurrent: async () => {
         const current = await (sendIdentityOf || identityOf)(app);
         if (session.get(handle.ref) !== handle) throw Error('会话已变化，请重新打开需求');
         access.assertCurrent(app, actor, current);
@@ -1403,10 +1370,6 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     if (recovery) recovery.busy = true;
     try {
       const result = await submitConversation(ref, text, rawAttachments, rawOptions, observe, appRequest, guardFirstSend, verifyRecovery);
-      if (result?.accepted && handle?.sessionId?.startsWith('rq-ordinary-')) {
-        try { require('../conversation/requirement-partitions.cjs').markOrdinaryActive(app, handle.sessionId); }
-        catch (error) { handle.localHistoryError = error.message; }
-      }
       if (recovery && result?.accepted && handle.verifyRecoverySend === recovery) handle.verifyRecoverySend = null;
       return result;
     } finally { if (recovery) recovery.busy = false; release?.(); }
@@ -1707,13 +1670,6 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       (!event.senderFrame || event.senderFrame === event.sender.mainFrame);
     if (pageRequested && !ownsPage()) return { ok: false, reason: '会话已变化，请重新打开' };
     if (s.localReplica) {
-      if (guestHistory.get(s)?.sharedRequirement) {
-        if (!ownsPage()) return { ok: false, reason: '会话已变化，请重新打开' };
-        return Promise.resolve(s.loadHistory(options || {})).then(page => {
-          if (readableView(event, ref) !== s || !ownsPage()) throw Error('账号或会话已变化，请重新打开');
-          return { ok: true, snapshot: page || s.snapshot() };
-        });
-      }
       const historyAccess = require('../conversation/history-access');
       const captured = historyAccess.actor(app);
       const assertReadable = s.historyPreview === true && win && s.attachedWindow === win &&

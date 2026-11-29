@@ -437,9 +437,10 @@
         if (_collabTerminal.has(remoteStatus) || _collabRunning.has(remoteStatus)) {
           entry.queueState = remoteStatus;
         }
+        if (entry.nativeTurn || !isPickableTask(task)) entry.pendingSend = false;
         if (entry.controller) entry.controller.attach(task, { conversationId: ctx._sessionId });
         if (global.ChatCollaborationStore) ChatCollaborationStore.upsertTask(ctx._sessionId || ctx._ref, {
-          taskId: task.id, title: task.title, status: entry.nativeTurn ? entry.queueState : task.status,
+          taskId: task.id, title: task.title, status: entry.nativeTurn ? entry.queueState : task.status, pendingSend: entry.pendingSend,
           adapterId: entry.adapterId || ctx._sessionOptions.adapterId,
           projectId: entry.projectId || '',
           repoId: entry.repoId || '',
@@ -649,10 +650,11 @@
   }
 
   function _collabEntryStatus(entry) {
+    if (entry?.queueState) return _collabStatus(entry.queueState);
     const live = entry && entry.controller && typeof entry.controller.snapshot === 'function'
       ? entry.controller.snapshot() : {};
     const execution = live.execution || {};
-    return _collabStatus(entry && entry.queueState || live.status || execution.status ||
+    return _collabStatus(live.status || execution.status ||
       entry && entry.task && entry.task.status || 'todo');
   }
 
@@ -673,13 +675,14 @@
     if (!entry) return;
     const next = _collabStatus(status);
     entry.queueState = next;
+    if (!/^(idle|todo|draft|pending)$/.test(next)) entry.pendingSend = false;
     // Queue/run state is not the authoritative business task status.
     if (entry.controller && typeof entry.controller.update === 'function') {
       entry.controller.update(Object.assign({ status: next }, phase ? { phase } : {}));
     }
     if (global.ChatCollaborationStore && ctx._sessionId) {
       ChatCollaborationStore.upsertTask(ctx._sessionId, {
-        taskId: entry.taskId, title: entry.task && entry.task.title || '', status: next,
+        taskId: entry.taskId, title: entry.task && entry.task.title || '', status: next, pendingSend: entry.pendingSend,
         adapterId: entry.adapterId || ctx._sessionOptions.adapterId,
         projectId: entry.projectId || '',
         repoId: entry.repoId || '',
@@ -751,11 +754,16 @@
     const projectId = String(opts.projectId || task.projectId || (task.project && task.project.id) || '').trim();
     const repoId = String(opts.repoId || task.repoId || (task.repo && task.repo.id) || '').trim();
     const queueMode = _collabQueueMode({ queueMode: opts.queueMode }, task);
-    const initialStatus = _collabStatus(task.status) || (isNew ? 'todo' : 'starting');
+    // A restored id and title establish history membership only. Older indexes may
+    // even contain a synthesized todo, so persist explicit send intent separately.
+    const pendingSend = opts.passive ? meta.pendingSend ?? previous.pendingSend :
+      opts.pendingSend !== false && (!task.status || isPickableTask(task));
+    const initialStatus = task.status ? _collabStatus(task.status) : pendingSend ? 'todo' : 'idle';
     const hasRunning = isNew && queueMode === 'serial' && _collabEntries().some((entry) => _collabRunning.has(_collabEntryStatus(entry)));
-    const queueState = previous.queueState || (isNew && queueMode === 'serial' && hasRunning ? 'queued' : initialStatus);
+    const queueState = previous.queueState && previous.queueState !== 'idle' ? previous.queueState :
+      hasRunning && pendingSend ? 'queued' : initialStatus;
     const passive = opts.passive === true && (isNew || previous.passive === true);
-    ctx._collabTasks.set(id,{...previous,taskId:id,task,controller,trace:previous.trace||null,queueState,projectId,repoId,queueMode,queueRemoved,passive});
+    ctx._collabTasks.set(id,{...previous,taskId:id,task,controller,trace:previous.trace||null,queueState,projectId,repoId,queueMode,queueRemoved,passive,pendingSend});
     if (activate) {
       ctx._activeCollabTaskId=id; ctx._collaborationTaskId=id; ctx._collaborationTask=task; ctx._taskSession=controller; ctx._collaborationTrace=previous.trace||null;
       ctx._sessionOptions={...ctx._sessionOptions,taskRef:id,taskTitle:label,
@@ -768,7 +776,13 @@
     // The preview restores verified bindings as one render. Reading a chat
     // must not rewrite the collaboration index or sidebar for each saved task.
     if (opts.preview) return true;
-    if(global.ChatCollaborationStore)ChatCollaborationStore.upsertTask(ctx._sessionId||ctx._ref,{taskId:id,title:label,status:queueState,adapterId:ctx._sessionOptions.adapterId||"pi",projectId,repoId,strategy:task.strategy||"",workflowBindingId:task.workflowBindingId||"",agentKind:task.agentKind||"",queueMode},{active:activate});
+    if (global.ChatCollaborationStore && (!opts.passive || meta.status)) {
+      ChatCollaborationStore.upsertTask(ctx._sessionId || ctx._ref, {
+        taskId: id, title: label, status: queueState, pendingSend, projectId, repoId, queueMode,
+        adapterId: ctx._sessionOptions.adapterId || 'pi', strategy: task.strategy || '',
+        workflowBindingId: task.workflowBindingId || '', agentKind: task.agentKind || '',
+      }, { active: activate });
+    }
     const conversationTitle = global.ChatChrome?.sessionTitle || label;
     if(activate&&global.ChatChrome&&typeof ChatChrome.resume==="function")ChatChrome.resume(conversationTitle);
     if (ctx._sessionId && typeof global.WorkspaceShell?.upsertChat === 'function') {

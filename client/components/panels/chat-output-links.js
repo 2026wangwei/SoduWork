@@ -538,7 +538,7 @@
     if (!files.length && !historyMedia && !snapshot?.artifactUrl && !snapshot?.cloudHandoff?.artifactUrl && !snapshot?.execution?.artifactUrl && !carrySig) return html;
     const root = document.createElement('div'); root.innerHTML = html;
     const hasVersions = files.some(file => file.versionId);
-    if (hasVersions || files.some(file => file.publishedTurnId) || snapshot.historyRecovery?.prefixMessageCount) assignDeliveryTurns(root, snapshot, files);
+    if (hasVersions || files.some(file => file.publishedTurnId || file.requirementScreenshot) || snapshot.historyRecovery?.prefixMessageCount) assignDeliveryTurns(root, snapshot, files);
     if (carrySig) {
       const messageKey = node => node.dataset.messageOwner != null
         ? 'owner:' + node.dataset.messageOwner : node.dataset.chatNode;
@@ -562,7 +562,7 @@
     // attachments. Still run the delivery decorator so that URL-only output
     // is visible and clickable in the conversation.
     if (files.length) linkify(root,files,(ref || '') + '\u0000' + filesSig,snapshot.localReplica === true,snapshot);
-    if (files.length || historyMedia) inlineImages(root, files, ref, snapshot.localReplica === true, snapshot.historyImagesLoading);
+    if (files.length || historyMedia) inlineImages(root, files, ref, snapshot);
     if (files.length) {
       inlineVideos(root,files,ref);
       pluginDrafts(root,files,ref,snapshot);
@@ -745,7 +745,8 @@
     }
     return { type: value.type, paths };
   }
-  function inlineImages(root, files, ref, historyMedia, historyImagesLoading = false) {
+  function inlineImages(root, files, ref, snapshot) {
+    const historyMedia = snapshot.localReplica === true, historyImagesLoading = snapshot.historyImagesLoading;
     files = asFiles(files);
     const doc = root.ownerDocument, shown = new Set([...root.querySelectorAll('[data-output-image],[data-delivery-preview]')]
       .map(node => node.dataset.outputImage || node.dataset.deliveryPreview));
@@ -839,6 +840,44 @@
         shown.add(key(file)); target.appendChild(imageCard(doc,file,ref));
       });
     });
+    // Earlier clients showed screenshots returned by a tool without writing an
+    // image declaration in the assistant text. Only verified requirement evidence
+    // can restore that preview. Keep each version at its own completed turn.
+    const screenshots = files.filter(file => file.requirementScreenshot === true && file.turnId &&
+      file.processEvidence && file.artifactId && !file.deleted && isImage(file));
+    if (screenshots.length) {
+      const archived = new Set(screenshots.filter(file => file.versionId && file.originalArtifactId)
+        .map(file => JSON.stringify([file.turnId, file.originalArtifactId])));
+      const owners = new Map(), byUserIndex = new Map();
+      let currentUser = snapshot.history?.leadingUserMessageIndex;
+      const userIndices = (snapshot.messages || []).map((row, index) => {
+        if (row.role === 'user') currentUser = snapshot.history?.messageIndices?.[index] ??
+          (Number(snapshot.history?.messageStart) || 0) + index;
+        return currentUser;
+      });
+      for (const message of messages) {
+        if (message.dataset.deliveryFinal !== 'true') continue;
+        if (message.dataset.deliveryTurn) owners.set(message.dataset.deliveryTurn, message);
+        const match = /^message:(\d+)$/.exec(message.dataset.chatNode || '');
+        if (match && Number.isSafeInteger(userIndices[match[1]])) byUserIndex.set(userIndices[match[1]], message);
+      }
+      const groups = new Map();
+      for (const file of screenshots) {
+        const target = owners.get(file.turnId) || byUserIndex.get(file.userMessageIndex);
+        if (!target || shown.has(key(file)) || file.versionId && shown.has(file.originalArtifactId) ||
+            !file.versionId && archived.has(JSON.stringify([file.turnId, key(file)]))) continue;
+        if (!groups.has(target)) groups.set(target, []);
+        groups.get(target).push(file);
+        shown.add(key(file));
+      }
+      for (const [target, evidence] of groups) {
+        const gallery = doc.createElement('div');
+        gallery.className = 'noutput-gallery nmedia-group' + (evidence.length > 1 ? ' nmedia-grid' : '');
+        gallery.dataset.requirementEvidence = '';
+        for (const file of evidence) gallery.append(imageCard(doc, file, ref));
+        target.append(gallery);
+      }
+    }
     // Explicit, current-turn image deliverables also appear when the agent did
     // not repeat their filename. Do not dump unrelated workspace assets.
     files.filter(file=>isImage(file) && file.changedInTurn && file.primary!==false && !shown.has(key(file)))
@@ -941,7 +980,29 @@
     return () => owner.isConnected && owner.dataset.outputScope === options.ref &&
       owner.dataset.outputVersion === version && scope === global.SoduWorkAPI?.taskStorageKey?.('ops');
   }
+  // Verification galleries can contain many full-resolution captures. Keep the
+  // lightweight cards mounted, and read image bytes as they approach the viewport.
+  const waitingScreenshots = new Map();
+  let screenshotObserver;
+  function loadScreenshot(node, load) {
+    if (!global.IntersectionObserver || !node.closest('[data-requirement-evidence]')) { load(); return; }
+    if (node.querySelector('img[src]') || node.dataset.mediaState === 'loading' || waitingScreenshots.has(node)) return;
+    if (!screenshotObserver) screenshotObserver = new global.IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const start = waitingScreenshots.get(entry.target);
+        if (!start || !entry.isIntersecting) continue;
+        waitingScreenshots.delete(entry.target);
+        screenshotObserver.unobserve(entry.target);
+        if (entry.target.isConnected) start();
+      }
+    }, { rootMargin: '320px' });
+    waitingScreenshots.set(node, load);
+    screenshotObserver.observe(node);
+  }
   function hydrateImages(root, files, options = {}) {
+    for (const node of waitingScreenshots.keys()) {
+      if (!node.isConnected) { waitingScreenshots.delete(node); screenshotObserver?.unobserve(node); }
+    }
     if (global.ChatMedia) {
       root.querySelectorAll('[data-output-image] .nmedia-item').forEach(node => {
         const file = asFiles(files).find(item => key(item) === node.closest('[data-output-image]').dataset.outputImage);
@@ -950,10 +1011,10 @@
           if (owner.dataset.outputScope !== options.ref) return;
           const current = mediaOwnerCurrent(owner, options);
           owner.onkeydown = event => { if (event.target === owner && ['Enter', ' '].includes(event.key)) { event.preventDefault(); owner.click(); } };
-          global.ChatMedia.load(node, async () => {
+          loadScreenshot(node, () => global.ChatMedia.load(node, async () => {
             const reply = await readPreview(file, options.api, options.ref, 'image-full', current);
             return current() ? imageUrl(reply) : '';
-          });
+          }));
         }
       });
       return;
@@ -1318,7 +1379,11 @@
   // Session switches reuse identical text nodes via patchList; entries are
   // keyed by (ref + files) signatures so they can never leak across sessions,
   // and the WeakMap drops entries for replaced nodes on its own.
-  function resetDecorateCache() { decorateMemo = null; }
+  function resetDecorateCache() {
+    decorateMemo = null;
+    screenshotObserver?.disconnect();
+    waitingScreenshots.clear();
+  }
   const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,mergeFileChanges,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,
     isImage,isVideo,readPreview,imageUrl,videoUrl,hydrateImages,hydrateVideos,
     isPluginDraft,pluginDrafts,_supersededDraftCard:supersededDraftCard,_claimInlineMedia:claimInlineMedia,

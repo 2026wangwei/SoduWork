@@ -305,9 +305,12 @@ function _seed(acc, piSession, options) {
       const reader = stream.create(), entries = sequence.slice(0, through);
       _seed(reader, { state: {}, sessionManager: { getEntries: () => entries } }, {
         ...opts, archivePages: false, page: { from, to, start, hasStoredScopes, skip: lastFinalEntry < tailStart ? lastFinalEntry : -1 } });
-      const result = reader.uiSnapshot({ ...limits, messageEnd: before - start });
+      const taskTools = require('./requirement-tool-page.cjs');
+      const cursor = options?.requirementTools && taskTools.cursor(options);
+      const cursorInRecent = cursor && acc.state.tools.some(tool => tool.id === cursor);
+      const result = reader.uiSnapshot({ ...options, ...limits, toolBefore: cursorInRecent ? undefined : options?.toolBefore, messageEnd: before - start });
       if (until > before) {
-        const recent = live({ ...limits, messageEnd: until - before, messageLimit: until - before });
+        const recent = live({ ...options, ...limits, messageEnd: until - before, messageLimit: until - before });
         const firstRaw = recent.history.messageIndices[0] - earlierMessages;
         const merged = recent.messages[0] && require('./event-snapshot').mergeContinuation(result.messages.at(-1),
           recent.messages[0], acc.state.messages[firstRaw]?.continuation);
@@ -315,9 +318,14 @@ function _seed(acc, piSession, options) {
         const offset = result.messages.length - (merged ? 1 : 0);
         result.messages.push(...recent.messages.slice(merged ? 1 : 0));
         result.history.messageIndices.push(...recent.history.messageIndices.slice(merged ? 1 : 0));
-        result.tools.push(...recent.tools.map(tool => ({ ...tool, after: tool.after + offset })));
+        const laterTools = recent.tools.map(tool => ({ ...tool, after: tool.after + offset }));
         result.toolPreparations.push(...recent.toolPreparations.map(row => ({ ...row, after: row.after + offset })));
-        result.tools = snapshotWindow.selectTools(result.tools, 0, limits.toolLimit);
+        if (options?.requirementTools) {
+          const joined = taskTools.join({ tools: result.tools, before: result.history.toolPageBefore },
+            { tools: laterTools, before: recent.history.toolPageBefore });
+          result.tools = joined.tools;
+          result.history.toolPageBefore = joined.before;
+        } else result.tools = snapshotWindow.selectTools([...result.tools, ...laterTools], 0, limits.toolLimit);
         const turns = new Map([...result.turnMetrics, ...recent.turnMetrics].map(row => [row.fromMessage, row]));
         result.turnMetrics = [...turns.values()];
       }

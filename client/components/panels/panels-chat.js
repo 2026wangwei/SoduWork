@@ -64,6 +64,9 @@
     get _rememberExpandedPage() { return _readingPosition?.rememberExpandedPage; },
     get _bindHistoryReading() { return _readingPosition?.bind; },
     get _earliestLiveIndex() { return _readingPosition?.earliestLiveIndex(); },
+    get _toolHtml() { return _toolHtml; },
+    get _historyMessageHtml() { return _historyMessageHtml; },
+    get _historyReviewCards() { return _historyReviewCards; },
     get _messageFooter() { return _messageFooter; },
     get _finalReplyIndexes() { return _finalReplyIndexes; },
     get _restoreRetryDraft() { return _restoreRetryDraft; },
@@ -171,7 +174,7 @@
   const { _ensureOnce, _ensure, _retryOpenChat, _awaitBounded, _send, _sendCore, _paintOpening } = global.ChatSessionController.create(context);
   const { _bind, _mount, _loadChatSkills, _openPluginBuilder, _toggleChatMic } = global.ChatComposerBindings.create(context);
   const { _collabState, _ensureCollabView, _collabAction, _openTaskPicker, _selectCollabTask, _loadCollabTask, _clearFinishedAcceptanceContext, _loadCollabRun, _scheduleCollabPoll, _taskSnapshotIsStale, _isEmptyStalledSnapshot, _collabTerminal, _collabRunning, _collabStatus, _collabEntryStatus, _collabEntries, _collabQueueMode, _collabProjectId, _setCollabEntryStatus, _nextCollabEntry, _persistTaskBinding, _bindCollaborationTask, _restoreCollaboration, _openTask, _renderTaskStartPrompt, _startTask, _startTaskCommand, enqueueTask } = global.ChatTaskController.create(context);
-  const { reset: _resetMessageRenderer, _messageFooter, _finalReplyIndexes, rich, _richPlain, CARET, _ensureHlCss, _inject, _blockHtml, _MCP_SAY, _friendlyTool, _toolHtml, _render, _ctxText, _tokenText, _ctxHtml, _uiHtml } = global.ChatMessageRenderer.create(context);
+  const { reset: _resetMessageRenderer, _historyMessageHtml, _historyReviewCards, _messageFooter, _finalReplyIndexes, rich, _richPlain, CARET, _ensureHlCss, _inject, _blockHtml, _MCP_SAY, _friendlyTool, _toolHtml, _render, _ctxText, _tokenText, _ctxHtml, _uiHtml } = global.ChatMessageRenderer.create(context);
   const { _queueRows, _renderQueue, _queueAction, _updateQueueOrder, _cancelQueued } = global.ChatSendQueue.create(context);
   const { _chatDraftBridge, _workModel, _workConversationContext, _openPluginDebug, _openWorkAction, _pickProposal, _maybeProposal, _renderProposal, _dismissProposal, _proposalAction } = global.ChatWorkIntent.create(context);
   const { firstSendEditState, restoreFirstSendForEdit, _hasConversationDraft, _withConversationDraftRestore, _draftKeyForCurrentSession, _draftOwnerScope, _clearConversationDraftScope, _flushConversationDrafts, _rememberConversationText, _rememberConversationDraft, _conversationDraftText, _conversationDraftSkills, _clearConversationDraft, _moveConversationDraft, _restoreConversationDraft, _retainFailedConversationDraft, _restoreRetainedConversationFailure, _restoreRetryDraft, _openPluginAuthRecovery, _restoreFailedDraft } = global.ChatDraftRecovery.create(context);
@@ -323,11 +326,17 @@
       if (ref === _ref && epoch === _viewEpoch) void _pullOuts();
     }, 150);
   }
+  if (typeof global.addEventListener === 'function') global.addEventListener('soduwork-task-source', event => {
+    if (event.detail?.state === 'ready' && _snap?.execution?.requirementPreview && _collabTasks.size) _renderQueue(_mount());
+  });
   if (typeof global.addEventListener === 'function') global.addEventListener('soduwork-work-task-change', event => {
     const detail = event.detail || {}, id = String(detail.taskId || '');
     if (!_ref || detail.type !== 'task.updated' || !id) return;
     if (_snap?.localReplica) {
-      if (_snap.historyOutputTaskIds?.includes(id)) refreshTaskOutputs();
+      if (_snap.historyOutputTaskIds?.includes(id)) {
+        if (typeof _collabTasks !== 'undefined' && _collabTasks.has(id)) _renderQueue(_mount());
+        refreshTaskOutputs();
+      }
       return;
     }
     const hasMessageTask = ((_snap || {}).messages || []).some(m => String(m.taskId || '') === id);
@@ -338,7 +347,7 @@
      */
     const hadBinding = _collabTasks.has(id);
     if (!hadBinding && hasMessageTask && typeof _bindCollaborationTask === 'function') {
-      _bindCollaborationTask(id, detail.task?.title || '当前协作需求', { persist: false, activate: false });
+      _bindCollaborationTask(id, detail.task?.title || '当前协作需求', { persist: false, activate: false, pendingSend:false });
     }
     /*
      * Task events often contain current server state. Release temporary acceptance context
@@ -360,7 +369,7 @@
   });
   async function _pullOuts(retry = 0) {
     const api = _api(), ref = _ref, epoch = _viewEpoch, request = ++_outRequest;
-    if (!ref || !api || !api.outputs || _snap?.execution?.sharedRequirementHistory) return;
+    if (!ref || !api || !api.outputs) return;
     clearTimeout(_outRetryTimer); _outRetryTimer = null;
     const requirementPreview = _snap?.execution?.requirementPreview === true;
     const isCurrent = () => request === _outRequest && ref === _ref && epoch === _viewEpoch;
@@ -875,8 +884,7 @@
     const scrollInteraction = () => document.getElementById('nchatScroll')?.__soduworkScrollFollow?.interaction || 0;
     const openingInteraction = openingHistory ? scrollInteraction() : 0;
     let workCards;
-    const sharedRequirement = /^rq-view-[a-f0-9]{64}$/.test(String(chatId || ''));
-    try { workCards = chatId && !sharedRequirement && typeof _workCards !== 'undefined' ? await _workCards?.restore(chatId) : null; }
+    try { workCards = chatId && typeof _workCards !== 'undefined' ? await _workCards?.restore(chatId) : null; }
     catch (error) { workCards = {blocked: true, reason: String(error?.message || error || '')}; }
     if (cardEpoch !== _viewEpoch || workCards?.stale) return false;
     if (workCards?.blocked) {

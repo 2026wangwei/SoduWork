@@ -124,13 +124,8 @@ function install({ app, ipcMain, session, BrowserWindow, dialog, shell, cloudHis
         const trusted = require('../access-control/preferences').isTrusted(event);
         const access = require('../conversation/history-access');
         const actor = trusted && access.actor(app);
-        const physical = trusted ? require('../conversation/requirement-partitions.cjs').physicalId(app, rawId, actor) : rawId;
-        const result = await handle(event, physical, ...options);
-        if (physical === rawId) return result;
-        access.assertLocalCurrent(app, actor);
-        return { ...result, ...(result?.id === physical ? { id: rawId } : {}),
-          ...(result?.sessionId === physical ? { sessionId: rawId } : {}),
-          ...(Array.isArray(result?.aliasIds) ? { aliasIds: result.aliasIds.map(id => id === physical ? rawId : id) } : {}) };
+        if (trusted) require('../conversation/requirement-partitions.cjs').assertVisible(app, rawId, actor);
+        return await handle(event, rawId, ...options);
       } catch (error) { return { ok: false, reason: String(error.message || error) }; }
     });
   }

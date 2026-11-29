@@ -53,26 +53,6 @@ test('the signed-in owner can open an unexecuted requirement draft using its loc
   assert.equal(result.workOnly, true); assert.deepEqual(result.cards, [card]);
 });
 
-test('shared requirement cards restore local display fields from a saved form before its first execution', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-shared-requirement-card-')), app = { getPath: () => root };
-  const store = createWorker(path.join(root, 'history.sqlite')), id = 'draft-conversation', owner = scope(identity());
-  t.after(async () => { await store.close(); fs.rmSync(root, { recursive: true, force: true }); });
-  const file = cardsModule.location(app, id);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify({ version: 1, sessionId: id, owner, cards: [{ id: 'form',
-    actionId: 'work.requirement.create', prompt: 'A local draft', files: [{ data: 'attachment-bytes' }],
-    seed: { transcriptAnchor: { after: 0, messageKey: 'm' } },
-    state: { phase: 'succeeded', receipt: { id: 'task', title: 'Site' }, submission: { retry: 'private' },
-      draft: { note: 'Night sky', check: ['Works offline'] } } }] }));
-  const { localRecords } = require('../main/conversation/shared-requirement-cards.cjs');
-  const result = await localRecords(app, { id, workOwner: owner, taskIds: [] }, store);
-  assert.deepEqual(result, [{ key: 'form', id: 'task', title: 'Site', description: 'Night sky\n\n验收标准\nWorks offline',
-    status: '', anchor: { after: 0, messageKey: 'm' } }]);
-  const review = await localRecords(app, { id, workOwner: owner, acceptanceReview: { taskRef: 'review-task' } }, store);
-  assert.ok(review.some(record => record.id === 'review-task'));
-  await assert.rejects(localRecords(app, { id, workOwner: scope(identity('two')) }, store), /归属/);
-});
-
 test('a stopped retired Claude inventory does not block a verified local transcript or grant card and execution access', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-retired-cards-')), app = { getPath: () => root };
   const a = identity(), b = identity('two');

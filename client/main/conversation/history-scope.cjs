@@ -5,15 +5,14 @@
 const access = require('./history-access');
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const snapshots = require('./metadata-snapshot.cjs');
-const { emptyOrdinarySeed } = require('./requirement-partitions.cjs');
-const sharedRequirements = require('./shared-requirement-view.cjs');
+const partitions = require('./requirement-partitions.cjs');
 const { automaticAccountCache } = require('./history-cache-policy.cjs');
 const OWNER_DIRECTORIES = new Set(['session-memory-bindings', 'requirement-session-context',
   'conversation-runtime-segments', 'conversation-history-owners']);
 async function ownerStamp(app) {
   const hash = crypto.createHash('sha256'), entries = []; let inspected = 0;
   for (const name of [...OWNER_DIRECTORIES, 'acceptance-session-context', 'conversation-handoffs',
-    'conversation-tasks', 'conversation-work-cards']) {
+    'conversation-tasks', 'conversation-work-cards', 'requirement-chat-partitions']) {
     const folder = path.join(app.getPath('userData'), name);
     let files;
     try { files = fs.readdirSync(folder).sort(); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
@@ -86,7 +85,7 @@ function create({ app, store, identityOf }) {
     return current;
   }
   function readable(row, captured) {
-    if (automaticAccountCache(row)) return false;
+    if (automaticAccountCache(row) || !partitions.filter(app, captured)(row)) return false;
     try { access.assertDeviceReadable(app, row.id, captured, row); return true; }
     catch (_) { return false; }
   }
@@ -105,19 +104,15 @@ function create({ app, store, identityOf }) {
       if (!source.items) source = await store.catalog(undefined, true);
       const checked = { ...captured, ownership: await ownerEvidence(app, entries) };
       const canRead = access.catalogChecker(app, checked, entries);
-      const items = [], allowed = new Set(), origins = [], candidates = new Map();
+      const visible = partitions.filter(app, captured, entries);
+      const items = [], allowed = new Set(), origins = [];
       for (let index = 0; index < source.items.length; index++) {
         const item = source.items[index];
-        const row = { ...item.ownership, historyAliasIds: item.historyAliasIds, archived: item.archived };
-        const classified = canRead.classify(row);
-        if (!item.ownership?.automaticAccountCache && !emptyOrdinarySeed(app, item.ownership) && canRead(row, classified)) {
+        if (!item.ownership?.automaticAccountCache && visible(item) && canRead({ ...item.ownership, historyAliasIds: item.historyAliasIds })) {
           const { ownership, ...publicItem } = item;
           publicItem.originIds = [];
           items.push(publicItem); allowed.add(item.id);
           origins.push({ item: publicItem, ownership });
-        } else if (item.ownership?.requirement && !item.deleted) {
-          const candidate = sharedRequirements.candidate(app, row, captured, item.ownership.requirement, classified);
-          if (candidate) candidates.set(item.id, candidate);
         }
         if (index % 100 === 99) { await new Promise(resolve => setImmediate(resolve)); guard(captured); }
       }
@@ -135,7 +130,7 @@ function create({ app, store, identityOf }) {
       }
       return cached = { workspace: source.workspace + ':' + (captured.readScope || 'signed-out'),
         sourceRevision: source.revision, stamp,
-        revision: Math.max(source.revision, (previous?.revision ?? -1) + 1), items, allowed, candidates };
+        revision: Math.max(source.revision, (previous?.revision ?? -1) + 1), items, allowed };
     })();
     flight = job;
     try { return await job; } finally { if (flight === job) flight = null; }
@@ -151,26 +146,20 @@ function create({ app, store, identityOf }) {
       throw Error('Invalid catalog revision');
     const view = await catalog(captured, options.refresh === true);
     if (options.workspace !== undefined && options.workspace !== view.workspace) throw Error('Local history workspace changed');
-    const shared = options.desktopRequirements === true ? view.candidates : new Map();
-    const catalogItems = shared.size ? [...view.items, ...[...shared.values()].map(entry => ({ id: entry.id,
-      historyAliasIds: [], originIds: [], archived: entry.archived, deleted: false }))] : view.items;
-    const revision = view.revision;
     const chats = []; let after = options.after, more = false;
     do {
       const batch = await store.list({ after, limit: Math.min(200, limit + 1 - chats.length), archived: options.archived === true });
       guard(captured);
-      chats.push(...batch.items.filter(row => shared.has(row.id) || (view.allowed.has(row.id) && readable(row, captured))));
+      chats.push(...batch.items.filter(row => view.allowed.has(row.id) && readable(row, captured)));
       after = batch.next; more = !!after;
     } while (after && chats.length <= limit);
     const overflow = chats.length > limit;
     if (overflow) chats.length = limit;
     const last = chats.at(-1);
     await assertCatalogCurrent(captured, view);
-    return { ok: true, chats: shared.size ? chats.map(row => shared.has(row.id)
-      ? sharedRequirements.presentation(shared.get(row.id), row) : row) : chats,
-      next: (overflow || more) && last ? { at: last.replicaUpdatedAt, id: last.id } : null,
-      localCatalog: { workspace: view.workspace, revision,
-        ...(options.catalogRevision === revision && options.workspace === view.workspace ? {} : { items: catalogItems }) } };
+    return { ok: true, chats, next: (overflow || more) && last ? { at: last.replicaUpdatedAt, id: last.id } : null,
+      localCatalog: { workspace: view.workspace, revision: view.revision,
+        ...(options.catalogRevision === view.revision && options.workspace === view.workspace ? {} : { items: view.items }) } };
   }
   async function list(options = {}, captured = actor()) {
     const result = await page(options, captured);

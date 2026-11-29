@@ -431,7 +431,20 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       if (version === lastDigest) return readers;
       const row = await resolve(id, captured), content = await store.deviceHistory(id);
       if (content?.digest !== version || !row) return [];
-      const guards = artifactGuards(row, content, captured, current);
+      let guards = artifactGuards(row, content, captured, current);
+      if (!guards && content.historyProtection && !content.imported && content.localArtifactHistory &&
+          require('./requirement-history-preview.cjs').eligible(row)) {
+        const guard = () => { current(); currentActor(captured); };
+        const authorize = async () => {
+          guard();
+          const latest = await resolve(id, captured);
+          if (!require('./requirement-history-preview.cjs').eligible(latest) || latest.cwd !== row.cwd ||
+              await store.deviceHistoryVersion(id) !== version) throw Error('成果版本已变化，请重新打开会话');
+          access.assertReadable(app, id, currentActor(captured), latest);
+        };
+        await authorize();
+        guards = { guard, authorize, deliveryLink: require('./delivery-workspace.cjs').historyLinks(row, content.localArtifactHistory) };
+      }
       if (!guards) return [];
       const result = await require('./artifact-versions.cjs').readers(app.getPath('userData'), row.id,
         content.localArtifactHistory.archive, guards.guard, guards.authorize);
@@ -524,16 +537,10 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     }
     return body;
   }
-  function openSharedRequirement(id, actor) {
-    const captured = scoped.actor();
-    access.assertCurrent(app, actor, captured.identity);
-    return require('./shared-requirement-view.cjs').open({ app, id, actor, store, session,
-      cache: previewCache, cacheScope: captured.historyEpoch });
-  }
   async function openRequirementPreview(row) {
     const captured = scoped.actor();
     const open = row => require('./requirement-history-preview.cjs').create({ app, row, captured,
-      currentActor, store, cache: previewCache, attachments: deviceHistory.attachments, materialize: deviceHistory.refresh });
+      currentActor, store, workRoot, cache: previewCache, attachments: deviceHistory.attachments, materialize: deviceHistory.refresh });
     try { return await open(row); }
     catch (error) {
       if (error.code !== 'REQUIREMENT_PREVIEW_CHANGED') throw error;
@@ -856,7 +863,8 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     // Some runtime rows omit task fields once the binding is no longer active.
     // A later snapshot cannot downgrade an already protected conversation.
     const protection = remote ? 'account' : mergeNativeEvidence(previousImport?.id === id ? previousImport : { id }, displayed).historyProtection;
-    const workspace = !remote && !protection && handle.deliveryWorkspace;
+    const localRequirement = !remote && require('./requirement-history-preview.cjs').eligible(displayed);
+    const workspace = !remote && (!protection || localRequirement) && handle.deliveryWorkspace;
     // The runtime assigns the namespace. Native imports and remote rows cannot
     // choose a sibling's directory or replace an existing local allocation.
     delete displayed.deliveryWorkspaceKey;
@@ -1030,7 +1038,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     scoped.guard(captured);
     return scoped.directory(after, limit, captured);
   }
-  return { resolve, read, open, openSharedRequirement, openRequirementPreview, register, projectRows, lifecycle, deleteCloudCaches, remoteLifecycle, accountDisplayLinks, capture, observe, store, directory, preserveLegacyOutbox,
+  return { resolve, read, open, openRequirementPreview, register, projectRows, lifecycle, deleteCloudCaches, remoteLifecycle, accountDisplayLinks, capture, observe, store, directory, preserveLegacyOutbox,
     transferSources: deviceHistory.transferSources, exportPortable: deviceHistory.exportPortable, importPortable: deviceHistory.importPortable,
     deliveryWorkspaceReady(handle) {
       if (!observed.has(handle)) throw Error('本机会话尚未登记');

@@ -676,7 +676,7 @@ function create() {
     uiSnapshot: (options) => snapshot(state, {
       messageLimit: options && options.messageLimit || 80,
       toolLimit: options && options.toolLimit || 160,
-      messageEnd: options?.messageEnd,
+      messageEnd: options?.messageEnd, requirementTools: options?.requirementTools === true, toolBefore: options?.toolBefore,
     }),
     status: () => deriveStatus(state),
     abort: () => { preparation.clear(state); state.aborted = true; },

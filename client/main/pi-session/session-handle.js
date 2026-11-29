@@ -88,7 +88,12 @@ on(fn) { ctx.listeners.add(fn); return () => ctx.listeners.delete(fn); },
 snapshot(options) {
   return ctx._snapshot(undefined, options?.completeHistory === true ? ctx.acc.completeArchiveSnapshot?.() : undefined);
 },
-toolDetail(id) { return require('./tool-detail').find(ctx.acc.state.tools, id); },
+toolDetail(id) {
+  const { find } = require('./tool-detail');
+  const current = find(ctx.acc.state.tools, id);
+  return current || (ctx.taskBinding?.taskIds?.length && ctx.acc.completeArchiveSnapshot
+    ? find(ctx.acc.completeArchiveSnapshot().tools, id) : null);
+},
 uiSnapshot(options) { const opts = options || { messageLimit: 80, toolLimit: 160 }; return typeof ctx.acc.uiSnapshot === 'function' ? ctx._snapshot(opts) : snapshotWindow.limitSnapshot(ctx._snapshot(), opts); },
 appendTaskMessage(role, text, files, taskId, taskOutputKey, sourceModel, sourceAgent, plugins) {
       if (taskOutputKey && ctx.acc.state.messages.some(m => m.taskOutputKey === taskOutputKey)) return;

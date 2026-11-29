@@ -254,6 +254,23 @@ test('a new device imports cloud members without deleting unseen membership or i
     ['native-a', 'cloud-task:remote-task']);
 });
 
+test('retired same-device requirement views stay out of recent, pins and projects even when old rows arrive again', () => {
+  const ids = ['a', 'b', 'c'].map(c => 'rq-view-' + c.repeat(64));
+  const rows = ids.map(id => ({id, title:'Other account requirement'}));
+  const original = JSON.stringify({ version:1, pins:[ids[0]], recent:[ids[1]],
+    projects:[{id:'project-old', name:'Old project', chatIds:[ids[2]]}], archivedProjects:[], rows });
+  const f = fixture({[key('a')]:original}), store = f.open('a');
+  const check = () => {
+    const view = store.view(rows);
+    assert.deepEqual(plain([...view.recent, ...view.pinned, ...view.projects.flatMap(p => p.items)]), []);
+  };
+  check();
+  f.catalog(ids, rows, 1);
+  check();
+  f.catalog([], [], 2);
+  check();
+});
+
 test('retired account snapshots never flash before discovery or return through pins and project caches', () => {
   const retired = [
     { id: 'acct-old-pinned', title: 'Private other PC pin', adapterId: 'account-sync' },

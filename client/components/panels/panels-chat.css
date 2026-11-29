@@ -889,8 +889,6 @@
 .nchat-task-confirmation :is(textarea, .tfd-inline-actions) { max-width:100%; box-sizing:border-box; }
 .nchat-task-confirmation .tfd-inline-actions { display:flex; flex-wrap:wrap; gap:8px; }
 .nchat .nchat-task-confirmation .tfd-inline-approval-title > span { font-size:max(var(--font-min-readable, 14.5px), 12px); }
-.nchat-shared-requirement .nchat-foot,.nchat-shared-requirement .nchat-collab-slot,.nchat-shared-requirement .nchat-draft{display:none}
-.nchat-shared-requirement [data-user-content]{white-space:pre-wrap;overflow-wrap:anywhere}
 .nacceptance-result{width:min(760px,100%);margin:16px 0;border:1px solid var(--line);border-radius:15px;overflow:hidden;background:var(--bg-0);box-shadow:0 7px 22px color-mix(in srgb,var(--ink) 6%,transparent);}
 .nacceptance-result>summary{padding:13px 15px;color:var(--ink-2);font-size:14px;font-weight:600;cursor:pointer;background:color-mix(in srgb,var(--accent) 5%,var(--bg-0));}
 .nacceptance-result[open]>summary{border-bottom:1px solid var(--line)}

@@ -121,12 +121,14 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       const check = readGuard(row, assertCurrent, true);
       const priorBody = await store.deviceHistory(row.id);
       check(priorBody?.historyProtection ? { historyProtection: priorBody.historyProtection } : undefined);
-      if (row.historyProtection || priorBody?.historyProtection) return;
+      const requirement = !priorBody?.imported && require('./requirement-history-preview.cjs').eligible(row);
+      if (requirement) authorize(check.evidence());
+      else if (row.historyProtection || priorBody?.historyProtection) return;
       if (priorBody?.imported || row.deviceTransferId) {
         const manifest = require('./runtime-segments').read(app, row.id);
         if (!currentReceiver(row, priorBody, manifest, identityOf())) return;
         authorize(row);
-      } else if (!allowsArtifacts(row)) return;
+      } else if (!requirement && !allowsArtifacts(row)) return;
       const workspaces = require('./delivery-workspace.cjs');
       let root;
       if (workspace) {
@@ -134,9 +136,11 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         root = workspaces.root(row.cwd, workspace);
       } else {
         // A shared project cannot supply a scratch receipt by using its basename.
-        if (!workRoot || row.deliveryWorkspaceKey || !/^chat-(?:[a-z0-9]+-[a-z0-9]{4,6}|[a-f0-9-]{36})$/.test(ref)) return;
+        const directory = requirement && require('./runtime-segments').read(app, row.id, true)?.cwd === row.cwd
+          ? path.basename(row.cwd) : ref;
+        if (!workRoot || row.deliveryWorkspaceKey || !/^chat-(?:[a-z0-9]+-[a-z0-9]{4,6}|[a-f0-9-]{36})$/.test(directory)) return;
         const base = await fs.realpath(workRoot());
-        const expected = path.join(base, 'temp', ref);
+        const expected = path.join(base, 'temp', directory);
         if (await fs.realpath(row.cwd).catch(() => '') !== expected) return;
         require('../plugin-resources').assertNoLinks(base, expected);
         root = expected;
@@ -154,7 +158,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         snapshot: native.publicSnapshot(snapshot), coverage: { complete: false, sources: [] },
       };
       check();
-      const saved = await store.saveDeviceHistory(row.id, { ...body, localArtifactHistory: history }, {
+      const saved = await store.saveDeviceHistory(row.id, { ...body, ...(requirement ? { historyProtection: 'account' } : {}), localArtifactHistory: history }, {
         expectedRevision: row.replicaRevision, expectedTransferId: row.deviceTransferId || '', expectedHistoryDigest: oldDigest ?? null,
       });
       await archive.retire(profile, row.id, prior?.archive, history.archive, saved.ok).catch(() => {});
@@ -298,6 +302,10 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       }
       check(previous?.historyProtection ? { historyProtection: previous.historyProtection } : undefined);
       if (check.evidence().historyProtection === 'account') data.historyProtection = 'account';
+      // A native transcript refresh must preserve files captured at the owner’s
+      // authenticated terminal boundary, including after the desktop restarts.
+      if (data.historyProtection && !data.imported && require('./requirement-history-preview.cjs').eligible(row) &&
+          previous?.localArtifactHistory) data.localArtifactHistory = previous.localArtifactHistory;
       const identity = data.imported && journal ? identityOf() : null;
       const receivingTurn = currentReceiver(row, data, manifest, identity);
       if (!data.historyProtection && (receivingTurn || !data.imported && allowsArtifacts(check.evidence()))) {

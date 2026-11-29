@@ -39,48 +39,33 @@ function fixture(t) {
     identity: () => current, setIdentity: value => { current = value; }, deny: () => { denied = true; },
     async restart() { await history.close(); open(); } };
 }
-test('a linked requirement has a clean ordinary segment under the same sidebar ID for another account', async t => {
+test('binding an ordinary chat hides its entire requirement from other accounts, preserving earlier independently continued chat branches', async t => {
   const f = fixture(t), partitions = require('../main/conversation/requirement-partitions.cjs');
   const access = require('../main/conversation/history-access');
   f.write(2);
   await f.history.projectRows([f.row]);
-  let messages = [{role: 'user', text: 'ordinary question'}, {role: 'assistant', text: 'ordinary answer'}];
-  const handle = {sessionId: f.row.id, historyRow: () => f.row, snapshot: () => ({messages, tools: []})};
-  const setup = {app: f.app, handle, identity: f.identity(), store: f.store, workRoot: () => f.root, assertCurrent() {}};
-  await partitions.ensure(setup);
+  const owner = f.identity(), handle = { sessionId: f.row.id, historyRow: () => f.row };
+  await partitions.ensure({ app:f.app, identity:owner, handle, assertCurrent() {} });
   const part = partitions.read(f.app, f.row.id);
-  messages.push({role: 'user', text: 'private requirement'}, {role: 'assistant', text: 'private answer'});
+  assert.equal(f.store.get(part.ordinaryId), null);
   f.row.taskId = 'restricted';
   await f.history.projectRows([f.row]);
-  await partitions.ensure(setup);
-  const ownerView = await f.history.open(f.row.id);
-  assert.deepEqual(ownerView.snapshot().historyOutputTaskIds, ['restricted']);
+  await f.history.register([{ ...f.row, id:part.ordinaryId, taskId:'', title:'Old ordinary copy', path:undefined }]);
+  const pageIds = async () => (await f.history.page({})).chats.map(row => row.id);
+  assert.deepEqual(await pageIds(), [f.row.id]);
   f.setIdentity(identity('two'));
-  const actor = access.actor(f.app, f.identity());
-  assert.equal(partitions.physicalId(f.app, f.row.id, actor), part.ordinaryId);
-  assert.throws(() => ownerView.snapshot(), /账号|会话|服务/);
-  await ownerView.close();
-  const ordinaryView = await f.history.open(part.ordinaryId);
-  assert.equal(ordinaryView.snapshot().historyOutputTaskIds, undefined);
-  await ordinaryView.close();
-  const page = await f.history.read(part.ordinaryId, {limit: 10});
-  assert.deepEqual(page.items.map(row => row.text), ['ordinary question', 'ordinary answer']);
-  const recovery = await f.history.prepareContinuation(part.ordinaryId, {refresh: true});
-  assert.deepEqual(recovery.prefix.messages.map(row => row.text), page.items.map(row => row.text));
-  assert.notEqual(recovery.row.cwd, f.row.cwd);
-  assert.deepEqual(recovery.prefix.tools, []);
-  assert.equal(partitions.visibleRows(f.app, [recovery.row], actor)[0].id, f.row.id);
-  const [listed] = partitions.visibleRows(f.app, [{ ...recovery.row, sessionId: part.ordinaryId, sourceSessionId: part.ordinaryId }], actor);
-  assert.equal(listed.sessionId, listed.id);
-  assert.equal(listed.sourceSessionId, listed.id);
-  assert.equal(partitions.physicalId(f.app, listed.id, actor), recovery.row.id);
-  const originalOwner = access.actor(f.app, setup.identity);
-  assert.equal(partitions.visibleRows(f.app, [recovery.row], originalOwner).length, 0);
-  partitions.markOrdinaryActive(f.app, part.ordinaryId);
-  assert.equal(partitions.physicalId(f.app, f.row.id, originalOwner), part.ordinaryId);
-  assert.equal(partitions.physicalId(f.app, f.row.id, originalOwner, true), f.row.id);
-  assert.equal(partitions.physicalId(f.app, f.row.id, actor, true), part.ordinaryId);
-  assert.deepEqual(partitions.visibleRows(f.app, [f.row, recovery.row], originalOwner).map(row => row.id), [f.row.id]);
+  assert.deepEqual(await pageIds(), []);
+  const other = access.actor(f.app, f.identity());
+  assert.throws(() => partitions.assertVisible(f.app, part.logicalId, other));
+  assert.throws(() => partitions.assertVisible(f.app, part.ordinaryId, other));
+  // Older releases marked the ordinary branch active only after accepting a new message.
+  const key = require('node:crypto').createHash('sha256').update(f.row.id).digest('hex');
+  fs.writeFileSync(path.join(f.root, 'requirement-chat-partitions', key + '.json'), JSON.stringify({ ...part, ordinaryActive:true }));
+  assert.deepEqual(await pageIds(), [part.ordinaryId]);
+  partitions.assertVisible(f.app, part.ordinaryId, other);
+  assert.throws(() => partitions.assertVisible(f.app, part.logicalId, other));
+  f.setIdentity(owner);
+  assert.deepEqual(new Set(await pageIds()), new Set([part.ordinaryId, part.logicalId]));
 });
 
 test('pure requirements never create empty sidebar conversations and old empty seeds do not occupy local history pages', async t => {

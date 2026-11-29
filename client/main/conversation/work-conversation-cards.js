@@ -441,30 +441,30 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
       const lookupIndex = key => sharedHistory?.store ? sharedHistory.store.get(key) : session.indexedHistoryRow?.(key);
       const emptyCards = sessionId => ({ ok: true, sessionId, cards: [], workOnly: false, draftSelection: null, draftSelectionRevision: 0 });
       const access = require('./history-access');
-      if (require('./shared-requirement-view.cjs').isViewId(id)) return emptyCards(id);
+      if (id.startsWith('rq-view-')) throw Error('请切回原账号打开需求会话');
       const { isLocalIdentity } = require('./shared-history.cjs');
       const partitions = require('./requirement-partitions.cjs');
-      const physical = deviceActor ? partitions.physicalId(app, id, deviceActor) : id;
+      if (deviceActor) partitions.assertVisible(app, id, deviceActor);
       // Capture authorization before yielding on the index. For a trusted
       // desktop read the currently signed-in local profile is sufficient.
       let captured = deviceActor ? null : await auth();
-      const cached = await lookupIndex(physical);
+      const cached = await lookupIndex(id);
       if (deviceActor) access.assertLocalCurrent(app, deviceActor);
       else await guard(captured);
-      const indexed = isLocalIdentity(cached, physical) ? cached : null;
+      const indexed = isLocalIdentity(cached, id) ? cached : null;
       if (indexed?.deleted) throw Error('这条会话已经不存在，工作表单未保存');
-      if (physical !== id || (deviceActor && !deviceActor.readScope)) {
+      if (deviceActor && !deviceActor.readScope) {
         if (!indexed || !access.usesDeviceChatContext(app, { chatId: indexed.id }, indexed))
           throw Error('请先登录后查看工作表单');
         access.assertDeviceReadable(app, indexed.id, deviceActor, indexed);
-        return emptyCards(physical !== id ? id : indexed.id);
+        return emptyCards(indexed.id);
       }
       if (deviceActor?.authenticated && deviceActor.identity?.session && indexed?.localReplica &&
           scopeMatches(indexed.workOwner, deviceActor.identity, deviceActor.candidates)) {
         const started = require('./requirement-history-preview.cjs').eligible(indexed) &&
           (!indexed.workOnly || indexed.nativeSessionStarted);
         const draft = !started && indexed.workOnly && !indexed.nativeSessionStarted && !(indexed.count > 0) &&
-          require('./shared-requirement-view.cjs').descriptor(indexed) && protection(app, indexed.id)?.hasRequirement;
+          require('./requirement-history-preview.cjs').localRow(indexed) && protection(app, indexed.id)?.hasRequirement;
         if (started || draft) {
           // The SQLite index and owner-stamped form can restore the editor and
           // timeline locally. A stale workOnly flag must not hide an executed chat.

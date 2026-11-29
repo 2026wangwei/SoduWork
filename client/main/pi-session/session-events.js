@@ -149,7 +149,7 @@ function _snapshot(options, archiveSnapshot) {
     const controlledView = !active?.options.pluginDebug &&
       require('./controlled-execution-snapshot.cjs').project(controlled, active?.id);
     const transcript = ctx.liveAccess.view(archiveSnapshot || (options && typeof ctx.acc.uiSnapshot === 'function'
-      ? ctx.acc.uiSnapshot(options) : ctx.acc.snapshot()));
+      ? ctx.acc.uiSnapshot({ ...options, requirementTools: require('./requirement-tool-page.cjs').bound(binding) }) : ctx.acc.snapshot()));
     const queue = ctx.turnQueue.state();
     // A failed preflight has no SDK message to update the transcript status.
     // Project its queue receipt on every snapshot, including refresh/reopen,

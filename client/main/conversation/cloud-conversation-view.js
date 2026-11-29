@@ -129,10 +129,10 @@ async function create({ app, ref, record, saved, recordOf = () => record,
     },
     uiSnapshot(options) {
       const snapshot = handle.snapshot();
-      if (windowed.requestedEnd(options) !== null) return windowed.limitSnapshot(snapshot, options);
+      if (windowed.requestedEnd(options) !== null) return windowed.limitSnapshot(snapshot, options, { requirementTools: false });
       const { messageLimit, toolLimit } = windowed.limits(options);
       const key = messageLimit + ':' + toolLimit;
-      if (!cachedUi || cachedUi.key !== key) cachedUi = { key, value: windowed.limitSnapshot(snapshot, options) };
+      if (!cachedUi || cachedUi.key !== key) cachedUi = { key, value: windowed.limitSnapshot(snapshot, options, { requirementTools: false }) };
       return cachedUi.value;
     },
     toolDetail(id) { return require('../pi-session/tool-detail').find(acc.state.tools, id) ||

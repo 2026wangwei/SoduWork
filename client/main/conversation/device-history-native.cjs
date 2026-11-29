@@ -12,6 +12,7 @@ const stamp = stat => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs
 const verifiedPiStamps = new WeakMap();
 const { unresolvedTools } = require('./tool-terminal-receipts.cjs');
 const runnerHistory = require('../agent-runtime/runner-dispatch-absence.cjs');
+const runnerMessages = require('../agent-runtime/runner-messages');
 function distinguishPiCalls(entries) {
   const used = new Set(), declarations = new Set(), current = new Map(), original = new Map();
   let reused = false;
@@ -214,10 +215,14 @@ function matchesLegacyRunner(id, adapterId, snapshot, messages, tools, candidate
   }
   return true;
 }
-async function runner(runtime, id, adapterId, guard, previousToolReceipts, previousSource, previousSnapshot) {
+async function runner(runtime, id, adapterId, guard, previousToolReceipts, previousSource, previousSnapshot, requirement) {
   const messages = [], tools = [], streams = new Map(), pendingCalls = new Map();
   const planRows = [], messageCounts = [];
   const candidates = new Map(), localToolReceipts = [];
+  const sequences = requirement && new Map(), toolPresentation = requirement && new Map();
+  const timing = require('./message-time').epoch;
+  const usageState = requirement && { messages: [], adapterId };
+  const usage = usageState && runnerMessages.create(usageState);
   const qwen = adapterId === 'qwen';
   const journal = (adapterId === 'codex-harness' || qwen) ? crypto.createHash('sha256') : null;
   const evidence = crypto.createHash('sha256');
@@ -291,6 +296,7 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
         }
         candidates.set(callId, candidate);
       }
+      const previousCount = messages.length;
       if (item.kind === 'user') {
         pendingCalls.clear();
         messages.push({ id: id + ':' + item.seq, role: 'user', text,
@@ -298,7 +304,7 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
       } else if (archivedPlan || item.kind === 'step' && item.tool === 'Plan') {
         if (text) messages.push({ id: id + ':' + item.seq, role: 'assistant', blocks: [{ kind: 'text', text }], done: true });
       } else if (['say', 'text', 'thinking'].includes(item.kind)) {
-        const key = [item.round || item._round || 1, item.seg || 1, item.kind, item.streamId || item.seq].join(':');
+        const key = runnerMessages.streamKey(item);
         let message = streams.get(key);
         if (!message) { message = { id: id + ':' + key, role: 'assistant', blocks: [{ kind: item.kind === 'thinking' ? 'thinking' : 'text', text: '' }] };
           messages.push(message); streams.set(key, message); }
@@ -311,6 +317,8 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
           state: 'running', result: '', after: Math.max(0, messages.length - 1) };
         messageCounts.push(messages.length);
         tools.push(tool);
+        if (requirement) toolPresentation.set(tool.id, { toolKind: String(item.toolKind || '').slice(0, 40),
+          startedAt: timing(item.at), lastProgressAt: timing(item.at) });
         if (callKey) pendingCalls.set(callKey, tool);
       } else if (item.kind === 'out') {
         // Diagnostics have no call identity. Native IDs can restart in the next process or turn.
@@ -319,11 +327,26 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
         if (!tool) {
           tool = { id: id + ':' + item.seq, callId, name: item.tool || 'output', args: {}, after: Math.max(0, messages.length - 1) };
           messageCounts.push(messages.length); tools.push(tool);
+          if (requirement) toolPresentation.set(tool.id, { nativeStandaloneOutput: true });
+        }
+        if (requirement) {
+          const at = timing(item.at);
+          toolPresentation.set(tool.id, { startedAt: at, ...toolPresentation.get(tool.id), endedAt: at, lastProgressAt: at });
         }
         Object.assign(tool, { result: text, state: item.state === 'cancelled' ? 'cancelled' : item.isError ? 'error' : 'done', isError: !!item.isError });
         if (item.state === 'cancelled' && !item.isError && ['access-change', 'output-limit'].includes(item.cancelReason))
           tool.cancelReason = item.cancelReason;
       }
+      if (requirement && previousCount < messages.length) {
+        const message = messages.at(-1);
+        // Keep supplemental fields off the cursor-only legacy evidence used above.
+        const facts = { nativeSequence: item.seq, role: message.role, blocks: [] };
+        if (item.kind === 'step' && item.tool === 'Plan') facts.nativeStatusOnly = true;
+        if (message.role === 'user')
+          facts.plugins = require('./plugin-badges').publicBadges(item.plugins);
+        sequences.set(message.id, facts);
+        usageState.messages.push(facts);
+      } else if (requirement && item.kind === 'usage') usage.apply(item, '');
     }
     if (target !== null && after === target) break;
     if (target === null && after === latest && events.length === 0) break;
@@ -364,6 +387,22 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
   // before reclassifying verified plan notifications.
   const projected = await require('./legacy-acp-plans.cjs').project(runtime, id, adapterId, after, guard,
     planRows, messages, tools, messageCounts);
+  if (requirement) {
+    for (const message of projected.messages) {
+      const facts = sequences.get(message.id);
+      if (facts) {
+        message.nativeSequence = facts.nativeSequence;
+        if (facts.nativeStatusOnly) message.nativeStatusOnly = true;
+        if (facts.plugins) { message.plugins = facts.plugins; message.sentAt = timing(message.sentAt); }
+        if (message.role === 'assistant' && !facts.nativeStatusOnly && streams.has(message.id.slice(id.length + 1))) {
+          message.completedAt = timing(message.completedAt);
+          for (const block of message.blocks) block.done = message.done;
+        }
+        if (facts.usage) message.usage = facts.usage;
+      } else if (message.legacyAcpPlan) message.nativeSequence = Number(message.id.slice(id.length + 1));
+    }
+    for (const tool of projected.tools) Object.assign(tool, toolPresentation.get(tool.id));
+  }
   return { snapshot: require('./native-agent-source.cjs').snapshot(projected, adapterId),
     source: { id, adapterId, revision: String(after), journalDigest: evidence.digest('hex') },
     localToolReceipts, localWorkspace };
@@ -426,6 +465,7 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
   const snapshot = { messages: [], tools: [] }, sources = [], localToolReceipts = [];
   let localWorkspace, localJournal;
   const previous = new Set(previousToolReceipts);
+  const requirement = require('./requirement-history-preview.cjs').eligible(row);
   function verifyManifest() {
     if (record && require('./runtime-segments').read(app, row.id) !== record)
       throw failure('NATIVE_HISTORY_CHANGED', '会话的执行段已变化，请重新读取');
@@ -460,7 +500,7 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
     let saved;
     try {
       saved = part.adapterId === 'pi' ? await pi(app, session, part.sessionId, guard, source, row)
-        : await runner(runtime, part.sessionId, part.adapterId, guard, previous, source, previousSnapshot);
+        : await runner(runtime, part.sessionId, part.adapterId, guard, previous, source, previousSnapshot, requirement);
     } catch (error) {
       if (error.code === 'RUNNER_HISTORY_BUSY') return unavailable(index, part, error);
       if (error.historyAccessFailure || !['NATIVE_HISTORY_MISSING', 'NATIVE_HISTORY_UNAVAILABLE'].includes(error.code)) throw error;
@@ -493,6 +533,10 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
     const offset = snapshot.messages.length;
     snapshot.messages.push(...saved.snapshot.messages);
     snapshot.tools.push(...saved.snapshot.tools.map(tool => ({ ...tool, id: part.sessionId + ':' + tool.id, after: Number(tool.after || 0) + offset })));
+    if (requirement) {
+      saved.source.messageCount = saved.snapshot.messages.length;
+      if (part.adapterId !== 'pi') saved.source.requirementPresentation = 1;
+    }
     sources.push(saved.source);
     if (saved.source.id === row.id) {
       localWorkspace = saved.localWorkspace;
@@ -607,5 +651,5 @@ async function probe({ app, session, row, guard, expectedPiSources }) {
   }
   return true;
 }
-module.exports = { read, probe, matchesPiWindow, currentPreviewSource,
+module.exports = { read, probe, canonicalJson, matchesPiWindow, currentPreviewSource,
   verifiedPreviewStamp: source => verifiedPiStamps.get(source), originalPiJournal, retiredPiOrigin, publicSnapshot, unresolvedTools, retiredTailAbsent, MAX_BYTES };

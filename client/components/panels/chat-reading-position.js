@@ -90,6 +90,8 @@
     const cache = createPageCache();
     let archive, tail, boundary, gap, gapStart, observeGap, binding, pageGeneration = 0;
     const publicationOwners = new Map();
+    const pageMedia = new WeakMap();
+    const pageBindings = new WeakMap();
     let outputIndex, published = new Map();
     function refreshPublished() {
       if (outputIndex === ctx._outs) return;
@@ -105,6 +107,7 @@
           published.get(file.publishedTurnId).push(file);
         }
       }
+      for (const page of archive?.children || []) pageMedia.get(page)?.();
       // Revisit only mounted owners of changed/removed receipts. The page
       // index contains DOM references and never performs another Hub lookup.
       for (const turn of new Set([...previous.keys(), ...published.keys()])) {
@@ -151,91 +154,135 @@
     }
     function rememberExpandedPage(snap) { cache.save(key(), revision(), snap); }
     const tr = value => global.SoduWorkI18n?.translateText?.(value) || value;
-    function pageMessages(snap, start, end, nextIsUser = false) {
-      if (snap.execution?.sharedRequirementHistory) {
-        return global.ChatDomPatch.htmlFragment(global.ChatMessageRenderer.sharedPageHtml(snap, start, end, false, ctx.esc, nextIsUser && end === snap.history?.messageEnd));
-      }
+    function pageMessages(snap, start, end, nextIsUser = false, expandedTools = new Set()) {
       refreshPublished();
       const history = snap.history;
       const fragment = document.createDocumentFragment();
-      const summaries = global.ChatTurnSummary;
+      const pageContext = Object.create(ctx, {
+        _snap: { value: snap }, _mount: { value: () => pageHost }, _openTool: { value: expandedTools },
+      });
+      let pageHost;
+      const summaries = global.ChatTurnSummary.create(pageContext);
+      const agents = global.AgentBrand?.transcript({ turnScoped: true });
       const tools = global.ChatTools?.displayTools?.(snap) || snap.tools || [];
       const last = history.messageIndices.at(-1);
       const endsTurn = history.nextIsUser || (nextIsUser && end === history.messageEnd) || snap.turnMetrics?.some(turn => turn.toMessage === last);
       const finals = ctx._finalReplyIndexes(snap.messages, tools, endsTurn);
-      const turns = new Map(summaries.project(snap, finals).filter(turn => !turn.outcome ||
-        snap.turnMetrics.some(metric => metric.outcome === turn.outcome && metric.toMessage === history.messageIndices[turn.to]))
-        .map(turn => [turn.outcome ? turn.to : turn.finalIndex, turn]));
-      const byMessage = new Map();
-      for (const tool of tools) {
+      const turns = summaries.prepare(snap, finals), shownTurns = new Set();
+      const byMessage = new Map(), seenTools = [];
+      const inRange = tools.filter(tool => history.messageIndices[tool.after] >= start && history.messageIndices[tool.after] < end);
+      for (const tool of global.ChatTools.groupConsecutiveCommands(inRange, snap.messages)) {
         if (!byMessage.has(tool.after)) byMessage.set(tool.after, []);
         byMessage.get(tool.after).push(tool);
       }
+      const bodies = [], owners = new Map(), renderedMessages = new WeakMap();
+      const reviewCards = ctx._historyReviewCards(snap);
+      const workCards = ctx._workCards?.timeline?.(snap.messages, 0, snap) || [];
       let submission = history.leadingUserSubmissionId || '';
       for (const [index, message] of snap.messages.entries()) {
         if (message.role === 'user') submission = message.submissionId || '';
         const absolute = history.messageIndices[index];
         if (absolute < start || absolute >= end) continue;
         const row = document.createElement('div');
-        row.className = message.role === 'user' ? 'nmsg user' : 'nmsg ai';
         row.dataset.historyIndex = absolute;
         fragment.append(row);
-        const add = (tag, content) => {
-          const node = document.createElement(tag);
-          node.textContent = content; row.append(node); return node;
-        };
-        const blocks = message.blocks || [];
-        const user = message.role === 'user';
-        if (user && message.text) {
-          const bubble = add('div', message.text); bubble.className = 'nbubble'; bubble.dataset.userContent = '';
+        const turn = turns.get(index), user = message.role === 'user';
+        const anchor = 'message:' + index, prefix = [];
+        if (turn && !shownTurns.has(turn.key)) {
+          shownTurns.add(turn.key);
+          prefix.push(summaries.html(turn, ''));
         }
-        if (!user) for (const [index, block] of blocks.entries()) {
-          if (!block.text) continue;
-          if (block.kind === 'thinking') {
-            const thought = document.createElement('details'), title = document.createElement('summary');
-            title.textContent = tr('思考过程'); thought.append(title, document.createTextNode(block.text)); row.append(thought);
-          } else if (block.kind === 'text') {
-            const prose = document.createElement('div'); prose.className = 'ntext'; prose.dataset.block = index;
-            prose.dataset.userContent = ''; prose.append(global.ChatDomPatch.htmlFragment(ctx.rich(block.text))); row.append(prose);
-          }
-        }
-        if (message.attachments?.length) {
-          const files = global.ConversationAttachments?.messageHtml(message.attachments);
-          if (files) row.append(global.ChatDomPatch.htmlFragment(files));
-          else for (const item of message.attachments) if (item.name) add('small', item.name);
-        }
-        for (const tool of byMessage.get(index) || []) {
-          const presentation = global.ChatTools?.render?.(tool);
-          const label = [tr(presentation?.title || tool.name), presentation?.sub].filter(Boolean).join(' · ');
-          if (!presentation || presentation.summaryOnly) { add('small', label); continue; }
-          const receipt = document.createElement('details'), title = document.createElement('summary');
-          title.textContent = label; receipt.append(title); row.append(receipt);
-          receipt.ontoggle = () => {
-            if (!receipt.open || receipt.childElementCount > 1) return;
-            const result = document.createElement('div');
-            result.append(global.ChatDomPatch.htmlFragment(presentation.body));
-            receipt.append(result);
-          };
-        }
-        const turn = turns.get(index);
-        if (user || (finals.has(index) && !turn?.outcome)) {
-          const after = turn?.lastToolBlock ?? -1;
-          const reply = user ? message.text : blocks.slice(after + 1)
-            .filter(block => block.kind === 'text').map(block => block.text).join('\n\n');
-          const footer = ctx._messageFooter(message, reply, after, absolute);
-          if (footer) row.append(global.ChatDomPatch.htmlFragment(footer));
-        }
-        if (turn?.outcome === 'stopped') add('small', summaries.stoppedText(turn.elapsedMs));
-        else if (turn?.outcome === 'interrupted') add('small', tr('本轮已中断'));
-        else if (turn) add('small', tr('用时') + ' ' + summaries.formatDuration(turn.elapsedMs));
+        if (user) agents?.breakRun?.();
+        agents?.before(prefix, user ? null : message.sourceAgent, anchor, !user);
+        const source = ctx._historyMessageHtml(snap, index, finals.has(index) && !turn?.outcome, turn?.lastToolBlock ?? -1);
+        bodies.push(source);
+        owners.set(index, row);
+        row.append(global.ChatDomPatch.htmlFragment(prefix.join('')));
+        const suffix = [];
+        (agents ? agents.appendTools.bind(null, global.ChatTools.appendTimeline) : global.ChatTools.appendTimeline)(
+          suffix, byMessage.get(index) || [], seenTools, anchor, false, ctx._toolHtml, ctx._openToolGroup);
+        if (suffix.length) row.append(global.ChatDomPatch.htmlFragment(suffix.join('')));
         const next = snap.messages[index + 1];
         if (submission && !user && (next ? next.role === 'user' : endsTurn)) {
           row.dataset.historyPublishedTurn = submission;
-          publicationOwners.set(submission, row);
-          const files = published.get(submission);
-          if (files) global.LibraryTransfer?.renderPublishedReply(row, files, ctx._ref, submission);
+        }
+        for (const card of reviewCards) {
+          if (card.index === index + 1) row.append(global.ChatDomPatch.htmlFragment(card.html));
+          else if (!index && !absolute && !card.index) row.prepend(global.ChatDomPatch.htmlFragment(card.html));
         }
       }
+      // Decorate a whole page at once so a gallery and a published file keep
+      // their original turn even when the page starts midway through it.
+      const raw = bodies.join('');
+      const display = { ...snap, localReplica: true, status: 'idle' };
+      const paint = () => {
+        const html = global.ChatOutputLinks?.decorate(raw, ctx._outs || [], ctx._ref, display) ?? raw;
+        const nodes = Array.from(global.ChatDomPatch.htmlFragment(html).children);
+        let n = 0;
+        for (const row of owners.values()) {
+          const message = nodes[n++];
+          if (!message || !row.parentNode) continue;
+          const old = renderedMessages.get(row);
+          if (old) global.ChatDomPatch.patchContent(old, message);
+          else {
+            renderedMessages.set(row, message);
+            const following = message.classList.contains('user') ? row.firstElementChild : Array.from(row.children).find(node =>
+              /^(?:tools|process):/.test(node.dataset.chatNode || '') || node.classList.contains('nchat-task-confirmation'));
+            row.insertBefore(message, following || null);
+          }
+          if (row.dataset.historyPublishedTurn) {
+            const target = old || message, turn = row.dataset.historyPublishedTurn;
+            publicationOwners.set(turn, target);
+            global.LibraryTransfer?.renderPublishedReply(target, published.get(turn) || [], ctx._ref, turn);
+          }
+        }
+        if (pageHost) summaries.apply(pageHost);
+      };
+      paint();
+      for (const { id, index } of workCards) {
+        const row = owners.get(index);
+        if (!row) continue;
+        const slot = document.createElement('section');
+        slot.dataset.workCardSlot = id;
+        row.insertBefore(slot, row.querySelector(':scope > .nmsg'));
+      }
+      // Late evidence can also belong to old requirement replies with no inline declaration.
+      if (ctx._snap?.execution?.requirementPreview || /data-local-media-declaration|<pre>|data-output-image-ref|!\[/.test(raw)) pageMedia.set(fragment, paint);
+      if (history.toolPageBefore && fragment.firstElementChild && global.ChatToolDetails)
+        fragment.firstElementChild.prepend(global.ChatDomPatch.htmlFragment(global.ChatToolDetails.earlierButton(snap)));
+      pageBindings.set(fragment, page => {
+        pageHost = page;
+        summaries.apply(page);
+        page.addEventListener('click', event => {
+          const olderTools = event.target.closest('[data-earlier-tools]');
+          if (olderTools) {
+            const generation = pageGeneration;
+            void global.ChatToolDetails.loadEarlier(pageContext, snap, olderTools,
+              () => page.isConnected && generation === pageGeneration, updated => {
+                rememberExpandedPage(updated);
+                const startAt = Number(page.firstElementChild.dataset.historyIndex);
+                const endAt = Number(page.lastElementChild.dataset.historyIndex) + 1;
+                const scroll = scrollOf(), position = capture();
+                insertPage(pageMessages(updated, startAt, endAt, nextIsUser, expandedTools), false, page);
+                if (scroll && !position?.follow && position?.anchor) {
+                  const anchor = archive?.querySelector('[data-history-index="' + position.anchor.index + '"]');
+                  if (anchor) scroll.scrollTop += anchor.getBoundingClientRect().top - scroll.getBoundingClientRect().top - position.anchor.offset;
+                }
+              });
+            return;
+          }
+          if (global.ChatTools.toggleGroup(event.target, ctx._openToolGroup)) return;
+          const thought = event.target.closest('[data-think]');
+          if (thought) {
+            thought.setAttribute('aria-expanded', String(thought.closest('.nthink').classList.toggle('open')));
+            return;
+          }
+          const button = event.target.closest('[data-tool],[data-tool-detail-retry]');
+          if (!button) return;
+          const retry = button.dataset.toolDetailRetry;
+          if (global.ChatToolDetails?.activate(pageContext, retry || button.dataset.tool, retry != null)) event.stopPropagation();
+        });
+      });
       return fragment;
     }
     function earliestLiveIndex() {
@@ -278,12 +325,24 @@
       }
       boundary = first; tail = snap;
     }
-    function insertPage(fragment, prepend) {
+    function insertPage(fragment, prepend, replaced) {
       if (!fragment.childElementCount) return;
       const page = document.createElement('div');
       page.className = 'nchat-history-page'; page.append(fragment);
-      if (prepend) archive.prepend(page);
+      const media = pageMedia.get(fragment);
+      const hydrate = () => {
+        const options = { ref: ctx._ref, api: ctx._api() };
+        global.ChatOutputLinks?.hydrateImages(page, ctx._outs || [], options);
+        global.ChatOutputLinks?.hydrateVideos(page, ctx._outs || [], options);
+        global.ChatDeliveries?.hydrate(page, { ...options, snapshot: ctx._snap });
+      };
+      if (media) pageMedia.set(page, () => { media(); hydrate(); });
+      if (replaced) replaced.replaceWith(page);
+      else if (prepend) archive.prepend(page);
       else archive.insertBefore(page, gap || null);
+      pageBindings.get(fragment)?.(page);
+      ctx._workCards?.paintPage?.(page);
+      hydrate();
       global.ChatMedia?.hydrate(page);
       global.ConversationAttachments?.hydrateMessageImages?.(page, { ref: ctx._ref, api: ctx._api() });
       // Measure the new block once. Chromium can now skip layout for distant
