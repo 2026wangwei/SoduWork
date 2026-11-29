@@ -82,6 +82,17 @@ test('a sustained local observation failure still offers verification without an
   assert.equal(f.dispatches, 1);
 });
 
+test('an actual local process exit is visible immediately and keeps the admitted requirement fenced', async t => {
+  const f = await fixture(t);
+  f.setRead(async () => { throw Object.assign(Error('Runner exited'), { code: 'RUNNER_PROCESS_EXITED' }); });
+  const result = await f.handle.submit('执行本机需求', [], { taskId: 'req-local' }).completion;
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /本机执行进程已停止/);
+  assert.equal(f.handle.snapshot().execution.recoveryRequired, true);
+  assert.equal(f.calls.filter(call => call.op === 'job.session').length, 1);
+  assert.equal(f.dispatches, 1);
+});
+
 test('closed Runner handles ignore late task callbacks and retain durable history on reopen', async t => {
   const f = await fixture(t, { persist: true });
   f.handle.appendTaskMessage('assistant', 'Durable receipt', [], 'task', 'receipt-1');

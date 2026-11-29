@@ -332,7 +332,7 @@ function _readConfig(app) {
 }
 
 function _rejectRpc(message = 'Runner stopped') {
-  const error = message instanceof Error ? message : new Error(String(message || 'Runner stopped'));
+  const error = message instanceof Error ? message : Object.assign(new Error(String(message)), { code: 'RUNNER_PROCESS_EXITED' });
   for (const pending of _rpcPending.values()) {
     clearTimeout(pending.timer);
     pending.reject(error);

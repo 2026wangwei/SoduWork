@@ -806,14 +806,19 @@ async function createRunnerHandle(request, defaults, initialSession) {
     if (!preserveQueue && !state.queueImmediate?.blocked()) turnQueue.clear(result);
   }
 
-  function reconnect(reason) {
+  function reconnect(error) {
     const now = Date.now();
     state.recoveryRequired = true;
     state.terminalConfirmed = false;
     state.reconnectSince = state.reconnectSince || now;
     state.reconnectAttempts += 1;
-    if (submissionFailed || now - state.reconnectSince >= RECONNECT_GRACE_MS) {
-      if (state.status !== 'unreachable') fail('暂时无法确认本机执行状态。' + _text(reason, 900), true);
+    const processStopped = error?.code === 'RUNNER_NOT_RUNNING' || error?.code === 'RUNNER_PROCESS_EXITED';
+    if (processStopped || submissionFailed || now - state.reconnectSince >= RECONNECT_GRACE_MS) {
+      if (state.status !== 'unreachable') {
+        const reason = processStopped ? '本机执行进程已停止，请核实本轮状态'
+          : '暂时无法确认本机执行状态。' + _text(error?.message || error, 900);
+        fail(reason, true);
+      }
       scheduleRecovery();
       return;
     }
@@ -1416,7 +1421,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     } catch (error) {
       if (!unavailable() && !stalePoll()) {
         if (stopOnly) scheduleRecovery();
-        else reconnect(error && error.message || error);
+        else reconnect(error);
       }
     } finally {
       state.polling = false;
