@@ -825,9 +825,10 @@
     _closeRequirementPicker();
     const p = _panel();
     p.classList.add('show');
-    /* Starter recommendations refetch on every open (30s throttle): freshly published admin apps and startup-time not-ready fetches self-heal. */
-    try { refreshComposeRecommendations(p); } catch (_) { /* recommendations are an enhancement; failure must not affect the panel */ }
     const q = payload || {};
+    if (!q.chatId) {
+      try { refreshComposeRecommendations(p); } catch (_) { /* Starter recommendations are optional. */ }
+    }
     // Settings only hides the composer. Reveal the same draft or running task
     // without opening another session or replaying the original task action.
     if (q.resumeComposer === true) {
@@ -916,7 +917,7 @@
         });
       }
     }
-    if (global.NativeChat && typeof NativeChat.refreshHistory === 'function') NativeChat.refreshHistory();
+    if (!q.chatId && global.NativeChat && typeof NativeChat.refreshHistory === 'function') NativeChat.refreshHistory();
     if (q.fileOpen?.file && global.NativeChat) {
       global.ComposeDirectoryPreferences?.stop();
       p.dataset.stage = 'chat'; setTab();
@@ -935,6 +936,10 @@
       setTab();
       return Promise.resolve(_enterChat('', String(q.chatId), {
         ...(q.restoreReadingPosition === false || q.focusApproval || q.taskId ? { restoreReadingPosition: false } : {}),
+        // A sidebar project or task badge describes the row. The archive supplies
+        // the actual bindings when it opens; business entries carry an explicit task.
+        passiveHistory: !q.taskId && !q.taskRef,
+        ...(q.applicationRoute ? { applicationRoute: q.applicationRoute } : {}),
         taskSession, chatTitle: q.chatTitle || '', projectId: q.projectId || '', repoId: q.repoId || '',
         sidebarProjectId: q.sidebarProjectId || '', sidebarProjectName: q.sidebarProjectName || '',
         queueMode: q.queueMode || '', task: q.task || null,

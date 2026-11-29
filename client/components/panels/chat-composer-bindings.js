@@ -149,7 +149,8 @@
         if (devicePreview()) {
           if (!loaded) await load();
           if (!matches(requested) || error) return false;
-          ctx._sessionOptions.accessMode ||= previewMode();
+          if (continuationAccess() || !ctx._snap?.execution?.requirementPreview)
+            ctx._sessionOptions.accessMode ||= previewMode();
           return true;
         }
         const saved = await (ctx._workCards?.ensureDraftSelectionSaved?.() ?? true);
@@ -797,12 +798,22 @@ function _bind(el) {
     // Archived pages expose reading actions. Live task and session commands
     // stay delegated to the active message list.
     el.querySelector('#nchatScroll').addEventListener('click', event => {
+      if (ctx._snap?.execution?.sharedRequirementHistory) {
+        const id = event.target.closest('[data-open-shared-requirement]')?.dataset.openSharedRequirement;
+        if (id && ctx._snap.execution.sharedRequirementRecords?.some(record => record.id === id)) {
+          // The detail drawer checks the current account before it enables an action.
+          if (global.WorkspaceHost) global.WorkspaceHost.open('history', {requirementId:id});
+          else global.RequirementsDetail?.open(id);
+        }
+        return;
+      }
       if (!event.target.closest('.nchat-archive') || handleMessageContent(event) || openMarkdownLink(event)) return;
       if (!event.target.closest('.noutput-library[data-published-submission]') || handleLibraryAction(event.target)) return;
       const preview = outputPreviewButton(event.target);
       if (preview) global.ChatWorkbench?.openOutput(preview.dataset.openApp, { source: preview });
     });
     el.querySelector('#nchatList').addEventListener('click', (e) => {
+      if (ctx._snap?.execution?.sharedRequirementHistory) return;
       const crewAnchor = e.target.closest('[data-crew-run]');
       if (crewAnchor) {
         const taskId = crewAnchor.getAttribute('data-crew-task');

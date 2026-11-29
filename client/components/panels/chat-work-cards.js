@@ -234,7 +234,9 @@
         {persist:Boolean(ctx._ref), taskMeta:task});
     }
     async function restoreRequirements() {
-      if (!ctx._sessionId) return;
+      // Passive readers already display saved receipts and any authorized task bindings.
+      // Reopening history cannot create a new native binding from an old receipt.
+      if (!ctx._sessionId || ctx._snap?.localReplica) return;
       await Promise.all([...rows(scope(), String(ctx._sessionId)).values()].map(restoreRequirement));
     }
     function hooks(record, options) {
@@ -456,7 +458,9 @@
         // Successful requirement receipts are durable conversation content. Older
         // detail navigation marked them closed; still restore those receipts,
         // while keeping deliberately dismissed drafts and automation unchanged.
-        if (result.workOnly) await restoreActive();
+        if (result.workOnly) void restoreActive().catch(error => {
+          if (valid()) tell(error?.message || '工作卡片暂时无法展开，请点击卡片重试');
+        });
         return result;
       };
       // Card recovery precedes runtime opening, so the runtime watchdog cannot

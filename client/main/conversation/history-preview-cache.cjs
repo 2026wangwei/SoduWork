@@ -50,7 +50,7 @@ function create() {
     },
     set(key, scope, generation, size, sourceStamp, body) {
       if (epoch !== scope || size <= 0 || size > MAX_BYTES) return;
-      privateMessages.add(body.snapshot.messages);
+      if (body.snapshot) privateMessages.add(body.snapshot.messages);
       put(key, { generation, bytes: size, sourceStamp, body });
     },
   };

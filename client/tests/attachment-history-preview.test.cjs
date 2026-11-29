@@ -91,3 +91,20 @@ test('missing historic images fail explicitly without substituting a same-name c
   assert.equal(result.ok, false);
   assert.match(result.reason, /ENOENT/);
 });
+
+test('owner requirement preview reads recorded images without granting access to the whole workspace', async t => {
+  const f = fixture(t), cwd = f.handle.cwd, app = { getPath: () => f.root };
+  const bindings = require('../main/conversation/workspace-binding.cjs');
+  Object.assign(f.handle, { sessionId: 'original', cwd: undefined, requirementPreview: { cwd } });
+  bindings.write(app, 'original', bindings.capture(cwd), null);
+  const target = f.write('project/recorded.png'), sibling = f.write('project/unrelated.png');
+  f.record(target);
+  assert.equal((await f.read(target)).ok, true);
+  assert.equal((await f.read(sibling)).ok, false);
+  fs.renameSync(cwd, cwd + '-renamed');
+  f.write('project/recorded.png');
+  assert.equal((await f.read(target)).ok, false, 'A replacement directory cannot inherit an image grant');
+  const staged = f.write('work/temp/chat-original/.soduwork-inputs/recorded.png');
+  f.record(staged);
+  assert.equal((await f.read(staged)).ok, true);
+});

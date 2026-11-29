@@ -148,16 +148,23 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
       const expectedPendingUserDigest = pendingTail && previewSnapshot.historyRecovery.pendingUserDigest;
       if (pendingTail && !expectedPendingUserDigest) return failOpen('无法继续会话', '最后一条消息的发送状态已变化，请重新打开会话后确认。', {
         code: 'HISTORY_PENDING_USER_TAIL_CHANGED' });
-      const openOptions = previewRef
+      const requirementActivation = previewRef && previewSnapshot.execution?.requirementPreview === true;
+      const passiveOpen = chatId && !previewRef && selected.passiveHistory && !ctx._snap?.workOnly &&
+        !selected.taskRef && !selected.attachTask && !selected.requireTaskBinding && !selected.relocateWorkspace;
+      const openOptions = requirementActivation
+        ? { ...selected, chatId, taskSession: true, requireTaskBinding: Boolean(selected.taskRef) }
+        : passiveOpen ? { chatId, historyIntent: 'view' }
+        : previewRef
         ? { chatId, historyIntent: 'continue', adapterId: selected.adapterId, modelName: selected.modelName,
           ...(expectedPendingUserDigest ? { expectedPendingUserDigest } : {}),
           ...(selected.reasoningEffort ? { reasoningEffort: selected.reasoningEffort } : {}),
           ...(selected.thinkingLevel ? { thinkingLevel: selected.thinkingLevel } : {}),
           accessMode: selected.accessMode || 'standard' }
         : chatId
-        ? { ...selected, chatId, ...(!ctx._snap?.workOnly && !selected.relocateWorkspace ? { historyIntent: 'view' } : {}),
+        ? { ...selected, chatId, ...(!ctx._snap?.workOnly && !selected.relocateWorkspace && !selected.attachTask && !selected.taskRef ? { historyIntent: 'view' } : {}),
           requireTaskBinding: !resumeAsOrdinary && Boolean(selected.taskRef) }
         : { ...ctx._sessionOptions };
+      delete openOptions.passiveHistory;
       let openTimedOut = false;
       const openPromise = Promise.resolve().then(() => firstIntentId ? api.attachFirstSend(firstIntentId, firstAttemptId) : api.open(openOptions));
       // If the main process eventually finishes after the renderer has shown a
@@ -287,7 +294,14 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
         displayName: got.displayName || openedSnapshot.displayName || '', accessControl: got.accessControl || openedSnapshot.accessControl };
       if (openedSnapshot.execution?.canContinueOnDevice === true) {
         // Use only choices confirmed by this preview; discard options from the previous chat.
-        ctx._sessionOptions = { adapterId: ctx._sessionOptions.adapterId,
+        const taskOptions = openedSnapshot.execution.requirementPreview ? {
+          taskSession: serverTaskIds.size > 0,
+          projectId: got.requirementContext?.projectId || '', repoId: got.requirementContext?.repoId || '',
+          acceptanceSession: Boolean(got.acceptanceSession), acceptanceMode: got.acceptanceSession?.acceptanceMode,
+          approvalId: got.acceptanceSession?.approvalId || '', acceptanceAttachmentIds: got.acceptanceSession?.acceptanceAttachmentIds || [],
+        } : {};
+        ctx._sessionOptions = { ...taskOptions,
+          adapterId: ctx._sessionOptions.adapterId,
           archivedModelName: openedSnapshot.modelSelection?.name || '',
           modelName: openedSnapshot.modelSelection?.name || '',
           modelLabel: openedSnapshot.modelSelection?.model?.label || '' };
@@ -307,16 +321,25 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
       ctx._mode = got.mode || ctx._mode;
       ctx._sessionCaps = got.capabilities || ctx._sessionCaps;
       ctx._sessionInputs = got.inputAttachments || ctx._sessionInputs;
+      const taskPreview = openedSnapshot.execution?.requirementPreview === true;
+      const savedTasks = taskPreview && global.ChatCollaborationStore?.get?.(ctx._sessionId);
+      const savedById = new Map((savedTasks?.tasks || []).map(task => [task.taskId, task]));
+      const removedIds = new Set(savedTasks?.removedQueueTaskIds || []);
       serverTaskRows.forEach((row) => {
         const id = String(row && (row.taskId || row.id) || '').trim();
-        if (id) ctx._bindCollaborationTask(id, row.title || row.taskTitle || (id === expectedTaskId ? ctx._sessionOptions.taskTitle : '当前协作需求'), { persist: false, passive: true });
+        if (!id) return;
+        const cached = savedById.get(id);
+        const label = row.title || row.taskTitle || cached?.title || (id === expectedTaskId ? ctx._sessionOptions.taskTitle : '当前协作需求');
+        ctx._bindCollaborationTask(id, label, { persist: false, passive: true,
+          ...(taskPreview ? {preview:true, queueRemoved:removedIds.has(id), taskMeta:{...cached, ...row, taskId:id}} : {}) });
       });
       const serverActive = resumeAsOrdinary ? '' : String(got.activeTaskId || expectedTaskId || got.taskId || '').trim();
-      if (serverActive && ctx._collabTasks.has(serverActive)) ctx._selectCollabTask(serverActive, { keepPicker: true });
+      if (serverActive && ctx._collabTasks.has(serverActive)) ctx._selectCollabTask(serverActive, { keepPicker: true, preview:taskPreview });
       const shouldRestoreCollaboration = !resumeAsOrdinary && Boolean(
         ctx._sessionOptions.taskSession || expectedTaskId || serverTaskIds.size || serverActive,
       );
-      if (shouldRestoreCollaboration) ctx._restoreCollaboration(ctx._sessionId, expectedTaskId || serverActive);
+      if (shouldRestoreCollaboration && !openedSnapshot.localReplica)
+        ctx._restoreCollaboration(ctx._sessionId, expectedTaskId || serverActive);
       const activeRef = ctx._ref;
       if (global.ChatChrome) {
         if (got.title) ChatChrome.resume(got.title);
@@ -421,7 +444,7 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
       };
       ctx._off = (api.onEventBatch || api.onEvent)(handleEvent);
       ctx._render();
-      if (typeof api.snapshot === 'function') {
+      if (!openedSnapshot.execution?.requirementPreview && !openedSnapshot.execution?.sharedRequirementHistory && typeof api.snapshot === 'function') {
         const initialSnapshot = ctx._snap;
         (async () => {
           try {
@@ -444,7 +467,7 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
         petSay(got.attachmentWarnings[0]);
       }
       ctx._pullOuts();                      // Restore files created earlier in a resumed conversation.
-      ctx.refreshHistory();                 // Show newly opened or resumed conversations in the sidebar immediately.
+      if (!got.localReplica) ctx.refreshHistory();
       if (previewRef) {
         try { previousListener?.(); } catch (_) { /* The completed switch no longer needs the preview listener. */ }
         if (previewRef !== openedRef) void Promise.resolve(api.release?.(previewRef)).catch(() => {});

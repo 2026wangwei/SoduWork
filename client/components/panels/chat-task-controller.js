@@ -137,9 +137,10 @@
   function _viewGuard(allowOpening = false) {
     const epoch = ctx._viewEpoch, ref = ctx._ref, sessionId = ctx._sessionId;
     const owner = () => String(global.SoduWorkAPI?.taskStorageKey?.('ops') || '');
-    const scope = owner();
+    const scope = owner(), preview = ctx._snap?.execution?.requirementPreview === true;
     return () => epoch === ctx._viewEpoch && scope === owner() &&
-      (allowOpening && !ref || ref === ctx._ref && sessionId === ctx._sessionId);
+      (allowOpening && !ref || sessionId === ctx._sessionId && (ref === ctx._ref ||
+        allowOpening && preview && ctx._ref && !ctx._snap?.localReplica));
   }
   function _sessionContext() {
     return { ...ctx._sessionOptions, ...ctx.sessionInfo?.(), sessionId: ctx._sessionId,
@@ -336,6 +337,10 @@
     ctx._collaborationTaskId = key;
     ctx._taskSession = x.controller || ctx._taskSession;
     ctx._collaborationTrace = x.trace || null;
+    if (options?.preview) {
+      ctx._sessionOptions.taskRef = key; ctx._sessionOptions.taskTitle = x.task?.title || '';
+      return;
+    }
     if (global.ChatCollaborationStore && ctx._sessionId) ChatCollaborationStore.setActive(ctx._sessionId, key);
     // Automatic selection during restore must not close a requirement picker the user just opened.
     if (!(options && options.keepPicker)) ctx._collabPicker = { open: false, loading: false, tasks: [] };
@@ -738,7 +743,7 @@
     const meta = opts.taskMeta && typeof opts.taskMeta === 'object' ? opts.taskMeta : {};
     const activate = opts.activate === true || ! ctx._collabTasks.size || ctx._activeCollabTaskId === id;
     const previous=ctx._collabTasks.get(id)||{};
-    const queueRemoved = global.ChatCollaborationStore && typeof ChatCollaborationStore.isQueueRemoved === 'function'
+    const queueRemoved = opts.preview ? opts.queueRemoved : global.ChatCollaborationStore && typeof ChatCollaborationStore.isQueueRemoved === 'function'
       ? ChatCollaborationStore.isQueueRemoved(ctx._sessionId || ctx._ref, id) : Boolean(previous.queueRemoved);
     const seed=String(ctx._collaborationTaskId||"")===id?(ctx._collaborationTask||{}):{}; const task=Object.assign({},previous.task||{},seed,meta,{id,title:label});
     let controller=previous.controller;
@@ -747,7 +752,7 @@
     const repoId = String(opts.repoId || task.repoId || (task.repo && task.repo.id) || '').trim();
     const queueMode = _collabQueueMode({ queueMode: opts.queueMode }, task);
     const initialStatus = _collabStatus(task.status) || (isNew ? 'todo' : 'starting');
-    const hasRunning = _collabEntries().some((entry) => _collabRunning.has(_collabEntryStatus(entry)));
+    const hasRunning = isNew && queueMode === 'serial' && _collabEntries().some((entry) => _collabRunning.has(_collabEntryStatus(entry)));
     const queueState = previous.queueState || (isNew && queueMode === 'serial' && hasRunning ? 'queued' : initialStatus);
     const passive = opts.passive === true && (isNew || previous.passive === true);
     ctx._collabTasks.set(id,{...previous,taskId:id,task,controller,trace:previous.trace||null,queueState,projectId,repoId,queueMode,queueRemoved,passive});
@@ -760,6 +765,9 @@
       ctx._sessionOptions={...ctx._sessionOptions,taskRef:ctx._activeCollabTaskId,
         taskTitle:activeEntry&&activeEntry.task&&activeEntry.task.title||ctx._sessionOptions.taskTitle};
     }
+    // The preview restores verified bindings as one render. Reading a chat
+    // must not rewrite the collaboration index or sidebar for each saved task.
+    if (opts.preview) return true;
     if(global.ChatCollaborationStore)ChatCollaborationStore.upsertTask(ctx._sessionId||ctx._ref,{taskId:id,title:label,status:queueState,adapterId:ctx._sessionOptions.adapterId||"pi",projectId,repoId,strategy:task.strategy||"",workflowBindingId:task.workflowBindingId||"",agentKind:task.agentKind||"",queueMode},{active:activate});
     const conversationTitle = global.ChatChrome?.sessionTitle || label;
     if(activate&&global.ChatChrome&&typeof ChatChrome.resume==="function")ChatChrome.resume(conversationTitle);
@@ -839,6 +847,22 @@
     ctx._render();
     const exactChatId = opts.forceNew ? '' : String(opts.chatId || taskSnapshot?.workRouting?.conversationTurn?.conversationId ||
       (mapped && mapped.conversationId) || '');
+    const reuseCurrent = Boolean(opts.reuseCurrent || opts.source === 'task-add');
+    const sameProject = Boolean(!opts.navigation && !exactChatId && ctx._ref && ctx._snap && !_taskSnapshotIsStale() && taskProjectId &&
+      currentProjectId && taskProjectId === currentProjectId && (ctx._collabTasks.size || reuseCurrent));
+    const usesCurrent = !opts.forceNew && (!exactChatId || exactChatId === ctx._sessionId) &&
+      (reuseCurrent || sameProject || exactChatId === ctx._sessionId || ctx._collaborationTaskId === id);
+    if (usesCurrent && ctx._snap?.execution?.requirementPreview) {
+      // The explicit business entry has checked this task. Acquire the native
+      // handle before persisting its binding or starting an acceptance turn.
+      const ready = await ctx._ensure(ctx._sessionId, ctx._ref);
+      if (seq !== ctx._taskOpenSeq) return false;
+      if (!ready) {
+        if (current()) { ctx._taskOpenPending = false; ctx._render(); }
+        return false;
+      }
+      current = _viewGuard();
+    }
     if (!opts.forceNew && ctx._ref && ctx._collaborationTaskId === id && ctx._snap && !_taskSnapshotIsStale() &&
         (!exactChatId || exactChatId === ctx._sessionId)) {
       // Restored collaboration cards are UI metadata. Confirm the native binding
@@ -856,9 +880,6 @@
       if (opts.reworkSession) _prefillReworkInput(taskSnapshot, label);
       return true;
     }
-    const reuseCurrent = Boolean(opts.reuseCurrent || opts.source === 'task-add');
-    const sameProject = Boolean(!opts.navigation && !exactChatId && ctx._ref && ctx._snap && !_taskSnapshotIsStale() && taskProjectId &&
-      currentProjectId && taskProjectId === currentProjectId && (ctx._collabTasks.size || reuseCurrent));
     if (ctx._ref && ctx._snap && !_taskSnapshotIsStale() && !opts.forceNew && (reuseCurrent || sameProject)) {
       const bound = await _persistTaskBinding(id, label);
       if (seq !== ctx._taskOpenSeq || !current()) return false;

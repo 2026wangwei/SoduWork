@@ -322,7 +322,8 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
     return ownedRow(id, captured, await nativeRow(id, captured));
   }
   function owner(record, captured) {
-    if (record && !scopeMatches(record.owner, captured.identity, accountCandidates(app))) throw Error('工作表单属于另一个账号，请切回原账号');
+    if (record && record.owner !== captured.owner && !scopeMatches(record.owner, captured.identity, captured.candidates || accountCandidates(app)))
+      throw Error('工作表单属于另一个账号，请切回原账号');
   }
   const attempt = async action => {
     try { return await action(); }
@@ -356,10 +357,16 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
     } finally { await fsp.unlink(temp).catch(() => {}); }
     await guard(captured);
   }
-  function publicPresence(row, selection) {
+  function publicPresence(row, selection, workOnly = draftOnly(row.id, row)) {
     const { workOwner, ...rest } = titles.decorate(app, row);
-    const workOnly = draftOnly(row.id, row);
     return { ...rest, workOnly, draftAdapterId: workOnly ? selection?.adapterId || '' : '' };
+  }
+  function restoredCards(id, row, record, captured) {
+    const workOnly = draftOnly(id, row);
+    return { ok: true, sessionId: id, cards: (record?.cards || []).map(card => restoredRequirementCard(card, captured)),
+      presence: publicPresence(row, record?.draftSelection, workOnly), workOnly,
+      draftSelection: workOnly ? record?.draftSelection || null : null,
+      draftSelectionRevision: workOnly ? record?.draftSelectionRevision || 0 : 0 };
   }
   async function reserve(raw = {}) {
     return attempt(async () => {
@@ -433,21 +440,49 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
       // index authorizes passive preparation only, never card writes or execution.
       const lookupIndex = key => sharedHistory?.store ? sharedHistory.store.get(key) : session.indexedHistoryRow?.(key);
       const emptyCards = sessionId => ({ ok: true, sessionId, cards: [], workOnly: false, draftSelection: null, draftSelectionRevision: 0 });
-      if (deviceActor && !deviceActor.readScope) {
-        const access = require('./history-access');
-        const row = await lookupIndex(id);
-        access.assertLocalCurrent(app, deviceActor);
-        if (!row || row.deleted || !require('./shared-history.cjs').isLocalIdentity(row, id) ||
-            !access.usesDeviceChatContext(app, { chatId: row.id }, row)) throw Error('请先登录后查看工作表单');
-        access.assertDeviceReadable(app, row.id, deviceActor, row);
-        return emptyCards(row.id);
-      }
-      const captured = await auth();
-      const cached = await lookupIndex(id);
-      await guard(captured);
+      const access = require('./history-access');
+      if (require('./shared-requirement-view.cjs').isViewId(id)) return emptyCards(id);
       const { isLocalIdentity } = require('./shared-history.cjs');
-      const indexed = isLocalIdentity(cached, id) ? cached : null;
+      const partitions = require('./requirement-partitions.cjs');
+      const physical = deviceActor ? partitions.physicalId(app, id, deviceActor) : id;
+      // Capture authorization before yielding on the index. For a trusted
+      // desktop read the currently signed-in local profile is sufficient.
+      let captured = deviceActor ? null : await auth();
+      const cached = await lookupIndex(physical);
+      if (deviceActor) access.assertLocalCurrent(app, deviceActor);
+      else await guard(captured);
+      const indexed = isLocalIdentity(cached, physical) ? cached : null;
       if (indexed?.deleted) throw Error('这条会话已经不存在，工作表单未保存');
+      if (physical !== id || (deviceActor && !deviceActor.readScope)) {
+        if (!indexed || !access.usesDeviceChatContext(app, { chatId: indexed.id }, indexed))
+          throw Error('请先登录后查看工作表单');
+        access.assertDeviceReadable(app, indexed.id, deviceActor, indexed);
+        return emptyCards(physical !== id ? id : indexed.id);
+      }
+      if (deviceActor?.authenticated && deviceActor.identity?.session && indexed?.localReplica &&
+          scopeMatches(indexed.workOwner, deviceActor.identity, deviceActor.candidates)) {
+        const started = require('./requirement-history-preview.cjs').eligible(indexed) &&
+          (!indexed.workOnly || indexed.nativeSessionStarted);
+        const draft = !started && indexed.workOnly && !indexed.nativeSessionStarted && !(indexed.count > 0) &&
+          require('./shared-requirement-view.cjs').descriptor(indexed) && protection(app, indexed.id)?.hasRequirement;
+        if (started || draft) {
+          // The SQLite index and owner-stamped form can restore the editor and
+          // timeline locally. A stale workOnly flag must not hide an executed chat.
+          const live = session.findBySessionId?.(indexed.id)?.historyRow?.();
+          const evidence = live ? require('./history-evidence.cjs').mergeNativeEvidence(indexed, live) : indexed;
+          const record = await diskRecord(app, indexed.id);
+          access.assertCurrent(app, deviceActor);
+          access.assertReadable(app, indexed.id, deviceActor, evidence);
+          owner(record, deviceActor);
+          return restoredCards(indexed.id, { ...indexed, workOnly: Boolean(draft) }, record, deviceActor);
+        }
+      }
+      if (!captured) {
+        captured = await auth();
+        const renewed = access.actor(app, captured.identity);
+        if (deviceActor.connectionEpoch !== renewed.connectionEpoch ||
+            deviceActor.readScope !== renewed.readScope) throw Error('账号或服务已切换，请重新打开会话');
+      }
       if (indexed?.cached === true) {
         if (require('./history-cache-policy.cjs').automaticAccountCache(cached))
           throw Error('这条会话已经不存在，工作表单未保存');
@@ -510,12 +545,8 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
       const record = await diskRecord(app, id);
       owner(record, captured); await guard(captured);
       const latest = row.workOnly ? await resolve(id, captured) : row;
-      const cards = (record?.cards || []).map(card => restoredRequirementCard(card, captured));
       await guard(captured);
-      const workOnly = draftOnly(id, latest);
-      return { ok: true, sessionId: id, cards, presence: publicPresence({ ...latest, workOnly }, record?.draftSelection), workOnly,
-        draftSelection: workOnly ? record?.draftSelection || null : null,
-        draftSelectionRevision: workOnly ? record?.draftSelectionRevision || 0 : 0 };
+      return restoredCards(id, latest, record, captured);
     });
   }
   async function save(rawId, value) {

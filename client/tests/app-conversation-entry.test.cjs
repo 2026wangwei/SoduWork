@@ -91,6 +91,23 @@ test('a strict history rejection cannot be bypassed through an older live applic
   assert.deepEqual(f.opened, []);
 });
 
+test('ordinary navigation never waits for history when this profile has no application chats', async t => {
+  const f = fixture(t, { realHistory: true });
+  f.history.store.get = f.history.resolve = () => assert.fail('ordinary navigation should not open history twice');
+  assert.equal((await f.router.navigate(f.event, 'local-requirement')).handled, false);
+});
+
+test('application navigation leaves an indexed requirement and its alias to the local conversation reader', async t => {
+  const f = fixture(t, { realHistory: true });
+  f.bind(); // An unrelated application exists on this computer.
+  const id = 'requirement-with-private-segment', alias = 'project-requirement';
+  await f.history.register([{ ...f.row, id, historyAliasIds: [alias], workOwner: runtime.scope(identity('two')),
+    creator: { account: 'two', hub: identity().hub }, taskId: 'requirement' }]);
+  f.history.resolve = () => assert.fail('the application router should not authorize requirement history');
+  for (const key of [id, alias]) assert.equal((await f.router.navigate(f.event, key)).handled, false);
+  assert.deepEqual(f.routed, []);
+});
+
 test('a changed indexed owner during application authorization cannot regain renderer attachment', async t => {
   const f = fixture(t, { realHistory: true }); f.bind(); await f.history.register([f.row]);
   f.beforeResolve(async () => {

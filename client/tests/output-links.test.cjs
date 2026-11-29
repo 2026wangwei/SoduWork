@@ -276,3 +276,36 @@ test('an account change or detached preview prevents source-change recovery', as
     }
   } finally { global.SoduWorkAPI = previous; }
 });
+
+test('owner history paints indexed receipts locally and backfills only missing tasks once per load', async () => {
+  const row = (id, identifier) => ({id,filename:id+'.html',role:'output',size:7,evidenceMeta:{conversationId:'chat',identifier}});
+  const saved = row('saved','turn-one'), newlyFound = row('recovered','turn-two');
+  let unblock, painted;
+  const started = new Promise(resolve => { painted = resolve; });
+  const missing = new Promise(resolve => { unblock = resolve; });
+  const calls = [];
+  const api = {outputs: async () => { calls.push('outputs'); return {artifacts:[]}; },
+    requirementDeliveryReceipts: async (ref,id) => { calls.push(ref+':'+id); return missing; }};
+  const hub = {listAttachments:()=> { calls.push('unexpected Hub call'); }};
+  const options = {conversationId:'chat',historyOnly:true,currentTurnId:'turn-two',
+    requirementDeliveryReceipts:{tasks:{a:[saved]},indexedTaskIds:['a']}, onLocal:painted};
+  const result = links.load(api,'reader',['a','b','b'],[],hub,options);
+  assert.deepEqual((await started).map(file=>file.attachmentId),['saved']);
+  assert.deepEqual(calls,['outputs','reader:b']);
+  unblock({ok:true,rows:[newlyFound]});
+  assert.deepEqual((await result).map(file=>[file.publishedTurnId,file.attachmentId]),[['turn-one','saved'],['turn-two','recovered']]);
+  calls.length = 0;
+  const indexed = await links.load(api,'reader',['a','b'],[],hub,{...options,
+    requirementDeliveryReceipts:{tasks:{a:[saved],b:[newlyFound]},indexedTaskIds:['a','b']}});
+  assert.deepEqual(indexed.map(file=>file.attachmentId),['saved','recovered']);
+  assert.deepEqual(calls,['outputs']);
+  const missingWorkspace = await links.load({...api, outputs:async()=>({ok:false})}, 'reader', ['a'], [], hub, options);
+  assert.deepEqual(missingWorkspace.map(file=>file.attachmentId),['saved']);
+  for (const extra of [{isCurrent:()=>false},{isCurrent:()=>true}]) {
+    api.requirementDeliveryReceipts= async () => {calls.push('retry');throw Error('offline');};
+    calls.length=0;
+    const rows=await links.load(api,'reader',['a','b'],[],hub,{...options,...extra,onLocal:()=>{}});
+    assert.deepEqual(rows.map(file=>file.attachmentId),['saved']);
+    assert.deepEqual(calls,extra.isCurrent()?['outputs','retry']:['outputs']);
+  }
+});

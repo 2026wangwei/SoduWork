@@ -64,9 +64,8 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       ? (_app, id) => store.get(id) : target[key] }), localOnly: true,
     access: { actor: () => scoped.actor(), assertCurrent: (_app, actor) => scoped.guard(actor), assertOwner: access.assertReadable } });
   function currentActor(captured) {
-    scoped.guard(captured);
-    const current = scoped.actor();
-    if (captured.readScope) access.assertCurrent(app, captured, current.identity);
+    const current = scoped.guard(captured);
+    if (captured.readScope) access.assertSameActor(captured, current);
     return current;
   }
   const isNative = row => row && !row.accountProjection && !row.remoteProjection && !row.cloud;
@@ -524,6 +523,22 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       }
     }
     return body;
+  }
+  function openSharedRequirement(id, actor) {
+    const captured = scoped.actor();
+    access.assertCurrent(app, actor, captured.identity);
+    return require('./shared-requirement-view.cjs').open({ app, id, actor, store, session,
+      cache: previewCache, cacheScope: captured.historyEpoch });
+  }
+  async function openRequirementPreview(row) {
+    const captured = scoped.actor();
+    const open = row => require('./requirement-history-preview.cjs').create({ app, row, captured,
+      currentActor, store, cache: previewCache, attachments: deviceHistory.attachments, materialize: deviceHistory.refresh });
+    try { return await open(row); }
+    catch (error) {
+      if (error.code !== 'REQUIREMENT_PREVIEW_CHANGED') throw error;
+      return open(await resolve(row.id, captured));
+    }
   }
   async function open(id, { historyPreview = false, allowContinuation = false, previewReason = '' } = {}, followReceipts = true) {
     const captured = scoped.actor(), row = await resolve(id, captured);
@@ -1015,7 +1030,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     scoped.guard(captured);
     return scoped.directory(after, limit, captured);
   }
-  return { resolve, read, open, register, projectRows, lifecycle, deleteCloudCaches, remoteLifecycle, accountDisplayLinks, capture, observe, store, directory, preserveLegacyOutbox,
+  return { resolve, read, open, openSharedRequirement, openRequirementPreview, register, projectRows, lifecycle, deleteCloudCaches, remoteLifecycle, accountDisplayLinks, capture, observe, store, directory, preserveLegacyOutbox,
     transferSources: deviceHistory.transferSources, exportPortable: deviceHistory.exportPortable, importPortable: deviceHistory.importPortable,
     deliveryWorkspaceReady(handle) {
       if (!observed.has(handle)) throw Error('本机会话尚未登记');

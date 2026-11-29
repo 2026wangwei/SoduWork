@@ -15,6 +15,9 @@
           '$1$2验收标准 $3');
       }).join('');
   }
+  function resultMarker(value) {
+    return value.match(/(^|\n)[ \t]*(?:[-*+][ \t]+|\d+[.)][ \t]+|>[ \t]*)?(?:#{1,6}[ \t]*)?【(验收分析结果|验收退回卡|验收确认卡)】[ \t]*/);
+  }
   function create(ctx, { rich, invalidate }) {
     const acceptanceHandoffs = new Map();
     const acceptanceResultActions = new Set();
@@ -319,7 +322,7 @@
       // Models occasionally add a short preface or Markdown heading before the
       // protocol marker. Keep the whole reply in the result card instead of
       // falling back to plain Markdown with no decision controls.
-      const marker = value.match(/(^|\n)[ \t]*(?:[-*+][ \t]+|\d+[.)][ \t]+|>[ \t]*)?(?:#{1,6}[ \t]*)?【(验收分析结果|验收退回卡|验收确认卡)】[ \t]*/);
+      const marker = resultMarker(value);
       if (!marker && !receipt) return '';
       const kind = receipt ? '验收分析结果' : marker[2];
       const analysis = kind === '验收分析结果';
@@ -576,5 +579,5 @@
 
     return { reset, html: _acceptanceResultHtml, supersededText, pendingApprovals, resultsHtml, timeline, bind, bindApproval };
   }
-  global.ChatAcceptanceResults = { create };
+  global.ChatAcceptanceResults = { create, resultMarker };
 })(window);

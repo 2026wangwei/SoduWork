@@ -94,7 +94,7 @@ function latestDeliveryAttachments(rows) {
   });
 }
 
-async function loadTaskAttachments(identity, route, selection) {
+async function loadTaskAttachments(identity, route, selection, observeList) {
   const options = Array.isArray(selection) ? {selectedIds: selection} : (selection || {});
   const manifest = options.inputManifest;
   const changed = name => new Error('需求附件' + (name ? '「' + String(name).slice(0, 200) + '」' : '') +
@@ -106,6 +106,7 @@ async function loadTaskAttachments(identity, route, selection) {
   const selectedIds = Array.isArray(options.selectedIds) ? options.selectedIds : null;
   const listed = await request(identity, route + '/attachments');
   const available = Array.isArray(listed) ? listed : listed.attachments || [];
+  if (observeList && (Array.isArray(listed) || Array.isArray(listed?.attachments))) observeList(available);
   const scoped = options.latestDelivery ? latestDeliveryAttachments(available) : available;
   const files = manifest ? manifest.map(entry => scoped.find(file => file.id === entry.id))
     : selectedIds ? scoped.filter(file => selectedIds.includes(file.id)) : scoped;
@@ -154,6 +155,20 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   require('../requirement-diagnostics.cjs').record('native.prepared', {
     ...require('../../core/requirement-diagnostics').task(task),taskId,conversationId,turnId,
     selectedMode:requested.submissionMode,hubKey:identity.hub});
+  // This list is already required for native execution/analysis input. Reuse
+  // the authenticated full response, including a legitimate empty input list.
+  let observeList;
+  if (runtime?.app && runtime.handle?.sessionId === conversationId) {
+    try {
+      const index = require('../conversation/requirement-delivery-index.cjs');
+      const owner = require('../platform-connections/runtime.cjs').scope(identity), hub = identity.hub;
+      const before = index.read(runtime.app, hub, owner, conversationId).tasks[taskId];
+      observeList = rows => {
+        try { index.save(runtime.app, hub, owner, conversationId, taskId, rows, true, before); }
+        catch (_) { /* History metadata is recoverable on the next authorized list. */ }
+      };
+    } catch (_) { /* Legacy execution credentials may not have a local display owner. */ }
+  }
   // Review analysis reads requirement context and attachments without execution or plugin-run receipts.
   // Allow reviewer follow-ups without accidentally starting the requirement.
   if (requested.acceptanceOnly === true) {
@@ -165,9 +180,9 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
       throw new Error('需求附件超过本轮可接收的数量，请先调整附件');
     const attachments = bundle
       ? [await require('./acceptance-bundle').load(identity, route, bundle)]
-      : await loadTaskAttachments(identity, route, acceptance.attachmentIds);
+      : await loadTaskAttachments(identity, route, acceptance.attachmentIds, observeList);
     if (bundle && extraIds.length)
-      attachments.push(...await loadTaskAttachments(identity, route, extraIds));
+      attachments.push(...await loadTaskAttachments(identity, route, extraIds, observeList));
     if (attachments.reduce((size, file) => size + file.data.byteLength, 0) > MAX_BYTES)
       throw new Error('需求附件总大小超过 256 MB');
     return { ...acceptance, attachments };
@@ -264,7 +279,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
     taskPrompt(task, instruction);
   if (!followUp && text.length > 50000) throw new Error('需求文字超过 50000 字符，请把长材料作为附件后重试；内容没有被截断或执行');
   let attachments = followUp || runnerContinuation ? [] : await loadTaskAttachments(identity, route,
-    requested.inputManifest ? {inputManifest: requested.inputManifest} : reworkSession ? {latestDelivery: true} : undefined);
+    requested.inputManifest ? {inputManifest: requested.inputManifest} : reworkSession ? {latestDelivery: true} : undefined, observeList);
   const scope = { conversationId, turnId };
   const nativeReceiptScope = () => capturedModel.source === 'device'
     ? { ...scope, modelSource: 'device', modelAgentId: capturedModel.agentId } : scope;
@@ -350,7 +365,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
       capturedSettlement = {body: {action, ...(submissionMode ? {submissionMode} : {})}, delivery};
       return startReceipt
         ? await persistCaptured()
-        : (delivery && await require('./task-delivery.cjs').send(await freshIdentity(), route, scope, delivery),
+        : (delivery && await require('./task-delivery.cjs').send(await freshIdentity(), route, scope, delivery, runtime?.app),
           await transition(action));
     } catch (error) {
       settlementFailed = true;

@@ -74,11 +74,12 @@ function classify(app, id, row, metadata) {
   const canonical = String(row.id || row.sessionId || '');
   const ids = new Set([canonical, ...(Array.isArray(row.historyAliasIds) ? row.historyAliasIds : [])].filter(Boolean));
   const authority = [], clouds = [];
+  let hasRequirementCard = false;
   let protectedData = Boolean(row.cloud || row.remoteProjection || row.accountProjection || row.accountConversation ||
     row.acceptanceReview || row.requirementContext || row.taskId || row.taskRef || row.activeTaskId ||
     row.taskIds?.length || row.taskBindings?.length || row.historyProtection === 'account');
   const result = (kind, invalid = false) => Object.freeze({ kind, id: canonical, ids: Object.freeze([...ids]), row,
-    authority: Object.freeze(authority), clouds: Object.freeze(clouds), invalid,
+    authority: Object.freeze(authority), clouds: Object.freeze(clouds), invalid, hasRequirementCard,
     ownership: target => ({ records: ['session-memory-bindings', 'requirement-session-context', 'conversation-runtime-segments']
       .map(directory => metadata(directory, target)).filter(Boolean), legacy: metadata(LEGACY_OWNER_DIRECTORY, target) }) });
   if (!app?.getPath || !canonical || typeof id !== 'string' || ids.size > 1001) return result('unknown', true);
@@ -128,6 +129,7 @@ function classify(app, id, row, metadata) {
       const forms = metadata.contains('conversation-work-cards', current)
         ? (metadata.protection ? metadata.protection(current) : require('./work-conversation-cards').protection(app, current)) : null;
       if (forms) {
+        hasRequirementCard ||= forms.hasRequirement === true;
         if (forms.invalid || forms.unknown && (typeof forms.owner !== 'string' || !forms.owner)) return result('unknown', true);
         if (forms.hasRequirement || forms.hasPrivateCards || forms.unknown) {
           if (typeof forms.owner !== 'string' || !forms.owner) return result('unknown', true);
@@ -213,12 +215,15 @@ function catalogChecker(app, captured, entries) {
   // The stamp, ownership evidence and classification must describe the same
   // bytes, even if a file changes and changes back while the query yields.
   const snapshotActor = { ...captured, readMetadata: metadata };
-  return row => {
-    try { assertClassifiedReadable(app, row.id, snapshotActor, row, classify(app, row.id, row, metadata), true); return true; }
+  const classification = row => classify(app, row.id, row, metadata);
+  const canRead = (row, checked = classification(row)) => {
+    try { assertClassifiedReadable(app, row.id, snapshotActor, row, checked, true); return true; }
     catch (_) { return false; }
   };
+  canRead.classify = classification;
+  return canRead;
 }
-function actor(app, identity) {
+function connectionActor(app, identity) {
   const auth = require('../device-auth');
   if (identity === undefined) identity = require('./requirement-context').cachedIdentity(app);
   let owner = '', authenticated = false;
@@ -227,10 +232,14 @@ function actor(app, identity) {
   // anonymous device identity. Logout clears it; token expiry alone does not.
   if (!identity && owner) identity = auth.identity(app);
   const connectionEpoch = auth.historyEpoch?.(identity);
-  return { identity, owner, connectionEpoch, candidates: [identity, ...auth.profiles(app)].filter(Boolean), readScope: readScope(identity, owner),
+  return { identity, owner, authenticated, connectionEpoch, readScope: readScope(identity, owner),
     // Credential expiry changes protected-read authority even when the saved
     // account/Hub still permits ordinary offline history. Invalidate cached views.
     epoch: JSON.stringify([connectionEpoch, authenticated]) };
+}
+function actor(app, identity) {
+  const captured = connectionActor(app, identity);
+  return { ...captured, candidates: [captured.identity, ...require('../device-auth').profiles(app)].filter(Boolean) };
 }
 function saved(app, directory, id) {
   const file = path.join(app.getPath('userData'), directory,
@@ -255,11 +264,13 @@ function legacyOwner(app, id) {
     throw Error('无法读取会话归属记录，请重新打开 SoduWork');
   }
   if (!record) return null;
-  if (record.version !== 1 || record.sessionId !== id ||
-      !/^[a-f0-9]{32}$/.test(String(record.owner || ''))) {
+  if (!validLegacyOwner(record, id)) {
     throw Error('无法读取会话归属记录，请重新打开 SoduWork');
   }
   return record;
+}
+function validLegacyOwner(record, id) {
+  return record.version === 1 && record.sessionId === id && typeof record.owner === 'string' && /^[a-f0-9]{32}$/.test(record.owner);
 }
 function isOwnerlessNativeArchive(row) {
   // Native archive projections carry an absolute JSONL path and at least one
@@ -341,7 +352,7 @@ function assertClassifiedOwner(app, id, captured, row, options, classified) {
   const owners = records.map(record => record.owner);
   if (row.workOwner) owners.push(row.workOwner);
   const legacy = captured.readMetadata ? captured.readMetadata(LEGACY_OWNER_DIRECTORY, id) : legacyOwner(app, id);
-  if (legacy && (legacy.version !== 1 || legacy.sessionId !== id || !/^[a-f0-9]{32}$/.test(legacy.owner)))
+  if (legacy && !validLegacyOwner(legacy, id))
     throw Error('无法读取会话归属记录，请重新打开 SoduWork');
   if (legacy) owners.push(legacy.owner);
   const cloud = captured.readMetadata ? captured.readMetadata('conversation-handoffs', id) : saved(app, 'conversation-handoffs', id);
@@ -426,7 +437,7 @@ function assertClassifiedReadable(app, id, captured, row, classified, desktop = 
     const records = indexed ? indexed.records.slice() : ['session-memory-bindings', 'requirement-session-context', 'conversation-runtime-segments']
       .map(directory => saved(app, directory, alias)).filter(Boolean);
     const legacy = indexed ? indexed.legacy : legacyOwner(app, alias);
-    if (legacy && (legacy.version !== 1 || legacy.sessionId !== alias || !/^[a-f0-9]{32}$/.test(legacy.owner)))
+    if (legacy && !validLegacyOwner(legacy, alias))
       throw Error('无法读取会话归属记录，请重新打开 SoduWork');
     if (legacy) records.push(legacy);
     for (const record of records) {
@@ -518,19 +529,21 @@ function filterVisible(app, rows, captured, classification, desktop = false) {
 }
 function assertLocalCurrent(app, captured, row, identity) {
   if (captured.readScope) return assertCurrent(app, captured, identity);
-  const current = actor(app, identity);
+  const current = connectionActor(app, identity);
   if (current.readScope || current.epoch !== captured.epoch ||
       current.identity?.hub !== captured.identity?.hub || current.identity?.clientId !== captured.identity?.clientId)
     throw Error('账号已切换，请在当前账号重新打开会话');
 }
 function assertCurrent(app, captured, identity) {
-  const current = actor(app, identity);
+  assertSameActor(captured, connectionActor(app, identity));
+}
+function assertSameActor(captured, current) {
   const connection = value => JSON.stringify([origin(value.identity?.hub), String(value.identity?.clientId || '')]);
   if (connection(current) !== connection(captured)) throw Error('账号已切换，请在当前账号重新打开会话');
   if (!captured.owner || current.owner !== captured.owner || current.readScope !== captured.readScope ||
       captured.epoch !== undefined && current.epoch !== captured.epoch)
     throw Error('账号已切换，请在当前账号重新打开会话');
 }
-module.exports = { assertLocalCurrent, assertLocalMutation, actor, assertOwner, assertReadable, assertCurrent,
+module.exports = { assertLocalCurrent, assertLocalMutation, actor, assertOwner, assertReadable, assertCurrent, assertSameActor,
   assertDeviceReadable, usesDeviceChatContext, requestsAccountContext, visible, visibleOnDevice,
-  authorizedRows, visibleAsync, isOwnerlessNativeArchive, classifyLocal, catalogChecker, readScope };
+  authorizedRows, visibleAsync, isOwnerlessNativeArchive, classifyLocal, catalogChecker, readScope, nativeOwners, validLegacyOwner };

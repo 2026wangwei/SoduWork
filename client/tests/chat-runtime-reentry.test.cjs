@@ -111,6 +111,46 @@ test('handled or denied application navigation preserves the current renderer se
   }
 });
 
+test('one sidebar click checks the application once, and a refused or redirected entry keeps the mounted selection', async () => {
+  const { ctx, api, applicationChecks } = fixture();
+  const selected = [];
+  ctx.global.soduWorkAPI = { conversationSession: api };
+  ctx.global.WorkspaceShell = { setActiveChat: id => selected.push(id) };
+  ctx.window = ctx.global;
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/workspace/workspace-navigation.js'), 'utf8'), ctx);
+  const navigation = ctx.global.WorkspaceNavigation;
+  const open = (_view, payload) => ctx.enter('', payload.chatId, { applicationRoute: payload.applicationRoute });
+  assert.equal(await navigation.open('create', { chatId: 'local' }, open), true);
+  assert.deepEqual(applicationChecks, ['local']);
+  assert.deepEqual(selected, ['local']);
+  const mounted = ctx._snap;
+  for (const result of [{ ok: true, handled: true }, { ok: false, reason: 'Unavailable' }]) {
+    api.openApplication = async () => result;
+    await navigation.open('create', { chatId: 'other' }, open);
+    assert.equal(ctx._snap, mounted);
+    assert.deepEqual(selected, ['local']);
+  }
+});
+
+test('slow business detail restoration does not delay the transcript or overwrite a later selection', async () => {
+  const { ctx } = fixture();
+  const notices = [], selections = [];
+  let failDetail;
+  ctx.global.WorkspaceShell = { setActiveChat: id => selections.push(id) };
+  ctx.global.petSay = text => notices.push(text);
+  ctx._workCards = { restore: async id => id === 'requirement' ? {workOnly:false} : null,
+    restoreActive: () => new Promise((_, reject) => { failDetail = reject; }) };
+  assert.equal(await ctx.enter('', 'requirement'), true);
+  assert.equal(ctx._ref, 'ref-requirement');
+  assert.equal(typeof failDetail, 'function');
+  assert.equal(await ctx.enter('', 'next'), true);
+  failDetail(Error('Old detail'));
+  await new Promise(setImmediate);
+  assert.deepEqual(selections, ['requirement', 'next']);
+  assert.deepEqual(notices, []);
+  assert.equal(ctx._ref, 'ref-next');
+});
+
 test('the latest ordinary navigation wins when application checks finish in either order', async () => {
   for (const order of [['old', 'new'], ['new', 'old']]) {
     const { ctx, opened, api } = fixture();

@@ -63,6 +63,26 @@ class LocalRequirementDeliveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row.evidence_meta["identifier"], "turn")
             self.assertEqual(row.evidence_meta["conversationId"], "chat")
 
+    async def test_confirmed_output_index_survives_retry_before_settlement(self):
+        tid = await self.create_running("manual")
+        data = {"conversationId": "chat", "turnId": "turn", "submissionId": "resumed-2",
+                "includeOutputIndex": "true", "paths": "report.md", "categories": "primary"}
+        async def upload():
+            response = await self.call("POST", f"tasks/{tid}/conversation-delivery", data=data,
+                files={"files": ("report.md", b"Completed report.", "text/markdown")})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+        first = await upload()
+        second = await upload()
+        self.assertTrue(second["already"])
+        self.assertEqual(first["outputIndex"], second["outputIndex"])
+        row, = second["outputIndex"]
+        self.assertTrue(row["id"])
+        self.assertEqual((row["taskId"], row["role"], row["filename"]), (tid, "output", "report.md"))
+        self.assertEqual(row["evidenceMeta"]["submissionId"], "resumed-2")
+        self.assertNotIn("url", row)
+        self.assertNotIn("verification", row["evidenceMeta"])
+
     async def assert_pending_creator_review(self, tid):
         detail = await self.call("GET", "tasks/" + tid)
         self.assertEqual(detail.status_code, 200, detail.text)

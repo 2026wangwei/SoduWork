@@ -55,7 +55,7 @@ test('the first-send link opens the real session with its current sidebar projec
     return { id: 'moved', name: 'Current project', businessProjectId: 'project-2' };
   } };
   open(row);
-  assert.equal(active, row.sessionId);
+  assert.equal(active, undefined, 'The row must not select itself before the owning surface opens');
   assert.deepEqual({ ...payload }, { tab: 'chat', chatId: row.sessionId, chatTitle: row.title,
     sidebarProjectId: 'moved', sidebarProjectName: 'Current project', projectId: 'project-2' });
 });

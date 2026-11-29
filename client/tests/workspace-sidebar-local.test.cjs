@@ -272,8 +272,8 @@ test('retired account snapshots never flash before discovery or return through p
   const store = f.open('a');
   assert.deepEqual(visible(store), [native.id, cloud.id], 'Discovery has not started; account titles must stay hidden');
   f.catalog([], [], 1);
-  assert.deepEqual(visible(store), [native.id, cloud.id]);
-  assert.deepEqual(visible(f.open('a')), [native.id, cloud.id], 'Reload cannot restore filtered snapshots');
+  assert.deepEqual(visible(store), [cloud.id], 'Pins and project snapshots cannot reintroduce an absent native ID');
+  assert.deepEqual(visible(f.open('a')), [cloud.id], 'Reload cannot restore filtered snapshots');
   assert.equal(f.values.get(key('a')), original, 'Display filtering preserves all stored history metadata');
   const imported = { ...retired[1], title: 'Explicitly imported copy' };
   f.catalog([imported.id], [imported], 2);

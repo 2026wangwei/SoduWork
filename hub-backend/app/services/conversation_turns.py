@@ -153,7 +153,7 @@ def _delivery_hint(reason: str, files: list[str]) -> str:
 
 async def deliver_artifacts(session, task, *, conversation_id: str, turn_id: str,
                             provider: str = "", files: list, submission_id: str = "",
-                            categories: dict | None = None,
+                            categories: dict | None = None, output_index: list | None = None,
                             outcome: str = "completed") -> dict:
     """Ingest conversation-turn outputs through shared classification, validation, versioning, and
     review. Only completed turns create candidates; incomplete turns retain evidence without
@@ -210,6 +210,14 @@ async def deliver_artifacts(session, task, *, conversation_id: str, turn_id: str
         if outcome == "completed" and incomplete:
             continue
         received.update(str(x) for x in (detail.get("files") or []) if x)
+    if output_index is not None and received:
+        # Only idempotent/recovered uploads need a lookup. A normal upload
+        # reuses the ORM rows already inserted by this transaction.
+        previous = (await session.scalars(select(Attachment).where(
+            Attachment.task_id == task.id, Attachment.role == "output", Attachment.source_ref == ref,
+            Attachment.evidence_meta["identifier"].as_string() == turn_id
+        ))).all()
+        output_index.extend(previous)
     for event in receipts:
         if str((event.detail or {}).get("ref") or "") != ref:
             continue
@@ -265,7 +273,7 @@ async def deliver_artifacts(session, task, *, conversation_id: str, turn_id: str
             ignored.add(fn)
             valid.add(fn)
         key = f"ai/{task.id}/{_uuid.uuid4().hex[:8]}-{fn}"
-        session.add(Attachment(
+        attachment = Attachment(
             task_id=task.id, filename=fn, content_type=ctype, size=len(data),
             storage_key=key, backend=storage.put(key, data, ctype), uploaded_by=who,
             role=role, source_ref=ref,
@@ -274,7 +282,10 @@ async def deliver_artifacts(session, task, *, conversation_id: str, turn_id: str
                            "identifier": turn_id, "round": round_no,
                            "conversationId": conversation_id, **anchor,
                            "category": category, "verification": verification},
-            created_at=datetime.now(timezone.utc)))
+            created_at=datetime.now(timezone.utc))
+        session.add(attachment)
+        if output_index is not None and role == "output":
+            output_index.append(attachment)
         got.append(fn)
         received.add(fn)
     if not got:

@@ -171,8 +171,31 @@ function create({ app, identityOf, sessionOf, fetch = fetchWithDeviceAuthRetry,
       base + '/api/v1/tasks/' + encodeURIComponent(taskId) + '/attachments',
       { redirect: 'error', signal: AbortSignal.timeout(30000) });
     const data = await response.json().catch(() => null);
-    if (!response.ok) throw Error('交付物暂时不可用（HTTP ' + response.status + '）');
-    return Array.isArray(data) ? data : [];
+    if (!response.ok) throw Object.assign(Error('交付物暂时不可用（HTTP ' + response.status + '）'), { status: response.status });
+    if (!Array.isArray(data)) throw Error('交付回执格式无效');
+    return data;
+  }
+
+  const historyLists = new WeakMap();
+  async function requirementDeliveryReceipts(ref, taskId) {
+    const handle = sessionOf?.(String(ref || ''));
+    if (!handle?.requirementPreview || !handle.requirementPreview.taskIds.includes(taskId))
+      throw Error('请从当前账号已打开的需求会话中查看交付回执');
+    let active = historyLists.get(handle);
+    if (!active) { active = new Map(); historyLists.set(handle, active); }
+    if (active.has(taskId)) return active.get(taskId);
+    const pending = (async () => {
+      const { identity, owner, history, assertCurrent } = await resolveScope(ref, taskId);
+      if (!history) throw Error('会话已变化，请重新打开交付记录');
+      const index = require('../conversation/requirement-delivery-index.cjs');
+      const local = index.read(app, identity.hub, owner, handle.sessionId);
+      if (local.indexedTaskIds.includes(taskId)) return local.tasks[taskId];
+      const rows = await listAttachments(identity, taskId);
+      await assertCurrent();
+      return index.save(app, identity.hub, owner, handle.sessionId, taskId, rows, true, local.tasks[taskId]);
+    })();
+    active.set(taskId, pending);
+    try { return await pending; } finally { active.delete(taskId); }
   }
 
   async function downloadOne(identity, row, target, assertCurrent, checkPath) {
@@ -316,7 +339,7 @@ function create({ app, identityOf, sessionOf, fetch = fetchWithDeviceAuthRetry,
     tasks.set(taskId, job);
     return job.promise;
   }
-  return { materialize };
+  return { materialize, requirementDeliveryReceipts };
 }
 
 function install({ app, ipcMain, identityOf, sessionOf, ownerOf }) {
@@ -330,6 +353,12 @@ function install({ app, ipcMain, identityOf, sessionOf, ownerOf }) {
     } catch (error) {
       return { ok: false, reason: String(error && error.message || error) };
     }
+  });
+  ipcMain.handle('requirement-delivery-receipts', async (event, ref, taskId) => {
+    try {
+      if (!require('../access-control/preferences').isTrusted(event)) throw Error('请在 SoduWork 工作区中查看交付记录');
+      return { ok: true, rows: await controller.requirementDeliveryReceipts(ref, taskId) };
+    } catch (error) { return { ok: false, reason: String(error.message || error), status: error.status }; }
   });
   return controller;
 }

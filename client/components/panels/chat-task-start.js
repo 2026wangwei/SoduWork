@@ -106,7 +106,7 @@
         // The collaboration index has taskId and display fields only. Unlike
         // Hub tasks it has neither routing nor execution context; never start
         // from that partial snapshot while its background refresh is pending.
-        const indexOnly = String(item.taskId || '') === id &&
+        const indexOnly = (String(item.taskId || '') === id || ctx._collabTasks.get(id)?.passive === true) &&
           !Object.hasOwn(item, 'workRouting') && !Object.hasOwn(item, 'executionContext');
         if ((indexOnly || item.readOnly || item.canViewExecution === false || item.archivedAt ||
             ['intake', 'clarifying'].includes(item.triageStage)) && typeof api.getTask === 'function') {
@@ -167,7 +167,8 @@
           if (!controlled && ctx._ref && wanted && wanted.replace(/^local:/, '') !== String(ctx._sessionOptions.adapterId || 'pi'))
             throw new Error('需求选择的 Agent 与当前对话不同，请确认执行配置，已有对话不会被更换底座');
         }
-        const ready = await ctx._ensure();
+        const ready = ctx._snap?.execution?.requirementPreview
+          ? await ctx._ensure(ctx._sessionId, ctx._ref) : await ctx._ensure();
         if (!current()) return false;
         current = _viewGuard();
         if (!ready) throw new Error('当前会话还没有准备好');

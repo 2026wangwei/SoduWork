@@ -70,6 +70,10 @@ test('a linked requirement has a clean ordinary segment under the same sidebar I
   assert.notEqual(recovery.row.cwd, f.row.cwd);
   assert.deepEqual(recovery.prefix.tools, []);
   assert.equal(partitions.visibleRows(f.app, [recovery.row], actor)[0].id, f.row.id);
+  const [listed] = partitions.visibleRows(f.app, [{ ...recovery.row, sessionId: part.ordinaryId, sourceSessionId: part.ordinaryId }], actor);
+  assert.equal(listed.sessionId, listed.id);
+  assert.equal(listed.sourceSessionId, listed.id);
+  assert.equal(partitions.physicalId(f.app, listed.id, actor), recovery.row.id);
   const originalOwner = access.actor(f.app, setup.identity);
   assert.equal(partitions.visibleRows(f.app, [recovery.row], originalOwner).length, 0);
   partitions.markOrdinaryActive(f.app, part.ordinaryId);
@@ -77,6 +81,35 @@ test('a linked requirement has a clean ordinary segment under the same sidebar I
   assert.equal(partitions.physicalId(f.app, f.row.id, originalOwner, true), f.row.id);
   assert.equal(partitions.physicalId(f.app, f.row.id, actor, true), part.ordinaryId);
   assert.deepEqual(partitions.visibleRows(f.app, [f.row, recovery.row], originalOwner).map(row => row.id), [f.row.id]);
+});
+
+test('pure requirements never create empty sidebar conversations and old empty seeds do not occupy local history pages', async t => {
+  const f = fixture(t), partitions = require('../main/conversation/requirement-partitions.cjs');
+  const owner = f.identity();
+  f.row.taskId = 'requirement';
+  await f.history.register([f.row]);
+  await partitions.ensure({ app: f.app, identity: owner, handle: { sessionId: f.row.id, historyRow: () => f.row,
+    snapshot: () => ({ messages: [{ role: 'user', text: 'Requirement instructions' }] }) },
+    store: f.store, workRoot: () => f.root, assertCurrent() {} });
+  const part = partitions.read(f.app, f.row.id);
+  assert.equal(f.store.get(part.ordinaryId), null);
+  assert.equal(fs.existsSync(path.join(f.root, 'temp', part.ordinaryId)), false);
+  // Emulate an existing v1 profile with a pure requirement plus an independent
+  // ordinary chat. Verify both the first visible page and its membership index.
+  const base = { creator: f.row.creator, workOwner: f.row.workOwner, adapterId: 'pi', location: 'local' };
+  await f.history.register([{ ...base, id: part.ordinaryId, count: 0, title: '本地对话', at: 30 },
+    { ...base, id: 'normal', count: 1, title: 'Normal', at: 10 }]);
+  f.setIdentity(identity('two'));
+  const result = await f.history.page({ limit: 1 });
+  assert.deepEqual(result.chats.map(row => row.id), ['normal']);
+  assert.deepEqual(result.localCatalog.items.map(row => row.id), ['normal']);
+  assert.equal(result.next, null);
+  const actor = require('../main/conversation/history-access').actor(f.app, f.identity());
+  assert.deepEqual(partitions.visibleRows(f.app, [{ id: part.ordinaryId, messageCount: 0 }], actor), []);
+  f.setIdentity(owner);
+  const own = await f.history.page({ limit: 3 });
+  assert.ok(partitions.visibleRows(f.app, own.chats, require('../main/conversation/history-access').actor(f.app, owner))
+    .some(row => row.id === f.row.id && row.taskId === 'requirement'));
 });
 
 test('native backfill retains the full transcript and tools independently of native archives', async t => {

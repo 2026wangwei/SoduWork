@@ -360,8 +360,15 @@
   });
   async function _pullOuts(retry = 0) {
     const api = _api(), ref = _ref, epoch = _viewEpoch, request = ++_outRequest;
-    if (!ref || !api || !api.outputs) return;
+    if (!ref || !api || !api.outputs || _snap?.execution?.sharedRequirementHistory) return;
     clearTimeout(_outRetryTimer); _outRetryTimer = null;
+    const requirementPreview = _snap?.execution?.requirementPreview === true;
+    const isCurrent = () => request === _outRequest && ref === _ref && epoch === _viewEpoch;
+    const paint = files => {
+      if (!isCurrent()) return;
+      const key = JSON.stringify(files);
+      if (key !== _outAt) { _outAt = key; _outs = files.slice(); _render(); }
+    };
     let shouldRetry = false;
     const latestUser = (_snap?.messages || []).findLastIndex(message => message?.role === 'user');
     const currentTurnTools = (_snap?.tools || []).some(tool => {
@@ -392,6 +399,10 @@
           conversationId: _sessionId, currentTurnId: latestUser >= 0
             ? _snap.messages[latestUser].submissionId : _snap?.history?.leadingUserSubmissionId,
           historyOnly: Boolean(_snap?.localReplica),
+          ...(requirementPreview ? {
+            requirementDeliveryReceipts: _snap.requirementDeliveryReceipts || {},
+            onLocal: files => { if (files.length) paint(files); }, isCurrent,
+          } : {}),
         })
         : await api.outputs(ref).then(r => {
           if (!r || r.ok === false) throw Error('成果索引暂时不可用');
@@ -415,9 +426,7 @@
         (_snap?.execution?.cloud ? _snap.execution.taskId : '') || '');
       if (cloudTaskId) files = files.map(file => file.taskId === cloudTaskId && !file.remoteMaterialized
         ? { ...file, cloudPending: true } : file);
-      if (request !== _outRequest || ref !== _ref || epoch !== _viewEpoch) return;
-      const key = JSON.stringify(files);
-      if (key !== _outAt) { _outAt = key; _outs = files.slice(); _render(); }
+      paint(files);
     } catch (_) {
       shouldRetry = true;
       // The first history read may fail transiently. Finish its loading state
@@ -429,7 +438,7 @@
       }
     }
     finally {
-      if (shouldRetry && retry < 2 && request === _outRequest && ref === _ref && epoch === _viewEpoch)
+      if (shouldRetry && !requirementPreview && retry < 2 && isCurrent())
         _outRetryTimer = setTimeout(() => {
           if (ref === _ref && epoch === _viewEpoch) void _pullOuts(retry + 1);
         }, retry ? 1800 : 500);
@@ -764,7 +773,9 @@
     delete launchOptions.restoreReadingPosition;
     const requestedAt = launchOptions.requestedAt;
     delete launchOptions.requestedAt;
-    if (!first && chatId && !launchOptions.taskRef && !launchOptions.taskSession && !launchOptions.requireTaskBinding && _api()?.openApplication) {
+    const routed = global.WorkspaceNavigation?.consumeApplicationRoute?.(launchOptions.applicationRoute, chatId);
+    delete launchOptions.applicationRoute;
+    if (!routed && !first && chatId && !launchOptions.taskRef && !launchOptions.taskSession && !launchOptions.requireTaskBinding && _api()?.openApplication) {
       const capturedEpoch = _viewEpoch;
       const result = await _api().openApplication(String(chatId)).catch(error => ({ ok: false, reason: error.message }));
       if (capturedEpoch !== _viewEpoch || entryRequest !== _entryRequest) return false;
@@ -836,6 +847,7 @@
       _render();
     } else if (_snap) _render();                 // Render restored messages immediately instead of flashing an empty conversation.
     else if (chatId) _paintOpening();
+    if (chatId) global.WorkspaceShell?.setActiveChat?.(String(chatId));
     const focusLater = () => {
       const previousFocus = document.activeElement;
       setTimeout(() => {
@@ -863,7 +875,8 @@
     const scrollInteraction = () => document.getElementById('nchatScroll')?.__soduworkScrollFollow?.interaction || 0;
     const openingInteraction = openingHistory ? scrollInteraction() : 0;
     let workCards;
-    try { workCards = chatId && typeof _workCards !== 'undefined' ? await _workCards?.restore(chatId) : null; }
+    const sharedRequirement = /^rq-view-[a-f0-9]{64}$/.test(String(chatId || ''));
+    try { workCards = chatId && !sharedRequirement && typeof _workCards !== 'undefined' ? await _workCards?.restore(chatId) : null; }
     catch (error) { workCards = {blocked: true, reason: String(error?.message || error || '')}; }
     if (cardEpoch !== _viewEpoch || workCards?.stale) return false;
     if (workCards?.blocked) {
@@ -893,7 +906,14 @@
       return false;
     }
     if (cardEpoch !== _viewEpoch) return false;
-    if (workCards && !workCards.workOnly) await _workCards?.restoreActive?.();
+    if (workCards && !workCards.workOnly) {
+      // The saved card is already on the timeline. Opening its editor may load
+      // teammates and other business details after the transcript is usable.
+      Promise.resolve(_workCards?.restoreActive?.()).catch(error => {
+        if (entryRequest === _entryRequest && cardEpoch === _viewEpoch)
+          global.petSay?.(error?.message || '工作卡片暂时无法展开，请点击卡片重试');
+      });
+    }
     if (cardEpoch !== _viewEpoch) return false;
     // Restoring a form deliberately skips Agent startup, but its pending
     // requirements still belong to this conversation and must reappear.
@@ -954,7 +974,10 @@
     if (_off) { try { _off(); } catch (e) { /* ignore */ } _off = null; }
     const releasedRef = _ref;
     if (api && releasedRef) {
-      if (typeof api.release === 'function') Promise.resolve(api.release(releasedRef)).then(refreshHistory).catch(() => {});
+      if (typeof api.release === 'function') {
+        const wasPreview = _snap?.localReplica === true;
+        Promise.resolve(api.release(releasedRef)).then(() => { if (!wasPreview) return refreshHistory(); }).catch(() => {});
+      }
       else if (typeof api.close === 'function') api.close(releasedRef);
     }
     if (global.PluginDebugCard) PluginDebugCard.close();

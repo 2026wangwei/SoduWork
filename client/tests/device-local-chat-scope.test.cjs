@@ -21,6 +21,14 @@ function fixture(t, memoryIds = []) {
   return { app, root, a, b, row, save, binding, actor: value => access.actor(app, value) };
 }
 
+test('revalidating an open reader detects a switched account without enumerating other login profiles', t => {
+  const f = fixture(t), captured = f.actor(f.a);
+  const profiles = t.mock.method(require('../main/device-auth'), 'profiles', () => []);
+  access.assertCurrent(f.app, captured, f.a);
+  assert.throws(() => access.assertCurrent(f.app, captured, f.b), /账号/);
+  assert.equal(profiles.mock.callCount(), 0);
+});
+
 test('native data with a private memory remains account and Hub scoped on the desktop', t => {
   const f = fixture(t, ['private-memory-a']), before = fs.readFileSync(f.binding, 'utf8');
   assert.equal(access.classifyLocal(f.app, f.row.id, f.row).kind, 'protected');

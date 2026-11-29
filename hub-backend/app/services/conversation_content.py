@@ -89,7 +89,9 @@ def admission_receipt(result):
             receipt["acceptedSelection"] = execution_selection.normalize(result["acceptedSelection"])
         except execution_selection.SelectionError:
             pass
-    if result.get("error"):
+    if result.get("ok") is False and result.get("code") == "EXECUTION_SWITCH_BUSY":
+        receipt.update(code="EXECUTION_SWITCH_BUSY", error="请等待当前轮次及排队消息完成后再切换")
+    elif result.get("error"):
         receipt["error"] = "云端执行机未确认此操作，请查看执行机上的详细信息"
     return receipt
 

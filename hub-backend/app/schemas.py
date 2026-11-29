@@ -402,6 +402,18 @@ def integration_to_api(i, stats: dict | None = None,
     return d
 
 
+def conversation_output_receipt(attachment) -> dict:
+    """Display index for one confirmed output; download capabilities are issued separately."""
+    meta = attachment.evidence_meta or {}
+    return {
+        "id": attachment.id, "taskId": attachment.task_id, "role": attachment.role,
+        "filename": attachment.filename, "size": attachment.size, "createdAt": _ms(attachment.created_at),
+        "sourceRef": attachment.source_ref, "category": meta.get("category"),
+        "evidenceMeta": {key: meta[key] for key in (
+            "identifier", "submissionId", "conversationId", "round", "category", "sha256") if key in meta},
+    }
+
+
 def attachment_to_api(a) -> dict[str, Any]:
     from .services import delivery_manifest, resource_access
 

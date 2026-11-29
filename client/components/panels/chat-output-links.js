@@ -1064,9 +1064,36 @@
   function taskOutputId(taskId, attachmentId) {
     return taskId && attachmentId ? 'task-output:' + encodeURIComponent(taskId) + ':' + encodeURIComponent(attachmentId) : '';
   }
-  async function load(api, ref, taskIds, previous, hub, { conversationId = '', currentTurnId = '', historyOnly = false } = {}) {
-    const local = await api.outputs(ref);
-    if (!local || local.ok === false) throw Error('成果索引暂时不可用');
+  async function load(api, ref, taskIds, previous, hub, options = {}) {
+    const index = options.requirementDeliveryReceipts;
+    let local;
+    try { local = await api.outputs(ref); }
+    catch (error) { if (!index) throw error; }
+    if (!local || local.ok === false) {
+      // An unavailable working directory does not invalidate delivery receipts
+      // already read from the selected conversation's independent local index.
+      if (!index) throw Error('成果索引暂时不可用');
+      local = { artifacts: [] };
+    }
+    if (!index) return withTaskOutputs(local, taskIds, previous, hub, options);
+    const receipts = new Map(Object.entries(index.tasks || {}));
+    const lookup = { listAttachments: taskId => receipts.get(taskId) || [] };
+    const initial = await withTaskOutputs(local, taskIds, previous, lookup, options);
+    const missing = [...new Set(taskIds)].filter(id => id && !index.indexedTaskIds?.includes(id));
+    if (!missing.length || !api.requirementDeliveryReceipts || options.isCurrent?.() === false) return initial;
+    options.onLocal?.(initial);
+    const fetched = await Promise.all(missing.map(async id => {
+      try {
+        const result = await api.requirementDeliveryReceipts(ref, id);
+        if (!result?.ok || !Array.isArray(result.rows)) return false;
+        receipts.set(id, result.rows);
+        return true;
+      } catch (_) { return false; }
+    }));
+    return fetched.some(Boolean) && options.isCurrent?.() !== false
+      ? withTaskOutputs(local, taskIds, previous, lookup, options) : initial;
+  }
+  async function withTaskOutputs(local, taskIds, previous, hub, { conversationId = '', currentTurnId = '', historyOnly = false } = {}) {
     // `artifacts` is intentionally a compact primary list (for example an
     // HTML entry point and an archive).  Cloud tasks can also return the
     // supporting files that make that entry point usable.  Keep those files

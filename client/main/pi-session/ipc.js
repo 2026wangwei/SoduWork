@@ -223,7 +223,11 @@ function _attach(handle, win) {
 
 function _openReply(handle, extra) {
   const reply = require('./open-reply').openReply(_app, handle, extra);
-  if (handle.localReplica === true) return reply;
+  if (handle.localReplica === true) {
+    const details = handle.requirementPreview;
+    return details ? { ...reply, ...details, workspaceName: path.basename(details.cwd),
+      snapshot: { ...reply.snapshot, ...(details.requirementContext ? { requirementContext: details.requirementContext } : {}) } } : reply;
+  }
   const context = require('../conversation/requirement-context').publicContext(_app, handle.sessionId);
   if (context) {
     reply.requirementContext = context;
@@ -456,6 +460,28 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     const trusted = raw?.chatId && event && !expectedIdentity && !automationContext &&
       require('../access-control/preferences').isTrusted(event) && !raw.nativeRelay && !raw.appRequestId &&
       !require('../work-preview').appContextFor(event.sender);
+    if (typeof raw?.chatId === 'string' && raw.chatId.startsWith('rq-view-')) {
+      const access = require('../conversation/history-access');
+      if (!trusted || raw.historyIntent !== 'view' || access.requestsAccountContext(raw))
+        return { ok: false, reason: '请从本机历史列表查看需求会话' };
+      let projection, handle;
+      try {
+        const captured = access.actor(app);
+        projection = await _sharedHistory.openSharedRequirement(raw.chatId, captured);
+        access.assertCurrent(app, captured);
+        if (!require('../access-control/preferences').isTrusted(event)) throw Error('页面已变化，请重新打开');
+        handle = session.attachView(projection, { historyPreview: true });
+        // This window may only page and release the historical view. Mutation
+        // handlers use session.get(), which excludes these passive handles.
+        guestHistory.set(handle, { captured, sender: event.sender, sharedRequirement: true });
+        _attach(handle, require('../conversation/app-surfaces.cjs').forSender(BrowserWindow, event.sender));
+        return _openReply(handle, { resumed: true, attached: true, localReplica: true });
+      } catch (error) {
+        if (handle) _discardRenderer(handle);
+        await (handle || projection)?.close();
+        return { ok: false, reason: String(error.message || error) };
+      }
+    }
     if (trusted) {
       try {
         const partitions = require('../conversation/requirement-partitions.cjs');
@@ -535,7 +561,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         !automationContext && !expectedIdentity && !appPluginId);
       const deviceContinuation = desktopContinuation && local && !local.cached
         ? require('../conversation/device-local-continuation.cjs') : null;
-      const ordinaryDeviceHistory = desktopContinuation && local && !local.cached &&
+      const ownerRequirementView = desktopContinuation && opts.historyIntent === 'view' &&
+        !historyAccess.requestsAccountContext(opts) && require('../conversation/requirement-history-preview.cjs').eligible(local);
+      const ordinaryDeviceHistory = desktopContinuation && local && !local.cached && !ownerRequirementView &&
         historyAccess.usesDeviceChatContext(app, { chatId: local.id }, local);
       const deviceHistoryIntent = ordinaryDeviceHistory && !historyAccess.requestsAccountContext(opts) &&
         ['view', 'continue'].includes(opts.historyIntent)
@@ -562,7 +590,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         if (require('../conversation/shared-history.cjs').isLocalIdentity(indexed, opts.chatId))
           return { ok: false, reason: '无法确认这条会话属于当前账号或服务，请切回原连接' };
       }
-      const openLocalHistory = async (historyPreview = false, allowContinuation = false, previewReason = '') => {
+      const openLocalHistory = async (historyPreview = false, allowContinuation = false, previewReason = '', existingProjection) => {
         const captured = requestActor;
         const checkViewIdentity = !captured.readScope && desktopContinuation && ordinaryDeviceHistory
           ? () => historyAccess.assertLocalCurrent(app, captured, local) : () => historyAccess.assertCurrent(app, captured);
@@ -573,7 +601,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           const old = !historyPreview && session.findBySessionId(local.id);
           if (old?.inFlight?.()) return { ok: false, reason: '这条会话还在执行，完成或停止后再操作' };
           if (old && await old.close() === false) return { ok: false, reason: '会话仍在关闭，请稍后重试' };
-          const projection = await _sharedHistory.open(local.id, { historyPreview, allowContinuation, previewReason });
+          const projection = existingProjection || await _sharedHistory.open(local.id, { historyPreview, allowContinuation, previewReason });
           if (projection) {
             let handle;
             try {
@@ -606,6 +634,24 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         const blocked = session.deviceTransfer?.()?.blocked(local.id);
         if (startDeviceSegment && (blocked || local.deleted || !executable))
           return { ok: false, reason: '当前会话无法在此设备继续，请重新打开历史' };
+        if (ownerRequirementView && executable && !blocked) {
+          const live = session.findBySessionId(local.id);
+          if (live && !live.localReplica && live.adapterId !== 'account-sync' && !_cloudHandoff.guard?.(live)) {
+            historyAccess.assertOwner(app, local.id, requestActor, local, { readOnly: true });
+            // This runtime is already authenticated and may still be streaming. Browsing
+            // reattaches the renderer without starting a turn or refreshing the task.
+            historyAccess.assertCurrent(app, requestActor);
+            _attach(live, require('../conversation/app-surfaces.cjs').forSender(BrowserWindow, event.sender));
+            _wire(BrowserWindow, live);
+            return _openReply(live, { resumed: true, attached: true });
+          }
+          // A Runner can still own a turn after the desktop process restarted.
+          // Reconnect through its native path when no in-memory handle survived.
+          if (!['starting', 'running', 'streaming', 'queued', 'waiting', 'waiting-user', 'compacting'].includes(local.state)) {
+            const projection = await _sharedHistory.openRequirementPreview?.(local);
+            if (projection) return await openLocalHistory(true, false, '', projection);
+          }
+        }
         if (deviceHistoryIntent === 'view') {
           const live = session.findBySessionId(local.id);
           const switching = require('../agent-runtime/switchable-conversation');
@@ -1661,6 +1707,13 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       (!event.senderFrame || event.senderFrame === event.sender.mainFrame);
     if (pageRequested && !ownsPage()) return { ok: false, reason: '会话已变化，请重新打开' };
     if (s.localReplica) {
+      if (guestHistory.get(s)?.sharedRequirement) {
+        if (!ownsPage()) return { ok: false, reason: '会话已变化，请重新打开' };
+        return Promise.resolve(s.loadHistory(options || {})).then(page => {
+          if (readableView(event, ref) !== s || !ownsPage()) throw Error('账号或会话已变化，请重新打开');
+          return { ok: true, snapshot: page || s.snapshot() };
+        });
+      }
       const historyAccess = require('../conversation/history-access');
       const captured = historyAccess.actor(app);
       const assertReadable = s.historyPreview === true && win && s.attachedWindow === win &&

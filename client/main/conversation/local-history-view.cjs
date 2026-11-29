@@ -5,7 +5,7 @@ const { epoch } = require('./message-time');
 
 // Passive history never constructs a runtime or imports source credentials.
 // Retain only message indexes and page cursors between bounded window reads.
-async function create({ row, read, readWindow, historyPreview = false, allowContinuation = false, previewReason = '', choice,
+async function create({ row, read, readWindow, historyPreview = false, allowContinuation = false, requirementPreview = false, previewReason = '', choice,
   pendingUserTail, unconfirmedUserTail = false, retiredTools = false, historyOutputTaskIds = [] }) {
   const MAX_BYTES = 8 * 1024 * 1024, MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
   let closed = false, pending, indexed = false;
@@ -19,6 +19,7 @@ async function create({ row, read, readWindow, historyPreview = false, allowCont
       ...(choice.unavailable ? { unavailable: true } : {}) } } : {},
     accessControl: { mode: 'readonly', capabilities: [] },
     execution: { readOnly: true, localReplica: true, ...(historyPreview ? {
+      ...(requirementPreview ? { requirementPreview: true } : {}),
       ...(choice?.accessMode ? { continuationAccess: { adapterId, mode: choice.accessMode } } : {}),
       canContinueOnDevice: allowContinuation && row.historyContentState === 'available' } : {}) }, localReplica: true };
   if (value.execution.canContinueOnDevice && pendingUserTail) value.historyRecovery = {

@@ -34,7 +34,8 @@ function location(app, key) {
 }
 function read(app, id) {
   if (typeof id !== 'string' || !id || !app?.getPath) return null;
-  const key = /^rq-ordinary-[a-f0-9]{64}$/.test(id) ? id.slice(prefix.length) : hash(id);
+  const match = /^rq-(?:ordinary|view)-([a-f0-9]{64})$/.exec(id);
+  const key = match ? match[1] : hash(id);
   try {
     const file = location(app, key);
     if (fs.statSync(file).size > 4096) throw Error();
@@ -64,6 +65,12 @@ function physicalId(app, id, actor, business = false) {
   const part = read(app, id);
   return part && part.logicalId === id && (!forOwner(part, actor) || !business && part.ordinaryActive) ? part.ordinaryId : id;
 }
+function emptyOrdinarySeed(app, row, partition) {
+  // Older clients indexed an empty local transcript even for conversations
+  // created directly from a requirement. Only a continued branch, or one
+  // containing pre-requirement dialogue, is a conversation in its own right.
+  return row?.id?.startsWith(prefix) && (row.count ?? row.messageCount) === 0 && !(partition || read(app, row.id))?.ordinaryActive;
+}
 function visibleRows(app, rows, actor) {
   const keys = catalog(app);
   return (rows || []).flatMap(row => {
@@ -74,8 +81,10 @@ function visibleRows(app, rows, actor) {
     if (!part) return backing ? [] : [row];
     const showPrivate = forOwner(part, actor) && !part.ordinaryActive;
     if (!backing) return showPrivate ? [row] : [];
-    if (showPrivate) return [];
-    return [{ ...row, id: part.logicalId, historyAliasIds: [], originIds: [] }];
+    if (showPrivate || emptyOrdinarySeed(app, row, part)) return [];
+    return [{ ...row, id: part.logicalId, historyAliasIds: [], originIds: [],
+      ...(row.sessionId === row.id ? { sessionId: part.logicalId } : {}),
+      ...(row.sourceSessionId === row.id ? { sourceSessionId: part.logicalId } : {}) }];
   });
 }
 // Once someone has continued the clean branch, ordinary navigation opens
@@ -126,6 +135,10 @@ function ensure({ app, handle, identity, store, workRoot, assertCurrent }) {
       access.usesDeviceChatContext(app, { chatId: id }, evidence);
     const messages = ordinary ? conversationTranscriptEntries(handle.snapshot().messages)
       .map(({ role, text }) => ({ role, text })) : [];
+    if (!messages.length) {
+      persist(app, part);
+      return;
+    }
     const cwd = path.join(workRoot(), 'temp', part.ordinaryId);
     assertNoLinks(workRoot(), cwd);
     fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
@@ -142,4 +155,4 @@ function ensure({ app, handle, identity, store, workRoot, assertCurrent }) {
     persist(app, part);
   }
 }
-module.exports = { read, ensure, forOwner, physicalId, visibleRows, markOrdinaryActive };
+module.exports = { read, ensure, forOwner, physicalId, visibleRows, emptyOrdinarySeed, markOrdinaryActive };

@@ -618,6 +618,7 @@ async def conversation_task_delivery(
     client: Client = Depends(authenticated_client),
     session: AsyncSession = Depends(get_session),
     submission_id: Annotated[str, Form(alias="submissionId")] = "",
+    include_output_index: Annotated[bool, Form(alias="includeOutputIndex")] = False,
 ):
     """Import completed conversation-turn artifacts under the delivery contract, record
     ai.artifacts evidence, freeze candidate versions, and notify the creator for review.
@@ -660,15 +661,19 @@ async def conversation_task_delivery(
         # Legacy desktops may include a device-only reference on delivery receipts.
         # Keep the deliverable while excluding that reference from Hub persistence.
         provider = "" if is_local_model_reference(model) else model[:80]
+        index = [] if include_output_index else None
         result = await conversation_turns.deliver_artifacts(
             session, task, conversation_id=conversation_id[:180],
             turn_id=turn_id[:120], submission_id=submission_id, provider=provider, files=prepared,
-            categories=prepared_categories,
+            categories=prepared_categories, output_index=index,
             outcome=normalized_outcome)
     except HTTPException:
         raise
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
+    if index is not None:
+        from ..schemas import conversation_output_receipt
+        result["outputIndex"] = [conversation_output_receipt(attachment) for attachment in index]
     return result
 
 

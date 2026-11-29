@@ -54,7 +54,7 @@ function create({ app, identityOf, request, intervalMs = 15000 }) {
         require('../requirement-diagnostics.cjs').record('receipt.send', {...row,action:step.action});
         try {
           if (step.action === 'deliver') await require('./task-delivery.cjs').send(current,
-            '/tasks/' + encodeURIComponent(row.taskId), {conversationId: row.conversationId, turnId: row.turnId}, step.payload);
+            '/tasks/' + encodeURIComponent(row.taskId), {conversationId: row.conversationId, turnId: row.turnId}, step.payload, app);
           else await request(current, '/tasks/' + encodeURIComponent(row.taskId) + '/conversation-turn', {
             action: step.action, executor: 'native', conversationId: row.conversationId, turnId: row.turnId,
             ...(row.modelSource === 'device' ? { modelSource: 'device', agentId: row.modelAgentId } : {}),

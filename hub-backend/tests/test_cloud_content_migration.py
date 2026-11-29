@@ -135,7 +135,12 @@ class CloudContentMigrationTests(unittest.IsolatedAsyncioTestCase):
         receipt = conversation_content.admission_receipt({"ok": False, "note": "private response",
             "error": "private tool error", "round": 2, "data": {"text": "private ask"}})
         self.assertEqual(receipt["round"], 2)
-        self.assertNotIn("private", str([snap, receipt]))
+        busy = conversation_content.admission_receipt({"ok": False, "code": "EXECUTION_SWITCH_BUSY",
+            "error": "private active command"})
+        self.assertEqual(busy["code"], "EXECUTION_SWITCH_BUSY")
+        unknown = conversation_content.admission_receipt({"ok": False, "code": "private diagnostic", "error": "private"})
+        self.assertNotIn("code", unknown)
+        self.assertNotIn("private", str([snap, receipt, busy, unknown]))
 
     async def test_changed_endpoint_owner_never_receives_legacy_content(self):
         async with self.sessions() as session:

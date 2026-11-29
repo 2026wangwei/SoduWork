@@ -152,6 +152,9 @@
     function rememberExpandedPage(snap) { cache.save(key(), revision(), snap); }
     const tr = value => global.SoduWorkI18n?.translateText?.(value) || value;
     function pageMessages(snap, start, end, nextIsUser = false) {
+      if (snap.execution?.sharedRequirementHistory) {
+        return global.ChatDomPatch.htmlFragment(global.ChatMessageRenderer.sharedPageHtml(snap, start, end, false, ctx.esc, nextIsUser && end === snap.history?.messageEnd));
+      }
       refreshPublished();
       const history = snap.history;
       const fragment = document.createDocumentFragment();

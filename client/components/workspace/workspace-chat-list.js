@@ -132,10 +132,8 @@
     },
     openChat(row) {
       const id = canonicalLocalId(row.sessionId) || row.sessionId;
-      const opened = global.WorkspaceHost?.open('create', { tab: 'chat', chatId: id, chatTitle: row.title || '',
+      return global.WorkspaceHost?.open('create', { tab: 'chat', chatId: id, chatTitle: row.title || '',
         ...sidebarProjectContext(id, row.sidebarProjectId) });
-      ctx.setActiveChat(id);
-      return opened;
     } });
   const supportsLocalHistory = () => historyApi()?.localHistorySupported === true;
   const isLocalId = id => localAliases.has(String(id || ''));
@@ -706,7 +704,6 @@ function _newChatRow() {
           tab: 'chat', chatId: id, chatTitle: title.textContent || '', taskSession: b.dataset.taskSession === '1',
           ...sidebarProjectContext(b.dataset.sidebarChatId || id, b.closest?.('[data-project-id]')?.dataset.projectId),
         });
-        ctx.setActiveChat(id);
         return;
       }
       if (id) ctx.setActiveChat(id);
