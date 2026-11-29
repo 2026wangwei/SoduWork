@@ -984,8 +984,7 @@ class AIUsageEvent(Base):
     runner_id: Mapped[str] = mapped_column(String(80), default="", index=True)
     source_type: Mapped[str] = mapped_column(String(32), default="chat", index=True)
     source_id: Mapped[str] = mapped_column(String(180), default="", index=True)
-    # Client-reported conversation title, including later renames, for the recent AI work list.
-    # Runner tasks fall back to the task title.
+    # Historical column. Current usage reports do not collect client-supplied titles.
     source_title: Mapped[str] = mapped_column(String(200), default="")
     conversation_id: Mapped[str] = mapped_column(String(180), default="", index=True)
     task_id: Mapped[str] = mapped_column(String(36), default="", index=True)
