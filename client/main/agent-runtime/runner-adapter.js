@@ -436,6 +436,10 @@ function _snapshot(state) {
       contextWindowSource: String(state.contextWindowSource || ''),
       turnQueue: state.turnQueue ? state.turnQueue.state() : {},
       recoveryRequired: Boolean(state.recoveryRequired),
+      // Admission and transient status reads fence resubmission while the local process is observed.
+      // A manual verification is actionable only after automatic observation has failed.
+      observingLocally: Boolean(state.recoveryRequired && state.status !== 'unreachable' &&
+        !state.stopAwaitingTerminal && (state.turnSubmissionPending || state.reconnectSince)),
       terminalConfirmed: Boolean(state.terminalConfirmed),
       queueImmediate: state.queueImmediate?.view(),
       taskExecutions: state.taskExecutions || [],
@@ -809,13 +813,13 @@ async function createRunnerHandle(request, defaults, initialSession) {
     state.reconnectSince = state.reconnectSince || now;
     state.reconnectAttempts += 1;
     if (submissionFailed || now - state.reconnectSince >= RECONNECT_GRACE_MS) {
-      if (state.status !== 'unreachable') fail(_text(reason, 1000) || displayName + ' 执行机长时间无法连接', true);
+      if (state.status !== 'unreachable') fail('暂时无法确认本机执行状态。' + _text(reason, 900), true);
       scheduleRecovery();
       return;
     }
-    state.status = 'streaming';
-    state.statusText = '与执行机的连接暂时中断，正在自动接回…';
-    emit('changed', { reconnecting: true, attempt: state.reconnectAttempts });
+    // job.session reads the desktop child over stdio. A delayed observation says
+    // nothing about network connectivity or the state of the running command.
+    if (state.reconnectAttempts === 1) emit('changed');
     const delay = Math.min(RECONNECT_MAX_DELAY_MS,
       250 * Math.pow(2, Math.min(5, state.reconnectAttempts - 1)));
     if (state.timer) clearTimeout(state.timer);
@@ -1191,9 +1195,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
         return;
       }
       if (data.admissionKey) lastConfirmedAdmissionKey = data.admissionKey;
-      const recovered = state.recoveryRequired;
-      state.reconnectSince = 0;
-      state.reconnectAttempts = 0;
+      const previousFailure = state.recoveryRequired && state.status === 'unreachable' ? state.statusText : '';
       // A running admission can still be preparing the native process. Only
       // the executor's timestamp starts model execution and its visible clock.
       state.executionStartedAt = _executionTime(data.executionStartedAt) ?? (data.status === 'queued' ? 0 : null);
@@ -1370,6 +1372,10 @@ async function createRunnerHandle(request, defaults, initialSession) {
       if (state.accessChangePending && waiters.size && state.status === 'idle') state.status = 'streaming';
       const active = state.accessChangePending || state.status === 'streaming' || state.status === 'queued' || Boolean(state.pendingPermissions.length);
       // Keep admission fenced until every history page and its native status have been applied.
+      if (previousFailure && state.statusText === previousFailure && ['streaming', 'idle'].includes(state.status))
+        state.statusText = '';
+      state.reconnectSince = 0;
+      state.reconnectAttempts = 0;
       state.recoveryRequired = false;
       state.recoveryAttempts = 0;
       state.dispatchReady = true;
@@ -1383,8 +1389,6 @@ async function createRunnerHandle(request, defaults, initialSession) {
         scheduleRecovery();
         return;
       }
-      if (recovered && active && !state.pendingPermissions.length && state.status !== 'queued')
-        state.statusText = '已接回执行机，正在继续观察本轮工作…';
       if (!active) {
         await finishFileJournal();
         if (state.disposed || state.cancelRequested || stalePoll()) return;

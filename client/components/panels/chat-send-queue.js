@@ -95,7 +95,7 @@
     const state = ((ctx._snap || {}).execution || {}).turnQueue || {};
     const immediate = ((ctx._snap || {}).execution || {}).queueImmediate || {};
     const recovery = ((ctx._snap || {}).execution || {}).modelRecovery;
-    const recoveryRequired = ctx._snap?.execution?.recoveryRequired === true;
+    const recoveryRequired = ctx._snap?.execution?.recoveryRequired === true && !ctx._snap.execution.observingLocally;
     const checking = Boolean(currentVerification());
     const cloudConversation = ctx._snap?.cloudHandoff?.phase === 'committed' ||
       ctx._snap?.snapshot?.cloudHandoff?.phase === 'committed' ||
