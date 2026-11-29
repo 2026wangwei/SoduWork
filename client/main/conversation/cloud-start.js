@@ -37,7 +37,8 @@ function create({ app, root, read, save, identity, request, publicRecord }) {
       title: (text || prep?.userText || '附件任务').replace(/\s+/g, ' ').slice(0, 80),
       model: String(input.model || ''), requiredSkills: [] };
   }
-  async function files(items) {
+  async function files(items, limit = MAX_BYTES) {
+    const tooLarge = () => Error('附件总大小不能超过 ' + limit / (1024 * 1024) + ' MB');
     if (!Array.isArray(items) || items.length > 20) throw Error('每次最多添加 20 个附件');
     let total = 0;
     const names = new Set(), result = [];
@@ -50,13 +51,13 @@ function create({ app, root, read, save, identity, request, publicRecord }) {
       if (item.path) {
         const stat = await fs.stat(item.path);
         if (!stat.isFile()) throw Error('云端暂不支持文件夹附件，请选择文件');
-        if (total + stat.size > MAX_BYTES) throw Error('附件总大小不能超过 96 MB');
+        if (total + stat.size > limit) throw tooLarge();
         bytes = await fs.readFile(item.path);
       } else if (item.data instanceof ArrayBuffer || ArrayBuffer.isView(item.data)) bytes = Buffer.from(item.data instanceof ArrayBuffer ? new Uint8Array(item.data) : item.data);
       else throw Error('附件无法读取，请重新选择');
       total += bytes.length;
       if (!bytes.length) throw Error('不能上传空文件');
-      if (total > MAX_BYTES) throw Error('附件总大小不能超过 96 MB');
+      if (total > limit) throw tooLarge();
       result.push({ name, bytes, sha256: digest(bytes), type: String(item.type || item.mimeType || '') });
     }
     return result;
@@ -191,6 +192,6 @@ function create({ app, root, read, save, identity, request, publicRecord }) {
     await save({ ...read(id), hidden: true }); // Keep the durable execution fence.
     return { ok: true, id };
   }
-  return { start, history, forget, retry: submit };
+  return { start, history, forget, retry: submit, readTurnFiles: items => files(items, 16 * 1024 * 1024) };
 }
 module.exports = { create };

@@ -37,7 +37,7 @@ class GitContextTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(cloud_code_delivery.repository(text), "")
 
     async def test_dispatch_uses_existing_git_workflow_in_a_task_owned_workspace_and_returns_summary_metadata(self):
-        row = SimpleNamespace(id="handoff", task_id="task-123", owner_client_id="device",
+        row = SimpleNamespace(id="handoff", task_id="task-123", owner_client_id="device", owner_user_id="owner",
                               options={"instruction": "修复登录 https://git.example.invalid/team/app.git", "inputs": []})
         files, context = await cloud_conversations.dispatch_inputs(None, row, {})
         self.assertEqual(files, [])
@@ -53,7 +53,7 @@ class GitContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("task-123", context["brief"])
 
     async def test_non_code_dispatch_retains_plain_instruction_and_no_git_side_effect_request(self):
-        row = SimpleNamespace(id="handoff", task_id="task", owner_client_id="device",
+        row = SimpleNamespace(id="handoff", task_id="task", owner_client_id="device", owner_user_id="owner",
                               options={"instruction": "分析 https://github.com/acme/project", "inputs": []})
         files, context = await cloud_conversations.dispatch_inputs(None, row, {})
         self.assertEqual(context["brief"], row.options["instruction"])

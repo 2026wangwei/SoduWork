@@ -139,6 +139,8 @@ async def client_start_run(
             session, task, binding_id=str(body.get("bindingId") or ""),
             plugin_id=str(body.get("pluginId") or ""))
         source_id = str(body.get("resumeFromRunId") or "")
+        if source_id and body.get("conversationTurn") is not None:
+            raise ValueError("请从工作流历史续接已有证据，或在原会话启动本轮执行")
         source = await session.get(am.WorkflowRun, source_id) if source_id else None
         if source_id and source is None:
             raise ValueError("要续接的历史流程不存在")

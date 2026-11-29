@@ -1573,6 +1573,9 @@ async def ai_say_task(
             ctx = await task_continuation.prepare(session, t, ctx, ref)
         except task_continuation.ContinuationError as exc:
             raise HTTPException(409, str(exc)) from exc
+        saved_turn = (t.work_routing or {}).get("conversationTurn") or {}
+        if controlled_turn or d.get("conversationTurn") or (saved_turn.get("continuationRef") == ref and ref):
+            ctx = {**ctx, "_desktopConversation": True}
     from ..services import conversation_turn_files
     turn_files, file_manifest = conversation_turn_files.decode(body.get("files", []))
     from ..services import conversation_turn_plugins

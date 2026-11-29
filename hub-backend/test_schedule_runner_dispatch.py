@@ -7,6 +7,7 @@ import hashlib
 import importlib
 import json
 import os
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import unittest
@@ -93,9 +94,16 @@ class ScheduleRunnerDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.runner = runner_hub._Runner(None, {
             "runnerId": "cloud", "host": "Cloud fixture", "version": "999.0.0", "inventoryReady": True,
             "workRoot": "X:/isolated-cloud", "agents": [{"key": "codex", "auth": "authed"}],
-            "caps": ["handoff1"], "skills": [],
+            "caps": ["handoff1", "conversationContent1", "admit1"], "skills": [],
             "capabilities": {"schemaVersion": 3, "available": ["files", "terminal"]},
         })
+        from app.services.runner_content_store import Store
+        tmp = tempfile.TemporaryDirectory(prefix="schedule-runner-content-")
+        self.addCleanup(tmp.cleanup)
+        store = Store(tmp.name)
+        async def call(op, packet, **kwargs):
+            return store.handle({"op": op, **packet})
+        self.runner.call = call
         self.runner.owner_user_id = "owner"
         self.runner.org_id = "team"
         self.runner.ready = True
@@ -107,6 +115,11 @@ class ScheduleRunnerDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.session.add(am.RunnerNode(id="cloud", owner_user_id="owner", org_id="team"))
         self.schedule.assignee_id = "runner:cloud:codex"
         await self.session.commit()
+
+    async def options_on_runner(self, handoff):
+        from app.services import conversation_content
+        self.assertNotIn("instruction", handoff.options)
+        return await conversation_content.load_options(handoff.owner_user_id, "handoff:" + handoff.id, handoff.options)
 
     async def preflight(self, client=None):
         return await personal_schedules.preflight_my_schedule(
@@ -134,10 +147,11 @@ class ScheduleRunnerDispatchTests(unittest.IsolatedAsyncioTestCase):
         run = await self.session.get(models.AiScheduleRun, result['scheduleRunId'])
         handoff = await self.session.get(ConversationHandoff,
             conversation_handoffs.identity(self.client.id, run.receipt['conversationId']))
-        self.assertTrue(handoff.options['instruction'].startswith('【执行已有自动化的本轮工作】'))
-        self.assertIn(note, handoff.options['instruction'])
-        self.assertIn('不要再次创建本自动化', handoff.options['instruction'])
-        self.assertNotIn('【执行已有自动化的本轮工作】', handoff.options['userText'])
+        options = await self.options_on_runner(handoff)
+        self.assertTrue(options['instruction'].startswith('【执行已有自动化的本轮工作】'))
+        self.assertIn(note, options['instruction'])
+        self.assertIn('不要再次创建本自动化', options['instruction'])
+        self.assertNotIn('【执行已有自动化的本轮工作】', options['userText'])
         self.assertEqual(self.schedule.note, note)
         self.assertFalse(self.schedule.enabled)
 
@@ -211,8 +225,9 @@ class ScheduleRunnerDispatchTests(unittest.IsolatedAsyncioTestCase):
             # Execution includes the saved-run intent guard; the display text
             # retains the exact business instruction and stable trigger time.
             from app.services.schedule_instruction import for_run
-            self.assertEqual(handoff.options["instruction"], for_run(expected))
-            self.assertEqual(handoff.options["userText"], expected)
+            options = await self.options_on_runner(handoff)
+            self.assertEqual(options["instruction"], for_run(expected))
+            self.assertEqual(options["userText"], expected)
             original_hash = handoff.request_hash
             retried = await schedules.run_one(self.session, self.schedule, schedule_run_id=run.id)
         self.assertTrue(retried["ok"], retried)
@@ -264,7 +279,7 @@ class ScheduleRunnerDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run.receipt["conversationId"], request_id)
         self.assertEqual(run.receipt["executionMode"], schedules.CLOUD_PROTOCOL)
         self.assertEqual(handoff.request_hash, original_hash)
-        self.assertEqual(handoff.options["instruction"], old_text)
+        self.assertEqual((await self.options_on_runner(handoff))["instruction"], old_text)
         self.assertEqual(len((await self.session.scalars(select(models.Task))).all()), 1)
         self.assertEqual(len((await self.session.scalars(select(ConversationHandoff))).all()), 1)
         dispatch.assert_awaited_once()

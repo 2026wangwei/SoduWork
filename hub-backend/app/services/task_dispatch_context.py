@@ -35,12 +35,15 @@ async def _remote_execution_context(session, client, ctx, body, aid, task,
     target_id = "runner:" + rid + ":" + cli
     if aid.startswith("runner:") and aid != target_id:
         raise HTTPException(409, "执行底座与所选执行机不一致，请刷新后重新选择")
+    from .dispatch_instructions import confirmed_turn
+    from .conversation_content import is_cloud_task
+    needs_content = is_cloud_task(task) or bool(confirmed_turn(task, body.get("conversationTurn")))
     picked = await conversation_handoffs.destination(session, client, {
         "assigneeId": target_id, "agentId": cli,
         "model": str(body.get("model") or ""),
         "targetRunnerKind": str(runner.get("runnerKind") or ""),
         "requiredSkills": list((task.work_routing or {}).get("requiredSkills") or []),
-    }, device_bound=True)
+    }, device_bound=True, require_content=needs_content)
     if selected_client and selected_client != str(picked.get("clientId") or ""):
         raise HTTPException(409, "目标执行机归属已变化，请刷新后重新选择")
     live = runner_hub.get(rid)

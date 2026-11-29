@@ -29,7 +29,7 @@ class CloudRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.engine = create_async_engine("sqlite+aiosqlite:///" + self.temp.name.replace("\\", "/") + "/test.db")
         tables = {model.__table__ for model in (
             models.User, models.Client, models.Task, models.TaskEvent, models.Attachment,
-            Handoff, am.ExecutionSession, am.ResourceLease)}
+            Handoff, am.ExecutionSession, am.RunnerNode, am.ResourceLease)}
         pending = list(tables)
         while pending:
             for foreign_key in pending.pop().foreign_keys:
@@ -101,7 +101,14 @@ class CloudRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_submit_commit_crash_recovers_without_request_retry(self):
         body = {"sessionId": "new-cloud", "agentId": "pi", "text": "Make a report", "targetRunnerId": "cloud"}
-        with patch.object(task_dispatch, "dispatch", AsyncMock(side_effect=asyncio.CancelledError)):
+        from types import SimpleNamespace
+        from app.services.runner_content_store import Store
+        store = Store(os.path.join(self.temp.name, "content"))
+        async def call(op, packet, **kwargs):
+            return store.handle({"op": op, **packet})
+        runner = SimpleNamespace(id="cloud", caps=["conversationContent1"], alive=lambda: True, call=call)
+        with patch.object(handoffs.runner_hub, "get", return_value=runner), \
+             patch.object(task_dispatch, "dispatch", AsyncMock(side_effect=asyncio.CancelledError)):
             async with self.sessions() as session:
                 client = await session.get(models.Client, "device")
                 with self.assertRaises(asyncio.CancelledError):
@@ -282,7 +289,8 @@ class CloudRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(blocked["ok"])
                 self.assertEqual(blocked["settlement"]["state"], "incomplete")
                 row = await session.get(am.ExecutionSession, row_id)
-                self.assertEqual(row.metadata_["error"], "交付文件校验未通过")
+                self.assertEqual(row.metadata_["error"], blocked["settlement"]["error"])
+                self.assertNotIn("交付文件校验未通过", str(row.metadata_))
                 pull.return_value = {"files": 1}
                 recovered = await execution_settlement.settle_terminal(session, tid, "execution", include_task=False)
                 self.assertTrue(recovered["ok"])
@@ -349,9 +357,31 @@ class CloudRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(pull.await_args.args[3]["round"], 2)
                 self.assertTrue(pull.await_args.kwargs["settle"])
 
-    async def artifact_fixture(self):
-        _, tid = await self.execution(settled=False)
+    async def artifact_fixture(self, *, cloud=True):
+        if cloud:
+            from types import SimpleNamespace
+            from app.services.runner_content_store import Store
+            store = Store(os.path.join(self.temp.name, "runner-content"))
+            async def call(op, data, **kwargs):
+                return await asyncio.to_thread(store.handle, {"op": op, **data})
+            runner = SimpleNamespace(id="cloud", owner_user_id="owner", client_id="",
+                caps=["conversationContent1", "admit1"], alive=lambda: True, call=call)
+            self.stack.enter_context(patch.object(handoffs.runner_hub, "get", return_value=runner))
+            self.stack.enter_context(patch.object(storage, "put", side_effect=AssertionError("Hub wrote cloud output")))
         async with self.sessions() as session:
+            if cloud:
+                row_id, tid = await self.execution(settled=False)
+                execution = await session.get(am.ExecutionSession, row_id)
+                execution.runner_id = "cloud"
+                handoff = await session.scalar(select(Handoff).where(Handoff.task_id == tid))
+                handoff.options = {**handoff.options, "targetSnapshot": {"runnerId": "cloud"}}
+                session.add(am.RunnerNode(id="cloud", owner_user_id="owner", client_id="", org_id="",
+                                          auth_state="active", management_state="disabled"))
+            else:
+                tid = "independent-business-task"
+                session.add(models.Task(id=tid, owner_client_id="device", owner_user_id="owner",
+                                        title="Work", status="doing"))
+                session.add(am.ExecutionSession(task_id=tid, ref="execution", runner_id="cloud", state="done"))
             session.add(models.TaskEvent(task_id=tid, kind=ai_exec.EV_DISPATCHED,
                 detail={"ref": "execution", "provider": "runner", "runnerId": "cloud"}))
             await session.commit()
@@ -366,8 +396,9 @@ class CloudRecoveryTests(unittest.IsolatedAsyncioTestCase):
         fetch_count = 0
         loop = asyncio.get_running_loop()
 
-        def fetch(*args):
+        def fetch(*args, runner_id):
             nonlocal fetch_count
+            self.assertEqual(runner_id, "cloud")
             with fetch_lock:
                 fetch_count += 1
                 first_fetch = fetch_count == 1
@@ -382,7 +413,6 @@ class CloudRecoveryTests(unittest.IsolatedAsyncioTestCase):
             return b"# Verified report\nComplete result.\n"
 
         with patch.object(ai_remote, "fetch_attachment_for_sync", side_effect=fetch) as download, \
-             patch.object(storage, "put", return_value="fixture"), \
              patch.object(storage, "delete", return_value=None), \
              patch.object(ai_exec, "load", AsyncMock(return_value={})), \
              patch.object(ai_exec, "status_sync", return_value=status), \
@@ -409,11 +439,14 @@ class CloudRecoveryTests(unittest.IsolatedAsyncioTestCase):
         async with self.sessions() as session:
             files = list(await session.scalars(select(models.Attachment).where(models.Attachment.task_id == tid)))
             self.assertEqual([item.filename for item in files], ["report.md"])
+            from app.services import cloud_output_content
+            self.assertEqual(files[0].backend, "conversation")
+            self.assertEqual(await cloud_output_content.read(files[0], session), b"# Verified report\nComplete result.\n")
 
     async def test_lost_ingestion_commit_ack_does_not_create_a_second_attachment(self):
         tid, status = await self.artifact_fixture()
         with patch.object(ai_remote, "fetch_attachment_for_sync", return_value=b"# Report\nComplete.\n") as download, \
-             patch.object(storage, "put", return_value="fixture"), patch.object(storage, "delete") as remove:
+             patch.object(storage, "delete") as remove:
             async with self.sessions() as session:
                 original_commit = session.commit
 
@@ -429,11 +462,15 @@ class CloudRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 files = list(await session.scalars(select(models.Attachment).where(models.Attachment.task_id == tid)))
                 self.assertEqual(retry["files"], 0)
                 self.assertEqual(len(files), 1)
+                self.assertEqual(files[0].backend, "conversation")
+                self.assertEqual(files[0].storage_key, "")
+                from app.services import cloud_output_content
+                self.assertEqual(await cloud_output_content.read(files[0], session), b"# Report\nComplete.\n")
                 self.assertEqual(download.call_count, 1)
                 remove.assert_not_called()
 
-    async def test_partial_ingestion_recovers_cleanup_and_retries_the_same_turn(self):
-        tid, status = await self.artifact_fixture()
+    async def test_business_partial_ingestion_recovers_cleanup_and_retries_the_same_turn(self):
+        tid, status = await self.artifact_fixture(cloud=False)
         status["attachments"].append({"filename": "second.md", "id": "second"})
         real_put = storage.put
         keys = []
@@ -462,8 +499,8 @@ class CloudRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 for row in await session.scalars(select(models.Attachment)):
                     self.assertEqual(storage.get(row.storage_key, row.backend), b"# Report\nResult.\n")
 
-    async def test_ingestion_preserves_outer_write_transaction_and_storage_failure_rollback(self):
-        tid, status = await self.artifact_fixture()
+    async def test_business_ingestion_preserves_outer_write_transaction_and_storage_failure_rollback(self):
+        tid, status = await self.artifact_fixture(cloud=False)
         with patch.object(ai_remote, "fetch_attachment_for_sync", return_value=b"# Report\nComplete.\n"), \
              patch.object(storage, "put", side_effect=[OSError("Object store unavailable"), "fixture"]):
             async with self.sessions() as session:

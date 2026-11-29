@@ -190,7 +190,7 @@ def _existing_receipt(event, task_status: str, execution_state, now: datetime) -
 
 
 def uncertain(session: AsyncSession, task_id: str, actor: str, attempt_id: str,
-              error, requested_id: str = "", picked: dict | None = None) -> dict:
+              error, requested_id: str = "", picked: dict | None = None, *, conversation_turn=None) -> dict:
     """Record an indeterminate ACK without claiming that Agent startup failed.
 
     Once the RPC bytes may have reached a Runner, rolling the task back invites a
@@ -206,6 +206,7 @@ def uncertain(session: AsyncSession, task_id: str, actor: str, attempt_id: str,
         "summary": "执行机回执暂未确认，SoduWork 正在按执行实况自动核对",
         "retryable": False,
         "uncertain": True,
+        **({"conversationTurn": conversation_turn} if conversation_turn else {}),
         **_agent_detail(requested_id, picked),
     }
     task_events.record(

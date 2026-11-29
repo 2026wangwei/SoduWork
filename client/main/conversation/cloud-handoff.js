@@ -16,6 +16,7 @@ const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const outputCache = require('./cloud-output-cache');
+const { directoryTitle, pageTitle } = require('./cloud-title.cjs');
 const safeOutputName = outputCache.safeName;
 const outputAttachmentRows = outputCache.rows;
 
@@ -123,7 +124,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     const record = readReceipt(id) || taskViews.get(id) || remoteRecords.get(id) || null;
     const review = record && [...remoteRecords.values()].find(row => row.taskId === record.taskId &&
       row.owner === record.owner && row.conversationReview);
-    return review ? { ...record, title: review.title, conversationReview: review.conversationReview } : record;
+    return review ? { ...record, title: review.title, titleFromContent: false, conversationReview: review.conversationReview } : record;
   }
   function save(record) {
     const id = record.sessionId, previous = records.get(id);
@@ -245,8 +246,10 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     const remoteState = ['running', 'queued', 'dispatching', 'done', 'completed', 'failed', 'stopped'].includes(rawState)
       ? rawState : 'queued';
     const numericAt = Number(row.at);
-    return { sessionId, transferId: 'remote:' + taskId, owner: scope(current), entryKind: 'cloud',
-      remoteProjection: true, phase: 'committed', title: String(row.title || 'Cloud conversation').slice(0, 200),
+    const owner = scope(current), previous = remoteRecords.get(sessionId);
+    return { sessionId, transferId: 'remote:' + taskId, owner, entryKind: 'cloud',
+      remoteProjection: true, phase: 'committed',
+      ...directoryTitle(row, previous?.owner === owner && previous.taskId === taskId ? previous : null),
       at: Number.isFinite(numericAt) ? numericAt : Date.parse(row.at) || 0,
       taskId, ref: String(row.ref || '').trim(), adapterId, remoteState,
       ownerClientId: String(row.ownerClientId || ''),
@@ -732,10 +735,11 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
           throw Error('云端执行连续水位无效，请重新同步');
         if (watch.closed) return;
         watch.state = page; watch.error = '';
-        if (details || (live.entryKind === 'cloud' && live.remoteState !== page.status) ||
+        const title = pageTitle(live, page.items);
+        if (title || details || (live.entryKind === 'cloud' && live.remoteState !== page.status) ||
             (page.activeExecutionSelection && JSON.stringify(live.activeExecutionSelection) !== JSON.stringify(page.activeExecutionSelection))) {
           // Reading execution state is not new conversation activity.
-          await save({ ...read(handle.sessionId), remoteState: page.status,
+          await save({ ...read(handle.sessionId), ...title, remoteState: page.status,
             ...(details ? { cloudApprovals: details.approvals || [], cloudMessages: details.messages || [] } : {}),
             ...(page.activeExecutionSelection ? { activeExecutionSelection: page.activeExecutionSelection } : {}) });
         }
@@ -804,26 +808,34 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     }
     const record = guard(handle);
     if (!record || record.phase !== 'committed') return { ok: false, reason: '云端交接尚未确认，请先恢复或撤销交接' };
-    if (attachments?.length || options.skills?.length || options.plugins?.length) return { ok: false,
-      reason: '云端会话请先通过任务附件或云端能力配置补充材料；本次内容没有发送' };
-    const message = String(text || '').trim();
-    if (!message || message.length > 50000) return { ok: false, reason: '云端补充说明需为 1 到 50000 字，长材料请使用任务附件' };
+    if (options.skills?.length || options.plugins?.length) return { ok: false,
+      reason: '请使用云端已配置的能力后重新发送' };
+    if (record.taskExecutionView && attachments?.length) return { ok: false,
+      reason: '请从需求详情上传执行所需的业务材料' };
     const current = await identity(record);
-    if (record.pendingMessage && record.pendingMessage.text !== message) return { ok: false,
-      reason: '上一条云端留言尚未确认，请先重试原消息核对回执，避免丢失或重复发送' };
+    const files = attachments?.length ? await cloudStart.readTurnFiles(attachments) : [];
+    const message = String(text || '').trim() || (files.length ? '请根据本轮附件处理。' : '');
+    if (!message || message.length > 50000) return { ok: false, reason: '云端补充说明需为 1 到 50000 字，可将长材料作为本轮附件发送' };
+    const fileSignature = files.length ? digest(JSON.stringify(files.map(file => [file.name, file.type, file.sha256]))) : '';
+    if (record.pendingMessage && (record.pendingMessage.text !== message ||
+        (record.pendingMessage.fileSignature || '') !== fileSignature)) return { ok: false,
+      reason: '上一条云端留言尚未确认，请使用原文字和附件核对回执' };
     const id = record.pendingMessage?.id || String(options.submissionId || crypto.randomUUID());
     const selection = record.pendingMessage?.executionSelection || record.pendingExecutionSelection;
-    await save({ ...record, pendingMessage: { id, text: message, ...(selection ? { executionSelection: selection } : {}) } });
+    await save({ ...record, pendingMessage: { id, text: message, ...(fileSignature ? { fileSignature } : {}), ...(selection ? { executionSelection: selection } : {}) } });
     let receipt;
     try {
       receipt = await request(current, '/tasks/' + encodeURIComponent(record.taskId) + '/ai-say',
-        json({ text: message, messageId: id, ...(selection ? { executionSelection: selection } : {}) }));
+        json({ text: message, messageId: id,
+          ...(files.length ? { files: files.map(file => ({ name: file.name, data: file.bytes.toString('base64'),
+            contentType: file.type || 'application/octet-stream' })) } : {}), ...(selection ? { executionSelection: selection } : {}) }));
       if (!receipt?.ok || receipt.pending || receipt.uncertain) throw Object.assign(
         Error(receipt?.error || '云端留言尚未确认，请重试原消息核对回执'), receipt);
     } catch (error) {
       // A proven pre-send refusal can be corrected and retried. Network or ACK
       // uncertainty must retain the original id so a retry cannot duplicate it.
-      if (error.delivery === 'rejected' && error.messageId === id) {
+      if ((error.delivery === 'rejected' && error.messageId === id) ||
+          (!record.pendingMessage && [400, 403, 404, 409, 413, 422].includes(error.status))) {
         const rejected = { ...read(handle.sessionId) }; delete rejected.pendingMessage; await save(rejected);
       }
       throw error;
@@ -832,7 +844,8 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     if (receipt.acceptedSelection) { next.activeExecutionSelection = receipt.acceptedSelection; delete next.pendingExecutionSelection; }
     await save(next);
     observe(handle);
-    return { ...receipt, ok: true, accepted: true, queued: Boolean(receipt.queued), snapshot: handle.snapshot(), inputAttachments: [] };
+    return { ...receipt, ok: true, accepted: true, queued: Boolean(receipt.queued), snapshot: handle.snapshot(),
+      inputAttachments: files.map(file => ({ name: file.name, type: file.type, size: file.bytes.length })) };
   }); }
   async function stop(handle) {
     try {

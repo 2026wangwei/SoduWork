@@ -760,6 +760,9 @@ def comment_sync(cfg: dict, ref: str, text: str) -> dict:
             str(getattr(r, key, "") or "") != value for key, value in identity.items()):
         return {"ok": False, "code": "RUNNER_IDENTITY_CHANGED",
                 "error": "原执行机身份已变化，请刷新状态后重试"}
+    if clean_cfg.pop("_desktopConversation", False) and "conversationContent1" not in getattr(r, "caps", []):
+        from .execution_host_policy import desktop_runner_required
+        return desktop_runner_required()
     record_user = bool(clean_cfg.pop("_recordUser", False))
     message_id = str(clean_cfg.pop("_messageId", ""))
     selection = clean_cfg.pop("_executionSelection", None)

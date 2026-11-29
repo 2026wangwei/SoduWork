@@ -21,6 +21,8 @@ from app.services import cloud_message_recovery as recovery, cloud_recovery
 from app.services import conversation_message_receipts as messages
 from app.services.runner_admission import AdmissionQueue, INTERACTIVE
 from app.services.runner_admission_journal import Journal
+from app.services.runner_content_store import Store
+from app.services import conversation_content
 
 
 class CloudMessageRecoveryTests(unittest.IsolatedAsyncioTestCase):
@@ -48,9 +50,10 @@ class CloudMessageRecoveryTests(unittest.IsolatedAsyncioTestCase):
             session.add(ExecutionSession(id='execution-row', task_id='task', ref='execution', runner_id='cloud'))
             await session.commit()
         self.queue = AdmissionQueue(journal=Journal(root/'runner', 'cloud'))
+        self.store = Store(str(root / "test-content"))
         self.comment_calls = 0
         self.failure = ''
-        self.runner = SimpleNamespace(id='cloud', boot_id='boot-one', caps=['admit1', 'executionSelection1'],
+        self.runner = SimpleNamespace(id='cloud', boot_id='boot-one', caps=['admit1', 'executionSelection1', 'conversationContent1'],
                                       alive=lambda: True, call=AsyncMock(side_effect=self.rpc))
         self.ctx = {'name':'local', 'cfg': {'local_cli':'codex', 'llm': {'key':'secret-not-to-persist'},
             '_executionSelection': {'agentId':'codex', 'modelName':'', 'reasoningEffort':''}}}
@@ -71,6 +74,8 @@ class CloudMessageRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.temp.cleanup()
 
     async def rpc(self, op, data, timeout=60):
+        if op.startswith('content.'):
+            return self.store.handle({"op": op, **data})
         if op == 'job.has':
             item = self.queue.get(data['admissionKey'])
             return {'ok':True, 'data': {'has': bool(item), 'admissionDurable':True,
@@ -96,6 +101,19 @@ class CloudMessageRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def receipt(self):
         async with self.sessions() as session:
             return await session.scalar(select(Receipt))
+
+    async def private_payload(self, row):
+        self.assertNotIn("text", row.payload)
+        return await conversation_content.get_json(row.payload["contentRef"], "user", "message:" + row.id)
+
+    async def test_old_runner_cannot_fall_back_to_hub_storage(self):
+        for caps in (["admit1"], ["conversationContent1"], []):
+            self.runner.caps = caps
+            with self.subTest(caps=caps), self.assertRaises(HTTPException) as denied:
+                await self.send(text="private legacy intent")
+            self.assertEqual(denied.exception.status_code, 409)
+        self.assertIsNone(await self.receipt())
+        self.assertEqual(self.comment_calls, 0)
 
     async def test_endpoint_backed_image_releases_policy_lock_before_upload_and_receipt_probe(self):
         from app.services import runner_hub, cluster_runtime
@@ -155,7 +173,7 @@ class CloudMessageRecoveryTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.CancelledError):
                 await self.send()
         row = await self.receipt()
-        self.assertEqual(row.payload['skills'], ['office'])
+        self.assertEqual((await self.private_payload(row))['skills'], ['office'])
         self.failure = 'after'
         with patch.object(conversation_turn_skills, 'validate', AsyncMock()) as validate:
             await recovery.attempt(row.id)
@@ -234,7 +252,7 @@ class CloudMessageRecoveryTests(unittest.IsolatedAsyncioTestCase):
         from app.services import cloud_execution_sync, conversation_handoffs, task_execution_model
         from app.services.runner_hub import _Runner
         registered = _Runner(None, {'runnerId': 'cloud', 'clientId': 'device',
-            'caps': ['bin1', 'handoff1', 'executionSelection1', 'sessionAck1', 'turnFiles1', 'admit1']})
+            'caps': ['bin1', 'handoff1', 'executionSelection1', 'sessionAck1', 'turnFiles1', 'admit1', 'conversationContent1']})
         self.runner.caps = registered.caps
         self.runner.client_id = registered.client_id
         with patch.object(recovery, 'attempt', side_effect=asyncio.CancelledError):
@@ -257,7 +275,7 @@ class CloudMessageRecoveryTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.CancelledError):
                 await self.send()
         row = await self.receipt()
-        self.assertEqual(row.payload['files'][0]['data'], 'YWN0dWFsIGNvbnRlbnQ=')
+        self.assertEqual((await self.private_payload(row))['files'][0]['data'], 'YWN0dWFsIGNvbnRlbnQ=')
         self.assertNotIn('secret-not-to-persist', json.dumps(row.payload))
         packet = {'transfer':'temporary-upload', 'items':[
             {'filename':'proof.txt', 'size':14, 'sha256':'content-digest', 'contentType':'text/plain'}]}
@@ -385,7 +403,7 @@ class CloudMessageRecoveryTests(unittest.IsolatedAsyncioTestCase):
             first=await self.send()
             self.assertTrue(first['uncertain'])
             row=await self.receipt()
-            self.assertEqual(row.payload['plugins'],self.ctx['_turnPlugins'])
+            self.assertEqual((await self.private_payload(row))['plugins'],self.ctx['_turnPlugins'])
             self.assertNotIn('temporary',json.dumps(row.payload))
             await recovery.attempt(row.id)
             second=await self.send()

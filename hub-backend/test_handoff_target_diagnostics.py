@@ -73,6 +73,8 @@ class TargetDiagnosticsTests(HandoffFixture, unittest.IsolatedAsyncioTestCase):
         await self.enroll_personal(node)
         cases = [
             ("caps", [], "update_required"),
+            ("caps", ["handoff1", "admit1"], "update_required"),
+            ("caps", ["handoff1", "conversationContent1"], "admission_unavailable"),
             ("ready", False, "starting"),
             ("inventory_ready", False, "starting"),
             ("dispatch_mode", "draining", "paused"),
@@ -104,6 +106,16 @@ class TargetDiagnosticsTests(HandoffFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ready["targets"][0]["modelMode"], "account")
         self.assertTrue(ready["targets"][0]["skillsKnown"])
         self.assertEqual(ready["targets"][0]["skills"], ["browser-use", "office"])
+
+    async def test_legacy_runner_can_still_execute_independent_business_tasks(self):
+        node = self.live("legacy-business")
+        node.caps = ["handoff1"]
+        await self.enroll_personal(node)
+        async with db.SessionLocal() as session:
+            client = await session.get(models.Client, self.client_id)
+            self.assertEqual(await handoffs.targets(session, client, device_bound=True), [])
+            rows = await handoffs.targets(session, client, device_bound=True, require_content=False)
+            self.assertEqual([row["runnerId"] for row in rows], [node.id])
 
     async def test_mobile_skill_inventory_uses_same_account_execution_scope(self):
         other = self.live("own-skill-pc", client_id=self.other_id)

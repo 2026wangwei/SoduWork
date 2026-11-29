@@ -134,23 +134,43 @@ class AdminRequirementDispatchTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_runner_dispatch_correlates_only_the_authorized_queue_turn(self):
         scope = {"conversationId": "chat", "turnId": "turn"}
+        brief = "Private conversation instruction for the Runner"
         tid = await self.create(work_routing={"conversationTurn": {
             **scope, "executor": "dispatch", "state": "running"}})
         response = await self.http.post(f"/api/v1/tasks/{tid}/ai-dispatch", json={
             "conversationTurn": {**scope, "note": "Never copy arbitrary fields"},
+            "brief": brief,
             "executionContext": {"strategy": "direct"}})
         self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.calls[0]["extra"]["brief"], brief)
+        self.assertTrue(self.calls[0]["ctx"]["_desktopConversation"])
         async with self.sessions() as session:
             events = (await session.scalars(select(models.TaskEvent).where(
                 models.TaskEvent.task_id == tid, models.TaskEvent.kind == "ai.dispatched"))).all()
             self.assertEqual(len(events), 1)
             self.assertEqual(events[0].detail["conversationTurn"], scope)
+            self.assertEqual(events[0].detail["carried"]["brief"], "")
+            self.assertNotIn(brief, str(events[0].detail))
         from app.services.dispatch_instructions import confirmed_turn
         task = models.Task(work_routing={"conversationTurn": {**scope, "executor": "dispatch", "state": "running"}})
         for claimed in (None, {**scope, "turnId": "stale"}, {**scope, "conversationId": "other"}):
             self.assertEqual(confirmed_turn(task, claimed), {})
         task.work_routing = {"conversationTurn": {**scope, "executor": "dispatch", "state": "completed"}}
         self.assertEqual(confirmed_turn(task, scope), {})
+
+    async def test_unconfirmed_turn_marker_preserves_ordinary_business_brief(self):
+        tid = await self.create()
+        brief = "Explicit business dispatch note. " * 12
+        response = await self.http.post(f"/api/v1/tasks/{tid}/ai-dispatch", json={
+            "brief": brief, "conversationTurn": {"conversationId": "unregistered", "turnId": "turn"},
+            "executionContext": {"strategy": "direct"}})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.calls[0]["extra"]["brief"], brief.strip())
+        async with self.sessions() as session:
+            event = (await session.scalars(select(models.TaskEvent).where(
+                models.TaskEvent.task_id == tid, models.TaskEvent.kind == ai_exec.EV_DISPATCHED))).one()
+            self.assertNotIn("conversationTurn", event.detail)
+            self.assertEqual(event.detail["carried"]["brief"], brief[:300])
 
     async def test_terminal_unclarified_and_active_conversation_are_not_dispatched(self):
         cases = [dict(archived_at=datetime.now(timezone.utc)), dict(triage_stage="intake"),

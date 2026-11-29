@@ -412,6 +412,8 @@ def attachment_to_api(a) -> dict[str, Any]:
     if role == "input" and (by_agent or str(uploaded).lower() in {"soduwork ai", "soduwork"}):
         role = "output"  # Legacy role defaults must not classify AI outputs as human inputs.
     evidence_meta = getattr(a, "evidence_meta", None) or {}
+    if "outputContent" in evidence_meta:
+        evidence_meta = {key: value for key, value in evidence_meta.items() if key != "outputContent"}
     category = delivery_manifest.classify_name(a.filename, role=role, meta=evidence_meta)
     return {
         "id": a.id,

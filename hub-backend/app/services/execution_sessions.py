@@ -432,7 +432,8 @@ async def _allowed(session: AsyncSession, runner, task: models.Task, *, ref: str
 
 
 async def record_dispatch(session: AsyncSession, task: models.Task, dispatch: dict, *,
-                          workflow_run_id: str = "", node_run_id: str = "") -> None:
+                          workflow_run_id: str = "", node_run_id: str = "",
+                          desktop_conversation: bool | None = None) -> None:
     """Persist an execution immediately after successful dispatch, before its first heartbeat. This
     establishes authoritative routing for terminals, directories, artifacts, and cancellation;
     later heartbeats idempotently update the same ref.
@@ -475,6 +476,8 @@ async def record_dispatch(session: AsyncSession, task: models.Task, dispatch: di
     if row.state in {"dispatching", "running"}:
         row.started_at = row.started_at or datetime.now(timezone.utc)
     meta = dict(row.metadata_ or {})
+    if desktop_conversation is not None:
+        meta["desktopConversation"] = desktop_conversation
     meta.setdefault("round", max(1, int(dispatch.get("round") or 1)))
     meta["queued"] = row.state == "queued"
     meta["queuePosition"] = max(0, int(dispatch.get("queuePosition") or 0))
@@ -513,8 +516,10 @@ async def record_dispatch(session: AsyncSession, task: models.Task, dispatch: di
         from . import task_events
         task_events.record(session, task.id, "ai.rework_taken",
                            {"ref": ref, "by": "dispatch"})
-    await project_context.record_dispatch(
-        session, task, dispatch, execution_ref=ref)
+    from .dispatch_instructions import desktop_execution
+    if not desktop_execution(task, row):
+        await project_context.record_dispatch(
+            session, task, dispatch, execution_ref=ref)
 
 
 async def task_runner_route(session: AsyncSession, task_id: str) -> dict:
@@ -697,7 +702,7 @@ async def reconcile_lost_dispatches(session: AsyncSession, days: int = 30) -> in
     return healed
 
 
-async def ingest_event_page(session: AsyncSession, row, items: list, round_no=None) -> set[int]:
+async def ingest_event_page(session: AsyncSession, row, items: list, round_no=None, *, task=None) -> set[int]:
     """Retain an authorized page without changing execution state, identity or billing."""
     events = [x for x in items if isinstance(x, dict) and int(x.get("seq") or 0) > 0]
     seqs = {int(x["seq"]) for x in events}
@@ -746,7 +751,7 @@ async def ingest_event_page(session: AsyncSession, row, items: list, round_no=No
         if row.last_event_at is None or _dt(row.last_event_at) < at:
             row.last_event_at = at
     from . import endpoint_events
-    for values in await endpoint_events.externalize(session, row, prepared):
+    for values in await endpoint_events.externalize(session, row, prepared, task=task):
         await _insert_event_once(session, values)
     await advance_persisted_sequence(session, row)
     return seqs
@@ -810,7 +815,18 @@ async def ingest_runner_snapshots(session: AsyncSession, runner, snapshots: list
         task = tasks.get(str(snap.get("taskId") or ""))
         if task is None or not await _allowed(session, runner, task, ref=str(snap.get("ref") or "")):
             continue
+        from . import conversation_content
         ref = str(snap.get("ref") or "")[:180]
+        from .dispatch_instructions import desktop_execution
+        desktop_chat = desktop_execution(task, existing.get(ref), ref=ref)
+        if conversation_content.is_cloud_task(task) or desktop_chat:
+            # A legacy Runner may still send historical deltas. Leave their
+            # cursor unacknowledged until it can store those bodies itself.
+            if snap.get("items") and not conversation_content.supported(runner.id):
+                continue
+            snap = conversation_content.cloud_snapshot(snap)
+            if desktop_chat and snap.get("error"):
+                snap["error"] = "执行失败，请在执行机查看详情"
         row = existing.get(ref)
         if row is None:
             row = await _get_or_create_session(session, task.id, ref)
@@ -818,6 +834,8 @@ async def ingest_runner_snapshots(session: AsyncSession, runner, snapshots: list
         runner_id = str(getattr(runner, "id", "") or "")[:80]
         if row.task_id != task.id or (row.runner_id and row.runner_id != runner_id):
             continue
+        if desktop_chat and not (row.metadata_ or {}).get("desktopConversation"):
+            row.metadata_ = {**(row.metadata_ or {}), "desktopConversation": True}
         old_state = canonical_state(row.state)
         previous_meta = dict(row.metadata_ or {})
         previous_round = int(previous_meta.get("round") or 1)
@@ -829,7 +847,7 @@ async def ingest_runner_snapshots(session: AsyncSession, runner, snapshots: list
                     (old_state in _TERMINAL and incoming_state not in _TERMINAL)))):
             # Delayed transport may repair historical gaps but cannot rewind a
             # newer round, its billing identity, approvals or terminal settlement.
-            await ingest_event_page(session, row, snap.get("items") or [], snap.get("round"))
+            await ingest_event_page(session, row, snap.get("items") or [], snap.get("round"), task=task)
             changed.append({"taskId": task.id, "clientId": task.owner_client_id or "",
                             "session": session_api(row)})
             continue
@@ -905,7 +923,7 @@ async def ingest_runner_snapshots(session: AsyncSession, runner, snapshots: list
                  settlement_state not in {"done", "done_no_output", "delegated", "superseded", "failed"})
         )
 
-        seqs = await ingest_event_page(session, row, snap.get("items") or [], snap.get("round"))
+        seqs = await ingest_event_page(session, row, snap.get("items") or [], snap.get("round"), task=task)
         row.seq = max(int(row.seq or 0), int(snap.get("seq") or 0),
                       max(seqs) if seqs else 0)
         from . import usage_ledger

@@ -321,7 +321,7 @@ def resolve_kind(ctx: dict, kind: str, client_id: str = "",
                     return _selected(hit, "scheduler", reason)
         except Exception as e:  # noqa: BLE001 - Preserve the permitted fallback when Runner selection fails.
             log.warning("按归属人挑执行机失败: %s", type(e).__name__)
-        if tags or not execution_host_policy.hub_local_allowed():
+        if tags or ctx.get("_desktopConversation") or not execution_host_policy.hub_local_allowed():
             return None
         # A backend process is not a magical all-capable Runner. In production the
         # Hub and employee desktop are commonly on different machines, so a plugin
@@ -652,6 +652,11 @@ def dispatch_sync(ctx: dict, t, files: list | None = None,
         if not permitted and not personal_grant:
             return {"ok": False, "error": "这台执行机不属于需求所在组织，不能把资料派过去"}
     p = routed or _p(ctx)
+    if ctx.get("_desktopConversation"):
+        from . import conversation_content
+        rid = str((assignee or {}).get("id") or "")[len(REMOTE_PREFIX):].partition(":")[0]
+        if getattr(p, "PREFIX", "") != REMOTE_PREFIX or not conversation_content.supported(rid):
+            return execution_host_policy.desktop_runner_required()
     if p is _ai_local and not execution_host_policy.hub_local_allowed():
         return execution_host_policy.local_disabled_result()
     if ctx.get("_cloudExecution"):
@@ -827,11 +832,15 @@ def say_sync(ctx: dict, ref: str, text: str, *, record_user: bool = True, messag
         p = ai_remote
     else:
         p = _by_ref(ref) or _p(ctx)
+    if ctx.get("_desktopConversation") and getattr(p, "PREFIX", "") != REMOTE_PREFIX:
+        return execution_host_policy.desktop_runner_required()
     if p is _ai_local and not execution_host_policy.hub_local_allowed():
         return execution_host_policy.local_disabled_result()
     if not hasattr(p, "comment_sync"):
         return {"ok": False, "error": "\u5f53\u524d\u6267\u884c\u5e95\u5ea7\u4e0d\u652f\u6301\u7ed9 AI \u7559\u8a00"}
     cfg = dict(_cfg_of(ctx, p) or {})
+    if ctx.get("_desktopConversation"):
+        cfg["_desktopConversation"] = True
     if ctx.get("_turnFiles"):
         if getattr(p, "PREFIX", "") != REMOTE_PREFIX:
             return {"ok": False, "error": "追加文件只能发送到原远程执行机"}

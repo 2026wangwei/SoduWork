@@ -10,6 +10,11 @@ from .task_access import publish_owner
 
 ACTIVE = {"queued", "running", "waiting"}
 SUBMISSION_MODES = {"manual", "auto"}
+CAPTURE_REASONS = {
+    "capture_pending": "执行已结束，正在收集交付文件；如收集中断，请检查工作区和交付清单后重新交付。",
+    "capture_failed": "交付文件收集失败，尚未提交验收；请检查工作区文件和交付清单，修复后重新交付。",
+    "sync_pending": "交付文件等待同步，请在执行电脑查看详情。",
+}
 
 MAX_DELIVERY_FILES = 60
 
@@ -100,12 +105,12 @@ def ensure_available(task, claimed=None, executor=None):
     current = (task.work_routing or {}).get("conversationTurn") or {}
     # Only the head turn may enter its configured executor. Task ownership and
     # workflow/Runner authorization are still checked by the original APIs.
-    if (isinstance(claimed, dict) and current.get("state") == "running"
-            and current.get("executor") in {"workflow", "dispatch"}
-            and (executor is None or current.get("executor") == executor)
-            and claimed.get("turnId") == current.get("turnId")
-            and claimed.get("conversationId") == current.get("conversationId")):
+    from .dispatch_instructions import confirmed_turn
+    expected_executor = executor or current.get("executor")
+    if expected_executor in {"workflow", "dispatch"} and confirmed_turn(task, claimed, expected_executor):
         return
+    if claimed is not None and current:
+        raise ValueError("需求执行轮次已变化，请从原会话刷新后重试")
     if current.get("state") in ACTIVE:
         raise ValueError("需求已在会话中执行或排队，请先在原会话中处理")
 
@@ -592,10 +597,10 @@ async def apply(session, task, body, actor=""):
         if issue is not None:
             if (action not in {"wait", "fail"} or executor != "native"
                     or not isinstance(issue, dict)
-                    or issue.get("code") not in {"capture_pending", "capture_failed", "sync_pending"}
+                    or issue.get("code") not in CAPTURE_REASONS
                     or not isinstance(issue.get("reason"), str) or not issue["reason"].strip()):
                 raise HTTPException(422, "交付状态说明无效")
-            issue = {"code": issue["code"], "reason": issue["reason"][:500]}
+            issue = {"code": issue["code"], "reason": CAPTURE_REASONS[issue["code"]]}
         same_state = current.get("state") == state
         if same_state and (issue is None or issue == current.get("deliveryIssue")):
             return current

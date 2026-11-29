@@ -178,7 +178,15 @@ async def from_execution(
     *, owner_client: models.Client | None = None,
     billing_user: models.User | None = None,
 ) -> models.AIUsageEvent | None:
-    usage = normalize_usage(dict(dict(row.metadata_ or {}).get("usage") or {}))
+    from .conversation_content import is_cloud_task, numeric_usage
+    raw = dict(dict(row.metadata_ or {}).get("usage") or {})
+    if is_cloud_task(task):
+        # Old Runner metadata can carry arbitrary labels. Accounting a retry
+        # must not duplicate those diagnostics into a new usage event.
+        usage = normalize_usage(numeric_usage(raw))
+        usage["raw_usage"] = {}
+    else:
+        usage = normalize_usage(raw)
     if not any(usage.get(key) for key in _COUNTERS):
         return None
     client = owner_client

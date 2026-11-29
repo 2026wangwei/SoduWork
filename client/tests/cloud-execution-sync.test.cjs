@@ -115,6 +115,17 @@ async function fixture(t, rows = [remote()]) {
     intercept: value => { intercept = value; } };
 }
 
+test('a private title comes from the existing cloud page and survives later directory refreshes', async t => {
+  const row = { ...remote(), title: '云端会话', titleFromContent: true };
+  const f = await fixture(t, [row]), cloud = f.controller();
+  assert.equal((await cloud.synchronization.tick()).ok, true);
+  assert.equal((await cloud.history()).chats[0].title, 'Work while closed');
+  assert.equal(f.calls.filter(call => call.route.startsWith('/cloud-execution-sync/')).length, 1);
+  assert.equal((await cloud.synchronization.tick()).ok, true);
+  assert.equal((await cloud.history()).chats[0].title, 'Work while closed');
+  assert.ok(f.calls.every(call => call.route.startsWith('/cloud-execution-sync')));
+});
+
 test('cold start discovers, persists and reopens cloud work without opening a view or starting a local runtime', async t => {
   const f = await fixture(t), cloud = f.controller();
   assert.equal((await cloud.history()).chats.length, 0);
