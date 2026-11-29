@@ -101,6 +101,11 @@ if (typeof electron === 'string') {
       if (op === 'job.session') {
         scenario.reads++;
         assert.equal(input.ref, ref, 'Recovery must query the original deterministic native reference');
+        if (scenario.name === 'local-status-delay') {
+          if (scenario.reads === 1) return {ok:true, data:{ok:true, ref, status:'running', items:[]}};
+          if (scenario.reads === 2) throw Error('Local progress observation timed out');
+          await scenario.readGate;
+        }
         if (scenario.name.includes('unknown-ack')) await scenario.readGate;
         return {ok:true, data:{ok:true, ref, status:'done', items:[
           {seq:1, kind:'user', text:scenario.text, sentAt:scenario.sentAt, submissionId:scenario.submissionId},
@@ -390,6 +395,18 @@ if (typeof electron === 'string') {
     assert.equal(settled.status, 'accepted'); assert.equal(settled.sessionId, sidebar.handle.sessionId);
     ambiguous.releaseRead();
     report.cases.push('Mouse navigation from the sidebar edits a proven refusal in its original conversation and submits the revision once. Another draft, an uncertain send and a superseded asynchronous record opening remain isolated.');
+    const delayed = scenario('local-status-delay');
+    await prepare(); await click('#nchatInput'); await win.webContents.insertText('创建星空探索网页'); await click('#nchatSend');
+    await until(() => delayed.reads === 3, 'local progress observation retries the original reference');
+    assert.equal(await js('NativeChat.isBusy()'), true);
+    assert.equal(await js('Boolean(document.querySelector(".nqueue-paused"))'), false);
+    assert.doesNotMatch(await js('document.body.textContent'), /与执行机的连接暂时中断/);
+    delayed.releaseRead();
+    await until('document.querySelector("#nchatList").textContent.includes("你好，连接已恢复。")&&!NativeChat.isBusy()',
+      'terminal reply after a transient local read');
+    assert.equal(delayed.dispatchAttempts, 1); assert.equal(delayed.comments, 0);
+    report.cases.push('A transient local status read retries the admitted turn without showing an interruption banner or requesting manual verification.');
+
     const abandoned = 'first-' + require('node:crypto').randomUUID();
     const source = path.join(root, 'original.csv'); fs.writeFileSync(source, 'isolated input');
     const request = { intentId:abandoned, open:{adapterId:'kimi',modelName:'unavailable-fixture-model'},
