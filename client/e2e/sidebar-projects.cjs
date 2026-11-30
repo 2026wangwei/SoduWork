@@ -29,6 +29,8 @@ ipcMain.handle('pi-session-history-delete', (_, id) => {
 });
 ipcMain.handle('pi-session-history-archive', () => new Promise(resolve => { finishArchive = () => resolve({ ok: true }); }));
 ipcMain.handle('pi-session-history-restore', () => ({ ok: true }));
+let publishedOrder;
+ipcMain.handle('device-direct-sidebar-order', (_, value) => { publishedOrder = value; return true; });
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const js = code => win.webContents.executeJavaScript(code, true);
 async function reload() {
@@ -92,6 +94,9 @@ async function run() {
   await js('window.firstProject=projectId();drag("chat-1",firstProject);drag("chat-2",firstProject,"chat-1")');
   assert.deepEqual(await js('[...document.querySelectorAll(".ws-project-chats .ws-chat")].map(el=>el.dataset.chatId)'), ['chat-2', 'chat-1']);
   assert.equal(await js('opens.length'), 0);
+  const projectKey = await js('firstProject');
+  assert.equal(publishedOrder.account, 'employee');
+  assert.deepEqual(publishedOrder.order.projects.find(p => p.id === projectKey).items, ['chat-2', 'chat-1']);
   await js('drag("chat-0","pinned");drag("chat-2","pinned","chat-0")');
   assert.deepEqual(await js('[...document.querySelectorAll("#wsPinnedChats .ws-chat")].map(el=>el.dataset.chatId)'), ['chat-2', 'chat-0']);
   await js('drag("chat-2","recent","chat-3")');

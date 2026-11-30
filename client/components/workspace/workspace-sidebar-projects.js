@@ -44,7 +44,24 @@
     let store = null, scope = '', dialog = null, sync = null;
     const archivingProjects = new Set();
     const expandedProjects = new Set();
-    let lastSync = 0;
+    let lastSync = 0, lastOrder = '';
+    function publishOrder(view) {
+      const api = global.SoduWorkAPI;
+      const auth = api?.clientAuthSnapshot?.();
+      const direct = global.soduWorkAPI?.deviceDirect;
+      if (!auth?.user?.id || !direct?.publishSidebarOrder) { lastOrder = ''; return; }
+      const member = row => row.cloud && row.taskId ? 'cloud-task:' + row.taskId : row.id;
+      const order = { projects: view.projects.map(p => ({ id: p.id,
+        items: view.manualOrder.projects[p.id] ? p.items.map(member) : [] })),
+        recent: view.manualOrder.recent ? view.recent.map(member) : [] };
+      const packet = { hub: hubOrigin(api.hubBase()), device: auth.clientId, account: auth.user.id, order };
+      const serialized = JSON.stringify(packet);
+      if (serialized === lastOrder) return;
+      lastOrder = serialized;
+      const retry = () => { if (lastOrder === serialized) lastOrder = ''; };
+      direct.publishSidebarOrder(packet).then(ok => { if (!ok) retry(); }, retry);
+    }
+    function hubOrigin(url) { try { return new URL(url).origin; } catch { return ''; } }
     invalidations.set(box, () => { void sync?.run(); });
     const notify = error => {
       const message = error.message || String(error);
@@ -370,6 +387,7 @@
       },
       partition(items) {
         const data = state().view(items);
+        publishOrder(data);
         list.hidden = data.collapsed; toggle.setAttribute('aria-expanded', String(!data.collapsed));
         toggle.title = (data.collapsed ? '展开' : '收起') + '项目';
         const wanted = new Set(data.projects.map(p => p.id));

@@ -1224,6 +1224,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         workspaces.check(workspaceBinding, cwd);
         if (!resume) workspaces.write(app, opened.session.sessionId, workspaceBinding, null);
         opened.session.workspaceBinding = workspaceBinding;
+        if (staged.files.length) await require('./paired-history-inputs.cjs').remember(app, opened.session.sessionId, ref);
         await require('../conversation/acceptance-session').attach(app, opened.session,
           resume ? { resumed: true } : { ...opts, resumed: false }, identity);
         accessConsent?.assertValid();
@@ -1489,6 +1490,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     const taskLifecycle = Boolean(taskTurn && taskTurn.acceptanceOnly !== true);
     const inputDir = path.join(workDir(app), 'temp', ref, '.soduwork-inputs');
     const staged = await attachments.stage(s.cwd, rawAttachments, { stagingDir: inputDir });
+    if (staged.files.length) await require('./paired-history-inputs.cjs').remember(app, s.sessionId, ref);
     if (staged.warnings.length && (taskId || !staged.files.length)) {
       if (taskTurn?.afterTurn) await taskTurn.afterTurn('stopped').catch(() => {});
       return { ok: false, reason: staged.warnings[0] };
@@ -1801,7 +1803,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     dispose: disposePersistence,
     deviceHistory: _sharedHistory,
     setDeviceTransfer(controller) { session.setDeviceTransfer(controller); },
-    history: require('./local-history-remote.cjs').create({ app, session, history: _sharedHistory,
+    history: require('./local-history-remote.cjs').create({ app, session, history: _sharedHistory, workDir,
       accountHistory: _accountSync,
       identityOf: sendIdentityOf || identityOf,
       action: historyActions.localAction }),

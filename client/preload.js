@@ -586,6 +586,7 @@ const soduWorkBridge = {
    */
   conversationSession,
   deviceDirect: {
+    publishSidebarOrder: input => ipcRenderer.invoke('device-direct-sidebar-order', input),
     ...Object.fromEntries(['status', 'listen', 'stop', 'offer', 'connect', 'peers', 'disconnect', 'history']
       .map(action => [action, input => ipcRenderer.invoke('device-direct-' + action, input || {})])),
     migration: Object.fromEntries(['preview', 'start', 'status', 'resume', 'cancel']

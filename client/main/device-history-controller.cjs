@@ -14,6 +14,24 @@ function create({ app, identityOf, conversation, session, peer, transfer,
   journal = diskJournal(path.join(app.getPath('userData'), 'device-direct-message-receipts')) }) {
   const scope = identity => [identity?.hub || '', identity?.clientId || '', accountId(identity)];
   let queue = Promise.resolve();
+  let sidebar = null;
+  async function publishSidebar(input, current) {
+    const identity = await identityOf(app);
+    if (!input || input.account !== accountId(identity) || !input.account ||
+        input.device !== identity.clientId || !identity.hub || input.hub !== new URL(identity.hub).origin || !current()) return false;
+    const { order } = input;
+    if (!order || !Array.isArray(order.projects) || !Array.isArray(order.recent) ||
+        Buffer.byteLength(JSON.stringify(order)) > 4 * 1024 * 1024) return false;
+    const key = value => {
+      if (!textId(value)) throw Error('侧栏排序标识无效');
+      return crypto.createHash('sha256').update(value).digest('hex');
+    };
+    sidebar = { scope: JSON.stringify(scope(identity)), current, order: {
+      projects: order.projects.map(project => ({ id: key(project.id), items: project.items.map(key) })),
+      recent: order.recent.map(key),
+    } };
+    return true;
+  }
   async function metadata(item, guard) {
     if (!item || !conversation.deviceHistory) return item;
     const row = await conversation.deviceHistory.resolve(item.id);
@@ -124,6 +142,7 @@ function create({ app, identityOf, conversation, session, peer, transfer,
         historyRecovery: recovery ? Object.fromEntries(['mode', 'nativeArchiveMissing', 'bodyMissing']
           .filter(key => recovery[key] !== undefined).map(key => [key, recovery[key]])) : null };
     }
+    if (params?.file !== undefined && remote.role !== 'mobile') throw Error('当前设备没有附件读取权限');
     const action = method === 'history.list' ? 'list' : 'read';
     const partitions = desktopRead && require('./conversation/requirement-partitions.cjs');
     const actor = desktopRead && require('./conversation/history-access').actor(app, identity);
@@ -133,10 +152,12 @@ function create({ app, identityOf, conversation, session, peer, transfer,
     if (action === 'list') result.items = await Promise.all((result.items || []).map(describe));
     else result.conversation = await describe(result.conversation);
     if (desktopRead && action === 'list') result.items = partitions.visibleRows(app, result.items, actor);
+    if (action === 'list' && remote.role === 'mobile' && sidebar?.scope === key && sidebar.current() &&
+        (!params?.after || !result.hasMore)) result.sidebarOrder = sidebar.order;
     await guard();
     return result;
   }
-  return { receive, peer, transfer, session };
+  return { receive, peer, transfer, session, publishSidebar };
 }
 
 function install({ app, ipcMain, BrowserWindow, getRendererRoot, identityOf, conversation, session, peer, transfer, trustedWindow, journal }) {
@@ -147,6 +168,12 @@ function install({ app, ipcMain, BrowserWindow, getRendererRoot, identityOf, con
     if (!win) throw Error('设备连接只能由 SoduWork 主窗口操作');
     if (!peer || !transfer) throw Error('请更新桌面客户端以启用设备历史和直连迁移');
     return win;
+  }
+  if (service) {
+    ipcMain.handle('device-direct-sidebar-order', async (event, input) => {
+      const win = requireWindow(event);
+      return service.publishSidebar(input, () => !win.isDestroyed() && trusted(event) === win);
+    });
   }
   const operations = {
     status: () => peer.status(), listen: input => peer.listen(input), stop: () => peer.stop(),

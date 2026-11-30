@@ -19,11 +19,24 @@ async function productionHistory(t) {
   const rows = Array.from({ length: 105 }, (_, index) => ({ id: 'history-' + index, adapterId: 'pi', count: 4,
     title: '本机历史'.repeat(550) + index, creator: { hub: identity.hub, account: 'peer-owner' },
     workOwner: require('../../main/platform-connections/runtime.cjs').scope(identity), deviceHistory: true, at: index + 1 }));
+  const scratch = path.join(root, 'temp', 'owned-session');
+  const inputDir = path.join(scratch, '.soduwork-inputs');
+  fs.mkdirSync(inputDir, { recursive: true });
+  rows[0].cwd = scratch;
+  rows[0].ref = 'owned-session'; // Existing catalogs retain the original runtime ref across restarts.
   await history.register(rows);
-  const messages = [{ role: 'user', text: '原始需求🙂'.repeat(90000) }, { role: 'assistant', text: 'Second message' },
+  const messages = [{ role: 'user', text: '原始需求🙂'.repeat(90000),
+    attachments: [{ name: 'folder/report.txt', previewRef: 'private-preview', size: 42 }] }, { role: 'assistant', text: 'Second message' },
     { role: 'user', text: 'Third message' }, { role: 'assistant', text: 'Final message' }];
+  const contents = [Buffer.alloc(512 * 1024 + 3, 65), Buffer.from('second file')];
+  for (const [i, bytes] of contents.entries()) {
+    const target = path.join(inputDir, 'file-' + i);
+    fs.writeFileSync(target, bytes);
+    const previewRef = require('../../main/pi-session/attachment-contract').previewRef(target);
+    messages[i * 2].attachments = [{ name: 'report.txt', previewRef, size: bytes.length }];
+  }
   await store.saveDeviceHistory(rows[0].id, { snapshot: { messages, tools: [] }, coverage: { complete: true } }, { expectedRevision: 0 });
-  const reader = require('../../main/pi-session/local-history-remote.cjs').create({ app, session, history,
+  const reader = require('../../main/pi-session/local-history-remote.cjs').create({ app, session, history, workDir: () => root,
     identityOf: () => { throw Error('Direct reads must not renew a Hub session'); } });
   const controller = require('../../main/device-history-controller.cjs').create({ app, session, identityOf: async () => identity,
     conversation: { history: reader, deviceHistory: history }, peer: {}, transfer: {} });
@@ -45,7 +58,7 @@ async function productionHistory(t) {
     const offer = source.createPairingOffer();
     await mobile.connect({ endpoint: offer.endpoints[0], offer: offer.offer, expectedDeviceId: offer.deviceId });
   }
-  return { source, mobile, connect, device, messages, id: rows[0].id };
+  return { source, mobile, connect, device, messages, contents, inputDir, controller, id: rows[0].id };
 }
 
 test('real mobile TLS reads long SQLite history and continuous directory/message pages without Hub access', async t => {
@@ -61,6 +74,29 @@ test('real mobile TLS reads long SQLite history and continuous directory/message
     page = await f.mobile.request({ peerId: 'peer-source', method: 'history.read', params: { id: f.id, after, limit: 1 } });
     messages.push(...page.items); after = page.cursor;
   } while (page.hasMore);
+  assert.equal(messages[0].attachments[0].name, 'report.txt');
+  assert.equal(messages[2].attachments[0].name, 'report.txt');
+  assert.ok(messages.filter(row => row.role === 'assistant').every(row => !Object.hasOwn(row, 'attachments')));
+  const read = (attachment, offset, version) => f.mobile.request({ peerId: 'peer-source', method: 'history.read',
+    params: { id: f.id, file: attachment.file, after: attachment.after, limit: attachment.limit, offset, version } });
+  for (const [i, expected] of f.contents.entries()) {
+    const attachment = messages[i * 2].attachments[0];
+    assert.deepEqual(Object.keys(attachment).sort(), ['after', 'file', 'limit', 'name']);
+    let offset = 0, version;
+    const chunks = [];
+    while (offset < expected.length) {
+      const chunk = await read(attachment, offset, version);
+      assert.equal(chunk.offset, offset);
+      assert.equal(chunk.size, expected.length);
+      if (version) assert.equal(chunk.version, version);
+      version = chunk.version;
+      const bytes = Buffer.from(chunk.data, 'base64'); chunks.push(bytes); offset += bytes.length;
+    }
+    assert.deepEqual(Buffer.concat(chunks), expected);
+  }
+  await assert.rejects(read({ ...messages[0].attachments[0], after: messages[2].attachments[0].after }, 0));
+  fs.unlinkSync(path.join(f.inputDir, 'file-1'));
+  await assert.rejects(read(messages[2].attachments[0], 0));
   assert.ok(Buffer.byteLength(messages[0].text) > transport.LIMIT);
   assert.deepEqual(messages.map(row => row.text), f.messages.map(row => row.text));
   await assert.rejects(f.mobile.request({ peerId: 'peer-source', method: 'history.read', params: { id: f.id, text: 'x'.repeat(transport.LIMIT) } }),
@@ -103,4 +139,19 @@ test('unpaired and other-account TLS clients cannot reach history handlers or fr
   await assert.rejects(f.mobile.connect({ endpoint: offer.endpoints[0], expectedDeviceId: offer.deviceId }), { code: 'PEER_PAIR_REQUIRED' });
   await assert.rejects(foreign.connect({ endpoint: offer.endpoints[0], offer: offer.offer, expectedDeviceId: offer.deviceId }));
   assert.equal(f.source.peers().length, 0);
+});
+
+test('paired mobile directory follows the visible desktop manual order only in its account', async t => {
+  const f = await productionHistory(t); await f.connect();
+  const order = { projects: [{ id: 'second', items: ['y', 'x'] }, { id: 'first', items: [] }], recent: ['b', 'a'] };
+  const scope = { account: 'peer-owner', device: 'peer-source', hub: 'https://peer.invalid' };
+  let active = true;
+  assert.equal(await f.controller.publishSidebar({ ...scope, order }, () => active), true);
+  const list = () => f.mobile.request({ peerId: 'peer-source', method: 'history.list', params: { limit: 1 } });
+  const hash = id => crypto.createHash('sha256').update(id).digest('hex');
+  assert.deepEqual((await list()).sidebarOrder, { projects: [
+    { id: hash('second'), items: [hash('y'), hash('x')] }, { id: hash('first'), items: [] }], recent: [hash('b'), hash('a')] });
+  assert.equal(await f.controller.publishSidebar({ ...scope, account: 'unrelated', order }, () => true), false);
+  active = false;
+  assert.equal((await list()).sidebarOrder, undefined);
 });

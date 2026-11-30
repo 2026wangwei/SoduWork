@@ -301,6 +301,19 @@ test('retired account snapshots never flash before discovery or return through p
   assert.equal(f.values.get(key('a')), original);
 });
 
+test('remote updates preserve device project order after the local catalog is loaded', () => {
+  const initial = saved();
+  initial.projects.push(...saved({ project: 'project-b', local: 'native-b', remote: 'remote-b' }).projects);
+  const f = fixture({ [key('a')]: JSON.stringify(initial) });
+  f.catalog(['native-a', 'native-b']);
+  const store = f.open('a');
+  const order = () => plain(f.open('a').get().projects.map(row => row.id));
+  assert.deepEqual(order(), ['project-a', 'project-b']);
+  store.applyRemoteProject({ id: 'project-a', name: 'Updated', chatIds: ['native-a', 'remote-c'] });
+  assert.deepEqual(order(), ['project-a', 'project-b']);
+  assert.equal(f.open('a').get().projects[0].name, 'Updated');
+});
+
 test('a matching project ID in another account cannot rename or empty the device group', () => {
   const f = fixture({ [key('a')]: JSON.stringify(saved()) }); f.catalog(['native-a']);
   const a = f.open('a'), b = f.open('b');

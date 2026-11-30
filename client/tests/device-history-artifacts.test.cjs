@@ -28,18 +28,33 @@ function fixture(t, close) {
   return { workRoot, row, write, cwd, taskId };
 }
 
+function completedRunWindow(t, files) {
+  // Windows filesystem timestamps may be ahead of the current Date.now() tick.
+  // Replay a completed run whose window contains the original file revisions.
+  const stamps = files.flatMap(file => {
+    const { ctimeMs, mtimeMs } = fs.statSync(file);
+    return [ctimeMs, mtimeMs];
+  });
+  const start = Math.floor(Math.min(...stamps)) - 1;
+  const end = Math.ceil(Math.max(...stamps)) + 1;
+  t.mock.method(Date, 'now', () => end + 1000);
+  return { start, end };
+}
+
 test('old Runner results recover from an allocated scratch window with no manifest or output events', async t => {
-  const f = fixture(t), start = Date.now() - 50;
+  const f = fixture(t);
   const old = f.write('prior.txt', 'older');
   fs.utimesSync(old, 1, 1);
-  f.write('index.html', '<link rel="stylesheet" href="site.css">');
-  f.write('shots/example.png', Buffer.from([137,80,78,71]));
-  f.write('site.css', 'body{}');
-  f.write('credentials.json', 'excluded');
+  const turnFiles = [
+    f.write('index.html', '<link rel="stylesheet" href="site.css">'),
+    f.write('shots/example.png', Buffer.from([137,80,78,71])),
+    f.write('site.css', 'body{}'),
+    f.write('credentials.json', 'excluded'),
+  ];
+  fs.utimesSync(f.write('outside-window.txt', 'older'), 1, 1);
   fs.symlinkSync(old, path.join(f.cwd, 'linked.txt'));
   fs.linkSync(old, path.join(f.cwd, 'hard.txt'));
-  await delay(6);
-  const end = Date.now();
+  const { start, end } = completedRunWindow(t, turnFiles);
   const data = await native.read({ app: { getPath: () => f.workRoot }, row: f.row, session: {}, guard() {},
     runtime: { rpc: async () => ({ ok: true, data: { ok: true, seq: 1, ref: f.row.id, taskId: f.taskId, workDir: f.cwd,
       status: 'done', firstStarted: start / 1000, ended: end / 1000, items: [{ seq: 1, kind: 'say', text: 'complete' }] } }) } });
@@ -81,20 +96,20 @@ test('old Runner results recover from an allocated scratch window with no manife
 });
 
 test('legacy manifests keep preview evidence accessible beside the actual deliveries', async t => {
-  const f = fixture(t), started = Date.now() - 100;
+  const f = fixture(t);
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/askAAAAASUVORK5CYII=', 'base64');
   const reserved = '.soduwork/evidence/site.png';
-  for (const name of [reserved, 'diagnostics.png', 'trace.png', 'poster.png']) f.write(name, png);
-  f.write('index.html', '<title>Page</title>');
-  f.write('.soduwork/delivery.json', JSON.stringify({
+  const files = [reserved, 'diagnostics.png', 'trace.png', 'poster.png'].map(name => f.write(name, png));
+  files.push(f.write('index.html', '<title>Page</title>'));
+  const manifest = f.write('.soduwork/delivery.json', JSON.stringify({
     schemaVersion: 1, processFiles: ['diagnostics.png'], deliverables: [
       { path: 'index.html' }, { path: 'poster.png' }, { path: reserved },
       { path: 'trace.png', primary: true, role: 'verification' }, { path: 'diagnostics.png' },
     ],
   }));
-  await delay(5);
+  const { start, end } = completedRunWindow(t, [...files, manifest]);
   const history = await project.capture({ ...f, workspace: { id: f.row.id, taskId: f.taskId,
-    cwd: f.cwd, started, ended: Date.now() } });
+    cwd: f.cwd, started: start, ended: end } });
   // Old records could mark a capture primary even with the evidence directory or role present.
   for (const row of history.items) {
     if (row.metadata.relative === reserved || row.metadata.relative === 'trace.png') {
@@ -221,10 +236,9 @@ test('a verified Pi manifest corrects only same-turn passive filename evidence',
 test('old Pi scratch allocations recover shell-generated files only with the original local ref and terminal archive window', async t => {
   const f = fixture(t), id = 'pi-generated', archive = path.join(f.workRoot, 'pi-agent', 'sessions', id + '.jsonl');
   fs.mkdirSync(path.dirname(archive), { recursive: true });
-  const start = new Date(Date.now() - 50).toISOString();
-  f.write('report.pdf', '%PDF-1.4');
-  await delay(10);
-  const end = new Date().toISOString();
+  const window = completedRunWindow(t, [f.write('report.pdf', '%PDF-1.4')]);
+  const start = new Date(window.start).toISOString();
+  const end = new Date(window.end).toISOString();
   const entries = [
     { type: 'session', id, cwd: f.cwd, timestamp: start },
     { type: 'message', message: { role: 'user', content: 'make a PDF' }, timestamp: start },
@@ -1080,11 +1094,12 @@ test('new progress retains an unavailable prior generation until its original by
 });
 
 test('owner requirement screenshots use the same browser receipt live and cold, including older sets of more than 60', async t => {
-  const f = fixture(t), start = Date.now() - 10;
+  const f = fixture(t);
   const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==','base64');
   const names = Array.from({length: 61}, (_, index) => 'verify/view' + index + '.png');
-  for (const name of names) f.write(name, bytes);
-  f.write('unverified.png', bytes);
+  const files = names.map(name => f.write(name, bytes));
+  files.push(f.write('unverified.png', bytes));
+  const { start, end } = completedRunWindow(t, files);
   const output = 'Command: node /skills/browser.mjs shot page verify/view0.png\nDirectory: (root)\nOutput: ' +
     names.map(name => '已截图：' + name).join('\n') + '\nError: (none)\nExit Code: 0';
   const ref = 'runner-ref', turnId = 'submission', toolId = ref + ':tool';
@@ -1093,7 +1108,7 @@ test('owner requirement screenshots use the same browser receipt live and cold, 
   const app = { getPath: () => f.workRoot };
   const meta = path.join(f.workRoot, 'runner/data/local-runs', ref, 'meta.json');
   fs.mkdirSync(path.dirname(meta), {recursive:true});
-  fs.writeFileSync(meta, JSON.stringify({ref, state:'done', ws:fs.realpathSync.native(f.cwd), firstStarted:start / 1000, ended:(Date.now()+10)/1000}));
+  fs.writeFileSync(meta, JSON.stringify({ref, state:'done', ws:fs.realpathSync.native(f.cwd), firstStarted:start / 1000, ended:end/1000}));
   const body = { snapshot, coverage: { sources: [{ id:ref, adapterId:'qwen' }] } };
   const options = { row: { ...f.row, taskIds:['task'] }, profile: f.workRoot, workRoot: f.workRoot, journals: [] };
   const projectRequirement = require('../main/conversation/requirement-history-artifacts.cjs').project;
