@@ -19,6 +19,7 @@
     const hostKey = port && port.key.replace(/_PORT$/, '_HOST');
     const redis = bundled && template.key === 'connector-redis';
     const writeHints = {
+      MYSQL_INSERT_TABLES: '连接器每次向指定表新增一行。表上的 INSERT 触发器会照常执行，可能连带修改其他数据。',
       REDIS_INSERT_PREFIXES: '只允许在指定键前缀下新增文本。已有记录不能覆盖或删除。',
       MONGO_INSERT_COLLECTIONS: '只允许向指定集合新增文档。修改和删除均不支持。',
     };
