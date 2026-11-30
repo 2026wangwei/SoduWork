@@ -553,12 +553,10 @@ async def _ingest_delivery(r, message: dict) -> None:
     from ..services import runner_event_delivery
     try:
         async with SessionLocal() as session:
-            ack, updates = await runner_event_delivery.ingest(session, r, message)
+            ack, _ = await runner_event_delivery.ingest(session, r, message)
             await session.commit()
-        # A failed send after commit is safe: the Runner retransmits and the
-        # next transaction recognizes the already durable receipt.
+        # Receipt and publication work are durable before the ACK is attempted.
         await r.send(ack)
-        await _publish_session_updates(updates)
     except runner_event_delivery.DeliveryRejected as exc:
         await r.send({"op": "session.nack", "version": 1, "runnerId": r.id,
                       "bootId": r.boot_id, "ref": message.get("ref"),
