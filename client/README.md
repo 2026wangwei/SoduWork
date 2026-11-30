@@ -33,7 +33,7 @@ Keep downloads from different environments in separate directories. Deployment
 uploads the original installers with signed update manifests to the selected Hub;
 see [the release workflow](../.github/RELEASE.md#on-demand-client-packages).
 
-Local library imports retain extensions and reserve room for duplicate-name counters. To correct a truncated legacy file name, choose **Rename** and enter the complete name, including its extension. Confirmed corrections preserve the item's ID, contents, source and folder. Renaming an ordinary file continues to preserve its extension.
+Local library imports retain extensions and reserve room for duplicate-name counters. To correct a truncated legacy file name, choose **Rename**, enter the complete name including its extension, and select **Save full filename**. Confirmed corrections preserve the item's ID, contents, source and folder. Renaming an ordinary file continues to preserve its extension.
 
 The original extension cannot always be recovered from old metadata, so the client never guesses it or rewrites names automatically. Consult the original file or source before confirming. If the correct name is unknown, export a copy for inspection. Duplicate entries retain independent contents and can be repaired to distinct names. Repairing a name does not convert the file format or allow executables to bypass the system-open restrictions.
 
@@ -85,7 +85,7 @@ Accounts signed into the same Hub from the same OS user profile on one PC can vi
 
 Local requirement conversations appear under their owning account. Switching accounts hides the conversation from recent chats, pins, projects, archives and search. An ordinary branch continued separately in an older release remains accessible under its own ID. Opening, analyzing, reviewing or submitting a business requirement uses the current account’s Hub permissions. Cloud conversations, downloads and imports retain their own access controls. Unknown-owner archives require explicit import as separate read-only copies. Archiving, deletion, remote reads and transfers still require the original account’s authority.
 
-The desktop saves the filename and original turn from confirmed requirement deliveries so their cards can appear offline. For older chats with no local delivery index, opening the chat under its owner account displays the transcript immediately and can retrieve the missing index in the background.
+The desktop saves the filename and original turn from confirmed requirement deliveries so their cards can appear offline. Reopening a requirement chat under its owner account first displays its transcript and saved cards, then checks the Hub in the background for deliveries missed by that desktop. Repeated reads within the same preview reuse a successful check.
 
 The owner's history uses the same message, tool and result cards as the completed turn. The reader joins local runtime events and requirement receipts at their original positions. It opens verified screenshots from the execution workspace or its archive and reads expanded tool details on demand. A completed requirement keeps its review result and the chat composer.
 

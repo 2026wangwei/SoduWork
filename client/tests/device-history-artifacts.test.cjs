@@ -142,6 +142,82 @@ test('current-turn receipts distinguish a preview from a replacement illustratio
   assert.equal(linked.primary, true, 'the verified replacement remains a delivery without a fresh manifest');
 });
 
+test('Pi archives an explicitly delivered image only with a manifest from its verified turn', async t => {
+  const fileChangeJournal = require('../main/conversation/file-change-journal');
+  const { create } = require('../main/pi-session/session-events');
+  const imageName = 'verification-top.png';
+  for (const manifestTime of ['current', 'previous', 'after-capture']) {
+    const f = fixture(t);
+    f.write('older.pdf', '%PDF-1.4');
+    const messages = [{ role: 'user', text: 'Create an illustration' }, { role: 'assistant', text: 'The file is ready.', done: true }];
+    let history;
+    const handle = {
+      async captureArtifactTurn(journal) {
+        if (manifestTime === 'after-capture') {
+          const later = new Date(journal.capturedAt + 2000);
+          fs.utimesSync(manifest, later, later);
+        }
+        history = await project.capture({ row: { ...f.row, adapterId: 'pi' }, journal, verifiedTurn: true,
+          snapshot: { messages, tools: [] } });
+      },
+    };
+    const startedAt = Date.now() - 2000;
+    const events = create({ shared: { fileChangeJournal }, run: { startedAt },
+      handle, acc: { state: { messages } }, effectiveCwd: f.cwd, _emit() {} });
+    await events.beginTurnJournal({ submissionId: 'captured-pi-turn' });
+    f.write(imageName, Buffer.from([137, 80, 78, 71]));
+    const manifest = f.write('.soduwork/delivery.json', JSON.stringify({ schemaVersion: 1,
+      deliverables: [{ path: imageName }, { path: 'older.pdf' }] }));
+    const modified = new Date(manifestTime === 'previous' ? startedAt - 2000 : startedAt + 1000);
+    fs.utimesSync(manifest, modified, modified);
+    await events.finishTurnJournal({ ok: true });
+    assert.deepEqual(history.items.map(item => item.metadata.relative), [imageName]);
+    const [entry] = history.items;
+    assert.equal(entry.source.turnId, 'captured-pi-turn');
+    assert.equal(entry.metadata.primary, manifestTime === 'current', manifestTime);
+    assert.equal(entry.metadata.processEvidence, manifestTime !== 'current', manifestTime);
+  }
+});
+
+test('a verified Pi manifest corrects only same-turn passive filename evidence', async t => {
+  const f = fixture(t), row = { ...f.row, adapterId: 'pi' };
+  const journal = require('../main/conversation/file-change-journal');
+  const archive = require('../main/conversation/device-artifact-archive.cjs');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/askAAAAASUVORK5CYII=', 'base64');
+  const illustration = 'verification-top.png', protocol = 'verification-bottom.png';
+  const explicit = 'verification-mobile.png', older = 'verification-desktop.png';
+  const legacy = 'verification-shot-2.png', reserved = '.soduwork/evidence/site.png';
+  const names = [illustration, protocol, explicit, older, legacy, reserved];
+  const before = await journal.snapshot(f.cwd, { includeEvidence: true });
+  const startedAt = Date.now() - 2000;
+  for (const name of names) f.write(name, png);
+  const manifest = f.write('.soduwork/delivery.json', JSON.stringify({ schemaVersion: 1,
+    deliverables: names.map(name => ({ path: name, ...(name === explicit ? { role: 'verification' } : {}) })) }));
+  const modified = new Date(startedAt + 1000);
+  fs.utimesSync(manifest, modified, modified);
+  const receipt = journal.compare(before, await journal.snapshot(f.cwd, { includeEvidence: true }), { turnId: 'current-turn' });
+
+  const previous = await project.capture({ row, journal: { ...receipt, turnId: 'older-turn',
+    files: receipt.files.filter(file => file.path === older) } });
+  const passive = await project.capture({ row, previous, journal: receipt });
+  assert.equal(passive.items.find(file => file.metadata.relative === illustration).inferredEvidenceTurnId, 'current-turn');
+  assert.equal(passive.items.find(file => file.metadata.relative === older).inferredEvidenceTurnId, 'older-turn');
+  // Older indexes have only processEvidence and cannot identify its origin.
+  delete passive.items.find(file => file.metadata.relative === legacy).inferredEvidenceTurnId;
+  const recorded = await archive.preserve(f.workRoot, row.id, passive, undefined, () => {});
+  assert.deepEqual(recorded.items.filter(file => file.metadata.primary), []);
+
+  const snapshot = { messages: [
+    { role: 'user', text: 'Create an illustration and preview the page' },
+    { role: 'assistant', text: 'The files are ready.', done: true },
+  ], tools: [{ name: 'browser_screenshot', state: 'done', after: 1, args: { filename: protocol } }] };
+  const terminal = await project.capture({ row, previous: recorded, journal: { ...receipt, startedAt }, verifiedTurn: true, snapshot });
+  assert.deepEqual(terminal.items.filter(file => file.metadata.primary).map(file => file.metadata.relative), [illustration]);
+  assert.deepEqual(terminal.items.filter(file => file.metadata.processEvidence).map(file => file.metadata.relative).sort(),
+    names.filter(name => name !== illustration).sort());
+  assert.equal(terminal.items.find(file => file.metadata.relative === illustration).source.turnId, 'current-turn');
+});
+
 test('old Pi scratch allocations recover shell-generated files only with the original local ref and terminal archive window', async t => {
   const f = fixture(t), id = 'pi-generated', archive = path.join(f.workRoot, 'pi-agent', 'sessions', id + '.jsonl');
   fs.mkdirSync(path.dirname(archive), { recursive: true });

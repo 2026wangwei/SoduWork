@@ -227,12 +227,16 @@ async function create({ app, row, captured, currentActor, store, cache, workRoot
     const close = view.close;
     view.close = async () => { closed = true; return close(); };
   }
+  // A complete saved list is sufficient to paint immediately. Only this
+  // preview's checks can make it current, since a delivery can commit without
+  // its submitting desktop receiving the response.
+  const displayReceipts = { tasks: { ...requirementDeliveryReceipts.tasks }, indexedTaskIds: [] };
   // A genuinely unstarted local form cannot already have published a turn.
   if (!bodyMissing && row.workOnly && !row.nativeSessionStarted && !record?.active?.started && !(row.count > 0) &&
       view.snapshot().history?.totalMessages === 0)
-    for (const id of ids) if (!(requirementDeliveryReceipts.tasks[id]?.length) && !requirementDeliveryReceipts.indexedTaskIds.includes(id)) {
-      requirementDeliveryReceipts.tasks[id] = [];
-      requirementDeliveryReceipts.indexedTaskIds.push(id);
+    for (const id of ids) if (!displayReceipts.tasks[id]?.length) {
+      displayReceipts.tasks[id] = [];
+      displayReceipts.indexedTaskIds.push(id);
     }
   const bindings = (Array.isArray(row.taskBindings) ? row.taskBindings : []).filter(binding => ids.includes(binding?.taskId));
   const bound = new Set(bindings.map(binding => binding.taskId));
@@ -254,7 +258,7 @@ async function create({ app, row, captured, currentActor, store, cache, workRoot
       currentActor(captured);
       const value = read(...args);
       if (key === 'historyRow') return value;
-      return { ...value, requirementDeliveryReceipts,
+      return { ...value, requirementDeliveryReceipts: displayReceipts,
         ...(!name && snapshotModel ? { modelSelection: { name: snapshotModel, model: { id: snapshotModel, label: snapshotModel } } } : {}),
         ...(bodyMissing && unavailable ? { historyRecovery: { mode: 'metadata-only', incomplete: true,
           reason: '暂时无法读取这条需求会话的本地正文，可以查看已保存的需求卡片' } } : {}),

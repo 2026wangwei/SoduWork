@@ -196,6 +196,7 @@
     '删除空文件夹': 'Delete empty folder',
     '文件夹删除失败': 'Could not delete the folder',
     '重命名文件': 'Rename file',
+    '保存完整文件名': 'Save full filename',
     '修改资料名称，文件内容不会改变。': 'Change the item name without changing its contents.',
     '文件名称': 'File name',
     '输入文件名称': 'Enter a file name',

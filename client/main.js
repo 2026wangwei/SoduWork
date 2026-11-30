@@ -620,7 +620,7 @@ if (!gotTheLock) {
     if (_quitRelaunch.deferLaunch(files)) return;
     if (_fileOpen.enqueue(files)) return;
     const flags = _flags.all();
-    if (process.platform !== 'darwin' && (flags.dock || flags.pet || flags.tray)) {
+    if (process.platform !== 'darwin' && (flags.dock || flags.pet)) {
       const overlay = _desktopOverlay.window;
       if (!overlay || overlay.isDestroyed()) _desktopOverlay.createWindow();
       else if (_desktopOverlay.emergency) _desktopOverlay.recoverFromEmergency();
@@ -631,7 +631,7 @@ if (!gotTheLock) {
       }
       return;
     }
-    // With all desktop entries disabled, focusing the transparent overlay cannot reopen the app.
+    // A system tray icon does not give the transparent overlay anything to show.
     try { openDeskWindow({ panel: 'workspace' }, null); }
     catch (e) { console.error('[second-instance] Failed to open workspace', e); }
   });

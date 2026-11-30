@@ -176,26 +176,61 @@ function create({ app, identityOf, sessionOf, fetch = fetchWithDeviceAuthRetry,
     return data;
   }
 
-  const historyLists = new WeakMap();
+  const historyLists = new WeakMap(), historyRefreshes = new Map();
   async function requirementDeliveryReceipts(ref, taskId) {
     const handle = sessionOf?.(String(ref || ''));
     if (!handle?.requirementPreview || !handle.requirementPreview.taskIds.includes(taskId))
       throw Error('请从当前账号已打开的需求会话中查看交付回执');
+    const scope = await resolveScope(ref, taskId);
+    const { identity, owner, history, assertCurrent } = scope;
+    if (!history || scope.handle !== handle) throw Error('会话已变化，请重新打开交付记录');
     let active = historyLists.get(handle);
     if (!active) { active = new Map(); historyLists.set(handle, active); }
-    if (active.has(taskId)) return active.get(taskId);
-    const pending = (async () => {
-      const { identity, owner, history, assertCurrent } = await resolveScope(ref, taskId);
-      if (!history) throw Error('会话已变化，请重新打开交付记录');
-      const index = require('../conversation/requirement-delivery-index.cjs');
-      const local = index.read(app, identity.hub, owner, handle.sessionId);
-      if (local.indexedTaskIds.includes(taskId)) return local.tasks[taskId];
-      const rows = await listAttachments(identity, taskId);
+    const previous = active.get(taskId);
+    if (previous && previous !== true) {
+      const rows = await previous;
       await assertCurrent();
-      return index.save(app, identity.hub, owner, handle.sessionId, taskId, rows, true, local.tasks[taskId]);
+      return rows;
+    }
+    const index = require('../conversation/requirement-delivery-index.cjs');
+    const read = () => index.read(app, identity.hub, owner, handle.sessionId);
+    const local = read();
+    if (previous === true && local.indexedTaskIds.includes(taskId)) return local.tasks[taskId];
+    // Different preview handles can share one disk index. A slow older list
+    // may complete after a later list has already added or removed receipts.
+    const key = JSON.stringify([identity.hub.replace(/\/+$/, ''), owner, handle.sessionId, taskId]);
+    let refresh = historyRefreshes.get(key);
+    if (!refresh) {
+      refresh = { sequence: 0, inFlight: 0, applied: 0, rows: [] };
+      historyRefreshes.set(key, refresh);
+    }
+    const sequence = ++refresh.sequence;
+    refresh.inFlight++;
+    const pending = (async () => {
+      try {
+        const rows = await listAttachments(identity, taskId);
+        await assertCurrent();
+        if (sequence < refresh.applied) {
+          const latest = read();
+          return latest.indexedTaskIds.includes(taskId) ? latest.tasks[taskId] : refresh.rows;
+        }
+        const saved = index.save(app, identity.hub, owner, handle.sessionId, taskId, rows, true, local.tasks[taskId]);
+        refresh.applied = sequence;
+        refresh.rows = saved;
+        return saved;
+      } finally {
+        if (--refresh.inFlight === 0) historyRefreshes.delete(key);
+      }
     })();
     active.set(taskId, pending);
-    try { return await pending; } finally { active.delete(taskId); }
+    try {
+      const rows = await pending;
+      active.set(taskId, true);
+      return rows;
+    } catch (error) {
+      active.delete(taskId);
+      throw error;
+    }
   }
 
   async function downloadOne(identity, row, target, assertCurrent, checkPath) {
