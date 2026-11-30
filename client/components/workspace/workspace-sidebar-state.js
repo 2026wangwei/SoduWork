@@ -598,7 +598,7 @@
         return { ...copy(p), items: state.manualOrder.projects[p.id] ? items : stableNewestFirst(items) };
       }),
         pinned: resolve(state.pins),
-        recent: recentItems, collapsed: state.collapsed,
+        recent: recentItems, manualOrder: normalizedManualOrder(state.manualOrder), collapsed: state.collapsed,
         hasPlacement(id) {
           const currentId = localHistoryId(id) || id;
           return allocated.has(currentId) || ordered.has(currentId);
