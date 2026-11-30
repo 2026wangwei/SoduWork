@@ -240,7 +240,7 @@ function ensureAutostartDefault() {
 function rendererRoot() { return __dirname; }
 
 ipcMain.handle('app-version', () => app.getVersion());
-ipcMain.handle('hub-connection-info', () => _hubEndpoint.current(app));
+ipcMain.handle('hub-connection-info', () => ({ ..._hubEndpoint.current(app), bundledHub: _distribution.current().hubOrigin }));
 ipcMain.on('client-distribution-info', event => { event.returnValue = _distribution.publicInfo(); });
 /* Informational runtime badge only; connection selection stays in hub-endpoint. */
 ipcMain.on('runtime-form', (event) => {

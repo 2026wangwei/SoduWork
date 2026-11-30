@@ -211,7 +211,9 @@ test('macOS unreadable Hub credentials do not block an explicitly selected reada
   };
   const endpoint = require('../main/hub-endpoint.cjs');
   assert.equal(fs.existsSync(path.join(f.root, 'hub-endpoint.json')), false);
-  endpoint.initialize(f.app, {}, { hubOrigin: hub });
+  f.app.isPackaged = false;
+  fs.writeFileSync(path.join(f.root, 'hub-endpoint.json'), JSON.stringify({ hub }));
+  endpoint.initialize(f.app, {});
   f.install(native.safeStorage);
   t.mock.method(global, 'fetch', () => assert.fail('reading identities must not enroll a replacement'));
   assert.equal(f.auth.identity(f.app), null, 'the unreadable default endpoint must not use the saved active Hub identity');

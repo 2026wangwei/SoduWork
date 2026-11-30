@@ -48,10 +48,7 @@ async function fill(selector, value) {
   win.webContents.focus();
   await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   await until('document.hasFocus() && document.activeElement === document.querySelector(' + JSON.stringify(selector) + ')');
-  win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Control' });
-  win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'A', modifiers: ['control'] });
-  win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'A', modifiers: ['control'] });
-  win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Control' });
+  win.webContents.selectAll();
   await until('(() => { const el = document.querySelector(' + JSON.stringify(selector) + '); return el.selectionStart === 0 && el.selectionEnd === el.value.length; })()');
   await win.webContents.insertText(value);
   assert.equal(await run(`document.querySelector(${JSON.stringify(selector)}).value`), value, 'typing reaches ' + selector);
@@ -124,8 +121,9 @@ app.whenReady().then(async () => {
   const endpoint = require('../main/hub-endpoint.cjs');
   endpoint.initialize(app, {});
   const sourceHub = 'http://127.0.0.1:18989';
-  ipcMain.handle('hub-connection-info', () => endpoint.current(app));
-  ipcMain.on('runtime-form', event => { event.returnValue = 'local-code'; });
+  const distribution = { hubOrigin: b.url };
+  ipcMain.handle('hub-connection-info', () => ({ ...endpoint.current(app), bundledHub: distribution.hubOrigin }));
+  ipcMain.on('runtime-form', event => { event.returnValue = app.isPackaged ? 'packaged' : 'local-code'; });
   const allowed = new Set([a.url, b.url]);
   const originalFetch = global.fetch;
   global.fetch = (url, options) => {
@@ -324,7 +322,10 @@ app.whenReady().then(async () => {
   report.cases.push('window reopen preserves identity/history and OS-encrypted key; real settings markup retains no environment switch');
 
   win.destroy();
-  endpoint.initialize(app, { SODUWORK_TEST_HUB_URL: b.url, SODUWORK_USER_DATA: app.getPath('userData') });
+  // Simulate upgrading this same profile to an installed build targeting B.
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'profile/hub-endpoint.json'))).hub, a.url);
+  Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
+  assert.deepEqual(endpoint.initialize(app, {}, distribution), { hub: b.url, internalTest: false, editable: false });
   await open('email');
   await until('ClientAuth.snapshot().policy?.mailReady && !document.querySelector(".soduwork-auth-submit").disabled');
   assert.equal(await run('SoduWorkAPI.hubBase()'), b.url);
@@ -376,7 +377,7 @@ app.whenReady().then(async () => {
   assert.equal(b.secrets.get('fixture-renderer'), 'fixture-old-local-key');
   assert.ok(requests.filter(row => row.key === 'fixture-old-local-key').every(row => row.label === 'bob'));
   assert.deepEqual(await run('fixtureErrors'), []);
-  report.cases.push('fixed EmailAuth login and registration show only a plain host footer with no editor at normal and narrow widths; secure account/password login and foreign IPC rejection still work');
+  report.cases.push('packaged policy ignores the saved source endpoint; EmailAuth login and registration show the bundled host with no editor, can sign in there and reject foreign IPC selection');
   report.requests = { fixture: requests.length, aliceFixture: requests.filter(row => row.label === 'alice').length,
     bobFixture: requests.filter(row => row.label === 'bob').length, fixedEndpointSelectionsRejected: 2 };
   report.ok = true;

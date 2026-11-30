@@ -15,14 +15,14 @@ test('source clients default to the local Hub while packaged clients retain the 
   for (const packaged of [false, true]) {
     const app = appAt(root, packaged);
     const hub = packaged ? production : 'http://127.0.0.1:18989';
-    assert.deepEqual(endpoint.initialize(app, { SODUWORK_HUB_URL: 'http://localhost:9080' }), { hub, internalTest: false, editable: true });
+    assert.deepEqual(endpoint.initialize(app, { SODUWORK_HUB_URL: 'http://localhost:9080' }), { hub, internalTest: false, editable: !packaged });
     assert.equal(endpoint.accepts(app, 'http://localhost:9080'), false);
   }
   const app = appAt(root, true);
   assert.equal(endpoint.initialize(app, { SODUWORK_TEST_HUB_URL: 'http://localhost:9080', SODUWORK_USER_DATA: app.getPath('userData') }).hub, production);
 });
 
-test('saved service choices and launcher ports take precedence over source and packaged defaults', t => {
+test('only source runs honor saved service choices and launcher ports', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-hub-saved-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = path.join(root, 'hub-endpoint.json');
@@ -30,7 +30,7 @@ test('saved service choices and launcher ports take precedence over source and p
     for (const hub of [production, 'http://127.0.0.1:18990', 'https://team.example.test']) {
       const saved = JSON.stringify({ hub });
       fs.writeFileSync(file, saved);
-      assert.deepEqual(endpoint.initialize(appAt(root, packaged), {}), { hub, internalTest: false, editable: true });
+      assert.deepEqual(endpoint.initialize(appAt(root, packaged), {}), { hub: packaged ? production : hub, internalTest: false, editable: !packaged });
       assert.equal(fs.readFileSync(file, 'utf8'), saved);
     }
   }
@@ -52,7 +52,7 @@ test('internal loopback override requires unpackaged execution and a separate pr
   }
 });
 
-test('main identity isolates legacy Hub credentials until explicit selection, including packaged restarts', async t => {
+test('packaged restarts and selection IPC keep existing credentials isolated to the bundled Hub', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-fixed-hub-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const app = appAt(root, true), handlers = new Map(), requests = [];
@@ -80,12 +80,13 @@ test('main identity isolates legacy Hub credentials until explicit selection, in
   fs.mkdirSync(empty.getPath('userData'));
   fs.writeFileSync(path.join(empty.getPath('userData'), 'device-auth.json'), JSON.stringify(legacyDoc));
   endpoint.initialize(empty, {}); assert.equal(auth.identity(empty), null);
-  assert.equal(auth.selectHub(app, oldIdentity.hub).ok, true);
-  assert.equal(endpoint.current(app).hub, oldIdentity.hub);
-  assert.deepEqual(auth.identity(app), oldIdentity);
+  assert.equal(handlers.get('device-auth-select-hub')(null, oldIdentity.hub).ok, false);
+  assert.equal(endpoint.current(app).hub, production);
+  assert.deepEqual(auth.identity(app), productIdentity);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
   const restarted = appAt(root, true);
-  assert.equal(endpoint.initialize(restarted, {}).hub, oldIdentity.hub);
-  assert.deepEqual(auth.identity(restarted), oldIdentity);
+  assert.equal(endpoint.initialize(restarted, {}).hub, production);
+  assert.deepEqual(auth.identity(restarted), productIdentity);
 });
 
 

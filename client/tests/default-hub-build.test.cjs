@@ -64,7 +64,7 @@ test('build profile agrees with bundled metadata and retains identity and update
     SODUWORK_RELEASE_HUB_URL: DEFAULT_HUB_URL }), /does not match/);
 });
 
-test('a packaged custom default survives restart, ignores runtime overrides and respects saved selection', t => {
+test('a packaged deployment origin survives restart and ignores runtime and saved overrides', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-build-default-hub-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const appRoot = path.join(root, 'app'), profile = path.join(root, 'profile');
@@ -93,5 +93,5 @@ test('a packaged custom default survives restart, ignores runtime overrides and 
     assert.deepEqual(actual.profile.updateTrust, distribution.current().updateTrust);
   }
   fs.writeFileSync(path.join(profile, 'hub-endpoint.json'), JSON.stringify({ hub: 'https://saved.example.test' }));
-  assert.equal(launch().connection.hub, 'https://saved.example.test');
+  assert.deepEqual(launch().connection, { hub: 'https://hub.example.test', internalTest: false, editable: false });
 });
