@@ -17,6 +17,11 @@ def observe(cli: str, event: dict, terminal: dict) -> None:
         if terminal.pop("piSemanticError", False):
             terminal.pop("result", None)
         return
+    if (cli in {"opencode", "dsh", "kimi", "qwen", "codex", "codex-harness"}
+            and event.get("type") == "step_finish" and not event.get("contextOnly")
+            and isinstance(event.get("part"), dict) and event["part"].get("reason") == "reasoning_only"):
+        terminal["dialogueAnswerMissing"] = True
+        return
     if cli in {"opencode", "dsh", "kimi", "qwen"} and event.get("type") == "step_finish" and not event.get("contextOnly"):
         part = event.get("part")
         reason = part.get("reason") if isinstance(part, dict) else None

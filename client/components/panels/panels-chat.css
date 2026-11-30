@@ -324,6 +324,8 @@
   border-radius:8px;background:var(--bg-0);color:var(--ink-2);font:inherit;font-size:max(var(--font-min-readable, 14.5px), 11.5px);cursor:pointer}
 .nbad>button:hover{border-color:color-mix(in srgb,var(--accent) 36%,var(--line));background:var(--accent-soft);color:var(--accent)}
 .nbad>button:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 45%,transparent);outline-offset:2px}
+.nplan-starter{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:10px 0;color:var(--muted);font-size:13px}
+.nplan-starter a{color:var(--accent);text-decoration:underline;text-underline-offset:3px}
 .nmessage-app-cards{display:flex;flex-direction:column;gap:8px;margin:10px 0 16px;min-width:0;container:chat-application / inline-size}
 /* The shared Mine row owns typography, icon, spacing and controls. Only its
    transcript placement, resting background and extra open pill differ. */

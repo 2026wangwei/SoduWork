@@ -268,8 +268,16 @@ recovery errors; its separate session-input budget is not relabeled as an output
 limit. SoduWork's invocation-local Qwen settings select native
 `model.loopProtection = "stop"`, so a detected repeated failure stops instead of
 only warning. This overrides `warn`/`off` for the managed invocation without
-changing operator files or lowering the general task budget. Neither harness
-receives an additional host retry for exhausted output recovery.
+changing operator files or lowering the general task budget. Qwen's terminal
+output-limit result remains final after native recovery.
+
+During interactive ACP chats, the Runner can request a concise draft once when
+a prompt ends with reasoning and no answer or new action. DeepSeek and OpenCode
+also support this continuation on a confirmed output limit. Kimi supports it
+after a human answers a native question. The same live session retains its
+model, output limit and permissions. A queued message, access change, pending
+tool or cancelled question prevents this recovery. Repeated exhaustion stays
+incomplete; a previous clarification is not a delivered answer.
 
 Codex ACP negotiates its versioned `sessionFailure` capability and reads the
 current prompt's typed failure before accepting `end_turn`; error prose alone is

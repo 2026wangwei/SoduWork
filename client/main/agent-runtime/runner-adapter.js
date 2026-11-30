@@ -278,7 +278,7 @@ function _goalBrief(options) {
   return rows.join('\n\n');
 }
 
-function _conversationPrompt(text, options) {
+function _conversationPrompt(text, options, messages, end) {
   const value = String(text ?? '');
   if (String(options && options.intent || '') === 'goal') return value;
   const readOnly = options?.accessPolicy ? options.accessPolicy.mode === 'readonly' : options?.readOnly;
@@ -286,7 +286,7 @@ function _conversationPrompt(text, options) {
     '【SoduWork 普通对话规则】',
     // Plugin and recovery context is appended later; keep the shared language
     // rule at the end of the complete dispatch/comment, exactly once.
-    ...agentContract.prompts({ readOnly }).slice(0, -1),
+    ...agentContract.prompts({ readOnly }, readOnly ? [] : [agentContract.floorPlanGuide(value, messages, end)]).slice(0, -1),
     '【用户原话】\n' + value,
   ].join('\n\n');
 }
@@ -1352,6 +1352,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
         } else state.runtimeError = _text(redact(require('../access-control/errors').message(data.error)), 1000);
         state.status = 'unreachable';
         state.statusText = state.runtimeError;
+        state.completion = { reason: 'error', error: state.statusText,
+          ...(data.failureKind === 'execution_incomplete' && data.status === 'failed' ? { incompleteReason: 'execution_incomplete' } : {}) };
       } else if (state.protocolIssue) {
         state.status = state.goalPaused ? 'idle' : 'unreachable';
         state.statusText = protocolGuard.reason();
@@ -1507,7 +1509,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     state.title = state.title || _title(text || state.goal, displayName + ' 工作会话');
     emit('started');
     const taskContext = taskJournal.context();
-    const note = [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }),
+    const note = [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }, state.messages, state.messages.length - 1),
       next.materialUnderstandingPrompt,
       ...(opts.contextPrompts || []), taskContext, _goalBrief(state), _languageContract()].filter(Boolean).join('\n\n');
     const completion = waitForTurn();
@@ -1648,7 +1650,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
         ? { executionSelection: { agentId: adapterId, modelName: executionModelId(state.model), reasoningEffort: dispatchedEffort } } : {}),
       sentAt: messageTime.epoch(next.sentAt),
       plugins: publicPluginBadges(next.plugins),
-      promptText: [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }),
+      promptText: [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }, state.messages, state.messages.length - 1),
         next.materialUnderstandingPrompt,
         ...(opts.contextPrompts || []), taskContext, _languageContract()].filter(Boolean).join('\n\n'),
       cfg: { ..._runnerConfig(state.model, adapterId, state.capabilityIds), skillSelection: next[TURN_SKILLS] || _skillRows(state.selectedSkills),

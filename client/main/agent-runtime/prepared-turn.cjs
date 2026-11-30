@@ -54,7 +54,7 @@ async function send(context) {
     const options = { ...next.options, plugins: prepared.badges,
       [TURN_SKILLS]: skillTurn.runnerRows(skillRows(state.selectedSkills), selectedSkills),
       [pluginTurn.RESOURCE_BUNDLES]: prepared.resourceBundles,
-      promptText: prepared.augment([materialPrompt, next.options.promptText || conversationPrompt(next.text, current),
+      promptText: prepared.augment([materialPrompt, next.options.promptText || conversationPrompt(next.text, current, state.messages),
         selectedSkills.prompt].filter(Boolean).join('\n\n')) };
     appendUser(next.text, next.attachments, prepared.badges, next.options.sentAt, next.options.submissionId);
     emit('turn-dequeued', { queueId: next.id, taskId: next.options.taskId || '' });

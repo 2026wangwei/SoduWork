@@ -6,6 +6,35 @@
     const current = Number(currentSize) || 80, grown = current + addedCount;
     return Math.max(current, Math.min(grown, current <= 400 ? 400 : 2000));
   }
+  function floorPlanStarter(snapshot, latestUser, outputs) {
+    const history = snapshot.history || {};
+    if (latestUser < 0 || history.messageEnd < history.totalMessages ||
+        snapshot.historyRecovery?.incomplete || snapshot.historyRecovery?.reasonCode) return false;
+    const messages = snapshot.messages;
+    const last = messages[messages.length - 1];
+    const savedLimit = last?.done === true && truncatedReasoning(last);
+    if (snapshot.status === 'idle') {
+      if (!snapshot.localReplica || !savedLimit) return false;
+    } else if (!['reasoning-limit', 'missing-answer', 'execution_incomplete'].includes(snapshot.completion?.incompleteReason) &&
+        !(snapshot.status === 'incomplete' && savedLimit)) return false;
+    const user = messages[latestUser];
+    if (!global.FloorPlanRequest?.forTurn(user.text || '', messages, latestUser)) return false;
+    const absolute = history.messageIndices?.[latestUser] ?? (history.messageStart || 0) + latestUser;
+    if (outputs.some(file => !file.deleted && (file.userMessageIndex === absolute ||
+        user.submissionId && (file.turnId === user.submissionId || file.publishedTurnId === user.submissionId)))) return false;
+    const journal = snapshot.fileChanges || snapshot.execution?.fileChanges;
+    if (journal?.userMessageIndex === absolute && journal.files?.some(file => file.after?.exists)) return false;
+    const blocks = messages.slice(latestUser + 1).flatMap(message => message.blocks || []);
+    return blocks.some(block => block.kind === 'thinking' && block.text?.trim()) &&
+      blocks.every(block => block.kind === 'thinking' || block.kind === 'text' && !block.text?.trim()) &&
+      !(snapshot.tools || []).some(tool => tool.after >= latestUser &&
+        !/^(?:ask_user|ask_user_question|AskUserQuestion|request_user_input)$/i.test(tool.name || ''));
+  }
+  function truncatedReasoning(row) {
+    return row?.role === 'assistant' && ['length', 'max_tokens'].includes(row.stopReason) &&
+        row.blocks?.some(block => block.kind === 'thinking') &&
+        row.blocks.every(block => block.kind === 'thinking' || block.kind === 'text' && !block.text?.trim());
+  }
   function create(ctx) {
   const uiText = value => global.SoduWorkI18n?.translateText?.(value) || value;
   const pluginBadges = global.ChatMessagePlugins?.create(ctx, () => { liveStreamShape = null; _render(); });
@@ -347,6 +376,11 @@
       const k = (historicalPage ? 'history-' + _messageOwner(mi, snapshot) : mi) + ':' + (b.index ?? blockIndex);
       const messages = snapshot?.messages || [];
       const message = messages[mi];
+      const previous = messages[mi - 1], indices = snapshot?.history?.messageIndices;
+      const followsLimit = blockIndex === 0 && (!indices || indices[mi] === indices[mi - 1] + 1) &&
+        truncatedReasoning(previous) && previous.sourceAgent?.agentId === message?.sourceAgent?.agentId &&
+        previous.sourceAgent?.runId === message?.sourceAgent?.runId;
+      const label = followsLimit ? '续接答复' : truncatedReasoning(message) ? '思考已达到输出上限' : '深度思考';
       const active = !historicalPage && snapshot?.status === 'streaming' && mi === messages.length - 1 &&
         !message?.done && !b.done && blockIndex === (message?.blocks || []).length - 1;
       if (active) liveThinkingKeys.add(k);
@@ -354,7 +388,7 @@
       const open = ctx._openThink.has(k) || (active && !ctx._closedThink?.has(k));
       return '<div class="nthink' + (open ? ' open' : '') + (active ? ' is-live' : '') + '">' +
         '<button type="button" class="nthink-head" data-think="' + k + '" aria-expanded="' + open + '">' + THINK_ICON +
-          '<span>深度思考</span>' + CARET + '</button>' +
+          '<span>' + ctx.esc(uiText(label)) + '</span>' + CARET + '</button>' +
         '<div class="nthink-body" data-thinking-body="' + k + '" data-user-content>' + ctx.esc(b.text) + '</div></div>';
     }
     if (b.kind === 'text') {
@@ -901,6 +935,15 @@
           ? '<button type="button" data-plugin-new-session>' + uiText('新建会话并继续') + '</button>'
           : ctx._retryDraft && !pluginAuthorizationBlocked
             ? '<button type="button" data-plugin-retry>' + uiText('恢复这一轮') + '</button>' : '') + '</div>');
+    if (!busy && !paused && !budgetStopped && !quotaBlocked && !sessionOpenFailure && !pluginAuthorizationBlocked &&
+        !ctx._pending && !ctx._snap.pendingUi && !ctx._snap.pendingPermissions?.length &&
+        ((failed && ['incomplete', 'unreachable'].includes(st)) || (st === 'idle' && ctx._snap.localReplica)) &&
+        floorPlanStarter(ctx._snap, latestUser, ctx._outs || [])) {
+      parts.push('<div class="nplan-starter" data-chat-node="local-floor-plan">' +
+        '<span>' + ctx.esc(uiText('SoduWork 内置住宅示例')) + '</span>' +
+        '<a href="assets/templates/residential-floor-plan.html" download="residential-floor-plan.html">' +
+        ctx.esc(uiText('下载可编辑户型草图')) + '</a></div>');
+    }
     if (!busy && failed) {
       const selected = ctx._retryDraft?.plugins?.length ? ctx._retryDraft.plugins :
         allMessages[latestUser]?.plugins?.length ? allMessages[latestUser].plugins : ctx._snap.activePlugins || [];

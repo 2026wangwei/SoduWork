@@ -91,6 +91,22 @@ test('reasoning closes when a later block starts despite a stale done flag', () 
   }
 });
 
+test('a reasoning-only length stop and the next response are distinguishable in live and saved turns', () => {
+  const { renderer, ctx } = setup();
+  const thought = { kind: 'thinking', text: 'Working', done: true };
+  const first = { role: 'assistant', stopReason: 'length', blocks: [thought] };
+  const next = { role: 'assistant', blocks: [thought] };
+  ctx._snap = { status: 'streaming', messages: [first, next] };
+  for (const historical of [false, true]) {
+    assert.match(renderer._blockHtml(0, thought, 0, ctx._snap, historical), /思考已达到输出上限/);
+    assert.match(renderer._blockHtml(1, thought, 0, ctx._snap, historical), /续接答复/);
+  }
+  ctx._snap.history = { messageIndices: [23, 40] };
+  assert.match(renderer._blockHtml(1, thought, 0), /深度思考/);
+  ctx._snap.messages.splice(1, 0, { role: 'user', text: 'Next question' });
+  assert.match(renderer._blockHtml(2, thought, 0), /深度思考/);
+});
+
 test('manual acceptance analysis is shown as a pending human review result', () => {
   const { renderer } = setup();
   const html = renderer._blockHtml(0, {
@@ -397,6 +413,7 @@ function setupRender({ earlyTool = false } = {}) {
     document: { body: null, querySelector() { return null; }, addEventListener() {} },
   };
   sandbox.window = sandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../core/floor-plan-request.js'), 'utf8'), sandbox);
   vm.runInNewContext(markdownSource, sandbox);
   vm.runInNewContext(rendererSource, sandbox);
   const ctx = {
@@ -1158,4 +1175,56 @@ test('the visible message keeps all 400 tool receipts without adding a spurious 
   ctx._messageWindowSize = 160;
   renderer._render();
   assert.equal([...list.innerHTML.matchAll(/data-test-receipt=/g)].length, 401);
+});
+
+test('a residential plan request with exhausted thinking offers an explicitly local, fixed download', () => {
+  for (const [status, reason] of [['incomplete', 'reasoning-limit'], ['unreachable', 'execution_incomplete'], ['idle', null]]) {
+    const { renderer, ctx, list } = setupRender();
+    ctx._pending = '';
+    ctx._snap = { status, tools: [], localReplica: status === 'idle', completion: reason && { incompleteReason: reason }, messages: [
+      { role: 'user', text: '做一个室内设计的平面图' },
+      { role: 'assistant', done: true, blocks: [{ kind: 'text', text: '两种交付方式\nA. 带家具平面图\nB. 结构图' }] },
+      { role: 'user', text: 'A' },
+      { role: 'assistant', done: true, blocks: [{ kind: 'text', text: '面积和风格希望怎么选？可以直接回复。' }] },
+      { role: 'user', text: '随便吧' },
+      { role: 'assistant', done: true, stopReason: reason ? undefined : 'length', blocks: [{ kind: 'thinking', text: 'Thinking', done: true }] },
+    ] };
+    renderer._render();
+    assert.match(list.innerHTML, /SoduWork 内置住宅示例/);
+    assert.match(list.innerHTML, /href="assets\/templates\/residential-floor-plan.html" download="residential-floor-plan.html"/);
+    assert.match(list.innerHTML, /下载可编辑户型草图/);
+  }
+});
+
+test('the local starter stays off unrelated, already delivered, active and unauthorized turns', () => {
+  const thinking = { role: 'assistant', done: true, blocks: [{ kind: 'thinking', text: 'Thinking', done: true }] };
+  const user = text => ({ role: 'user', text });
+  const answer = text => ({ role: 'assistant', done: true, blocks: [{ kind: 'text', text, done: true }] });
+  const plan = user('做一个室内设计的平面图');
+  for (const [messages, changes] of [
+    [[plan, answer('已完成。'), user('写 Python'), thinking], {}],
+    [[plan, answer('已完成。'), user('随便'), thinking], {}],
+    [[user('请为办公楼制作室内设计的平面图'), thinking], {}],
+    [[user('解释一下如何画室内设计平面图'), thinking], {}],
+    [[plan, answer('户型可以吗？'), user('改为写一首诗'), answer('需要押韵吗？'), user('随便吧'), thinking], {}],
+    [[plan, thinking, answer('Here is the requested plan.')], {}],
+    [[plan, thinking], { execution: { running: true } }],
+    [[plan, thinking], { tools: [{ id: 'write', name: 'write', after: 1, state: 'done' }] }],
+    [[plan, thinking], { completion: { reason: 'error' } }],
+    [[plan, thinking], { fileChanges: { userMessageIndex: 0, files: [{ after: { exists: true } }] } }],
+    [[plan, thinking], { history: { messageEnd: 2, totalMessages: 8 } }],
+    [[plan, thinking], { status: 'idle', localReplica: true }],
+    [[plan, { ...thinking, stopReason: 'length' }], { status: 'idle', localReplica: false }],
+    [[plan, { ...thinking, stopReason: 'length' }, user('随便'), thinking], { status: 'idle', localReplica: true }],
+    [[plan, { ...thinking, stopReason: 'length' }], { status: 'idle', localReplica: true, historyRecovery: { incomplete: true } }],
+    [[plan, thinking], { pendingPermissions: [{ id: 'permission' }] }],
+    [[plan, thinking], { execution: { limitRequest: { id: 'budget' } } }],
+    [[plan, thinking], { status: 'streaming' }],
+  ]) {
+    const {renderer, ctx, list} = setupRender();
+    ctx._pending = '';
+    ctx._snap = { status: 'incomplete', completion: { incompleteReason: 'reasoning-limit' }, tools: [], messages, ...changes };
+    renderer._render();
+    assert.doesNotMatch(list.innerHTML, /data-chat-node="local-floor-plan"/);
+  }
 });

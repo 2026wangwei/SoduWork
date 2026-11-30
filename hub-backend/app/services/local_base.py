@@ -506,7 +506,7 @@ _PERSIST_KEYS += ("executionStartedAt",)
 _PERSIST_KEYS += ("accessPolicy", "nextAccessPolicy", "appliedAccessPolicy", "skillSelection")
 _PERSIST_KEYS += ("conversationMode", "turnStartSeq", "admissionKey", "reasoningEffort", "codexTransport")
 _PERSIST_KEYS += ("goalContract", "goalState", "goalUserPending", "goalTurnOwned")
-_PERSIST_KEYS += ("turnEndIdentity", "admissionStartSeq")
+_PERSIST_KEYS += ("turnEndIdentity", "admissionStartSeq", "answerContinuationRound")
 _PERSIST_KEYS += ("usageReceipts", "modelLocalOnly", "activeUsageOwner")
 _PERSIST_KEYS += ("eventDestination",)
 

@@ -50,6 +50,12 @@ _OUTPUT_LOCK = threading.Lock()
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SECRET_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL")
 _TASK_OUTPUT_RECOVERY_ENV = "SODUWORK_TASK_OUTPUT_RECOVERY_OWNED"
+_ANSWER_CONTINUATION = (
+    "上一步只有思考，还没有交付结果。沿用当前会话中用户给出的条件和已经确认的选择。"
+    "若用户已把偏好交给你，采用合理默认值。现在直接给一个精简可用的初稿，"
+    "需要文件时先完成一个最小可用版本。简要注明假设；只声明实际完成的内容。"
+    "保留已有工具结果，已完成的操作不要重复。"
+)
 _DSH_OUTPUT_CONTINUATION = (
     "上一段模型输出达到单次上限。请沿用当前会话，从最后一个已确认的工具结果继续完成原请求。"
     "已经完成的写入、命令、发送或其他操作不要重复。结果不确定时先只读核对。"
@@ -242,6 +248,9 @@ class AcpBridge:
         self.pending: dict[Any, dict] = {}
         self.loading = False
         self.prompt_active = False
+        self.prompt_thought = False
+        self.prompt_activity = False
+        self.answered_question = ""
         self.message_id = ""
         self.message_has_native_id = False
         self.message_parts: list[str] = []
@@ -520,6 +529,8 @@ class AcpBridge:
             return
         if "id" not in message:
             return
+        if self.prompt_active:
+            self.prompt_activity = True
         if method == "session/request_permission":
             try:
                 result = self._permission_result(message.get("params") or {})
@@ -564,6 +575,12 @@ class AcpBridge:
                 self.transition.tick("permission")
                 self.transition.permission_blocked(params)
                 return {"outcome": {"outcome": "cancelled"}}
+            # The human answer is a fresh input in this native prompt. Only
+            # its own terminal acknowledgement may follow without counting
+            # as a new action. A cancelled question never resets evidence.
+            if self.prompt_active and call.get("toolCallId"):
+                self.answered_question = str(call["toolCallId"])
+                self.prompt_thought = self.prompt_activity = False
             return {"outcome": {"outcome": "selected", "optionId": choice}}
         options = [item for item in (params.get("options") or [])
                    if isinstance(item, dict) and item.get("optionId")]
@@ -631,12 +648,18 @@ class AcpBridge:
             return
         self.codex_tool_output.consume(update)
         self.access.observe_tool(update)
+        if kind in {"tool_call", "tool_call_update", "plan"}:
+            answered = (self.answered_question and kind == "tool_call_update"
+                        and self.answered_question == update.get("toolCallId") and update.get("status") == "completed")
+            if not answered:
+                self.prompt_activity = True
         if kind == "agent_thought_chunk":
             text = _text(update.get("content"))
             # Some adapters forward empty reasoning deltas alongside text.
             # They carry no content and must not end the active message.
             if not text:
                 return
+            self.prompt_thought |= bool(text.strip())
             # Late reasoning may interleave with one explicitly identified
             # message (DSH); only a tool, new message or turn ends that stream.
             if self.message_parts and not self.message_has_native_id:
@@ -648,27 +671,30 @@ class AcpBridge:
                    "delta": text, "done": False}})
             return
         if kind == "agent_message_chunk":
-            self._flush_thought()
+            content = _text(update.get("content"))
             message_id = str(update.get("messageId") or "")
-            if self.message_id and message_id and message_id != self.message_id:
+            if self.message_parts and message_id and message_id != self.message_id:
                 self._flush_message()
+            # Some adapters announce the next message ID before its text.
+            # Keep the ID without splitting one thought across empty chunks.
+            if not content:
+                if message_id:
+                    self.message_id = message_id
+                    self.message_has_native_id = True
+                return
+            self.prompt_activity |= bool(content.strip())
+            self._flush_thought()
             if message_id:
                 self.message_id = message_id
                 self.message_has_native_id = True
             elif not self.message_id:
                 self.message_count += 1
                 self.message_id = "acp:message:%s" % self.message_count
-            content = _text(update.get("content"))
-            if content:
-                self.message_parts.append(content)
-                if not self.loading:
-                    self.message_stream_emitted = True
-                    _emit({"type": "text", "part": {
-                        "streamId": self.message_id,
-                        "text": content,
-                        "delta": content,
-                        "done": False,
-                    }})
+            self.message_parts.append(content)
+            self.message_stream_emitted = True
+            _emit({"type": "text", "part": {
+                "streamId": self.message_id, "text": content, "delta": content, "done": False,
+            }})
             return
         if kind == "plan":
             self._flush_message()
@@ -759,6 +785,8 @@ class AcpBridge:
 
     def _prompt(self, content) -> dict:
         self.prompt_active = True
+        self.prompt_thought = self.prompt_activity = False
+        self.answered_question = ""
         self.initial_tool_receipts.clear()
         self.dsh_root_usage_seen = False
         try:
@@ -837,6 +865,7 @@ class AcpBridge:
         _emit({"type": "step_start"})
         continued_output = False
         compacted_output = False
+        requested_answer = False
         while True:
             if self.outcome:
                 self.outcome.begin(self.session_id)
@@ -862,8 +891,27 @@ class AcpBridge:
                     if native_reason in {"length", "max_tokens"}:
                         result = {**result, "stopReason": "max_tokens"}
             if not self.transition.complete(result):
+                # One continuation in the live session. A managed goal, an
+                # access transition or a native exhausted recovery owns its own budget.
+                reason = result.get("stopReason")
+                answer_stop = reason == "end_turn" or (
+                    (self.agent_name in {"dsh", "opencode"} or self.agent_name == "kimi" and self.answered_question)
+                    and self._output_limited(result))
+                if (self.access.enabled and self.prompt_thought and not self.prompt_activity
+                        and answer_stop and not requested_answer and not continued_output
+                        and not self.task_output_recovery_owned and not self.transition.requested
+                        and not self.transition.cancel_sent and not self.transition.busy()):
+                    decision = self.access.call("/control", {
+                        "stage": "answer-continuation", "sessionId": self.session_id})
+                    if decision.get("continue") is False:
+                        break
+                    if decision.get("continue") is True:
+                        requested_answer = True
+                        content = [{"type": "text", "text": _ANSWER_CONTINUATION}]
+                        _emit({"type": "step_start"})
+                        continue
                 if (self.agent_name == "dsh" and result.get("stopReason") == "max_tokens"
-                        and not self.task_output_recovery_owned
+                        and not requested_answer and not self.task_output_recovery_owned
                         and not self.transition.requested
                         and not self.transition.cancel_sent and not self.transition.busy()):
                     if continued_output:
@@ -890,6 +938,8 @@ class AcpBridge:
             content = [{"type": "text", "text": continuation}]
         reason = str(result.get("stopReason") or "")
         if reason in ("", "end_turn"):
+            if requested_answer and self.prompt_thought and not self.prompt_activity:
+                _emit({"type": "step_finish", "part": {"reason": "reasoning_only"}})
             return 0
         if self._output_limited(result):
             return 2
