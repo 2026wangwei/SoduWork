@@ -1,7 +1,6 @@
 """Public module behavior and service contracts."""
 from __future__ import annotations
 
-from collections import deque
 import json
 import logging
 import os
@@ -12,6 +11,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import deque
 
 from . import codex_runtime_home as _codex_runtime_home
 from . import opencode_model_selection
