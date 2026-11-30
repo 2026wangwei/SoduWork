@@ -54,11 +54,13 @@ module.exports = async ({ workspace, openPreferences, close, js, click, until, o
     fs.writeFileSync(path.join(output, name + '.png'), (await win.webContents.capturePage()).toPNG());
   }
   await openModels();
-  const { width: w, height: h } = win.getBounds();
   const parent = workspace.getBounds();
-  // Win32 can round the native frame outwards at fractional display scaling.
-  assert.ok(Math.abs(w - Math.min(1200, parent.width * 0.78)) <= 4 &&
-    Math.abs(h - Math.min(820, parent.height * 0.84)) <= 4, JSON.stringify({parent, w, h}));
+  // Fractional display scaling can change the size reported by the native frame.
+  assert.deepEqual(win.fixtureInitialSize.requested, [
+    Math.round(Math.min(1200, parent.width * 0.78)),
+    Math.round(Math.min(820, parent.height * 0.84)),
+  ], 'Preferences should request the intended proportions of its parent');
+  assert.deepEqual(win.getSize(), win.fixtureInitialSize.native, 'Opening Models should preserve the native window size');
   await click('[data-mdselect="aliyun"]');
   await checkText();
   assert.match(await js('document.querySelector(".cfg-detail-title").innerText'), /阿里云百炼（通义）[\s\S]*dashscope\.aliyuncs\.com[\s\S]*凭据由管理员维护/);

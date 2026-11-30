@@ -152,6 +152,7 @@ if (typeof electron === 'string') {
       function FixtureWindow(options) {
         const created = new BrowserWindow({ ...options, show: false, webPreferences: {
           ...options.webPreferences, offscreen: true, backgroundThrottling: false } });
+        created.fixtureInitialSize = { requested: [options.width, options.height], native: created.getSize() };
         created.show = () => {}; created.focus = () => {};
         return created;
       }
