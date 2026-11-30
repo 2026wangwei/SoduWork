@@ -72,6 +72,28 @@ def artifact_manifest(artifact: am.ArtifactVersion | None) -> dict:
         }
     manifest = dict(artifact.manifest or {})
     if manifest.get("schemaVersion") and all(key in manifest for key in ("primary", "problems")):
+        # Reclassify desktop captures in the view while retaining the frozen receipt.
+        categories = ("primary", "supporting", "evidence", "internal")
+        groups = {key: manifest.get(key) or [] for key in (*categories, "problems")}
+        if any(not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows)
+               for rows in groups.values()):
+            return manifest
+        files = groups["primary"] + groups["supporting"]
+        captures = [row for row in files if isinstance(row.get("name"), str)
+                    and delivery_manifest.is_capture_path(row["name"])]
+        if captures:
+            names = {row["name"] for row in captures}
+            for key in ("primary", "supporting", "problems"):
+                manifest[key] = [row for row in groups[key] if str(row.get("name") or "") not in names]
+            manifest["files"] = manifest["primary"] + manifest["supporting"]
+            manifest["evidence"] = groups["evidence"] + [
+                {**row, "category": "evidence"} for row in captures]
+            manifest["counts"] = {key: len(manifest.get(key) or []) for key in categories}
+            content = manifest.get("text")
+            has_text = isinstance(content, str) and bool(content.strip())
+            manifest["complete"] = bool(manifest.get("complete") and (
+                manifest["primary"] or manifest.get("url") or has_text or manifest.get("manual") is True
+            ))
         return manifest
     # Legacy candidates without classification and validation metadata are not presumed verified.
     files = []
@@ -281,7 +303,10 @@ async def _direct_truth(session: AsyncSession, task: models.Task,
                                "当前固定版本来自更早的会话，不能替这次执行通过验收。", "recover"))
     if artifact is not None and artifact.kind == "code":
         from . import deployments
-        if not await deployments.delivery_complete(session, task):
+        if artifact.state not in {"merged", "tested", "released"}:
+            blockers.append(_block("merge_pending", "代码尚未合并",
+                                   "当前代码版本需完成合并后才能交付。", "delivery"))
+        elif not await deployments.delivery_complete(session, task):
             blockers.append(_block("delivery_pending", "代码尚未交付到目标环境",
                                    "代码提交不是终点；还需完成合并及项目配置的交付边界。",
                                    "delivery"))

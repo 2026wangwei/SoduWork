@@ -190,6 +190,12 @@ const onPiEvent = (ev) => {
     // The SDK persists the original object after notifying its subscribers.
     stampUsage(ev);
     const activeTurn = ctx.turnQueue.active();
+    if (activeTurn && (ev.type === 'agent_start' || ev.type === 'message_end')) {
+      const refusal = ev.afterToolResultId && require('./model-errors').describe(ev.message.errorMessage);
+      activeTurn.summaryReceipt = refusal && ev.failedModelRef &&
+        (ctx.prep.model.localOnly ? refusal.genericForbidden : refusal.hubGenericForbidden)
+        ? { toolId: ev.afterToolResultId, modelRef: ev.failedModelRef } : null;
+    }
     messageTime.stampPiEvent(ev, activeTurn?.options?.sentAt, activeTurn?.options?.submissionId);
     ev = require('../conversation/native-agent-source.cjs').event(ev, 'pi');
     if (ev?.type === 'agent_start') void ctx.turnQueue.markStarted?.();
@@ -264,7 +270,7 @@ async function beginTurnJournal(turn) {
     }
   }
 
-async function finishTurnJournal() {
+async function finishTurnJournal(result) {
     const journal = ctx.activeTurnJournal;
     ctx.activeTurnJournal = null;
     if (!journal) return;
@@ -290,7 +296,11 @@ async function finishTurnJournal() {
         stats: { created: 0, modified: 0, deleted: 0, total: 0 },
       };
     }
-    ctx.completedOutputJournal = { startedAt: journal.startedAt, changes: ctx.handle.fileChanges };
+    const changes = ctx.handle.fileChanges;
+    const manifestRevision = require('./task-turn').resultState(result) === 'completed'
+      ? require('../conversation/delivery-contract').readTurnManifest(journal.cwd, journal.startedAt, changes)?.revision
+      : undefined;
+    ctx.completedOutputJournal = { startedAt: journal.startedAt, changes, manifestRevision };
     ctx._emit({ kind: 'file-changes', turnId: journal.turnId });
   }
   return { _persistScope, _beginGoalTurn, _beginAudit, _beginFinalAnswer, _endGoalTurn, _checkpoint, _setHarness, _captureDirectDelivery, _runContext, _execution, _thinkingView, _snapshot, _stopForLimit, _stopProtocolIssue, beginTurnJournal, finishTurnJournal, onPiEvent };

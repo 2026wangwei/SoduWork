@@ -1,11 +1,15 @@
 # -*- coding: utf-8 -*-
 """Real HTTP-service regression tests for Runner post-deployment business assertions."""
+import io
 import json
 import os
 import shutil
 import tempfile
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import time
+import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import Mock, patch
 
 ROOT = tempfile.mkdtemp(prefix="soduwork-runner-http-")
 os.environ["SODUWORK_DATA_ROOT"] = ROOT
@@ -46,8 +50,63 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, '{"state":"ready","version":"v2"}')
         elif self.path == "/version":
             self.send(200, '{"state":"ready","version":"v2"}')
+        elif self.path in {"/large", "/large-error"}:
+            self.send(500 if self.path == "/large-error" else 200, "ready" + "x" * 20000 + "forbidden")
+        elif self.path in {"/short", "/short-error"}:
+            self.send_response(500 if self.path == "/short-error" else 200)
+            self.send_header("Content-Length", "177")
+            self.end_headers()
+            self.wfile.write(b"ready")
+        elif self.path == "/broken-chunks":
+            self.send_response(500)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"5\r\nready\r\n")
+        elif self.path == "/exact-limit":
+            self.send(200, "x" * 20000)
         elif self.path == "/error":
             self.send(500, '{"error":"known-safe-error"}')
+        elif self.path == "/chunks":
+            self.send_response(200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"2;test=yes\r\nok\r\n2\r\nay\r\n0\r\nX-Test: done\r\n\r\n")
+        elif self.path in {"/slow-chunk-header", "/slow-chunk-end", "/slow-chunk-trailer"}:
+            self.send_response(500 if self.path == "/slow-chunk-trailer" else 200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            before, slow, after, delay = {
+                "/slow-chunk-header": (b"", b"4;ok\r\n", b"okay\r\n0\r\n\r\n", 0.3),
+                "/slow-chunk-end": (b"4\r\nokay", b"\r\n", b"0\r\n\r\n", 0.8),
+                "/slow-chunk-trailer": (b"4\r\nokay\r\n0\r\n", b"X:a\r\n\r\n", b"", 0.3),
+            }[self.path]
+            try:
+                self.wfile.write(before)
+                self.wfile.flush()
+                for byte in slow:
+                    time.sleep(delay)
+                    self.wfile.write(bytes([byte]))
+                    self.wfile.flush()
+                self.wfile.write(after)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+        elif self.path in {"/slow", "/slow-error", "/slow-chunks"}:
+            self.send_response(500 if self.path == "/slow-error" else 200)
+            chunked = self.path == "/slow-chunks"
+            self.send_header("Transfer-Encoding" if chunked else "Content-Length",
+                             "chunked" if chunked else "4")
+            self.end_headers()
+            try:
+                for byte in b"okay":
+                    time.sleep(0.4)
+                    self.wfile.write(b"1\r\n" + bytes([byte]) + b"\r\n" if chunked else bytes([byte]))
+                    self.wfile.flush()
+                if chunked:
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
         else:
             self.send(404, "{}")
 
@@ -60,7 +119,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, json.dumps({"received": json.loads(body)}, ensure_ascii=False))
 
 
-server = HTTPServer(("127.0.0.1", 0), Handler)
+server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 base = "http://127.0.0.1:%d" % server.server_port
 run_id = "runner-http-smoke"
@@ -102,6 +161,135 @@ try:
         "expectStatus": 200, "notContains": "v2",
     }, ROOT, dict(os.environ), run_id)
     chk("notContains 失败不会假绿", not passed and "不该有" in detail, detail)
+
+    for path, status in (("/large", 200), ("/large-error", 500)):
+        passed, detail = runner_deploy._check({
+            "type": "http", "name": "完整正文否定断言", "url": base + path,
+            "expectStatus": status, "notContains": "forbidden",
+        }, ROOT, dict(os.environ), run_id)
+        chk("截断的 %d 响应不能证明 forbidden 不存在" % status,
+            not passed and "完整" in detail, detail)
+
+    passed, detail = runner_deploy._check({
+        "type": "http", "name": "边界完整正文", "url": base + "/exact-limit",
+        "notContains": "forbidden",
+    }, ROOT, dict(os.environ), run_id)
+    chk("恰好达到正文上限的完整响应仍可断言", passed, detail)
+
+    for extra in ({}, {"contains": "ready"}):
+        passed, detail = runner_deploy._check({
+            "type": "http", "name": "大型响应可观察事实", "url": base + "/large",
+            **extra,
+        }, ROOT, dict(os.environ), run_id)
+        chk("大响应的状态或已读命中断言继续可用", passed, detail)
+
+    for path, status in (("/short", 200), ("/short-error", 500)):
+        passed, detail = runner_deploy._check({
+            "type": "http", "url": base + path, "expectStatus": status,
+            "notContains": "forbidden",
+        }, ROOT, dict(os.environ), run_id)
+        chk("提前断开的 %d 响应不能证明正文完整" % status, not passed and "完整" in detail, detail)
+
+    passed, detail = runner_deploy._check({
+        "type": "http", "url": base + "/broken-chunks", "expectStatus": 500,
+    }, ROOT, dict(os.environ), run_id)
+    chk("只检查状态码时不依赖正文读取", passed, detail)
+
+    passed, detail = runner_deploy._check({
+        "type": "http", "url": base + "/chunks",
+        "contains": "okay", "notContains": "forbidden", "timeoutSeconds": 1,
+    }, ROOT, dict(os.environ), run_id)
+    chk("预算内的 chunk 扩展和 trailer 不影响完整正文断言", passed, detail)
+
+    # Pre-fill the real response buffer before once() takes ownership, so wrapping
+    # the stream cannot discard bytes received together with the response headers.
+    fixture_opener = runner_deploy.http_assertions.urllib.request.build_opener(
+        runner_deploy.http_assertions.urllib.request.ProxyHandler({}))
+    for path, status, text in (("/version", 200, '{"state":"ready","version":"v2"}'),
+                               ("/error", 500, '{"error":"known-safe-error"}')):
+        try:
+            reply = fixture_opener.open(base + path, timeout=1)
+        except urllib.error.HTTPError as exc:
+            reply = exc
+        stream = reply.fp if isinstance(reply, urllib.error.HTTPError) else reply
+        original_buffer = stream.fp
+        buffered = original_buffer.peek(1)
+        opener = Mock(open=Mock(side_effect=reply) if status == 500 else Mock(return_value=reply))
+        with patch.object(runner_deploy.http_assertions.urllib.request, "build_opener", return_value=opener):
+            result = runner_deploy.http_assertions.once({
+                "url": base + path, "expectStatus": status, "contains": text, "timeoutSeconds": 1,
+            })
+        chk("保留已缓存的 %d 正文字节并关闭原始流" % status,
+            buffered and result["ok"] and original_buffer.closed and stream.isclosed(), result)
+
+    for path, status in (("/slow", 200), ("/slow-error", 500), ("/slow-chunks", 200),
+                         ("/slow-chunk-header", 200), ("/slow-chunk-end", 200),
+                         ("/slow-chunk-trailer", 500)):
+        started = time.monotonic()
+        passed, detail = runner_deploy._check({
+            "type": "http", "url": base + path, "expectStatus": status,
+            "contains": "okay", "timeoutSeconds": 1,
+        }, ROOT, dict(os.environ), run_id)
+        elapsed = time.monotonic() - started
+        chk("持续到达的 %d 正文不能延长读取预算 %s" % (status, path),
+            not passed and "TimeoutError" in detail and elapsed < 1.5, (elapsed, detail))
+
+    passed, detail = runner_deploy._check({
+        "type": "http", "url": base + "/slow", "expectStatus": 200,
+        "notContains": "forbidden", "timeoutSeconds": 1,
+    }, ROOT, dict(os.environ), run_id)
+    chk("读取预算耗尽不能证明正文没有词语",
+        not passed and "TimeoutError" in detail, detail)
+
+    try:
+        fixture_opener.open(base + "/slow-error", timeout=1)
+    except urllib.error.HTTPError as exc:
+        timeout_reply = exc
+    timeout_stream = timeout_reply.fp
+    timeout_buffer = timeout_stream.fp
+    with patch.object(runner_deploy.http_assertions.urllib.request, "build_opener",
+                      return_value=Mock(open=Mock(side_effect=timeout_reply))):
+        result = runner_deploy.http_assertions.once({
+            "url": base + "/slow-error", "expectStatus": 500, "contains": "okay", "timeoutSeconds": 1,
+        })
+    chk("正文超时后关闭 HTTPError 包装的原始流",
+        not result["ok"] and "TimeoutError" in result["detail"]
+        and timeout_buffer.closed and timeout_stream.isclosed(), result)
+
+    for raw, assertion in ((b"", {"notContains": "forbidden"}),
+                           (b"x" * 20001, {"contains": "x"})):
+        clock = Mock(return_value=0.0)
+
+        class DeadlineBody(io.BytesIO):
+            def read(self, *args):
+                clock.return_value = 1.0
+                return super().read(*args)
+
+        deadline_body = DeadlineBody(raw)
+        deadline_reply = urllib.error.HTTPError(base + "/error", 500, "Fixture", {}, deadline_body)
+        with patch.object(runner_deploy.http_assertions.time, "monotonic", clock), \
+                patch.object(runner_deploy.http_assertions.urllib.request, "build_opener",
+                             return_value=Mock(open=Mock(side_effect=deadline_reply))):
+            result = runner_deploy.http_assertions.once({
+                "url": base + "/error", "expectStatus": 500, "timeoutSeconds": 1, **assertion,
+            })
+        chk("最后一次读取达到截止时间仍失败（%d 字节）" % len(raw),
+            not result["ok"] and "TimeoutError" in result["detail"] and deadline_body.closed, result)
+
+    class BrokenBody(io.BytesIO):
+        def read(self, *_args):
+            raise OSError("incomplete fixture response")
+
+    broken_body = BrokenBody(b"unavailable")
+    broken_reply = urllib.error.HTTPError(base + "/error", 500, "Fixture", {}, broken_body)
+    with patch.object(runner_deploy.http_assertions.urllib.request, "build_opener",
+                      return_value=Mock(open=Mock(side_effect=broken_reply))):
+        passed, detail = runner_deploy._check({
+            "type": "http", "name": "正文读取失败", "url": base + "/error",
+            "expectStatus": 500, "notContains": "forbidden",
+        }, ROOT, dict(os.environ), run_id)
+    chk("错误正文读取失败不证明词语不存在，并关闭响应",
+        not passed and "读取响应失败" in detail and broken_body.closed, detail)
 
     log = runner_deploy.status(run_id).get("log") or ""
     chk("日志只记检查事实，不泄露认证头和请求体",
@@ -159,6 +347,7 @@ try:
             old_prepare, old_run, old_check)
 finally:
     server.shutdown()
+    server.server_close()
     shutil.rmtree(ROOT, ignore_errors=True)
 
 print("\nrunner HTTP assertions: %d passed, %d failed" % (ok, fail))

@@ -122,6 +122,43 @@ test('explicit final links disambiguate drafts without losing referenced website
   assert.equal(result.manifest.entryPath, 'index.html');
 });
 
+test('rework receipts preserve requested paths and explicit replacements without promoting review notes', async t => {
+  const {requestedExtension} = require('../main/conversation/delivery-selection');
+  assert.equal(requestedExtension('Do not convert to HTML.', {explicitOnly:true}), '');
+  assert.equal(requestedExtension('Generate an analysis of the current HTML.', {explicitOnly:true}), '');
+  assert.equal(requestedExtension('Convert to HTML.', {explicitOnly:true}), '.html');
+  const f = fixture(t);
+  f.write('findings.md', 'The original is still incorrect.');
+  f.messages('Fix the original delivery.', 'Reviewed again: [findings](findings.md)');
+  let form;
+  t.mock.method(global, 'fetch', async (_url, options) => {
+    form = options.body;
+    return Response.json({ok:true});
+  });
+  async function replay(options) {
+    const payload = await taskDelivery.capture(f.handle, 'completed', {}, options);
+    await taskDelivery.send({hub:'https://fixture.invalid'}, '/tasks/test', {}, JSON.parse(JSON.stringify(payload)));
+    return form;
+  }
+  await replay();
+  assert.deepEqual(form.getAll('paths'), ['findings.md']);
+  assert.deepEqual(form.getAll('declaredPaths'), []);
+  assert.equal(form.get('replacements'), null);
+  f.manifest({deliverables:[{path:'findings.md'}]});
+  await replay();
+  assert.deepEqual(form.getAll('declaredPaths'), []);
+  assert.equal(form.get('replacements'), null);
+
+  f.write('site/index.html', '<link rel="stylesheet" href="theme.css">');
+  f.write('site/theme.css', 'body { color: navy }');
+  f.manifest({deliverables:[{path:'site/index.html', replaces:['docs/source.md']}]});
+  await replay({requestedFormat:'.html'});
+  assert.deepEqual(form.getAll('declaredPaths'), ['site/index.html']);
+  assert.deepEqual(JSON.parse(form.get('replacements')), {'site/index.html':['docs/source.md']});
+  await replay({paths:{required:new Set(['site/index.html']), named:new Set()}});
+  assert.deepEqual(form.getAll('declaredPaths'), ['site/index.html']);
+});
+
 test('website verification captures cannot enter a bundle through primary or supporting declarations', async t => {
   const f = fixture(t);
   f.write('index.html','<img src="assets/hero.png">'); f.write('assets/hero.png','page asset');
@@ -141,6 +178,56 @@ test('website verification captures cannot enter a bundle through primary or sup
   f.write('index.html','<img src="final-hero.png">');
   await assert.rejects(taskDelivery.capture(f.handle, 'completed'), /交付物引用了过程或验证文件/,
     'a conflicting runtime dependency must not produce a broken website silently');
+});
+
+test('a request to see the result keeps preview links out of cards, requirements and bundles', async t => {
+  const f = fixture(t);
+  f.write('index.html', '<title>Garden</title><img src="garden.png">');
+  f.write('garden.png', 'page asset'); f.write('desktop.png', 'preview');
+  f.state.tools = [{ name: 'browser_screenshot', state: 'done', args: { filename: 'desktop.png' } }];
+  for (const [request, answer] of [
+    ['生成一个网页并展示效果截图', '[效果截图](desktop.png)'],
+    ['Create a website and show me a screenshot', '![Page screenshot](desktop.png)'],
+    ['Export the website and show me a screenshot', '![Page screenshot](desktop.png)'],
+    ['Do not export a screenshot as PNG and show it in the conversation', '![Page screenshot](desktop.png)'],
+    ['Do not export the website and include a screenshot', '![Page screenshot](desktop.png)'],
+    ['Do not show the screenshot and export the screenshot', '![Page screenshot](desktop.png)'],
+    ['Show a screenshot and export the website as PNG', '![Page screenshot](desktop.png)'],
+    ['Show a screenshot and a report in the conversation and export it as PNG', '![Page screenshot](desktop.png)'],
+    ['不要同时导出截图和预览', '[效果截图](desktop.png)'],
+  ]) {
+    f.messages(request, answer);
+    const snap = runtime.snapshot(f.handle);
+    assert.deepEqual(names(snap), ['index.html']);
+    assert.equal(snap.items.find(item => item.relative === 'desktop.png').processEvidence, true);
+  }
+  f.manifest({deliverables:[{path:'index.html',files:['desktop.png','garden.png']}, {path:'desktop.png'}]});
+  assert.deepEqual(names(runtime.snapshot(f.handle)), ['index.html']);
+  const captured = await taskDelivery.capture(f.handle, 'completed');
+  assert.deepEqual(captured.files.map(file => file.name), ['garden.png', 'index.html']);
+});
+
+test('explicit screenshot export remains a delivery when the answer also previews it', async t => {
+  const f = fixture(t);
+  f.write('final-hero.png', 'requested screenshot');
+  f.manifest({deliverables:[{path:'final-hero.png'}]});
+  f.state.tools = [{name:'browser_screenshot',state:'done',args:{filename:'final-hero.png'}}];
+  for (const [request, answer] of [
+    ['Export a screenshot as PNG and show it in the conversation', '![截图预览](final-hero.png)'],
+    ['Preview the page and export a screenshot as PNG', '![截图预览](final-hero.png)'],
+    ['Show a screenshot in the conversation and export it as PNG', '![截图预览](final-hero.png)'],
+    ['请把截图导出为 PNG 并在对话中展示', '![截图预览](final-hero.png)'],
+    ['请在对话中展示截图并将截图导出为 PNG', '![截图预览](final-hero.png)'],
+    ['展示网页并将截图一并交付', '![截图预览](final-hero.png)'],
+    ['Export the screenshot and do not show it', '[截图](final-hero.png)'],
+    ['Export the screenshot and do not preview the screenshot', '[截图](final-hero.png)'],
+  ]) {
+    f.messages(request, answer);
+    const snapshot = runtime.snapshot(f.handle);
+    assert.deepEqual(names(snapshot), ['final-hero.png'], request);
+    assert.notEqual(snapshot.items.find(item => item.relative === 'final-hero.png').processEvidence, true, request);
+    assert.deepEqual((await taskDelivery.capture(f.handle, 'completed')).files.map(item => item.name), ['final-hero.png'], request);
+  }
 });
 
 test('requested screenshots, explicit replacements, and summary-only work retain their contracts', async t => {
@@ -169,6 +256,45 @@ function nativeTurn(acc, request, content) {
   acc.push({type:'message_end',message:{role:'assistant',stopReason:'stop'}});
   acc.push({type:'agent_settled'});
 }
+
+for (const [filename, reply] of [
+  ['report final.md', '[Final report](<report final.md>)'],
+  ['report(final).md', '[Final report](report(final).md)'],
+  ['report(final).md', String.raw`[Final report](report\(final\).md)`],
+  ['report final.md', '[Final report](report%20final.md)'],
+]) {
+  test('a native final reply selects the same file as its rendered Markdown link: ' + reply, async t => {
+    const f = fixture(t), acc = require('../main/pi-session/event-stream').create();
+    f.handle.snapshot = () => acc.snapshot();
+    f.write('report.md', '# Intermediate revision');
+    f.write(filename, '# Final revised report');
+    nativeTurn(acc, 'Revise the report after feedback', [{kind:'text', text:reply}]);
+    const snapshot = runtime.snapshot(f.handle);
+    const html = require('../core/markdown').parse(reply, {gfm:true, breaks:false});
+    const href = html.match(/<a href="([^"]+)"/)[1];
+    assert.equal(require('../components/panels/chat-output-links').fileTarget(href, snapshot.items).relative, filename,
+      'the existing desktop Markdown/link resolver already recognizes this filename');
+    const result = await require('../main/conversation/delivery-package-worker').prepare(f.handle,
+      snapshot.delivery.items.map(item => item.artifactId));
+    assert.deepEqual(result.manifest.files.map(item => item.path), [filename]);
+    assert.equal(result.contentType, 'text/markdown', 'one final file must not become a ZIP containing the intermediate');
+    assert.equal(result.bytes.toString(), '# Final revised report');
+    assert.equal(fs.readFileSync(path.join(f.cwd, 'report.md'), 'utf8'), '# Intermediate revision');
+    assert.equal(snapshot.items.some(item => item.relative === 'report.md'), true, 'history stays addressable');
+  });
+}
+
+test('final-link matching retains exact local paths and embedded images', t => {
+  const { mentioned } = require('../main/conversation/delivery-selection');
+  const cwd = fixture(t).cwd, item = {relative:'report.md'};
+  for (const reply of ['[Report](report.md)', '[Report](./report.md)', '[Report](<' + path.join(cwd, 'report.md') + '>)']) {
+    assert.equal(mentioned(reply, cwd, item), true, reply);
+  }
+  assert.equal(mentioned('![Result](image.png)', cwd, {relative:'image.png'}), true);
+  for (const reply of ['report.md', '[Report](https://example.test/report.md)', '[Report](folder/report.md)', '[Report](report%zz.md)']) {
+    assert.equal(mentioned(reply, cwd, item), false, reply);
+  }
+});
 
 test('native rework final links exclude an edited intermediate document without erasing history', async t => {
   const f=fixture(t), acc=require('../main/pi-session/event-stream').create();

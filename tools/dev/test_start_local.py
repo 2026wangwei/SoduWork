@@ -2,17 +2,21 @@
 from __future__ import annotations
 
 from argparse import Namespace
+from concurrent.futures import ThreadPoolExecutor
+import ast
 import errno
 import io
 import json
-from contextlib import closing, nullcontext, redirect_stderr, redirect_stdout
+from contextlib import closing, contextmanager, nullcontext, redirect_stderr, redirect_stdout
 import os
 from pathlib import Path
+import secrets
 import socket
 import sqlite3
 import subprocess
 import sys
 import tempfile
+from threading import Event, Thread
 import time
 import unittest
 from unittest.mock import MagicMock, patch
@@ -111,6 +115,7 @@ class LocalStartupTests(unittest.TestCase):
         with patch.object(sys, 'platform', 'linux'), \
                 patch.dict(os.environ, {'DISPLAY': '', 'WAYLAND_DISPLAY': ''}), \
                 patch.object(os, 'geteuid', return_value=0, create=True), \
+                patch.object(start, 'assert_available'), \
                 patch.object(start, 'dependency_report') as report, \
                 patch.object(start, 'initialize') as initialize:
             self.assertEqual(start.main(['--check', '--data-dir', str(self.state)]), 0)
@@ -810,6 +815,7 @@ class LocalStartupTests(unittest.TestCase):
         state = home / 'Library/Application Support/SoduWork/custom-service'
         with patch.object(Path, 'home', return_value=home), patch.object(sys, 'platform', 'darwin'), \
                 patch.object(start, 'dependency_report'), patch.object(start, 'check_desktop_session'), \
+                patch.object(start, 'assert_available'), \
                 patch.object(start, 'initialize') as initialize, \
                 patch.object(start, 'prepare') as prepare, patch.object(start, 'serve') as serve, \
                 redirect_stdout(io.StringIO()) as output:
@@ -1010,6 +1016,32 @@ class LocalStartupTests(unittest.TestCase):
                 self.assertNotIn('network/proxy', message)
                 self.assertNotIn('private diagnostic fixture', message + console.getvalue())
 
+    def test_portablegit_download_failure_shows_recovery_options_without_echoing_logs(self):
+        self.state.mkdir()
+        log = self.state / 'startup.log'
+        prefix = 'Error: [SoduWork shell runtime] PortableGit download failed: '
+        for reason in ('Runtime download failed: ECONNREFUSED', 'Runtime download exceeded total time limit',
+                       'Runtime download failed: UND_ERR_BODY_TIMEOUT', 'Runtime download failed: HTTP 503'):
+            with self.subTest(reason=reason):
+                log.write_text(prefix + reason + '\nprivate diagnostic fixture', encoding='utf-8')
+                message = str(build.command_failure('Preparing the command runtime failed', log, 0))
+                for option in ('HTTP_PROXY', 'HTTPS_PROXY', 'SODUWORK_PORTABLE_GIT_MIRROR',
+                               'SODUWORK_PORTABLE_GIT_ARCHIVE'):
+                    self.assertIn(option, message)
+                self.assertIn(str(log), message)
+                self.assertNotIn('private diagnostic fixture', message)
+
+        for reason in ('SHA-256 mismatch', 'Runtime download failed: EACCES',
+                       'Runtime download exceeds the expected archive size'):
+            with self.subTest(reason=reason):
+                offset = log.stat().st_size
+                with log.open('ab') as output:
+                    output.write(('\n' + prefix + reason).encode())
+                self.assertNotIn('SODUWORK_PORTABLE_GIT_MIRROR', str(build.command_failure('Failed', log, offset)))
+        with log.open('ab') as output:
+            output.write(b'\nENOSPC')
+        self.assertIsInstance(build.command_failure('Failed', log, 0), build.DiskFullError)
+
     def test_failed_command_does_not_reuse_an_old_disk_full_diagnostic(self):
         self.state.mkdir()
         log = self.state / 'startup.log'
@@ -1030,6 +1062,42 @@ class LocalStartupTests(unittest.TestCase):
             with self.assertRaisesRegex(start.StartupError, "already in use"):
                 start.assert_available("127.0.0.1", port)
             self.assertEqual(listener.getsockname()[1], port)
+
+    def test_check_reports_ready_only_after_probing_and_releasing_the_selected_port(self):
+        host = '127.0.0.1'
+        with patch.object(build, '_probe_dependencies', return_value=('node', 'npm', 'v24.0.0')), \
+                patch.object(start, 'check_source_checkout'), patch.object(start, 'check_windows_source_paths'):
+            with socket.socket() as listener:
+                listener.bind((host, 0))
+                listener.listen()
+                port = listener.getsockname()[1]
+                args = ['--check', '--host', host, '--port', str(port), '--data-dir', str(self.state)]
+                with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as errors:
+                    self.assertEqual(start.main(args), 1)
+                self.assertIn(f'Port {port} is already in use', errors.getvalue())
+                self.assertIn('--port', errors.getvalue())
+                self.assertNotIn('Prerequisites are ready', output.getvalue())
+
+            with socket.socket() as probe, patch.object(start.socket, 'socket', return_value=probe), \
+                    redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(start.main(args), 0)
+                self.assertEqual(probe.fileno(), -1)
+            message = output.getvalue()
+            self.assertLess(message.index(f'Port {port}'), message.index('Prerequisites are ready'))
+        self.assertFalse(self.state.exists())
+
+    def test_check_reports_invalid_idna_host_without_announcing_readiness(self):
+        host = 'é' * 64  # Too long for a single IDNA label.
+        with patch.object(build, '_probe_dependencies', return_value=('node', 'npm', 'v24.0.0')), \
+                patch.object(start, 'check_source_checkout'), patch.object(start, 'check_windows_source_paths'), \
+                redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(start.main(['--check', '--host', host, '--port', '19001',
+                                         '--data-dir', str(self.state)]), 1)
+        self.assertIn(f'Cannot bind to {host}:19001', errors.getvalue())
+        self.assertIn('--host', errors.getvalue())
+        self.assertNotIn('already in use', errors.getvalue())
+        self.assertNotIn('Prerequisites are ready', output.getvalue())
+        self.assertFalse(self.state.exists())
 
     @unittest.skipUnless(socket.has_ipv6, "IPv6 is not available")
     def test_ipv6_port_is_available_only_after_listener_closes(self):
@@ -1094,23 +1162,36 @@ class LocalStartupTests(unittest.TestCase):
     def test_serve_uses_ipv6_url_for_readiness_and_browser(self):
         config = {"adminUser": "admin", "authSecret": "x" * 48}
         args = Namespace(host="::1", port=18991, desktop=False, no_browser=False, password_stdin=True)
-        with patch.object(start, "assert_available"), \
-                patch.object(start, "initialized", return_value=True), \
-                patch.object(start, "password_for_start", return_value="fixture-only-password"), \
-                patch.object(start, "prepare", return_value=(Path(sys.executable), self.state / "backend")), \
-                patch.object(start.subprocess, "Popen") as popen, \
-                patch.object(start, "wait_ready") as ready, \
-                patch.object(start, "open_management_page") as browser, \
-                patch.object(start, "wait_child"), patch.object(start, "stop_child"), \
-                redirect_stdout(io.StringIO()):
-            child = popen.return_value
-            child.returncode = 0
-            start.serve(self.state, config, args)
-        expected = "http://[::1]:18991"
-        ready.assert_called_once_with(child, expected, self.state / "startup.log", timeout=90)
-        browser.assert_called_once_with(expected)
-        self.assertEqual(popen.call_args.args[0][-2:], ["--host", "::1"])
-        self.assertEqual(popen.call_args.kwargs["env"]["HUB_PUBLIC_URL"], expected)
+        for unavailable in (False, True):
+            with self.subTest(attach_unavailable=unavailable):
+                with patch.object(start, "assert_available"), \
+                        patch.object(start, "initialized", return_value=True), \
+                        patch.object(start, "password_for_start", return_value="fixture-only-password"), \
+                        patch.object(start, "prepare", return_value=(Path(sys.executable), self.state / "backend")), \
+                        patch.object(start.subprocess, "Popen") as popen, \
+                        patch.object(start, "wait_ready") as ready, \
+                        patch.object(start, "open_management_page") as browser, \
+                        patch.object(start, "wait_browser_session") as wait_desktop, \
+                        patch.object(start, "wait_child") as wait_hub, \
+                        patch.object(start, "browser_desktop_requests", wraps=start.browser_desktop_requests) as channel, \
+                        patch.object(start, "stop_child"), \
+                        redirect_stdout(io.StringIO()):
+                    child = popen.return_value
+                    child.returncode = 0
+                    if unavailable:
+                        channel.side_effect = PermissionError("fixture cannot publish desktop requests")
+                    start.serve(self.state, config, args)
+                expected = "http://[::1]:18991"
+                ready.assert_called_once_with(child, expected, self.state / "startup.log", timeout=90)
+                browser.assert_called_once_with(expected)
+                self.assertEqual(popen.call_args.args[0][-2:], ["--host", "::1"])
+                self.assertEqual(popen.call_args.kwargs["env"]["HUB_PUBLIC_URL"], expected)
+                if unavailable:
+                    wait_hub.assert_called_once_with(child)
+                    wait_desktop.assert_not_called()
+                else:
+                    wait_desktop.assert_called_once()
+                    wait_hub.assert_not_called()
 
     @unittest.skipIf(os.name == "nt", "POSIX listener reuse; Windows uses exclusive bind")
     def test_closed_http_connection_allows_restart_but_live_reusable_listener_does_not(self):
@@ -1129,9 +1210,13 @@ class LocalStartupTests(unittest.TestCase):
 
     def test_check_is_read_only_even_for_a_new_data_directory(self):
         with patch.dict(os.environ, {'DISPLAY': ':fixture'}), \
-                patch.object(start, 'dependency_report') as report, patch.object(start, 'initialize') as initialize:
+                patch.object(start, 'assert_available') as probe, \
+                patch.object(start, 'dependency_report') as report, patch.object(start, 'initialize') as initialize, \
+                patch.object(start, 'attach_to_browser_session') as attach:
             self.assertEqual(start.main(['--check', '--desktop', '--data-dir', str(self.state)]), 0)
+        probe.assert_called_once_with('127.0.0.1', start.DEFAULT_PORT)
         report.assert_called_once_with(desktop=True)
+        attach.assert_not_called()
         initialize.assert_not_called()
         self.assertFalse(self.state.exists())
 
@@ -1436,19 +1521,39 @@ class LocalStartupTests(unittest.TestCase):
     def test_prepare_passes_isolated_caches_to_every_install_command(self):
         state = Path(self.temp.name) / 'prepare-state'
         state.mkdir()
-        with patch.object(build, 'check_dependencies', return_value=('node', 'npm')), \
+        settings = {'PYTHONHOME': '/host/python', 'PYTHONPATH': '/host/site-packages',
+                    'PIP_NO_INDEX': '1', 'PIP_FIND_LINKS': str(state / 'wheels')}
+        with patch.dict(os.environ, settings), \
+                patch.object(build, 'check_dependencies', return_value=('node', 'npm')), \
                 patch.object(build, 'sync_source'), patch.object(build, 'shutil'), \
                 patch.object(build, 'source_files', return_value=[]), \
                 patch.object(build, 'digest_files', return_value='digest'), \
                 patch.object(build, 'read_stamp', return_value=None), \
                 patch.object(build, 'run', side_effect=self.fake_venv_run(state)) as run:
+            cache_env = build.prepare_environment(state)
             build.prepare(state, state / 'startup.log')
         installs = run.call_args_list
         self.assertEqual(len(installs), 5)  # venv, pip, Runner probe, npm ci, build
         self.assertTrue(any('pip' in call.args[0] for call in installs))
         for call in installs:
-            self.assertTrue(call.kwargs.get('env') == build.prepare_environment(state),
-                            'Every preparation child must receive the isolated environment')
+            command = call.args[0]
+            expected = cache_env.copy()
+            if command[0] != 'npm':
+                self.assertEqual(command[1], '-I', command)
+                expected.pop('PYTHONHOME', None)
+                expected.pop('PYTHONPATH', None)
+                for key in ('PIP_FIND_LINKS', 'PIP_NO_INDEX'):
+                    self.assertEqual(call.kwargs['env'].get(key), settings[key])
+            self.assertTrue(call.kwargs['env'] == expected, 'Unexpected environment for ' + str(command[:3]))
+
+    def test_isolated_runner_readiness_imports_native_tls_dependency(self):
+        with patch.object(build, 'run') as run:
+            build.verify_runner_environment(Path(sys.executable), self.state, self.state / 'startup.log', env={})
+        command = run.call_args.args[0]
+        self.assertEqual(command[1:3], ['-I', '-c'])
+        imports = {module.name for statement in ast.parse(command[3]).body
+                   if isinstance(statement, ast.Import) for module in statement.names}
+        self.assertIn('truststore', imports)
 
     def test_cached_runner_disk_full_is_not_retried_as_a_dependency_repair(self):
         with patch.object(build, 'check_dependencies', return_value=('node', 'npm')), \
@@ -1628,11 +1733,42 @@ class LocalStartupTests(unittest.TestCase):
                     'DISPLAY': ':fixture', 'ELECTRON_MIRROR': 'https://mirror.example/electron/',
                     'HTTPS_PROXY': 'http://proxy.example:8080',
                 }):
-            with self.assertRaisesRegex(build.StartupError, 'ELECTRON_MIRROR'):
+            with self.assertRaisesRegex(build.StartupError, 'ELECTRON_MIRROR') as failure:
                 build.prepare_desktop(self.state, self.state / 'startup.log')
+        self.assertIn('electron_config_cache', str(failure.exception))
+        self.assertIn('download source', str(failure.exception))
         self.assertEqual(calls[-1][1]['timeout'], build.ELECTRON_DOWNLOAD_TIMEOUT)
         self.assertEqual(calls[-1][0], ['node', str(client / 'scripts/install-electron.cjs')])
         self.assertFalse((self.state / 'desktop-dependencies.sha256').exists())
+
+    def test_desktop_download_honors_timeout_environment_override(self):
+        client = self.state / 'application/client'
+        client.mkdir(parents=True)
+        (client / 'package-lock.json').write_text('{}')
+        calls = []
+        def run(command, **kwargs):
+            calls.append((command, kwargs))
+            if command[0] == 'node':
+                raise build.StartupError('Download fixture timed out')
+        with patch.object(build, 'check_dependencies', return_value=('node', 'npm')), \
+                patch.object(build, 'run', side_effect=run), patch.dict(os.environ, {
+                    'DISPLAY': ':fixture', 'ELECTRON_DOWNLOAD_TIMEOUT': '123',
+                }), redirect_stdout(io.StringIO()):
+            with self.assertRaises(build.StartupError):
+                build.prepare_desktop(self.state, self.state / 'startup.log')
+        self.assertEqual(calls[-1][1]['timeout'], 123.0)
+
+    def test_electron_download_timeout_rejects_invalid_values(self):
+        with patch.dict(os.environ, {'ELECTRON_DOWNLOAD_TIMEOUT': 'not-a-number'}):
+            with self.assertRaisesRegex(build.StartupError, 'positive number'):
+                build.electron_download_timeout()
+        for invalid in ('0', '-5', 'nan', 'inf'):
+            with self.subTest(invalid=invalid), \
+                    patch.dict(os.environ, {'ELECTRON_DOWNLOAD_TIMEOUT': invalid}):
+                with self.assertRaisesRegex(build.StartupError, 'positive, finite'):
+                    build.electron_download_timeout()
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(build.electron_download_timeout(), build.ELECTRON_DOWNLOAD_TIMEOUT)
 
     def test_desktop_failure_is_reported_and_a_normal_quit_returns(self):
         from unittest.mock import Mock
@@ -1666,6 +1802,278 @@ class LocalStartupTests(unittest.TestCase):
         with start.exclusive(self.state):
             self.assertTrue(True)
 
+    def run_locked_launcher(self, *options, stderr=None):
+        with start.exclusive(self.state), patch.object(start, 'check_dependencies'), \
+                patch.object(start, 'check_desktop_session'), patch.object(start, 'serve') as serve, \
+                patch.object(start, 'prepare') as prepare, patch.object(start, 'launch_desktop') as launch, \
+                redirect_stdout(io.StringIO()), redirect_stderr(stderr or io.StringIO()):
+            code = start.main(['--data-dir', str(self.state), *options])
+        serve.assert_not_called()
+        prepare.assert_not_called()
+        launch.assert_not_called()
+        return code
+
+    def start_fixture_process(self, code, *args):
+        child = subprocess.Popen([sys.executable, '-c', code, *args], cwd=build.ROOT,
+                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, **build.spawn_options())
+
+        def reap():
+            child.stdin.close()
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=5)
+
+        self.addCleanup(reap)
+        return child
+
+    def request_browser_desktop(self):
+        return self.start_fixture_process(
+            'import sys; from pathlib import Path; from tools.dev import start_local as start; '
+            'result = start.attach_to_browser_session(Path(sys.argv[1])); '
+            'sys.exit(0 if result is True else 1 if result is False else 2)', str(self.state))
+
+    @contextmanager
+    def running_browser_owner(self):
+        config = start.initialize(self.state, 'fixture')
+        env = start.runtime_environment(self.state, config, 'fixture-only-password', '::1', 23456)
+        base = 'http://[::1]:23456'
+        idle = 'import sys; sys.stdin.buffer.read(1)'
+        server = self.start_fixture_process(idle)
+        desktops = []
+        launched = Event()
+        allow_ack = Event()
+        profile = start.desktop_profile(self.state)
+        profile.mkdir()
+        record = profile / 'source-workspace-activation.json'
+        record.write_bytes(b'previous-desktop')
+        client = self.state / 'application/client'
+
+        def launch(state, prepared, environment, address, output):
+            self.assertEqual((state, prepared, address), (self.state, client, base))
+            self.assertEqual(environment['HUB_PUBLIC_URL'], base)
+            desktops.append(self.start_fixture_process(idle))
+            record.write_text(secrets.token_hex(32), encoding='ascii')
+            launched.set()
+            return desktops[-1]
+
+        with start.exclusive(self.state), start.browser_desktop_requests(self.state) as requests, \
+                patch.object(start, 'check_desktop_session'), \
+                patch.object(start, 'prepare_desktop', return_value=client) as prepare, \
+                patch.object(start, 'launch_desktop', side_effect=launch), \
+                patch.object(start, 'request_workspace_activation', side_effect=lambda state: allow_ack.is_set()):
+            errors = []
+
+            def run_owner():
+                try:
+                    start.wait_browser_session(server, self.state, env, base, requests)
+                except BaseException as exc:
+                    errors.append(exc)
+
+            owner = Thread(target=run_owner, daemon=True)
+            owner.start()
+            try:
+                yield server, desktops, prepare, launched, allow_ack
+            finally:
+                allow_ack.set()
+                server.stdin.close()
+                server.wait(timeout=5)
+                owner.join(timeout=10)
+                self.assertFalse(owner.is_alive(), 'browser owner did not stop when the Hub exited')
+                if errors:
+                    raise errors[0]
+
+    def test_concurrent_browser_requests_wait_for_one_desktop_and_can_reattach_after_quit(self):
+        with self.running_browser_owner() as (server, desktops, prepare, launched, allow_ack):
+            first = self.request_browser_desktop()
+            second = self.request_browser_desktop()
+            self.assertTrue(launched.wait(timeout=10))
+            with self.assertRaises(subprocess.TimeoutExpired):
+                first.wait(timeout=.4)
+            self.assertIsNone(second.poll())
+            other = Path(self.temp.name) / 'other-session'
+            self.assertIsNone(start.attach_to_browser_session(other))
+            self.assertFalse(other.exists())
+            allow_ack.set()
+            self.assertEqual(first.wait(timeout=10), 0)
+            self.assertEqual(second.wait(timeout=10), 0)
+            self.assertEqual(len(desktops), 1)
+            self.assertEqual(prepare.call_count, 1)
+
+            desktops[0].stdin.close()
+            desktops[0].wait(timeout=5)
+            self.assertIsNone(server.poll())
+            self.assertEqual(self.request_browser_desktop().wait(timeout=10), 0)
+            self.assertEqual(len(desktops), 2)
+            self.assertIsNone(server.poll())
+        self.assertIsNotNone(desktops[-1].poll())
+
+    def test_failed_browser_desktop_prepare_preserves_hub_and_can_retry(self):
+        with self.running_browser_owner() as (server, desktops, prepare, launched, allow_ack):
+            prepare.side_effect = start.StartupError('fixture installation failed')
+            self.assertEqual(self.request_browser_desktop().wait(timeout=10), 1)
+            self.assertIsNone(server.poll())
+            self.assertFalse(desktops)
+            prepare.side_effect = None
+            allow_ack.set()
+            self.assertEqual(self.request_browser_desktop().wait(timeout=10), 0)
+            self.assertEqual(len(desktops), 1)
+            self.assertIsNone(server.poll())
+
+    def test_cancelled_request_during_preparation_does_not_launch_desktop(self):
+        with self.running_browser_owner() as (server, desktops, prepare, launched, allow_ack):
+            preparing, resume = Event(), Event()
+
+            def slow_prepare(*args):
+                preparing.set()
+                if not resume.wait(timeout=10):
+                    raise AssertionError('test never released desktop preparation')
+                return prepare.return_value
+
+            prepare.side_effect = slow_prepare
+            client = self.start_fixture_process(
+                'import _thread, sys, threading; from pathlib import Path; '
+                'from tools.dev import start_local as start; '
+                'threading.Thread(target=lambda: (sys.stdin.buffer.read(1), _thread.interrupt_main()), '
+                'daemon=True).start()\n'
+                'try: start.attach_to_browser_session(Path(sys.argv[1]))\n'
+                'except KeyboardInterrupt: sys.exit(7)', str(self.state))
+            try:
+                self.assertTrue(preparing.wait(timeout=10))
+                client.stdin.write(b'!')
+                client.stdin.flush()
+                self.assertEqual(client.wait(timeout=5), 7)
+            finally:
+                resume.set()
+            self.assertFalse(launched.wait(timeout=1))
+            self.assertIsNone(server.poll())
+            allow_ack.set()
+            self.assertEqual(self.request_browser_desktop().wait(timeout=10), 0)
+            self.assertEqual(prepare.call_count, 2)
+            self.assertEqual(len(desktops), 1)
+
+    def test_reply_write_error_keeps_owner_available_for_further_requests(self):
+        with self.running_browser_owner() as (server, desktops, prepare, launched, allow_ack):
+            failed_write = Event()
+            touch = Path.touch
+
+            def fail_first_reply(path, *args, **kwargs):
+                if path.suffix == '.opened' and not failed_write.is_set():
+                    failed_write.set()
+                    raise PermissionError('fixture cannot write this receipt')
+                return touch(path, *args, **kwargs)
+
+            with patch.object(Path, 'touch', fail_first_reply):
+                first = self.request_browser_desktop()
+                self.assertTrue(launched.wait(timeout=10))
+                allow_ack.set()
+                self.assertTrue(failed_write.wait(timeout=10))
+            self.assertEqual(first.wait(timeout=10), 1)
+            self.assertEqual(self.request_browser_desktop().wait(timeout=10), 0)
+            self.assertEqual(len(desktops), 1)
+            self.assertIsNone(server.poll())
+
+    def test_unowned_copies_and_stale_receipts_do_not_select_a_browser_session(self):
+        start.initialize(self.state, 'fixture')
+        other = Path(self.temp.name) / 'other-instance'
+        start.initialize(other, 'fixture')
+        with start.exclusive(other), start.browser_desktop_requests(other) as live:
+            stale = self.state / live.name
+            stale.mkdir()
+            (stale / 'service.lock').write_bytes(b'0')
+            (stale / ('1' * 32 + '.opened')).touch()
+            self.assertEqual(self.request_browser_desktop().wait(timeout=10), 2)
+            self.assertFalse(list(stale.glob('*.request')))
+            self.assertFalse(list(live.glob('*.request')))
+
+    def test_locked_browser_request_only_falls_back_for_sessions_without_attach_support(self):
+        start.initialize(self.state, 'fixture')
+        for result, exit_code in ((True, 0), (False, 1), (None, 0)):
+            with self.subTest(result=result), patch.object(start, 'attach_to_browser_session', return_value=result), \
+                    patch.object(start, 'request_workspace_activation', return_value=True) as activate:
+                self.assertEqual(self.run_locked_launcher('--desktop'), exit_code)
+                if result is None:
+                    activate.assert_called_once_with(self.state.resolve())
+                else:
+                    activate.assert_not_called()
+
+        with patch.object(start, 'attach_to_browser_session', side_effect=KeyboardInterrupt), \
+                patch.object(start, 'request_workspace_activation') as activate:
+            self.assertEqual(self.run_locked_launcher('--desktop'), 130)
+            activate.assert_not_called()
+
+    def test_repeat_desktop_reopens_the_current_workspace_under_the_existing_lock(self):
+        start.initialize(self.state, 'fixture')
+        profile = start.desktop_profile(self.state)
+        profile.mkdir()
+        endpoint = profile / 'hub-endpoint.json'
+        endpoint.write_text('{"hub":"http://127.0.0.1:23456"}', encoding='utf-8')
+        record = profile / 'source-workspace-activation.json'
+        token = secrets.token_hex(32)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as owner, ThreadPoolExecutor(1) as pool:
+            owner.bind(('127.0.0.1', 0))
+            owner.settimeout(4)
+            record.write_text(json.dumps({'port': owner.getsockname()[1], 'token': token}), encoding='ascii')
+            files = [record, endpoint, self.state / 'local-service.json']
+            before = [file.read_bytes() for file in files]
+
+            def receive():
+                message, peer = owner.recvfrom(512)
+                owner.sendto(b'opened', peer)
+                return message
+
+            for _ in range(2):
+                request = pool.submit(receive)
+                self.assertEqual(self.run_locked_launcher('--desktop'), 0)
+                self.assertEqual(request.result(), b'open-workspace ' + token.encode('ascii'))
+        self.assertEqual([file.read_bytes() for file in files], before)
+
+    def test_locked_prepare_and_web_only_requests_do_not_activate_the_desktop(self):
+        start.initialize(self.state, 'fixture')
+        for options in ((), ('--prepare-only',), ('--prepare-only', '--desktop')):
+            with self.subTest(options=options), patch.object(start, 'request_workspace_activation') as request, \
+                    patch.object(start, 'attach_to_browser_session') as attach:
+                self.assertEqual(self.run_locked_launcher(*options), 1)
+                attach.assert_not_called()
+                request.assert_not_called()
+
+    def test_locked_session_without_a_desktop_reports_failure(self):
+        start.initialize(self.state, 'fixture')
+        stderr = io.StringIO()
+        self.assertEqual(self.run_locked_launcher('--desktop', stderr=stderr), 1)
+        self.assertIn('wait for it to finish in the original terminal', stderr.getvalue())
+        self.assertFalse(start.desktop_profile(self.state).exists())
+
+    def test_invalid_activation_record_never_contacts_a_service(self):
+        profile = start.desktop_profile(self.state)
+        profile.mkdir(parents=True)
+        token = secrets.token_hex(32)
+        record = profile / 'source-workspace-activation.json'
+        for value in ('{', '[]', '{}', json.dumps({'port': 12345, 'token': 'invalid'}),
+                      *(json.dumps({'port': port, 'token': token}) for port in (0, 65536, True, '12345'))):
+            with self.subTest(value=value), patch.object(start.socket, 'socket') as connection:
+                record.write_text(value, encoding='ascii')
+                self.assertFalse(start.request_workspace_activation(self.state))
+                connection.assert_not_called()
+
+    def test_unresponsive_or_incorrect_activation_reply_is_not_success(self):
+        profile = start.desktop_profile(self.state)
+        profile.mkdir(parents=True)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as owner, ThreadPoolExecutor(1) as pool:
+            owner.bind(('127.0.0.1', 0))
+            owner.settimeout(4)
+            (profile / 'source-workspace-activation.json').write_text(json.dumps({
+                'port': owner.getsockname()[1], 'token': secrets.token_hex(32)}), encoding='ascii')
+
+            def reject():
+                _, peer = owner.recvfrom(512)
+                owner.sendto(b'opened-extra', peer)
+
+            response = pool.submit(reject)
+            self.assertFalse(start.request_workspace_activation(self.state))
+            response.result()
+            # A stale record can point to a port that never acknowledges the request.
+            self.assertFalse(start.request_workspace_activation(self.state))
+
     def test_server_image_does_not_install_optional_opencode(self):
         dockerfile = (build.ROOT / "ops/self-host/Dockerfile").read_text(encoding="utf-8")
         self.assertNotIn("opencode-ai@", dockerfile)
@@ -1681,7 +2089,7 @@ class LocalStartupTests(unittest.TestCase):
         for name in build.BACKEND_FILES:
             put("hub-backend/" + name)
         for name in ("hub-backend/app/api.py", "tools/dev/local_server.py", "skills/example/SKILL.md",
-                     "client/core/connector-brand.js", "client/components/panels/connector-config.js",
+                     "client/core/connector-brand.js", "client/core/locales/builtin-skills.js", "client/components/panels/connector-config.js",
                      "client/components/client-auth/legal-html.js", "client/components/client-auth/legal-html.css",
                      "client/assets/connector-brands/fixture.svg", "third-party/manifest.json", "LICENSE",
                      "hub-frontend/src/index.jsx", "hub-frontend/package.json", "hub-frontend/package-lock.json",
@@ -1727,26 +2135,28 @@ class LocalStartupTests(unittest.TestCase):
             self.assertEqual((self.state / "application/client/assets/connector-brands/fixture.svg").read_text(), "updated artwork")
             for file in generated:
                 self.assertEqual(file.read_bytes(), b'generated runtime fixture')
-            for relative in ('client/components/client-auth/legal-html.js',
+            for relative in ('client/core/locales/builtin-skills.js',
+                             'client/components/client-auth/legal-html.js',
                              'client/components/client-auth/legal-html.css'):
                 with self.subTest(shared_frontend_source=relative):
                     calls.clear()
-                    put(relative, 'updated shared legal document resource')
+                    put(relative, 'updated shared frontend resource')
                     build.prepare(self.state, self.state / 'startup.log')
                     self.assertEqual(calls, [
                         '[Runner] 检查本地运行环境 / Checking the local Runner environment',
                         '[4/4] 构建管理页面 / Building the management UI'])
                     self.assertEqual((self.state / 'application' / relative).read_text(),
-                                     'updated shared legal document resource')
+                                     'updated shared frontend resource')
             calls.clear()
             build.prepare(self.state, self.state / 'startup.log')
             self.assertEqual(calls, ['[Runner] 检查本地运行环境 / Checking the local Runner environment'])
-            before = (self.state / 'python-dependencies.sha256').read_text()
-            put('hub-backend/requirements-runner.txt', 'updated Runner dependencies')
-            commands.clear()
-            build.prepare(self.state, self.state / 'startup.log')
-            self.assertTrue(any('pip' in command for command in commands))
-            self.assertNotEqual((self.state / 'python-dependencies.sha256').read_text(), before)
+            for manifest in ('requirements-runner.txt', 'requirements-image.txt'):
+                before = (self.state / 'python-dependencies.sha256').read_text()
+                put('hub-backend/' + manifest, 'updated dependencies')
+                commands.clear()
+                build.prepare(self.state, self.state / 'startup.log')
+                self.assertTrue(any('pip' in command for command in commands))
+                self.assertNotEqual((self.state / 'python-dependencies.sha256').read_text(), before)
             commands.clear()
             fault['probe_failures'] = 1
             build.prepare(self.state, self.state / 'startup.log')
@@ -1946,6 +2356,7 @@ class WindowsPathPreflightTests(unittest.TestCase):
         with patch.object(sys, 'platform', 'win32'), \
                 patch.object(start, 'check_source_checkout'), patch.object(start, 'dependency_report'), \
                 patch.object(start, 'source_copy_targets', return_value=[self.relative_target(265)]), \
+                patch.object(start, 'assert_available'), \
                 patch.object(path_check, 'windows_long_paths_enabled', return_value=False), \
                 patch.object(Path, 'mkdir') as mkdir, patch.object(Path, 'open') as opened, \
                 patch.object(start, 'initialize') as initialize, redirect_stdout(output):
@@ -1985,6 +2396,7 @@ class WindowsPathPreflightTests(unittest.TestCase):
                     with patch.object(sys, 'platform', 'win32'), \
                             patch.object(start, 'check_source_checkout'), \
                             patch.object(start, 'dependency_report'), \
+                            patch.object(start, 'assert_available'), \
                             patch.object(start, 'source_copy_targets', return_value=[self.relative_target(265)]), \
                             patch.object(path_check, 'windows_long_paths_enabled', return_value=False), \
                             patch.object(start, 'initialize') as initialize, \
@@ -2037,6 +2449,7 @@ class WindowsPathPreflightTests(unittest.TestCase):
                     io.TextIOWrapper(io.BytesIO(), encoding='cp1252', errors='strict') as errors:
                 with patch.object(sys, 'platform', platform), \
                         patch.object(start, 'check_source_checkout'), patch.object(start, 'dependency_report'), \
+                        patch.object(start, 'assert_available'), \
                         redirect_stdout(output), redirect_stderr(errors):
                     self.assertEqual(start.main(['--check', '--data-dir', str(self.state)]), 0)
                 for stream in (output, errors):
