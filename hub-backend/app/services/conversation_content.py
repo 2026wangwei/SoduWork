@@ -23,6 +23,10 @@ CLOUD_ORIGINS = {"cloud-conversation", "conversation-handoff"}
 OPTION_BODY_KEYS = ("instruction", "userText", "inputPreparation", "sourceGoal", "sourceTitle", "inputs")
 
 
+class ContentEndpointUnavailable(HTTPException):
+    """The endpoint or its read transport is temporarily unavailable."""
+
+
 def is_cloud_task(task):
     return getattr(task, "origin", None) in CLOUD_ORIGINS
 
@@ -161,7 +165,7 @@ def scope(owner: str, record: str) -> str:
 def _runner(runner_id):
     runner = runner_hub.get(runner_id)
     if not runner or not runner.alive() or "conversationContent1" not in getattr(runner, "caps", []):
-        raise HTTPException(409, "会话存储终端未连接或需要更新，请连接原终端后重试")
+        raise ContentEndpointUnavailable(409, "会话存储终端未连接或需要更新，请连接原终端后重试")
     return runner
 
 
@@ -199,6 +203,11 @@ async def _call(runner, op, body, session=None):
     if deadline_active() and (not isinstance(reply, dict) or reply.get("ok") is not True):
         raise TimeoutError("Session read deadline reached")
     if not isinstance(reply, dict) or reply.get("ok") is not True or not isinstance(reply.get("data"), dict):
+        if (op == "content.read" and isinstance(reply, dict) and reply.get("ok") is False
+                and reply.get("code") in ("RUNNER_NOT_READY", "RUNNER_ACK_TIMEOUT",
+                                          "RUNNER_CONNECTION_ERROR", "RUNNER_OWNER_CHANGED",
+                                          "CLUSTER_RUNNER_UNAVAILABLE")):
+            raise ContentEndpointUnavailable(503, "会话正文尚未获得终端持久化确认，请重试")
         raise HTTPException(503, "会话正文尚未获得终端持久化确认，请重试")
     return reply["data"]
 

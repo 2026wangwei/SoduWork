@@ -310,7 +310,10 @@ async function finishTurnJournal(result) {
     }
     ctx.completedOutputJournal = { startedAt: journal.startedAt, changes };
     if (require('./task-turn').resultState(result) === 'completed') {
-      await deliveryWorkspaces.freezeTurn(ctx.handle, changes, ctx.acc.state.messages,
+      // Carry the Pi run boundary with the journal sent to the history writer.
+      // The renderer snapshot describes the session, not this completed turn.
+      const captureJournal = changes && { ...changes, startedAt: journal.startedAt };
+      await deliveryWorkspaces.freezeTurn(ctx.handle, captureJournal, ctx.acc.state.messages,
         reason => {
           ctx.handle.artifactCaptureWarning = reason;
           ctx._emit({ kind: 'artifact-capture-error', reason });

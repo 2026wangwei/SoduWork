@@ -18,7 +18,7 @@ from alembic import command
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext, MigrationStep
 from alembic.script import ScriptDirectory
-from sqlalchemy import MetaData, Table, create_engine, text
+from sqlalchemy import MetaData, Table, create_engine, inspect, text
 
 from app.config import get_settings
 from app.models import Client, Task
@@ -29,10 +29,70 @@ from app.schema_migrations import (
 
 OLD_MERGE = "0067_merge_release_account_ownership"
 CANONICAL_MERGE = "0067_merge_account_ownership"
-CURRENT_HEAD = "0096_schedule_target_desktop"
+CURRENT_HEAD = "0098_merge_runner_notifications"
 
 
 class IntegratedMigrationHistoryTests(unittest.TestCase):
+    def test_upgrade_branch_runner_queue_survives_release_desktop_migration(self):
+        with tempfile.TemporaryDirectory(prefix="smoke-runner-queue-merge-") as temporary:
+            database = Path(temporary) / "test.db"
+            with closing(sqlite3.connect(database)) as connection:
+                connection.executescript("""
+                    CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY);
+                    INSERT INTO alembic_version VALUES ('0095_schedule_device_scope');
+                    CREATE TABLE ai_schedule (id VARCHAR(36) PRIMARY KEY);
+                    INSERT INTO ai_schedule VALUES ('fixture-schedule');
+                """)
+            with patch.dict(os.environ, {"DATABASE_URL": "sqlite+aiosqlite:///" + database.as_posix()}):
+                get_settings.cache_clear()
+                try:
+                    command.upgrade(_config(), "0097_runner_notifications")
+                    with closing(sqlite3.connect(database)) as connection:
+                        connection.execute("""
+                            INSERT INTO runner_notification_outbox
+                                (id, task_id, event_type, execution_id, sequence, attempts, available_at, created_at)
+                            VALUES ('pending', 'task', 'execution.updated', 'execution', 7, 2,
+                                    CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                        """)
+                        connection.commit()
+                    command.upgrade(_config(), "head")
+                    command.upgrade(_config(), "head")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute("SELECT version_num FROM alembic_version").fetchall(),
+                                         [(CURRENT_HEAD,)])
+                        self.assertEqual(connection.execute("SELECT id, target_desktop_id FROM ai_schedule").fetchall(),
+                                         [("fixture-schedule", "")])
+                        self.assertEqual(connection.execute("SELECT COUNT(*) FROM ai_schedule_plan_version").fetchone(),
+                                         (0,))
+                        self.assertEqual(connection.execute(
+                            "SELECT id, sequence, attempts FROM runner_notification_outbox").fetchall(),
+                            [("pending", 7, 2)])
+                finally:
+                    get_settings.cache_clear()
+
+    def test_runner_notifications_migration_preserves_unpublished_jobs_on_downgrade(self):
+        import importlib
+
+        migration = importlib.import_module("migrations.versions.0097_runner_notifications")
+        engine = create_engine("sqlite://")
+        try:
+            with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+                migration.upgrade()
+                connection.execute(text("""
+                    INSERT INTO runner_notification_outbox
+                        (id, task_id, event_type, execution_id, sequence, attempts, available_at, created_at)
+                    VALUES ('job', 'task', 'execution.updated', 'execution', 5, 0,
+                            CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """))
+                with self.assertRaisesRegex(RuntimeError, "Drain pending Runner notifications"):
+                    migration.downgrade()
+                self.assertEqual(connection.scalar(text("SELECT sequence FROM runner_notification_outbox")), 5)
+                connection.execute(text("DELETE FROM runner_notification_outbox"))
+                migration.downgrade()
+                self.assertFalse(inspect(connection).has_table("runner_notification_outbox"))
+        finally:
+            engine.dispose()
+
     def test_downgrade_cannot_orphan_an_endpoint_only_schedule_input(self):
         import importlib
         migration = importlib.import_module("migrations.versions.0082_endpoint_conversation_content")
@@ -131,6 +191,8 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
         script = ScriptDirectory.from_config(_config())
         self.assertEqual(script.get_heads(), [CURRENT_HEAD])
         expected = {
+            CURRENT_HEAD: ("0096_schedule_target_desktop", "0097_runner_notifications"),
+            "0097_runner_notifications": "0095_schedule_device_scope",
             "0096_schedule_target_desktop": "0095_schedule_device_scope",
             "0095_schedule_device_scope": "0094_merge_proxy_peer_identity",
             "0094_merge_proxy_peer_identity": ("0093_proxy_usage_shadow", "0093_device_peer_identity"),

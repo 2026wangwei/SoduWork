@@ -39,21 +39,65 @@ test('an owner full list and concurrent/replayed uploads retain only exact publi
   assert.equal(read(...args).tasks.task.length, 2);
 });
 
-test('eligible older history reads the business list once, caches a valid empty response, and rejects foreign previews', async t => {
+test('reopening revalidates a saved empty list after a delivery committed without its response', async t => {
   const f = fixture(t), identity = { hub: f.hub, clientId: 'device', session: 'fixture' };
   const handle = { sessionId: 'conversation', localReplica: true, readOnly: true, requirementPreview: {taskIds: ['task']},
     snapshot: () => ({historyOutputTaskIds: ['task']}) };
-  let calls = 0, current = handle;
+  let calls = 0, current = handle, rows = [];
   const service = attachments.create({ app: f.app, identityOf: async () => identity, ownerOf: () => f.owner,
-    sessionOf: () => current, fetch: async () => { calls++; return Response.json([]); } });
+    sessionOf: () => current, fetch: async () => { calls++; return Response.json(rows); } });
   const both = await Promise.all([service.requirementDeliveryReceipts('ref', 'task'), service.requirementDeliveryReceipts('ref', 'task')]);
   assert.deepEqual(both, [[], []]);
   await service.requirementDeliveryReceipts('ref', 'task');
   assert.equal(calls, 1);
   assert.deepEqual(read(...f.args).indexedTaskIds, ['task']);
+  rows = [f.published()];
+  current = { ...handle };
+  const reopened = await service.requirementDeliveryReceipts('ref', 'task');
+  assert.deepEqual(reopened.map(row => row.id), ['asset']);
+  assert.deepEqual(read(...f.args).tasks.task, reopened);
+  assert.deepEqual(await service.requirementDeliveryReceipts('ref', 'task'), reopened);
+  assert.equal(calls, 2);
   current = { ...handle, requirementPreview: undefined };
   await assert.rejects(service.requirementDeliveryReceipts('ref','task'));
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
+});
+
+test('an offline reopen preserves the last published delivery index', async t => {
+  const f = fixture(t), identity = { hub: f.hub, clientId: 'device', session: 'fixture' };
+  const handle = { sessionId: 'conversation', localReplica: true, readOnly: true, requirementPreview: {taskIds: ['task']},
+    snapshot: () => ({historyOutputTaskIds: ['task']}) };
+  save(...f.args, 'task', [f.published()], true);
+  const saved = read(...f.args);
+  const service = attachments.create({ app: f.app, identityOf: async () => identity, ownerOf: () => f.owner,
+    sessionOf: () => handle, fetch: async () => { throw Error('offline'); } });
+  await assert.rejects(service.requirementDeliveryReceipts('ref', 'task'), /offline/);
+  assert.deepEqual(read(...f.args), saved);
+});
+
+test('a delayed history refresh cannot restore a receipt removed by a newer refresh', async t => {
+  const f = fixture(t), identity = { hub: f.hub, clientId: 'device', session: 'fixture' };
+  const handle = { sessionId: 'conversation', localReplica: true, readOnly: true, requirementPreview: {taskIds: ['task']},
+    snapshot: () => ({historyOutputTaskIds: ['task']}) };
+  const handles = new Map([['older', handle], ['newer', { ...handle }]]);
+  const original = f.published();
+  save(...f.args, 'task', [original], true);
+  let ready, release, calls = 0;
+  const started = new Promise(resolve => { ready = resolve; });
+  const delayed = new Promise(resolve => { release = resolve; });
+  const service = attachments.create({ app: f.app, identityOf: async () => identity, ownerOf: () => f.owner,
+    sessionOf: ref => handles.get(ref), fetch: async () => {
+      if (++calls !== 1) return Response.json([]);
+      ready(); await delayed;
+      return Response.json([original]);
+    } });
+  const older = service.requirementDeliveryReceipts('older', 'task');
+  await started;
+  assert.deepEqual(await service.requirementDeliveryReceipts('newer', 'task'), []);
+  release();
+  assert.deepEqual(await older, []);
+  assert.deepEqual(read(...f.args).tasks.task, []);
+  assert.equal(calls, 2);
 });
 
 test('a failed or account-switched legacy backfill never certifies an empty or stale index', async t => {

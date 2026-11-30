@@ -1359,6 +1359,7 @@ test('owner sidebar opens the saved requirement page without Hub or Runner and r
   const f = fixture({ app, cachedIdentity: () => current, identityOf: async () => { credentials++; throw Error('Hub unavailable'); },
     session, sharedHistory: history, attachView: projection => { previews++; return projection; },
     openReply: handle => ({ ok: true, handle, ...(handle.requirementPreview || {}), snapshot: handle.uiSnapshot() }) });
+  require('../main/conversation/requirement-delivery-index.cjs').save(app, owner.hub, row.workOwner, id, privateTask, [], true);
   const start = performance.now();
   const cold = await f.open({ chatId: id, historyIntent: 'view' });
   const coldMs = performance.now() - start;
@@ -1366,6 +1367,8 @@ test('owner sidebar opens the saved requirement page without Hub or Runner and r
   assert.equal(cold.snapshot.execution.requirementPreview, true);
   assert.equal(cold.snapshot.execution.canContinueOnDevice, true);
   assert.deepEqual(cold.snapshot.historyOutputTaskIds, [privateTask]);
+  assert.deepEqual(cold.snapshot.requirementDeliveryReceipts, { tasks: { [privateTask]: [] }, indexedTaskIds: [] },
+    'a saved list is available to paint while the newly opened preview revalidates it');
   assert.equal(cold.snapshot.modelSelection.name, 'saved-model');
   assert.equal(cold.snapshot.execution.continuationAccess.mode, 'full');
   assert.deepEqual(cold.taskBindings, [{ taskId: privateTask, title: 'Saved requirement' }]);

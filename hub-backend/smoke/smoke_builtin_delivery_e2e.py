@@ -75,8 +75,7 @@ async def _attachment(session, task, run, node, filename: str, raw: bytes,
     return row
 
 
-async def _fake_ai(session, run, node_run, definition, task, _version, *,
-                   instruction: str = "") -> None:
+async def _fake_ai(session, run, node_run, definition, task, _version, *, instruction: str) -> None:
     identity = flow_identity[task.id]
     key = node_run.node_key
     node_run.started_at = node_run.started_at or _now()
@@ -322,11 +321,11 @@ async def _assert_success(session, label: str, run, task, expected_keys: list[st
     latest = {}
     for row in detail["nodes"]:
         latest[row["key"]] = row
-    missing = [key for key in expected_keys if key not in latest]
-    if missing:
-        failures = [(row["key"], row["state"], row.get("error"))
-                    for row in detail["nodes"] if row["state"] == "failed"]
-        raise AssertionError(f"{label}: run={run.state}, missing nodes={missing}, failed nodes={failures}")
+    if "verifyRelease" not in latest:
+        node_errors = {key: row["error"] for key, row in latest.items() if row.get("error")}
+        raise AssertionError(
+            f"{label}缺少 verifyRelease 节点，流程状态={run.state}，"
+            f"流程错误={run.error}，节点错误={node_errors}")
     check(label + "真实内置节点全部成功且顺序不变",
           run.state == "succeeded" and list(x["key"] for x in detail["workflow"]) == expected_keys
           and all(latest[key]["state"] == "succeeded" for key in expected_keys), detail)

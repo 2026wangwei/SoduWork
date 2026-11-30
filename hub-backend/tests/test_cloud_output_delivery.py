@@ -451,6 +451,35 @@ class RequirementReviewTests(AttachmentOriginTests):
         artifact.manifest = {**manifest, "primary": [shot]}
         self.assertFalse(delivery_truth.artifact_manifest(artifact)["complete"])
 
+    def test_legacy_capture_does_not_invalidate_frozen_text_delivery(self):
+        from app.services import delivery_truth
+        capture = {"id": "capture", "name": ".soduwork/evidence/preview.png", "category": "primary"}
+        manifest = {"schemaVersion": "1.0", "primary": [capture], "supporting": [],
+                    "evidence": [], "problems": [], "complete": True, "text": "Verified answer"}
+        artifact = SimpleNamespace(kind="files", manifest=manifest)
+
+        visible = delivery_truth.artifact_manifest(artifact)
+
+        self.assertTrue(visible["complete"])
+        self.assertEqual(visible["text"], "Verified answer")
+        self.assertEqual(visible["files"], [])
+        self.assertEqual(visible["evidence"], [{**capture, "category": "evidence"}])
+        self.assertEqual(manifest["primary"], [capture])
+        self.assertEqual(manifest["evidence"], [])
+
+    def test_frozen_capture_projection_preserves_manual_and_incomplete_status(self):
+        from app.services import delivery_truth
+        capture = {"id": "capture", "name": ".soduwork/evidence/preview.png", "category": "primary"}
+        manifest = {"schemaVersion": "1.0", "primary": [capture], "supporting": [],
+                    "evidence": [], "problems": [], "complete": True}
+        for fields, expected in (
+            ({"manual": True}, True), ({"text": "  "}, False),
+            ({"text": "Verified answer", "complete": False}, False),
+        ):
+            with self.subTest(fields=fields):
+                artifact = SimpleNamespace(kind="files", manifest={**manifest, **fields})
+                self.assertIs(delivery_truth.artifact_manifest(artifact)["complete"], expected)
+
     async def seed_legacy_component_failure(self):
         await self.website(settle=False)
         row = await self.session.scalar(select(models.Attachment).where(models.Attachment.filename == "src/partials/header.html"))

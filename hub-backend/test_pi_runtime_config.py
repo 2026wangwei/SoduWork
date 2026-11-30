@@ -140,6 +140,42 @@ class PiRuntimeConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Pi 模型配置无法写入"):
             self.environment()
 
+    def test_verified_windows_missing_destination_uses_exclusive_first_write(self):
+        target = self.root / "models.json"
+        rename_error = FileNotFoundError("fixture rename filter")
+        rename_error.winerror = 2
+        with patch.object(os, "replace", side_effect=rename_error):
+            pi_runtime_config._publish(target, b'{"first":true}')
+            with self.assertRaises(FileNotFoundError):
+                pi_runtime_config._publish(target, b'{"other":true}')
+        self.assertEqual(target.read_bytes(), b'{"first":true}')
+        self.assertEqual(list(self.root.glob(".models-*")), [])
+
+    def test_windows_rename_error_does_not_recreate_missing_stage(self):
+        target = self.root / "models.json"
+
+        def lose_stage(source, _target):
+            source.unlink()
+            error = FileNotFoundError("fixture missing staging file")
+            error.winerror = 2
+            raise error
+
+        with patch.object(os, "replace", side_effect=lose_stage):
+            with self.assertRaises(FileNotFoundError):
+                pi_runtime_config._publish(target, b"ignored")
+        self.assertFalse(target.exists())
+
+    def test_compatibility_write_failure_removes_incomplete_new_file(self):
+        target = self.root / "models.json"
+        rename_error = FileNotFoundError("fixture rename filter")
+        rename_error.winerror = 2
+        with patch.object(os, "replace", side_effect=rename_error), patch.object(
+                os, "fsync", side_effect=[None, OSError("fixture disk error")]):
+            with self.assertRaisesRegex(OSError, "fixture disk error"):
+                pi_runtime_config._publish(target, b'{"verified":true}')
+        self.assertFalse(target.exists())
+        self.assertEqual(list(self.root.glob(".models-*")), [])
+
     def test_runtime_refs_cannot_escape_and_probes_do_not_share_config(self):
         env = self.environment("../../outside")
         self.assertTrue(Path(env["PI_CODING_AGENT_DIR"]).is_relative_to(self.root / "runner"))

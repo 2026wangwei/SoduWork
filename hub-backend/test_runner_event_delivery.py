@@ -7,17 +7,19 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from handoff_test_support import HandoffFixture
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, update
 from app import db, models
 from app.automation_models import ExecutionEvent, ExecutionSession
 from app.api import runner_ws
 from app.services import execution_sessions, runner_event_delivery
 from app.services.runner_event_outbox import Outbox, OutboxFull, snapshot_digest
+from app.task_notification_models import RunnerNotificationOutbox
 import runner_main
 
 
@@ -279,18 +281,82 @@ class DurableDeliveryTests(HandoffFixture, unittest.IsolatedAsyncioTestCase):
                 ExecutionEvent.session_id == row.id).order_by(ExecutionEvent.seq))).all()
             return row, events
 
-    async def test_lost_ack_replays_once_and_does_not_repeat_execution_or_settlement(self):
+    async def test_lost_ack_replays_once_and_keeps_durable_publication(self):
+        from app.services import task_notifications
+
         await self.seed()
         message = self.message()
         self.runner.send.side_effect = ConnectionError("fixture ACK lost")
-        with patch.object(runner_ws, "_publish_session_updates", AsyncMock()) as publish:
-            await runner_ws._ingest_delivery(self.runner, message)
-            self.runner.send.side_effect = None
-            await runner_ws._ingest_delivery(self.runner, message)
+        await runner_ws._ingest_delivery(self.runner, message)
+        self.runner.send.side_effect = None
+        await runner_ws._ingest_delivery(self.runner, message)
+        self.assertFalse(await task_notifications.run_once())
+        with patch.object(task_notifications, "publish_reliably", AsyncMock()) as publish:
+            self.assertTrue(await task_notifications.run_once(execution=True))
+            self.assertFalse(await task_notifications.run_once(execution=True))
+        publish.assert_awaited_once()
+        self.assertEqual(publish.await_args.args[1]["session"]["persistedThrough"], 1)
         row, events = await self.stored()
         self.assertEqual((row.delivery_seq, row.persisted_seq, len(events)), (1, 1, 1))
-        self.assertEqual(publish.call_args.args[0], [])
         self.assertEqual(self.runner.send.call_args.args[0]["op"], "session.ack")
+
+    async def test_new_packet_during_publication_remains_pending(self):
+        from app.services import task_notifications
+
+        await self.seed()
+        await self.accept(self.message())
+
+        async def publish_next_packet(*_args, **_kwargs):
+            await self.accept(self.message(2, (2,)))
+
+        with patch.object(task_notifications, "publish_reliably",
+                          AsyncMock(side_effect=publish_next_packet)) as sent:
+            self.assertTrue(await task_notifications.run_once(execution=True))
+            self.assertEqual(sent.await_args.args[1]["session"]["persistedThrough"], 1)
+        with patch.object(task_notifications, "publish_reliably", AsyncMock()) as sent:
+            self.assertTrue(await task_notifications.run_once(execution=True))
+            self.assertFalse(await task_notifications.run_once(execution=True))
+        sent.assert_awaited_once()
+        self.assertEqual(sent.await_args.args[1]["session"]["persistedThrough"], 2)
+
+    async def test_publish_failure_is_retried_without_runner_replay(self):
+        from app.services import task_notifications
+
+        await self.seed()
+        await runner_ws._ingest_delivery(self.runner, self.message())
+        self.assertEqual(self.runner.send.await_args.args[0]["op"], "session.ack")
+        with patch.object(task_notifications, "publish_reliably",
+                          AsyncMock(side_effect=OSError("fixture transport failed"))):
+            self.assertTrue(await task_notifications.run_once(execution=True))
+            self.assertFalse(await task_notifications.run_once(execution=True))
+        async with db.SessionLocal() as session:
+            job = (await session.scalars(select(RunnerNotificationOutbox))).one()
+            self.assertEqual(job.attempts, 1)
+            self.assertIsNone(job.lease_token)
+            job.available_at = datetime.now(timezone.utc)
+            await session.commit()
+        with patch.object(task_notifications, "publish_reliably", AsyncMock()) as sent:
+            self.assertTrue(await task_notifications.run_once(execution=True))
+            self.assertFalse(await task_notifications.run_once(execution=True))
+        sent.assert_awaited_once()
+        self.runner.send.assert_awaited_once()
+
+    async def test_delayed_execution_update_respects_device_account_change(self):
+        from app.services import task_notifications
+
+        await self.seed()
+        async with db.SessionLocal() as session:
+            task = await session.get(models.Task, self.tid)
+            task.owner_user_id = self.user_id
+            await session.commit()
+        await self.accept(self.message())
+        async with db.SessionLocal() as session:
+            await session.execute(update(models.Client).where(models.Client.id == self.client_id)
+                .values(user_ref=self.prefix + "-foreign-owner"))
+            await session.commit()
+        with patch.object(task_notifications, "publish_reliably", AsyncMock()) as sent:
+            self.assertTrue(await task_notifications.run_once(execution=True))
+        sent.assert_not_awaited()
 
     async def test_commit_failure_does_not_ack_or_retain_partial_facts(self):
         await self.seed()
@@ -302,6 +368,8 @@ class DurableDeliveryTests(HandoffFixture, unittest.IsolatedAsyncioTestCase):
         with patch.object(runner_ws, "SessionLocal", failing_session):
             await runner_ws._ingest_delivery(self.runner, self.message())
         self.runner.send.assert_not_called()
+        async with db.SessionLocal() as session:
+            self.assertIsNone(await session.scalar(select(RunnerNotificationOutbox.id)))
         row, events = await self.stored()
         self.assertEqual((row.delivery_seq, len(events)), (0, 0))
         await self.accept(self.message())
@@ -422,6 +490,19 @@ class DurableDeliveryTests(HandoffFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual((row.metadata_["round"], row.state, row.delivery_seq), (2, "running", 2))
         self.assertEqual(len(events), 3)
         self.assertNotIn("terminalSettlement", row.metadata_)
+
+    async def test_late_completion_after_stop_keeps_terminal_state_and_history(self):
+        await self.seed()
+        await self.accept(self.message(1, (1,), state="stopped"))
+        before, _ = await self.stored()
+        await self.accept(self.message(2, (2,), state="done"))
+        await self.accept(self.message(3, (3,), state="running"))
+        row, events = await self.stored()
+        self.assertEqual((row.state, row.finished_at, row.delivery_seq), ("stopped", before.finished_at, 3))
+        self.assertEqual([event.seq for event in events], [1, 2, 3])
+        await self.accept(self.message(4, (4,), round_no=2, state="done"))
+        row, _ = await self.stored()
+        self.assertEqual((row.state, row.metadata_["round"]), ("done", 2))
 
     async def test_same_owner_cannot_rebind_ref_to_another_runner(self):
         await self.seed()
