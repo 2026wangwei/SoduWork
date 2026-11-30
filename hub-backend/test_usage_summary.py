@@ -38,6 +38,13 @@ class UsageSummaryTests(unittest.TestCase):
             "input": 150, "output": 35, "total": 185, "cost": 0.125003,
             "turns": 3, "steps": 5})
 
+    def test_legacy_string_counters_survive_aggregation_with_a_current_receipt(self):
+        legacy = {"input": "10", "output": "5", "total": "15", "turns": "1", "steps": "2"}
+        combined = usage_stats.merge_usage(usage_stats.merge_usage({}, current_usage()), legacy)
+        self.assertEqual(combined, {"input": 150, "output": 35, "total": 185,
+                                    "turns": 3, "steps": 5, "cost": 0.125})
+        self.assertEqual(legacy["input"], "10")
+
     def test_missing_usage_does_not_invent_consumption(self):
         self.assertEqual(usage_stats.merge_usage({}, None), {})
         self.assertEqual(usage_stats.merge_usage({}, {"input": 0, "cost": 0}), {})

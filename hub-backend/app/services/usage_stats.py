@@ -22,7 +22,16 @@ def merge_usage(acc: dict, usage: dict | None) -> dict:
     """Accumulate one session's usage into totals, handling cost separately from integer counters.
 
     """
-    u = normalize_usage(usage)
+    snapshot = dict(usage or {})
+    # Older snapshots can store the legacy counters as decimal strings.
+    # Preserve their previous read behavior without changing the stored receipt.
+    for key in _NUM_KEYS:
+        if isinstance(snapshot.get(key), str):
+            try:
+                snapshot[key] = int(snapshot[key])
+            except ValueError:
+                pass
+    u = normalize_usage(snapshot)
     if not u["input_includes_cache"]:
         u["input_tokens"] += u["cache_read_tokens"] + u["cache_write_tokens"]
     for key, source in _NUM_KEYS.items():
