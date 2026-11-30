@@ -1992,7 +1992,7 @@ class LocalStartupTests(unittest.TestCase):
                     patch.object(start, 'request_workspace_activation', return_value=True) as activate:
                 self.assertEqual(self.run_locked_launcher('--desktop'), exit_code)
                 if result is None:
-                    activate.assert_called_once_with(self.state)
+                    activate.assert_called_once_with(self.state.resolve())
                 else:
                     activate.assert_not_called()
 
