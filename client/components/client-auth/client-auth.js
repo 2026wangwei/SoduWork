@@ -127,10 +127,7 @@
     return '暂时无法连接 SoduWork 服务，请检查网络后重试。';
   }
 
-  /*
-   * Show the collapsible endpoint editor whenever the main process permits service
-   * selection, including installed clients; fixed test connections remain hidden.
-   */
+  /* The main process permits service selection for local source launches. */
   function connectionPanelHtml() {
     var editable = false;
     try {

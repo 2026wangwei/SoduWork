@@ -20,6 +20,7 @@ async function exercise(firstRelease, overrides = {}) {
       if (path.basename(file) !== 'result.json') {
         return { defaultHubUrl: path.basename(file) === 'old.json' ? undefined :
           (overrides.defaultHubUrl ?? 'https://hub.example.test'),
+          fixedHubVerified: overrides.fixedHubVerified ?? true,
           secureStorage: { backend: 'gnome_libsecret', roundTrip: true, ...overrides.secureStorage } };
       }
       return { ok: true, version, upgraded: !firstRelease, reinstalled: firstRelease,
@@ -107,6 +108,7 @@ test('Linux acceptance rejects missing package dependencies and insecure phase e
     { secureStorage: { backend: 'basic_text' } },
     { secureStorage: { roundTrip: false } },
     { defaultHubUrl: 'https://service.soduwork.ai' },
+    { fixedHubVerified: false },
   ]) {
     const { calls, errors, state, checks } = await exercise(true, overrides);
     assert.equal(errors.length, 1);

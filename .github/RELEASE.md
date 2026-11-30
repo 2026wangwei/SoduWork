@@ -109,8 +109,8 @@ It builds one environment, six desktop installers across four native jobs, reusi
 the public quality, binary-review, signing and installation acceptance gates.
 The existing `public-release` reviewer environment controls signing jobs. Original
 installer basenames, app identities, data directories, version and update trust
-remain unchanged. Native acceptance checks the installed candidate's default Hub;
-existing user-selected addresses continue to take precedence. The version must
+remain unchanged. Native acceptance verifies that the installed candidate connects only
+to the build-time Hub, including when the profile contains a previously saved address. The version must
 already have a stable Release with `release-manifest.json` and `release-notes.json`.
 Preflight verifies both assets against their published digests, checks the notes
 against the release manifest, and shares the same inputs with all native jobs.
