@@ -491,6 +491,8 @@
         notices.push(current.snap.historyRecovery?.reason || '这条历史当前仅可查看');
       if (!busy && (current.snap?.artifactCaptureWarning || current.snap?.artifactBackupIncomplete))
         notices.push(current.snap.artifactCaptureWarning || '部分成果尚未保存到会话档案，请保留原工作目录');
+      if (!busy && current.snap?.unverifiedHistoryArtifacts)
+        notices.push('部分历史成果尚未核实。可通过“打开位置”查找现存文件。');
       if (notices.length)
         return '<div data-chat-node="runtime-status" class="nstatus show"><span class="nstatus-copy' +
           (current.snap.historyRecovery?.reasonCode === 'HISTORY_UNCONFIRMED_USER_TAIL' ? ' nstatus-history-reason' : '') + '">' +

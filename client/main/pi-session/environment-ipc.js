@@ -173,6 +173,21 @@ function install({ app, ipcMain, session, identityOf, capabilityGrantsOf, _skill
   ipcMain.handle('pi-session-open-session-workdir', async (event, ref) => {
     const current = session.get(ref);
     if (!current) return { ok: false, reason: '会话不在了' };
+    if (current.historyPreview && current.snapshot().unverifiedHistoryArtifacts) {
+      const { dialog, BrowserWindow } = require('electron');
+      const owner = current.attachedWindow;
+      if (!owner || owner.webContents !== event.sender) return { ok: false, reason: '请重新打开会话' };
+      const options = require('../native-locale.cjs').dialogOptions({
+        title: '定位现存文件（历史版本未核实）', defaultPath: app.getPath('documents'), properties: ['openFile'],
+      });
+      const win = BrowserWindow.fromWebContents(event.sender);
+      const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+      if (result.canceled || !result.filePaths.length) return { ok: false, canceled: true };
+      if (session.get(ref) !== current || current.attachedWindow !== owner || !current.snapshot().unverifiedHistoryArtifacts)
+        return { ok: false, reason: '请重新打开会话' };
+      shell.showItemInFolder(result.filePaths[0]);
+      return { ok: true };
+    }
     const err = await shell.openPath(current.cwd);
     return err ? { ok: false, reason: err } : { ok: true };
   });

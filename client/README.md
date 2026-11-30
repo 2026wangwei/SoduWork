@@ -133,6 +133,10 @@ Signing in or enrolling issues a 30-minute device certificate. Local sign-out or
 
 ## Run and verify
 
+The 1.13.21 upgrade client keeps the original inventory cutoff. When an older local conversation appears after the first scan, it checks ownership and saves history under the original ID. The client also checks completed Pi histories for missing output versions. When it can verify the original bytes and the turn that delivered them, it archives those bytes for subsequent releases. For unverified results, **Open location** lets the user locate a current file.
+
+Run `node e2e/output-reopen.cjs` in this directory to exercise historical cards and links in an isolated Electron profile. Set `SODUWORK_TEST_PYTHON` to a Python environment with the backend test dependencies to generate the Word and PowerPoint fixtures.
+
 Reopening the desktop targets the workspace even when the pet and shortcut dock are hidden.
 An empty desktop overlay stays natively hidden; visible widgets or feedback restore it only
 after renderer readiness and geometry are available. Explicit hiding and workspace maximization

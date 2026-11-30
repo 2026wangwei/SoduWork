@@ -24,10 +24,10 @@ function eligible(relative, includePackageResources = false) {
 
 const deliverable = name => contract._kindOf(name) || (drafts.ARCHIVE.test(name) ? 'archive' : '');
 
-function allocation(row, workRoot, workspace) {
-  if (!workRoot || workspace?.id !== row.id || !workspace.cwd || row.cwd !== workspace.cwd) return null;
+function allocatedRoot(row, workRoot, taskId) {
+  if (!workRoot || !row.cwd) return null;
   const name = path.basename(row.cwd);
-  if (workspace.taskId !== name || !/^chat-(?:[a-z0-9]+-[a-z0-9]{4,6}|[a-f0-9-]{36})$/.test(name)) return null;
+  if (taskId !== name || !/^chat-(?:[a-z0-9]+-[a-z0-9]{4,6}|[a-f0-9-]{36})$/.test(name)) return null;
   const root = realpath(workRoot), expected = path.join(root, 'temp', name);
   assertNoLinks(root, expected);
   // The application's configured work root may itself be an OS alias (for
@@ -35,6 +35,11 @@ function allocation(row, workRoot, workspace) {
   const canonical = realpath(expected);
   const configured = path.resolve(row.cwd) === path.resolve(workRoot, 'temp', name) && realpath(row.cwd) === canonical;
   if (!configured && !matchesJournalRoot(canonical, row.cwd)) return null;
+  return canonical;
+}
+
+function allocation(row, workRoot, workspace) {
+  if (workspace?.id !== row.id || row.cwd !== workspace.cwd || !allocatedRoot(row, workRoot, workspace.taskId)) return null;
   const start = epoch(workspace.started), end = epoch(workspace.ended);
   return start && end >= start && end <= Date.now() ? { start, end, inclusiveMillisecond: workspace.endedPrecisionMs === 1 && Number.isSafeInteger(end) } : null;
 }
@@ -163,7 +168,9 @@ async function journalFiles(root, journal, maxFileBytes) {
   return files;
 }
 
-async function capture({ row, workRoot, workspace, previous, retained, journal, verifiedTransfer = false, verifiedTurn = false, nativePiEvidence = false, recheckPiEvidence = false, snapshot, executionCwd }) {
+async function capture({ row, workRoot, workspace, previous, retained, journal, verifiedTransfer = false, verifiedTurn = false, nativePiEvidence = false, recheckPiEvidence = false, piOutputTurns, pendingOutputs, snapshot, executionCwd }) {
+  for (const turn of piOutputTurns || [])
+    for (const relative of turn.outputs) pendingOutputs?.add(JSON.stringify([turn.turnId, relative]));
   if (!row.cwd || !path.isAbsolute(row.cwd)) return null;
   let root;
   try { root = realpath(row.cwd); } catch (_) { return previous || null; }
@@ -216,7 +223,15 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
   const changes = pending ? await journalFiles(root, pending, verifiedTransfer ? BigInt(MAX_TRANSFER_BYTES) : 32n * 1024n * 1024n) : [];
   const turnFiles = new Map(changes.map(file => [file.relative, file.verifiedStamp]));
   const piChanges = new Map(nativePiEvidence && !verifiedTransfer ? journal?.files?.map(change => [change.path, change]) : []);
-  files.push(...changes);
+  let shellFiles = [];
+  if (piOutputTurns?.length && row.adapterId === 'pi' && !row.deliveryWorkspaceKey && !row.deviceTransferId) {
+    try {
+      if (allocatedRoot(row, workRoot, path.basename(row.cwd)) === root)
+        shellFiles = require('./legacy-pi-output-evidence.cjs').verifiedFiles(root, piOutputTurns, stable, during);
+    } catch (_) { /* An offline allocation remains eligible for later repair. */ }
+  }
+  const shellByPath = new Map(shellFiles.map(file => [file.relative, file]));
+  files.push(...changes, ...shellFiles);
   if (files.length) {
     const expected = new Map(files.map(file => [file.relative, file.verifiedStamp]));
     const indexed = versions.capture(root, { items: classify(root, files, window, verifiedTurn && snapshot, executionCwd) }, { sessionId: row.id, adapterId: row.adapterId });
@@ -234,6 +249,12 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
           entry.source.deliveryWorkspaceKey = row.deliveryWorkspaceKey;
         if (Number.isSafeInteger(owner.userMessageIndex) && owner.userMessageIndex >= 0)
           entry.source.userMessageIndex = owner.userMessageIndex;
+      }
+      const proven = shellByPath.get(relative);
+      if (proven && versions.same(proven.verifiedStamp, entry.stamp)) {
+        entry.source = { ...entry.source, turnId: proven.owner.turnId, userMessageIndex: proven.owner.userMessageIndex };
+        pendingOutputs?.delete(JSON.stringify([proven.owner.turnId, relative]));
+        if (!versions.recordedEvidence(entry.metadata)) entry.metadata.primary = true;
       }
       const recorded = records.get(relative);
       if (recorded && versions.same(recorded.stamp, entry.stamp)) {

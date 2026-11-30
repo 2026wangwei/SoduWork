@@ -215,6 +215,20 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       ...(complete ? { localPiOriginReviewed: original.id, localPiOriginEvidenceVersion: piArtifacts.VERSION } : {}) },
       backup: backup?.archive };
   }
+  async function repairLegacyOutputs(row, data, verify) {
+    const check = readGuard(row, verify);
+    check(data.historyProtection ? { historyProtection: data.historyProtection } : undefined);
+    if (row.deleted || row.cached || row.cloud || row.deviceTransferId || row.deliveryWorkspaceKey ||
+        data.imported || data.historyProtection || !allowsArtifacts(check.evidence())) return { data, complete: true };
+    function authorizeOutputs(evidence) {
+      check(evidence);
+      if (!allowsArtifacts(check.evidence()) || check.evidence().historyProtection)
+        throw Object.assign(Error('历史成果读取权限已变化'), { historyAccessFailure: true });
+    }
+    return require('./legacy-upgrade-artifacts.cjs').repairOutputs({
+      app, session, store, row, data, workRoot: workRoot?.(), assertCurrent: authorizeOutputs,
+    });
+  }
   async function refresh(id, { verify, journal, legacyUpgrade } = {}) {
     // A stricter caller must inspect its own native ownership receipt instead
     // of borrowing a background read authorized only for the local desktop.
@@ -846,7 +860,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       });
     }
   }
-  return { captureTurn, refresh, saved, schedule, transferSources, exportPortable, importPortable, prepareContinuation, verifyRecoverySend,
+  return { captureTurn, repairLegacyOutputs, refresh, saved, schedule, transferSources, exportPortable, importPortable, prepareContinuation, verifyRecoverySend,
     retiredRunnerSources, verifyRetiredToolSend, checkpointRetiringRunner,
     attachments: message => attachments({ messages: [message] }),
     async close() { await background; await Promise.allSettled([...pending.values(), ...writers.values()]); } };

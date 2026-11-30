@@ -57,7 +57,11 @@ async function create(app, root, sessions, screenshots = []) {
   async function createDeliverables() {
     const files = require('./legacy-pi-deliverables.cjs')(root, fileRoot, owner, creator);
     for (const legacy of [files.siteRow, files.sheetRow]) await saveLegacy(legacy);
-    return files;
+    return { ...files, async documents(pdf) {
+      const docs = files.documentRows(pdf);
+      for (const doc of docs) await saveLegacy(doc.row);
+      return docs;
+    } };
   }
   const row = websiteArchive(randomUUID(), path.join(root, 'temp', 'chat-abcdef-1111'), oldHeading, sendAt, screenshots);
   await saveLegacy(row);

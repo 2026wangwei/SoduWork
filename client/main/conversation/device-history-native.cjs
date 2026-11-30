@@ -123,7 +123,7 @@ function extendsPiArchive(bytes, revision, previous) {
   }
   return false;
 }
-async function pi(app, session, id, guard, previous, row, { retired = false } = {}) {
+async function pi(app, session, id, guard, previous, row, { retired = false, recoverPiOutputs = false } = {}) {
   const found = await session.historyEntry(app, id, { strict: true }); guard(found?.entry);
   if (!found?.ok || !found.entry?.path) throw failure(found?.notFound ? 'NATIVE_HISTORY_MISSING' : 'NATIVE_HISTORY_UNAVAILABLE',
     found?.reason || '原生会话暂时无法读取');
@@ -171,7 +171,10 @@ async function pi(app, session, id, guard, previous, row, { retired = false } = 
   // The retired segment's indexed native cwd, not a newer logical chat's cwd,
   // must agree with the JSONL before a write can be verified on disk.
   const workspace = retired ? { id: row.id, cwd: found.entry.cwd } : row;
-  return { snapshot, source: { id, adapterId: 'pi', revision, byteLength: bytes.length, artifactEvidenceVersion: piArtifacts.VERSION },
+  const outputTurns = recoverPiOutputs && id === row.id && !row.deliveryWorkspaceKey && !row.deviceTransferId &&
+    piArtifacts.sameWorkspace(entries[0].cwd, row.cwd)
+    ? require('./legacy-pi-output-evidence.cjs').outputTurns(entries, row.cwd, turns) : [];
+  return { snapshot, ...(outputTurns.length ? { localOutputTurns: outputTurns } : {}), source: { id, adapterId: 'pi', revision, byteLength: bytes.length, artifactEvidenceVersion: piArtifacts.VERSION },
     ...(retired || id === row.id && !row.deliveryWorkspaceKey
       ? piArtifacts.evidence(entries, workspace, revision, turns) : {}) };
 }
@@ -419,12 +422,12 @@ async function retiredTailAbsent(app, runtime, parts, firstId, guard) {
   }
   return true;
 }
-async function read({ app, session, row, guard, previousToolReceipts = [], previousSources = [], previousSnapshot,
+async function read({ app, session, row, guard, recoverPiOutputs = false, previousToolReceipts = [], previousSources = [], previousSnapshot,
   mayVerifyLegacyRetired = () => false, runtime = require('../runner-runtime') }) {
   const record = require('./runtime-segments').read(app, row.id);
   const parts = record ? [...record.segments, record.active] : [{ sessionId: row.id, adapterId: row.adapterId || 'pi' }];
   const snapshot = { messages: [], tools: [] }, sources = [], localToolReceipts = [];
-  let localWorkspace, localJournal;
+  let localWorkspace, localJournal, localOutputTurns;
   const previous = new Set(previousToolReceipts);
   function verifyManifest() {
     if (record && require('./runtime-segments').read(app, row.id) !== record)
@@ -459,7 +462,7 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
     if (source && source.adapterId !== part.adapterId) throw runnerConflict();
     let saved;
     try {
-      saved = part.adapterId === 'pi' ? await pi(app, session, part.sessionId, guard, source, row)
+      saved = part.adapterId === 'pi' ? await pi(app, session, part.sessionId, guard, source, row, { recoverPiOutputs })
         : await runner(runtime, part.sessionId, part.adapterId, guard, previous, source, previousSnapshot);
     } catch (error) {
       if (error.code === 'RUNNER_HISTORY_BUSY') return unavailable(index, part, error);
@@ -497,10 +500,11 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
     if (saved.source.id === row.id) {
       localWorkspace = saved.localWorkspace;
       localJournal = saved.localJournal;
+      localOutputTurns = saved.localOutputTurns?.map(turn => ({ ...turn, userMessageIndex: turn.userMessageIndex + offset }));
     }
   }
   verifyManifest();
-  return { snapshot, ...(localWorkspace ? { localWorkspace } : {}), ...(localJournal ? { localJournal } : {}), coverage: { complete: true, sources, unresolvedTools: unresolvedTools(snapshot) },
+  return { snapshot, ...(localOutputTurns?.length ? { localOutputTurns } : {}), ...(localWorkspace ? { localWorkspace } : {}), ...(localJournal ? { localJournal } : {}), coverage: { complete: true, sources, unresolvedTools: unresolvedTools(snapshot) },
     ...(localToolReceipts.length ? { localToolReceipts } : {}) };
 }
 // A complete device transcript can keep the first segment only in its

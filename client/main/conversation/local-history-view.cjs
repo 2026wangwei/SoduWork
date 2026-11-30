@@ -6,7 +6,7 @@ const { epoch } = require('./message-time');
 // Passive history never constructs a runtime or imports source credentials.
 // Retain only message indexes and page cursors between bounded window reads.
 async function create({ row, read, packageKind, historyPreview = false, allowContinuation = false, previewReason = '', choice,
-  pendingUserTail, unconfirmedUserTail = false, retiredTools = false }) {
+  pendingUserTail, unconfirmedUserTail = false, retiredTools = false, unverifiedArtifacts = false }) {
   const MAX_BYTES = 8 * 1024 * 1024, MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
   let closed = false, pending, indexed = false;
   const entries = [], streams = new Map();
@@ -35,6 +35,7 @@ async function create({ row, read, packageKind, historyPreview = false, allowCon
       previewReason || (row.historyContentState === 'unresolved-tools' ? '历史中有工具缺少终结回执，结果尚未确认，暂时只能查看，不能恢复执行或迁移' : '仅保存了部分历史，无法完整恢复执行上下文'),
   };
   else if (historyPreview && previewReason) value.historyRecovery = { mode: 'device-history', reason: previewReason };
+  if (historyPreview && unverifiedArtifacts) value.unverifiedHistoryArtifacts = true;
   if (historyPreview && row.artifactBackupIncomplete) value.artifactBackupIncomplete = true;
   const keyFor = (page, item, cursor, index) => page.format === 'events'
     ? 'stream:' + String(item.streamId || item.id || cursor + ':' + index)

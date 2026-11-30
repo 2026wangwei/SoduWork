@@ -528,3 +528,117 @@ test('a stock-readable native replica with a verified creator keeps its read-onl
   assert.doesNotThrow(() => stock.assertReadable(f.app, draft.id, stock.actor(f.app, f.actor), draft));
   assert.equal(fs.existsSync(path.join(f.app.getPath('userData'), 'session-memory-bindings')), false);
 });
+
+// Use the same local title search, renderer ranking and open-result route as
+// global search. An empty cached sidebar must not hide a freshly repaired row.
+function searchLateRunner(f) {
+  const core = require('../components/workspace/global-search-core');
+  const access = require('../main/conversation/history-access');
+  const native = require('../main/conversation/search.cjs').create({
+    app: f.app, session: { history: () => f.history.page({ limit: 200 }) },
+    access: { actor: f.history.captureScope, assertCurrent: (_app, captured) => f.history.guardScope(captured),
+      visible: access.visibleOnDevice, assertReadable: access.assertDeviceReadable },
+  });
+  let opened;
+  const window = {
+    SoduWorkSearchCore: core,
+    soduWorkAPI: { conversationSession: { history: async () => ({ ok: true, chats: [] }), search: native.search } },
+    WorkspaceHost: { async open(route, args) {
+      assert.equal(route, 'create'); assert.equal(args.tab, 'chat');
+      opened = await f.history.open(args.chatId, { historyPreview: true });
+    } },
+  };
+  require('node:vm').runInNewContext(fs.readFileSync(require.resolve('../components/workspace/global-search-sources.js'), 'utf8'), { window });
+  const api = window.SoduWorkSearchSources, source = api.createSources().find(item => item.id === 'chats');
+  return async row => {
+    const found = core.rank((await source.load(row.title)).rows, row.title);
+    assert.deepEqual(Array.from(found, hit => hit.id), [row.id]);
+    await api.open(found[0]);
+    return opened;
+  };
+}
+
+for (const missed of ['late Runner discovery', 'already indexed on the sealed client']) {
+  test('an upgrade repairs ' + missed + ' without a second logical conversation', async t => {
+    const { DatabaseSync } = require('node:sqlite');
+    const { create } = require('../main/conversation/legacy-native-upgrade.cjs');
+    const { conversationTranscriptMessages } = require('../main/conversation/conversation-transcript.cjs');
+    const rows = ['dsh', 'opencode'].map((adapterId, i) => ({
+      id: 'late-' + adapterId, path: 'late-' + adapterId, title: ['生成示例网页', '生成示例文档'][i],
+      adapterId, nativeHistory: true, createdAt: 1690000000000, at: 1690000100000, count: 4,
+    }));
+    let discoveries = 0;
+    const f = fixture(t, { createSession() { return {
+      historyEntry: async () => ({ ok: false, notFound: true }),
+      archivedConversation: async (_app, id) => rows.find(row => row.id === id),
+      findBySessionId: () => null,
+      refreshUpgradeInventory: async () => { discoveries++; },
+    }; } });
+    // Only the native service is simulated. Ownership, ledger, transcript and
+    // presentation use the real store, including the old owner/ids bindings.
+    const reads = new Map();
+    t.mock.method(require('../main/runner-runtime'), 'rpc', async (op, { ref, since }) => {
+      assert.equal(op, 'job.session');
+      reads.set(ref, (reads.get(ref) || 0) + 1);
+      const events = [{ seq: 1, kind: 'user', text: 'Original request ' + ref },
+        { seq: 2, kind: 'do', tool: 'Write', callId: 'one', text: 'write original' },
+        { seq: 3, kind: 'out', callId: 'one', text: 'Original tool result' },
+        { seq: 4, kind: 'say', streamId: 'final', text: 'Delivered ' + ref, done: true }];
+      return { ok: true, data: { ref, status: 'done', seq: 4, items: events.filter(e => e.seq > since) } };
+    });
+    async function migrate(options = {}) {
+      const worker = create({ app: f.app, session: f.session, store: f.history.store,
+        actor: f.history.captureScope, guard: f.history.guardScope, backfill: f.history.backfill, ...options });
+      try { return await worker.run(); } finally { await worker.close(); }
+    }
+    for (const row of rows) {
+      f.bind(row.id, f.actor, []);
+      f.receipt(row.id);
+    }
+    // First inventory has no Runner rows. Their original creation timestamps
+    // are older than this cutoff, even though both index writes occur later.
+    assert.deepEqual(await migrate(), { completed: 0, deferred: 0 });
+    f.select(f.otherHub);
+    if (missed === 'late Runner discovery') await f.history.projectRows(rows);
+    else {
+      await f.history.store.register(rows);
+      const db = new DatabaseSync(path.join(f.app.getPath('userData'), 'conversation-replicas/history.sqlite'));
+      try {
+        db.exec("DELETE FROM metadata WHERE key IN ('upgrade_11321_late_native_cursor','upgrade_11321_late_native_discovery'); DELETE FROM upgrade_11321_native;");
+        assert.equal(db.prepare('SELECT count(*) AS n FROM replicas').get().n, 2);
+        assert.equal(db.prepare('SELECT count(*) AS n FROM device_history').get().n, 0);
+      } finally { db.close(); }
+      await f.restart();
+    }
+    assert.equal((await migrate()).completed, 0);
+    assert.equal(reads.size, 0);
+    f.select(f.actor);
+    // Simulate quitting just after native backfill commits. The next desktop
+    // must finish from the checkpoint without fetching a second transcript.
+    const interrupted = await migrate({ inspectPackages: async () => { throw Error('interrupted'); } });
+    assert.equal(interrupted.deferred, 2);
+    const firstReads = new Map(reads);
+    assert.equal(firstReads.size, 2);
+    await f.restart();
+    assert.equal((await migrate()).completed, 2);
+    assert.deepEqual(reads, firstReads);
+    const completedDiscoveries = discoveries;
+    for (let restart = 0; restart < 2; restart++) {
+      await f.restart();
+      assert.equal((await migrate()).completed, 0);
+      assert.equal(discoveries, completedDiscoveries);
+      const { chats } = await f.history.page({ limit: 10 });
+      const search = searchLateRunner(f);
+      for (const row of rows) {
+        assert.deepEqual(chats.filter(chat => chat.title === row.title).map(chat => chat.id), [row.id]);
+        const opened = await search(row);
+        try {
+          const snapshot = opened.snapshot();
+          assert.deepEqual(conversationTranscriptMessages(snapshot.messages).map(m => m.text),
+            ['Original request ' + row.id, 'Delivered ' + row.id]);
+          assert.deepEqual(snapshot.tools.map(tool => [tool.state, tool.result]), [['done', 'Original tool result']]);
+        } finally { await opened.close(); }
+      }
+    }
+  });
+}
