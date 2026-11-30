@@ -444,6 +444,26 @@ function _eventKind(touched, state) {
   return 'state.changed';
 }
 
+async function probeRuntime(runtime, adapterId) {
+  const timeout = 15000;
+  const deadline = performance.now() + timeout;
+  const probe = budget => runtime.rpc('runtime.detect', { key: adapterId }, budget);
+  let reply = await probe(timeout);
+  // The chooser and session can probe the same runtime at the same time.
+  // The Runner explicitly rejects the second request before executing it.
+  for (const delay of [100, 250, 500, 1000]) {
+    if (reply?.ok !== false || reply.code !== 'RUNNER_RPC_BUSY' ||
+        reply.retryable !== true || reply.uncertain !== false) break;
+    // rpc() imposes a one-second minimum timeout on each request.
+    if (deadline - performance.now() < delay + 1000) break;
+    await new Promise(resolve => setTimeout(resolve, delay));
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining < 1000) break;
+    reply = await probe(remaining);
+  }
+  return reply;
+}
+
 async function createRunnerHandle(request, defaults, initialSession) {
   const opts = _legacyOptions(request);
   const runtime = defaults.runnerRuntime || runnerRuntime;
@@ -492,7 +512,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const cwd = path.resolve(String(opts.cwd || process.cwd()));
   let accessControl = { schema: 'soduwork.access-policy/v1', supported: false, modes: [], canChangeDuringSession: false };
   if (opts.accessPolicy) {
-    const probe = await runtime.rpc('runtime.detect', { key: adapterId }, 15000);
+    const probe = await probeRuntime(runtime, adapterId);
     if (!probe?.ok) {
       throw new RuntimeContractError('RUNNER_PROBE_FAILED', '执行机探测失败，请检查执行机状态后重试');
     }
@@ -2281,7 +2301,11 @@ function createRunnerRuntimeAdapter(options) {
     capabilities: runnerCapabilities(runtimeSpec),
     async detect() {
       try {
-        const reply = await runtime.rpc('runtime.detect', { key: adapterId }, 15000);
+        const reply = await probeRuntime(runtime, adapterId);
+        if (reply?.ok === false) {
+          return { ok: false, state: 'error', reason: reply.code === 'RUNNER_RPC_BUSY'
+            ? '执行机正在处理其他探测，请稍后重试' : '执行机探测失败，请检查执行机状态后重试' };
+        }
         const item = reply && reply.data || {};
         return item.installed && !['unauthed', 'nollm', 'missing'].includes(item.state)
           ? { ok: true, version: item.version || '', path: item.bin || '', state: item.state || 'ready',
