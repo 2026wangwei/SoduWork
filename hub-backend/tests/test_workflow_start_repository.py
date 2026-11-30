@@ -141,7 +141,8 @@ class WorkflowStartRepositoryTests(unittest.IsolatedAsyncioTestCase):
         await self.session.commit()
         instruction = "Keep the original workflow input"
 
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                agent_route_selection, "resolve_sync", return_value={"agent": {"name": "fixture"}}):
             store = Store(folder)
 
             async def content_call(op, body, timeout):
@@ -160,8 +161,7 @@ class WorkflowStartRepositoryTests(unittest.IsolatedAsyncioTestCase):
             dispatch = Mock(return_value={"ok": True, "issueId": "workflow-ref", "provider": "runner",
                                           "runnerId": "execution-runner"})
             with patch.object(workflow_engine, "_now", side_effect=lambda: clock), \
-                    patch.object(ai_exec, "dispatch_sync", dispatch), \
-                    patch.object(agent_route_selection, "resolve_sync", return_value={"agent": {"name": "fixture"}}):
+                    patch.object(ai_exec, "dispatch_sync", dispatch):
                 with patch.object(runner_hub, "for_client", return_value=None):
                     await workflow_engine.tick(self.session)
                 self.session.expire_all()
@@ -221,7 +221,8 @@ class WorkflowStartRepositoryTests(unittest.IsolatedAsyncioTestCase):
         other_hub = async_sessionmaker(self.engine, expire_on_commit=False)
         reads = 0
 
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                agent_route_selection, "resolve_sync", return_value={"agent": {"name": "fixture"}}):
             store = Store(folder)
 
             async def content_call(op, body, timeout):
@@ -244,8 +245,7 @@ class WorkflowStartRepositoryTests(unittest.IsolatedAsyncioTestCase):
                 run = await workflow_runs.start(self.session, self.task, self.binding, {}, actor_id="owner",
                     instruction="Pinned source instruction", conversation_turn=scope, notify=False)
                 run_id = run.id
-                with patch.object(ai_exec, "dispatch_sync", return_value={"ok": True, "issueId": "unexpected"}) as dispatch, \
-                        patch.object(agent_route_selection, "resolve_sync", return_value={"agent": {"name": "fixture"}}):
+                with patch.object(ai_exec, "dispatch_sync", return_value={"ok": True, "issueId": "unexpected"}) as dispatch:
                     await workflow_engine.tick(self.session)
                     dispatch.assert_not_called()
 
