@@ -2174,8 +2174,15 @@
     },
     /* Validate credentials with read-only ls-remote; do not modify the remote repository. */
     async testMyGit(url) {
-      var r = await jfetch('/my-git/test', { method: 'POST', body: JSON.stringify({ url: url }) });
-      mark(true); return r;
+      // The Hub allows 40s for Git plus bounded local key preparation. Keep the
+      // ordinary API deadline unchanged and release this longer timer on every exit.
+      var request = _requestAbort(undefined, 90000);
+      try {
+        var r = await jfetch('/my-git/test', {
+          method: 'POST', body: JSON.stringify({ url: url }), signal: request.signal
+        });
+        mark(true); return r;
+      } finally { request.dispose(); }
     },
     /*
      * Human review covers requirements and real-environment acceptance; automation handles

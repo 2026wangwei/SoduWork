@@ -1059,7 +1059,7 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
     # Otherwise credentials would silently apply only to gateway-backed runtimes.
     if (cfg or {}).get("git"):
         from .code_creds import env_for as _git_env
-        _git_env(env, cfg["git"])
+        _git_env(env, cfg["git"], url=str(cfg.get("repoGitUrl") or ""))
     # Add repository hosts to NO_PROXY while preserving system proxies for other requests.
     # Set this before the needs_llm early return so agents using native accounts also inherit it.
     _git_host_no_proxy(env, str((cfg or {}).get("repoGitUrl") or ""))

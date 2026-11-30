@@ -10,6 +10,9 @@ from public_source import INTERNAL_SMOKES, is_public_snapshot
 
 # Release checks are offline, deterministic and safe to run against isolated data.
 RELEASE_SMOKES = tuple(sorted((
+    "test_code_creds_file_permissions.py",
+    "test_code_creds_probe_process.py",
+    "test_code_creds_release_workflows.py",
     "test_device_peer_identity.py",
     "test_template_catalog_revision.py",
     "test_local_process_cleanup.py",
@@ -468,6 +471,7 @@ EXTENDED_SMOKES = (
     "smoke/smoke_skill_read_scope.py",
     "smoke/smoke_stream_recovery.py",
     "test_agent_npm_runtime.py",
+    "test_code_creds_windows_acl.py",
     "test_conversation_handoffs.py",
     "test_durable_file.py",
     "test_handoff_agent_fallback.py",

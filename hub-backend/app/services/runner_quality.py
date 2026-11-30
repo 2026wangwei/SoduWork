@@ -572,7 +572,7 @@ def _immutable_checkout(spec: dict, run_id: str) -> tuple[str, str, str]:
         # Fetch the exact ref and verify the fixed revision through FETCH_HEAD.
         from .code_creds import env_for as _cred_env
         env = _cred_env(dict(os.environ), dict(source.get("git") or {}),
-                        ref=str(source.get("taskId") or run_id))
+                        ref=str(source.get("taskId") or run_id), url=str(source["gitUrl"]))
         proc = subprocess.run(
             ["git", "-c", "http.proxy=", "-c", "https.proxy=",
              "fetch", "origin", branch],
@@ -586,7 +586,7 @@ def _immutable_checkout(spec: dict, run_id: str) -> tuple[str, str, str]:
     else:
         info = git_ops.branch_commits(
             mirror, branch, target, 20, True, dict(source.get("git") or {}),
-            str(source.get("taskId") or run_id))
+            str(source.get("taskId") or run_id), url=str(source.get("gitUrl") or ""))
         if not info.get("ok"):
             raise ValueError(str(info.get("error") or "读取远端代码版本失败"))
         actual = str(info.get("head") or "").strip().lower()
