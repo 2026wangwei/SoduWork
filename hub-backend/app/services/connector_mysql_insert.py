@@ -1,6 +1,6 @@
 """Single-row inserts validated against the current MySQL table definition."""
-from contextlib import suppress
 import json
+from contextlib import suppress
 
 from .connector_database_extra import InputError
 from .connector_insert_schema import Column, validated_values

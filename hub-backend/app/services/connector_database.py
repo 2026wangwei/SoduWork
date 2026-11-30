@@ -1,9 +1,11 @@
 """Fixed database operations on the authorized Runner."""
 from __future__ import annotations
+
 import json
 import re
 import ssl
 from pathlib import Path
+
 from .connector_insert_schema import authorize, insert_tables
 
 EXTRA_KINDS = {"sqlite", "redis", "mongodb", "clickhouse", "elasticsearch"}

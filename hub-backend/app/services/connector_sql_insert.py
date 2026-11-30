@@ -1,10 +1,10 @@
 """Schema-checked inserts into explicitly authorized PostgreSQL and SQLite tables."""
-from contextlib import closing
-from datetime import date
-from decimal import Decimal
 import json
 import re
 import sqlite3
+from contextlib import closing
+from datetime import date
+from decimal import Decimal
 
 from .connector_database_extra import InputError, _sqlite_connection
 from .connector_insert_schema import Column, validated_values

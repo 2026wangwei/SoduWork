@@ -5,7 +5,12 @@ from .connector_database_extra import InputError
 
 
 def create_text(conn, key, text, ttl):
-    from redis.exceptions import AuthenticationError, ConnectionError, ResponseError, TimeoutError
+    from redis.exceptions import (
+        AuthenticationError,
+        ConnectionError,
+        ResponseError,
+        TimeoutError,
+    )
 
     try:
         created = conn.set(key, text, nx=True, ex=ttl)
@@ -56,8 +61,13 @@ def validation_hint(detail, path=""):
 def insert_document(db, name, document):
     from bson import ObjectId, json_util
     from bson.errors import InvalidDocument
-    from pymongo.errors import (ConnectionFailure, DuplicateKeyError, OperationFailure,
-                                PyMongoError, WriteConcernError)
+    from pymongo.errors import (
+        ConnectionFailure,
+        DuplicateKeyError,
+        OperationFailure,
+        PyMongoError,
+        WriteConcernError,
+    )
 
     if not document:
         raise InputError("请至少填写一个文档字段")

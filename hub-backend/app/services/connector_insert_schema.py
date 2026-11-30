@@ -1,9 +1,9 @@
 """Validate a single row against metadata obtained inside the write transaction."""
+import math
+import re
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
-import math
-import re
 
 from .connector_database_extra import InputError
 
