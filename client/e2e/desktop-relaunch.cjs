@@ -30,7 +30,7 @@ if (typeof electron !== 'string') {
   else {
     let state;
     const overlay = {};
-    const flags = Object.freeze({ dock: false, pet: false, tray: false });
+    let flags;
     const source = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
     const start = source.indexOf("  app.on('second-instance',");
     const end = source.indexOf('\n  });', start);
@@ -38,6 +38,7 @@ if (typeof electron !== 'string') {
     const listener = source.slice(start, end + '\n  });'.length);
     require('node:vm').runInNewContext(listener, {
       app, process, console,
+      _quitRelaunch: { deferLaunch: () => false },
       _linuxStartup: { focusRecovery: () => false },
       _fileOpenModule: fileOpen,
       _fileOpen: { enqueue: files => { state.files = files; return files.length > 0; } },
@@ -49,6 +50,7 @@ if (typeof electron !== 'string') {
     process.on('message', message => {
       if (message === 'stop') { app.quit(); return; }
       if (message?.kind !== 'prepare') return;
+      flags = Object.freeze({ dock: false, pet: false, tray: message.name === 'tray-only' });
       state = { name: message.name, files: [], workspaces: [], overlayCalls: [] };
       const record = name => () => state.overlayCalls.push(name);
       overlay.window = message.name === 'missing-overlay' ? null : {
@@ -138,7 +140,7 @@ if (typeof electron !== 'string') {
       const primary = launch('primary');
       assert.deepEqual(await primary.wait('lock'), { kind: 'lock', locked: true, packaged: false });
       await primary.wait('ready');
-      for (const name of ['hidden-overlay', 'missing-overlay', 'emergency-overlay']) {
+      for (const name of ['hidden-overlay', 'missing-overlay', 'emergency-overlay', 'tray-only']) {
         primary.child.send({ kind: 'prepare', name });
         await primary.wait('prepared');
         const secondary = launch('secondary');
@@ -150,7 +152,7 @@ if (typeof electron !== 'string') {
         assert.equal((await secondary.waitForExit()).code, 0);
         assert.deepEqual(result.workspaces, [{ options: { panel: 'workspace' }, anchor: null }], name);
         assert.deepEqual(result.overlayCalls, [], 'Relaunch must not restore disabled overlay entries');
-        assert.deepEqual(result.flags, { dock: false, pet: false, tray: false });
+        assert.deepEqual(result.flags, { dock: false, pet: false, tray: name === 'tray-only' });
         assert.deepEqual(result.files, []);
       }
       report.ok = true;

@@ -68,6 +68,17 @@ test('confirming the current filename still repairs a differing legacy display t
   assert.deepEqual(f.calls, [['repair', local.id, 'legacy.p']]);
 });
 
+test('a shortened filename without a warning still opens full-name repair', async () => {
+  const f = fixture('recovered.pdf');
+  const shortened = { ...local, title: 'short', filename: 'short.p' };
+  f.state.items = [shortened];
+  assert.doesNotMatch(f.itemRow(shortened), /请核对文件名/);
+  assert.match(f.itemActions(shortened), /data-library-repair-filename="local-fixture"/);
+  await f.repairFilename(f.button, shortened.id);
+  assert.equal(f.prompts[0].value, 'short.p');
+  assert.deepEqual(f.calls, [['repair', shortened.id, 'recovered.pdf']]);
+});
+
 test('a filename dialog accepted after an account switch cannot send an old selection', async () => {
   const f = fixture(); f.state.items = [local];
   const operation = f.repairFilename(f.button, local.id);

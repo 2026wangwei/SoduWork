@@ -65,11 +65,12 @@ function during(stat, window) {
   return within(stat.ctimeNs) && within(stat.mtimeNs);
 }
 
-function classify(root, files, window, snapshot, executionCwd) {
+function classify(root, files, window, snapshot, executionCwd, turnWindow) {
   // Only classify verified file identities. Even a valid manifest cannot add
   // paths absent from this inventory, or grant a renderer directory access.
-  let primary;
-  const processFiles = new Set();
+  let primary, manifestPrimary;
+  const processFiles = new Set(), inferredEvidence = new Set();
+  const evidenceKey = value => process.platform === 'win32' ? value.replace(/\\/g, '/').toLowerCase() : value;
   let references, wantsCaptures;
   if (snapshot) {
     const selection = require('./delivery-selection');
@@ -79,20 +80,22 @@ function classify(root, files, window, snapshot, executionCwd) {
     if (!wantsCaptures) {
       const captures = require('./screenshot-evidence').capturePaths(executionCwd || root, snapshot, references.previews);
       for (const file of files) {
-        if (captures.has(process.platform === 'win32' ? file.path.toLowerCase() : file.path)) processFiles.add(file.relative);
+        if (captures.has(process.platform === 'win32' ? file.path.toLowerCase() : file.path)) processFiles.add(evidenceKey(file.relative));
       }
     }
   }
   const start = epoch(snapshot?.startedAt);
-  const manifestWindow = window || (start && { start, end: Date.now() + 1 });
+  const manifestWindow = turnWindow || window || (start && { start, end: Date.now() + 1 });
   if (manifestWindow) try {
     const manifest = path.join(root, contract.MANIFEST_RELATIVE);
     assertNoLinks(root, manifest);
     const stat = fs.lstatSync(manifest, { bigint: true });
     // A verified turn already proves every candidate's bytes through its journal.
     // An in-place manifest rewrite can retain an older ctime on Windows.
-    const modified = Number(stat.mtimeNs) / 1e6;
-    const current = window ? during(stat, window) : modified >= start && modified <= manifestWindow.end;
+    const mtimeMs = Number(stat.mtimeNs) / 1e6;
+    const modified = turnWindow ? Number(stat.mtimeNs / 1000000n) : mtimeMs;
+    const current = window && !turnWindow ? during(stat, window)
+      : modified >= manifestWindow.start && modified <= manifestWindow.end;
     if (!stat.isFile() || stat.nlink !== 1n || !current) throw Error('Unverified delivery manifest');
     const verified = require('./metadata-snapshot.cjs').read(root, manifest, { maxBytes: 256 * 1024 });
     if (!versions.same(versions.stamp(stat), versions.stamp(verified.stat))) throw Error('Delivery manifest changed');
@@ -100,15 +103,17 @@ function classify(root, files, window, snapshot, executionCwd) {
     if (parsed.schemaVersion === 1 && Array.isArray(parsed.deliverables)) {
       const byPath = new Map(files.map(file => [file.relative, file]));
       for (const name of Array.isArray(parsed.processFiles) ? parsed.processFiles : []) {
-        if (byPath.has(name)) processFiles.add(name);
+        if (typeof name === 'string') processFiles.add(evidenceKey(name));
       }
       for (const spec of parsed.deliverables) {
         const name = spec?.path || spec?.entry;
-        if (byPath.has(name) && versions.recordedEvidence({ relative: name, role: spec.role })) processFiles.add(name);
+        if (typeof name === 'string' && versions.recordedEvidence({ relative: name, role: spec.role }))
+          processFiles.add(evidenceKey(name));
       }
       primary = new Map((parsed.presentation === 'summary' ? [] : parsed.deliverables)
         .filter(spec => spec && byPath.has(spec.path || spec.entry) && spec.primary !== false)
         .map(spec => [spec.path || spec.entry, { title: String(spec.title || '').slice(0, 160) }]));
+      if (turnWindow) manifestPrimary = primary;
     }
   } catch (_) { /* Legacy workspaces may have no manifest. */ }
   if (!primary) {
@@ -120,14 +125,17 @@ function classify(root, files, window, snapshot, executionCwd) {
       }
     }
   }
-  return files.map(file => {
+  const items = files.map(file => {
     const declared = primary.get(file.relative), kind = deliverable(file.relative) || 'file';
-    const evidence = processFiles.has(file.relative) || versions.recordedEvidence(file) || (!declared && contract._isProcess(file));
+    const evidenced = processFiles.has(evidenceKey(file.relative)) || versions.recordedEvidence(file);
+    if (!evidenced && !declared && contract._isProcess(file)) inferredEvidence.add(file.relative);
+    const evidence = evidenced || inferredEvidence.has(file.relative);
     return { ...file, ...declared, kind, artifactId: contract._artifactId(kind, file.relative),
       title: declared?.title || file.name, primary: Boolean(declared) && !evidence,
       preview: ['website', 'image', 'video', 'pdf'].includes(kind),
       processEvidence: evidence };
   });
+  return { items, inferredEvidence, manifestPrimary };
 }
 
 function matchesJournalRoot(root, cwd) {
@@ -231,16 +239,26 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
     } catch (_) { /* An offline allocation remains eligible for later repair. */ }
   }
   const shellByPath = new Map(shellFiles.map(file => [file.relative, file]));
+  let turnWindow;
+  if (row.adapterId === 'pi' && verifiedTurn && !verifiedTransfer && completeJournal) {
+    const start = epoch(journal.startedAt), end = epoch(journal.capturedAt);
+    if (start && end >= start && end <= Date.now()) turnWindow = { start, end };
+  }
   files.push(...changes, ...shellFiles);
   if (files.length) {
     const expected = new Map(files.map(file => [file.relative, file.verifiedStamp]));
-    const indexed = versions.capture(root, { items: classify(root, files, window, verifiedTurn && snapshot, executionCwd) }, { sessionId: row.id, adapterId: row.adapterId });
+    const { items, inferredEvidence, manifestPrimary } = classify(root, files, window, verifiedTurn && snapshot, executionCwd, turnWindow);
+    const indexed = versions.capture(root, { items }, { sessionId: row.id, adapterId: row.adapterId });
     for (const entry of indexed.items) {
       const relative = entry.metadata.relative;
       if (!versions.same(expected.get(relative), entry.stamp)) continue;
       const change = piChanges.get(relative);
       const owner = verifiedTurn && !verifiedTransfer ? journal : change?.piTurn;
-      if (owner?.turnId && versions.same(turnFiles.get(relative), entry.stamp)) {
+      const matchesTurn = versions.same(turnFiles.get(relative), entry.stamp);
+      const inferred = inferredEvidence.has(relative);
+      let inferredEvidenceTurnId = row.adapterId === 'pi' && !verifiedTurn && !verifiedTransfer &&
+        !nativePiEvidence && matchesTurn && inferred ? journal.turnId : undefined;
+      if (owner?.turnId && matchesTurn) {
         entry.source = { ...entry.source, turnId: owner.turnId };
         if (change?.piEditBaseSha256)
           entry[require('./pi-history-artifacts.cjs').VERIFIED_EDIT_BASE] = change.piEditBaseSha256;
@@ -259,15 +277,22 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
       const recorded = records.get(relative);
       if (recorded && versions.same(recorded.stamp, entry.stamp)) {
         if (!entry.source?.turnId) entry.source = recorded.source;
-        // A journal proves the bytes. Its metadata may omit the tool's screenshot role.
-        if (versions.recordedEvidence(recorded.metadata)) {
+        // A verified manifest may correct a name-based guess from this same
+        // passive turn. Strong or unclassified historical evidence stays pinned.
+        const declaredInTurn = manifestPrimary?.has(relative) && entry.metadata.primary && matchesTurn &&
+          recorded.inferredEvidenceTurnId === journal.turnId &&
+          (!recorded.source?.turnId || recorded.source.turnId === journal.turnId);
+        if (versions.recordedEvidence(recorded.metadata) && !declaredInTurn) {
+          const proven = entry.metadata.processEvidence && !inferred;
+          inferredEvidenceTurnId = proven ? undefined : recorded.inferredEvidenceTurnId;
           entry.metadata.processEvidence = true;
           entry.metadata.primary = false;
         }
       }
       // The allocation ties a shell-produced original to this chat, but only
       // its own native write receipt can bind it to a particular message.
-      if (!entry.source?.turnId && entry.source?.adapterId === 'pi' && window?.inclusiveMillisecond &&
+      if (inferredEvidenceTurnId) entry.inferredEvidenceTurnId = inferredEvidenceTurnId;
+      else if (!entry.source?.turnId && entry.source?.adapterId === 'pi' && window?.inclusiveMillisecond &&
           require('./legacy-upgrade-artifacts.cjs').media(entry))
         entry.source = { ...entry.source, turnId: require('./artifact-versions.cjs').unassignedTurn(entry) };
       records.set(relative, entry);

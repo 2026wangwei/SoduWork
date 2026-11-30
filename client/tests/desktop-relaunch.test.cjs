@@ -18,9 +18,9 @@ function section(startMarker, endMarker) {
 const windowsSource = section('function revealWorkWindow(win) {', 'function _appIcon() {');
 const relaunchSource = section("  app.on('second-instance',", '\n\n  _fileOpen.fromCommand');
 
-function fixture({ platform = 'win32', workspace = 'minimized', overlay = 'normal', recovery = false, files = [] } = {}) {
+function fixture({ platform = 'win32', workspace = 'minimized', overlay = 'normal', recovery = false, files = [], tray = false } = {}) {
   const created = [], calls = [], errors = [], timers = new Set();
-  const preferences = { dock: false, pet: false, tray: false };
+  const preferences = { dock: false, pet: false, tray };
   const workWindows = new Map();
   const navigation = createWorkspaceState({ ownerOf: () => 'test-owner' });
   navigation.set('skills');
@@ -152,6 +152,24 @@ for (const platform of ['win32', 'darwin', 'linux']) {
     assert.equal(f.original.minimized, true);
     assert.equal(f.original.visible, false);
     assert.ok(!f.calls.includes('overlay.create'));
+    assert.deepEqual(f.errors, []);
+  });
+}
+
+for (const platform of ['win32', 'linux']) {
+  test(`${platform} tray-only relaunch focuses the workspace without changing entry preferences`, () => {
+    const f = fixture({ platform, tray: true });
+    f.launch();
+    assert.equal(f.workWindows.get('workspace'), f.original);
+    assert.equal(f.original.minimized, false);
+    assert.equal(f.original.visible, true);
+    assert.equal(f.original.focused, true);
+    assert.deepEqual(f.preferences, { dock: false, pet: false, tray: true });
+    assert.ok(!f.calls.includes('overlay.focus'));
+    assert.ok(!f.calls.includes('overlay.show'));
+    assert.ok(!f.calls.includes('overlay.create'));
+    assert.ok(!f.calls.includes('overlay.recover'));
+    assert.ok(!f.calls.includes('preferences.merge'));
     assert.deepEqual(f.errors, []);
   });
 }
