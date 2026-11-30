@@ -161,6 +161,7 @@ async def lifespan(app: FastAPI):
         ("account_mail", account_mail.worker_loop),
         ("account_privacy", account_privacy.tick_loop),
         ("task_notifications", task_notifications.loop),
+        ("runner_execution_notifications", task_notifications.execution_loop),
         ("organization_memory", org_memory.loop),
         ("poller", poller_loop),
         ("repository_catalog", repository_catalog.sync_loop),
