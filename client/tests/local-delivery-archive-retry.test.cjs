@@ -170,7 +170,7 @@ for (const valid of [true, false]) {
   });
 }
 
-for (const code of ['ENOTSUP', 'EOPNOTSUPP', 'EPERM']) {
+for (const code of ['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EXDEV']) {
   test(`a filesystem rejecting hard links with ${code} creates and reuses a complete ZIP`, async t => {
     const f = await fixture(t);
     t.mock.method(fs, 'link', async () => { throw Object.assign(Error('hard links unavailable'), { code }); });

@@ -31,7 +31,7 @@ async function publishArchive({ anchor, folder, target, bytes, guard }) {
     try { await fs.link(temporary, target); }
     catch (error) {
       if (error.code === 'EEXIST') return target;
-      if (!['ENOTSUP', 'EOPNOTSUPP', 'EPERM'].includes(error.code)) throw error;
+      if (!['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EXDEV'].includes(error.code)) throw error;
       await guard();
       assertNoLinks(anchor, temporary); assertNoLinks(anchor, cachedTarget);
       // Publishing the complete directory cannot replace a nonempty directory
