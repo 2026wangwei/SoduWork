@@ -29,17 +29,27 @@ function fixture(t, close) {
 }
 
 test('old Runner results recover from an allocated scratch window with no manifest or output events', async t => {
-  const f = fixture(t), start = Date.now() - 50;
+  const f = fixture(t);
   const old = f.write('prior.txt', 'older');
   fs.utimesSync(old, 1, 1);
-  f.write('index.html', '<link rel="stylesheet" href="site.css">');
-  f.write('shots/example.png', Buffer.from([137,80,78,71]));
-  f.write('site.css', 'body{}');
-  f.write('credentials.json', 'excluded');
+  const turnFiles = [
+    f.write('index.html', '<link rel="stylesheet" href="site.css">'),
+    f.write('shots/example.png', Buffer.from([137,80,78,71])),
+    f.write('site.css', 'body{}'),
+    f.write('credentials.json', 'excluded'),
+  ];
+  fs.utimesSync(f.write('outside-window.txt', 'older'), 1, 1);
   fs.symlinkSync(old, path.join(f.cwd, 'linked.txt'));
   fs.linkSync(old, path.join(f.cwd, 'hard.txt'));
-  await delay(6);
-  const end = Date.now();
+  // Windows filesystem timestamps may be ahead of the current Date.now() tick.
+  // Replay a completed run whose window contains the original file revisions.
+  const stamps = turnFiles.flatMap(file => {
+    const { ctimeMs, mtimeMs } = fs.statSync(file);
+    return [ctimeMs, mtimeMs];
+  });
+  const start = Math.floor(Math.min(...stamps)) - 1;
+  const end = Math.ceil(Math.max(...stamps)) + 1;
+  t.mock.method(Date, 'now', () => end + 1000);
   const data = await native.read({ app: { getPath: () => f.workRoot }, row: f.row, session: {}, guard() {},
     runtime: { rpc: async () => ({ ok: true, data: { ok: true, seq: 1, ref: f.row.id, taskId: f.taskId, workDir: f.cwd,
       status: 'done', firstStarted: start / 1000, ended: end / 1000, items: [{ seq: 1, kind: 'say', text: 'complete' }] } }) } });
