@@ -181,7 +181,7 @@ test('older ordinary pages reuse verified SQLite content while strictly checking
     const native = require('../main/conversation/device-history-native.cjs');
     const hydrations = t.mock.method(f.store, 'deviceHistory');
     const replays = t.mock.method(native, 'read');
-    const filename = fs.realpathSync(row.path), originalOpen = fs.promises.open;
+    const filename = await fs.promises.realpath(row.path), originalOpen = fs.promises.open;
     let digestBytes = 0, largestBuffer = 0;
     t.mock.method(fs.promises, 'open', async (...args) => {
       const handle = await originalOpen(...args);

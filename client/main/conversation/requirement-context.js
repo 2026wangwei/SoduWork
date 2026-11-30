@@ -49,14 +49,16 @@ function cachedIdentity(app) {
   const session = identity && auth.session(app, identity.hub, identity.clientId);
   return session ? { ...identity, session } : null;
 }
-function canonical(directory) {
+function canonical(directory, realpath = fs.realpathSync.native) {
   let value;
   try {
     if (!directory || !path.isAbsolute(directory) || !fs.statSync(directory).isDirectory()) throw Error();
-    value = fs.realpathSync(directory);
+    value = realpath(directory);
   } catch (_) { throw Error('当前会话的工作目录不可用，请检查后再安排需求'); }
   return process.platform === 'win32' ? value.toLowerCase() : value;
 }
+// Version 1 records preserve the older Windows short-path spelling on disk.
+function recordCwd(directory) { return canonical(directory, fs.realpathSync); }
 function identityMatches(handle, identity) {
   // usageIdentity records the environment at conversation opening.
   // Execution and task association require the same environment to avoid dispatching into another Hub's task store.
@@ -91,7 +93,7 @@ function assertOwner(app, handle, identity) {
       throw Error('这条需求会话属于另一个账号或服务，请切回原账号');
     try { rewriteOwner(app, handle.sessionId, record, owner); } catch (_) { /* Retry convergence later if rewriting fails; do not block opening. */ }
   }
-  const cwd = canonical(handle.cwd);
+  const cwd = recordCwd(handle.cwd);
   if (record.cwd !== cwd && require('./workspace-binding.cjs').matches(handle.workspaceBinding, record.cwd)) {
     require('./workspace-binding.cjs').check(handle.workspaceBinding, cwd);
     record.cwd = cwd;
@@ -218,7 +220,7 @@ async function validate({ app, handle, identity, workRoot, identityOf }, task, r
   }
   if (identityOf && scope(await identityOf()) !== owner)
     throw Error('账号或服务已变化，本次需求没有开始执行');
-  const record = { version: 1, owner, ...wanted, cwd: canonical(handle.cwd), adapterId: String(handle.adapterId || 'pi') };
+  const record = { version: 1, owner, ...wanted, cwd: recordCwd(handle.cwd), adapterId: String(handle.adapterId || 'pi') };
   save(app, handle, record);
   handle.requirementContext = wanted;
   return wanted;

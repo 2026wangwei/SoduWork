@@ -169,7 +169,10 @@ test('current-round deliverables materialize as a group with verified bytes', as
   assert.equal(css.relative, 'assets/style.css');
   assert.equal(await fs.readFile(css.path, 'utf8'), f.bytes.get('css'));
   assert.deepEqual(await fs.readdir(f.cwd), []);
-  assert.ok(page.path.startsWith(path.join(await fs.realpath(f.userData), materializeModule.CACHE_DIR) + path.sep));
+  const cacheRoot = await fs.realpath(path.join(f.userData, materializeModule.CACHE_DIR));
+  const cachedPage = path.relative(cacheRoot, await fs.realpath(page.path));
+  assert.ok(cachedPage && !path.isAbsolute(cachedPage) && cachedPage.split(path.sep)[0] !== '..',
+    'the verified page must be inside the attachment cache');
   const shot = result.artifacts.find(row => row.name === 'shot-dark.png');
   assert.equal(shot.attachmentId, 'shot');
 });

@@ -299,7 +299,8 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
   items.push(...historical.filter(file => !currentIds.has(file.artifactId))
     .map(file => (candidates || continued?.paths.includes(file.path)) && file.pluginDraft ? { ...file, pluginDraft: false } : file));
   const journal = got?.fileChanges || state.fileChanges;
-  if (requirement && journal?.turnId && !journal.truncated && journal.cwd === cwd && Array.isArray(journal.files)) {
+  if (requirement && journal?.turnId && !journal.truncated && Array.isArray(journal.files) &&
+      (journal.cwd === cwd || require('./device-history-artifacts.cjs').matchesJournalRoot(journal.cwd, cwd))) {
     const index = state.messages?.findLastIndex(message => message.role === 'user') ?? -1;
     const user = state.messages?.[index];
     if (index >= 0 && (!user.submissionId || user.submissionId === journal.turnId ||

@@ -621,7 +621,7 @@ test('returning to a settled local Pi preview reuses verified pages and observes
   const f = fixture(t), options = { historyPreview: true, allowContinuation: true };
   f.write(440); await f.history.register([f.row]); await f.history.backfill(f.row.id);
   const hydrate = t.mock.method(f.store, 'deviceHistory'), ledger = t.mock.method(f.store, 'conversationTranscript');
-  const file = fs.realpathSync(f.file), open = fs.promises.open, readFile = fs.promises.readFile;
+  const file = await fs.promises.realpath(f.file), open = fs.promises.open, readFile = fs.promises.readFile;
   let archiveBytes = 0;
   t.mock.method(fs.promises, 'open', async (...args) => {
     const handle = await open(...args);

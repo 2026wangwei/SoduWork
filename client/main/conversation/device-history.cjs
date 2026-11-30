@@ -130,6 +130,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         authorize(row);
       } else if (!requirement && !allowsArtifacts(row)) return;
       const workspaces = require('./delivery-workspace.cjs');
+      const artifacts = require('./device-history-artifacts.cjs');
       let root;
       if (workspace) {
         if (workspace.key !== row.deliveryWorkspaceKey) throw Error('会话成果目录已变化');
@@ -138,17 +139,15 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         // A shared project cannot supply a scratch receipt by using its basename.
         const directory = requirement && require('./runtime-segments').read(app, row.id, true)?.cwd === row.cwd
           ? path.basename(row.cwd) : ref;
-        if (!workRoot || row.deliveryWorkspaceKey || !/^chat-(?:[a-z0-9]+-[a-z0-9]{4,6}|[a-f0-9-]{36})$/.test(directory)) return;
-        const base = await fs.realpath(workRoot());
-        const expected = path.join(base, 'temp', directory);
-        if (await fs.realpath(row.cwd).catch(() => '') !== expected) return;
-        require('../plugin-resources').assertNoLinks(base, expected);
-        root = expected;
+        if (!workRoot || row.deliveryWorkspaceKey) return;
+        root = await fs.realpath(row.cwd).catch(() => '');
+        if (!artifacts.isScratchDirectory(workRoot(), row.cwd, root, directory)) return;
       }
-      if (journal.cwd !== root || !journal.turnId || !journal.files?.length || journal.truncated) return;
+      if (!journal.turnId || !journal.files?.length || journal.truncated || !artifacts.matchesJournalRoot(root, journal.cwd)) return;
       const prior = !priorBody?.imported || locallyReceivedArtifacts(row, priorBody) ? priorBody?.localArtifactHistory : undefined;
-      const collected = await require('./device-history-artifacts.cjs').capture({ row: { ...row, cwd: root },
-        previous: prior, journal, verifiedTurn: true, snapshot, executionCwd: row.cwd });
+      const collected = await artifacts.capture({ row: { ...row, cwd: root },
+        previous: prior, journal: journal.cwd === root ? journal : { ...journal, cwd: root },
+        verifiedTurn: true, snapshot, executionCwd: workspace?.projectRoot || root });
       if (!collected) return;
       check();
       const profile = app.getPath('userData');

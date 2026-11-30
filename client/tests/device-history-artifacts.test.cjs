@@ -1017,7 +1017,7 @@ test('owner requirement screenshots use the same browser receipt live and cold, 
   const app = { getPath: () => f.workRoot };
   const meta = path.join(f.workRoot, 'runner/data/local-runs', ref, 'meta.json');
   fs.mkdirSync(path.dirname(meta), {recursive:true});
-  fs.writeFileSync(meta, JSON.stringify({ref, state:'done', ws:f.cwd, firstStarted:start / 1000, ended:(Date.now()+10)/1000}));
+  fs.writeFileSync(meta, JSON.stringify({ref, state:'done', ws:fs.realpathSync.native(f.cwd), firstStarted:start / 1000, ended:(Date.now()+10)/1000}));
   const body = { snapshot, coverage: { sources: [{ id:ref, adapterId:'qwen' }] } };
   const options = { row: { ...f.row, taskIds:['task'] }, profile: f.workRoot, workRoot: f.workRoot, journals: [] };
   const projectRequirement = require('../main/conversation/requirement-history-artifacts.cjs').project;
@@ -1026,14 +1026,24 @@ test('owner requirement screenshots use the same browser receipt live and cold, 
   const mixed = projectRequirement({...body,localArtifactHistory:{...historical,items:historical.items.slice(0,1),archive:{files:[]}}},options);
   assert.deepEqual(mixed.items.map(row=>row.metadata.relative),names);
   assert.deepEqual(projectRequirement(body, {...options, workRoot: f.cwd}).items, []);
+  // Only a configured ancestor may supply another spelling for this allocation.
+  const ancestor = path.join(f.workRoot, 'ancestor');
+  fs.symlinkSync(path.dirname(f.workRoot), ancestor, 'junction');
+  const configured = path.join(ancestor, path.basename(f.workRoot));
+  const alternate = { ...options.row, cwd: path.join(configured, 'temp', f.taskId) };
+  assert.deepEqual(projectRequirement(body, { ...options, workRoot: configured, row: alternate }).items.map(row => row.metadata.relative), names);
+  assert.deepEqual(projectRequirement(body, { ...options, row: alternate }).items, []);
+  const linked = path.join(f.workRoot, 'linked-root');
+  fs.symlinkSync(f.workRoot, linked, 'junction');
+  assert.deepEqual(projectRequirement(body, { ...options, workRoot: linked, row: { ...alternate, cwd: path.join(linked, 'temp', f.taskId) } }).items, []);
   const reader = project.view(f.cwd, historical, () => {});
   const [file] = runtime.decorate('cold', reader.snapshot(), { requirementPreview:{}, historyArtifacts:reader });
   assert.equal(file.requirementScreenshot, true); assert.equal(file.turnId, turnId);
   assert.equal(file.userMessageIndex, 0); assert.equal(file.evidenceToolId, toolId);
   const target = path.join(f.cwd,names[0]), stat = fs.statSync(target);
-  const changes = { cwd:f.cwd, turnId:'runner-turn', capturedAt:Date.now(), files:[{path:names[0],action:'created',
+  const changes = { cwd:fs.realpathSync.native(f.cwd), turnId:'runner-turn', capturedAt:Date.now(), files:[{path:names[0],action:'created',
     after:{path:names[0],exists:true,size:stat.size,mtimeMs:stat.mtimeMs,hash:crypto.createHash('sha256').update(bytes).digest('hex')} }] };
-  const handle = {cwd:f.cwd,sessionId:f.row.id,taskIds:['task'], snapshot:() => snapshot,
+  const handle = {cwd:f.cwd + path.sep,sessionId:f.row.id,taskIds:['task'], snapshot:() => snapshot,
     outputSnapshot:() => ({files:[{path:target,name:'view0.png',size:stat.size,at:Math.round(stat.mtimeMs)}],fileChanges:changes})};
   const live = runtime.decorate('live', await runtime.viewSnapshotAsync(handle), handle);
   assert.equal(live.find(file => file.relative===names[0]).requirementScreenshot,true);
@@ -1068,9 +1078,13 @@ test('a requirement terminal receipt archives owner-only files and a later trans
     workRoot:()=>f.workRoot,resolve:async id=>store.get(id), identityOf:()=>({}), register:async()=>{},
     guard:()=>()=>{assert.equal(current,true);},authorize:()=>{assert.equal(current,true);},
     runtime:{rpc: async () => ({ok:true,data:{ok:true,ref:row.id,seq:1,status:'done',items:[{seq:1,kind:'say',text:'complete'}]}})} });
-  const capture = () => history.captureTurn(row.id,{ref:f.taskId, journal:{cwd:f.cwd,turnId:'turn',userMessageIndex:0,
+  const capture = (cwd = f.cwd + path.sep) => history.captureTurn(row.id,{ref:f.taskId, journal:{cwd,turnId:'turn',userMessageIndex:0,
     files:[{path:name,action:'created',after:{exists:true,path:name,size:bytes.length,
       hash:crypto.createHash('sha256').update(bytes).digest('hex')}}]},snapshot:{messages:[{role:'user',text:'Build a page'}], tools:[]}});
+  const linked = path.join(f.workRoot, 'linked');
+  fs.symlinkSync(f.cwd, linked, 'junction');
+  await capture(linked);
+  assert.equal(store.deviceHistory(row.id), null);
   await capture();
   const original = store.deviceHistory(row.id);
   assert.equal(original.historyProtection,'account');

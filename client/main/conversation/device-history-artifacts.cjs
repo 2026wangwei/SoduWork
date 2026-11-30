@@ -24,13 +24,22 @@ function eligible(relative, includePackageResources = false) {
 
 const deliverable = name => contract._kindOf(name) || (drafts.ARCHIVE.test(name) ? 'archive' : '');
 
+// Match the trusted allocation in either the configured or native spelling.
+function isScratchDirectory(workRoot, cwd, root, name) {
+  if (!root || !/^chat-(?:[a-z0-9]+-[a-z0-9]{4,6}|[a-f0-9-]{36})$/.test(name) ||
+      !path.isAbsolute(cwd) || cwd.split(/[\\/]/).includes('..')) return false;
+  const base = realpath(workRoot);
+  if (path.relative(path.join(base, 'temp', name), root)) return false;
+  const configured = path.join(workRoot, 'temp', name);
+  if (path.relative(configured, cwd) && !matchesJournalRoot(root, cwd)) return false;
+  assertNoLinks(workRoot, configured);
+  return true;
+}
+
 function allocation(row, workRoot, workspace) {
   if (!workRoot || workspace?.id !== row.id || !workspace.cwd || row.cwd !== workspace.cwd) return null;
   const name = path.basename(row.cwd);
-  if (workspace.taskId !== name || !/^chat-(?:[a-z0-9]+-[a-z0-9]{4,6}|[a-f0-9-]{36})$/.test(name)) return null;
-  const root = realpath(workRoot), expected = path.join(root, 'temp', name);
-  if (path.relative(realpath(row.cwd), expected) || path.relative(path.resolve(workRoot, 'temp', name), path.resolve(row.cwd))) return null;
-  assertNoLinks(root, expected);
+  if (workspace.taskId !== name || !isScratchDirectory(workRoot, row.cwd, realpath(row.cwd), name)) return null;
   const start = epoch(workspace.started), end = epoch(workspace.ended);
   return start && end >= start && end <= Date.now() ? { start, end } : null;
 }
@@ -424,4 +433,4 @@ function raster(root, name, stat) {
   } catch { return false; }
   finally { if (fd !== undefined) fs.closeSync(fd); }
 }
-module.exports = { capture, view, archivedView, eligible, stable, during, epoch, raster };
+module.exports = { capture, view, archivedView, eligible, stable, during, epoch, raster, isScratchDirectory, matchesJournalRoot };

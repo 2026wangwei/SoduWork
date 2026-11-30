@@ -2,7 +2,6 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { assertNoLinks } = require('../plugin-resources');
 const { read } = require('./metadata-snapshot.cjs');
 const contract = require('./delivery-contract');
 const versions = require('./runtime-artifacts.cjs');
@@ -49,12 +48,9 @@ function project(body, { profile, row, journals, workRoot, receipts }) {
       ...(screenshot ? { processEvidence: true, evidenceSource: 'requirement-browser-capture' } : {}) } };
   }
   const result = () => ({ ...history, items: [...items.values()], resources: [...resources.values()] });
-  if (!workRoot || row.deliveryWorkspaceKey ||
-      !/^chat-(?:[a-z0-9]+-[a-z0-9]{4,6}|[a-f0-9-]{36})$/.test(path.basename(root))) return result();
+  if (!workRoot || row.deliveryWorkspaceKey) return result();
   try {
-    const base = fs.realpathSync.native(workRoot);
-    if (path.join(base, 'temp', path.basename(root)) !== root) return result();
-    assertNoLinks(base, cwd);
+    if (!archives.isScratchDirectory(workRoot, cwd, root, path.basename(root))) return result();
   } catch { return result(); }
 
   const sources = (body.coverage?.sources || []).filter(s => s.adapterId !== 'pi' && /^[\w-]+$/.test(s.id));
@@ -66,7 +62,7 @@ function project(body, { profile, row, journals, workRoot, receipts }) {
     try {
       const file = path.join(profile, 'runner', 'data', 'local-runs', source.id, 'meta.json');
       const meta = JSON.parse(read(profile, file, { maxBytes: 1024 * 1024 }).bytes);
-      if (meta.ws === cwd && meta.ref === source.id && ['done', 'failed', 'stopped', 'interrupted'].includes(meta.state))
+      if ((meta.ws === cwd || archives.matchesJournalRoot(root, meta.ws)) && meta.ref === source.id && ['done', 'failed', 'stopped', 'interrupted'].includes(meta.state))
         runs.set(source.id, { start: archives.epoch(meta.firstStarted || meta.started), end: archives.epoch(meta.ended) });
     } catch { /* Missing legacy execution receipts cannot identify an output. */ }
   }
