@@ -111,6 +111,8 @@ Runner 重启后，恢复终端仍绑定原执行的会话历史，不恢复模�
 
 创建进程时不持有会话全局锁。取消操作保留本次启动的准确归属，直到确认进程树清理完成；未确认退出不会释放该执行名额或允许替代执行。事件保存失败会保留尚未保存的批次，成功重试后才恢复 Hub 执行准入；当前快照为空或其他事件收到确认，都不能丢弃该批次。桌面本地执行的准入仍独立于 Hub 事件保存状态。
 
+Runner 确认停止后，同一轮的冲突快照可以补齐历史，执行状态仍以停止为准。Hub 在同一个事务中提交持久化回执和待发布通知。独立工作器会在连接或推送失败后重试，并按当前权限投影执行状态。
+
 模型元数据从快照采集到远程投影始终携带当时的隐私分类。在读取期间切换到 Hub 模型，不会使旧本地模型标识或 token 统计被上传。附件读取和补充消息的后台线程也会保留取消归属，直到实际操作结束。
 
 在后端测试环境运行 `python3 -m unittest test_runner_local_rpc test_runner_remote_rpc test_runner_event_delivery test_runner_usage_receipts test_runner_input_cleanup test_local_process_cleanup test_task_goal_stop_races`。私有管道测试使用真实 Runner 进程和持久队列，底座检测为模拟；进程清理测试使用隔离的操作系统子进程。在其他平台运行这些检查，不代表已完成真实模型或 Windows 验收。

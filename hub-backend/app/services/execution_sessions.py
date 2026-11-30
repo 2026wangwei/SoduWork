@@ -25,6 +25,7 @@ _TERMINAL = {
     "done", "failed", "stopped", "interrupted", "cancelled", "canceled",
     *_STATE_ALIASES.keys(),
 }
+_CONFIRMED_STOP = {"stopped", "cancelled"}
 
 
 def canonical_state(value, default: str = "") -> str:
@@ -295,6 +296,14 @@ def settlement_is_current(row: am.ExecutionSession, mark: dict | None = None) ->
         return False
     settled_at, started_at = _dt(mark.get("at")), _dt(row.started_at)
     return not (settled_at and started_at and settled_at < started_at)
+
+
+def needs_terminal_settlement(row: am.ExecutionSession) -> bool:
+    if not is_terminal(row.state):
+        return False
+    mark = (row.metadata_ or {}).get("terminalSettlement") or {}
+    return (not settlement_is_current(row, mark) or
+            mark.get("state") not in {"done", "done_no_output", "delegated", "superseded", "failed"})
 
 
 def session_api(row: am.ExecutionSession, *, items: list | None = None) -> dict:
@@ -826,9 +835,10 @@ async def ingest_runner_snapshots(session: AsyncSession, runner, snapshots: list
         if (incoming_round < previous_round or
                 (incoming_round == previous_round and (
                     int(snap.get("seq") or 0) < int(row.seq or 0) or
-                    (old_state in _TERMINAL and incoming_state not in _TERMINAL)))):
-            # Delayed transport may repair historical gaps but cannot rewind a
-            # newer round, its billing identity, approvals or terminal settlement.
+                    (old_state in _TERMINAL and incoming_state not in _TERMINAL) or
+                    (old_state in _CONFIRMED_STOP and incoming_state != old_state)))):
+            # Delayed packets can repair history without replacing a newer round
+            # or a stop already confirmed for the current round.
             await ingest_event_page(session, row, snap.get("items") or [], snap.get("round"))
             changed.append({"taskId": task.id, "clientId": task.owner_client_id or "",
                             "session": session_api(row)})
@@ -897,14 +907,6 @@ async def ingest_runner_snapshots(session: AsyncSession, runner, snapshots: list
         if not row.model and "model" not in snap:
             row.model = str(meta["executionIdentity"].get("model") or "")[:160]
         row.metadata_ = meta
-        settlement = dict(meta.get("terminalSettlement") or {})
-        settlement_state = str(settlement.get("state") or "")
-        needs_terminal_settlement = (
-            row.state in _TERMINAL
-            and (not settlement_is_current(row, settlement) or
-                 settlement_state not in {"done", "done_no_output", "delegated", "superseded", "failed"})
-        )
-
         seqs = await ingest_event_page(session, row, snap.get("items") or [], snap.get("round"))
         row.seq = max(int(row.seq or 0), int(snap.get("seq") or 0),
                       max(seqs) if seqs else 0)
@@ -931,7 +933,7 @@ async def ingest_runner_snapshots(session: AsyncSession, runner, snapshots: list
             item["task"] = await task_to_api_live(session, task)
         # Do not settle terminal outputs inside the Runner WebSocket receive coroutine.
         # That coroutine must keep reading RPC replies; emit an idempotent settlement signal that heartbeats can retry until persisted.
-        if needs_terminal_settlement:
+        if needs_terminal_settlement(row):
             item["settleTerminal"] = row.state
         changed.append(item)
     return changed
