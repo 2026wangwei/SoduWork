@@ -2962,8 +2962,11 @@
     /* Task image and document attachments. */
     attachmentUrl(a) { return base() + (a && a.url || ''); },   // Absolute URL for images and external links.
     async listAttachments(tid) {
-      try { var l = await jfetch('/tasks/' + encodeURIComponent(tid) + '/attachments'); return l || []; }
+      let rows;
+      try { rows = await jfetch('/tasks/' + encodeURIComponent(tid) + '/attachments'); }
       catch (e) { markFromError(e); throw e; }
+      if (!Array.isArray(rows)) throw Error('交付回执格式无效');
+      return rows;
     },
     async getAcceptanceContext(tid) {
       try { return await jfetch('/tasks/' + encodeURIComponent(tid) + '/acceptance-context'); }
