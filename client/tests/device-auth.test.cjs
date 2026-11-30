@@ -115,6 +115,29 @@ test('late session clears cannot cancel a newer login or remove its token', asyn
   assert.equal(f.deviceAuth.session(f.app), '');
 });
 
+test('signing back into the same account cannot revive its previous local artifact writer', async t => {
+  const f = accountTransitionFixture(t);
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url.endsWith('/clients/enroll')) return f.enrolled();
+    if (url.endsWith('/client-auth/logout')) return f.response({ ok: true });
+    assert.ok(url.endsWith('/client-auth/login'));
+    const { device: clientId } = JSON.parse(options.body), now = Math.floor(Date.now() / 1000);
+    const token = Buffer.from(JSON.stringify({ typ: 'device', cid: clientId, uid: 'fixture-owner', iat: now, exp: now + 300 }))
+      .toString('base64url') + '.' + 'a'.repeat(64);
+    return f.session(token);
+  });
+  const first = await f.login();
+  assert.ok(first.ok);
+  const scope = require('../main/conversation/history-scope.cjs').create({ app: f.app,
+    identityOf: () => require('../main/conversation/requirement-context').cachedIdentity(f.app) });
+  const opening = scope.actor();
+  assert.ok(opening.readScope);
+  await f.invoke('logout', { clientId: first.clientId });
+  assert.ok((await f.login()).ok);
+  assert.equal(scope.actor().readScope, opening.readScope);
+  assert.throws(() => scope.captureActor(opening, () => true), /切换/);
+});
+
 test('same-device bootstrap and login can retry after logout, including a Hub round trip', async t => {
   const f = accountTransitionFixture(t), requests = [];
   let finishLogout;

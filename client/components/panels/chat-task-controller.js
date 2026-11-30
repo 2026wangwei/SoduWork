@@ -137,9 +137,10 @@
   function _viewGuard(allowOpening = false) {
     const epoch = ctx._viewEpoch, ref = ctx._ref, sessionId = ctx._sessionId;
     const owner = () => String(global.SoduWorkAPI?.taskStorageKey?.('ops') || '');
-    const scope = owner();
+    const scope = owner(), preview = ctx._snap?.execution?.requirementPreview === true;
     return () => epoch === ctx._viewEpoch && scope === owner() &&
-      (allowOpening && !ref || ref === ctx._ref && sessionId === ctx._sessionId);
+      (allowOpening && !ref || sessionId === ctx._sessionId && (ref === ctx._ref ||
+        allowOpening && preview && ctx._ref && !ctx._snap?.localReplica));
   }
   function _sessionContext() {
     return { ...ctx._sessionOptions, ...ctx.sessionInfo?.(), sessionId: ctx._sessionId,
@@ -336,6 +337,10 @@
     ctx._collaborationTaskId = key;
     ctx._taskSession = x.controller || ctx._taskSession;
     ctx._collaborationTrace = x.trace || null;
+    if (options?.preview) {
+      ctx._sessionOptions.taskRef = key; ctx._sessionOptions.taskTitle = x.task?.title || '';
+      return;
+    }
     if (global.ChatCollaborationStore && ctx._sessionId) ChatCollaborationStore.setActive(ctx._sessionId, key);
     // Automatic selection during restore must not close a requirement picker the user just opened.
     if (!(options && options.keepPicker)) ctx._collabPicker = { open: false, loading: false, tasks: [] };
@@ -432,9 +437,10 @@
         if (_collabTerminal.has(remoteStatus) || _collabRunning.has(remoteStatus)) {
           entry.queueState = remoteStatus;
         }
+        if (entry.nativeTurn || !isPickableTask(task)) entry.pendingSend = false;
         if (entry.controller) entry.controller.attach(task, { conversationId: ctx._sessionId });
         if (global.ChatCollaborationStore) ChatCollaborationStore.upsertTask(ctx._sessionId || ctx._ref, {
-          taskId: task.id, title: task.title, status: entry.nativeTurn ? entry.queueState : task.status,
+          taskId: task.id, title: task.title, status: entry.nativeTurn ? entry.queueState : task.status, pendingSend: entry.pendingSend,
           adapterId: entry.adapterId || ctx._sessionOptions.adapterId,
           projectId: entry.projectId || '',
           repoId: entry.repoId || '',
@@ -586,13 +592,13 @@
   }
 
   function _scheduleCollabPoll() {
-    if (ctx._collabPollTimer || !_collabEntries().some(entry => !entry.unavailable &&
-        (entry.transcriptPending || !_collabTerminal.has(_collabEntryStatus(entry))))) return;
+    const needsUpdate = entry => !entry.passive && !entry.unavailable &&
+      (entry.transcriptPending || _collabRunning.has(_collabEntryStatus(entry)));
+    if (ctx._collabPollTimer || !_collabEntries().some(needsUpdate)) return;
     const epoch = ctx._viewEpoch;
     ctx._collabPollTimer = setTimeout(async () => {
       try {
-        const entries = _collabEntries().filter(entry => !entry.unavailable &&
-          (entry.transcriptPending || !_collabTerminal.has(_collabEntryStatus(entry))));
+        const entries = _collabEntries().filter(needsUpdate);
         await Promise.all(entries.map(entry => entry.nativeTurn || entry.executionElsewhere ? _loadCollabTask(entry.taskId) : _loadCollabRun(entry.taskId)));
       } finally {
         if (epoch === ctx._viewEpoch) { ctx._collabPollTimer = null; _scheduleCollabPoll(); }
@@ -644,10 +650,11 @@
   }
 
   function _collabEntryStatus(entry) {
+    if (entry?.queueState) return _collabStatus(entry.queueState);
     const live = entry && entry.controller && typeof entry.controller.snapshot === 'function'
       ? entry.controller.snapshot() : {};
     const execution = live.execution || {};
-    return _collabStatus(entry && entry.queueState || live.status || execution.status ||
+    return _collabStatus(live.status || execution.status ||
       entry && entry.task && entry.task.status || 'todo');
   }
 
@@ -668,13 +675,14 @@
     if (!entry) return;
     const next = _collabStatus(status);
     entry.queueState = next;
+    if (!/^(idle|todo|draft|pending)$/.test(next)) entry.pendingSend = false;
     // Queue/run state is not the authoritative business task status.
     if (entry.controller && typeof entry.controller.update === 'function') {
       entry.controller.update(Object.assign({ status: next }, phase ? { phase } : {}));
     }
     if (global.ChatCollaborationStore && ctx._sessionId) {
       ChatCollaborationStore.upsertTask(ctx._sessionId, {
-        taskId: entry.taskId, title: entry.task && entry.task.title || '', status: next,
+        taskId: entry.taskId, title: entry.task && entry.task.title || '', status: next, pendingSend: entry.pendingSend,
         adapterId: entry.adapterId || ctx._sessionOptions.adapterId,
         projectId: entry.projectId || '',
         repoId: entry.repoId || '',
@@ -738,7 +746,7 @@
     const meta = opts.taskMeta && typeof opts.taskMeta === 'object' ? opts.taskMeta : {};
     const activate = opts.activate === true || ! ctx._collabTasks.size || ctx._activeCollabTaskId === id;
     const previous=ctx._collabTasks.get(id)||{};
-    const queueRemoved = global.ChatCollaborationStore && typeof ChatCollaborationStore.isQueueRemoved === 'function'
+    const queueRemoved = opts.preview ? opts.queueRemoved : global.ChatCollaborationStore && typeof ChatCollaborationStore.isQueueRemoved === 'function'
       ? ChatCollaborationStore.isQueueRemoved(ctx._sessionId || ctx._ref, id) : Boolean(previous.queueRemoved);
     const seed=String(ctx._collaborationTaskId||"")===id?(ctx._collaborationTask||{}):{}; const task=Object.assign({},previous.task||{},seed,meta,{id,title:label});
     let controller=previous.controller;
@@ -746,10 +754,16 @@
     const projectId = String(opts.projectId || task.projectId || (task.project && task.project.id) || '').trim();
     const repoId = String(opts.repoId || task.repoId || (task.repo && task.repo.id) || '').trim();
     const queueMode = _collabQueueMode({ queueMode: opts.queueMode }, task);
-    const initialStatus = _collabStatus(task.status) || (isNew ? 'todo' : 'starting');
-    const hasRunning = _collabEntries().some((entry) => _collabRunning.has(_collabEntryStatus(entry)));
-    const queueState = previous.queueState || (isNew && queueMode === 'serial' && hasRunning ? 'queued' : initialStatus);
-    ctx._collabTasks.set(id,{...previous,taskId:id,task,controller,trace:previous.trace||null,queueState,projectId,repoId,queueMode,queueRemoved});
+    // A restored id and title establish history membership only. Older indexes may
+    // even contain a synthesized todo, so persist explicit send intent separately.
+    const pendingSend = opts.passive ? meta.pendingSend ?? previous.pendingSend :
+      opts.pendingSend !== false && (!task.status || isPickableTask(task));
+    const initialStatus = task.status ? _collabStatus(task.status) : pendingSend ? 'todo' : 'idle';
+    const hasRunning = isNew && queueMode === 'serial' && _collabEntries().some((entry) => _collabRunning.has(_collabEntryStatus(entry)));
+    const queueState = previous.queueState && previous.queueState !== 'idle' ? previous.queueState :
+      hasRunning && pendingSend ? 'queued' : initialStatus;
+    const passive = opts.passive === true && (isNew || previous.passive === true);
+    ctx._collabTasks.set(id,{...previous,taskId:id,task,controller,trace:previous.trace||null,queueState,projectId,repoId,queueMode,queueRemoved,passive,pendingSend});
     if (activate) {
       ctx._activeCollabTaskId=id; ctx._collaborationTaskId=id; ctx._collaborationTask=task; ctx._taskSession=controller; ctx._collaborationTrace=previous.trace||null;
       ctx._sessionOptions={...ctx._sessionOptions,taskRef:id,taskTitle:label,
@@ -759,7 +773,16 @@
       ctx._sessionOptions={...ctx._sessionOptions,taskRef:ctx._activeCollabTaskId,
         taskTitle:activeEntry&&activeEntry.task&&activeEntry.task.title||ctx._sessionOptions.taskTitle};
     }
-    if(global.ChatCollaborationStore)ChatCollaborationStore.upsertTask(ctx._sessionId||ctx._ref,{taskId:id,title:label,status:queueState,adapterId:ctx._sessionOptions.adapterId||"pi",projectId,repoId,strategy:task.strategy||"",workflowBindingId:task.workflowBindingId||"",agentKind:task.agentKind||"",queueMode},{active:activate});
+    // The preview restores verified bindings as one render. Reading a chat
+    // must not rewrite the collaboration index or sidebar for each saved task.
+    if (opts.preview) return true;
+    if (global.ChatCollaborationStore && (!opts.passive || meta.status)) {
+      ChatCollaborationStore.upsertTask(ctx._sessionId || ctx._ref, {
+        taskId: id, title: label, status: queueState, pendingSend, projectId, repoId, queueMode,
+        adapterId: ctx._sessionOptions.adapterId || 'pi', strategy: task.strategy || '',
+        workflowBindingId: task.workflowBindingId || '', agentKind: task.agentKind || '',
+      }, { active: activate });
+    }
     const conversationTitle = global.ChatChrome?.sessionTitle || label;
     if(activate&&global.ChatChrome&&typeof ChatChrome.resume==="function")ChatChrome.resume(conversationTitle);
     if (ctx._sessionId && typeof global.WorkspaceShell?.upsertChat === 'function') {
@@ -771,7 +794,10 @@
         taskIds: Array.from(ctx._collabTasks.keys()), collaboration: true,
         state: ctx._pending ? 'starting' : status, status, live: Boolean(ctx._ref) });
     }
-    ctx._render(); _loadCollabTask(id); _scheduleCollabPoll(); if(opts.persist!==false&&ctx._ref)void _persistTaskBinding(id,label); return true;
+    ctx._render();
+    if (!opts.passive) { _loadCollabTask(id); _scheduleCollabPoll(); }
+    if (opts.persist !== false && ctx._ref) void _persistTaskBinding(id, label);
+    return true;
   }
 
   function _restoreCollaboration(sessionId, expectedTaskId) {
@@ -783,7 +809,7 @@
       const id = String(row.taskId || row.id || '').trim();
       if (!id || (expectedTaskId && !rows.some((item) => String(item.taskId || item.id) === String(expectedTaskId)))) return;
       _bindCollaborationTask(id, row.title || row.taskTitle || '当前协作需求', {
-        persist: false, taskMeta: row, projectId: row.projectId || '',
+        persist: false, passive: true, taskMeta: row, projectId: row.projectId || '',
         repoId: row.repoId || '', queueMode: row.queueMode || '',
       });
     });
@@ -835,6 +861,22 @@
     ctx._render();
     const exactChatId = opts.forceNew ? '' : String(opts.chatId || taskSnapshot?.workRouting?.conversationTurn?.conversationId ||
       (mapped && mapped.conversationId) || '');
+    const reuseCurrent = Boolean(opts.reuseCurrent || opts.source === 'task-add');
+    const sameProject = Boolean(!opts.navigation && !exactChatId && ctx._ref && ctx._snap && !_taskSnapshotIsStale() && taskProjectId &&
+      currentProjectId && taskProjectId === currentProjectId && (ctx._collabTasks.size || reuseCurrent));
+    const usesCurrent = !opts.forceNew && (!exactChatId || exactChatId === ctx._sessionId) &&
+      (reuseCurrent || sameProject || exactChatId === ctx._sessionId || ctx._collaborationTaskId === id);
+    if (usesCurrent && ctx._snap?.execution?.requirementPreview) {
+      // The explicit business entry has checked this task. Acquire the native
+      // handle before persisting its binding or starting an acceptance turn.
+      const ready = await ctx._ensure(ctx._sessionId, ctx._ref);
+      if (seq !== ctx._taskOpenSeq) return false;
+      if (!ready) {
+        if (current()) { ctx._taskOpenPending = false; ctx._render(); }
+        return false;
+      }
+      current = _viewGuard();
+    }
     if (!opts.forceNew && ctx._ref && ctx._collaborationTaskId === id && ctx._snap && !_taskSnapshotIsStale() &&
         (!exactChatId || exactChatId === ctx._sessionId)) {
       // Restored collaboration cards are UI metadata. Confirm the native binding
@@ -852,9 +894,6 @@
       if (opts.reworkSession) _prefillReworkInput(taskSnapshot, label);
       return true;
     }
-    const reuseCurrent = Boolean(opts.reuseCurrent || opts.source === 'task-add');
-    const sameProject = Boolean(!opts.navigation && !exactChatId && ctx._ref && ctx._snap && !_taskSnapshotIsStale() && taskProjectId &&
-      currentProjectId && taskProjectId === currentProjectId && (ctx._collabTasks.size || reuseCurrent));
     if (ctx._ref && ctx._snap && !_taskSnapshotIsStale() && !opts.forceNew && (reuseCurrent || sameProject)) {
       const bound = await _persistTaskBinding(id, label);
       if (seq !== ctx._taskOpenSeq || !current()) return false;

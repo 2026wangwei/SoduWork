@@ -75,6 +75,9 @@ async def upload_attachment(
     criterion_text = criterion_text if isinstance(criterion_text, str) else ""
     if purpose not in {"", "requirement_input"} or field not in {"description", "acceptance"}:
         raise HTTPException(400, "附件归属字段不正确")
+    from ..services.conversation_content import is_cloud_task
+    if is_cloud_task(task):
+        raise HTTPException(409, "请在云端会话的消息中附加文件；需求材料请上传到对应需求")
     if purpose != "requirement_input" and not await task_access.can_view(session, client, task):
         raise HTTPException(403, "只能上传需求输入材料")
     evidence = ({"kind": "requirement_input", "field": field,
@@ -101,9 +104,13 @@ async def download_attachment(
     if a is None:
         raise HTTPException(status_code=404, detail="附件不存在")
     evidence = a.evidence_meta or {}
-    if a.role == "handoff" and evidence.get("contentRef"):
+    from ..services import cloud_output_content
+    if cloud_output_content.stored(a) or (a.role == "handoff" and evidence.get("contentRef")):
         from ..services import conversation_content
-        content = conversation_content.stream(evidence["contentRef"], evidence["contentOwner"], evidence["contentRecord"])
+        if cloud_output_content.stored(a):
+            content = cloud_output_content.stream(a, session)
+        else:
+            content = conversation_content.stream(evidence["contentRef"], evidence["contentOwner"], evidence["contentRecord"])
         # Validate endpoint availability before sending successful response headers.
         first = await anext(content)
         async def endpoint_stream():
@@ -239,7 +246,8 @@ async def delete_attachment(
     await session.delete(a)
     await session.commit()
     try:
-        await asyncio.to_thread(storage.delete, storage_key, backend)
+        if storage_key:
+            await asyncio.to_thread(storage.delete, storage_key, backend)
     except Exception as exc:  # noqa: BLE001  Storage cleanup failure does not undo the committed deletion.
         log.warning("attachment object cleanup failed (%s): %s",
                     aid, type(exc).__name__)

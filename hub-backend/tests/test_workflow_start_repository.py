@@ -1,6 +1,8 @@
 """Catalog warnings must become pre-start blockers for repository-bound nodes."""
 import os
+import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("AUTH_SECRET", "isolated-workflow-repository-tests")
@@ -14,6 +16,18 @@ from app.services import workflow_runs, plugin_readiness, plugin_route_readiness
 
 
 class WorkflowStartRepositoryTests(unittest.IsolatedAsyncioTestCase):
+    def test_only_declared_text_deliverables_carry_a_chat_answer(self):
+        from app.services.workflow_contracts import evaluate
+        text = "Local conversation final answer"
+        status = {"finalText": text}
+        file = {"received": ["report.txt"], "deliverables": ["report.txt"]}
+        evidence = {"outputs": [{"key": "review", "kind": "evidence"}]}
+        for definition, materials in (({}, {}), ({"outputs": [{"kind": "file", "path": "report.txt"}]}, file),
+                                      (evidence, file)):
+            self.assertEqual(evaluate(definition, status, materials, declared_text_only=True)["text"], "")
+        self.assertEqual(evaluate(evidence, status, {}, declared_text_only=True)["text"], text)
+        self.assertEqual(evaluate({}, status, {})["text"], text)
+
     async def asyncSetUp(self):
         self.engine = create_async_engine("sqlite+aiosqlite:///:memory:")
         self.addAsyncCleanup(self.engine.dispose)
@@ -54,6 +68,58 @@ class WorkflowStartRepositoryTests(unittest.IsolatedAsyncioTestCase):
         await self.session.commit()
         run = await workflow_runs.start(self.session, self.task, self.binding, {}, notify=False)
         self.assertEqual(run.state, "running")
+
+    async def test_conversation_workflow_resumes_instruction_from_its_desktop(self):
+        from fastapi import HTTPException
+        from app.services import runner_hub
+        from app.services.runner_content_store import Store
+        scope = {"conversationId": "local-chat", "turnId": "turn"}
+        self.session.add(models.Client(id="mac", platform="darwin/arm64", auth_state="active", user_ref="owner"))
+        self.session.add(am.RunnerNode(id="endpoint", client_id="mac", owner_user_id="owner", auth_state="active"))
+        await self.session.flush()
+        self.task.owner_client_id = "mac"
+        self.task.work_routing = {"conversationTurn": {**scope, "executor": "workflow", "state": "running"}}
+        self.version.workflow = {"nodes": [{"key": "publish", "type": "publish"}]}
+        await self.session.commit()
+        instruction = "private-chat and /private/local/material " * 750
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(folder)
+            async def call(op, body, timeout):
+                return store.handle({"op": op, **body})
+            runner = SimpleNamespace(id="endpoint", client_id="mac", owner_user_id="owner", org_id="",
+                caps=["conversationContent1", "desktopCapabilities1"], alive=lambda: True, call=call)
+            with patch.object(runner_hub, "for_client", return_value=runner), patch.object(runner_hub, "get", return_value=runner):
+                run = await workflow_runs.start(self.session, self.task, self.binding, {}, actor_id="owner",
+                    instruction=instruction, conversation_turn=scope, notify=False)
+                run_id = run.id
+                self.session.expire_all()
+                run = await self.session.get(am.WorkflowRun, run_id)
+                task = await self.session.get(models.Task, "task")
+                self.assertEqual(run.context["conversationTurn"], scope)
+                self.assertNotIn("instruction", run.context)
+                self.assertNotIn("private-chat", str(run.context))
+                self.assertEqual(await workflow_runs.node_instruction(self.session, task, run), instruction.strip())
+                for field in (am.NodeRun.input, am.WorkflowOutbox.payload, am.WorkflowEvent.detail, models.TaskEvent.detail):
+                    self.assertNotIn("private-chat", str(list(await self.session.scalars(select(field)))))
+                with patch.object(runner_hub, "for_client", return_value=None):
+                    with self.assertRaises(HTTPException):
+                        await workflow_runs.node_instruction(self.session, task, run)
+
+    async def test_offline_desktop_never_falls_back_to_inline_workflow_instruction(self):
+        from fastapi import HTTPException
+        from app.services import runner_hub
+        scope = {"conversationId": "private-chat", "turnId": "turn"}
+        self.session.add(models.Client(id="mac", platform="darwin", auth_state="active", user_ref="owner"))
+        await self.session.flush()
+        self.task.owner_client_id = "mac"
+        self.task.work_routing = {"conversationTurn": {**scope, "executor": "workflow", "state": "running"}}
+        self.version.workflow = {"nodes": [{"key": "publish", "type": "publish"}]}
+        await self.session.commit()
+        with patch.object(runner_hub, "for_client", return_value=None), self.assertRaises(HTTPException):
+            await workflow_runs.start(self.session, self.task, self.binding, {}, actor_id="owner",
+                instruction="private content", conversation_turn=scope, notify=False)
+        self.assertEqual(list(await self.session.scalars(select(am.WorkflowRun))), [])
+        self.assertEqual(list(await self.session.scalars(select(am.WorkflowOutbox))), [])
 
     async def test_unique_ready_project_repository_is_still_inherited(self):
         self.session.add(models.Project(id="project", name="Fixture"))

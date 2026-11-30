@@ -5,13 +5,14 @@
 const access = require('./history-access');
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const snapshots = require('./metadata-snapshot.cjs');
+const partitions = require('./requirement-partitions.cjs');
 const { automaticAccountCache } = require('./history-cache-policy.cjs');
 const OWNER_DIRECTORIES = new Set(['session-memory-bindings', 'requirement-session-context',
   'conversation-runtime-segments', 'conversation-history-owners']);
 async function ownerStamp(app) {
   const hash = crypto.createHash('sha256'), entries = []; let inspected = 0;
   for (const name of [...OWNER_DIRECTORIES, 'acceptance-session-context', 'conversation-handoffs',
-    'conversation-tasks', 'conversation-work-cards']) {
+    'conversation-tasks', 'conversation-work-cards', 'requirement-chat-partitions']) {
     const folder = path.join(app.getPath('userData'), name);
     let files;
     try { files = fs.readdirSync(folder).sort(); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
@@ -23,7 +24,7 @@ async function ownerStamp(app) {
         hash.update(name + '/' + file + ':' + snapshot.revision + '\n');
         entries.push({ name, file, value: snapshot.summary });
       } else if (name === 'conversation-runtime-segments') {
-        const snapshot = require('./runtime-segments').snapshot(app, full);
+        const snapshot = require('./runtime-segments').snapshot(app, full, true);
         hash.update(name + '/' + file + ':' + snapshot.revision + '\n');
         const { version, id, owner, hub, segments, active } = snapshot.record;
         entries.push({ name, file, value: { version, id, owner, hub,
@@ -58,19 +59,33 @@ async function ownerEvidence(app, entries) {
 }
 function create({ app, store, identityOf }) {
   let selected, epoch = 0, cached, flight;
+  let deviceSelection, deviceEpoch = 0;
+  const sameDevice = (left, right) => left && left.connectionEpoch === right.connectionEpoch && left.readScope === right.readScope &&
+    left.identity?.hub === right.identity?.hub && left.identity?.clientId === right.identity?.clientId;
   function actor() {
     const captured = access.actor(app, identityOf());
+    if (!sameDevice(deviceSelection, captured)) { deviceSelection = captured; deviceEpoch++; }
     const key = JSON.stringify([captured.readScope, captured.epoch]);
     if (key !== selected) { selected = key; epoch++; cached = null; flight = null; }
-    return { ...captured, historyEpoch: epoch };
+    return { ...captured, historyEpoch: epoch, deviceEpoch };
   }
   function guard(captured) {
     const current = actor();
     if (current.historyEpoch !== captured.historyEpoch || current.readScope !== captured.readScope ||
         current.epoch !== captured.epoch) throw Error('账号或服务已切换，请重新读取会话');
+    return current;
+  }
+  // Protected reads continue to use guard(). A device-owned write may finish
+  // offline when the same enrolled connection retains its authenticated owner.
+  function captureActor(captured, ordinary) {
+    const current = actor();
+    if (current.deviceEpoch !== captured.deviceEpoch || !sameDevice(current, captured) ||
+        (current.historyEpoch !== captured.historyEpoch || current.epoch !== captured.epoch) &&
+        !(current.readScope && ordinary())) throw Error('账号或服务已切换，请重新读取会话');
+    return current;
   }
   function readable(row, captured) {
-    if (automaticAccountCache(row)) return false;
+    if (automaticAccountCache(row) || !partitions.filter(app, captured)(row)) return false;
     try { access.assertDeviceReadable(app, row.id, captured, row); return true; }
     catch (_) { return false; }
   }
@@ -89,10 +104,11 @@ function create({ app, store, identityOf }) {
       if (!source.items) source = await store.catalog(undefined, true);
       const checked = { ...captured, ownership: await ownerEvidence(app, entries) };
       const canRead = access.catalogChecker(app, checked, entries);
+      const visible = partitions.filter(app, captured, entries);
       const items = [], allowed = new Set(), origins = [];
       for (let index = 0; index < source.items.length; index++) {
         const item = source.items[index];
-        if (!item.ownership?.automaticAccountCache && canRead({ ...item.ownership, historyAliasIds: item.historyAliasIds })) {
+        if (!item.ownership?.automaticAccountCache && visible(item) && canRead({ ...item.ownership, historyAliasIds: item.historyAliasIds })) {
           const { ownership, ...publicItem } = item;
           publicItem.originIds = [];
           items.push(publicItem); allowed.add(item.id);
@@ -171,6 +187,6 @@ function create({ app, store, identityOf }) {
     const view = await catalog(captured), rows = await store.lifecycleRows();
     await assertCatalogCurrent(captured, view); return rows.filter(row => view.allowed.has(row.id));
   }
-  return { actor, guard, readable, page, list, directory, lifecycleRows };
+  return { actor, guard, captureActor, readable, page, list, directory, lifecycleRows };
 }
 module.exports = { create };

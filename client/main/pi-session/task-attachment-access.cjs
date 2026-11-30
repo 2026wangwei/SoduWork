@@ -12,9 +12,9 @@ const CACHE_DIR = 'task-attachment-cache';
 const grants = new WeakMap();
 const hash = text => crypto.createHash('sha256').update(text).digest('hex');
 
-function directory(app, owner, hub, sessionId, taskId) {
+function directory(app, owner, hub, sessionId, taskId, manifest) {
   return path.join(app.getPath('userData'), CACHE_DIR, hash(JSON.stringify([hub, owner])),
-    hash(String(sessionId)), String(taskId));
+    hash(String(sessionId)), ...(manifest ? ['versions.' + taskId, hash(JSON.stringify(manifest))] : [String(taskId)]));
 }
 
 function isPrivate(app, target) {
@@ -29,21 +29,24 @@ function isPrivate(app, target) {
   catch (_) { return false; }
 }
 
-function revoke(handle, taskId) {
-  grants.get(handle)?.delete(taskId);
+function revoke(handle, taskId, authorizedFiles) {
+  const tasks = grants.get(handle);
+  for (const [root, access] of tasks || []) {
+    if (access.taskId === taskId && !(authorizedFiles && access.files?.every(file => authorizedFiles.has(file)))) tasks.delete(root);
+  }
 }
 
-function publish(handle, ref, taskId, root, stamps, assertCurrent) {
+function publish(handle, ref, taskId, root, stamps, assertCurrent, files) {
   let tasks = grants.get(handle);
   if (!tasks) { tasks = new Map(); grants.set(handle, tasks); }
   const access = {
-    root, ref,
+    root, ref, taskId, files,
     async authorize() {
       await assertCurrent();
-      if (tasks.get(taskId) !== access) throw Error('成果登记已更新，请重新打开');
+      if (tasks.get(root) !== access) throw Error('成果登记已更新，请重新打开');
     },
     verify(file, opened) {
-      if (tasks.get(taskId) !== access || !stamps.has(file)) return false;
+      if (tasks.get(root) !== access || !stamps.has(file)) return false;
       try {
         assertNoLinks(root, file);
         const stat = fs.lstatSync(file, { bigint: true });
@@ -52,7 +55,7 @@ function publish(handle, ref, taskId, root, stamps, assertCurrent) {
       } catch (_) { return false; }
     },
   };
-  tasks.set(taskId, access);
+  tasks.set(root, access);
 }
 
 async function authorize(app, handle, ref, target) {

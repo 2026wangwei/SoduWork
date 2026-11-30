@@ -1,5 +1,31 @@
 'use strict';
 
+// A single foreground recovery may request one inexpensive next step. Keep its
+// wire policy outside the SDK session settings and the durable conversation.
+const recoveries = new WeakMap();
+const RECOVERY_TOKENS = 2048;
+
+async function withReasoningRecovery(session, prompt, run) {
+  const owner = session.sessionManager || session;
+  recoveries.set(owner, prompt);
+  try { return await run(); }
+  finally { recoveries.delete(owner); }
+}
+
+function recoveryOptions(session, model, options) {
+  const result = { ...options, maxTokens: Math.min(RECOVERY_TOKENS,
+    options?.maxTokens ?? Infinity, model.maxTokens ?? Infinity) };
+  if (!model.reasoning || !options?.reasoning) return result;
+  const levels = session.getAvailableThinkingLevels?.() || [];
+  const format = model.compat?.thinkingFormat;
+  const explicitOff = typeof model.thinkingLevelMap?.off === 'string' ||
+    ['zai', 'deepseek', 'qwen', 'qwen-chat-template', 'openrouter', 'together', 'string-thinking'].includes(format);
+  if (explicitOff && levels.includes('off')) result.reasoning = undefined;
+  else if (model.compat?.supportsReasoningEffort && levels.includes('low') &&
+      ['medium', 'high', 'xhigh', 'max'].includes(options.reasoning)) result.reasoning = 'low';
+  return result;
+}
+
 // Observe only requests from this foreground agent. The SDK supplies the LLM
 // context here after prepareRequest, transformContext and message conversion.
 function subscribe(session, listener) {
@@ -9,6 +35,23 @@ function subscribe(session, listener) {
   let toolResultId, request;
   function streamRequest(model, context, options) {
     const last = context.messages.at(-1);
+    const recovery = recoveries.get(session.sessionManager || session);
+    if (recovery) {
+      const index = context.messages.findLastIndex(message => message.role === 'user');
+      const content = context.messages[index]?.content;
+      if (content === recovery || Array.isArray(content) && content.some(block => block.type === 'text' && block.text === recovery)) {
+        if (index === context.messages.length - 1) options = recoveryOptions(session, model, options);
+        // Keep the failed attempt in the archive. Its empty answer also stays
+        // out of subsequent tool requests within this recovery, while earlier
+        // messages and every tool call and result keep their original order.
+        const previous = context.messages[index - 1];
+        if (previous?.role === 'assistant' && ['length', 'stop'].includes(previous.stopReason) &&
+            Array.isArray(previous.content) && previous.content.every(block => block.type === 'thinking' ||
+              block.type === 'text' && !block.text?.trim())) {
+          context = { ...context, messages: [...context.messages.slice(0, index - 1), ...context.messages.slice(index)] };
+        }
+      }
+    }
     request = null;
     if (!toolResultId || last?.role !== 'toolResult' || last.toolCallId !== toolResultId ||
         model.api !== 'openai-completions') return stream.call(this, model, context, options);
@@ -49,4 +92,8 @@ function subscribe(session, listener) {
   };
 }
 
-module.exports = { subscribe };
+function isReasoningRecovery(manager, prompt) {
+  return typeof prompt === 'string' && recoveries.get(manager) === prompt;
+}
+
+module.exports = { subscribe, withReasoningRecovery, isReasoningRecovery };

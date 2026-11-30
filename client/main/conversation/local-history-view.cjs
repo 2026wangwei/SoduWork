@@ -5,19 +5,21 @@ const { epoch } = require('./message-time');
 
 // Passive history never constructs a runtime or imports source credentials.
 // Retain only message indexes and page cursors between bounded window reads.
-async function create({ row, read, historyPreview = false, allowContinuation = false, previewReason = '', choice,
-  pendingUserTail, unconfirmedUserTail = false, retiredTools = false }) {
+async function create({ row, read, readWindow, historyPreview = false, allowContinuation = false, requirementPreview = false, previewReason = '', choice,
+  pendingUserTail, unconfirmedUserTail = false, retiredTools = false, historyOutputTaskIds = [] }) {
   const MAX_BYTES = 8 * 1024 * 1024, MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
   let closed = false, pending, indexed = false;
   const entries = [], streams = new Map();
   const adapterId = choice?.adapterId || row.adapterId || 'pi';
   let value = { messages: [], tools: [], status: 'idle', adapterId,
+    ...(historyOutputTaskIds.length ? { historyOutputTaskIds } : {}),
     displayName: (adapterId === row.adapterId && row.displayName) ||
       require('../agent-runtime/runtime-catalog').runtime(adapterId)?.displayName || adapterId,
     modelSelection: choice?.name ? { name: choice.name, model: { id: choice.name, label: choice.label,
       ...(choice.unavailable ? { unavailable: true } : {}) } } : {},
     accessControl: { mode: 'readonly', capabilities: [] },
     execution: { readOnly: true, localReplica: true, ...(historyPreview ? {
+      ...(requirementPreview ? { requirementPreview: true } : {}),
       ...(choice?.accessMode ? { continuationAccess: { adapterId, mode: choice.accessMode } } : {}),
       canContinueOnDevice: allowContinuation && row.historyContentState === 'available' } : {}) }, localReplica: true };
   if (value.execution.canContinueOnDevice && pendingUserTail) value.historyRecovery = {
@@ -39,7 +41,7 @@ async function create({ row, read, historyPreview = false, allowContinuation = f
   const keyFor = (page, item, cursor, index) => page.format === 'events'
     ? 'stream:' + String(item.streamId || item.id || cursor + ':' + index)
     : 'message:' + cursor + ':' + index;
-  function window(limit) {
+  function window(limit, total = () => entries.length, entryAt = index => entries[index], priorSubmission = '') {
     const messages = new Map(); let bytes = 2;
     function apply(entry, item) {
       const evicted = [];
@@ -47,7 +49,7 @@ async function create({ row, read, historyPreview = false, allowContinuation = f
       const message = project({ ...item, id: entry.id, done: true,
         text: item.delta === true ? (old?.text || '') + (item.text || '') : item.text || '' });
       const size = Buffer.byteLength(JSON.stringify(message));
-      if (size > MAX_MESSAGE_BYTES) throw Error('单条历史消息过大，请在原执行底座查看完整内容');
+      if (size > MAX_MESSAGE_BYTES * (requirementPreview ? 2 : 1)) throw Error('单条历史消息过大，请在原执行底座查看完整内容');
       // Account for the JSON array brackets and separators sent over IPC.
       bytes += size - (old ? Buffer.byteLength(JSON.stringify(old)) : 0) + (!old && messages.size ? 1 : 0);
       messages.set(entry.index, message);
@@ -58,18 +60,26 @@ async function create({ row, read, historyPreview = false, allowContinuation = f
       }
       return evicted;
     }
-    return { apply, has: index => messages.has(index), snapshot(end = entries.length) {
+    return { apply, has: index => messages.has(index), snapshot(end = total()) {
       const indices = [...messages.keys()].sort((a, b) => a - b);
       const visible = indices.map(index => messages.get(index));
       const tools = row.importedHistory || row.deviceHistory ? visible.flatMap((message, after) =>
         (Array.isArray(message.historyTools) ? message.historyTools : []).map(tool => ({ ...tool, after }))) : [];
-      const first = entries[indices[0]], leadingUserSentAt = first?.turnStartedAt;
-      return { ...value, messages: visible, tools, history: {
-        totalMessages: entries.length, messageLimit: limit, messageIndices: indices,
-        messageStart: indices[0] ?? end, messageEnd: end, truncated: indices.length < entries.length,
+      const first = entryAt(indices[0]), leadingUserSentAt = first?.turnStartedAt;
+      const leadingUser = first && !first.isUser && Number.isSafeInteger(first.userIndex) && entryAt(first.userIndex);
+      const leadingSubmission = first && !first.isUser && (leadingUser ? leadingUser.submissionId : priorSubmission);
+      const publicMessages = visible.map(message => {
+        if (!Object.hasOwn(message, 'historyTools')) return message;
+        const { historyTools, ...publicMessage } = message;
+        return publicMessage;
+      });
+      return { ...value, messages: publicMessages, tools, history: {
+        totalMessages: total(), messageLimit: limit, pageBytes: bytes, messageIndices: indices,
+        messageStart: indices[0] ?? end, messageEnd: end, truncated: indices.length < total(),
         ...(!first?.isUser && Number.isSafeInteger(first?.userIndex) ? { leadingUserMessageIndex: first.userIndex } : {}),
         ...(leadingUserSentAt ? { leadingUserSentAt } : {}),
-        ...(end < entries.length && entries[end].isUser ? { nextIsUser: true } : {}) } };
+        ...(leadingSubmission ? { leadingUserSubmissionId: leadingSubmission } : {}),
+        ...(end < total() && entryAt(end)?.isUser ? { nextIsUser: true } : {}) } };
     } };
   }
   async function index(limit) {
@@ -84,7 +94,7 @@ async function create({ row, read, historyPreview = false, allowContinuation = f
         if (fresh) {
           if (item.role === 'user') { turnStartedAt = epoch(item.sentAt); userIndex = entries.length; }
           entry = { index: entries.length, id: String(item.streamId || item.id || key), pages: new Set(),
-            isUser: item.role === 'user', turnStartedAt, userIndex };
+            isUser: item.role === 'user', turnStartedAt, userIndex, ...(item.role === 'user' && item.submissionId ? { submissionId: item.submissionId } : {}) };
           entries.push(entry); streams.set(key, entry);
         }
         entry.pages.add(after);
@@ -116,12 +126,39 @@ async function create({ row, read, historyPreview = false, allowContinuation = f
     }
     if (!closed) return output.snapshot(end);
   }
+  async function indexedWindow(limit, end, toolBefore) {
+    const page = await readWindow(limit, end, toolBefore);
+    if (closed) return;
+    const positions = new Map(), output = window(limit, () => page.total, i => positions.get(i), page.userSubmissionId);
+    let userIndex = page.userIndex, turnStartedAt = page.turnStartedAt;
+    for (const [offset, item] of page.items.entries()) {
+      const index = page.start + offset, isUser = item.role === 'user';
+      if (isUser) { userIndex = index; turnStartedAt = epoch(item.sentAt); }
+      const entry = { index, id: String(item.streamId || item.id || 'message:' + index), isUser, userIndex, turnStartedAt, ...(isUser && item.submissionId ? { submissionId: item.submissionId } : {}) };
+      positions.set(index, entry); output.apply(entry, item);
+    }
+    positions.set(page.end, { isUser: page.nextIsUser });
+    const result = output.snapshot(page.end);
+    if (page.pageRevision) result.history.pageRevision = page.pageRevision;
+    if (page.toolPageBefore) result.history.toolPageBefore = page.toolPageBefore;
+    if (page.turnMetrics) result.turnMetrics = page.turnMetrics;
+    return result;
+  }
   async function loadHistory(options = {}) {
-    const limit = Math.min(2000, Math.max(80, Number(options.messageLimit) || 100));
+    const minimum = requirementPreview && options.toolBefore ? 1 : 80;
+    const limit = Math.min(2000, Math.max(minimum, Number(options.messageLimit) || 100));
     const previous = pending;
     const job = (async () => {
       if (previous) await previous;
       if (closed) return;
+      if (readWindow) {
+        const explicit = Number.isSafeInteger(options.messageEnd) && options.messageEnd >= 0;
+        if (!explicit && value.history?.messageLimit === limit) return;
+        const result = await indexedWindow(limit, explicit ? options.messageEnd : undefined, options.toolBefore);
+        if (explicit) return result;
+        if (result) value = result;
+        return;
+      }
       if (!indexed) await index(limit);
       if (closed) return;
       if (Number.isSafeInteger(options.messageEnd) && options.messageEnd >= 0)

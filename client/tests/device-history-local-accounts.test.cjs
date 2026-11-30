@@ -55,6 +55,21 @@ test('real SQLite retains ordinary local bodies and archives across account swit
   assert.equal((await f.store.get('ordinary')).creator.account,'one','Sharing never rewrites original provenance');
   assert.deepEqual((await f.store.catalog()).items,before.items,'Switching and offline reads never erase local membership');
 });
+test('verified native history opens after logout and on another Hub; account operations keep their owner', async t => {
+  const f = await fixture(t); await f.native('device');
+  for (const identity of [null, { ...f.b, hub: 'https://other.example' }]) {
+    f.current = identity;
+    assert.deepEqual((await f.history.page()).chats.map(row => row.id), ['device']);
+    const view = await f.history.open('device', { historyPreview: true, allowContinuation: true });
+    assert.equal(view.snapshot().messages[0].text, 'Synthetic device');
+    if (!identity) assert.equal(view.snapshot().execution.canContinueOnDevice, false);
+    await assert.rejects(f.history.read('device', { accountOnly: true }));
+    await assert.rejects(f.history.exportPortable('device'));
+    f.current = f.a;
+    assert.throws(() => view.snapshot());
+    await view.close();
+  }
+});
 function appendTask(row) {
   fs.appendFileSync(row.path,'\n'+JSON.stringify({type:'custom',customType:'soduwork.task.binding',
     data:{taskId:'private-task',taskTitle:'Private task'}})+'\n'+
@@ -153,4 +168,115 @@ test('strict account reads reject native ownership drift independently of deskto
   assert.equal(calls,2,'Account reads cannot borrow the desktop-only pending backfill');
   row.workOwner=scope(f.a);
   assert.equal((await f.history.read(row.id)).items[0].text,'Synthetic ordinary');
+});
+
+test('older ordinary pages reuse verified SQLite content while strictly checking Pi ownership on every shared read', async t => {
+  for (const signIn of ['other-account', 'signed-out']) await t.test(signIn, async t => {
+    const f = await fixture(t), row = await f.native('paged', false);
+    const messages = Array.from({ length: 440 }, (_, i) => JSON.stringify({ type: 'message', id: String(i),
+      message: { role: i % 2 ? 'assistant' : 'user', content: 'long-history-' + i + ' ' + 'x'.repeat(1700) } }));
+    fs.appendFileSync(row.path, '\n' + messages.join('\n') + '\n');
+    await f.history.backfill(row.id);
+    f.current = signIn === 'signed-out' ? null : f.b;
+    const native = require('../main/conversation/device-history-native.cjs');
+    const hydrations = t.mock.method(f.store, 'deviceHistory');
+    const replays = t.mock.method(native, 'read');
+    const filename = await fs.promises.realpath(row.path), originalOpen = fs.promises.open;
+    let digestBytes = 0, largestBuffer = 0;
+    t.mock.method(fs.promises, 'open', async (...args) => {
+      const handle = await originalOpen(...args);
+      if (args[0] !== filename) return handle;
+      const read = handle.read.bind(handle);
+      handle.read = async (buffer, ...rest) => {
+        const result = await read(buffer, ...rest);
+        digestBytes += result.bytesRead; largestBuffer = Math.max(largestBuffer, buffer.length);
+        return result;
+      };
+      return handle;
+    });
+    f.session.historyEntry = require('../main/pi-session/session').historyEntry;
+    const strict = t.mock.method(f.session, 'historyEntry');
+    const view = await f.history.open(row.id, { historyPreview: true });
+    const initial = [hydrations.mock.callCount(), replays.mock.callCount()], startingBytes = digestBytes;
+    assert.ok(view.snapshot().messages.length <= 100);
+    for (const end of [320, 220, 120]) {
+      const before = strict.mock.callCount();
+      const page = await view.loadHistory({ messageLimit: 80, messageEnd: end });
+      assert.equal(page.history.messageEnd, end);
+      assert.ok(page.messages.at(-1).text.includes('long-history-' + (end - 3)));
+      assert.ok(strict.mock.calls.slice(before).some(call => call.arguments[2]?.strict === true));
+    }
+    const after = [hydrations.mock.callCount() - initial[0], replays.mock.callCount() - initial[1]];
+    assert.deepEqual(initial, [1, 1], 'one validated SQLite snapshot and one full native replay to open');
+    assert.deepEqual(after, [0, 0], 'three prior pages use the existing validated snapshot');
+    assert.equal(digestBytes - startingBytes, 3 * fs.statSync(row.path).size, 'shared reads hash each native file to verify fresh ownership');
+    assert.ok(largestBuffer <= 64 * 1024, 'ownership checking never hydrates the native archive into memory');
+    appendTask(row);
+    await assert.rejects(view.loadHistory({messageLimit: 80, messageEnd: 100}), /账号|归属|登录/);
+    await view.close();
+  });
+});
+
+
+test('a newer private SQLite body invalidates older-page reuse even when the directory and Pi metadata still look ordinary', async t => {
+  const f = await fixture(t), row = await f.native('changed-body');
+  f.current = f.b;
+  const view = await f.history.open(row.id, { historyPreview: true });
+  const saved = await f.store.deviceHistory(row.id), indexed = await f.store.get(row.id);
+  const { digest, savedAt, ...body } = saved;
+  const changed = await f.store.saveDeviceHistory(row.id, { ...body, historyProtection: 'account',
+    snapshot: { messages: [{ role: 'user', text: 'private newer body' }], tools: [] } },
+  { expectedRevision: indexed.replicaRevision, expectedHistoryDigest: digest });
+  assert.ok(changed.ok);
+  await assert.rejects(view.loadHistory({ messageLimit: 80, messageEnd: 1 }), /账号|归属/);
+  await view.close();
+});
+
+test('a late native ownership reply cannot return a cached page after the open account changes', async t => {
+  const f = await fixture(t), row = await f.native('late-native-scope');
+  f.current = f.b;
+  const view = await f.history.open(row.id, { historyPreview: true });
+  let entered, release;
+  const checking = new Promise(resolve => { entered = resolve; });
+  f.session.historyEntry = () => { entered(); return new Promise(resolve => { release = resolve; }); };
+  const page = view.loadHistory({ messageLimit: 80, messageEnd: 1 });
+  await checking;
+  f.current = f.a;
+  release({ ok: true, entry: row });
+  await assert.rejects(page, /切换/);
+  await view.close();
+});
+
+
+test('a stale native directory summary cannot certify same-length private edits during shared pagination', async t => {
+  const f = await fixture(t), row = await f.native('same-length', false);
+  const padding = JSON.stringify({ type: 'custom', customType: 'ordinary-padding', data: 'x'.repeat(512) });
+  fs.appendFileSync(row.path, '\n' + padding + '\n');
+  await f.history.backfill(row.id);
+  f.current = f.b;
+  const view = await f.history.open(row.id, { historyPreview: true });
+  const original = fs.readFileSync(row.path, 'utf8');
+  const privateBinding = JSON.stringify({ type: 'custom', customType: 'soduwork.task.binding',
+    data: { taskId: 'private-id', taskTitle: 'Private task' } }).padEnd(padding.length, ' ');
+  const changed = original.replace(padding, privateBinding);
+  assert.equal(changed.length, original.length);
+  fs.writeFileSync(row.path, changed);
+  // The fixture intentionally keeps returning the same original directory row.
+  // Authorization must still observe the changed native file bytes.
+  await assert.rejects(view.loadHistory({ messageLimit: 80, messageEnd: 1 }), /账号|归属/);
+  await view.close();
+});
+
+
+test('a new ordinary Pi turn refreshes a shared older page once when its verified bytes change', async t => {
+  const f = await fixture(t), row = await f.native('new-ordinary-turn');
+  f.current = f.b;
+  const view = await f.history.open(row.id, { historyPreview: true });
+  fs.appendFileSync(row.path, '\n' + JSON.stringify({ type: 'message', message: { role: 'user', content: 'third message' } }) + '\n');
+  const replays = t.mock.method(require('../main/conversation/device-history-native.cjs'), 'read');
+  const page = await view.loadHistory({ messageLimit: 80, messageEnd: 1 });
+  assert.equal(page.history.totalMessages, 3);
+  assert.equal(page.messages[0].text, 'Synthetic new-ordinary-turn');
+  assert.equal(replays.mock.callCount(), 1);
+  await view.close();
 });

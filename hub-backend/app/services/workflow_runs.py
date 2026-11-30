@@ -21,6 +21,33 @@ from .workflow_route_policy import (
 )
 
 
+async def _instruction_endpoint(session, task, user_id):
+    from fastapi import HTTPException
+    from ..api import desktop_capabilities
+    client = await session.get(models.Client, task.owner_client_id)
+    if client is None or not user_id or client.user_ref != user_id:
+        raise HTTPException(403, "工作流会话所属账号已变化，请从原电脑重新安排")
+    _, runner = await desktop_capabilities.resolve(session, client, client.id)
+    if "conversationContent1" not in runner.caps:
+        raise HTTPException(409, "请更新并连接原会话所在的电脑，再启动工作流")
+    return runner.id
+
+
+async def node_instruction(session, task, run):
+    """Resolve chat-only input when an AI node needs it, including after a Hub restart."""
+    context = run.context or {}
+    pointer = context.get("instructionRef")
+    if not pointer:
+        return str(context.get("instruction") or "")
+    from fastapi import HTTPException
+    from . import conversation_content
+    runner_id = await _instruction_endpoint(session, task, run.initiated_by)
+    if pointer.get("runnerId") != runner_id:
+        raise HTTPException(409, "工作流补充说明保存在原会话电脑，请重新连接后重试")
+    return await conversation_content.get_json(
+        pointer, run.initiated_by, "workflow-instruction:" + run.id, session=session)
+
+
 def _now():
     return datetime.now(timezone.utc)
 
@@ -695,8 +722,11 @@ async def _start_unlocked(session: AsyncSession, task: models.Task, binding: am.
     run_context = {"pluginKey": plugin.key, "pluginName": plugin.name,
                    "bindingConfig": binding.config or {},
                    "execution": execution_preferences(execution),
-                   "entrypoint": entrypoint,
-                   "instruction": instruction}
+                   "entrypoint": entrypoint}
+    if conversation_turn is None:
+        run_context["instruction"] = instruction
+    else:
+        run_context["conversationTurn"] = {key: conversation_turn[key] for key in ("conversationId", "turnId")}
     if delivery_readiness:
         run_context["deliveryReadiness"] = delivery_readiness
     run = am.WorkflowRun(
@@ -709,6 +739,12 @@ async def _start_unlocked(session: AsyncSession, task: models.Task, binding: am.
         from . import task_status
         await task_status.mark(session, task, "doing", engine=True, why="run.started")
     await session.flush()
+    if conversation_turn is not None and instruction:
+        from . import conversation_content
+        runner_id = await _instruction_endpoint(session, task, actor_id)
+        pointer = await conversation_content.put_json(
+            runner_id, actor_id, "workflow-instruction:" + run.id, instruction, session=session)
+        run.context = {**run_context, "instructionRef": pointer}
     code_target = await task_code_targets.freeze(session, task, repo)
     if code_target is not None:
         run.context = {**dict(run.context or {}),
@@ -754,9 +790,11 @@ async def start(session: AsyncSession, task: models.Task, binding: am.PluginBind
         if task.owner_client_id != expected_owner:
             raise ValueError("需求执行归属已变化，请刷新后重新安排")
         ensure_available(task, conversation_turn, "workflow")
+        from .dispatch_instructions import confirmed_turn
+        scope = confirmed_turn(task, conversation_turn, executor="workflow")
         return await _start_unlocked(
             session, task, binding, inputs, actor_id, execution, instruction,
-            repo_id, notify=notify, entrypoint=entrypoint, conversation_turn=conversation_turn)
+            repo_id, notify=notify, entrypoint=entrypoint, conversation_turn=scope or None)
     except Exception:
         await session.rollback()
         # Rollback expires ORM objects in the caller's session.

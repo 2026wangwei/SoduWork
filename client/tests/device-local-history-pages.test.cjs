@@ -176,7 +176,7 @@ test('desktop history IPC includes ordinary chats across accounts in local, merg
   }
 });
 
-test('main local history rejects anonymous reads and an account change during discovery', async t => {
+test('trusted signed-out desktop can browse native rows and stale discovery cannot repaint another account', async t => {
   const f = await fixture(t, 42), handlers = new Map();
   const auth = require('../main/device-auth');
   const previous = Object.fromEntries(['identity', 'session', 'profiles', 'localOwner'].map(key => [key, auth[key]]));
@@ -186,8 +186,8 @@ test('main local history rejects anonymous reads and an account change during di
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) } });
   const read = options => handlers.get('pi-session-history')(desktopEvent(), options);
   const anonymous = await read({ source: 'local' });
-  assert.equal(anonymous.ok, false);
-  assert.equal(anonymous.chats.length, 0);
+  assert.equal(anonymous.ok, true);
+  assert.equal(anonymous.chats.length, 42);
   assert.equal((await read()).ok, false, 'remote/default requests still require an authenticated actor');
   let release;
   const initial = identity();

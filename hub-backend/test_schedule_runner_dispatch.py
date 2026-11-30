@@ -7,6 +7,7 @@ import hashlib
 import importlib
 import json
 import os
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import unittest
@@ -93,9 +94,16 @@ class ScheduleRunnerDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.runner = runner_hub._Runner(None, {
             "runnerId": "cloud", "host": "Cloud fixture", "version": "999.0.0", "inventoryReady": True,
             "workRoot": "X:/isolated-cloud", "agents": [{"key": "codex", "auth": "authed"}],
-            "caps": ["handoff1"], "skills": [],
+            "caps": ["handoff1", "conversationContent1", "admit1"], "skills": [],
             "capabilities": {"schemaVersion": 3, "available": ["files", "terminal"]},
         })
+        from app.services.runner_content_store import Store
+        tmp = tempfile.TemporaryDirectory(prefix="schedule-runner-content-")
+        self.addCleanup(tmp.cleanup)
+        store = Store(tmp.name)
+        async def call(op, packet, **kwargs):
+            return store.handle({"op": op, **packet})
+        self.runner.call = call
         self.runner.owner_user_id = "owner"
         self.runner.org_id = "team"
         self.runner.ready = True
@@ -107,6 +115,11 @@ class ScheduleRunnerDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.session.add(am.RunnerNode(id="cloud", owner_user_id="owner", org_id="team"))
         self.schedule.assignee_id = "runner:cloud:codex"
         await self.session.commit()
+
+    async def options_on_runner(self, handoff):
+        from app.services import conversation_content
+        self.assertNotIn("instruction", handoff.options)
+        return await conversation_content.load_options(handoff.owner_user_id, "handoff:" + handoff.id, handoff.options)
 
     async def preflight(self, client=None):
         return await personal_schedules.preflight_my_schedule(
@@ -134,10 +147,11 @@ class ScheduleRunnerDispatchTests(unittest.IsolatedAsyncioTestCase):
         run = await self.session.get(models.AiScheduleRun, result['scheduleRunId'])
         handoff = await self.session.get(ConversationHandoff,
             conversation_handoffs.identity(self.client.id, run.receipt['conversationId']))
-        self.assertTrue(handoff.options['instruction'].startswith('【执行已有自动化的本轮工作】'))
-        self.assertIn(note, handoff.options['instruction'])
-        self.assertIn('不要再次创建本自动化', handoff.options['instruction'])
-        self.assertNotIn('【执行已有自动化的本轮工作】', handoff.options['userText'])
+        options = await self.options_on_runner(handoff)
+        self.assertTrue(options['instruction'].startswith('【执行已有自动化的本轮工作】'))
+        self.assertIn(note, options['instruction'])
+        self.assertIn('不要再次创建本自动化', options['instruction'])
+        self.assertNotIn('【执行已有自动化的本轮工作】', options['userText'])
         self.assertEqual(self.schedule.note, note)
         self.assertFalse(self.schedule.enabled)
 
@@ -211,8 +225,9 @@ class ScheduleRunnerDispatchTests(unittest.IsolatedAsyncioTestCase):
             # Execution includes the saved-run intent guard; the display text
             # retains the exact business instruction and stable trigger time.
             from app.services.schedule_instruction import for_run
-            self.assertEqual(handoff.options["instruction"], for_run(expected))
-            self.assertEqual(handoff.options["userText"], expected)
+            options = await self.options_on_runner(handoff)
+            self.assertEqual(options["instruction"], for_run(expected))
+            self.assertEqual(options["userText"], expected)
             original_hash = handoff.request_hash
             retried = await schedules.run_one(self.session, self.schedule, schedule_run_id=run.id)
         self.assertTrue(retried["ok"], retried)
@@ -264,7 +279,7 @@ class ScheduleRunnerDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run.receipt["conversationId"], request_id)
         self.assertEqual(run.receipt["executionMode"], schedules.CLOUD_PROTOCOL)
         self.assertEqual(handoff.request_hash, original_hash)
-        self.assertEqual(handoff.options["instruction"], old_text)
+        self.assertEqual((await self.options_on_runner(handoff))["instruction"], old_text)
         self.assertEqual(len((await self.session.scalars(select(models.Task))).all()), 1)
         self.assertEqual(len((await self.session.scalars(select(ConversationHandoff))).all()), 1)
         dispatch.assert_awaited_once()
@@ -319,25 +334,65 @@ class ScheduleRunnerDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [])
         self.assertIsNone(await self.session.scalar(select(models.AiScheduleRun)))
 
-    async def test_phone_schedule_pins_own_online_pc_through_the_same_handoff(self):
+    async def test_explicit_desktop_plan_runs_only_in_selected_native_inbox(self):
         await self.cloud_target()
-        pc = models.Client(id='own-pc', user_ref='owner', auth_state='active')
+        pc = models.Client(id='own-pc', user_ref='owner', auth_state='active', platform='win32',
+                           name='Windows PC', last_seen_at=datetime.now(timezone.utc))
         self.session.add(pc)
         node = await self.session.get(am.RunnerNode, 'cloud')
-        node.client_id = 'own-pc'
-        self.runner.client_id = 'own-pc'
+        node.client_id = pc.id
+        self.runner.client_id = pc.id
+        self.runner.caps.append('desktopCapabilities1')
         self.runner.tags = [runner_hub.CLIENT_TAG]
         await self.session.commit()
-        result = await self.preflight()
-        self.assertEqual(result['state'], 'ready', result)
-        async def dispatch(task_id, body, client, session):
-            return {'ok': True, 'ref': 'fixture-own-pc'}
-        with patch.object(task_dispatch, 'dispatch', dispatch):
-            result = await personal_schedules.run_my_schedule('schedule', body={}, client=self.client, session=self.session)
-        self.assertTrue(result['ok'], result)
-        handoff = await self.session.scalar(select(ConversationHandoff))
-        self.assertEqual(handoff.options['targetRunnerId'], 'cloud')
-        self.assertEqual(handoff.options['targetRunnerKind'], 'work-computer')
+        targets = await personal_schedules.schedule_desktop_targets(self.client, self.session)
+        target = targets['items'][0]
+        self.assertEqual(target['targetDesktopId'], pc.id)
+        plan = await personal_schedules.create_my_schedule({'title': 'Cross device',
+            'note': 'Only the selected desktop should receive this input', 'assigneeId': target['id'],
+            'targetDesktopId': pc.id}, self.client, self.session)
+        preflight = await personal_schedules.preflight_my_schedule({'id': plan['id']}, self.client, self.session)
+        self.assertEqual(preflight['state'], 'ready', preflight)
+        self.assertEqual(preflight['executionMode'], schedule_conversations.PROTOCOL)
+        result = await personal_schedules.run_my_schedule(plan['id'], {'instanceId': 'origin-ui'}, self.client, self.session)
+        self.assertTrue(result['onOtherDesktop'])
+        self.assertEqual(result['conversationInput'], {})
+        retry = await personal_schedules.run_my_schedule(plan['id'], {'instanceId': 'origin-ui'}, self.client, self.session)
+        self.assertEqual(retry['scheduleRunId'], result['scheduleRunId'])
+        self.assertTrue(retry['onOtherDesktop'])
+        self.assertEqual(retry['conversationInput'], {})
+        await self.session.refresh(pc)
+        await self.session.refresh(self.client)
+        run = await self.session.get(models.AiScheduleRun, result['scheduleRunId'])
+        self.assertEqual(run.receipt['targetClientId'], pc.id)
+        self.assertNotIn('selected desktop should receive', str(run.receipt))
+        self.assertNotIn('origin-ui', str(run.receipt))
+        self.assertIsNone(await self.session.scalar(select(ConversationHandoff)))
+        self.assertIsNone(await self.session.scalar(select(models.Task)))
+        self.assertFalse(await schedule_conversations.inbox(self.session, self.client))
+        with self.assertRaises(HTTPException):
+            await schedule_conversations.claim(self.session, self.client, run.id, 'origin-ui')
+        self.assertEqual((await schedule_conversations.inbox(self.session, pc))[0]['id'], run.id)
+        node.dispatch_mode = 'disabled'
+        await self.session.commit()
+        with self.assertRaises(HTTPException):
+            await schedule_conversations.claim(self.session, pc, run.id, 'target-worker')
+        node.dispatch_mode = 'accepting'
+        await self.session.commit()
+        claim = await schedule_conversations.claim(self.session, pc, run.id, 'target-worker', structured=True)
+        self.assertNotIn('text', claim['input'])
+        self.assertIn('selected desktop should receive', ''.join(claim['input']['instructionParts']))
+        self.assertTrue((await schedule_conversations.claim(self.session, pc, run.id, 'second'))['busy'])
+        await schedule_conversations.acknowledge(self.session, pc, run.id, {'instanceId': 'target-worker',
+            'conversationId': 'native-chat', 'state': 'succeeded'})
+        history = await personal_schedules.my_schedule_runs(plan['id'], 20, self.client, self.session)
+        self.assertTrue(history['items'][0]['onOtherDesktop'])
+        self.assertNotIn('conversationInput', history['items'][0]['receipt'])
+        self.assertEqual(history['items'][0]['receipt']['targetName'], 'Windows PC')
+        pc.user_ref = None
+        await self.session.commit()
+        with self.assertRaises(HTTPException):
+            await schedule_conversations.claim(self.session, pc, run.id, 'target-worker')
 
     async def test_due_phone_timer_keeps_offline_pc_target_even_with_available_cloud(self):
         await self.cloud_target()
@@ -518,7 +573,7 @@ class ScheduleRunnerDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run.state, "waiting")
         self.assertEqual(run.owner_user_id, "owner")
         self.assertFalse(run.task_id or run.workflow_run_id)
-        return run, run.receipt["conversationInput"]
+        return run, result["conversationInput"]
 
     async def test_desktop_native_account_queues_without_a_hub_local_cli(self):
         ctx = await ai_exec.load(self.session, force=True)

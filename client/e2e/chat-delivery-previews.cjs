@@ -227,6 +227,42 @@ if (typeof electron === 'string') {
     await js('render(priorPage,[earlierShot,qwenPreview],{...paged,history:{...paged.history,leadingUserMessageIndex:0}});void 0');
     assert.equal(await js('messages.querySelector("[data-output-image]").dataset.outputImage'), 'version:first');
     report.cases.push('An assistant-only page shows only the screenshot of its indexed user turn');
+    const archiveRuntime = require('../main/conversation/artifact-runtime');
+    const source = { artifactId: 'site', relative: 'index.html', name: 'index.html', at: 1, primary: true, changedInTurn: true };
+    const reopened = { historyArtifacts: { snapshotAsync: async () => ({ items: [source] }) } };
+    const archiveTurn = (turnId, versionId, userMessageIndex) => ({ turnId, userMessageIndex,
+      reader: { authorize() {}, snapshot: () => ({ items: [{ ...source, versionId, versionHash: 'a'.repeat(64) }] }) } });
+    archiveRuntime.bindTurnArchives(reopened, async () => [archiveTurn('pi-archive:backup', '1'.repeat(64)),
+      archiveTurn('delivered', '2'.repeat(64), 2)]);
+    const reopenedFiles = archiveRuntime.decorate('recovered-website', await archiveRuntime.viewSnapshotAsync(reopened), reopened);
+    const recoveredCards = await js(`(()=>{
+      const hash='a'.repeat(64), ref='recovered-website';
+      const warning='本轮成果归档失败。请在会话生成目录中查看原文件。';
+      const html='<article class="nmsg ai" data-chat-node="message:3" data-delivery-final="true" data-delivery-current="true" data-output-task=""><div class="ntext">index.html</div></article><div data-chat-node="runtime-status">'+warning+'</div>';
+      const backup={...site,artifactId:'version:backup',versionId:'backup',originalArtifactId:'site',
+        changedInTurn:false,turnId:'pi-archive:unassigned',versionHash:hash};
+      const snapshot={status:'idle',messages:[{role:'user',submissionId:'aborted'},{role:'assistant',done:false},
+        {role:'user',submissionId:'delivered'},{role:'assistant',done:true}],fileChanges:{turnId:'delivered',
+        files:[{path:'index.html',after:{path:'index.html',exists:true,hash}}]}};
+      function check(files,state){
+        const host=document.createElement('div');
+        host.innerHTML=ChatOutputLinks.decorate(html,files,ref,state);
+        return [host.querySelectorAll('.ndelivery').length,host.querySelector('article .ndelivery [data-open-app]')?.dataset.openApp,
+          host.querySelector('[data-chat-node="runtime-status"]')?.textContent===warning];
+      }
+      const result=[check([site,backup],snapshot)];
+      result.push(check([site,backup,{...site,artifactId:'second',name:'extra.pdf',relative:'extra.pdf'}],snapshot));
+      const page={...snapshot,history:{messageIndices:[20,21,22,23]},messages:snapshot.messages.map(m=>({...m,submissionId:undefined})),
+        fileChanges:{...snapshot.fileChanges,userMessageIndex:22}};
+      result.push(check([site,backup],page));
+      snapshot.fileChanges.files[0].after.hash='b'.repeat(64);
+      result.push(check([site,backup],snapshot));
+      result.push(check(${JSON.stringify(reopenedFiles)},{...snapshot,fileChanges:undefined,localReplica:true}));
+      return result;
+    })()`);
+    assert.deepEqual(recoveredCards, [[1,'version:backup',true],[2,'version:backup',true],[1,'version:backup',true],
+      [2,'site',true],[1,'version:'+'2'.repeat(64),true]]);
+    report.cases.push('A recovered website uses one frozen card, preserves real archive warnings, and keeps different revisions reachable');
     const patchedScope = await js(`(()=>{
       const host=document.createElement('div'), ref='scrolled-deliveries';
       const html=owner=>'<article class="nmsg ai" data-chat-node="message:1" data-delivery-final="true" data-message-owner="'+owner+'" data-output-task=""><div class="ntext">index.html</div></article>';

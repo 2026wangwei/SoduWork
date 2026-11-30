@@ -1,0 +1,65 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+const electron = require('electron');
+
+if (typeof electron === 'string') {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-requirement-navigation-'));
+  const env = {...process.env};
+  delete env.ELECTRON_RUN_AS_NODE;
+  delete env.NODE_OPTIONS;
+  try {
+    const result = require('node:child_process').spawnSync(electron, [__filename, profile], {env, stdio:'inherit', timeout:60000});
+    if (result.error) throw result.error;
+    process.exitCode = result.status ?? 1;
+  } finally {
+    fs.rmSync(profile, {recursive:true,force:true});
+  }
+} else {
+  const {app, BrowserWindow} = electron;
+  app.setPath('userData', process.argv[2]);
+  app.on('window-all-closed', () => {});
+  let win;
+  const js = code => win.webContents.executeJavaScript(code, true);
+  app.whenReady().then(async () => {
+    win = new BrowserWindow({show:false,width:980,height:700,webPreferences:{contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
+    const network = [];
+    win.webContents.session.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(request, done)=>{
+      network.push(request.url); done({cancel:true});
+    });
+    await win.loadFile(path.join(__dirname,'fixtures/workbench-annotations.html'));
+    await js(`SoduWorkAPI.taskStorageKey=()=>'owner';
+      const textHistory = text => [{role:'user',text,submissionId:'turn'},{role:'assistant',blocks:[{kind:'text',text:'完成'}],done:true}];
+      const ownerSnap = {status:'idle',localReplica:true,historyOutputTaskIds:['task'],
+        messages:textHistory('主人历史'),tools:[],execution:{readOnly:true,requirementPreview:true,canContinueOnDevice:true},
+        requirementDeliveryReceipts:{tasks:{},indexedTaskIds:[]}};
+      const regular = {status:'idle',localReplica:true,messages:textHistory('普通会话'),tools:[],
+        execution:{readOnly:true,canContinueOnDevice:true}};
+      window.soduWorkAPI={conversationSession:{
+        openApplication:async()=>({ok:true,handled:false}),
+        workCards:async id=>({ok:true,sessionId:id,cards:[],workOnly:false}),
+        open:async options=>options.chatId==='owner'
+          ?{ok:true,ref:'owner-reader',sessionId:'owner',localReplica:true,taskId:'task',taskTitle:'已有需求',snapshot:ownerSnap}
+          :{ok:true,ref:'ordinary-reader',sessionId:'ordinary',localReplica:true,snapshot:regular},
+        onEvent:()=>()=>{}, outputs:async()=>({artifacts:[]}), release:async()=>({ok:true}),
+        requirementDeliveryReceipts:()=>new Promise(resolve=>{window.finishReceipt=resolve;})}};
+      void 0`);
+    const ownerOpened = await js("NativeChat.enter('','owner',{passiveHistory:true})");
+    assert.ok(ownerOpened, await js('JSON.stringify([errors,notices,document.body.innerText])'));
+    assert.match(await js("document.querySelector('#nchatList').innerText"), /主人历史/);
+    assert.equal(await js('typeof window.finishReceipt'), 'function');
+    assert.equal(await js("NativeChat.enter('','ordinary',{passiveHistory:true})"),true);
+    await js(`finishReceipt({ok:true,rows:[{id:'late',role:'output',filename:'late-owner.html',size:3,
+      evidenceMeta:{conversationId:'owner',identifier:'turn'}}]});void 0`);
+    // The transcript uses content-visibility:auto. Check the mounted history,
+    // including rows Chromium may skip laying out inside this hidden window.
+    const afterSwitch = await js("new Promise(resolve=>requestAnimationFrame(()=>resolve(document.querySelector('#nchatList').textContent)))");
+    assert.match(afterSwitch,/普通会话/);
+    assert.doesNotMatch(afterSwitch,/主人历史|late-owner/);
+    assert.deepEqual(await js('errors'),[]);
+    await require('./fixtures/settled-requirement-history.cjs')(app,win);
+    assert.deepEqual(network,[]);
+    console.log('PASS: owner history opens while older receipts are pending; late results stay out of the next chat.');
+  }).then(()=>{win?.destroy();app.exit(0);},error=>{console.error(error);win?.destroy();app.exit(1);});
+}

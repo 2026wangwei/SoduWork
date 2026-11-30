@@ -84,12 +84,22 @@ function createWorker({ identityOf, request, journal, conversation, catalog, loc
     }
   }
   function save(key, record) { journal.write(key, record); return record; }
+  // A Runner or provider error can quote file contents, prompts or local paths.
+  // Only product-defined outcomes may leave the execution desktop.
+  const outcomes = {
+    waiting: '本轮执行已暂停，请在最近聊天中查看原会话并处理待确认事项；本次内容不会自动重发。',
+    stopped: '本轮执行已停止，可在最近聊天中查看原会话。',
+    failed: '本轮执行未完成，请在最近聊天中查看原会话了解详细原因。',
+    interrupted: '本轮执行中断，请在最近聊天中查看原会话；本次内容不会自动重发。',
+  };
+  const publicOutcomes = new Set([...Object.values(outcomes), '本次所需能力尚未安装或授权', 'TOKEN_QUOTA_EXCEEDED']);
   async function acknowledge(identity, id, record, workerId = instanceId) {
+    const reason = publicOutcomes.has(record.error) ? record.error : '自动化执行失败，请在执行电脑查看详情。';
     try {
       await request(identity, '/automation-conversations/' + encodeURIComponent(id) + '/state', {
         instanceId: workerId,
         conversationId: record.conversationId || '', state: record.state,
-        error: record.error || '',
+        error: record.state === 'failed' ? reason : '',
       });
     } catch (error) {
       if (isAuthError(error)) throw error;
@@ -102,8 +112,14 @@ function createWorker({ identityOf, request, journal, conversation, catalog, loc
     // Observing a durable chat is not evidence that its execution is alive.
     // Older Hubs can still grant a takeover; do not keep renewing that grant.
     if (record?.phase === 'adopted' && !jobs.has(key)) return;
-    if (jobs.has(key) && record?.workerId && record.workerId !== instanceId) return;
-    const claimed = await request(identity, '/automation-conversations/' + encodeURIComponent(row.id) + '/claim', { instanceId });
+    if (jobs.has(key)) {
+      if (record?.workerId !== instanceId || TERMINAL.has(record.state)) return;
+      // Keep the active lease with a receipt. Reclaiming the run would fetch its
+      // entire input again on each heartbeat.
+      await acknowledge(identity, row.id, { ...record, state: 'running' });
+      return;
+    }
+    const claimed = await request(identity, '/automation-conversations/' + encodeURIComponent(row.id) + '/claim', { instanceId, planInputVersion: 1 });
     record = journal.read(key);
     const sameConversation = !!record?.conversationId && record.conversationId === claimed.conversationId;
     if (claimed.terminal) {
@@ -136,11 +152,8 @@ function createWorker({ identityOf, request, journal, conversation, catalog, loc
           : '客户端执行被中断；为避免重复操作未自动重发，请检查客户端状态。' });
       await acknowledge(identity, row.id, record); return;
     }
-    if (jobs.has(key)) {
-      record = save(key, { ...record, state: 'running' });
-      await acknowledge(identity, row.id, record); return;
-    }
     const input = claimed.input || {};
+    if (Array.isArray(input.instructionParts)) input.text = input.instructionParts.join('');
     try {
       if (claimed.conversationId && (!record || record.conversationId !== claimed.conversationId)) {
         /*
@@ -268,11 +281,8 @@ function createWorker({ identityOf, request, journal, conversation, catalog, loc
         // A resolved completion ends this occurrence. In-chat approvals keep
         // the promise pending; a returned pause requires explicit recovery.
         const state = outcome === 'completed' ? 'succeeded' : 'failed';
-        return settle(state, outcome === 'waiting'
-          ? '本轮执行已暂停，请在最近聊天中查看原会话并处理待确认事项；本次内容不会自动重发。'
-          : outcome === 'stopped' ? '本轮执行已停止，可在最近聊天中查看原会话。'
-          : state === 'failed' ? '本轮执行未完成，请在最近聊天中查看原会话了解详细原因。' : '');
-      }, () => settle('failed', '本轮执行中断，请在最近聊天中查看原会话；本次内容不会自动重发。'))
+        return settle(state, state === 'failed' ? outcomes[outcome] || outcomes.failed : '');
+      }, () => settle('failed', outcomes.interrupted))
         .catch(() => onError('自动化回执未能写入，本次内容不会自动重发'));
       await runningReceipt;
     } catch (error) {

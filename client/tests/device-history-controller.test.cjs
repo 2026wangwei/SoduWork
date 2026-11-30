@@ -96,13 +96,13 @@ test('paired mobile directory and history reads never renew a Hub device session
   assert.equal(hubCalls, 0);
 });
 
-test('task follow-ups inherit the source task and cannot take task authority from the peer', async () => {
-  const f = fixture(); f.handle.activeTaskId = 'task-owned'; let received;
+test('ordinary peer messages cannot inherit or supply task authority', async () => {
+  const f = fixture(); f.handle.activeTaskId = 'task-owned'; f.handle.taskIds = ['task-owned', 'another']; let received;
   f.conversation.send = async (ref, text, files, options) => { received = options; await options.nativeRelayGuard(); return { ok: true, accepted: true }; };
   await assert.rejects(f.service.receive(f.mobile, 'conversation.send', { ...message, taskId: 'forged' }), /请求不正确/);
   const result = await f.service.receive(f.mobile, 'conversation.send', message);
-  assert.equal(result.phase, 'accepted'); assert.equal(received.taskId, 'task-owned');
-  assert.deepEqual(received.taskExecution, { reuseConversation: true, followUp: true });
+  assert.equal(result.phase, 'accepted'); assert.equal(received.taskId, undefined);
+  assert.equal(received.taskExecution, undefined);
   assert.deepEqual(received.skills, ['writing']);
 });
 
@@ -141,7 +141,8 @@ test('IPC requires the trusted window and binds migration start to its attached 
   assert.deepEqual(f.transferCalls[0].input, { sessionId: 'session-a', targetDeviceId: 'desktop-b', operationId: 'op-a', selectedPaths: ['chosen.txt'] });
   await handlers.get('device-migration-resume')({ trusted: true }, { operationId: 'op-a' });
   assert.equal(f.transferCalls[1].name, 'resume');
-  assert.equal(handlers.has('device-direct-history'), false);
+  assert.equal(handlers.has('device-direct-history'), true);
+  await assert.rejects(handlers.get('device-direct-history')({}, { action: 'read', id: 'one', peerId: 'desktop-b' }), /主窗口/);
   assert.equal(handlers.has('device-direct-send'), false);
 });
 
@@ -159,7 +160,7 @@ test('a release without device-owned history starts without registering a peer i
     BrowserWindow: { fromWebContents: () => window }, conversation: {},
   });
   assert.equal(installed.controller, null);
-  assert.equal(handlers.size, 12);
+  assert.equal(handlers.size, 13);
   const event = { sender: webContents, senderFrame: webContents.mainFrame };
   for (const handler of handlers.values()) {
     await assert.rejects(handler(event, {}), /请更新桌面客户端/);

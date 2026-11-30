@@ -210,10 +210,12 @@ async function open(opts) {
   const pendingEntry = resumedManager && [...resumedManager.getEntries()].reverse().find(entry =>
     entry.type === 'custom' && entry.customType === 'soduwork.access.pending');
   const accessRules = require('../access-control/policy');
-  const restoredAccess = resumedManager ? accessRules.restoreState(savedAccess?.data, pendingEntry?.data, effectiveCwd) : null;
+  const rebase = value => require('../conversation/workspace-binding.cjs').rebasePolicy(value, opts.workspaceBinding);
+  const restoredAccess = resumedManager ? accessRules.restoreState(rebase(savedAccess?.data), rebase(pendingEntry?.data), effectiveCwd) : null;
   let accessPolicy = savedAccess
     ? restoredAccess.accessPolicy
-    : accessRules.normalize(opts.accessPolicy, effectiveCwd);
+    : accessRules.normalize(opts.accessPolicy, effectiveCwd) || (opts.workspaceBinding?.unverifiedAliases.length
+      ? accessRules.create(opts.readOnly ? 'readonly' : 'standard', effectiveCwd) : null);
   if (accessPolicy) opts.readOnly = accessPolicy.mode === 'readonly';
   let access = null;
   let resources;
@@ -302,8 +304,13 @@ async function open(opts) {
       if (!closed) _emit({ kind: 'permission' });
     });
   };
-  access = require('../access-control/pi').install(piSession, accessPolicy, effectiveCwd, accessChanged, { readScope });
-  if (access && (!savedAccess || savedAccess.data?.mode !== access.policy.mode)) {
+  const checkWorkspace = opts.workspaceBinding
+    ? () => require('../conversation/workspace-binding.cjs').check(opts.workspaceBinding, effectiveCwd) : undefined;
+  const grantStore = require('../access-control/conversation-grants.cjs').create(app, identity,
+    opts.accessConversationId || opts.runtimeConversationId || opts.workConversationId ||
+      piSession.sessionId || piSession.sessionManager.getSessionId(), effectiveCwd);
+  access = require('../access-control/pi').install(piSession, accessPolicy, effectiveCwd, accessChanged, { readScope, grantStore, checkWorkspace });
+  if (access && (!savedAccess || savedAccess.data?.mode !== access.policy.mode || savedAccess.data?.workspaceRoot !== access.policy.workspaceRoot)) {
     piSession.sessionManager.appendCustomEntry('soduwork.access.policy', access.policy);
   }
   if (savedModel?.data?.name !== modelName) {
@@ -384,7 +391,7 @@ async function open(opts) {
     pending: restoredPending && restoredPending.revision > (accessPolicy?.revision || 0) ? restoredPending : null,
     current: () => ({ session: piSession, access, policy: accessPolicy }),
     changed: accessChanged,
-    readScope,
+    readScope, grantStore, checkWorkspace,
     commitPolicy(policy) {
       accessPolicy = policy; opts.accessPolicy = policy; opts.readOnly = policy.mode === 'readonly';
     },
@@ -637,7 +644,7 @@ async function open(opts) {
       try {
         require('../access-control/pi-tool-selection').restore(next.session, sdk,
           nextResources.settingsManager, effectiveCwd, previous.policy);
-        const nextAccess = require('../access-control/pi').install(next.session, previous.policy, effectiveCwd, accessChanged, { readScope });
+        const nextAccess = require('../access-control/pi').install(next.session, previous.policy, effectiveCwd, accessChanged, { readScope, grantStore, checkWorkspace });
         try {
           await initializeExtensions(next.session, nextResources);
           return { session: next.session, access: nextAccess };

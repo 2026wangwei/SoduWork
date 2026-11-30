@@ -187,8 +187,9 @@ test('修改工作区：选择对话框从当前目录或最近手选目录打�
 test('archived conversations ignore removed workspace overrides and retain remote recovery protection', () => {
   const ipc = read('main/pi-session/ipc.js');
   assert.doesNotMatch(ipc, /resumeWorkspace|resumeOverride|workspaceMoved/);
-  assert.match(ipc, /require\('\.\/resume-cwd'\)\(app, resume, _defaultCwd\)/);
-  assert.match(ipc, /if \(opts\.nativeRelay === true && resume\) \{\s*\n\s*require\('\.\/resume-cwd'\)\(app, resume, \(\) => \{/);
+  assert.match(ipc, /workspaces\.resolve\(app, opts\.chatId, resume\.cwd,/);
+  assert.match(ipc, /fallback: opts\.nativeRelay \? null/);
+  assert.match(ipc, /choose: desktopContinuation \?/);
   assert.match(ipc, /resumeCwd: resume && !startDeviceSegment \? cwd : '',/,
     'Only an existing native session receives its archived working directory as a resume override');
   const sessionOpen = read('main/pi-session/session-open.js');
@@ -197,20 +198,19 @@ test('archived conversations ignore removed workspace overrides and retain remot
     'previously migrated archives must retain their recorded directory');
 });
 
-test('resume-cwd keeps the archive directory despite stale overrides and preserves missing-path recovery', () => {
-  const resumeCwd = require('../main/pi-session/resume-cwd');
-  const os = require('node:os');
-  const base = require('node:fs').mkdtempSync(path.join(os.tmpdir(), 'soduwork-resume-cwd-'));
-  const picked = path.join(base, 'picked');
-  const archived = path.join(base, 'archived');
-  require('node:fs').mkdirSync(picked);
-  require('node:fs').mkdirSync(archived);
-  const fallback = () => 'FALLBACK';
-  assert.equal(resumeCwd({}, { cwd: archived }, fallback, picked), path.resolve(archived));
-  assert.equal(resumeCwd({}, { cwd: archived }, fallback, path.join(base, 'gone')), path.resolve(archived));
-  assert.equal(resumeCwd({}, { cwd: archived }, fallback, 'relative/dir'), path.resolve(archived));
-  assert.equal(resumeCwd({}, { cwd: path.join(base, 'gone-too') }, fallback, path.join(base, 'gone')), 'FALLBACK');
-  require('node:fs').rmSync(base, { recursive: true, force: true });
+test('retained workspace wins over stale renderer paths and a missing explicit workspace blocks execution', async t => {
+  const workspaces = require('../main/pi-session/resume-cwd');
+  const os = require('node:os'), fs = require('node:fs');
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'sw-retained-')));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const app = {getPath: () => root}, archived = path.join(root, 'archived'), picked = path.join(root, 'picked');
+  fs.mkdirSync(archived); fs.mkdirSync(picked);
+  const options = {fallback: assert.fail, cwd:picked, resumeCwd:picked};
+  const saved = await workspaces.resolve(app, 'chat', archived, options);
+  assert.equal(saved.cwd, archived);
+  assert.equal((await workspaces.resolve(app, 'chat', picked, options)).cwd, archived);
+  fs.rmSync(archived, {recursive:true});
+  await assert.rejects(workspaces.resolve(app, 'chat', picked, options), {code:'WORKSPACE_RELOCATION_REQUIRED'});
 });
 
 test('conversation composer omits the removed workspace-switch action and its private handler', () => {

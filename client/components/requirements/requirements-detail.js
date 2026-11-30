@@ -245,15 +245,26 @@
           ['intake', 'clarifying'].includes(R.stage(task))) {
         void save({triageStage: 'ready'}); return;
       }
+      if (event.target.closest('[data-rq-submission-receipt]') && task && !busy) {
+        busy = true;
+        const request = seq;
+        global.SoduWorkAPI.checkPendingTaskReview(task.id, task.requirementVersion).then(receipt => {
+          if (request !== seq) return;
+          if (receipt.found) render();
+          feedback(receipt.found ? '已确认上次提交回执。' : '尚未查到上次提交回执。');
+        }).catch(error => { if (request === seq) feedback(errorText(error)); })
+          .finally(() => { if (request === seq) busy = false; });
+        return;
+      }
       const submitReview = event.target.closest('[data-rq-submit-review]');
       if (submitReview && task && !busy && R.canSubmitReview(task) && global.SoduWorkAPI?.submitTaskReview) {
         busy = true; submitReview.disabled = true; feedback('');
         const request = seq, id = task.id;
         Promise.resolve().then(() => {
-          if (request === seq) return global.SoduWorkAPI.submitTaskReview(id, '');
+          if (request === seq) return global.SoduWorkAPI.submitTaskReview(id, '', task.requirementVersion, () => request === seq);
         })
           .then(async result => {
-            if (request !== seq) return;
+            if (request !== seq || result?.cancelled) return;
             if (result?.ok !== true) throw new Error(result?.reason || result?.error || result?.message || '操作没有完成，请重试');
             // The accepted receipt completes this drawer. List refreshes must
             // not reopen it or leave its submit action available for retries.
@@ -599,6 +610,8 @@
     const more =
       (task.canViewExecution !== false ? '<button type="button" data-rq-comments-open aria-haspopup="dialog">活动记录</button>' +
         '<button type="button" data-rq-extensions-open aria-haspopup="dialog">插件扩展</button>' : '') +
+      (global.SoduWorkAPI?.hasPendingTaskReview?.(task.id, task.requirementVersion) ?
+        '<button type="button" data-rq-submission-receipt>核对上次提交回执</button>' : '') +
       (R.canSubmitReview(task) ? '<button type="button" data-rq-submit-review>提交验收</button>' : '') +
       (R.canManageAutomation(task) ? '<button type="button" data-rq-automation>' + (task.automationScheduleId ? '查看自动化' :
         '设为自动化') + '</button>' : '') +

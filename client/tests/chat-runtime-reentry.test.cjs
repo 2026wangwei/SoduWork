@@ -19,7 +19,7 @@ function fixture(runtime = 'opencode') {
   } };
   const ctx = {
     global: {}, document: { getElementById: () => null }, setTimeout: () => 1, clearTimeout() {},
-    _ref: '', _sessionId: '', _draftKey: 'new', _busy: false, _viewEpoch: 1, _entryRequest: 0,
+    _ref: '', _sessionId: '', _draftKey: 'new', _busy: false, _viewEpoch: 1, _entryRequest: 0, _readingPosition: null,
     _openingTask: null, _openingEpoch: -1, _sessionOptions: {}, _snap: null,
     _wd: {}, _mode: 'full', _sessionCaps: [], _sessionInputs: [], _activeCollabTaskId: '', _workModel: () => 'selected-model',
     _collabEntries: () => [], _mount() {}, _render() {}, _paintOpening() {},
@@ -109,6 +109,46 @@ test('handled or denied application navigation preserves the current renderer se
     assert.deepEqual(opened.map(row => row.id), ['current-chat']); assert.deepEqual(reset, []);
     assert.deepEqual(notices, response.ok ? [] : [response.reason || response.message]);
   }
+});
+
+test('one sidebar click checks the application once, and a refused or redirected entry keeps the mounted selection', async () => {
+  const { ctx, api, applicationChecks } = fixture();
+  const selected = [];
+  ctx.global.soduWorkAPI = { conversationSession: api };
+  ctx.global.WorkspaceShell = { setActiveChat: id => selected.push(id) };
+  ctx.window = ctx.global;
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/workspace/workspace-navigation.js'), 'utf8'), ctx);
+  const navigation = ctx.global.WorkspaceNavigation;
+  const open = (_view, payload) => ctx.enter('', payload.chatId, { applicationRoute: payload.applicationRoute });
+  assert.equal(await navigation.open('create', { chatId: 'local' }, open), true);
+  assert.deepEqual(applicationChecks, ['local']);
+  assert.deepEqual(selected, ['local']);
+  const mounted = ctx._snap;
+  for (const result of [{ ok: true, handled: true }, { ok: false, reason: 'Unavailable' }]) {
+    api.openApplication = async () => result;
+    await navigation.open('create', { chatId: 'other' }, open);
+    assert.equal(ctx._snap, mounted);
+    assert.deepEqual(selected, ['local']);
+  }
+});
+
+test('slow business detail restoration does not delay the transcript or overwrite a later selection', async () => {
+  const { ctx } = fixture();
+  const notices = [], selections = [];
+  let failDetail;
+  ctx.global.WorkspaceShell = { setActiveChat: id => selections.push(id) };
+  ctx.global.petSay = text => notices.push(text);
+  ctx._workCards = { restore: async id => id === 'requirement' ? {workOnly:false} : null,
+    restoreActive: () => new Promise((_, reject) => { failDetail = reject; }) };
+  assert.equal(await ctx.enter('', 'requirement'), true);
+  assert.equal(ctx._ref, 'ref-requirement');
+  assert.equal(typeof failDetail, 'function');
+  assert.equal(await ctx.enter('', 'next'), true);
+  failDetail(Error('Old detail'));
+  await new Promise(setImmediate);
+  assert.deepEqual(selections, ['requirement', 'next']);
+  assert.deepEqual(notices, []);
+  assert.equal(ctx._ref, 'ref-next');
 });
 
 test('the latest ordinary navigation wins when application checks finish in either order', async () => {

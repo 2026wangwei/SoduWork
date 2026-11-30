@@ -85,18 +85,34 @@ function collect(cwd, options = {}) {
   return images.sort((left, right) => right.at - left.at || left.relative.localeCompare(right.relative)).slice(0, MAX_IMAGES);
 }
 
-function toolPaths(cwd, tools = []) {
+function recordedBrowserShots(tool) {
+  if (tool?.state !== 'done' || tool.isError || !/^(shell|bash|command|exec_command)$/i.test(tool.name) ||
+      typeof tool.result !== 'string' || !tool.result.includes('已截图')) return [];
+  const output = /^Output:[ \t]*([\s\S]*?)^Error:[ \t]*\(none\)\r?$/m.exec(tool.result)?.[1];
+  if (!output || !/^Command:[^\n]*\bbrowser\.mjs["']?\s+(?:shot|do)\b/m.test(tool.result) ||
+      !/^Exit Code: 0\r?$/m.test(tool.result)) return [];
+  return Array.from(output.matchAll(/^已截图[：:][ \t]*([^\r\n]+?\.png)[ \t]*\r?$/gim), match => match[1]);
+}
+
+function toolPaths(cwd, tools = [], sources) {
   const paths = new Set();
+  let toolId;
   const add = (base, value) => {
     if (typeof value !== 'string' || !/\.(?:png|jpe?g|webp)$/i.test(value)) return;
     const target = path.resolve(base, value), rel = path.relative(path.resolve(cwd), target);
-    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) paths.add(process.platform === 'win32' ? target.toLowerCase() : target);
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      const key = process.platform === 'win32' ? target.toLowerCase() : target;
+      paths.add(key);
+      if (toolId) sources?.set(key, toolId);
+    }
   };
   for (const tool of tools) {
     if (tool?.state !== 'done' || tool.isError) continue;
+    toolId = tool.id;
     const args = tool.args || {};
     const workingDir = args.workdir || args.cwd;
     const base = typeof workingDir === 'string' ? path.resolve(cwd, workingDir) : cwd;
+    for (const name of recordedBrowserShots(tool)) add(base, name);
     if (/screenshot|screen_capture/i.test(tool.name || ''))
       [args.path, args.filename, args.filePath, args.file_path].forEach(value => add(base, value));
     // Recognize literal browser capture destinations, never arbitrary image mentions.
@@ -111,14 +127,14 @@ function toolPaths(cwd, tools = []) {
   return paths;
 }
 
-function capturePaths(cwd, snapshot, previews) {
+function capturePaths(cwd, snapshot, previews, sources) {
   // Tool positions are relative to the snapshot's visible messages. A later
   // turn can legitimately replace a browser capture with a requested image.
   const start = (snapshot.messages || []).findLastIndex(message => message?.role === 'user');
   const tools = (snapshot.tools || []).filter(tool => (tool?.after ?? 0) >= start);
-  const paths = toolPaths(cwd, tools);
+  const paths = toolPaths(cwd, tools, sources);
   for (const target of previews) paths.add(process.platform === 'win32' ? target.toLowerCase() : target);
   return paths;
 }
 
-module.exports = { collect, toolPaths, capturePaths, isReserved };
+module.exports = { collect, toolPaths, capturePaths, isReserved, raster, recordedBrowserShots };

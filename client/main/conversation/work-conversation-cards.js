@@ -322,7 +322,8 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
     return ownedRow(id, captured, await nativeRow(id, captured));
   }
   function owner(record, captured) {
-    if (record && !scopeMatches(record.owner, captured.identity, accountCandidates(app))) throw Error('工作表单属于另一个账号，请切回原账号');
+    if (record && record.owner !== captured.owner && !scopeMatches(record.owner, captured.identity, captured.candidates || accountCandidates(app)))
+      throw Error('工作表单属于另一个账号，请切回原账号');
   }
   const attempt = async action => {
     try { return await action(); }
@@ -356,10 +357,16 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
     } finally { await fsp.unlink(temp).catch(() => {}); }
     await guard(captured);
   }
-  function publicPresence(row, selection) {
+  function publicPresence(row, selection, workOnly = draftOnly(row.id, row)) {
     const { workOwner, ...rest } = titles.decorate(app, row);
-    const workOnly = draftOnly(row.id, row);
     return { ...rest, workOnly, draftAdapterId: workOnly ? selection?.adapterId || '' : '' };
+  }
+  function restoredCards(id, row, record, captured) {
+    const workOnly = draftOnly(id, row);
+    return { ok: true, sessionId: id, cards: (record?.cards || []).map(card => restoredRequirementCard(card, captured)),
+      presence: publicPresence(row, record?.draftSelection, workOnly), workOnly,
+      draftSelection: workOnly ? record?.draftSelection || null : null,
+      draftSelectionRevision: workOnly ? record?.draftSelectionRevision || 0 : 0 };
   }
   async function reserve(raw = {}) {
     return attempt(async () => {
@@ -371,6 +378,7 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
         // tests. Production always delegates SDK work to the runtime process.
         if (load) { sdk = await load(app); await guard(captured); }
         const cwd = newCwd(raw);
+        const workspaces = require('./workspace-binding.cjs'), workspace = workspaces.capture(cwd);
         if (sdk) {
           const manager = sdk.SessionManager.create(cwd,
             sdk.getDefaultSessionDir(cwd, path.join(app.getPath('userData'), 'pi-agent')));
@@ -406,6 +414,7 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
         await guard(captured);
         const presence = publicPresence({ id, title, cwd, adapterId: 'pi', at: Date.now(), count: 0,
           usedHarnesses: [], state: 'idle', workOnly: true }, selected.draftSelection);
+        workspaces.write(app, id, workspace, null);
         notify({ kind: 'work-conversation-created', sessionId: id, ref: '', presence });
         return { ok: true, sessionId: id, title, presence, workOnly: true,
           draftSelection: selected.draftSelection, draftSelectionRevision: selected.draftSelectionRevision,
@@ -424,19 +433,56 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
       }
     });
   }
-  async function read(rawId) {
+  async function read(rawId, deviceActor) {
     return attempt(async () => {
       let id = sessionId(rawId);
-      const captured = await auth();
       // Cached local transcripts have no native work-card archive. Their scoped
       // index authorizes passive preparation only, never card writes or execution.
       const lookupIndex = key => sharedHistory?.store ? sharedHistory.store.get(key) : session.indexedHistoryRow?.(key);
       const emptyCards = sessionId => ({ ok: true, sessionId, cards: [], workOnly: false, draftSelection: null, draftSelectionRevision: 0 });
-      const cached = await lookupIndex(id);
-      await guard(captured);
+      const access = require('./history-access');
+      if (id.startsWith('rq-view-')) throw Error('请切回原账号打开需求会话');
       const { isLocalIdentity } = require('./shared-history.cjs');
+      const partitions = require('./requirement-partitions.cjs');
+      if (deviceActor) partitions.assertVisible(app, id, deviceActor);
+      // Capture authorization before yielding on the index. For a trusted
+      // desktop read the currently signed-in local profile is sufficient.
+      let captured = deviceActor ? null : await auth();
+      const cached = await lookupIndex(id);
+      if (deviceActor) access.assertLocalCurrent(app, deviceActor);
+      else await guard(captured);
       const indexed = isLocalIdentity(cached, id) ? cached : null;
       if (indexed?.deleted) throw Error('这条会话已经不存在，工作表单未保存');
+      if (deviceActor && !deviceActor.readScope) {
+        if (!indexed || !access.usesDeviceChatContext(app, { chatId: indexed.id }, indexed))
+          throw Error('请先登录后查看工作表单');
+        access.assertDeviceReadable(app, indexed.id, deviceActor, indexed);
+        return emptyCards(indexed.id);
+      }
+      if (deviceActor?.authenticated && deviceActor.identity?.session && indexed?.localReplica &&
+          scopeMatches(indexed.workOwner, deviceActor.identity, deviceActor.candidates)) {
+        const started = require('./requirement-history-preview.cjs').eligible(indexed) &&
+          (!indexed.workOnly || indexed.nativeSessionStarted);
+        const draft = !started && indexed.workOnly && !indexed.nativeSessionStarted && !(indexed.count > 0) &&
+          require('./requirement-history-preview.cjs').localRow(indexed) && protection(app, indexed.id)?.hasRequirement;
+        if (started || draft) {
+          // The SQLite index and owner-stamped form can restore the editor and
+          // timeline locally. A stale workOnly flag must not hide an executed chat.
+          const live = session.findBySessionId?.(indexed.id)?.historyRow?.();
+          const evidence = live ? require('./history-evidence.cjs').mergeNativeEvidence(indexed, live) : indexed;
+          const record = await diskRecord(app, indexed.id);
+          access.assertCurrent(app, deviceActor);
+          access.assertReadable(app, indexed.id, deviceActor, evidence);
+          owner(record, deviceActor);
+          return restoredCards(indexed.id, { ...indexed, workOnly: Boolean(draft) }, record, deviceActor);
+        }
+      }
+      if (!captured) {
+        captured = await auth();
+        const renewed = access.actor(app, captured.identity);
+        if (deviceActor.connectionEpoch !== renewed.connectionEpoch ||
+            deviceActor.readScope !== renewed.readScope) throw Error('账号或服务已切换，请重新打开会话');
+      }
       if (indexed?.cached === true) {
         if (require('./history-cache-policy.cjs').automaticAccountCache(cached))
           throw Error('这条会话已经不存在，工作表单未保存');
@@ -499,12 +545,8 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
       const record = await diskRecord(app, id);
       owner(record, captured); await guard(captured);
       const latest = row.workOnly ? await resolve(id, captured) : row;
-      const cards = (record?.cards || []).map(card => restoredRequirementCard(card, captured));
       await guard(captured);
-      const workOnly = draftOnly(id, latest);
-      return { ok: true, sessionId: id, cards, presence: publicPresence({ ...latest, workOnly }, record?.draftSelection), workOnly,
-        draftSelection: workOnly ? record?.draftSelection || null : null,
-        draftSelectionRevision: workOnly ? record?.draftSelectionRevision || 0 : 0 };
+      return restoredCards(id, latest, record, captured);
     });
   }
   async function save(rawId, value) {
@@ -595,8 +637,12 @@ function install({ ipcMain, BrowserWindow, ...options }) {
   for (const [channel, method] of [['pi-session-reserve-work', 'reserve'], ['pi-session-work-cards', 'read'],
     ['pi-session-save-work-card', 'save'], ['pi-session-save-work-draft-selection', 'saveDraftSelection'],
     ['pi-session-find-task-creation', 'findTaskCreation']]) {
-    ipcMain.handle(channel, (event, ...args) => require('../access-control/preferences').isTrusted(event)
-      ? controller[method](...args) : { ok: false, reason: '请在 SoduWork 工作区中操作工作表单' });
+    ipcMain.handle(channel, (event, ...args) => {
+      if (!require('../access-control/preferences').isTrusted(event))
+        return { ok: false, reason: '请在 SoduWork 工作区中操作工作表单' };
+      if (method === 'read') return controller.read(args[0], require('./history-access').actor(options.app));
+      return controller[method](...args);
+    });
   }
   return controller;
 }

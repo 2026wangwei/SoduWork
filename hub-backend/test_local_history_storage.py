@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app.services import local_base, local_ctx, local_process, local_stream, runner_comments
+from app.services import ai_local, local_base, local_ctx, local_process, local_stream, runner_comments
 
 
 class HistoryStorageTests(unittest.TestCase):
@@ -33,6 +33,23 @@ class HistoryStorageTests(unittest.TestCase):
         self.path.rmdir()
         self.assertTrue(local_stream.record_user_sync(self.ref, "first")["ok"])
         self.assertEqual([item["seq"] for item in local_base._read_events(self.ref)], [1])
+
+    def test_followup_submission_correlates_outputs_only_in_local_desktop_history(self):
+        with patch.object(local_stream, "comment_sync", return_value={"ok": True}):
+            for local_parent, destination, submission in [
+                (True, "local", "turn-2"), (False, "local", "foreign"),
+                (True, "hub", "remote"), (True, "local", "x" * 65), (True, "local", None),
+            ]:
+                response = asyncio.run(runner_comments.comment(None, {
+                    "ref": self.ref, "_admitted": True, "recordUser": True, "text": "follow up",
+                    "_localParent": local_parent, "_eventDestination": destination,
+                    "conversationSubmissionId": submission,
+                }, None))
+                self.assertTrue(response["ok"])
+        self.run["lines"].clear()
+        replay = ai_local.session_sync({"historyRead": True}, self.ref)
+        self.assertTrue(replay["ok"])
+        self.assertEqual([row.get("submissionId") for row in replay["items"]], ["turn-2", None, None, None, None])
 
     def test_native_output_failure_preserves_spool_cursor_and_blocks_replay(self):
         self.path.mkdir()

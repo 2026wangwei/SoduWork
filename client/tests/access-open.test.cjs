@@ -21,6 +21,7 @@ function fixture(options = {}) {
     getURL: () => require('node:url').pathToFileURL(path.join(__dirname, '../desk.html')).href };
   const event = { sender, senderFrame: sender.mainFrame };
   const context = vm.createContext({
+    URL, guestHistory: new WeakMap(), prepareRequirementPartition: async () => {},
     _accountSync: options.accountSync,
     _sharedHistory: options.sharedHistory ? { ...options.sharedHistory, deliveryWorkspaceReady: options.deliveryWorkspaceReady || (async () => {}) } : null,
     _cloudHandoff: options.cloudHandoff || { observe() {} },
@@ -86,7 +87,7 @@ function fixture(options = {}) {
       if (name === '../conversation/execution-outcome.cjs') return require('../main/conversation/execution-outcome.cjs');
       if (name === '../conversation/device-local-continuation.cjs') return require('../main/conversation/device-local-continuation.cjs');
       if (name === '../agent-runtime/switchable-conversation') return require('../main/agent-runtime/switchable-conversation');
-      if (!['../native-locale.cjs', '../agent-runtime/runtime-catalog', '../access-control/policy', '../access-control/preferences', '../access-control/automation-access', '../platform-connections/runtime.cjs', '../conversation/history-access', '../conversation/requirement-context', '../conversation/acceptance-session', '../conversation/work-conversation-opening', '../conversation/delivery-workspace.cjs', '../conversation-connectors.cjs', './resume-cwd', './task-access'].includes(name)) throw Error('Unexpected dependency ' + name);
+      if (!['../native-locale.cjs', '../agent-runtime/runtime-catalog', '../access-control/policy', '../access-control/preferences', '../access-control/automation-access', '../platform-connections/runtime.cjs', '../conversation/history-access', '../conversation/requirement-partitions.cjs', '../conversation/requirement-history-preview.cjs', '../conversation/native-history-opening.cjs', '../conversation/requirement-context', '../conversation/acceptance-session', '../conversation/work-conversation-opening', '../conversation/delivery-workspace.cjs', '../conversation-connectors.cjs', './resume-cwd', './task-access'].includes(name)) throw Error('Unexpected dependency ' + name);
       return require(path.join(__dirname, '../main/pi-session', name));
     },
   });
@@ -173,6 +174,33 @@ test('history navigation reads the authorized transcript before credentials and 
   assert.equal(original.calls[0].resumeCwd, root);
   assert.equal(original.calls[0].resumePath, archive);
   assert.equal(original.calls[0].resumeAt, row.at);
+});
+
+test('a foreign requirement and retired viewer stay inaccessible through the desktop even with a saved link', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'requirement-view-open-'));
+  const app = { getPath: () => root }, a = automationIdentity(), b = automationIdentity('second');
+  const session = { findBySessionId: () => null };
+  const history = require('../main/conversation/shared-history.cjs').create({ app, session, identityOf: () => b });
+  t.after(async () => { await history.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.mock.method(global, 'fetch', () => { throw Error('Unexpected Hub request'); });
+  t.mock.method(require('../main/conversation/requirement-context'), 'cachedIdentity', () => b);
+  const [row] = await history.register([{ id: 'legacy-requirement', taskId: 'bound-task', adapterId: 'qwen',
+    title: 'Star exploration', count: 1, workOwner: require('../main/platform-connections/runtime.cjs').scope(a),
+    creator: { account: 'owner', hub: a.hub }, historyProtection: 'account' }]);
+  await history.store.saveDeviceHistory(row.id, { coverage: { complete: true, sources: [] }, snapshot: {
+    tools: [], messages: [{ role: 'assistant', text: 'Local archived answer' }] } }, { expectedRevision: row.replicaRevision });
+  const page = await history.page({});
+  assert.deepEqual(page.chats, []);
+  assert.deepEqual(page.localCatalog.items, []);
+  const f = fixture({ app, identity:b, session, sharedHistory:history });
+  const retired = 'rq-view-' + require('node:crypto').createHash('sha256').update(row.id).digest('hex');
+  for (const id of [retired, row.id]) {
+    assert.equal((await f.open({chatId:id, historyIntent:'view'})).ok, false);
+    assert.equal((await f.open({chatId:id, historyIntent:'continue'})).ok, false);
+  }
+  assert.equal(global.fetch.mock.callCount(), 0);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.ownerActions.length, 0);
 });
 
 test('sidebar previews restore the owner’s model from the selected Pi branch across A → B → A', async t => {
@@ -1019,7 +1047,7 @@ test('manual worker choices compile real standard, readonly and confirmed full p
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const app = { getPath: () => root }, identity = automationIdentity(), f = fixture({ app, identityOf: async () => identity });
   for (const mode of ['standard', 'readonly', 'full']) {
-    fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 1, mode, revision: 1, fullConsentVersion: 1 }));
+    fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 2, mode, revision: 1, fullConsentVersion: 1 }));
     const options = { adapterId: 'pi' };
     const choice = f.captureAutomationAccess(options, identity, 'run-' + mode, 'manual');
     const opened = await f.openAutomation(options, identity, choice, 'run-' + mode);
@@ -1035,7 +1063,7 @@ test('unconfirmed full, timer, legacy and renderer-supplied automation choices d
   const app = { getPath: () => root }, identity = automationIdentity(), f = fixture({ app, identityOf: async () => identity });
   fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 1, mode: 'full', revision: 1 }));
   assert.equal(f.captureAutomationAccess({}, identity, 'unconfirmed', 'manual').mode, 'standard');
-  fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 1, mode: 'full', revision: 2, fullConsentVersion: 1 }));
+  fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 2, mode: 'full', revision: 2, fullConsentVersion: 1 }));
   for (const trigger of ['timer', 'retry', undefined, '']) assert.equal(f.captureAutomationAccess({}, identity, 'scheduled', trigger), null);
   assert.equal((await f.open({}, null)).ok, true);
   assert.equal(f.calls.at(-1).accessPolicy, null);
@@ -1048,7 +1076,7 @@ test('a frozen manual choice survives later default changes and rejects wrong ru
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const app = { getPath: () => root }, identity = automationIdentity(); let current = identity;
   const f = fixture({ app, identityOf: async () => current });
-  fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 1, mode: 'full', revision: 1, fullConsentVersion: 1 }));
+  fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 2, mode: 'full', revision: 1, fullConsentVersion: 1 }));
   const choice = f.captureAutomationAccess({ adapterId: 'pi' }, identity, 'manual', 'manual');
   fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 1, mode: 'readonly', revision: 2 }));
   assert.equal((await f.openAutomation({ adapterId: 'pi' }, identity, JSON.parse(JSON.stringify(choice)), 'manual')).ok, true);
@@ -1065,7 +1093,7 @@ test('account changes during preparation reject the manual choice before creatin
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-automation-switch-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const app = { getPath: () => root }, identity = automationIdentity(); let current = identity;
-  fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 1, mode: 'full', revision: 1, fullConsentVersion: 1 }));
+  fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 2, mode: 'full', revision: 1, fullConsentVersion: 1 }));
   const f = fixture({ app, identityOf: async () => current, resolve: async () => {
     current = automationIdentity('other-account'); return { catalog: {}, selectedSkills: [], capabilityIds: [] };
   } });
@@ -1088,7 +1116,7 @@ test('saved defaults reach real opening policy; explicit choices win and untrust
   }
   assert.equal((await f.open({ accessMode: 'standard' })).ok, true);
   assert.equal(f.calls.at(-1).accessPolicy.mode, 'standard');
-  fs.writeFileSync(destination, JSON.stringify({ schema: 1, mode: 'full', revision: 2, fullConsentVersion: 1 }));
+  fs.writeFileSync(destination, JSON.stringify({ schema: 2, mode: 'full', revision: 2, fullConsentVersion: 1 }));
   assert.equal((await f.open({})).ok, true);
   assert.equal(f.calls.at(-1).accessPolicy.mode, 'full');
   assert.equal(f.dialogs.length, 0);
@@ -1110,7 +1138,7 @@ test('本机新建需求继承系统权限，显式选择优先且后台派发�
   const f = fixture({ app: { getPath: () => root } });
   const task = { taskRef: 'fixture-task', taskSession: true };
   for (const mode of ['readonly', 'standard', 'full']) {
-    fs.writeFileSync(destination, JSON.stringify({ schema: 1, mode, revision: 1, fullConsentVersion: 1 }));
+    fs.writeFileSync(destination, JSON.stringify({ schema: 2, mode, revision: 1, fullConsentVersion: 1 }));
     for (const adapterId of ['pi', 'opencode', 'codex-harness', 'qwen']) {
       const result = await f.open({ ...task, adapterId });
       assert.equal(result.ok, true, result.reason);
@@ -1211,7 +1239,7 @@ test('仅表单会话首次运行继承系统权限及显式选择，真实历�
   fs.writeFileSync(file, JSON.stringify({ type: 'session', id: 'work' }) + '\n');
   const f = fixture({ app, identityOf: async () => owner, archive });
   for (const mode of ['standard', 'readonly', 'full']) {
-    fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 1, mode, revision: 1, fullConsentVersion: 1 }));
+    fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 2, mode, revision: 1, fullConsentVersion: 1 }));
     const result = await f.open({ chatId: 'work', modelName: 'selected-model' });
     assert.equal(result.ok, true, result.reason);
     assert.equal(f.calls.at(-1).accessPolicy?.mode, mode);
@@ -1299,4 +1327,117 @@ test('opening a selected project waits for durable ownership and closes a failed
   assert.equal(result.ok, false);
   assert.match(result.reason, /synthetic registration failure/);
   assert.equal(closed, 1);
+});
+
+test('owner sidebar opens the saved requirement page without Hub or Runner and reuses its bounded window', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-requirement-preview-')), app = { getPath: () => root };
+  const owner = automationIdentity(), id = 'settled-work-only-legacy', privateTask = 'task-1';
+  let nativeQueries = 0, credentials = 0, current = owner, live = null, previews = 0;
+  const session = { findBySessionId: () => live,
+    async archivedConversation() { nativeQueries++; throw Error('Runner unavailable'); },
+    async historyEntry() { nativeQueries++; throw Error('Runner unavailable'); } };
+  const history = require('../main/conversation/shared-history.cjs').create({ app, session, identityOf: () => current });
+  t.after(async () => { await history.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.mock.method(require('../main/conversation/requirement-context'), 'cachedIdentity', () => current);
+  const row = { id, adapterId: 'qwen', cwd: root, workOnly: true, taskId: privateTask, taskTitle: 'Saved requirement',
+    activeTaskId: privateTask, historyProtection: 'account', title: 'Requirement',
+    creator: { account: 'owner', hub: owner.hub }, workOwner: require('../main/platform-connections/runtime.cjs').scope(owner) };
+  const [saved] = await history.register([row]);
+  const messages = Array.from({ length: 360 }, (_, i) => ({ role: i % 3 ? 'assistant' : 'user', text: 'History ' + i,
+    ...(!(i % 3) ? { submissionId: 'turn-' + i } : {}) }));
+  await require('../main/conversation/runtime-segments').save(app, { version: 1, id, cwd: root,
+    owner: row.workOwner, title: row.title, originAdapter: 'pi', at: 1, prefix: { messages: [], tools: [] },
+    accessPolicy: require('../main/access-control/policy').create('full', root),
+    segments: [{ adapterId: 'pi', sessionId: id, path: path.join(root, 'initial.jsonl') }],
+    active: { sessionId: 'runner-segment', adapterId: 'qwen', path: 'runner-segment', started: true } });
+  await history.store.saveDeviceHistory(id, { snapshot: { messages, tools: [{ id: 'end-tool', after: 359 }], modelSelection: { name: 'saved-model' } },
+    coverage: { complete: true, sources: [], unresolvedTools: [] }, historyProtection: 'account' }, { expectedRevision: saved.replicaRevision });
+  const read = history.store.requirementHistoryWindow, windows = [];
+  history.store.requirementHistoryWindow = async (...args) => {
+    const page = await read(...args); windows.push(page.items.length); return page;
+  };
+  const f = fixture({ app, cachedIdentity: () => current, identityOf: async () => { credentials++; throw Error('Hub unavailable'); },
+    session, sharedHistory: history, attachView: projection => { previews++; return projection; },
+    openReply: handle => ({ ok: true, handle, ...(handle.requirementPreview || {}), snapshot: handle.uiSnapshot() }) });
+  const start = performance.now();
+  const cold = await f.open({ chatId: id, historyIntent: 'view' });
+  const coldMs = performance.now() - start;
+  assert.equal(cold.ok, true, cold.reason);
+  assert.equal(cold.snapshot.execution.requirementPreview, true);
+  assert.equal(cold.snapshot.execution.canContinueOnDevice, true);
+  assert.deepEqual(cold.snapshot.historyOutputTaskIds, [privateTask]);
+  assert.equal(cold.snapshot.modelSelection.name, 'saved-model');
+  assert.equal(cold.snapshot.execution.continuationAccess.mode, 'full');
+  assert.deepEqual(cold.taskBindings, [{ taskId: privateTask, title: 'Saved requirement' }]);
+  assert.equal(cold.snapshot.messages.length, 100);
+  assert.equal(cold.snapshot.messages[0].text, 'History 260');
+  assert.equal(cold.snapshot.history.totalMessages, 360);
+  assert.equal(cold.snapshot.history.leadingUserMessageIndex, 258);
+  assert.equal(cold.snapshot.history.leadingUserSubmissionId, 'turn-258');
+  assert.equal(cold.snapshot.tools[0].after, 99);
+  const previous = await cold.handle.loadHistory({ messageLimit: 80, messageEnd: 260 });
+  assert.equal(previous.messages.length, 80);
+  assert.equal(previous.messages.at(-1).text, 'History 259');
+  const revisit = performance.now();
+  const warm = await f.open({ chatId: id, historyIntent: 'view' });
+  const warmMs = performance.now() - revisit;
+  assert.equal(warm.ok, true, warm.reason);
+  assert.deepEqual(windows, [100, 80], 'The second opening reuses the validated SQLite page');
+  assert.equal(previews, 2);
+  live = { sessionId: id, adapterId: 'qwen', snapshot: () => ({ status: 'streaming' }),
+    uiSnapshot: () => ({ status: 'streaming', messages: [{ text: 'Current turn' }] }) };
+  const running = await f.open({ chatId: id, historyIntent: 'view' });
+  assert.equal(running.ok, true, running.reason);
+  assert.equal(running.handle, live);
+  assert.equal(previews, 2);
+  assert.equal(credentials, 0);
+  assert.equal(nativeQueries, 0);
+  t.diagnostic(JSON.stringify({ coldMs: Math.round(coldMs * 10) / 10, warmMs: Math.round(warmMs * 10) / 10,
+    windows, credentials, nativeQueries, messages: messages.length }));
+  assert.equal(f.calls.length, 0);
+  live = null;
+  const business = await f.open({ chatId: id, taskRef: privateTask, taskSession: true, historyIntent: 'view' });
+  assert.ok(credentials > 0, 'An explicit requirement operation still enters the authenticated execution path');
+  assert.equal(business.snapshot?.execution?.requirementPreview, undefined);
+  current = automationIdentity('other');
+  assert.throws(() => cold.handle.snapshot(), /切换/);
+  assert.throws(() => warm.handle.historyRow(), /切换/);
+  await cold.handle.close(); await warm.handle.close();
+});
+
+test('an older owner requirement with no SQLite snapshot materializes its local journal, then resumes with its native task binding', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-old-task-preview-')), app = { getPath: () => root };
+  const owner = automationIdentity(), id = 'owner-pi', task = 'saved-task', folder = path.join(root, 'pi-agent', 'sessions', 'fixture');
+  fs.mkdirSync(folder, { recursive: true });
+  const archive = path.join(folder, id + '.jsonl');
+  const row = { id, path: archive, cwd: root, adapterId: 'pi', acceptanceReview: { taskRef: task }, count: 2, title: 'Legacy task',
+    creator: { account: 'owner', hub: owner.hub }, workOwner: require('../main/platform-connections/runtime.cjs').scope(owner) };
+  fs.writeFileSync(archive, [{ type: 'session', id, cwd: root },
+    { type: 'custom', customType: 'soduwork.task.binding', data: { taskId: task, taskTitle: 'Legacy task' } },
+    { type: 'message', message: { role: 'user', content: 'A locally archived task question' } },
+    { type: 'message', message: { role: 'assistant', content: 'Saved local result' } },
+  ].map(item => JSON.stringify(item)).join('\n'));
+  const session = { findBySessionId: () => null, historyEntry: async () => ({ ok: true, entry: row }) };
+  const history = require('../main/conversation/shared-history.cjs').create({ app, session, identityOf: () => owner });
+  t.after(async () => { await history.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.mock.method(require('../main/conversation/requirement-context'), 'cachedIdentity', () => owner);
+  await history.register([row]);
+  let credentials = 0;
+  const f = fixture({ app, session, archive: row, sharedHistory: history, identity: owner,
+    identityOf: async () => { credentials++; return owner; }, openReply: handle => ({ ok: true, snapshot: handle.uiSnapshot?.() }) });
+  const preview = await f.open({ chatId: id, historyIntent: 'view' });
+  assert.equal(preview.ok, true, preview.reason);
+  assert.equal(preview.snapshot.messages.at(-1).text, 'Saved local result');
+  assert.equal(preview.snapshot.execution.requirementPreview, true);
+  assert.deepEqual(preview.snapshot.historyOutputTaskIds, [task]);
+  assert.equal(typeof await history.store.deviceHistoryVersion(id), 'string');
+  assert.equal(credentials, 0);
+  assert.equal(f.calls.length, 0);
+  const resumed = await f.open({ chatId: id, taskRef: task, taskSession: true, requireTaskBinding: true });
+  assert.equal(resumed.ok, true, resumed.reason);
+  assert.ok(credentials > 0);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].taskRef, task);
+  assert.equal(f.calls[0].resumePath, archive);
+  assert.ok(!f.calls[0].startDeviceSegment && !f.calls[0].deviceContinuationGrant);
 });

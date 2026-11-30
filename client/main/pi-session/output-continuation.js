@@ -1,6 +1,7 @@
 /* Keep a model response complete without turning one truncated turn into an
    unbounded agent loop. Pi reports `stopReason: "length"` when the provider
    reaches its output-token ceiling; that is not a successful completion. */
+const { withReasoningRecovery } = require('./model-request-phase.cjs');
 const contextRecovery = require('./context-recovery');
 const MARKER = '<soduwork-internal-output-continue>';
 const protocolGuard = require('../agent-runtime/protocol-guard');
@@ -109,7 +110,7 @@ function continuationPrompt(attempt, reason) {
   return [
     MARKER,
     reason === 'reasoning-limit'
-      ? '上一次模型调用的输出额度被思考耗尽，尚未完成当前步骤。请基于同一会话中保留的要求、已有文件和成功工具结果，从一个较小的未完成步骤继续；需要写入较长内容时拆分为小步骤。减少重复规划，尽快执行必要操作或给出简短、完整的最终答复，不要把计划称为已完成。'
+      ? '上次输出额度耗在思考上。保留用户已给的选择，直接完成一个较小的未完成步骤：需要交付文件就用一次必要工具调用做出最小可用的初稿，需要回答就直接给出简洁答复。对已委托的设计偏好采用合理默认值，遵守已给定的限制和操作审批。'
       : reason === 'missing-answer'
       ? '上一轮只返回了思考内容，尚未提供最终答复。请继续给出原请求的最终答复，不要复述思考过程，也不要把思考或计划称作已完成的结果。'
       : semantic
@@ -149,10 +150,11 @@ async function complete(session, accumulator, initialPrompt, initialOptions, hoo
   let continuations = 0, reasoningContinuations = 0;
   let why = reason();
   let loopDetected = looksLikeOutputLoop(accumulator, messageFrom, toolFrom, '');
-  // Keep the same archive, model budget, reasoning preference and tool results.
+  const reasoningOnly = value => value === 'reasoning-limit' || value === 'missing-answer';
+  // Keep the same archive, selected model, permissions and completed tool results.
   // One reasoning recovery consumes the ordinary continuation budget; progress
   // or a later text truncation must not reset this allowance.
-  const reasoningReady = () => why !== 'reasoning-limit' || reasoningContinuations === 0 &&
+  const reasoningReady = () => !reasoningOnly(why) || reasoningContinuations === 0 &&
     !(accumulator.state.tools || []).some(tool => tool.state === 'running');
   while (!stopped() && why && why !== 'context-full' && !loopDetected && continuations < max && reasoningReady()) {
     continuations += 1;
@@ -162,8 +164,12 @@ async function complete(session, accumulator, initialPrompt, initialOptions, hoo
     const previousText = lastAssistantText(accumulator, messageFrom);
     const previousWhy = why;
     if (stopped() || !reasoningReady()) break;
-    if (why === 'reasoning-limit') reasoningContinuations += 1;
-    await contextRecovery.prompt(session, accumulator, continuationPrompt(continuations, why), { images: [] }, cfg);
+    const nextPrompt = continuationPrompt(continuations, why);
+    const run = () => contextRecovery.prompt(session, accumulator, nextPrompt, { images: [] }, cfg);
+    if (reasoningOnly(why)) {
+      reasoningContinuations += 1;
+      await withReasoningRecovery(session, nextPrompt, run);
+    } else await run();
     loopDetected = looksLikeOutputLoop(accumulator, messageFrom, turnToolFrom, previousText);
     why = reason();
     // A second promise with no actual tool progress is enough. Rephrasing

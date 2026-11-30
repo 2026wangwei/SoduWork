@@ -7,6 +7,7 @@ const durable = require('../verified-file-replace.cjs');
 const liveOutput = require('./task-live-output');
 const { connectionScope } = require('../platform-connections/runtime.cjs');
 const { scope } = require('./cloud-execution-sync');
+const { directoryTitle, pageTitle } = require('./cloud-title.cjs');
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 class CacheRecovery extends Error {}
 function validCheckpoint(state) {
@@ -100,7 +101,7 @@ function create({ app, root, read, save, materialize, directory }) {
     const previous = record;
     record = { ...record, sessionId, transferId, cwd, entryKind: 'cloud',
       owner: record?.owner || connectionScope(identity), syncOwner: owner, syncId: row.id,
-      taskId: receipt.taskId, title: row.title, adapterId: receipt.source.adapterId || 'pi',
+      taskId: receipt.taskId, ...directoryTitle(row, record), adapterId: receipt.source.adapterId || 'pi',
       phase: receipt.phase, ref, target: receipt.target,
       accepted: receipt.accepted === true, acceptedAt: receipt.acceptedAt || '', canAbort: receipt.canAbort === true,
       remoteState: row.execution?.status || receipt.status,
@@ -190,7 +191,7 @@ function create({ app, root, read, save, materialize, directory }) {
         }
         await check();
         const current = read(sessionId), meta = details.conversation;
-        await save({ ...current, phase: meta.receipt.phase,
+        await save({ ...current, ...pageTitle(current, page?.items), phase: meta.receipt.phase,
           accepted: meta.receipt.accepted === true, acceptedAt: meta.receipt.acceptedAt || '', canAbort: meta.receipt.canAbort === true,
           remoteState: page?.status || meta.receipt.status, error: meta.receipt.error || '',
           syncSnapshot: page ? { ...page, items: [] } : null,

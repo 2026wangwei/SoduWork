@@ -34,7 +34,7 @@
     dialog.setAttribute('aria-labelledby', 'deviceDirectTitle');
     dialog.append(element('header', {}, element('div', {},
       element('h2', { id: 'deviceDirectTitle' }, '本人设备直连'),
-      element('p', {}, '本机会话保持设备私有。连接其他电脑仅用于你明确选择的迁移。')),
+      element('p', {}, '在两台本人电脑间只读查看会话，或迁移选定的会话。')),
     element('button', { type: 'button', 'data-close': '', 'aria-label': '关闭' }, '×')),
     element('div', { class: 'device-direct-body' },
       element('section', {}, element('h3', {}, '接收连接'),
@@ -42,7 +42,7 @@
         element('div', { class: 'device-direct-fields' },
           field('监听地址', 'input', { 'data-host': '', value: '0.0.0.0', maxlength: 80, autocomplete: 'off' }),
           field('端口', 'input', { 'data-port': '', type: 'number', min: 0, max: 65535, value: 0 })),
-        element('div', { class: 'device-direct-actions' }, button('data-listen', '开启直连'), button('data-stop', '关闭直连'), button('data-offer', '生成一次性配对信息')),
+        element('div', { class: 'device-direct-actions' }, button('data-listen', '开启直连'), button('data-stop', '关闭直连'), button('data-offer', '生成迁移配对信息'), button('data-read-offer', '生成只读配对信息')),
         element('p', { 'data-listener': '' }),
         element('label', { 'data-offer-box': '', hidden: '' }, '配对信息（仅在另一台本人设备输入）',
           element('textarea', { 'data-offer-value': '', readonly: '', rows: 3, autocomplete: 'off', spellcheck: 'false' }))),
@@ -53,6 +53,8 @@
         element('button', { type: 'submit' }, '配对并连接')),
       element('p', {}, '首次连接需要双方确认设备身份。不会经 Hub 转发会话，也不会自动改连其他设备。')),
       element('section', {}, element('h3', {}, '已连接设备'), element('div', { 'data-peers': '' }), button('data-refresh', '刷新连接状态')),
+      element('section', { 'data-history-section': '', hidden: '' }, element('h3', { 'data-history-title': '' }, '只读会话'),
+        element('div', { 'data-history-body': '' }), button('data-history-more', '加载更多')),
       element('section', { 'data-migration-section': '' }, element('h3', {}, '迁移当前本机会话'), element('p', { 'data-source': '' }),
         element('label', {}, '接收电脑', element('select', { 'data-target': '' }, element('option', { value: '' }, '请选择已配对的电脑'))),
         button('data-preview', '检查迁移内容'), element('div', { 'data-preview-result': '' })),
@@ -112,6 +114,35 @@
       }
       if (!host.children.length) host.textContent = '此账号在本机暂无迁移记录';
     }
+    let requestedHistory = options.history, displayedPeer = '';
+    async function showHistory(peerId, id, after, valid) {
+      const section = node('[data-history-section]'), body = node('[data-history-body]'), more = node('[data-history-more]');
+      if (!after) { body.replaceChildren(); more.hidden = true; }
+      section.hidden = false;
+      displayedPeer = peerId;
+      const result = await api().history({ peerId, action: id ? 'read' : 'list', ...(id ? { id } : {}), after, limit: 50 });
+      if (!valid()) return;
+      node('[data-history-title]').textContent = id ? result.conversation?.title || '只读会话' : '来源电脑的会话';
+      for (const item of result.items || []) {
+        if (id) {
+          let message = [...body.children].find(row => row.dataset.messageId === item.id);
+          if (!message) {
+            message = element('article', {}, element('strong', {}, item.role === 'user' ? '用户' : '助手'), element('p', {}));
+            message.dataset.messageId = item.id; body.append(message);
+          }
+          const text = message.lastElementChild;
+          text.textContent = (item.delta ? text.textContent : '') + (item.text || '');
+        } else if (!item.deleted) {
+          const entry = element('button', { type: 'button' }, item.title || '本地对话');
+          entry.onclick = () => run(check => showHistory(peerId, item.id, 0, check));
+          body.append(entry);
+        }
+      }
+      if (!body.childElementCount) body.textContent = id ? '暂无可读消息' : '暂无会话';
+      more.hidden = !result.hasMore || !Number.isSafeInteger(result.cursor) || result.cursor <= after;
+      more.onclick = () => run(check => showHistory(peerId, id, result.cursor, check));
+      status('正在只读查看来源电脑的会话');
+    }
     async function refresh(valid) {
       const [state, result] = await Promise.all([api().status(), api().peers()]);
       if (!valid()) return;
@@ -125,12 +156,30 @@
         const label = document.createElement('span'); label.textContent = (item.name || id) + ' · ' + (item.role === 'mobile' ? '移动端' : '电脑') + (item.connected ? ' · 已连接' : '');
         const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = '断开连接';
         remove.onclick = () => run(async valid => { await api().disconnect({ peerId: item.peerId || id }); if (valid()) { await refresh(valid); status('已断开设备'); } });
-        row.append(label, remove); list.append(row);
-        if (item.role === 'desktop') { const option = document.createElement('option'); option.value = id; option.textContent = item.name || id; target.append(option); }
+        row.append(label);
+        if (item.historyReadable) {
+          const read = element('button', {type: 'button', 'data-browse-history': ''}, '只读查看会话');
+          read.onclick = () => run(check => showHistory(id, '', 0, check)); row.append(read);
+        }
+        row.append(remove); list.append(row);
+        if (item.role === 'desktop' && !item.readOnlyPair) { const option = document.createElement('option'); option.value = id; option.textContent = item.name || id; target.append(option); }
       }
       if (!rows.length) list.textContent = '尚未配对设备';
       if ([...target.options].some(option => option.value === selected)) target.value = selected;
       recovery(); status('连接状态已更新');
+      if (displayedPeer && !rows.some(row => row.historyReadable && row.deviceId === displayedPeer)) {
+        node('[data-history-section]').hidden = true; node('[data-history-body]').replaceChildren(); displayedPeer = '';
+      }
+      if (requestedHistory) {
+        const target = rows.find(row => row.deviceId === requestedHistory.deviceId && row.historyReadable);
+        if (!target) {
+          node('[data-expected-device]').value = requestedHistory.deviceId;
+          status('请在来源电脑生成只读配对信息，并在此处连接该设备。');
+        } else {
+          const selected = requestedHistory; requestedHistory = null;
+          await showHistory(target.peerId || target.deviceId, selected.sessionId || '', 0, valid);
+        }
+      }
     }
     node('[data-close]').onclick = close;
     dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
@@ -139,12 +188,14 @@
       if (valid()) await refresh(valid);
     });
     node('[data-stop]').onclick = () => run(async valid => { await api().stop(); if (valid()) { node('[data-offer-box]').hidden = true; node('[data-offer-value]').value = ''; await refresh(valid); } });
-    node('[data-offer]').onclick = () => run(async valid => {
-      const value = await api().offer(); if (!valid()) return;
+    const offer = access => run(async valid => {
+      const value = await api().offer(access ? {access} : undefined); if (!valid()) return;
       node('[data-offer-box]').hidden = false;
       node('[data-offer-value]').value = JSON.stringify({ offer: value.offer, deviceId: value.deviceId, endpoints: value.endpoints });
       status('一次性配对信息已生成，请在有效期内使用；不要发送给其他人');
     });
+    node('[data-offer]').onclick = () => offer();
+    node('[data-read-offer]').onclick = () => offer('history-read');
     node('[data-connect-form]').onsubmit = event => { event.preventDefault(); void run(async valid => {
       let offer = node('[data-pair-input]').value.trim();
       try { offer = JSON.parse(offer); } catch (_) { /* Opaque offers remain strings. */ }

@@ -254,6 +254,23 @@ test('a new device imports cloud members without deleting unseen membership or i
     ['native-a', 'cloud-task:remote-task']);
 });
 
+test('retired same-device requirement views stay out of recent, pins and projects even when old rows arrive again', () => {
+  const ids = ['a', 'b', 'c'].map(c => 'rq-view-' + c.repeat(64));
+  const rows = ids.map(id => ({id, title:'Other account requirement'}));
+  const original = JSON.stringify({ version:1, pins:[ids[0]], recent:[ids[1]],
+    projects:[{id:'project-old', name:'Old project', chatIds:[ids[2]]}], archivedProjects:[], rows });
+  const f = fixture({[key('a')]:original}), store = f.open('a');
+  const check = () => {
+    const view = store.view(rows);
+    assert.deepEqual(plain([...view.recent, ...view.pinned, ...view.projects.flatMap(p => p.items)]), []);
+  };
+  check();
+  f.catalog(ids, rows, 1);
+  check();
+  f.catalog([], [], 2);
+  check();
+});
+
 test('retired account snapshots never flash before discovery or return through pins and project caches', () => {
   const retired = [
     { id: 'acct-old-pinned', title: 'Private other PC pin', adapterId: 'account-sync' },
@@ -272,8 +289,8 @@ test('retired account snapshots never flash before discovery or return through p
   const store = f.open('a');
   assert.deepEqual(visible(store), [native.id, cloud.id], 'Discovery has not started; account titles must stay hidden');
   f.catalog([], [], 1);
-  assert.deepEqual(visible(store), [native.id, cloud.id]);
-  assert.deepEqual(visible(f.open('a')), [native.id, cloud.id], 'Reload cannot restore filtered snapshots');
+  assert.deepEqual(visible(store), [cloud.id], 'Pins and project snapshots cannot reintroduce an absent native ID');
+  assert.deepEqual(visible(f.open('a')), [cloud.id], 'Reload cannot restore filtered snapshots');
   assert.equal(f.values.get(key('a')), original, 'Display filtering preserves all stored history metadata');
   const imported = { ...retired[1], title: 'Explicitly imported copy' };
   f.catalog([imported.id], [imported], 2);

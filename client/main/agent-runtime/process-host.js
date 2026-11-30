@@ -111,15 +111,19 @@ function createProcessHost(app, options = {}) {
     let id = identities.get(identity);
     if (!id) {
       const key = crypto.createHash('sha256').update(String(identity.hub) + '\n' + String(identity.clientId) + '\n' +
-        String(identity.secret || identity.session || '')).digest('hex');
+        String(identity.secret || identity.session || '') + '\n' + require('../device-auth-request').accountScopeKey(identity)).digest('hex');
       id = authKeys.get(key);
-      if (id) { identities.set(identity, id); return { id, ...auths.get(id).publicIdentity() }; }
+      if (id) {
+        const saved = auths.get(id).publicIdentity(identity);
+        if (!saved.grantsRevoked) { identities.set(identity, id); return { id, ...saved }; }
+      }
       id = crypto.randomUUID();
       const auth = (options.authFactory || createHostAuth)({ app, identity,
+        onGrantRevoked: () => { if (!dead) peer?.notify('revokeGrantOwner', [id]); },
         ...(options.identityOf ? { identityOf: options.identityOf } : {}) });
       auths.set(id, auth); identities.set(identity, id); authKeys.set(key, id);
     }
-    return { id, ...auths.get(id).publicIdentity() };
+    return { id, ...auths.get(id).publicIdentity(identity) };
   }
   function encodeSpecial(value) {
     if (value === app) return { tag: 'soduwork.app', data: appData(app) };

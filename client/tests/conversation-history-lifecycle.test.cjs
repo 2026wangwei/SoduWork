@@ -262,6 +262,13 @@ test('permanent deletion covers a transitive alias group but never foreign sourc
 test('missing owned content requires confirmation and clears leftover local metadata without deleting outputs', async t => {
   const f = await fixture(t, { synced: false });
   const titles = require('../main/conversation/titles');
+  const workspaces = require('../main/conversation/workspace-binding.cjs');
+  const grants = require('../main/access-control/conversation-grants.cjs');
+  const root = f.app.getPath('userData'), workspace = workspaces.capture(root);
+  workspaces.write(f.app, 'native', workspace, null);
+  const store = grants.create(f.app, f.actor, 'native', root);
+  store.remember('a'.repeat(64), {action:'file.read', revision:1});
+  assert.equal(fs.existsSync(path.join(root, 'conversation-runtime-segments')), false);
   titles.save(f.app, 'native', 'Missing conversation');
   sessions.setArchived(f.app, 'native', true);
   fs.unlinkSync(f.file);
@@ -274,6 +281,8 @@ test('missing owned content requires confirmation and clears leftover local meta
   const result = await f.invoke('delete', 'native', { confirmed: true, missingOnly: true });
   assert.equal(result.ok, true, result.reason);
   assert.equal(result.missingContent, true);
+  assert.equal(workspaces.read(f.app, 'native'), null);
+  assert.deepEqual(store.list(), []);
   assert.equal(sessions.isArchived(f.app, 'native'), false);
   assert.equal(titles.decorate(f.app, { id: 'native' }).title, undefined);
   await f.restart();

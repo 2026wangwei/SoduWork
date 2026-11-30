@@ -61,7 +61,12 @@
     get rich() { return rich; },
     get _alignEarlier() { return _readingPosition?.alignEarlier; },
     get _openEarlierPage() { return _readingPosition?.openEarlier; },
+    get _rememberExpandedPage() { return _readingPosition?.rememberExpandedPage; },
+    get _bindHistoryReading() { return _readingPosition?.bind; },
     get _earliestLiveIndex() { return _readingPosition?.earliestLiveIndex(); },
+    get _toolHtml() { return _toolHtml; },
+    get _historyMessageHtml() { return _historyMessageHtml; },
+    get _historyReviewCards() { return _historyReviewCards; },
     get _messageFooter() { return _messageFooter; },
     get _finalReplyIndexes() { return _finalReplyIndexes; },
     get _restoreRetryDraft() { return _restoreRetryDraft; },
@@ -169,7 +174,7 @@
   const { _ensureOnce, _ensure, _retryOpenChat, _awaitBounded, _send, _sendCore, _paintOpening } = global.ChatSessionController.create(context);
   const { _bind, _mount, _loadChatSkills, _openPluginBuilder, _toggleChatMic } = global.ChatComposerBindings.create(context);
   const { _collabState, _ensureCollabView, _collabAction, _openTaskPicker, _selectCollabTask, _loadCollabTask, _clearFinishedAcceptanceContext, _loadCollabRun, _scheduleCollabPoll, _taskSnapshotIsStale, _isEmptyStalledSnapshot, _collabTerminal, _collabRunning, _collabStatus, _collabEntryStatus, _collabEntries, _collabQueueMode, _collabProjectId, _setCollabEntryStatus, _nextCollabEntry, _persistTaskBinding, _bindCollaborationTask, _restoreCollaboration, _openTask, _renderTaskStartPrompt, _startTask, _startTaskCommand, enqueueTask } = global.ChatTaskController.create(context);
-  const { reset: _resetMessageRenderer, _messageFooter, _finalReplyIndexes, rich, _richPlain, CARET, _ensureHlCss, _inject, _blockHtml, _MCP_SAY, _friendlyTool, _toolHtml, _render, _ctxText, _tokenText, _ctxHtml, _uiHtml } = global.ChatMessageRenderer.create(context);
+  const { reset: _resetMessageRenderer, _historyMessageHtml, _historyReviewCards, _messageFooter, _finalReplyIndexes, rich, _richPlain, CARET, _ensureHlCss, _inject, _blockHtml, _MCP_SAY, _friendlyTool, _toolHtml, _render, _ctxText, _tokenText, _ctxHtml, _uiHtml } = global.ChatMessageRenderer.create(context);
   const { _queueRows, _renderQueue, _queueAction, _updateQueueOrder, _cancelQueued } = global.ChatSendQueue.create(context);
   const { _chatDraftBridge, _workModel, _workConversationContext, _openPluginDebug, _openWorkAction, _pickProposal, _maybeProposal, _renderProposal, _dismissProposal, _proposalAction } = global.ChatWorkIntent.create(context);
   const { firstSendEditState, restoreFirstSendForEdit, _hasConversationDraft, _withConversationDraftRestore, _draftKeyForCurrentSession, _draftOwnerScope, _clearConversationDraftScope, _flushConversationDrafts, _rememberConversationText, _rememberConversationDraft, _conversationDraftText, _conversationDraftSkills, _clearConversationDraft, _moveConversationDraft, _restoreConversationDraft, _retainFailedConversationDraft, _restoreRetainedConversationFailure, _restoreRetryDraft, _openPluginAuthRecovery, _restoreFailedDraft } = global.ChatDraftRecovery.create(context);
@@ -232,15 +237,19 @@
     let hubLabel = '';
     if (owner && snapshot.execution?.canContinueOnDevice === true && selection?.name && !selection.model?.unavailable && !selection.model?.localOnly) {
       if (confirmedHubLabel) hubLabel = selection.model?.label || '';
-      else if (previous?.owner === owner && previous.snapshot.adapterId === snapshot.adapterId &&
-          previous.snapshot.modelSelection?.name === selection.name) hubLabel = previous.hubLabel;
+      else if (previous?.owner === owner && previous.adapterId === snapshot.adapterId &&
+          previous.modelName === selection.name) hubLabel = previous.hubLabel;
       // Native history can return only the saved ID. Reuse its verified display
       // name on this renderer snapshot until a successful directory read updates it.
       if (hubLabel && (!selection.model?.label || selection.model.label === selection.name))
         snapshot.modelSelection = { ...selection, model: { ...selection.model, label: hubLabel } };
     }
     _conversationSnapshots.delete(key);
-    _conversationSnapshots.set(key, { owner, snapshot, hubLabel });
+    // Reopened read-only history is admitted by the main process. Its pages
+    // have a separate byte budget; this LRU only needs its model identity.
+    const preview = snapshot.localReplica && snapshot.execution?.readOnly;
+    _conversationSnapshots.set(key, { owner, adapterId: snapshot.adapterId, modelName: selection?.name,
+      snapshot: preview ? null : snapshot, hubLabel });
     while (_conversationSnapshots.size > MAX_CONVERSATION_SNAPSHOTS) {
       _conversationSnapshots.delete(_conversationSnapshots.keys().next().value);
     }
@@ -248,7 +257,7 @@
   function _cachedConversationSnapshot(id) {
     const key = String(id || '').trim();
     const entry = _conversationSnapshots.get(key);
-    if (!entry || entry.owner !== _draftOwnerScope()) return null;
+    if (!entry?.snapshot || entry.owner !== _draftOwnerScope()) return null;
     _conversationSnapshots.delete(key);
     _conversationSnapshots.set(key, entry);
     return entry.snapshot;
@@ -310,17 +319,35 @@
   let _outs = [];
   let _outAt = '';
   let _outRequest = 0, _outRetryTimer = null;
+  function refreshTaskOutputs() {
+    const ref = _ref, epoch = _viewEpoch;
+    clearTimeout(_outRetryTimer);
+    _outRetryTimer = setTimeout(() => {
+      if (ref === _ref && epoch === _viewEpoch) void _pullOuts();
+    }, 150);
+  }
+  if (typeof global.addEventListener === 'function') global.addEventListener('soduwork-task-source', event => {
+    if (event.detail?.state === 'ready' && _snap?.execution?.requirementPreview && _collabTasks.size) _renderQueue(_mount());
+  });
   if (typeof global.addEventListener === 'function') global.addEventListener('soduwork-work-task-change', event => {
     const detail = event.detail || {}, id = String(detail.taskId || '');
+    if (!_ref || detail.type !== 'task.updated' || !id) return;
+    if (_snap?.localReplica) {
+      if (_snap.historyOutputTaskIds?.includes(id)) {
+        if (typeof _collabTasks !== 'undefined' && _collabTasks.has(id)) _renderQueue(_mount());
+        refreshTaskOutputs();
+      }
+      return;
+    }
     const hasMessageTask = ((_snap || {}).messages || []).some(m => String(m.taskId || '') === id);
-    if (!_ref || detail.type !== 'task.updated' || !id || (!_collabTasks.has(id) && !hasMessageTask)) return;
+    if (!_collabTasks.has(id) && !hasMessageTask) return;
     /*
      * History messages may restore before collaboration bindings. Create an inactive binding
      * rather than dropping events, then fetch current task and approval state.
      */
     const hadBinding = _collabTasks.has(id);
     if (!hadBinding && hasMessageTask && typeof _bindCollaborationTask === 'function') {
-      _bindCollaborationTask(id, detail.task?.title || '当前协作需求', { persist: false, activate: false });
+      _bindCollaborationTask(id, detail.task?.title || '当前协作需求', { persist: false, activate: false, pendingSend:false });
     }
     /*
      * Task events often contain current server state. Release temporary acceptance context
@@ -338,16 +365,19 @@
     if (hadBinding && _collabTasks.has(id) && typeof _loadCollabTask === 'function') {
       void Promise.resolve(_loadCollabTask(id)).catch(() => {});
     }
-    const ref = _ref, epoch = _viewEpoch;
-    clearTimeout(_outRetryTimer);
-    _outRetryTimer = setTimeout(() => {
-      if (ref === _ref && epoch === _viewEpoch) void _pullOuts();
-    }, 150);
+    refreshTaskOutputs();
   });
   async function _pullOuts(retry = 0) {
     const api = _api(), ref = _ref, epoch = _viewEpoch, request = ++_outRequest;
     if (!ref || !api || !api.outputs) return;
     clearTimeout(_outRetryTimer); _outRetryTimer = null;
+    const requirementPreview = _snap?.execution?.requirementPreview === true;
+    const isCurrent = () => request === _outRequest && ref === _ref && epoch === _viewEpoch;
+    const paint = files => {
+      if (!isCurrent()) return;
+      const key = JSON.stringify(files);
+      if (key !== _outAt) { _outAt = key; _outs = files.slice(); _render(); }
+    };
     let shouldRetry = false;
     const latestUser = (_snap?.messages || []).findLastIndex(message => message?.role === 'user');
     const currentTurnTools = (_snap?.tools || []).some(tool => {
@@ -362,15 +392,27 @@
     // or a file journal, then retry only twice within the same render scope.
     const localOutputMayBeLate = Boolean(_snap?.fileChanges || _snap?.execution?.fileChanges || currentTurnTools);
     try {
-      const taskIds = _snap?.localReplica ? [] : [..._collabTasks.keys(), ...((_snap || {}).messages || []).map(m => m.taskId).filter(Boolean)];
+      const taskIds = _snap?.localReplica ? (_snap.historyOutputTaskIds || []) : [...new Set([
+        ..._collabTasks.keys(), _snap?.taskId, _snap?.activeTaskId, ...(_snap?.taskIds || []),
+        ...(_snap?.taskBindings || []).map(binding => binding?.taskId),
+        ...(_snap?.messages || []).map(message => message.taskId),
+      ].filter(Boolean))];
       // Remote attachments can arrive after the task's completion event.
       // A successful local scan is already complete; do not sweep the same
       // workspace twice more whenever a conversation is opened or settles.
-      shouldRetry = taskIds.length > 0 || Boolean(_snap?.cloudHandoff?.taskId ||
+      shouldRetry = (taskIds.length > 0 && !_snap?.localReplica) || Boolean(_snap?.cloudHandoff?.taskId ||
         _snap?.snapshot?.cloudHandoff?.taskId || _snap?.execution?.cloud) ||
         (localOutputMayBeLate && (!_snap?.localReplica || _snap.artifactBackupIncomplete));
       let files = global.ChatOutputLinks
-        ? await ChatOutputLinks.load(api, ref, taskIds, _outs, global.SoduWorkAPI)
+        ? await ChatOutputLinks.load(api, ref, taskIds, _outs, global.SoduWorkAPI, {
+          conversationId: _sessionId, currentTurnId: latestUser >= 0
+            ? _snap.messages[latestUser].submissionId : _snap?.history?.leadingUserSubmissionId,
+          historyOnly: Boolean(_snap?.localReplica),
+          ...(requirementPreview ? {
+            requirementDeliveryReceipts: _snap.requirementDeliveryReceipts || {},
+            onLocal: files => { if (files.length) paint(files); }, isCurrent,
+          } : {}),
+        })
         : await api.outputs(ref).then(r => {
           if (!r || r.ok === false) throw Error('成果索引暂时不可用');
           const payload = r && typeof r === 'object' ? r : {};
@@ -393,9 +435,7 @@
         (_snap?.execution?.cloud ? _snap.execution.taskId : '') || '');
       if (cloudTaskId) files = files.map(file => file.taskId === cloudTaskId && !file.remoteMaterialized
         ? { ...file, cloudPending: true } : file);
-      if (request !== _outRequest || ref !== _ref || epoch !== _viewEpoch) return;
-      const key = JSON.stringify(files);
-      if (key !== _outAt) { _outAt = key; _outs = files.slice(); _render(); }
+      paint(files);
     } catch (_) {
       shouldRetry = true;
       // The first history read may fail transiently. Finish its loading state
@@ -407,7 +447,7 @@
       }
     }
     finally {
-      if (shouldRetry && retry < 2 && request === _outRequest && ref === _ref && epoch === _viewEpoch)
+      if (shouldRetry && !requirementPreview && retry < 2 && isCurrent())
         _outRetryTimer = setTimeout(() => {
           if (ref === _ref && epoch === _viewEpoch) void _pullOuts(retry + 1);
         }, retry ? 1800 : 500);
@@ -429,7 +469,7 @@
       el.setAttribute('aria-label', workspace.name || '工作位置');
     }
     const md = document.getElementById('nchatModeName');
-    if (md) md.textContent = (_snap?.nextAccessPolicy || _snap?.accessPolicy) ? WorkComposer.permissionLabel((_snap.nextAccessPolicy || _snap.accessPolicy).mode) : (_mode === 'readonly' ? '只读' : '兼容权限');
+    if (md) md.textContent = _snap?.accessPolicy ? WorkComposer.permissionLabel(_snap.accessPolicy.mode) : (_mode === 'readonly' ? '只读' : '兼容权限');
     const ability = document.getElementById('nchatAbilityName');
     if (ability) {
       ability.textContent = _sessionCaps.length ? (_sessionCaps.length + ' 项能力') : '基础对话';
@@ -682,6 +722,7 @@
       const result = method === 'permission' && global.AccessControls ? await AccessControls.answer(button, api, answerRef) : await api.answerUi(answerRef, res);
       if (answerEpoch !== _viewEpoch || answerRef !== _ref) return;
       if (value === 'full' && result?.snapshot) { _snap = result.snapshot; _scheduleRender(); }
+      if (result?.warning && typeof petSay === 'function') petSay(result.warning);
       if (result?.ok === false && !result.cancelled && !result.canceled && typeof petSay === 'function') petSay(result.reason || '权限确认失败，请重试');
     } catch (error) {
       if (answerEpoch === _viewEpoch && answerRef === _ref && typeof petSay === 'function') petSay('权限确认失败，请重试');
@@ -735,8 +776,15 @@
     const entryRequest = ++_entryRequest;
     _rememberConversationDraft();
     if (!first && !chatId && !_ref && _sessionId) chatId = _sessionId;
+    const openingHistory = !first && chatId && (!_ref || String(chatId) !== _sessionId);
     const launchOptions = { ...(options || {}) };
-    if (!first && chatId && !launchOptions.taskRef && !launchOptions.taskSession && !launchOptions.requireTaskBinding && _api()?.openApplication) {
+    const restoreReading = launchOptions.restoreReadingPosition !== false;
+    delete launchOptions.restoreReadingPosition;
+    const requestedAt = launchOptions.requestedAt;
+    delete launchOptions.requestedAt;
+    const routed = global.WorkspaceNavigation?.consumeApplicationRoute?.(launchOptions.applicationRoute, chatId);
+    delete launchOptions.applicationRoute;
+    if (!routed && !first && chatId && !launchOptions.taskRef && !launchOptions.taskSession && !launchOptions.requireTaskBinding && _api()?.openApplication) {
       const capturedEpoch = _viewEpoch;
       const result = await _api().openApplication(String(chatId)).catch(error => ({ ok: false, reason: error.message }));
       if (capturedEpoch !== _viewEpoch || entryRequest !== _entryRequest) return false;
@@ -808,10 +856,15 @@
       _render();
     } else if (_snap) _render();                 // Render restored messages immediately instead of flashing an empty conversation.
     else if (chatId) _paintOpening();
-    const focusLater = () => setTimeout(() => {
-      const i = document.getElementById('nchatInput');
-      if (i) i.focus();
-    }, 40);
+    if (chatId) global.WorkspaceShell?.setActiveChat?.(String(chatId));
+    const focusLater = () => {
+      const previousFocus = document.activeElement;
+      setTimeout(() => {
+        if (entryRequest !== _entryRequest || document.activeElement !== previousFocus) return;
+        if (chatId && document.getElementById('nchatScroll')?.__soduworkScrollFollow?.follow === false) return;
+        document.getElementById('nchatInput')?.focus({ preventScroll: true });
+      }, 40);
+    };
     if (first) {
       // The first turn is sent after the new runtime is opened. Carry the
       // compose-stage attachment references into that send explicitly; the
@@ -819,7 +872,7 @@
       // first mount, so relying on it drops files when switching to a Runner
       // runtime (Qwen/DeepSeek/Codex) before sending.
       const accepted = await _send(first, {
-        homeDraft,
+        requestedAt, homeDraft,
         plugins: initialPlugins,
         skills: initialSkills,
         attachments: Array.isArray(_sessionOptions.attachments) ? _sessionOptions.attachments : [],
@@ -828,6 +881,8 @@
       return accepted;
     }
     const cardEpoch = _viewEpoch;
+    const scrollInteraction = () => document.getElementById('nchatScroll')?.__soduworkScrollFollow?.interaction || 0;
+    const openingInteraction = openingHistory ? scrollInteraction() : 0;
     let workCards;
     try { workCards = chatId && typeof _workCards !== 'undefined' ? await _workCards?.restore(chatId) : null; }
     catch (error) { workCards = {blocked: true, reason: String(error?.message || error || '')}; }
@@ -840,6 +895,7 @@
       const failedSessionId = String(chatId || _sessionId || '').trim();
       const failedSessionOptions = { ..._sessionOptions };
       reset();
+      _readingPosition?.clear?.(failedSessionId, _draftOwnerScope());
       _draftKey = failedDraftKey;
       // Keep the historical identity and its launch options attached to the
       // error state.  reset() normally clears them because navigation to a
@@ -853,9 +909,19 @@
       _fail('打不开对话', _taskOpenError);
       return false;
     }
-    if (!workCards?.workOnly && !(await _ensure(chatId))) return false;
+    if (!workCards?.workOnly && !(await _ensure(chatId))) {
+      if (cardEpoch === _viewEpoch && chatId) _readingPosition?.clear?.(String(chatId), _draftOwnerScope());
+      return false;
+    }
     if (cardEpoch !== _viewEpoch) return false;
-    if (workCards && !workCards.workOnly) await _workCards?.restoreActive?.();
+    if (workCards && !workCards.workOnly) {
+      // The saved card is already on the timeline. Opening its editor may load
+      // teammates and other business details after the transcript is usable.
+      Promise.resolve(_workCards?.restoreActive?.()).catch(error => {
+        if (entryRequest === _entryRequest && cardEpoch === _viewEpoch)
+          global.petSay?.(error?.message || '工作卡片暂时无法展开，请点击卡片重试');
+      });
+    }
     if (cardEpoch !== _viewEpoch) return false;
     // Restoring a form deliberately skips Agent startup, but its pending
     // requirements still belong to this conversation and must reappear.
@@ -865,6 +931,16 @@
     global.SoduWorkQuotaNotice?.modelChanged?.(_snap?.modelSelection?.model || _model,
       _snap?.adapterId || _sessionOptions.adapterId || 'pi', document.querySelector('#cpChat .work-composer'));
     _render();
+    if (openingHistory && !workCards?.workOnly && !_snap?.cloudHandoff && _readingPosition) {
+      const current = () => entryRequest === _entryRequest && cardEpoch === _viewEpoch;
+      if (restoreReading) {
+        await _readingPosition.resume(String(chatId), _draftOwnerScope(),
+          () => current() && openingInteraction === scrollInteraction());
+      } else {
+        _readingPosition.bind(String(chatId), _draftOwnerScope());
+      }
+      if (!current()) return false;
+    }
     if (inputFiles.length) _rememberConversationDraft(_sessionId);
     if (previewInput) global.ChatWorkbench?.openInput(previewInput);
     if (inputTitle && _sessionId && _api()?.renameHistory) {
@@ -874,6 +950,7 @@
     return true;
   }
   function reset() {
+    if (_ref && _sessionId) _readingPosition?.leave?.(_sessionId, _draftOwnerScope());
     _readingPosition?.closeEarlier();
     global.SoduWorkQuotaNotice?.modelChanged?.();
     _workCards?.detach();
@@ -905,7 +982,10 @@
     if (_off) { try { _off(); } catch (e) { /* ignore */ } _off = null; }
     const releasedRef = _ref;
     if (api && releasedRef) {
-      if (typeof api.release === 'function') Promise.resolve(api.release(releasedRef)).then(refreshHistory).catch(() => {});
+      if (typeof api.release === 'function') {
+        const wasPreview = _snap?.localReplica === true;
+        Promise.resolve(api.release(releasedRef)).then(() => { if (!wasPreview) return refreshHistory(); }).catch(() => {});
+      }
       else if (typeof api.close === 'function') api.close(releasedRef);
     }
     if (global.PluginDebugCard) PluginDebugCard.close();

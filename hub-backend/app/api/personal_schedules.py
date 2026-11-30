@@ -46,6 +46,38 @@ async def my_schedules(client: Client = Depends(current_client),
     return [_my_sch_api(s, client.id) for s in rows]
 
 
+@router.get("/schedules/desktop-targets")
+async def schedule_desktop_targets(client: Client = Depends(current_client), session: AsyncSession = Depends(get_session)):
+    from sqlalchemy import select
+    from ..agent_catalog import AGENTS
+    from ..automation_models import RunnerNode
+    from ..services import runner_hub
+    from .desktop_capabilities import is_desktop, owner
+    uid = owner(client)
+    targets = await session.execute(select(Client, RunnerNode).join(RunnerNode, RunnerNode.client_id == Client.id)
+        .where(Client.user_ref == uid, Client.auth_state == "active", Client.id != client.id))
+    items = []
+    for target, node in targets:
+        if (not is_desktop(target) or node.auth_state == "revoked" or
+                node.management_state in {"retired", "pending_setup", "disabled"} or
+                node.owner_user_id and node.owner_user_id != uid):
+            continue
+        runner = runner_hub.get(node.id)
+        if (not runner or runner.client_id != target.id or not runner.ready or
+                runner.dispatch_mode != "accepting" or "desktopCapabilities1" not in runner.caps or
+                str(runner.owner_user_id or "") != str(node.owner_user_id or "")):
+            continue
+        for entry in runner.agents:
+            agent = str(entry.get("key") or "")
+            spec = AGENTS.get(agent)
+            if spec and entry.get("auth") != "unauthed":
+                items.append({"id": "runner:" + node.id + ":" + agent, "cli": agent,
+                    "name": str(spec.get("displayName") or agent) + " · " + (target.name or runner.host),
+                    "targetDesktopId": target.id, "clientId": target.id, "mode": "remote",
+                    "modelPick": spec.get("modelMode") == "managed", "available": True})
+    return {"items": items}
+
+
 @router.get("/schedules/templates")
 async def my_schedule_templates(client: Client = Depends(current_client),
                                 session: AsyncSession = Depends(get_session)):
@@ -67,7 +99,8 @@ async def claim_automation_conversation(run_id: str, body: dict = Body(default_f
                                         client: Client = Depends(current_client),
                                         session: AsyncSession = Depends(get_session)):
     from ..services import schedule_conversations as conversations
-    return await conversations.claim(session, client, run_id, str(body.get('instanceId') or ''))
+    return await conversations.claim(session, client, run_id, str(body.get('instanceId') or ''),
+                                     structured=body.get("planInputVersion") == 1)
 
 
 @router.post('/automation-conversations/{run_id}/state')
@@ -234,7 +267,8 @@ async def delete_my_schedule(sid: str, client: Client = Depends(current_client),
     from .tasks import _my_sch
 
     s = await _my_sch(session, sid, client)
-    await session.delete(s)
+    from ..services.schedule_content import delete_plan
+    await delete_plan(session, s)
     await session.commit()
     return {"ok": True}
 
@@ -252,7 +286,7 @@ async def my_schedule_runs(sid: str, limit: int = 20,
     from ..services import schedule_conversations as conversations
     await _my_sch(session, sid, client)
     items = await sch.list_runs(session, sid,
-                               owner_user_id=str(client.user_ref or ""), limit=limit)
+                               owner_user_id=str(client.user_ref or ""), limit=limit, viewer_client_id=client.id)
     await session.commit()
     return {"items": items}
 
@@ -267,10 +301,18 @@ async def run_my_schedule(sid: str, body: dict = Body(default_factory=dict),
     from ..services import schedules as sch
     from ..services import schedule_conversations as conversations
     s = await _my_sch(session, sid, client, lock=True)
+    origin_id = client.id
     instance_id = str(body.get("instanceId") or "").strip()[:80]
     if s.owner_client_id != client.id:
         raise HTTPException(409, "请在原设备上运行这条自动化")
-    out = await sch.execute_one(session, s, trigger="manual", execution_instance=instance_id)
+    # Repeating a foreground request for another desktop must observe the same
+    # occurrence even if the first response was lost. A new click has a new id.
+    key = ""
+    if instance_id and s.target_desktop_id and s.target_desktop_id != client.id:
+        import hashlib
+        key = "manual-desktop:" + hashlib.sha256(
+            "\0".join((str(client.user_ref), client.id, sid, instance_id)).encode()).hexdigest()
+    out = await sch.execute_one(session, s, trigger="manual", execution_instance=instance_id, idempotency_key=key)
     if not out.get("ok"):
         await session.commit()
         raise HTTPException(status_code=502, detail="没派出去：" + str(out.get("error"))[:200])
@@ -281,14 +323,17 @@ async def run_my_schedule(sid: str, body: dict = Body(default_factory=dict),
     from .. import models
     run = await session.get(models.AiScheduleRun, str(out.get("scheduleRunId") or ""))
     receipt = dict(run.receipt or {}) if run is not None else {}
+    if receipt.get("targetClientId") and receipt["targetClientId"] != origin_id:
+        out.update(onOtherDesktop=True, targetName=receipt.get("targetName", ""))
     is_local_conversation = bool(
         run is not None and
-        dict(run.receipt or {}).get("executionMode") == conversations.PROTOCOL)
+        receipt.get("executionMode") == conversations.PROTOCOL and
+        (receipt.get("targetClientId") or run.owner_client_id) == origin_id)
     if instance_id and is_local_conversation and run is not None:
         # The immediate button owns the run before the background worker polls
         # the inbox. This makes the UI open the chat directly and prevents a
         # second client from consuming the same occurrence first.
-        claimed = await conversations.claim(session, client, run.id, instance_id)
+        claimed = await conversations.claim(session, client, run.id, instance_id, structured=body.get("planInputVersion") == 1)
         if claimed.get("ok"):
             receipt = dict(run.receipt or {})
             out["conversationInput"] = dict(claimed.get("input") or {})
@@ -300,6 +345,8 @@ async def run_my_schedule(sid: str, body: dict = Body(default_factory=dict),
     # occurrence.  A busy/terminal response must not let a second client open
     # and submit the same prompt concurrently.
     conversation_input = dict(out.get("conversationInput") or {})
-    if not instance_id:
-        conversation_input = dict(receipt.get("conversationInput") or {})
+    if not instance_id and is_local_conversation:
+        from ..services import schedule_content
+        conversation_input = await schedule_content.load(session, client, run, receipt["conversationInput"],
+                                                          structured=body.get("planInputVersion") == 1)
     return {"ok": True, **out, "conversationInput": conversation_input}

@@ -12,7 +12,7 @@ const { needsBackup } = require('./device-artifact-archive.cjs');
 
 const METHODS = ['register', 'join', 'importChunk', 'importPlan', 'importPage', 'sealImport', 'discardImport', 'get', 'sourceCopies', 'nativeRows', 'list', 'catalog', 'page', 'directory', 'lifecycleRows', 'remoteLifecycleRows', 'lifecycle', 'cache', 'messages', 'changes', 'ack', 'workspace', 'close'];
 const REMOTE_LIFECYCLE = "deleted=0 AND revision>0 AND json_extract(data,'$.cached')=1 AND coalesce(json_extract(data,'$.taskId'),'')<>''";
-METHODS.push('archiveUpgradePage', 'markArchiveReviewed', 'saveDeviceHistory', 'deviceHistory', 'deviceHistoryVersion', 'saveConversationTranscript', 'conversationTranscript', 'conversationTranscriptDigest');
+METHODS.push('archiveUpgradePage', 'markArchiveReviewed', 'saveDeviceHistory', 'deviceHistory', 'deviceHistoryVersion', 'requirementHistoryWindow', 'requirementToolDetail', 'requirementOutputReceipts', 'requirementArtifactHistory', 'previewGeneration', 'deviceHistoryAnchor', 'saveConversationTranscript', 'conversationTranscript', 'conversationTranscriptDigest');
 function key(value) {
   if (typeof value !== 'string' || !value.trim() || value.length > 512 || /[\x00-\x1f]/.test(value))
     throw Error('Invalid local conversation identity');
@@ -26,6 +26,7 @@ function bounded(value, fallback, maximum) {
 function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   require('../plugin-resources').assertNoLinks(path.dirname(file), file);
+  const useTailIndex = process.env.SODUWORK_DISABLE_HISTORY_TAIL_INDEX !== '1';
   const db = new DatabaseSync(file);
   db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;');
   const version = db.prepare('PRAGMA user_version').get().user_version;
@@ -57,6 +58,9 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
       CREATE TABLE IF NOT EXISTS conversation_transcript(replica TEXT NOT NULL REFERENCES replicas(id),position INTEGER NOT NULL,
         data TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(replica,position));
       CREATE TABLE IF NOT EXISTS artifact_archive_review(replica TEXT PRIMARY KEY REFERENCES replicas(id), digest TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS history_turn_index(replica TEXT NOT NULL, position INTEGER NOT NULL,
+        PRIMARY KEY(replica,position)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS history_turn_version(replica TEXT PRIMARY KEY,digest TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS device_history(replica TEXT PRIMARY KEY REFERENCES replicas(id),
         data TEXT NOT NULL,digest TEXT NOT NULL,updated INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS import_chunks(replica TEXT NOT NULL,digest TEXT NOT NULL,offset INTEGER NOT NULL,
@@ -111,6 +115,16 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
     for (const row of db.prepare(`SELECT replica,alias FROM aliases WHERE replica IN (${rows.map(() => '?').join(',')}) AND alias<>replica`)
       .iterate(...rows.map(row => row.id))) aliases.get(row.replica).push(row.alias);
     return rows.map(row => project(row, aliases.get(row.id)));
+  }
+  function indexTurns(id, digest, messages) {
+    const positions = new Set(db.prepare('SELECT position FROM history_turn_index WHERE replica=?').all(id).map(row => row.position));
+    const add = db.prepare('INSERT INTO history_turn_index VALUES(?,?)');
+    for (let i = 0; i < messages.length; i++) {
+      if (messages[i].role === 'user' && !positions.delete(i)) add.run(id, i);
+    }
+    const remove = db.prepare('DELETE FROM history_turn_index WHERE replica=? AND position=?');
+    for (const position of positions) remove.run(id, position);
+    db.prepare('INSERT OR REPLACE INTO history_turn_version VALUES(?,?)').run(id, digest);
   }
   function register(rows, { expectedRevision, expectedAbsent = false, expectedHistoryDigest } = {}) {
     if (!Array.isArray(rows) || rows.length > 500) throw Error('Invalid local history batch');
@@ -385,6 +399,7 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
           creator: data.creator, source: data.source, sourceSessionId: data.sourceSessionId,
           sourceClientId: data.sourceClientId, sourceLocalId: data.sourceLocalId,
           at: row.updated, workOwner: data.workOwner, adapterId: data.adapterId,
+          historyNativeOwners: data.historyNativeOwners,
           deviceTransferId: data.deviceTransferId, importedHistory: data.importedHistory,
           importDigest: data.importDigest, location: data.location, locationMode: data.locationMode,
           // Main-process filtering needs the protection bit, not private task
@@ -457,6 +472,8 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
           db.prepare('DELETE FROM messages WHERE replica=?').run(row.id);
           db.prepare('DELETE FROM artifact_archive_review WHERE replica=?').run(row.id);
           db.prepare('DELETE FROM device_history WHERE replica=?').run(row.id);
+          db.prepare('DELETE FROM history_turn_index WHERE replica=?').run(row.id);
+          db.prepare('DELETE FROM history_turn_version WHERE replica=?').run(row.id);
           deleteTranscript.run(row.id, row.id);
         }
         // Migrated copies of this same local source are recovery records, not
@@ -511,10 +528,52 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
         db.prepare(`INSERT INTO device_history VALUES(?,?,?,?) ON CONFLICT(replica)
           DO UPDATE SET data=excluded.data,digest=excluded.digest,updated=excluded.updated
           WHERE device_history.digest<>excluded.digest`).run(row.id, data, digest, Date.now());
+        if (useTailIndex && db.prepare('SELECT digest FROM history_turn_version WHERE replica=?').get(row.id)?.digest !== digest)
+          indexTurns(row.id, digest, value.snapshot.messages);
         if (!needsBackup(value.localArtifactHistory))
           this.markArchiveReviewed(row.id, digest);
         return { ok: true, digest };
       });
+    },
+    deviceHistoryAnchor(id, digest, position) {
+      if (!useTailIndex) return null;
+      const row = resolve(id);
+      if (!row || row.deleted || !Number.isSafeInteger(position) || position < 0 || this.deviceHistoryVersion(id) !== digest) return null;
+      if (db.prepare('SELECT digest FROM history_turn_version WHERE replica=?').get(row.id)?.digest !== digest) {
+        const saved = this.deviceHistory(row.id);
+        transaction(() => indexTurns(row.id, saved.digest, saved.snapshot.messages));
+      }
+      return db.prepare('SELECT max(position) AS position FROM history_turn_index WHERE replica=? AND position<=?')
+        .get(row.id, position).position;
+    },
+    // Keep the metadata and the external-connection change counter in one SQLite read.
+    // A second process can rewrite stored bytes without changing their recorded digest.
+    previewGeneration(id, profile, refs) {
+      const version = db.prepare(`SELECT h.digest, octet_length(h.data) AS bytes, r.catalog_revision AS catalog,
+        r.revision AS lifecycle, v.data_version AS external,
+        (SELECT digest FROM conversation_transcript WHERE replica=h.replica ORDER BY position DESC LIMIT 1) AS dialogue
+        FROM device_history h JOIN replicas r ON r.id=h.replica CROSS JOIN pragma_data_version v
+        WHERE h.replica=? AND r.deleted=0`).get(key(id));
+      if (version && refs?.length) version.taskJournals = require('./requirement-runner-history.cjs').generation(profile, refs);
+      return version;
+    },
+    requirementHistoryWindow(id, limit, before, profile, journals, toolBefore) {
+      const body = require('./requirement-runner-history.cjs').project(this.deviceHistory(id), profile, journals);
+      return require('./requirement-history-preview.cjs').window(body,
+        bounded(limit, 100, 2000), bounded(before, undefined, Number.MAX_SAFE_INTEGER), toolBefore);
+    },
+    requirementToolDetail(id, toolId, profile, journals) {
+      const body = require('./requirement-runner-history.cjs').project(this.deviceHistory(id), profile, journals);
+      const tool = body && require('../pi-session/tool-detail').find(body.snapshot.tools, toolId);
+      return tool ? { digest: body.digest, tool } : null;
+    },
+    requirementArtifactHistory(id, expected, options) {
+      const body = this.deviceHistory(id);
+      if (!body || body.digest !== expected) return null;
+      return require('./requirement-history-artifacts.cjs').project(body, options);
+    },
+    requirementOutputReceipts(root, hub, owner, id) {
+      return require('./requirement-delivery-index.cjs').read({ getPath: () => root }, hub, owner, key(id));
     },
     deviceHistoryVersion(id) {
       const row = resolve(id);

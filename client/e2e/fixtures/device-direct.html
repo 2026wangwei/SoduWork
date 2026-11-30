@@ -7,9 +7,10 @@ window.SoduWorkAPI={taskStorageKey:()=>owner+'-device-direct'};
 window.NativeChat={sessionInfo:()=>source};
 window.soduWorkAPI={deviceDirect:{
 status:async()=>({ready:true,listening,endpoints:['tls://127.0.0.1:4343']}),
-peers:async()=>[{peerId:'desktop-b',deviceId:'desktop-b',role:'desktop',connected:true},{peerId:'phone-c',deviceId:'phone-c',role:'mobile',connected:true}],
+peers:async()=>[{peerId:'desktop-b',deviceId:'desktop-b',role:'desktop',connected:true},{peerId:'phone-c',deviceId:'phone-c',role:'mobile',connected:true},{peerId:'reader-c',deviceId:'reader-c',role:'desktop',connected:true,readOnlyPair:true,historyReadable:true}],
 listen:async value=>{calls.push(['listen',value]);listening=true;},stop:async()=>{listening=false;},
-offer:async()=>({offer:'synthetic-once',deviceId:'desktop-a',endpoints:['tls://127.0.0.1:4343']}),
+offer:async value=>{calls.push(['offer',value]);return {offer:'synthetic-once',deviceId:'desktop-a',endpoints:['tls://127.0.0.1:4343']};},
+history:async value=>{calls.push(['history',value]);return value.action==='read'?{conversation:{title:'Remote run'},items:[{id:'msg',role:'assistant',text:'<remote output>'}],cursor:1}:{items:[{id:'remote-run',title:'Remote run'}],cursor:1};},
 connect:async value=>{calls.push(['connect',value]);},disconnect:async()=>{},
 migration:{
 preview:async value=>({operationId:'op-synthetic',...value,state:'preview',files:[{path:'chosen.txt',size:24},{path:'other.txt',size:10}],totalBytes:34,excludedCount:2,workspaceNotice:'Synthetic <workspace> notice; history can still transfer.'}),

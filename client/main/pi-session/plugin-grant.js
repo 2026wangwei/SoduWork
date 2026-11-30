@@ -153,11 +153,10 @@ async function resolve(options) {
   if (!ids.length) return { items: [], grant: null };
   const localIds = ids.filter((id) => id.startsWith('local:'));
   const remoteIds = ids.filter((id) => !id.startsWith('local:'));
-  const sourceAccess = require('../plugin-source-access');
-  if (localIds.length) await sourceAccess.check({ app: opts.app, identityOf: opts.identityOf,
-    fetchImpl: opts.fetchImpl, timeoutMs: opts.timeoutMs, action: 'use',
-    sourceIds: sourceAccess.sourcesForIds(personalPlugins._read(opts.app).plugins, localIds) });
-  const local = localIds.length ? personalPlugins.resolve(opts.app, localIds, { cwd: opts.cwd, ref: opts.ref, owner: opts.owner }) : { items: [] };
+  const local = localIds.length ? await personalPlugins.resolveForUse(opts.app, localIds, {
+    identityOf: opts.identityOf, fetchImpl: opts.fetchImpl, timeoutMs: opts.timeoutMs,
+    cwd: opts.cwd, ref: opts.ref, owner: opts.owner,
+  }) : { items: [] };
   const readRoots = [...(local.readRoots || [])], resourceBundles = [...(local.resourceBundles || [])];
   // Restore the account/MCP before asking the Hub for a grant. Otherwise a
   // fresh Feishu installation can request a ticket before its connection exists.

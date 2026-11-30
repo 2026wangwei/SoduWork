@@ -816,7 +816,7 @@ class Runner:
             return {"ok": True}
         allowed = {
             "job.dispatch", "job.has", "job.status", "job.info", "job.session",
-            "job.open_dir", "job.stop", "job.comment", "job.authorize", "job.permission", "job.access",
+            "job.open_dir", "job.stop", "job.comment", "job.authorize", "job.permission", "job.grants", "job.access",
         }
         if op not in allowed:
             return {"ok": False, "error": "\u672c\u673a\u63a7\u5236\u901a\u9053\u4e0d\u5141\u8bb8\u8fd9\u4e2a\u64cd\u4f5c"}
@@ -1061,7 +1061,7 @@ class Runner:
             **admission,
             "skills": self._skill_inventory,
             "skillCatalog": _skill_report(self._skill_catalog),
-            "tags": self.tags, "caps": [ws_frames.CAP_BIN1, "handoff1", "executionSelection1", "sessionAck1", "turnFiles1", "turnSkills1", "conversationContent1"],
+            "tags": self.tags, "caps": [ws_frames.CAP_BIN1, "handoff1", "executionSelection1", "sessionAck1", "turnFiles1", "turnSkills1", "conversationContent1", "outputSnapshot1"],
         }
         if getattr(self, "desktop_owned", False):
             payload["caps"].append("desktopCapabilities1")
@@ -1549,7 +1549,7 @@ class Runner:
         task.add_done_callback(lambda done: self._rpc_keys.pop(done, None))
         background_ops = {
             "runner.probe", "job.dispatch", "job.has", "job.status",
-            "job.info", "job.session", "job.file", "job.open_dir",
+            "job.info", "job.session", "job.file", "job.captureOutput", "job.open_dir",
             "git.probe", "git.inspect", "git.merge",
         }
         if op in background_ops:
@@ -1850,6 +1850,12 @@ class Runner:
                 str(m.get("ref") or ""), m.get("accessPolicy"), m.get("expectedRevision"))
             return {"ok": bool(result.get("ok")), "data": result,
                     "error": result.get("error", ""), "code": result.get("code", "")}
+        if op == "job.grants":
+            if m.get("_localParent") is not True:
+                return {"ok": False, "error": "Only the local desktop can manage conversation permissions"}
+            from app.services import access_broker
+            result = access_broker.manage_grants(str(m.get("ref") or ""), m.get("policyRevision"), m.get("key"))
+            return {"ok": result["ok"], "data": result, "error": result.get("error", "")}
         if op == "job.permission":
             from app.services import access_broker
             result = access_broker.respond(
@@ -1927,6 +1933,17 @@ class Runner:
             except Exception as e:  # noqa: BLE001
                 return {"ok": False, "error": "打不开目录（%s）" % type(e).__name__}
             return {"ok": True, "data": {"dir": path, "host": socket.gethostname()}}
+        if op == "job.captureOutput":
+            import hashlib
+            ref = str(m.get("ref") or "")
+            run = await runner_local_rpc.to_thread(_run_snapshot, ai_local, ref) if ref else None
+            root, rel = _artifact_location(run, m.get("fileId")) if run else ("", "")
+            if not root:
+                return {"ok": False, "error": "执行会话中没有该成果文件"}
+            realm = hashlib.sha256(self.http_base.encode()).hexdigest()
+            store = await self._conversation_content_store(realm)
+            return await runner_local_rpc.to_thread(store.capture_output, m,
+                lambda offset, length: _read_file_chunk(root, rel, offset, length))
         if op == "job.file":
             ref = str(m.get("ref") or "")
             aid = str(m.get("fileId") or m.get("attachmentId") or "")

@@ -8,9 +8,11 @@ const crypto = require('node:crypto');
 const MAX_BYTES = 128 * 1024 * 1024;
 const EMPTY_JOURNAL = crypto.createHash('sha256').digest('hex');
 const failure = (code, message) => Object.assign(Error(message), { code });
-const stamp = stat => [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
+const stamp = stat => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+const verifiedPiStamps = new WeakMap();
 const { unresolvedTools } = require('./tool-terminal-receipts.cjs');
 const runnerHistory = require('../agent-runtime/runner-dispatch-absence.cjs');
+const runnerMessages = require('../agent-runtime/runner-messages');
 function distinguishPiCalls(entries) {
   const used = new Set(), declarations = new Set(), current = new Map(), original = new Map();
   let reused = false;
@@ -127,10 +129,17 @@ async function pi(app, session, id, guard, previous, row, { retired = false } = 
   if (!found?.ok || !found.entry?.path) throw failure(found?.notFound ? 'NATIVE_HISTORY_MISSING' : 'NATIVE_HISTORY_UNAVAILABLE',
     found?.reason || '原生会话暂时无法读取');
   if (found.entry.id !== id) throw failure('NATIVE_HISTORY_UNAVAILABLE', '原生会话标识不匹配');
-  const file = await require('../app-readonly-history.cjs').plainArchivePath(path.join(app.getPath('userData'), 'pi-agent'), found.entry.path);
-  const before = await fs.stat(file);
-  if (before.size > MAX_BYTES) throw failure('HISTORY_TOO_LARGE', '历史超过本机完整保存上限，原档案保持不变');
-  const bytes = await fs.readFile(file); guard();
+  const root = path.join(app.getPath('userData'), 'pi-agent'), checkedPath = require('../app-readonly-history.cjs').plainArchivePath;
+  const file = await checkedPath(root, found.entry.path);
+  const handle = await fs.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  let before, bytes;
+  try {
+    before = await handle.stat({ bigint: true });
+    if (!before.isFile()) throw failure('NATIVE_HISTORY_UNAVAILABLE', '原生档案不是文件');
+    if (before.size > MAX_BYTES) throw failure('HISTORY_TOO_LARGE', '历史超过本机完整保存上限，原档案保持不变');
+    bytes = await handle.readFile();
+  } finally { await handle.close(); }
+  guard();
   const entries = [];
   for (const line of bytes.toString('utf8').split('\n')) {
     if (!line.trim()) continue;
@@ -139,7 +148,7 @@ async function pi(app, session, id, guard, previous, row, { retired = false } = 
     if (entries.length % 500 === 0) { await new Promise(resolve => setImmediate(resolve)); guard(); }
   }
   if (entries[0]?.type !== 'session' || entries[0]?.id !== id) throw failure('NATIVE_HISTORY_UNAVAILABLE', '原生档案标识不匹配');
-  if (stamp(before) !== stamp(await fs.stat(file))) throw failure('NATIVE_HISTORY_CHANGED', '会话正在更新，请稍后重试');
+  if (stamp(before) !== stamp(await fs.lstat(await checkedPath(root, file), { bigint: true }))) throw failure('NATIVE_HISTORY_CHANGED', '会话正在更新，请稍后重试');
   // Authorization must describe the bytes being replayed, not only the earlier
   // directory summary. A task binding may have been appended between those reads.
   const binding = require('../pi-session/session')._taskBindingFromEntries(entries);
@@ -170,7 +179,9 @@ async function pi(app, session, id, guard, previous, row, { retired = false } = 
   // The retired segment's indexed native cwd, not a newer logical chat's cwd,
   // must agree with the JSONL before a write can be verified on disk.
   const workspace = retired ? { id: row.id, cwd: found.entry.cwd } : row;
-  return { snapshot, source: { id, adapterId: 'pi', revision, byteLength: bytes.length, artifactEvidenceVersion: 2 },
+  const source = { id, adapterId: 'pi', revision, byteLength: bytes.length, artifactEvidenceVersion: 2 };
+  if (before.nlink === 1n) verifiedPiStamps.set(source, stamp(before));
+  return { snapshot, source,
     ...(retired || id === row.id && !row.deliveryWorkspaceKey
       ? require('./pi-history-artifacts.cjs').evidence(entries, workspace, revision, turns) : {}) };
 }
@@ -204,10 +215,14 @@ function matchesLegacyRunner(id, adapterId, snapshot, messages, tools, candidate
   }
   return true;
 }
-async function runner(runtime, id, adapterId, guard, previousToolReceipts, previousSource, previousSnapshot) {
+async function runner(runtime, id, adapterId, guard, previousToolReceipts, previousSource, previousSnapshot, requirement) {
   const messages = [], tools = [], streams = new Map(), pendingCalls = new Map();
   const planRows = [], messageCounts = [];
   const candidates = new Map(), localToolReceipts = [];
+  const sequences = requirement && new Map(), toolPresentation = requirement && new Map();
+  const timing = require('./message-time').epoch;
+  const usageState = requirement && { messages: [], adapterId };
+  const usage = usageState && runnerMessages.create(usageState);
   const qwen = adapterId === 'qwen';
   const journal = (adapterId === 'codex-harness' || qwen) ? crypto.createHash('sha256') : null;
   const evidence = crypto.createHash('sha256');
@@ -281,6 +296,7 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
         }
         candidates.set(callId, candidate);
       }
+      const previousCount = messages.length;
       if (item.kind === 'user') {
         pendingCalls.clear();
         messages.push({ id: id + ':' + item.seq, role: 'user', text,
@@ -288,7 +304,7 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
       } else if (archivedPlan || item.kind === 'step' && item.tool === 'Plan') {
         if (text) messages.push({ id: id + ':' + item.seq, role: 'assistant', blocks: [{ kind: 'text', text }], done: true });
       } else if (['say', 'text', 'thinking'].includes(item.kind)) {
-        const key = [item.round || item._round || 1, item.seg || 1, item.kind, item.streamId || item.seq].join(':');
+        const key = runnerMessages.streamKey(item);
         let message = streams.get(key);
         if (!message) { message = { id: id + ':' + key, role: 'assistant', blocks: [{ kind: item.kind === 'thinking' ? 'thinking' : 'text', text: '' }] };
           messages.push(message); streams.set(key, message); }
@@ -301,6 +317,8 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
           state: 'running', result: '', after: Math.max(0, messages.length - 1) };
         messageCounts.push(messages.length);
         tools.push(tool);
+        if (requirement) toolPresentation.set(tool.id, { toolKind: String(item.toolKind || '').slice(0, 40),
+          startedAt: timing(item.at), lastProgressAt: timing(item.at) });
         if (callKey) pendingCalls.set(callKey, tool);
       } else if (item.kind === 'out') {
         // Diagnostics have no call identity. Native IDs can restart in the next process or turn.
@@ -309,11 +327,26 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
         if (!tool) {
           tool = { id: id + ':' + item.seq, callId, name: item.tool || 'output', args: {}, after: Math.max(0, messages.length - 1) };
           messageCounts.push(messages.length); tools.push(tool);
+          if (requirement) toolPresentation.set(tool.id, { nativeStandaloneOutput: true });
+        }
+        if (requirement) {
+          const at = timing(item.at);
+          toolPresentation.set(tool.id, { startedAt: at, ...toolPresentation.get(tool.id), endedAt: at, lastProgressAt: at });
         }
         Object.assign(tool, { result: text, state: item.state === 'cancelled' ? 'cancelled' : item.isError ? 'error' : 'done', isError: !!item.isError });
         if (item.state === 'cancelled' && !item.isError && ['access-change', 'output-limit'].includes(item.cancelReason))
           tool.cancelReason = item.cancelReason;
       }
+      if (requirement && previousCount < messages.length) {
+        const message = messages.at(-1);
+        // Keep supplemental fields off the cursor-only legacy evidence used above.
+        const facts = { nativeSequence: item.seq, role: message.role, blocks: [] };
+        if (item.kind === 'step' && item.tool === 'Plan') facts.nativeStatusOnly = true;
+        if (message.role === 'user')
+          facts.plugins = require('./plugin-badges').publicBadges(item.plugins);
+        sequences.set(message.id, facts);
+        usageState.messages.push(facts);
+      } else if (requirement && item.kind === 'usage') usage.apply(item, '');
     }
     if (target !== null && after === target) break;
     if (target === null && after === latest && events.length === 0) break;
@@ -354,6 +387,22 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
   // before reclassifying verified plan notifications.
   const projected = await require('./legacy-acp-plans.cjs').project(runtime, id, adapterId, after, guard,
     planRows, messages, tools, messageCounts);
+  if (requirement) {
+    for (const message of projected.messages) {
+      const facts = sequences.get(message.id);
+      if (facts) {
+        message.nativeSequence = facts.nativeSequence;
+        if (facts.nativeStatusOnly) message.nativeStatusOnly = true;
+        if (facts.plugins) { message.plugins = facts.plugins; message.sentAt = timing(message.sentAt); }
+        if (message.role === 'assistant' && !facts.nativeStatusOnly && streams.has(message.id.slice(id.length + 1))) {
+          message.completedAt = timing(message.completedAt);
+          for (const block of message.blocks) block.done = message.done;
+        }
+        if (facts.usage) message.usage = facts.usage;
+      } else if (message.legacyAcpPlan) message.nativeSequence = Number(message.id.slice(id.length + 1));
+    }
+    for (const tool of projected.tools) Object.assign(tool, toolPresentation.get(tool.id));
+  }
   return { snapshot: require('./native-agent-source.cjs').snapshot(projected, adapterId),
     source: { id, adapterId, revision: String(after), journalDigest: evidence.digest('hex') },
     localToolReceipts, localWorkspace };
@@ -416,6 +465,7 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
   const snapshot = { messages: [], tools: [] }, sources = [], localToolReceipts = [];
   let localWorkspace, localJournal;
   const previous = new Set(previousToolReceipts);
+  const requirement = require('./requirement-history-preview.cjs').eligible(row);
   function verifyManifest() {
     if (record && require('./runtime-segments').read(app, row.id) !== record)
       throw failure('NATIVE_HISTORY_CHANGED', '会话的执行段已变化，请重新读取');
@@ -450,7 +500,7 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
     let saved;
     try {
       saved = part.adapterId === 'pi' ? await pi(app, session, part.sessionId, guard, source, row)
-        : await runner(runtime, part.sessionId, part.adapterId, guard, previous, source, previousSnapshot);
+        : await runner(runtime, part.sessionId, part.adapterId, guard, previous, source, previousSnapshot, requirement);
     } catch (error) {
       if (error.code === 'RUNNER_HISTORY_BUSY') return unavailable(index, part, error);
       if (error.historyAccessFailure || !['NATIVE_HISTORY_MISSING', 'NATIVE_HISTORY_UNAVAILABLE'].includes(error.code)) throw error;
@@ -483,6 +533,10 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
     const offset = snapshot.messages.length;
     snapshot.messages.push(...saved.snapshot.messages);
     snapshot.tools.push(...saved.snapshot.tools.map(tool => ({ ...tool, id: part.sessionId + ':' + tool.id, after: Number(tool.after || 0) + offset })));
+    if (requirement) {
+      saved.source.messageCount = saved.snapshot.messages.length;
+      if (part.adapterId !== 'pi') saved.source.requirementPresentation = 1;
+    }
     sources.push(saved.source);
     if (saved.source.id === row.id) {
       localWorkspace = saved.localWorkspace;
@@ -527,16 +581,75 @@ async function originalPiJournal({ app, session, row, record, guard, previousSou
   }
   return null;
 }
-async function probe({ app, session, row, guard }) {
-  const record = require('./runtime-segments').read(app, row.id);
+function nativeAliases(app, row, metadataOnly) {
+  const record = require('./runtime-segments').read(app, row.id, metadataOnly);
   const parts = record ? [...record.segments, record.active] : [{ sessionId: row.id, adapterId: row.adapterId || 'pi' }];
-  for (const part of [...new Map(parts.map(value => [value.sessionId, value])).values()]) {
+  return [...new Map(parts.map(value => [value.sessionId, value])).values()];
+}
+function samePiSources(parts, sources) {
+  return Array.isArray(sources) && parts.length === sources.length && parts.every((part, index) =>
+    part.adapterId === 'pi' && sources[index]?.adapterId === 'pi' && part.sessionId === sources[index].id);
+}
+function matchesPiWindow(app, row, sources) { return samePiSources(nativeAliases(app, row, true), sources); }
+async function matchesPiRevision(app, archive, source, previousStamp) {
+  const base = path.join(app.getPath('userData'), 'pi-agent');
+  const checkedPath = require('../app-readonly-history.cjs').plainArchivePath;
+  const file = await checkedPath(base, archive);
+  const handle = await fs.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    const before = await handle.stat({ bigint: true });
+    if (!before.isFile() || before.size > BigInt(MAX_BYTES) ||
+        Number.isSafeInteger(source.byteLength) && before.size !== BigInt(source.byteLength)) return false;
+    const generation = stamp(before);
+    // On Windows an in-place write can retain the timestamps. Never use its
+    // physical stamp alone as evidence of matching bytes.
+    const trusted = process.platform !== 'win32' && before.ino !== 0n && before.ctimeNs % 1000000n !== 0n &&
+      before.nlink === 1n && previousStamp === generation;
+    const hash = trusted ? null : crypto.createHash('sha256');
+    const buffer = trusted ? null : Buffer.alloc(64 * 1024);
+    let bytes = 0;
+    while (hash && bytes < Number(before.size)) {
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, Number(before.size) - bytes), bytes);
+      if (!bytesRead) return false;
+      hash.update(buffer.subarray(0, bytesRead));
+      bytes += bytesRead;
+    }
+    const now = await fs.lstat(await checkedPath(base, archive), { bigint: true });
+    if (!now.isFile() || stamp(now) !== generation || hash && hash.digest('hex') !== source.revision) return false;
+    return generation;
+  } finally { await handle.close(); }
+}
+// An independently reopened preview needs positive evidence that its one original
+// journal still exists. A missing file takes the usual recovery path.
+async function currentPreviewSource(app, row, source, previousStamp) {
+  if (!row.path || source.id !== row.id || !matchesPiWindow(app, row, [source])) return false;
+  // Its verified digest binds the embedded ID and owner. The canonical path
+  // can be checked directly even when native history discovery is blocked.
+  try { return await matchesPiRevision(app, row.path, source, previousStamp || verifiedPiStamps.get(source)); }
+  catch (_) { return false; }
+}
+async function probe({ app, session, row, guard, expectedPiSources }) {
+  const parts = nativeAliases(app, row, Boolean(expectedPiSources));
+  if (expectedPiSources && !samePiSources(parts, expectedPiSources)) return false;
+  for (const [index, part] of parts.entries()) {
     if (part.adapterId !== 'pi') continue;
     const found = await session.historyEntry(app, part.sessionId, { strict: true });
     if (!found?.ok && found?.notFound) { guard(); continue; }
     if (!found?.ok || found.entry?.id !== part.sessionId)
       throw failure('NATIVE_HISTORY_UNAVAILABLE', found?.reason || '无法核验原生会话的最新归属');
     guard(found.entry);
+    // A same-size rewrite can retain all timestamps on Windows. A cached
+    // directory row alone cannot attest the current native ownership markers.
+    if (expectedPiSources) {
+      try {
+        if (await matchesPiRevision(app, found.entry.path, expectedPiSources[index])) continue;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+      throw failure('NATIVE_HISTORY_CHANGED', '原生会话归属或正文已变化，请重新打开历史');
+    }
   }
+  return true;
 }
-module.exports = { read, probe, originalPiJournal, retiredPiOrigin, publicSnapshot, unresolvedTools, retiredTailAbsent, MAX_BYTES };
+module.exports = { read, probe, canonicalJson, matchesPiWindow, currentPreviewSource,
+  verifiedPreviewStamp: source => verifiedPiStamps.get(source), originalPiJournal, retiredPiOrigin, publicSnapshot, unresolvedTools, retiredTailAbsent, MAX_BYTES };

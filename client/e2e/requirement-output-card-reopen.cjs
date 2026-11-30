@@ -21,6 +21,11 @@ if (typeof electron === 'string') {
   fs.mkdirSync(cwd);
   fs.writeFileSync(file, '<!doctype html><title>Requirement output</title><h1>Accepted website</h1>');
   const page = { id: 'page', taskId: 'task', filename: 'index.html', role: 'output', size: fs.statSync(file).size };
+  const olderFile = path.join(cwd, 'previous', 'index.html');
+  fs.mkdirSync(path.dirname(olderFile));
+  fs.writeFileSync(olderFile, '<!doctype html><title>Earlier delivery</title><h1>Original star map</h1>');
+  const older = { ...page, id: 'earlier-page', size: fs.statSync(olderFile).size,
+    evidenceMeta: { category: 'primary', identifier: 'earlier-turn', conversationId: ref } };
   const handle = { cwd, ref, sessionId: ref, snapshot: () => ({ status: 'idle' }) };
   app.setPath('userData', path.join(root, 'profile'));
   app.on('window-all-closed', () => {});
@@ -36,14 +41,14 @@ if (typeof electron === 'string') {
     require('../main/work-preview').install({ app, ipcMain, BrowserWindow, WebContentsView });
 
     const fixture = path.join(root, 'requirement-preview.html');
-    const scripts = ['chat-output-links', 'chat-dom-patch', 'panels-chat-tools', 'chat-workspace-info',
-      'chat-workspace-split', 'chat-workspace-controls', 'panels-chat-workspace', 'library-transfer', 'chat-composer-bindings'];
+    const scripts = ['chat-output-links', 'chat-deliveries', 'chat-dom-patch', 'panels-chat-tools', 'chat-workspace-info',
+      'chat-workspace-split', 'chat-workspace-controls', 'panels-chat-workspace', 'library-transfer', 'chat-composer-bindings', 'chat-reading-position', 'chat-turn-summary'];
     fs.writeFileSync(fixture, `<!doctype html><meta charset="utf-8"><base href="${pathToFileURL(client + path.sep).href}">
       <link rel="stylesheet" href="theme/variables.css"><link rel="stylesheet" href="components/panels/panels-chat.css">
       <link rel="stylesheet" href="components/panels/library-transfer.css">
       <style>body{margin:0}#chat,.nchat-stage{height:100vh}.nchat-stage{display:flex}.nchat-main{flex:1;min-width:0;padding:22px}</style>
       <main class="nchat" id="chat"><div class="nchat-stage"><section class="nchat-main">
-      <div id="nchatList"><div class="nmsg user">制作网页</div><div class="nmsg ai" data-output-task="task"><div class="nmd">index.html</div></div></div>
+      <div id="nchatScroll"><div data-history-status></div><div id="nchatList"><div class="nmsg user">制作网页</div><div class="nmsg ai" data-output-task="task"><div class="nmd">index.html</div></div></div></div>
       <div hidden><textarea id="nchatInput"></textarea><button id="nchatSend"></button><div id="nchatQueue"></div><div id="nchatTaskSuggest"></div></div>
       </section></div></main>${scripts.map(name => '<script src="components/panels/' + name + '.js"></script>').join('')}`);
     const win = new BrowserWindow({ show: false, width: 1100, height: 700, webPreferences: {
@@ -51,12 +56,15 @@ if (typeof electron === 'string') {
     const js = code => win.webContents.executeJavaScript(code, true);
     // Stub the Hub attachment transfer and saved-library receipt; the production
     // resolver, card, click bindings and native preview operate on a real HTML file.
-    let preparations = 0;
+    let preparations = 0, earlierPreparations = 0;
     ipcMain.handle('attachment-materialize', (event, input) => {
       assert.equal(event.sender, win.webContents);
-      assert.deepEqual([input.ref, input.taskId, input.attachmentId], [ref, page.taskId, page.id]);
-      preparations++;
-      return { ok: true, artifacts: [{ attachmentId: page.id, path: file, name: page.filename, size: page.size }] };
+      assert.deepEqual([input.ref, input.taskId], [ref, page.taskId]);
+      const selected = [page, older].find(row => row.id === input.attachmentId);
+      assert.ok(selected, 'prepare exactly the selected attachment');
+      if (selected === older) earlierPreparations++; else preparations++;
+      return { ok: true, artifacts: [{ attachmentId: selected.id, path: selected === older ? olderFile : file,
+        name: selected.filename, size: selected.size }] };
     });
     async function click(selector) {
       const point = await js(`(() => {
@@ -97,6 +105,80 @@ if (typeof electron === 'string') {
         await verifyOpened('reopen original task card from ' + target);
       }
       assert.equal(preparations, 1, 'reopening reuses the authorized local file');
+      await click('[data-wb-close]');
+      await until(async () => !visiblePage(), 'closing preview before reopening history');
+      for (const passive of [false, true]) {
+        const owners = await js(`(async () => {
+          const root = document.querySelector('#chat'), list = root.querySelector('#nchatList');
+          const ref = ${JSON.stringify(ref)}, page = ${JSON.stringify(page)};
+          const submissionId = 'send-first', conversationId = 'logical-requirement';
+          const receipt = { ...page, evidenceMeta: { category: 'primary', provider: 'conversation', identifier: submissionId, conversationId } };
+          const before = { role: 'user', text: '创建网页', submissionId };
+          const after = { role: 'user', text: '在会话中分析', attachments: [{ name: 'index.html' }] };
+          const snapshot = { status: 'idle', localReplica: ${passive}, messages: [before,
+            { role: 'assistant', done: true, blocks: [{ kind: 'text', text: '登记关键验证截图。' }] },
+            after, { role: 'assistant', done: true, blocks: [{ kind: 'text', text: '核验完成。' }] }] };
+          SoduWorkAPI.listAttachments = async () => [receipt];
+          const files = await ChatOutputLinks.load({ outputs: async () => ({ ok: true, artifacts: [] }) },
+            ref, [page.taskId], [], SoduWorkAPI, { conversationId, historyOnly: ${passive} });
+          const html = '<div class="nmsg user" data-chat-node="message:0">创建网页</div>' +
+            '<div class="nmsg ai" data-chat-node="message:1" data-message-owner="1" data-delivery-final="false" data-delivery-current="false"><div class="nmd">登记关键验证截图。</div></div>' +
+            '<div class="nmsg user" data-chat-node="message:2">在会话中分析 <span>index.html</span></div>' +
+            '<div class="nmsg ai" data-chat-node="message:3" data-message-owner="3" data-delivery-final="true" data-delivery-current="true"><div class="nmd">核验完成。</div></div>';
+          list.innerHTML = ChatOutputLinks.decorate(html, files, ref, snapshot);
+          ChatWorkbench.render(root, snapshot, files);
+          return [...list.querySelectorAll('.noutput-library-row,.ndelivery')].map(node => node.closest('.nmsg')?.dataset.chatNode);
+        })()`);
+        assert.deepEqual(owners, ['message:1'], 'one delivery card stays above the analysis request on cold open');
+      }
+      await click(row + ' .noutput-library-name');
+      await verifyOpened('open the original website from the historical turn');
+      await click('[data-wb-close]');
+      await until(async () => !visiblePage(), 'close preview before paging');
+      const paged = await js(`(async () => {
+        const root = document.querySelector('#chat'), list = root.querySelector('#nchatList');
+        const ref = ${JSON.stringify(ref)}, older = ${JSON.stringify(older)};
+        const assistant = text => ({ role: 'assistant', done: true, blocks: [{ kind: 'text', text }] });
+        const earlier = { localReplica: true, status: 'idle', tools: [], turnMetrics: [],
+          messages: Array.from({ length: 80 }, (_, i) => i % 2 ? assistant('收到') : { role: 'user', text: '普通对话' }),
+          history: { messageStart: 0, messageEnd: 80, totalMessages: 82, nextIsUser: true,
+            pageRevision: 'qa-revision', messageIndices: Array.from({length:80}, (_, i) => i) } };
+        earlier.messages[76] = { role: 'user', text: '创建星图', submissionId: 'earlier-turn' };
+        earlier.messages[77] = assistant('网页已生成');
+        earlier.messages[78] = { role: 'user', text: '在会话中分析', attachments: [{name: 'index.html'}] };
+        const tail = { localReplica: true, status: 'idle', messages: [{ role: 'user', text: '继续' }, assistant('收到')],
+          history: { messageStart: 80, messageEnd: 82, totalMessages: 82, messageIndices: [80,81], pageRevision:'qa-revision' } };
+        list.innerHTML = '<div class="nmsg user">继续</div><div class="nmsg ai">收到</div>';
+        const requests = [];
+        let listings = 0;
+        const api = { snapshot: async (id, options) => { requests.push([id, options.messageEnd]); return {ok:true, snapshot: earlier}; },
+          outputs: async () => ({ok:true, files:[]}) };
+        SoduWorkAPI.listAttachments = async () => { listings++; return [older]; };
+        const ctx = { _mount: () => root, _api: () => api, _ref: ref, _snap: tail, _outs: [],
+          rich: text => text, _messageFooter: () => '',
+          _finalReplyIndexes: messages => new Set(messages.flatMap((m,i) => m.role === 'assistant' ? [i] : [])) };
+        const reading = ChatReadingPosition.create(ctx);
+        reading.bind(ref, 'isolated-owner');
+        await reading.openEarlier(80, () => true);
+        const empty = root.querySelectorAll('.nchat-history-page .noutput-library-row').length;
+        ctx._outs = await ChatOutputLinks.load(api, ref, [older.taskId], [], SoduWorkAPI,
+          {conversationId: ref, historyOnly: true});
+        ChatWorkbench.render(root, tail, ctx._outs);
+        reading.alignEarlier(tail, 80);
+        reading.alignEarlier(tail, 80);
+        const owners = [...root.querySelectorAll('.nchat-archive .noutput-library-row')].map(row => row.closest('.nmsg').dataset.historyIndex);
+        return {empty, owners, listings, requests, archiveRows: root.querySelectorAll('.nchat-history-page .nmsg').length};
+      })()`);
+      assert.deepEqual(paged, { empty: 0, owners: ['77'], listings: 1, requests: [[ref, 80]], archiveRows: 80 });
+      assert.equal(earlierPreparations, 0, 'loading earlier messages never downloads the website');
+      const archiveButton = '.nchat-archive [data-history-index="77"] .noutput-library-name';
+      await js(`document.querySelector('${archiveButton}').scrollIntoView({block:'center'})`);
+      await click(archiveButton);
+      const earlyView = () => win.contentView.children.find(view => view.getVisible() && view.webContents?.getTitle() === 'Earlier delivery');
+      await until(earlyView, 'open the earlier-page historical attachment by clicking its own card');
+      assert.equal(await earlyView().webContents.executeJavaScript('document.querySelector("h1").textContent'), 'Original star map');
+      assert.equal(earlierPreparations, 1);
+
     } catch (error) {
       console.error('Task preview diagnostics', { preparations, state: await js('ChatWorkbench.state()'),
         views: win.contentView.children.map(view => ({ visible: view.getVisible(), title: view.webContents.getTitle() })) });
@@ -107,7 +189,7 @@ if (typeof electron === 'string') {
     }
   }
   app.whenReady().then(check).then(() => {
-    console.log('Passed: closing the task preview and clicking the original saved card reopens its HTML.');
+    console.log('Passed: original and paged requirement cards reopen their own HTML, including after late delivery metadata.');
   }).catch(error => {
     console.error(error); process.exitCode = 1;
   }).finally(async () => {

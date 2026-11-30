@@ -339,7 +339,7 @@ async def build(
     # selected for this device's requirement.
     remote_targets = []
     try:
-        remote_targets = await conversation_handoffs.targets(session, client, device_bound=True)
+        remote_targets = await conversation_handoffs.targets(session, client, device_bound=True, require_content=False)
     except Exception:
         # A transient directory problem must not hide healthy local choices.
         remote_targets = []

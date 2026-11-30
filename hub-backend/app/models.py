@@ -692,6 +692,7 @@ class AiSchedule(Base):
 
     # Employee selection is restricted to the frozen owner device at save and every dispatch.
     # Older explicit mobile handoffs and administrator schedules retain their original routing.
+    target_desktop_id: Mapped[str] = mapped_column(String(64), default="", server_default="")
     device_bound_runner: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     owner_client_id: Mapped[str] = mapped_column(String(36), default="")  # Client that owns the task.
     owner_user_id: Mapped[str | None] = mapped_column(String(36), default=None, index=True)
@@ -716,6 +717,15 @@ def _freeze_schedule_owner_on_insert(mapper, connection, schedule):
 def _freeze_schedule_owner_on_transfer(mapper, connection, schedule):
     if inspect(schedule).attrs.owner_client_id.history.has_changes():
         _freeze_schedule_owner_on_insert(mapper, connection, schedule)
+
+
+class AiSchedulePlanVersion(Base):
+    """Business instructions frozen once per plan edit, shared by all of its occurrences."""
+    __tablename__ = "ai_schedule_plan_version"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # An admitted occurrence can outlive the editable schedule.
+    schedule_id: Mapped[str] = mapped_column(String(36), index=True)
+    definition: Mapped[dict] = mapped_column(JSON)
 
 
 class AiScheduleRun(Base):
@@ -974,8 +984,7 @@ class AIUsageEvent(Base):
     runner_id: Mapped[str] = mapped_column(String(80), default="", index=True)
     source_type: Mapped[str] = mapped_column(String(32), default="chat", index=True)
     source_id: Mapped[str] = mapped_column(String(180), default="", index=True)
-    # Client-reported conversation title, including later renames, for the recent AI work list.
-    # Runner tasks fall back to the task title.
+    # Historical column. Current usage reports do not collect client-supplied titles.
     source_title: Mapped[str] = mapped_column(String(200), default="")
     conversation_id: Mapped[str] = mapped_column(String(180), default="", index=True)
     task_id: Mapped[str] = mapped_column(String(36), default="", index=True)

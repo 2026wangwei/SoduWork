@@ -216,6 +216,28 @@ test('uncertain followup survives restart, blocks different text, and retries wi
   assert.equal(fresh.guard(f.handle).pendingMessage, undefined);
 });
 
+test('cloud follow-up sends selected bytes and binds an uncertain receipt to the same attachments', async t => {
+  const f = await fixture(t); await f.cloud.confirm(f.handle, await f.input());
+  const calls = [];
+  let fail = true;
+  const cloud = f.controller({request: async (...args) => {
+    if (!args[1].endsWith('/ai-say')) return f.request(...args);
+    const body = JSON.parse(args[2].body); calls.push(body);
+    if (fail) throw Error('Connection lost');
+    return { ok: true, delivery: 'accepted', messageId: body.messageId };
+  }});
+  const item = {name: 'input.txt', type: 'text/plain', data: Buffer.from('selected bytes')};
+  await assert.rejects(cloud.send(f.handle, 'Read input', [item], {submissionId: 'attached'}), /Connection lost/);
+  assert.equal((await cloud.send(f.handle, 'Read input', [{...item, data: Buffer.from('changed')}])).ok, false);
+  fail = false;
+  const sent = await cloud.send(f.handle, 'Read input', [item]);
+  assert.equal(sent.inputAttachments[0].name, 'input.txt');
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.equal(calls[0].messageId, 'attached');
+  assert.deepEqual(calls[0].files, [{name: 'input.txt', contentType: 'text/plain', data: item.data.toString('base64')}]);
+});
+
 test('an explicit pre-send refusal permits corrected input while an uncertain receipt retains its fence', async t => {
   const f = await fixture(t); await f.cloud.confirm(f.handle, await f.input());
   let outcome = 'rejected';

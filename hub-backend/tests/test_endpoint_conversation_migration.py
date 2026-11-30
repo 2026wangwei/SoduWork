@@ -291,7 +291,7 @@ class EndpointMigrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_global_gate_counts_orphaned_and_other_account_bodies_without_exposing_text(self):
         from app.db import Base
-        from app.models import User, Task, TaskEvent, Attachment, AiScheduleRun
+        from app.models import User, Task, TaskEvent, Attachment, AiScheduleRun, AIUsageEvent
         from app.conversation_handoff_models import ConversationHandoff, ConversationMessageReceipt
         from app.account_conversation_models import PersonalConversationRelay
         from app.automation_models import ExecutionSession, ExecutionEvent
@@ -300,7 +300,7 @@ class EndpointMigrationTests(unittest.IsolatedAsyncioTestCase):
             await connection.run_sync(lambda sync: Base.metadata.create_all(sync, tables=[
                 User.__table__, TaskEvent.__table__, Attachment.__table__, ConversationHandoff.__table__,
                 ConversationMessageReceipt.__table__, PersonalConversationRelay.__table__,
-                ExecutionSession.__table__, ExecutionEvent.__table__, AiScheduleRun.__table__]))
+                ExecutionSession.__table__, ExecutionEvent.__table__, AiScheduleRun.__table__, AIUsageEvent.__table__]))
         await self.seed()
         async with self.sessions() as session:
             session.add(User(id=self.client.user_ref, username="isolated-migration-owner", is_active=True))
@@ -313,6 +313,8 @@ class EndpointMigrationTests(unittest.IsolatedAsyncioTestCase):
             session.add(ExecutionEvent(id="orphan-event", session_id="orphan-execution", seq=1, text="private event"))
             session.add(ExecutionEvent(id="missing-execution-event", session_id="missing-execution", seq=1, text="private detached event"))
             session.add(Task(id="orphan-task", title="metadata", origin="cloud-conversation", note="private note"))
+            session.add(AIUsageEvent(source_title="private old first prompt", idempotency_key="chat-ledger", source_type="chat"))
+            session.add(AIUsageEvent(source_title="Explicit business title", idempotency_key="regular-ledger", source_type="task"))
             session.add(TaskEvent(id="orphan-brief", task_id="orphan-task", kind="dispatched", detail={"carried": {"brief": "private brief"}}))
             await session.commit()
             owned = await inventory.counts(session, self.client.user_ref)
@@ -325,6 +327,8 @@ class EndpointMigrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(report["blocked"]["messageUnowned"], 1)
             self.assertEqual(report["blocked"]["executionUnowned"], 1)
             self.assertEqual(report["blocked"]["orphanConversationNotes"], 1)
+            self.assertEqual(report["blocked"]["orphanConversationTitles"], 1)
+            self.assertEqual(report["blocked"]["legacyConversationUsageTitles"], 1)
             self.assertEqual(report["blocked"]["orphanExecutionEvents"], 1)
             self.assertEqual(report["blocked"]["orphanConversationBriefs"], 1)
             self.assertNotIn("private", str(report))

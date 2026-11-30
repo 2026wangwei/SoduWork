@@ -231,10 +231,16 @@ test('native receipts distinguish queue admission, actual start and a fresh retr
  const now = Math.floor(Date.now() / 1000);
  const identity = {hub:'http://fixture',clientId:'device',session:Buffer.from(JSON.stringify(
   {typ:'device',uid:'owner',cid:'device',iat:now,exp:now+3600})).toString('base64url')+'.'+'a'.repeat(64)};
- const calls = [];
+ const calls = [], uploads = [];
+ t.mock.method(require('../main/pi-session/task-delivery.cjs'), 'capture', async (_handle, outcome) =>
+  outcome === 'completed' ? {files:[{name:'index.html',data:'YQ=='}],outcome} : null);
  t.mock.method(global,'fetch',async (url,options) => {
   if (url.endsWith('/tasks/t')) return Response.json({id:'t',title:'Task'});
   if (url.endsWith('/attachments')) return Response.json([]);
+  if (url.endsWith('/conversation-delivery')) {
+   uploads.push([options.body.get('conversationId'), options.body.get('turnId'), options.body.get('submissionId')]);
+   return Response.json({ok:true});
+  }
   const body=JSON.parse(options.body); calls.push(body);
   return Response.json({turn:{state:'queued'},task:{id:'t'}});
  });
@@ -249,6 +255,7 @@ test('native receipts distinguish queue admission, actual start and a fresh retr
  const retry=calls.at(-1).turnId;
  assert.notEqual(retry,'first'); assert.match(retry,/^recovery-/);
  await input.beforeTurn(); await input.onStarted(); await input.afterTurn('completed');
+ assert.deepEqual(uploads, [['chat', retry, 'first']]);
  const retryCalls=calls.filter(row=>row.turnId===retry);
  assert.deepEqual(retryCalls.map(row=>row.action),['prepare','start','started','wait','complete']);
  assert.ok(retryCalls.every(row=>row.conversationId==='chat'&&row.executor==='native'));
@@ -596,12 +603,16 @@ test('reopened native task continues the original running receipt without prepar
  });
  const identity={hub:'http://fixture',clientId:'d',session:
    Buffer.from(JSON.stringify({typ:'device',uid:'u',cid:'d',iat:1,exp:9e9})).toString('base64url')+'.'+'0'.repeat(64)};
+ const delivery = require('../main/pi-session/task-delivery.cjs'), uploads = [];
+ t.mock.method(delivery, 'capture', async () => ({files:[{name:'index.html'}]}));
+ t.mock.method(delivery, 'send', async (_who, _route, scope, payload) => uploads.push([scope.turnId,payload.submissionId]));
  let claimed=0,released=0;
  const runtime={handle:{sessionId:'chat',cwd:root,adapterId:'pi',taskIds:['t'],claimInterruptedTask:async id=>{assert.equal(id,'t');claimed++;return 'claim-token';},releaseInterruptedTask:async(id,token)=>{assert.equal(id,'t');assert.equal(token,'claim-token');released++;}},app:{getPath:()=>root}};
  const input=await prepare(identity,'t','chat','new-send','继续',{reuseConversation:true,followUp:true},runtime);
  assert.equal(claimed,1);assert.equal(input.text,'继续');assert.equal(calls.filter(c=>c.body).length,0);
  await input.beforeTurn();await input.afterTurn('completed');
  assert.deepEqual(calls.filter(c=>c.body).map(c=>[c.body.action,c.body.turnId]),[['complete','interrupted']]);
+ assert.deepEqual(uploads,[['interrupted','new-send']]);
  task={...task,workRouting:{conversationTurn:{...turn,turnId:'someone-else'}}};
  await assert.rejects(input.beforeTurn(),/状态已变化/);assert.equal(released,1);
 });

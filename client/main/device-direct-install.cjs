@@ -32,7 +32,9 @@ function install({ app, ipcMain, BrowserWindow, dialog, safeStorage, deviceAuth,
   const peer = require('./device-peer/index.cjs').install({ app, safeStorage, deviceAuth,
     confirmPair: remote => confirm('允许本人设备建立直连？',
       '设备：' + remote.deviceId + '\n类型：' + (remote.role === 'mobile' ? '移动端' : '电脑') +
-      '\n密钥指纹：' + remote.keyFingerprint + '\n请核对另一台设备的身份。电脑之间只允许逐次确认的迁移；移动端可读取和继续本机会话。'),
+      '\n密钥指纹：' + remote.keyFingerprint + '\n' + (remote.readOnlyPair
+        ? '允许这台电脑在本次连接中浏览你在本机有权查看的会话目录和内容。断开连接将结束这次授权。'
+        : remote.role === 'mobile' ? '允许这台移动设备读取和继续本机会话。' : '允许逐次确认的会话迁移。')),
     handlers: Object.fromEntries(contract.METHODS.map(method => [method, (params, remote) => controller.receive(remote, method, params)])),
   });
   const transfer = require('./conversation/device-transfer.cjs').create({ app, identityOf, session,

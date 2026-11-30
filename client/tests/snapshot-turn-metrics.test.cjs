@@ -37,10 +37,14 @@ test('bounded metrics retain absolute owners when history begins inside a turn',
 test('a historical page cut through a long turn retains its actual completion and excludes later turns', () => {
   const state = stateOf([user(1000), assistant(2, 2000), assistant(3, 3000), assistant(7, 6000),
     user(7000), assistant(11, 11000)]);
+  state.messages[0].submissionId = 'first';
+  state.messages[4].submissionId = 'second';
   const page = stream.snapshot(state, { messageLimit: 1, messageEnd: 3 });
+  assert.equal(page.history.leadingUserSubmissionId, 'first');
   assert.deepEqual(page.history.messageIndices, [2]);
   assert.deepEqual(page.turnMetrics, [{ fromMessage: 0, toMessage: 3, elapsedMs: 5000, tokens: 12 }]);
   const tail = stream.snapshot(state, { messageLimit: 1 });
+  assert.equal(tail.history.leadingUserSubmissionId, 'second');
   assert.deepEqual(tail.turnMetrics, [{ fromMessage: 4, toMessage: 5, elapsedMs: 4000, tokens: 11 }]);
   assert.deepEqual(stream.snapshot(state, { messageLimit: 1, messageEnd: 0 }).turnMetrics, []);
 });

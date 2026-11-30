@@ -132,10 +132,8 @@
     },
     openChat(row) {
       const id = canonicalLocalId(row.sessionId) || row.sessionId;
-      const opened = global.WorkspaceHost?.open('create', { tab: 'chat', chatId: id, chatTitle: row.title || '',
+      return global.WorkspaceHost?.open('create', { tab: 'chat', chatId: id, chatTitle: row.title || '',
         ...sidebarProjectContext(id, row.sidebarProjectId) });
-      ctx.setActiveChat(id);
-      return opened;
     } });
   const supportsLocalHistory = () => historyApi()?.localHistorySupported === true;
   const isLocalId = id => localAliases.has(String(id || ''));
@@ -409,7 +407,10 @@ async function deleteHistoryChat(id) {
     const applied = applyLifecycle({ ...got, deleted: true }, key, startedAt);
     if (!applied) return true;
     if (!forgetPinned(applied.ids)) return false;
-    for (const id of applied.ids) ctx.chatNames?.delete(id);
+    for (const id of applied.ids) {
+      ctx.chatNames?.delete(id);
+      global.ChatAcceptanceResults?.forget?.(id);
+    }
     if (global.ChatCollaborationStore && typeof ChatCollaborationStore.remove === 'function') {
       // The conversation is gone; its requirement bindings must not survive it,
       // or the next "open conversation" would try to resume a missing archive.
@@ -706,7 +707,6 @@ function _newChatRow() {
           tab: 'chat', chatId: id, chatTitle: title.textContent || '', taskSession: b.dataset.taskSession === '1',
           ...sidebarProjectContext(b.dataset.sidebarChatId || id, b.closest?.('[data-project-id]')?.dataset.projectId),
         });
-        ctx.setActiveChat(id);
         return;
       }
       if (id) ctx.setActiveChat(id);

@@ -72,10 +72,16 @@ async function capture(handle, outcome, diagnosticScope = {}, {requiresFiles = f
     model: remoteModel(handle.model), files};
 }
 
-async function send(identity, route, scope, payload) {
+async function send(identity, route, scope, payload, app) {
   const form = new FormData();
+  let owner;
+  if (app) {
+    form.append('includeOutputIndex', 'true');
+    try { owner = require('../platform-connections/runtime.cjs').scope(identity); } catch (_) { /* older credentials */ }
+  }
   // Sanitize again when replaying receipts saved by an older desktop version.
   for (const [key, value] of Object.entries({...scope, model: remoteModel(payload.model), outcome: payload.outcome})) form.append(key, value);
+  if (payload.submissionId && payload.submissionId !== scope.turnId) form.append('submissionId', payload.submissionId);
   for (const file of payload.files) {
     form.append('paths', file.name); form.append('categories', file.category);
     form.append('files', new Blob([Buffer.from(file.data, 'base64')], {type: file.contentType}), file.name);
@@ -87,6 +93,15 @@ async function send(identity, route, scope, payload) {
   require('../requirement-diagnostics.cjs').http(identity, route + '/conversation-delivery', scope, data, response.status);
   if (!response.ok || data.ok === false) throw Object.assign(
     Error(typeof data.detail === 'string' ? data.detail : '交付物尚未同步，文件已保留待重试'), {status: response.status});
+  if (owner) {
+    try {
+      const taskId = decodeURIComponent(route.slice('/tasks/'.length));
+      // Older Hubs omit outputIndex. Mark any earlier full list for a refresh
+      // after display instead of hiding this newly published turn.
+      const rows = Array.isArray(data.outputIndex) ? data.outputIndex.filter(file => file?.evidenceMeta?.identifier === scope.turnId) : null;
+      require('../conversation/requirement-delivery-index.cjs').save(app, identity.hub, owner, scope.conversationId, taskId, rows);
+    } catch (_) { /* A desktop display cache cannot undo an acknowledged business delivery. */ }
+  }
   return data;
 }
 

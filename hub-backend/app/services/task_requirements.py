@@ -24,7 +24,7 @@ def is_review_submitter(task, client):
     """Only the assigned executor account, or an unassigned execution owner, submits work."""
     from . import task_access
     assignee = str(task.assignee_user_id or "")
-    return bool(client.user_ref and assignee == str(client.user_ref)) if assignee else task_access.is_owner(task, client)
+    return bool(client.user_ref and (assignee == str(client.user_ref) if assignee else task_access.is_owner(task, client)))
 
 
 def ensure_executable(task):
@@ -327,6 +327,10 @@ async def apply(session, client, task, data, *, creating=False, preserve_title=F
     edit_facts = None
     if not creating:
         from . import requirement_edit_policy
+        if {"title", "note", "description"}.intersection(data):
+            from . import conversation_content
+            if conversation_content.is_cloud_task(task):
+                raise HTTPException(409, "请在云端会话中管理会话内容")
         if requirement_edit_policy.DEFINITION_KEYS.intersection(data):
             edit_facts = await requirement_edit_policy.ensure_allowed(session, task)
         if {"actualStart", "actualEnd"}.intersection(data):

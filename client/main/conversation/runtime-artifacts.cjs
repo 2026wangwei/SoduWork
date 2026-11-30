@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const realpath = fs.realpathSync.native || fs.realpathSync;
 const metadataKeys = ['artifactId', 'kind', 'name', 'title', 'summary', 'relative',
-  'size', 'at', 'preview', 'primary', 'role', 'processEvidence', 'evidenceSource', 'actions',
+  'size', 'at', 'preview', 'primary', 'role', 'processEvidence', 'evidenceSource', 'evidenceToolId', 'actions',
   'pluginDraft', 'pluginPackage', 'skillPackage', 'pluginName', 'pluginVersion',
   'pluginDeliveryPaths', 'pluginIdentity', 'pluginSuperseded', 'pluginRevision', 'pluginRevisionAt'];
 function recordedEvidence(file) {

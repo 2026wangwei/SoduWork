@@ -41,6 +41,40 @@ if (typeof electron === 'string') {
     await click('.nmodel-button');
     await until('document.querySelectorAll("[data-model-name]").length > 0 || document.querySelector(".cp-effort-card")');
   }
+  async function benchmarkCachedMenu() {
+    await win.loadFile(path.join(__dirname, 'fixtures/compact-chat-model.html'));
+    await until('window.fixtureReady');
+    await js(`
+      window.catalogReads = 0;
+      SoduWorkAPI.myModels = async () => { catalogReads++; return { usable: models, revision: 'fixture-v1' }; };
+      window.menuSamples = [];
+      const button = document.querySelector('.nmodel-button');
+      button.addEventListener('click', () => {
+        const start = performance.now();
+        requestAnimationFrame(() => {
+          const menu = document.querySelector('.nmodel-pop');
+          const row = menu.querySelector('[data-model-name]');
+          if (!menu.hidden && row?.getBoundingClientRect().height > 0) menuSamples.push(performance.now() - start);
+        });
+      }, true);
+    `);
+    await open();
+    await click('[data-model-close]');
+    await js('menuSamples.length = 0');
+    const baseline = await js('catalogReads');
+    assert.ok(baseline > 0);
+    for (let i = 0; i < 20; i++) {
+      await open();
+      await until('menuSamples.length === ' + (i + 1));
+      await click('[data-model-close]');
+    }
+    const samples = await js('menuSamples.slice().sort((a,b) => a - b)');
+    const refreshes = await js('catalogReads') - baseline;
+    assert.equal(refreshes, 0);
+    report.cachedMenu = { samples: samples.length, catalogReads: refreshes,
+      p95Ms: Number(samples[Math.ceil(samples.length * 0.95) - 1].toFixed(1)),
+      boundary: 'Renderer click to the first animation frame with a laid-out model row in offscreen Electron.' };
+  }
   async function geometry(label) {
     await delay(180);
     const result = await js(`(()=>{const rect=s=>{const r=document.querySelector(s).getBoundingClientRect();return{left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height}},list=document.querySelector('.nmodel-options');return{width:innerWidth,height:innerHeight,pop:rect('.nmodel-pop'),close:rect('[data-model-close]'),footer:rect('.nmodel-thinking'),list:{...rect('.nmodel-options'),scroll:list.scrollHeight,client:list.clientHeight},overflow:document.documentElement.scrollWidth>innerWidth}})()`);
@@ -202,6 +236,7 @@ if (typeof electron === 'string') {
     assert.deepEqual(await js('sent'), []);
     report.checks.push('A restored device preview keeps its Codex model through cold discovery and honors an explicit runtime change');
     assert.deepEqual(await js('errors'), []); assert.deepEqual(await js('notices'), []);
+    if (process.argv.includes('--benchmark')) await benchmarkCachedMenu();
     report.ok = true;
   }).catch(async error => { report.error = error.stack; if (win) fs.writeFileSync(path.join(out, 'failure.png'), (await win.webContents.capturePage()).toPNG()); })
     .finally(() => { fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify(report)); win?.destroy(); app.exit(report.ok ? 0 : 1); });

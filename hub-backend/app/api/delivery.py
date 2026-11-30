@@ -110,7 +110,7 @@ async def artifacts_zip(
 
     # Merge complete archives and all selected independent outputs together.
     try:
-        payload = await delivery_bundle.collect(selected, force_bundle=True,
+        payload = await delivery_bundle.collect(selected, session=session, force_bundle=True,
             validate_standalone=True, limits=delivery_bundle.task_download_limits())
     except FileNotFoundError as exc:
         raise HTTPException(status_code=502,

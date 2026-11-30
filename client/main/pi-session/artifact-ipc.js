@@ -36,13 +36,20 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
   require('../conversation/delivery-package-ipc').install({ ipcMain, session, BrowserWindow, dialog, resolveSession });
 async function _attachmentTarget(handle, ref, token) {
   const source = attachmentContract.previewPath(token);
-  if (!source || !handle) return '';
+  if (!source || !handle || !handle.cwd && !handle.requirementPreview) return '';
   const managed = path.join(workDir(app), 'temp', String(ref || ''), '.soduwork-inputs');
-  const candidates = path.isAbsolute(source)
-    ? [path.resolve(source)]
-    : [path.resolve(handle.cwd, source), path.resolve(managed, source)];
+  const recordedImage = () => handle.snapshot?.().messages?.some(message =>
+    message.role === 'user' && message.attachments?.some(item => attachmentContract.previewPath(item.previewRef) === source));
+  let cwd = handle.cwd;
+  if (!cwd && handle.requirementPreview?.cwd && recordedImage()) {
+    const workspaces = require('../conversation/workspace-binding.cjs');
+    const binding = workspaces.read(app, handle.sessionId);
+    if (binding && workspaces.at(binding, handle.requirementPreview.cwd)) cwd = handle.requirementPreview.cwd;
+  }
+  const roots = [cwd, managed].filter(Boolean);
+  const candidates = path.isAbsolute(source) ? [path.resolve(source)] : roots.map(folder => path.resolve(folder, source));
   for (const target of candidates) {
-    let root = [handle.cwd, managed].find(folder => attachments.inside(folder, target));
+    let root = roots.find(folder => attachments.inside(folder, target));
     let historical = false;
     if (!root && path.isAbsolute(source)) {
       // Opening history allocates a new runtime ref. Older inputs remain under
@@ -50,9 +57,7 @@ async function _attachmentTarget(handle, ref, token) {
       // present in this handle's user-message snapshot, never the whole folder.
       const relative = path.relative(path.join(workDir(app), 'temp'), target).split(path.sep);
       const recorded = relative.length >= 3 && relative[0] !== '..' && !path.isAbsolute(relative[0]) &&
-        relative[1] === '.soduwork-inputs' && handle.snapshot?.().messages?.some(message =>
-          message.role === 'user' && message.attachments?.some(item =>
-            attachmentContract.previewPath(item.previewRef) === source));
+        relative[1] === '.soduwork-inputs' && recordedImage();
       if (recorded) { root = path.join(workDir(app), 'temp', relative[0], '.soduwork-inputs'); historical = true; }
     }
     if (!root) continue;
@@ -74,7 +79,9 @@ async function _attachmentTarget(handle, ref, token) {
 async function _attachmentImage(handle, ref, token) {
   const target = await _attachmentTarget(handle, ref, token);
   if (!target) throw new Error('这张图片不属于当前会话');
-  return attachments.readImage(target);
+  const result = await attachments.readImage(target);
+  if (handle.requirementPreview && session.get(ref) !== handle) throw Error('会话已变化，请重新打开图片');
+  return result;
 }
 
 

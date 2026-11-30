@@ -1,5 +1,6 @@
 'use strict';
 const toolDetail = require('./tool-detail');
+const taskTools = require('./requirement-tool-page.cjs');
 
 /* Keep the runtime's complete accumulator private while sending only a
  * bounded transcript to the renderer. A long session remains available to
@@ -41,7 +42,23 @@ function selectTools(tools, messageStart, toolLimit, pageEnd = null) {
     .sort((a, b) => a - b).map(index => tools[index]);
 }
 
-function limitSnapshot(snapshot, options, { windowTurnMetrics = false } = {}) {
+// The existing per-turn ranges index the omitted user row. Avoid walking an
+// arbitrarily long turn for each live paint.
+function leadingSubmission(messages, ranges, first, archived) {
+  if (messages[first]?.role !== 'assistant' || !ranges?.length) return {};
+  let low = 0, high = ranges.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (ranges[mid].toMessage < first) low = mid + 1;
+    else high = mid;
+  }
+  const start = ranges[low]?.fromMessage;
+  if (!Number.isSafeInteger(start) || start > first) return {};
+  const id = messages[start]?.role === 'user' ? messages[start].submissionId : start <= 0 && archived;
+  return id ? { leadingUserSubmissionId: id } : {};
+}
+
+function limitSnapshot(snapshot, options, { windowTurnMetrics = false, requirementTools } = {}) {
   const source = snapshot && typeof snapshot === 'object' ? snapshot : {};
   const { messageLimit, toolLimit } = limits(options);
   const messages = Array.isArray(source.messages) ? source.messages : [];
@@ -61,16 +78,22 @@ function limitSnapshot(snapshot, options, { windowTurnMetrics = false } = {}) {
     messageEnd = lowerBound(until);
   }
   const visibleMessages = messages.slice(messageStart, messageEnd);
-  const visibleTools = selectTools(tools, messageStart, toolLimit, cursor === null ? null : messageEnd).map(tool => ({
-    ...toolDetail.project(tool), after: Math.max(0, (Number(tool.after) || 0) - messageStart),
+  const end = cursor === null ? null : messageEnd;
+  const taskPage = (requirementTools ?? taskTools.bound(source))
+    ? taskTools.page(tools, messageStart, end, taskTools.cursor(options)) : null;
+  const selected = taskPage?.tools || selectTools(tools, messageStart, toolLimit, end).map(toolDetail.project);
+  const visibleTools = selected.map(tool => ({
+    ...tool, after: Math.max(0, (Number(tool.after) || 0) - messageStart),
   }));
   const history = {
-    truncated: messageStart > 0 || messageEnd < messages.length || tools.length > visibleTools.length,
+    truncated: messageStart > 0 || messageEnd < messages.length || !taskPage && tools.length > visibleTools.length,
     totalMessages: messages.length,
     totalTools: tools.length,
+    ...(taskPage?.before ? { toolPageBefore: taskPage.before } : {}),
     loadedMessages: visibleMessages.length,
     loadedTools: visibleTools.length,
     messageStart, messageEnd,
+    ...(visibleMessages.length ? leadingSubmission(messages, source.turnMetrics, messageStart, archive?.leadingUserSubmissionId) : {}),
     ...(cursor !== null && messages[messageEnd]?.role === 'user' ? { nextIsUser: true } : {}),
     messageLimit, messageIndices: visibleMessages.map((_, index) => messageStart + index),
   };
@@ -103,4 +126,4 @@ function seedBounds(sequence, maxMessages, finalType) {
   return { tailStart, lastFinalEntry };
 }
 
-module.exports = { limitSnapshot, seedBounds, limits, selectTools, requestedEnd };
+module.exports = { leadingSubmission, limitSnapshot, seedBounds, limits, selectTools, requestedEnd };

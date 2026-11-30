@@ -66,6 +66,34 @@ test('desktop preview keeps its transcript, draft and handle across failed activ
   assert.equal(f.sends.length, 0);
 });
 
+test('sidebar requirement browsing paints the local snapshot once and activates its authorized binding only on continuation', async () => {
+  const preview = { ...opened('original'), ref: 'req-preview', localReplica: true,
+    taskBindings: [{taskId:'task', title:'Saved task'}], activeTaskId:'task',
+    acceptanceSession:{approvalId:'review', acceptanceMode:'manual'},
+    snapshot:{localReplica:true, messages:[{role:'assistant', text:'saved'}],
+      modelSelection:{name:'review-model'}, execution:{readOnly:true, canContinueOnDevice:true, requirementPreview:true}} };
+  const f = fixture((_options, n) => n === 1 ? preview : { ...opened('original'), taskBindings:preview.taskBindings });
+  let sidebarReads = 0, snapshotReads = 0;
+  f.ctx.refreshHistory = () => sidebarReads++;
+  f.native.snapshot = async () => { snapshotReads++; return {ok:false}; };
+  f.ctx._sessionOptions = {passiveHistory:true, taskSession:true, projectId:'sidebar-project'};
+  f.ctx._bindCollaborationTask = id => { f.ctx._sessionOptions.taskRef = id; };
+  assert.equal(await f.controller._ensure('original'), true);
+  assert.deepEqual(f.opens, [{chatId:'original', historyIntent:'view'}]);
+  assert.equal(f.ctx._snap.messages[0].text, 'saved');
+  assert.equal(sidebarReads, 0);
+  assert.equal(snapshotReads, 0);
+  assert.equal(await f.controller._ensure('original', 'req-preview'), true);
+  assert.equal(f.opens[1].chatId, 'original');
+  assert.equal(f.opens[1].taskRef, 'task');
+  assert.notEqual(f.opens[1].projectId, 'sidebar-project');
+  assert.equal(f.opens[1].approvalId, 'review');
+  assert.equal(f.opens[1].requireTaskBinding, true);
+  assert.equal(f.opens[1].historyIntent, undefined);
+  assert.equal(f.opens[1].passiveHistory, undefined);
+  assert.deepEqual(f.sends, []);
+});
+
 test('an account change during preview activation releases only the late writable handle', async () => {
   const pending = deferred(), f = fixture(() => pending.promise);
   f.ctx._ref = 'preview-original'; f.ctx._sessionId = 'original';

@@ -25,7 +25,7 @@ from .workflow_contracts import stored_rework_policy
 from .workflow_runs import (
     RETRYABLE_GATE_TYPES, _bind_single_project_repo, _event, _ms, _now, execution_preferences,
     execution_route, list_runs, node_api, redispatch_running_gate, retry_failed_gate,
-    retry_failed_quality, run_api, run_summary, start, start_from_evidence,
+    retry_failed_quality, run_api, run_summary, start, start_from_evidence, node_instruction,
 )
 
 log = logging.getLogger("uvicorn.error")
@@ -669,9 +669,16 @@ async def _execute_ai(session: AsyncSession, run: am.WorkflowRun, nr: am.NodeRun
             '文件复核节点必须声明必交的 decision 结论，不能仅凭文字报告自动通过')
     selected_capabilities = plugin_runtime.node_capabilities(
         node, dict(version.capability_report or {}))
+    instruction = (await node_instruction(session, task, run)).strip()
+    if (run.context or {}).get("instructionRef"):
+        # The node-start lease is already committed. Release the source Runner's
+        # content-read lock before dispatch transport checks its own Runner policy.
+        await session.commit()
     ctx = await ai_exec.load(session, force=True)
     ctx = ai_exec.with_client_runner_scope(ctx, str(task.owner_client_id or ""))
     ctx = await ai_exec.with_task_git(session, ctx, task)
+    if (run.context or {}).get("conversationTurn"):
+        ctx = {**ctx, "_desktopConversation": True}
     binding = await session.get(am.PluginBinding, run.binding_id)
     bind_cfg = dict((binding.config if binding else {}) or {})
     project_defaults = await task_assignment.project_route(session, task.project_id)
@@ -713,7 +720,6 @@ async def _execute_ai(session: AsyncSession, run: am.WorkflowRun, nr: am.NodeRun
     nr.input = {**dict(nr.input or {}),
                 "resolvedInputs": handoff["resolvedInputs"],
                 "contextSnapshot": handoff["snapshot"]}
-    instruction = str(dict(run.context or {}).get("instruction") or "").strip()
     if instruction:
         prompt += "\n\n【本次补充要求】\n" + instruction
     readiness_prompt = managed_delivery_context.prompt(
@@ -838,9 +844,18 @@ async def _execute_ai(session: AsyncSession, run: am.WorkflowRun, nr: am.NodeRun
     extra = await ai_exec.with_project_context(session, extra, task, repo)
     dispatch_files = await _all_files(
         session, task.id, exclude_names=input_exclusions)
-    result = await asyncio.to_thread(
-        ai_exec.dispatch_sync, ctx, task, dispatch_files, picked, extra)
+    try:
+        result = await asyncio.to_thread(
+            ai_exec.dispatch_sync, ctx, task, dispatch_files, picked, extra)
+    except Exception:
+        if ctx.get("_desktopConversation"):
+            raise ValueError("工作流执行机未确认启动，请在执行机查看详情") from None
+        raise
     if not result.get("ok"):
+        if ctx.get("_desktopConversation"):
+            if result.get("code") == "RUNNER_AT_CAPACITY":
+                raise _RunnerCapacityBusy("工作流执行机暂满，正在等候重试")
+            raise ValueError("工作流执行机未确认启动，请在执行机查看详情")
         if str(result.get("code") or "") == "RUNNER_AT_CAPACITY":
             raise _RunnerCapacityBusy(
                 str(result.get("error") or "Runner is at capacity"),
@@ -878,7 +893,8 @@ async def _execute_ai(session: AsyncSession, run: am.WorkflowRun, nr: am.NodeRun
     _record_ai_dispatch(session, task, run, nr, result, kind)
     from . import execution_sessions
     await execution_sessions.record_dispatch(
-        session, task, result, workflow_run_id=run.id, node_run_id=nr.id)
+        session, task, result, workflow_run_id=run.id, node_run_id=nr.id,
+        desktop_conversation=bool((run.context or {}).get("conversationTurn")))
     task_events.record(session, task.id, "plugin.node_started",
                        {"runId": run.id, "node": nr.node_key, **nr.executor}, actor="SoduWork")
 
@@ -889,6 +905,7 @@ def _record_ai_dispatch(session: AsyncSession, task: models.Task, run: am.Workfl
     ingestion recognize the session.
     """
     task_events.record(session, task.id, ai_exec.EV_DISPATCHED, {
+        **({"conversationTurn": run.context["conversationTurn"]} if (run.context or {}).get("conversationTurn") else {}),
         "ref": result.get("issueId") or "", "issueId": result.get("issueId") or "",
         "identifier": result.get("identifier") or "", "url": result.get("url") or "",
         "by": "SoduWork 插件", "provider": result.get("provider") or "",
@@ -1470,7 +1487,8 @@ async def recover_ai_output(
     policy_error = _execution_policy_error(status)
     if policy_error:
         raise ValueError("历史 AI 会话违反节点执行策略：" + policy_error)
-    contract = workflow_contracts.evaluate(definition, status, receipt)
+    contract = workflow_contracts.evaluate(definition, status, receipt,
+        declared_text_only=bool((run.context or {}).get("conversationTurn")))
     if contract.get("missing"):
         raise ValueError("历史 AI 会话仍缺少节点约定的产出：" +
                          "、".join(contract["missing"][:8]))
@@ -1688,7 +1706,15 @@ async def _poll_node(session: AsyncSession, run: am.WorkflowRun, nr: am.NodeRun)
         # Restore provider and runnerId from persisted node state after Hub restart.
         # Avoid broadcast discovery or fallback to an unrelated global provider.
         ctx = await ai_exec.load(session)
-        status = await asyncio.to_thread(ai_exec.status_sync, ctx, ref)
+        private_turn = bool((run.context or {}).get("conversationTurn"))
+        try:
+            status = await asyncio.to_thread(ai_exec.status_sync, ctx, ref)
+        except Exception:
+            if not private_turn:
+                raise
+            status = {"ok": False, "error": "暂时无法读取执行机状态"}
+        if private_turn and status.get("error"):
+            status = {**status, "error": "执行失败，请在执行机查看详情"}
         if not status.get("ok"):
             # A temporary missing status may indicate Runner restart rather than lost execution.
             # Bound the grace period so tasks cannot remain locked indefinitely.
@@ -1704,7 +1730,7 @@ async def _poll_node(session: AsyncSession, run: am.WorkflowRun, nr: am.NodeRun)
                 try:
                     await asyncio.to_thread(ai_exec.stop_sync, ctx, ref)
                 except Exception as exc:  # noqa: BLE001 - timeout verdict remains authoritative
-                    stop_error = (str(exc).strip() or type(exc).__name__)[:500]
+                    stop_error = "执行机未确认停止" if private_turn else (str(exc).strip() or type(exc).__name__)[:500]
             nr.state, nr.error, nr.finished_at = (
                 "failed", f"AI 节点超过 {timeout_seconds} 秒运行上限，已停止并按本关策略处理", _now())
             nr.output = workflow_contracts.failure_output(
@@ -1726,14 +1752,18 @@ async def _poll_node(session: AsyncSession, run: am.WorkflowRun, nr: am.NodeRun)
                 try:
                     await asyncio.to_thread(ai_exec.stop_sync, ctx, ref)
                 except Exception as exc:  # noqa: BLE001 - preserve verdict and audit stop failure
-                    stop_error = (str(exc).strip() or type(exc).__name__)[:500]
+                    stop_error = "执行机未确认停止" if private_turn else (str(exc).strip() or type(exc).__name__)[:500]
             error = policy_error or guard_error
             key = "executionPolicyGuard" if policy_error else "workspaceGuard"
+            guard = dict(status.get(key) or {})
+            if private_turn:
+                error = "执行策略检查失败" if policy_error else "工作区边界检查失败"
+                guard = {"ok": False}
             nr.state, nr.error, nr.finished_at = "failed", error, _now()
             nr.output = workflow_contracts.failure_output(
                 "execution_policy" if policy_error else "contract",
                 stopError=stop_error,
-                **{key: dict(status.get(key) or {})})
+                **{key: guard})
             _forget_output_settle(session, run, nr)
             cfg = await _node_config(session, run, nr.node_key)
             await _begin_rework(
@@ -1753,7 +1783,8 @@ async def _poll_node(session: AsyncSession, run: am.WorkflowRun, nr: am.NodeRun)
             version = await _version(session, run)
             definition = next((x for x in _nodes(version)
                                if x.get("key") == nr.node_key), None)
-            settled_contract = workflow_contracts.evaluate(definition, status, receipt)
+            settled_contract = workflow_contracts.evaluate(definition, status, receipt,
+                declared_text_only=private_turn)
             settle_missing = _settle_missing(settled_contract, receipt)
             if _wait_for_output_settle(
                     session, run, nr, ref, settle_missing):
@@ -1779,7 +1810,7 @@ async def _poll_node(session: AsyncSession, run: am.WorkflowRun, nr: am.NodeRun)
                 definition = next((x for x in _nodes(version)
                                    if x.get("key") == nr.node_key), None)
                 contract = settled_contract or workflow_contracts.evaluate(
-                    definition, status, receipt)
+                    definition, status, receipt, declared_text_only=private_turn)
                 if _git_delivery_pending(status, contract):
                     # A concurrent task-page/status poll is still resolving the
                     # exact remote branch and commit. This is a transient
@@ -1839,6 +1870,10 @@ async def _poll_node(session: AsyncSession, run: am.WorkflowRun, nr: am.NodeRun)
                                 "contract", outputReceipt=contract,
                                 gitDelivery=git_delivery, noProgress=no_progress))
                     if nr.state != "failed":
+                        policy_guard = dict(status.get("executionPolicyGuard") or {})
+                        if private_turn:
+                            policy_guard = {key: value for key, value in policy_guard.items()
+                                            if key in ("enabled", "ok") and type(value) is bool}
                         nr.state, nr.output = "succeeded", {
                             "ref": ref, "attachments": status.get("attachments") or [],
                             "artifactUrl": status.get("artifactUrl") or "",
@@ -1847,8 +1882,7 @@ async def _poll_node(session: AsyncSession, run: am.WorkflowRun, nr: am.NodeRun)
                             "gitHead": str(git_delivery.get("commit")
                                            or status.get("gitHead") or ""),
                             "outputReceipt": contract,
-                            "executionPolicyGuard": dict(
-                                status.get("executionPolicyGuard") or {}),
+                            "executionPolicyGuard": policy_guard,
                             **({"gitDelivery": git_delivery} if git_delivery else {}),
                             **({"decision": decision} if decision else {})}
                     if (nr.state != "failed" and nr.node_type == "ai_review" and

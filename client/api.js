@@ -2432,6 +2432,10 @@
       });
       mark(true); return rows;
     },
+    async listScheduleDesktops() {
+      var data = await jfetch('/schedules/desktop-targets');
+      return Array.isArray(data?.items) ? data.items : [];
+    },
     async listScheduleTemplates() {
       var v = await jfetch('/schedules/templates'); mark(true); return Array.isArray(v) ? v : [];
     },
@@ -2521,12 +2525,13 @@
     async runSchedule(sid, options) {
       var operation = automationOperationScope();
       var epoch = _registrationEpoch, hub = base(), owner = taskStorageKey('ops');
-      var body = options && options.instanceId ? { instanceId: String(options.instanceId) } : {};
+      var body = options && options.instanceId ? { instanceId: String(options.instanceId), planInputVersion: 1 } : { planInputVersion: 1 };
       var r = await jfetch('/schedules/' + encodeURIComponent(sid) + '/run', {
         method: 'POST', taskScope: operation.taskScope, body: JSON.stringify(body)
       });
       assertAutomationScope(operation);
-      if (r && (r.conversationInput || String(r.modelSource || '').trim().toLowerCase() === 'device')) {
+      if (Array.isArray(r?.conversationInput?.instructionParts)) r.conversationInput.text = r.conversationInput.instructionParts.join('');
+      if (r && !r.onOtherDesktop && (r.conversationInput || String(r.modelSource || '').trim().toLowerCase() === 'device')) {
         try {
           var source = String(r.conversationInput?.modelSource || r.modelSource || '').trim().toLowerCase();
           if (source === 'device') {
@@ -2561,7 +2566,7 @@
       assertAutomationScope(operation);
       // Wake only after the Hub accepts the run. The native worker coalesces wakes;
       // an older/unavailable bridge must not turn an accepted run into a UI error.
-      if (epoch === _registrationEpoch && hub === base() && owner === taskStorageKey('ops') && r && r.ok !== false) {
+      if (epoch === _registrationEpoch && hub === base() && owner === taskStorageKey('ops') && r && r.ok !== false && !r.onOtherDesktop) {
         var bridge = global.soduWorkAPI;
         try {
           if (bridge && typeof bridge.automationConversationsWake === 'function') {
@@ -2572,8 +2577,11 @@
       mark(true); return r;
     },
     async acknowledgeScheduleRun(runId, body) {
+      // Renderer/device errors can contain local transcript excerpts. The Hub receives a status receipt.
+      var receipt = { instanceId: body?.instanceId, conversationId: body?.conversationId, state: body?.state,
+        error: body?.state === 'failed' ? '自动化执行失败，请在执行电脑查看详情。' : '' };
       var r = await jfetch('/automation-conversations/' + encodeURIComponent(runId) + '/state', {
-        method: 'POST', body: JSON.stringify(body || {})
+        method: 'POST', body: JSON.stringify(receipt)
       });
       mark(true); return r;
     },
@@ -2875,14 +2883,77 @@
         { method: 'POST', body: JSON.stringify({ note: note || '' }) });
       mark(true); return r;
     },
+    hasPendingTaskReview(tid, requirementVersion) {
+      return !!localStorage.getItem(taskStorageKey('ops') + ':review:' + encodeURIComponent(tid) + ':' + String(requirementVersion || ''));
+    },
+    async checkPendingTaskReview(tid, requirementVersion) {
+      var scope = taskStorageKey('ops'), route = '/tasks/' + encodeURIComponent(tid);
+      var key = scope + ':review:' + encodeURIComponent(tid) + ':' + String(requirementVersion || '');
+      var raw = localStorage.getItem(key);
+      if (!raw) return {found: false};
+      var pending;
+      try { pending = JSON.parse(raw); } catch (_) { /* previous-format receipt */ }
+      var id = pending?.submissionId || raw;
+      var receipt = await jfetch(route + '/review-submissions/' + encodeURIComponent(id), {taskScope: scope});
+      if (receipt.found && localStorage.getItem(key) === raw) localStorage.removeItem(key);
+      return receipt;
+    },
     /*
      * Submit current output for review. Hub freezes ArtifactVersion and creates or reuses the
      * approval; clients cannot emulate this by PATCHing requirementStage.
      */
-    async submitTaskReview(tid, note) {
-      var r = await jfetch('/tasks/' + encodeURIComponent(tid) + '/submit-review',
-        { method: 'POST', body: JSON.stringify({ note: note || '' }) });
-      mark(true); return acceptTaskResult(r);
+    async submitTaskReview(tid, note, requirementVersion, valid) {
+      var scope = taskStorageKey('ops'), route = '/tasks/' + encodeURIComponent(tid);
+      var key = scope + ':review:' + encodeURIComponent(tid) + ':' + String(requirementVersion || '');
+      var raw = localStorage.getItem(key), pending = null;
+      var noteText = String(note || '').trim().slice(0, 1000);
+      var noteHash = noteText ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
+        new TextEncoder().encode(noteText))), byte => byte.toString(16).padStart(2, '0')).join('') : '';
+      assertLibraryScope(scope);
+      if (raw) {
+        // Earlier clients stored only the receipt ID.
+        try { pending = JSON.parse(raw); } catch (_) {}
+        if (!pending?.submissionId) pending = {submissionId: raw, requirementVersion};
+        if (pending.selection && pending.noteHash !== noteHash)
+          throw new Error('请使用原提交备注重试以核对待提交回执');
+        var receipt = await this.checkPendingTaskReview(tid, requirementVersion);
+        if (receipt.found) {
+          if (receipt.note !== noteText ||
+              receipt.requirementVersion !== (pending.requirementVersion ?? null) ||
+              (pending.selection && (receipt.deliverySelection?.digest !== pending.selection.digest ||
+                receipt.deliverySelection?.includeUrl !== pending.selection.includeUrl ||
+                JSON.stringify(receipt.deliverySelection?.ids) !== JSON.stringify(pending.selection.ids))))
+            throw new Error('上一份交付已有回执，请核对新的提交内容后重试');
+          if (receipt.reviewStatus && receipt.reviewStatus !== 'pending')
+            throw new Error('上次提交已处理，请核对本轮成果后重新提交');
+          mark(true); return receipt;
+        }
+      }
+      if (!pending?.selection) {
+        var preview = await jfetch(route + '/review-delivery', {taskScope: scope});
+        if (requirementVersion != null && preview.requirementVersion !== requirementVersion)
+          throw new Error('需求已更新，请刷新后核对交付成果');
+        if (!global.RequirementConfirm?.delivery) throw new Error('无法打开交付确认');
+        var selection = await global.RequirementConfirm.delivery(preview, () => scope === taskStorageKey('ops') && (!valid || valid()));
+        if (!selection) return {ok: false, cancelled: true};
+        assertLibraryScope(scope);
+        if (localStorage.getItem(key) !== raw) throw new Error('已有交付正在提交，请稍后查看回执');
+        pending = {submissionId: pending?.submissionId || Array.from(crypto.getRandomValues(new Uint8Array(16)),
+          byte => byte.toString(16).padStart(2, '0')).join(''), selection, noteHash, requirementVersion: preview.requirementVersion};
+        raw = JSON.stringify(pending);
+        localStorage.setItem(key, raw);
+      }
+      try {
+        if (valid && !valid()) return {ok: false, cancelled: true};
+        var r = await jfetch(route + '/submit-review', { method: 'POST', taskScope: scope,
+          body: JSON.stringify({note: note || '', requirementVersion: pending.requirementVersion,
+            submissionId: pending.submissionId, deliverySelection: pending.selection}) });
+        if (localStorage.getItem(key) === raw) localStorage.removeItem(key);
+        mark(true); return acceptTaskResult(r);
+      } catch (error) {
+        if ([409, 422].includes(error.status) && localStorage.getItem(key) === raw) localStorage.removeItem(key);
+        throw error;
+      }
     },
     /* Evaluate the frozen delivery evidence under server-side reviewer permissions and quality gates. */
     async autoReviewTask(tid, note) {

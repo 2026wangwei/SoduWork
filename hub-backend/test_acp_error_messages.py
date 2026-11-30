@@ -96,6 +96,116 @@ class AcpErrorMessagesTests(unittest.TestCase):
                            if call.args[0].get('type') == 'step_finish']
                 self.assertEqual(endings, ['max_tokens'] if incomplete else [])
 
+    def test_adaptive_reasoning_only_uses_one_checked_continuation_in_place(self):
+        for agent, stop, second, emits_answer, allowed, calls, code in (
+            ("opencode", "max_tokens", "end_turn", True, True, 2, 0),
+            ("dsh", "max_tokens", "max_tokens", False, True, 2, 2),
+            ("kimi", "end_turn", "end_turn", True, True, 2, 0),
+            ("dsh", "end_turn", "end_turn", False, True, 2, 0),
+            ("qwen", "end_turn", "end_turn", True, True, 2, 0),
+            ("codex", "end_turn", "end_turn", True, True, 2, 0),
+            ("dsh", "max_tokens", "", False, False, 1, 2),
+            ("qwen", "max_tokens", "", False, True, 1, 2),
+            ("kimi", "max_tokens", "", False, True, 1, 2),
+        ):
+            with self.subTest(agent=agent, stop=stop, allowed=allowed), TemporaryDirectory() as folder:
+                acp = bridge.AcpBridge([], folder, agent, "readonly")
+                prompts = []
+
+                def request(method, params):
+                    if method == "initialize":
+                        return {"protocolVersion": 1}
+                    if method == "session/new":
+                        return {"sessionId": "native"}
+                    self.assertEqual(method, "session/prompt")
+                    self.assertEqual(params["sessionId"], "native")
+                    prompts.append(params["prompt"][0]["text"])
+                    if len(prompts) == 1 or not emits_answer:
+                        for event, text in [("agent_thought_chunk", "work"), ("agent_message_chunk", ""),
+                                            ("agent_thought_chunk", "ing")]:
+                            acp._update({"sessionUpdate": event, "content": {"type": "text", "text": text}})
+                    else:
+                        acp._update({"sessionUpdate": "agent_message_chunk",
+                                     "content": {"type": "text", "text": "The floor plan is ready."}})
+                    return {"stopReason": stop if len(prompts) == 1 else second,
+                            "_meta": {"soduwork": {"outputLimit": True}}}
+
+                control = Mock(side_effect=lambda _path, msg: {"continue": allowed}
+                               if msg["stage"] == "answer-continuation" else {"requested": False})
+                acp.access.channel = {"token": "fixture"}
+                with patch.object(acp, "start"), patch.object(acp, "request", side_effect=request), \
+                        patch.object(acp.access, "apply"), patch.object(acp.access, "call", control), \
+                        patch.object(bridge.opencode_model_selection, "apply_model"), \
+                        patch.object(bridge.qwen_runtime, "apply_model"), patch.object(bridge, "_emit") as emit:
+                    self.assertEqual(acp.run("Make a floor plan with the chosen defaults."), code)
+                self.assertEqual(len(prompts), calls)
+                if second == "end_turn" and not emits_answer and calls == 2:
+                    self.assertIn({"type": "step_finish", "part": {"reason": "reasoning_only"}},
+                                  [c.args[0] for c in emit.call_args_list])
+                if calls == 2:
+                    self.assertEqual(prompts[1], bridge._ANSWER_CONTINUATION)
+                    self.assertNotIn(prompts[0], prompts[1])
+                thoughts = [call.args[0]["part"] for call in emit.call_args_list
+                            if call.args[0].get("type") == "reasoning"]
+                self.assertEqual(len({p["streamId"] for p in thoughts[:3]}), 1)
+
+    def test_only_a_confirmed_kimi_answer_can_start_a_fresh_reasoning_step(self):
+        for choice, more_tool, expected in [("default", False, 2), (None, False, 1), ("default", True, 1)]:
+            with self.subTest(choice=choice, more_tool=more_tool), TemporaryDirectory() as folder:
+                acp = bridge.AcpBridge([], folder, "kimi", "readonly")
+                prompts = []
+                def request(method, params):
+                    if method == "initialize":
+                        return {"protocolVersion": 1}
+                    if method == "session/new":
+                        return {"sessionId": "native"}
+                    prompts.append(params["prompt"][0]["text"])
+                    if len(prompts) == 2:
+                        acp._update({"sessionUpdate": "agent_message_chunk", "content": "A draft."})
+                        return {"stopReason": "end_turn"}
+                    acp._update({"sessionUpdate": "tool_call", "toolCallId": "q",
+                                 "title": "AskUserQuestion", "status": "in_progress"})
+                    acp._incoming({"id": 7, "method": "session/request_permission", "params": {
+                        "toolCall": {"title": "AskUserQuestion", "toolCallId": "q"},
+                        "options": [{"optionId": "default", "kind": "allow_once", "name": "Choose for me"}]}})
+                    acp._update({"sessionUpdate": "tool_call_update", "toolCallId": "q", "status": "completed"})
+                    if more_tool:
+                        acp._update({"sessionUpdate": "tool_call", "toolCallId": "other",
+                                     "title": "Write", "status": "completed"})
+                    acp._update({"sessionUpdate": "agent_thought_chunk", "content": "Planning."})
+                    return {"stopReason": "max_tokens"}
+
+                def control(path, msg):
+                    if path == "/request":
+                        return {"decision": "answer" if choice else "deny", "optionId": choice}
+                    return {"continue": True} if msg["stage"] == "answer-continuation" else {}
+                acp.access.channel = {"token": "fixture"}
+                with patch.object(acp, "start"), patch.object(acp, "request", side_effect=request), \
+                        patch.object(acp, "send"), patch.object(acp.access, "apply"), \
+                        patch.object(acp.access, "call", side_effect=control), patch.object(bridge, "_emit"):
+                    self.assertEqual(acp.run("Make a plan"), 0 if expected == 2 else 2)
+                self.assertEqual(len(prompts), expected)
+
+    def test_answer_continuation_budget_follows_the_live_round_and_owner(self):
+        from app.services import access_transition
+        policy = {"policyHash": "original"}
+        run = {"conversationMode": "adaptive", "state": "running", "round": 2,
+               "cliSid": "native", "accessPolicy": policy}
+        ask = {"stage": "answer-continuation", "sessionId": "native"}
+        with patch.dict(access_transition._RUNS, {"fixture": run}), \
+                patch.object(access_transition, "_save_meta") as save:
+            for key, value in [("queue", ["Another request"]), ("stopping", True),
+                               ("permissionDenied", True), ("pendingPermissions", ["a"]),
+                               ("cliSid", "replaced"), ("state", "done"),
+                               ("_accessTransition", {"phase": "waiting"}), ("accessPolicy", {"policyHash": "new"})]:
+                with self.subTest(key=key), patch.dict(run, {key: value}):
+                    self.assertFalse(access_transition.control("fixture", policy, ask)["continue"])
+            self.assertTrue(access_transition.control("fixture", policy, ask)["continue"])
+            self.assertFalse(access_transition.control("fixture", policy, ask)["continue"])
+            save.assert_called_once_with("fixture")
+            run["round"] = 3
+            self.assertTrue(access_transition.control("fixture", policy, ask)["continue"])
+
     def test_dsh_output_recovery_is_bounded_and_keeps_the_original_session(self):
         compacted = 'Compacted 4 history items (~32000 tokens).'
         for agent, reasons, tool_status, compact_reply, resumes, succeeds in [

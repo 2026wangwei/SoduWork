@@ -156,6 +156,8 @@ python3 quality_gate.py --profile extended --scope all
 
 The manifest in `quality_manifest.py` registers checks and their profiles. Unregistered checks block the gate. `live` checks connect to real Hubs, Runners, providers, or business data; they are not part of default offline acceptance.
 
+Signed-in executors can preview the current round with `GET /tasks/{id}/review-delivery`. Updated desktops pass the confirmed inventory digest and selected IDs to `submit-review`. Hub binds them to the account and requirement version, freezes the selected subset, and keeps a receipt for the original submission ID.
+
 Manual acceptance submission commits its review request and notification job together. The HTTP receipt does not wait for device notification delivery, so slow connections cannot leave a successfully submitted requirement looking retryable. The existing notification worker retries failed delivery and projects each recipient's current permissions. Run `python3 -m unittest test_local_requirement_delivery` for receipt, idempotency and transaction rollback regressions.
 
 From `client/`, run `node e2e/run-requirements-isolated.cjs /absolute/evidence/directory /path/to/test/python requirements-manual-submit-race` for an isolated Electron/HTTP check using the production client timeout and synthetic slow notification recipients. The fixture has its own database and files; it does not use real accounts or send remote messages.
@@ -266,8 +268,16 @@ recovery errors; its separate session-input budget is not relabeled as an output
 limit. SoduWork's invocation-local Qwen settings select native
 `model.loopProtection = "stop"`, so a detected repeated failure stops instead of
 only warning. This overrides `warn`/`off` for the managed invocation without
-changing operator files or lowering the general task budget. Neither harness
-receives an additional host retry for exhausted output recovery.
+changing operator files or lowering the general task budget. Qwen's terminal
+output-limit result remains final after native recovery.
+
+During interactive ACP chats, the Runner can request a concise draft once when
+a prompt ends with reasoning and no answer or new action. DeepSeek and OpenCode
+also support this continuation on a confirmed output limit. Kimi supports it
+after a human answers a native question. The same live session retains its
+model, output limit and permissions. A queued message, access change, pending
+tool or cancelled question prevents this recovery. Repeated exhaustion stays
+incomplete; a previous clarification is not a delivered answer.
 
 Codex ACP negotiates its versioned `sessionFailure` capability and reads the
 current prompt's typed failure before accepting `end_turn`; error prose alone is
@@ -314,6 +324,16 @@ Run `alembic upgrade head` from the backend directory. Revision
 `0095_schedule_device_scope` follows `0094_merge_proxy_peer_identity` and records
 device-scoped Runner selection for newly created personal schedules and explicit
 target changes. Existing schedules retain their configured execution targets.
+Revision `0096_schedule_target_desktop` pins an explicitly selected personal desktop
+and stores immutable versions of the business plan shared by its occurrences.
+The selected desktop claims each run and stores the ordinary conversation locally.
+Independent cloud Runners continue to use the cloud handoff. Run receipts contain
+the plan version, execution destination and outcome. Deleting the plan prevents
+new occurrences. Already-admitted runs can still finish from their frozen
+version, which is removed when its last active run settles. Back up the application and
+database together before upgrading. Downgrade from 0096 requires an empty plan
+version table and no explicit desktop targets.
+
 Other devices on the same account can review, pause or delete a plan. Editing,
 enabling or running it immediately requires the original device. Downgrade is
 available until the first device-scoped schedule is saved.

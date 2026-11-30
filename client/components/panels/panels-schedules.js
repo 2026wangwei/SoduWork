@@ -408,7 +408,7 @@ async function _schAct(act, sid, btn) {
       const launched = await SoduWorkAPI.runSchedule(sid, { instanceId });
       if (scope !== _schScope) return;
       const automationTitle = String(s.title || '未命名自动化').trim();
-      if (typeof petSay === 'function') petSay(launched.waitingForDevice
+      if (typeof petSay === 'function') petSay(launched.onOtherDesktop ? '已发送到' + (launched.targetName || '目标电脑') + '，可在执行记录中查看状态' : launched.waitingForDevice
         ? '已开启自动化任务「' + automationTitle + '」，设备上线后将开始执行'
         : '已开启自动化任务「' + automationTitle + '」');
       runButton = _schRunButton(sid, btn);
@@ -420,7 +420,7 @@ async function _schAct(act, sid, btn) {
           .then(opened => {
             if (scope !== _schScope) return;
             _schSetRunBusy(runButton, false);
-            if (!opened && typeof petSay === 'function') petSay('自动化任务已开启，会话正在准备中，请稍后在执行记录中打开');
+            if (!opened && !launched.onOtherDesktop && typeof petSay === 'function') petSay('自动化任务已开启，会话正在准备中，请稍后在执行记录中打开');
           })
           .catch(() => { if (scope === _schScope) _schSetRunBusy(runButton, false); });
       }
@@ -655,6 +655,8 @@ function _wireSchForm() {
       assigneeType: 'agent',
       assigneeMode: _schAgents.find(item => String(item.id) === String(document.getElementById('schWho').value))?.mode ||
         _schAgents.find(item => String(item.id) === String(document.getElementById('schWho').value))?.locationMode || '',
+      targetDesktopId: _schAgents.find(item => item.id === document.getElementById('schWho').value)?.targetDesktopId ||
+        (_schEditing?.assigneeId === document.getElementById('schWho').value ? _schEditing.targetDesktopId : '') || '',
       assigneeClientId: _schAgents.find(item => String(item.id) === String(document.getElementById('schWho').value))?.clientId || '',
       modelName: mode === 'direct' && _schAgentAllowsModel(document.getElementById('schWho')?.value,
         document.getElementById('schModel')?.value)

@@ -47,6 +47,11 @@
       return JSON.stringify([global.SoduWorkAPI?.taskStorageKey?.('ops') || '',
         state.ref || 'draft:' + state.draftId, state.adapterId || 'pi', state.cloudHandoff?.phase || '']);
     };
+    let verifiedModel;
+    const chosenName = state => state.selection?.name || state.selection?.model?.id || state.model?.id || '';
+    const reusableModel = state => verifiedModel && !catalogLoads && verifiedModel.scope === modelScope() &&
+      verifiedModel.name === chosenName(state) && !(state.selection?.model || state.model)?.unavailable &&
+      Date.now() < verifiedModel.expiresAt;
     const meta = el.querySelector('#nchatMeta');
     let contextPinned = false;
     const sessionControls = global.ChatSessionControls?.create(el, options);
@@ -252,7 +257,8 @@
       pop.showPopover?.();
       renderThinking(current); positionModels();
       pop.querySelector('input').focus({ preventScroll: true });
-      await loadModels();
+      if (reusableModel(current)) { list(); positionModels(); }
+      else await loadModels();
     });
     function loadModels(force = false) {
       const state = options.state();
@@ -260,6 +266,7 @@
       const scope = modelScope();
       if (!force && catalogFlight?.scope === scope && !catalogFlight.done && !catalogFlight.invalidated)
         return catalogFlight.promise;
+      verifiedModel = null;
       supersedeCatalog();
       const flight = { scope, version: ++catalogVersion, deadline: Date.now() + MODEL_WAIT_MS,
         stage: 'read', invalidated: false, done: false, stale: false, error: null };
@@ -284,7 +291,7 @@
       let managedChoiceBlocked = false;
       try {
         const adapter = current.adapterId || 'pi';
-        const catalog = await read(global.soduWorkAPI.conversationSession.runtimes());
+        const catalog = await read(global.soduWorkAPI.conversationSession.runtimes({ catalogOnly: true }));
         if (!valid()) return stale();
         const runtime = catalog?.ok && catalog.runtimes?.find(item => item.id === adapter);
         if (!runtime) throw new Error('Agent catalog unavailable');
@@ -380,6 +387,11 @@
           }
         }
         catalogScope = scope;
+        const selected = chosenName(options.state());
+        const known = rows.find(row => row.name === selected || row.historyAlias === selected);
+        if (catalog.cacheVerifiedModel !== false && !native && known && !managedChoiceBlocked && response.managedCatalogUnavailable !== true &&
+            (known.localOnly ? Number.isSafeInteger(response.localRevision) : Boolean(response.revision)))
+          verifiedModel = { scope, name: selected, expiresAt: Date.now() + 15000 };
         render();
         if (pop.hidden) return !managedChoiceBlocked;
         if (nativeMode(options.state()) && nativeView === 'effort') {
@@ -423,7 +435,7 @@
     const passiveLocalPreview = () => pop.hidden && savedChoice(options.state()) && localChoice(options.state());
     const offModels = global.soduWorkAPI?.conversationSession?.onModelsChanged?.(() => { void loadModels(true); });
     const refreshVisibleModels = () => {
-      if (!passiveLocalPreview() && !catalogLoads && el.isConnected && el.getClientRects().length && document.visibilityState !== 'hidden') void loadModels();
+      if (!reusableModel(options.state()) && !passiveLocalPreview() && !catalogLoads && el.isConnected && el.getClientRects().length && document.visibilityState !== 'hidden') void loadModels();
     };
     on(global, 'focus', refreshVisibleModels);
     const modelTimer = global.setInterval?.(refreshVisibleModels, 60000);
@@ -627,6 +639,7 @@
         if (model?.unavailable) throw modelError('MODEL_UNAVAILABLE', '原模型已不可用，请重新选择');
         if (selected) return true;
       }
+      if (reusableModel(state)) return true;
       // A confirmed Agent switch may change the adapter while preserving the conversation.
       const scope = modelScope();
       // Recheck at send time and share an in-flight read. A model-change push

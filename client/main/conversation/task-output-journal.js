@@ -7,6 +7,16 @@ const sourceCache = new Map();
 const journalPath = (app, ref) => app && typeof app.getPath === 'function'
   ? path.join(app.getPath('userData'), 'conversation-task-output', crypto.createHash('sha256').update(ref).digest('hex') + '.jsonl') : '';
 
+// Runner resume and the passive requirement viewer reconstruct the same chat row.
+function message(row) {
+  const time = require('./message-time').epoch;
+  return row.role === 'user'
+    ? { role: 'user', text: row.text, attachments: row.files || [], taskId: row.taskId, taskOutputKey: row.taskOutputKey,
+      sentAt: time(row.sentAt), plugins: require('./plugin-badges').publicBadges(row.plugins) }
+    : { role: 'assistant', taskId: row.taskId, taskOutputKey: row.taskOutputKey, ...require('./agent-source.cjs').fields(row.sourceAgent),
+      completedAt: time(row.completedAt), blocks: [{ kind: row.blockKind === 'thinking' ? 'thinking' : 'text', text: row.text }], done: true };
+}
+
 // Sidebar reads retain only a tiny provenance summary; streaming JSONL avoids
 // loading old tool receipts and transcript text into a second history cache.
 async function usedHarnesses(app, ref) {
@@ -127,4 +137,4 @@ async function hasRecordedOutput(app, ref) {
   try { return (await fs.promises.stat(file)).size > 0; }
   catch (error) { if (error.code === 'ENOENT') return false; throw error; }
 }
-module.exports = { create, usedHarnesses, hasRecordedOutput };
+module.exports = { create, usedHarnesses, hasRecordedOutput, journalPath, message };

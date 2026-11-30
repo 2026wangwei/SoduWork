@@ -190,7 +190,8 @@ function install({ app, ipcMain, session, identityOf, capabilityGrantsOf, _skill
 
   ipcMain.handle('pi-session-runtimes', async (_event, options) => {
     try {
-      if (options?.catalogOnly === true) return { ok: true, runtimes: session.runtimes() };
+      if (options?.catalogOnly === true) return { ok: true, runtimes: session.runtimes(),
+        cacheVerifiedModel: require('node:process').env.SODUWORK_DISABLE_MODEL_CATALOG_CACHE !== '1' };
       if (typeof session.availableRuntimes === 'function') return await session.availableRuntimes(app, options || {});
       const catalog = session.runtimes();
       return { ok: true, runtimes: catalog,
@@ -210,21 +211,25 @@ function install({ app, ipcMain, session, identityOf, capabilityGrantsOf, _skill
       if (local && !desktop) throw Error('本机历史只能从 SoduWork 桌面窗口读取');
       const profile = app.getPath('userData');
       const captured = access.actor(app);
-      if (!captured.readScope) throw Error('请先登录 SoduWork 后查看会话');
-      access.assertCurrent(app, captured);
+      const checkIdentity = desktop && local ? () => access.assertLocalCurrent(app, captured) :
+        () => access.assertCurrent(app, captured);
+      checkIdentity();
       const result = await session.history(app, local || account ? options : undefined);
       if (local) {
         if (app.getPath('userData') !== profile) throw Error('Local history workspace changed');
       }
-      access.assertCurrent(app, captured);
+      checkIdentity();
       const identity = require('../conversation/requirement-context').cachedIdentity(app);
       if (desktop && !isTrusted(event)) throw Error('页面已变化，请重新读取会话');
       const rows = require('../conversation/work-conversation-cards').visibleHistory(app, result.chats || [], identity, desktop && !account);
       // Device tombstones also carry native aliases. Only desktop navigation
       // consumes them; other clients keep their account lifecycle receipts.
       const lifecycle = !desktop && result.lifecycle ? result.lifecycle.filter(row => !row.localReplica) : result.lifecycle;
-      return { ...result, ...(lifecycle ? { lifecycle } : {}), chats: rows.map(row => conversationTitles.decorate(app,
-        require('../conversation/requirement-context').decorate(app, row, identity))) };
+      const present = values => desktop && !account
+        ? require('../conversation/requirement-partitions.cjs').visibleRows(app, values, captured) : values;
+      const chats = rows.map(row => conversationTitles.decorate(app, require('../conversation/requirement-context').decorate(app, row, identity)));
+      return { ...result, ...(lifecycle ? { lifecycle: present(lifecycle) } : {}), chats: present(chats),
+        ...(result.localCatalog?.items ? {localCatalog: { ...result.localCatalog, items: present(result.localCatalog.items) }} : {}) };
     }
     catch (e) { return { ok: false, reason: String((e && e.message) || e), chats: [] }; }
   });

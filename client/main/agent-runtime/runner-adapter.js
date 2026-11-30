@@ -278,7 +278,7 @@ function _goalBrief(options) {
   return rows.join('\n\n');
 }
 
-function _conversationPrompt(text, options) {
+function _conversationPrompt(text, options, messages, end) {
   const value = String(text ?? '');
   if (String(options && options.intent || '') === 'goal') return value;
   const readOnly = options?.accessPolicy ? options.accessPolicy.mode === 'readonly' : options?.readOnly;
@@ -286,7 +286,7 @@ function _conversationPrompt(text, options) {
     '【SoduWork 普通对话规则】',
     // Plugin and recovery context is appended later; keep the shared language
     // rule at the end of the complete dispatch/comment, exactly once.
-    ...agentContract.prompts({ readOnly }).slice(0, -1),
+    ...agentContract.prompts({ readOnly }, readOnly ? [] : [agentContract.floorPlanGuide(value, messages, end)]).slice(0, -1),
     '【用户原话】\n' + value,
   ].join('\n\n');
 }
@@ -303,7 +303,7 @@ function _nativeExecution(adapterId, options) {
   };
 }
 
-function _snapshot(state) {
+function _snapshot(state, forWindow = false) {
   const turn = state.turnQueue?.active();
   const controlled = turn?.options.controlled && !turn.options.pluginDebug &&
     state.taskExecutions?.find(row => row.taskId === turn.options.taskId);
@@ -354,7 +354,7 @@ function _snapshot(state) {
       attachments: attachmentContract.publicFiles(row.attachments),
       blocks: Array.isArray(row.blocks) ? row.blocks.map((block) => ({ ...block })) : row.blocks })),
     turnMetrics: metrics.finish(),
-    tools: state.tools.map((row) => ({ ...row })),
+    tools: forWindow ? state.tools : state.tools.map((row) => ({ ...row })),
     toolPreparations: require('../pi-session/tool-preparation').list(state),
     // `usage` is cumulative consumption, while `contextUsage`/`tokens` is
     // the current context watermark returned by the runner. Keep both so the
@@ -436,6 +436,10 @@ function _snapshot(state) {
       contextWindowSource: String(state.contextWindowSource || ''),
       turnQueue: state.turnQueue ? state.turnQueue.state() : {},
       recoveryRequired: Boolean(state.recoveryRequired),
+      // Admission and transient status reads fence resubmission while the local process is observed.
+      // A manual verification is actionable only after automatic observation has failed.
+      observingLocally: Boolean(state.recoveryRequired && state.status !== 'unreachable' &&
+        !state.stopAwaitingTerminal && (state.turnSubmissionPending || state.reconnectSince)),
       terminalConfirmed: Boolean(state.terminalConfirmed),
       queueImmediate: state.queueImmediate?.view(),
       taskExecutions: state.taskExecutions || [],
@@ -546,6 +550,24 @@ async function createRunnerHandle(request, defaults, initialSession) {
     if (!bound.ok) throw new Error(bound.reason);
   }
   const cwd = path.resolve(String(opts.cwd || process.cwd()));
+  const grantStore = require('../access-control/conversation-grants.cjs').create(app, identity,
+    opts.accessConversationId || opts.runtimeConversationId || runnerRef, cwd, adapterId);
+  const grantView = require('../access-control/grant-view.cjs');
+  const savedGrants = new Map(), grantOperations = new Set(), revoking = new Set();
+  try { for (const row of grantStore?.list() || []) savedGrants.set(row.key, row); } catch { /* Request explicit approval if unavailable. */ }
+  function permissionRpc(args) {
+    const pending = runtime.rpc('job.permission', args, 15000);
+    grantOperations.add(pending);
+    return Promise.resolve(pending).finally(() => grantOperations.delete(pending));
+  }
+  function grantKey(row) {
+    // Only the authenticated Runner approval channel computes this digest. Native questions and
+    // mandatory one-shot operations cannot be answered from a saved user choice.
+    return row?.ref === runnerRef && row.agent === adapterId && row.allowSession === true &&
+      row.action !== 'native.question' && /^[a-f0-9]{64}$/.test(row.grantDigest || '') &&
+      row.policyRevision === state.accessPolicy?.revision && row.expiresAt > Date.now() / 1000
+      ? row.grantDigest : '';
+  }
   const deliveryWorkspace = opts.deliveryWorkspace || null;
   const outputRoot = () => deliveryWorkspaces.root(cwd, deliveryWorkspace);
   const outputChanges = () => (deliveryWorkspace ? state.deliveryFileChanges : state.fileChanges) || null;
@@ -706,12 +728,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     await taskJournal.restore(through, row => {
       if (row.kind === 'plugin-selection') state.activePluginIds = _pluginIds(row.pluginIds);
       else if (row.kind === 'tool') chatEvents.apply(state, row.event);
-      else if (row.kind === 'message') state.messages.push(row.role === 'user'
-        ? { role: 'user', text: row.text, attachments: row.files || [], taskId: row.taskId,
-          taskOutputKey: row.taskOutputKey, sentAt: messageTime.epoch(row.sentAt), plugins: publicPluginBadges(row.plugins) }
-        : { role: 'assistant', taskId: row.taskId, taskOutputKey: row.taskOutputKey,
-          ...agentSource.fields(row.sourceAgent),
-          completedAt: messageTime.epoch(row.completedAt), blocks: [{ kind: row.blockKind === 'thinking' ? 'thinking' : 'text', text: row.text }], done: true });
+      else if (row.kind === 'message') state.messages.push(taskOutputJournal.message(row));
     });
   }
   await restoreTaskOutput(0);
@@ -784,20 +801,25 @@ async function createRunnerHandle(request, defaults, initialSession) {
     if (!preserveQueue && !state.queueImmediate?.blocked()) turnQueue.clear(result);
   }
 
-  function reconnect(reason) {
+  function reconnect(error) {
     const now = Date.now();
     state.recoveryRequired = true;
     state.terminalConfirmed = false;
     state.reconnectSince = state.reconnectSince || now;
     state.reconnectAttempts += 1;
-    if (submissionFailed || now - state.reconnectSince >= RECONNECT_GRACE_MS) {
-      if (state.status !== 'unreachable') fail(_text(reason, 1000) || displayName + ' 执行机长时间无法连接', true);
+    const processStopped = error?.code === 'RUNNER_NOT_RUNNING' || error?.code === 'RUNNER_PROCESS_EXITED';
+    if (processStopped || submissionFailed || now - state.reconnectSince >= RECONNECT_GRACE_MS) {
+      if (state.status !== 'unreachable') {
+        const reason = processStopped ? '本机执行进程已停止，请核实本轮状态'
+          : '暂时无法确认本机执行状态。' + _text(error?.message || error, 900);
+        fail(reason, true);
+      }
       scheduleRecovery();
       return;
     }
-    state.status = 'streaming';
-    state.statusText = '与执行机的连接暂时中断，正在自动接回…';
-    emit('changed', { reconnecting: true, attempt: state.reconnectAttempts });
+    // job.session reads the desktop child over stdio. A delayed observation says
+    // nothing about network connectivity or the state of the running command.
+    if (state.reconnectAttempts === 1) emit('changed');
     const delay = Math.min(RECONNECT_MAX_DELAY_MS,
       250 * Math.pow(2, Math.min(5, state.reconnectAttempts - 1)));
     if (state.timer) clearTimeout(state.timer);
@@ -1173,9 +1195,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
         return;
       }
       if (data.admissionKey) lastConfirmedAdmissionKey = data.admissionKey;
-      const recovered = state.recoveryRequired;
-      state.reconnectSince = 0;
-      state.reconnectAttempts = 0;
+      const previousFailure = state.recoveryRequired && state.status === 'unreachable' ? state.statusText : '';
       // A running admission can still be preparing the native process. Only
       // the executor's timestamp starts model execution and its visible clock.
       state.executionStartedAt = _executionTime(data.executionStartedAt) ?? (data.status === 'queued' ? 0 : null);
@@ -1297,7 +1317,19 @@ async function createRunnerHandle(request, defaults, initialSession) {
       state.accessRestorePending = false;
       state.appliedAccessPolicy = data.appliedAccessPolicy || state.appliedAccessPolicy;
       state.pendingPermissions = Array.isArray(data.pendingPermissions) ? data.pendingPermissions : [];
-      state.status = state.pendingPermissions.length ? 'waiting-user' : _status(data.status);
+      if (!readOnly && !state.accessChangePending && !state.nextAccessPolicy && savedGrants.size) {
+        // A restarted Runner has lost its in-memory set. Restore an exact pending operation once
+        // through its normal decision boundary, which checks the current policy and request again.
+        for (const row of state.pendingPermissions.slice()) {
+          if (unavailable() || stalePoll() || !savedGrants.has(grantKey(row)) || revoking.has(grantKey(row)) || !grantStore?.current()) continue;
+          const restored = await permissionRpc({ ref: runnerRef, requestId: row.requestId,
+            policyRevision: row.policyRevision, decision: 'session' });
+          if (unavailable() || stalePoll()) return;
+          if (restored?.ok && restored.data?.ok)
+            state.pendingPermissions = state.pendingPermissions.filter(item => item.requestId !== row.requestId);
+        }
+      }
+      state.status = state.pendingPermissions.length ? 'waiting-user' : data.status === 'waiting-permission' ? 'streaming' : _status(data.status);
       const observedGoal = taskGoalSupported
         ? taskGoal.observe(state, data.taskGoal, TERMINAL_STATES.has(data.status)) : null;
       state.queuePosition = Math.max(0, Number(data.queuePosition || 0));
@@ -1320,6 +1352,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
         } else state.runtimeError = _text(redact(require('../access-control/errors').message(data.error)), 1000);
         state.status = 'unreachable';
         state.statusText = state.runtimeError;
+        state.completion = { reason: 'error', error: state.statusText,
+          ...(data.failureKind === 'execution_incomplete' && data.status === 'failed' ? { incompleteReason: 'execution_incomplete' } : {}) };
       } else if (state.protocolIssue) {
         state.status = state.goalPaused ? 'idle' : 'unreachable';
         state.statusText = protocolGuard.reason();
@@ -1340,6 +1374,10 @@ async function createRunnerHandle(request, defaults, initialSession) {
       if (state.accessChangePending && waiters.size && state.status === 'idle') state.status = 'streaming';
       const active = state.accessChangePending || state.status === 'streaming' || state.status === 'queued' || Boolean(state.pendingPermissions.length);
       // Keep admission fenced until every history page and its native status have been applied.
+      if (previousFailure && state.statusText === previousFailure && ['streaming', 'idle'].includes(state.status))
+        state.statusText = '';
+      state.reconnectSince = 0;
+      state.reconnectAttempts = 0;
       state.recoveryRequired = false;
       state.recoveryAttempts = 0;
       state.dispatchReady = true;
@@ -1353,8 +1391,6 @@ async function createRunnerHandle(request, defaults, initialSession) {
         scheduleRecovery();
         return;
       }
-      if (recovered && active && !state.pendingPermissions.length && state.status !== 'queued')
-        state.statusText = '已接回执行机，正在继续观察本轮工作…';
       if (!active) {
         await finishFileJournal();
         if (state.disposed || state.cancelRequested || stalePoll()) return;
@@ -1382,7 +1418,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     } catch (error) {
       if (!unavailable() && !stalePoll()) {
         if (stopOnly) scheduleRecovery();
-        else reconnect(error && error.message || error);
+        else reconnect(error);
       }
     } finally {
       state.polling = false;
@@ -1473,7 +1509,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     state.title = state.title || _title(text || state.goal, displayName + ' 工作会话');
     emit('started');
     const taskContext = taskJournal.context();
-    const note = [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }),
+    const note = [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }, state.messages, state.messages.length - 1),
       next.materialUnderstandingPrompt,
       ...(opts.contextPrompts || []), taskContext, _goalBrief(state), _languageContract()].filter(Boolean).join('\n\n');
     const completion = waitForTurn();
@@ -1608,12 +1644,13 @@ async function createRunnerHandle(request, defaults, initialSession) {
     const dispatchedEffort = state.agentExecution?.reasoningEffort || '';
     runtime.rpc('job.comment', {
       ref: state.runnerRef, text, turnId,
+      ...(next.recordUser !== false && next.submissionId ? { conversationSubmissionId: next.submissionId } : {}),
       ...(taskGoalSupported && !repairing && next.taskGoalControl ? { taskGoalControl: next.taskGoalControl } : {}),
       ...(executionModelId(state.model) !== state.lastExecutionModelId || adapterId === 'codex' && dispatchedEffort !== state.lastExecutionReasoningEffort
         ? { executionSelection: { agentId: adapterId, modelName: executionModelId(state.model), reasoningEffort: dispatchedEffort } } : {}),
       sentAt: messageTime.epoch(next.sentAt),
       plugins: publicPluginBadges(next.plugins),
-      promptText: [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }),
+      promptText: [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }, state.messages, state.messages.length - 1),
         next.materialUnderstandingPrompt,
         ...(opts.contextPrompts || []), taskContext, _languageContract()].filter(Boolean).join('\n\n'),
       cfg: { ..._runnerConfig(state.model, adapterId, state.capabilityIds), skillSelection: next[TURN_SKILLS] || _skillRows(state.selectedSkills),
@@ -2009,7 +2046,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     on(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     snapshot() { return _snapshot(state); },
     toolDetail(id) { return require('../pi-session/tool-detail').find(state.tools, id); },
-    uiSnapshot(options) { return require('../pi-session/snapshot-window').limitSnapshot(_snapshot(state), options); },
+    uiSnapshot(options) { return require('../pi-session/snapshot-window').limitSnapshot(_snapshot(state, true), options); },
     async setAccessPolicy(value, expectedRevision) {
       const rules = require('../access-control/policy');
       if (state.disposed || state.accessRestorePending || !state.accessControl?.supported || !state.accessControl?.canChangeDuringSession) return { ok: false, reason: '执行机尚未支持会话权限切换，请更新执行机' };
@@ -2219,6 +2256,31 @@ async function createRunnerHandle(request, defaults, initialSession) {
       }
     },
     send(text, attachments, options) { return handle.submit(text, attachments, options).completion; },
+    async manageGrants(revision, key) {
+      const valid = () => !state.disposed && !state.accessChangePending && !state.nextAccessPolicy &&
+        state.accessPolicy?.revision === revision && (!grantStore || grantStore.current());
+      if (!valid() || key !== undefined && !grantView.valid(key)) throw Error('授权范围已变化');
+      if (key !== undefined) revoking.add(key);
+      try {
+        if (key !== undefined) {
+          await Promise.allSettled([...grantOperations]);
+          if (!valid()) throw Error('授权范围已变化');
+          grantStore?.remove(key);
+          savedGrants.delete(key);
+        }
+        let keys = [];
+        if (state.started || resumedRef) {
+          const reply = await runtime.rpc('job.grants', { ref: runnerRef, policyRevision: revision, key }, 5000);
+          if (!reply?.ok || !reply?.data?.ok || !valid()) throw Error('执行机未确认授权状态，请重试');
+          keys = reply.data.keys;
+        }
+        const result = new Map([...savedGrants].filter(([, row]) => !row.revision || row.revision === revision));
+        for (const nativeKey of keys || []) if (grantView.valid(nativeKey) && !result.has(nativeKey))
+          result.set(nativeKey, grantView.descriptor(nativeKey, { revision }));
+        if (key !== undefined) emit('permission');
+        return { ok: true, grants: [...result.values()] };
+      } finally { if (key !== undefined) revoking.delete(key); }
+    },
     async answerUi(value = {}) {
       const request = state.pendingPermissions.find(row => row.requestId === value.requestId);
       const question = request?.action === 'native.question';
@@ -2228,14 +2290,24 @@ async function createRunnerHandle(request, defaults, initialSession) {
       if (state.disposed || state.cancelRequested || state.stopSent || !request || request.policyRevision !== value.policyRevision || !validDecision) {
         return { ok: false, reason: '这条权限请求已失效，请使用当前请求' };
       }
-      const reply = await runtime.rpc('job.permission', { ref: state.runnerRef,
+      const key = value.decision === 'session' && grantKey(request);
+      if (key && revoking.has(key)) return { ok: false, reason: '授权正在撤销，请重新确认' };
+      const reply = await permissionRpc({ ref: state.runnerRef,
         requestId: value.requestId, policyRevision: value.policyRevision, decision: value.decision,
-        ...(question && value.decision === 'answer' ? { optionId: value.optionId } : {}) }, 15000);
+        ...(question && value.decision === 'answer' ? { optionId: value.optionId } : {}) });
       const result = reply?.data || reply;
       if (reply?.ok === false || result?.ok === false) return { ok: false, reason: result?.error || reply?.error || '权限确认失败，请重试' };
+      let savedLocally = false;
+      if (key && result?.ok === true && !revoking.has(key)) {
+        // The Runner already accepted this choice. An unavailable local index leaves the
+        // grant valid in that process and requires a fresh prompt after a restart.
+        const detail = grantView.describe(key, request, request.policyRevision);
+        savedGrants.set(key, detail);
+        try { if (grantStore) { grantStore.remember(key, detail); savedLocally = true; } } catch { /* The live channel already admitted this request. */ }
+      }
       state.pendingPermissions = state.pendingPermissions.filter(row => row.requestId !== value.requestId);
       emit('permission-answered');
-      return { ok: true };
+      return { ok: true, ...(key && !savedLocally ? {warning: '已在当前执行段允许。授权未写入本机，重新打开后会再次询问。'} : {}) };
     },
 
     cancel() {

@@ -9,6 +9,50 @@ const { scope } = require('../main/platform-connections/runtime.cjs');
 const cardsModule = require('../main/conversation/work-conversation-cards');
 const { createWorker } = require('../main/conversation/replica-store.cjs');
 
+test('opening a started local requirement reads its saved form without authenticating with Hub or opening a runner', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-local-requirement-form-')), app = { getPath: () => root };
+  const store = createWorker(path.join(root, 'history.sqlite')), id = 'local-task-chat', a = identity();
+  t.after(async () => { await store.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  let current = a;
+  t.mock.method(require('../main/conversation/requirement-context'), 'cachedIdentity', () => current);
+  const access = require('../main/conversation/history-access');
+  const row = { id, taskId: 'task', workOnly: true, nativeSessionStarted: true, workOwner: scope(a),
+    creator: { account: 'one', hub: a.hub }, adapterId: 'qwen', historyAliasIds: ['older-segment'] };
+  await store.register([row]);
+  const file = cardsModule.location(app, id);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const card = { id: 'form', actionId: 'work.requirement.create', state: { phase: 'succeeded', receipt: { id: 'task' } } };
+  fs.writeFileSync(file, JSON.stringify({ version: 1, sessionId: id, owner: scope(a), cards: [card] }));
+  const cards = cardsModule.create({ app, sharedHistory: { store },
+    identityOf: () => assert.fail('display cannot depend on token renewal'),
+    session: { archivedConversation: () => assert.fail('display cannot depend on runner startup') } });
+  const result = await cards.read('older-segment', access.actor(app));
+  assert.equal(result.ok, true, result.reason); assert.equal(result.workOnly, false);
+  assert.deepEqual(result.cards, [card]);
+  const originalGet = store.get.bind(store);
+  t.mock.method(store, 'get', async key => { const found = await originalGet(key); current = identity('two'); return found; });
+  const stale = await cards.read(id, access.actor(app));
+  assert.equal(stale.ok, false); assert.equal(stale.cards, undefined);
+});
+
+test('the signed-in owner can open an unexecuted requirement draft using its local Hub binding', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-local-form-only-')), app = { getPath: () => root };
+  const store = createWorker(path.join(root, 'history.sqlite')), id = 'draft', a = identity();
+  t.after(async () => { await store.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.mock.method(require('../main/conversation/requirement-context'), 'cachedIdentity', () => a);
+  await store.register([{ id, workOnly: true, workOwner: scope(a), count: 0 }]);
+  require('../main/conversation/session-memory').bind(app, id, a, [], true);
+  const file = cardsModule.location(app, id), card = { id: 'form', actionId: 'work.requirement.create', prompt: 'Saved draft' };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ version: 1, sessionId: id, owner: scope(a), cards: [card] }));
+  const cards = cardsModule.create({ app, sharedHistory: { store },
+    identityOf: () => assert.fail('reading a saved form cannot renew credentials'),
+    session: { archivedConversation: () => assert.fail('reading a saved form cannot start a runner') } });
+  const result = await cards.read(id, require('../main/conversation/history-access').actor(app));
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.workOnly, true); assert.deepEqual(result.cards, [card]);
+});
+
 test('a stopped retired Claude inventory does not block a verified local transcript or grant card and execution access', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-retired-cards-')), app = { getPath: () => root };
   const a = identity(), b = identity('two');
@@ -51,7 +95,7 @@ test('a stopped retired Claude inventory does not block a verified local transcr
   await piView.close();
   assert.equal((await cards.saveDraftSelection(row.id, { selection: {}, revision: 0 })).ok, false);
   current = { ...b, hub: 'https://other.invalid' };
-  assert.equal((await cards.read('old-native')).ok, false);
+  assert.deepEqual(await cards.read('old-native'), empty);
   current = b;
   for (const failed of [{ ok: false, reason: 'Index unreadable' }, { ok: true, entry: { id: 'mismatched' } },
     { ok: true, entry: { id: row.id, taskId: 'native-task' } }]) {
@@ -83,7 +127,7 @@ test('ordinary device history prepares an empty work-card view for another accou
   assert.deepEqual(await cards.read('native-segment'), empty, 'Use the verified canonical ID when opening a retained alias');
   native = row;
   current = { ...b, hub: 'https://other.invalid' };
-  assert.equal((await cards.read(row.id)).ok, false);
+  assert.deepEqual(await cards.read(row.id), empty);
   current = b;
   assert.equal((await cards.saveDraftSelection(row.id, { selection: {}, revision: 0 })).ok, false);
   const card = { id: 'task-card', actionId: 'work.requirement.create', prompt: 'Private form', seed: {}, state: {}, files: [] };

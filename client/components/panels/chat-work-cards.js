@@ -11,6 +11,7 @@
     Object.keys(value).every(name => selectionFields.includes(name)) && selectionFields.every(name => typeof value[name] === 'string');
   function create(ctx) {
     const sessions = new Map(), fileBytes = new WeakMap(), draftSelections = new Map();
+    const pageSlots = new WeakMap();
     let active = null, viewSession = '', reserve = null, scopeEpoch = 0, navigation = 0;
     const scope = () => String(global.SoduWorkAPI?.taskStorageKey?.('ops') || '');
     const key = (owner, sessionId) => owner + '\n' + sessionId;
@@ -24,14 +25,14 @@
     const tell = message => global.petSay?.(message);
     const isRequirement = record => record.actionId === 'work.requirement.create';
     const isInline = record => isRequirement(record) || record.actionId === 'work.automation.create';
-    const messageOwner = (index) => ctx._snap?.history?.messageIndices?.[index] ??
-      ((Number(ctx._snap?.history?.messageStart) || 0) + index);
+    const messageOwner = (index, snapshot = ctx._snap) => snapshot?.history?.messageIndices?.[index] ??
+      ((Number(snapshot?.history?.messageStart) || 0) + index);
     function transcriptAnchor() {
       const messages = ctx._snap?.messages || [], last = messages.at(-1);
       return { after: messages.length ? messageOwner(messages.length - 1) : -1,
         messageKey: String(last?.taskOutputKey || ''), at: Date.now() };
     }
-    function timeline(messages = [], start = 0) {
+    function timeline(messages = [], start = 0, snapshot = ctx._snap) {
       if (!viewSession || viewSession !== String(ctx._sessionId)) return [];
       const positions = [];
       for (const record of rows(scope(), viewSession).values()) {
@@ -40,15 +41,15 @@
         let index = -1;
         if (anchor && Number.isSafeInteger(anchor.after) && anchor.after >= -1) {
           const matched = anchor.messageKey ? messages.findIndex(m => m.taskOutputKey === anchor.messageKey) : -1;
-          index = matched >= 0 ? matched + 1 : messages.findIndex((_, i) => messageOwner(i) > anchor.after);
+          index = matched >= 0 ? matched + 1 : messages.findIndex((_, i) => messageOwner(i, snapshot) > anchor.after);
           if (index < 0) index = messages.length;
           // An anchor preceding the loaded native window belongs in older history.
-          if (matched < 0 && index === 0 && messageOwner(0) > anchor.after + 1) continue;
+          if (matched < 0 && index === 0 && messageOwner(0, snapshot) > anchor.after + 1) continue;
         } else {
           const created = Number(record.createdAt) || 0;
           index = created ? messages.findIndex(m => (Number(m.sentAt || m.completedAt) || 0) > created) : 0;
           if (index < 0) index = messages.length;
-          if (index === 0 && messageOwner(0) > 0) continue;
+          if (index === 0 && messageOwner(0, snapshot) > 0) continue;
         }
         if (index >= start) positions.push({ id: record.id, index });
       }
@@ -56,6 +57,8 @@
     }
     function cardHost(record) {
       if (!current(record)) return null;
+      const saved = pageSlots.get(record)?.deref();
+      if (saved?.isConnected) return saved;
       const list = ctx._mount?.()?.querySelector('#nchatList');
       return list && [...list.children].find(node => node.dataset.workCardSlot === record.id) || null;
     }
@@ -234,7 +237,9 @@
         {persist:Boolean(ctx._ref), taskMeta:task});
     }
     async function restoreRequirements() {
-      if (!ctx._sessionId) return;
+      // Passive readers already display saved receipts and any authorized task bindings.
+      // Reopening history cannot create a new native binding from an old receipt.
+      if (!ctx._sessionId || ctx._snap?.localReplica) return;
       await Promise.all([...rows(scope(), String(ctx._sessionId)).values()].map(restoreRequirement));
     }
     function hooks(record, options) {
@@ -456,7 +461,9 @@
         // Successful requirement receipts are durable conversation content. Older
         // detail navigation marked them closed; still restore those receipts,
         // while keeping deliberately dismissed drafts and automation unchanged.
-        if (result.workOnly) await restoreActive();
+        if (result.workOnly) void restoreActive().catch(error => {
+          if (valid()) tell(error?.message || '工作卡片暂时无法展开，请点击卡片重试');
+        });
         return result;
       };
       // Card recovery precedes runtime opening, so the runtime watchdog cannot
@@ -495,31 +502,44 @@
           const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = '重试保存';
           retry.onclick = () => { record.error = ''; void persist(record); }; error.appendChild(retry); history.appendChild(error);
         }
-        // A requirement is prepared asynchronously. Keep its transcript slot empty
-        // until the parsed draft is ready, otherwise the conversation briefly shows
-        // an empty card before the form has any meaningful content.
-        if (active === record && isRequirement(record) && record.state?.phase === 'loading' &&
-            !cardHost(record)?.querySelector('.pui-surface')) continue;
-        if (active === record && (!isRequirement(record) || cardHost(record)?.querySelector('.pui-surface'))) continue;
-        const destination = isInline(record) ? cardHost(record) : history;
-        if (!destination) continue;
-        const version = String(record.version || 0) + ':' + String(record.revision || 0);
-        if (isInline(record) && destination.dataset.workCardVersion === version &&
-            destination.querySelector('.nchat-work-record')) continue;
-        if (isInline(record)) destination.replaceChildren();
-        destination.dataset.workCardVersion = version;
-        const row = document.createElement('article'); row.className = 'cp-card nchat-work-record';
-        const prompt = document.createElement('p'); prompt.className = 'nchat-work-prompt';
-        prompt.textContent = (record.actionId === 'work.automation.create' ? '【自动化】：' : '【需求】：') + record.prompt;
-        const title = document.createElement('strong'); title.textContent = record.state.receipt?.title || record.state.draft?.title || record.state.proposal?.title || record.prompt || '工作记录';
-        const status = document.createElement('span');
-        status.textContent = record.seed.source==='web-app' && record.state.phase==='loading'?'正在整理计划…':({succeeded:record.state.receipt?.enabled === false ? '已停用' : '已创建', cancelled:'已取消', submitting:'正在保存', loading:'待完善', error:'需要处理'})[record.state.phase] || '草稿 · 尚未创建';
-        const open = document.createElement('button'); open.type = 'button'; open.className = 'cp-ghost';
-        open.textContent = record.state.phase === 'succeeded' ? '查看创建结果' : record.state.phase === 'cancelled' ? '查看记录' : '继续编辑';
-        open.onclick = () => { void activate(record).catch(error => tell(error.message)); };
-        row.append(prompt, status, title, open); destination.appendChild(row);
+        paintRecord(record, isInline(record) ? cardHost(record) : history);
       }
       history.hidden = !history.childElementCount;
+    }
+    function paintPage(page) {
+      if (!viewSession || viewSession !== String(ctx._sessionId)) return;
+      const records = rows(scope(), viewSession);
+      for (const slot of page.querySelectorAll('[data-work-card-slot]')) {
+        const record = records.get(slot.dataset.workCardSlot);
+        if (!record || !isInline(record) || !current(record)) continue;
+        // The reading window may evict this page. Retain neither the page DOM nor its messages.
+        pageSlots.set(record, new WeakRef(slot));
+        paintRecord(record, slot);
+      }
+    }
+    function paintRecord(record, destination) {
+      // A requirement is prepared asynchronously. Keep its transcript slot empty
+      // until the parsed draft is ready, otherwise the conversation briefly shows
+      // an empty card before the form has any meaningful content.
+      if (active === record && isRequirement(record) && record.state?.phase === 'loading' &&
+          !cardHost(record)?.querySelector('.pui-surface')) return;
+      if (active === record && (!isRequirement(record) || cardHost(record)?.querySelector('.pui-surface'))) return;
+      if (!destination) return;
+      const version = String(record.version || 0) + ':' + String(record.revision || 0);
+      if (isInline(record) && destination.dataset.workCardVersion === version &&
+          destination.querySelector('.nchat-work-record')) return;
+      if (isInline(record)) destination.replaceChildren();
+      destination.dataset.workCardVersion = version;
+      const row = document.createElement('article'); row.className = 'cp-card nchat-work-record';
+      const prompt = document.createElement('p'); prompt.className = 'nchat-work-prompt';
+      prompt.textContent = (record.actionId === 'work.automation.create' ? '【自动化】：' : '【需求】：') + record.prompt;
+      const title = document.createElement('strong'); title.textContent = record.state.receipt?.title || record.state.draft?.title || record.state.proposal?.title || record.prompt || '工作记录';
+      const status = document.createElement('span');
+      status.textContent = record.seed.source==='web-app' && record.state.phase==='loading'?'正在整理计划…':({succeeded:record.state.receipt?.enabled === false ? '已停用' : '已创建', cancelled:'已取消', submitting:'正在保存', loading:'待完善', error:'需要处理'})[record.state.phase] || '草稿 · 尚未创建';
+      const open = document.createElement('button'); open.type = 'button'; open.className = 'cp-ghost';
+      open.textContent = record.state.phase === 'succeeded' ? '查看创建结果' : record.state.phase === 'cancelled' ? '查看记录' : '继续编辑';
+      open.onclick = () => { void activate(record).catch(error => tell(error.message)); };
+      row.append(prompt, status, title, open); destination.appendChild(row);
     }
     async function flush(options = {}) {
       const owner = scope(), authEpoch = scopeEpoch, epoch = ctx._viewEpoch;
@@ -551,7 +571,7 @@
       for (const list of sessions.values()) for (const record of list.values()) clearTimeout(record.timer);
       active = null; viewSession = ''; sessions.clear(); draftSelections.clear();
     }
-    return {prepare, restore, restoreActive, restoreRequirements, capture, detach, flush, clearScope, paint, timeline, hasCreatedTask,
+    return {prepare, restore, restoreActive, restoreRequirements, capture, detach, flush, clearScope, paint, paintPage, timeline, hasCreatedTask,
       saveDraftSelection, ensureDraftSelectionSaved, draftSelectionError, runAutomation};
   }
   global.ChatWorkCards = {create};

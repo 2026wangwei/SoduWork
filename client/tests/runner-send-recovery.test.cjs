@@ -43,6 +43,56 @@ async function fixture(t, config = {}) {
     get dispatches() { return dispatches; }, get comments() { return comments; } };
 }
 
+test('a delayed local requirement status read preserves progress and recovers the same turn', async t => {
+  const f = await fixture(t);
+  let reads = 0;
+  f.setRead(async () => {
+    if (++reads === 2) throw Error('Runner request timed out');
+    const status = reads === 1 ? 'running' : 'done';
+    return { ok: true, data: { ref: f.ref, status, items: reads === 1
+      ? [{ seq: 1, kind: 'step', text: '正在检查网页布局' }] : [{ seq: 2, kind: 'say', text: '布局检查完成' }] } };
+  });
+  const pending = f.handle.submit('检查星空网页', [], { taskId: 'req-local' });
+  await until(() => f.handle.snapshot().execution.observingLocally && reads === 2);
+  const snapshot = f.handle.snapshot();
+  assert.equal(snapshot.execution.recoveryRequired, true);
+  assert.equal(snapshot.statusText, '正在检查网页布局');
+  assert.equal(snapshot.status, 'streaming');
+  assert.equal((await pending.completion).ok, true);
+  assert.equal(f.dispatches, 1);
+  assert.equal(f.comments, 0);
+  assert.equal(f.handle.snapshot().execution.observingLocally, false);
+  assert.match(JSON.stringify(f.handle.snapshot().messages), /布局检查完成/);
+});
+
+test('a sustained local observation failure still offers verification without another dispatch', async t => {
+  const f = await fixture(t);
+  const now = Date.now();
+  let reads = 0;
+  f.setRead(async () => {
+    if (++reads === 2) t.mock.method(Date, 'now', () => now + 125000);
+    throw Error('本地进程未响应');
+  });
+  const result = await f.handle.submit('执行本机需求', [], { taskId: 'req-local' }).completion;
+  const snapshot = f.handle.snapshot();
+  assert.equal(result.ok, false);
+  assert.match(snapshot.statusText, /暂时无法确认本机执行状态.*本地进程未响应/);
+  assert.equal(snapshot.execution.observingLocally, false);
+  assert.equal(snapshot.execution.recoveryRequired, true);
+  assert.equal(f.dispatches, 1);
+});
+
+test('an actual local process exit is visible immediately and keeps the admitted requirement fenced', async t => {
+  const f = await fixture(t);
+  f.setRead(async () => { throw Object.assign(Error('Runner exited'), { code: 'RUNNER_PROCESS_EXITED' }); });
+  const result = await f.handle.submit('执行本机需求', [], { taskId: 'req-local' }).completion;
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /本机执行进程已停止/);
+  assert.equal(f.handle.snapshot().execution.recoveryRequired, true);
+  assert.equal(f.calls.filter(call => call.op === 'job.session').length, 1);
+  assert.equal(f.dispatches, 1);
+});
+
 test('closed Runner handles ignore late task callbacks and retain durable history on reopen', async t => {
   const f = await fixture(t, { persist: true });
   f.handle.appendTaskMessage('assistant', 'Durable receipt', [], 'task', 'receipt-1');

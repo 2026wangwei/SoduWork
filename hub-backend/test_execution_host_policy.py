@@ -53,6 +53,24 @@ class HostPolicyTests(HandoffFixture, unittest.IsolatedAsyncioTestCase):
             settings.cloud_execution_runner_ids = ' , , '
             self.assertFalse(policy.cloud_runner_allowed('any-shared-node'))
 
+    async def test_desktop_turn_cannot_start_or_continue_on_opted_in_hub_host(self):
+        self.restrict(local=True)
+        task = models.Task(id="task", title="Business task", status="doing")
+        ctx = {"name": "local", "_desktopConversation": True}
+        with patch.object(ai_exec, "_by_ref", return_value=ai_local), \
+             patch.object(ai_local, "dispatch_sync", return_value={"ok": True}) as launch, \
+             patch.object(ai_local, "comment_sync", return_value={"ok": True}) as say, \
+             patch("app.services.local_stream.record_user_sync", return_value={"ok": True}) as record:
+            self.assertEqual(ai_exec.dispatch_sync(ctx, task, [], {"id": "local:pi"}, {})["code"],
+                             "DESKTOP_CONVERSATION_RUNNER_REQUIRED")
+            self.assertEqual(ai_exec.say_sync(ctx, "legacy", "private")["code"], "DESKTOP_CONVERSATION_RUNNER_REQUIRED")
+            launch.assert_not_called()
+            record.assert_not_called()
+            say.assert_not_called()
+            self.assertTrue(ai_exec.dispatch_sync({"name": "local"}, task, [], {"id": "local:pi"}, {})["ok"])
+            self.assertTrue(ai_exec.say_sync({"name": "local"}, "legacy", "business message")["ok"])
+            record.assert_called_once_with("legacy", "business message")
+
     async def test_allowlist_filters_targets_diagnostics_and_user_cloud_inventory(self):
         self.app.include_router(environments_api.router)
         allowed, infra = self.live('fixture'), self.live('trial-infra')

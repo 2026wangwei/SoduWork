@@ -448,7 +448,7 @@ test('same-PC ordinary history reloads from each current account catalog and ope
   assert.deepEqual(JSON.parse(JSON.stringify(opens[0][1])), {
     tab: 'chat', chatId: ordinary.id, chatTitle: ordinary.title, taskSession: false,
   });
-  assert.equal(f.ctx.activeChatId, ordinary.id);
+  assert.equal(f.ctx.activeChatId, '', 'The row waits for native navigation to select the mounted transcript');
   owner = 'user-a'; await f.switch(owner); await f.api.refreshLocalHistory();
   await f.ctx.historyLoad;
   remote[0]({ ok: true, chats: [{ id: 'cloud-user-b-late', title: 'Late B cloud', cloud: true }] });

@@ -149,7 +149,8 @@
         if (devicePreview()) {
           if (!loaded) await load();
           if (!matches(requested) || error) return false;
-          ctx._sessionOptions.accessMode ||= previewMode();
+          if (continuationAccess() || !ctx._snap?.execution?.requirementPreview)
+            ctx._sessionOptions.accessMode ||= previewMode();
           return true;
         }
         const saved = await (ctx._workCards?.ensureDraftSelectionSaved?.() ?? true);
@@ -161,7 +162,13 @@
   function create(ctx) {
   let resetHistoryLoad;
   let skillLoading = null, skillLoadingPicker = null, skillRefreshQueued = false;
-  const refreshSkills = () => { if (ctx._skillPicker) void _loadChatSkills(true); };
+  const refreshSkills = () => {
+    const picker = ctx._skillPicker;
+    if (!picker) return;
+    ctx._skillLoadSeq++;
+    if (picker.invalidate?.() === false) skillRefreshQueued = false;
+    else void _loadChatSkills(true);
+  };
   global.addEventListener?.('soduwork:skills-changed', refreshSkills);
   global.addEventListener?.('soduwork-data-scope-changed', () => {
     resetHistoryLoad?.();
@@ -329,9 +336,9 @@ function _loadChatSkills(force) {
       // before asking the network for optional plugin icons, otherwise a slow or
       // offline catalog leaves the palette stuck on its loading spinner.
       picker.setItems(skills);
-      if (global.ComposeSkills && typeof ComposeSkills.withPluginIcons === 'function' &&
+      if (skills.some(item => !item.icon) && global.ComposeSkills && typeof ComposeSkills.withPluginIcons === 'function' &&
           global.SoduWorkAPI && typeof SoduWorkAPI.pluginCatalog === 'function') {
-        Promise.resolve().then(() => SoduWorkAPI.pluginCatalog()).then((catalog) => {
+        Promise.resolve().then(() => (global.WorkComposer?.loadMenuPlugins?.() || global.SoduWorkAPI.pluginCatalog())).then((catalog) => {
           if (seq !== ctx._skillLoadSeq) return;
           picker.setItems(ComposeSkills.withPluginIcons(skills, catalog));
         }).catch(() => { /* catalog is optional */ });
@@ -453,6 +460,7 @@ function bindHistoryScroll(el) {
         const anchor = scroll.__soduworkScrollFollow?.follow ? null : [...el.querySelectorAll('#nchatList > [data-message-owner]')]
           .find(node => node.getBoundingClientRect().bottom > bounds.top);
         const offset = anchor?.getBoundingClientRect().top, messageOwner = anchor?.dataset.messageOwner;
+        ctx._rememberExpandedPage?.(snapshot);
         ctx._messageWindowSize = nextSize; ctx._snap = snapshot; ctx._render();
         if (messageOwner != null) {
           const same = el.querySelector('#nchatList > [data-message-owner="' + messageOwner + '"]');
@@ -486,8 +494,8 @@ function _bind(el) {
     const input = el.querySelector('#nchatInput');
     if (global.ComposeSkills) {
       ctx._skillPicker = ComposeSkills.create({
-        host: el.querySelector('.nbox'), input,
-        onRefresh: () => _loadChatSkills(true),
+        host: el.querySelector('.nbox'), input, loading: false,
+        onRefresh: force => _loadChatSkills(force),
         onChange: names => {
           el.dataset.skillCount = String(names.length);
           ChatTools.paintSendButton(el, ctx._runtimeBusy(), ctx._messageAttachments, ctx._stopState, _canStop(), ctx._sendState);
@@ -495,7 +503,6 @@ function _bind(el) {
         },
         say: (message) => { if (typeof petSay === 'function') petSay(message); },
       });
-      void _loadChatSkills(false);
     }
     if (global.ChatPluginMention) {
       ctx._pluginMention = ChatPluginMention.create({
@@ -507,9 +514,9 @@ function _bind(el) {
           attachmentNames: ctx._messageAttachments ? ctx._messageAttachments.names() : [],
           ..._pluginConversationContext(ctx),
         }),
-        catalog: async () => {
+        catalog: async ({ fresh } = {}) => {
           if (!global.SoduWorkAPI || typeof SoduWorkAPI.pluginCatalog !== 'function') throw new Error('Plugin service unavailable');
-          return SoduWorkAPI.pluginCatalog();
+          return global.WorkComposer?.loadMenuPlugins?.(fresh, 5000) || SoduWorkAPI.pluginCatalog();
         },
         actions: () => global.PluginUIHost ? PluginUIHost.actions() : [],
         createPlugin: (seed, context) => _openPluginBuilder(seed, context),
@@ -780,12 +787,35 @@ function _bind(el) {
       }
       return false;
     }
+    function handleLibraryAction(target) {
+      const save = target.closest('[data-library-output]');
+      const bundle = target.closest('[data-library-bundle]');
+      if (bundle) { void global.LibraryTransfer?.downloadBundle(bundle); return true; }
+      if (!save) return false;
+      if (!save.disabled) void global.LibraryTransfer?.saveDecorated(save);
+      return true;
+    }
     // Archived pages expose reading actions. Live task and session commands
     // stay delegated to the active message list.
     el.querySelector('#nchatScroll').addEventListener('click', event => {
-      if (event.target.closest('.nchat-archive') && !handleMessageContent(event)) openMarkdownLink(event);
+      if (!event.target.closest('.nchat-archive') || handleMessageContent(event) || openMarkdownLink(event)) return;
+      if (handleLibraryAction(event.target)) return;
+      const version = event.target.closest('[data-delivery-export-version],[data-delivery-reveal],[data-delivery-local]');
+      if (version) { void global.ChatDeliveries?.handle(version, ctx._api(), ctx._ref); return; }
+      const preview = outputPreviewButton(event.target);
+      if (preview) global.ChatWorkbench?.openOutput(preview.dataset.openApp, { source: preview });
     });
     el.querySelector('#nchatList').addEventListener('click', (e) => {
+      const olderTools = e.target.closest('[data-earlier-tools]');
+      if (olderTools) {
+        const before = ctx._snap;
+        void global.ChatToolDetails?.loadEarlier(ctx, before, olderTools, () => ctx._snap === before, updated => {
+          ctx._snap = updated;
+          ctx._rememberExpandedPage?.(updated);
+          ctx._render();
+        });
+        return;
+      }
       const crewAnchor = e.target.closest('[data-crew-run]');
       if (crewAnchor) {
         const taskId = crewAnchor.getAttribute('data-crew-task');
@@ -873,10 +903,7 @@ function _bind(el) {
       if (openMarkdownLink(e)) return;
       const deliveryAction = e.target.closest('[data-delivery-export-version],[data-delivery-reveal],[data-delivery-archive],[data-delivery-retry],[data-delivery-local],[data-cloud-artifact-url]');
       if (deliveryAction) { void global.ChatDeliveries?.handle(deliveryAction, ctx._api(), ctx._ref); return; }
-      const librarySave = e.target.closest('[data-library-output]');
-      const libraryBundle = e.target.closest('[data-library-bundle]');
-      if (libraryBundle) { void global.LibraryTransfer?.downloadBundle(libraryBundle); return; }
-      if (librarySave) { if (!librarySave.disabled) void global.LibraryTransfer?.saveDecorated(librarySave); return; }
+      if (handleLibraryAction(e.target)) return;
       const preview = outputPreviewButton(e.target);
       const pluginDraft = e.target.closest('[data-install-plugin-draft]');
       if (pluginDraft) {

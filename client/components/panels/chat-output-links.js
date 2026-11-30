@@ -273,7 +273,7 @@
     }
     // A bounded historical page can start halfway through a turn. Only the
     // indexed user boundary from the host can identify its archived files.
-    let turn = recorded.get(snapshot.history?.leadingUserMessageIndex) || '';
+    let turn = recorded.get(snapshot.history?.leadingUserMessageIndex) || snapshot.history?.leadingUserSubmissionId || '';
     return (snapshot.messages || []).map((message, index) => {
       if (message?.role === 'user') {
         const absolute = snapshot.history?.messageIndices?.[index] ?? ((snapshot.history?.messageStart || 0) + index);
@@ -285,31 +285,56 @@
   }
   function assignDeliveryTurns(root, snapshot, files) {
     const turns = deliveryTurns(snapshot, files);
+    const submissions = files.some(file => file.publishedTurnId) ? deliveryTurns(snapshot, []) : null;
     const prefix = snapshot.historyRecovery?.prefixMessageCount;
+    const unassigned = files.filter(file => file.versionId && /^(?:legacy|pi)-archive:/.test(file.turnId) &&
+      !Number.isSafeInteger(file.userMessageIndex));
+    const journal = snapshot.fileChanges || snapshot.execution?.fileChanges;
+    const liveBackups = [];
+    let journalOwnsUser = false;
+    if (!snapshot.localReplica && unassigned.length && journal?.turnId && !journal.truncated) {
+      const user = (snapshot.messages || []).findLastIndex(row => row?.role === 'user');
+      const absolute = snapshot.history?.messageIndices?.[user] ?? ((snapshot.history?.messageStart || 0) + user);
+      journalOwnsUser = user >= 0 && journal.userMessageIndex === absolute;
+      const hashes = new Map((journal.files || []).filter(change => change.after?.exists && change.path === change.after.path)
+        .map(change => [change.path, change.after.hash]));
+      const located = new Set(files.filter(file => file.versionId && file.turnId === journal.turnId).map(file => file.originalArtifactId));
+      for (const file of unassigned) {
+        if (!located.has(file.originalArtifactId) && /^[a-f0-9]{64}$/.test(file.versionHash) && hashes.get(file.relative) === file.versionHash)
+          liveBackups.push(key(file));
+      }
+    }
     const replies = [];
     for (const message of root.querySelectorAll('.nmsg.ai')) {
       const match = /^message:(\d+)$/.exec(message.dataset.chatNode || '');
       if (!match) continue;
       const index = Number(match[1]);
       message.dataset.deliveryTurn = turns[index] || '';
+      if (submissions) message.dataset.deliverySubmission = submissions[index] || '';
+      else delete message.dataset.deliverySubmission;
       const absolute = snapshot.history?.messageIndices?.[index] ?? ((snapshot.history?.messageStart || 0) + index);
       const restored = Number.isSafeInteger(prefix) && absolute < prefix;
       if (restored) message.dataset.deliveryRestored = 'true';
       else delete message.dataset.deliveryRestored;
       delete message.dataset.deliveryArchiveIds;
+      // A session backup can arrive before native replay locates its turn.
+      // The completed turn's content receipt can already identify those bytes.
+      if (liveBackups.length && !restored && message.dataset.deliveryFinal === 'true' && message.dataset.deliveryCurrent === 'true' &&
+          (turns[index] === journal.turnId || !turns[index] && journalOwnsUser)) {
+        message.dataset.deliveryArchiveIds = liveBackups.join(' ');
+      }
       if ((restored || snapshot.localReplica && prefix == null) && message.dataset.deliveryFinal !== 'false')
         replies.push(message);
     }
     // Legacy files without a recorded turn may have only a verified session
     // copy. Attribute a unique reference within the restored transcript, never
     // a reference from the new execution segment or an incomplete page.
-    const unassigned = files.filter(file => file.versionId && /^(?:legacy|pi)-archive:/.test(file.turnId) &&
-      !Number.isSafeInteger(file.userMessageIndex));
-    if (!unassigned.length || !replies.length || root.querySelector('[data-load-older]') || snapshot.historyRecovery?.incomplete ||
+    const historical = liveBackups.length ? unassigned.filter(file => !liveBackups.includes(key(file))) : unassigned;
+    if (!historical.length || !replies.length || root.querySelector('[data-load-older]') || snapshot.historyRecovery?.incomplete ||
         snapshot.history?.truncated || snapshot.history?.messageStart > 0 ||
         (snapshot.history?.totalMessages != null && snapshot.history.totalMessages !== turns.length)) return;
-    const index = buildLinkIndex(unassigned);
-    const byId = new Map(unassigned.map(file => [key(file), file]));
+    const index = buildLinkIndex(historical);
+    const byId = new Map(historical.map(file => [key(file), file]));
     const owners = new Map();
     for (const message of replies) {
       const named = new Set();
@@ -319,14 +344,14 @@
         if (references.length) {
           for (const ref of prose.querySelectorAll('[data-staged-output]')) ref.remove();
           for (const ref of references) {
-            const file = stagedTarget(ref.dataset.stagedOutput, unassigned);
+            const file = stagedTarget(ref.dataset.stagedOutput, historical);
             if (file) named.add(file);
           }
         }
         for (const hit of mentions(prose.textContent || '', index, '', true)) named.add(hit.file);
         for (const anchor of body.querySelectorAll('a')) {
           const target = anchor.getAttribute('data-output-href') || anchor.getAttribute('href');
-          const file = workspaceFileTarget(target, unassigned);
+          const file = workspaceFileTarget(target, historical);
           if (file) named.add(file);
         }
         for (const link of body.querySelectorAll('[data-open-app]')) {
@@ -337,7 +362,7 @@
       for (const file of named) owners.set(file, owners.has(file) ? null : message);
     }
     const singleTurn = (snapshot.messages || []).slice(0, prefix).filter(message => message?.role === 'user').length === 1;
-    for (const file of unassigned) {
+    for (const file of historical) {
       const owner = owners.has(file) ? owners.get(file) : singleTurn && replies.length === 1 && replies[0];
       if (owner && !files.some(row => row.versionId && row.turnId === owner.dataset.deliveryTurn &&
           row.originalArtifactId === file.originalArtifactId)) {
@@ -351,6 +376,9 @@
     const rowTask = node.closest('.noutput-library-row')?.dataset?.outputTaskId;
     const ownerTask = owner?.outputTask;
     if (rowTask && ownerTask && rowTask !== ownerTask) return [];
+    if (!rowTask && owner?.deliverySubmission !== undefined) {
+      files = files.filter(file => !file.publishedTurnId || file.publishedTurnId === owner.deliverySubmission);
+    }
     if (!owner && !rowTask) return files;
     const taskId = rowTask || ownerTask;
     if (!taskId) {
@@ -382,12 +410,12 @@
   function linkify(root, files, filesSig = '', strictPaths = false, snapshot) {
     files = asFiles(files);
     if (!root) return 0;
-    const hasVersions = files.some(file => file.versionId);
-    if (snapshot && (hasVersions || snapshot.historyRecovery?.prefixMessageCount) &&
+    const hasTurnFiles = files.some(file => file.versionId || file.publishedTurnId);
+    if (snapshot && (hasTurnFiles || snapshot.historyRecovery?.prefixMessageCount) &&
         root.querySelector?.('.nmsg.ai[data-chat-node]:not([data-delivery-turn])')) assignDeliveryTurns(root, snapshot, files);
     if (!files.length) return 0;
     const doc=root.ownerDocument, filter=doc.defaultView.NodeFilter;
-    const byMessage = new Map(), versioned = hasVersions || Boolean(root.querySelector?.('[data-delivery-restored]'));
+    const byMessage = new Map(), versioned = hasTurnFiles || Boolean(root.querySelector?.('[data-delivery-restored]'));
     function localFiles(node) {
       if (!versioned) return scoped(node, files);
       const owner = node.closest('[data-output-task]');
@@ -470,9 +498,9 @@
   }
   /* Everything the settled decorate path reads from the snapshot: isSettled,
      the delivery decorators and the library fallback. messages/tools/notices
-     are replaced by cheap projections; fileChanges reach decorate only through
-     the merged files list, which carries its own signature. */
-  function decorateStateSignature(snapshot) {
+     are replaced by cheap projections. Only an unlocated backup needs the
+     live journal to establish whether this turn delivered those bytes. */
+  function decorateStateSignature(snapshot, files = []) {
     const s = snapshot || {};
     const messages = Array.isArray(s.messages) ? s.messages : [];
     let latestUser = -1;
@@ -480,10 +508,14 @@
     const runningTools = (Array.isArray(s.tools) ? s.tools : []).filter(t => t && t.state === 'running').map(t => Number(t.after) || 0);
     const slim = { ...s, messages: undefined, tools: undefined, notices: undefined, fileChanges: undefined,
       history: s.history ? { messageStart: s.history.messageStart, messageIndices: s.history.messageIndices,
-        leadingUserMessageIndex: s.history.leadingUserMessageIndex,
+        leadingUserMessageIndex: s.history.leadingUserMessageIndex, leadingUserSubmissionId: s.history.leadingUserSubmissionId,
+        messageEnd: s.history.messageEnd, nextIsUser: s.history.nextIsUser,
         truncated: s.history.truncated, totalMessages: s.history.totalMessages } : undefined };
     if (s.execution && typeof s.execution === 'object') slim.execution = { ...s.execution, fileChanges: undefined };
-    return JSON.stringify([slim, latestUser, runningTools, messages.flatMap((m, i) => m?.role === 'user'
+    const journal = s.fileChanges || s.execution?.fileChanges;
+    const journalReceipt = !s.localReplica && journal && files.some(file => file.versionHash) && [journal.turnId, journal.userMessageIndex, journal.truncated,
+      journal.files?.map(change => [change.path, change.after?.path, change.after?.exists, change.after?.hash])];
+    return JSON.stringify([slim, latestUser, runningTools, journalReceipt, messages.flatMap((m, i) => m?.role === 'user'
       ? [[i, m.sentAt || m.timestamp || 0, m.submissionId || '']] : m?.role === 'assistant' && (s.localReplica || m.done !== false && m.completedAt)
         ? [[i, m.completedAt || 0, m.done !== false]] : [])]);
   }
@@ -498,7 +530,7 @@
     // A passive history refresh must honor the newly verified file list.
     const carrySig = snapshot.localReplica ? '' : carryFingerprint(previousRoot);
     const filesSig = JSON.stringify(files);
-    const stateSig = JSON.stringify([decorateStateSignature(snapshot), global.LibraryTransfer?.revision?.() || 0]);
+    const stateSig = JSON.stringify([decorateStateSignature(snapshot, files), global.LibraryTransfer?.revision?.() || 0]);
     if (!LEGACY && decorateMemo && decorateMemo.ref === String(ref || '') && decorateMemo.html === html &&
         decorateMemo.filesSig === filesSig && decorateMemo.stateSig === stateSig && decorateMemo.carrySig === carrySig)
       return decorateMemo.decorated;
@@ -506,7 +538,7 @@
     if (!files.length && !historyMedia && !snapshot?.artifactUrl && !snapshot?.cloudHandoff?.artifactUrl && !snapshot?.execution?.artifactUrl && !carrySig) return html;
     const root = document.createElement('div'); root.innerHTML = html;
     const hasVersions = files.some(file => file.versionId);
-    if (hasVersions || snapshot.historyRecovery?.prefixMessageCount) assignDeliveryTurns(root, snapshot, files);
+    if (hasVersions || files.some(file => file.publishedTurnId || file.requirementScreenshot) || snapshot.historyRecovery?.prefixMessageCount) assignDeliveryTurns(root, snapshot, files);
     if (carrySig) {
       const messageKey = node => node.dataset.messageOwner != null
         ? 'owner:' + node.dataset.messageOwner : node.dataset.chatNode;
@@ -520,7 +552,8 @@
         const frozen = message.dataset.deliveryRestored || message.dataset.deliveryArchiveIds ||
           hasVersions && files.some(file => file.versionId && file.turnId === message.dataset.deliveryTurn);
         [...old.children].filter(node => node.matches('.ndelivery,.noutput-library,.noutput-image,.noutput-video,.nplugin-draft'))
-          .filter(node => (!frozen || node.classList.contains('nplugin-draft')) && !supersededDraftCard(node, files))
+          .filter(node => !node.dataset.publishedSubmission && (!frozen || node.classList.contains('nplugin-draft')) &&
+            !supersededDraftCard(node, files))
           .filter(node => !node.classList.contains('nplugin-draft') || draftPlacement?.matchesOwner(node, message, snapshot) !== false)
           .forEach(node => message.appendChild(node.cloneNode(true)));
       });
@@ -529,7 +562,7 @@
     // attachments. Still run the delivery decorator so that URL-only output
     // is visible and clickable in the conversation.
     if (files.length) linkify(root,files,(ref || '') + '\u0000' + filesSig,snapshot.localReplica === true,snapshot);
-    if (files.length || historyMedia) inlineImages(root, files, ref, snapshot.localReplica === true, snapshot.historyImagesLoading);
+    if (files.length || historyMedia) inlineImages(root, files, ref, snapshot);
     if (files.length) {
       inlineVideos(root,files,ref);
       pluginDrafts(root,files,ref,snapshot);
@@ -540,7 +573,9 @@
       global.ChatDeliveries.decorate(root, files, ref, snapshot);
       // Ordinary task attachments still use the existing library action;
       // they are not cloud conversation deliveries or local output fallbacks.
-      if (!snapshot.localReplica && !snapshot.cloudHandoff?.taskId) global.LibraryTransfer?.decorateOutputs(root, files.filter(file => file.taskId), ref, snapshot);
+      if (!snapshot.cloudHandoff?.taskId && (!snapshot.localReplica || files.some(file => file.publishedTurnId))) {
+        global.LibraryTransfer?.decorateOutputs(root, files.filter(file => file.taskId && (!snapshot.localReplica || file.publishedTurnId)), ref, snapshot, files);
+      }
     }
     else global.LibraryTransfer?.decorateOutputs(root,files,ref,snapshot);
     // Media belongs to its review result, including carried nodes from earlier renders.
@@ -710,7 +745,8 @@
     }
     return { type: value.type, paths };
   }
-  function inlineImages(root, files, ref, historyMedia, historyImagesLoading = false) {
+  function inlineImages(root, files, ref, snapshot) {
+    const historyMedia = snapshot.localReplica === true, historyImagesLoading = snapshot.historyImagesLoading;
     files = asFiles(files);
     const doc = root.ownerDocument, shown = new Set([...root.querySelectorAll('[data-output-image],[data-delivery-preview]')]
       .map(node => node.dataset.outputImage || node.dataset.deliveryPreview));
@@ -804,6 +840,44 @@
         shown.add(key(file)); target.appendChild(imageCard(doc,file,ref));
       });
     });
+    // Earlier clients showed screenshots returned by a tool without writing an
+    // image declaration in the assistant text. Only verified requirement evidence
+    // can restore that preview. Keep each version at its own completed turn.
+    const screenshots = files.filter(file => file.requirementScreenshot === true && file.turnId &&
+      file.processEvidence && file.artifactId && !file.deleted && isImage(file));
+    if (screenshots.length) {
+      const archived = new Set(screenshots.filter(file => file.versionId && file.originalArtifactId)
+        .map(file => JSON.stringify([file.turnId, file.originalArtifactId])));
+      const owners = new Map(), byUserIndex = new Map();
+      let currentUser = snapshot.history?.leadingUserMessageIndex;
+      const userIndices = (snapshot.messages || []).map((row, index) => {
+        if (row.role === 'user') currentUser = snapshot.history?.messageIndices?.[index] ??
+          (Number(snapshot.history?.messageStart) || 0) + index;
+        return currentUser;
+      });
+      for (const message of messages) {
+        if (message.dataset.deliveryFinal !== 'true') continue;
+        if (message.dataset.deliveryTurn) owners.set(message.dataset.deliveryTurn, message);
+        const match = /^message:(\d+)$/.exec(message.dataset.chatNode || '');
+        if (match && Number.isSafeInteger(userIndices[match[1]])) byUserIndex.set(userIndices[match[1]], message);
+      }
+      const groups = new Map();
+      for (const file of screenshots) {
+        const target = owners.get(file.turnId) || byUserIndex.get(file.userMessageIndex);
+        if (!target || shown.has(key(file)) || file.versionId && shown.has(file.originalArtifactId) ||
+            !file.versionId && archived.has(JSON.stringify([file.turnId, key(file)]))) continue;
+        if (!groups.has(target)) groups.set(target, []);
+        groups.get(target).push(file);
+        shown.add(key(file));
+      }
+      for (const [target, evidence] of groups) {
+        const gallery = doc.createElement('div');
+        gallery.className = 'noutput-gallery nmedia-group' + (evidence.length > 1 ? ' nmedia-grid' : '');
+        gallery.dataset.requirementEvidence = '';
+        for (const file of evidence) gallery.append(imageCard(doc, file, ref));
+        target.append(gallery);
+      }
+    }
     // Explicit, current-turn image deliverables also appear when the agent did
     // not repeat their filename. Do not dump unrelated workspace assets.
     files.filter(file=>isImage(file) && file.changedInTurn && file.primary!==false && !shown.has(key(file)))
@@ -906,7 +980,29 @@
     return () => owner.isConnected && owner.dataset.outputScope === options.ref &&
       owner.dataset.outputVersion === version && scope === global.SoduWorkAPI?.taskStorageKey?.('ops');
   }
+  // Verification galleries can contain many full-resolution captures. Keep the
+  // lightweight cards mounted, and read image bytes as they approach the viewport.
+  const waitingScreenshots = new Map();
+  let screenshotObserver;
+  function loadScreenshot(node, load) {
+    if (!global.IntersectionObserver || !node.closest('[data-requirement-evidence]')) { load(); return; }
+    if (node.querySelector('img[src]') || node.dataset.mediaState === 'loading' || waitingScreenshots.has(node)) return;
+    if (!screenshotObserver) screenshotObserver = new global.IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const start = waitingScreenshots.get(entry.target);
+        if (!start || !entry.isIntersecting) continue;
+        waitingScreenshots.delete(entry.target);
+        screenshotObserver.unobserve(entry.target);
+        if (entry.target.isConnected) start();
+      }
+    }, { rootMargin: '320px' });
+    waitingScreenshots.set(node, load);
+    screenshotObserver.observe(node);
+  }
   function hydrateImages(root, files, options = {}) {
+    for (const node of waitingScreenshots.keys()) {
+      if (!node.isConnected) { waitingScreenshots.delete(node); screenshotObserver?.unobserve(node); }
+    }
     if (global.ChatMedia) {
       root.querySelectorAll('[data-output-image] .nmedia-item').forEach(node => {
         const file = asFiles(files).find(item => key(item) === node.closest('[data-output-image]').dataset.outputImage);
@@ -915,10 +1011,10 @@
           if (owner.dataset.outputScope !== options.ref) return;
           const current = mediaOwnerCurrent(owner, options);
           owner.onkeydown = event => { if (event.target === owner && ['Enter', ' '].includes(event.key)) { event.preventDefault(); owner.click(); } };
-          global.ChatMedia.load(node, async () => {
+          loadScreenshot(node, () => global.ChatMedia.load(node, async () => {
             const reply = await readPreview(file, options.api, options.ref, 'image-full', current);
             return current() ? imageUrl(reply) : '';
-          });
+          }));
         }
       });
       return;
@@ -1029,9 +1125,36 @@
   function taskOutputId(taskId, attachmentId) {
     return taskId && attachmentId ? 'task-output:' + encodeURIComponent(taskId) + ':' + encodeURIComponent(attachmentId) : '';
   }
-  async function load(api, ref, taskIds, previous, hub) {
-    const local = await api.outputs(ref);
-    if (!local || local.ok === false) throw Error('成果索引暂时不可用');
+  async function load(api, ref, taskIds, previous, hub, options = {}) {
+    const index = options.requirementDeliveryReceipts;
+    let local;
+    try { local = await api.outputs(ref); }
+    catch (error) { if (!index) throw error; }
+    if (!local || local.ok === false) {
+      // An unavailable working directory does not invalidate delivery receipts
+      // already read from the selected conversation's independent local index.
+      if (!index) throw Error('成果索引暂时不可用');
+      local = { artifacts: [] };
+    }
+    if (!index) return withTaskOutputs(local, taskIds, previous, hub, options);
+    const receipts = new Map(Object.entries(index.tasks || {}));
+    const lookup = { listAttachments: taskId => receipts.get(taskId) || [] };
+    const initial = await withTaskOutputs(local, taskIds, previous, lookup, options);
+    const missing = [...new Set(taskIds)].filter(id => id && !index.indexedTaskIds?.includes(id));
+    if (!missing.length || !api.requirementDeliveryReceipts || options.isCurrent?.() === false) return initial;
+    options.onLocal?.(initial);
+    const fetched = await Promise.all(missing.map(async id => {
+      try {
+        const result = await api.requirementDeliveryReceipts(ref, id);
+        if (!result?.ok || !Array.isArray(result.rows)) return false;
+        receipts.set(id, result.rows);
+        return true;
+      } catch (_) { return false; }
+    }));
+    return fetched.some(Boolean) && options.isCurrent?.() !== false
+      ? withTaskOutputs(local, taskIds, previous, lookup, options) : initial;
+  }
+  async function withTaskOutputs(local, taskIds, previous, hub, { conversationId = '', currentTurnId = '', historyOnly = false } = {}) {
     // `artifacts` is intentionally a compact primary list (for example an
     // HTML entry point and an archive).  Cloud tasks can also return the
     // supporting files that make that entry point usable.  Keep those files
@@ -1054,7 +1177,12 @@
       if (!hub || typeof hub.listAttachments !== 'function') return [];
       try {
         const rows=await hub.listAttachments(taskId);
-        return (rows||[]).filter(isOutput).map(row=>({
+        return (rows || []).filter(row => {
+          if (!isOutput(row)) return false;
+          const meta = rowEvidenceMeta(row);
+          if (meta.conversationId && conversationId && meta.conversationId !== conversationId) return false;
+          return !historyOnly || Boolean(conversationId && meta.conversationId === conversationId && meta.identifier);
+        }).map(row=>({
           // Keep the server's role/evidence metadata on the opaque client
           // entry. Cloud attachment rows predate `primary`; deriving it from
           // role prevents validation screenshots from becoming deliverables,
@@ -1063,7 +1191,10 @@
             const meta = rowEvidenceMeta(row);
             const evidence = isValidationEvidence(row);
             const role = String(row.role || '').toLowerCase();
+            const publishedTurnId = conversationId && meta.conversationId === conversationId && String(meta.submissionId || meta.identifier || '');
             return {
+              ...(publishedTurnId ? { publishedTurnId } : {}),
+              changedInTurn: role === 'output' && (!publishedTurnId || publishedTurnId === currentTurnId),
               primary: !evidence && String(meta.category || row.category || '') !== 'supporting' &&
                 (row.primary == null ? role === 'output' : row.primary !== false),
               processEvidence: evidence,
@@ -1078,9 +1209,13 @@
           // Task outputs are immutable remote deliverables. Mark the current
           // output explicitly so a generated HTML site is opened once in the
           // right-side workbench as soon as the cloud task settles.
-          changedInTurn: String(row.role || '').toLowerCase() === 'output', kind:'task-file', sourceRef:row.sourceRef||'', role:row.role, round: Number(row.evidenceMeta?.round) || 0,
+          kind:'task-file', sourceRef:row.sourceRef||'', role:row.role, round: Number(row.evidenceMeta?.round) || 0,
         }));
-      } catch (_) { return (previous||[]).filter(file=>file.taskId===taskId); }
+      } catch (error) {
+        if ([401, 403, 404].includes(Number(error?.status || error?.statusCode))) return [];
+        return (previous || []).filter(file => file.taskId === taskId &&
+          (!historyOnly || file.publishedTurnId && file.evidenceMeta?.conversationId === conversationId));
+      }
     }));
     // A settled cloud task is copied into the passive view's local result
     // directory. Merge its attachment metadata without retaining taskId on
@@ -1094,7 +1229,9 @@
     const newest = new Map();
     const claimed = new Set();
     tasks.flat().forEach(row => {
-      const id = row.taskId + ':' + normalize(row.relative).toLowerCase();
+      // Native requirement uploads are immutable and a later submission
+      // may publish another index.html for the same task.
+      const id = JSON.stringify([row.taskId, row.publishedTurnId || '', normalize(row.relative).toLowerCase()]);
       if (!newest.has(id) || row.at >= newest.get(id).at) newest.set(id, row);
     });
     [...newest.values()].forEach(row => {
@@ -1122,6 +1259,10 @@
         local.processEvidence = Boolean(local.processEvidence || row.processEvidence);
         local.primary = row.primary && !local.processEvidence;
         local.evidenceMeta = row.evidenceMeta;
+      } else if (row.publishedTurnId) {
+        // Name and size do not establish that a mutable local path still
+        // contains this submission's bytes. Open the immutable attachment.
+        remote.push(row);
       } else if (!local && !cloudConversation) {
         // Local-session delivery sync has no proof receipt, but its workspace is authoritative.
         // A unique name-and-size match can identify the local and remote rows for the same
@@ -1238,7 +1379,11 @@
   // Session switches reuse identical text nodes via patchList; entries are
   // keyed by (ref + files) signatures so they can never leak across sessions,
   // and the WeakMap drops entries for replaced nodes on its own.
-  function resetDecorateCache() { decorateMemo = null; }
+  function resetDecorateCache() {
+    decorateMemo = null;
+    screenshotObserver?.disconnect();
+    waitingScreenshots.clear();
+  }
   const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,mergeFileChanges,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,
     isImage,isVideo,readPreview,imageUrl,videoUrl,hydrateImages,hydrateVideos,
     isPluginDraft,pluginDrafts,_supersededDraftCard:supersededDraftCard,_claimInlineMedia:claimInlineMedia,

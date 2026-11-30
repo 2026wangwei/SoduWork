@@ -47,13 +47,16 @@ function create({ identityOf, confirmPair, handlers = {}, trustedPeers = () => [
     if (now.scope !== identity.scope || now.keyFingerprint !== identity.keyFingerprint) throw fail('PEER_IDENTITY_CHANGED', '账号或设备身份已变化，直连已停止');
     return now;
   };
-  function allowed(method, callerRole, targetRole) {
+  function allowed(method, callerRole, targetRole, peer, direction) {
     if (!Object.hasOwn(handlers, method) || targetRole !== 'desktop') return false;
+    if (peer.readOnlyPair) return callerRole === 'desktop' && historyFrames.METHODS.has(method) &&
+      (direction === 'receive' ? peer.historyReadGranted : peer.historyReadable) === true;
     return method.startsWith('migration.') ? callerRole === 'desktop'
       : /^(history\.(list|read)|conversation\.(send|status))$/.test(method) && callerRole === 'mobile';
   }
   const publicPeer = peer => ({ peerId: peer.peerId, deviceId: peer.deviceId, accountId: peer.accountId,
-    role: peer.role, keyFingerprint: peer.keyFingerprint, connected: true, expiresAt: peer.expiresAt });
+    role: peer.role, keyFingerprint: peer.keyFingerprint, connected: true, expiresAt: peer.expiresAt,
+    ...(peer.readOnlyPair ? { readOnlyPair: true, historyReadable: peer.historyReadable === true } : {}) });
 
   function attach(socket, local, outbound) {
     const peer = certificateIdentity(socket.getPeerCertificate(true).raw);
@@ -93,24 +96,30 @@ function create({ identityOf, confirmPair, handlers = {}, trustedPeers = () => [
       if (!paired) {
         if (outbound) {
           if (packet.type !== 'paired') throw fail('PEER_PAIR_REJECTED', '对方设备未确认配对');
+          peer.readOnlyPair = packet.readOnlyPair === true;
+          peer.historyReadable = peer.readOnlyPair && packet.historyReadable === true;
           await rememberPeer(local, publicPeer(peer)); ready(); return;
         }
         if (packet.type !== 'pair') throw fail('PEER_PAIR_REQUIRED', '请先在两台设备上明确配对');
         const known = trustedPeers(local).find(row => row.deviceId === peer.deviceId);
         if (known && known.keyFingerprint !== peer.keyFingerprint) throw fail('PEER_KEY_CHANGED', '对方设备公钥已变化，未自动替换配对');
-        const remembered = !!known;
-        if (!remembered) {
-          const supplied = String(packet.offer || '');
+        const supplied = String(packet.offer || '');
+        peer.readOnlyPair = known?.readOnlyPair === true;
+        if (!known || supplied) {
           if (!offer || offer.scope !== local.scope || offer.expiresAt <= Date.now() ||
               !/^[A-Za-z0-9_-]{43}$/.test(supplied) || !crypto.timingSafeEqual(Buffer.from(supplied), Buffer.from(offer.secret))) {
             throw fail('PEER_PAIR_REQUIRED', '配对码无效或已过期');
           }
+          const readOnly = offer.historyReadOnly === true;
           offer = null;
+          if (readOnly && peer.role !== 'desktop') throw fail('PEER_OPERATION_FORBIDDEN', '本次只读邀请仅限本人电脑');
+          peer.readOnlyPair = readOnly;
           if (!await confirmPair?.(publicPeer(peer))) throw fail('PEER_PAIR_REJECTED', '本机未允许此次配对');
           assertCurrent();
+          peer.historyReadGranted = readOnly;
           await rememberPeer(local, publicPeer(peer));
         }
-        send({ type: 'paired' }); ready(); return;
+        send({ type: 'paired', readOnlyPair: peer.readOnlyPair, historyReadable: peer.historyReadGranted === true }); ready(); return;
       }
       if (packet.type === 'response') {
         const job = pending.get(packet.id);
@@ -130,7 +139,7 @@ function create({ identityOf, confirmPair, handlers = {}, trustedPeers = () => [
         return;
       }
       if (packet.type !== 'request' || typeof packet.id !== 'string' || packet.id.length > 80 ||
-          typeof packet.method !== 'string' || !allowed(packet.method, peer.role, local.role)) {
+          typeof packet.method !== 'string' || !allowed(packet.method, peer.role, local.role, peer, 'receive')) {
         throw fail('PEER_OPERATION_FORBIDDEN', '当前设备角色不允许此直连操作');
       }
       if (++processing > 8) { processing--; send({ type: 'response', id: packet.id, ok: false, code: 'PEER_BUSY', error: '设备直连繁忙' }); return; }
@@ -238,7 +247,7 @@ function create({ identityOf, confirmPair, handlers = {}, trustedPeers = () => [
     if (!connection) throw fail('PEER_DISCONNECTED', '指定设备未连接');
     const { peer, local, pending, send, history } = connection;
     peer.assertCurrent();
-    if (!allowed(method, local.role, peer.role)) throw fail('PEER_OPERATION_FORBIDDEN', '当前设备角色不允许此直连操作');
+    if (!allowed(method, local.role, peer.role, peer, 'send')) throw fail('PEER_OPERATION_FORBIDDEN', '当前设备角色不允许此直连操作');
     if (pending.size >= 8) throw fail('PEER_BUSY', '设备直连繁忙');
     return new Promise((resolve, reject) => {
       const id = crypto.randomUUID();
@@ -259,10 +268,11 @@ function create({ identityOf, confirmPair, handlers = {}, trustedPeers = () => [
       if (server && listenerScope !== id.scope) { void stop(); return; }
       if (server) server.setSecureContext({ key: tlsKey(id.privateKey), cert: id.certificate, ca: id.authority });
     },
-    createPairingOffer() {
+    createPairingOffer({ access } = {}) {
+      if (access !== undefined && access !== 'history-read') throw fail('PEER_SCOPE_INVALID', '未知的设备授权范围');
       const id = snapshot();
       if (!server?.listening || id.role !== 'desktop') throw fail('PEER_NOT_LISTENING', '请先明确启用本机直连');
-      offer = { secret: crypto.randomBytes(32).toString('base64url'), expiresAt: Date.now() + 120000, scope: id.scope };
+      offer = { secret: crypto.randomBytes(32).toString('base64url'), expiresAt: Date.now() + 120000, scope: id.scope, historyReadOnly: access === 'history-read' };
       return { offer: offer.secret, expiresAt: offer.expiresAt, deviceId: id.deviceId, endpoints: status().endpoints };
     },
     peers: () => status().peers,

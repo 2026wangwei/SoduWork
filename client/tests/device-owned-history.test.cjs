@@ -39,6 +39,64 @@ function fixture(t) {
     identity: () => current, setIdentity: value => { current = value; }, deny: () => { denied = true; },
     async restart() { await history.close(); open(); } };
 }
+test('binding an ordinary chat hides its entire requirement from other accounts, preserving earlier independently continued chat branches', async t => {
+  const f = fixture(t), partitions = require('../main/conversation/requirement-partitions.cjs');
+  const access = require('../main/conversation/history-access');
+  f.write(2);
+  await f.history.projectRows([f.row]);
+  const owner = f.identity(), handle = { sessionId: f.row.id, historyRow: () => f.row };
+  await partitions.ensure({ app:f.app, identity:owner, handle, assertCurrent() {} });
+  const part = partitions.read(f.app, f.row.id);
+  assert.equal(f.store.get(part.ordinaryId), null);
+  f.row.taskId = 'restricted';
+  await f.history.projectRows([f.row]);
+  await f.history.register([{ ...f.row, id:part.ordinaryId, taskId:'', title:'Old ordinary copy', path:undefined }]);
+  const pageIds = async () => (await f.history.page({})).chats.map(row => row.id);
+  assert.deepEqual(await pageIds(), [f.row.id]);
+  f.setIdentity(identity('two'));
+  assert.deepEqual(await pageIds(), []);
+  const other = access.actor(f.app, f.identity());
+  assert.throws(() => partitions.assertVisible(f.app, part.logicalId, other));
+  assert.throws(() => partitions.assertVisible(f.app, part.ordinaryId, other));
+  // Older releases marked the ordinary branch active only after accepting a new message.
+  const key = require('node:crypto').createHash('sha256').update(f.row.id).digest('hex');
+  fs.writeFileSync(path.join(f.root, 'requirement-chat-partitions', key + '.json'), JSON.stringify({ ...part, ordinaryActive:true }));
+  assert.deepEqual(await pageIds(), [part.ordinaryId]);
+  partitions.assertVisible(f.app, part.ordinaryId, other);
+  assert.throws(() => partitions.assertVisible(f.app, part.logicalId, other));
+  f.setIdentity(owner);
+  assert.deepEqual(new Set(await pageIds()), new Set([part.ordinaryId, part.logicalId]));
+});
+
+test('pure requirements never create empty sidebar conversations and old empty seeds do not occupy local history pages', async t => {
+  const f = fixture(t), partitions = require('../main/conversation/requirement-partitions.cjs');
+  const owner = f.identity();
+  f.row.taskId = 'requirement';
+  await f.history.register([f.row]);
+  await partitions.ensure({ app: f.app, identity: owner, handle: { sessionId: f.row.id, historyRow: () => f.row,
+    snapshot: () => ({ messages: [{ role: 'user', text: 'Requirement instructions' }] }) },
+    store: f.store, workRoot: () => f.root, assertCurrent() {} });
+  const part = partitions.read(f.app, f.row.id);
+  assert.equal(f.store.get(part.ordinaryId), null);
+  assert.equal(fs.existsSync(path.join(f.root, 'temp', part.ordinaryId)), false);
+  // Emulate an existing v1 profile with a pure requirement plus an independent
+  // ordinary chat. Verify both the first visible page and its membership index.
+  const base = { creator: f.row.creator, workOwner: f.row.workOwner, adapterId: 'pi', location: 'local' };
+  await f.history.register([{ ...base, id: part.ordinaryId, count: 0, title: '本地对话', at: 30 },
+    { ...base, id: 'normal', count: 1, title: 'Normal', at: 10 }]);
+  f.setIdentity(identity('two'));
+  const result = await f.history.page({ limit: 1 });
+  assert.deepEqual(result.chats.map(row => row.id), ['normal']);
+  assert.deepEqual(result.localCatalog.items.map(row => row.id), ['normal']);
+  assert.equal(result.next, null);
+  const actor = require('../main/conversation/history-access').actor(f.app, f.identity());
+  assert.deepEqual(partitions.visibleRows(f.app, [{ id: part.ordinaryId, messageCount: 0 }], actor), []);
+  f.setIdentity(owner);
+  const own = await f.history.page({ limit: 3 });
+  assert.ok(partitions.visibleRows(f.app, own.chats, require('../main/conversation/history-access').actor(f.app, owner))
+    .some(row => row.id === f.row.id && row.taskId === 'requirement'));
+});
+
 test('native backfill retains the full transcript and tools independently of native archives', async t => {
   const f = fixture(t); f.write(); await f.history.projectRows([f.row]);
   await f.history.backfill('one');
@@ -501,6 +559,157 @@ test('an unpaired native tool call remains readable but blocks recovery and migr
   fs.unlinkSync(f.file);
   assert.equal((await require('../main/conversation/native-history-opening.cjs').resolve({ ...f, history: f.history })).readOnly, true);
   assert.match((await f.history.open('one')).snapshot().historyRecovery.reason, /缺少终结回执/);
+});
+test('a visible preview receives a late native tool receipt without reopening the chat', async t => {
+  const f = fixture(t); f.write(2);
+  const lines = fs.readFileSync(f.file, 'utf8').trimEnd().split('\n');
+  const receipt = lines.pop();
+  fs.writeFileSync(f.file, lines.join('\n') + '\n');
+  await f.history.register([f.row]);
+  const preview = await f.history.open('one', { historyPreview: true, allowContinuation: true });
+  t.after(() => preview.close());
+  assert.equal(preview.snapshot().execution.canContinueOnDevice, false);
+  const arrived = Promise.withResolvers();
+  const timer = setTimeout(() => arrived.reject(Error('Late receipt was not delivered')), 5000);
+  t.after(() => clearTimeout(timer));
+  preview.on((_event, snapshot) => { if (snapshot.execution.canContinueOnDevice) arrived.resolve(snapshot); });
+  await new Promise(resolve => setTimeout(resolve, 180));
+  fs.appendFileSync(f.file, receipt + '\n');
+  const fresh = await arrived.promise;
+  assert.equal(fresh.tools.at(-1).state, 'done');
+  assert.equal(preview.snapshot().execution.canContinueOnDevice, true);
+});
+test('a materialized 10000-message native chat opens and pages by turn position', async t => {
+  const f = fixture(t); f.write(10000);
+  await f.history.register([f.row]); await f.history.backfill(f.row.id);
+  const anchor = t.mock.method(f.store, 'deviceHistoryAnchor');
+  const view = await f.history.open(f.row.id, { historyPreview: true });
+  const snapshot = view.snapshot();
+  assert.equal(snapshot.messages.length, 100);
+  assert.ok(snapshot.history.totalMessages >= 10000);
+  assert.equal(snapshot.messages.at(-2).text, 'Message 9999');
+  const older = await view.loadHistory({ messageEnd: 200, messageLimit: 100 });
+  assert.equal(older.messages[0].text, 'Message 100');
+  assert.equal(older.messages.at(-1).text, 'Message 199');
+  assert.equal(anchor.mock.callCount(), 2);
+  await view.close();
+});
+test('private preview inputs stay within the memory and idle budget for one account generation', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const cache = require('../main/conversation/history-preview-cache.cjs').create();
+  const body = { snapshot: { messages: [] } }, mb = 1024 * 1024;
+  t.after(() => cache.clear());
+  cache.select(1);
+  const put = (id, bytes) => cache.set(id, 1, 'version', bytes, 'stamp', body);
+  const get = id => cache.get(id, 1, 'version')?.body;
+  for (let i = 0; i < 6; i++) put(i, mb);
+  assert.equal(get(0), body);
+  put(6, mb);
+  assert.equal(get(1), undefined);
+  put(7, 24 * mb);
+  assert.equal(get(0), undefined);
+  assert.equal(get(7), body);
+  t.mock.timers.tick(5 * 60 * 1000);
+  assert.equal(get(7), undefined);
+  put(8, mb); cache.select(2);
+  assert.equal(cache.get(8, 2, 'version'), undefined);
+  put(9, mb);
+  assert.equal(cache.get(9, 2, 'version'), undefined, 'late writes from the old account cannot populate this cache');
+});
+
+test('returning to a settled local Pi preview reuses verified pages and observes disk changes', async t => {
+  const f = fixture(t), options = { historyPreview: true, allowContinuation: true };
+  f.write(440); await f.history.register([f.row]); await f.history.backfill(f.row.id);
+  const hydrate = t.mock.method(f.store, 'deviceHistory'), ledger = t.mock.method(f.store, 'conversationTranscript');
+  const file = await fs.promises.realpath(f.file), open = fs.promises.open, readFile = fs.promises.readFile;
+  let archiveBytes = 0;
+  t.mock.method(fs.promises, 'open', async (...args) => {
+    const handle = await open(...args);
+    if (args[0] !== file) return handle;
+    const readAll = handle.readFile.bind(handle);
+    handle.readFile = async (...params) => { const bytes = await readAll(...params); archiveBytes += bytes.length; return bytes; };
+    const read = handle.read.bind(handle);
+    handle.read = async (...params) => { const got = await read(...params); archiveBytes += got.bytesRead; return got; };
+    return handle;
+  });
+  t.mock.method(fs.promises, 'readFile', async (...args) => {
+    const bytes = await readFile(...args); if (args[0] === file) archiveBytes += bytes.length;
+    return bytes;
+  });
+  const original = await f.history.open(f.row.id, options);
+  const revision = original.snapshot().history.pageRevision;
+  assert.match(revision, /^[a-f0-9]{64}$/);
+  await original.close();
+  const base = [hydrate.mock.callCount(), ledger.mock.callCount(), archiveBytes];
+  assert.ok(base[0] > 0 && base[2] >= fs.statSync(file).size);
+  const hot = await f.history.open(f.row.id, options);
+  assert.equal(hot.snapshot().execution.canContinueOnDevice, true);
+  assert.equal(hot.snapshot().history.pageRevision, revision);
+  const page = await hot.loadHistory({ messageEnd: 160, messageLimit: 80 });
+  assert.equal(page.history.pageRevision, revision);
+  assert.ok(page.history.pageBytes > 0);
+  const current = [hydrate.mock.callCount(), ledger.mock.callCount(), archiveBytes];
+  assert.deepEqual(current.slice(0, 2), base.slice(0, 2));
+  const physical = fs.statSync(file, { bigint: true });
+  if (process.platform !== 'win32' && physical.ino && physical.ctimeNs % 1000000n && physical.nlink === 1n)
+    assert.equal(current[2], base[2]);
+  t.diagnostic(JSON.stringify({ cold: { fullBody: base[0], fullTranscript: base[1], nativeBytes: base[2] },
+    hot: { fullBody: current[0] - base[0], fullTranscript: current[1] - base[1], nativeBytes: current[2] - base[2] } }));
+  page.messages[0].text = 'caller-local mutation';
+  await hot.close();
+  const reopened = await f.history.open(f.row.id, options);
+  assert.equal((await reopened.loadHistory({ messageEnd: 160, messageLimit: 80 })).messages[0].text, 'Message 80');
+  await reopened.close();
+  fs.appendFileSync(f.file, JSON.stringify({ type: 'message', id: 'later', message: { role: 'assistant', content: 'new output' } }) + '\n');
+  const changed = await f.history.open(f.row.id, options);
+  assert.equal(changed.snapshot().messages.at(-1).text, 'new output');
+  assert.notEqual(changed.snapshot().history.pageRevision, revision);
+  await changed.close();
+  // Changing data via an independent writer while retaining its digest cannot hit a warm cache.
+  const other = new (require('node:sqlite').DatabaseSync)(path.join(f.root, 'history.sqlite'));
+  try { other.prepare("UPDATE device_history SET data=replace(data,'Message 0','Tampered!') WHERE replica=?").run(f.row.id); }
+  finally { other.close(); }
+  await assert.rejects(f.history.open(f.row.id, options), /checksum mismatch/);
+});
+test('tail-index rollback reads existing history without maintaining or querying its index', async t => {
+  const f = fixture(t), options = { historyPreview: true };
+  f.write(320); await f.history.register([f.row]); await f.history.backfill(f.row.id);
+  const indexVersion = () => {
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(path.join(f.root, 'history.sqlite'), {readOnly: true});
+    try { return db.prepare('SELECT digest FROM history_turn_version WHERE replica=?').get(f.row.id)?.digest; }
+    finally { db.close(); }
+  };
+  const original = indexVersion();
+  const recentAndPrevious = async () => {
+    const view = await f.history.open(f.row.id, options);
+    try {
+      const recent = view.snapshot(), previous = await view.loadHistory({messageEnd: 152, messageLimit: 80});
+      return [recent, previous].map(page => {
+        // The rollback reader has no verified page revision to share across opens.
+        const { pageRevision, ...history } = page.history;
+        return { messages: page.messages, tools: page.tools, history };
+      });
+    } finally { await view.close(); }
+  };
+  const indexed = await recentAndPrevious();
+  const prior = process.env.SODUWORK_DISABLE_HISTORY_TAIL_INDEX;
+  const restore = () => { if (prior === undefined) delete process.env.SODUWORK_DISABLE_HISTORY_TAIL_INDEX;
+    else process.env.SODUWORK_DISABLE_HISTORY_TAIL_INDEX = prior; };
+  t.after(restore);
+  process.env.SODUWORK_DISABLE_HISTORY_TAIL_INDEX = '1'; await f.restart();
+  const anchor = t.mock.method(f.store, 'deviceHistoryAnchor');
+  assert.deepEqual(await recentAndPrevious(), indexed);
+  // Add a real user turn after the previous tool result.
+  fs.appendFileSync(f.file, JSON.stringify({type:'message', id:'extra', message:{role:'user', content:'extra turn'}}) + '\n');
+  await f.history.backfill(f.row.id);
+  const changed = await recentAndPrevious();
+  assert.equal(changed[0].messages.at(-1).text, 'extra turn');
+  assert.equal(anchor.mock.callCount(), 0);
+  assert.equal(indexVersion(), original);
+  restore(); await f.restart();
+  assert.deepEqual(await recentAndPrevious(), changed);
+  assert.notEqual(indexVersion(), original);
 });
 test('a continuation preview rechecks an unresolved replica after the terminal receipt arrives', async t => {
   const f = fixture(t);

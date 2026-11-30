@@ -139,7 +139,9 @@
       list.querySelectorAll('[data-turn-process]').forEach(node => node.removeAttribute('data-turn-process'));
       const hide = node => node.setAttribute('data-turn-hidden', '');
       const withProcess = new Set();
-      for (const row of Array.from(list.children || [])) {
+      const rows = list.classList?.contains('nchat-history-page')
+        ? list.querySelectorAll(':scope > [data-history-index] > [data-chat-node]') : list.children;
+      for (const row of Array.from(rows || [])) {
         const key = row.dataset.chatNode || '';
         const message = /^message:(\d+)$/.exec(key);
         const tools = /^(?:tools|process):message:(\d+)(?::|$)/.exec(key);
@@ -165,7 +167,7 @@
         } else if (!open) row.setAttribute('data-turn-process', '');
         else if (row.childElementCount) withProcess.add(turn.key);
       }
-      list.querySelectorAll(':scope > .nturn-summary > button[data-turn-toggle]').forEach(button => {
+      list.querySelectorAll('.nturn-summary > button[data-turn-toggle]').forEach(button => {
         const open = expanded.has(button.dataset.turnToggle);
         button.setAttribute('aria-expanded', String(open));
         button.title = tx(open ? '收起过程' : '展开过程');

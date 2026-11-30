@@ -33,6 +33,23 @@ function fixture(t) {
   return { root, a, b, opens, sends, config, request, use: owner => { current = owner; } };
 }
 
+test('click timing is associated with a persisted, attachment-complete receipt', async t => {
+  const f = fixture(t), measured = [];
+  const request = f.request();
+  request.attachments = [{name: 'receipt.txt', data: Buffer.from('local input')}];
+  request.turn = { ...request.turn, requestedAt: Date.now() };
+  t.mock.method(require('../main/conversation/send-timing.cjs'), 'durable', (_runtime, attempt, clicked) => {
+    const saved = JSON.parse(fs.readFileSync(path.join(f.root, f.a, request.intentId + '.json')));
+    assert.equal(saved.ready, true);
+    assert.equal(saved.files.length, request.attachments.length);
+    measured.push([attempt, clicked]);
+  });
+  const service = create(f.config);
+  await service.start(null, request);
+  await service.act(null, request.intentId, 'wait');
+  assert.deepEqual(measured, [[request.intentId, request.turn.requestedAt]]);
+});
+
 test('only refused plain text can be reconstructed from a cold journal', async t => {
   const f = fixture(t), service = create({ ...f.config, send: async () => ({ ok: false, notSent: true }) });
   async function refusal(turn, attachments = []) {

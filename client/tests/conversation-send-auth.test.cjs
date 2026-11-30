@@ -117,25 +117,27 @@ async function fixture(t, spec, legacySendIdentity = false, confirmFullAccess) {
   const model = { id: 'fixture-model', key: 'fixture-only', baseUrl: 'http://model.invalid' };
   const turns = [], piHistory = new Map(), runnerHistory = new Map(), runnerInventory = new Map(), nativeHandles = new Map(), controls = [];
   let openedNumber = 0;
+  const piWorkspaces = new Map(), runnerDispatches = [];
 
   const engine = {
     probe: () => ({ ok: true }),
     async historyEntry(_app, id) {
-      return piHistory.has(id) ? { ok: true, entry: { id, path: id, cwd: root, adapterId: 'pi' } }
+      return piHistory.has(id) ? { ok: true, entry: { id, path: id, cwd: piWorkspaces.get(id), adapterId: 'pi' } }
         : { ok: false, notFound: true };
     },
     async open(options) {
       const sessionId = options.resumePath || 'fixture-pi-' + (++openedNumber);
       const messages = piHistory.get(sessionId) || [];
       piHistory.set(sessionId, messages);
+      piWorkspaces.set(sessionId, options.cwd);
       const listeners = new Set();
       const handle = {
         adapterId: 'pi', displayName: 'Pi',
-        ref: options.ref, sessionId, cwd: root, ui: {},
+        ref: options.ref, sessionId, cwd: options.cwd, ui: {},
         on: callback => { listeners.add(callback); return () => listeners.delete(callback); },
         status: () => 'idle', inFlight: () => false,
         snapshot: () => ({ status: 'idle', messages: messages.slice(), tools: [] }),
-        historyRow: () => ({ id: sessionId, adapterId: 'pi', cwd: root }),
+        historyRow: () => ({ id: sessionId, adapterId: 'pi', cwd: options.cwd }),
         cancel() { controls.push('cancel'); },
         cancelQueued() { controls.push('cancelQueued'); return { ok: true }; },
         updateQueue() { controls.push('updateQueue'); return { ok: true }; },
@@ -160,8 +162,10 @@ async function fixture(t, spec, legacySendIdentity = false, confirmFullAccess) {
   };
   const runtime = { async rpc(op, input) {
     if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: true, models: [{ id: 'account-model' }] } };
-    if (op === 'runtime.detect') return { ok: true, data: { installed: true, state: 'ready' } };
+    if (op === 'runtime.detect') return { ok: true, data: { installed: true, state: 'ready',
+      accessControl: catalog.runtime(input.key)?.accessControl } };
     if (op === 'job.dispatch') {
+      runnerDispatches.push(input);
       const ref = _uuidV5('9af442c8-cd1d-4b91-a668-22da2b2635bf', 'chat:' + input.task.id + ':' + input.cli);
       turns.push({ adapter: input.cli, text: input.ctx.conversationUserText });
       runnerHistory.set(ref, [{ seq: 1, kind: 'say', text: 'Fixture first reply' }]);
@@ -222,7 +226,7 @@ async function fixture(t, spec, legacySendIdentity = false, confirmFullAccess) {
     }
     return result;
   }
-  return { root, app, open, send, installed, bridge, ipcBridge, turns, memories, handlers,
+  return { root, app, open, send, installed, bridge, ipcBridge, turns, runnerDispatches, memories, handlers,
     event, listeners, frames, controls, closeWindow: () => window.emit('closed'),
     emit: (handle, kind) => nativeHandles.get(handle.ref).emit(kind),
     openInstalled: options => handlers.get('pi-session-open')(event, { capabilities: [], ...options }),
@@ -408,6 +412,73 @@ test('a second account can page its desktop preview without granting embedded wi
   assert.deepEqual(f.turns, []);
 });
 
+async function signedOutArchive(f, id) {
+  const history = f.installed.deviceHistory, owner = await f.identity();
+  const [row] = await history.register([{id, adapterId:'pi', count:220, workOwner:scope(owner),
+    creator:{account:'fixture-account-a', hub: owner.hub}}]);
+  const messages = Array.from({length:220}, (_,i) => ({role:i%2 ? 'assistant' : 'user', text:'Device line ' + i}));
+  assert.equal((await history.store.saveDeviceHistory(id, {snapshot:{messages,tools:[]}, coverage:{complete:true}},
+    {expectedRevision:row.replicaRevision})).ok, true);
+  await history.register([{id:id+'-protected', adapterId:'pi', count:1, taskRef:'private-task',
+    workOwner:scope(owner), creator:row.creator}]);
+  assert.equal((await f.logout()).ok, true);
+  assert.equal(require('../main/conversation/history-access').actor(f.app).readScope, '');
+}
+
+test('a signed-out trusted desktop opens ordinary work cards and a paged read-only transcript, then releases it', async t => {
+  const f = await fixture(t, catalog.runtime('pi')), id = 'guest-native';
+  await signedOutArchive(f, id);
+  const call = (method, ...args) => f.handlers.get(method)(f.event, ...args);
+  const denied = async promise => {
+    const result = await Promise.resolve().then(promise).catch(() => ({ok:false}));
+    assert.equal(result?.ok, false);
+  };
+  const application = await call('pi-session-open-application', id);
+  assert.equal(application.ok, true, application.reason); assert.equal(application.handled, false);
+  const cards = await call('pi-session-work-cards', id);
+  assert.equal(cards.ok, true, cards.reason);
+  assert.deepEqual(cards.cards, []);
+  await denied(() => call('pi-session-work-cards', id+'-protected'));
+  await denied(() => f.openInstalled({chatId:id+'-protected', historyIntent:'view'}));
+  const opened = await f.openInstalled({chatId:id, historyIntent:'view'});
+  assert.equal(opened.ok, true, opened.reason); assert.equal(opened.snapshot.execution.canContinueOnDevice, false);
+  assert.equal(opened.snapshot.messages.length, 100);
+  const ref = opened.ref;
+  const stranger = {...f.event, senderFrame:{}};
+  await denied(() => f.handlers.get('pi-session-open')(stranger, {chatId:id, historyIntent:'view'}));
+  await denied(() => f.handlers.get('pi-session-snapshot')(stranger, ref, {messageLimit:220}));
+  await denied(() => call('pi-session-send', ref, 'guest attempt', [], {}));
+  await denied(() => call('pi-session-grants', ref, 'pi', 1));
+  await denied(() => f.openInstalled({chatId:id, historyIntent:'continue', adapterId:'pi'}));
+  const page = await call('pi-session-snapshot', ref, {messageLimit:220});
+  assert.equal(page.ok, true, page.reason); assert.equal(page.snapshot.messages.length, 220);
+  assert.equal(page.snapshot.messages[0].text, 'Device line 0');
+  assert.deepEqual(f.turns, []);
+  await call('pi-session-release', ref); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.bridge.get(ref), null);
+});
+
+test('signed-out pending desktop history pages are invalidated across account and Hub changes', async t => {
+  for (const change of ['account','hub']) await t.test(change, async t => {
+    const f = await fixture(t, catalog.runtime('pi')), id = 'guest-page-' + change;
+    await signedOutArchive(f, id);
+    const opened = await f.openInstalled({chatId:id, historyIntent:'view'});
+    assert.equal(opened.ok, true, opened.reason);
+    const handle = f.bridge.get(opened.ref), load = handle.loadHistory.bind(handle);
+    let ready, resume;
+    const started = new Promise(resolve => { ready=resolve; }), wait = new Promise(resolve => { resume=resolve; });
+    handle.loadHistory = async value => { const result = await load(value); ready(); await wait; return result; };
+    const result = Promise.resolve().then(() => f.handlers.get('pi-session-snapshot')(f.event, opened.ref, {messageLimit:220}));
+    await Promise.race([started, result.then(() => { throw Error('Page returned before the identity change'); })]);
+    if (change === 'account') assert.equal((await f.login()).ok, true);
+    else assert.equal((await f.enrollHub('http://127.0.0.1:10')).ok, true);
+    resume(); await assert.rejects(result, /账号|服务|切换|登录/);
+    assert.equal((await f.handlers.get('pi-session-release')(f.event, opened.ref)).ok, true);
+    assert.equal(f.bridge.get(opened.ref), null);
+    assert.deepEqual(f.turns, []);
+  });
+});
+
 test('a native archive page belongs to the attached desktop frame through delivery', async t => {
   const f = await fixture(t, catalog.runtime('pi'));
   const opened = await f.openInstalled({ adapterId: 'pi' });
@@ -541,7 +612,8 @@ test('installed IPC rejects the same account old-Hub ref and native history fall
   const opened = await f.openInstalled({ adapterId: 'pi' });
   assert.equal(opened.ok, true, opened.reason);
   const handle = f.bridge.get(opened.ref);
-  assert.equal((await f.send(handle, 'Original Hub private conversation')).ok, true);
+  const original = await f.send(handle, 'Original Hub private conversation');
+  assert.equal(original.ok, true, original.reason);
   await new Promise(resolve => setTimeout(resolve, 50));
   const before = f.turns.length;
   assert.equal((await f.enrollHub('http://127.0.0.1:10')).ok, true);
@@ -552,6 +624,78 @@ test('installed IPC rejects the same account old-Hub ref and native history fall
   assert.equal(f.turns.length, before);
   await f.selectHub(originalHub); await f.identity();
   assert.equal(f.handlers.get('pi-session-snapshot')(f.event, handle.ref).ok, true);
+});
+
+test('installed IPC fences an active handle after its workspace is replaced and preserves the unsent turn', async t => {
+  const f = await fixture(t, catalog.runtime('pi'));
+  const project = path.join(f.root, 'active-project');
+  fs.mkdirSync(project);
+  const opened = await f.openInstalled({ adapterId: 'pi', cwd: project });
+  assert.equal(opened.ok, true, opened.reason);
+  const handle = f.bridge.get(opened.ref);
+  fs.renameSync(project, project + '-renamed'); fs.mkdirSync(project);
+  const result = await f.send(handle, 'must not be dispatched into a replacement');
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'WORKSPACE_RELOCATION_REQUIRED');
+  assert.equal(result.notSent, true);
+  assert.deepEqual(f.turns, []);
+});
+
+test('installed IPC confirms replacement of an owned workspace and rechecks the archived policy and account boundary', async t => {
+  for (const scenario of ['full', 'readonly', 'missing-native', 'runner', 'sensitive-folder', 'protected', 'shared', 'reclassified']) await t.test(scenario, async t => {
+    const f = await fixture(t, catalog.runtime('pi')), workspaces = require('../main/pi-session/resume-cwd');
+    const history = f.installed.deviceHistory, owner = await f.identity(), id = 'old-chat';
+    const old = path.join(f.root, 'old'), moved = path.join(f.root, 'moved'), selected = path.join(f.root, scenario === 'sensitive-folder' ? '.ssh' : 'chosen');
+    for (const folder of [old, moved, selected]) fs.mkdirSync(folder);
+    const original = workspaces.write(f.app, id, workspaces.capture(old), null);
+    const policy = require('../main/access-control/policy').create(scenario === 'readonly' ? 'readonly' : 'full', old);
+    const dir = path.join(f.root, 'pi-agent', 'sessions', 'fixture'), file = path.join(dir, id + '.jsonl');
+    fs.mkdirSync(dir, {recursive:true});
+    const messages = [{role:'user',text:'earlier'}, {role:'assistant',text:'finished'}];
+    fs.writeFileSync(file, [{type:'session', id, cwd:old},
+      {type:'custom',id:'p',customType:'soduwork.access.policy',data:policy},
+      ...messages.map((row,i) => ({type:'message', id:'m'+i, message:{role:row.role,content:row.text}}))
+    ].map(row => JSON.stringify(row)).join('\n') + '\n');
+    const [row] = await history.register([{id, adapterId:'pi', path:file, cwd:old, count:2, workOwner:scope(owner),
+      ...(scenario === 'protected' ? {taskRef:'private-task'} : {}),
+      creator:{account:'fixture-account-a',hub:owner.hub}}]);
+    assert.equal((await history.store.saveDeviceHistory(id, {snapshot:{messages,tools:[]}, coverage:{complete:true}},
+      {expectedRevision:row.replicaRevision})).ok,true);
+    const grant = require('../main/access-control/conversation-grants.cjs').create(f.app, owner, id, old);
+    const key = 'a'.repeat(64); grant.remember(key, {action:'write', revision:1});
+    fs.renameSync(old, path.join(moved,'previous')); fs.mkdirSync(old);
+    const pick = t.mock.method(workspaces, 'pick', async () => selected);
+    const confirm = t.mock.method(workspaces, 'confirmReplacement', async (win, from, to) => {
+      assert.equal(win.webContents, f.event.sender); assert.equal(from, original.cwd); assert.equal(to, fs.realpathSync.native(selected));
+      if (scenario === 'reclassified') await history.register([{...row, taskRef:'became-private'}]);
+      return true;
+    });
+    if (scenario === 'shared') assert.equal((await f.login()).ok,true);
+    if (scenario === 'missing-native') fs.unlinkSync(file);
+    const result = await f.openInstalled({chatId:id, ...(scenario === 'missing-native' ? {} : {historyIntent:'continue'}),
+      adapterId: scenario === 'runner' ? 'qwen' : 'pi', modelName:'fixture-model',
+      accessMode: scenario === 'shared' ? 'standard' : 'full'});
+    if (['protected','shared','reclassified','sensitive-folder'].includes(scenario)) {
+      assert.equal(result.ok,false,JSON.stringify(result));
+      assert.equal(confirm.mock.callCount(), scenario === 'reclassified' ? 1 : 0);
+      assert.deepEqual(workspaces.read(f.app,id),original); assert.deepEqual(grant.load(),[key]);
+      return;
+    }
+    assert.equal(result.ok,true,result.reason);
+    assert.equal(result.sessionId,id); assert.equal(pick.mock.callCount(),1); assert.equal(confirm.mock.callCount(),1);
+    const handle = f.bridge.get(result.ref), manifest = require('../main/conversation/runtime-segments').read(f.app,id);
+    assert.equal(handle.cwd,fs.realpathSync.native(selected)); assert.notEqual(handle.nativeSessionId,id);
+    assert.equal(manifest.accessPolicy.mode, scenario === 'full' ? 'standard' : 'readonly');
+    assert.equal(manifest.accessPolicy.workspaceRoot,handle.cwd);
+    assert.deepEqual(manifest.prefix.messages.map(row => row.text), ['earlier','finished']);
+    assert.deepEqual(grant.load(),[]); assert.deepEqual(f.turns,[]);
+    if (scenario === 'runner') {
+      const sent = await f.send(handle,'continue here',f.event);
+      assert.equal(sent.ok,true,sent.reason);
+      assert.deepEqual(f.runnerDispatches.map(input => [input.cli,input.ctx.workDir,input.ctx.accessPolicy.mode]),
+        [['qwen',fs.realpathSync.native(selected),'readonly']]);
+    }
+  });
 });
 
 test('production IPC switches Pi -> OpenCode -> Qwen -> Pi and authenticates model selection', async t => {

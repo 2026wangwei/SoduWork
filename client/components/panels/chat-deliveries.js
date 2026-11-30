@@ -230,7 +230,12 @@
     for (const message of messages) {
       if (message.querySelector('.nacceptance-result')) continue;
       const existing = message.querySelector('.ndelivery');
-      if (existing && !existing.classList.contains('ndelivery-preview-only')) {
+      let inferredOriginals;
+      if (message.dataset.deliveryArchiveIds && message.dataset.deliveryCurrent === 'true' && !message.dataset.deliveryRestored) {
+        const ids = new Set(message.dataset.deliveryArchiveIds.split(' '));
+        inferredOriginals = new Set(versions.filter(file => ids.has(key(file))).map(file => file.originalArtifactId));
+      }
+      if (existing && !existing.classList.contains('ndelivery-preview-only') && !inferredOriginals?.size) {
         joinPreviews(message, existing, groups.get(existing.dataset.delivery)); continue;
       }
       if (summaryOnly) { joinPreviews(message, existing); continue; }
@@ -248,7 +253,7 @@
       // Once the turn is archived, every action on its delivery card must
       // resolve the frozen bytes, even if a replacement has the same size and mtime.
       const available = groupFiles(versionsForReply.length ? versionsForReply : message.dataset.deliveryRestored ? [] : files, taskId, ownerRound)
-        .filter(f => !used.has(key(f)) && !alreadyDelivered(f) && (f.versionId ||
+        .filter(f => !used.has(key(f)) && !inferredOriginals?.has(key(f)) && !alreadyDelivered(f) && (f.versionId ||
         (taskId && ownerRound > 0 && Number(f.round) === ownerRound) ||
         mentioned.has(key(f)) ||
         ((currentTurn && snapshot.deliverySync?.currentTurn !== false && (f.changedInTurn || captured(f)) && f.primary !== false && message === messages[0])) ||

@@ -10,8 +10,20 @@ const INTENT_ROUTING = [
   '咨询讨论包括“是什么、为什么、是否合理、怎么理解、比较方案、给建议”等：直接回答。除非用户明确要求查找、读取或核实当前资料，否则不调用工具、不运行命令、不创建或修改文件。',
   '执行工作只在用户明确要求创建、修改、运行、安装、搜索、读取、验证、部署、提交、发送，或提供材料并要求处理时开始；只使用完成该请求所需的最少工具。',
   '“先分析、先说方案、先不要做、确认后再做”只授权分析或方案，不授权实施。方案需要了解当前工程时可以做必要的只读检查，但不得修改。',
+  '用户回答上一条问题时，结合原任务和选项理解简答。“A”等选项沿用对应选择；对偏好回答“随便吧”“都行”“你决定”，表示把所问的选择委托给你。保留先前明确的条件，为委托的项目选合理默认值，本轮直接给出可查看的初稿，简要标明假设。技能里的讨论流程也应按此收束，不反复询问已委托的偏好。',
+  '用户直接要可修改的图稿、平面图或样张时，图稿本身就是供评审的设计。选能产出图稿的技能或工具，当轮交付可看的版本。只有用户要共同探索方案或要求先审设计，才为此类请求启用 brainstorming 的访谈流程。',
+  '偏好委托只在原请求的范围内有效。缺少实测数据时可用标注的示意值做草案；如果目标必须依赖真实数据或另行授权，只询问阻碍交付的那一项。仍须遵守只读限制、操作审批和用户要求的确认步骤。',
   '意图仍不清楚时先回答并说明可执行选项，不擅自开工。用户随后明确说“去做、执行、修改”时再进入执行。',
 ].join('\n');
+
+const FLOOR_PLAN = [
+  '绘制概念平面图或布局示意图且允许生成文件时，未指定格式就用单文件 HTML 与 CSS Grid。用命名区域放置房间或节点，加边框和标签即可。直接调用写文件工具生成这份最小可预览图，再检查、润色。不要在首次写入前逐点推算坐标。没有实测尺寸就标注“示意，不按比例”。',
+  '无指定尺寸的住宅概念稿可直接从这个小网格起步：<style>main{display:grid;grid-template-columns:2fr 1fr;max-width:48rem}section{border:2px solid;padding:1rem}</style><h1>户型草图</h1><p>示意，不按比例</p><main><section>客餐厅</section><section>卧室</section><section>厨房</section><section>卫生间</section></main>。按用户已选的房间数改标签后先写出文件供查看。精确门窗、家具与施工尺寸留给有测量数据的后续版本。',
+].join('\n');
+
+function floorPlanGuide(text, history, end) {
+  return require('../../core/floor-plan-request').forTurn(text, history, end) ? FLOOR_PLAN : '';
+}
 
 const BASE = [
   '你运行在 SoduWork 的通用办公对话中，既能回答问题，也能在获得明确授权后完成工作。',
@@ -98,4 +110,4 @@ function prompts(options, additions) {
   return Object.freeze(items);
 }
 
-module.exports = { INTENT_ROUTING, BASE, GOAL_PROGRESS, READ_ONLY, OUTPUT_LANGUAGE: OUTPUT_LANGUAGE_ZH, outputLanguage, prompts };
+module.exports = { floorPlanGuide, INTENT_ROUTING, BASE, GOAL_PROGRESS, READ_ONLY, OUTPUT_LANGUAGE: OUTPUT_LANGUAGE_ZH, outputLanguage, prompts };

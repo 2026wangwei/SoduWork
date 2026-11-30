@@ -68,11 +68,6 @@ function create({ app, identityOf, conversation, session, peer, transfer,
     if (handle.inFlight?.() || ['streaming', 'running', 'responding', 'queued'].includes(snapshot?.status))
       throw Error('原会话正在执行，请等待完成后再发送');
     if (snapshot?.runtimeUnavailable) throw Error('请先在来源电脑恢复执行底座');
-    // Task routing is derived only from the source runtime. The peer cannot
-    // choose a task or manufacture execution permissions in its payload.
-    const taskId = String(handle.activeTaskId || handle.taskRef || handle.taskId ||
-      snapshot?.execution?.turnQueue?.activeTaskId || (handle.taskIds?.length === 1 ? handle.taskIds[0] : '')).trim();
-    if (!taskId && handle.taskIds?.length) throw Error('请先在来源电脑选择要继续的需求');
     const before = fingerprint(handle);
     await guard();
     // Persist before dispatch. A crash or a lost reply never authorizes a second send.
@@ -81,7 +76,6 @@ function create({ app, identityOf, conversation, session, peer, transfer,
     try {
       const sent = await conversation.send(handle.ref, params.text, [], {
         submissionId: 'device-direct-' + params.messageId,
-        ...(taskId ? { taskId, taskExecution: { reuseConversation: true, followUp: true } } : {}),
         skills: [...(handle.ui?.selectedSkills || [])],
         nativeRelayGuard: async () => {
           await guard();
@@ -102,11 +96,15 @@ function create({ app, identityOf, conversation, session, peer, transfer,
   }
   async function receive(remote, method, params) {
     if (!METHODS.includes(method)) throw Error('不支持的设备操作');
+    if (remote.readOnlyPair && (!remote.historyReadGranted || !['history.list', 'history.read'].includes(method)))
+      throw Error('本次连接仅允许从来源电脑读取会话');
     if (method.startsWith('migration.')) {
       await authorization(remote, 'desktop');
       return transfer.receive({ peer: remote, operation: method.slice(10), args: params || {} });
     }
-    const { guard, key } = await authorization(remote, 'mobile');
+    const desktopRead = remote.role === 'desktop' && remote.readOnlyPair === true &&
+      remote.historyReadGranted === true && ['history.list', 'history.read'].includes(method);
+    const { identity, guard, key } = await authorization(remote, desktopRead ? 'desktop' : 'mobile');
     if (method === 'conversation.send') {
       const pending = queue.then(() => send(remote, params));
       queue = pending.catch(() => {});
@@ -127,9 +125,14 @@ function create({ app, identityOf, conversation, session, peer, transfer,
           .filter(key => recovery[key] !== undefined).map(key => [key, recovery[key]])) : null };
     }
     const action = method === 'history.list' ? 'list' : 'read';
+    const partitions = desktopRead && require('./conversation/requirement-partitions.cjs');
+    const actor = desktopRead && require('./conversation/history-access').actor(app, identity);
+    if (desktopRead && action === 'read' && textId(params?.id)) partitions.assertVisible(app, params.id, actor);
     const result = await conversation.history({ ...(params || {}), action }, guard, identityOf);
-    if (action === 'list') result.items = await Promise.all((result.items || []).map(item => metadata(item, guard)));
-    else result.conversation = await metadata(result.conversation, guard);
+    const describe = desktopRead ? item => ({ ...item, canContinue: false, continuationId: '' }) : item => metadata(item, guard);
+    if (action === 'list') result.items = await Promise.all((result.items || []).map(describe));
+    else result.conversation = await describe(result.conversation);
+    if (desktopRead && action === 'list') result.items = partitions.visibleRows(app, result.items, actor);
     await guard();
     return result;
   }
@@ -147,8 +150,20 @@ function install({ app, ipcMain, BrowserWindow, getRendererRoot, identityOf, con
   }
   const operations = {
     status: () => peer.status(), listen: input => peer.listen(input), stop: () => peer.stop(),
-    offer: () => peer.createPairingOffer(), connect: input => peer.connect(input),
+    offer: input => peer.createPairingOffer(input), connect: input => peer.connect(input),
     peers: () => peer.peers(), disconnect: input => peer.disconnect(input),
+    history: input => {
+      if (!input || !textId(input.peerId) || !['list', 'read'].includes(input.action) ||
+          Object.keys(input).some(key => !['peerId', 'action', 'id', 'after', 'limit'].includes(key)) ||
+          (input.action === 'read' && !textId(input.id)) ||
+          (input.after !== undefined && (!Number.isSafeInteger(input.after) || input.after < 0)) ||
+          (input.limit !== undefined && (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 200)))
+        throw Error('只读会话请求无效');
+      const { peerId, action, ...params } = input;
+      if (!peer.peers().some(item => item.peerId === peerId && item.historyReadable))
+        throw Error('请在来源电脑生成只读配对信息并确认本次连接');
+      return peer.request({ peerId, method: 'history.' + action, params });
+    },
   };
   for (const [name, operation] of Object.entries(operations)) {
     ipcMain.handle('device-direct-' + name, async (event, input = {}) => {

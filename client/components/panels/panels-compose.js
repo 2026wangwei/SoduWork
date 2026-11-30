@@ -68,7 +68,7 @@
   let _accessExplicit = false, _legacyMode = 'full';
   const _accessConsent = global.ComposeSurface.createAccessConsent?.({ api: _setupApi,
     select: mode => { _mode = mode; _accessExplicit = true; },
-    remember: mode => global.AccessPreferences?.remember?.(mode), paint: _paintSetup,
+    paint: _paintSetup,
     say: message => { if (typeof petSay === 'function') petSay(message); } });
   global.AccessPreferences?.subscribe?.(value => {
     if (!_accessExplicit && !_accessConsent?.busy()) { _mode = value.mode; _paintSetup(); }
@@ -183,7 +183,7 @@
         return rect ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height,
           screenX: Number(global.screenX) + rect.left, screenY: Number(global.screenY) + rect.top } : undefined;
       })());
-      if (mode !== 'full') { _mode = mode; _accessExplicit = true; void global.AccessPreferences?.remember?.(mode); _paintSetup(); }
+      if (mode !== 'full') { _mode = mode; _accessExplicit = true; _paintSetup(); }
     });
   }
   function _closeSetupPops() {
@@ -290,10 +290,10 @@
     return Promise.race([Promise.resolve(value), timeout]).finally(() => clearTimeout(timer));
   }
   function _enrichSkillIcons(skills, requestKey) {
-    if (!global.ComposeSkills || typeof ComposeSkills.withPluginIcons !== 'function' ||
+    if (!skills.some(item => !item.icon) || !global.ComposeSkills || typeof ComposeSkills.withPluginIcons !== 'function' ||
         !global.SoduWorkAPI || typeof SoduWorkAPI.pluginCatalog !== 'function') return;
     const iconSeq = ++_skillIconSeq;
-    Promise.resolve().then(() => SoduWorkAPI.pluginCatalog()).then((catalog) => {
+    Promise.resolve().then(() => (global.WorkComposer?.loadMenuPlugins?.() || global.SoduWorkAPI.pluginCatalog())).then((catalog) => {
       if (iconSeq !== _skillIconSeq || requestKey !== _capabilityRequestKey) return;
       const decorated = ComposeSkills.withPluginIcons(skills, catalog);
       _skills = decorated;
@@ -686,6 +686,7 @@
     } finally { if (button) button.disabled = false; }
   }
   async function makeDraft() {
+    const requestedAt = Date.now();
     const input = document.getElementById('cpInput');
     const submittedInput = input?.value;
     const originalText = _attachments?.submissionText?.(input?.value) ?? String(input?.value || '');
@@ -782,6 +783,7 @@
       }
     } else {
       accepted = await _enterChat(text, '', {
+        requestedAt,
         inputPreparation,
         ...(intent.mode === 'goal' ? {
         intent: 'goal', goal: intent.goal, acceptance: intent.acceptance,
@@ -823,9 +825,10 @@
     _closeRequirementPicker();
     const p = _panel();
     p.classList.add('show');
-    /* Starter recommendations refetch on every open (30s throttle): freshly published admin apps and startup-time not-ready fetches self-heal. */
-    try { refreshComposeRecommendations(p); } catch (_) { /* recommendations are an enhancement; failure must not affect the panel */ }
     const q = payload || {};
+    if (!q.chatId) {
+      try { refreshComposeRecommendations(p); } catch (_) { /* Starter recommendations are optional. */ }
+    }
     // Settings only hides the composer. Reveal the same draft or running task
     // without opening another session or replaying the original task action.
     if (q.resumeComposer === true) {
@@ -914,7 +917,7 @@
         });
       }
     }
-    if (global.NativeChat && typeof NativeChat.refreshHistory === 'function') NativeChat.refreshHistory();
+    if (!q.chatId && global.NativeChat && typeof NativeChat.refreshHistory === 'function') NativeChat.refreshHistory();
     if (q.fileOpen?.file && global.NativeChat) {
       global.ComposeDirectoryPreferences?.stop();
       p.dataset.stage = 'chat'; setTab();
@@ -932,6 +935,11 @@
       p.dataset.stage = 'chat';
       setTab();
       return Promise.resolve(_enterChat('', String(q.chatId), {
+        ...(q.restoreReadingPosition === false || q.focusApproval || q.taskId ? { restoreReadingPosition: false } : {}),
+        // A sidebar project or task badge describes the row. The archive supplies
+        // the actual bindings when it opens; business entries carry an explicit task.
+        passiveHistory: !q.taskId && !q.taskRef,
+        ...(q.applicationRoute ? { applicationRoute: q.applicationRoute } : {}),
         taskSession, chatTitle: q.chatTitle || '', projectId: q.projectId || '', repoId: q.repoId || '',
         sidebarProjectId: q.sidebarProjectId || '', sidebarProjectName: q.sidebarProjectName || '',
         queueMode: q.queueMode || '', task: q.task || null,

@@ -179,28 +179,28 @@ async def overview(
         state = str(row["quality"] or "unknown")
         quality[state if state in quality else "unknown"] += int(row["amount"] or 0)
 
-    recent_rows = (await session.execute(select(daily, event).select_from(joined).
-        where(*conditions).order_by(daily.day_key.desc(), daily.updated_at.desc()).limit(30))).all()
-    task_ids = {str(event_row.task_id or "") for _daily_row, event_row in recent_rows
-                if event_row.task_id}
-    tasks = {}
-    if task_ids:
-        tasks = {item.id: item for item in (await session.execute(
-            select(models.Task).where(models.Task.id.in_(task_ids))
-        )).scalars().all()}
+    # A cloud Task title may be the first message. Only project business titles
+    # for business usage, including when reading older cumulative events.
+    task = models.Task
+    business_title = case(
+        (task.origin.in_(("cloud-conversation", "conversation-handoff")), "云端会话"),
+        else_=task.title,
+    )
+    recent_rows = (await session.execute(
+        select(daily, event.task_id, event.source_id, event.quality, business_title)
+        .select_from(joined.outerjoin(task.__table__,
+            (task.id == event.task_id) & daily.source_type.in_(("task", "workflow"))))
+        .where(*conditions).order_by(daily.day_key.desc(), daily.updated_at.desc()).limit(30)
+    )).all()
 
     recent = []
-    for daily_row, event_row in recent_rows:
-        task = tasks.get(str(event_row.task_id or ""))
+    for daily_row, task_id, source_id, event_quality, title in recent_rows:
         uid = str(daily_row.billing_user_id or "")
         recent.append({
             "id": daily_row.id,
-            "taskId": str(event_row.task_id or ""),
-            "sourceId": str(event_row.source_id or ""),
-            # Display task title first, then the client's conversation title.
-            # Fall back to the source label for older records without source_title.
-            "title": (task.title if task else "") or str(event_row.source_title or "") or SOURCE_LABELS.get(
-                daily_row.source_type, event_row.source_id or "AI \u4f7f\u7528"),
+            "taskId": str(task_id or ""),
+            "sourceId": str(source_id or ""),
+            "title": title or SOURCE_LABELS.get(daily_row.source_type, "AI 使用"),
             "sourceType": daily_row.source_type,
             "sourceLabel": SOURCE_LABELS.get(daily_row.source_type, daily_row.source_type),
             "agent": daily_row.agent_key or "unknown",
@@ -211,7 +211,7 @@ async def overview(
             "costMicrousd": int(daily_row.cost_microusd or 0) if daily_row.currency == "USD" else 0,
             "costKnown": daily_row.cost_known, "currency": daily_row.currency,
             "durationMs": int(daily_row.duration_ms or 0),
-            "quality": event_row.quality or "unknown",
+            "quality": event_quality or "unknown",
             "occurredAt": iso_utc(daily_row.occurred_at) if daily_row.occurred_at else "",
         })
     cost_rows = (await session.execute(select(

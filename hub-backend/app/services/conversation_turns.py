@@ -10,6 +10,11 @@ from .task_access import publish_owner
 
 ACTIVE = {"queued", "running", "waiting"}
 SUBMISSION_MODES = {"manual", "auto"}
+CAPTURE_REASONS = {
+    "capture_pending": "执行已结束，正在收集交付文件；如收集中断，请检查工作区和交付清单后重新交付。",
+    "capture_failed": "交付文件收集失败，尚未提交验收；请检查工作区文件和交付清单，修复后重新交付。",
+    "sync_pending": "交付文件等待同步，请在执行电脑查看详情。",
+}
 
 MAX_DELIVERY_FILES = 60
 
@@ -100,12 +105,12 @@ def ensure_available(task, claimed=None, executor=None):
     current = (task.work_routing or {}).get("conversationTurn") or {}
     # Only the head turn may enter its configured executor. Task ownership and
     # workflow/Runner authorization are still checked by the original APIs.
-    if (isinstance(claimed, dict) and current.get("state") == "running"
-            and current.get("executor") in {"workflow", "dispatch"}
-            and (executor is None or current.get("executor") == executor)
-            and claimed.get("turnId") == current.get("turnId")
-            and claimed.get("conversationId") == current.get("conversationId")):
+    from .dispatch_instructions import confirmed_turn
+    expected_executor = executor or current.get("executor")
+    if expected_executor in {"workflow", "dispatch"} and confirmed_turn(task, claimed, expected_executor):
         return
+    if claimed is not None and current:
+        raise ValueError("需求执行轮次已变化，请从原会话刷新后重试")
     if current.get("state") in ACTIVE:
         raise ValueError("需求已在会话中执行或排队，请先在原会话中处理")
 
@@ -147,8 +152,8 @@ def _delivery_hint(reason: str, files: list[str]) -> str:
 
 
 async def deliver_artifacts(session, task, *, conversation_id: str, turn_id: str,
-                            provider: str = "", files: list,
-                            categories: dict | None = None,
+                            provider: str = "", files: list, submission_id: str = "",
+                            categories: dict | None = None, output_index: list | None = None,
                             outcome: str = "completed") -> dict:
     """Ingest conversation-turn outputs through shared classification, validation, versioning, and
     review. Only completed turns create candidates; incomplete turns retain evidence without
@@ -160,7 +165,7 @@ async def deliver_artifacts(session, task, *, conversation_id: str, turn_id: str
 
     from sqlalchemy import select
     from ..models import Attachment, TaskEvent
-    from . import delivery_manifest, storage
+    from . import delivery_manifest, storage, turn_correlation
     from .ai_exec import EV_ARTIFACTS
 
     if not files:
@@ -172,6 +177,9 @@ async def deliver_artifacts(session, task, *, conversation_id: str, turn_id: str
     if (current.get("turnId") != turn_id or
             current.get("conversationId") != conversation_id):
         raise HTTPException(409, "需求执行标识已变化，请刷新会话后重试")
+    anchor = turn_correlation.submission_fields(submission_id) if submission_id != turn_id else {}
+    if submission_id and submission_id != turn_id and not anchor:
+        raise HTTPException(422, "交付的会话消息编号无效")
     if current.get("state") not in {"running", "waiting"}:
         raise HTTPException(409, "这项需求的当前轮次已经结束，产出不重复收取")
     if len(files) > MAX_DELIVERY_FILES:
@@ -202,6 +210,14 @@ async def deliver_artifacts(session, task, *, conversation_id: str, turn_id: str
         if outcome == "completed" and incomplete:
             continue
         received.update(str(x) for x in (detail.get("files") or []) if x)
+    if output_index is not None and received:
+        # Only idempotent/recovered uploads need a lookup. A normal upload
+        # reuses the ORM rows already inserted by this transaction.
+        previous = (await session.scalars(select(Attachment).where(
+            Attachment.task_id == task.id, Attachment.role == "output", Attachment.source_ref == ref,
+            Attachment.evidence_meta["identifier"].as_string() == turn_id
+        ))).all()
+        output_index.extend(previous)
     for event in receipts:
         if str((event.detail or {}).get("ref") or "") != ref:
             continue
@@ -257,16 +273,19 @@ async def deliver_artifacts(session, task, *, conversation_id: str, turn_id: str
             ignored.add(fn)
             valid.add(fn)
         key = f"ai/{task.id}/{_uuid.uuid4().hex[:8]}-{fn}"
-        session.add(Attachment(
+        attachment = Attachment(
             task_id=task.id, filename=fn, content_type=ctype, size=len(data),
             storage_key=key, backend=storage.put(key, data, ctype), uploaded_by=who,
             role=role, source_ref=ref,
             evidence_meta={"provider": provider or "conversation",
                            "sha256": hashlib.sha256(data).hexdigest(),
                            "identifier": turn_id, "round": round_no,
-                           "conversationId": conversation_id,
+                           "conversationId": conversation_id, **anchor,
                            "category": category, "verification": verification},
-            created_at=datetime.now(timezone.utc)))
+            created_at=datetime.now(timezone.utc))
+        session.add(attachment)
+        if output_index is not None and role == "output":
+            output_index.append(attachment)
         got.append(fn)
         received.add(fn)
     if not got:
@@ -592,10 +611,10 @@ async def apply(session, task, body, actor=""):
         if issue is not None:
             if (action not in {"wait", "fail"} or executor != "native"
                     or not isinstance(issue, dict)
-                    or issue.get("code") not in {"capture_pending", "capture_failed", "sync_pending"}
+                    or issue.get("code") not in CAPTURE_REASONS
                     or not isinstance(issue.get("reason"), str) or not issue["reason"].strip()):
                 raise HTTPException(422, "交付状态说明无效")
-            issue = {"code": issue["code"], "reason": issue["reason"][:500]}
+            issue = {"code": issue["code"], "reason": CAPTURE_REASONS[issue["code"]]}
         same_state = current.get("state") == state
         if same_state and (issue is None or issue == current.get("deliveryIssue")):
             return current

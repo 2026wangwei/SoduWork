@@ -24,13 +24,22 @@ function eligible(relative, includePackageResources = false) {
 
 const deliverable = name => contract._kindOf(name) || (drafts.ARCHIVE.test(name) ? 'archive' : '');
 
+// Match the trusted allocation in either the configured or native spelling.
+function isScratchDirectory(workRoot, cwd, root, name) {
+  if (!root || !/^chat-(?:[a-z0-9]+-[a-z0-9]{4,6}|[a-f0-9-]{36})$/.test(name) ||
+      !path.isAbsolute(cwd) || cwd.split(/[\\/]/).includes('..')) return false;
+  const base = realpath(workRoot);
+  if (path.relative(path.join(base, 'temp', name), root)) return false;
+  const configured = path.join(workRoot, 'temp', name);
+  if (path.relative(configured, cwd) && !matchesJournalRoot(root, cwd)) return false;
+  assertNoLinks(workRoot, configured);
+  return true;
+}
+
 function allocation(row, workRoot, workspace) {
   if (!workRoot || workspace?.id !== row.id || !workspace.cwd || row.cwd !== workspace.cwd) return null;
   const name = path.basename(row.cwd);
-  if (workspace.taskId !== name || !/^chat-(?:[a-z0-9]+-[a-z0-9]{4,6}|[a-f0-9-]{36})$/.test(name)) return null;
-  const root = realpath(workRoot), expected = path.join(root, 'temp', name);
-  if (path.relative(realpath(row.cwd), expected) || path.relative(path.resolve(workRoot, 'temp', name), path.resolve(row.cwd))) return null;
-  assertNoLinks(root, expected);
+  if (workspace.taskId !== name || !isScratchDirectory(workRoot, row.cwd, realpath(row.cwd), name)) return null;
   const start = epoch(workspace.started), end = epoch(workspace.ended);
   return start && end >= start && end <= Date.now() ? { start, end } : null;
 }
@@ -55,7 +64,7 @@ function classify(root, files, window, snapshot, executionCwd) {
   // Only classify verified file identities. Even a valid manifest cannot add
   // paths absent from this inventory, or grant a renderer directory access.
   let primary;
-  const processFiles = new Set();
+  const processFiles = new Set(), shotSources = new Map(), captured = new Set();
   let references, wantsCaptures;
   if (snapshot) {
     const selection = require('./delivery-selection');
@@ -63,9 +72,12 @@ function classify(root, files, window, snapshot, executionCwd) {
     references = contract.replyReferences(root, answer);
     wantsCaptures = selection.requestsCaptures(request);
     if (!wantsCaptures) {
-      const captures = require('./screenshot-evidence').capturePaths(executionCwd || root, snapshot, references.previews);
+      const captures = require('./screenshot-evidence').capturePaths(executionCwd || root, snapshot, references.previews, shotSources);
       for (const file of files) {
-        if (captures.has(process.platform === 'win32' ? file.path.toLowerCase() : file.path)) processFiles.add(file.relative);
+        if (captures.has(process.platform === 'win32' ? file.path.toLowerCase() : file.path)) {
+          captured.add(file.relative);
+          processFiles.add(file.relative);
+        }
       }
     }
   }
@@ -112,6 +124,8 @@ function classify(root, files, window, snapshot, executionCwd) {
     return { ...file, ...declared, kind, artifactId: contract._artifactId(kind, file.relative),
       title: declared?.title || file.name, primary: Boolean(declared) && !evidence,
       preview: ['website', 'image', 'video', 'pdf'].includes(kind),
+      ...(captured.has(file.relative) ? { evidenceSource: 'capture',
+        evidenceToolId: shotSources.get(process.platform === 'win32' ? file.path.toLowerCase() : file.path) } : {}),
       processEvidence: evidence };
   });
 }
@@ -260,6 +274,28 @@ function view(cwd, history, guard, authorize = guard) {
     return Boolean(current && versions.same(record.stamp, versions.stamp(current)) &&
       (!stat || versions.same(record.stamp, versions.stamp(stat))));
   }
+  const verified = new Map();
+  async function prepare(target) {
+    guard();
+    const entry = byPath.get(target);
+    if (!entry?.receiptHash) return matches(target);
+    if (!matches(target)) return false;
+    if (!verified.has(entry)) verified.set(entry, (async () => {
+      let fd;
+      try {
+        fd = await fs.promises.open(target, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+        if (!matches(target, await fd.stat({ bigint: true }))) return false;
+        const hash = require('node:crypto').createHash('sha256');
+        for await (const chunk of fd.createReadStream({ autoClose: false })) hash.update(chunk);
+        return hash.digest('hex') === entry.receiptHash && matches(target, await fd.stat({ bigint: true }));
+      } catch { return false; }
+      finally { await fd?.close().catch(() => {}); }
+    })());
+    const ok = await verified.get(entry);
+    guard();
+    if (ok) verified.set(entry, true); else verified.delete(entry);
+    return ok && matches(target);
+  }
   function snapshot() {
     guard();
     const items = versions.restore(cwd, history).filter(item => matches(item.path))
@@ -283,8 +319,12 @@ function view(cwd, history, guard, authorize = guard) {
   async function snapshotAsync() {
     await authorize();
     const initial = snapshot();
-    const files = initial.items.filter(item => (drafts.SKILL_ARCHIVE.test(item.relative) || packages.candidate(item.relative)) && !cards.has(item.relative))
-      .map(item => ({ relative: item.relative, stamp: item.historicalVersion }));
+    const candidates = initial.items.filter(item => (drafts.SKILL_ARCHIVE.test(item.relative) || packages.candidate(item.relative)) && !cards.has(item.relative));
+    const files = [];
+    for (const item of candidates) {
+      if (byPath.get(item.path)?.receiptHash && !await prepare(item.path)) continue;
+      files.push({ relative: item.relative, stamp: item.historicalVersion });
+    }
     if (!files.length) return initial;
     const skillRuntimeEntry = require('./skill-frontmatter').runtimeEntry(undefined, true);
     const checked = new Map();
@@ -308,22 +348,26 @@ function view(cwd, history, guard, authorize = guard) {
   function readSkill(item) {
     guard();
     const record = byPath.get(item.path);
-    if (!record || record.metadata.artifactId !== item.artifactId || !matches(item.path)) throw Error('技能包已改变');
+    if (!record || record.metadata.artifactId !== item.artifactId || record.receiptHash && verified.get(record) !== true || !matches(item.path)) throw Error('技能包已改变');
     return require('./device-history-skills.cjs').read(history.root, record.metadata.relative, record.stamp);
   }
   function packageReceipts(files) {
     const manifests = files.map(file => file.relative).filter(packages.candidate);
     if (!manifests.length) return [];
     const dirs = manifests.filter(name => !drafts.ARCHIVE.test(name)).map(name => path.posix.dirname(name));
-    return [...receipts].filter(([name]) => manifests.includes(name) || packages.BASELINE.test(name) ||
-      dirs.some(dir => {
+    return [...receipts].filter(([name]) => {
+      const record = byPath.get(path.join(history.root, name));
+      if (record?.receiptHash && verified.get(record) !== true) return false;
+      return manifests.includes(name) || packages.BASELINE.test(name) || dirs.some(dir => {
         const relative = path.posix.relative(dir, name);
         return !relative.startsWith('../') && packages.resource(relative);
-      }));
+      });
+    });
   }
   function verifyPlugin(item) {
     guard();
-    if (!matches(item.path)) return false;
+    const entry = byPath.get(item.path);
+    if (!matches(item.path) || entry?.receiptHash && verified.get(entry) !== true) return false;
     return (cards.get(item.relative)?.dependencies || []).every(name => {
       const stat = stable(history.root, name);
       return stat && versions.same(receipts.get(name), versions.stamp(stat));
@@ -336,7 +380,12 @@ function view(cwd, history, guard, authorize = guard) {
     return require('../app-resource-cache.cjs').request({ action: 'read-history-package', root: history.root,
       relative: item.relative, receipts: packageReceipts([item]), skillRuntimeEntry: require('./skill-frontmatter').runtimeEntry(undefined, true) });
   }
-  return { verify(target, stat) { guard(); return matches(target, stat); }, snapshot, snapshotAsync, readSkill, readPlugin, verifyPlugin, authorize };
+  return { prepare, contains(target) { guard(); return matches(target); },
+    verify(target, stat) {
+      guard();
+      const entry = byPath.get(target);
+      return matches(target, stat) && (!entry.receiptHash || verified.get(entry) === true);
+    }, snapshot, snapshotAsync, readSkill, readPlugin, verifyPlugin, authorize };
 }
 
 function archivedView(profile, id, cwd, history, guard, authorize) {
@@ -357,6 +406,8 @@ function archivedView(profile, id, cwd, history, guard, authorize) {
   }
   const owner = item => archived.verify(item.path) ? archived : original;
   return { authorize,
+    contains: file => archived.contains(file) || original.contains(file),
+    prepare: file => archived.contains(file) ? archived.prepare(file) : original.prepare(file),
     verify: (file, stat) => archived.verify(file, stat) || original.verify(file, stat),
     snapshot() {
       const copy = archived.snapshot();
@@ -371,4 +422,15 @@ function archivedView(profile, id, cwd, history, guard, authorize) {
     verifyPlugin: item => owner(item).verifyPlugin(item) };
 }
 
-module.exports = { capture, view, archivedView };
+function raster(root, name, stat) {
+  if (stat.size < 24n || stat.size > 20n * 1024n * 1024n) return false;
+  let fd;
+  try {
+    fd = fs.openSync(path.join(root, name), fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+    if (!versions.same(versions.stamp(stat), versions.stamp(fs.fstatSync(fd, { bigint: true })))) return false;
+    const header = Buffer.alloc(32), length = fs.readSync(fd, header, 0, header.length, 0);
+    return require('./screenshot-evidence').raster(header.subarray(0, length), path.extname(name).toLowerCase());
+  } catch { return false; }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
+}
+module.exports = { capture, view, archivedView, eligible, stable, during, epoch, raster, isScratchDirectory, matchesJournalRoot };

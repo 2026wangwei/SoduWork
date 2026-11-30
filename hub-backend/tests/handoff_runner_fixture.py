@@ -34,6 +34,9 @@ def command(exe, args, ws, cfg, profile):
     return [*actual[:actual.index("--") + 1], *peer] if agent in {"codex-harness", "opencode", "qwen", "dsh"} else [*peer, *args]
 local_process._command_argv = command
 def environment(profile, *_args, **_kwargs):
+    if profile is local_base._PROFILES["opencode"]:
+        from opencode_peer_session import environment as private_environment
+        return private_environment(work / "data")
     return dict(os.environ)
 local_process._env_for = environment
 local_stream._llm_gate_check = lambda *_args: ""
@@ -87,7 +90,13 @@ async def run():
             if message["op"] == "fixture.close":
                 break
             try:
-                reply = await (machine._input(message) if message["op"].startswith("input.") else machine._job(message))
+                if message["op"].startswith("content."):
+                    import hashlib
+                    realm = hashlib.sha256(machine.http_base.encode()).hexdigest()
+                    store = await machine._conversation_content_store(realm)
+                    reply = await asyncio.to_thread(store.handle, message)
+                else:
+                    reply = await (machine._input(message) if message["op"].startswith("input.") else machine._job(message))
             except Exception as exc:
                 reply = {"ok": False, "error": type(exc).__name__ + ": " + str(exc)}
             data = reply.get("data")

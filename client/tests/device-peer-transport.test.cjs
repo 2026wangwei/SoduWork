@@ -33,9 +33,9 @@ function peer(t, name, options = {}) {
   t.after(() => runtime.dispose());
   return { ...runtime, changeIdentity: value => { identity = value; }, identity: () => identity };
 }
-async function pair(source, target) {
+async function pair(source, target, scope) {
   await source.listen({ host: '127.0.0.1', port: 0 });
-  const invitation = source.createPairingOffer();
+  const invitation = source.createPairingOffer(scope);
   await target.connect({ endpoint: invitation.endpoints[0], offer: invitation.offer, expectedDeviceId: invitation.deviceId });
   return invitation;
 }
@@ -75,6 +75,22 @@ test('desktop peers cannot browse or continue another desktop history', async t 
     await assert.rejects(target.request({ peerId: 'peer-source', method, params: {} }), { code: 'PEER_OPERATION_FORBIDDEN' });
   }
   assert.equal(reads, 0);
+});
+
+test('a source-approved desktop reader can page history in only one direction until disconnect', async t => {
+  const approvals = [];
+  const source = peer(t, 'peer-source', {confirmPair: async value => { approvals.push(value); return true; }});
+  const target = peer(t, 'peer-target');
+  const offer = await pair(source, target, {access: 'history-read'});
+  assert.equal(approvals[0].readOnlyPair, true);
+  assert.equal(target.peers()[0].historyReadable, true);
+  assert.deepEqual(await target.request({peerId:'peer-source', method:'history.read', params:{id:'one'}}), {id:'one'});
+  for (const method of ['conversation.send', 'conversation.status', 'migration.ping'])
+    await assert.rejects(target.request({peerId:'peer-source', method, params:{}}), {code:'PEER_OPERATION_FORBIDDEN'});
+  await assert.rejects(source.request({peerId:'peer-target', method:'history.read', params:{}}), {code:'PEER_OPERATION_FORBIDDEN'});
+  await target.disconnect({peerId:'peer-source'});
+  await target.connect({endpoint:offer.endpoints[0], expectedDeviceId:offer.deviceId});
+  await assert.rejects(target.request({peerId:'peer-source', method:'history.read', params:{}}), {code:'PEER_OPERATION_FORBIDDEN'});
 });
 
 test('CA-signed mobile role can read exactly its paired same-account desktop', async t => {

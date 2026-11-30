@@ -1,6 +1,10 @@
 /* System-authored capability and requirement copy, shared by renderer and main process. */
 (function (global) {
   const rows = {
+    'SoduWork 内置住宅示例': ['Residential example from SoduWork', 'SoduWork 内蔵の住宅サンプル', 'SoduWork 기본 주택 예시'],
+    '下载可编辑户型草图': ['Download editable floor plan', '編集できる間取り図をダウンロード', '편집 가능한 평면도 다운로드'],
+    '思考已达到输出上限': ['Reasoning reached the output limit', '思考が出力上限に達しました', '추론이 출력 한도에 도달했습니다'],
+    '续接答复': ['Continuing the response', '回答の続きを生成', '응답 이어가기'],
     '整理需求，补充信息': ['Organize and clarify', '要件を整理・補足', '요구사항 정리 및 보완'],
     '安排人员或 AI 执行': ['Assign to people or AI', '担当者または AI に割当', '담당자 또는 AI에 배정'],
     '跟进进展，处理确认': ['Track progress and decisions', '進捗確認・承認対応', '진행 상황 및 확인 사항 처리'],

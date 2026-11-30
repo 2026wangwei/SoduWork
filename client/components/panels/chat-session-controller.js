@@ -102,14 +102,13 @@ async function _ensure(chatId, previewRef = '', firstIntentId = '', firstAttempt
     }
   }
 
-function retirePendingHistory(ref, api, reason) {
+function retirePendingHistory(ref, api, reason, code = 'HISTORY_PENDING_USER_TAIL_CHANGED') {
     // Release the stale handle, keeping the historical identity and the editable
     // draft for the normal reopen action. The caller has checked its view and owner.
     ctx._off?.(); ctx._off = null; ctx._ref = '';
     void Promise.resolve().then(() => api?.release?.(ref)).catch(() => {});
-    const code = 'HISTORY_PENDING_USER_TAIL_CHANGED';
     ctx._snap = { ...ctx._snap, openBlocked: true, sessionOpenCode: code,
-      historyRecovery: { mode: 'device-history', reasonCode: code, reason },
+      ...(code === 'HISTORY_PENDING_USER_TAIL_CHANGED' ? { historyRecovery: { mode: 'device-history', reasonCode: code, reason } } : {}),
       execution: { ...ctx._snap?.execution, canContinueOnDevice: false } };
   }
 
@@ -149,16 +148,23 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
       const expectedPendingUserDigest = pendingTail && previewSnapshot.historyRecovery.pendingUserDigest;
       if (pendingTail && !expectedPendingUserDigest) return failOpen('无法继续会话', '最后一条消息的发送状态已变化，请重新打开会话后确认。', {
         code: 'HISTORY_PENDING_USER_TAIL_CHANGED' });
-      const openOptions = previewRef
+      const requirementActivation = previewRef && previewSnapshot.execution?.requirementPreview === true;
+      const passiveOpen = chatId && !previewRef && selected.passiveHistory && !ctx._snap?.workOnly &&
+        !selected.taskRef && !selected.attachTask && !selected.requireTaskBinding && !selected.relocateWorkspace;
+      const openOptions = requirementActivation
+        ? { ...selected, chatId, taskSession: true, requireTaskBinding: Boolean(selected.taskRef) }
+        : passiveOpen ? { chatId, historyIntent: 'view' }
+        : previewRef
         ? { chatId, historyIntent: 'continue', adapterId: selected.adapterId, modelName: selected.modelName,
           ...(expectedPendingUserDigest ? { expectedPendingUserDigest } : {}),
           ...(selected.reasoningEffort ? { reasoningEffort: selected.reasoningEffort } : {}),
           ...(selected.thinkingLevel ? { thinkingLevel: selected.thinkingLevel } : {}),
           accessMode: selected.accessMode || 'standard' }
         : chatId
-        ? { ...selected, chatId, ...(!ctx._snap?.workOnly ? { historyIntent: 'view' } : {}),
+        ? { ...selected, chatId, ...(!ctx._snap?.workOnly && !selected.relocateWorkspace && !selected.attachTask && !selected.taskRef ? { historyIntent: 'view' } : {}),
           requireTaskBinding: !resumeAsOrdinary && Boolean(selected.taskRef) }
         : { ...ctx._sessionOptions };
+      delete openOptions.passiveHistory;
       let openTimedOut = false;
       const openPromise = Promise.resolve().then(() => firstIntentId ? api.attachFirstSend(firstIntentId, firstAttemptId) : api.open(openOptions));
       // If the main process eventually finishes after the renderer has shown a
@@ -288,7 +294,14 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
         displayName: got.displayName || openedSnapshot.displayName || '', accessControl: got.accessControl || openedSnapshot.accessControl };
       if (openedSnapshot.execution?.canContinueOnDevice === true) {
         // Use only choices confirmed by this preview; discard options from the previous chat.
-        ctx._sessionOptions = { adapterId: ctx._sessionOptions.adapterId,
+        const taskOptions = openedSnapshot.execution.requirementPreview ? {
+          taskSession: serverTaskIds.size > 0,
+          projectId: got.requirementContext?.projectId || '', repoId: got.requirementContext?.repoId || '',
+          acceptanceSession: Boolean(got.acceptanceSession), acceptanceMode: got.acceptanceSession?.acceptanceMode,
+          approvalId: got.acceptanceSession?.approvalId || '', acceptanceAttachmentIds: got.acceptanceSession?.acceptanceAttachmentIds || [],
+        } : {};
+        ctx._sessionOptions = { ...taskOptions,
+          adapterId: ctx._sessionOptions.adapterId,
           archivedModelName: openedSnapshot.modelSelection?.name || '',
           modelName: openedSnapshot.modelSelection?.name || '',
           modelLabel: openedSnapshot.modelSelection?.model?.label || '' };
@@ -308,16 +321,25 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
       ctx._mode = got.mode || ctx._mode;
       ctx._sessionCaps = got.capabilities || ctx._sessionCaps;
       ctx._sessionInputs = got.inputAttachments || ctx._sessionInputs;
+      const taskPreview = openedSnapshot.execution?.requirementPreview === true;
+      const savedTasks = taskPreview && global.ChatCollaborationStore?.get?.(ctx._sessionId);
+      const savedById = new Map((savedTasks?.tasks || []).map(task => [task.taskId, task]));
+      const removedIds = new Set(savedTasks?.removedQueueTaskIds || []);
       serverTaskRows.forEach((row) => {
         const id = String(row && (row.taskId || row.id) || '').trim();
-        if (id) ctx._bindCollaborationTask(id, row.title || row.taskTitle || (id === expectedTaskId ? ctx._sessionOptions.taskTitle : '当前协作需求'), { persist: false });
+        if (!id) return;
+        const cached = savedById.get(id);
+        const label = row.title || row.taskTitle || cached?.title || (id === expectedTaskId ? ctx._sessionOptions.taskTitle : '当前协作需求');
+        ctx._bindCollaborationTask(id, label, { persist: false, passive: true,
+          ...(taskPreview ? {preview:true, queueRemoved:removedIds.has(id), taskMeta:{...cached, ...row, taskId:id}} : {}) });
       });
       const serverActive = resumeAsOrdinary ? '' : String(got.activeTaskId || expectedTaskId || got.taskId || '').trim();
-      if (serverActive && ctx._collabTasks.has(serverActive)) ctx._selectCollabTask(serverActive, { keepPicker: true });
+      if (serverActive && ctx._collabTasks.has(serverActive)) ctx._selectCollabTask(serverActive, { keepPicker: true, preview:taskPreview });
       const shouldRestoreCollaboration = !resumeAsOrdinary && Boolean(
         ctx._sessionOptions.taskSession || expectedTaskId || serverTaskIds.size || serverActive,
       );
-      if (shouldRestoreCollaboration) ctx._restoreCollaboration(ctx._sessionId, expectedTaskId || serverActive);
+      if (shouldRestoreCollaboration && !openedSnapshot.localReplica)
+        ctx._restoreCollaboration(ctx._sessionId, expectedTaskId || serverActive);
       const activeRef = ctx._ref;
       if (global.ChatChrome) {
         if (got.title) ChatChrome.resume(got.title);
@@ -341,7 +363,7 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
         const eventTaskId = String(p.taskId || p.task_id || (p.scope || {}).taskId || '').trim();
         let eventEntry = eventTaskId ? ctx._collabTasks.get(eventTaskId) : null;
         if (eventTaskId && !eventEntry) {
-          ctx._bindCollaborationTask(eventTaskId, p.taskTitle || '当前协作需求', { persist: false });
+          ctx._bindCollaborationTask(eventTaskId, p.taskTitle || '当前协作需求', { persist: false, pendingSend:false });
           eventEntry = ctx._collabTasks.get(eventTaskId);
         }
         const eventController = eventEntry && eventEntry.controller;
@@ -422,7 +444,7 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
       };
       ctx._off = (api.onEventBatch || api.onEvent)(handleEvent);
       ctx._render();
-      if (typeof api.snapshot === 'function') {
+      if (!openedSnapshot.execution?.requirementPreview && typeof api.snapshot === 'function') {
         const initialSnapshot = ctx._snap;
         (async () => {
           try {
@@ -445,11 +467,12 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
         petSay(got.attachmentWarnings[0]);
       }
       ctx._pullOuts();                      // Restore files created earlier in a resumed conversation.
-      ctx.refreshHistory();                 // Show newly opened or resumed conversations in the sidebar immediately.
+      if (!got.localReplica) ctx.refreshHistory();
       if (previewRef) {
         try { previousListener?.(); } catch (_) { /* The completed switch no longer needs the preview listener. */ }
         if (previewRef !== openedRef) void Promise.resolve(api.release?.(previewRef)).catch(() => {});
       }
+      if ((!chatId || previewRef) && !ctx._snap?.cloudHandoff) ctx._bindHistoryReading?.(ctx._sessionId, ownerScope);
       return true;
     } catch (e) {
       return failOpen('开对话时出错', String((e && e.message) || e), e);
@@ -470,6 +493,13 @@ async function _retryOpenChat() {
     // and saved selection before deciding whether an Agent needs to open.
     if (ctx._snap?.sessionOpenCode === 'WORK_CARDS_BLOCKED') {
       return Boolean(await ctx.enter('', chatId, { ...previous }));
+    }
+    if (ctx._snap?.sessionOpenCode === 'WORKSPACE_RELOCATION_REQUIRED') {
+      // Keep the original task binding and unsent draft while opening the
+      // authenticated native session through its workspace resolver.
+      ctx._sessionOptions = { ...previous, relocateWorkspace: true };
+      try { return Boolean(await _ensure(chatId)); }
+      finally { delete ctx._sessionOptions.relocateWorkspace; }
     }
     const options = { ...previous, resumeAsOrdinary: true };
     delete options.taskSession;
@@ -549,7 +579,11 @@ async function _sendCore(textOverride, sendOptions) {
     }
     const useComposer = textOverride == null || sendOptions?.useComposer === true;
     const homeDraft = sendOptions?.homeDraft;
-    const pendingTask = ctx._collabTasks?.get(ctx._activeCollabTaskId);
+    const acceptanceSession = ctx._sessionOptions?.acceptanceSession === true || ctx._sessionOptions?.acceptanceExecutionSession === true;
+    const reworkSession = ctx._sessionOptions?.reworkSession === true;
+    const taskEntry = acceptanceSession || reworkSession || Boolean(ctx._snap?.cloudHandoff);
+    const requestedTaskId = sendOptions?.taskId || (taskEntry ? ctx._activeCollabTaskId : '') || '';
+    const pendingTask = requestedTaskId && ctx._collabTasks?.get(requestedTaskId);
     const pendingBrief = pendingTask && !pendingTask.queueRemoved && (!pendingTask.nativeTurn || pendingTask.queueState === 'failed') &&
       pendingTask.task?.status === 'todo' ? pendingTask.task.note || pendingTask.task.description || pendingTask.task.title : '';
     const composerInput = String(input?.value || ''), composerRevision = input?.dataset?.editRevision;
@@ -590,17 +624,15 @@ async function _sendCore(textOverride, sendOptions) {
     const sendProjectId = ctx._sessionOptions.projectId || '';
     // Attachment preparation and the submit queue may outlive this view.
     // Keep task ownership with the retained session, not the newly active tab.
-    const activeTaskId = pendingTask?.queueRemoved ? '' : ctx._activeCollabTaskId;
-    const sendTaskId = sendOptions?.taskId || activeTaskId || '';
-    const reworkSession = ctx._sessionOptions?.reworkSession === true;
+    const sendTaskId = pendingTask?.queueRemoved && !sendOptions?.taskId ? '' : requestedTaskId;
     const sendTaskExecution = sendOptions?.taskExecution ||
-      ((ctx._sessionOptions?.acceptanceSession === true || ctx._sessionOptions?.acceptanceExecutionSession === true) && sendTaskId ? { acceptanceOnly: true,
+      (acceptanceSession && sendTaskId ? { acceptanceOnly: true,
         acceptanceMode: ctx._sessionOptions.acceptanceMode, approvalId: ctx._sessionOptions.approvalId,
         ...(typeof ctx._sessionOptions.acceptanceDraft === 'string' ? {acceptanceDraft:ctx._sessionOptions.acceptanceDraft} : {}),
         ...(typeof ctx._sessionOptions.acceptanceInstruction === 'string' ? {acceptanceInstruction:ctx._sessionOptions.acceptanceInstruction} : {}),
         ...(ctx._sessionOptions?.acceptanceExecutionSession === true ? {acceptanceExecutionSession: true} : {}),
         ...(ctx._sessionOptions.acceptanceAttachmentIds ? {acceptanceAttachmentIds: ctx._sessionOptions.acceptanceAttachmentIds.slice()} : {}) } :
-        activeTaskId ? { reuseConversation: true, followUp: !pendingBrief && !reworkSession,
+        sendTaskId ? { reuseConversation: true, followUp: !pendingBrief && !reworkSession,
           ...(reworkSession ? { reworkSession: true } : {}) } : undefined);
     const selectedPlugins = fromComposer && ctx._pluginMention ? ctx._pluginMention.selected() : []; let resolvedPlugins = Array.isArray(sendOptions && sendOptions.plugins) ? sendOptions.plugins.slice() : [];
     try {
@@ -643,7 +675,7 @@ async function _sendCore(textOverride, sendOptions) {
       delete open.attachments;
       const turn = { inputPreparation: sendOptions?.inputPreparation || (!retrySource && open.inputPreparation) || {
         userText: composerText, ...(!composerText.trim() && attachmentNames.length ? { fallback: true } : {}) },
-        plugins: resolvedPlugins, skills: skillSubmission.skills, sentAt, projectId: sendProjectId };
+        plugins: resolvedPlugins, skills: skillSubmission.skills, sentAt, requestedAt: sendOptions?.requestedAt, projectId: sendProjectId };
       const token = ctx._beginSendState?.();
       const submittedInput = useComposer ? composerInput : homeDraft?.text;
       const inputRevision = useComposer ? composerRevision : entryRevision;
@@ -839,8 +871,7 @@ async function _sendCore(textOverride, sendOptions) {
           ...( !composerText.trim() && attachmentRefs.length ? { fallback: true } : {}),
         },
         submissionId,
-        // Ordinary follow-up messages in task sessions also retain task receipts and output collection;
-        // corrections after a completed run can create additional task deliverables.
+        // Only an explicit requirement action can create a task receipt.
         taskId: sendTaskId,
         taskExecution: sendTaskExecution,
         retry: Boolean(sendOptions && sendOptions.retry),
@@ -898,9 +929,9 @@ async function _sendCore(textOverride, sendOptions) {
       if (!r || !r.ok) {
         retainFailure(r && r.reason || '发送未能确认，请重试');
         ctx._submissionDrafts.delete(submissionId);
-        if (r?.notSent === true && r.accepted === false && r.code === 'HISTORY_PENDING_USER_TAIL_CHANGED') {
+        if (r?.notSent === true && r.accepted === false && ['HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED'].includes(r.code)) {
           ctx._localQueue = ctx._localQueue.filter(row => row !== localQueue);
-          retirePendingHistory(submissionRef, api, r.reason);
+          retirePendingHistory(submissionRef, api, r.reason, r.code);
           ctx._fail('这一轮没发出去', r.reason, failedDraft, r);
         } else if (!wasRunning) ctx._fail('这一轮没发出去', r && r.reason, failedDraft, r);
         else if (!global.SoduWorkQuotaNotice?.show(r) && typeof petSay === 'function') petSay((r && r.reason) || '排队消息没有发出去');

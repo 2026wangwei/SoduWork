@@ -61,9 +61,15 @@ if agent in {"codex-harness", "qwen", "opencode", "dsh"}:
         if method == "initialize":
             result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"resume": {}}}}
         elif method == "session/new":
+            if agent == "opencode":
+                from opencode_peer_session import create_session
+                create_session(os.environ, sid, params["cwd"])
             result = {"sessionId": sid}
         elif method in {"session/load", "session/resume"}:
             sid, resumed = params["sessionId"], True
+            if agent == "opencode":
+                from opencode_peer_session import require_session
+                require_session(os.environ, sid, params["cwd"])
             result = {}
         elif method == "session/prompt":
             native_outcome.begin(sid)

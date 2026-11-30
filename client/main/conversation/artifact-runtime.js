@@ -199,7 +199,9 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
   const references = deliveryContract.replyReferences(cwd, answer);
   // Tool paths are relative to the execution workspace. A conversation's
   // private delivery folder can be nested under that workspace.
-  const captures = screenshotEvidence.capturePaths(session.deliveryWorkspace?.projectRoot || session.cwd, state, references.previews);
+  const requirement = Boolean(session.taskId || session.taskIds?.length || state.taskId || state.taskIds?.length);
+  const shotSources = requirement ? new Map() : undefined;
+  const captures = screenshotEvidence.capturePaths(session.deliveryWorkspace?.projectRoot || session.cwd, state, references.previews, shotSources);
   const declared = deliveryContract.readManifest(cwd);
   const pathKey = filename => process.platform === 'win32' ? path.resolve(filename).toLowerCase() : path.resolve(filename);
   const processFiles = new Set((Array.isArray(declared?.processFiles) ? declared.processFiles : [])
@@ -296,6 +298,27 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
   // metadata must not resurrect a second install candidate.
   items.push(...historical.filter(file => !currentIds.has(file.artifactId))
     .map(file => (candidates || continued?.paths.includes(file.path)) && file.pluginDraft ? { ...file, pluginDraft: false } : file));
+  const journal = got?.fileChanges || state.fileChanges;
+  if (requirement && journal?.turnId && !journal.truncated && Array.isArray(journal.files) &&
+      (journal.cwd === cwd || require('./device-history-artifacts.cjs').matchesJournalRoot(journal.cwd, cwd))) {
+    const index = state.messages?.findLastIndex(message => message.role === 'user') ?? -1;
+    const user = state.messages?.[index];
+    if (index >= 0 && (!user.submissionId || user.submissionId === journal.turnId ||
+        require('./message-time').epoch(user.sentAt) && journal.capturedAt >= require('./message-time').epoch(user.sentAt))) {
+      const changes = new Map(journal.files.filter(file => ['created', 'modified', 'renamed'].includes(file.action) &&
+        file.after?.exists && file.after.path === file.path && /^[a-f0-9]{64}$/.test(file.after.hash)).map(file => [file.path, file.after]));
+      for (const item of items) {
+        const after = changes.get(item.relative);
+        if (item.kind !== 'image' || !item.processEvidence || !after || after.size !== item.size ||
+            Math.round(after.mtimeMs) !== Math.round(item.at) || !item.path ||
+            !(captures.has(pathKey(item.path)) || screenshotEvidence.isReserved(item.relative))) continue;
+        item.requirementScreenshot = true;
+        item.turnId = user.submissionId || journal.turnId;
+        item.userMessageIndex = state.history?.messageIndices?.[index] ?? (state.history?.messageStart || 0) + index;
+        item.evidenceToolId = shotSources.get(pathKey(item.path));
+      }
+    }
+  }
   return { got: got || {}, delivery, items };
 }
 
@@ -316,7 +339,12 @@ async function resolveView(session, artifactId) {
       snapshot: reader.snapshot(), previewRoot: reader.rootFor?.(item) || reader.root, historyArtifacts: reader };
   }
   const current = await snapshotAsync(session);
-  if (current?.items.some(row => row.artifactId === artifactId)) return resolveSnapshot(session, artifactId, current);
+  const selected = current?.items.find(row => row.artifactId === artifactId);
+  if (selected) {
+    if (session.historyArtifacts?.prepare && !await session.historyArtifacts.prepare(selected.path))
+      return { ok: false, reason: '成果文件已改变或无法读取' };
+    return resolveSnapshot(session, artifactId, current);
+  }
   const snapshot = await appendArchivedItems(session, current);
   const item = snapshot?.items.find(row => row.artifactId === artifactId);
   const reader = archiveReaders.get(item);
@@ -377,7 +405,8 @@ function publicArtifact(ref, item, link) {
     ...(archiveReaders.has(item) ? { archivedReadOnly: true } : {}),
     ...(archiveReaders.has(item) && item.versionId && item.previewOf ? { previewOf: item.previewOf } : {}),
     ...(item?.versionId && item.turnId && archiveReaders.has(item) ?
-      { versionId: item.versionId, turnId: item.turnId, userMessageIndex: item.userMessageIndex, originalArtifactId: item.originalArtifactId } : {}),
+      { versionId: item.versionId, turnId: item.turnId, userMessageIndex: item.userMessageIndex, originalArtifactId: item.originalArtifactId,
+        ...(/^(?:legacy|pi)-archive:/.test(item.turnId) ? { versionHash: item.versionHash } : {}) } : {}),
     processEvidence: Boolean(item && item.processEvidence),
     changedInTurn: Boolean(item && item.changedInTurn),
     ...(item && item.pluginDraft ? { pluginDraft: true, pluginPackage: Boolean(item.pluginPackage), skillPackage: Boolean(item.skillPackage),
@@ -400,7 +429,19 @@ function decorate(ref, delivery, session) {
   return (delivery && Array.isArray(delivery.items) ? delivery.items : [])
     .map(item => {
       const reader = archiveReaders.get(item) || session?.historyArtifacts;
-      return publicArtifact(ref, item, reader?.deliveryLink?.(item));
+      const artifact = publicArtifact(ref, item, reader?.deliveryLink?.(item));
+      const source = item.historicalSource;
+      const anchor = item.requirementScreenshot ? item : source;
+      if ((item.requirementScreenshot || session?.requirementPreview || session?.taskId || session?.taskIds?.length) &&
+          item.kind === 'image' && item.processEvidence && (item.requirementScreenshot || item.evidenceSource === 'capture' ||
+            item.evidenceSource === 'requirement-browser-capture' || screenshotEvidence.isReserved(item.relative)) && anchor?.turnId &&
+          Number.isSafeInteger(anchor.userMessageIndex) && anchor.userMessageIndex >= 0) {
+        artifact.requirementScreenshot = true;
+        artifact.turnId = anchor.turnId;
+        artifact.userMessageIndex = anchor.userMessageIndex;
+        if (anchor.evidenceToolId || item.evidenceToolId) artifact.evidenceToolId = anchor.evidenceToolId || item.evidenceToolId;
+      }
+      return artifact;
     });
 }
 
@@ -460,14 +501,14 @@ function candidate(record, rawPath) {
     if (!stat.isFile()) throw new Error('not a file');
     const real = fs.realpathSync(target);
     if (!within(root, real, false) || record.historyArtifacts &&
-        (real !== target || !record.historyArtifacts.verify(target))) return null;
+        (real !== target || !(record.historyArtifacts.contains || record.historyArtifacts.verify)(target))) return null;
     return { path: real, stat };
   } catch (_) {
     /* Extensionless routes are application routes, not missing assets. */
     if (!path.posix.extname(clean)) {
       try {
         const real = fs.realpathSync(record.entry), stat = fs.statSync(real);
-        if (stat.isFile() && within(record.root, real, false) && (!record.historyArtifacts || record.historyArtifacts.verify(real))) return { path: real, stat, applicationRoute: true };
+        if (stat.isFile() && within(record.root, real, false) && (!record.historyArtifacts || (record.historyArtifacts.contains || record.historyArtifacts.verify)(real))) return { path: real, stat, applicationRoute: true };
       } catch (_) { /* Entry was removed or replaced while previewing. */ }
     }
     return null;
@@ -498,6 +539,10 @@ async function serve(record, request, response) {
   catch (_) { sendError(response, 400, 'Bad request'); return; }
   const found = candidate(record, url.pathname);
   if (!found) { sendError(response, 404, 'Not found'); return; }
+  if (record.historyArtifacts?.prepare) {
+    try { if (!await record.historyArtifacts.prepare(found.path)) throw Error(); }
+    catch { sendError(response, 404, 'Not found'); return; }
+  }
   let start = 0, end = Math.max(0, found.stat.size - 1), status = 200;
   const range = String(request.headers.range || '');
   // Range applies to GET only; empty representations use a complete response.
@@ -621,7 +666,7 @@ async function preview(session, ref, artifactId) {
 }
 
 async function previewInput(session, ref, rawTarget, cacheAccess) {
-  if (!session?.cwd) return { ok: false, reason: '这条会话已经结束' };
+  if (!session || (!session.cwd && !cacheAccess)) return { ok: false, reason: '这条会话已经结束' };
   const target = path.resolve(String(rawTarget || ''));
   if (!cacheAccess && !outputs.inside(session.cwd, target)) return { ok: false, reason: '只能预览当前会话工作区里的文件' };
   let entry, stat;

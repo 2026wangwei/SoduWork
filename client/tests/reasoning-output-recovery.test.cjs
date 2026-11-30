@@ -71,10 +71,10 @@ test('reasoning recovery respects the total continuation cap and unsettled contr
 
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { resultState } = require('../main/pi-session/task-turn');
-async function nativeFixture(t) {
+async function nativeFixture(t, opts = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-reasoning-recovery-'));
   const f = await require('../e2e/fixtures/resumed-pi.cjs').create(root, { signal: t.signal,
-    modelOptions: { maxOutputTokens: 4096, reasoning: true, thinkingFormat: 'openai', supportsReasoningEffort: true } });
+    modelOptions: { maxOutputTokens: 4096, reasoning: true, thinkingFormat: 'openai', supportsReasoningEffort: true, ...opts } });
   t.after(async () => { await f.close(); fs.rmSync(root, { recursive: true, force: true }); });
   await f.open({ thinkingLevel: 'medium' });
   return f;
@@ -89,7 +89,7 @@ function reasoningLength(response) {
 }
 
 for (const withTool of [false, true]) {
-  test('native Pi resumes reasoning truncation with unchanged budget and retained history' + (withTool ? ' after a tool' : ''), { timeout: 30000 }, async t => {
+  test('native Pi resumes reasoning truncation with a smaller wire request and retained history' + (withTool ? ' after a tool' : ''), { timeout: 30000 }, async t => {
     const f = await nativeFixture(t);
     const id = f.handle.sessionId, thinking = f.handle.snapshot().thinking;
     f.reply((body, count) => {
@@ -104,8 +104,11 @@ for (const withTool of [false, true]) {
     const result = await f.handle.submit('Complete the isolated request.').completion;
     assert.equal(resultState(result), 'completed', JSON.stringify({ failure: result.failureKind, status: f.handle.snapshot().statusText }));
     assert.equal(f.requests.length, withTool ? 3 : 2);
-    assert.ok(f.requests.every(row => (row.max_tokens ?? row.max_completion_tokens) === 4096));
-    assert.ok(f.requests.every(row => row.reasoning_effort === 'medium'));
+    const recovery = f.requests.at(-1);
+    assert.equal(recovery.max_tokens ?? recovery.max_completion_tokens, 2048);
+    assert.equal(recovery.reasoning_effort, 'low');
+    assert.doesNotMatch(JSON.stringify(recovery.messages), /Preserved reasoning checkpoint/);
+    assert.ok(f.requests.slice(0, -1).every(row => (row.max_tokens ?? row.max_completion_tokens) === 4096 && row.reasoning_effort === 'medium'));
     assert.equal(f.handle.sessionId, id);
     assert.match(JSON.stringify(f.handle.snapshot().messages), /Preserved reasoning checkpoint/);
     assert.deepEqual(f.handle.snapshot().thinking, thinking);
@@ -172,4 +175,72 @@ test('cancelling native reasoning recovery prevents another request', { timeout:
   assert.equal(f.requests.length, 2);
   assert.equal(f.handle.snapshot().execution.running, false);
   assert.equal(fs.existsSync(f.executed), false);
+});
+
+test('an off model that still reasons gets one short actionable request and normal tools keep their budget', {timeout: 30000}, async t => {
+  const f = await nativeFixture(t, { reasoning: false, thinkingMode: 'none', thinkingFormat: '', supportsReasoningEffort: false, maxOutputTokens: 16384 });
+  f.reply((body, count) => {
+    assert.equal(body.reasoning_effort, undefined);
+    assert.equal(body.enable_thinking, undefined);
+    assert.equal(body.thinking, undefined);
+    if (count === 1) return { respond: reasoningLength };
+    if (count === 2) {
+      assert.match(JSON.stringify(body.messages.filter(row => row.role === 'system')), /<style>main\{display:grid/);
+      assert.equal(body.max_tokens ?? body.max_completion_tokens, 2048);
+      assert.doesNotMatch(JSON.stringify(body.messages), /Preserved reasoning checkpoint/);
+      assert.match(JSON.stringify(body.messages), /随便/);
+      return {tool: 'web_search', args: {query: 'do-one-step'}};
+    }
+    assert.equal(body.max_tokens ?? body.max_completion_tokens, 16384);
+    assert.doesNotMatch(JSON.stringify(body.messages), /Preserved reasoning checkpoint/);
+    assert.equal(body.messages.at(-1).role, 'tool');
+    return {text: 'Completed with the saved choices.'};
+  });
+  const result = await f.handle.submit('做一个室内设计的平面图，户型和风格都随便。').completion;
+  assert.equal(resultState(result), 'completed');
+  assert.equal(f.requests.length, 3);
+  assert.equal(fs.readFileSync(f.executed, 'utf8'), 'do-one-step\n');
+});
+
+test('switching stop reasons cannot start a second reasoning-only recovery', async () => {
+  for (const [first, second] of [['length', 'stop'], ['stop', 'length']]) {
+    const f = fixture([{stop:first}, {stop:second}]);
+    const result = await continuation.complete(f.session, f.acc, 'Complete the request', {});
+    assert.equal(result.continuations, 1);
+    assert.equal(result.incomplete, true);
+    assert.equal(f.calls.length, 2);
+  }
+});
+
+test('a mandatory thinking model keeps its valid low level and a smaller configured ceiling', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t, { maxOutputTokens: 1024, thinkingFormat: 'zai',
+    thinkingLevelMap: { off: null, minimal: null, low: 'low' } });
+  f.reply((_body, count) => count === 1 ? { respond: reasoningLength } : { text: 'A concise answer.' });
+  assert.equal(resultState(await f.handle.submit('Answer in a sentence.').completion), 'completed');
+  assert.equal(f.requests.length, 2);
+  for (const row of f.requests) {
+    assert.equal(row.thinking.type, 'enabled');
+    assert.equal(row.max_tokens ?? row.max_completion_tokens, 1024);
+  }
+  assert.equal(f.requests[1].reasoning_effort, 'low');
+  assert.equal(f.handle.snapshot().thinking.level, 'medium');
+});
+
+test('Pi scopes the literal starter to the plan and restores its clarification chain across reopen', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t);
+  const sample = '<style>main{display:grid;';
+  for (const [text, reply, expected] of [
+    ['你好', '你好！', false],
+    ['做一个室内设计的平面图', '你希望哪种户型？\nA. 两室\nB. 三室', true],
+    ['A', '请选择装修风格。\nA. 简约\nB. 复古', true],
+    ['随便吧', '好的。', true],
+    ['解释一下什么是网格', '网格可以用于布局。', false],
+  ]) {
+    if (text === '随便吧') { f.handle.close(); await f.open(); }
+    f.reply(() => ({ text: reply }));
+    assert.equal(resultState(await f.handle.submit(text).completion), 'completed');
+    const wire = f.requests.at(-1).messages;
+    assert.equal(wire.filter(m => m.role === 'system').some(m => JSON.stringify(m.content).includes(sample)), expected, text);
+    assert.doesNotMatch(JSON.stringify(wire.at(-1).content), /grid-template-columns/);
+  }
 });

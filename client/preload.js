@@ -67,7 +67,7 @@ const conversationSession = {
       .map(name => [name, (...args) => ipcRenderer.invoke('memory-dimension-' + name, ...args)])) }
   ),
   recentPluginDraft: () => ipcRenderer.invoke('pi-session-recent-plugin-draft'),
-  pluginDraft: (ref, target) => ipcRenderer.invoke('pi-session-plugin-draft', ref, target),
+  pluginDraft: (ref, target, revision) => ipcRenderer.invoke('pi-session-plugin-draft', ref, target, revision),
   open: (opts) => ipcRenderer.invoke('pi-session-open', opts || {}),
   startFirstSend: input => ipcRenderer.invoke('pi-first-send-start', input),
   waitFirstSend: id => ipcRenderer.invoke('pi-first-send-wait', id),
@@ -106,6 +106,7 @@ const conversationSession = {
   selectModel: (ref, name) => ipcRenderer.invoke('pi-session-select-model', ref, name),
   setThinking: (ref, value) => ipcRenderer.invoke('pi-session-set-thinking', ref,
     typeof value === 'string' ? value : Boolean(value)),
+  manageGrants: (ref, adapterId, revision, key) => ipcRenderer.invoke('pi-session-grants', ref, adapterId, revision, key),
   setAccessMode: (ref, mode, expectedRevision, options) => ipcRenderer.invoke('pi-session-set-access-mode', ref, mode, expectedRevision, options || {}),
   snapshot: (ref, options) => ipcRenderer.invoke('pi-session-snapshot', ref, options || {}),
   outputs: (ref) => ipcRenderer.invoke('pi-session-outputs', ref),
@@ -124,6 +125,7 @@ const conversationSession = {
   toolDetail: (ref, id) => ipcRenderer.invoke('pi-session-tool-detail', ref, id),
   writeOutput: (ref, p, text) => ipcRenderer.invoke('pi-session-write-output', ref, p, text),
   readOutputBinary: (ref, p) => ipcRenderer.invoke('pi-session-read-output-binary', ref, p),
+  requirementDeliveryReceipts: (ref, taskId) => ipcRenderer.invoke('requirement-delivery-receipts', ref, taskId),
   inspectDelivery: (ref, ids) => ipcRenderer.invoke('conversation-delivery-inspect', ref, ids),
   prepareDelivery: (ref, ids) => ipcRenderer.invoke('conversation-delivery-prepare', ref, ids),
   openDeliveryArchive: (ref, ids, options) => ipcRenderer.invoke('conversation-delivery-open-archive', ref, ids, options)
@@ -561,7 +563,6 @@ const soduWorkBridge = {
     get: () => timedPageInvoke('access-preferences-get'),
     set: (mode, revision, anchor) => ipcRenderer.invoke('access-preferences-set', { mode, revision,
       ...(process.platform === 'linux' && anchor ? { anchor } : {}) }),
-    remember: mode => ipcRenderer.invoke('access-preferences-remember', { mode }),
     onChange: callback => {
       const listener = (_event, value) => callback(value);
       ipcRenderer.on('access-preferences-changed', listener);
@@ -585,7 +586,7 @@ const soduWorkBridge = {
    */
   conversationSession,
   deviceDirect: {
-    ...Object.fromEntries(['status', 'listen', 'stop', 'offer', 'connect', 'peers', 'disconnect']
+    ...Object.fromEntries(['status', 'listen', 'stop', 'offer', 'connect', 'peers', 'disconnect', 'history']
       .map(action => [action, input => ipcRenderer.invoke('device-direct-' + action, input || {})])),
     migration: Object.fromEntries(['preview', 'start', 'status', 'resume', 'cancel']
       .map(action => [action, input => ipcRenderer.invoke('device-migration-' + action, input || {})])),

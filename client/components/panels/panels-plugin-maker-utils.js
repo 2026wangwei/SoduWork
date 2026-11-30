@@ -148,7 +148,8 @@
     try {
       const api = global.soduWorkAPI && (global.soduWorkAPI.conversationSession || global.soduWorkAPI.piSession);
       if (!api || typeof api.pluginDraft !== 'function') throw Error('请更新并重启 SoduWork 后安装会话插件');
-      const result = await api.pluginDraft(ref, target);
+      const revision = card?.dataset?.pluginDraftRevision;
+      const result = revision ? await api.pluginDraft(ref, target, revision) : await api.pluginDraft(ref, target);
       if (!isCurrent()) return;
       if (!result || !result.ok) throw Error(result && result.reason || '草稿读取失败');
       if (result.kind === 'skill') {

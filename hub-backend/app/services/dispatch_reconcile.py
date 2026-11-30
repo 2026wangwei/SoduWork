@@ -257,7 +257,7 @@ async def apply_probe(session: AsyncSession, candidate: Candidate, result: dict,
             "assigneeCli": cli,
             "agentCli": cli,
             "model": detail.get("model") or "",
-        })
+        }, desktop_conversation=True if detail.get("conversationTurn") else None)
         if task.status == "todo":
             await task_status.mark(session, task, "doing", why="Runner 存在性探针接回")
         ai_remote.remember(candidate.expected_ref, candidate.runner_id)

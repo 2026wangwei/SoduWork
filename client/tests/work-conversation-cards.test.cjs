@@ -990,6 +990,7 @@ test('较大附件及长正文保留完整字节，不受正则回溯或隐式�
 
 test('真实 IPC 只接受桌面主帧，创建后广播真实会话 presence', async t => {
   const f = await fixture(t), routes = new Map(), sent = [];
+  t.mock.method(require('../main/conversation/requirement-context'), 'cachedIdentity', f.current);
   f.module.install({ ...f.dependencies, ipcMain: { handle: (name, handler) => routes.set(name, handler) },
     BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: (...args) => sent.push(args) } }] } });
   const frame = {}, sender = { mainFrame: frame, isDestroyed: () => false,
@@ -1004,7 +1005,9 @@ test('真实 IPC 只接受桌面主帧，创建后广播真实会话 presence', 
   assert.equal(sent[0][1].presence.id, made.sessionId);
   assert.equal(sent[0][1].kind, 'work-conversation-created');
   assert.equal((await routes.get('pi-session-save-work-card')(event, made.sessionId, card())).ok, true);
-  assert.equal((await routes.get('pi-session-work-cards')(event, made.sessionId)).cards.length, 1);
+  const read = await routes.get('pi-session-work-cards')(event, made.sessionId);
+  assert.equal(read.ok, true, read.reason);
+  assert.equal(read.cards.length, 1);
   const writeSelection = routes.get('pi-session-save-work-draft-selection');
   assert.equal((await writeSelection({ sender, senderFrame: {} }, made.sessionId,
     { selection: draftSelection(), revision: 0 })).ok, false);

@@ -44,7 +44,7 @@ test('a restored multi-agent chat pages its frozen prefix and bounded Pi archive
       return native.uiSnapshot(options);
     } });
   mirror.update(require('../main/agent-runtime/process-projection').createPublisher(native).capture());
-  const prefix = { messages: [{ role: 'user', text: 'Earlier user' }, { role: 'assistant', text: 'Earlier reply' },
+  const prefix = { messages: [{ role: 'user', text: 'Earlier user', submissionId: 'earlier' }, { role: 'assistant', text: 'Earlier reply' },
     { role: 'user', text: 'Earlier follow-up' }], tools: [{ id: 'prefix-tool', name: 'read', state: 'done', after: 1 }],
     turnMetrics: [{ fromMessage: 0, toMessage: 1, elapsedMs: 9000 }] };
   const restore = raw => require('../main/agent-runtime/switchable-conversation').create({ raw, options: {},
@@ -73,6 +73,7 @@ test('a restored multi-agent chat pages its frozen prefix and bounded Pi archive
   assert.equal(crossing.messages[0].text, 'Earlier reply');
   assert.equal(crossing.historyRecovery.prefixMessageCount, prefix.messages.length);
   assert.equal(crossing.history.leadingUserMessageIndex, 0);
+  assert.equal(crossing.history.leadingUserSubmissionId, 'earlier');
   const links = require('../components/panels/chat-output-links');
   const files = [0, 2].map(i => ({ versionId: 'version-' + i, turnId: 'pi-history:' + i, userMessageIndex: i }));
   assert.deepEqual(links.deliveryTurns(crossing, files).slice(0, 3), ['pi-history:0', 'pi-history:2', '']);

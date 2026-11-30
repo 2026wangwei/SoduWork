@@ -110,7 +110,7 @@ class ClientPushCompatibilityTests(unittest.TestCase):
                 await connection.run_sync(lambda sync: Base.metadata.create_all(sync, tables=[
                     models.User.__table__, models.Client.__table__, models.AppSetting.__table__,
                     models.ModelProvider.__table__, models.ModelDef.__table__,
-                    models.ClientRelease.__table__, models.AiSchedule.__table__, models.AiScheduleRun.__table__]))
+                    models.ClientRelease.__table__, models.AiSchedule.__table__, models.AiSchedulePlanVersion.__table__, models.AiScheduleRun.__table__]))
             automation_inbox_events.start()
             try:
                 async with self.sessions() as session:

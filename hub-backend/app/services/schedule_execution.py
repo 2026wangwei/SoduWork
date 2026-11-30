@@ -47,6 +47,29 @@ def required_skill_names(raw) -> list[str]:
 
 async def validate_device_runner(session, s, client=None):
     """Authorize explicit selections against the enrollment even while the Runner is offline."""
+    pinned = str(getattr(s, "target_desktop_id", "") or "")
+    if pinned:
+        from sqlalchemy import select
+        from ..automation_models import RunnerNode
+        from ..api.desktop_capabilities import is_desktop
+        parts = str(s.assignee_id or "").split(":", 2)
+        if len(parts) != 3 or parts[0] != "runner" or not parts[2]:
+            raise ValueError("请选择目标电脑上的执行底座")
+        source = client or await session.get(models.Client, s.owner_client_id)
+        row = (await session.execute(select(models.Client, RunnerNode).join(RunnerNode,
+            RunnerNode.client_id == models.Client.id).where(models.Client.id == pinned,
+            RunnerNode.id == parts[1]).execution_options(populate_existing=True))).first()
+        if (source is None or not source.user_ref or source.auth_state != "active" or not row or
+                row.Client.auth_state != "active" or row.Client.user_ref != source.user_ref or
+                not is_desktop(row.Client) or row.RunnerNode.auth_state == "revoked" or
+                row.RunnerNode.management_state in {"retired", "pending_setup", "disabled"} or
+                row.RunnerNode.owner_user_id and row.RunnerNode.owner_user_id != source.user_ref):
+            raise ValueError("目标电脑不再属于当前账号或授权已变更，请重新选择")
+        from . import runner_hub
+        live = runner_hub.get(parts[1])
+        if live and str(live.client_id or "") != pinned:
+            raise ValueError("所选执行机绑定的电脑已变化，请重新选择")
+        return
     if not getattr(s, "device_bound_runner", False):
         return
     aid = str(s.assignee_id or "")
@@ -64,6 +87,38 @@ async def validate_device_runner(session, s, client=None):
     if ((live is not None and not scope_for(client, live)) or
             rid not in await conversation_handoffs.device_execution_runner_ids(session, client)):
         raise ValueError("所选执行机不属于当前设备，请在原设备操作或重新选择")
+
+
+async def resolve_desktop_runner(session, client, client_id, runner_id):
+    from fastapi import HTTPException
+    from ..api import desktop_capabilities
+    from ..automation_models import RunnerNode
+    from .runner_access_policy import denial
+    target, runner = await desktop_capabilities.resolve(session, client, client_id)
+    if runner.id != runner_id:
+        raise HTTPException(409, "所选电脑的执行机已变更，请重新选择")
+    node = await session.get(RunnerNode, runner.id, populate_existing=True)
+    reason = denial(node, runner, "job.dispatch")
+    if reason:
+        raise HTTPException(409, reason)
+    return target
+
+
+async def desktop_target(session, client, runner, agent, required):
+    from fastapi import HTTPException
+    from . import runner_hub
+    from .schedule_device_liveness import device_available
+    target = await resolve_desktop_runner(session, client, runner.client_id, runner.id)
+    if not device_available(target):
+        raise HTTPException(409, "所选电脑离线，请重新连接原电脑")
+    if not runner.ready or not runner.inventory_ready or runner.dispatch_mode != "accepting":
+        raise HTTPException(409, "所选电脑尚未准备好执行自动化")
+    if not any(row.get("key") == agent and row.get("auth") != "unauthed" for row in runner.agents):
+        raise HTTPException(409, "所选电脑缺少指定底座或尚未完成底座登录")
+    verdict = runner_hub.capability_verdict(runner, required)
+    if not verdict.get("ok"):
+        raise HTTPException(409, _capability_remediation(runner, verdict)[1])
+    return target
 
 
 def device_model_target_error(s) -> str:
@@ -375,7 +430,10 @@ async def _preflight_execution(session: AsyncSession, s,
         return {"state": "blocked", "mode": mode,
                 "message": "云端自动化当前只支持普通会话；个人插件请选择原执行设备"}
     try:
-        if remote:
+        if remote and target.client_id:
+            await desktop_target(session, client, target, parts[2], required)
+            picked = {"runnerId": target.id, "host": target.host, "cli": parts[2]}
+        elif remote:
             # Use the same target authorization as the cloud run, without dispatching.
             picked = await conversation_handoffs.destination(session, client, {
                 "assigneeId": aid, "agentId": parts[2], "model": model_name,
@@ -430,7 +488,8 @@ async def _preflight_execution(session: AsyncSession, s,
                       if policy == "pinned" else "跟随本机当前版本")
     return {
         "state": "ready", "mode": mode,
-        **({"executionMode": "soduwork.cloud-automation/v1"} if remote else {}),
+        **({"executionMode": ("soduwork.automation-conversation/v1" if target.client_id
+                              else "soduwork.cloud-automation/v1")} if remote else {}),
         "message": (("执行条件已就绪；个人插件" + plugin_message)
                     if personal_key else "执行条件已就绪"),
         "requiredCapabilities": required,

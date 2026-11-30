@@ -380,6 +380,55 @@ test('legacy receipts restore only the current verified skill revision as an ins
   assert.ok(!(await view.snapshotAsync()).items.some(item => item.relative === 'v2/demo.skill'));
 });
 
+test('an opened skill card authorizes its displayed package after another message, and rejects a replaced package', async t => {
+  let history;
+  const f = fixture(t, () => history?.close()), app = { getPath: () => f.workRoot };
+  const actor = require('./helpers/platform-session-fixture.cjs').identity();
+  const pathName = path.join(f.workRoot, 'pi-agent', 'sessions', 'skill.jsonl');
+  fs.mkdirSync(path.dirname(pathName), { recursive: true });
+  fs.writeFileSync(pathName, [
+    { type: 'session', id: 'skill', cwd: f.cwd },
+    { type: 'message', message: { role: 'user', content: 'Create a skill' } },
+    { type: 'message', message: { role: 'assistant', content: 'Created demo.skill' } },
+  ].map(row => JSON.stringify(row)).join('\n'));
+  const row = { id: 'skill', adapterId: 'pi', cwd: f.cwd, path: pathName, count: 2,
+    creator: { account: 'one', hub: actor.hub } };
+  const store = require('../main/conversation/replica-store.cjs').create(path.join(f.workRoot, 'history.sqlite'));
+  history = require('../main/conversation/shared-history.cjs').create({ app, store, identityOf: () => actor,
+    workRoot: () => f.workRoot, session: { findBySessionId: () => null,
+      historyEntry: async () => ({ ok: true, entry: row }), archivedConversation: async () => null } });
+  const bytes = require('../main/conversation/zip-archive').createEntriesSync([{ name: 'SKILL.md',
+    bytes: Buffer.from('---\nname: history-example\ndescription: Local test skill\n---\n# Example\n') }]);
+  f.write('demo.skill', bytes);
+  await history.register([row]);
+  await history.backfill(row.id, { journal: { cwd: f.cwd, turnId: 'one', files: [{ path: 'demo.skill', action: 'created',
+    after: { path: 'demo.skill', exists: true, size: bytes.length, hash: crypto.createHash('sha256').update(bytes).digest('hex') } }] } });
+  const view = await history.open(row.id, { historyPreview: true });
+  const card = (await runtime.snapshotAsync(view)).items.find(item => item.pluginDraft);
+  assert.ok(card, 'A verified skill has an install action');
+  const { digest, savedAt, ...original } = await store.deviceHistory(row.id);
+  const index = await store.get(row.id);
+  const updated = { ...original, snapshot: { ...original.snapshot, messages: [...original.snapshot.messages,
+    { role: 'user', text: 'A separate question' }] } };
+  assert.equal((await store.saveDeviceHistory(row.id, updated, { expectedRevision: index.replicaRevision, expectedHistoryDigest: digest })).ok, true);
+  const drafts = require('../main/pi-session/plugin-draft');
+  assert.equal((await drafts.readSessionAsync(view, card.artifactId, app, () => actor, 'old-rendered-card')).ok, false);
+  const installed = await drafts.readSessionAsync(view, card.artifactId, app, () => actor, card.pluginRevision);
+  assert.equal(installed.ok, true, installed.reason);
+  assert.equal(installed.kind, 'skill');
+  const replacement = require('../main/conversation/zip-archive').createEntriesSync([{ name: 'SKILL.md',
+    bytes: Buffer.from('---\nname: history-example\ndescription: Changed example\n---\n# Replacement\n') }]);
+  f.write('demo.skill', replacement);
+  await history.backfill(row.id, { journal: { cwd: f.cwd, turnId: 'two', files: [{ path: 'demo.skill', action: 'modified',
+    after: { path: 'demo.skill', exists: true, size: replacement.length,
+      hash: crypto.createHash('sha256').update(replacement).digest('hex') } }] } });
+  assert.equal((await drafts.readSessionAsync(view, card.artifactId, app, () => actor)).ok, false);
+  await store.saveDeviceHistory(row.id, { ...updated, localArtifactHistory: { ...updated.localArtifactHistory, items: [] } },
+    { expectedRevision: index.replicaRevision });
+  const removed = await drafts.readSessionAsync(view, card.artifactId, app, () => actor);
+  assert.equal(removed.ok, false);
+  await view.close();
+});
 test('SQLite history opened by a second local account keeps verified outputs after native cleanup', async t => {
   let history;
   const f = fixture(t, () => history?.close()), app = { getPath: () => f.workRoot }, { identity } = require('./helpers/platform-session-fixture.cjs');
@@ -461,6 +510,11 @@ test('SQLite history opened by a second local account keeps verified outputs aft
   const next = await history.open(row.id, { historyPreview: true });
   assert.equal((await runtime.snapshotAsync(next)).items.length, 1);
   const saved = await store.deviceHistory(row.id), latest = await store.get(row.id);
+  const { digest: unchangedDigest, savedAt: checkpoint, ...unchangedArtifacts } = saved;
+  assert.equal((await store.saveDeviceHistory(row.id, { ...unchangedArtifacts,
+    snapshot: { ...saved.snapshot, messages: [...saved.snapshot.messages, { role: 'user', text: 'Unrelated follow-up' }] } },
+    { expectedRevision: latest.replicaRevision, expectedHistoryDigest: unchangedDigest })).ok, true);
+  assert.equal((await runtime.action(next, next.ref, id, 'read', {})).text, 'result');
   await store.saveDeviceHistory(row.id, { snapshot: saved.snapshot, coverage: saved.coverage, historyProtection: 'account' },
     { expectedRevision: latest.replicaRevision });
   await assert.rejects(runtime.snapshotAsync(next), /版本|归属/);
@@ -947,4 +1001,96 @@ test('new progress retains an unavailable prior generation until its original by
   assert.ok(!fs.existsSync(old));
   assert.ok(!fs.existsSync(f.root(next)));
   assert.ok(fs.existsSync(f.root(fixed)));
+});
+
+test('owner requirement screenshots use the same browser receipt live and cold, including older sets of more than 60', async t => {
+  const f = fixture(t), start = Date.now() - 10;
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==','base64');
+  const names = Array.from({length: 61}, (_, index) => 'verify/view' + index + '.png');
+  for (const name of names) f.write(name, bytes);
+  f.write('unverified.png', bytes);
+  const output = 'Command: node /skills/browser.mjs shot page verify/view0.png\nDirectory: (root)\nOutput: ' +
+    names.map(name => '已截图：' + name).join('\n') + '\nError: (none)\nExit Code: 0';
+  const ref = 'runner-ref', turnId = 'submission', toolId = ref + ':tool';
+  const snapshot = { messages: [{ id: 'user', role: 'user', sentAt: start, submissionId: turnId, text: 'Make a website' }],
+    tools: [{ id: toolId, after: 0, state: 'done', name: 'Shell', result: output }], taskId: 'task' };
+  const app = { getPath: () => f.workRoot };
+  const meta = path.join(f.workRoot, 'runner/data/local-runs', ref, 'meta.json');
+  fs.mkdirSync(path.dirname(meta), {recursive:true});
+  fs.writeFileSync(meta, JSON.stringify({ref, state:'done', ws:fs.realpathSync.native(f.cwd), firstStarted:start / 1000, ended:(Date.now()+10)/1000}));
+  const body = { snapshot, coverage: { sources: [{ id:ref, adapterId:'qwen' }] } };
+  const options = { row: { ...f.row, taskIds:['task'] }, profile: f.workRoot, workRoot: f.workRoot, journals: [] };
+  const projectRequirement = require('../main/conversation/requirement-history-artifacts.cjs').project;
+  const historical = projectRequirement(body, options);
+  assert.deepEqual(historical.items.map(row => row.metadata.relative), names);
+  const mixed = projectRequirement({...body,localArtifactHistory:{...historical,items:historical.items.slice(0,1),archive:{files:[]}}},options);
+  assert.deepEqual(mixed.items.map(row=>row.metadata.relative),names);
+  assert.deepEqual(projectRequirement(body, {...options, workRoot: f.cwd}).items, []);
+  // Only a configured ancestor may supply another spelling for this allocation.
+  const ancestor = path.join(f.workRoot, 'ancestor');
+  fs.symlinkSync(path.dirname(f.workRoot), ancestor, 'junction');
+  const configured = path.join(ancestor, path.basename(f.workRoot));
+  const alternate = { ...options.row, cwd: path.join(configured, 'temp', f.taskId) };
+  assert.deepEqual(projectRequirement(body, { ...options, workRoot: configured, row: alternate }).items.map(row => row.metadata.relative), names);
+  assert.deepEqual(projectRequirement(body, { ...options, row: alternate }).items, []);
+  const linked = path.join(f.workRoot, 'linked-root');
+  fs.symlinkSync(f.workRoot, linked, 'junction');
+  assert.deepEqual(projectRequirement(body, { ...options, workRoot: linked, row: { ...alternate, cwd: path.join(linked, 'temp', f.taskId) } }).items, []);
+  const reader = project.view(f.cwd, historical, () => {});
+  const [file] = runtime.decorate('cold', reader.snapshot(), { requirementPreview:{}, historyArtifacts:reader });
+  assert.equal(file.requirementScreenshot, true); assert.equal(file.turnId, turnId);
+  assert.equal(file.userMessageIndex, 0); assert.equal(file.evidenceToolId, toolId);
+  const target = path.join(f.cwd,names[0]), stat = fs.statSync(target);
+  const changes = { cwd:fs.realpathSync.native(f.cwd), turnId:'runner-turn', capturedAt:Date.now(), files:[{path:names[0],action:'created',
+    after:{path:names[0],exists:true,size:stat.size,mtimeMs:stat.mtimeMs,hash:crypto.createHash('sha256').update(bytes).digest('hex')} }] };
+  const handle = {cwd:f.cwd + path.sep,sessionId:f.row.id,taskIds:['task'], snapshot:() => snapshot,
+    outputSnapshot:() => ({files:[{path:target,name:'view0.png',size:stat.size,at:Math.round(stat.mtimeMs)}],fileChanges:changes})};
+  const live = runtime.decorate('live', await runtime.viewSnapshotAsync(handle), handle);
+  assert.equal(live.find(file => file.relative===names[0]).requirementScreenshot,true);
+  assert.equal(live.find(file => file.relative===names[0]).evidenceToolId,toolId);
+  fs.writeFileSync(target,Buffer.concat([bytes,bytes])); assert.equal(reader.verify(target),false);
+});
+
+test('requirement business output verifies its content lazily before first use', async t => {
+  const f = fixture(t), name = 'index.html', file = f.write(name, 'hello');
+  const row = { ...f.row, taskIds: ['t'] };
+  const body = { snapshot:{ messages:[], tools:[] }, coverage:{ sources:[] } };
+  const projectRequirement = require('../main/conversation/requirement-history-artifacts.cjs').project;
+  for (const [hash, permitted] of [[crypto.createHash('sha256').update('hello').digest('hex'),true],['a'.repeat(64),false]]) {
+    const receipts = {tasks: {t:[{filename:name, category:'primary',size:5,sha256:hash,evidenceMeta:{identifier:'turn'}}]}};
+    const data = projectRequirement(body,{row,receipts});
+    const reader = project.view(f.cwd,data,()=>{});
+    assert.equal(reader.snapshot().items.length,1);
+    assert.equal(reader.verify(file),false);
+    assert.equal(await reader.prepare(file),permitted);
+    assert.equal(reader.verify(file),permitted);
+  }
+});
+
+test('a requirement terminal receipt archives owner-only files and a later transcript refresh retains those bytes', async t => {
+  let store, current = true;
+  const f = fixture(t, () => store?.close());
+  store = require('../main/conversation/replica-store.cjs').create(path.join(f.workRoot,'history.sqlite'));
+  const [row] = store.register([{ ...f.row, adapterId:'qwen', taskId:'task', historyProtection:'account' }]);
+  const name = 'verify/shot.png', bytes = Buffer.from('synthetic recorded bytes');
+  f.write(name,bytes);
+  const history = require('../main/conversation/device-history.cjs').create({ app:{getPath:()=>f.workRoot},session:{},store,
+    workRoot:()=>f.workRoot,resolve:async id=>store.get(id), identityOf:()=>({}), register:async()=>{},
+    guard:()=>()=>{assert.equal(current,true);},authorize:()=>{assert.equal(current,true);},
+    runtime:{rpc: async () => ({ok:true,data:{ok:true,ref:row.id,seq:1,status:'done',items:[{seq:1,kind:'say',text:'complete'}]}})} });
+  const capture = (cwd = f.cwd + path.sep) => history.captureTurn(row.id,{ref:f.taskId, journal:{cwd,turnId:'turn',userMessageIndex:0,
+    files:[{path:name,action:'created',after:{exists:true,path:name,size:bytes.length,
+      hash:crypto.createHash('sha256').update(bytes).digest('hex')}}]},snapshot:{messages:[{role:'user',text:'Build a page'}], tools:[]}});
+  const linked = path.join(f.workRoot, 'linked');
+  fs.symlinkSync(f.cwd, linked, 'junction');
+  await capture(linked);
+  assert.equal(store.deviceHistory(row.id), null);
+  await capture();
+  const original = store.deviceHistory(row.id);
+  assert.equal(original.historyProtection,'account');
+  assert.ok(original.localArtifactHistory.archive.versions.some(item=>item.relative===name && item.turnId==='turn'));
+  await history.refresh(row.id);
+  assert.deepEqual(store.deviceHistory(row.id).localArtifactHistory,original.localArtifactHistory);
+  current=false;
+  await assert.rejects(capture);
 });

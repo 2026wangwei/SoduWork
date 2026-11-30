@@ -52,6 +52,23 @@ test('automation opens and sends an ordinary chat, with complete materials and n
   await worker.tick(); assert.equal(f.calls.length, 2);
 });
 
+test('the execution desktop assembles versioned plan instructions once', async () => {
+  const f = fixture(), request = f.deps.request;
+  const claims = [];
+  f.deps.request = async (identity, route, body) => {
+    if (route.endsWith('/claim')) {
+      claims.push(body);
+      return { ok: true, input: { ...f.input, text: undefined, instructionParts: ['first', '\n', 'second'] } };
+    }
+    return request(identity, route, body);
+  };
+  const worker = createWorker(f.deps);
+  await worker.tick();
+  await worker.tick();
+  assert.deepEqual(claims, [{ instanceId: 'worker', planInputVersion: 1 }]);
+  assert.equal(f.calls[1][2], 'first\nsecond');
+});
+
 test('automation injects the locally stored model only after Hub claim', async () => {
   const f = fixture();
   f.input.scheduleId = 'schedule-1';
@@ -288,6 +305,8 @@ test('a failure before chat creation is retried by the newly granted owner witho
   await createWorker({ ...f.deps, instanceId: 'replacement' }).tick();
   assert.equal(f.acks.at(-1).state, 'failed');
   assert.equal(f.acks.at(-1).instanceId, 'replacement');
+  assert.equal(f.record.error, 'model unavailable');
+  assert.doesNotMatch(JSON.stringify(f.acks), /model unavailable/);
   assert.equal(f.record.workerId, 'replacement'); assert.equal(f.calls.length, 0);
 });
 
@@ -346,7 +365,7 @@ function manualFixture(t, mode = 'full') {
     return { ...f.identity, session: Buffer.from(JSON.stringify({ typ: 'device', uid, cid: 'device', iat: now - 60, exp: now + 3600 })).toString('base64url') + '.' + 'a'.repeat(64) };
   };
   Object.assign(f.identity, identity('owner'));
-  const preference = next => fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 1, mode: next, revision: 1, fullConsentVersion: 1 }));
+  const preference = next => fs.writeFileSync(path.join(root, 'access-preferences.json'), JSON.stringify({ schema: 2, mode: next, revision: 1, fullConsentVersion: 1 }));
   preference(mode);
   let trigger = 'manual', current = f.identity, ackOffline = false;
   f.deps.identityOf = async () => current;

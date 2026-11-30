@@ -57,7 +57,7 @@ class ObjectList:
         self.directory = manifest_directory()
         self.handle = None
 
-    def store(self, write, key, *args):
+    def record(self, entries):
         creating = self.handle is None
         if creating:
             self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -65,8 +65,8 @@ class ObjectList:
             _lock(self.handle)
             # Leave byte zero for the Windows mandatory lock.
             self.handle.write(b"\n")
-        backend = storage.backend_name()
-        self.handle.write((json.dumps([key, backend]) + "\n").encode())
+        for entry in entries:
+            self.handle.write((json.dumps(entry) + "\n").encode())
         self.handle.flush()
         os.fsync(self.handle.fileno())
         if creating and os.name != "nt":
@@ -78,6 +78,9 @@ class ObjectList:
                     os.fsync(fd)
                 finally:
                     os.close(fd)
+
+    def store(self, write, key, *args):
+        self.record([[key, storage.backend_name()]])
         return write(key, *args)
 
     async def _fence(self, session, handle):

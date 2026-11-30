@@ -78,6 +78,7 @@ function fixture(t, options = {}) {
   function restart() {
     live.clear();
     context = vm.createContext({
+      URL,
       app, path, session, identityOf: async () => currentActor, sendIdentityOf: null,
       _accountSync: {
         isAccountConversation: id => options.coldDirectory !== true && !item.deleted && [item.id, row.id].includes(id),

@@ -165,14 +165,27 @@ async def dispatch(tid, body, client, session, *, actor=None):
     if active_dispatch is not None:
         active_dispatch["task"] = await svc.task_to_api_live(session, t)
         return active_dispatch
+    stable_id = conversation_handoffs.dispatch_id(handoff) if handoff else ""
+    if instruction_scope:
+        from uuid import uuid4
+        from .dispatch_identity import execution_ref
+        stable_id = stable_id or uuid4().hex
+        routing = dict(t.work_routing or {})
+        routing["conversationTurn"] = {**routing["conversationTurn"], "executionRef": execution_ref(stable_id)}
+        t.work_routing = routing
     attempt_id = await dispatch_attempts.start(
         session, tid, who, aid, atype, str(body.get("model") or ""),
-        stable_id=conversation_handoffs.dispatch_id(handoff) if handoff else "")
+        stable_id=stable_id)
     picked = None
 
     async def _fail(stage: str, message, status: int = 502,
                     retryable: bool = True):
-        message = await _stale_runner_hint(session, stage, message, picked)
+        if handoff:
+            message = "云端执行未启动，请检查执行机的配置和运行状态"
+        elif instruction_scope and stage == "dispatch":
+            message = "执行机未能启动本轮需求，请在执行机查看详情"
+        else:
+            message = await _stale_runner_hint(session, stage, message, picked)
         detail = await dispatch_attempts.failed(
             session, tid, who, attempt_id, stage, message, aid, picked, retryable)
         fresh = await session.get(Task, tid)
@@ -201,8 +214,10 @@ async def dispatch(tid, body, client, session, *, actor=None):
             value = str((receipt or {}).get(key) or "")
             if value:
                 pending_pick[key] = value
+        if handoff or instruction_scope:
+            message = "正在等待执行机回执"
         detail = dispatch_attempts.uncertain(
-            session, tid, who, attempt_id, message, aid, pending_pick)
+            session, tid, who, attempt_id, message, aid, pending_pick, conversation_turn=instruction_scope)
         if t.status == "todo":
             from ..services import task_status
             await task_status.mark(session, t, "doing", why="等待 Runner 回执确认")
@@ -213,7 +228,8 @@ async def dispatch(tid, body, client, session, *, actor=None):
         final_ref = confirmed_ref or detail["expectedRef"]
         if me:
             await audit.log(
-                session, me, "task.ai_dispatch_pending", "task", tid, t.title,
+                session, me, "task.ai_dispatch_pending", "task", tid,
+                conversation_handoffs.conversation_content.CLOUD_TITLE if handoff else t.title,
                 {"attemptId": attempt_id, "expectedRef": detail["expectedRef"],
                  "runnerId": str(detail.get("runnerId") or "")})
         await session.commit()
@@ -254,6 +270,8 @@ async def dispatch(tid, body, client, session, *, actor=None):
         if not handoff:
             ctx, aid = await _remote_execution_context(
                 session, client, ctx, body, aid, t, personal_plugin)
+        if instruction_scope:
+            ctx = {**ctx, "_desktopConversation": True}
         if aid:
             picked = await _aio.to_thread(
                 ai_exec.resolve_requested_sync, ctx, aid, atype, client.id, "",
@@ -362,6 +380,8 @@ async def dispatch(tid, body, client, session, *, actor=None):
     # This supports later diagnosis of incorrect or incomplete outputs.
     _prog = [p for p in (getattr(t, "progress", None) or [])
              if isinstance(p, dict) and (p.get("text") or "").strip()]
+    # A confirmed chat turn or handoff carries the turn text in the Runner's brief.
+    event_brief = "" if instruction_scope or handoff else extra["brief"].strip()[:300]
     ev.record(session, tid, ai_exec.EV_DISPATCHED,
                {**dispatch_attempts.success_detail(attempt_id, aid, picked),
                 **({"conversationTurn": instruction_scope} if instruction_scope else {}),
@@ -377,12 +397,13 @@ async def dispatch(tid, body, client, session, *, actor=None):
                "carried": {"note": bool((t.note or "").strip()),
                            "tags": len(getattr(t, "tags", None) or []),
                            "progress": len(_prog), "comments": len(extra.get("comments") or []),
-                           "files": [f[0] for f in files][:r.get("files", 0)],
+                           "files": [] if handoff else [f[0] for f in files][:r.get("files", 0)],
                            **({"inputManifest": input_manifest} if input_manifest else {}),
-                           "brief": "" if handoff and handoff.options.get("contentRef") else extra["brief"].strip()[:300]}}, actor=who)
+                           "brief": event_brief}}, actor=who)
     from ..services import execution_sessions as _es
-    await _es.record_dispatch(session, t, r)   # Persist the execution at dispatch so routing does not depend on event details alone.
-    await audit.log(session, me, "task.ai_dispatch", "task", tid, t.title,
+    await _es.record_dispatch(session, t, r, desktop_conversation=bool(instruction_scope))
+    await audit.log(session, me, "task.ai_dispatch", "task", tid,
+                    conversation_handoffs.conversation_content.CLOUD_TITLE if handoff else t.title,
                     {"identifier": r.get("identifier", "")}) if me else None
     await session.commit()
     # Send throttled upgrade guidance after successful dispatch to an outdated Runner.
