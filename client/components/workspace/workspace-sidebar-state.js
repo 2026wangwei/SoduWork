@@ -132,6 +132,16 @@
     const parsed = Date.parse(String(value || ''));
     return Number.isFinite(parsed) ? parsed : 0;
   }
+  function applyProjectUpdate(projects, project) {
+    const index = projects.findIndex(row => row.id === project.id);
+    if (project.deleted) {
+      if (index >= 0) projects.splice(index, 1);
+    } else if (index >= 0) {
+      projects[index] = { ...projects[index], ...project };
+    } else {
+      projects.push({ ...project });
+    }
+  }
   function createdAt(row) {
     return timestamp(row && (row.createdAt ?? row.created ?? row.at ?? row.updatedAt));
   }
@@ -426,9 +436,8 @@
       return { account: normalized(privateState), raw: accountChanged ? accountValue : priorAccount };
     }
     function applyRemote(project, account) {
-      const nextAccount = copy(account), previous = nextAccount.projects.find(row => row.id === project.id);
-      nextAccount.projects = nextAccount.projects.filter(row => row.id !== project.id);
-      if (!project.deleted) nextAccount.projects.push({ ...previous, ...project });
+      const nextAccount = copy(account);
+      applyProjectUpdate(nextAccount.projects, project);
       if (shared.projectOwners[project.id] && !owns(project.id)) {
         // Matching IDs in another account's directory do not grant ownership
         // of this device's group or its native conversation membership.
@@ -436,9 +445,8 @@
         storage.setItem(key, raw);
         return { account: normalized(nextAccount), raw };
       }
-      const next = read(nextAccount), old = next.projects.find(row => row.id === project.id);
-      next.projects = next.projects.filter(row => row.id !== project.id);
-      if (!project.deleted) next.projects.push({ ...old, ...project });
+      const next = read(nextAccount);
+      applyProjectUpdate(next.projects, project);
       return write(next, nextAccount, { remoteProjectId: project.id });
     }
     return { enabled, read, write, accountState, applyRemote };
@@ -606,11 +614,8 @@
             accountState = result.account; raw = result.raw; state = device.read(accountState);
             return;
           }
-          commit(next => {
-          const old = next.projects.find(p => p.id === project.id);
-          next.projects = next.projects.filter(p => p.id !== project.id);
-          if (!project.deleted) next.projects.push({...old, ...project});
-        }); } finally { onChange = callback; }
+          commit(next => applyProjectUpdate(next.projects, project));
+        } finally { onChange = callback; }
       },
       view, get: () => { refresh(); return copy(state); },
       getAccount: () => { refresh(); return copy(device.accountState(accountState)); },

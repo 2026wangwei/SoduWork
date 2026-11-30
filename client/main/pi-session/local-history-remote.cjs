@@ -1,7 +1,19 @@
 'use strict';
 
+const path = require('node:path');
+
 // This transport exposes only indexed conversations. Paths, runtime handles,
 // credentials and task mutation capabilities never cross the phone boundary.
+function attachmentLabels(value) {
+  if (!Array.isArray(value)) return {};
+  const attachments = [];
+  for (const file of value) {
+    if (typeof file?.name !== 'string' || file.name.includes('://')) continue;
+    const name = path.win32.basename(file.name).trim();
+    if (name && name !== '.' && name !== '..' && name.length <= 255 && !/[\x00-\x1f\x7f]/.test(name)) attachments.push({ name });
+  }
+  return attachments.length ? { attachments } : {};
+}
 function create({ app, session, history, action, identityOf, accountHistory }) {
   const integer = (value, fallback, maximum) => {
     if (value === undefined) return fallback;
@@ -87,6 +99,7 @@ function create({ app, session, history, action, identityOf, accountHistory }) {
     const items = (page.items || []).map((item, index) => ({
       id: String(events ? item.streamId || item.id : item.id || after + index), role: item.role,
       text: String(item.text || (item.blocks || []).filter(block => block.kind === 'text').map(block => block.text || '').join('\n')),
+      ...(directIdentityOf && item.role === 'user' ? attachmentLabels(item.attachments) : {}),
       position: events ? item.revision : item.position ?? after + index,
       revision: events ? item.revision : (item.position ?? after + index) + 1,
       ...(events ? { delta: item.delta === true } : {}), deleted: false, createdAt: item.timestamp || '',

@@ -20,7 +20,8 @@ async function productionHistory(t) {
     title: '本机历史'.repeat(550) + index, creator: { hub: identity.hub, account: 'peer-owner' },
     workOwner: require('../../main/platform-connections/runtime.cjs').scope(identity), deviceHistory: true, at: index + 1 }));
   await history.register(rows);
-  const messages = [{ role: 'user', text: '原始需求🙂'.repeat(90000) }, { role: 'assistant', text: 'Second message' },
+  const messages = [{ role: 'user', text: '原始需求🙂'.repeat(90000),
+    attachments: [{ name: 'folder/report.txt', previewRef: 'private-preview', size: 42 }] }, { role: 'assistant', text: 'Second message' },
     { role: 'user', text: 'Third message' }, { role: 'assistant', text: 'Final message' }];
   await store.saveDeviceHistory(rows[0].id, { snapshot: { messages, tools: [] }, coverage: { complete: true } }, { expectedRevision: 0 });
   const reader = require('../../main/pi-session/local-history-remote.cjs').create({ app, session, history,
@@ -61,6 +62,8 @@ test('real mobile TLS reads long SQLite history and continuous directory/message
     page = await f.mobile.request({ peerId: 'peer-source', method: 'history.read', params: { id: f.id, after, limit: 1 } });
     messages.push(...page.items); after = page.cursor;
   } while (page.hasMore);
+  assert.deepEqual(messages[0].attachments, [{ name: 'report.txt' }]);
+  assert.ok(messages.slice(1).every(row => !Object.hasOwn(row, 'attachments')));
   assert.ok(Buffer.byteLength(messages[0].text) > transport.LIMIT);
   assert.deepEqual(messages.map(row => row.text), f.messages.map(row => row.text));
   await assert.rejects(f.mobile.request({ peerId: 'peer-source', method: 'history.read', params: { id: f.id, text: 'x'.repeat(transport.LIMIT) } }),

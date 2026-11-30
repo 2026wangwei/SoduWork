@@ -478,3 +478,17 @@ test('new-conversation placeholders stay visible until the real session id arriv
   assert.equal(s.get().recent.includes('undefined'), false);
   assert.equal(s.view([pending, a, b]).recent[0].localId, 'pending-one');
 });
+
+
+test('refreshing a project in place keeps sidebar order across restart and deletion', () => {
+  const f = fixture(), store = f.create();
+  const first = store.saveProject({ name: 'First' }), middle = store.saveProject({ name: 'Middle' });
+  const last = store.saveProject({ name: 'Last' });
+  store.applyRemoteProject({ id: middle, name: 'Renamed', chatIds: ['cloud-task:one'] });
+  const restored = f.create();
+  assert.deepEqual(ids(restored.get().projects), [first, middle, last]);
+  assert.equal(restored.get().projects[1].name, 'Renamed');
+  restored.applyRemoteProject({ id: middle, deleted: true });
+  restored.applyRemoteProject({ id: 'project-new', name: 'New', chatIds: [] });
+  assert.deepEqual(ids(f.create().get().projects), [first, last, 'project-new']);
+});
