@@ -148,6 +148,37 @@ class EndpointContentTests(unittest.TestCase):
                 self.assertEqual(denied.exception.status_code, 409)
         asyncio.run(run())
 
+    def test_pinned_content_waits_for_the_original_runner_when_a_peer_is_online(self):
+        from fastapi import HTTPException
+
+        store = self.store
+
+        class Runner:
+            caps = ["conversationContent1"]
+
+            def alive(self):
+                return True
+
+            async def call(self, op, body, timeout):
+                return await asyncio.to_thread(store.handle, {**body, "op": op})
+
+        async def run():
+            source, peer = Runner(), Runner()
+            value = {"messages": ["pinned content"]}
+            with patch.object(content.runner_hub, "get", return_value=source):
+                pointer = await content.put_json("original", "owner-a", "record-a", value)
+
+            with patch.object(content.runner_hub, "get", side_effect={"original": None, "peer": peer}.get) as lookup:
+                with self.assertRaises(HTTPException) as offline:
+                    await content.get_json(pointer, "owner-a", "record-a")
+                self.assertEqual(offline.exception.status_code, 409)
+                lookup.assert_called_once_with("original")
+
+            with patch.object(content.runner_hub, "get", side_effect={"original": source, "peer": peer}.get):
+                self.assertEqual(await content.get_json(pointer, "owner-a", "record-a"), value)
+
+        asyncio.run(run())
+
     def test_migration_retry_checks_a_seal_without_retransmitting_complete_pages(self):
         calls, store = [], self.store
         class Runner:

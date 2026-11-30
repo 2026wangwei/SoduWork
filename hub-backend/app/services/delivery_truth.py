@@ -87,7 +87,11 @@ def artifact_manifest(artifact: am.ArtifactVersion | None) -> dict:
             manifest["counts"] = {key: len(manifest.get(key) or []) for key in
                                   ("primary", "supporting", "evidence", "internal")}
             manifest["problems"] = [issue for issue in manifest["problems"] if issue.get("name") not in names]
-            manifest["complete"] = bool(manifest.get("complete") and (manifest["primary"] or manifest.get("url")))
+            text = manifest.get("text")
+            has_text = isinstance(text, str) and bool(text.strip())
+            manifest["complete"] = bool(manifest.get("complete") and (
+                manifest["primary"] or manifest.get("url") or has_text or manifest.get("manual") is True
+            ))
         return manifest
     # Legacy candidates without classification and validation metadata are not presumed verified.
     files = []

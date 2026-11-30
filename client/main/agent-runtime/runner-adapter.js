@@ -805,6 +805,14 @@ async function createRunnerHandle(request, defaults, initialSession) {
   }
 
   const messageStream = require('./runner-messages').create(state, redact);
+  const toolsByCall = new Map();
+  let legacyToolTurn = 0;
+  function toolCallKey(item) {
+    if (!item.callId) return '';
+    const round = item.round || item._round;
+    return JSON.stringify([round ? String(round) : 'legacy:' + legacyToolTurn,
+      String(item.seg || 1), item.admissionKey || '', String(item.callId)]);
+  }
   let pendingUserEcho = null;
   let lastConfirmedAdmissionKey = '';
 
@@ -835,6 +843,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
 
   function appendItem(item) {
     const kind = String(item.kind || '');
+    if (kind === 'user' || kind === 'turn-end') legacyToolTurn++;
     const eventAt = _eventAt(item);
     state.lastActivityAt = Math.max(Number(state.lastActivityAt || 0), eventAt);
     const rawText = redact(_text(item.full || item.text, 50000));
@@ -912,19 +921,24 @@ async function createRunnerHandle(request, defaults, initialSession) {
         startedAt: eventAt, lastProgressAt: eventAt,
       };
       state.tools.push(tool);
+      const call = toolCallKey(item);
+      if (call) toolsByCall.set(call, tool);
       return;
     }
     if (kind === 'out') {
       messageStream.takePreparation(item);
-      const current = [...state.tools].reverse().find((tool) => tool.state === 'running' &&
-        (!item.callId || tool.callId === String(item.callId)));
+      const call = toolCallKey(item);
+      // The first ACP notification can end a tool before its result arrives.
+      // Associate later receipts with the original call, even across polls.
+      const current = call ? toolsByCall.get(call) : state.tools.findLast(tool => tool.state === 'running');
       const cancelled = item.state === 'cancelled' && ['access-change', 'output-limit'].includes(item.cancelReason) && item.isError === false;
       const isError = !cancelled && (typeof item.isError === 'boolean' ? item.isError
         : /error|stderr|\u9519\u8bef/i.test(String(item.tool || '')));
       const resultState = cancelled ? 'cancelled' : isError ? 'error' : 'done';
       const result = isError ? require('../access-control/errors').message(text) : text;
       if (current) {
-        current.result = result;
+        if (current.state === 'cancelled' && !cancelled) return;
+        if (result || !current.result) current.result = result;
         current.isError = isError;
         current.state = resultState;
         if (cancelled) current.cancelReason = item.cancelReason;

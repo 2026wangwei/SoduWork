@@ -57,7 +57,7 @@ async function fixture(t, options = {}) {
       if (options.listStatus) { res.statusCode = options.listStatus; return res.end('{}'); }
       options.beforeList?.();
       res.setHeader('content-type', 'application/json');
-      return res.end(JSON.stringify(rows));
+      return res.end(JSON.stringify(options.listResponse ? options.listResponse() : rows));
     }
     const payload = bytes.get(pathname.split('/').at(-1));
     if (!payload) { res.statusCode = 404; return res.end('missing'); }
@@ -119,6 +119,13 @@ test('older same-name task PDFs materialize independently by attachment ID', asy
   await assert.rejects(open('shot'), /暂无/);
   await assert.rejects(check(older));
   assert.ok(await check(newer));
+});
+
+test('a malformed Hub attachment list is rejected before saving files', async t => {
+  const f = await fixture(t, { listResponse: () => null });
+  await assert.rejects(f.controller.materialize({ ref: 'r', taskId: 'task' }), /交付回执格式无效/);
+  assert.deepEqual(f.calls, ['/api/v1/tasks/task/attachments']);
+  assert.deepEqual(await fs.readdir(f.cwd), []);
 });
 
 test('missing login session is rejected before any attachment request', async t => {
