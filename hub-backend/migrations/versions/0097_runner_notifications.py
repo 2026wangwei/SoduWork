@@ -3,7 +3,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "0097_runner_notifications"
-down_revision = "0096_schedule_target_desktop"
+down_revision = "0095_schedule_device_scope"
 branch_labels = None
 depends_on = None
 
