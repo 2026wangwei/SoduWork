@@ -16,6 +16,24 @@ function fixture(t) {
 }
 test.after(()=>cache.close());
 
+test('a malformed UI container gets an actionable example and is rechecked from disk', async t => {
+  const f = fixture(t);
+  const builder = require('../main/plugin-builder-plugin.cjs');
+  const app = { ...body, template: 'app', resources: [{ path: 'ui/index.html', kind: 'ui', encoding: 'utf8', content: '<p>Ready</p>' }] };
+  let repairs = 0;
+  const turn = await gate.begin({ handle: f.handle, repair: async prompt => {
+    repairs++;
+    assert.match(prompt, /ui\.contributions 必须是界面入口数组/);
+    assert.ok(prompt.includes(builder.packagedUiExample));
+    f.write({ ...app, ...JSON.parse(builder.packagedUiExample) });
+    return { ok: true };
+  } });
+  f.write({ ...app, ui: { contributions: 'ui/index.html' } });
+  assert.equal((await turn.finish({ ok: true })).ok, true);
+  assert.equal(repairs, 1);
+  assert.equal(gate.records(f.handle)[0].state, 'ready');
+});
+
 test('packaged Skill validation retains the host runtime entry when a profile is supplied', () => {
   const script = String.raw`
     const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os'),Module=require('node:module');

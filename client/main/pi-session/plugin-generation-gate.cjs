@@ -32,6 +32,9 @@ function repairPrompt(failed, attempt) {
   return '<soduwork-internal-plugin-repair>\n' +
     'The host static installation check rejected the final on-disk plugin draft. Repair attempt ' + attempt + '/2 in this same logical turn.\n' +
     failed.map(row => JSON.stringify(row.diagnostic)).join('\n') + '\n' +
+    (failed.some(row => row.diagnostic.message.includes('ui.contributions'))
+      ? 'Keep ui as an object. Repair the named entry in ui.contributions, preserving its intended slot, source and capabilities. Packaged app example: ' +
+        require('../plugin-builder-plugin.cjs').packagedUiExample + '\n' : '') +
     (failed.some(row => row.file?.requiredAuthoringDraft)
       ? 'The selected Plugin Developer attempted to complete authoring without producing a plugin package. Create soduwork-plugin-draft.json and its resources for the requested reusable method; a one-off business report is not the plugin. Preserve existing HTML previews and include reusable templates as package resources where appropriate. '
       : 'Read the named draft and referenced resources, then correct only these generation defects. ') +

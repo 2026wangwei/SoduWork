@@ -111,7 +111,7 @@ test('the builder reply example exposes only the installable draft without proje
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-builder-delivery-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const app = { getPath: () => root }, builder = personal.get(app, personal.BUILDER_ID);
-  assert.equal(builder.version, '1.4.7');
+  assert.equal(builder.version, '1.4.8');
   assert.match(builder.localDraft.instructions, /source\.type=package.*entry=ui\/index\.html/);
   const instructions = builder.localDraft.instructions;
   const parseLine = prefix => {
