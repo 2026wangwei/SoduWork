@@ -1,4 +1,7 @@
 'use strict';
+const packagedUiExample = JSON.stringify({ ui: { contributions: [{
+  id: 'main', title: '应用首页', slot: 'workspace.navigation', source: { type: 'package', entry: 'ui/index.html' },
+}] } });
 // Shared authoring contract for plugin-builder and app-developer.
 function authoringInstructions() {
   return [
@@ -10,7 +13,7 @@ function authoringInstructions() {
 }
 function body() {
   return {
-    template: 'method', key: 'plugin-builder', name: '插件开发助手', version: '1.4.7',
+    template: 'method', key: 'plugin-builder', name: '插件开发助手', version: '1.4.8',
     locales: {
       'zh-CN': { name: '插件开发助手', description: '把你的工作方法整理成可安装、可发布的 SoduWork 插件' },
       'en-US': { name: 'Plugin Developer', description: 'Turn your working methods into installable, publishable SoduWork plugins' },
@@ -31,6 +34,7 @@ function body() {
       'setup 必须采用对象格式：{"title":"使用偏好","description":"安装后配置一次","preferences":[{"key":"language","label":"语言","type":"select","options":["中文","英文"],"default":"中文"}]}。没有偏好时使用 {"preferences":[]}；不要把 setup 写成数组、文字说明或安装命令。每项使用 key、label、type，select/multiselect 必须有 options，default 必须匹配类型和选项。交付前读取实际生成的 JSON，核对 setup.preferences、必填字段和所有资源文件。',
       '最终回复用相对当前工作目录的 Markdown 链接交付可安装草稿。草稿内保留完整资源声明。',
       "template只能是method/connector/workflow/app；version用SemVer，禁止真实凭据。app须ui.contributions的workspace.navigation：external用真实HTTP(S)url；纯静态H5用source.type=package、entry=ui/index.html，依赖列入resources(ui/asset)，壳直接打开，无需服务或ukey。",
+      '包内界面示例（按实际页面填写名称和路径，每个入口对应一项，最多12项）：' + packagedUiExample,
       '平台连接器也直接在 SoduWork 客户端制作。需要飞书、企业微信或钉钉时，声明 platforms 数组（feishu、wecom、dingtalk，可组合）；插件名称与 key 按业务命名，不必使用平台名称。SoduWork 自动复用当前用户的平台账号连接，安装后先连接再试用。飞书会补齐 feishu MCP；CLI 平台会注入固定运行参数。其他系统使用已配置 MCP，或声明 terminal 并随包提供真实 CLI 脚本，不能编造 MCP 名称来通过预检。',
       '完成后让用户点击本次回复旁的“检查并安装”，SoduWork 将收集当前会话的完整资源并安装；不要要求用户自己打开隐藏目录、复制 JSON 或改源码。账号未连接时使用客户端授权入口，不能把结构检查通过写成真实业务已经成功。',
       '当 template=workflow 时，增加 workflow.nodes。每个节点写清 key、type、name、dependsOn、outputs 和 config；输入由直接上游的声明产出自动交接。',
@@ -44,4 +48,4 @@ function body() {
     ].join('\n'),
   };
 }
-module.exports = { body, authoringInstructions };
+module.exports = { body, authoringInstructions, packagedUiExample };
