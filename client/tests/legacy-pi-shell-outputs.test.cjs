@@ -46,9 +46,22 @@ test('script-generated files in a legacy Pi allocation retain their exact produc
   endReply('`预算.xlsx`');
   const owner = beginTurn();
   call('write', { path: run, content: producer });
-  const start = Date.now()-1;
+  const dispatched = Date.now();
   execFileSync(process.execPath, [run], { cwd });
-  const end = Date.now();
+  const returned = Date.now();
+  const fileTimes = ['icon.png', '预算.xlsx'].flatMap(name => {
+    const stat = fs.statSync(path.join(cwd, name), { bigint: true });
+    return [stat.birthtimeNs, stat.ctimeNs, stat.mtimeNs].map(time => Number(time / 1000000n));
+  });
+  // This fixture models a tool receipt that encloses both closed files. The
+  // runner's wall clock and filesystem can sample different clock ticks.
+  const start = Math.min(dispatched, ...fileTimes);
+  const end = Math.max(returned, ...fileTimes);
+  if (start < dispatched || end > returned)
+    t.diagnostic('Synthetic tool receipt clock offsets (ms): ' + [start - dispatched, end - returned].join(', '));
+  // Historical receipts must be in the past when they are replayed.
+  assert.ok(end <= returned + 1000, 'unexpected filesystem clock in the fixture');
+  if (end > returned) await new Promise(resolve => setTimeout(resolve, end - returned + 1));
   call('bash', { command: 'node render.cjs' }, start, end);
   fs.writeFileSync(path.join(cwd, 'unproven.xlsx'), bytes);
   endReply('已生成 `预算.xlsx`，还有 `unproven.xlsx`。\n\n```soduwork-media\n{"type":"gallery","items":[{"url":"icon.png"}]}\n```');
@@ -59,7 +72,13 @@ test('script-generated files in a legacy Pi allocation retain their exact produc
     return { found: items.map(item => [item.metadata.relative, item.source.turnId]).sort(), pending };
   }
   const { found, pending } = await inspect();
-  assert.deepEqual(found, [['icon.png', owner], ['预算.xlsx', owner]]);
+  assert.deepEqual(found, [['icon.png', owner], ['预算.xlsx', owner]],
+    JSON.stringify({ start, end, fileTimes, outputs: turns.map(turn => turn.proofs.map(proof => proof.relative)), pending: [...pending] }));
+  // Later files are still ineligible even with the matching script and reply.
+  const early = turns.map(turn => ({ ...turn,
+    proofs: turn.proofs.map(proof => ({ ...proof, end: Math.min(...fileTimes) - 1 })),
+  }));
+  assert.deepEqual((await inspect({ piOutputTurns: early })).found, []);
   assert.deepEqual(pending, new Set([JSON.stringify([staleTurn, '预算.xlsx']), JSON.stringify([owner, 'unproven.xlsx'])]));
   fs.writeFileSync(path.join(cwd, '预算.xlsx'), 'later different workbook');
   fs.utimesSync(path.join(cwd, '预算.xlsx'), (end + 1000) / 1000, (end + 1000) / 1000);
