@@ -47,6 +47,28 @@ function invokedScript(cwd, command) {
   if (scriptType.test(words[0] || '')) return relativeFile(cwd, words[0]);
 }
 
+// Some old turns verified an export with a standard digest command. Bind one
+// successful, literal filename and its complete digest to the same turn. This
+// remains usable even when the OS file clock disagrees with Pi's receipt time.
+function checksum(cwd, command, content) {
+  if (typeof command !== 'string' || command.length > 2048 || /[;&|`$<>\r\n]/.test(command) ||
+      !Array.isArray(content) || content.length !== 1 || content[0]?.type !== 'text') return;
+  const text = content[0].text;
+  if (typeof text !== 'string' || text.length > 2048) return;
+  const singlePath = /^(?:"([^"]+)"|'([^']+)'|([^\s"']+))$/;
+  const cmd = command.trim();
+  const unix = /^(?:sha256sum|shasum\s+-a\s+256)\s+(?:--\s+)?(.+)$/i.exec(cmd);
+  const ps = /^\(Get-FileHash\s+-Algorithm\s+SHA256\s+-LiteralPath\s+(.+)\)\.Hash$/i.exec(cmd);
+  const arg = singlePath.exec((unix || ps)?.[1] || '');
+  const input = arg && (arg[1] || arg[2] || arg[3]);
+  const relative = input && !input.startsWith('-') && relativeFile(cwd, input);
+  if (!relative || !fileType.test(relative)) return;
+  const line = text.replace(/\r?\n$/, '');
+  if (ps && /^[a-f\d]{64}$/i.test(line)) return { relative, hash: line.toLowerCase() };
+  const printed = /^([a-f\d]{64}) [ *](.+)$/i.exec(line);
+  if (unix && printed && printed[2] === input) return { relative, hash: printed[1].toLowerCase() };
+}
+
 function outputTurns(entries, cwd, turns) {
   const result = [];
   let turn, hasShell, producers, reads, scripts, calls, finished;
@@ -125,6 +147,8 @@ function outputTurns(entries, cwd, turns) {
       if (outputs.size) scripts.set(relative, { path: relative, outputs, hash: crypto.createHash('sha256').update(source).digest('hex') });
     } else if (shell(call.name)) {
       hasShell = true;
+      const digest = checksum(cwd, call.args.command, msg.content);
+      if (digest && producers.has(digest.relative)) reads.set(digest.relative, digest.hash);
       const script = scripts.get(invokedScript(cwd, call.args.command));
       if (script && call.at && at >= call.at && at <= Date.now()) {
         for (const relative of script.outputs) {
@@ -149,15 +173,15 @@ function outputTurns(entries, cwd, turns) {
 // Only checked native evidence invokes this for the exact application's
 // temp/chat-* allocation. An answer or script string alone never authorizes a read.
 function verifiedFiles(root, turns, stable, during) {
-  const files = new Map(), scripts = new Map(), imageHashes = new Map();
+  const files = new Map(), scripts = new Map(), fileHashes = new Map();
   for (const turn of turns) for (const proof of turn.proofs) {
     const file = path.join(root, proof.relative), stat = stable(root, proof.relative);
     if (!stat || !stat.size || stat.size > BigInt(limits.maxHashBytes)) continue;
     try {
       if (proof.hash) {
         const key = JSON.stringify([proof.relative, versions.stamp(stat)]);
-        if (!imageHashes.has(key)) imageHashes.set(key, metadata.readRecorded(root, proof.relative, versions.stamp(stat), limits.maxHashBytes).revision);
-        if (imageHashes.get(key) !== proof.hash) continue;
+        if (!fileHashes.has(key)) fileHashes.set(key, metadata.readRecorded(root, proof.relative, versions.stamp(stat), limits.maxHashBytes).revision);
+        if (fileHashes.get(key) !== proof.hash) continue;
       } else {
         // A read-only validator can mention an already existing input. Require
         // creation as well as last write inside the specific invocation.

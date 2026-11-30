@@ -338,7 +338,8 @@ for (const binary of ['spark-icon.png', 'budget.xlsx']) test(
     fs.writeFileSync(script, source);
     call(start + 3, start + 4, 'write', { path: 'generate.py', content: source });
     fs.writeFileSync(path.join(f.cwd, binary), bytes);
-    const end = Date.now();
+    const written = fs.statSync(path.join(f.cwd, binary), { bigint: true });
+    const end = Math.max(Date.now(), ...[written.birthtimeNs, written.mtimeNs, written.ctimeNs].map(ns => Number(ns / 1000000n)));
     call(start + 5, end, 'bash', { command: 'python generate.py' });
     add(end, { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Created `' + binary + '`.' }] });
     const header = { type: 'session', version: 3, id: f.id, timestamp: new Date(start - 10).toISOString(), cwd: f.cwd };

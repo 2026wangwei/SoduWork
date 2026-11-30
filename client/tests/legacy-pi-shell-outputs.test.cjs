@@ -80,6 +80,36 @@ test('script-generated files in a legacy Pi allocation retain their exact produc
   }));
   assert.deepEqual((await inspect({ piOutputTurns: early })).found, []);
   assert.deepEqual(pending, new Set([JSON.stringify([staleTurn, '预算.xlsx']), JSON.stringify([owner, 'unproven.xlsx'])]));
+  const originalReply = entries.pop();
+  const written = entries.find(entry => entry.message?.toolCallId && entry.message.toolName === 'bash' &&
+    Date.parse(entry.timestamp) === end);
+  assert.ok(written);
+  // The filesystem recorded this workbook after the receipt's clock tick.
+  // A later digest of that exact output can prove its bytes independently.
+  const invocation = entries.find(entry => entry.message?.role === 'assistant' &&
+    entry.message.content[0]?.id === written.message.toolCallId);
+  invocation.timestamp = new Date(Math.min(...fileTimes) - 100).toISOString();
+  written.timestamp = new Date(Math.min(...fileTimes) - 1).toISOString();
+  const digest = require('node:crypto').createHash('sha256').update(bytes).digest('hex');
+  async function withChecksum(command, stdout, failed = false) {
+    const at = Date.now();
+    call('bash', { command }, at, at, failed);
+    entries.at(-1).message.content = [{ type: 'text', text: stdout }];
+    entries.push(originalReply);
+    try {
+      const replay = outputTurns(entries, cwd, owners);
+      return (await inspect({ piOutputTurns: replay })).found;
+    } finally { entries.splice(-3); }
+  }
+  const verified = [['预算.xlsx', owner]];
+  const command = 'sha256sum -- "预算.xlsx"';
+  assert.deepEqual(await withChecksum(command, digest + '  预算.xlsx\n'), verified);
+  assert.deepEqual(await withChecksum("(Get-FileHash -Algorithm SHA256 -LiteralPath '预算.xlsx').Hash", digest.toUpperCase()), verified);
+  assert.deepEqual(await withChecksum(command, digest + '  other.xlsx'), []);
+  assert.deepEqual(await withChecksum(command, '0'.repeat(64) + '  预算.xlsx'), []);
+  assert.deepEqual(await withChecksum(command, digest + '  预算.xlsx', true), []);
+  assert.deepEqual(await withChecksum('echo ' + command, digest + '  预算.xlsx'), []);
+  assert.deepEqual(await withChecksum('sha256sum unproven.xlsx', digest + '  unproven.xlsx'), []);
   fs.writeFileSync(path.join(cwd, '预算.xlsx'), 'later different workbook');
   fs.utimesSync(path.join(cwd, '预算.xlsx'), (end + 1000) / 1000, (end + 1000) / 1000);
   assert.deepEqual((await inspect()).found, [['icon.png', owner]]);
