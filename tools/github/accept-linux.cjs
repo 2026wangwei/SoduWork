@@ -58,8 +58,11 @@ async function main() {
         assert.equal(result.legacyUnsignedRpmBaseline, legacyDigest !== '-');
         for (const phase of ['fresh', 'restart', ...(previous ? ['old'] : []), 'restored']) {
           const smoke = await contract.read(path.join(output, phase + '.json'));
-          if (phase !== 'old') assert.equal(smoke.defaultHubUrl, record.defaultHubUrl,
-            'Installed Linux candidate default Hub differs from the build request');
+          if (phase !== 'old') {
+            assert.equal(smoke.defaultHubUrl, record.defaultHubUrl,
+              'Installed Linux candidate Hub differs from the build request');
+            assert.equal(smoke.fixedHubVerified, true, 'Installed Linux candidate must reject a Hub change');
+          }
           assert.equal(smoke.secureStorage?.backend, 'gnome_libsecret');
           assert.equal(smoke.secureStorage?.roundTrip, true);
         }

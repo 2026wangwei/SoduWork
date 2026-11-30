@@ -10,7 +10,7 @@
 
 对话模型选择器在目录读取超时后会自动重试一次；加载失败或没有可用模型时，会提供重新加载入口。发送超时会保留输入，随后返回的目录可以更新选择器，但不会自动发送消息。重新加载列表、选择可用模型后，再次发送即可。
 
-## 构建时指定默认 Hub
+## 为指定 Hub 构建安装包
 
 常规构建仍默认连接 `https://service.soduwork.ai`。为其他部署打包时，在运行
 `npm run build`、`npm run build:linux` 或 `npm run build:mac` 时设置
@@ -21,8 +21,8 @@
 SODUWORK_DEFAULT_HUB_URL=https://hub.example.com npm run build:linux
 ```
 
-不设置或留空时保留原默认地址。地址在签名前写入安装包，运行时环境变量不能覆盖；
-用户已保存的服务选择仍优先。应用名称、版本、安装身份、数据目录、更新信任和安装包文件名保持一致。
+留空时使用默认公共 Hub。地址在签名前写入安装包，安装版只连接该地址。
+即使旧版保存过其他地址，覆盖安装后也会连接新包指定的 Hub。源码启动时可在登录页更改并保存地址。
 
 手动运行 Actions 的 **On-demand client packages**，填写 `default_hub_url` 和
 `artifact_label`（如 `cn`），选择包含目标版本及这些构建工具的受保护分支。

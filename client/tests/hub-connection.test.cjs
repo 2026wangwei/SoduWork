@@ -70,25 +70,45 @@ for (const isPackaged of [false, true]) test(`${isPackaged ? 'packaged' : 'sourc
 });
 
 for (const id of ['self-hosted']) test(`${id} renderer uses bundled Hub from its first request and rejects another fixed Hub`, async () => {
-  const profile = require('../main/distribution.cjs').getProfile(id);
+  const profile = require('../main/distribution.cjs').getProfile(id, 'https://deployment.example.test');
   const enrollments = [];
-  const bridge = { distributionInfo: () => profile,
-    getHubConnection: async () => ({ hub: profile.hubOrigin, editable: false }),
+  const bridge = {
+    getHubConnection: async () => ({ hub: profile.hubOrigin, bundledHub: profile.hubOrigin, editable: false }),
     deviceAuthBootstrap: async payload => { enrollments.push(payload); return { ok: true, stored: true,
       clientId: id + '-device', session: id + '-session', user: { id: id + '-user' }, expiresIn: 1800 }; } };
   const f = fixture({ soduwork_work_hub_url: 'https://other.invalid' }, bridge, undefined, false);
-  assert.equal(f.api.hubBase(), profile.hubOrigin);
+  assert.equal(f.api.hubBase(), '');
   assert.equal(f.api.hubConfig().editable, false);
   assert.throws(() => f.api.setHubEnvironment('production', 'https://other.invalid'), /固定/);
+  await assert.rejects(f.api.connectHub('production', 'https://other.invalid'), /固定/);
   await f.api.registerClient();
+  assert.equal(f.api.hubBase(), profile.hubOrigin);
   await f.api.myModels();
   assert.equal(enrollments[0].hub, profile.hubOrigin);
   assert.ok(f.requests.length > 0);
   assert.ok(f.requests.every(row => row.url.startsWith(profile.hubOrigin + '/')));
-  bridge.getHubConnection = async () => ({ hub: 'https://other.invalid', editable: false });
+  bridge.getHubConnection = async () => ({ hub: 'https://other.invalid', bundledHub: profile.hubOrigin, editable: false });
   const invalid = fixture({}, bridge, undefined, false);
   await assert.rejects(invalid.api.clientAuthPolicy(), /配置无效/);
   assert.equal(invalid.requests.length, 0);
+});
+
+test('a cold renderer waits for native policy before sending a direct HTTP request', async () => {
+  const hub = 'https://installed.example.test';
+  let resolveConnection;
+  const pending = new Promise(resolve => { resolveConnection = resolve; });
+  const f = fixture({ soduwork_work_hub_url: legacy, soduwork_work_device_secret: 'retired-key' }, {
+    getHubConnection: () => pending,
+  }, undefined, false);
+  const update = f.api.setTeamTaskStatus('fixture-task', 'done');
+  assert.equal(f.api.hubBase(), '');
+  assert.equal(JSON.parse(f.api.wsAuthFrame()).secret, undefined);
+  assert.equal(f.requests.length, 0);
+  resolveConnection({ hub, bundledHub: hub, editable: false });
+  await update;
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].url, hub + '/api/v1/team/tasks/fixture-task/status');
+  assert.ok(!JSON.stringify(f.requests[0].options).includes('retired-key'));
 });
 for (const [name, seed, expected, bridge] of [
   ['fresh', {}, 'https://service.soduwork.ai'],
@@ -325,7 +345,7 @@ test('native fixed policy wins over an injected renderer fixture flag', async ()
    never the boot-time snapshot that silently rolls a saved address back. */
 test('hub-connection-info serves the live connection, not a boot snapshot', () => {
   const mainSource = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
-  assert.match(mainSource, /hub-connection-info', \(\) => _hubEndpoint\.current\(app\)/);
+  assert.match(mainSource, /hub-connection-info', \(\) => \(\{ \.\.\._hubEndpoint\.current\(app\), bundledHub: _distribution\.current\(\)\.hubOrigin/);
   assert.doesNotMatch(mainSource, /hub-connection-info', \(\) => _hubConnection\)/);
 });
 

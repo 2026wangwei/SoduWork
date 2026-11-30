@@ -96,13 +96,13 @@ test('an otherwise valid signed manifest is rejected when isolated public trust 
   assert.throws(() => validateManifest(manifest, isolated.updateTrust, 'win32'), /不受信任/);
 });
 
-for (const isPackaged of [false, true]) test(`self-hosted ${isPackaged ? 'packaged' : 'source'} clients persist an editable Hub`, t => {
+for (const isPackaged of [false, true]) test(`self-hosted ${isPackaged ? 'packaged' : 'source'} clients enforce their Hub selection policy`, t => {
   const app = appFixture(t, isPackaged);
   const defaultHub = isPackaged ? 'https://service.soduwork.ai' : 'http://127.0.0.1:18989';
-  assert.deepEqual(endpoint.initialize(app, {}), { hub: defaultHub, editable: true, internalTest: false });
+  assert.deepEqual(endpoint.initialize(app, {}), { hub: defaultHub, editable: !isPackaged, internalTest: false });
   for (const hub of ['http://127.0.0.1:18990', 'https://service.soduwork.ai', 'https://hub.example.test']) {
-    assert.equal(endpoint.prepare(app, hub).ok, true);
-    assert.equal(endpoint.initialize(app, {}).hub, hub);
+    assert.equal(endpoint.prepare(app, hub).ok, !isPackaged || hub === defaultHub);
+    assert.equal(endpoint.initialize(app, {}).hub, isPackaged ? defaultHub : hub);
   }
   assert.equal(distribution.publicInfo().websiteUrl, '');
 });

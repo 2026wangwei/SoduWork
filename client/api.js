@@ -4,7 +4,7 @@
  * operations and replays them on reconnect instead of overwriting the task table.
  * Exposes task operations, configuration sync, registerClient, and connectWS.
  * The main-process hub-endpoint policy selects the default: local for source runs,
- * hosted for packaged clients. The login gate can change it. Identities and pending operations remain
+ * embedded for packaged clients. Source runs may select a service. Identities and pending operations remain
  * isolated by service. X-Soduwork-Device identifies the installation using Electron
  * secure storage; User.id is only a legacy first-migration hint.
  * window.SoduWorkAPI is canonical; compatibility aliases remain at the end.
@@ -72,7 +72,7 @@
       ? value.trim() : '';
   }
   function loginAccountKey() {
-    return 'soduwork_work_last_login_account_v1@' + encodeURIComponent(normalizeHub(base()));
+    return 'soduwork_work_last_login_account_v1@' + encodeURIComponent(base());
   }
   function storedLoginAccount() {
     // A missing key is a legacy profile. An empty value is an explicit opt-out.
@@ -126,7 +126,8 @@
   // Retain switch-boundary fixtures without exposing a product switcher.
   var testHubConfig = (!global.soduWorkAPI || !global.soduWorkAPI.getHubConnection)
     ? global.__SODUWORK_TEST_HUB_CONFIG__ || null : null;
-  var runtimeHub = '';
+  // Electron resolves the Hub through its main process before the first request.
+  var runtimeHub = global.soduWorkAPI?.getHubConnection ? '' : DEFAULT_PRODUCTION_HUB;
   // Expose endpoint editing only when the main process permits it; refresh when policy is restored.
   var runtimeEditable = false;
   function legacyHubConfig() {
@@ -160,7 +161,7 @@
     // Bind an unscoped legacy secret to its OLD endpoint before ignoring old
     // environment preferences. Never send a localhost/retired-Hub key to prod.
     if (readLocal('soduwork_work_device_secret') && !readLocal(LEGACY_AUTH_HUB_KEY)) legacyHubConfig();
-    var hub = runtimeHub || DEFAULT_PRODUCTION_HUB;
+    var hub = runtimeHub;
     return { environment: 'production', hub: hub, productionHub: hub, developmentHub: '',
       editable: runtimeEditable === true };
   }
@@ -251,7 +252,8 @@
           .then(resolve, reject).finally(function () { clearTimeout(timer); });
       }).then(function (connection) {
         var target = normalizeHub(connection && connection.hub);
-        if (target !== DEFAULT_PRODUCTION_HUB && !(connection && connection.internalTest === true &&
+        var bundledHub = normalizeHub(connection.bundledHub || DEFAULT_PRODUCTION_HUB);
+        if (target !== bundledHub && !(connection && connection.internalTest === true &&
             /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::|$)/i.test(target)) &&
             !(connection && connection.editable === true)) throw new Error('客户端服务配置无效');
         runtimeHub = target;
@@ -396,7 +398,7 @@
    * Use legacy device secrets only for migration, then remove them from page storage. Normal
    * requests use short-lived, in-memory sessions issued by the main process.
    */
-  function secret() { var hub = base(); return readLocal(LEGACY_AUTH_HUB_KEY) === hub ? readLocal('soduwork_work_device_secret') : ''; }
+  function secret() { var hub = base(); return hub && readLocal(LEGACY_AUTH_HUB_KEY) === hub ? readLocal('soduwork_work_device_secret') : ''; }
   function setSecret(s) { if (s) { writeLocal(LEGACY_AUTH_HUB_KEY, base()); writeLocal('soduwork_work_device_secret', s); } }
   /*
    * Authenticate WebSockets in the first frame, never in the URL where proxies and access
@@ -442,6 +444,10 @@
     if (!requestsAllowed()) throw authRequired();
   }
   async function hubFetch(url, options, onSend) {
+    if (url.startsWith('/api/v1/')) {
+      await restoreSavedHub();
+      url = base() + url;
+    }
     var requestHub = base(), path = String(url).slice((requestHub + '/api/v1').length).split('?')[0];
     if (publicRequest(path)) return fetch(url, options);
     var epoch = _registrationEpoch;

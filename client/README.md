@@ -10,7 +10,7 @@ Before your first message, the composer checks the selected runtime and chat mod
 
 The chat model picker retries a timed-out catalog read once and shows a reload action if loading fails or no models are available. A send timeout preserves your input; a later catalog response can update the picker but never sends the message automatically. Reload the list, select an available model, and send again.
 
-## Build a different default Hub
+## Build for a specific Hub
 
 Normal builds still default to `https://service.soduwork.ai`. To build for another
 deployment, set `SODUWORK_DEFAULT_HUB_URL` to an HTTP(S) origin without credentials,
@@ -21,10 +21,10 @@ or `npm run build:mac`. For example, on Linux:
 SODUWORK_DEFAULT_HUB_URL=https://hub.example.com npm run build:linux
 ```
 
-An omitted or empty setting retains the normal default. The address is embedded
-before signing; runtime environment variables cannot change it. Existing saved
-service selections still take precedence. App name, version, installation identity,
-data directories, update trust and installer filenames stay the same.
+An omitted or empty setting uses the normal public Hub. Signing takes place after
+the build embeds the address. Each installed client connects only to that address,
+including after an upgrade from a client that saved another Hub. Source runs
+allow changing and saving the address at sign-in.
 
 The manual **On-demand client packages** Actions workflow accepts `default_hub_url`
 and an `artifact_label` such as `cn`. Select a protected branch with the intended

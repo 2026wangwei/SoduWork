@@ -166,10 +166,7 @@
     return '暂时无法连接 SoduWork 服务，请检查网络后重试。';
   }
 
-  /*
-   * Editable connections use a dialog on the account screen and a disclosure
-   * on the legacy screen. Fixed connections have no address editor.
-   */
+  /* The main process permits service selection for local source launches. */
   function connectionPanelHtml() {
     var editable = false;
     try {

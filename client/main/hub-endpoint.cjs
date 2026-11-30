@@ -7,12 +7,7 @@ const SOURCE_HUB = 'http://127.0.0.1:18989';
 const connections = new WeakMap();
 
 const BAD_HUB = '后台地址应为不带路径的 http:// 或 https:// 地址';
-// Source runs default to the local Hub; packaged clients default to the hosted Hub.
-// Both retain saved service selections, including the source launcher's chosen port.
-// The isolated integration harness keeps a fixed connection:
-// - an unpackaged, separately profiled integration harness may opt into its own
-//   loopback backend (SODUWORK_TEST_HUB_URL; internalTest, never editable);
-// Both packaged and source clients may select a self-hosted Hub at login.
+// The installer origin is embedded before signing. Only source runs consult local preferences.
 function normalizeHub(raw) {
   const value = String(raw || '').trim();
   if (/^(?:https?:\/\/)?\d+\.?(?=[:/?#]|$)/i.test(value)) {
@@ -36,11 +31,12 @@ function saveHub(app, hub) {
   fs.writeFileSync(savedFile(app), JSON.stringify({ hub }), { encoding: 'utf8', mode: 0o600 });
 }
 function initialize(app, env = process.env, distributionProfile = require('./distribution.cjs').current()) {
-  let hub = app.isPackaged === false ? SOURCE_HUB : distributionProfile.hubOrigin;
+  const source = app.isPackaged === false;
+  let hub = source ? SOURCE_HUB : distributionProfile.hubOrigin;
   let internalTest = false, editable = false;
   const testHub = env.SODUWORK_TEST_HUB_URL;
   const testProfile = env.SODUWORK_USER_DATA;
-  if (!app.isPackaged && testHub) {
+  if (source && testHub) {
     const value = new URL(testHub);
     const profile = path.resolve(app.getPath('userData'));
     const installedNames = ['SoduWork', 'soduwork', distributionProfile.userDataName, distributionProfile.linuxPackageName].filter(Boolean);
@@ -52,7 +48,7 @@ function initialize(app, env = process.env, distributionProfile = require('./dis
       throw new Error('Internal Hub tests require a loopback URL and an isolated SODUWORK_USER_DATA directory');
     }
     hub = value.origin; internalTest = true;
-  } else {
+  } else if (source) {
     editable = true;
     const saved = loadSavedHub(app);
     if (saved) hub = saved;
@@ -64,8 +60,7 @@ function initialize(app, env = process.env, distributionProfile = require('./dis
 
 function current(app) { return connections.get(app) || null; }
 function accepts(app, hub) { const connection = current(app); return !connection || connection.hub === hub; }
-// Commit a self-hosted service selection. Fixed test connections only
-// ever accept their own hub, and an invalid editable address changes nothing.
+// Fixed connections accept only their own origin. Source runs can persist a selection.
 function prepare(app, rawHub) {
   const connection = current(app);
   if (!connection || !connection.editable) {
