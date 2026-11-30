@@ -250,7 +250,7 @@ async def _check_locked(session: AsyncSession, t, repo, state: dict, who: str,
                         "error": str(ready.get("error") or "服务端仓库未就绪")[:500]}
             hinted = await asyncio.to_thread(
                 git_ops.branch_commits, repo.server_dir, br, repo.merge_branch, 20, True,
-                git_creds, str(t.id))
+                git_creds, str(t.id), url=str(repo.git_url or ""))
         expected = str(head_hint or "").strip().lower()
         actual = str(hinted.get("head") or "").strip().lower()
         if expected and actual and expected != actual:
@@ -267,7 +267,7 @@ async def _check_locked(session: AsyncSession, t, repo, state: dict, who: str,
             if not already and hinted.get("ok") and repo.server_dir:
                 already = await asyncio.to_thread(
                     git_ops.branch_merged, repo.server_dir, br, repo.merge_branch,
-                    scm.get("provider") == "runner", git_creds, str(t.id))
+                    scm.get("provider") == "runner", git_creds, str(t.id), url=str(repo.git_url or ""))
             if already:
                 commit = expected or actual
                 if not commit:
@@ -305,7 +305,7 @@ async def _check_locked(session: AsyncSession, t, repo, state: dict, who: str,
             return {**state, "stage": "none",
                     "error": str(ready.get("error") or "服务端仓库未就绪")[:500]}
         br = await asyncio.to_thread(
-            git_ops.find_task_branch, repo.server_dir, t.id, git_creds, str(t.id))
+            git_ops.find_task_branch, repo.server_dir, t.id, git_creds, str(t.id), url=str(repo.git_url or ""))
         info = None
     if not br:
         # An absent task branch means no matching pushed submission was found.
@@ -314,7 +314,7 @@ async def _check_locked(session: AsyncSession, t, repo, state: dict, who: str,
     if info is None:
         info = await asyncio.to_thread(git_ops.branch_commits, repo.server_dir, br,
                                        repo.merge_branch, 20, False,
-                                       git_creds, str(t.id))  # find_task_branch has already fetched remote state.
+                                       git_creds, str(t.id), url=str(repo.git_url or ""))  # find_task_branch has already fetched remote state.
     if not info.get("commits"):
         return {**state, "stage": "none", "branch": br,
                 "error": info.get("error") or f"分支 {br} 相对 {repo.merge_branch} 没有新提交"}
@@ -365,7 +365,7 @@ async def ship(session: AsyncSession, t, repo, branch: str, who: str = "SoduWork
     else:
         r = await asyncio.to_thread(
             git_ops.merge_to, repo.server_dir, branch, repo.merge_branch,
-            git_creds, str(t.id))
+            git_creds, str(t.id), url=str(repo.git_url or ""))
     task_events.record(session, t.id, EV_MERGED,
                        {"ok": r.get("ok"), "branch": branch, "target": repo.merge_branch,
                         "commit": r.get("commit", ""), "conflict": bool(r.get("conflict")),

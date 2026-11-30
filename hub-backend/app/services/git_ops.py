@@ -60,7 +60,7 @@ def _kill_process_tree(proc: subprocess.Popen) -> None:
             pass
 
 
-def _env(git_creds: dict | None = None, ref: str = "") -> dict:
+def _env(git_creds: dict | None = None, ref: str = "", url: str = "") -> dict:
     e = dict(os.environ)
     for key in list(e):
         upper = key.upper()
@@ -76,12 +76,12 @@ def _env(git_creds: dict | None = None, ref: str = "") -> dict:
     e["GIT_CREDENTIAL_MANAGER_INTERACTIVE"] = "never"
     if git_creds:
         from .code_creds import env_for
-        env_for(e, git_creds, ref=ref)
+        env_for(e, git_creds, ref=ref, url=url)
     return e
 
 
 def _git(cwd: str, *args: str, git_creds: dict | None = None,
-         ref: str = "", timeout: float | None = None) -> tuple[int, str]:
+         ref: str = "", timeout: float | None = None, url: str = "") -> tuple[int, str]:
     """Run Git and return its exit code and combined output, explicitly bypassing HTTP proxies."""
     # Supply commit identity explicitly for merge operations.
     # Server processes may have no global Git identity configured.
@@ -89,6 +89,7 @@ def _git(cwd: str, *args: str, git_creds: dict | None = None,
            "-c", "user.name=SoduWork", "-c", "user.email=soduwork@local", *args]
     limit = max(1.0, float(timeout if timeout is not None else _TIMEOUT))
     proc: subprocess.Popen | None = None
+    prepared_key = False
     try:
         process_opts = {}
         if os.name == "nt":
@@ -98,10 +99,13 @@ def _git(cwd: str, *args: str, git_creds: dict | None = None,
             )
         else:
             process_opts["start_new_session"] = True
+        command_env = _env(git_creds, ref, url)
+        from .code_creds import uses_ssh_key
+        prepared_key = bool(git_creds and uses_ssh_key(git_creds, url))
         proc = subprocess.Popen(
             cmd,
             cwd=cwd,
-            env=_env(git_creds, ref),
+            env=command_env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -127,7 +131,7 @@ def _git(cwd: str, *args: str, git_creds: dict | None = None,
     except Exception as e:  # noqa: BLE001
         return 1, f"git 跑不起来（{type(e).__name__}）"
     finally:
-        if git_creds and git_creds.get("key") and ref:
+        if prepared_key and ref:
             from .code_creds import forget_key
             forget_key(ref)
 
@@ -207,7 +211,7 @@ def ensure_server_repo(server_dir: str, git_url: str, git_creds: dict | None = N
     os.makedirs(parent, exist_ok=True)
     code, output = _git(
         parent, "clone", url, path,
-        git_creds=git_creds, ref=ref, timeout=_TIMEOUT)
+        git_creds=git_creds, ref=ref, url=url, timeout=_TIMEOUT)
     if code == 0:
         return {"ok": True, "created": True}
 
@@ -223,15 +227,15 @@ def ensure_server_repo(server_dir: str, git_url: str, git_creds: dict | None = N
 
 
 def find_task_branch(server_dir: str, task_id: str, git_creds: dict | None = None,
-                     ref: str = "") -> str:
+                     ref: str = "", url: str = "") -> str:
     """Find a remote branch containing the task ID. Return empty rather than guessing when no
     matching branch exists.
     """
     if not task_id:
         return ""
-    _git(server_dir, "fetch", "--prune", "origin", git_creds=git_creds, ref=ref)
+    _git(server_dir, "fetch", "--prune", "origin", git_creds=git_creds, ref=ref, url=url)
     code, out = _git(server_dir, "branch", "-r", "--list", f"origin/*{task_id}*",
-                     git_creds=git_creds, ref=ref)
+                     git_creds=git_creds, ref=ref, url=url)
     if code != 0:
         return ""
     names = [ln.strip().replace("origin/", "", 1) for ln in out.splitlines() if ln.strip()]
@@ -240,7 +244,7 @@ def find_task_branch(server_dir: str, task_id: str, git_creds: dict | None = Non
 
 
 def probe_remote_branch(server_dir: str, target: str,
-                        git_creds: dict | None = None, ref: str = "") -> dict:
+                        git_creds: dict | None = None, ref: str = "", url: str = "") -> dict:
     """Bounded read-only proof that the Runner can authenticate and read target.
 
     A probe does not need a commit log or diff. It must also never continue against
@@ -253,13 +257,13 @@ def probe_remote_branch(server_dir: str, target: str,
     code, out = _git(
         server_dir, "fetch", "--no-tags", "origin",
         f"+refs/heads/{target}:{remote_ref}",
-        git_creds=git_creds, ref=ref, timeout=_PROBE_TIMEOUT)
+        git_creds=git_creds, ref=ref, url=url, timeout=_PROBE_TIMEOUT)
     if code != 0:
         detail = (out or "远端没有返回错误详情")[-400:]
         return {"ok": False, "error": "读取远端目标分支失败：" + detail, "head": ""}
     code, head = _git(
         server_dir, "rev-parse", "--verify", remote_ref,
-        git_creds=git_creds, ref=ref, timeout=10)
+        git_creds=git_creds, ref=ref, url=url, timeout=10)
     if code != 0:
         return {
             "ok": False,
@@ -271,7 +275,7 @@ def probe_remote_branch(server_dir: str, target: str,
 
 def branch_commits(server_dir: str, branch: str, target: str,
                    limit: int = 20, fetch: bool = True,
-                   git_creds: dict | None = None, ref: str = "") -> dict:
+                   git_creds: dict | None = None, ref: str = "", url: str = "") -> dict:
     """Compare pushed remote branch commits and changed files against the remote target.
     fetch=False reuses a recent fetch; unpushed local commits do not establish delivery.
     """
@@ -279,19 +283,19 @@ def branch_commits(server_dir: str, branch: str, target: str,
         return {"ok": False, "error": "分支名不合法", "commits": [], "files": []}
     if fetch:
         fetch_code, fetch_out = _git(
-            server_dir, "fetch", "--prune", "origin", git_creds=git_creds, ref=ref)
+            server_dir, "fetch", "--prune", "origin", git_creds=git_creds, ref=ref, url=url)
         if fetch_code != 0:
             return {
                 "ok": False, "error": "刷新远端失败：" + fetch_out[-400:],
                 "commits": [], "files": [], "head": "",
             }
     head_code, head = _git(server_dir, "rev-parse", f"origin/{branch}",
-                           git_creds=git_creds, ref=ref)
+                           git_creds=git_creds, ref=ref, url=url)
     if head_code != 0:
         return {"ok": False, "error": head[:200], "commits": [], "files": [], "head": ""}
     code, out = _git(server_dir, "log", "--no-merges", f"--max-count={max(1, int(limit))}",
                      "--pretty=%h\t%s", f"origin/{target}..origin/{branch}",
-                     git_creds=git_creds, ref=ref)
+                     git_creds=git_creds, ref=ref, url=url)
     if code != 0:
         return {"ok": False, "error": out[:200], "commits": [], "files": [], "head": head.strip()}
     commits = []
@@ -302,7 +306,7 @@ def branch_commits(server_dir: str, branch: str, target: str,
     # Use a three-dot diff to show only the branch's changes for review.
     code2, out2 = _git(server_dir, "diff", "--no-ext-diff", "--name-only",
                        f"origin/{target}...origin/{branch}",
-                       git_creds=git_creds, ref=ref)
+                       git_creds=git_creds, ref=ref, url=url)
     files = [x.strip() for x in out2.splitlines() if x.strip()][:40] if code2 == 0 else []
     return {
         "ok": True,
@@ -315,12 +319,12 @@ def branch_commits(server_dir: str, branch: str, target: str,
         # able to distinguish that state from an agent that merely narrated a
         # repair without changing or synchronising its branch.
         "containsTarget": branch_contains_target(
-            server_dir, branch, target, False, git_creds, ref),
+            server_dir, branch, target, False, git_creds, ref, url),
     }
 
 
 def branch_merged(server_dir: str, branch: str, target: str,
-                  fetch: bool = False, git_creds: dict | None = None, ref: str = "") -> bool:
+                  fetch: bool = False, git_creds: dict | None = None, ref: str = "", url: str = "") -> bool:
     """Determine whether the target branch already contains this branch by checking ancestry,
     regardless of who merged it. A branch can have zero commits ahead because conflict
     resolution already completed the merge; lack of remaining commits alone must not be treated
@@ -328,15 +332,15 @@ def branch_merged(server_dir: str, branch: str, target: str,
     if not (_SAFE_BRANCH.match(branch or "") and _SAFE_BRANCH.match(target or "")):
         return False
     if fetch:
-        _git(server_dir, "fetch", "--prune", "origin", git_creds=git_creds, ref=ref)
+        _git(server_dir, "fetch", "--prune", "origin", git_creds=git_creds, ref=ref, url=url)
     code, _out = _git(server_dir, "merge-base", "--is-ancestor",
-                      f"origin/{branch}", f"origin/{target}", git_creds=git_creds, ref=ref)
+                      f"origin/{branch}", f"origin/{target}", git_creds=git_creds, ref=ref, url=url)
     return code == 0
 
 
 def branch_contains_target(server_dir: str, branch: str, target: str,
                            fetch: bool = False, git_creds: dict | None = None,
-                           ref: str = "") -> bool:
+                           ref: str = "", url: str = "") -> bool:
     """Return whether the remote task branch contains the current target head.
 
     This is the reverse of :func:`branch_merged`: ``branch_merged`` proves the
@@ -350,25 +354,25 @@ def branch_contains_target(server_dir: str, branch: str, target: str,
     if fetch:
         code, _out = _git(
             server_dir, "fetch", "--prune", "origin",
-            git_creds=git_creds, ref=ref)
+            git_creds=git_creds, ref=ref, url=url)
         if code != 0:
             return False
     code, _out = _git(
         server_dir, "merge-base", "--is-ancestor",
         f"origin/{target}", f"origin/{branch}",
-        git_creds=git_creds, ref=ref)
+        git_creds=git_creds, ref=ref, url=url)
     return code == 0
 
 
 def merge_to(server_dir: str, branch: str, target: str,
-             git_creds: dict | None = None, ref: str = "") -> dict:
+             git_creds: dict | None = None, ref: str = "", url: str = "") -> dict:
     """Merge the branch into a freshly reset remote target and push it, returning command evidence
     and the resulting commit. Abort failed merges so no partial merge remains in the mirror.
     """
     steps: list[tuple[str, str]] = []
 
     def run(*args: str) -> tuple[int, str]:
-        c, o = _git(server_dir, *args, git_creds=git_creds, ref=ref)
+        c, o = _git(server_dir, *args, git_creds=git_creds, ref=ref, url=url)
         steps.append(("git " + " ".join(args), o[:800]))
         return c, o
 

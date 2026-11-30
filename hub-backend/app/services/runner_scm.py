@@ -34,11 +34,11 @@ def inspect_sync(payload: dict) -> dict:
     result = git_ops.branch_commits(
         repo_dir, str(payload.get("branch") or ""),
         str(payload.get("target") or ""), 20, True,
-        dict(payload.get("git") or {}), str(payload.get("taskId") or "scm"))
+        dict(payload.get("git") or {}), str(payload.get("taskId") or "scm"), url=str(payload.get("gitUrl") or ""))
     if result.get("ok") and not result.get("commits"):
         result["merged"] = git_ops.branch_merged(
             repo_dir, branch, target, False,
-            dict(payload.get("git") or {}), str(payload.get("taskId") or "scm"))
+            dict(payload.get("git") or {}), str(payload.get("taskId") or "scm"), url=str(payload.get("gitUrl") or ""))
     return result
 
 
@@ -54,7 +54,7 @@ def probe_sync(payload: dict) -> dict:
     target = str(payload.get("target") or "").strip()
     checked = git_ops.probe_remote_branch(
         repo_dir, target, dict(payload.get("git") or {}),
-        str(payload.get("taskId") or "scm-probe"))
+        str(payload.get("taskId") or "scm-probe"), url=str(payload.get("gitUrl") or ""))
     if not checked.get("ok"):
         return {"ok": False, "error": checked.get("error") or "目标分支不可读"}
     return {**checked, "createdMirror": bool(ready.get("created"))}
@@ -68,4 +68,4 @@ def merge_sync(payload: dict) -> dict:
     return git_ops.merge_to(
         repo_dir, str(payload.get("branch") or ""),
         str(payload.get("target") or ""),
-        dict(payload.get("git") or {}), str(payload.get("taskId") or "scm"))
+        dict(payload.get("git") or {}), str(payload.get("taskId") or "scm"), url=str(payload.get("gitUrl") or ""))
