@@ -1142,7 +1142,9 @@
     const initial = await withTaskOutputs(local, taskIds, previous, lookup, options);
     const missing = [...new Set(taskIds)].filter(id => id && !index.indexedTaskIds?.includes(id));
     if (!missing.length || !api.requirementDeliveryReceipts || options.isCurrent?.() === false) return initial;
-    options.onLocal?.(initial);
+    // Later pulls may already display receipts recovered by this preview.
+    // Avoid repainting its older opening snapshot while they are read again.
+    if (!previous?.length) options.onLocal?.(initial);
     const fetched = await Promise.all(missing.map(async id => {
       try {
         const result = await api.requirementDeliveryReceipts(ref, id);

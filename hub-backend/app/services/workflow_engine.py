@@ -23,7 +23,8 @@ from . import (agent_route_selection, ai_exec, ai_prompts, deployments, environm
                workflow_inputs)
 from .workflow_contracts import stored_rework_policy
 from .workflow_runs import (
-    RETRYABLE_GATE_TYPES, _bind_single_project_repo, _event, _ms, _now, execution_preferences,
+    RETRYABLE_GATE_TYPES, WorkflowInstructionUnavailable, _bind_single_project_repo, _event, _ms, _now,
+    execution_preferences,
     execution_route, list_runs, node_api, redispatch_running_gate, retry_failed_gate,
     retry_failed_quality, run_api, run_summary, start, start_from_evidence, node_instruction,
 )
@@ -47,8 +48,8 @@ class _RunnerCapacityBusy(RuntimeError):
         self.capacity = dict(capacity or {})
 
 
-def _capacity_retry_delay(attempts: int) -> int:
-    """Short bounded backoff while a Runner slot is busy."""
+def _dispatch_retry_delay(attempts: int) -> int:
+    """Short bounded backoff for dependencies checked before dispatch."""
     return min(30, 5 * (2 ** min(max(0, int(attempts)), 3)))
 
 
@@ -658,7 +659,7 @@ async def _push_failed(session: AsyncSession, run: am.WorkflowRun, node: dict) -
 
 
 async def _execute_ai(session: AsyncSession, run: am.WorkflowRun, nr: am.NodeRun,
-                      node: dict, task: models.Task, version: am.PluginVersion) -> None:
+                      node: dict, task: models.Task, version: am.PluginVersion, *, instruction: str) -> None:
     cfg = dict(node.get("config") or {})
     code_review = (nr.node_type == "ai_review" and
                    workflow_contracts.ai_review_requires_code(version.workflow, node))
@@ -669,11 +670,6 @@ async def _execute_ai(session: AsyncSession, run: am.WorkflowRun, nr: am.NodeRun
             '文件复核节点必须声明必交的 decision 结论，不能仅凭文字报告自动通过')
     selected_capabilities = plugin_runtime.node_capabilities(
         node, dict(version.capability_report or {}))
-    instruction = (await node_instruction(session, task, run)).strip()
-    if (run.context or {}).get("instructionRef"):
-        # The node-start lease is already committed. Release the source Runner's
-        # content-read lock before dispatch transport checks its own Runner policy.
-        await session.commit()
     ctx = await ai_exec.load(session, force=True)
     ctx = ai_exec.with_client_runner_scope(ctx, str(task.owner_client_id or ""))
     ctx = await ai_exec.with_task_git(session, ctx, task)
@@ -1221,6 +1217,26 @@ async def _node_config(session: AsyncSession, run: am.WorkflowRun, key: str) -> 
     return dict((node or {}).get("config") or {})
 
 
+async def _current_dispatch(session: AsyncSession, outbox_id: str, node_id: str, run_id: str
+                            ) -> tuple[am.WorkflowRun, am.NodeRun, am.WorkflowOutbox] | None:
+    # Cancellation takes the same run row lock. Reload the claim and node only
+    # after acquiring it, since source I/O can take place on another worker.
+    run = await session.get(am.WorkflowRun, run_id, with_for_update=True, populate_existing=True)
+    if run is None or run.state not in ("queued", "running", "waiting_human", "waiting_external"):
+        return None
+    outbox = await session.scalar(select(am.WorkflowOutbox).where(
+        am.WorkflowOutbox.id == outbox_id, am.WorkflowOutbox.run_id == run_id,
+        am.WorkflowOutbox.node_run_id == node_id, am.WorkflowOutbox.status == "processing",
+        am.WorkflowOutbox.lease_owner == _WORKFLOW_OWNER, am.WorkflowOutbox.lease_until > _now(),
+    ).with_for_update().execution_options(populate_existing=True))
+    if outbox is None:
+        return None
+    nr = await session.get(am.NodeRun, node_id, populate_existing=True)
+    if nr is None or nr.run_id != run_id:
+        return None
+    return run, nr, outbox
+
+
 async def _execute_node(session: AsyncSession, outbox: am.WorkflowOutbox) -> None:
     nr = await session.get(am.NodeRun, outbox.node_run_id)
     run = await session.get(am.WorkflowRun, outbox.run_id)
@@ -1237,14 +1253,25 @@ async def _execute_node(session: AsyncSession, outbox: am.WorkflowOutbox) -> Non
         raise optional_internal_features.InternalFeatureUnavailable(reason)
     from . import plugin_access
     await plugin_access.assert_task_use(session, run.plugin_id, task)
+    kind = nr.node_type
+    # Read the pinned source before recording a start.
+    instruction = (await node_instruction(session, task, run)).strip() if kind in ("ai", "ai_review") else ""
+    if kind in ("ai", "ai_review") and (run.context or {}).get("instructionRef"):
+        outbox_id, node_id, run_id = outbox.id, nr.id, run.id
+        # Release the source's content authorization lock before acquiring the
+        # run lock shared with cancellation and before dispatching elsewhere.
+        await session.commit()
+        current = await _current_dispatch(session, outbox_id, node_id, run_id)
+        if current is None or current[1].state != "queued":
+            return
+        run, nr, outbox = current
     nr.state, nr.started_at, outbox.status = "dispatching", _now(), "processing"
     _event(session, run.id, "node.started", node_id=nr.id,
            detail={"node": nr.node_key, "attempt": nr.attempt})
     await session.commit()
-    kind = nr.node_type
     notify_close = False
     if kind in ("ai", "ai_review"):
-        await _execute_ai(session, run, nr, node, task, version)
+        await _execute_ai(session, run, nr, node, task, version, instruction=instruction)
     elif kind == "validate":
         from . import deploy_verify
         nr.output = (await deploy_verify.verify(session, task, nr, node)
@@ -2138,47 +2165,52 @@ async def _requeue_claimed_outbox(session: AsyncSession, outbox_id: str,
     return int(result.rowcount or 0) == 1
 
 
-async def _requeue_capacity_wait(session: AsyncSession, outbox_id: str,
-                                 node_run_id: str, run_id: str,
-                                 busy: _RunnerCapacityBusy) -> bool:
-    """Keep the same workflow attempt queued until an execution slot is free."""
-    outbox = await session.get(am.WorkflowOutbox, outbox_id)
-    nr = await session.get(am.NodeRun, node_run_id)
-    if (outbox is None or nr is None or outbox.status != "processing"
-            or outbox.lease_owner != _WORKFLOW_OWNER):
+async def _requeue_dispatch_wait(session: AsyncSession, outbox_id: str,
+                                 node_run_id: str, run_id: str, *,
+                                 state: str, reason: str, message: str, details: dict | None = None) -> bool:
+    """Keep the same workflow attempt queued until a pre-dispatch dependency is ready."""
+    current = await _current_dispatch(session, outbox_id, node_run_id, run_id)
+    if current is None or current[1].state not in ("queued", "dispatching"):
         return False
+    _, nr, outbox = current
 
     attempts = int(outbox.attempts or 0)
-    retry_at = _now() + timedelta(seconds=_capacity_retry_delay(attempts))
+    retry_at = _now() + timedelta(seconds=_dispatch_retry_delay(attempts))
     output = dict(nr.output or {})
     previous = dict(output.get("scheduling") or {})
-    output["scheduling"] = {
-        "state": "waiting_capacity",
-        "message": str(busy)[:1000],
-        "capacity": dict(busy.capacity or {}),
+    scheduling = {
+        "message": message[:1000],
         "retryAt": retry_at.isoformat(),
+        **(details or {}),
     }
+    output["scheduling"] = {"state": state, **scheduling}
     nr.state = "queued"
     nr.started_at = None
     nr.finished_at = None
     nr.error = ""
     nr.output = output
     outbox.status = "pending"
-    outbox.error = str(busy)[:1000]
+    outbox.error = scheduling["message"]
     outbox.attempts = attempts + 1
     outbox.lease_owner = ""
     outbox.lease_until = None
     outbox.available_at = retry_at
-    if previous.get("state") != "waiting_capacity":
+    if previous.get("state") != state:
         _event(session, run_id, "node.waiting", node_id=nr.id, detail={
             "node": nr.node_key,
-            "reason": "runner_capacity",
-            "message": str(busy)[:1000],
-            "capacity": dict(busy.capacity or {}),
-            "retryAt": retry_at.isoformat(),
+            "reason": reason,
+            **scheduling,
         })
     await session.commit()
     return True
+
+
+async def _requeue_capacity_wait(session: AsyncSession, outbox_id: str,
+                                 node_run_id: str, run_id: str,
+                                 busy: _RunnerCapacityBusy) -> bool:
+    return await _requeue_dispatch_wait(session, outbox_id, node_run_id, run_id,
+        state="waiting_capacity", reason="runner_capacity", message=str(busy),
+        details={"capacity": dict(busy.capacity)})
 
 
 async def tick(session: AsyncSession) -> dict:
@@ -2229,28 +2261,28 @@ async def tick(session: AsyncSession) -> dict:
                     if await _requeue_capacity_wait(
                             session, outbox_id, node_run_id, run_id, e):
                         capacity_waits += 1
-                        continue
-                outbox = await session.get(am.WorkflowOutbox, outbox_id)
-                nr = await session.get(am.NodeRun, node_run_id)
-                if nr:
-                    # Classify WorkflowConfigurationError explicitly as configuration.
-                    # Both rework restrictions and terminal scheduling consume that category.
-                    failure_kind = str(getattr(e, "failure_kind", "") or "") if isinstance(
-                        e, workflow_contracts.WorkflowContractError) else ""
-                    nr.state, nr.error, nr.finished_at = "failed", str(e)[:1200], _now()
-                    if failure_kind:
-                        nr.output = workflow_contracts.failure_output(failure_kind)
-                    _event(session, run_id, "node.failed", node_id=nr.id,
-                           detail={"node": nr.node_key, "error": nr.error})
-                    run = await session.get(am.WorkflowRun, run_id)
-                    if run:
-                        cfg = await _node_config(session, run, nr.node_key)
-                        await _begin_rework(
-                            session, run, nr, stored_rework_policy(cfg, "onFailure"),
-                            _rework_evidence(nr))
-                if outbox is not None:
-                    outbox.status, outbox.error, outbox.attempts = (
-                        "done", str(e)[:1000], outbox.attempts + 1)
+                    continue
+                if isinstance(e, WorkflowInstructionUnavailable):
+                    await _requeue_dispatch_wait(session, outbox_id, node_run_id, run_id,
+                        state="waiting_source", reason="source_desktop", message=str(e.detail))
+                    continue
+                current = await _current_dispatch(session, outbox_id, node_run_id, run_id)
+                if current is None:
+                    continue
+                run, nr, outbox = current
+                # Both rework restrictions and terminal scheduling consume the contract failure category.
+                failure_kind = str(getattr(e, "failure_kind", "") or "") if isinstance(
+                    e, workflow_contracts.WorkflowContractError) else ""
+                nr.state, nr.error, nr.finished_at = "failed", str(e)[:1200], _now()
+                if failure_kind:
+                    nr.output = workflow_contracts.failure_output(failure_kind)
+                _event(session, run_id, "node.failed", node_id=nr.id,
+                       detail={"node": nr.node_key, "error": nr.error})
+                cfg = await _node_config(session, run, nr.node_key)
+                await _begin_rework(
+                    session, run, nr, stored_rework_policy(cfg, "onFailure"), _rework_evidence(nr))
+                outbox.status, outbox.error, outbox.attempts = (
+                    "done", str(e)[:1000], outbox.attempts + 1)
                 await session.commit()
             finally:
                 if lease is not None:

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,8 +22,11 @@ from .workflow_route_policy import (
 )
 
 
+class WorkflowInstructionUnavailable(HTTPException):
+    """An already authorized workflow input is awaiting its source desktop."""
+
+
 async def _instruction_endpoint(session, task, user_id):
-    from fastapi import HTTPException
     from ..api import desktop_capabilities
     client = await session.get(models.Client, task.owner_client_id)
     if client is None or not user_id or client.user_ref != user_id:
@@ -39,13 +43,24 @@ async def node_instruction(session, task, run):
     pointer = context.get("instructionRef")
     if not pointer:
         return str(context.get("instruction") or "")
-    from fastapi import HTTPException
+    from ..api.desktop_capabilities import DesktopOffline
     from . import conversation_content
-    runner_id = await _instruction_endpoint(session, task, run.initiated_by)
-    if pointer.get("runnerId") != runner_id:
-        raise HTTPException(409, "工作流补充说明保存在原会话电脑，请重新连接后重试")
-    return await conversation_content.get_json(
-        pointer, run.initiated_by, "workflow-instruction:" + run.id, session=session)
+    source_id = pointer.get("runnerId")
+    if not source_id:
+        raise HTTPException(409, "工作流补充说明缺少原会话电脑的引用")
+    try:
+        runner_id = await _instruction_endpoint(session, task, run.initiated_by)
+        if source_id != runner_id:
+            raise HTTPException(409, "工作流补充说明保存在原会话电脑，请重新连接后重试")
+        return await conversation_content.get_json(
+            pointer, run.initiated_by, "workflow-instruction:" + run.id, session=session)
+    except (DesktopOffline, conversation_content.ContentEndpointUnavailable) as exc:
+        source = await session.get(am.RunnerNode, source_id, populate_existing=True)
+        if (source is None or source.client_id != task.owner_client_id or source.auth_state == "revoked"
+                or source.management_state in {"retired", "pending_setup"}
+                or (source.owner_user_id and source.owner_user_id != run.initiated_by)):
+            raise HTTPException(403, "工作流补充说明的来源电脑归属已变化，请重新安排") from exc
+        raise WorkflowInstructionUnavailable(exc.status_code, exc.detail) from exc
 
 
 def _now():

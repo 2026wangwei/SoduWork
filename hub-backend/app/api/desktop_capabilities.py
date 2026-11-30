@@ -18,6 +18,10 @@ DESKTOP_PLATFORM = re.compile(r"(?:win32|darwin|linux)(?:/(?:x64|arm64|ia32))?",
 OPERATIONS = {"catalog", "library.call", "conversation.history", "skill.set", "plugin.get", "plugin.preflight", "plugin.install", "plugin.use"}
 
 
+class DesktopOffline(HTTPException):
+    """The authorized desktop currently has no live Runner."""
+
+
 def digest(body):
     return hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
@@ -40,7 +44,7 @@ async def resolve(session, client, cid):
         raise HTTPException(404, "未找到当前账号的电脑")
     runner = runner_hub.for_client(cid)
     if runner is None:
-        raise HTTPException(409, "这台电脑离线，请打开并登录同一账号；不会自动切换电脑")
+        raise DesktopOffline(409, "这台电脑离线，请打开并登录同一账号；不会自动切换电脑")
     node = await session.get(RunnerNode, runner.id, populate_existing=True)
     if (not node or node.auth_state == "revoked" or node.management_state in {"retired", "pending_setup"}
             or node.client_id != cid or (node.owner_user_id and node.owner_user_id != uid)
