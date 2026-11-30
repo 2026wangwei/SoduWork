@@ -261,3 +261,27 @@ test('面板内 newChatSession 与全局独立工作区入口同源', () => {
   assert.match(section, /WorkspaceShell\.newSessionPayload/);
   assert.doesNotMatch(section, /\{ tab: 'chat', newSession: true \}\s*\);\s*\n  \}/);
 });
+
+test('a history preview reveals only the current file explicitly selected in its own window', async () => {
+  const handlers = new Map(), revealed = [];
+  const win = { webContents: {} };
+  let selection, sessionOpen = true;
+  const handle = { historyPreview: true, attachedWindow: win, snapshot: () => ({ unverifiedHistoryArtifacts: true }) };
+  const module = { exports: {} };
+  const electron = { shell: { showItemInFolder: file => revealed.push(file) }, BrowserWindow: { fromWebContents: () => win },
+    dialog: { showOpenDialog: async () => selection() } };
+  vm.runInNewContext(read('main/pi-session/environment-ipc.js'), {
+    module, require: name => name === 'electron' ? electron : name === '../native-locale.cjs' ? { dialogOptions: options => options } : {},
+  });
+  module.exports.install({ app: { getPath: () => 'Documents' }, ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+    session: { get: () => sessionOpen ? handle : null } });
+  const locate = sender => handlers.get('pi-session-open-session-workdir')({ sender }, 'preview');
+  assert.equal((await locate({})).ok, false);
+  selection = () => ({ canceled: true });
+  assert.equal((await locate(win.webContents)).canceled, true);
+  selection = () => ({ filePaths: ['selected.xlsx'] });
+  assert.equal((await locate(win.webContents)).ok, true);
+  selection = () => { sessionOpen = false; return { filePaths: ['different.xlsx'] }; };
+  assert.equal((await locate(win.webContents)).ok, false);
+  assert.deepEqual(revealed, ['selected.xlsx']);
+});

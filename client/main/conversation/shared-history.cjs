@@ -468,6 +468,15 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     const shared = access.assertDeviceReadable(app, row.id, actor, row)?.sharedOnDevice;
     let openingBody = content && !row.cached && !content.historyProtection && !shared ? content : null;
     const localArtifacts = content?.localArtifactHistory;
+    let localReview;
+    if (historyPreview && content?.coverage?.complete && captured.owner && captured.identity?.hub &&
+        !shared && !row.deviceTransferId && !content.imported && !content.historyProtection && ordinaryDeviceChat(row)) {
+      try {
+        const owner = JSON.stringify([new URL(captured.identity.hub).origin, captured.owner]);
+        localReview = await store.legacyUpgradeArtifactReview?.(row.id, owner);
+      } catch (_) { /* A busy upgrade ledger must not hide the saved conversation. */ }
+      scoped.guard(captured);
+    }
     let retired, busyReason;
     if (historyPreview && allowContinuation && !shared) {
       try { retired = await deviceHistory.retiredRunnerSources(row, content); }
@@ -498,7 +507,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       (!content?.nativeReadError || content.nativeReadError.code === 'NATIVE_HISTORY_MISSING' && content.coverage?.complete) &&
       content?.coverage?.sources?.some(source => source.id === row.id) &&
       require('./history-package-picker.cjs').authoredKind(content.snapshot);
-    const view = await require('./local-history-view.cjs').create({ packageKind, historyPreview, allowContinuation: canContinue, choice,
+    const view = await require('./local-history-view.cjs').create({ packageKind, historyPreview, unverifiedArtifacts: localReview?.unavailable > 0, allowContinuation: canContinue, choice,
       pendingUserTail: canContinue && !shared ? content?.pendingUserTail : null, retiredTools: Boolean(retired),
       unconfirmedUserTail: content?.unconfirmedUserTail === true,
       previewReason: busyReason || (['TRANSCRIPT_CHECKSUM_MISMATCH', 'NATIVE_SEGMENT_UNAVAILABLE', 'RUNNER_HISTORY_BUSY'].includes(content?.nativeReadError?.code)
@@ -840,7 +849,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       app, session, store, actor: scoped.actor, currentActor, read }),
     bindContinuationArtifacts, prepareContinuation: deviceHistory.prepareContinuation, verifyRecoverySend: deviceHistory.verifyRecoverySend,
     verifyRetiredToolSend: deviceHistory.verifyRetiredToolSend, checkpointRetiringRunner: deviceHistory.checkpointRetiringRunner,
-    backfill: deviceHistory.refresh,
+    backfill: deviceHistory.refresh, repairLegacyOutputs: deviceHistory.repairLegacyOutputs,
     captureScope: () => scoped.actor(), guardScope: captured => scoped.guard(captured),
     async indexedRow(id) {
       const captured = scoped.actor(), row = await store.get(id);

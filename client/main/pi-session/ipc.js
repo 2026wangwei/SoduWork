@@ -1620,7 +1620,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
   contentMigration.start();
   const legacyNativeUpgrade = session.refreshUpgradeInventory && require('../conversation/legacy-native-upgrade.cjs').create({
     app, session, store: _sharedHistory.store, actor: _sharedHistory.captureScope, guard: _sharedHistory.guardScope,
-    backfill: _sharedHistory.backfill });
+    backfill: _sharedHistory.backfill, repairOutputs: _sharedHistory.repairLegacyOutputs });
   legacyNativeUpgrade?.start();
   let persistenceClose = null;
   const disposePersistence = () => {

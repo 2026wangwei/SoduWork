@@ -113,4 +113,62 @@ async function migrate({ app, row, store, data, assertCurrent }) {
   return result;
 }
 
-module.exports = { migrate, media };
+// Review a completed Pi body's local output receipts without replaying its
+// transcript into SQLite. The native revision must still match the body: a
+// later turn cannot lend evidence to (or be archived under) an earlier one.
+async function repairOutputs({ app, session, store, row, data, workRoot, assertCurrent }) {
+  const sources = data.coverage?.sources || [];
+  const prior = sources.find(source => source.id === row.id && source.adapterId === 'pi');
+  const settledShell = data.snapshot.tools.some(tool => tool.state === 'done' &&
+    ['bash', 'shell', 'powershell'].includes(String(tool.name).toLowerCase()));
+  if (!prior || !settledShell) return { data, complete: true };
+  assertCurrent();
+  const replay = await require('./device-history-native.cjs').read({ app, session, row, guard: assertCurrent,
+    previousSources: sources, previousSnapshot: data.snapshot, recoverPiOutputs: true });
+  const source = replay.coverage.sources.find(source => source.id === prior.id && source.adapterId === 'pi');
+  if (!source || source.revision !== prior.revision) return { data, complete: false };
+  const turns = replay.localOutputTurns || [];
+  if (!turns.length) return { data, complete: true };
+  const previous = data.localArtifactHistory;
+  const expected = new Set(turns.flatMap(turn => turn.outputs.map(relative => JSON.stringify([turn.turnId, relative]))));
+  const pendingOutputs = new Set();
+  const collected = await require('./device-history-artifacts.cjs').capture({
+    row, workRoot, previous, piOutputTurns: turns, pendingOutputs,
+  });
+  assertCurrent();
+  const profile = app.getPath('userData');
+  let history = previous, write;
+  try {
+    // Do not use another, newer workspace as the current inventory of this
+    // archive. A future open can reassess when its original volume is back.
+    const suitable = !previous?.root || collected?.root === previous.root;
+    if (suitable && pendingOutputs.size < expected.size && collected && collected !== previous) {
+      history = await archive.preserve(profile, row.id, collected, previous, assertCurrent, { pinLegacyDeliveries: true });
+      assertCurrent();
+      const { savedAt, digest, ...body } = data;
+      write = await store.saveDeviceHistory(row.id, { ...body, localArtifactHistory: history }, {
+        expectedRevision: row.replicaRevision, expectedTransferId: '', expectedCatalogRevision: row.revision,
+        requireCatalogRevision: true, expectedHistoryDigest: digest,
+      });
+      if (!write.ok) throw Object.assign(Error('历史成果已变化，请重新读取'), { code: 'HISTORY_CONCURRENT_UPDATE' });
+      data = { ...data, localArtifactHistory: history, digest: write.digest };
+    }
+  } finally {
+    await archive.retire(profile, row.id, previous?.archive, history?.archive, !!write?.ok).catch(() => {});
+  }
+  assertCurrent();
+  // A successful capture may still omit bytes (e.g. a file changed between
+  // inventory and archive write). Require a committed version for each claim.
+  for (const item of history?.archive?.versions || []) {
+    const key = JSON.stringify([item.turnId, item.relative]);
+    if (item.resource || item.source?.sessionId !== row.id || !expected.has(key)) continue;
+    try {
+      const root = archive.location(profile, row.id, { version: 1, generation: item.generation });
+      if (root && await archive.restoredStamp(profile, root, item, item.metadata.size)) expected.delete(key);
+    } catch (error) { unavailable(error); }
+    assertCurrent();
+  }
+  return { data, complete: !expected.size, unavailable: expected.size };
+}
+
+module.exports = { migrate, media, repairOutputs };

@@ -59,6 +59,32 @@ module.exports = function legacyDeliverables(root, fileRoot, owner, creator) {
   fs.writeFileSync(path.join(scratch, excel), bytes);
   const sheetRow = record(scratch, path.basename(scratch), '生成表格', [['bash', { command: 'python generate.py' }]],
     '已生成 `' + excel + '`。', excel, scratch + path.sep);
-  return { siteRow, sheetRow, site, excel, bytes, heading };
+  function documentRows(pdf) {
+    const generator = path.join(root, 'generate-documents.py');
+    fs.writeFileSync(generator, [
+      'from pathlib import Path', 'import sys', 'from docx import Document', 'from pptx import Presentation',
+      'output = Path(sys.argv[1])', 'word = Document()', 'word.add_paragraph("Weekly plan")',
+      'word.save(output / "plan.docx")', 'slides = Presentation()', 'slide = slides.slides.add_slide(slides.slide_layouts[0])',
+      'slide.shapes.title.text = "Annual summary"', 'slides.save(output / "summary.pptx")',
+    ].join('\n'));
+    const python = process.env.SODUWORK_TEST_PYTHON || path.resolve(__dirname, '../../../hub-backend/.venv',
+      process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+    require('node:child_process').execFileSync(python, [generator, root]);
+    const inputs = [
+      ['plan.docx', fs.readFileSync(path.join(root, 'plan.docx'))],
+      ['summary.pptx', fs.readFileSync(path.join(root, 'summary.pptx'))],
+      ['report.pdf', pdf], ['notes.md', Buffer.from('# Archived notes')],
+    ];
+    return inputs.map(([name, content], index) => {
+      const ref = 'chat-abcdef-700' + index, cwd = path.join(root, 'temp', ref);
+      fs.mkdirSync(cwd);
+      fs.writeFileSync(path.join(cwd, name), content);
+      const calls = name.endsWith('.md') ? [['write', { path: name, content: content.toString() }]] :
+        [['bash', { command: 'python generate.py' }]];
+      const row = record(cwd, ref, 'Generate ' + name, calls, 'Created `' + name + '`.', name);
+      return { row, name, content };
+    });
+  }
+  return { siteRow, sheetRow, site, excel, bytes, heading, documentRows };
 };
 module.exports.workbook = workbook;

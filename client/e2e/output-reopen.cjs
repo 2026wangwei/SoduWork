@@ -116,7 +116,7 @@ if (typeof electron === 'string') {
     }));
     legacyHistory = await require('./fixtures/legacy-pi-website.cjs').create(app, root, sessions, screenshots);
     const legacyId = legacyHistory.id;
-    const { siteRow, sheetRow, site, excel, bytes, heading } = await legacyHistory.createDeliverables();
+    const { siteRow, sheetRow, site, excel, bytes, heading, documents } = await legacyHistory.createDeliverables();
     const legacyIds = new Set([legacyId, legacyHistory.retiredId, siteRow.id, sheetRow.id]);
     let continuation;
     ipcMain.handle('pi-session-open-application', () => ({ ok: true, handled: false }));
@@ -312,20 +312,45 @@ if (typeof electron === 'string') {
     await until(() => js(matchingCards(excel) + '.length === 1'));
     // Intercept the operating-system handoff so the real click can be verified
     // against the archived workbook without launching a browser or Office.
-    const originalOpen = electron.shell.openExternal;
-    let workbookUrl;
-    try {
-      electron.shell.openExternal = async url => { workbookUrl = url; };
-      await click(matchingCards(excel) + '[0]');
-      await until(() => Boolean(workbookUrl));
-      const url = new URL(workbookUrl);
-      assert.equal(url.hostname, '127.0.0.1');
-      const response = await fetch(url);
-      assert.equal(response.status, 200);
-      assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
-    } finally { electron.shell.openExternal = originalOpen; }
+    async function checkExternalFile(card, bytes) {
+      const originalOpen = electron.shell.openExternal;
+      let opened;
+      try {
+        electron.shell.openExternal = async url => { opened = url; };
+        await click(card);
+        await until(() => Boolean(opened));
+        assert.equal(new URL(opened).hostname, '127.0.0.1');
+        const response = await fetch(opened);
+        assert.equal(response.status, 200);
+        assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+      } finally { electron.shell.openExternal = originalOpen; }
+    }
+    await checkExternalFile(matchingCards(excel) + '[0]', bytes);
     await reset();
     report.cases.push('Historical .htm and .xlsx: click the edited site and original workbook from the reopened replies and verify the final heading and file bytes.');
+    const docs = await documents(await win.webContents.printToPDF({ pageSize: 'A4' }));
+    for (const { row, name, content } of docs) {
+      legacyIds.add(row.id);
+      await enter(row.id);
+      await until(() => js(matchingCards(name) + '.length === 1'));
+      const card = matchingCards(name) + '[0]';
+      if (name.endsWith('.md')) {
+        for (const target of [filenameLink(name), card]) {
+          await click(target);
+          await until(() => js('document.querySelector(".ncw-markdown h1")?.textContent === "Archived notes"'));
+          await click('document.querySelector("[data-wb-close]")');
+          await until(() => js('!ChatWorkbench.state().open'));
+        }
+      } else if (name.endsWith('.pdf')) {
+        await click(card);
+        await until(() => win.contentView.children.some(view => view.getVisible() &&
+          view.webContents.mainFrame.framesInSubtree.some(frame => frame.url.startsWith('chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/'))));
+      } else {
+        await checkExternalFile(card, content);
+      }
+      report.cases.push('Archived document opened from its original reply: ' + name);
+      await reset();
+    }
     for (const scenario of ['empty', 'collision', 'retired']) {
       continuation = scenario;
       await enter(scenario === 'retired' ? legacyHistory.retiredId : legacyId);

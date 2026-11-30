@@ -3,7 +3,7 @@
 const { randomUUID } = require('node:crypto');
 const ownership = require('./legacy-native-ownership.cjs');
 
-function create({ app, session, store, actor, guard, backfill, migrateOwner = ownership.migrate,
+function create({ app, session, store, actor, guard, backfill, repairOutputs, migrateOwner = ownership.migrate,
   migrateArtifacts = options => require('./legacy-upgrade-artifacts.cjs').migrate(options),
   inspectPackages = options => require('./history-package-migration.cjs').inspect(options),
   interval = 60000, firstDelay = 2000 }) {
@@ -23,12 +23,16 @@ function create({ app, session, store, actor, guard, backfill, migrateOwner = ow
       if (closed) throw Error('Local history upgrade stopped');
       guard(captured);
     };
-    if (!await store.legacyUpgradeSealed()) {
+    if (await store.legacyUpgradeNeedsDiscovery()) {
       assertScope();
       let complete = false;
       try { await session.refreshUpgradeInventory(app); complete = true; }
       catch (_) { /* Available archives were indexed. Retry the missing inventories later. */ }
       assertScope(); await store.legacyUpgradeInventory(complete);
+    }
+    while (await store.legacyUpgradeReconcilePage()) {
+      assertScope();
+      await new Promise(resolve => setImmediate(resolve));
     }
     let after = '';
     while (!closed) {
@@ -52,8 +56,10 @@ function create({ app, session, store, actor, guard, backfill, migrateOwner = ow
         heartbeat.unref?.();
         try {
           assertCurrent();
-          const status = await migrateOwner({ app, store, row, identity: captured.identity, assertCurrent });
-          if (status.status !== 'current' && status.status !== 'migrated') { result.deferred++; continue; }
+          if (!claim.done) {
+            const status = await migrateOwner({ app, store, row, identity: captured.identity, assertCurrent });
+            if (status.status !== 'current' && status.status !== 'migrated') { result.deferred++; continue; }
+          }
           assertCurrent();
           // A restarted client can resume at the committed body. Further turns
           // update that same standard row and never enroll a completed ID again.
@@ -67,16 +73,22 @@ function create({ app, session, store, actor, guard, backfill, migrateOwner = ow
           if (!latest || latest.id !== row.id || latest.deleted || latest.cached || latest.deviceTransferId) {
             result.deferred++; continue;
           }
-          const assets = await migrateArtifacts({ app, session, store, data, row: latest, identity: captured.identity, assertCurrent });
+          // Historical releases could commit the body and mark the upgrade done
+          // before child-process outputs were bound. Review those bytes independently.
+          const review = repairOutputs ? await repairOutputs(latest, data, assertCurrent) : { data, complete: true };
+          assertCurrent();
+          const assets = await migrateArtifacts({ app, session, store, data: review.data, row: latest, identity: captured.identity, assertCurrent });
           assertCurrent();
           if (!assets.complete) { result.deferred++; continue; }
-          const digest = assets.digest || data.digest;
-          const updated = digest === data.digest ? data : await store.deviceHistory(row.id);
+          const digest = assets.digest || review.data.digest;
+          const updated = digest === review.data.digest ? review.data : await store.deviceHistory(row.id);
           if (updated?.digest !== digest) { result.deferred++; continue; }
-          const packages = await inspectPackages({ app, row: latest, data: updated, assertCurrent });
+          const packages = claim.done ? null : await inspectPackages({ app, row: latest, data: updated, assertCurrent });
           assertCurrent();
-          if (await store.legacyUpgradeComplete(row.id, worker, owner, digest, packages.needsSelection, assets.unavailable || 0))
-            result.completed++;
+          const unavailable = Math.max(assets.unavailable || 0, review.unavailable || 0);
+          const recorded = await store.legacyUpgradeComplete(row.id, worker, owner, digest,
+            packages?.needsSelection ?? null, unavailable, review.complete);
+          if (recorded && review.complete) result.completed++;
           else result.deferred++;
         } catch (_) { assertScope(); result.deferred++; }
         finally {

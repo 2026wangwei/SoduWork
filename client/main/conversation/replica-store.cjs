@@ -114,8 +114,13 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
       .iterate(...rows.map(row => row.id))) aliases.get(row.replica).push(row.alias);
     return rows.map(row => project(row, aliases.get(row.id)));
   }
+  const { enrollRegistered, ...upgradeOperations } = upgradeLedger.create(db, transaction, projectPage);
   function register(rows, options) {
-    return transaction(() => registerRows(rows, options));
+    return transaction(() => {
+      const saved = registerRows(rows, options);
+      enrollRegistered(saved.map(row => row.id));
+      return saved;
+    });
   }
   function registerRows(rows, { expectedRevision, expectedAbsent = false, expectedHistoryDigest } = {}) {
     if (!Array.isArray(rows) || rows.length > 500) throw Error('Invalid local history batch');
@@ -345,7 +350,7 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
         return { ok: true };
       });
     },
-    ...upgradeLedger.create(db, transaction, projectPage),
+    ...upgradeOperations,
     saveConversationTranscript, conversationTranscript, conversationTranscriptDigest,
     get: id => project(resolve(id)),
     sourceCopies(ids) {
