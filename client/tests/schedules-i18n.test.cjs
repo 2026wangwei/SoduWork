@@ -35,7 +35,7 @@ test('uncertain manual-run guidance is localized before the toast is shown', asy
     const context=boot(locale),notices=[];
     vm.runInContext(source,context);
     context.petSay=text=>notices.push(text);
-    context.SoduWorkAPI={runSchedule:async()=>{throw new TypeError('Failed to fetch');}};
+    context.SoduWorkAPI={submitManualSchedule:async()=>{throw new TypeError('Failed to fetch');}};
     vm.runInContext('_schRows=[{id:"one"}]',context);
     await context._schAct('run','one',{disabled:false,setAttribute(){}});
     assert.equal(notices.length,1);
