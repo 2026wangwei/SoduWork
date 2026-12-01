@@ -4,8 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const http = require('node:http');
-const creation = require('../main/conversation/creation-skill.cjs');
+const guidesForTurn = require('../main/conversation/on-demand-skills.cjs');
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-creation-'));
@@ -26,9 +25,12 @@ test('automatic preparation defers to explicit choices and uses only eligible gu
   const request = 'Draw an illustration';
   const scope = require('../main/access-control/resource-read-scope');
   const readScope = scope.create([image.path, second.path]);
-  const guide = (text, rows, options) => creation.forTurn(text, rows, { readScope, ...options });
+  const guide = (text, rows, options) => guidesForTurn.forTurn(text, rows, { readScope, ...options });
   assert.match(guide(request, [image]), /approved brush/);
-  for (const rows of [[], [image, second], [{ ...image, disableModelInvocation: true }]]) {
+  assert.match(guide('做一张图片', [image]), /approved brush/);
+  assert.doesNotMatch(guide(request, [image, second]), /approved brush|Read the palette/);
+  assert.match(guide(request, [image, second]), /art-studio.*illustrator/);
+  for (const rows of [[], [{ ...image, disableModelInvocation: true }]]) {
     assert.equal(guide(request, rows), '');
   }
   for (const options of [{ readOnly: true }, { explicit: true }, { allowedDirs: [] }]) {
@@ -46,57 +48,92 @@ test('automatic preparation defers to explicit choices and uses only eligible gu
   }
 });
 
-test('ordinary Pi HTML and image turns receive the selected guide body on the model wire', async t => {
+test('guide reads share the native canonical path used to pin a resource directory', t => {
   const { root, skill } = fixture(t);
-  const web = skill('frontend-design', 'Design user interfaces.', 'Use the fixture web palette.');
-  const image = skill('art-studio', 'Generate illustrations from a brief.', 'Use the fixture brush.');
-  const cwd = path.join(root, 'work'), agentDir = path.join(root, 'agent');
-  fs.mkdirSync(cwd); fs.mkdirSync(agentDir);
-  const received = [], system = [];
-  const sdk = await import('@earendil-works/pi-coding-agent');
-  const server = http.createServer(async (req, res) => {
-    let raw = '';
-    for await (const chunk of req) raw += chunk;
-    const messages = JSON.parse(raw).messages;
-    system.push(messages.filter(row => row.role === 'system' || row.role === 'developer'));
-    received.push(messages.filter(row => row.role === 'user').at(-1).content);
-    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    const choice = { index: 0, delta: { role: 'assistant', content: 'Fixture response.' }, finish_reason: 'stop' };
-    res.end('data: ' + JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', choices: [choice] }) + '\n\ndata: [DONE]\n\n');
+  const original = skill('art-studio', 'Generate illustrations.', 'Authorized guide');
+  const alias = path.join(root, 'ARTSTU~1');
+  fs.symlinkSync(original.path, alias, 'junction');
+  const readScope = require('../main/access-control/resource-read-scope').create([alias]);
+  // Windows realpathSync can preserve the short profile name while its native
+  // counterpart expands it. Exercise both spellings on every CI platform.
+  const lexical = fs.realpathSync;
+  t.mock.method(fs, 'realpathSync', Object.assign(function (file, ...args) {
+    return file === alias || file === path.join(alias, 'SKILL.md') ? file : lexical(file, ...args);
+  }, { native: lexical.native }));
+  const guide = row => guidesForTurn.forTurn('Draw an illustration', [row], { readScope, allowedDirs: [alias] });
+  assert.match(guide({ ...original, path: alias }), /Authorized guide/);
+  const expanded = fs.realpathSync.native(original.path);
+  assert.match(guide({ ...original, baseDir: expanded, filePath: path.join(expanded, 'SKILL.md') }), /Authorized guide/);
+  const replacement = skill('other-package', 'Generate illustrations.', 'Replacement guide');
+  fs.unlinkSync(alias);
+  fs.symlinkSync(replacement.path, alias, 'junction');
+  assert.equal(guide(replacement), '');
+});
+
+test('natural matching respects capabilities, scope, request boundaries and the shared prompt budget', t => {
+  const { skill } = fixture(t);
+  const web = skill('frontend-design', 'Build web interfaces.', 'web '.repeat(4000));
+  const browser = skill('browser-use', 'Inspect web pages.', 'browser '.repeat(2400));
+  const personal = skill('triage-kit', 'Reconcile supplier invoices.', 'personal');
+  const rows = [web, browser, personal];
+  const readScope = require('../main/access-control/resource-read-scope').create(rows.map(row => row.path));
+  const guide = (text, options) => guidesForTurn.forTurn(text, rows, { readScope, capabilityIds: ['browser'], ...options });
+  const composite = guide('Create a website then inspect it in the browser.');
+  assert.match(composite, /本轮匹配的已启用技能：frontend-design/);
+  assert.match(composite, /本轮匹配的已启用技能：browser-use/);
+  assert.match(composite, /先读取/);
+  assert.ok(Buffer.byteLength(composite) <= 24 * 1024);
+  assert.equal(guide('Open this website in the browser', { capabilityIds: [] }), '');
+  for (const request of ['生成前端界面', '生成一个前端界面', '做一个后台仪表盘', '设计一个移动应用设置界面']) {
+    assert.match(guide(request), /本轮匹配的已启用技能：frontend-design/, request);
+  }
+  for (const request of ['操作浏览器', '用浏览器核对价格']) assert.match(guide(request), /browser-use/, request);
+  assert.equal(guide('如何操作浏览器？'), '');
+  assert.equal(guide('后台仪表盘是什么？'), '');
+  assert.equal(guide('How do I create a website?'), '');
+  assert.equal(guide('Create a website only after my confirmation.'), '');
+  assert.equal(guide('Inspect invoices.'), '');
+  assert.match(guide('Please use my triage-kit.'), /personal/);
+  assert.match(guide('请使用triage-kit核对票据。'), /personal/);
+  assert.match(guide('Read this website in the browser.', { readOnly: true }), /browser-use/);
+  assert.match(guide('Inspect supplier invoices.', { readOnly: true }), /personal/);
+  assert.equal(guide('Edit supplier invoices.', { readOnly: true }), '');
+  assert.equal(guide('Read this website in the browser.', { readOnly: true, capabilityIds: [] }), '');
+  assert.doesNotMatch(guide('Create a website but do not open the browser.'), /browser-use/);
+  assert.equal(guide('Example:\n```txt\nCreate a website.\n```'), '');
+});
+
+test('ordinary Pi turns receive relevant enabled guide bodies on the model wire', async t => {
+  const { root, skill } = fixture(t);
+  const guides = [
+    ['frontend-design', 'Design user interfaces.'], ['art-studio', 'Generate illustrations from a brief.'],
+    ['browser-use', 'Interact with a browser.'], ['computer-use', 'Operate a desktop application.'],
+    ['office', 'Create and read Word documents.'], ['pack-793', '核对供应商发票与采购订单。'],
+  ].map(([name, description]) => skill(name, description, 'Workflow fixture for ' + name));
+  const { session, received, system } = await require('./fixture/pi-skill-model.cjs').open(t, root, {
+    skillDirs: guides.map(guide => guide.path), capabilityIds: ['browser', 'computer', 'office'],
   });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
-  const config = require('../main/pi-session/model-config');
-  const model = { id: 'fixture', label: 'Fixture', contextWindow: 32000, input: ['text'], key: 'fixture',
-    baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1' };
-  config.noProxyFor(model.baseUrl);
-  const modelsPath = config.writeModels(agentDir, model);
-  const prepare = config.prepare, create = sdk.ModelRuntime.create;
-  const key = process.env.SODUWORK_PROXY_KEY;
-  process.env.SODUWORK_PROXY_KEY = 'fixture';
-  config.prepare = async () => ({ ok: true, provider: 'soduwork', agentDir, model });
-  sdk.ModelRuntime.create = () => create.call(sdk.ModelRuntime, { modelsPath,
-    authPath: path.join(agentDir, 'auth.json'), modelsStorePath: path.join(agentDir, 'models.db') });
-  let session;
-  t.after(async () => {
-    await session?.close();
-    config.prepare = prepare; sdk.ModelRuntime.create = create;
-    if (key === undefined) delete process.env.SODUWORK_PROXY_KEY; else process.env.SODUWORK_PROXY_KEY = key;
-  });
-  const opened = await require('../main/pi-session/session').open({ app: { isPackaged: false, getPath: () => root },
-    identity: {}, cwd, ephemeral: true, skillDirs: [web.path, image.path] });
-  assert.equal(opened.ok, true, opened.reason);
-  session = opened.session;
-  const requests = ['帮我做一个网页', '生成一张图片'];
-  for (const request of requests) {
+  const requests = [
+    ['帮我做一个网页', ['frontend-design']], ['生成一张图片', ['art-studio']],
+    ['请用浏览器打开网页并截图', ['browser-use']], ['请操作桌面窗口，点击确认按钮', ['computer-use']],
+    ['Build a landing page and test it in the browser.', ['frontend-design', 'browser-use']],
+    ['请核对供应商发票', ['pack-793']], ['整理 Excel 表格', ['office']], ['谢谢', []],
+  ];
+  for (const [request, expected] of requests) {
     const result = await session.submit(request).completion;
     assert.equal(result.ok, true, result.reason);
+    for (const guide of guides) {
+      assert.equal(JSON.stringify(received.at(-1)).includes('Workflow fixture for ' + guide.name),
+        expected.includes(guide.name), request + ' / ' + guide.name);
+    }
   }
-  assert.equal(received.length, 2);
-  assert.doesNotMatch(JSON.stringify(system), /fixture (?:web palette|brush)/);
-  assert.match(JSON.stringify(received[0]), /fixture web palette/);
-  assert.doesNotMatch(JSON.stringify(received[0]), /fixture brush/);
-  assert.match(JSON.stringify(received[1]), /fixture brush/);
-  assert.doesNotMatch(JSON.stringify(received[1]), /fixture web palette/);
-  assert.deepEqual(session.snapshot().messages.filter(row => row.role === 'user').map(row => row.text), requests);
+  assert.equal(received.length, requests.length);
+  assert.doesNotMatch(JSON.stringify(system), /Workflow fixture for/);
+  const catalog = JSON.stringify(system.at(-1));
+  for (const guide of guides) {
+    assert.ok(catalog.includes('<name>' + guide.name + '</name>'), guide.name);
+    assert.ok(catalog.includes(guide.description), guide.description);
+  }
+  const userMessages = session.snapshot().messages.filter(row => row.role === 'user');
+  assert.deepEqual(userMessages.map(row => row.text), requests.map(([request]) => request));
 });

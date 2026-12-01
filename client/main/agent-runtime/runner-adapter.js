@@ -230,12 +230,13 @@ async function _prepareRunnerAttachments(items, cwd, app, ref) {
   return next;
 }
 
-function _skillRows(skillDirs, includeExplicitOnly = false) {
+function _skillRows(skillDirs, includeExplicitOnly = false, readScope) {
   return (Array.isArray(skillDirs) ? skillDirs : []).map((source) => {
     const skillPath = String(source || '');
     if (!skillPath) return null;
     const file = path.join(skillPath, 'SKILL.md');
     try {
+      if (readScope && !readScope.allows(file, fs.realpathSync.native(file))) return null;
       const fields = require('../conversation/skill-frontmatter').parse(fs.readFileSync(file), undefined, undefined, { fallbackName: path.basename(skillPath) });
       if (!includeExplicitOnly && fields['disable-model-invocation'] === true) return null;
       return { name: fields.name, description: fields.description, path: skillPath };
@@ -629,7 +630,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const preparedContext = contextWindow.resolveContextWindow(prepared.model);
   const taskGoalSupported = runtimeSpec.goalMode === 'native' && taskGoal.supported(adapterId);
   const initialTaskGoal = taskGoalSupported ? taskGoal.fromOptions(opts) : null;
-  const skillReadScope = require('../access-control/resource-read-scope').create(opts.skillDirs);
+  let skillReadScope = require('../access-control/resource-read-scope').create(opts.skillDirs);
+  const selectedSkillRows = dirs => _skillRows(dirs, false, skillReadScope);
   const state = {
     alias, runnerRef, dispatchId, cwd, deliveryWorkspace, adapterId, displayName, taskBindings,
     accessPolicy: require('../access-control/policy').normalize(opts.accessPolicy, cwd),
@@ -1477,14 +1479,15 @@ async function createRunnerHandle(request, defaults, initialSession) {
   }
 
   function turnSkills(text, next, policy) {
-    const skills = next[TURN_SKILLS] || _skillRows(state.selectedSkills);
+    const skills = next[TURN_SKILLS] || selectedSkillRows(state.selectedSkills);
     const request = next.inputPreparation?.userText ?? text;
-    const guide = require('../conversation/creation-skill.cjs').forTurn(request, skills, {
-      readScope: skillReadScope,
+    const explicit = Boolean(next.skills?.length || next.plugins?.length || next.controlled || next.recordUser === false);
+    const guide = require('../conversation/on-demand-skills.cjs').forTurn(request, skills, {
+      capabilityIds: state.capabilityIds, readScope: skillReadScope,
       readOnly: policy ? policy.mode === 'readonly' : opts.readOnly,
-      explicit: next.skills?.length || next.plugins?.length || next.controlled || next.recordUser === false,
+      explicit,
     });
-    return { skills, guide };
+    return { skills, guide, automaticSkills: !explicit };
   }
 
   function dispatch(text, attachments, turnOptions) {
@@ -1521,7 +1524,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     state.completion = null;
     state.title = state.title || _title(text || state.goal, displayName + ' 工作会话');
     emit('started');
-    const { skills, guide } = turnSkills(text, next, turnPolicy);
+    const { skills, guide, automaticSkills } = turnSkills(text, next, turnPolicy);
     const taskContext = taskJournal.context();
     const note = [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }, state.messages, state.messages.length - 1),
       next.materialUnderstandingPrompt,
@@ -1546,7 +1549,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
         deliveryMode: 'files',
         conversationMode: state.intent === 'goal' ? 'goal' : 'adaptive',
         ...(dispatchedGoal ? { taskGoal: dispatchedGoal } : {}),
-        skills,
+        skills, automaticSkills,
         requiredAgentCapabilities: state.capabilityIds,
         conversationUserText: text, conversationSentAt: messageTime.epoch(next.sentAt),
         ...(next.submissionId ? { conversationSubmissionId: next.submissionId } : {}),
@@ -1654,7 +1657,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     const turnId = 'turn:' + state.alias + ':' + state.turnSerial + ':' + Date.now().toString(36);
     state.unconfirmedAdmissionKey = 'comment:' + turnId;
     bindUserEcho(state.unconfirmedAdmissionKey, next);
-    const { skills, guide } = turnSkills(text, next, turnPolicy);
+    const { skills, guide, automaticSkills } = turnSkills(text, next, turnPolicy);
     const taskContext = taskJournal.context();
     const dispatchedEffort = state.agentExecution?.reasoningEffort || '';
     runtime.rpc('job.comment', {
@@ -1669,7 +1672,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
         next.materialUnderstandingPrompt,
         ...(opts.contextPrompts || []),
         guide, taskContext, _languageContract()].filter(Boolean).join('\n\n'),
-      cfg: { ..._runnerConfig(state.model, adapterId, state.capabilityIds), skillSelection: skills,
+      cfg: { ..._runnerConfig(state.model, adapterId, state.capabilityIds), skillSelection: skills, automaticSkills,
         ...(adapterId === 'codex' ? { codex_reasoning_effort: state.agentExecution?.reasoningEffort || '' } : {}),
         pluginResourceBundles: next[pluginTurn.RESOURCE_BUNDLES] || [],
         ...(turnPolicy ? { accessPolicy: turnPolicy } : {}) },
@@ -1945,12 +1948,13 @@ async function createRunnerHandle(request, defaults, initialSession) {
         appendUser,
         dispatch: (text, files, options) => sendWithGenerationGate(dispatch, text, files, options, () => next.stopRequested),
         continueTurn: (text, files, options) => sendWithGenerationGate(continueTurn, text, files, options, () => next.stopRequested),
-        conversationPrompt: _conversationPrompt, skillRows: _skillRows, TURN_SKILLS,
+        conversationPrompt: _conversationPrompt, skillRows: selectedSkillRows, TURN_SKILLS,
         onSkillFailure: value => { skillSelectionFailure = value; },
       });
       const applyAndSend = () => state.modelSelection.needsApply(next.options.modelName)
         ? state.modelSelection.applyForTurn(next.options.modelName).then(send) : send();
-      if (adapterId === 'codex' && !next.options.modelName) {
+      const prepareAccountModel = () => {
+        if (adapterId !== 'codex' || next.options.modelName) return applyAndSend();
         // Recheck the bound Runner before consuming a queued native-default turn.
         return accountCatalog().then(async catalog => {
           const first = catalog.ok && catalog.catalogAvailable === true && catalog.models[0];
@@ -1965,8 +1969,24 @@ async function createRunnerHandle(request, defaults, initialSession) {
           }
           return applyAndSend();
         });
-      }
-      return applyAndSend();
+      };
+      if (!opts.resolveEnabledSkills) return prepareAccountModel();
+      return opts.resolveEnabledSkills().then(catalog => {
+        if (next.stopRequested || state.disposed || state.cancelRequested) return { ok: true, cancelled: true };
+        if (catalog.skillDirs.length !== state.selectedSkills.length ||
+            catalog.skillDirs.some((dir, index) => dir !== state.selectedSkills[index])) {
+          state.selectedSkills = catalog.skillDirs;
+          skillReadScope = require('../access-control/resource-read-scope').create(catalog.skillDirs, skillReadScope);
+        }
+        state.capabilityIds = catalog.capabilityIds;
+        return prepareAccountModel();
+      }, error => {
+        if (next.stopRequested || state.disposed || state.cancelRequested) return { ok: true, cancelled: true };
+        skillSelectionFailure = skillTurn.failure(error);
+        state.status = 'unreachable'; state.statusText = skillSelectionFailure.reason;
+        emit('changed');
+        return skillSelectionFailure;
+      });
     });
     // beforeTurn and model selection can wait without producing a native
     // event. Publish the cancellable preparation to the original sender too.

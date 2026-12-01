@@ -6,6 +6,16 @@ SoduWork discovers each skill from its `SKILL.md`. The Hub catalog, source
 desktop client, and Runner packages use this directory. Localized names in the
 desktop presentation catalog do not install a skill or replace its instructions.
 
+In desktop chat, describe the work in your own words. For example, “build a
+landing page and open it in the browser to check the layout” can select both
+Frontend Design and Browser Use. Pi and the Runner-backed agents receive the
+current user's enabled catalog, including company packages and personal skills.
+Write a specific `description` in a custom skill's front matter so the agent
+can identify when it applies. Use `#` to choose a skill explicitly. Packages
+that set `disable-model-invocation: true` require that explicit choice.
+Browser and desktop actions also require the corresponding runtime and device
+permissions. An existing conversation refreshes its enabled skills on the next turn.
+
 ## Development catalog
 
 | Source | Skills |
