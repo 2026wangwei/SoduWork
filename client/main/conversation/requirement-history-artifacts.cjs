@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { mtimeMs } = require('../file-stat-time.cjs');
 const { read } = require('./metadata-snapshot.cjs');
 const contract = require('./delivery-contract');
 const versions = require('./runtime-artifacts.cjs');
@@ -44,7 +45,7 @@ function project(body, { profile, row, journals, workRoot, receipts }) {
     const kind = contract._kindOf(name);
     return { stamp: versions.stamp(stat), source: { sessionId: row.id, ...source }, metadata: {
       artifactId: contract._artifactId(kind, name), kind, relative: name, name: path.basename(name), title: path.basename(name),
-      size: Number(stat.size), at: Math.round(Number(stat.mtimeNs) / 1e6), primary, preview: ['website', 'image', 'video', 'pdf'].includes(kind),
+      size: Number(stat.size), at: Math.round(mtimeMs(stat)), primary, preview: ['website', 'image', 'video', 'pdf'].includes(kind),
       ...(screenshot ? { processEvidence: true, evidenceSource: 'requirement-browser-capture' } : {}) } };
   }
   const result = () => ({ ...history, items: [...items.values()], resources: [...resources.values()] });
