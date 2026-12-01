@@ -399,8 +399,14 @@ def dispatch_sync(cfg: dict, t, files: list | None = None,
         if input_error:
             return {"ok": False, "error": input_error}
         try:
-            bundle = runner_skills.build(list((ctx or {}).get("skills") or []))
-        except ValueError as exc:
+            selected = list((ctx or {}).get("skills") or [])
+            if "turnSkillCatalog1" in (getattr(r, "caps", []) or []):
+                ctx = {**(ctx or {}), "skills": runner_skills.ensure_remote(
+                    r, selected, required_names=(ctx or {}).get("requiredSkills") or [])}
+                bundle = b""
+            else:
+                bundle = runner_skills.build(selected)
+        except (ValueError, OSError) as exc:
             _drop_packet(r, input_packet)
             return {"ok": False, "error": str(exc)}
         skill_packet, skill_error = _upload_inputs(

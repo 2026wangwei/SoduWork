@@ -394,8 +394,13 @@ class AcpBridge:
         return result if isinstance(result, dict) else {}
 
     def _read_text_file(self, params: dict) -> dict:
-        path = (self.access.path(self.cwd, str(params.get("path") or ""))
-                if self.access.enabled else _safe_path(self.cwd, str(params.get("path") or "")))
+        value = str(params.get("path") or "")
+        if self.access.enabled:
+            path = self.access.path(self.cwd, value)
+        elif os.path.isabs(value) and self.access.read_scope.allows(self.cwd, value):
+            path = os.path.realpath(value)
+        else:
+            path = _safe_path(self.cwd, value)
         if not os.path.isfile(path):
             raise BridgeError("Requested file does not exist")
         if os.path.getsize(path) > _MAX_FILE_BYTES:

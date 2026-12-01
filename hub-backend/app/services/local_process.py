@@ -452,6 +452,21 @@ def spawn(
             if preparation_cancelled():
                 finish(ref, 0, {}, '')
                 return
+            from . import runner_skill_catalog
+            execution.pop("_skillCatalogScope", None)
+            archive = _store_dir(ref)
+            guide, index_scope = runner_skill_catalog.for_launch(execution, archive)
+            with _LOCK:
+                current = _RUNS.get(ref)
+                if not current or current.get('_workerIdentity') is not owner:
+                    return
+                current['_skillCatalogScope'] = index_scope
+            from . import acp_agents, skill_read_scope
+            if (argv[:1] == [sys.executable] and len(argv) > 1
+                    and argv[1] in ("--acp-bridge", acp_agents._bridge_path())):
+                scope = skill_read_scope.channel_scope(execution).combine(index_scope)
+                if scope.payload():
+                    env['SODUWORK_SKILL_READ_SCOPE'] = runner_skill_catalog.scope_file(archive, scope)
             access_broker.attach(ref, cfg or {}, env)
         except Exception as exc:  # noqa: BLE001
             if preparation_cancelled():
@@ -556,7 +571,7 @@ def spawn(
 
         def feed() -> None:
             try:
-                proc.stdin.write(prompt.encode('utf-8'))
+                proc.stdin.write((guide + prompt).encode('utf-8'))
                 proc.stdin.close()
             except Exception:  # noqa: BLE001
                 pass

@@ -326,7 +326,7 @@ def attach(ref: str, cfg: dict, env: dict) -> Channel | None:
     with _LOCK:
         read_scope = channel_scope(_RUNS.get(ref) or {}).payload()
     env["SODUWORK_APPROVAL_CHANNEL"] = json.dumps({"url": channel.url,
-                                              "readScope": read_scope,
+                                              "readScope": [] if env.get("SODUWORK_SKILL_READ_SCOPE") else read_scope,
                                               "token": channel.token,
                                               "policy": policy})
     return channel

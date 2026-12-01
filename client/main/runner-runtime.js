@@ -58,6 +58,7 @@ const RUNNER_INSTANCE_ENV_DENY = Object.freeze([
   'SODUWORK_HUB', 'SODUWORK_CLIENT_ID', 'SODUWORK_DATA_ROOT', 'SODUWORK_WORK_ROOT',
   'SODUWORK_RUNNER_ID', 'SODUWORK_RUNNER_KEY', 'SODUWORK_RUNNER_TOKEN', 'SODUWORK_DEVICE_SECRET',
   'SODUWORK_RUNNER_TAGS', 'SODUWORK_RUNNER_MAX_CONCURRENT', 'SODUWORK_HUB_HTTP_BASE',
+  'SODUWORK_DESKTOP_SKILL_CACHE',
 ]);
 
 function _bundledPi(app, resourceRoot = process.resourcesPath) {
@@ -106,6 +107,7 @@ function _runnerEnv(base, deviceSecret, app, resourceRoot) {
    * scheduled Runner tasks; plugin content stays local.
    */
   try {
+    env.SODUWORK_DESKTOP_SKILL_CACHE = path.join(app.getPath('userData'), 'skill-cache');
     env.SODUWORK_PERSONAL_PLUGINS = path.join(app.getPath('userData'), 'personal-plugins.json');
   } catch (_) { /* Treat test app objects without getPath as having no personal-plugin store. */ }
   const bundled = _bundledPi(app, resourceRoot);

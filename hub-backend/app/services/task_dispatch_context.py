@@ -135,10 +135,15 @@ async def _attach_skills(session: AsyncSession, extra: dict, repo_ctx: dict | No
         log.warning("技能解析失败：%s", type(e).__name__)
     required = await _skills.resolve_named(
         session, extra.get("requiredSkills") or [], client)
+    if required:
+        extra["requiredSkills"] = [item["name"] for item in required]
     merged = {}
     for item in selected + required:
         merged[str(item.get("name") or "")] = item
-    extra["skills"] = list(merged.values())
+    # Hub-local execution can reuse catalog trust; a network hop requires
+    # the receiving Runner to resolve these identities on its own machine.
+    from ..services import skill_read_scope
+    extra["skills"] = skill_read_scope.trusted(merged.values())
     # MCP failure must not erase already-resolved skills; these are independent capability paths.
     if any(s.get("name") == "mcp-tools" for s in extra["skills"]):
         try:

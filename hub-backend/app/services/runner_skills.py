@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
 import json
 import os
 import re
 import shutil
 import stat
+import threading
 import unicodedata
 import uuid
 import zipfile
@@ -20,6 +22,7 @@ from . import skill_frontmatter
 _MAX_FILES = 300
 _MAX_BYTES = 30 * 1024 * 1024
 _CACHE: OrderedDict[str, bytes] = OrderedDict()
+_CACHE_LOCK = threading.Lock()
 
 
 def _safe_name(value: str) -> str:
@@ -65,10 +68,11 @@ def build(items: list[dict]) -> bytes:
     # immutable version key already has a generated transport bundle in memory.
     metadata = [_read_metadata(str(item["path"]), str(item.get("name") or "")) for item in selected]
     key = _cache_key(selected)
-    cached = _CACHE.get(key)
-    if cached is not None:
-        _CACHE.move_to_end(key)
-        return cached
+    with _CACHE_LOCK:
+        cached = _CACHE.get(key)
+        if cached is not None:
+            _CACHE.move_to_end(key)
+            return cached
 
     entries, files, total = [], [], 0
     seen = set()
@@ -78,13 +82,14 @@ def build(items: list[dict]) -> bytes:
             raise ValueError("插件技能名称为空或重复")
         seen.add(name)
         source = os.path.abspath(str(item.get("path") or ""))
-        folder = "%02d-%s" % (index, _safe_name(name))
+        folder = _safe_name("%02d-%s" % (index, _safe_name(name)))
         entries.append({
             "name": name, "description": metadata[index]["description"],
             "compatibility": metadata[index]["compatibility"],
             "version": str(item.get("pluginChecksum") or item.get("packageChecksum") or
                            item.get("bundleChecksum") or "")[:64],
             "dir": folder,
+            **({"disableModelInvocation": True} if metadata[index].get("disable-model-invocation") is True else {}),
         })
         for current, dirs, names in os.walk(source):
             dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(current, x))]
@@ -118,9 +123,10 @@ def build(items: list[dict]) -> bytes:
                     _metadata(content, root["name"])
                 archive.writestr(_zip_info(name, mode), content)
     data = buffer.getvalue()
-    _CACHE[key] = data
-    while len(_CACHE) > 4:
-        _CACHE.popitem(last=False)
+    with _CACHE_LOCK:
+        _CACHE[key] = data
+        while len(_CACHE) > 4:
+            _CACHE.popitem(last=False)
     return data
 
 
@@ -216,6 +222,7 @@ def install(data: bytes, expected_sha256: str = "") -> list[dict]:
         meta = _read_metadata(path, item["name"])
         out.append({
             "name": meta["name"], "description": meta["description"],
+            **({"disableModelInvocation": True} if meta.get("disable-model-invocation") is True else {}),
             "compatibility": meta["compatibility"],
             "version": str(item.get("version") or "")[:64],
             "path": path, "root": os.path.join(target, "skills"), "dir": folder,
@@ -223,3 +230,75 @@ def install(data: bytes, expected_sha256: str = "") -> list[dict]:
         })
     from .skill_read_scope import trusted
     return trusted(out)
+
+
+def ensure_remote(runner, rows, *, required_names=None):
+    """Install each authorized package at most once on this Runner, before admission."""
+    from . import ai_remote, runner_hub
+    native = [row for row in rows if not row.get("bundled")]
+    def skip(row, error):
+        if required_names is None or row["name"] in required_names:
+            raise ValueError(str(error)) from error
+        logging.getLogger(__name__).warning("Skipping unavailable optional skill %s: %s", row["name"], error)
+
+    packages = []
+    for row in rows:
+        if not row.get("bundled"):
+            continue
+        try:
+            archive = build([row])
+            if not archive:
+                raise ValueError("已选择的技能包不可读取：" + row["name"])
+        except (ValueError, OSError) as error:
+            skip(row, error)
+            continue
+        digest = hashlib.sha256(archive).hexdigest()
+        packages.append((row, {"name": row["name"], "bundleChecksum": digest, "bundled": True}))
+    if not packages:
+        return native
+    reply = runner_hub.call_sync(runner, "skill.cached", {"selection": [meta for _, meta in packages]})
+    if not reply.get("ok"):
+        raise OSError(reply.get("error") or "技能缓存暂时不可用")
+    cached = set(reply["data"]["digests"])
+    installed = list(native)
+    for row, meta in packages:
+        digest = meta["bundleChecksum"]
+        if digest not in cached:
+            try:
+                data = build([row])
+                if hashlib.sha256(data).hexdigest() != digest:
+                    raise ValueError("技能版本在传输前已变更：" + row["name"])
+            except (ValueError, OSError) as error:
+                skip(row, error)
+                continue
+            packet, error = ai_remote._upload_inputs(runner, [("skill.zip", data, "application/zip")])
+            if error:
+                raise OSError(error)
+            try:
+                receipt = runner_hub.call_sync(runner, "skill.install", {"packet": packet, "digest": digest}, timeout=60)
+                if not receipt.get("ok"):
+                    if receipt.get("code") == "INVALID_SKILL_BUNDLE":
+                        skip(row, ValueError(receipt.get("error") or "技能包无效"))
+                        continue
+                    raise OSError(receipt.get("error") or "技能包尚未安装")
+            finally:
+                ai_remote._drop_packet(runner, packet)
+        installed.append(meta)
+    return installed
+
+
+def cache_request(message, read_packet):
+    from .skill_read_scope import _cache_hit
+    if message.get("op") == "skill.cached":
+        rows = message.get("selection")
+        if not isinstance(rows, list) or len(rows) > 200:
+            raise ValueError("技能目录无效")
+        hits = [row["bundleChecksum"] for row in rows if isinstance(row, dict)
+                and re.fullmatch("[0-9a-f]{64}", str(row.get("bundleChecksum") or ""))
+                and _cache_hit({"name": row.get("name"), "bundleChecksum": row["bundleChecksum"]})]
+        return {"digests": hits}
+    entries = read_packet(message.get("packet"), "技能包")
+    if len(entries) != 1 or entries[0][0].get("sha256") != message.get("digest"):
+        raise ValueError("技能包校验失败")
+    install(entries[0][1], message["digest"])
+    return {}

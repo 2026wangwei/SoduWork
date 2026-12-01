@@ -112,13 +112,6 @@ async def comment(machine, m, read_local_files, read_packet=None, drop_transfer=
             text += "\n\n\u3010\u672c\u8f6e\u8865\u5145\u6587\u4ef6\u3011\n" + "\n".join(
                 "- %s\uff1a%s" % (item.get("name") or "\u9644\u4ef6", item.get("path") or "")
                 for item in staged)
-    if m.get("recordUser"):
-        local_submission = (m.get("conversationSubmissionId")
-                            if m.get("_localParent") is True and m.get("_eventDestination") == "local" else None)
-        recorded = await runner_local_rpc.to_thread(local_stream.record_user_sync, ref, user_text, staged,
-                                                    m.get("plugins"), m.get("sentAt"), submission_id=local_submission)
-        if not recorded.get("ok"):
-            return {"ok": False, "error": recorded.get("error") or "无法保存本轮消息"}
     from app.services import runtime_images
     try:
         cfg = {**dict(m.get("cfg") or {}), "_admissionKey": str(m.get("_admissionKey") or "")}
@@ -127,6 +120,10 @@ async def comment(machine, m, read_local_files, read_packet=None, drop_transfer=
             cfg.pop(key, None)
             if key in m:
                 cfg[key] = m[key]
+        if "skillSelection" in cfg:
+            from . import conversation_turn_skills
+            cfg["skillSelection"] = await conversation_turn_skills.resolve_catalog(
+                machine, m, cfg)
         if prepared_skills is not None:
             cfg["skillSelection"] = prepared_skills["selection"]
         if prepared_plugins is not None:
@@ -137,8 +134,15 @@ async def comment(machine, m, read_local_files, read_packet=None, drop_transfer=
             cfg["_executionSelection"] = selected
         turn_cfg = await runner_local_rpc.to_thread(runtime_images.prepare, cfg,
             staged, os.path.join(ai_local._store_dir(ref), "inputs"))
-    except (runtime_images.ImageInputError, OSError) as exc:
+    except (ValueError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
+    if m.get("recordUser"):
+        local_submission = (m.get("conversationSubmissionId")
+                            if m.get("_localParent") is True and m.get("_eventDestination") == "local" else None)
+        recorded = await runner_local_rpc.to_thread(local_stream.record_user_sync, ref, user_text, staged,
+                                                    m.get("plugins"), m.get("sentAt"), submission_id=local_submission)
+        if not recorded.get("ok"):
+            return {"ok": False, "error": recorded.get("error") or "无法保存本轮消息"}
     result = await runner_local_rpc.to_thread(
         local_stream.comment_sync, turn_cfg, ref, text)
     return {"ok": bool(result.get("ok")), "data": result,

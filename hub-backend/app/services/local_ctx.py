@@ -289,6 +289,14 @@ def prepare_resume(ref: str, text: str, cfg: dict | None, *, recovery: bool = Fa
             skill_read_scope.for_run(scoped, fresh, recovery=recovery)
         except (ValueError, OSError) as exc:
             return {"ok": False, "error": str(exc)}
+        # The original capability gate owns terminal access across credential
+        # scrubbing and restarts; a new skill selection never creates a grant.
+        if "requiredCapabilities" not in fresh and run.get("terminalCapability") is True:
+            fresh["requiredCapabilities"] = ["terminal"]
+            cfg = fresh
+        if run.get("cli") == "pi":
+            fresh["skillPaths"] = [row["path"] for row in scoped.get("skillSelection") or []]
+            cfg = fresh
         old_policy = run.get("accessPolicy")
         from . import codex_account_acp
         if issue := codex_account_acp.legacy_policy_issue(run, fresh.get("accessPolicy", old_policy)):
@@ -325,6 +333,8 @@ def prepare_resume(ref: str, text: str, cfg: dict | None, *, recovery: bool = Fa
             fresh["_soduwork_agent_mode"] = run["mode"]
             cfg = fresh
         if cfg:
+            if "requiredCapabilities" in cfg:
+                run["terminalCapability"] = "terminal" in (cfg["requiredCapabilities"] or [])
             run["cfg"] = _merge_runtime_cfg(run.get("cfg"), cfg)
             win, known = _window_for(run["cfg"])
             if known or (cfg.get("llm") or {}).get("model"):

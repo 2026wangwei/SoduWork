@@ -189,6 +189,19 @@ async def deliver(row_id):
         cfg = dict(ai_exec._cfg_of(ctx, ai_remote))
         selection = cfg.pop("_executionSelection", None)
         plugin_turn = None
+        if payload.get("plugins") and not payload.get("skills") and "turnSkillCatalog1" in runner.caps:
+            cfg["skillSelection"] = []
+        elif not payload.get("skills") and "turnSkillCatalog1" in runner.caps:
+            from . import conversation_turn_skills
+            try:
+                cfg["skillSelection"] = await conversation_turn_skills.defaults(session, caller, runner, task.repo_id or "")
+                cfg["automaticSkills"] = True
+            except ValueError as error:
+                await _save(session, row, attempts, "rejected", {"error": str(error)})
+                return "rejected"
+            except Exception as error:
+                log.warning("Cloud skill selection for %s awaits preparation: %s", row.id, type(error).__name__)
+                return "waiting"
         if payload.get("skills"):
             from . import conversation_turn_skills
             try:

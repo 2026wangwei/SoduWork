@@ -351,6 +351,8 @@ def _pi_args(sid: str, mode: str, cfg: dict | None, *, resume: bool = False) -> 
     # Pi supports repeatable --skill arguments for Agent Skills.
     # The orchestration layer resolves paths; the adapter only builds the command line.
     # The runtime loads matching skill instructions during execution.
+    if "skillPaths" in (cfg or {}):
+        args.append("--no-skills")
     for p in ((cfg or {}).get("skillPaths") or []):
         args += ["--skill", str(p)]
     if mode == "plan":
@@ -503,7 +505,7 @@ _PERSIST_KEYS = ("cli", "ws", "taskId", "state", "started", "ended", "exit", "er
 
 _PERSIST_KEYS += ("stream", "terminal", "contextSegments", "compacted", "contextRequest", "overflowTried")
 _PERSIST_KEYS += ("executionStartedAt",)
-_PERSIST_KEYS += ("accessPolicy", "nextAccessPolicy", "appliedAccessPolicy", "skillSelection")
+_PERSIST_KEYS += ("accessPolicy", "nextAccessPolicy", "appliedAccessPolicy", "skillSelection", "terminalCapability")
 _PERSIST_KEYS += ("conversationMode", "turnStartSeq", "admissionKey", "reasoningEffort", "codexTransport")
 _PERSIST_KEYS += ("goalContract", "goalState", "goalUserPending", "goalTurnOwned")
 _PERSIST_KEYS += ("turnEndIdentity", "admissionStartSeq", "answerContinuationRound")
@@ -1036,6 +1038,10 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
     for target, source in dict((cfg or {}).get("runtimeSecrets") or {}).items():
         if source in os.environ:
             env[str(target)] = os.environ[str(source)]
+    # Only the finalized host launch can provide permission and read-scope channels.
+    for target in list(env):
+        if target.upper() in {"SODUWORK_APPROVAL_CHANNEL", "SODUWORK_SKILL_READ_SCOPE"}:
+            del env[target]
     if work_root and prof is not _PROFILES.get("codex") and prof.get("acp_key") != "dsh":
         # Scratch files are internal to a Runner execution, including during a
         # recovered terminal or probe. The project may be a user's Git checkout.
