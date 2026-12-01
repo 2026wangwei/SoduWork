@@ -75,7 +75,8 @@ test('natural matching respects capabilities, scope, request boundaries and the 
   const web = skill('frontend-design', 'Build web interfaces.', 'web '.repeat(4000));
   const browser = skill('browser-use', 'Inspect web pages.', 'browser '.repeat(2400));
   const personal = skill('triage-kit', 'Reconcile supplier invoices.', 'personal');
-  const rows = [web, browser, personal];
+  const office = skill('office', 'Read and edit Excel workbooks.', 'office fixture');
+  const rows = [web, browser, personal, office];
   const readScope = require('../main/access-control/resource-read-scope').create(rows.map(row => row.path));
   const guide = (text, options) => guidesForTurn.forTurn(text, rows, { readScope, capabilityIds: ['browser'], ...options });
   const composite = guide('Create a website then inspect it in the browser.');
@@ -97,6 +98,7 @@ test('natural matching respects capabilities, scope, request boundaries and the 
   assert.match(guide('请使用triage-kit核对票据。'), /personal/);
   assert.equal(guide('Read this website in the browser.', { readOnly: true }), '');
   assert.match(guide('Inspect supplier invoices.', { readOnly: true }), /personal/);
+  assert.equal(guide('Read the Excel workbook.', { readOnly: true, capabilityIds: ['office'] }), '');
   assert.equal(guide('Edit supplier invoices.', { readOnly: true }), '');
   assert.equal(guide('Read this website in the browser.', { readOnly: true, capabilityIds: [] }), '');
   assert.doesNotMatch(guide('Create a website but do not open the browser.'), /browser-use/);

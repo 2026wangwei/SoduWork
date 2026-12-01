@@ -64,8 +64,8 @@ function match(text, catalog, { capabilityIds = [], readOnly = false } = {}) {
     .filter(clause => clause.trim() && !discussion.test(clause) &&
       (!readOnly || inspect.test(clause) && !writes.test(clause) && !make.test(clause)));
   if (!clauses.length) return { selected: [], candidates: [] };
-  // Both device drivers need a terminal. Read-only sessions expose file inspection tools.
-  const available = new Set(capabilityIds.filter(id => !readOnly || (id !== 'browser' && id !== 'computer')));
+  // The bundled browser, desktop and Office drivers all require a terminal.
+  const available = new Set(readOnly ? [] : capabilityIds);
   const eligible = catalog.filter(row => row?.name && !row.disableModelInvocation &&
     (!foundation.has(row.name) || available.has(foundation.get(row.name))));
   const selected = new Set(), possible = new Set();
