@@ -678,7 +678,9 @@ function _bind(el) {
       ctx._proposalAction(event);
     });
     ctx._paintBar();
-    if (global.ChatChrome) ChatChrome.bind(el, () => ({ ref: ctx._ref, snapshot: ctx._snap }));
+    if (global.ChatChrome) ChatChrome.bind(el, () => ({
+      ref: ctx._ref, sessionId: ctx._sessionId, viewEpoch: ctx._viewEpoch, snapshot: ctx._snap,
+    }));
     if (global.LibraryTransfer?.bindSession) global.LibraryTransfer.bindSession(() => ({
       ref: ctx._ref, sessionId: ctx._sessionId,
       conversationTitle: (global.ChatChrome?.sessionTitle || '').trim(),

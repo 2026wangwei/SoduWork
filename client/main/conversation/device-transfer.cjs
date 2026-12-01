@@ -26,6 +26,12 @@ function create({ app, identityOf, session, history, peer, confirmReceive, verif
     if (!id || (!db && !fs.existsSync(dbFile))) return false;
     return Boolean(locked(storage().fence(id)));
   }
+  function receivedWorkspace(id, op, identity) {
+    if (!UUID.test(op) || !identity?.clientId || !accountId(identity) || (!db && !fs.existsSync(dbFile))) return null;
+    const latest = storage().latest(localScope(identity), id);
+    if (latest?.op !== op || latest.direction !== 'in' || latest.state !== 'active' || latest.target !== identity.clientId) return null;
+    return files.receivedWorkspace(storage().root, op);
+  }
   function admit(id) {
     if (!id) return () => {};
     if (blocked(id)) throw Error('会话正在迁移或已经交出执行权');
@@ -357,6 +363,6 @@ function create({ app, identityOf, session, history, peer, confirmReceive, verif
       throw Error('设备迁移状态不允许此操作');
     });
   }
-  return { preview,start,status,resume,cancel,receive,blocked,admit,close:()=>{db?.close();db=null;} };
+  return { preview,start,status,resume,cancel,receive,blocked,receivedWorkspace,admit,close:()=>{db?.close();db=null;} };
 }
 module.exports = { create };

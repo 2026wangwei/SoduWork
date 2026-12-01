@@ -1,0 +1,159 @@
+'use strict';
+
+// Click the production conversation header in Chromium and capture the OS handoff
+// without opening Finder/Explorer. The Pi archive, SQLite history and disk paths
+// are real and contained in a disposable profile.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const electron = require('electron');
+
+if (typeof electron === 'string') {
+  const profile = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-history-location-')));
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  delete env.NODE_OPTIONS;
+  try {
+    const child = require('node:child_process').spawnSync(electron, [__filename, profile], {
+      env, stdio: 'inherit', timeout: 45000, killSignal: 'SIGKILL',
+    });
+    if (child.error) throw child.error;
+    process.exitCode = child.status ?? 1;
+  } finally { fs.rmSync(profile, { recursive: true, force: true }); }
+} else {
+  const { app, ipcMain, BrowserWindow, shell } = electron;
+  process.on('uncaughtException', error => { console.error(error.stack); process.exit(1); });
+  const profile = process.argv[2], client = path.resolve(__dirname, '..');
+  const fixtureDir = path.join(__dirname, 'fixtures'), href = file => pathToFileURL(path.join(client, file)).href;
+  assert.equal(path.dirname(profile), fs.realpathSync(os.tmpdir()));
+  assert.match(path.basename(profile), /^soduwork-history-location-[a-zA-Z0-9]+$/);
+  app.setPath('userData', profile);
+  app.setPath('documents', profile);
+  app.setPath('temp', profile);
+  const root = path.join(profile, 'configured-root');
+  const liveCwd = path.join(root, 'live-project');
+  fs.mkdirSync(liveCwd, { recursive: true });
+  const opened = [], requested = [], handles = new Map();
+  let win, history, shellError = '', releaseOpen;
+  const js = expression => win.webContents.executeJavaScript(expression, true);
+  const delay = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+  async function until(check, label) {
+    for (let i = 0; i < 150; i++) { if (await check()) return; await delay(25); }
+    throw Error('Timed out: ' + label);
+  }
+  async function click() {
+    const point = await js(`(() => {
+      const b = document.querySelector('[data-chat-open-location]'), r = b.getBoundingClientRect();
+      return {x:Math.round(r.x+r.width/2), y:Math.round(r.y+r.height/2)};
+    })()`);
+    for (const type of ['mouseDown', 'mouseUp']) {
+      win.webContents.sendInputEvent({ type, button: 'left', clickCount: 1, ...point });
+    }
+  }
+  async function enter(id) {
+    await js('NativeChat.enter("",' + JSON.stringify(id) + ',{adapterId:"pi"})');
+    assert.equal(await js('NativeChat.sessionInfo().sessionId'), id);
+  }
+  async function verifyOpening(expected) {
+    opened.length = 0;
+    await click();
+    await until(() => opened.length || js('notices.length'), 'file manager handoff or failure feedback');
+    assert.deepEqual(opened, [expected], 'Open location must target the selected conversation directory');
+    assert.deepEqual(await js('notices'), []);
+  }
+  async function main() {
+    const { identity } = require('../tests/helpers/platform-session-fixture.cjs');
+    require('../main/conversation/requirement-context').cachedIdentity = () => identity();
+    // Substitute only the platform file manager; native path checks still run in main.
+    shell.openPath = async dir => { opened.push(dir); return shellError; };
+    history = await require('./fixtures/legacy-pi-website.cjs').create(app, profile, handles);
+    const binding = require('../main/conversation/workspace-binding.cjs');
+    require('../main/pi-session/environment-ipc').install({
+      app, ipcMain, workDir: () => root, _conf: () => ({}),
+      session: {
+        get: ref => handles.get(ref),
+        indexedHistoryRow: id => history.indexedRow(id),
+        archivedConversation: require('../main/agent-runtime/pi-session-bridge').archivedConversation,
+      },
+    });
+    ipcMain.handle('pi-session-open-application', () => ({ ok: true, handled: false }));
+    ipcMain.handle('pi-session-open', async (_event, opts) => {
+      requested.push(opts.chatId);
+      if (opts.chatId === 'delayed') await new Promise(resolve => { releaseOpen = resolve; });
+      const handle = opts.chatId === history.id ? await history.preview(history.id) : {
+        ref: 'ref-' + opts.chatId, sessionId: opts.chatId, adapterId: 'pi', cwd: liveCwd,
+        snapshot: () => ({ status: 'idle', tools: [], messages: [] }),
+      };
+      handle.attachedWindow = win;
+      handle.detached = false;
+      handles.set(handle.ref, handle);
+      if (opts.chatId === history.id) {
+        assert.equal(handle.localReplica, true);
+        assert.equal(handle.cwd, undefined, 'Fixture must reopen the passive local archive');
+      }
+      return { ok: true, ref: handle.ref, sessionId: handle.sessionId, cwd: handle.cwd, adapterId: 'pi',
+        localReplica: Boolean(handle.localReplica), snapshot: handle.snapshot() };
+    });
+    ipcMain.handle('pi-session-release', async (_event, ref) => {
+      const handle = handles.get(ref);
+      if (handle) { handle.detached = true; await handle.close?.(); handles.delete(ref); }
+      return { ok: true };
+    });
+    ipcMain.handle('pi-session-snapshot', (_event, ref) => ({ ok: true, snapshot: handles.get(ref)?.snapshot() }));
+    ipcMain.handle('pi-session-outputs', () => ({ ok: true, items: [] }));
+    ipcMain.handle('pi-session-runtime-models', () => ({ ok: true, items: [] }));
+    ipcMain.handle('access-preferences-get', () => ({ ok: true, mode: 'standard' }));
+    ipcMain.handle('work-preview-reset-embedded', () => ({ ok: true }));
+    const html = fs.readFileSync(path.join(fixtureDir, 'workbench-annotations.html'), 'utf8')
+      .replace('<meta charset="utf-8">','<meta charset="utf-8"><base href="'+pathToFileURL(fixtureDir+path.sep).href+'">')
+      .replace('<script>', ['chat-plugin-mention-model', 'chat-plugin-mention', 'panels-chat-chrome']
+        .map(file => '<script src="'+href('components/panels/'+file+'.js')+'"></script>').join('')+'<script>');
+    win = new BrowserWindow({ show: false, width: 1100, height: 760, webPreferences: {
+      preload: path.join(client, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
+    } });
+    const origin = href('desk.html'), browser = win.webContents.session;
+    browser.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_request, done) => done({ cancel: true }));
+    browser.protocol.handle('file', request => request.url === origin
+      ? new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
+      : electron.net.fetch(request.url, { bypassCustomProtocolHandlers: true }));
+    await win.loadURL(origin);
+    await js('NativeChat.prepare();void 0');
+    await verifyOpening(root);
+    await enter('live');
+    await verifyOpening(liveCwd);
+    await enter(history.id);
+    assert.equal(binding.read(app, history.id), null);
+    await verifyOpening(history.cwd);
+    binding.write(app, history.id, binding.capture(history.cwd), null);
+    await verifyOpening(history.cwd);
+    shellError = 'Fixture file manager rejected the directory';
+    await click();
+    await until(() => js('notices.length > 0'), 'visible shell failure reason');
+    assert.match(await js('notices.at(-1)'), /文件管理器.*打开/);
+    shellError = '';
+    await js('notices.length=0');
+    fs.renameSync(history.cwd, history.cwd + '-moved');
+    opened.length = 0;
+    await click();
+    await until(() => js('notices.length > 0'), 'visible missing directory reason');
+    assert.match(await js('notices.at(-1)'), /工作目录|定位/);
+    assert.deepEqual(opened, []);
+    assert.equal(fs.existsSync(history.cwd), false);
+    await js('notices.length=0; window.pendingNavigation = NativeChat.enter("","delayed",{adapterId:"pi"});void 0');
+    await until(() => requested.includes('delayed') && releaseOpen, 'pending historical session');
+    await click();
+    await until(() => js('notices.length > 0'), 'pending conversation location feedback');
+    assert.deepEqual(opened, [], 'A pending historical navigation cannot open the configured global root');
+    releaseOpen();
+    await js('pendingNavigation');
+    assert.equal(await js('NativeChat.sessionInfo().sessionId'), 'delayed');
+  }
+  app.whenReady().then(async () => {
+    try { await main(); }
+    finally { await history?.close(); win?.destroy(); }
+    console.log('Verified live and archived directories, visible failures and pending navigation.');
+    app.exit(0);
+  }).catch(error => { console.error(error.stack); app.exit(1); });
+}

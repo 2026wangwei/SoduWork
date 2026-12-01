@@ -145,12 +145,15 @@ function parse(bytes,row) {
   if (size !== metadata.totalBytes) throw Error('文件字节数与预览不一致');
   return packet;
 }
+function receivedWorkspace(root, op) {
+  const workspace = path.join(root, 'workspaces', op);
+  assertNoLinks(root, workspace);
+  return workspace;
+}
 function directories(root, op) {
   const staging = path.join(root, 'incoming', op);
-  const workspace = path.join(root, 'workspaces', op);
   assertNoLinks(root, staging);
-  assertNoLinks(root, workspace);
-  return { staging, workspace, tree: path.join(staging, 'files') };
+  return { staging, workspace: receivedWorkspace(root, op), tree: path.join(staging, 'files') };
 }
 
 async function syncDirectory(directory) {
@@ -216,4 +219,4 @@ async function discard(root, op) {
   await fs.rm(staging, { recursive: true, force: true });
 }
 
-module.exports = { inventory, review, selectedFiles, pack, parse, prepare, activate, discard, hash, MAX_PACKAGE };
+module.exports = { inventory, review, selectedFiles, pack, parse, prepare, activate, discard, receivedWorkspace, hash, MAX_PACKAGE };
