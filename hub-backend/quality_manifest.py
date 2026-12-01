@@ -403,6 +403,8 @@ RELEASE_SMOKES = tuple(sorted((
     "test_runner_handshake.py",
     "test_runner_tls.py",
     "test_schedule_loop_isolation.py",
+    "test_schedule_installation_race.py",
+    "test_schedule_installation_reset.py",
     "test_schedule_run_reconciliation.py",
     "test_skill_preferences.py",
     "test_skill_studio.py",

@@ -15,7 +15,7 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models
@@ -369,22 +369,25 @@ async def execute_one(session: AsyncSession, s, trigger: str = "timer",
         # observes the winner's durable receipt without async lazy-loading surprises.
         await session.refresh(s)
         await session.refresh(run)
-        if not claimed and (
+        if (not claimed or run.state == "cancelled") and (
                 run.state != "starting" or run.task_id or run.workflow_run_id or
                 dict(run.receipt or {}).get("executionMode")):
             recovered = {}
             handed_off = bool(run.task_id or run.workflow_run_id or dict(run.receipt or {}).get("executionMode") or
                               run.state in ("running", "waiting", "succeeded"))
-            if (getattr(s, "every", "") == "once" or
+            withdrawn = run.state == "cancelled" and not handed_off
+            if (withdrawn or getattr(s, "every", "") == "once" or
                     dict(run.receipt or {}).get("timing", {}).get("every") == "once"):
-                # Recovery writes the same consumption marker as normal settlement.
-                # Refresh under its row lock before checking a possibly replaced plan.
+                # Check a withdrawn occurrence or fixed appointment against the
+                # locked plan so recovery never consumes a replacement date.
                 s = await schedule_timing.locked_schedule(session, s.id)
             if (s is not None and getattr(s, "every", "") == "once" and not s.once_fired and run.trigger == "timer" and
-                    schedule_timing.matches(s, run) and (run.state != "cancelled" or handed_off)):
+                    schedule_timing.matches(s, run) and not withdrawn):
                 recovered = schedule_timing.settle(s, run, {"ok": handed_off, "error": run.error},
                                                    outcome_of=apply_outcome)
                 await session.flush()
+            if withdrawn and s is not None:
+                schedule_timing.consume_withdrawn_occurrence(s, run)
             return {
                 "ok": run.state != "failed", "deduplicated": True,
                 "error": run.error or "",
@@ -406,8 +409,20 @@ async def execute_one(session: AsyncSession, s, trigger: str = "timer",
         await session.flush()
         return {"ok": True, "deduplicated": True, "scheduleRunId": run.id,
                 "scheduleRunState": run.state, "staleTiming": True}
+    # A tick can persist its old generation only after a reinstall and resume.
+    # Stop before adapter preflight can turn that receipt into a new retry.
+    if (run.owner_user_id and trigger in ("timer", "retry") and
+            (run.receipt or {}).get("triggerOrigin") != "manual" and
+            (not s.enabled or schedule_timing.iso(run.plan_activation_at) != schedule_timing.iso(s.activation_at or s.created_at))):
+        from .schedule_installation import retired_installation
+        if await session.scalar(select(retired_installation(run))):
+            plan = await schedule_timing.locked_schedule(session, s.id)
+            await session.refresh(run)
+            schedule_timing.withhold_dispatch(plan, run, reinstalled=True)
+            await session.flush()
+            return {"ok": True, "deduplicated": True, "scheduleRunId": run.id, "scheduleRunState": run.state}
     if getattr(s, "every", "") == "once" and trigger != "manual" and not s.enabled:
-        run.receipt = {**dict(run.receipt or {}), "phase": "paused_before_dispatch"}
+        schedule_timing.withhold_dispatch(s, run)
         await session.flush()
         return {"ok": True, "deduplicated": True, "scheduleRunId": run.id,
                 "scheduleRunState": run.state}
@@ -428,11 +443,14 @@ async def execute_one(session: AsyncSession, s, trigger: str = "timer",
     except Exception as exc:  # noqa: BLE001 - the receipt must survive adapter failures
         log.exception("自动化启动异常：schedule=%s run=%s", schedule_id, run_id)
         out = {"ok": False, "error": str(exc)[:300]}
+    if out.get('deduplicated'):
+        return out
     out.setdefault('conversationTitle', conversation_title)
+    automatic_failure = trigger != 'manual' and not out.get('ok')
     # The conversation handoff may commit while preparing the local receipt.
     # Refresh both rows before settling so async ORM never lazy-loads expired state.
     try:
-        if once_attempt:
+        if once_attempt or automatic_failure:
             fresh = await schedule_timing.locked_schedule(session, schedule_id)
             if fresh is not None:
                 s = fresh
@@ -443,6 +461,13 @@ async def execute_one(session: AsyncSession, s, trigger: str = "timer",
     except Exception:  # noqa: BLE001 - 计划行可能刚被删除；结算尽力而为
         if once_attempt:
             plan_exists = False
+    if automatic_failure:
+        # Serialize failure settlement with reset, including on SQLite. A
+        # cancelled claim must never create a fresh retry after reinstallation.
+        receipt = models.AiScheduleRun
+        await session.execute(update(receipt).where(
+            receipt.id == run_id, receipt.state.in_(RUN_ACTIVE),
+        ).values(state="failed").execution_options(synchronize_session=False))
     try:
         await session.refresh(run)
     except Exception:  # noqa: BLE001
@@ -450,6 +475,8 @@ async def execute_one(session: AsyncSession, s, trigger: str = "timer",
         # 这次失败就从执行记录里凭空消失。把对象加回去重插（id/started_at 还在），
         # 失败也必须留痕。
         session.add(run)
+    if run.state == "cancelled":
+        return {"ok": True, "deduplicated": True, "scheduleRunId": run.id, "scheduleRunState": run.state}
     retry = schedule_timing.settle(s, run, out, outcome_of=apply_outcome) if plan_exists else {"retrying": False}
     apply_attempt_outcome(run, out)
     await session.flush()
