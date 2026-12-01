@@ -64,8 +64,10 @@ function match(text, catalog, { capabilityIds = [], readOnly = false } = {}) {
     .filter(clause => clause.trim() && !discussion.test(clause) &&
       (!readOnly || inspect.test(clause) && !writes.test(clause) && !make.test(clause)));
   if (!clauses.length) return { selected: [], candidates: [] };
+  // Both device drivers need a terminal. Read-only sessions expose file inspection tools.
+  const available = new Set(capabilityIds.filter(id => !readOnly || (id !== 'browser' && id !== 'computer')));
   const eligible = catalog.filter(row => row?.name && !row.disableModelInvocation &&
-    (!foundation.has(row.name) || capabilityIds.includes(foundation.get(row.name))));
+    (!foundation.has(row.name) || available.has(foundation.get(row.name))));
   const selected = new Set(), possible = new Set();
   const requestPhrases = new Set(clauses.flatMap(clause => phrases(words(clause))));
   const clausesWithNames = clauses.map(clause => ({ text: clause, words: ' ' + tokens(clause).join(' ') + ' ' }));
@@ -76,7 +78,7 @@ function match(text, catalog, { capabilityIds = [], readOnly = false } = {}) {
         (name.includes(' ') || /\b(?:use|using|with)\s|使用|调用/.test(clause.text)))) selected.add(row);
   }
   for (const topic of topics) {
-    if (topic.capability && !capabilityIds.includes(topic.capability)) continue;
+    if (topic.capability && !available.has(topic.capability)) continue;
     if (!clauses.some(clause => topic.object.test(clause) && topic.action.test(clause))) continue;
     const preferred = eligible.filter(row => topic.names.includes(row.name));
     const choices = preferred.length ? preferred : eligible.filter(row => !builtins.has(row.name) && topic.description.test(row.description));

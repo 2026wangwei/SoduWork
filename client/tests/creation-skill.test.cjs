@@ -95,7 +95,7 @@ test('natural matching respects capabilities, scope, request boundaries and the 
   assert.equal(guide('Inspect invoices.'), '');
   assert.match(guide('Please use my triage-kit.'), /personal/);
   assert.match(guide('请使用triage-kit核对票据。'), /personal/);
-  assert.match(guide('Read this website in the browser.', { readOnly: true }), /browser-use/);
+  assert.equal(guide('Read this website in the browser.', { readOnly: true }), '');
   assert.match(guide('Inspect supplier invoices.', { readOnly: true }), /personal/);
   assert.equal(guide('Edit supplier invoices.', { readOnly: true }), '');
   assert.equal(guide('Read this website in the browser.', { readOnly: true, capabilityIds: [] }), '');
