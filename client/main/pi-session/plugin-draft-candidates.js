@@ -5,6 +5,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { mtimeMs } = require('../file-stat-time.cjs');
 const resources = require('../plugin-resources');
 const { epoch } = require('../conversation/message-time');
 
@@ -101,7 +102,7 @@ function describe(cwd, file) {
     resources.assertNoLinks(path.resolve(cwd), target);
     const actual = fs.statSync(target, { bigint: true });
     if (!actual.isFile()) return null;
-    stat = { size: Number(actual.size), mtimeMs: Number(actual.mtimeNs) / 1e6 };
+    stat = { size: Number(actual.size), mtimeMs: mtimeMs(actual) };
     fileIdentity = actual.ino ? actual.dev + ':' + actual.ino + ':' + actual.birthtimeNs : '';
   } catch (_) { return null; }
   let bytes;

@@ -11,6 +11,7 @@ const fsp = require('fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { fetchWithDeviceAuthRetry } = require('../device-auth-request');
+const { mtimeMs } = require('../file-stat-time.cjs');
 const outputCache = require('../conversation/cloud-output-cache');
 const deliveryContract = require('../conversation/delivery-contract');
 
@@ -343,7 +344,7 @@ function create({ app, identityOf, sessionOf, fetch = fetchWithDeviceAuthRetry,
       const category = String(row.evidenceMeta?.category || row.category || '').toLowerCase();
       artifacts.push({
         path: target, relative, name: path.basename(relative), size: Number(final.size),
-        at: Math.round(Number(final.mtimeNs) / 1e6), sha256: verified.sha256, kind, changedInTurn: true,
+        at: Math.round(mtimeMs(final)), sha256: verified.sha256, kind, changedInTurn: true,
         primary: row.role !== 'supporting' && !['supporting', 'internal', 'evidence'].includes(category),
         role: row.role || 'output', taskId, attachmentId: row.id,
         remoteMaterialized: true, round: Math.max(0, Number(row.evidenceMeta?.round) || 0),

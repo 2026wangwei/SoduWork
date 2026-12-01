@@ -4,6 +4,7 @@
 // an address book for history, never an expanded scan or a delivery manifest.
 const fs = require('node:fs');
 const path = require('node:path');
+const { mtimeMs } = require('../file-stat-time.cjs');
 const realpath = fs.realpathSync.native || fs.realpathSync;
 const metadataKeys = ['artifactId', 'kind', 'name', 'title', 'summary', 'relative',
   'size', 'at', 'preview', 'primary', 'role', 'processEvidence', 'evidenceSource', 'evidenceToolId', 'actions',
@@ -41,10 +42,13 @@ function capture(cwd, snapshot, source, recordedPackages) {
       const candidate = target(root, relative);
       if (!candidate) continue;
       const stat = fs.lstatSync(candidate, { bigint: true });
-      if (!stat.isFile() || stat.isSymbolicLink() || Number(stat.size) !== Number(file.size) ||
-          Math.round(Number(stat.mtimeNs) / 1e6) !== Number(file.at)) continue;
+      if (!stat.isFile() || stat.isSymbolicLink() || Number(stat.size) !== Number(file.size)) continue;
       if (file.historical && !same(file.historicalVersion, stamp(stat))) continue;
+      const at = Math.round(mtimeMs(stat));
+      // Accept the old conversion only when the entire historical version matched above.
+      if (at !== Number(file.at) && !(file.historical && Math.round(Number(stat.mtimeNs) / 1e6) === Number(file.at))) continue;
       const metadata = Object.fromEntries(metadataKeys.filter(key => Object.hasOwn(file, key)).map(key => [key, file[key]]));
+      metadata.at = at;
       metadata.relative = relative;
       if (file.historical) metadata.primary = file.historicalPrimary;
       items.push({ metadata, stamp: stamp(stat), source: file.historicalSource || source });

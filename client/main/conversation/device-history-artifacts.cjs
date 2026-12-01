@@ -4,6 +4,7 @@
 // or renderer filename cannot grant access to another workspace.
 const fs = require('node:fs');
 const path = require('node:path');
+const { mtimeMs } = require('../file-stat-time.cjs');
 const contract = require('./delivery-contract');
 const versions = require('./runtime-artifacts.cjs');
 const { assertNoLinks } = require('../plugin-resources');
@@ -168,7 +169,7 @@ async function journalFiles(root, journal, maxFileBytes) {
       const current = stable(root, relative);
       if (!current || !versions.same(stamp, versions.stamp(current)) || hash.digest('hex') !== receipt.hash) continue;
       files.push({ path: file, relative, name: path.basename(file), size: receipt.size,
-        at: Math.round(Number(stat.mtimeNs) / 1e6), verifiedStamp: stamp });
+        at: Math.round(mtimeMs(stat)), verifiedStamp: stamp });
     } catch (_) { /* A replaced file cannot satisfy a completed content receipt. */ }
     finally { await fd?.close().catch(() => {}); }
   }

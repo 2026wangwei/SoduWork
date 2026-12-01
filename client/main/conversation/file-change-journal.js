@@ -10,6 +10,7 @@
  * it is not used to decide whether a turn succeeded.
  */
 const crypto = require('node:crypto');
+const { mtimeMs } = require('../file-stat-time.cjs');
 const fs = require('node:fs');
 const fsp = fs.promises;
 const { publishedDirectory } = require('./delivery-workspace.cjs');
@@ -162,7 +163,7 @@ async function snapshot(cwd, rawOptions) {
         const bytes = await readVersion(root, image.relative, stamp(stat));
         if (!bytes) { walked.truncated = true; break; }
         walked.files.set(image.relative, { path: image.relative, exists: true, size: bytes.length,
-          mtimeMs: Number(stat.mtimeNs) / 1e6, hash: hash(bytes), isBinary: true, text: null, textTruncated: false });
+          mtimeMs: mtimeMs(stat), hash: hash(bytes), isBinary: true, text: null, textTruncated: false });
       } catch (_) { walked.truncated = true; break; }
     }
   }
