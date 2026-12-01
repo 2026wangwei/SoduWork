@@ -94,6 +94,23 @@ async def automation_conversation_inbox(client: Client = Depends(current_client)
     return {'items': await conversations.inbox(session, client)}
 
 
+@router.post('/automation-conversations/installation-clock')
+@identity_only
+async def automation_installation_clock(client: Client = Depends(current_client)):
+    from time import time_ns
+    # Round up to keep this sample an upper bound at millisecond precision.
+    return {"serverTimeMs": (time_ns() + 999_999) // 1_000_000}
+
+
+@router.post('/automation-conversations/reset-installation')
+async def reset_automation_installation(body: dict = Body(default_factory=dict),
+                                        client: Client = Depends(current_client),
+                                        session: AsyncSession = Depends(get_session)):
+    from ..services.schedule_installation import reset
+    return await reset(session, client, body.get("installationId"), body.get("resetAgeMs"),
+                       body.get("latestDetectionMs"))
+
+
 @router.post('/automation-conversations/{run_id}/claim')
 async def claim_automation_conversation(run_id: str, body: dict = Body(default_factory=dict),
                                         client: Client = Depends(current_client),

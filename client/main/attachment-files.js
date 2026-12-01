@@ -40,6 +40,7 @@ const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 let DEPS = null;
 let TEMP_ROOT = '';
 const PREVIEWS = new Map();
+const LOCAL_PREVIEWS = new WeakMap();
 
 function normalizedType(raw) {
   return String(raw || '').split(';', 1)[0].trim().toLowerCase();
@@ -277,12 +278,17 @@ function closePreview(key) {
   if (current && !current.isDestroyed()) current.close();
 }
 
-async function showInline(event, filename, result, found) {
-  assertCurrent(event, found);
+function closeLocalPreview(handle) {
+  const win = LOCAL_PREVIEWS.get(handle);
+  if (win && !win.isDestroyed()) win.close();
+}
+
+async function showInline(event, filename, result, parent, assertActive, { owner, signal } = {}) {
+  assertActive();
   const key = previewKey(event);
   closePreview(key);
   const win = new DEPS.BrowserWindow({
-    parent: found.parent,
+    parent,
     modal: false,
     width: 1040,
     height: 760,
@@ -306,8 +312,13 @@ async function showInline(event, filename, result, found) {
   PREVIEWS.set(key, win);
   const previewSession = win.webContents.session;
   const denyDownload = (downloadEvent) => downloadEvent.preventDefault();
+  const closeOnSignOut = () => { if (!win.isDestroyed()) win.close(); };
+  if (owner) LOCAL_PREVIEWS.set(owner, win);
+  signal?.addEventListener('abort', closeOnSignOut, { once: true });
   win.on('closed', () => {
+    if (owner && LOCAL_PREVIEWS.get(owner) === win) LOCAL_PREVIEWS.delete(owner);
     if (PREVIEWS.get(key) === win) PREVIEWS.delete(key);
+    signal?.removeEventListener('abort', closeOnSignOut);
     previewSession.removeListener('will-download', denyDownload);
   });
   previewSession.setPermissionRequestHandler(
@@ -332,12 +343,12 @@ async function showInline(event, filename, result, found) {
   };
   // Revalidate identity before showing a native window, not only when download starts.
   win.once('ready-to-show', () => {
-    try { assertCurrent(event, found); if (!win.isDestroyed()) win.show(); }
+    try { assertActive(); if (!win.isDestroyed()) win.show(); }
     catch (_) { closeOwnWindow(); }
   });
   try {
     await win.loadURL(dataUrl);
-    assertCurrent(event, found);
+    assertActive();
     if (win.isDestroyed()) throw new Error('预览窗口已关闭');
   } catch (error) {
     closeOwnWindow();
@@ -365,6 +376,39 @@ async function openWithSystem(event, parsed, filename, downloaded, found) {
   const error = await DEPS.shell.openPath(target);
   if (error) throw new Error('\u7cfb\u7edf\u6ca1\u6709\u53ef\u6253\u5f00\u8fd9\u4e2a\u6587\u4ef6\u7684\u5e94\u7528\uff1a' + error);
   return { ok: true, external: true };
+}
+
+// Present bytes from a file descriptor already authorized by the conversation IPC.
+async function previewLocalDocument(event, filename, file, stat, assertActive, { verifySource = async () => {}, owner, signal } = {}) {
+  const ext = path.extname(filename).toLowerCase();
+  const type = PASSIVE_PREVIEW_EXTENSIONS.get(ext) || (ext === '.tsv' || isMarkdownFilename(filename) ? 'text/plain' : '');
+  if (!require('../core/input-attachment-types.js').isDocument(filename) || (!type && !canOpenWithSystem(filename)))
+    throw Error('当前附件格式不支持直接打开');
+  assertActive();
+  const stream = file.createReadStream({ start: 0, end: stat.size });
+  if (type && stat.size <= MAX_ATTACHMENT_BYTES) {
+    const data = await require('node:stream/consumers').buffer(stream);
+    await verifySource();
+    if (data.length !== stat.size) throw Error('附件已变化，请重新打开');
+    const parent = DEPS.BrowserWindow.fromWebContents(event.sender);
+    await showInline(event, filename, { data, contentType: type, charset: 'utf-8' }, parent, assertActive, { owner, signal });
+    return { ok: true, native: true };
+  }
+  // Stream large documents and Office files to an independent copy for the system viewer.
+  const dir = await fs.promises.mkdtemp(path.join(ensureTempRoot(), 'input-'));
+  const copy = path.join(dir, safeFilename(filename, 'attachment'));
+  try {
+    await require('node:stream/promises').pipeline(stream, fs.createWriteStream(copy, { flags: 'wx', mode: 0o600 }));
+    await verifySource();
+    if ((await fs.promises.stat(copy)).size !== stat.size) throw Error('附件已变化，请重新打开');
+    assertActive();
+    const error = await DEPS.shell.openPath(copy);
+    if (error) throw Error('系统无法打开这份附件：' + error);
+    return { ok: true, external: true };
+  } catch (error) {
+    await fs.promises.rm(dir, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 async function preview(event, raw) {
@@ -397,7 +441,7 @@ async function preview(event, raw) {
     const downloadUrl = parseAttachmentUrl(payload.url, found.identity.hub);
     return openWithSystem(event, downloadUrl, filename, result, found);
   }
-  await showInline(event, filename, result, found);
+  await showInline(event, filename, result, found.parent, () => assertCurrent(event, found));
   return { ok: true, native: true };
 }
 
@@ -458,6 +502,6 @@ module.exports = {
   isInlinePreview,
   safeFilename,
   parseAttachmentUrl,
-  MAX_ATTACHMENT_BYTES, canOpenWithSystem,
+  MAX_ATTACHMENT_BYTES, canOpenWithSystem, previewLocalDocument, closeLocalPreview,
   isMarkdownFilename, renderMarkdownPreview,
 };

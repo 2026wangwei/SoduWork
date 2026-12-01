@@ -10,6 +10,7 @@ const { resultState } = require('./pi-session/task-turn');
 const TERMINAL = new Set(['succeeded', 'failed', 'cancelled']);
 const { createPoller, POLL_INTERVAL_MS } = require('./automation-conversation-polling.cjs');
 const discovery = require('./native-discovery.cjs');
+const { accountScopeKey } = require('./device-auth-request');
 const { imageChoice } = require('../core/model-choice');
 const keyOf = (identity, runId) => crypto.createHash('sha256')
   .update(String(identity.hub).replace(/\/+$/, '') + '\n' + identity.clientId + '\n' + runId).digest('hex');
@@ -63,14 +64,18 @@ function pluginSelection(spec, catalog) {
   return { pluginId: plugin.pluginId, version: plugin.version, checksum: plugin.checksum };
 }
 
-function createWorker({ identityOf, request, journal, conversation, catalog, localModelOf, selectModel,
+function createWorker({ identityOf, request, journal, conversation, catalog, localModelOf, selectModel, installation,
   instanceId = crypto.randomUUID(), onError = () => {}, now = Date.now }) {
   let ticking = false, stopped = false;
   let authBlockedUntil = 0, authBlockedIdentity = '', authNoticeSent = false;
   const jobs = new Map();
+  const reconciledAccounts = new Set();
+  const canStart = () => !stopped && (!installation || installation.isCurrent());
   const identityKey = identity => identity && identity.hub && identity.clientId
     ? identity.session ? discovery.scopeOf(identity)
       : String(identity.hub).replace(/\/+$/, '') + '\n' + identity.clientId : '';
+  const receiptAccount = identity => identity && JSON.stringify([String(identity.hub).replace(/\/+$/, ''),
+    identity.clientId, accountScopeKey(identity)]);
   const isAuthError = error => !!(error && (error.authRequired || error.permissionRequired ||
     error.status === 401 || error.status === 403));
   function blockIdentity(identity, error) {
@@ -96,15 +101,36 @@ function createWorker({ identityOf, request, journal, conversation, catalog, loc
   async function acknowledge(identity, id, record, workerId = instanceId) {
     const reason = publicOutcomes.has(record.error) ? record.error : '自动化执行失败，请在执行电脑查看详情。';
     try {
-      await request(identity, '/automation-conversations/' + encodeURIComponent(id) + '/state', {
+      const response = await request(identity, '/automation-conversations/' + encodeURIComponent(id) + '/state', {
         instanceId: workerId,
         conversationId: record.conversationId || '', state: record.state,
         error: record.state === 'failed' ? reason : '',
       });
+      if (response?.ok !== true) throw Error('Unconfirmed automation receipt');
     } catch (error) {
       if (isAuthError(error)) throw error;
-      throw Object.assign(Error('回执连接暂不可用'), { code: 'RECEIPT_UNAVAILABLE' });
+      throw Object.assign(Error('回执连接暂不可用'), { code: 'RECEIPT_UNAVAILABLE', status: error.status });
     }
+  }
+  function reportJob(identity, key, job) {
+    if (jobs.get(key) !== job || job.account !== receiptAccount(identity)) return;
+    if (job.reporting) return job.reporting;
+    const record = job.terminal || journal.read(key);
+    const terminal = Boolean(job.terminal);
+    if (!record || record.workerId !== instanceId || (!terminal && TERMINAL.has(record.state))) return;
+    // Share an in-flight request between the completion callback and poller.
+    // An offline terminal stays in the journal and can retry without a claim.
+    job.reporting = acknowledge(identity, job.id, record).then(() => {
+      if (terminal) jobs.delete(key);
+    }, error => {
+      if (terminal && [400, 404, 409, 410, 422].includes(error.status)) {
+        // The Hub definitively rejected this run, conversation, or owner.
+        jobs.delete(key);
+        return;
+      }
+      throw error;
+    }).finally(() => { job.reporting = null; });
+    return job.reporting;
   }
   async function processRun(identity, row) {
     const key = keyOf(identity, row.id);
@@ -113,10 +139,8 @@ function createWorker({ identityOf, request, journal, conversation, catalog, loc
     // Older Hubs can still grant a takeover; do not keep renewing that grant.
     if (record?.phase === 'adopted' && !jobs.has(key)) return;
     if (jobs.has(key)) {
-      if (record?.workerId !== instanceId || TERMINAL.has(record.state)) return;
-      // Keep the active lease with a receipt. Reclaiming the run would fetch its
-      // entire input again on each heartbeat.
-      await acknowledge(identity, row.id, { ...record, state: 'running' });
+      // Renew the existing lease or deliver its saved terminal state without claiming again.
+      await reportJob(identity, key, jobs.get(key));
       return;
     }
     const claimed = await request(identity, '/automation-conversations/' + encodeURIComponent(row.id) + '/claim', { instanceId, planInputVersion: 1 });
@@ -208,7 +232,7 @@ function createWorker({ identityOf, request, journal, conversation, catalog, loc
       const modelName = typeof selectModel === 'function'
         ? await selectModel(identity, input.adapterId, selectedModel) : selectedModel;
       const modelIdentity = await identityOf();
-      if (stopped || !modelIdentity || identityKey(modelIdentity) !== identityKey(identity)) {
+      if (!canStart() || !modelIdentity || identityKey(modelIdentity) !== identityKey(identity)) {
         throw Error('客户端停止或连接环境已切换，本次会话未创建');
       }
       const options = {
@@ -242,7 +266,7 @@ function createWorker({ identityOf, request, journal, conversation, catalog, loc
         conversationId: opened.sessionId });
       await acknowledge(identity, row.id, { ...record, state: 'starting' });
       const currentIdentity = await identityOf();
-      if (stopped || !currentIdentity || identityKey(currentIdentity) !== identityKey(identity)) throw Error('客户端停止或连接环境已切换，本次消息未发送');
+      if (!canStart() || !currentIdentity || identityKey(currentIdentity) !== identityKey(identity)) throw Error('客户端停止或连接环境已切换，本次消息未发送');
       if (record.accessChoice && !require('./access-control/automation-access').matches(record.accessChoice, currentIdentity)) throw Error('连接账号已切换，本次消息未发送');
       // Persist BEFORE submitting. Lost completion acknowledgements only retry
       // the receipt, never the original message or its external side effects.
@@ -261,19 +285,19 @@ function createWorker({ identityOf, request, journal, conversation, catalog, loc
       // The prompt is now in the ordinary conversation.  Publish its id only
       // after send is accepted so readers always see the complete Q&A chain.
       record = save(key, { ...record, state: 'running' });
-      jobs.set(key, true);
+      const job = { id: row.id, account: receiptAccount(identity) };
+      jobs.set(key, job);
       // Subscribe before any receipt I/O. A lost running acknowledgement must
       // never detach the accepted turn from its durable completion receipt.
-      const runningReceipt = acknowledge(identity, row.id, record);
+      const runningReceipt = reportJob(identity, key, job);
       const settle = async (state, error = '') => {
-        const settled = save(key, { ...record, state, error });
-        jobs.delete(key);
+        job.terminal = save(key, { ...record, state, error });
         try {
           // Preserve receipt order even when the conversation finishes before
           // the running request returns. The journal is already terminal.
-          await runningReceipt.catch(() => {});
+          await job.reporting?.catch(() => {});
           const current = await identityOf();
-          if (current && identityKey(current) === identityKey(identity)) await acknowledge(current, row.id, settled);
+          if (current) await reportJob(current, key, job);
         } catch (_) { onError('自动化回执未能写入，本次内容不会自动重发'); }
       };
       Promise.resolve(sent.completion).then(result => {
@@ -304,11 +328,44 @@ function createWorker({ identityOf, request, journal, conversation, catalog, loc
       const key = identityKey(identity);
       if (key !== authBlockedIdentity) { authBlockedIdentity = key; authBlockedUntil = 0; authNoticeSent = false; }
       if (authBlockedUntil > now()) return { state: 'blocked', scope: key, retryAfterMs: authBlockedUntil - now() };
+      const account = receiptAccount(identity);
+      const retired = !canStart();
+      let failed = false;
+      const reported = new Set();
+      for (const [jobKey, job] of jobs) {
+        if (stopped) break;
+        if (job.account !== account || (!retired && !job.terminal)) continue;
+        reported.add(jobKey);
+        try { await reportJob(identity, jobKey, job); }
+        catch (error) { if (isAuthError(error)) throw error; failed = true; }
+      }
+      const hasJobs = () => [...jobs.values()].some(job => job.account === account);
+      if (retired || stopped) return { state: failed ? 'error' : hasJobs() ? 'active' : 'idle', scope: key };
+      if (reported.size && (!canStart() || identityKey(await identityOf()) !== key)) return { state: 'idle', scope: key };
+      if (installation?.resetId && !reconciledAccounts.has(account)) {
+        // A lost response must retry the same installation receipt before admitting work.
+        const sampleAge = installation.resetAgeMs?.();
+        const body = { installationId: installation.resetId };
+        if (sampleAge !== undefined) {
+          const clock = await request(identity, '/automation-conversations/installation-clock', {});
+          if (!Number.isSafeInteger(clock?.serverTimeMs) || clock.serverTimeMs < sampleAge) {
+            return { state: 'error', scope: key };
+          }
+          if (!canStart() || identityKey(await identityOf()) !== key) return { state: 'idle', scope: key };
+          body.latestDetectionMs = clock.serverTimeMs - sampleAge;
+          const age = installation.resetAgeMs();
+          if (Number.isSafeInteger(age) && age >= sampleAge) body.resetAgeMs = age;
+        }
+        const result = await request(identity, '/automation-conversations/reset-installation', body);
+        if (result?.ok !== true) return { state: 'error', scope: key };
+        reconciledAccounts.add(account);
+        if (!canStart() || identityKey(await identityOf()) !== key) return { state: 'idle', scope: key };
+      }
       const inbox = await request(identity, '/automation-conversations/inbox', {});
       const items = inbox.items || [];
-      let failed = false;
       for (const row of items) {
-        if (stopped) break;
+        if (!canStart()) break;
+        if (reported.has(keyOf(identity, row.id))) continue;
         try { await processRun(identity, row); }
         catch (error) {
           if (isAuthError(error)) throw error;
@@ -316,7 +373,7 @@ function createWorker({ identityOf, request, journal, conversation, catalog, loc
           onError('自动化连接或回执同步暂不可用，稍后重试');
         }
       }
-      return { state: failed ? 'error' : items.length || jobs.size ? 'active' : 'idle', scope: key,
+      return { state: failed ? 'error' : items.length || hasJobs() ? 'active' : 'idle', scope: key,
         ...(discovery.confirmed(identity, 'automation-inbox') ? { pushConfirmed: true } : {}) };
     } catch (error) {
       if (isAuthError(error)) {
@@ -346,6 +403,7 @@ function install({ app, ipcMain, identityOf, conversation, platformConnections }
   app.whenReady().then(() => {
     if (stopped) return;
     worker = createWorker({ identityOf: () => identityOf(app),
+      installation: require('./local-schedule-installation').createLocalScheduleInstallation(app),
       request: require('./pi-session/task-input').request,
       journal: diskJournal(path.join(app.getPath('userData'), 'automation-conversations')),
       conversation, catalog: spec => require('./jiyong-scheduled-plugins.cjs').catalog(app,identityOf,spec),

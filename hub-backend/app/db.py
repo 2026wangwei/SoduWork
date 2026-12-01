@@ -176,6 +176,7 @@ _WANT_COLUMNS = {
         ("work_routing", "{json}"),
     ],
     "ai_schedule": [
+        ("activation_at", "{ts}"),
         # Legacy adoption stamps head without replaying the source-provenance revision.
         ("source_requirement", "{json} NOT NULL DEFAULT '{{}}'"),
         ("model_name", "VARCHAR(300) NOT NULL DEFAULT ''"),
@@ -195,6 +196,7 @@ _WANT_COLUMNS = {
         ("personal_plugin_checksum", "VARCHAR(64) NOT NULL DEFAULT ''"),
     ],
     "ai_schedule_run": [
+        ("plan_activation_at", "{ts}"),
         ("idempotency_key", "VARCHAR(180) DEFAULT ''"),
     ],
     "daily_report": [

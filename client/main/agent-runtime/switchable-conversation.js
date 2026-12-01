@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const segments = require('../conversation/runtime-segments');
 const titles = require('../conversation/titles');
 const windowed = require('../pi-session/snapshot-window');
+const inputAttachments = require('../conversation/presented-input-attachments.cjs');
 const taskTools = require('../pi-session/requirement-tool-page.cjs');
 const clone = value => JSON.parse(JSON.stringify(value));
 const nativeSource = require('../conversation/native-agent-source.cjs');
@@ -95,6 +96,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
   let raw = initial, record = restored, switching = false, closed = false, unsub = null, switchingCompletion = null, pendingModel = null;
   let prefix = restored?.prefix || { messages: [], tools: [] }, persistError = '';
   const listeners = new Set(), overlays = Object.create(null), methods = new Map();
+  const pagedInputs = inputAttachments.create();
   const publicId = restored?.id || initial.sessionId, publicRef = options.ref || initial.ref;
   let generatedTitle = options.app?.getPath && titles.read(options.app, publicId)?.generatedTitle;
   // UI/service decorations live on the conversation, not the disposable native segment.
@@ -280,6 +282,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
         throw Error('会话已关闭，本次切换已取消');
       }
       record = nextRecord; prefix = record.prefix; raw = next;
+      pagedInputs.clear();
       changed(candidate); subscribe(); candidate = null;
       // Old native close must not unsubscribe the conversation's memory observer.
       if (old.ui === overlays.ui) old.ui = {};
@@ -373,8 +376,12 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
       const owner = raw, request = record ? segmentWindow(value) : value;
       const page = await owner.readHistoryPage(request);
       if (closed || raw !== owner || switching) throw Error('执行底座已变化，请重新打开历史');
-      if (record) return combinedArchivePage(value, page);
-      return { ...nativeSource.snapshot(page, owner.adapterId), runtimeSwitching: switching };
+      const result = record ? combinedArchivePage(value, page) : { ...nativeSource.snapshot(page, owner.adapterId), runtimeSwitching: switching };
+      pagedInputs.remember(result.messages);
+      return result;
+    },
+    hasPresentedInputAttachment(token, size) {
+      return !closed && !switching && (pagedInputs.has(token, size) || inputAttachments.contains(snapshot().messages, token, size));
     },
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     applyGeneratedTitle(title) {
@@ -391,7 +398,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
         ...(record ? { title: segments.title(record) || current?.title || '' } : {}),
         ...(generatedTitle ? { title: generatedTitle } : {}), adapterId: raw.adapterId };
     },
-    async close() { closed = true; unsub?.(); listeners.clear(); overlays.ui?.memorySubscription?.();
+    async close() { closed = true; unsub?.(); listeners.clear(); pagedInputs.clear(); overlays.ui?.memorySubscription?.();
       await switchingCompletion;
       await pendingModel;
       if (record) await segments.flush(options.app, publicId); return true; },

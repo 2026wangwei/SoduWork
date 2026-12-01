@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "sourceHash": "f2592ea4e06f312a020e5c3d04c84b8a77cafed390c229ce30cd1ae87e55e3b8",
-  "assetHash": "71d1010287de62959c3d2ad54518286c7fed80ef2475b6ce9084c7e7f9b8513c",
+  "sourceHash": "29086246cfa21ee5ea16cc99401ad985d5d911083db692b41513358c4eb0b938",
+  "assetHash": "279a2ccb3a9b21468e014d2310536cdad73083319e81233d14ea6fc8202ca06d",
   "runtimeCatalogSha256": "c5b22865efd96603d5eeb4e0cdad72d9261af1d60e873fab0c9168468d420013",
   "files": [
     {
@@ -121,8 +121,8 @@
     },
     {
       "path": "core/locales/en-US-runtime-surfaces.js",
-      "sha256": "015c26b7c416b160d17b49aef1ffc65b4d57565bc1536c0c430c711ece28eb55",
-      "bytes": 44105
+      "sha256": "272529021bdd1f3231cba92b588cb5ebfc55bf714d1f85d1cd6c7eea60b79e1c",
+      "bytes": 45788
     },
     {
       "path": "core/i18n.js",
@@ -181,8 +181,8 @@
     },
     {
       "path": "components/panels/conversation-attachments.js",
-      "sha256": "3f0647d0daad47213c88e48845e2858c2974d6b35fae04d2406589a0639bd62f",
-      "bytes": 40053
+      "sha256": "e151edc38ffbc8652a3cddcf3809c17d738d0567413236335aede6fa91824ee2",
+      "bytes": 42042
     },
     {
       "path": "components/panels/library-file-icons.js",
@@ -366,8 +366,8 @@
     },
     {
       "path": "components/panels/chat-composer-bindings.js",
-      "sha256": "ec5d34d00eba406f26d67d14db41d814393b24fbdb400bbf540378b3b3cb5b7a",
-      "bytes": 57714
+      "sha256": "f06aec6525c616a421f51dd7c26959839482bf116f9eb150a1f76aa607aa7e09",
+      "bytes": 58065
     },
     {
       "path": "components/panels/chat-session-controller.js",
@@ -376,8 +376,8 @@
     },
     {
       "path": "components/panels/panels-chat.js",
-      "sha256": "33770d8096361f4ad0518a98cc3e07c750b6353ee65e0431f5b34519aafaf96c",
-      "bytes": 66803
+      "sha256": "7a0de268ea8aecccd05ba8a76f8d1dfe43cc52fac178f636e40b47561d4b75cd",
+      "bytes": 66945
     },
     {
       "path": "core/requirements.js",

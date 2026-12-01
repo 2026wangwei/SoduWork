@@ -219,8 +219,9 @@ async def _conversation_dispatch_contract():
     from app.services import task_dispatch, workflow_engine, schedule_conversations as chats
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as connection:
-        for table in (models.Client.__table__, models.AiSchedule.__table__, models.AiSchedulePlanVersion.__table__, models.AiScheduleRun.__table__, models.Task.__table__):
-            await connection.run_sync(table.create)
+        for model in (models.Client, models.AiSchedule, models.AiSchedulePlanVersion, models.AiScheduleRun,
+                      models.ScheduleInstallationReset, models.Task):
+            await connection.run_sync(model.__table__.create)
     try:
         async with async_sessionmaker(engine, expire_on_commit=False)() as session:
             client = models.Client(id="client-smoke", user_ref="owner",

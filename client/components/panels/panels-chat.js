@@ -777,6 +777,7 @@
     _rememberConversationDraft();
     if (!first && !chatId && !_ref && _sessionId) chatId = _sessionId;
     const openingHistory = !first && chatId && (!_ref || String(chatId) !== _sessionId);
+    if (openingHistory) global.ConversationAttachments?.closeMessagePreview?.();
     const launchOptions = { ...(options || {}) };
     const restoreReading = launchOptions.restoreReadingPosition !== false;
     delete launchOptions.restoreReadingPosition;
@@ -950,6 +951,7 @@
     return true;
   }
   function reset() {
+    global.ConversationAttachments?.closeMessagePreview?.();
     if (_ref && _sessionId) _readingPosition?.leave?.(_sessionId, _draftOwnerScope());
     _readingPosition?.closeEarlier();
     global.SoduWorkQuotaNotice?.modelChanged?.();

@@ -115,6 +115,177 @@ test('automation checks the account again after asynchronous model selection bef
   assert.equal(f.calls.length, 0);
 });
 
+test('a reinstalled desktop reconciles each account before polling and retries a lost receipt', async () => {
+  const f = fixture(), routes = [], resetId = '6705d5d8-17ad-4ee8-a6db-128efa5141aa';
+  const login = (uid, ver = 1) => ({ ...f.identity, session: Buffer.from(JSON.stringify({
+    typ: 'device', cid: f.identity.clientId, uid, ver,
+  })).toString('base64url') + '.signature' });
+  let identity = login('a'), available = false;
+  f.deps.identityOf = async () => identity;
+  f.deps.installation = { resetId, isCurrent: () => true, resetAgeMs: () => available ? 60000 : 0 };
+  f.deps.request = async (_identity, route, body) => {
+    routes.push(route.split('/').pop());
+    if (route.endsWith('/installation-clock')) return { serverTimeMs: 2_000_000 };
+    if (route.endsWith('/reset-installation')) {
+      const age = available ? 60000 : 0;
+      assert.deepEqual(body, { installationId: resetId, resetAgeMs: age, latestDetectionMs: 2_000_000 - age });
+      if (!available) throw Error('disconnected');
+      return { ok: true };
+    }
+    return { items: [] };
+  };
+  const worker = createWorker(f.deps);
+  await worker.tick();
+  assert.deepEqual(routes, ['installation-clock', 'reset-installation']);
+  available = true;
+  await worker.tick();
+  identity = login('a', 2);
+  await worker.tick();
+  identity = login('b');
+  await worker.tick();
+  assert.deepEqual(routes, ['installation-clock', 'reset-installation', 'installation-clock', 'reset-installation',
+    'inbox', 'inbox', 'installation-clock', 'reset-installation', 'inbox']);
+});
+
+test('clock rollback during a reinstall probe retains the bound already sampled from Hub', async () => {
+  for (const nextAge of [0, undefined]) {
+    const f = fixture(), requests = [], ages = [500, nextAge];
+    f.deps.installation = { resetId: 'event', isCurrent: () => true, resetAgeMs: () => ages.shift() };
+    f.deps.request = async (_identity, route, body) => {
+      requests.push([route, body]);
+      if (route.endsWith('/installation-clock')) return { serverTimeMs: 2300 };
+      if (route.endsWith('/reset-installation')) return { ok: true };
+      return { items: [] };
+    };
+    await createWorker(f.deps).tick();
+    assert.deepEqual(requests[1], ['/automation-conversations/reset-installation',
+      { installationId: 'event', latestDetectionMs: 1800 }]);
+    assert.equal(requests[2][0], '/automation-conversations/inbox');
+  }
+});
+
+test('moving the application to Trash stops admission even during a slow request', async () => {
+  for (const boundary of ['startup', 'inbox', 'model', 'starting']) {
+    const f = fixture(), routes = [], request = f.deps.request;
+    let installed = boundary !== 'startup';
+    f.deps.installation = { resetId: null, isCurrent: () => installed };
+    f.deps.request = async (identity, route, body) => {
+      routes.push(route);
+      if ((route.endsWith('/inbox') && boundary === 'inbox') ||
+          (body?.state === 'starting' && boundary === 'starting')) installed = false;
+      return request(identity, route, body);
+    };
+    f.deps.selectModel = () => { if (boundary === 'model') installed = false; return ''; };
+    await createWorker(f.deps).tick();
+    if (boundary === 'startup') assert.deepEqual(routes, []);
+    if (boundary === 'inbox') assert.ok(routes.every(route => !route.endsWith('/claim')));
+    assert.deepEqual(f.calls.map(call => call[0]), boundary === 'starting' ? ['open'] : [], boundary);
+  }
+});
+
+test('a retired desktop only renews accepted work and can still publish its terminal receipt', async () => {
+  const f = fixture(), routes = [], request = f.deps.request;
+  let installed = true;
+  f.deps.installation = { resetId: null, isCurrent: () => installed };
+  f.deps.request = (...args) => { routes.push(args[1]); return request(...args); };
+  const worker = createWorker(f.deps);
+  await worker.tick();
+  installed = false;
+  routes.length = 0;
+  await worker.tick();
+  assert.deepEqual(routes, ['/automation-conversations/run-1/state']);
+  assert.equal(f.acks.at(-1).state, 'running');
+  f.finish({ ok: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.acks.at(-1).state, 'succeeded');
+  routes.length = 0;
+  await worker.tick();
+  assert.deepEqual(routes, []);
+  assert.deepEqual(f.calls.map(call => call[0]), ['open', 'send']);
+});
+
+test('a retired worker retries a disconnected terminal receipt only for its original account', async () => {
+  const f = fixture(), request = f.deps.request, routes = [];
+  const login = (uid, ver) => ({ ...f.identity, session: Buffer.from(JSON.stringify({
+    typ: 'device', cid: f.identity.clientId, uid, ver,
+  })).toString('base64url') + '.test' });
+  let identity = login('alice', 1), installed = true, online = true;
+  f.deps.identityOf = async () => identity;
+  f.deps.installation = { isCurrent: () => installed };
+  f.deps.request = async (owner, route, body) => {
+    routes.push({ owner, route, body });
+    if (!online) throw Error('offline');
+    return request(owner, route, body);
+  };
+  const worker = createWorker(f.deps);
+  await worker.tick();
+  installed = online = false;
+  f.finish({ ok: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.record.state, 'succeeded');
+  assert.equal((await worker.tick()).state, 'error');
+  identity = login('bob', 1);
+  routes.length = 0;
+  online = true;
+  assert.equal((await worker.tick()).state, 'idle');
+  assert.equal(routes.length, 0);
+  identity = login('alice', 2);
+  await worker.tick();
+  await worker.tick();
+  assert.deepEqual(routes, [{ owner: identity, route: '/automation-conversations/run-1/state',
+    body: { state: 'succeeded', instanceId: 'worker', conversationId: 'chat-1', error: '' } }]);
+  assert.deepEqual(f.calls.map(call => call[0]), ['open', 'send']);
+});
+
+test('a retired completion and a concurrent poll share one terminal request', async () => {
+  const f = fixture(), request = f.deps.request;
+  let release, entered, attempts = 0, installed = true;
+  const started = new Promise(resolve => { entered = resolve; });
+  const blocked = new Promise(resolve => { release = resolve; });
+  f.deps.installation = { isCurrent: () => installed };
+  f.deps.request = async (...args) => {
+    if (args[2]?.state === 'succeeded') {
+      attempts++;
+      entered();
+      await blocked;
+    }
+    return request(...args);
+  };
+  const worker = createWorker(f.deps);
+  await worker.tick();
+  installed = false;
+  f.finish({ ok: true });
+  await started;
+  const tick = worker.tick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(attempts, 1);
+  release();
+  assert.equal((await tick).state, 'idle');
+  assert.equal(attempts, 1);
+  assert.deepEqual(f.calls.map(call => call[0]), ['open', 'send']);
+});
+
+test('a negative terminal response is retried, and a deleted occurrence leaves the worker idle', async () => {
+  const f = fixture(), request = f.deps.request;
+  let installed = true, attempts = 0;
+  f.deps.installation = { isCurrent: () => installed };
+  f.deps.request = async (...args) => {
+    if (args[2]?.state === 'succeeded') {
+      if (++attempts === 1) return {};
+      throw Object.assign(Error('run deleted'), { status: 404 });
+    }
+    return request(...args);
+  };
+  const worker = createWorker(f.deps);
+  await worker.tick();
+  installed = false;
+  f.finish({ ok: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await worker.tick()).state, 'idle');
+  assert.equal((await worker.tick()).state, 'idle');
+  assert.equal(attempts, 2);
+});
+
 test('missing device-owned mapping cannot invoke model fallback', async () => {
   const f = fixture();
   f.input.modelSource = 'device';
