@@ -273,7 +273,8 @@ html[data-desk-panel="workspace"] #wsSettingsContent > [id] > :is(.personal-acco
   #wsSettingsContent :is(#mdPanel,#caPanel) .cfg-detail-scroll { overflow: visible; }
   #wsSettingsContent :is(#mdPanel,#caPanel) .cfg-detail-head { scrollbar-gutter: auto; }
   #wsSettingsContent #caPanel .ca-master { overflow: auto; }
-  #wsSettingsContent #caPanel .ca-master > * { flex-shrink: 0; }
+  /* The stacked list scrolls as a whole; its header and rows share the same gutter. */
+  #wsSettingsContent #caPanel .ca-master > * { flex-shrink: 0; scrollbar-gutter: auto; }
   #wsSettingsContent #caPanel .ca-nav {
     flex: none;
     overflow: visible;

@@ -2,17 +2,12 @@
 'use strict';
 const assert = require('node:assert/strict');
 
-module.exports = async function checkSettingsGroups({ win, js, click, type, until, shot, report }) {
+module.exports = async function checkSettingsGroups({ win, js, click, type, until, shot, report, resize }) {
   const go = async view => {
     await click('#wsSettingsDialog [data-view="' + view + '"]');
     await until('WorkspaceHost.view === ' + JSON.stringify(view));
   };
   const settled = () => js('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
-  const resize = async (width, height) => {
-    win.setContentSize(width, height);
-    await until('Math.abs(innerWidth - ' + width + ') <= 1 && Math.abs(innerHeight - ' + height + ') <= 1');
-    await settled();
-  };
   const rect = async selector => js(`document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().toJSON()`);
   const near = (value, expected, label) => {
     assert.ok(Math.abs(value - expected) <= 1, label + ': expected ' + expected + ', got ' + value);

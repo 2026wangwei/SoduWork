@@ -106,13 +106,18 @@ if (typeof electron === 'string') {
           shortcuts: '.shortcut-group', skin: '.skin-grid', settings: '.set-group'
         };
         const byWidth = new Map();
+        // Measure CSS layout at the requested viewport even when Windows rounds the native frame.
+        async function resize(width, height) {
+          win.setContentSize(width, height);
+          win.webContents.enableDeviceEmulation({screenPosition: 'desktop', viewSize: {width, height}, scale: 1});
+          await until(`innerWidth === ${width} && innerHeight === ${height}`);
+          await js('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+        }
         for (const [view, selector] of Object.entries(frames)) {
           await click(`#wsSettingsDialog [data-view="${view}"]`);
           await until('WorkspaceHost.view === ' + JSON.stringify(view));
           for (const width of [960, 1440, 560, 1920]) {
-            win.setContentSize(width, 700);
-            await until('innerWidth === ' + width);
-            await js('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+            await resize(width, 700);
             const row = await js(`(() => {
               const panel = document.querySelector('#wsSettingsContent > .show');
               const bounds = panel.getBoundingClientRect();
@@ -159,7 +164,7 @@ if (typeof electron === 'string') {
           near(row.title, gutter + headerInset);
           if (row.actions !== null) near(row.actions, gutter + headerInset);
         }
-        await require('./page-audit-settings-groups.cjs')({ win, js, click, type, until, shot, report });
+        await require('./page-audit-settings-groups.cjs')({ win, js, click, type, until, shot, report, resize });
         report.ok = true;
       } else if (settingsLayout) {
         await until('window.WorkspaceHost?.view === "account"');
