@@ -9,6 +9,27 @@
   const punctuation = /\p{P}/u;
   const cjkStrongEnd = /[^\x00-\x7f](?=\*{2}(?!\*)[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])/gu;
   marked.use({
+    extensions: [{
+      name: 'splitMediaDeclaration',
+      level: 'block',
+      start(src) {
+        const marker = /\nsoduwork-media[ \t]*\n/.exec(src);
+        if (marker) return marker.index + 1;
+      },
+      tokenizer(src) {
+        // A detached label can interrupt prose. Recover JSON written in the
+        // fence's info string before Marked discards it, or inside its body.
+        if (!src.startsWith('soduwork-media')) return;
+        const match = /^soduwork-media[ \t]*\n(?:[ \t]*\n)* {0,3}```[ \t]*(?:(?:json[ \t]*)?\n[ \t]*)?(\{[\s\S]{0,16382}?\})[ \t]*\n {0,3}```[ \t]*(?:\n|$)/.exec(src);
+        if (!match) return;
+        let data;
+        try { data = JSON.parse(match[1]); } catch (_) { return; }
+        if (!['image', 'video', 'gallery'].includes(data.type) || !Array.isArray(data.items) ||
+            !data.items.length || data.items.length > 100 || (data.type !== 'gallery' && data.items.length !== 1) ||
+            !data.items.every(item => typeof item?.url === 'string' && item.url.trim())) return;
+        return { type: 'code', raw: match[0], lang: 'soduwork-media', text: match[1] };
+      },
+    }],
     hooks: {
       emStrongMask(maskedSrc) {
         // Adjust delimiter classification only in Marked's masked scan. Code,

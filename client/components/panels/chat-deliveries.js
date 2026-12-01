@@ -31,6 +31,7 @@
   const localIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>';
   const archiveIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M10 4v3h3v3h-3v3h3v4h-3v-4"/></svg>';
   const saveIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 18.25h9a4.25 4.25 0 0 0 .56-8.46A5.75 5.75 0 0 0 6.2 8.5a4.9 4.9 0 0 0 1.3 9.75Z"/><path d="M12 16V9.5m-2.5 2.5L12 9.5l2.5 2.5"/></svg>';
+  const exportIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m-4-4 4 4 4-4M4 15v5h16v-5"/></svg>';
   const savedIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l4 4L19 6"/></svg>';
   const tx = source => global.SoduWorkI18n?.t(source, source) || source;
   const action = (attr, label, glyph, hidden = false) => '<button type="button" class="ndelivery-action" ' + attr +
@@ -335,9 +336,9 @@
     const append = (owner, rows) => {
       if (!rows.length) return;
       const doc = root.ownerDocument;
-      const mount = card => {
+      const mount = (card, nodeKey = 'history-deliverables') => {
         if (owner === root) {
-          card.dataset.chatNode = 'history-deliverables';
+          card.dataset.chatNode = nodeKey;
           card.setAttribute('aria-label', tx('会话成果'));
         }
         owner.appendChild(card);
@@ -352,6 +353,18 @@
         rows = rows.filter(file => !frozen.includes(file));
         if (!rows.length) return;
       }
+      // Independently archived versions retain their preview and export actions.
+      // A shared filename or session does not establish a common delivery package.
+      const separate = rows.filter(file => file.versionId);
+      for (const file of separate) {
+        const id = key(file);
+        const card = deliverySection(doc, '<header>' + deliveryHeading([file], false) +
+          '<div class="ndelivery-actions">' + action('data-delivery-export-version="' + esc(id) + '"', tx('导出'), exportIcon) + '</div></header>');
+        if (canPreviewFile(file)) card.dataset.previewFile = '';
+        mount(card, 'history-file:' + id);
+      }
+      rows = rows.filter(file => !file.versionId);
+      if (!rows.length) return;
       const card = deliverySection(doc, owner === root && rows.length > 1 ? '' : '<header>' + deliveryHeading(rows, false) + '</header>');
       if (rows.length === 1 && canPreviewFile(rows[0])) card.dataset.previewFile = '';
       if (rows.length > 1) {

@@ -74,7 +74,7 @@ if (typeof electron === 'string') {
     for (const file of ['theme/variables.css', 'components/panels/panels-chat.css', 'components/panels/chat-media.css']) {
       await run(`new Promise(resolve=>{const link=document.createElement('link');link.rel='stylesheet';link.href=${JSON.stringify(pathToFileURL(path.join(client, file)).href)};link.onload=resolve;document.head.append(link)})`);
     }
-    for (const file of ['vendor/markdown/purify.min.js', 'vendor/markdown/marked.umd.js', 'components/panels/chat-media.js', 'components/panels/chat-output-links.js', 'components/panels/chat-markdown.js', 'components/panels/chat-dom-patch.js']) {
+    for (const file of ['vendor/markdown/purify.min.js', 'vendor/markdown/marked.umd.js', 'core/markdown.js', 'components/panels/chat-media.js', 'components/panels/chat-output-links.js', 'components/panels/chat-markdown.js', 'components/panels/chat-dom-patch.js']) {
       await run(fs.readFileSync(path.join(client, file), 'utf8') + '\nvoid 0;');
     }
     await run(`window.ctx={_ref:'media-a',esc:s=>String(s),_liveTextKey:'1:0'};window.md=ChatMarkdown.create(ctx,()=>{});
@@ -194,8 +194,9 @@ if (typeof electron === 'string') {
     await check('local declarations resolve by exact artifact path and keep unmatched paths out of prose', async () => {
       const local = '/Users/example/Library/Application Support/fixture/shot.png';
       const payload = JSON.stringify({ type: 'image', items: [{ url: local }] });
-      for (const source of [block('image', [{ url: local }]), 'soduwork-media\n\n\x60\x60\x60json\n' + payload + '\n\x60\x60\x60']) {
-        await show('Before\n\n' + source + '\n\nAfter');
+      for (const source of [block('image', [{ url: local }]), 'soduwork-media\n\n\x60\x60\x60json\n' + payload + '\n\x60\x60\x60',
+        ['soduwork-media', '```' + payload, '```'].join('\n')]) {
+        await show('Before\n' + source + '\nAfter');
         assert(await run('list.textContent.includes("Before") && list.textContent.includes("After")'));
         assert.equal(await run('/soduwork-media|items|Application Support/.test(list.textContent)'), false);
         const decorate = path => run('ChatOutputLinks.decorate(list.innerHTML,' + JSON.stringify([
@@ -204,6 +205,21 @@ if (typeof electron === 'string') {
         assert(!(await decorate('/other/shot.png')).includes('data-output-image="shot"'));
         assert((await decorate(local)).includes('data-output-image="shot"'));
       }
+      const remote = JSON.stringify({ type: 'image', items: [image('wide')] });
+      await show(['Before', 'soduwork-media', '```' + remote, '```', 'After'].join('\n'));
+      await until('list.querySelector(".nmedia-item")?.dataset.mediaState==="ready"');
+      assert.equal(await run('list.querySelectorAll("pre").length'), 0);
+      assert(await run('list.textContent.includes("Before") && list.textContent.includes("After")'));
+      await show(['Before', 'soduwork-media', '```json', '{"type":"example","items":[]}', '```', 'After'].join('\n'));
+      assert(await run('list.querySelector("pre code").textContent.includes("example")'));
+      assert(await run('list.textContent.includes("soduwork-media")'));
+      assert.equal(await run('list.querySelectorAll(".nmedia-group,[data-local-media-declaration]").length'), 0);
+      await show(['Before', 'soduwork-media', '```{"type":"example","items":[]}', '```', 'After'].join('\n'));
+      assert(await run('list.textContent.includes("soduwork-media")'));
+      assert.equal(await run('list.querySelectorAll("pre code").length'), 1);
+      assert.equal(await run('list.querySelectorAll(".nmedia-group,[data-local-media-declaration]").length'), 0);
+      await show(['````markdown', 'soduwork-media', '```' + payload, '```', '````'].join('\n'));
+      assert(await run('list.querySelector("pre code.language-markdown").textContent.includes("soduwork-media")'));
       await show('\x60\x60\x60json\n' + payload + '\n\x60\x60\x60');
       assert(await run('list.querySelector("pre code").textContent.includes("Application Support")'));
     });

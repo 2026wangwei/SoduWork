@@ -278,7 +278,9 @@
       if (message?.role === 'user') {
         const absolute = snapshot.history?.messageIndices?.[index] ?? ((snapshot.history?.messageStart || 0) + index);
         const saved = recorded.get(absolute);
-        turn = saved?.startsWith('pi-history:') ? saved : message.submissionId || saved || '';
+        // Native journals own frozen artifacts by absolute user-message index.
+        // Their turn identifiers can differ from the UI submission identifier.
+        turn = /^(?:pi-history|turn):/.test(saved || '') ? saved : message.submissionId || saved || '';
       }
       return turn;
     });
