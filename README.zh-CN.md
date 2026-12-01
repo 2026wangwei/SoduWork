@@ -26,6 +26,7 @@ cd SoduWork
 | macOS / Linux | `sh start.sh --desktop` |
 | Windows PowerShell | `.\start.cmd --desktop` |
 | Windows 命令提示符 | `start.cmd --desktop` |
+| Android / iOS / Web | [移动端开发与 Hub 配置](mobile/README.zh-CN.md) |
 
 [官网](https://soduwork.ai) | [在线体验](https://soduwork.ai) | [中文文档](docs/README.zh-CN.md) | [在线文档](https://dev.soduwork.ai/zh-CN/) | [Releases](https://github.com/mdiri-ai/SoduWork/releases) | [Discord](https://discord.gg/AXYNrAYHy)
 

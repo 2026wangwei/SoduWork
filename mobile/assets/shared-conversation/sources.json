@@ -1,0 +1,668 @@
+{
+  "schema": 1,
+  "sourceHash": "29086246cfa21ee5ea16cc99401ad985d5d911083db692b41513358c4eb0b938",
+  "assetHash": "279a2ccb3a9b21468e014d2310536cdad73083319e81233d14ea6fc8202ca06d",
+  "runtimeCatalogSha256": "c5b22865efd96603d5eeb4e0cdad72d9261af1d60e873fab0c9168468d420013",
+  "files": [
+    {
+      "path": "core/locales/locale-registry.js",
+      "sha256": "ba13341f622f3008b065e372a403bdc526f940c5c51765271d36765f32456bf0",
+      "bytes": 750
+    },
+    {
+      "path": "core/locales/en-US.js",
+      "sha256": "47d7b7fcf4e9fb6dedbcb660b6ea905e7537d9120ad716d0450ac8b9246aab6e",
+      "bytes": 81419
+    },
+    {
+      "path": "core/locales/en-US-workspace.js",
+      "sha256": "8fa4fc68d3fcc25abdc0f8b827369361d9e5a34c3c23b8e1a729ad943cc39bac",
+      "bytes": 36616
+    },
+    {
+      "path": "core/locales/en-US-chat.js",
+      "sha256": "8af1ea6ea2c9f4036706a49fc07637fbbecf204952bcf561169f0c605b810b24",
+      "bytes": 38270
+    },
+    {
+      "path": "core/locales/en-US-shared.js",
+      "sha256": "d27e6a31190a09a5bbf99d86c6831f9c18a425f09e7f065b22f532dee19ca790",
+      "bytes": 5918
+    },
+    {
+      "path": "core/locales/en-US-actions.js",
+      "sha256": "66377c8f27e62a76eba66b542a82f65831d0bceae277ad6b9270ec55610311f7",
+      "bytes": 12471
+    },
+    {
+      "path": "core/locales/en-US-shell.js",
+      "sha256": "d63c1da73ac5cbbc972e600cd8407c7ec81c2c0977021b4d79f1af432689ef37",
+      "bytes": 12413
+    },
+    {
+      "path": "core/locales/en-US-capability-pages.js",
+      "sha256": "3801761598e033b7618ef1b1b85bcbabd868df9f86664d928cf52c2d3fd0aed2",
+      "bytes": 44757
+    },
+    {
+      "path": "core/locales/en-US-chat-pages.js",
+      "sha256": "ddf10ed56d4b69411d99300a24a678a744471442b5afbb8bb20b19abdf2e17b7",
+      "bytes": 34428
+    },
+    {
+      "path": "core/locales/en-US-cloud-pages.js",
+      "sha256": "bee6fe947c5c4e7914336c5bc660c5693d95d795e0e4ba40cd1314bc3aea1fda",
+      "bytes": 27718
+    },
+    {
+      "path": "core/locales/en-US-work-pages.js",
+      "sha256": "77b3dd5e2137c1ffb658053e748dd88cdcdb8f79e3ee17a36a4b3ad405140d89",
+      "bytes": 48828
+    },
+    {
+      "path": "core/locales/en-US-runtime-pages.js",
+      "sha256": "0dfb93a68f5e88adc2599c888d8f427908d41b497d8970a58f7f26a07570096f",
+      "bytes": 65497
+    },
+    {
+      "path": "core/locales/en-US-plugin-pages.js",
+      "sha256": "e4a3051710ee2f9e147773e20eb708944deb9f2b33e41e0761cbf736640dc7a5",
+      "bytes": 37923
+    },
+    {
+      "path": "core/locales/en-US-trace-pages.js",
+      "sha256": "040c0424376caa19436a4c807f67ed521be15c44a09a1b06e9f34bf872c91556",
+      "bytes": 34120
+    },
+    {
+      "path": "core/locales/en-US-native.js",
+      "sha256": "dabf2944676bb84e6c252cec38b1d95c238752a56aeaf2c944c9d4a8661f7050",
+      "bytes": 20922
+    },
+    {
+      "path": "core/locales/en-US-dynamic-pages.js",
+      "sha256": "517b34e1d5fb3dd42ef9aa9ca316e91bd78793f657d3ee07d22647cdfcb2c262",
+      "bytes": 19098
+    },
+    {
+      "path": "core/locales/en-US-dynamic-work.js",
+      "sha256": "500e2967398f475385134312c226c43af0bb0b1faeabf9138cd4146672b7df10",
+      "bytes": 21959
+    },
+    {
+      "path": "core/locales/en-US-dynamic-trace.js",
+      "sha256": "ce0300b0a3a6498cf4071c1a4af871b963fe5d593264a1bbf6445837365cb63f",
+      "bytes": 13241
+    },
+    {
+      "path": "core/locales/en-US-notification-pages.js",
+      "sha256": "e37b655405b07cddea3e417cf303aae576e67a1ca8ae0d57f24b49007e48c4c3",
+      "bytes": 36851
+    },
+    {
+      "path": "core/locales/en-US-final-pages.js",
+      "sha256": "b6cfe6b87b46c6a0851f3d065ab8d046a0e298c071f935e8175fdc555bcee75a",
+      "bytes": 46557
+    },
+    {
+      "path": "core/locales/en-US-library.js",
+      "sha256": "f5beb8377b2b19a7568d27bd299d1684d9ed2e26466e323fcffb549111af4ec0",
+      "bytes": 33258
+    },
+    {
+      "path": "core/locales/en-US-gap-pages.js",
+      "sha256": "75bcba3f9a9653451ec8cf9f5b668e32ca08c24b1896756c65838ee2ef6fa6e7",
+      "bytes": 72077
+    },
+    {
+      "path": "core/locales/en-US-agent-pages.js",
+      "sha256": "765c190c0a9b27cae2a158c5ac6a71ec5793754cb98b60afb68eea53a2758cf9",
+      "bytes": 34286
+    },
+    {
+      "path": "core/locales/en-US-runtime-surfaces.js",
+      "sha256": "272529021bdd1f3231cba92b588cb5ebfc55bf714d1f85d1cd6c7eea60b79e1c",
+      "bytes": 45788
+    },
+    {
+      "path": "core/i18n.js",
+      "sha256": "c0b7b706de2e5ccf244f84b9ad8ff828e123135e82a79e47d58e9d4a90fa3f43",
+      "bytes": 29774
+    },
+    {
+      "path": "core/model-choice.js",
+      "sha256": "f1534bd04b09b0868ab2bd28299d9ac4d3b36a253ef8fd5d7654d2f7ca286dd1",
+      "bytes": 1441
+    },
+    {
+      "path": "core/plugin-icon.js",
+      "sha256": "ff1096b0a0d6ea04e7cb9e673c02f0c38115c83b7a1749ebdcd729f7e6ce45b5",
+      "bytes": 5950
+    },
+    {
+      "path": "components/panels/agent-brand.js",
+      "sha256": "7d096bc35be477749391f016fceeb11ed978f6bbd3512e9f01bd8b8aa5d0b453",
+      "bytes": 10607
+    },
+    {
+      "path": "vendor/markdown/marked.umd.js",
+      "sha256": "ba65f1c8948e6b01321399800843e9048b31e1c197652d4b0fafae840b30e32b",
+      "bytes": 43821
+    },
+    {
+      "path": "vendor/markdown/highlight.min.js",
+      "sha256": "73a364671483dae8a8e82165be181b1c3aee8b7833daf51b22d0bac336fad4c2",
+      "bytes": 161664
+    },
+    {
+      "path": "vendor/markdown/hljs-theme.js",
+      "sha256": "618f4a96d565a6f8e96ec85dd74b558262b66a1ebf2d099f6a48ffca2b6e9ed3",
+      "bytes": 1613
+    },
+    {
+      "path": "vendor/markdown/diff.min.js",
+      "sha256": "b51a9d2885f2c090dc97b981027395f7e7e6558a46c75ae3747db267913a89ab",
+      "bytes": 37162
+    },
+    {
+      "path": "vendor/markdown/purify.min.js",
+      "sha256": "9ab3d44d73c3e3947f9ab72e0f0bc15c7f1931d60b365ba261fc85fe59013c56",
+      "bytes": 29474
+    },
+    {
+      "path": "components/panels/work-intent.js",
+      "sha256": "1bbce34e64e8c5fafcd86b483ec8aedeb7f58f10aa4fc0fc3373a158d28c13c3",
+      "bytes": 33634
+    },
+    {
+      "path": "components/panels/work-composer.js",
+      "sha256": "146a04cbbcb715b9d9b595a824fbf8e720188beee55e551c6a8225405ade3c35",
+      "bytes": 34066
+    },
+    {
+      "path": "components/panels/conversation-attachments.js",
+      "sha256": "e151edc38ffbc8652a3cddcf3809c17d738d0567413236335aede6fa91824ee2",
+      "bytes": 42042
+    },
+    {
+      "path": "components/panels/library-file-icons.js",
+      "sha256": "0b838d64c943896b29d0b626cd2ee112d2c8b428be2d96d2e8f2759aa9317507",
+      "bytes": 4484
+    },
+    {
+      "path": "components/panels/chat-output-links.js",
+      "sha256": "ea94e85914309f4ecde23c6a6c5dec43aab547e24eab1ec765ee9b6ce7351fb2",
+      "bytes": 86673
+    },
+    {
+      "path": "components/panels/chat-deliveries.js",
+      "sha256": "c42a84cbac2da10a4fc1893be27d0e2b5b135c22b6429b8ec400f497be4d64a3",
+      "bytes": 49510
+    },
+    {
+      "path": "components/panels/chat-thinking-collapse.js",
+      "sha256": "3c296b3426d8a98f0ae3e8748d60ebe209322026612b8ca1b9b6605874a18e1e",
+      "bytes": 3902
+    },
+    {
+      "path": "components/panels/chat-dom-patch.js",
+      "sha256": "83bde45a60cf98b5412c616ec7eeb9883fdf2ef19f4c3542b7c3be7b48b3f24f",
+      "bytes": 14600
+    },
+    {
+      "path": "components/panels/chat-decorate-carry.js",
+      "sha256": "a70c8adb5b65f410a31fb7343ded9820892d6a403ce647d842b31565cd2e1701",
+      "bytes": 4167
+    },
+    {
+      "path": "components/panels/panels-chat-tools.js",
+      "sha256": "fb526c02de7c2cdef77a596888f2e47a05e4b3c68cc9e7da3b1af30888fe990b",
+      "bytes": 46800
+    },
+    {
+      "path": "components/panels/chat-tool-details.js",
+      "sha256": "edf1a3f98706bf73a165e9e244520b71da3e8e6b99a790b7017e61f01635d63b",
+      "bytes": 10535
+    },
+    {
+      "path": "components/panels/panels-chat-status.js",
+      "sha256": "1d80e72d7106c11bebd1a8ac44205eeed69b53aabfd5b6e35b2ae673ec7b8728",
+      "bytes": 35212
+    },
+    {
+      "path": "components/panels/panels-chat-chrome.js",
+      "sha256": "a036fd685419a730025011467fe203d297de82164547fdf4a008d6611fcf51d4",
+      "bytes": 20952
+    },
+    {
+      "path": "components/panels/chat-message-plugins.js",
+      "sha256": "f20fc03213abd995211412370bca0a9ad8c378e01f946db96c13126adb67c93a",
+      "bytes": 3203
+    },
+    {
+      "path": "components/panels/plugin-ui-host.js",
+      "sha256": "c33e13544ebbf61fed06a814658239333ea3657496b6a6ad982833cffe62a41c",
+      "bytes": 29323
+    },
+    {
+      "path": "components/panels/plugin-input-sheet.js",
+      "sha256": "595f2ecc909fa16a38087fee1eae0020a088729c3a689a45ddf63e4e800d62af",
+      "bytes": 13654
+    },
+    {
+      "path": "components/panels/compose-candidate-navigation.js",
+      "sha256": "5a70ebc3e1ebe4fe6122f7f30f6801389083926c6e993b5efe1fef2242984fa7",
+      "bytes": 2250
+    },
+    {
+      "path": "components/panels/chat-plugin-mention-model.js",
+      "sha256": "2c458ed947cc2aa67a9dcfa544e82c94487256140d7a2f231f689fb1d280bb13",
+      "bytes": 19569
+    },
+    {
+      "path": "components/panels/chat-plugin-mention.js",
+      "sha256": "b7b9eadcb09142583dfe92fbb44dfd5f42ad8b14ee6b3945f8b04c26f303df6a",
+      "bytes": 37675
+    },
+    {
+      "path": "components/panels/panels-plugin-builder-entry.js",
+      "sha256": "e3c933312432e39bdd519553c4e9bab16dc1a8bf6b38dc0b4c8d274325a75248",
+      "bytes": 5730
+    },
+    {
+      "path": "components/panels/chat-mate-mention.js",
+      "sha256": "738c1070cebc84f390a6def3232ffeec427ceca6258a615266ac9b7297d56855",
+      "bytes": 35191
+    },
+    {
+      "path": "components/panels/chat-session-controls.js",
+      "sha256": "4745e856ebc1dab09be959f2f783733d94c09df99f62e2bd4a8e72634aa15dd1",
+      "bytes": 15154
+    },
+    {
+      "path": "components/panels/chat-runtime-picker.js",
+      "sha256": "5ec14e14551ad7dcb0846570e834437547817750f0b53f3751ce5303206faf90",
+      "bytes": 18728
+    },
+    {
+      "path": "components/panels/chat-composer-controls.js",
+      "sha256": "e9d7276314b0a5ee984cf7233d44618677dada96729df40394f0404576f1b36d",
+      "bytes": 46248
+    },
+    {
+      "path": "components/panels/chat-task-start.js",
+      "sha256": "62e658ebf3c0645be75b4bfe3f9c51ad5b06f787bdfc40dce602a802b500ff1c",
+      "bytes": 24511
+    },
+    {
+      "path": "components/panels/chat-collaboration-store.js",
+      "sha256": "7d67e14442d46b46bf4d9b89b6b3042cd8e0e46543993f207c967531100831a8",
+      "bytes": 9473
+    },
+    {
+      "path": "components/panels/chat-task-controller.js",
+      "sha256": "53ba615c6cbb9f060f3c32b0175e6f952faeab4540a307fb01cdebf3f67872f1",
+      "bytes": 66807
+    },
+    {
+      "path": "components/panels/chat-context-meter.js",
+      "sha256": "a60ad1d300ebb5d2206d04e453eb55c6678e0186b1dd80da4dcaa4041f26455d",
+      "bytes": 7802
+    },
+    {
+      "path": "components/panels/chat-scroll-follow.js",
+      "sha256": "b3a24070994f1049a1c851c40ab4245e576e4af9ebecfdb526d251e684af8e9d",
+      "bytes": 18649
+    },
+    {
+      "path": "components/panels/chat-markdown.js",
+      "sha256": "cf401944ef7829713021cb362d701054f8cd0ddc7bd655e4acdec8e24d046061",
+      "bytes": 7421
+    },
+    {
+      "path": "components/panels/chat-reading-position.js",
+      "sha256": "93be06ca6f9c8d526f8d6d4455e10982ef901b68c647a14f372161146e719e8f",
+      "bytes": 32200
+    },
+    {
+      "path": "components/panels/chat-read-aloud-core.js",
+      "sha256": "a0c9a8e8fd35d20fce64c197091bef91352ca7d0e848775f7b18ba4abe7ee6c2",
+      "bytes": 6289
+    },
+    {
+      "path": "components/panels/chat-read-aloud.js",
+      "sha256": "c430344e9af8a5d84f131c9c2995d4cbf27e53af08a9283785cf7f8159b6fef5",
+      "bytes": 10406
+    },
+    {
+      "path": "components/panels/chat-acceptance-results.js",
+      "sha256": "21ca4b1d2d0d777d69fc7a3238c4187ddb40e6f5835294b45db32a37fff2afab",
+      "bytes": 44977
+    },
+    {
+      "path": "components/panels/chat-message-renderer.js",
+      "sha256": "59f53277beeab74f10a39a5bb7ea73b67de8969f827402944ca49a4b1e55fa4e",
+      "bytes": 70127
+    },
+    {
+      "path": "components/panels/chat-send-queue.js",
+      "sha256": "3b9cff184d5ed5d7f83fb0d79745e4d6a9a257e9f0614b6dab276f8f2074cc6f",
+      "bytes": 26411
+    },
+    {
+      "path": "components/panels/chat-work-intent.js",
+      "sha256": "3dd78bfdf134ec530055f6373274132f630fbbe5c5730d30b1ac01c3a6730808",
+      "bytes": 17053
+    },
+    {
+      "path": "components/panels/chat-work-cards.js",
+      "sha256": "0543aa3ca6ff2af93c495cb0a6af0f408a989804d87496534f7b3191ff0d82ae",
+      "bytes": 35872
+    },
+    {
+      "path": "components/panels/chat-draft-recovery.js",
+      "sha256": "681e3e5a4bce5998fcbf9b6ef2b6642a486150206bd3bacfab7b7eff30d0cd23",
+      "bytes": 29118
+    },
+    {
+      "path": "components/panels/chat-composer-bindings.js",
+      "sha256": "f06aec6525c616a421f51dd7c26959839482bf116f9eb150a1f76aa607aa7e09",
+      "bytes": 58065
+    },
+    {
+      "path": "components/panels/chat-session-controller.js",
+      "sha256": "65a081580a287cd874f5fe2d1f63fcf7c193e05e7490fac0d70ac67572573699",
+      "bytes": 62905
+    },
+    {
+      "path": "components/panels/panels-chat.js",
+      "sha256": "7a0de268ea8aecccd05ba8a76f8d1dfe43cc52fac178f636e40b47561d4b75cd",
+      "bytes": 66945
+    },
+    {
+      "path": "core/requirements.js",
+      "sha256": "3b202e9bc2b39f4e7a6853b6701d4f78efa2f56eed3bd8c7d31276fd3e4b41e3",
+      "bytes": 27582
+    },
+    {
+      "path": "components/panels/task-priority.js",
+      "sha256": "bbea3dbee2a87ccb634e5d040e002b8807c64c3fdf1eaf222b6ae4bf40404ab7",
+      "bytes": 471
+    },
+    {
+      "path": "components/requirements/requirement-fields.js",
+      "sha256": "9bb9b687f523a288438527671e822d3fb05fe2728944c2d1fe6f625725a32aa6",
+      "bytes": 15956
+    },
+    {
+      "path": "components/panels/requirement-routing.js",
+      "sha256": "bade877edd2f8da46d2a49dc30177c5a3697f2f5831e2f21768260cffc7859cb",
+      "bytes": 8945
+    },
+    {
+      "path": "components/panels/compose-selection-position.js",
+      "sha256": "6cbac7bb4b89254d48c6515e6bb277aa9bd5b6efca2db15b690a4f14f9de2745",
+      "bytes": 2042
+    },
+    {
+      "path": "components/panels/panels-compose-submit.js",
+      "sha256": "98eb5d5841c7621c064244c34b2e63c3111bb678ba4f8e0058442a232a3d6745",
+      "bytes": 20506
+    },
+    {
+      "path": "components/panels/panels-compose-draft.js",
+      "sha256": "b8aacc2e5df03e0f5877051e78b078ff23a0f6eed01adaeb64e6f42e6fe08f3f",
+      "bytes": 48907
+    },
+    {
+      "path": "components/panels/work-entry-sheet.js",
+      "sha256": "ba8c7eb390032097270d9c08612d673cee862862bc5ef20da7dabbc6f6bb478f",
+      "bytes": 22108
+    },
+    {
+      "path": "components/panels/schedule-timing.js",
+      "sha256": "3685203aacaa1f806ceff0b95ba3eadea09571f9835c8cfbe18eb94deb0293ba",
+      "bytes": 27493
+    },
+    {
+      "path": "components/panels/work-automation-bindings.js",
+      "sha256": "8903d5f9c6d16984e73d49f0f5b22745a0010582da2fe5c11a480cafd277366e",
+      "bytes": 18824
+    },
+    {
+      "path": "components/panels/work-automation-card-state.js",
+      "sha256": "0bc7ae009dc1033b47b0581a53215a93c6d3ec80734615d8af7df00256ae31dc",
+      "bytes": 15292
+    },
+    {
+      "path": "components/panels/work-automation-view.js",
+      "sha256": "b9d2bd16a3752118f452f30bd34ae00948d4d501bc46dd2d07e6fd7d61825653",
+      "bytes": 7471
+    },
+    {
+      "path": "components/panels/work-automation-sheet.js",
+      "sha256": "cac0b2b8c1fac1692acb0ff37eac75bc383c1b3ec0abad79ac18626e6d670cfb",
+      "bytes": 68066
+    },
+    {
+      "path": "components/panels/panels-chat-work-actions.js",
+      "sha256": "edaf3ffe3f68687c73bc243d13a5901452197c675d72edfe1a207ab7c1b3d674",
+      "bytes": 15145
+    },
+    {
+      "path": "components/panels/plugin-ui-host.css",
+      "sha256": "48c600a1bba1e07e5fe8dd5c30b083e7006aec0232da2a488e62ba51e1280d8a",
+      "bytes": 7943
+    },
+    {
+      "path": "components/panels/plugin-input-sheet.css",
+      "sha256": "ea0f6566143541031cedaa7c97b3bbff60b7dfa20c7ed99389fac7f8aaf9470a",
+      "bytes": 7325
+    },
+    {
+      "path": "components/panels/chat-deliveries.css",
+      "sha256": "20600e907eebd9ab81b6c83f6306f5da7692a5fa2fb0a2bdfa51bea32fc71f0b",
+      "bytes": 16230
+    },
+    {
+      "path": "theme/variables.css",
+      "sha256": "a4867f82edb5ce7a0813bddb18c616b5fc0857f703976e89036543c402221bfc",
+      "bytes": 26487
+    },
+    {
+      "path": "components/panels/agent-brand.css",
+      "sha256": "7849d86accbbd472dff184e427871502a88d83dea88e7339763735fed9b57824",
+      "bytes": 3589
+    },
+    {
+      "path": "components/panels/panels-chat.css",
+      "sha256": "4a124deb9c26ff8543d927ae6e81e3717f006229b4d6980d1267c760c82704b4",
+      "bytes": 93629
+    },
+    {
+      "path": "components/panels/chat-execution.css",
+      "sha256": "db1ceeaae04805d385460e86c70b667ef29e219e6f96fe7c159369dd868a2d5b",
+      "bytes": 8872
+    },
+    {
+      "path": "components/panels/chat-turn-summary.css",
+      "sha256": "48c180917e3d3c0bae5db3191d14abd79e382b0aeb09c3a749d87e1073a1f60a",
+      "bytes": 1565
+    },
+    {
+      "path": "components/panels/chat-workspace-split.css",
+      "sha256": "b48e413112f559f33a94cbac9c9e56a1c44cd21338889265d3fe980361d28d09",
+      "bytes": 1724
+    },
+    {
+      "path": "components/panels/chat-opening.css",
+      "sha256": "bc2771288b9d38c29eb5035ba3b803cfa64f09b775ff99a266397656d9eb35a1",
+      "bytes": 1532
+    },
+    {
+      "path": "components/panels/chat-workbench-toolbar.css",
+      "sha256": "8b71af0c1c9dc600f7bdb657b9f72a23fe0c34d5c33ca908e7f2f771709cf698",
+      "bytes": 7701
+    },
+    {
+      "path": "components/panels/work-composer.css",
+      "sha256": "838b0f44a9e9878b7fb30949ce784a273c06fc929ccde7cc1fe3d5a9b9c9042e",
+      "bytes": 48865
+    },
+    {
+      "path": "components/panels/chat-session-controls.css",
+      "sha256": "b7e010d7875df2137d7bcf33ced6d5daf31fba2f9bdd6a2dccb7855a5a06b407",
+      "bytes": 8798
+    },
+    {
+      "path": "components/panels/conversation-attachments.css",
+      "sha256": "489e0dcf53cd92f52974ae92fac447c7dbb5754e572e248caa770ac9f96c48a0",
+      "bytes": 10947
+    },
+    {
+      "path": "components/panels/chat-plugin-mention.css",
+      "sha256": "14e7e0d7d0d3235412530ef6b5cccf62cf3bc7fe7ba45a0bc1da63741cb84b2d",
+      "bytes": 12843
+    },
+    {
+      "path": "components/panels/chat-work-cards.css",
+      "sha256": "0a0bf176e0a1b482fa43bc6566f30ccdb04b76a2fc97d6e4a01befe84b59e275",
+      "bytes": 914
+    },
+    {
+      "path": "components/panels/work-intent.css",
+      "sha256": "d1dc107900933b5327433ee6994aa892b9f8120f470fb4dcfaf62f45a86c2bc4",
+      "bytes": 21893
+    },
+    {
+      "path": "components/panels/chat-collaboration.css",
+      "sha256": "1128f134343256d471e0a5aa1f31ce54cbb830503f3632eb73a1dc279b9bad33",
+      "bytes": 18283
+    },
+    {
+      "path": "components/workspace/workspace-shell.css",
+      "sha256": "cd579870ec3addd6bfadeab8db06d6a429a0d4bfdc016f1e34c3cefcc34cd930",
+      "bytes": 35801
+    },
+    {
+      "path": "components/workspace/workspace-navigation.css",
+      "sha256": "45a9aba859b75a7a1eea733d1e8e4590ab158483ccf9000bd660edb3e9c1e1ec",
+      "bytes": 37239
+    },
+    {
+      "path": "components/panels/work-entry-sheet.css",
+      "sha256": "540f6c3e0ff57571289efe48ca9ab39fbaa88f9a36b96bca987b23ce9404f846",
+      "bytes": 18172
+    },
+    {
+      "path": "components/panels/work-automation-sheet.css",
+      "sha256": "197ede07b63b0ba518e28be461371da55e2af575fba76aabd65233dd01ef2f44",
+      "bytes": 17222
+    },
+    {
+      "path": "vendor/markdown/README.md",
+      "sha256": "d2bd78d89ba4d5749d880bb74d6385202b5c05a714946e1c462056c0a8f74f5f",
+      "bytes": 1944
+    },
+    {
+      "path": "vendor/markdown/LICENSE.marked",
+      "sha256": "8e3a3f82f59a60958f56ca08f445647c32a4733dc7ca6c2c46f6eb898471ab9c",
+      "bytes": 2942
+    },
+    {
+      "path": "vendor/markdown/LICENSE.highlight",
+      "sha256": "6c081431591d9df696c82dc598fe1423765b8a299b200ed00b281afd0f64c490",
+      "bytes": 1514
+    },
+    {
+      "path": "vendor/markdown/LICENSE.diff",
+      "sha256": "eda81a415869e67809f6a9f3fd6056062cb83a462118e07eec5e92b2e0c40ce9",
+      "bytes": 1546
+    },
+    {
+      "path": "vendor/markdown/LICENSE.dompurify",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "bytes": 11358
+    },
+    {
+      "path": "assets/agent-brands/LICENSE.simple-icons.md",
+      "sha256": "9046848b63a5c92bff14e4accca80bd987e0623b74adf9226ce5198d312b79d5",
+      "bytes": 6569
+    },
+    {
+      "path": "assets/agent-brands/codex.svg",
+      "sha256": "bf9112e027c16a552f3d4473beaf296a08fd9458b0c31d0a241b1c1c047a43ef",
+      "bytes": 2070
+    },
+    {
+      "path": "assets/agent-brands/deepseek.svg",
+      "sha256": "b0b2c0dfb3acb314c57df573fd87605e567da1b7fa8b95cba9984f187463a5a3",
+      "bytes": 2101
+    },
+    {
+      "path": "assets/agent-brands/kimi.svg",
+      "sha256": "e050b0cd0c29cdd91c049d1fe77d0296ee80b316f781d50a0323e2eb1b7c09a1",
+      "bytes": 669
+    },
+    {
+      "path": "assets/agent-brands/opencode.svg",
+      "sha256": "c65afefdb1eb67be19a50f715d0a7a2c19558dbf0cbdc974feb367e055cd5f58",
+      "bytes": 159
+    },
+    {
+      "path": "assets/agent-brands/pi.svg",
+      "sha256": "d38eb6b9daebe9708fcc60ae17d51eedb9f1e65661c95cad5c2e1e273b77bf21",
+      "bytes": 166
+    },
+    {
+      "path": "assets/agent-brands/qwen.svg",
+      "sha256": "189f77fb476f0a399e22ec968b05f6d24ceb9cad258c5cb3355b114f443757d2",
+      "bytes": 820
+    },
+    {
+      "path": "assets/agent-brands/sources.json",
+      "sha256": "7792cbe609078636504930c406cbc1836100cb9a68bbb12f2cacbad381d855be",
+      "bytes": 5561
+    },
+    {
+      "path": "main/plugin-builder-plugin.cjs",
+      "sha256": "a0dd8c3a0e3347fae6ff48c359162ab2d5a6900daa67e6805a7a8461723c1f72",
+      "bytes": 8811
+    },
+    {
+      "path": "main/plugin-connection-authoring.cjs",
+      "sha256": "45255d86b15d0158940a960c714a49e070b24a2d4b0377006a0001ca9ae90f7f",
+      "bytes": 2918
+    },
+    {
+      "path": "main/plugin-workflow-authoring.cjs",
+      "sha256": "5a5dfb3538df5bfcbacdb696040792ae336b4ba1f908109648132c51fb468185",
+      "bytes": 6289
+    },
+    {
+      "path": "main/conversation/agent-source.cjs",
+      "sha256": "b7821f2de5e866b7d1070d25cc7889be01c28eec36b3cc2434a8b41cee4f71f0",
+      "bytes": 1160
+    },
+    {
+      "path": "main/pi-session/tool-preparation.js",
+      "sha256": "94c374bc466a65720b910f48e28c27438dd7a54e0df60a10bd7fa01fae734e44",
+      "bytes": 2973
+    },
+    {
+      "path": "main/conversation/message-time.js",
+      "sha256": "52b0cb5df5374e0133e765f980831571c1812ddefb6e4a99962dab983a3aa3a9",
+      "bytes": 1582
+    },
+    {
+      "path": "main/agent-runtime/assistant-text.cjs",
+      "sha256": "6302c09c423c7a6c3eb6f66e171d75c73c23e1f76db3a0a04c5e2d7ba0001409",
+      "bytes": 1410
+    },
+    {
+      "path": "main/agent-runtime/runner-messages.js",
+      "sha256": "4c3b60c64f6726fa62760dd07788b7771ad5fafc9d9992212c13294da5942ea2",
+      "bytes": 5905
+    }
+  ]
+}
