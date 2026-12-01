@@ -292,8 +292,14 @@ async send(text, turnAttachments, sendOptions) {
           modelPrompt = visionContract.augment(modelPrompt, observed);
         }
         if (interrupted()) return { ok: true, cancelled: true, manualStop: true };
+        const guide = require('../conversation/creation-skill.cjs').forTurn(inputPrepText,
+          ctx.resources.resourceLoader.getSkills().skills || [], {
+            readScope: ctx.resources.skillReadScope, allowedDirs: ctx.opts.skillDirs || [],
+            readOnly: ctx.accessPolicy ? ctx.accessPolicy.mode === 'readonly' : ctx.opts.readOnly,
+            explicit: selectedSkills.names.length || effectivePluginIds.length || internal || turn.controlled,
+          });
         modelPrompt = require('./input-context.cjs').augment(modelPrompt,
-          [turn.promptText, materialUnderstanding.eligible ? materialUnderstanding.prompt : ''].filter(Boolean).join('\n\n'));
+          [turn.promptText, guide, materialUnderstanding.eligible ? materialUnderstanding.prompt : ''].filter(Boolean).join('\n\n'));
         await ctx.beginTurnJournal(turn);
         // Native recovery remains part of the original logical submission.
         if (!(turn.internal && turn.runtimeRecovery) || !ctx.run.pluginGenerationTurn)

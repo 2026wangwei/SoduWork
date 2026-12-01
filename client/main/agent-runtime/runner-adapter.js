@@ -230,29 +230,16 @@ async function _prepareRunnerAttachments(items, cwd, app, ref) {
   return next;
 }
 
-function _skillRows(skillDirs) {
+function _skillRows(skillDirs, includeExplicitOnly = false) {
   return (Array.isArray(skillDirs) ? skillDirs : []).map((source) => {
     const skillPath = String(source || '');
     if (!skillPath) return null;
     const file = path.join(skillPath, 'SKILL.md');
-    let content = '';
-    try { content = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''); }
-    catch (error) { return null; }
-    const match = content.match(/^\s*---\s*\r?\n([\s\S]*?)\r?\n---(?:\s*\r?\n|\s*$)/);
-    if (!match) return null;
-    const fields = {};
-    match[1].split(/\r?\n/).forEach((line) => {
-      if (!line || /^\s|^#/.test(line) || !line.includes(':')) return;
-      const at = line.indexOf(':');
-      const key = line.slice(0, at).trim();
-      let value = line.slice(at + 1).trim();
-      if ((value.startsWith('"') && value.endsWith('"')) ||
-          (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
-      fields[key] = value;
-    });
-    const name = _text(fields.name || path.basename(skillPath), 64);
-    const description = _text(fields.description, 1024);
-    return name && description ? { name, description, path: skillPath } : null;
+    try {
+      const fields = require('../conversation/skill-frontmatter').parse(fs.readFileSync(file), undefined, undefined, { fallbackName: path.basename(skillPath) });
+      if (!includeExplicitOnly && fields['disable-model-invocation'] === true) return null;
+      return { name: fields.name, description: fields.description, path: skillPath };
+    } catch { return null; }
   }).filter(Boolean);
 }
 
@@ -642,6 +629,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const preparedContext = contextWindow.resolveContextWindow(prepared.model);
   const taskGoalSupported = runtimeSpec.goalMode === 'native' && taskGoal.supported(adapterId);
   const initialTaskGoal = taskGoalSupported ? taskGoal.fromOptions(opts) : null;
+  const skillReadScope = require('../access-control/resource-read-scope').create(opts.skillDirs);
   const state = {
     alias, runnerRef, dispatchId, cwd, deliveryWorkspace, adapterId, displayName, taskBindings,
     accessPolicy: require('../access-control/policy').normalize(opts.accessPolicy, cwd),
@@ -1488,6 +1476,17 @@ async function createRunnerHandle(request, defaults, initialSession) {
     if (active) active.runnerUserMessage = row;
   }
 
+  function turnSkills(text, next, policy) {
+    const skills = next[TURN_SKILLS] || _skillRows(state.selectedSkills);
+    const request = next.inputPreparation?.userText ?? text;
+    const guide = require('../conversation/creation-skill.cjs').forTurn(request, skills, {
+      readScope: skillReadScope,
+      readOnly: policy ? policy.mode === 'readonly' : opts.readOnly,
+      explicit: next.skills?.length || next.plugins?.length || next.controlled || next.recordUser === false,
+    });
+    return { skills, guide };
+  }
+
   function dispatch(text, attachments, turnOptions) {
     sameDispatchConnection = null;
     const generation = beginSubmission();
@@ -1522,10 +1521,11 @@ async function createRunnerHandle(request, defaults, initialSession) {
     state.completion = null;
     state.title = state.title || _title(text || state.goal, displayName + ' 工作会话');
     emit('started');
+    const { skills, guide } = turnSkills(text, next, turnPolicy);
     const taskContext = taskJournal.context();
     const note = [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }, state.messages, state.messages.length - 1),
       next.materialUnderstandingPrompt,
-      ...(opts.contextPrompts || []), taskContext, _goalBrief(state), _languageContract()].filter(Boolean).join('\n\n');
+      ...(opts.contextPrompts || []), guide, taskContext, _goalBrief(state), _languageContract()].filter(Boolean).join('\n\n');
     const completion = waitForTurn();
     const dispatchedModelId = executionModelId(state.model);
     const dispatchedEffort = state.agentExecution?.reasoningEffort || '';
@@ -1546,7 +1546,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
         deliveryMode: 'files',
         conversationMode: state.intent === 'goal' ? 'goal' : 'adaptive',
         ...(dispatchedGoal ? { taskGoal: dispatchedGoal } : {}),
-        skills: next[TURN_SKILLS] || _skillRows(state.selectedSkills),
+        skills,
         requiredAgentCapabilities: state.capabilityIds,
         conversationUserText: text, conversationSentAt: messageTime.epoch(next.sentAt),
         ...(next.submissionId ? { conversationSubmissionId: next.submissionId } : {}),
@@ -1654,6 +1654,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     const turnId = 'turn:' + state.alias + ':' + state.turnSerial + ':' + Date.now().toString(36);
     state.unconfirmedAdmissionKey = 'comment:' + turnId;
     bindUserEcho(state.unconfirmedAdmissionKey, next);
+    const { skills, guide } = turnSkills(text, next, turnPolicy);
     const taskContext = taskJournal.context();
     const dispatchedEffort = state.agentExecution?.reasoningEffort || '';
     runtime.rpc('job.comment', {
@@ -1666,8 +1667,9 @@ async function createRunnerHandle(request, defaults, initialSession) {
       plugins: publicPluginBadges(next.plugins),
       promptText: [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }, state.messages, state.messages.length - 1),
         next.materialUnderstandingPrompt,
-        ...(opts.contextPrompts || []), taskContext, _languageContract()].filter(Boolean).join('\n\n'),
-      cfg: { ..._runnerConfig(state.model, adapterId, state.capabilityIds), skillSelection: next[TURN_SKILLS] || _skillRows(state.selectedSkills),
+        ...(opts.contextPrompts || []),
+        guide, taskContext, _languageContract()].filter(Boolean).join('\n\n'),
+      cfg: { ..._runnerConfig(state.model, adapterId, state.capabilityIds), skillSelection: skills,
         ...(adapterId === 'codex' ? { codex_reasoning_effort: state.agentExecution?.reasoningEffort || '' } : {}),
         pluginResourceBundles: next[pluginTurn.RESOURCE_BUNDLES] || [],
         ...(turnPolicy ? { accessPolicy: turnPolicy } : {}) },
