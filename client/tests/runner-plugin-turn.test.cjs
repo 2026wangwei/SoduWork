@@ -81,6 +81,22 @@ for (const adapterId of ['kimi', 'opencode']) {
   });
 }
 
+test('Runner authorizes a plugin with the device grants for its executing turn', async t => {
+  let capabilityIds = ['computer'];
+  const h = harness(t, { open: {
+    resolveEnabledSkills: async () => ({ skillDirs: [], optionalSkillDirs: [], capabilityIds }),
+    resolvePlugins: async () => ({ items: [plugin('desktop', { runtime: ['computer'] })] }),
+  } });
+  const session = await h.open();
+  const send = () => session.send({ text: 'Inspect the desktop', options: { pluginIds: ['desktop'] } }).completion;
+  assert.equal((await send()).ok, true);
+  capabilityIds = [];
+  const denied = await send();
+  assert.equal(denied.ok, false);
+  assert.equal(denied.failureKind, 'plugin-grant');
+  assert.equal(h.calls.filter(row => row.op === 'job.comment').length, 0);
+});
+
 test('Runner scopes the plan starter to the request and consecutive clarification turns', async t => {
   const h = harness(t, {reply:'请选择：\nA. 选项一\nB. 选项二'});
   const session = await h.open();
