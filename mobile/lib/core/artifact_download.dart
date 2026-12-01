@@ -43,11 +43,19 @@ class ArtifactDownloader {
 
   ArtifactDownloader(this.api);
 
-  bool isPrivateDeliveryUrl(String url) =>
-      Uri.tryParse(
-        api.absoluteUrl(url),
-      )?.path.startsWith('/api/v1/deliveries/') ??
-      false;
+  static bool _isTaskArchive(List<String> path) =>
+      path.length == 5 &&
+      path[0] == 'api' &&
+      path[1] == 'v1' &&
+      path[2] == 'tasks' &&
+      path[4] == 'artifacts.zip';
+
+  bool isPrivateDeliveryUrl(String url) {
+    final uri = Uri.tryParse(api.absoluteUrl(url));
+    return uri != null &&
+        (uri.path.startsWith('/api/v1/deliveries/') ||
+            _isTaskArchive(uri.pathSegments));
+  }
 
   Future<DownloadedArtifact> download(
     String url, {
@@ -59,7 +67,19 @@ class ArtifactDownloader {
     final revision = api.authRevision;
     final uri = _sameOrigin(api.absoluteUrl(url), endpoint.baseUrl);
     final segments = uri.pathSegments;
-    if (segments.length < 5 ||
+    String? archiveVersion;
+    if (_isTaskArchive(segments)) {
+      final versions = uri.queryParametersAll['artifactVersionId'];
+      if (!_validId(segments[3]) ||
+          uri.queryParameters.length != 1 ||
+          versions == null ||
+          versions.length != 1 ||
+          versions.single.length > 64 ||
+          !_validId(versions.single)) {
+        throw const ApiFailure('成果缺少有效的固定版本。');
+      }
+      archiveVersion = versions.single;
+    } else if (segments.length < 5 ||
         segments[0] != 'api' ||
         segments[1] != 'v1' ||
         segments[2] != 'deliveries' ||
@@ -71,6 +91,10 @@ class ArtifactDownloader {
       throw const ApiFailure('这不是受支持的成果下载地址。');
     }
     final result = await _request('GET', uri, endpoint, revision, byteLimit);
+    if (archiveVersion != null &&
+        result.headers['x-artifact-version'] != archiveVersion) {
+      throw const ApiFailure('服务返回的成果版本不匹配，请刷新后重试。');
+    }
     return DownloadedArtifact(
       bytes: result.bytes,
       filename: _filename(result.headers['content-disposition'], filename),

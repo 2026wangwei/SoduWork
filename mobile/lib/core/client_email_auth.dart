@@ -47,14 +47,29 @@ class ClientAuthPolicy {
                     'title',
                     'version',
                     'content',
+                    'locale',
+                    'language',
                   ])
                     if (row[key] is String) key: row[key],
+                  if (row['defaultLocale'] is bool)
+                    'defaultLocale': row['defaultLocale'],
                 }),
               )
             : const <Map<String, dynamic>>[],
       ),
     );
   }
+
+  Iterable<LegalDocument> documentsForLocale(String locale) sync* {
+    for (final kind in const ['terms', 'privacy']) {
+      final version = requiredConsentVersions[kind];
+      final rows = legalDocuments.where((row) {
+        return row['key'] == kind && (version == null || row['version'] == version);
+      }).toList();
+      if (rows.isNotEmpty) yield preferredLegalTranslation(rows, locale);
+    }
+  }
+
   bool get canRegister =>
       supportsEmail &&
       mailReady &&

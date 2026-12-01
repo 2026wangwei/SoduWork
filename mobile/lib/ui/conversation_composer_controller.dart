@@ -25,6 +25,7 @@ class ConversationComposerController extends ChangeNotifier {
   Timer? _timer;
   Future<void>? _flight;
   bool _filesBusy = false;
+  bool _allowPageFocus = true;
   int get generation => _generation;
   bool isCurrent(int value) => !_disposed && value == _generation;
 
@@ -82,7 +83,7 @@ class ConversationComposerController extends ChangeNotifier {
       }
       notifyListeners();
     } else if (method == 'composerFocus') {
-      if (view != null) focus.requestFocus();
+      if (view != null && _allowPageFocus) focus.requestFocus();
     } else if (method == 'composerFiles') {
       final source = value['source']?.toString() ?? 'files';
       if (!['files', 'gallery', 'camera'].contains(source)) {
@@ -176,7 +177,33 @@ class ConversationComposerController extends ChangeNotifier {
     if (!_disposed && generation == _generation && _dirty) await flush();
   }
 
-  Future<void> act(String action, {String? id, String? value}) async {
+  void dismissKeyboard() {
+    _allowPageFocus = false;
+    focus.unfocus();
+  }
+
+  void touchTranscript() {
+    if (focus.hasFocus) {
+      dismissKeyboard();
+    } else {
+      // A deliberate action such as editing a message may ask for the editor.
+      _allowPageFocus = true;
+    }
+  }
+
+  Future<void> act(
+    String action, {
+    String? id,
+    String? value,
+    bool dismissEditor = false,
+  }) async {
+    // The desktop transcript can asynchronously request focus after sending.
+    // Only a subsequent user action should bring back the mobile keyboard.
+    if (dismissEditor) {
+      dismissKeyboard();
+    } else if (action == 'click' || action == 'quick') {
+      _allowPageFocus = true;
+    }
     final generation = _generation;
     await flush();
     if (_disposed || generation != _generation || view == null || _dirty) {
@@ -239,6 +266,7 @@ class ConversationComposerController extends ChangeNotifier {
         _restorePending || (view != null && (_dirty || _flight != null));
     _generation++;
     _filesBusy = false;
+    _allowPageFocus = true;
     _timer?.cancel();
     _timer = null;
     _version = 0;

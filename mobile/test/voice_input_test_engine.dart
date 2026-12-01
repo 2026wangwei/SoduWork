@@ -6,6 +6,7 @@ class TestVoiceInputEngine implements VoiceInputEngine {
   bool startThrows = false;
   bool stopThrows = false;
   int starts = 0;
+  String? locale;
   int stops = 0;
   int aborts = 0;
   int disposals = 0;
@@ -23,6 +24,7 @@ class TestVoiceInputEngine implements VoiceInputEngine {
 
   @override
   void start({
+    String localeId = 'zh-CN',
     required void Function() onStarted,
     required void Function(String text) onTranscript,
     required void Function(VoiceInputFailure failure) onError,
@@ -30,6 +32,7 @@ class TestVoiceInputEngine implements VoiceInputEngine {
     required void Function() onInterrupted,
   }) {
     starts++;
+    locale = localeId;
     started = onStarted;
     transcript = onTranscript;
     error = onError;

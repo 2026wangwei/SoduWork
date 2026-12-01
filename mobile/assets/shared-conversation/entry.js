@@ -29,7 +29,7 @@
       }
       const info = await bridge.call('ready');
       if (disposed) return;
-      global.SoduWorkMobileSession.initialize(info.scope);
+      global.SoduWorkMobileSession.initialize(info.scope, info.identity || info.scope);
       global.SoduWorkComposerProjects?.initialize(info);
       void global.SoduWorkRecentPhotos?.initialize(info.personalConversation ? '' : info.identity || info.scope || '');
       const createPlugin = !info.taskId && info.initialAction === 'work.plugin.create';

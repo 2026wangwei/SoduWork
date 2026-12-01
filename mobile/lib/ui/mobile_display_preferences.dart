@@ -13,6 +13,9 @@ class MobileDisplayPreferences extends ChangeNotifier {
   final bool persist;
   MobileAppearanceMode appearance = MobileAppearanceMode.system;
   MobileLanguage language = MobileLanguage.chinese;
+  Locale get locale => language == MobileLanguage.english
+      ? const Locale('en', 'US')
+      : const Locale('zh', 'CN');
   String accent = defaultAccent;
   bool haptics = true;
   String saveError = '';
@@ -213,6 +216,12 @@ const _english = <String, String>{
   '云端环境': 'Cloud environments',
   '工作简报': 'Work brief',
   '配对电脑': 'Pair computer',
+  '配对后，可在手机查看仅保存在这台电脑上的会话。普通对话和选择工作电脑无需配对。':
+      'Pair to read conversations stored only on this computer. You can chat and select a work computer without pairing.',
+  '返回手机桌面？': 'Return to the home screen?',
+  '可以从最近任务回到当前页面。': 'Return to this page from recent apps.',
+  '返回桌面': 'Go to home screen',
+  '请使用系统主页手势返回桌面。': 'Use the system Home gesture to return to the home screen.',
   '连接': 'Connect',
   '配对信息': 'Pairing invitation',
   '断开电脑直连': 'Disconnect computer',

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:soduwork_mobile/ui/conversation_composer_controller.dart';
 import 'package:soduwork_mobile/ui/conversation_composer_icon.dart';
@@ -74,6 +75,7 @@ Future<void> _mount(
   WidgetTester tester,
   ConversationComposerController controller, {
   double scale = 1,
+  Widget transcript = const SizedBox(),
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(320, 640);
@@ -92,7 +94,7 @@ Future<void> _mount(
       home: Scaffold(
         body: ConversationComposerLayout(
           controller: controller,
-          child: const SizedBox(),
+          child: transcript,
         ),
       ),
     ),
@@ -101,6 +103,127 @@ Future<void> _mount(
 }
 
 void main() {
+  testWidgets(
+    'touching the transcript dismisses the IME and activates its link',
+    (tester) async {
+      final c = ConversationComposerController(send: (_) async {});
+      var opened = false;
+      await _mount(
+        tester,
+        c,
+        transcript: Center(
+          child: TextButton(
+            onPressed: () => opened = true,
+            child: const Text('Attachment'),
+          ),
+        ),
+      );
+      final field = _by('native-conversation-input');
+      await tester.enterText(field, '未发送的草稿');
+      await tester.pumpAndSettle();
+      expect(tester.testTextInput.isVisible, isTrue);
+      await tester.tap(find.text('Attachment'));
+      await tester.pumpAndSettle();
+      expect(opened, isTrue);
+      expect(c.editor.text, '未发送的草稿');
+      expect(tester.testTextInput.isVisible, isFalse);
+      await c.receive('composerFocus', {});
+      await tester.pumpAndSettle();
+      expect(c.focus.hasFocus, isFalse);
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      expect(tester.testTextInput.isVisible, isTrue);
+    },
+  );
+
+  testWidgets('send dismisses the IME without a delayed page refocus', (
+    tester,
+  ) async {
+    final sent = <Map<String, dynamic>>[];
+    final c = ConversationComposerController(
+      send: (value) async => sent.add(value),
+    );
+    await _mount(tester, c);
+    await tester.enterText(_by('native-conversation-input'), '图文说明');
+    await tester.pumpAndSettle();
+    await tester.tap(_by('native-composer-send'));
+    await tester.pumpAndSettle();
+    expect(sent.where((m) => m['id'] == 'send'), hasLength(1));
+    await c.receive('composerFocus', {});
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isFalse);
+    expect(c.focus.hasFocus, isFalse);
+  });
+
+  testWidgets(
+    'file sources share media tile height and keep removal distinct from folding',
+    (tester) async {
+      final sent = <Map<String, dynamic>>[];
+      final c = ConversationComposerController(
+        send: (value) async => sent.add(value),
+      );
+      await _mount(tester, c, scale: 1.5);
+      final draft = _view(
+        2,
+        chips: [
+          {
+            'kind': 'chip',
+            'attachment': true,
+            'id': 'file-1',
+            'title': 'index.html',
+            'icon': 'file',
+            'children': [
+              {'kind': 'button', 'id': 'remove-file', 'label': '移除附件'},
+            ],
+          },
+        ],
+      );
+      await c.receive('composerView', draft);
+      await tester.pumpAndSettle();
+      final toggle = _by('native-composer-attachment-add-tail');
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      final camera = tester.getSize(_by('composer-source-camera'));
+      await tester.tap(_by('composer-source-file'));
+      await c.receive('composerView', {
+        ...draft,
+        'version': 3,
+        'attachmentActions': [
+          for (final (slot, label) in [
+            ('library', 'Library'),
+            ('upload', 'Upload local files'),
+          ])
+            {
+              'id': 'src-$slot',
+              'group': 'attachments',
+              'slot': slot,
+              'icon': slot,
+              'label': label,
+            },
+        ],
+      });
+      await tester.pumpAndSettle();
+      final library = tester.getRect(_by('composer-source-library'));
+      final upload = tester.getRect(_by('composer-source-upload'));
+      expect(upload.height, closeTo(camera.height, .01));
+      expect(upload.width, closeTo(camera.width, .01));
+      expect(upload.height, library.height);
+      expect(upload.top, library.top);
+      expect(upload.width, closeTo(library.width, 1));
+      expect(
+        find.descendant(of: toggle, matching: find.byIcon(Icons.close_rounded)),
+        findsNothing,
+      );
+      expect(_by('composer-remove-remove-file'), findsOneWidget);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(_by('native-composer-attachment-panel'), findsNothing);
+      expect(sent.where((message) => message['id'] == 'remove-file'), isEmpty);
+      expect(_by('composer-remove-remove-file'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'shortcuts and work settings use the current conversation commands',
     (tester) async {
@@ -294,6 +417,117 @@ void main() {
         closeTo(tester.getCenter(_by('native-composer-send')).dy, 2),
       );
     },
+  );
+
+  testWidgets(
+    'scrolling recent photos keeps the tray open until the draft gains an attachment',
+    (tester) async {
+      final sent = <Map<String, dynamic>>[];
+      final controller = ConversationComposerController(
+        send: (command) async => sent.add(command),
+      );
+      await _mount(tester, controller);
+      await controller.receive('composerView', {
+        ..._view(2),
+        'recentPhotoSet': 'many',
+        'recentPhotos': [
+          for (int i = 0; i < 16; i++)
+            {'id': 'image-$i', 'label': 'Photo $i', 'thumbnail': ''},
+        ],
+      });
+      await tester.pump();
+      await tester.tap(_by('native-composer-add'));
+      await tester.pumpAndSettle();
+      await tester.dragFrom(
+        tester.getCenter(find.bySemanticsLabel('Photo 0')),
+        const Offset(0, -100),
+      );
+      await tester.pumpAndSettle();
+      expect(sent.where((row) => row['id'] == 'source-photo'), isEmpty);
+      expect(_by('native-composer-attachment-panel'), findsOneWidget);
+      await controller.receive(
+        'composerView',
+        _view(
+          3,
+          chips: [
+            {
+              'kind': 'chip',
+              'attachment': true,
+              'icon': 'photo',
+              'id': 'added',
+              'title': 'Photo.jpg',
+            },
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(_by('native-composer-attachment-panel'), findsNothing);
+      expect(_by('native-composer-attachment-add-tail'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'small Android photo tray scrolls to permission and back to the file picker',
+    (tester) async {
+      const photoChannel = MethodChannel('com.soduwork.mobile/recent_photos');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final permissionCalls = <bool>[];
+      messenger.setMockMethodCallHandler(photoChannel, (call) async {
+        if (call.method != 'list') return null;
+        final request = (call.arguments as Map)['request'] as bool;
+        permissionCalls.add(request);
+        return {'canRequest': true, 'items': []};
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(photoChannel, null));
+      final sent = <Map<String, dynamic>>[];
+      final c = ConversationComposerController(
+        send: (command) async => sent.add(command),
+      );
+      await _mount(tester, c, scale: 1.4);
+      tester.view.physicalSize = const Size(320, 570);
+      await c.receive('composerView', {
+        ..._view(2),
+        'recentPhotoSet': 'sixteen',
+        'recentPhotos': [
+          for (int i = 0; i < 16; i++)
+            {'id': 'photo-$i', 'label': 'Photo $i', 'thumbnail': ''},
+        ],
+      });
+      await tester.pumpAndSettle();
+      await tester.tap(_by('native-composer-add'));
+      await tester.pumpAndSettle();
+      final grant = find.text('显示手机最近照片');
+      final trayScroll = find
+          .ancestor(
+            of: _by('native-composer-attachment-panel'),
+            matching: find.byType(SingleChildScrollView),
+          )
+          .first;
+      expect(grant.hitTestable(), findsNothing);
+      expect(permissionCalls, [false]);
+      for (int i = 0; i < 6 && grant.hitTestable().evaluate().isEmpty; i++) {
+        await tester.drag(trayScroll, const Offset(0, -110));
+        await tester.pumpAndSettle();
+      }
+      expect(grant.hitTestable(), findsOneWidget);
+      await tester.tap(grant);
+      await tester.pumpAndSettle();
+      expect(permissionCalls, [false, true]);
+      final files = _by('composer-source-file');
+      for (int i = 0; i < 6 && files.hitTestable().evaluate().isEmpty; i++) {
+        await tester.drag(trayScroll, const Offset(0, 110));
+        await tester.pumpAndSettle();
+      }
+      expect(files.hitTestable(), findsOneWidget);
+      await tester.tap(files);
+      await tester.pump();
+      expect(sent.last, containsPair('id', 'source-file'));
+      expect(sent.where((m) => m['id'] == 'source-photo'), isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
 
   testWidgets(

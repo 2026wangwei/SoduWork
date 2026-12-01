@@ -664,6 +664,7 @@ class AutomationSchedule {
   }
 
   bool get needsAttention => lastError.isNotEmpty && !retrying;
+  bool get belongsToOtherDevice => configuration['isOriginDevice'] == false;
 
   String get methodLabel {
     if (executionMode == 'personal' && personalPluginKey.isNotEmpty) {

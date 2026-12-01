@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import '../sdk/soduwork_brand.dart';
 import '../state/mobile_scope.dart';
 import 'mobile_display_preferences.dart';
@@ -257,7 +258,12 @@ class MobilePresentationTheme extends StatelessWidget {
             ),
             neutral: prefs.accent == 'neutral',
           ),
-          child: child,
+          child: Localizations.override(
+            context: context,
+            locale: prefs.locale,
+            delegates: GlobalMaterialLocalizations.delegates,
+            child: child,
+          ),
         ),
       ),
     );

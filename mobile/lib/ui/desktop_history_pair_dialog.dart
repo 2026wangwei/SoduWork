@@ -56,6 +56,8 @@ class _PairDialogState extends State<_PairDialog> {
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          Text(mobileText(context, '配对后，可在手机查看仅保存在这台电脑上的会话。普通对话和选择工作电脑无需配对。')),
+          const SizedBox(height: 8),
           Text(
             mobileText(
               context,

@@ -1,6 +1,7 @@
 // Run with --dart-define=SODUWORK_SHARED_CONVERSATION=true.
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'ready_conversation_webview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -24,7 +25,7 @@ import 'package:webview_flutter_platform_interface/webview_flutter_platform_inte
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
-    WebViewPlatform.instance = _Platform();
+    WebViewPlatform.instance = ReadyConversationWebView();
   });
 
   for (final destination in [
@@ -235,55 +236,4 @@ class _TitleState extends MobileState {
     stopCalls++;
     return {'ok': true};
   }
-}
-
-class _Platform extends WebViewPlatform {
-  @override
-  PlatformWebViewController createPlatformWebViewController(
-    PlatformWebViewControllerCreationParams params,
-  ) => _Controller(params);
-  @override
-  PlatformNavigationDelegate createPlatformNavigationDelegate(
-    PlatformNavigationDelegateCreationParams params,
-  ) => _Navigation(params);
-  @override
-  PlatformWebViewWidget createPlatformWebViewWidget(
-    PlatformWebViewWidgetCreationParams params,
-  ) => _View(params);
-}
-
-class _Controller extends PlatformWebViewController {
-  _Controller(super.params) : super.implementation();
-  @override
-  Future<void> setJavaScriptMode(JavaScriptMode mode) async {}
-  @override
-  Future<void> addJavaScriptChannel(JavaScriptChannelParams params) async {}
-  @override
-  Future<void> setPlatformNavigationDelegate(
-    PlatformNavigationDelegate handler,
-  ) async {}
-  @override
-  Future<void> loadFlutterAsset(String key) async {}
-  @override
-  Future<void> runJavaScript(String script) async {}
-}
-
-class _Navigation extends PlatformNavigationDelegate {
-  _Navigation(super.params) : super.implementation();
-  @override
-  Future<void> setOnPageStarted(PageEventCallback callback) async {}
-  @override
-  Future<void> setOnPageFinished(PageEventCallback callback) async {}
-  @override
-  Future<void> setOnNavigationRequest(
-    NavigationRequestCallback callback,
-  ) async {}
-  @override
-  Future<void> setOnWebResourceError(WebResourceErrorCallback callback) async {}
-}
-
-class _View extends PlatformWebViewWidget {
-  _View(super.params) : super.implementation();
-  @override
-  Widget build(BuildContext context) => const SizedBox.shrink();
 }

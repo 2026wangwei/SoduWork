@@ -182,6 +182,7 @@ class _AccountWelcomeState extends State<AccountWelcome>
                                     key: ValueKey(_mode),
                                     state: widget.state,
                                     initialMode: _mode,
+                                    onConnectionOptions: widget.onConnectionOptions,
                                   ),
                                 ),
                               ),

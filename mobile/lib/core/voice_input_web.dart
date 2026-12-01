@@ -87,6 +87,7 @@ class _BrowserVoiceInput implements VoiceInputEngine {
 
   @override
   void start({
+    String localeId = 'zh-CN',
     required void Function() onStarted,
     required void Function(String text) onTranscript,
     required void Function(VoiceInputFailure failure) onError,
@@ -105,7 +106,7 @@ class _BrowserVoiceInput implements VoiceInputEngine {
       final recognition = constructor.callAsConstructor<_Recognition>();
       _recognition = recognition;
       recognition
-        ..lang = 'zh-CN'
+        ..lang = localeId
         ..continuous = true
         ..interimResults = true
         ..maxAlternatives = 1;

@@ -9,10 +9,12 @@ class ComposerRecentPhotos extends StatelessWidget {
     super.key,
     required this.controller,
     required this.onPicked,
+    required this.columns,
   });
 
   final ConversationComposerController controller;
   final VoidCallback onPicked;
+  final int columns;
 
   @override
   Widget build(BuildContext context) {
@@ -36,8 +38,8 @@ class ComposerRecentPhotos extends StatelessWidget {
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           key: const ValueKey('composer-recent-photos'),
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 4,
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: columns,
             crossAxisSpacing: 5,
             mainAxisSpacing: 5,
           ),

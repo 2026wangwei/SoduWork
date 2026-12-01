@@ -54,6 +54,24 @@ void main() {
   );
 
   test(
+    'legal links use the Hub default when the app language is unavailable',
+    () {
+      final policy = ClientAuthPolicy.fromJson({
+        'legalDocuments': [
+          {'key': 'terms', 'locale': 'ja-JP'},
+          {'key': 'terms', 'locale': 'ko-KR', 'defaultLocale': true},
+          {'key': 'privacy', 'title': 'Legacy privacy notice'},
+          {'key': 'unknown', 'locale': 'en-US'},
+        ],
+      });
+      final links = policy.documentsForLocale('en-US').toList();
+      expect(links.map((row) => row['key']), ['terms', 'privacy']);
+      expect(links.first['locale'], 'ko-KR');
+      expect(links.last['title'], 'Legacy privacy notice');
+    },
+  );
+
+  test(
     'public policy preserves server legal versions and minimum password length',
     () {
       final policy = ClientAuthPolicy.fromJson({
@@ -79,6 +97,7 @@ void main() {
       expect(policy.passwordMinLength, 12);
       expect(policy.requiredConsentVersions, {'terms': 'v2', 'privacy': 'v3'});
       expect(policy.legalDocuments.single.containsKey('private'), isFalse);
+      expect(policy.documentsForLocale('en-US').single['title'], 'Terms');
       expect(
         () => policy.requiredConsentVersions['terms'] = 'modified',
         throwsUnsupportedError,

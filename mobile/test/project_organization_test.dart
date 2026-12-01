@@ -22,6 +22,7 @@ class _Pc {
   final calls = <Map<String, dynamic>>[];
   int revision = 1;
   int projectReads = 0;
+  bool directoryUnavailable = false;
   Future<void> Function()? beforeProjectRead;
   bool archived = false, deleted = false;
   late MobileState state;
@@ -54,6 +55,7 @@ class _Pc {
           return fixture.json(saved);
         }
         if (request.url.path.endsWith('/account-conversations')) {
+          if (directoryUnavailable) throw const ApiFailure('目录暂不可用');
           return fixture.json({'items': [], 'cursor': 0, 'hasMore': false});
         }
         if (request.url.path.endsWith('/cloud-conversations')) {
@@ -137,6 +139,31 @@ class _Pc {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('sidebar retains Hub groups when a legacy member lookup fails', (
+    tester,
+  ) async {
+    final pc = _Pc();
+    await pc.init();
+    addTearDown(pc.state.dispose);
+    pc.projects.add({
+      'id': 'project-recent',
+      'name': '跨端项目',
+      'revision': 1,
+      'chatIds': ['account:legacy'],
+    });
+    pc.directoryUnavailable = true;
+    await tester.pumpWidget(pc.harness());
+    await tester.pumpAndSettle();
+    expect(find.text('跨端项目'), findsOneWidget);
+    expect(find.text('项目列表未完全更新，点此重试'), findsOneWidget);
+    pc.directoryUnavailable = false;
+    await tester.tap(find.text('项目列表未完全更新，点此重试'));
+    await tester.pumpAndSettle();
+    expect(find.text('跨端项目'), findsOneWidget);
+    expect(find.text('项目列表未完全更新，点此重试'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets('sidebar refreshes projects only while open', (tester) async {
     final pc = _Pc();

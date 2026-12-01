@@ -52,6 +52,13 @@ test('recent photos replay the original bytes across refresh and are scoped to t
   assert.equal(Buffer.from(await restored.arrayBuffer()).toString('base64'),bytes);
   assert.equal(second.latest().text,'图片说明');
   assert.ok(!second.calls.some(call => call.method === 'send'));
+  second.w.SoduWorkRecentPhotos.remember([restored]);
+  await second.until(() => photos(second).length === 1 && photos(second)[0].id !== recent.id);
+  const latestId = photos(second)[0].id;
+  await second.close();
+  const reopened = await boot('tenant-a:owner:phone');
+  await reopened.until(() => photos(reopened).length === 1);
+  assert.equal(photos(reopened)[0].id,latestId,'reselecting the same photo updates the durable entry');
   const other = await boot('tenant-a:different:phone');
   assert.deepEqual(photos(other),[]);
   await other.command({action:'quick',id:recent.id});

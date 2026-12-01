@@ -11,7 +11,9 @@ import '../ui/work_widgets.dart';
 import 'account_welcome.dart';
 
 class ConnectScreen extends StatefulWidget {
-  const ConnectScreen({super.key});
+  const ConnectScreen({super.key, this.editConnection = false});
+
+  final bool editConnection;
 
   @override
   State<ConnectScreen> createState() => _ConnectScreenState();
@@ -28,6 +30,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
   @override
   void initState() {
     super.initState();
+    _editingConnection = widget.editConnection;
     _developmentUrl = TextEditingController();
   }
 
@@ -39,10 +42,20 @@ class _ConnectScreenState extends State<ConnectScreen> {
     _environment = EndpointSettings.productionUrl.trim().isEmpty
         ? SoduWorkEnvironment.development
         : state.endpoint.environment;
-    if (_environment == SoduWorkEnvironment.development) {
-      _developmentUrl.text = state.endpoint.baseUrl;
-    }
+    _developmentUrl.text = state.endpoint.baseUrl;
     _initialized = true;
+  }
+
+  void _editConnection() {
+    final endpoint = MobileScope.read(context).endpoint;
+    setState(() {
+      _editingConnection = true;
+      _formError = '';
+      _environment = EndpointSettings.productionUrl.trim().isEmpty
+          ? SoduWorkEnvironment.development
+          : endpoint.environment;
+      _developmentUrl.text = endpoint.baseUrl;
+    });
   }
 
   @override
@@ -67,7 +80,10 @@ class _ConnectScreenState extends State<ConnectScreen> {
           developmentUrl: _developmentUrl.text,
         );
       }
-      if (mounted && state.phase == MobilePhase.ready && navigator.canPop()) {
+      if (mounted &&
+          state.phase == MobilePhase.ready &&
+          ModalRoute.of(context)?.isCurrent == true &&
+          navigator.canPop()) {
         navigator.pop();
       }
       if (mounted && state.phase != MobilePhase.failed) {
@@ -97,7 +113,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
             state: explicitState,
             onConnectionOptions: explicitState.endpointLocked
                 ? null
-                : () => setState(() => _editingConnection = true),
+                : _editConnection,
           ),
         ),
       );
@@ -123,9 +139,16 @@ class _ConnectScreenState extends State<ConnectScreen> {
                           state.phase != MobilePhase.failed)
                         IconButton(
                           tooltip: mobileText(context, '返回'),
-                          onPressed: () =>
-                              setState(() => _editingConnection = false),
-                          icon: const MobileOutlineIcon(Icons.arrow_back_rounded),
+                          onPressed: () {
+                            if (widget.editConnection) {
+                              Navigator.of(context).pop();
+                            } else {
+                              setState(() => _editingConnection = false);
+                            }
+                          },
+                          icon: const MobileOutlineIcon(
+                            Icons.arrow_back_rounded,
+                          ),
                         ),
                       SoduWorkMark(size: 44),
                       SizedBox(width: 12),
@@ -212,7 +235,8 @@ class _ConnectScreenState extends State<ConnectScreen> {
                   const SizedBox(height: 12),
                   if (!state.endpointLocked)
                     ExpansionTile(
-                      initiallyExpanded: state.endpoint.baseUrl.isEmpty,
+                      initiallyExpanded:
+                          _editingConnection || state.endpoint.baseUrl.isEmpty,
                       tilePadding: EdgeInsets.zero,
                       childrenPadding: const EdgeInsets.only(bottom: 12),
                       title: Text(
@@ -232,21 +256,31 @@ class _ConnectScreenState extends State<ConnectScreen> {
                               segments: [
                                 ButtonSegment(
                                   value: SoduWorkEnvironment.production,
-                                  label: Text(mobileText(context, '生产')),
+                                  label: Text(mobileText(context, '默认地址')),
                                 ),
                                 ButtonSegment(
                                   value: SoduWorkEnvironment.development,
-                                  label: Text(mobileText(context, '开发')),
+                                  label: Text(mobileText(context, '自定义地址')),
                                 ),
                               ],
                               selected: {_environment},
                               onSelectionChanged: (value) {
-                                setState(() => _environment = value.first);
+                                setState(() {
+                                  _environment = value.first;
+                                  if (_environment ==
+                                      SoduWorkEnvironment.production) {
+                                    _developmentUrl.text =
+                                        EndpointSettings.normalize(
+                                          EndpointSettings.productionUrl,
+                                        );
+                                  }
+                                });
                               },
                             ),
                           ),
                         const SizedBox(height: 12),
-                        if (_environment == SoduWorkEnvironment.production)
+                        if (_environment == SoduWorkEnvironment.production &&
+                            !_editingConnection)
                           Row(
                             children: [
                               MobileOutlineIcon(
@@ -269,6 +303,15 @@ class _ConnectScreenState extends State<ConnectScreen> {
                         else
                           TextField(
                             controller: _developmentUrl,
+                            onChanged: (_) {
+                              if (_environment ==
+                                  SoduWorkEnvironment.production) {
+                                setState(
+                                  () => _environment =
+                                      SoduWorkEnvironment.development,
+                                );
+                              }
+                            },
                             keyboardType: TextInputType.url,
                             autocorrect: false,
                             decoration: InputDecoration(

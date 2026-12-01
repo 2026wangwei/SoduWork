@@ -185,6 +185,43 @@ String _value(WidgetTester tester, String key) =>
     tester.widget<TextField>(_key(key)).controller!.text;
 
 void main() {
+  testWidgets('each legal link opens the current version in the active language', (
+    tester,
+  ) async {
+    final state = _AuthState();
+    state.policy = ClientAuthPolicy.fromJson({
+      'requiredConsentVersions': {'terms': 'v2', 'privacy': 'v2'},
+      'legalDocuments': [
+        for (final kind in ['terms', 'privacy'])
+          for (final version in ['v1', 'v2'])
+            for (final locale in ['en-GB', 'zh-CN'])
+              {
+                'key': kind,
+                'version': version,
+                'locale': locale,
+                'title': '$kind $locale',
+                'content': '$kind $locale $version body',
+              },
+      ],
+    });
+    await _mount(tester, state);
+    for (final english in [false, true]) {
+      if (english) await _tap(tester, find.text('EN'));
+      final labels = {
+        'terms': english ? 'Terms of Use' : '用户协议',
+        'privacy': english ? 'Privacy Policy' : '隐私政策',
+      };
+      for (final entry in labels.entries) {
+        final link = find.widgetWithText(TextButton, entry.value);
+        expect(link, findsOneWidget);
+        await _tap(tester, link);
+        final locale = english ? 'en-GB' : 'zh-CN';
+        expect(find.text('${entry.key} $locale v2 body'), findsOneWidget);
+        await _tap(tester, find.byTooltip(english ? 'Close' : '关闭'));
+      }
+    }
+  });
+
   for (final english in [false, true]) {
     testWidgets(
       'local login explains storage and legacy registration at 320 english=$english',

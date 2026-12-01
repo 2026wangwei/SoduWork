@@ -42,11 +42,18 @@ Future<AutomationSchedule?> showAutomationEditor(
   Map<String, dynamic>? initialValues,
   bool allowEnableOnCreate = false,
 }) {
+  if (schedule?.belongsToOtherDevice == true) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(mobileText(context, '请在创建此计划的设备上编辑、启用或运行'))),
+    );
+    return Future.value(null);
+  }
   final nested = MobileSheetPages.maybeOf(context) != null;
   final presentationNavigator = Navigator.of(context);
   return showMobileSheet<AutomationSchedule>(
     context,
     title: schedule == null ? '新建自动化' : '编辑自动化',
+    initialSize: .78,
     builder: (editorContext, scroll) => AutomationEditor(
       schedule: schedule,
       initialValues: initialValues,
@@ -745,7 +752,7 @@ class _AutomationEditorState extends State<AutomationEditor> {
                   Expanded(
                     child: DefaultTextStyle.merge(
                       style: TextStyle(
-                        fontSize: 20,
+                        fontSize: 16,
                         height: 1.25,
                         fontWeight: FontWeight.w600,
                         color: colors.ink,
@@ -844,7 +851,9 @@ class _AutomationEditorState extends State<AutomationEditor> {
               Expanded(
                 child: SingleChildScrollView(
                   controller: widget.scrollController,
-                  padding: EdgeInsets.fromLTRB(16, 8, 16, 18),
+                  padding: const EdgeInsets.fromLTRB(14, 6, 14, 14),
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -857,7 +866,7 @@ class _AutomationEditorState extends State<AutomationEditor> {
                             enabled: !_locked,
                             maxLength: 200,
                             style: TextStyle(
-                              fontSize: 20,
+                              fontSize: 16,
                               height: 1.35,
                               fontWeight: FontWeight.w600,
                               color: colors.ink,
@@ -898,11 +907,10 @@ class _AutomationEditorState extends State<AutomationEditor> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 14),
+                      const SizedBox(height: 10),
                       GroupedFormPanel(
                         key: const Key('automation-timing-group'),
                         title: mobileText(context, '运行时间'),
-                        highlighted: true,
                         children: [
                           if (!_preserveTiming && _every != 'once')
                             LayoutBuilder(
@@ -1218,6 +1226,7 @@ class _AutomationEditorState extends State<AutomationEditor> {
                               size: 18,
                               color: colors.secondary,
                             ),
+                            dense: true,
                             tilePadding: EdgeInsets.zero,
                             childrenPadding: const EdgeInsets.only(
                               top: 8,
@@ -1227,7 +1236,6 @@ class _AutomationEditorState extends State<AutomationEditor> {
                               mobileText(context, '更多设置'),
                               style: Theme.of(context).textTheme.titleSmall,
                             ),
-                            subtitle: Text(mobileText(context, '时区与失败重试')),
                             children: [
                               TextFormField(
                                 controller: _zone,
@@ -1235,10 +1243,7 @@ class _AutomationEditorState extends State<AutomationEditor> {
                                 onChanged: (_) => setState(() {}),
                                 decoration: InputDecoration(
                                   labelText: mobileText(context, '计划时区'),
-                                  helperText: mobileText(
-                                    context,
-                                    '例如 Asia/Shanghai',
-                                  ),
+                                  hintText: 'Asia/Shanghai',
                                   isDense: true,
                                 ),
                                 validator: (value) =>
@@ -1246,15 +1251,17 @@ class _AutomationEditorState extends State<AutomationEditor> {
                                     ? mobileText(context, '请填写计划时区')
                                     : null,
                               ),
-                              const SizedBox(height: 20),
-                              Text(
-                                mobileText(context, '失败恢复'),
-                                style: Theme.of(context).textTheme.titleMedium,
-                              ),
-                              const SizedBox(height: 8),
+                              const SizedBox(height: 6),
                               MobileSelectField<int>(
                                 platformChoices: true,
                                 compact: true,
+                                rowBuilder: (context, value, onTap) =>
+                                    GroupedFormRow(
+                                      icon: Icons.replay_rounded,
+                                      label: mobileText(context, '失败后自动重试'),
+                                      valueWidget: value,
+                                      onTap: onTap,
+                                    ),
                                 key: const Key('automation-retry-limit'),
                                 initialValue: _retryLimit,
 
@@ -1288,10 +1295,17 @@ class _AutomationEditorState extends State<AutomationEditor> {
                                           setState(() => _retryLimit = value!),
                               ),
                               if (_retryLimit > 0) ...[
-                                const SizedBox(height: 12),
+                                const GroupedFormDivider(),
                                 MobileSelectField<int>(
                                   platformChoices: true,
                                   compact: true,
+                                  rowBuilder: (context, value, onTap) =>
+                                      GroupedFormRow(
+                                        icon: Icons.schedule_rounded,
+                                        label: mobileText(context, '重试间隔'),
+                                        valueWidget: value,
+                                        onTap: onTap,
+                                      ),
                                   key: const Key('automation-retry-delay'),
                                   initialValue: _retryDelay,
                                   decoration: InputDecoration(
@@ -1344,21 +1358,18 @@ class _AutomationEditorState extends State<AutomationEditor> {
                                   });
                                 },
                         )
-                      else
+                      else if (widget.schedule == null)
                         Text(
                           style: TextStyle(
                             fontSize: 12,
                             height: 1.4,
                             color: colors.secondary,
                           ),
-                          widget.schedule == null
-                              ? mobileText(
-                                  context,
-                                  '先填写工作要求和时间。新计划保存为暂停状态，检查执行条件后再启用。',
-                                )
-                              : mobileText(context, '调整触发方式和执行条件，保存后按新设置生效。'),
+                          mobileText(
+                            context,
+                            '先填写工作要求和时间。新计划保存为暂停状态，检查执行条件后再启用。',
+                          ),
                         ),
-                      const SizedBox(height: 20),
                       if (_preflightMessage.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: 8),
@@ -1407,6 +1418,10 @@ class _AutomationEditorState extends State<AutomationEditor> {
                                     _enableOnCreate ? '启用自动化' : '保存为暂停计划',
                                   )
                                 : mobileText(context, '保存更改'),
+                            style: TextStyle(
+                              fontFamily: colors.brand.fontFamily,
+                              fontFamilyFallback: colors.brand.fontFallbacks,
+                            ),
                           ),
                         ),
                       ],

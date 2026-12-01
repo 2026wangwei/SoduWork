@@ -113,7 +113,7 @@ class ConversationComposerIcon extends StatelessWidget {
       'model' => Icons.view_in_ar_outlined,
       'runtime' => Icons.layers_outlined,
       'file' => Icons.attach_file_rounded,
-      'upload' => Icons.upload_file_outlined,
+      'upload' => Icons.ios_share,
       'library' => Icons.folder_open_outlined,
       'photo' => Icons.photo_outlined,
       'camera' => Icons.photo_camera_outlined,
@@ -137,6 +137,8 @@ class ConversationComposerIcon extends StatelessWidget {
       'camera',
       'photo',
       'file',
+      'library',
+      'upload',
     ].contains(name)) {
       return MobileOutlineIcon(icon, size: size);
     }

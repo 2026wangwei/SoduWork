@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -58,6 +59,92 @@ void main() {
   });
 
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  testWidgets(
+    'Android back dismisses one layer and preserves the workspace draft',
+    (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const navigation = MethodChannel('soduwork/navigation');
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(navigation, (call) async {
+        calls.add(call.method);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(navigation, null));
+      FlutterSecureStorage.setMockInitialValues({});
+      final state = _State();
+      addTearDown(state.dispose);
+      await tester.pumpWidget(SoduWorkMobileApp(state: state));
+      await tester.pumpAndSettle();
+      final composer = find.byKey(const Key('home-composer'));
+      final sidebar = find.byKey(const Key('open-sidebar'));
+      Future<void> back() async {
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+      }
+
+      await tester.enterText(composer, '保留这份草稿');
+      await tester.tap(sidebar);
+      await tester.pumpAndSettle();
+      await back();
+      expect(find.text('返回手机桌面？'), findsNothing);
+      expect(find.byTooltip('搜索会话'), findsNothing);
+      await tester.tap(sidebar);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('插件'));
+      await tester.pumpAndSettle();
+      expect(composer, findsNothing);
+      await back();
+      expect(find.text('返回手机桌面？'), findsNothing);
+      expect(tester.widget<TextField>(composer).controller!.text, '保留这份草稿');
+      await tester.tap(find.byTooltip('添加材料与执行方式'));
+      await tester.pumpAndSettle();
+      expect(find.byType(PopupMenuItem<String>), findsWidgets);
+      await back();
+      expect(find.byType(PopupMenuItem<String>), findsNothing);
+      expect(find.text('返回手机桌面？'), findsNothing);
+      await back();
+      expect(find.text('返回手机桌面？'), findsOneWidget);
+      expect(calls, isEmpty);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(composer).controller!.text, '保留这份草稿');
+      await back();
+      await tester.tap(find.text('返回桌面'));
+      await tester.pumpAndSettle();
+      expect(calls, ['background']);
+      expect(tester.widget<TextField>(composer).controller!.text, '保留这份草稿');
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'Android back from an open conversation returns to the workspace',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final state = _State();
+      addTearDown(state.dispose);
+      await tester.pumpWidget(SoduWorkMobileApp(state: state));
+      await tester.pumpAndSettle();
+      await openWorkConversation(
+        tester.element(find.byKey(const Key('open-sidebar'))),
+        taskId: 'task-one',
+        title: '返回会话测试',
+        ref: 'existing-ref',
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(CloudConversationScreen), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('返回手机桌面？'), findsNothing);
+      expect(find.byKey(const Key('home-composer')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
+
   for (final width in [320.0, 390.0]) {
     testWidgets(
       'work EditableText keeps one identity and focus through keyboard/layout frames at $width',
@@ -232,7 +319,10 @@ void main() {
       await tester.pumpWidget(
         MobileScope(
           state: state,
-          child: MaterialApp(theme: SoduWorkTheme.light(), home: const AppShell()),
+          child: MaterialApp(
+            theme: SoduWorkTheme.light(),
+            home: const AppShell(),
+          ),
         ),
       );
       await tester.pumpAndSettle();

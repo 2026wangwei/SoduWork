@@ -39,6 +39,74 @@ void main() {
   });
 
   testWidgets(
+    'signed-out account can switch the remembered Hub from the login form',
+    (tester) async {
+      final state = _State(locked: false)
+        ..signOutNotice = '已退出此设备，请重新登录。'
+        ..enrollment = const EnrollmentState(
+          active: false,
+          deviceId: 'signed-out-device',
+          deviceName: 'Phone',
+          authState: 'pending',
+          ownerUserId: '',
+        );
+      if (EndpointSettings.productionUrl.isNotEmpty) {
+        state.endpoint = EndpointSettings(
+          environment: SoduWorkEnvironment.production,
+          baseUrl: EndpointSettings.normalize(EndpointSettings.productionUrl),
+        );
+        state.api.setEndpoint(state.endpoint);
+      }
+      addTearDown(state.api.client.close);
+      addTearDown(state.dispose);
+      await tester.pumpWidget(SoduWorkMobileApp(state: state));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('welcome-sign-in')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('administrator-activation')), findsNothing);
+      final change = find.text('更换服务地址');
+      await tester.ensureVisible(change);
+      await tester.tap(change);
+      await tester.pumpAndSettle();
+      final address = find.widgetWithText(TextField, '服务地址');
+      expect(
+        tester.widget<TextField>(address).controller!.text,
+        state.endpoint.baseUrl,
+      );
+      await tester.enterText(address, 'https://other.example.test/api/v1/');
+      final connect = find.widgetWithText(FilledButton, '连接企业 SoduWork');
+      await tester.ensureVisible(connect);
+      await tester.tap(connect);
+      await tester.pump();
+      expect(state.endpoint.baseUrl, 'https://other.example.test');
+      expect(
+        (state.store as _Store).savedEndpoint?.baseUrl,
+        state.endpoint.baseUrl,
+      );
+      expect(state.api.endpoint.baseUrl, state.endpoint.baseUrl);
+      expect(state.signOutNotice, isEmpty);
+      expect(state.enrollment, isNull);
+      state.testApi.enrollment.complete(
+        const EnrollmentState(
+          active: false,
+          deviceId: 'new-hub-device',
+          deviceName: 'Phone',
+          authState: 'pending',
+          ownerUserId: '',
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(const Key('welcome-sign-in')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('welcome-sign-in')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('other.example.test'), findsOneWidget);
+      expect(find.byKey(const Key('administrator-activation')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'restoring an enrolled account retains the launch surface until authorized',
     (tester) async {
       final state = _State(locked: false)
@@ -87,6 +155,7 @@ void main() {
         await tester.tap(find.byKey(const Key('welcome-sign-in')));
         await tester.pumpAndSettle();
         final form = tester.state(find.byType(AccountSignInForm));
+        expect(find.text('更换服务地址'), locked ? findsNothing : findsOneWidget);
         await tester.enterText(
           find.widgetWithText(TextField, '账号'),
           'test-user',
@@ -276,7 +345,14 @@ void main() {
   }
 }
 
-class _Store extends DeviceStore with MemoryDeviceAuthentication {}
+class _Store extends DeviceStore with MemoryDeviceAuthentication {
+  EndpointSettings? savedEndpoint;
+
+  @override
+  Future<void> saveEndpoint(EndpointSettings endpoint) async {
+    savedEndpoint = endpoint;
+  }
+}
 
 class _State extends MobileState {
   late final _Api testApi;

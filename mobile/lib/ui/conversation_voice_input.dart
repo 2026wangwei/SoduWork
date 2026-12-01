@@ -57,7 +57,8 @@ class _ConversationVoiceInputState extends State<ConversationVoiceInput>
     if (!mounted) return;
     if (_voice.status == VoiceInputStatus.failed) {
       _reset();
-      widget.controller.reportError(_voice.message);
+      if (_voice.failure?.useKeyboard == true) _voiceMode = false;
+      widget.controller.reportError(mobileText(context, _voice.message));
     }
     setState(() {});
   }
@@ -84,8 +85,17 @@ class _ConversationVoiceInputState extends State<ConversationVoiceInput>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed && _session != null) _cancel();
+    if (state == AppLifecycleState.resumed || _session == null) return;
+    final starting = _voice.status == VoiceInputStatus.starting;
+    _cancel();
+    if (starting && state == AppLifecycleState.inactive) _retryAfterSetup();
   }
+
+  void _retryAfterSetup() => widget.controller.reportError(
+    _english
+        ? 'When the microphone is ready, hold again to speak.'
+        : '麦克风就绪后，请重新按住说话。',
+  );
 
   void _start(LongPressStartDetails event) {
     if (!widget.enabled ||
@@ -98,7 +108,7 @@ class _ConversationVoiceInputState extends State<ConversationVoiceInput>
       generation: widget.controller.generation,
       originY: event.globalPosition.dy,
     );
-    _voice.start();
+    _voice.start(localeId: _english ? 'en-US' : 'zh-CN');
   }
 
   void _result(String text) {
@@ -121,7 +131,7 @@ class _ConversationVoiceInputState extends State<ConversationVoiceInput>
       text: text,
       selection: TextSelection.collapsed(offset: text.length),
     );
-    controller.act('send-voice', value: text);
+    controller.act('send-voice', value: text, dismissEditor: true);
   }
 
   void _release(LongPressEndDetails event) {
@@ -129,9 +139,11 @@ class _ConversationVoiceInputState extends State<ConversationVoiceInput>
     if (session == null || !session.holding) return;
     final y = event.globalPosition.dy;
     final ready = session.release(y);
-    if (session.isCancelPosition(y) ||
-        _voice.status == VoiceInputStatus.starting) {
+    if (session.isCancelPosition(y)) {
       _cancel();
+    } else if (_voice.status == VoiceInputStatus.starting) {
+      _cancel();
+      _retryAfterSetup();
     } else if (ready != null) {
       _finish(ready);
     } else if (_voice.isActive) {

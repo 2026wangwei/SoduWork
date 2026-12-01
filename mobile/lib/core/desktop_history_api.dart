@@ -211,7 +211,7 @@ extension DesktopHistoryApi on SoduWorkApi {
       _orderScope == (_authRevision, _historyDesktopGeneration) &&
       _directTarget.isNotEmpty && desktopPeer.deviceId == _directTarget ? _pairedOrder : null;
 
-  Future<Uint8List> readPairedInput(String conversation, String key, int after, int limit) async {
+  Future<Uint8List> readPairedInput(String conversation, String key, int after, int limit, {int byteLimit = 256 * 1024 * 1024}) async {
     final source = _desktopHistorySource(conversation);
     if (source == null || !isDirectHistoryDesktop(source[0])) throw const ApiFailure('请先直连来源电脑');
     final generation = _historyDesktopGeneration, auth = _authRevision;
@@ -231,7 +231,7 @@ extension DesktopHistoryApi on SoduWorkApi {
       if (_asMap(chunk['conversation'])['id'] != source[1] || chunk['file'] != key ||
           chunk['offset'] != offset || stamp is! String || !RegExp(r'^[0-9a-f]{64}$').hasMatch(stamp) ||
           (version != null && stamp != version) || size is! int || size < offset ||
-          size > 256 * 1024 * 1024 || (result != null && size != result.length) ||
+          size > 256 * 1024 * 1024 || size > byteLimit || (result != null && size != result.length) ||
           data is! String || data.length > 699052) {
         throw const ApiFailure('附件读取不完整，请重新打开');
       }

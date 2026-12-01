@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
 import 'voice_input.dart';
@@ -8,15 +9,18 @@ import 'voice_input_stub.dart' as fallback;
 
 VoiceInputEngine createVoiceInputEngine() =>
     Platform.isIOS || Platform.isAndroid
-    ? _DeviceSpeech()
+    ? DeviceSpeechInput(android: Platform.isAndroid)
     : fallback.createVoiceInputEngine();
 
 // The platform recognizer keeps the callbacks from its first initialization.
 // Serialize ownership changes so that an old permission dialog or stop cannot
 // start or cancel the next conversation's recognizer.
-class _DeviceSpeech implements VoiceInputEngine {
+class DeviceSpeechInput implements VoiceInputEngine {
+  DeviceSpeechInput({required this.android});
+  final bool android;
   static final _speech = SpeechToText();
-  static _DeviceSpeech? _owner;
+  static const _services = MethodChannel('soduwork/speech-services');
+  static DeviceSpeechInput? _owner;
   static Future<void> _queue = Future.value();
   void Function()? _started, _ended;
   void Function(VoiceInputFailure)? _error;
@@ -29,6 +33,7 @@ class _DeviceSpeech implements VoiceInputEngine {
 
   @override
   void start({
+    String localeId = 'zh-CN',
     required void Function() onStarted,
     required void Function(String text) onTranscript,
     required void Function(VoiceInputFailure failure) onError,
@@ -40,13 +45,30 @@ class _DeviceSpeech implements VoiceInputEngine {
         .then((_) async {
           if (revision != _revision) return;
           if (_owner != null) {
-            onError(const VoiceInputFailure('unavailable'));
+            onError(const VoiceInputFailure('busy'));
             return;
           }
           _owner = this;
           _started = onStarted;
           _ended = onEnded;
           _error = onError;
+          var onDevice = false;
+          if (android) {
+            try {
+              final type = await _services.invokeMethod<String>(
+                'recognizerType',
+              );
+              if (revision != _revision || _owner != this) return;
+              if (type == 'unavailable') {
+                _fail('no-service');
+                return;
+              }
+              onDevice = type == 'on-device';
+            } on MissingPluginException {
+              // An embedded host may register only the speech_to_text plugin.
+            }
+          }
+          if (revision != _revision || _owner != this) return;
           final ready = await _speech.initialize(
             options: [SpeechToText.androidNoBluetooth],
             onStatus: (status) => _owner?._status(status),
@@ -54,6 +76,10 @@ class _DeviceSpeech implements VoiceInputEngine {
               'error_permission' || 'error_permission_denied' => 'permission',
               'error_no_match' || 'error_speech_timeout' => 'no-speech',
               'error_audio_error' => 'audio-capture',
+              'error_network' || 'error_network_timeout' => 'network',
+              'error_language_unavailable' ||
+              'error_language_not_supported' => 'language-not-supported',
+              'error_busy' || 'error_too_many_requests' => 'busy',
               _ => 'unavailable',
             }),
           );
@@ -67,7 +93,8 @@ class _DeviceSpeech implements VoiceInputEngine {
           }
           await _speech.listen(
             listenOptions: SpeechListenOptions(
-              localeId: 'zh_CN',
+              localeId: localeId,
+              onDevice: onDevice,
               listenMode: ListenMode.dictation,
             ),
             onResult: (result) {
@@ -77,8 +104,14 @@ class _DeviceSpeech implements VoiceInputEngine {
             },
           );
         })
-        .catchError((Object _) {
-          if (revision == _revision) _fail('start-failed');
+        .catchError((Object error) {
+          if (revision != _revision) return;
+          if (error is PlatformException &&
+              error.code == 'recognizerNotAvailable') {
+            _fail('no-service');
+          } else {
+            _fail('start-failed');
+          }
         });
   }
 

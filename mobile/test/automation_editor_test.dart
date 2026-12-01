@@ -23,6 +23,35 @@ import 'package:soduwork_mobile/ui/mobile_display_preferences.dart';
 import 'memory_device_auth.dart';
 
 void main() {
+  testWidgets('shared editor entry rejects a plan owned by another device', (
+    tester,
+  ) async {
+    final plan = AutomationSchedule.fromJson({
+      'id': 'pc',
+      'isOriginDevice': false,
+    });
+    AutomationSchedule? result = plan;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                result = await showAutomationEditor(context, schedule: plan);
+              },
+              child: const Text('Open plan'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open plan'));
+    await tester.pumpAndSettle();
+    expect(result, isNull);
+    expect(find.text('请在创建此计划的设备上编辑、启用或运行'), findsOneWidget);
+    expect(find.byType(AutomationEditor), findsNothing);
+    expect(find.text('保存更改'), findsNothing);
+  });
   for (final width in [320.0, 390.0]) {
     testWidgets(
       'title leads the grouped automation form, with frequency beside time at $width',
@@ -72,6 +101,46 @@ void main() {
       },
     );
   }
+  testWidgets(
+    'automation sheet opens compact and keeps save above the keyboard at large text',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 650);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final state = _State(MockClient((_) async => _catalog()));
+      addTearDown(state.dispose);
+      await tester.pumpWidget(
+        _app(
+          state,
+          Builder(
+            builder: (context) {
+              return TextButton(
+                onPressed: () => showAutomationEditor(context),
+                child: const Text('Open'),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      final sheet = tester.widget<DraggableScrollableSheet>(
+        find.byType(DraggableScrollableSheet),
+      );
+      expect(sheet.initialChildSize, .78);
+      expect(sheet.maxChildSize, greaterThan(sheet.initialChildSize));
+      final footer = find.text('保存为暂停计划');
+      expect(footer.hitTestable(), findsOneWidget);
+      await tester.tap(find.byKey(const Key('automation-title')));
+      tester.view.viewInsets = const FakeViewPadding(bottom: 235);
+      await tester.pumpAndSettle();
+      expect(tester.getBottomLeft(footer).dy, lessThan(650 - 235));
+      expect(footer.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
   WidgetController.hitTestWarningShouldBeFatal = true;
   for (final every in ['daily', 'hourly']) {
     testWidgets(

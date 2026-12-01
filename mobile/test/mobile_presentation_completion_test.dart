@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:soduwork_mobile/core/device_store.dart';
 import 'package:soduwork_mobile/core/soduwork_api.dart';
 import 'package:soduwork_mobile/screens/settings_sheet.dart';
+import 'package:soduwork_mobile/mobile_app.dart';
 import 'package:soduwork_mobile/state/mobile_scope.dart';
 import 'package:soduwork_mobile/state/mobile_state.dart';
 import 'package:soduwork_mobile/ui/mobile_display_preferences.dart';
@@ -10,6 +12,37 @@ import 'package:soduwork_mobile/ui/mobile_sheet.dart';
 import 'package:soduwork_mobile/ui/mobile_theme.dart';
 
 void main() {
+  testWidgets('long-press edit menu follows the workspace language', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final draft = TextEditingController(text: 'sample words');
+    addTearDown(draft.dispose);
+    final state = MobileState();
+    addTearDown(state.dispose);
+    await tester.pumpWidget(SoduWorkMobileApp(state: state));
+    await tester.pumpAndSettle();
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator).last);
+    navigator.push(
+      MaterialPageRoute<void>(
+        builder: (_) => Scaffold(body: TextField(controller: draft)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField);
+    final preferences = MobileDisplayScope.maybeOf(tester.element(field))!;
+    await tester.longPressAt(tester.getTopLeft(field) + const Offset(12, 24));
+    await tester.pumpAndSettle();
+    expect(find.text('复制'), findsOneWidget);
+    expect(find.text('剪切'), findsOneWidget);
+    await preferences.update(language: MobileLanguage.english);
+    await tester.pumpAndSettle();
+    await tester.longPressAt(tester.getTopLeft(field) + const Offset(12, 24));
+    await tester.pumpAndSettle();
+    expect(find.text('Copy'), findsOneWidget);
+    expect(find.text('Cut'), findsOneWidget);
+  });
+
   testWidgets(
     'English settings preserve account data and translate account controls',
     (tester) async {

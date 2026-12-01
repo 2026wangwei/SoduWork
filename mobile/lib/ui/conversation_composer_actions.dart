@@ -322,64 +322,83 @@ class ComposerAttachmentActions extends StatelessWidget {
     required this.actions,
     this.anchorFor,
     required this.onActivate,
+    required this.tileWidth,
+    required this.tileHeight,
   });
 
   final List<Map<String, dynamic>> actions;
   final ValueChanged<Map<String, dynamic>> onActivate;
   final Key Function(String)? anchorFor;
+  final double tileWidth;
+  final double tileHeight;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final tileColor = Color.alphaBlend(
+      colors.onSurface.withValues(
+        alpha: colors.brightness == Brightness.dark ? .10 : .04,
+      ),
+      colors.surface,
+    );
     return Padding(
-      padding: const EdgeInsets.only(top: 6),
-      child: Row(
-        key: const ValueKey('native-composer-attachment-panel'),
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          for (final (i, action) in actions.indexed) ...[
-            if (i > 0) const SizedBox(width: 7),
-            Expanded(
-              key: anchorFor?.call(action['slot'].toString()),
-              child: TextButton(
-                key: ValueKey('composer-source-${action['slot']}'),
-                onPressed: action['disabled'] == true
-                    ? null
-                    : () => onActivate(action),
-                style: TextButton.styleFrom(
-                  foregroundColor: colors.onSurface,
-                  backgroundColor: colors.surfaceContainerHigh,
-                  minimumSize: const Size(44, 52),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 3,
-                    vertical: 6,
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ConversationComposerIcon(node: action, size: 21),
-                    const SizedBox(height: 2),
-                    Text(
-                      action['label']?.toString() ?? '',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        height: 1.15,
-                        fontWeight: FontWeight.w500,
-                      ),
+      padding: const EdgeInsets.only(top: 8, bottom: 4),
+      child: Align(
+        alignment: AlignmentDirectional.topStart,
+        child: Wrap(
+          key: const ValueKey('native-composer-attachment-panel'),
+          spacing: 5,
+          runSpacing: 5,
+          children: [
+            for (final action in actions)
+              SizedBox(
+                key: anchorFor?.call(action['slot'].toString()),
+                width: tileWidth,
+                height: tileHeight,
+                child: TextButton(
+                  key: ValueKey('composer-source-${action['slot']}'),
+                  onPressed: action['disabled'] == true
+                      ? null
+                      : () => onActivate(action),
+                  style: TextButton.styleFrom(
+                    foregroundColor: colors.onSurface,
+                    backgroundColor: tileColor,
+                    minimumSize: const Size(44, 44),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 3,
                     ),
-                  ],
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      ConversationComposerIcon(node: action, size: 24),
+                      const SizedBox(height: 2),
+                      SizedBox(
+                        height:
+                            MediaQuery.textScalerOf(context).scale(12) * 2.4,
+                        child: Text(
+                          action['label']?.toString() ?? '',
+                          maxLines: 2,
+                          textAlign: TextAlign.center,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            height: 1.2,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
           ],
-        ],
+        ),
       ),
     );
   }

@@ -13,6 +13,7 @@ class VoiceInputController extends ChangeNotifier {
   VoiceInputStatus status = VoiceInputStatus.idle;
   String transcript = '';
   String message = '';
+  VoiceInputFailure? failure;
   Timer? _startupTimer;
   Timer? _stopTimer;
   Timer? _sessionTimer;
@@ -32,8 +33,9 @@ class VoiceInputController extends ChangeNotifier {
       status == VoiceInputStatus.listening ||
       status == VoiceInputStatus.stopping;
 
-  void start() {
+  void start({String localeId = 'zh-CN'}) {
     if (_disposed || isActive) return;
+    failure = null;
     if (!availability.supported) {
       message = availability.message;
       status = VoiceInputStatus.failed;
@@ -50,6 +52,7 @@ class VoiceInputController extends ChangeNotifier {
     });
     try {
       engine.start(
+        localeId: localeId,
         onStarted: () {
           if (!_current(revision) || status != VoiceInputStatus.starting) {
             return;
@@ -126,6 +129,7 @@ class VoiceInputController extends ChangeNotifier {
   bool _current(int revision) => !_disposed && revision == _revision;
 
   void _fail(VoiceInputFailure failure) {
+    this.failure = failure;
     _revision++;
     _cancelTimers();
     engine.abort();

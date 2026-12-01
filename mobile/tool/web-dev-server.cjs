@@ -176,7 +176,7 @@ function createWebDevServer({ publicRoot, upstreamOrigin = UPSTREAM, agent, tls,
         incoming.resume(); upstreamFailure(response, 'HUB_REDIRECT_REJECTED', '服务地址返回了意外跳转，请检查服务配置。'); return;
       }
       const forwarded = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
-      for (const key of ['content-type', 'content-length', 'content-disposition']) {
+      for (const key of ['content-type', 'content-length', 'content-disposition', 'x-artifact-version']) {
         if (incoming.headers[key]) forwarded[key] = incoming.headers[key];
       }
       response.writeHead(incoming.statusCode || 502, forwarded);

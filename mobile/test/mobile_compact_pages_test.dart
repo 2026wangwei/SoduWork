@@ -190,8 +190,6 @@ void main() {
           await tester.pumpAndSettle();
           expect(find.text('插件开发助手'), findsNothing);
           expect(find.text('周报整理'), findsOneWidget);
-          await tester.tap(find.byTooltip('电脑与目录选项'));
-          await tester.pumpAndSettle();
           await tester.tap(find.text('企业目录'));
           await tester.pumpAndSettle();
           expect(enterprise, 1);

@@ -59,6 +59,18 @@ button {touch-action:manipulation;}
   font-size:13px;line-height:20px;font-weight:500;color:var(--ink-2);
 }
 .nchat .nuser-att-image {max-width:100%;min-height:56px;border-radius:14px;}
+.nchat .nuser-att-image.has-thumb {
+  width:fit-content;max-width:min(190px,100%);display:flex;flex-direction:column;
+  align-items:stretch;gap:5px;padding:5px;
+}
+.nchat .nuser-att-image.has-thumb .nuser-att-thumb {
+  width:auto;height:auto;display:block;border-radius:10px;line-height:0;background:transparent;
+}
+.nchat .nuser-att-image.has-thumb .nuser-att-thumb > svg {display:none;}
+.nchat .nuser-att-image.has-thumb .nuser-att-thumb img {
+  position:static;width:auto;height:auto;max-width:100%;max-height:158px;object-fit:contain;
+}
+.nchat .nuser-att-image.has-thumb .nuser-att-copy {padding:0 4px 3px;}
 .nchat .nuser-att-copy small {font-size:11px;line-height:16px;color:var(--ink-3);}
 .nchat .nuser-att-thumb svg {
   width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;

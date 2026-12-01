@@ -312,7 +312,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                   MaterialPageRoute(
                                     builder: (_) => Theme(
                                       data: resourceTheme,
-                                      child: const ConnectScreen(),
+                                      child: ConnectScreen(
+                                        editConnection: !state.endpointLocked,
+                                      ),
                                     ),
                                   ),
                                 ),

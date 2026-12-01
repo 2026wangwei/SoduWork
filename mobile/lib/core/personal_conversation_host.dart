@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'artifact_download.dart';
 import '../models/account_conversation.dart';
 import '../state/account_transcript_sync.dart';
 import '../state/mobile_state.dart';
@@ -11,6 +12,7 @@ class PersonalConversationHost {
   final MobileState state;
   final AccountConversation source;
   final void Function() check;
+  final Future<void> Function(DownloadedArtifact)? openInput;
   final transcript = AccountTranscriptSync();
   String _lastReason = '', _lastPhase = '';
   static final _queues = Expando<Future<void>>();
@@ -18,7 +20,7 @@ class PersonalConversationHost {
   late final owner = state.enrollment?.ownerUserId ?? '';
   late final device = state.enrollment?.deviceId ?? '';
 
-  PersonalConversationHost(this.state, this.source, this.check);
+  PersonalConversationHost(this.state, this.source, this.check, {this.openInput});
 
   AccountConversation? get _relaySource {
     final row = transcript.conversation ?? source;
@@ -97,6 +99,37 @@ class PersonalConversationHost {
     }
     if (method == 'workflowPoll') return {'ok': true, 'workflow': false};
     if (method == 'artifacts') return <Map<String, dynamic>>[];
+    if (method == 'pairedInput') {
+      final token = args['token'];
+      final file = transcript.messages.expand((message) => message.attachments)
+          .where((input) => input.file != null && 'mobile-paired:${input.file}' == token).firstOrNull;
+      if (file == null || !source.localReplica || transcript.inaccessible) {
+        throw const ApiFailure('此附件已不可读取。');
+      }
+      final image = switch (file.name.split('.').last.toLowerCase()) {
+        'jpg' || 'jpeg' => 'image/jpeg',
+        'png' => 'image/png',
+        'webp' => 'image/webp',
+        'gif' => 'image/gif',
+        _ => '',
+      };
+      final mode = args['mode'];
+      if (!{'thumbnail', 'full', 'open'}.contains(mode) ||
+          (mode == 'open' ? openInput == null : image.isEmpty)) {
+        throw const ApiFailure('此设备不支持预览此附件。');
+      }
+      // Fetch original PC bytes only on a user's tap. Automatic thumbnail
+      // hydration could otherwise download every original in a long archive.
+      if (mode == 'thumbnail') return {'ok': false};
+      final bytes = await state.api.readPairedInput(source.id, file.file!, file.after, file.limit,
+          byteLimit: mode == 'full' ? 12 * 1024 * 1024 : 256 * 1024 * 1024);
+      check();
+      if (mode == 'open') {
+        await openInput!(DownloadedArtifact(bytes: bytes, filename: file.name, contentType: image.isEmpty ? 'application/octet-stream' : image));
+        return {'ok': true};
+      }
+      return {'ok': true, 'mimeType': image, 'data': base64Encode(bytes)};
+    }
     if (method == 'poll') {
       await _read();
       var pending = await _pending();
@@ -180,6 +213,11 @@ class PersonalConversationHost {
               'seq': message.position + 1,
               'kind': message.role == 'user' ? 'user' : 'say',
               'text': message.text,
+              if (message.attachments.isNotEmpty)
+                'attachments': [
+                  for (final file in message.attachments)
+                    {'name': file.name, if (source.localReplica && file.file != null) 'previewRef': 'mobile-paired:${file.file}'},
+                ],
               'at': message.createdAt?.toIso8601String(),
               if (message.plugins.isNotEmpty) 'plugins': message.plugins,
             },

@@ -766,8 +766,38 @@ class _TaskDetailScreenState extends State<TaskDetailScreen>
                     '')
                 .toString();
         if (identity.isEmpty || !seen.add(identity)) continue;
+        final link = [item['url'], item['downloadUrl'], item['href']]
+            .whereType<String>()
+            .map((url) => url.trim())
+            .where((url) => url.isNotEmpty)
+            .firstOrNull;
+        final version = item['id'];
+        final fileVersion =
+            key == 'artifacts' &&
+            item['kind'] == 'files' &&
+            link == null &&
+            version is String &&
+            version.isNotEmpty;
         rows.add({
           ...item,
+          'url': ?link,
+          if (fileVersion) ...{
+            'name': item['name'] ?? item['filename'] ?? item['title'] ?? '成果',
+            'url': Uri(
+              pathSegments: [
+                '',
+                'api',
+                'v1',
+                'tasks',
+                widget.taskId,
+                'artifacts.zip',
+              ],
+              queryParameters: {'artifactVersionId': version},
+            ).toString(),
+            'action': 'preview',
+            'filename': '${_task?.title ?? '成果'}.zip',
+            'contentType': 'application/zip',
+          },
           if (key == 'attachments') 'attachmentId': item['id'],
           'displayRole': role,
         });
@@ -796,7 +826,7 @@ class _TaskDetailScreenState extends State<TaskDetailScreen>
   }
 
   Future<void> _openArtifact(Map<String, dynamic> item) async {
-    if (_busy) return;
+    if (_busy || !_sameAccount) return;
     final value = (item['url'] ?? item['downloadUrl'] ?? item['href'] ?? '')
         .toString();
     final rawId = (item['attachmentId'] ?? '').toString();

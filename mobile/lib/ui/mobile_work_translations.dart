@@ -1,5 +1,9 @@
 // Explicit mobile UI messages. User content is never scanned or translated.
 const mobileWorkEnglish = <String, String>{
+  "项目列表未完全更新，点此重试": "Project list partially refreshed. Tap to retry.",
+  "企业目录": "Organization catalog",
+  "请在创建此计划的设备上编辑、启用或运行":
+      "Edit, enable or run this plan on the device that created it.",
   "编辑个人资料": "Edit profile",
   "保存资料": "Save profile",
   "昵称": "Display name",
@@ -1046,6 +1050,17 @@ const mobileWorkEnglish = <String, String>{
   "执行记录：{0}": "Execution record: {0}",
   "确认记录：{0}": "Decision record: {0}",
   "停止语音并转为文字": "Stop dictation and transcribe",
+  "请在系统设置中允许 SoduWork 使用麦克风和语音识别。": "Allow SoduWork to use the microphone and speech recognition in Settings.",
+  "此设备没有可用的系统语音识别服务。可使用键盘听写，或在系统设置中启用语音识别服务。": "No system speech recognizer is available. Try keyboard dictation, or enable a speech service in Settings.",
+  "语音识别服务正在使用中，请稍后重试。": "The speech recognizer is busy. Try again shortly.",
+  "系统语音识别暂不可用，请检查设备的语音服务或使用键盘输入。": "System speech recognition is unavailable. Check the speech service or use the keyboard.",
+  "未找到可用麦克风，请检查设备连接和系统麦克风权限。": "No microphone is available. Check the device and microphone permissions.",
+  "语音识别服务连接失败，请检查网络或使用键盘听写。": "Could not connect to the speech service. Check your connection or use keyboard dictation.",
+  "没有识别到语音，请靠近麦克风后重试。": "No speech detected. Move closer to the microphone and try again.",
+  "语音服务暂不支持当前语言，请检查语音语言包或使用键盘听写。": "Speech recognition is unavailable for this language. Check its language pack or use keyboard dictation.",
+  "麦克风未能启动，请检查麦克风权限后重试。": "The microphone timed out. Check microphone permission and try again.",
+  "语音输入未能正常结束，已取消本次识别，请重试。": "Dictation could not finish and was cancelled. Please try again.",
+  "语音输入暂时无法启动，请重试或使用键盘听写。": "Could not start dictation. Try again or use keyboard dictation.",
   "收起语音提示": "Hide dictation hint",
   "说话转文字": "Speech to text",
   "已安装到账号。在会话中点「插件」，可查看当前执行位置能使用的插件。":
@@ -1181,6 +1196,8 @@ const mobileWorkEnglish = <String, String>{
   "生产服务地址由企业统一配置，员工无需填写。":
       "Your organization manages the production address. No setup is required.",
   "服务地址": "Service address",
+  "默认地址": "Default address",
+  "自定义地址": "Custom address",
   "继续即表示该设备将向企业 {0} 发起安全登记。":
       "Continuing registers this device securely with {0}.",
   "已完成": "Completed",

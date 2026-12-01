@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'desktop_sidebar_order.dart';
+import 'legal_document_translations.dart';
 
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';

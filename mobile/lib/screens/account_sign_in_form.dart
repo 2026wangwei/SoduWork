@@ -15,10 +15,12 @@ enum AccountAuthMode { password, email, register, reset }
 class AccountSignInForm extends StatefulWidget {
   final MobileState state;
   final AccountAuthMode initialMode;
+  final VoidCallback? onConnectionOptions;
   const AccountSignInForm({
     super.key,
     required this.state,
     this.initialMode = AccountAuthMode.password,
+    this.onConnectionOptions,
   });
   @override
   State<AccountSignInForm> createState() => _AccountSignInFormState();
@@ -846,6 +848,7 @@ class _AccountSignInFormState extends State<AccountSignInForm> {
                     busy: _busy,
                     local: local,
                     onLegal: _legal,
+                    onConnectionOptions: widget.onConnectionOptions,
                   ),
                 ],
               ),
