@@ -5,6 +5,8 @@ from io import StringIO
 from pathlib import PurePosixPath
 from zipfile import BadZipFile, ZipFile
 
+XLSX_CELL_CHARACTER_LIMIT = 32_767
+
 FORMATS = {
     'note': ('.md', 'text/markdown; charset=utf-8'),
     # Documents created in the library are deliberately plain text.  The
@@ -94,7 +96,10 @@ def export(kind: str, title: str, content: str, text_format: str | None = None):
             if len(cells) > 100:
                 raise ValueError('电子表格最多支持 100 列')
             for column, value in enumerate(cells, 1):
-                cell = sheet.cell(row_index, column, value)
+                cell = sheet.cell(row_index, column)
+                if len(value) > XLSX_CELL_CHARACTER_LIMIT:
+                    raise ValueError(f'单元格 {cell.coordinate} 最多支持 {XLSX_CELL_CHARACTER_LIMIT} 个字符')
+                cell.value = value
                 cell.data_type = 's'
         book.save(out)
     elif kind == 'presentation':
