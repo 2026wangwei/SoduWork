@@ -409,7 +409,7 @@ test('local conversation cards open the recorded PDF and a separate Office copy 
   assert.equal(fs.readFileSync(source, 'utf8'), 'Fixture bytes for report.docx');
   assert.equal((await open('private.txt')).ok, false);
   assert.equal((await open('unnamed.exe')).revealed, true);
-  assert.deepEqual(revealed, [fs.realpathSync(path.join(dir, 'unnamed.exe'))]);
+  assert.deepEqual(revealed, [fs.realpathSync.native(path.join(dir, 'unnamed.exe'))]);
   assert.equal((await invoke(contract.previewRef('workspace.txt'))).ok, false);
   assert.equal((await open('folder')).ok, false);
   assert.equal(revealed.length, 1);
