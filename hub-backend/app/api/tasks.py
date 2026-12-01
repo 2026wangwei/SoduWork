@@ -96,10 +96,10 @@ async def set_my_skills(body: dict = Body(default_factory=dict),
 # Personal schedules.
 from .personal_schedules import (
     _my_sch, _my_sch_api,
-    acknowledge_automation_conversation, automation_conversation_inbox,
+    acknowledge_automation_conversation, automation_conversation_inbox, automation_installation_clock,
     claim_automation_conversation, create_my_schedule, delete_my_schedule,
     my_schedule_runs, my_schedule_templates, my_schedules, schedule_desktop_targets,
-    preflight_my_schedule, run_my_schedule, update_my_schedule,
+    preflight_my_schedule, reset_automation_installation, run_my_schedule, update_my_schedule,
     router as personal_schedule_router,
 )
 

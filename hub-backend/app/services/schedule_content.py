@@ -14,7 +14,7 @@ def target_id(run):
     return str((run.receipt or {}).get("targetClientId") or run.owner_client_id)
 
 
-async def freeze(session, schedule, options, repo_name, trigger_time):
+async def freeze(session, schedule, options, repo_name, trigger_time, *, pending_timer=None, retired=None):
     # Store the saved business definition once, shared across repeated occurrences.
     # The Runner transcript, expanded prompt and output never enter the Hub record.
     definition = {"title": str(schedule.title or "自动化"), "note": str(schedule.note or ""),
@@ -25,17 +25,27 @@ async def freeze(session, schedule, options, repo_name, trigger_time):
         from sqlalchemy.dialects.postgresql import insert
     else:
         from sqlalchemy.dialects.sqlite import insert
-    # Selecting the live plan inside INSERT prevents a deletion from admitting
-    # new work with a stale ORM object. On PostgreSQL the parent lock also
-    # serializes plan deletion with publication of this run's inbox receipt.
+    # Hold the parent against reset through publication. The pending run check
+    # also rejects a reset receipt if the user already re-enabled its plan.
     plan = models.AiSchedule
     source = select(literal(digest), plan.id, literal(definition, type_=JSON)).where(
-        plan.id == schedule.id).with_for_update(read=True, key_share=True)
+        plan.id == schedule.id)
+    if pending_timer:
+        run = models.AiScheduleRun
+        source = source.join(run, run.schedule_id == plan.id).where(
+            plan.enabled.is_(True), run.id == pending_timer, run.state == "starting",
+        ).with_for_update(key_share=True, of=(plan, run))
+        if retired is not None:
+            source = source.where(~retired)
+    else:
+        source = source.with_for_update(read=True, key_share=True)
     # A no-op conflict update holds the version row against concurrent release
     # until this transaction commits its new receipt.
     published = await session.execute(insert(models.AiSchedulePlanVersion).from_select(
         ["id", "schedule_id", "definition"], source).on_conflict_do_update(index_elements=["id"], set_={"id": digest}))
     if not published.rowcount:
+        if pending_timer and await session.scalar(select(plan.id).where(plan.id == schedule.id)):
+            return None
         raise HTTPException(409, "计划已删除，本次未派发")
     return {"planVersion": digest, "repoName": repo_name, "triggerTime": trigger_time, "options": options}
 

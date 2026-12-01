@@ -29,7 +29,7 @@ from app.schema_migrations import (
 
 OLD_MERGE = "0067_merge_release_account_ownership"
 CANONICAL_MERGE = "0067_merge_account_ownership"
-CURRENT_HEAD = "0098_merge_runner_notifications"
+CURRENT_HEAD = "0099_schedule_installation_reset"
 
 
 class IntegratedMigrationHistoryTests(unittest.TestCase):
@@ -42,6 +42,8 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
                     INSERT INTO alembic_version VALUES ('0095_schedule_device_scope');
                     CREATE TABLE ai_schedule (id VARCHAR(36) PRIMARY KEY);
                     INSERT INTO ai_schedule VALUES ('fixture-schedule');
+                    CREATE TABLE ai_schedule_run (id VARCHAR(36) PRIMARY KEY);
+                    INSERT INTO ai_schedule_run VALUES ('fixture-run');
                 """)
             with patch.dict(os.environ, {"DATABASE_URL": "sqlite+aiosqlite:///" + database.as_posix()}):
                 get_settings.cache_clear()
@@ -62,6 +64,8 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
                                          [(CURRENT_HEAD,)])
                         self.assertEqual(connection.execute("SELECT id, target_desktop_id FROM ai_schedule").fetchall(),
                                          [("fixture-schedule", "")])
+                        self.assertEqual(connection.execute("SELECT id, plan_activation_at FROM ai_schedule_run").fetchall(),
+                                         [("fixture-run", None)])
                         self.assertEqual(connection.execute("SELECT COUNT(*) FROM ai_schedule_plan_version").fetchone(),
                                          (0,))
                         self.assertEqual(connection.execute(
@@ -69,6 +73,29 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
                             [("pending", 7, 2)])
                 finally:
                     get_settings.cache_clear()
+
+    def test_installation_tracking_preserves_existing_plans_and_receipts_on_upgrade_and_downgrade(self):
+        import importlib
+        migration = importlib.import_module("migrations.versions.0099_schedule_installation_reset")
+        engine = create_engine("sqlite://")
+        try:
+            with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+                connection.execute(text("CREATE TABLE ai_schedule (id TEXT PRIMARY KEY, enabled BOOLEAN)"))
+                connection.execute(text("CREATE TABLE ai_schedule_run (id TEXT PRIMARY KEY, state TEXT)"))
+                connection.execute(text("INSERT INTO ai_schedule VALUES ('plan', 1)"))
+                connection.execute(text("INSERT INTO ai_schedule_run VALUES ('run', 'running')"))
+                migration.upgrade()
+                self.assertEqual(connection.execute(text("SELECT enabled, activation_at FROM ai_schedule")).one(),
+                                 (1, None))
+                self.assertEqual(connection.execute(text("SELECT state, plan_activation_at FROM ai_schedule_run")).one(),
+                                 ("running", None))
+                self.assertTrue(inspect(connection).has_table("schedule_installation_reset"))
+                migration.downgrade()
+                self.assertFalse(inspect(connection).has_table("schedule_installation_reset"))
+                self.assertEqual(connection.execute(text("SELECT * FROM ai_schedule")).one(), ("plan", 1))
+                self.assertEqual(connection.execute(text("SELECT * FROM ai_schedule_run")).one(), ("run", "running"))
+        finally:
+            engine.dispose()
 
     def test_runner_notifications_migration_preserves_unpublished_jobs_on_downgrade(self):
         import importlib
@@ -191,7 +218,8 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
         script = ScriptDirectory.from_config(_config())
         self.assertEqual(script.get_heads(), [CURRENT_HEAD])
         expected = {
-            CURRENT_HEAD: ("0096_schedule_target_desktop", "0097_runner_notifications"),
+            CURRENT_HEAD: "0098_merge_runner_notifications",
+            "0098_merge_runner_notifications": ("0096_schedule_target_desktop", "0097_runner_notifications"),
             "0097_runner_notifications": "0095_schedule_device_scope",
             "0096_schedule_target_desktop": "0095_schedule_device_scope",
             "0095_schedule_device_scope": "0094_merge_proxy_peer_identity",
@@ -407,6 +435,7 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
                             self.assertEqual(model_source["dflt_value"], "'managed'")
                             actual = [dict(row) for row in connection.execute("SELECT * FROM ai_schedule ORDER BY id")]
                             for row in actual:
+                                self.assertIsNone(row.pop("activation_at"))
                                 self.assertEqual(row.pop("model_source"), "managed")
                                 self.assertEqual(row.pop("device_bound_runner"), 0)
                                 self.assertEqual(row.pop("target_desktop_id"), "")
