@@ -235,7 +235,7 @@
     return actions;
   }
   // A synchronous call from the same-origin Flutter host preserves Safari's user activation.
-  global.soduPickComposerAttachment = function(id,left,top,width,height) {
+  global.soduWorkPickComposerAttachment = function(id,left,top,width,height) {
     const root = document.querySelector('.nbox.work-composer');
     if (!root || !global.SoduWorkNativeComposer?.active?.() || !global.frameElement?.isConnected) return false;
     const actions = forRoot(root);

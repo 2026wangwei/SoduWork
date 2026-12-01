@@ -270,7 +270,7 @@ void main() {
     () async {
       for (final pair in [
         ('SoduWork Mobile', 'http://10.1.2.3:18893'),
-        ('SoduWork Web 联调', 'https://sodu.mdiri.com'),
+        ('SoduWork Web 联调', 'https://service.soduwork.ai'),
       ]) {
         final api = apiFor(
           MockClient((request) async {

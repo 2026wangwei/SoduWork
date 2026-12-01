@@ -1028,7 +1028,7 @@ void main() {
       );
       addTearDown(api.client.close);
       final directory = await Directory.systemTemp.createTemp(
-        'sodu_request_retry',
+        'soduwork_request_retry',
       );
       addTearDown(() => directory.delete(recursive: true));
       final file = File('${directory.path}/input.bin');
@@ -1100,7 +1100,7 @@ void main() {
       );
       addTearDown(api.client.close);
       final directory = await Directory.systemTemp.createTemp(
-        'sodu_request_401',
+        'soduwork_request_401',
       );
       addTearDown(() => directory.delete(recursive: true));
       final file = File('${directory.path}/input.txt');

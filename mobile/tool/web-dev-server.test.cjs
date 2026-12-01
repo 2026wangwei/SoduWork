@@ -715,7 +715,7 @@ test('LAN configuration refuses public or wildcard hosts and any nonlocal upstre
     ['192.168.50.10:18893'], ['192.168.50.10.evil.example'], ['127.0.0.1','8.8.8.8'], '192.168.50.10']) {
     assert.throws(() => createWebDevServer({...options, allowedHostnames}), /explicit loopback or private IPv4/);
   }
-  for (const upstreamOrigin of ['https://sodu.mdiri.com', 'http://192.168.50.1:18892',
+  for (const upstreamOrigin of ['https://service.soduwork.ai', 'http://192.168.50.1:18892',
     'http://127.0.0.1.evil.example:18892', 'https://127.0.0.1:18892']) {
     assert.throws(() => createWebDevServer({...options, upstreamOrigin,
       allowedHostnames:['127.0.0.1','192.168.50.10']}), /isolated loopback upstream/);

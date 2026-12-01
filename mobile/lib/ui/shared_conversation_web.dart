@@ -30,7 +30,7 @@ extension type _Window(JSObject _) implements JSObject {
   external void addEventListener(String type, JSFunction listener);
   external void removeEventListener(String type, JSFunction listener);
   external void postMessage(JSAny value, String targetOrigin);
-  external bool soduPickComposerAttachment(
+  external bool soduWorkPickComposerAttachment(
     String id,
     double left,
     double top,
@@ -142,10 +142,10 @@ class _SharedConversationViewState extends State<SharedConversationView> {
       if (frame == null ||
           _interactionBlocked == true ||
           !mounted ||
-          !frame.hasProperty('soduPickComposerAttachment'.toJS).toDart) {
+          !frame.hasProperty('soduWorkPickComposerAttachment'.toJS).toDart) {
         return false;
       }
-      return frame.soduPickComposerAttachment(
+      return frame.soduWorkPickComposerAttachment(
         id,
         rect.left,
         rect.top,

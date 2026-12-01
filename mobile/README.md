@@ -6,7 +6,7 @@ Clone the full repository. The mobile client shares its conversation UI with the
 
 ## Android and iOS
 
-From `mobile/`, run `flutter pub get --enforce-lockfile`, list devices with `flutter devices`, then run `flutter run -d <device-id>`. Enter your Hub's HTTPS origin and sign in with an account on that Hub. Use `https://sodu.mdiri.com` for the official service or supply your own Hub. To set the distribution default, append `--dart-define=SODUWORK_HUB_URL=https://hub.example.com` to the Flutter command. Models, skills and execution locations depend on your Hub and account.
+From `mobile/`, run `flutter pub get --enforce-lockfile`, list devices with `flutter devices`, then run `flutter run -d <device-id>`. Enter your Hub's HTTPS origin and sign in with an account on that Hub. Use `https://service.soduwork.ai` for the official service or supply your own Hub. To set the distribution default, append `--dart-define=SODUWORK_HUB_URL=https://hub.example.com` to the Flutter command. Models, skills and execution locations depend on your Hub and account.
 
 Android requires the Android SDK. For iPhone development, use macOS with Xcode. Open `ios/Runner.xcworkspace` and configure your development team and bundle identifier. Supply your own signing credentials for distribution.
 

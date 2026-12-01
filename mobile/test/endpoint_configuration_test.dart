@@ -29,10 +29,10 @@ void main() {
     expect(app.configuration.lockServiceEndpoint, isFalse);
     expect(find.text('服务地址'), findsOneWidget);
     final input = find.byType(TextField);
-    await tester.enterText(input, 'https://sodu-stage.mdiri.com');
+    await tester.enterText(input, 'https://staging.example.test');
     expect(
       tester.widget<TextField>(input).controller!.text,
-      'https://sodu-stage.mdiri.com',
+      'https://staging.example.test',
     );
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());

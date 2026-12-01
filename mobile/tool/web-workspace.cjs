@@ -110,7 +110,7 @@ async function checkPort(port) {
 }
 
 async function serve(candidate, port) {
-  const upstreamOrigin = process.env.SODUWORK_WEB_UPSTREAM || 'https://sodu.mdiri.com';
+  const upstreamOrigin = process.env.SODUWORK_WEB_UPSTREAM || require('../../client/main/default-hub.cjs').bundledDefaultHub();
   const upstreamUrl = new URL(upstreamOrigin);
   const agent = upstreamUrl.protocol === 'http:'
     ? new http.Agent({ keepAlive: true })

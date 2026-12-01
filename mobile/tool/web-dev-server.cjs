@@ -10,7 +10,7 @@ const { createStaticHandler, latestCandidate } = require('./web-static.cjs');
 
 // Keep the formal Hub as the default, while allowing an explicitly selected
 // loopback Hub for local end-to-end development.
-const UPSTREAM = process.env.SODUWORK_WEB_UPSTREAM || 'https://sodu.mdiri.com';
+const UPSTREAM = process.env.SODUWORK_WEB_UPSTREAM || require('../../client/main/default-hub.cjs').bundledDefaultHub();
 const MAX_BODY = 100 * 1024 * 1024;
 
 function apiAllowed(pathname, method) {

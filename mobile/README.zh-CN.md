@@ -4,7 +4,7 @@
 
 ## Android 和 iOS
 
-在 `mobile/` 下执行 `flutter pub get --enforce-lockfile`，用 `flutter devices` 查看设备，再运行 `flutter run -d <设备ID>`。在连接页填写官网 Hub `https://sodu.mdiri.com` 或自建 Hub 的 HTTPS 地址，用该 Hub 的账号登录。要为发行版预设服务，在 Flutter 命令后加 `--dart-define=SODUWORK_HUB_URL=https://hub.example.com`。模型、技能和执行节点由该 Hub 和账号提供。
+在 `mobile/` 下执行 `flutter pub get --enforce-lockfile`，用 `flutter devices` 查看设备，再运行 `flutter run -d <设备ID>`。在连接页填写官网 Hub `https://service.soduwork.ai` 或自建 Hub 的 HTTPS 地址，用该 Hub 的账号登录。要为发行版预设服务，在 Flutter 命令后加 `--dart-define=SODUWORK_HUB_URL=https://hub.example.com`。模型、技能和执行节点由该 Hub 和账号提供。
 
 Android 需要 Android SDK。iPhone 开发需要 macOS 和 Xcode。打开 `ios/Runner.xcworkspace`，配置开发团队与应用标识。发行时使用自己的签名材料。
 

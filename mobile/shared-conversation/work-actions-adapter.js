@@ -220,7 +220,7 @@
     },
   };
   const mention = global.ChatPluginMention;
-  if (mention?.create && !mention.create.__soduMobileWrapped) {
+  if (mention?.create && !mention.create.__soduWorkMobileWrapped) {
     const originalCreate = mention.create;
     const wrapped = function (options) {
       const o = options || {};
@@ -255,7 +255,7 @@
       };
       return control;
     };
-    wrapped.__soduMobileWrapped = true;
+    wrapped.__soduWorkMobileWrapped = true;
     mention.create = wrapped;
   }
   global.addEventListener('pagehide', () => unregistered.splice(0).forEach(dispose => { try { dispose(); } catch (_) {} }), {once: true});
