@@ -179,32 +179,36 @@ test('a transferred archive opens only the verified active receiver workspace', 
   const ledger = require('../main/conversation/device-transfer-store.cjs').open(f.app);
   const transfer = require('../main/conversation/device-transfer.cjs').create({ app: f.app });
   const bindings = require('../main/conversation/workspace-binding.cjs');
-  t.after(() => { ledger.close(); transfer.close(); });
-  f.sessions.deviceTransfer = () => transfer;
-  const op = randomUUID(), scope = JSON.stringify([f.row.creator.hub, 'one']);
-  const receiver = path.join(ledger.root, 'workspaces', op);
-  fs.mkdirSync(receiver, { recursive: true });
-  const binding = bindings.capture(receiver);
-  bindings.write(f.app, f.row.id, binding, null);
-  Object.assign(f.row, { deviceTransferId: op, cwd: receiver,
-    workOwner: require('../main/platform-connections/runtime.cjs').scope(require('./helpers/platform-session-fixture.cjs').identity()) });
-  assert.equal((await f.open('view')).ok, false, 'The transcript alone cannot establish receipt');
-  const record = { op, scope, sid: f.row.id, source: 'peer', target: 'device', gen: 1, direction: 'in', state: 'ready', meta: {} };
-  ledger.insert(record);
-  assert.equal((await f.open('view')).ok, false, 'Staged files are not an activated receiver workspace');
-  ledger.state(op, 'ready', 'active');
-  f.row.cwd = f.dir;
-  assert.equal((await f.open('view')).ok, false, 'A source path cannot substitute for the received workspace');
-  f.row.cwd = receiver;
-  const result = await f.open('view');
-  assert.equal(result.ok, true, result.reason);
-  assert.deepEqual(f.opened, [binding.cwd]);
-  ledger.insert({ ...record, op: randomUUID(), gen: 2, direction: 'out', source: 'device', target: 'peer', state: 'done' });
-  assert.equal((await f.open('view')).ok, false, 'The former receiver has since handed off this session');
-  f.handle.localReplica = false;
-  f.handle.cwd = receiver;
-  assert.equal((await f.open('view')).ok, false, 'A stale live handle cannot bypass the transfer fence');
-  assert.equal(f.opened.length, 1);
+  try {
+    f.sessions.deviceTransfer = () => transfer;
+    const op = randomUUID(), scope = JSON.stringify([f.row.creator.hub, 'one']);
+    const receiver = path.join(ledger.root, 'workspaces', op);
+    fs.mkdirSync(receiver, { recursive: true });
+    const binding = bindings.capture(receiver);
+    bindings.write(f.app, f.row.id, binding, null);
+    Object.assign(f.row, { deviceTransferId: op, cwd: receiver,
+      workOwner: require('../main/platform-connections/runtime.cjs').scope(require('./helpers/platform-session-fixture.cjs').identity()) });
+    assert.equal((await f.open('view')).ok, false, 'The transcript alone cannot establish receipt');
+    const record = { op, scope, sid: f.row.id, source: 'peer', target: 'device', gen: 1, direction: 'in', state: 'ready', meta: {} };
+    ledger.insert(record);
+    assert.equal((await f.open('view')).ok, false, 'Staged files are not an activated receiver workspace');
+    ledger.state(op, 'ready', 'active');
+    f.row.cwd = f.dir;
+    assert.equal((await f.open('view')).ok, false, 'A source path cannot substitute for the received workspace');
+    f.row.cwd = receiver;
+    const result = await f.open('view');
+    assert.equal(result.ok, true, result.reason);
+    assert.deepEqual(f.opened, [binding.cwd]);
+    ledger.insert({ ...record, op: randomUUID(), gen: 2, direction: 'out', source: 'device', target: 'peer', state: 'done' });
+    assert.equal((await f.open('view')).ok, false, 'The former receiver has since handed off this session');
+    f.handle.localReplica = false;
+    f.handle.cwd = receiver;
+    assert.equal((await f.open('view')).ok, false, 'A stale live handle cannot bypass the transfer fence');
+    assert.equal(f.opened.length, 1);
+  } finally {
+    transfer.close();
+    ledger.close();
+  }
 });
 
 test('a legacy directory created after both local records is rejected without inferring ownership from timestamps', async t => {
