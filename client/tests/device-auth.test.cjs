@@ -293,7 +293,9 @@ test('trusted local ownership survives token expiry without network and clears o
   assert.equal(requests, firstCount, 'local owner must never renew API authentication');
   let finishLogout;
   global.fetch = () => new Promise(resolve => { finishLogout = resolve; });
+  const previewLifetime = localAuth.lifetimeSignal(enrolled);
   const loggingOut = localAuth.logout(f.app);
+  assert.equal(previewLifetime.aborted, true, 'An offline native document closes as soon as sign-out starts');
   assert.equal(localAuth.localOwner(f.app), '', 'logout invalidates before network acknowledgement');
   finishLogout({ ok: true, text: async () => '{}' }); await loggingOut;
   assert.equal(localAuth.localOwner(f.app), '');

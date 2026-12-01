@@ -23,10 +23,14 @@ test('a bounded handover carries the opening request as well as the newest turn'
 
 test('a restored multi-agent chat pages its frozen prefix and bounded Pi archive in one coordinate space', async () => {
   const acc = require('../main/pi-session/event-stream').create(), base = 1700000000000;
+  const contract = require('../main/pi-session/attachment-contract');
+  const file = index => ({ name: index + '.pdf', path: 'inputs/' + index + '.pdf', type: 'application/pdf' });
+  const token = index => contract.previewRef(file(index).path);
   const entries = Array.from({ length: 400 }, (_, index) => {
     const timestamp = base + index * 6000, role = index % 2 ? 'assistant' : 'user';
     // Usage-only messages have a native index but no visible UI row.
     const content = index === 3 || index === 381 ? [] : [{ type: 'text', text: 'Active ' + index }];
+    if ([2, 22, 398].includes(index)) content[0].text = contract.augment(content[0].text, [file(index)]);
     if (index === 5) content.push({ type: 'toolCall', id: 'active-tool', name: 'read', arguments: { path: 'a.txt' } });
     return { type: 'message', message: { role, content, timestamp, completedAt: timestamp + 500, stopReason: 'stop' } };
   });
@@ -51,6 +55,8 @@ test('a restored multi-agent chat pages its frozen prefix and bounded Pi archive
     restored: { id: 'original', originAdapter: 'qwen', segments: [{ adapterId: 'qwen' }], prefix,
       historyRecovery: { mode: 'device-history' } } });
   const handle = restore(mirror.handle);
+  assert.equal(handle.hasPresentedInputAttachment(token(398)), true, 'the latest native messages do not require a history-page read');
+  assert.equal(handle.hasPresentedInputAttachment(token(2)), false);
   const tail = handle.uiSnapshot({ messageLimit: 80 });
   assert.equal(tail.history.totalMessages, 403);
   assert.equal(tail.history.messageEnd, 403);
@@ -68,6 +74,8 @@ test('a restored multi-agent chat pages its frozen prefix and bounded Pi archive
   assert.equal(first.history.nextIsUser, true);
   assert.equal(first.tools[0].after, 1);
   const crossing = await handle.readHistoryPage({ messageEnd: 13, messageLimit: 12 });
+  assert.equal(handle.hasPresentedInputAttachment(token(2)), true, 'visible old native documents survive the bounded RPC mirror');
+  assert.equal(handle.hasPresentedInputAttachment(token(22)), false, 'an unread page cannot grant a document');
   assert.equal(calls.at(-1), 10, 'The native worker receives its segment-local end cursor');
   assert.deepEqual(crossing.history.messageIndices, [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12]);
   assert.equal(crossing.messages[0].text, 'Earlier reply');

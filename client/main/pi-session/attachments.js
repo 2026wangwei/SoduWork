@@ -209,15 +209,39 @@ async function images(files) {
   return out;
 }
 
-async function readImage(target) {
-  const file = path.resolve(String(target || ''));
-  const mimeType = IMAGE_TYPES[path.extname(file).toLowerCase()] || '';
-  if (!mimeType) throw new Error('当前附件不是可预览的图片');
-  const stat = await fs.stat(file);
-  if (!stat.isFile()) throw new Error('图片附件已经不在了');
-  if (stat.size > IMAGE_BYTES) throw new Error('图片超过 20 MB，无法在对话中预览');
-  return { file, mimeType, size: stat.size, data: await fs.readFile(file) };
+async function openInput(target, acceptsSize = () => true) {
+  const { stamp, same } = require('../conversation/runtime-artifacts.cjs');
+  const changed = () => Error('附件文件已变化，请重新添加原文件');
+  const original = await fs.lstat(target, { bigint: true });
+  const size = Number(original.size);
+  if (!original.isFile() || original.nlink !== 1n || size > MAX_BYTES || !acceptsSize(size)) throw changed();
+  const expected = stamp(original);
+  const verify = async () => {
+    const current = await fs.lstat(target, { bigint: true });
+    if (!same(stamp(current), expected) || current.nlink !== 1n || await fs.realpath(target) !== target) throw changed();
+  };
+  const file = await fs.open(target, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    if (!same(stamp(await file.stat({ bigint: true })), expected)) throw changed();
+    await verify();
+    return { file, stat: { size }, verify };
+  } catch (error) { await file.close(); throw error; }
 }
 
-module.exports = { stage, prompt, images, readImage, safeName, inside, bytesFromTransport,
+async function readImage(target, acceptsSize) {
+  const file = acceptsSize ? target : await fs.realpath(path.resolve(String(target || '')));
+  const mimeType = IMAGE_TYPES[path.extname(file).toLowerCase()] || '';
+  if (!mimeType) throw new Error('当前附件不是可预览的图片');
+  const input = await openInput(file, acceptsSize);
+  try {
+    const size = input.stat.size;
+    if (size > IMAGE_BYTES) throw new Error('图片超过 20 MB，无法在对话中预览');
+    const data = await require('node:stream/consumers').buffer(input.file.createReadStream({ start: 0, end: size }));
+    await input.verify();
+    if (data.length !== size) throw Error('附件已变化，请重新打开');
+    return { file, mimeType, size, data };
+  } finally { await input.file.close(); }
+}
+
+module.exports = { stage, prompt, images, readImage, openInput, safeName, inside, bytesFromTransport,
   MAX_FILES, MAX_BYTES, IMAGE_BYTES };

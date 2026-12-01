@@ -5,6 +5,7 @@ const fs = require('fs');
 const attachments = require('./attachments');
 const cacheAccess = require('./task-attachment-access.cjs');
 const attachmentContract = require('./attachment-contract');
+const inputAttachments = require('../conversation/presented-input-attachments.cjs');
 const artifactRuntime = require('../conversation/artifact-runtime');
 const { root: deliveryRoot } = require('../conversation/delivery-workspace.cjs');
 const shareArchive = require('../conversation/zip-archive');
@@ -23,7 +24,14 @@ function outputRoot(handle, target) {
   return relative.split(path.sep)[0]?.toLowerCase() === '.soduwork-drafts' ? own : handle.cwd;
 }
 
-function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession = async handle => handle }) {
+function inputError(error) {
+  if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return '本机附件文件已不存在，请重新添加原文件';
+  if (error?.syscall) return '本机附件暂时无法读取，请检查文件权限';
+  return String(error?.message || error);
+}
+
+function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession = async handle => handle,
+  revealInput = target => shell.showItemInFolder(target) }) {
   async function outputAccess(ref, target) {
     const original = session.get(ref);
     if (!original) throw Error('会话不在了');
@@ -34,56 +42,91 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
   }
   require('./tool-detail-ipc').install({ ipcMain, session, BrowserWindow });
   require('../conversation/delivery-package-ipc').install({ ipcMain, session, BrowserWindow, dialog, resolveSession });
-async function _attachmentTarget(handle, ref, token) {
-  const source = attachmentContract.previewPath(token);
-  if (!source || !handle || !handle.cwd && !handle.requirementPreview) return '';
-  const managed = path.join(workDir(app), 'temp', String(ref || ''), '.soduwork-inputs');
-  const recordedImage = () => handle.snapshot?.().messages?.some(message =>
-    message.role === 'user' && message.attachments?.some(item => attachmentContract.previewPath(item.previewRef) === source));
-  let cwd = handle.cwd;
-  if (!cwd && handle.requirementPreview?.cwd && recordedImage()) {
-    const workspaces = require('../conversation/workspace-binding.cjs');
-    const binding = workspaces.read(app, handle.sessionId);
-    if (binding && workspaces.at(binding, handle.requirementPreview.cwd)) cwd = handle.requirementPreview.cwd;
+  function assertInputPage(event, ref, handle) {
+    if (!handle || session.get(ref) !== handle || handle.detached || handle.attachedWindow?.isDestroyed?.() ||
+        event.sender?.isDestroyed?.() || !event.sender?.mainFrame ||
+        event.senderFrame !== event.sender.mainFrame || handle.attachedWindow?.webContents !== event.sender)
+      throw Error('会话已变化，请重新打开附件');
   }
-  const roots = [cwd, managed].filter(Boolean);
-  const candidates = path.isAbsolute(source) ? [path.resolve(source)] : roots.map(folder => path.resolve(folder, source));
-  for (const target of candidates) {
-    let root = roots.find(folder => attachments.inside(folder, target));
-    let historical = false;
-    if (!root && path.isAbsolute(source)) {
-      // Opening history allocates a new runtime ref. Older inputs remain under
-      // temp/<original-ref>/.soduwork-inputs: authorize only the exact attachment
-      // present in this handle's user-message snapshot, never the whole folder.
-      const relative = path.relative(path.join(workDir(app), 'temp'), target).split(path.sep);
-      const recorded = relative.length >= 3 && relative[0] !== '..' && !path.isAbsolute(relative[0]) &&
-        relative[1] === '.soduwork-inputs' && recordedImage();
-      if (recorded) { root = path.join(workDir(app), 'temp', relative[0], '.soduwork-inputs'); historical = true; }
-    }
-    if (!root) continue;
-    // Check the real location too: a link inside an allowed folder must not
-    // turn a session-scoped image reference into access to an unrelated file.
-    const [realRoot, realTarget] = await Promise.all([
-      fs.promises.realpath(root), fs.promises.realpath(target),
-    ]);
-    if (historical) {
-      const temp = path.join(workDir(app), 'temp');
-      const expected = path.join(await fs.promises.realpath(temp), path.relative(temp, root));
-      if (path.relative(expected, realRoot)) continue;
-    }
-    if (attachments.inside(realRoot, realTarget)) return realTarget;
+
+  function inputRequest(event, ref) {
+    const handle = session.get(ref);
+    if (!handle) throw Error('会话不在了');
+    assertInputPage(event, ref, handle);
+    const auth = require('../device-auth');
+    // Reauthentication can make the same handle readable again. Keep the lifetime
+    // observed at the click, before resolving paths or opening a file descriptor.
+    const signal = auth.lifetimeSignal(handle.usageIdentity || auth.identity(app));
+    const assertActive = () => {
+      if (signal?.aborted) throw Error('账号或服务已变化，请重新打开附件');
+      assertInputPage(event, ref, handle);
+    };
+    return { handle, ref, signal, assertActive };
   }
-  return '';
-}
 
-async function _attachmentImage(handle, ref, token) {
-  const target = await _attachmentTarget(handle, ref, token);
-  if (!target) throw new Error('这张图片不属于当前会话');
-  const result = await attachments.readImage(target);
-  if (handle.requirementPreview && session.get(ref) !== handle) throw Error('会话已变化，请重新打开图片');
-  return result;
-}
+  function recordedInput(handle, token, size) {
+    return typeof handle.hasPresentedInputAttachment === 'function'
+      ? handle.hasPresentedInputAttachment(token, size)
+      : inputAttachments.contains(handle.snapshot?.().messages || [], token, size);
+  }
 
+  async function _attachmentTarget(handle, ref, token, document = false) {
+    const source = attachmentContract.previewPath(token);
+    if (!source || !handle) return '';
+    const requireRecord = document || handle.localReplica || handle.requirementPreview;
+    if (requireRecord && !recordedInput(handle, token)) return '';
+    const workspaceRoot = workDir(app), temp = path.join(workspaceRoot, 'temp');
+    const canonicalRoot = await fs.promises.realpath(workspaceRoot).catch(() => '');
+    const realTemp = canonicalRoot && path.join(canonicalRoot, 'temp');
+    const stagingRef = target => {
+      for (const base of [temp, realTemp].filter(Boolean)) {
+        const parts = path.relative(base, target).split(path.sep);
+        if (parts.length === 3 && /^[a-z0-9_-]{1,160}$/i.test(parts[0]) && parts[1] === '.soduwork-inputs') return parts[0];
+      }
+      return '';
+    };
+    let cwd = handle.cwd;
+    if (handle.localReplica) {
+      if (!handle.resolveInputDirectory) return '';
+      // A relative input was encoded against the original cwd, never the reopened view's ref.
+      if (!path.isAbsolute(source)) cwd = await handle.resolveInputDirectory('');
+    } else if (!cwd && handle.requirementPreview?.cwd) {
+      const workspaces = require('../conversation/workspace-binding.cjs');
+      const binding = workspaces.read(app, handle.sessionId);
+      if (binding && workspaces.at(binding, handle.requirementPreview.cwd)) cwd = handle.requirementPreview.cwd;
+    } else if (!cwd && !handle.requirementPreview) return '';
+    const target = path.isAbsolute(source) ? path.resolve(source) : cwd && path.resolve(cwd, source);
+    if (!target) return '';
+    const originalRef = stagingRef(target);
+    if (originalRef) {
+      if (handle.localReplica) {
+        await handle.resolveInputDirectory(originalRef);
+      } else if (originalRef !== ref) {
+        if (!recordedInput(handle, token)) return '';
+        if (document && !require('./paired-history-inputs.cjs').ownsStagingRef({ app, ref: originalRef,
+          row: { ...handle.historyRow?.(), id: handle.sessionId, adapterId: handle.adapterId } })) return '';
+      }
+      const realTarget = await fs.promises.realpath(target);
+      const expected = path.join(realTemp, originalRef, '.soduwork-inputs', path.basename(target));
+      return !path.relative(expected, realTarget) ? realTarget : '';
+    }
+    // Older live image callers also preview workspace images. A passive archive
+    // or a document action only gets a grant for a staged, session-owned input.
+    if (document || handle.localReplica || !cwd || !attachments.inside(cwd, target)) return '';
+    const [realRoot, realTarget] = await Promise.all([fs.promises.realpath(cwd), fs.promises.realpath(target)]);
+    return attachments.inside(realRoot, realTarget) ? realTarget : '';
+  }
+
+  async function _attachmentImage({ handle, ref, assertActive }, token) {
+    const target = await _attachmentTarget(handle, ref, token);
+    if (!target) throw new Error('这张图片不属于当前会话');
+    const result = await attachments.readImage(target, size => !handle.localReplica && !handle.requirementPreview || recordedInput(handle, token, size));
+    if (handle.localReplica) {
+      if (await _attachmentTarget(handle, ref, token) !== target) throw Error('附件已变化，请重新打开');
+    }
+    assertActive();
+    return result;
+  }
 
   ipcMain.handle('pi-session-outputs', async (event, ref) => {
     const original = session.get(ref);
@@ -116,15 +159,48 @@ async function _attachmentImage(handle, ref, token) {
     }
   });
 
+  ipcMain.handle('pi-session-open-input-attachment', async (event, ref, token) => {
+    let file;
+    try {
+      const request = inputRequest(event, ref);
+      const { handle, signal } = request;
+      const assertActive = () => {
+        request.assertActive();
+        if (handle.localReplica && !recordedInput(handle, token)) throw Error('会话已变化，请重新打开附件');
+      };
+      const target = await _attachmentTarget(handle, ref, token, true);
+      if (!target) throw Error('这份附件不属于当前会话或已无法核验');
+      const opened = await attachments.openInput(target, size => recordedInput(handle, token, size));
+      file = opened.file;
+      const verifySource = async () => {
+        if (handle.localReplica && await _attachmentTarget(handle, ref, token, true) !== target)
+          throw Error('附件已变化，请重新打开');
+        await opened.verify();
+        assertActive();
+      };
+      assertActive();
+      if (!require('../../core/input-attachment-types.js').isDocument(target)) {
+        await verifySource();
+        assertActive();
+        revealInput(target);
+        return { ok: true, revealed: true };
+      }
+      return await require('../attachment-files').previewLocalDocument(event, path.basename(target), file, opened.stat, assertActive,
+        { verifySource, owner: handle, signal });
+    } catch (error) {
+      return { ok: false, reason: inputError(error) };
+    } finally { await file?.close(); }
+  });
+
   /*
    * Load input images on demand through opaque references and revalidate session boundaries
    * on every read. Limit thumbnails to 192px to avoid repeated large IPC transfers.
    */
   ipcMain.handle('pi-session-attachment-image', async (event, ref, token, mode) => {
-    const s = session.get(ref);
-    if (!s) return { ok: false, reason: '会话不在了' };
     try {
-      const image = await _attachmentImage(s, ref, token);
+      const request = inputRequest(event, ref);
+      const image = await _attachmentImage(request, token);
+      request.assertActive();
       if (mode === 'thumbnail') {
         const source = nativeImage.createFromBuffer(image.data);
         if (source.isEmpty()) return { ok: false, reason: '图片内容无法识别' };
@@ -133,7 +209,7 @@ async function _attachmentImage(handle, ref, token) {
       }
       return { ok: true, mimeType: image.mimeType, size: image.size, data: image.data.toString('base64') };
     } catch (error) {
-      return { ok: false, reason: String((error && error.message) || error) };
+      return { ok: false, reason: inputError(error) };
     }
   });
 
@@ -149,10 +225,10 @@ async function _attachmentImage(handle, ref, token) {
   });
 
   ipcMain.handle('pi-session-copy-attachment-image', async (event, ref, token, pngData) => {
-    const s = session.get(ref);
-    if (!s) return { ok: false, reason: '会话不在了' };
     try {
-      const image = await _attachmentImage(s, ref, token);
+      const request = inputRequest(event, ref);
+      const image = await _attachmentImage(request, token);
+      request.assertActive();
       const value = nativeImage.createFromBuffer(image.data);
       if (value.isEmpty() && /^image\/(webp|gif)$/.test(image.mimeType)) {
         // The renderer may supply a PNG decoded by Chromium, but only after
@@ -166,7 +242,7 @@ async function _attachmentImage(handle, ref, token) {
       }
       return { ok: true };
     } catch (error) {
-      return { ok: false, reason: String((error && error.message) || error) };
+      return { ok: false, reason: inputError(error) };
     }
   });
 

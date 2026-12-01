@@ -94,6 +94,51 @@ test('an indexed page beginning inside a turn carries its submission without rea
   assert.equal(view.snapshot().history.leadingUserSubmissionId, 'original');
   await view.close();
 });
+
+for (const kind of ['events', 'indexed', 'requirement']) {
+  test(kind + ' history recognizes only openable user inputs from its displayed pages', async () => {
+    const { previewRef } = require('../main/pi-session/attachment-contract');
+    const image = name => ({ name, previewRef: previewRef('/staged/' + name) });
+    const earlier = image('early.png'), recent = image('recent.jpg'), assistant = image('reply.gif');
+    const document = image('input.PDF'), folder = { ...image('folder'), kind: 'dir' }, unseen = image('unseen.webp');
+    const items = Array.from({ length: 210 }, (_, i) => ({ id: String(i), role: 'assistant', text: 'Answer' }));
+    items[0] = { role: 'user', attachments: [unseen] };
+    items[83] = { role: 'user', attachments: [earlier, document, folder] };
+    items[84].attachments = [assistant];
+    items[209] = { role: 'user', attachments: [recent] };
+    const readWindow = async (limit, end = items.length) => {
+      const start = Math.max(0, end - limit);
+      return { items: items.slice(start, end), start, end, total: items.length, pageRevision: 'generation' };
+    };
+    const view = await create({ row: { id: 'fixture' }, read: source(items, 'events').read,
+      historyPreview: true, requirementPreview: kind === 'requirement', readWindow: kind === 'events' ? undefined : readWindow });
+    assert.equal(view.hasPresentedInputAttachment(recent.previewRef), true);
+    assert.equal(view.hasPresentedInputAttachment(earlier.previewRef), false, 'scanning a journal does not present its first pages');
+    const page = await view.loadHistory({ messageEnd: 100, messageLimit: 80 });
+    assert.equal(page.history.pageRevision, undefined, 'a new handle must request the page to authorize its images');
+    assert.equal(view.snapshot().messages.some(m => m.attachments?.includes(earlier)), false);
+    assert.equal(view.hasPresentedInputAttachment(earlier.previewRef), true);
+    assert.equal(view.hasPresentedInputAttachment(document.previewRef), true);
+    for (const file of [unseen, assistant, folder]) assert.equal(view.hasPresentedInputAttachment(file.previewRef), false);
+    await view.close();
+    assert.equal(view.hasPresentedInputAttachment(recent.previewRef), false);
+    assert.equal(view.hasPresentedInputAttachment(earlier.previewRef), false);
+  });
+}
+
+test('only an authorized local projection creates an attachment reference for a legacy input path', async () => {
+  const { previewRef } = require('../main/pi-session/attachment-contract');
+  const input = { name: 'report.docx', path: 'inputs/report.docx' };
+  const token = previewRef(input.path);
+  for (const deriveInputRefs of [false, true]) {
+    const view = await create({ row: { id: 'legacy' }, deriveInputRefs, historyPreview: true,
+      read: source([{ role: 'user', attachments: [input] }]).read });
+    assert.equal(view.snapshot().messages[0].attachments[0].previewRef, deriveInputRefs ? token : undefined);
+    assert.equal(view.hasPresentedInputAttachment(token), deriveInputRefs);
+    assert.equal(input.previewRef, undefined, 'viewing history must not modify its source');
+    await view.close();
+  }
+});
 test('byte-bound eviction never resurrects a message without its original delta prefix', async () => {
   const items = Array.from({ length: 110 }, (_, i) => ({ id: String(i), streamId: 's' + i,
     role: 'assistant', text: 'x'.repeat(100000), delta: false }));

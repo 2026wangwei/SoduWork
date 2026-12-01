@@ -22,7 +22,8 @@ function fixture(t) {
     return target;
   };
   let messages = [], current = true;
-  const handle = {cwd, snapshot: () => ({messages})}, handlers = new Map();
+  const sender = { mainFrame: {} }, event = { sender, senderFrame: sender.mainFrame };
+  const handle = {cwd, attachedWindow: { webContents: sender }, snapshot: () => ({messages})}, handlers = new Map();
   require('../main/pi-session/artifact-ipc').install({app: {getPath: () => root},
     ipcMain: {handle: (name, fn) => handlers.set(name, fn)}, BrowserWindow: {}, workDir: () => work,
     session: {get: ref => current && ref === 'chat-reopened' ? handle : null}});
@@ -32,8 +33,8 @@ function fixture(t) {
       messages = [{role, attachments: contract.parse(contract.augment('旧图片', [{path: target, name: '旧图片.png'}])).files}];
     },
     close() { current = false; },
-    read: target => handlers.get('pi-session-attachment-image')({}, 'chat-reopened', contract.previewRef(target), 'full'),
-    copy: target => handlers.get('pi-session-copy-attachment-image')({}, 'chat-reopened', contract.previewRef(target)),
+    read: target => handlers.get('pi-session-attachment-image')(event, 'chat-reopened', contract.previewRef(target), 'full'),
+    copy: target => handlers.get('pi-session-copy-attachment-image')(event, 'chat-reopened', contract.previewRef(target)),
   };
 }
 
@@ -89,7 +90,8 @@ test('missing historic images fail explicitly without substituting a same-name c
   f.record(target); fs.unlinkSync(target);
   const result = await f.read(target);
   assert.equal(result.ok, false);
-  assert.match(result.reason, /ENOENT/);
+  assert.equal(result.reason, '本机附件文件已不存在，请重新添加原文件');
+  assert.equal((await f.copy(target)).reason, result.reason);
 });
 
 test('owner requirement preview reads recorded images without granting access to the whole workspace', async t => {
@@ -107,4 +109,43 @@ test('owner requirement preview reads recorded images without granting access to
   const staged = f.write('work/temp/chat-original/.soduwork-inputs/recorded.png');
   f.record(staged);
   assert.equal((await f.read(staged)).ok, true);
+});
+
+test('a passive local history can preview only its recorded user inputs after reopening', async t => {
+  const f = fixture(t), cwd = path.join(f.root, 'work/temp/chat-original');
+  Object.assign(f.handle, { cwd: undefined, localReplica: true, resolveInputDirectory: async () => cwd });
+  const staged = f.write('work/temp/chat-original/.soduwork-inputs/pasted.png');
+  const sibling = f.write('work/temp/chat-original/.soduwork-inputs/other.png');
+  const relative = '.soduwork-inputs/pasted.png';
+  const unrelated = f.write('project/unrelated.png');
+  f.record(unrelated);
+  assert.equal((await f.read(unrelated)).ok, false);
+  for (const source of [staged, relative]) {
+    f.record(source);
+    const result = await f.read(source);
+    assert.equal(result.ok, true, result.reason);
+    assert.deepEqual(Buffer.from(result.data, 'base64'), f.bytes);
+    assert.equal((await f.read(sibling)).ok, false);
+    f.record(source, 'assistant');
+    assert.equal((await f.read(source)).ok, false);
+  }
+  f.handle.resolveInputDirectory = async () => '';
+  f.record(staged);
+  assert.equal((await f.read(staged)).ok, true, 'Managed inputs outlive a removed workspace');
+  f.handle.resolveInputDirectory = async () => { throw Error('Session owner changed'); };
+  assert.equal((await f.read(staged)).ok, false);
+  assert.equal((await f.copy(staged)).ok, false);
+});
+
+test('an earlier history page can preview its displayed input until its local handle closes', async t => {
+  const f = fixture(t), staged = f.write('work/temp/chat-original/.soduwork-inputs/earlier.png');
+  Object.assign(f.handle, { localReplica: true, cwd: undefined,
+    hasPresentedInputAttachment: ref => ref === contract.previewRef(staged),
+    resolveInputDirectory: async () => '',
+  });
+  const result = await f.read(staged);
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(Buffer.from(result.data, 'base64'), f.bytes);
+  f.handle.resolveInputDirectory = async () => { f.close(); return ''; };
+  assert.equal((await f.read(staged)).ok, false);
 });
