@@ -364,7 +364,9 @@ if (typeof electron === 'string') {
     assert.deepEqual(independent.map(row => [row.owner,row.preview,row.list,row.exports]), [
       ['session','version:prior',false,['version:prior']], ['session','version:other',false,['version:other']],
     ]);
+    const beforeExport = await run('deliveryFixture.calls.length');
     await clickDelivery('[data-delivery-export-version="version:other"]');
+    await until('deliveryFixture.calls.length > ' + beforeExport);
     assert.deepEqual(await run('deliveryFixture.calls.at(-1)'), ['export','pi-history-card',['version:other']]);
     report.cases.push({ switchedChatDelivery: 'single-file cards stay compact when live, reopened, and continued; title, folder and library buttons work; multi-file versions export individually' });
     const recovered = await run(`(() => {
