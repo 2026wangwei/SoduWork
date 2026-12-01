@@ -266,13 +266,12 @@ def _version_of(key: str) -> tuple[str, str, str]:
 def _auth_probe(key: str) -> tuple[str, str]:
     """Probe native account status in the same scope used by execution."""
     if key == "codex":
-        from . import codex_login_flow
+        from . import codex_account_home, codex_login_flow
         try:
             env = codex_login_flow.environment(_data_root())
             if not os.path.isdir(env["CODEX_HOME"]):
                 return "unauthed", "还没登录：请在 Agent 管理中连接 Codex"
-            auth, detail = _account_auth_probe(key, _bin_of(key), env=env)
-            return (auth, "还没登录：请在 Agent 管理中连接 Codex") if auth == "unauthed" else (auth, detail)
+            return codex_account_home.status(_bin_of(key), env)
         except Exception:
             return "", "Codex 独立登录设置无法读取，请检查 Runner 数据目录后重新登录"
     return _account_auth_probe(key, _bin_of(key))
@@ -370,10 +369,23 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         if setup_state in {"setup", "disabled"}:
             warn_now = ""
     p = (probes if probes is not None else _load_probes()).get(key) or {}
-    # Persisted probes are not bound to the current binary, account or model.
-    # Return history explicitly without mutating the stored record.
+    revision = ""
+    if key == "codex" and installed:
+        from . import codex_account_home, codex_login_flow
+        try:
+            revision = codex_account_home.probe_revision(codex_login_flow.environment(_data_root())["CODEX_HOME"], binp)
+        except (OSError, RuntimeError):
+            pass
     if p:
-        p = {**p, "historical": True}
+        current = bool(revision and revision == p.get("runtimeRevision"))
+        if current and revision.startswith("opaque-"):
+            # Only a recent test can describe an account that may rotate outside the Runner.
+            at = p.get("at")
+            current = type(at) in (int, float) and 0 <= time.time() - at < 60
+        p = {**p, "historical": not current}
+        if current and setup_state == "ready" and p.get("ok") is False:
+            setup_state, why = "bad", p.get("detail") or "已安装，实际测试未通过。"
+
     return _decorate_agent({
         "key": key,
         "name": prof.get("name") or key,
@@ -384,6 +396,7 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         "installed": installed,
         "present": present,
         "setupState": setup_state,
+        **({"runtimeRevision": revision} if revision else {}),
         "runtimeIssue": runtime_issue,
         "bundled": bundled,
         "canUninstall": can_uninstall(key),
@@ -879,6 +892,8 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
     prof = _PROFILES.get(key) or {}
     steps: list[dict] = []
 
+    revision = ""
+
     def _fin(ok: bool, detail: str) -> None:
         if private:
             # Do not expose completion before the private configuration is removed.
@@ -887,6 +902,8 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
                     _JOBS[jid]["_privateOutcome"] = bool(ok)
             return
         rec = {"ok": ok, "detail": detail, "at": time.time(), "steps": steps}
+        if revision:
+            rec["runtimeRevision"] = revision
         _save_probe(key, rec)
         _done(jid, ok, detail)
 
@@ -932,6 +949,8 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
                 "workspaceRoot": os.path.abspath(ws)})
             args = _probe_args(key, start(sid, "plan", ws, cfg))
             env = _env_for(prof, cfg, runtime_ref="probe-" + sid)
+            from . import codex_account_home
+            revision = codex_account_home.probe_revision(env.get("CODEX_HOME", ""), binp)
         else:
             if private:
                 from . import access_policy

@@ -2613,6 +2613,9 @@ function createRunnerRuntimeAdapter(options) {
           await new Promise(resolve => setTimeout(resolve, 500));
           return detectRuntime();
         });
+        if (adapterId === 'codex' && item.setupState === 'bad' && item.probe?.historical === false && item.probe.ok === false) {
+          return { ok: false, state: 'probeFailed', reason: item.why || item.probe.detail };
+        }
         return item.installed && !['unauthed', 'nollm', 'missing'].includes(item.state)
           ? { ok: true, version: item.version || '', path: item.bin || '', state: item.state || 'ready',
             ...(item.accessControl ? { accessControl: item.accessControl } : {}) }

@@ -335,7 +335,8 @@ function _agPresentation(a, ak) {
   const superseded = job?.recordSignature ? signature !== job.recordSignature
     : recordAt > finishedAt + tolerance;
   const currentJob = canProbe && job?.action === 'probe' && job.state === 'done'
-    && job.context === _agProbeContext(a) && typeof job.ok === 'boolean' && !superseded;
+    && job.context === _agProbeContext(a) && typeof job.ok === 'boolean' && !superseded
+    && !(probe.runtimeRevision && probe.historical === true && signature === job.recordSignature);
   // Legacy Runners do not bind saved probes to configuration. Once this panel
   // has observed one, retain its original context across model/version changes.
   if (probe.at && probe.historical !== true) {

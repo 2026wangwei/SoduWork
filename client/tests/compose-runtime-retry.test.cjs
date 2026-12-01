@@ -264,6 +264,17 @@ for (const failure of ['disconnect', 'unknown-auth']) test('Codex retries ' + fa
   assert.equal(calls, 3);
 });
 
+test('Codex availability uses the failed execution of the current profile and permits a recovered profile', async () => {
+  const { createRunnerRuntimeAdapter } = require('../main/agent-runtime/runner-adapter');
+  const runtimeSpec = require('../main/agent-runtime/runtime-catalog').runtime('codex');
+  const data = { installed: true, state: 'ready', setupState: 'bad', probe: { ok: false, historical: false, detail: 'Authentication required' } };
+  const adapter = createRunnerRuntimeAdapter({ runtimeSpec, runnerRuntime: { rpc: async () => ({ ok: true, data }) } });
+  assert.deepEqual(await adapter.detect(), { ok: false, state: 'probeFailed', reason: 'Authentication required' });
+  data.setupState = 'ready';
+  data.probe.historical = true;
+  assert.equal((await adapter.detect()).ok, true);
+});
+
 test('a slow last ACP runtime cannot discard the ready OpenCode projection after the composer deadline', async () => {
   const { createRuntimeCatalog } = require('../main/agent-runtime/runtime-catalog');
   const { createRunnerRuntimeAdapter } = require('../main/agent-runtime/runner-adapter');

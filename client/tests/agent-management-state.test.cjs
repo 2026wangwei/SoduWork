@@ -407,6 +407,17 @@ test('version checks preserve probe evidence but newer Runner records supersede 
   assert.equal(changed.state,'ready'); assert.equal(changed.probe.detail,'Changed on Runner');
 });
 
+test('an expired Runner-bound account probe stays historical after the drawer observed its failure', () => {
+  const f = fixture(), now = Date.now();
+  const agent = { ...base, key: 'codex', runtimeRevision: 'opaque-account' };
+  const probe = { ok: false, detail: 'Execution failed', at: now / 1000, runtimeRevision: agent.runtimeRevision };
+  f.context.agent = agent;
+  f.run(`_agJobs['computer~codex']={action:'probe',state:'done',startedAt:${now-10},finishedAt:${now},ok:false,detail:'Execution failed',context:_agProbeContext(agent)}`);
+  const item = historical => ({ ...agent, probe: { ...probe, historical } });
+  assert.equal(f.context._agState(item(false), 'computer~codex'), 'bad');
+  assert.equal(f.context._agState(item(true), 'computer~codex'), 'ready');
+});
+
 test('probe records use the Runner clock and bind only records from their own job', async () => {
   const f = fixture(); let poll;
   const clientNow = Date.now(), runnerNow = clientNow - 600000;
