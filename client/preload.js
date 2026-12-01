@@ -115,6 +115,7 @@ const conversationSession = {
   pickShareFolder: () => ipcRenderer.invoke('mate-message-pick-folder'),
   attachmentImage: (ref, token, mode) =>
     ipcRenderer.invoke('pi-session-attachment-image', ref, token || '', mode || 'full'),
+  openInputAttachment: (ref, token) => ipcRenderer.invoke('pi-session-open-input-attachment', ref, token),
   copyImage: (pngData) => ipcRenderer.invoke('conversation-copy-image', pngData),
   copyAttachmentImage: (ref, token, pngData) =>
     ipcRenderer.invoke('pi-session-copy-attachment-image', ref, token || '', pngData),

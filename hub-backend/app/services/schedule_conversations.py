@@ -110,6 +110,8 @@ async def prepare(session, schedule, client, repo, run_id, adapter, personal, *,
     run = await session.get(models.AiScheduleRun, run_id)
     if run is None:
         raise ValueError('自动化运行记录尚未建立')
+    if run.state == 'cancelled':
+        return {'ok': True, 'deduplicated': True, 'scheduleRunId': run.id, 'scheduleRunState': run.state}
     existing = dict(run.receipt or {})
     conversation_title = str(existing.get('conversationTitle') or
                               automation_conversation_title(schedule, run.started_at))
@@ -155,9 +157,26 @@ async def prepare(session, schedule, client, repo, run_id, adapter, personal, *,
         # Only the selected desktop may claim this occurrence.
         existing.pop('worker', None)
         existing.pop('leaseUntil', None)
-        run.receipt = dict(existing)
+    # Only newly admitted timer work depends on the live schedule switch. A
+    # manual launch can deliberately run a paused plan.
+    automatic = (run.state == 'starting' and run.trigger in {'timer', 'retry'}
+                       and existing.get('triggerOrigin') != 'manual')
+    retired = None
+    if automatic and run.owner_user_id:
+        from .schedule_installation import retired_installation
+        # A stale tick may insert its claim after the reset has already committed.
+        retired = retired_installation(run, desktop_id=client.id)
     envelope = await schedule_content.freeze(session, schedule, envelope, str(repo.name or "") if repo else None,
-                                             schedules.format_trigger_time(schedule, run.started_at))
+                                             schedules.format_trigger_time(schedule, run.started_at),
+                                             pending_timer=run.id if automatic else None, retired=retired)
+    if envelope is None:
+        from . import schedule_timing
+        plan = await schedule_timing.locked_schedule(session, schedule.id)
+        await session.refresh(run)
+        reinstalled = retired is not None and run.state == 'starting' and await session.scalar(select(retired))
+        schedule_timing.withhold_dispatch(plan, run, reinstalled=reinstalled)
+        await session.flush()
+        return {'ok': True, 'deduplicated': True, 'scheduleRunId': run.id, 'scheduleRunState': run.state}
     run.receipt = {**existing, 'executionMode': PROTOCOL, 'conversationTitle': conversation_title,
                    'conversationInput': envelope, 'phase': 'device'}
     await session.flush()
@@ -253,6 +272,21 @@ async def claim(session, client, run_id, instance, *, structured=False):
             run.receipt = receipt
             await session.commit()
         return {'ok': False, 'busy': True}
+    takeover_guards = []
+    previous_worker = str(receipt.get('worker') or '')
+    if (previous_worker and previous_worker != instance and run.trigger in ("timer", "retry")
+            and receipt.get("triggerOrigin") != "manual"):
+        # The previous installation may have opened a chat before losing its
+        # receipt. Never fetch the old input or deliver it to a new worker.
+        from .schedule_installation import run_predates_detection
+        marker = models.ScheduleInstallationReset
+        retired = select(marker.installation_id).where(
+            marker.client_id == client.id, marker.user_id == client.user_ref,
+            marker.reconciled_at >= run.started_at, run_predates_detection(run, marker.detected_at),
+        ).exists()
+        if await session.scalar(select(retired)):
+            return {'ok': False, 'busy': True}
+        takeover_guards.append(~retired)
     from . import schedule_content
     if receipt.get("targetClientId"):
         from .schedule_execution import resolve_desktop_runner
@@ -284,7 +318,6 @@ async def claim(session, client, run_id, instance, *, structured=False):
     if is_local_model_reference(requested.get('modelName')):
         route['requested'] = sanitize_schedule_model_payload(requested)
         receipt['route'] = route
-    previous_worker = str(receipt.get('worker') or '')
     if previous_worker and previous_worker != instance:
         # Preserve the handoff edge so the original worker can publish the
         # terminal result for the same conversation after a lease takeover.
@@ -299,7 +332,7 @@ async def claim(session, client, run_id, instance, *, structured=False):
     holder = table.receipt["worker"].as_string()
     lease = table.receipt["leaseUntil"].as_float()
     claimed = await session.execute(update(table).where(
-        table.id == run.id, table.state == run.state,
+        table.id == run.id, table.state == run.state, *takeover_guards,
         holder == raw_receipt["worker"] if "worker" in raw_receipt else holder.is_(None),
         lease == raw_receipt["leaseUntil"] if "leaseUntil" in raw_receipt else lease.is_(None)
     ).values(receipt=receipt).execution_options(synchronize_session=False))

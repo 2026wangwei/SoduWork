@@ -729,12 +729,14 @@ function _bind(el) {
     });
     function handleMessageContent(e) {
       const attachmentImage = e.target.closest('[data-catt-message-image]');
-      if (attachmentImage) {
-        if (global.ConversationAttachments && typeof ConversationAttachments.openMessageImage === 'function') {
-          ConversationAttachments.openMessageImage(attachmentImage, {
-            ref: ctx._ref, api: ctx._api(), say: typeof petSay === 'function' ? petSay : null,
-          });
-        }
+      const attachmentFile = e.target.closest('[data-catt-message-file]');
+      if (attachmentImage || attachmentFile) {
+        if (!global.ConversationAttachments) return true;
+        const ref = ctx._ref, epoch = ctx._viewEpoch, owner = ctx._draftScopeEpoch;
+        const isCurrent = () => ctx._ref === ref && ctx._viewEpoch === epoch && ctx._draftScopeEpoch === owner;
+        const options = { ref, api: ctx._api(), isCurrent, say: text => { if (isCurrent()) global.petSay?.(text); } };
+        if (attachmentImage) void ConversationAttachments.openMessageImage(attachmentImage, options);
+        else void ConversationAttachments.openMessageFile(attachmentFile, options);
         return true;
       }
       const copyMessage = e.target.closest('[data-copy-message]');

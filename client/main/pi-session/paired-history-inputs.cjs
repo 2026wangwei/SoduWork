@@ -32,6 +32,16 @@ async function remember(app, id, ref) {
     if (error.code !== 'EEXIST') console.warn('Could not retain paired input provenance:', error.code);
   }
 }
+function ownsStagingRef({ app, row, ref }) {
+  if (!row?.id || row.deviceTransferId || !/^[a-z0-9_-]{1,160}$/i.test(ref || '')) return false;
+  if (row.ref === ref || fs.existsSync(ownerFile(app, row.id, ref))) return true;
+  const record = require('../conversation/runtime-segments').read(app, row.id, true);
+  const segments = [record?.active, ...(record?.segments || [])].filter(Boolean);
+  if (segments.some(part => part.ref === ref)) return true;
+  // Runner's first dispatch allocated a stable UUID even before refs were indexed.
+  return [row, ...segments].some(part => part.adapterId && part.adapterId !== 'pi' &&
+    (part.sessionId || part.id) === require('../agent-runtime/runner-adapter').runnerRefForDispatch('chat:' + ref + ':' + part.adapterId));
+}
 async function read({ app, row, session, workRoot, file, offset, version }) {
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > file.size ||
       file.size > 256 * 1024 * 1024 || (offset > 0 && !/^[a-f0-9]{64}$/.test(version)))
@@ -71,4 +81,4 @@ async function read({ app, row, session, workRoot, file, offset, version }) {
     } finally { await handle.close(); }
   } catch { throw unavailable(); }
 }
-module.exports = { hasSource, key, read, remember };
+module.exports = { hasSource, key, read, remember, ownsStagingRef };

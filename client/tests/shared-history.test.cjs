@@ -33,6 +33,59 @@ function setup(t) {
     set identity(value) { current = value; }, set live(value) { live = value; },
     switch(value) { current = value; } };
 }
+
+test('reopened Pi inputs use the indexed original ref without a provenance receipt', async t => {
+  const f = setup(t), work = path.join(f.root, 'work');
+  const original = 'chat-old-ref', other = 'chat-sibling';
+  f.row.ref = original;
+  f.row.cwd = path.join(work, 'temp', original);
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6ZioAAAAASUVORK5CYII=', 'base64');
+  const stage = ref => {
+    const dir = path.join(work, 'temp', ref, '.soduwork-inputs');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'same-name.png');
+    fs.writeFileSync(file, bytes);
+    return file;
+  };
+  const first = stage(original), foreign = stage(other);
+  const duplicate = path.join(path.dirname(first), 'same-name-2.png');
+  fs.writeFileSync(duplicate, bytes);
+  fs.writeFileSync(first, Buffer.alloc(bytes.length, 1));
+  const relative = '.soduwork-inputs/same-name-2.png';
+  const workspaces = require('../main/conversation/workspace-binding.cjs');
+  workspaces.write(f.app, f.row.id, workspaces.capture(f.row.cwd), null);
+  const contract = require('../main/pi-session/attachment-contract');
+  const inputs = [relative, foreign].map(file => ({ name: 'same-name.png', path: file, size: bytes.length }));
+  fs.appendFileSync(f.file, '\n' + JSON.stringify({ type: 'message', id: 'attachment',
+    message: { role: 'user', content: contract.augment('Review this image.', inputs) } }));
+  await f.history.projectRows([f.row]);
+  const view = await f.history.open(f.row.id, { historyPreview: true });
+  const sender = { mainFrame: {} }, event = { sender, senderFrame: sender.mainFrame }, ipc = new Map();
+  view.attachedWindow = { webContents: sender };
+  require('../main/pi-session/artifact-ipc').install({ app: f.app, BrowserWindow: {},
+    session: { get: ref => ref === view.ref ? view : null }, workDir: () => work,
+    ipcMain: { handle: (name, fn) => ipc.set(name, fn) } });
+  const read = file => ipc.get('pi-session-attachment-image')(event, view.ref, contract.previewRef(file), 'full');
+  const result = await read(relative);
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(Buffer.from(result.data, 'base64'), bytes);
+  assert.equal((await read(foreign)).ok, false, 'A recorded path cannot grant a sibling staging ref');
+  assert.equal((await read(first)).ok, false, 'The display name is not an alternative to the exact reference');
+  fs.appendFileSync(duplicate, 'changed');
+  assert.equal((await read(relative)).ok, false, 'A modified input with a different length cannot replace the sent attachment');
+  fs.writeFileSync(duplicate, bytes);
+  const attachments = require('../main/pi-session/attachments'), readImage = attachments.readImage;
+  t.mock.method(attachments, 'readImage', async (...args) => {
+    const result = await readImage(...args);
+    f.switch(identity('two'));
+    return result;
+  });
+  const late = await read(relative);
+  assert.equal(late.ok, false, 'An account switch while reading must discard the loaded bytes');
+  assert.equal(late.data, undefined);
+  assert.equal((await read(relative)).ok, false);
+  await view.close();
+});
 test('shared local reader opens native text without starting any account runtime', async t => {
   const f = setup(t);
   const rows = await f.history.projectRows([f.row]);

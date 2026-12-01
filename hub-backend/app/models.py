@@ -697,6 +697,9 @@ class AiSchedule(Base):
     owner_client_id: Mapped[str] = mapped_column(String(36), default="")  # Client that owns the task.
     owner_user_id: Mapped[str | None] = mapped_column(String(36), default=None, index=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Server time of the latest authorization to run; legacy rows use created_at.
+    activation_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     last_task_id: Mapped[str] = mapped_column(String(36), default="")
     last_error: Mapped[str] = mapped_column(String(400), default="")
@@ -715,8 +718,21 @@ def _freeze_schedule_owner_on_insert(mapper, connection, schedule):
 
 @event.listens_for(AiSchedule, "before_update")
 def _freeze_schedule_owner_on_transfer(mapper, connection, schedule):
+    if schedule.enabled and inspect(schedule).attrs.enabled.history.has_changes():
+        schedule.activation_at = datetime.now(timezone.utc)
     if inspect(schedule).attrs.owner_client_id.history.has_changes():
         _freeze_schedule_owner_on_insert(mapper, connection, schedule)
+
+
+class ScheduleInstallationReset(Base):
+    """One acknowledged local installation change per authenticated account and desktop."""
+    __tablename__ = "schedule_installation_reset"
+
+    client_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    installation_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    reconciled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class AiSchedulePlanVersion(Base):
@@ -757,6 +773,8 @@ class AiScheduleRun(Base):
     attempt: Mapped[int] = mapped_column(Integer, default=1)
     error: Mapped[str] = mapped_column(String(1200), default="")
     receipt: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Freeze the authorizing generation even if the plan is later enabled again or deleted.
+    plan_activation_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc),
         server_default=func.now())
