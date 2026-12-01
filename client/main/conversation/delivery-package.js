@@ -93,16 +93,19 @@ function references(text, extension, includeExternal = false) {
   if (/^\.(?:html?|svg)$/.test(extension)) {
     // A video can need both src and poster. Consume complete attribute values
     // so data-src and examples inside a title cannot become dependencies.
-    const tags = /<(?:script|link|img|source|video|audio|iframe|image|use)(?=[\s/>])((?:"[^"]*"|'[^']*'|[^"'<>])*)>/gi;
+    const tags = /<(script|link|img|source|video|audio|iframe|image|use)(?=[\s/>])((?:"[^"]*"|'[^']*'|[^"'<>])*)>/gi;
     for (const tag of text.matchAll(tags)) {
-      const seen = new Set();
-      const attributes = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|[^\s"'=<>`]+))?/g;
-      for (const attribute of tag[1].matchAll(attributes)) {
+      const urls = new Map();
+      const inlineSvg = extension !== '.svg' && /^(?:image|use)$/i.test(tag[1]);
+      const attributes = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+      for (const attribute of tag[2].matchAll(attributes)) {
         const name = attribute[1].toLowerCase();
-        if (!seen.has(name) && /^(?:src|href|poster|xlink:href)$/.test(name))
-          result.push(attribute[2] ?? attribute[3] ?? '');
-        seen.add(name);
+        if (urls.has(name) || !/^(?:src|href|poster|xlink:href)$/.test(name)) continue;
+        urls.set(name, attribute[2] ?? attribute[3] ?? (inlineSvg ? attribute[4] : ''));
       }
+      // SVG uses xlink:href only when href is absent, even if href is empty.
+      if (urls.has('href')) urls.delete('xlink:href');
+      result.push(...urls.values());
     }
     collect(/<a\b[^>]*?\bhref\s*=\s*["']([^"']+\.(?:html?|pdf|md|markdown)(?:[?#][^"']*)?)["']/gi);
     for (const m of text.matchAll(/\bsrcset\s*=\s*["']([^"']+)["']/gi)) {
@@ -139,9 +142,14 @@ async function prepare(session, ids, options = {}) {
   const manifestPath = path.join(root, '.soduwork/delivery.json');
   const statManifest = () => fs.stat(manifestPath).catch(error => { if (error.code !== 'ENOENT') throw error; return null; });
   const manifestBefore = await statManifest();
-  const declared = contract.readManifest(root);
-  if (declared?.invalid) throw Error(declared.reason);
   const indexed = options.snapshot || runtime.snapshot(session);
+  const manifestRevision = indexed?.got?.verifiedManifestRevision;
+  const verifiedFiles = new Set(indexed?.got?.verifiedManifestFiles || []);
+  const turnManifest = () => contract.readTurnManifest(root, indexed.got.turnSince, indexed.got.fileChanges);
+  const verified = manifestRevision ? turnManifest() : null;
+  if (manifestRevision && verified?.revision !== manifestRevision) throw Error('本轮交付清单已经变化，请刷新后重新交付');
+  const declared = verified?.manifest || contract.readManifest(root);
+  if (declared?.invalid) throw Error(declared.reason);
   // Evidence can live in a reserved directory. Index its identity without
   // applying the stricter export-path policy to files that will not be exported.
   const evidencePath = value => String(value || '').replace(/\\/g, '/').normalize('NFC');
@@ -184,9 +192,10 @@ async function prepare(session, ids, options = {}) {
     if (before.mtimeMs !== after.mtimeMs || before.size !== bytes.length || after.size !== bytes.length) throw Error('成果正在更新，请稍后重试');
     const digest = hash(bytes);
     const sourcePath = path.relative(root, real).split(path.sep).join('/');
-    const change = options.snapshot?.got?.fileChanges?.files?.find(row => row.path === sourcePath &&
+    const change = indexed?.got?.fileChanges?.files?.find(row => row.path === sourcePath &&
       ['created', 'modified', 'renamed'].includes(row.action) && row.after?.exists);
-    if (options.completedTurn && /^[a-f0-9]{64}$/.test(change?.after?.hash || '') && change.after.hash !== digest)
+    const expected = change?.after?.hash;
+    if ((verifiedFiles.has(sourcePath) || options.completedTurn && /^[a-f0-9]{64}$/.test(expected || '')) && expected !== digest)
       throw Error('本轮成果内容已经变化，请刷新后重新交付：' + name);
     total += bytes.length; if (total > MAX_BYTES) throw Error('交付内容超过 64 MB');
     const ext = path.extname(name).toLowerCase();
@@ -234,6 +243,7 @@ async function prepare(session, ids, options = {}) {
   const manifestStat = await statManifest();
   if (Boolean(manifestBefore) !== Boolean(manifestStat) || manifestBefore &&
       ['mtimeMs', 'ctimeMs', 'size', 'ino'].some(key => manifestBefore[key] !== manifestStat[key])) throw Error('成果清单正在更新，请稍后重试');
+  if (manifestRevision && turnManifest()?.revision !== manifestRevision) throw Error('本轮交付清单已经变化，请刷新后重新交付');
   const files = rows.map(r => ({ path: r.name, size: r.bytes.length, sha256: r.sha256, contentType: r.contentType, role: r.role }));
   const entryPath = path.relative(root, selected[0].path).split(path.sep).join('/');
   const externalDependencies = [...dependencies].sort();

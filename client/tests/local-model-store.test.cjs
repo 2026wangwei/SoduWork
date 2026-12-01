@@ -59,6 +59,35 @@ test('local model configuration is encrypted and resolves without a Hub identity
   assert.equal(result.model.baseUrl, resolved.baseUrl);
 });
 
+test('local discovery refreshes only the exact provider window and preserves historical overrides', async t => {
+  const f = fixture();
+  t.after(() => { store.configure(null); fs.rmSync(f.root, { recursive: true, force: true }); });
+  const providers = ['one', 'two'].map(id => ({ id, baseUrl: 'https://' + id + '.example/v1', authMode: 'none' }));
+  store.save({ providers, models: [{ providerId: 'two', name: 'alias', ctxWindow: 64000 }] });
+  const discover = (id, sizes) => store.test(id, '', async () => ({ ok: true, json: async () => ({
+    data: sizes.map(context_length => ({ id: 'alias', context_length })),
+  }) }));
+  await discover('one', ['1048576', 1048576]);
+  await discover('two', [262144]);
+  const first = store.get().myModels.find(row => row.providerId === 'one');
+  const second = store.get().myModels.find(row => row.providerId === 'two');
+  const runtime = await modelConfig.fetchModel(null, first.id, undefined, undefined, false, 'pi', { allowLocal: true });
+  assert.equal(runtime.model.contextWindow, 1048576);
+  assert.equal(runtime.model.contextWindowSource, 'upstream');
+  assert.equal(second.ctxWindow, 64000);
+  assert.equal(second.advertisedContextWindow, 262144);
+  const rev = store.get().revision;
+  await discover('one', [1048576]);
+  assert.equal(store.get().revision, rev);
+  store.save({ models: [{ ...first, label: 'new label', advertisedContextWindow: 7777 }, second] });
+  assert.equal(store.resolve(first.id).advertisedContextWindow, 1048576);
+  await discover('one', [1048576, 262144]);
+  assert.equal(store.resolve(first.id).advertisedContextWindow, undefined);
+  store.save({ providers: [providers[0], { ...providers[1], baseUrl: 'https://new.example/v1' }] });
+  assert.equal(store.resolve(second.id).ctxWindow, 64000);
+  assert.equal(store.resolve(second.id).advertisedContextWindow, undefined);
+});
+
 test('local provider URLs cannot embed credentials', async t => {
   const f = fixture();
   t.after(() => { store.configure(null); fs.rmSync(f.root, { recursive: true, force: true }); });
@@ -66,6 +95,33 @@ test('local provider URLs cannot embed credentials', async t => {
     id: 'local', name: 'Local', baseUrl: 'http://user:secret@127.0.0.1:8686/v1', authMode: 'none',
   }], models: [], keys: {} }), /API 地址/);
   assert.equal(fs.existsSync(path.join(f.root, 'local-models.secure.json')), false);
+});
+
+test('saved local provider IDs retain alias context estimates through IPC', async t => {
+  const f = fixture(), handlers = new Map();
+  t.after(() => { store.configure(null); fs.rmSync(f.root, { recursive: true, force: true }); });
+  require('../main/local-model-ipc.cjs').install({ app: { getPath: () => f.root }, safeStorage: f.safeStorage,
+    ipcMain: { handle: (name, fn) => handlers.set(name, fn) } });
+  const frame = { url: require('node:url').pathToFileURL(path.resolve(__dirname, '../desk.html')).href };
+  const event = { senderFrame: frame, sender: { mainFrame: frame } };
+  for (const [id, ctxWindow, expected, source] of [
+    ['deepseek', 0, 64000, 'catalog'],
+    ['custom-fixture', 0, 128000, 'safe-default'],
+    ['deepseek', 32000, 32000, 'configured'],
+  ]) {
+    const saved = handlers.get('local-models-save')(event, {
+      providers: [{ id, name: 'DeepSeek', baseUrl: 'http://127.0.0.1:8686/v1', authMode: 'none' }],
+      models: [{ providerId: id, name: 'internal-deployment', ctxWindow }],
+    });
+    const resolved = await modelConfig.fetchModel(null, saved.usable[0].id, undefined,
+      () => { throw new Error('Local configuration must not fetch Hub or model service'); },
+      false, 'pi', { allowLocal: true });
+    assert.equal(resolved.ok, true);
+    assert.equal(resolved.model.provider, id);
+    assert.equal(resolved.model.wireModelId, 'internal-deployment');
+    assert.equal(resolved.model.contextWindow, expected, id);
+    assert.equal(resolved.model.contextWindowSource, source, id);
+  }
 });
 
 test('long Unicode local model references survive creation, selection and saved preferences', async t => {

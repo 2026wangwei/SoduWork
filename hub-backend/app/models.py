@@ -129,6 +129,7 @@ class ModelDef(Base):
     builtin: Mapped[bool] = mapped_column(Boolean, default=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)       # Available for user selection.
     ctx_window: Mapped[int] = mapped_column(Integer, default=0)        # Zero means unknown.
+    advertised_ctx_window: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Output type determines chat, image, or video selection; media models must not appear as ordinary chat models.
     modality: Mapped[str] = mapped_column(String(16), default="chat", server_default="chat")
     # Media invocation path and defaults; credentials remain on the provider.
@@ -714,7 +715,8 @@ class AiScheduleRun(Base):
         Index("uq_ai_schedule_run_idempotency_key", "idempotency_key", unique=True),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    # One stable identity per timer/retry occurrence. Manual clicks get a fresh identity.
+    # Timer/retry occurrences and identified manual submissions have stable keys.
+    # Legacy manual callers without a submission identity get an independent key.
     # The unique index is the final cross-process guard after a lease expires or a Hub crashes.
     idempotency_key: Mapped[str] = mapped_column(
         String(180), default=lambda: "manual:" + _uuid())
