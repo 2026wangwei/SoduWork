@@ -1036,6 +1036,7 @@
     return true;
   }
   function closeComposePanel() {
+    global.ConversationAttachments?.closeMessagePreview?.();
     _closeRequirementPicker();
     if (_accessConsent?.busy()) { _accessConsent.reset(); _paintSetup(); }
     _rememberComposeDraft();

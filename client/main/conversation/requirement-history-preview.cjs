@@ -252,6 +252,8 @@ async function create({ app, row, captured, currentActor, store, cache, workRoot
     acceptanceSession: await require('./acceptance-session').attach(app, { sessionId: row.id, taskIds: ids },
       { resumed: true }, captured.identity) };
   currentActor(captured);
+  const hasPresentedInputAttachment = view.hasPresentedInputAttachment;
+  view.hasPresentedInputAttachment = (...args) => { authorize(); return hasPresentedInputAttachment(...args); };
   for (const key of ['uiSnapshot', 'historyRow', 'snapshot']) {
     const read = view[key];
     view[key] = (...args) => {

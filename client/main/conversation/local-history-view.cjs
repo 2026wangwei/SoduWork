@@ -2,14 +2,16 @@
 
 const { project } = require('./history-message.cjs');
 const { epoch } = require('./message-time');
+const { previewRef } = require('../pi-session/attachment-contract');
+const inputAttachments = require('./presented-input-attachments.cjs');
 
 // Passive history never constructs a runtime or imports source credentials.
-// Retain only message indexes and page cursors between bounded window reads.
-async function create({ row, read, readWindow, historyPreview = false, allowContinuation = false, requirementPreview = false, previewReason = '', choice,
+// Retain only indexes, cursors and fixed-size attachment reference digests between window reads.
+async function create({ row, read, readWindow, historyPreview = false, deriveInputRefs = false, allowContinuation = false, requirementPreview = false, previewReason = '', choice,
   pendingUserTail, unconfirmedUserTail = false, retiredTools = false, historyOutputTaskIds = [] }) {
   const MAX_BYTES = 8 * 1024 * 1024, MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
   let closed = false, pending, indexed = false;
-  const entries = [], streams = new Map();
+  const entries = [], streams = new Map(), presentedInputs = inputAttachments.create();
   const adapterId = choice?.adapterId || row.adapterId || 'pi';
   let value = { messages: [], tools: [], status: 'idle', adapterId,
     ...(historyOutputTaskIds.length ? { historyOutputTaskIds } : {}),
@@ -48,6 +50,10 @@ async function create({ row, read, readWindow, historyPreview = false, allowCont
       const old = messages.get(entry.index);
       const message = project({ ...item, id: entry.id, done: true,
         text: item.delta === true ? (old?.text || '') + (item.text || '') : item.text || '' });
+      if (deriveInputRefs && message.role === 'user' && Array.isArray(message.attachments)) {
+        message.attachments = message.attachments.map(file => !file?.previewRef && typeof file?.path === 'string' && inputAttachments.openable(file)
+          ? { ...file, previewRef: previewRef(file.path) } : file);
+      }
       const size = Buffer.byteLength(JSON.stringify(message));
       if (size > MAX_MESSAGE_BYTES * (requirementPreview ? 2 : 1)) throw Error('单条历史消息过大，请在原执行底座查看完整内容');
       // Account for the JSON array brackets and separators sent over IPC.
@@ -60,7 +66,7 @@ async function create({ row, read, readWindow, historyPreview = false, allowCont
       }
       return evicted;
     }
-    return { apply, has: index => messages.has(index), snapshot(end = total()) {
+    return { apply, has: index => messages.has(index), snapshot(end = total(), pageRevision) {
       const indices = [...messages.keys()].sort((a, b) => a - b);
       const visible = indices.map(index => messages.get(index));
       const tools = row.importedHistory || row.deviceHistory ? visible.flatMap((message, after) =>
@@ -73,9 +79,12 @@ async function create({ row, read, readWindow, historyPreview = false, allowCont
         const { historyTools, ...publicMessage } = message;
         return publicMessage;
       });
+      const hasInputs = presentedInputs.remember(publicMessages);
       return { ...value, messages: publicMessages, tools, history: {
         totalMessages: total(), messageLimit: limit, pageBytes: bytes, messageIndices: indices,
         messageStart: indices[0] ?? end, messageEnd: end, truncated: indices.length < total(),
+        // A different handle must issue its own read before opening attachments from this page.
+        ...(pageRevision && !hasInputs ? { pageRevision } : {}),
         ...(!first?.isUser && Number.isSafeInteger(first?.userIndex) ? { leadingUserMessageIndex: first.userIndex } : {}),
         ...(leadingUserSentAt ? { leadingUserSentAt } : {}),
         ...(leadingSubmission ? { leadingUserSubmissionId: leadingSubmission } : {}),
@@ -138,8 +147,7 @@ async function create({ row, read, readWindow, historyPreview = false, allowCont
       positions.set(index, entry); output.apply(entry, item);
     }
     positions.set(page.end, { isUser: page.nextIsUser });
-    const result = output.snapshot(page.end);
-    if (page.pageRevision) result.history.pageRevision = page.pageRevision;
+    const result = output.snapshot(page.end, page.pageRevision);
     if (page.toolPageBefore) result.history.toolPageBefore = page.toolPageBefore;
     if (page.turnMetrics) result.turnMetrics = page.turnMetrics;
     return result;
@@ -176,7 +184,9 @@ async function create({ row, read, readWindow, historyPreview = false, allowCont
   return { ref, sessionId: row.id, adapterId: value.adapterId, historyPreview,
     localReplica: true, readOnly: true, ui: { mode: 'readonly', title: row.title || '', capabilities: [] },
     snapshot: () => value, uiSnapshot: () => value, historyRow: () => row, loadHistory,
-    status: () => 'idle', on: () => () => {}, inFlight: () => false, close: async () => { closed = true; streams.clear(); entries.length = 0; return true; },
+    hasPresentedInputAttachment: (token, size) => !closed && presentedInputs.has(token, size),
+    status: () => 'idle', on: () => () => {}, inFlight: () => false,
+    close: async () => { closed = true; streams.clear(); presentedInputs.clear(); entries.length = 0; return true; },
     send: async () => ({ ok: false, accepted: false, reason: '本地历史为只读，请使用当前账号新建会话继续' }),
     stop: async () => ({ ok: false, reason: '本地历史没有正在执行的任务' }) };
 }

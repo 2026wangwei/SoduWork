@@ -187,7 +187,8 @@ function _bindUsage(handle, identity, adapterId, automationContext) {
   if (automationContext) handle.usageSourceType = 'automation';
 }
 
-function _unwatchOwner(handle) {
+function _unwatchOwner(handle, nextWindow) {
+  if (handle?.attachedWindow && handle.attachedWindow !== nextWindow) require('../attachment-files').closeLocalPreview(handle);
   if (handle && handle.attachedWindow && handle.ownerClosed) {
     try { handle.attachedWindow.removeListener('closed', handle.ownerClosed); } catch (e) { /* The destination is already closed. */ }
   }
@@ -207,7 +208,7 @@ function _detach(handle) {
 function _attach(handle, win) {
   if (!handle) return;
   _publicationQueue.flush(handle.ref);
-  _unwatchOwner(handle);
+  _unwatchOwner(handle, win);
   if (handle.detached || handle.attachedWindow !== win) _uiWindow.reset(handle);
   handle.detached = false;
   handle.attachedWindow = win || null;

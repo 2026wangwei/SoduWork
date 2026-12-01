@@ -153,6 +153,105 @@ test('sent image attachments render as clickable previews even when clipboard MI
   assert.match(html, /2\.0 KB/);
 });
 
+test('sent files expose the action for their type and send only the active handle and recorded reference', async () => {
+  const context = { window: {} };
+  for (const source of ['core/input-attachment-types.js', 'components/panels/conversation-attachments.js']) {
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', source), 'utf8'), context);
+  }
+  const attachments = context.window.ConversationAttachments;
+  const file = { name: 'annual report.PDF', previewRef: 'att1.fixture' };
+  for (const name of ['Memo.docx', 'old.doc', 'My File.xlsx', 'slides.ppt', 'input.txt', file.name]) {
+    const html = attachments.messageHtml([{ ...file, name }]);
+    assert.match(html, /<button[^>]+data-catt-message-file='att1\.fixture'/);
+    assert.match(html, /title='打开附件'/);
+  }
+  for (const name of ['archive.zip', 'script.exe', 'disguised.PDF.cmd', 'active.html', 'macro.docm', 'README']) {
+    const html = attachments.messageHtml([{ ...file, name }]);
+    assert.match(html, /<button[^>]+data-catt-message-file='att1\.fixture'/);
+    assert.match(html, /title='打开文件位置'/);
+  }
+  assert.doesNotMatch(attachments.messageHtml([{ name: file.name }]), /<button/);
+  assert.doesNotMatch(attachments.messageHtml([{ ...file, kind: 'dir' }]), /<button/);
+  assert.doesNotMatch(attachments.messageHtml([{ name: 'secret.pdf', path: '/private/input.pdf' }]), /<button|\/private/);
+  const calls = [], notices = [];
+  const node = { getAttribute: key => key === 'data-catt-message-file' ? file.previewRef : '' };
+  let active = true, gate;
+  const options = { ref: 'history-handle', say: text => notices.push(text), isCurrent: () => active,
+    api: { openInputAttachment(ref, token) { calls.push([ref, token]); return gate || { ok: false, reason: 'Moved' }; } } };
+  await attachments.openMessageFile(node, options);
+  assert.deepEqual(calls, [['history-handle', file.previewRef]]);
+  assert.deepEqual(notices, ['Moved']);
+  const delayed = Promise.withResolvers();
+  gate = delayed.promise;
+  const pending = attachments.openMessageFile(node, options);
+  active = false;
+  delayed.resolve({ ok: false, reason: 'Late' });
+  await pending;
+  await attachments.openMessageFile(node, options);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(notices, ['Moved']);
+});
+
+test('sent image reads and clipboard actions stay on the originating chat during a delayed view change', async () => {
+  const overlays = [], windowEvents = new Map();
+  const document = {
+    createElement() {
+      return { body: { innerHTML: '' }, isConnected: false,
+        addEventListener(name, callback) { this[name] = callback; },
+        querySelector(selector) { return selector === '.catt-preview-body' ? this.body : { focus() {} }; },
+        remove() { this.isConnected = false; },
+      };
+    },
+    addEventListener() {}, removeEventListener() {},
+    body: { appendChild(node) { node.isConnected = true; overlays.push(node); } },
+  };
+  const context = { window: { addEventListener: (name, callback) => windowEvents.set(name, callback) }, document, setTimeout() {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/conversation-attachments.js'), 'utf8'), context);
+  const token = 'att1.image';
+  const image = { getAttribute: key => key === 'data-catt-message-image' ? token : '' };
+  const calls = [], reply = { ok: true, data: 'aW1hZ2U=', mimeType: 'image/png' };
+  let gate, current = true;
+  const api = {
+    attachmentImage(...args) { calls.push(args); return gate || reply; },
+    copyAttachmentImage(...args) { calls.push(args); return { ok: true }; },
+  };
+  const attachments = context.window.ConversationAttachments;
+  const open = (ref = 'reopened') => attachments.openMessageImage(image, {
+    ref, api, isCurrent: () => current,
+  });
+  await open();
+  const [overlay] = overlays;
+  assert.match(overlay.body.innerHTML, /data:image\/png;base64,aW1hZ2U=/);
+  const copy = { classList: { add() {} }, querySelector() { return {}; } };
+  const click = () => overlay.click({ target: { closest: selector => selector === '[data-catt-preview-copy]' ? copy : null } });
+  await click();
+  assert.deepEqual(calls, [['reopened', token, 'full'], ['reopened', token]]);
+  current = false;
+  copy.disabled = false;
+  await click();
+  assert.equal(overlay.isConnected, false);
+  assert.equal(calls.length, 2);
+
+  const delayed = Promise.withResolvers();
+  gate = delayed.promise;
+  current = true;
+  const pending = open();
+  const fromA = overlays.at(-1);
+  attachments.closeMessagePreview();
+  assert.equal(fromA.isConnected, false);
+  gate = null;
+  await open('new-chat');
+  const fromB = overlays.at(-1);
+  current = false;
+  delayed.resolve(reply);
+  assert.equal(await pending, false);
+  assert.equal(fromA.body.innerHTML, '');
+  assert.equal(fromB.isConnected, true);
+  assert.match(fromB.body.innerHTML, /data:image\/png;base64,aW1hZ2U=/);
+  windowEvents.get('soduwork-data-scope-changed')();
+  assert.equal(fromB.isConnected, false);
+});
+
 test('attachment tray does not add instructional copy below the file chips', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'components', 'panels',
     'conversation-attachments.js'), 'utf8');

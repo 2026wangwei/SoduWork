@@ -5,6 +5,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 const script = fs.readFileSync(path.join(__dirname, '../core/i18n.js'), 'utf8');
 
+test('sent attachment actions and recovery messages follow the selected locale', () => {
+  const c = client();
+  for (const message of ['打开附件', '打开文件位置', '附件文件已变化，请重新添加原文件', '无法确认这条会话在本机的工作目录', '本机附件文件已不存在，请重新添加原文件',
+    '这张图片不属于当前会话', '这份附件不属于当前会话或已无法核验', '系统无法打开这份附件：OS error']) {
+    const variants = ['zh-CN', 'en-US', 'ja-JP', 'ko-KR'].map(locale => c.api.translateText(message, locale));
+    assert.equal(new Set(variants).size, 4, message);
+    if (message.includes('OS error')) assert.ok(variants.every(value => value.includes('OS error')));
+  }
+});
+
 test('delivery recovery guidance is translated in every supported locale', () => {
   const c = client(), R = require('../core/requirements.js');
   for (const code of ['capture_pending','capture_failed','sync_pending','review_unassigned']) {

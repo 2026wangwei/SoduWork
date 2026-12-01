@@ -537,10 +537,59 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     }
     return body;
   }
+  function bindInputDirectory(view, row, captured) {
+    if (!view) return view;
+    const workspaces = require('./workspace-binding.cjs');
+    const { localRow } = require('./requirement-history-preview.cjs');
+    const unavailable = () => Error('无法确认这条会话在本机的工作目录');
+    let disposed = false;
+    function authorize(candidate) {
+      const actor = currentActor(captured);
+      if (closed || disposed || !localRow(candidate) || candidate.id !== row.id) throw unavailable();
+      // Device-wide transcript visibility does not grant access to the original owner's workspace.
+      access.assertReadable(app, row.id, actor, candidate);
+    }
+    const close = view.close;
+    view.close = async () => { disposed = true; return close(); };
+    view.resolveInputDirectory = async stagingRef => {
+      authorize(row);
+      const latest = await store.get(row.id);
+      authorize(latest);
+      if (stagingRef) {
+        const owners = require('../pi-session/paired-history-inputs.cjs');
+        if (!owners.ownsStagingRef({ app, row: latest, ref: stagingRef }))
+          throw Error('无法确认此附件目录属于这条会话');
+        return '';
+      }
+      const binding = workspaces.read(app, row.id);
+      if (binding) {
+        workspaces.check(binding);
+        return binding.cwd;
+      }
+      // Legacy sessions have no identity binding. Require the local native archive
+      // to independently corroborate the path before revealing an existing directory.
+      const native = await session.archivedConversation(app, row.id, { nativeOnly: true, strict: true, metadataOnly: true });
+      const current = await store.get(row.id);
+      authorize(current);
+      if (!localRow(native) || native.id !== row.id || latest.cwd !== current.cwd) throw unavailable();
+      const evidence = mergeNativeEvidence(current, native);
+      authorize(native.creator ? { ...evidence, creator: native.creator } : evidence);
+      if (workspaces.read(app, row.id)) throw Error('工作目录已变化，请重新打开会话');
+      if (native.cwd && (!path.isAbsolute(native.cwd) || current.cwd && !workspaces.samePath(current.cwd, native.cwd)))
+        throw unavailable();
+      const actual = workspaces.capture(native.cwd);
+      if (workspaces.samePath(actual.cwd, native.cwd)) return actual.cwd;
+      throw unavailable();
+    };
+    return view;
+  }
   async function openRequirementPreview(row) {
     const captured = scoped.actor();
-    const open = row => require('./requirement-history-preview.cjs').create({ app, row, captured,
-      currentActor, store, workRoot, cache: previewCache, attachments: deviceHistory.attachments, materialize: deviceHistory.refresh });
+    const open = async row => {
+      const view = await require('./requirement-history-preview.cjs').create({ app, row, captured,
+        currentActor, store, workRoot, cache: previewCache, attachments: deviceHistory.attachments, materialize: deviceHistory.refresh });
+      return bindInputDirectory(view, row, captured);
+    };
     try { return await open(row); }
     catch (error) {
       if (error.code !== 'REQUIREMENT_PREVIEW_CHANGED') throw error;
@@ -671,6 +720,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
         row.taskId, row.activeTaskId, ...(row.taskIds || []), ...(row.taskBindings || []).map(binding => binding?.taskId),
       ].filter(id => typeof id === 'string' && id))] : [];
     const view = await require('./local-history-view.cjs').create({ historyPreview, allowContinuation: canContinue, choice,
+      deriveInputRefs: historyPreview && !shared && !content?.historyProtection && require('./requirement-history-preview.cjs').localRow(row),
       historyOutputTaskIds,
       pendingUserTail: canContinue && !shared ? content?.pendingUserTail : null, retiredTools: Boolean(retired),
       unconfirmedUserTail: content?.unconfirmedUserTail === true,
@@ -680,7 +730,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       read: bodyMissing ? async () => ({ items: [], nextCursor: null }) : (id, options) => read(id, options, captured, openingBody) });
     openingBody = null;
     scoped.guard(captured);
-    for (const name of ['snapshot', 'uiSnapshot', 'historyRow']) {
+    for (const name of ['snapshot', 'uiSnapshot', 'historyRow', 'hasPresentedInputAttachment']) {
       const original = view[name];
       view[name] = (...args) => { access.assertDeviceReadable(app, row.id, currentActor(captured), row); return original(...args); };
     }
@@ -748,7 +798,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
             if (disposed || !fresh.snapshot().execution.canContinueOnDevice) { await fresh.close(); continue; }
             scoped.guard(captured);
             replacement = fresh;
-            for (const name of ['snapshot', 'uiSnapshot', 'historyRow', 'loadHistory']) view[name] = fresh[name];
+            for (const name of ['snapshot', 'uiSnapshot', 'historyRow', 'loadHistory', 'hasPresentedInputAttachment']) view[name] = fresh[name];
             view.historyArtifacts = fresh.historyArtifacts;
             stop();
             for (const notify of listeners) notify({ kind: 'history' }, fresh.snapshot());
@@ -777,7 +827,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       // after subscribing so an already-written terminal receipt is visible.
       changed();
     }
-    return view;
+    return bindInputDirectory(view, row, captured);
   }
   async function preserveLegacyOutbox(job, identity) {
     const id = 'recovered-' + require('node:crypto').createHash('sha256').update(

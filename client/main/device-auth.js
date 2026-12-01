@@ -16,6 +16,12 @@ const _logouts = new Set();
 const _anonymous = new Map();
 const _requestLifetimes = new Map();
 let _onAuthUnavailable = () => {};
+function lifetimeSignal(id) {
+  if (!id?.hub || !id.clientId) return null;
+  const slot = _sessionSlot(id.hub, id.clientId);
+  if (!_requestLifetimes.has(slot)) _requestLifetimes.set(slot, new AbortController());
+  return _requestLifetimes.get(slot).signal;
+}
 function _cancelRequests(slot) {
   _requestLifetimes.get(slot)?.abort(new Error(TEXT.changed));
   _requestLifetimes.delete(slot);
@@ -833,8 +839,7 @@ function requestAdmission(app, previous) {
   const accountId = require('./device-auth-request').accountId;
   if (previous.session && previous.session !== row.token &&
       (!accountId(previous) || accountId(previous) !== accountId({ ...id, session: row.token }))) throw new Error(TEXT.changed);
-  if (!_requestLifetimes.has(slot)) _requestLifetimes.set(slot, new AbortController());
-  return { identity: { ...id, session: row.token }, signal: _requestLifetimes.get(slot).signal };
+  return { identity: { ...id, session: row.token }, signal: lifetimeSignal(id) };
 }
 
 function install({ app, ipcMain, safeStorage, credentials, onAuthUnavailable }) {
@@ -866,7 +871,7 @@ function install({ app, ipcMain, safeStorage, credentials, onAuthUnavailable }) 
   });
 }
 
-module.exports = { install, identity, session, localOwner, libraryWorkRoot, profiles, enroll, login, logout, clearSession, canConnect, requestAdmission,
+module.exports = { install, identity, lifetimeSignal, session, localOwner, libraryWorkRoot, profiles, enroll, login, logout, clearSession, canConnect, requestAdmission,
   onSessionIssued(listener) { _sessionIssued.add(listener); return () => _sessionIssued.delete(listener); },
   historyEpoch: id => JSON.stringify(id?.hub && id?.clientId ? _generation(id) : { selection: _selectionVersion }),
   ensureSession, authenticatedIdentity, selectHub, accountAction, refreshProfile };
