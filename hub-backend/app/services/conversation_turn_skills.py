@@ -48,21 +48,6 @@ async def validate(session, client, handoff, ref, names):
         raise HTTPException(403, str(exc)) from exc
 
 
-async def defaults(session, client, runner, repo_id=""):
-    """Resolve preferences on the Hub and move only authorized package bytes."""
-    from . import skills, runner_skills
-    import asyncio
-    rows = await skills.resolve(session, repo_id=repo_id, client=client)
-    inventory = set(runner.skills or [])
-    selected = [row for row in rows if not row.get("disableModelInvocation") and (
-        row.get("bundled") or (row["name"] in inventory and (
-            not row.get("runtimeRunnerId") or row["runtimeRunnerId"] == runner.id)))]
-    await session.commit()  # Release the policy transaction before cache probes or uploads.
-    installed = await asyncio.to_thread(runner_skills.ensure_remote, runner, selected, required_names=[])
-    return [{key: row[key] for key in ("name", "bundleChecksum", "packageChecksum") if key in row}
-            for row in installed]
-
-
 async def resolve_catalog(machine, message, cfg):
     from . import execution_capabilities, local_base, runner_local_rpc, skill_read_scope
     selected = []

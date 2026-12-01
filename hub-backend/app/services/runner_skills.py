@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import logging
 import json
 import os
 import re
@@ -230,61 +229,6 @@ def install(data: bytes, expected_sha256: str = "") -> list[dict]:
         })
     from .skill_read_scope import trusted
     return trusted(out)
-
-
-def ensure_remote(runner, rows, *, required_names=None):
-    """Install each authorized package at most once on this Runner, before admission."""
-    from . import ai_remote, runner_hub
-    native = [row for row in rows if not row.get("bundled")]
-    def skip(row, error):
-        if required_names is None or row["name"] in required_names:
-            raise ValueError(str(error)) from error
-        logging.getLogger(__name__).warning("Skipping unavailable optional skill %s: %s", row["name"], error)
-
-    packages = []
-    for row in rows:
-        if not row.get("bundled"):
-            continue
-        try:
-            archive = build([row])
-            if not archive:
-                raise ValueError("已选择的技能包不可读取：" + row["name"])
-        except (ValueError, OSError) as error:
-            skip(row, error)
-            continue
-        digest = hashlib.sha256(archive).hexdigest()
-        packages.append((row, {"name": row["name"], "bundleChecksum": digest, "bundled": True}))
-    if not packages:
-        return native
-    reply = runner_hub.call_sync(runner, "skill.cached", {"selection": [meta for _, meta in packages]})
-    if not reply.get("ok"):
-        raise OSError(reply.get("error") or "技能缓存暂时不可用")
-    cached = set(reply["data"]["digests"])
-    installed = list(native)
-    for row, meta in packages:
-        digest = meta["bundleChecksum"]
-        if digest not in cached:
-            try:
-                data = build([row])
-                if hashlib.sha256(data).hexdigest() != digest:
-                    raise ValueError("技能版本在传输前已变更：" + row["name"])
-            except (ValueError, OSError) as error:
-                skip(row, error)
-                continue
-            packet, error = ai_remote._upload_inputs(runner, [("skill.zip", data, "application/zip")])
-            if error:
-                raise OSError(error)
-            try:
-                receipt = runner_hub.call_sync(runner, "skill.install", {"packet": packet, "digest": digest}, timeout=60)
-                if not receipt.get("ok"):
-                    if receipt.get("code") == "INVALID_SKILL_BUNDLE":
-                        skip(row, ValueError(receipt.get("error") or "技能包无效"))
-                        continue
-                    raise OSError(receipt.get("error") or "技能包尚未安装")
-            finally:
-                ai_remote._drop_packet(runner, packet)
-        installed.append(meta)
-    return installed
 
 
 def cache_request(message, read_packet):

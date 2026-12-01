@@ -113,6 +113,20 @@ async def _accept(session, row, attempts, handoff, receipt):
     return changed
 
 
+async def _default_skills(session, client, runner, repo_id=""):
+    """Resolve preferences on the Hub and move only authorized package bytes."""
+    from . import skills
+    rows = await skills.resolve(session, repo_id=repo_id, client=client)
+    inventory = set(runner.skills or [])
+    selected = [row for row in rows if not row.get("disableModelInvocation") and (
+        row.get("bundled") or (row["name"] in inventory and (
+            not row.get("runtimeRunnerId") or row["runtimeRunnerId"] == runner.id)))]
+    await session.commit()  # Release the policy transaction before cache probes or uploads.
+    installed = await asyncio.to_thread(ai_remote.ensure_skill_packages, runner, selected, required_names=[])
+    return [{key: row[key] for key in ("name", "bundleChecksum", "packageChecksum") if key in row}
+            for row in installed]
+
+
 async def deliver(row_id):
     async with SessionLocal() as session:
         row = await session.get(Receipt, row_id)
@@ -192,9 +206,8 @@ async def deliver(row_id):
         if payload.get("plugins") and not payload.get("skills") and "turnSkillCatalog1" in runner.caps:
             cfg["skillSelection"] = []
         elif not payload.get("skills") and "turnSkillCatalog1" in runner.caps:
-            from . import conversation_turn_skills
             try:
-                cfg["skillSelection"] = await conversation_turn_skills.defaults(session, caller, runner, task.repo_id or "")
+                cfg["skillSelection"] = await _default_skills(session, caller, runner, task.repo_id or "")
                 cfg["automaticSkills"] = True
             except ValueError as error:
                 await _save(session, row, attempts, "rejected", {"error": str(error)})

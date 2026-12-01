@@ -114,13 +114,13 @@ class RunnerSkillCatalogTests(unittest.TestCase):
         with patch.object(runner_hub, "call_sync", side_effect=rpc), \
                 patch.object(ai_remote, "_upload_inputs", side_effect=upload) as sent, \
                 patch.object(ai_remote, "_drop_packet"):
-            selected = runner_skills.ensure_remote(None, rows)
-            self.assertEqual(selected, runner_skills.ensure_remote(None, rows))
+            selected = ai_remote.ensure_skill_packages(None, rows)
+            self.assertEqual(selected, ai_remote.ensure_skill_packages(None, rows))
             self.assertEqual(sent.call_count, 2)
             absent = {**rows[0], "name": "missing", "path": str(self.root / "absent")}
-            self.assertEqual(selected, runner_skills.ensure_remote(None, [*rows, absent], required_names=[]))
+            self.assertEqual(selected, ai_remote.ensure_skill_packages(None, [*rows, absent], required_names=[]))
             with self.assertRaises(ValueError):
-                runner_skills.ensure_remote(None, [*rows, absent], required_names=["missing"])
+                ai_remote.ensure_skill_packages(None, [*rows, absent], required_names=["missing"])
             localized = scope.localize(selected, [])
             self.assertEqual([row["name"] for row in localized], ["one", "two"])
             self.assertTrue(all(Path(row["path"], "asset150").is_file() for row in localized))
