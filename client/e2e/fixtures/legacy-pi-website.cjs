@@ -89,6 +89,7 @@ async function create(app, root, sessions) {
     deviceHistoryComplete: true, segments: [part(retired)], active: part(active), prefix, at: Date.now() });
   await saveLegacy({ ...active, id: logicalId, runtimeConversationId: logicalId });
   return { id: row.id, cwd: row.cwd, retiredId: logicalId, oldHeading, newHeading, continued,
+    indexedRow: id => history.indexedRow(id),
     preview: id => history.open(id, { historyPreview: true, allowContinuation: true }), close: () => history.close() };
 }
 module.exports = { create };

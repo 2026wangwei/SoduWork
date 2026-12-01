@@ -19,12 +19,15 @@ function fixture(t) {
   const localRequire = createRequire(file);
   const module = { exports: {} };
   const owner = {};
+  const sessions = new Map(), opened = [];
+  const sender = { mainFrame: {} };
+  const shell = { async openPath(dir) { opened.push(dir); return ''; } };
   const picker = { result: { canceled: true, filePaths: [] }, calls: [] };
   vm.runInNewContext(fs.readFileSync(file, 'utf8'), {
     module, exports: module.exports, console, Promise, setTimeout, clearTimeout,
     require(name) {
       if (name === 'electron') return {
-        shell: {}, BrowserWindow: { fromWebContents: () => owner },
+        shell, BrowserWindow: { fromWebContents: () => owner },
         dialog: { async showOpenDialog(parent, options) {
           picker.calls.push({ parent, options });
           return picker.result;
@@ -38,11 +41,12 @@ function fixture(t) {
   const handlers = new Map();
   function install(save = config._saveConf) {
     module.exports.install({ app, ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
-      session: {}, identityOf: async () => ({}), capabilityGrantsOf: () => [],
+      session: sessions, isRemote: handle => sessions.remote === handle.sessionId, identityOf: async () => ({}), capabilityGrantsOf: () => [],
       _skillDirs: () => [], ...config, _saveConf: save });
   }
   install();
-  return { temporary, app, picker, owner, config, install,
+  return { temporary, app, picker, owner, config, install, sessions, opened, sender, shell,
+    open: (ref, event = { sender, senderFrame: sender.mainFrame }) => handlers.get('pi-session-open-session-workdir')(event, ref),
     reopen: () => module.exports.createConfiguration(() => app),
     select: options => handlers.get('pi-session-pick-workdir')({ sender: {} }, options),
     save: dir => handlers.get('pi-session-save-workdir')({ sender: {} }, dir) };
@@ -110,4 +114,159 @@ test('saving an invalid directory preserves the native work root', async t => {
     assert.equal((await f.save(dir)).ok, false);
     assert.equal(f.reopen().workDir(f.app), f.temporary);
   }
+});
+
+function historyFixture(t) {
+  const f = fixture(t), id = 'native-chat';
+  const context = require('../main/conversation/requirement-context');
+  const { identity } = require('./helpers/platform-session-fixture.cjs');
+  let actor = identity();
+  t.mock.method(context, 'cachedIdentity', () => actor);
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(f.temporary, 'workspace-')));
+  const row = { id, adapterId: 'deepseek', cwd: dir, creator: { hub: actor.hub, account: 'one' } };
+  const handle = { localReplica: true, sessionId: id, adapterId: row.adapterId, attachedWindow: { webContents: f.sender } };
+  f.sessions.set('view', handle);
+  f.sessions.indexedHistoryRow = async () => row;
+  f.sessions.archivedConversation = async () => ({ ...row });
+  return { ...f, dir, row, handle, switchUser: () => { actor = identity('two'); } };
+}
+
+test('open location resolves a DeepSeek archive from its verified binding without starting a runtime', async t => {
+  const f = historyFixture(t), bindings = require('../main/conversation/workspace-binding.cjs');
+  const binding = bindings.capture(f.dir);
+  bindings.write(f.app, f.row.id, binding, null);
+  f.sessions.archivedConversation = async () => { throw Error('Native runtime unavailable'); };
+  const result = await f.open('view');
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(f.opened, [f.dir]);
+  assert.equal(f.handle.cwd, undefined);
+  fs.renameSync(f.dir, f.dir + '-moved');
+  fs.mkdirSync(f.dir);
+  assert.equal((await f.open('view')).reason, '原工作目录已移动、被替换或无法验证，请重新定位工作目录');
+  fs.rmdirSync(f.dir);
+  assert.equal((await f.open('view')).ok, false);
+  assert.equal(fs.existsSync(f.dir), false, 'Opening a missing folder must not recreate it');
+  assert.equal(f.opened.length, 1);
+});
+
+test('legacy history resolves native metadata only for the current owner and exact local session', async t => {
+  const f = historyFixture(t);
+  assert.equal((await f.open('view')).ok, true);
+  assert.deepEqual(f.opened, [f.dir]);
+  const bindings = require('../main/conversation/workspace-binding.cjs');
+  assert.equal(bindings.read(f.app, f.row.id), null, 'Viewing a pre-binding archive must not grant it a directory');
+  for (const extra of [{ id: 'another' }, { cwd: f.temporary }, { deviceTransferId: 'other' },
+    { creator: { hub: f.row.creator.hub, account: 'two' } }]) {
+    f.sessions.archivedConversation = async () => ({ ...f.row, ...extra });
+    assert.equal((await f.open('view')).ok, false);
+  }
+  f.sessions.indexedHistoryRow = async () => ({ ...f.row, cwd: '' });
+  f.sessions.archivedConversation = async () => f.row;
+  assert.equal((await f.open('view')).ok, false, 'A native path alone cannot establish a legacy workspace');
+  for (const marker of [{ cached: true }, { cloud: true }, { deviceTransferId: 'peer' }, { importedHistory: true }]) {
+    f.sessions.indexedHistoryRow = async () => ({ ...f.row, ...marker });
+    assert.equal((await f.open('view')).ok, false);
+  }
+  f.sessions.indexedHistoryRow = async () => f.row;
+  f.switchUser();
+  assert.equal((await f.open('view')).ok, false, 'Access to a device-shared transcript is not access to its source workspace');
+  assert.equal(f.opened.length, 1);
+});
+
+
+test('a transferred archive opens only the verified active receiver workspace', async t => {
+  const f = historyFixture(t), { randomUUID } = require('node:crypto');
+  const ledger = require('../main/conversation/device-transfer-store.cjs').open(f.app);
+  const transfer = require('../main/conversation/device-transfer.cjs').create({ app: f.app });
+  const bindings = require('../main/conversation/workspace-binding.cjs');
+  try {
+    f.sessions.deviceTransfer = () => transfer;
+    const op = randomUUID(), scope = JSON.stringify([f.row.creator.hub, 'one']);
+    const receiver = path.join(ledger.root, 'workspaces', op);
+    fs.mkdirSync(receiver, { recursive: true });
+    const binding = bindings.capture(receiver);
+    bindings.write(f.app, f.row.id, binding, null);
+    Object.assign(f.row, { deviceTransferId: op, cwd: receiver,
+      workOwner: require('../main/platform-connections/runtime.cjs').scope(require('./helpers/platform-session-fixture.cjs').identity()) });
+    assert.equal((await f.open('view')).ok, false, 'The transcript alone cannot establish receipt');
+    const record = { op, scope, sid: f.row.id, source: 'peer', target: 'device', gen: 1, direction: 'in', state: 'ready', meta: {} };
+    ledger.insert(record);
+    assert.equal((await f.open('view')).ok, false, 'Staged files are not an activated receiver workspace');
+    ledger.state(op, 'ready', 'active');
+    f.row.cwd = f.dir;
+    assert.equal((await f.open('view')).ok, false, 'A source path cannot substitute for the received workspace');
+    f.row.cwd = receiver;
+    const result = await f.open('view');
+    assert.equal(result.ok, true, result.reason);
+    assert.deepEqual(f.opened, [binding.cwd]);
+    ledger.insert({ ...record, op: randomUUID(), gen: 2, direction: 'out', source: 'device', target: 'peer', state: 'done' });
+    assert.equal((await f.open('view')).ok, false, 'The former receiver has since handed off this session');
+    f.handle.localReplica = false;
+    f.handle.cwd = receiver;
+    assert.equal((await f.open('view')).ok, false, 'A stale live handle cannot bypass the transfer fence');
+    assert.equal(f.opened.length, 1);
+  } finally {
+    transfer.close();
+    ledger.close();
+  }
+});
+
+test('a legacy directory created after both local records is rejected without inferring ownership from timestamps', async t => {
+  const f = historyFixture(t);
+  const statSync = fs.statSync, birth = Date.now();
+  t.mock.method(fs, 'statSync', (file, ...options) => {
+    const stat = statSync(file, ...options);
+    if (file === f.dir && !options.length) {
+      stat.birthtimeMs = birth;
+      stat.ctimeMs = birth + 1;
+    }
+    return stat;
+  });
+  Object.assign(f.row, { at: birth - 60000, replicaUpdatedAt: birth - 60000 });
+  assert.equal((await f.open('view')).reason, '原工作目录已移动、被替换或无法验证，请重新定位工作目录');
+  assert.deepEqual(f.opened, []);
+  f.row.replicaUpdatedAt = Date.now();
+  assert.equal((await f.open('view')).ok, true, 'One stale timestamp cannot reject corroborated local paths');
+  f.sessions.archivedConversation = async () => ({ ...f.row, cwd: f.temporary });
+  assert.equal((await f.open('view')).ok, false, 'Timestamps cannot replace independent local path evidence');
+});
+
+test('a binding created during a legacy lookup requires reopening the location', async t => {
+  const f = historyFixture(t), bindings = require('../main/conversation/workspace-binding.cjs');
+  f.sessions.archivedConversation = async () => {
+    bindings.write(f.app, f.row.id, bindings.capture(f.dir), null);
+    return { ...f.row };
+  };
+  assert.equal((await f.open('view')).reason, '原工作目录已移动、被替换或无法验证，请重新定位工作目录');
+  assert.deepEqual(f.opened, []);
+});
+
+test('open location checks the owner frame, foreground session and current catalog after an async lookup', async t => {
+  const f = historyFixture(t);
+  assert.equal((await f.open('view', { sender: f.sender, senderFrame: {} })).ok, false);
+  for (const invalidate of [() => { f.handle.detached = true; }, () => { f.row.deleted = true; }, () => f.switchUser()]) {
+    f.handle.detached = false; delete f.row.deleted;
+    f.sessions.archivedConversation = async () => { const snapshot = { ...f.row }; invalidate(); return snapshot; };
+    assert.equal((await f.open('view')).ok, false);
+  }
+  assert.deepEqual(f.opened, []);
+});
+
+test('live chats open their working directory while remote history never materializes a local cache', async t => {
+  const f = historyFixture(t);
+  const live = { cwd: f.dir, sessionId: 'active', attachedWindow: { webContents: f.sender } };
+  f.sessions.set('live', live);
+  assert.equal((await f.open('live')).ok, true);
+  assert.deepEqual(f.opened, [f.dir]);
+  for (const open of [async () => 'Finder unavailable', async () => { throw Error('Finder unavailable'); }]) {
+    f.shell.openPath = open;
+    assert.equal((await f.open('live')).reason, '系统文件管理器无法打开这个目录');
+  }
+  let attempts = 0;
+  Object.defineProperty(live, 'cwd', { get() { attempts++; return f.dir; } });
+  live.passiveCloudView = true;
+  assert.equal((await f.open('live')).ok, false);
+  delete live.passiveCloudView; f.sessions.remote = live.sessionId;
+  assert.equal((await f.open('live')).ok, false);
+  assert.equal(attempts, 0);
 });

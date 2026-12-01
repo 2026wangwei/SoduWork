@@ -67,7 +67,7 @@ function createConfiguration(getApp) {
   return { _conf, _saveConf, workDir, _defaultCwd, _newSessionCwd };
 }
 
-function install({ app, ipcMain, session, identityOf, capabilityGrantsOf, _skillDirs, workDir, _saveConf, _conf }) {
+function install({ app, ipcMain, session, isRemote, identityOf, capabilityGrantsOf, _skillDirs, workDir, _saveConf, _conf }) {
   /*
    * Probe policy and actual machine capability in the main process before opening a new
    * conversation; keep executable discovery and device identity out of the renderer.
@@ -170,12 +170,7 @@ function install({ app, ipcMain, session, identityOf, capabilityGrantsOf, _skill
     return err ? { ok: false, reason: err } : { ok: true };
   });
 
-  ipcMain.handle('pi-session-open-session-workdir', async (event, ref) => {
-    const current = session.get(ref);
-    if (!current) return { ok: false, reason: '会话不在了' };
-    const err = await shell.openPath(current.cwd);
-    return err ? { ok: false, reason: err } : { ok: true };
-  });
+  ipcMain.handle('pi-session-open-session-workdir', require('./open-session-workdir.cjs').create({ app, session, shell, isRemote }));
 
   /* Remove write and execution tools in read-only mode using the SDK tool allowlist. */
   ipcMain.handle('pi-session-mode', (event, mode) => {

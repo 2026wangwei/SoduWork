@@ -75,6 +75,16 @@ test('device and account history controls retain all four locale translations', 
     assert.deepEqual(keys.map(key => c.api.t('workspace.history.' + key)), values);
   }
 });
+test('conversation folder actions report failures in every supported locale', () => {
+  const c = client();
+  for (const message of ['会话工作目录尚未就绪，请稍后重试', '打开文件位置失败', '会话不在了，请重新打开',
+    '会话已变化，请重新打开', '此会话没有可打开的本机工作目录', '未找到可核验的本机会话工作目录',
+    '原工作目录已移动、被替换或无法验证，请重新定位工作目录', '系统文件管理器无法打开这个目录']) {
+    const values = ['zh-CN', 'en-US', 'ja-JP', 'ko-KR'].map(locale => c.api.translateText(message, locale));
+    assert.equal(new Set(values).size, 4, message);
+  }
+});
+
 test('settings placeholders and screenshot notices follow every supported locale', () => {
   const c = client();
   const phrases = [
