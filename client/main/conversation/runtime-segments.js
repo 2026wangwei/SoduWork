@@ -128,9 +128,13 @@ function list(app, metadataOnly = false) {
       .map(n => snapshot(app, path.join(root(app), n), metadataOnly).record).filter(Boolean);
   } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
 }
+function manifestIdentity(record) {
+  const { version, id, owner, hub, segments, active } = record;
+  return { version, id, owner, hub,
+    segments: segments.map(part => ({ sessionId: part.sessionId })), active: { sessionId: active.sessionId } };
+}
 function identities(app) {
-  return list(app, true).map(record => ({ version: record.version, id: record.id, owner: record.owner,
-    segments: record.segments.map(part => ({ sessionId: part.sessionId })), active: { sessionId: record.active.sessionId } }));
+  return list(app, true).map(manifestIdentity);
 }
 function title(record) {
   return require('./automatic-title').resolve(record?.title, record?.prefix);
@@ -192,4 +196,4 @@ function brief(snapshot) {
     'Verify current files when needed; this bounded transcript may omit older details.\n' +
     excerpt + '\nRecent operations:\n' + tools.join('\n').slice(-6000) + '\n[End handover]';
 }
-module.exports = { read, snapshot, save, flush, assertOwner, list, identities, row, title, mergeHistory, remove, brief, scope, rowHistoryIds };
+module.exports = { read, snapshot, save, flush, assertOwner, list, identities, manifestIdentity, row, title, mergeHistory, remove, brief, scope, rowHistoryIds };

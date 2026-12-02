@@ -3,7 +3,9 @@
 // Account-filtered projections of the durable device index. The index retains
 // other accounts and unknown archives; none of their metadata leaves this view.
 const access = require('./history-access');
+const legacyDevices = require('./legacy-history-devices.cjs');
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+const { assertNoLinks } = require('../plugin-resources');
 const snapshots = require('./metadata-snapshot.cjs');
 const partitions = require('./requirement-partitions.cjs');
 const { automaticAccountCache } = require('./history-cache-policy.cjs');
@@ -15,7 +17,10 @@ async function ownerStamp(app) {
     'conversation-tasks', 'conversation-work-cards', 'requirement-chat-partitions']) {
     const folder = path.join(app.getPath('userData'), name);
     let files;
-    try { files = fs.readdirSync(folder).sort(); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+    try {
+      assertNoLinks(app.getPath('userData'), folder);
+      files = fs.readdirSync(folder).sort();
+    } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
     for (const file of files) {
       if (!/^[a-f0-9]{64}\.json$/.test(file)) continue;
       const full = path.join(folder, file);
@@ -24,13 +29,19 @@ async function ownerStamp(app) {
         hash.update(name + '/' + file + ':' + snapshot.revision + '\n');
         entries.push({ name, file, value: snapshot.summary });
       } else if (name === 'conversation-runtime-segments') {
-        const snapshot = require('./runtime-segments').snapshot(app, full, true);
+        const segments = require('./runtime-segments');
+        const snapshot = segments.snapshot(app, full, true);
+        if (!snapshot.record) continue;
         hash.update(name + '/' + file + ':' + snapshot.revision + '\n');
-        const { version, id, owner, hub, segments, active } = snapshot.record;
-        entries.push({ name, file, value: { version, id, owner, hub,
-          segments: segments.map(part => ({ sessionId: part.sessionId })), active: { sessionId: active.sessionId } } });
+        entries.push({ name, file, value: segments.manifestIdentity(snapshot.record) });
       } else {
-        const snapshot = snapshots.read(app.getPath('userData'), full);
+        let snapshot;
+        try { snapshot = snapshots.read(app.getPath('userData'), full); }
+        catch (_) {
+          // These filenames identify a single session. Keep an unparseable entry
+          // so that session and its aliases fail closed until its metadata recovers.
+          snapshot = { revision: 'unreadable', bytes: Buffer.alloc(0) };
+        }
         hash.update(name + '/' + file + ':' + snapshot.revision + '\n');
         // Parse ownership from exactly the bytes that produced the stamp.
         // Other metadata types invalidate the view but retain their own rules.
@@ -58,7 +69,7 @@ async function ownerEvidence(app, entries) {
   return id => records.get(crypto.createHash('sha256').update(String(id)).digest('hex')) || { records: [], legacy: null };
 }
 function create({ app, store, identityOf }) {
-  let selected, epoch = 0, cached, flight;
+  let selected, epoch = 0, cached, flight, publishedRevision = -1;
   let deviceSelection, deviceEpoch = 0;
   const sameDevice = (left, right) => left && left.connectionEpoch === right.connectionEpoch && left.readScope === right.readScope &&
     left.identity?.hub === right.identity?.hub && left.identity?.clientId === right.identity?.clientId;
@@ -94,12 +105,16 @@ function create({ app, store, identityOf }) {
     if (flight && !refresh) return flight;
     const previous = cached;
     const job = (async () => {
+      await legacyDevices.prepare(app, captured, store, refresh);
+      const enrollmentOwners = legacyDevices.owners(app, captured);
+      guard(captured);
       let source = await store.catalog(refresh ? undefined : previous?.sourceRevision, true);
       guard(captured);
       const { stamp, entries } = await ownerStamp(app); guard(captured);
-      if (!source.items && previous?.stamp === stamp) {
+      if (!source.items && cached?.sourceRevision >= source.revision &&
+          cached.stamp === stamp && cached.enrollmentOwners === enrollmentOwners) {
         // Every caller rechecks this content stamp after its own awaited read.
-        return previous;
+        return cached;
       }
       if (!source.items) source = await store.catalog(undefined, true);
       const checked = { ...captured, ownership: await ownerEvidence(app, entries) };
@@ -124,20 +139,23 @@ function create({ app, store, identityOf }) {
       }
       guard(captured);
       const latest = await ownerStamp(app); guard(captured);
-      if (latest.stamp !== stamp) {
+      if (latest.stamp !== stamp || legacyDevices.owners(app, captured) !== enrollmentOwners ||
+          cached?.sourceRevision > source.revision) {
         if (retry) throw Error('会话归属正在变化，请刷新后重试');
         return catalog(captured, true, true);
       }
+      publishedRevision = Math.max(source.revision, publishedRevision + 1);
       return cached = { workspace: source.workspace + ':' + (captured.readScope || 'signed-out'),
-        sourceRevision: source.revision, stamp,
-        revision: Math.max(source.revision, (previous?.revision ?? -1) + 1), items, allowed };
+        sourceRevision: source.revision, stamp, enrollmentOwners,
+        revision: publishedRevision, items, allowed };
     })();
     flight = job;
     try { return await job; } finally { if (flight === job) flight = null; }
   }
   async function assertCatalogCurrent(captured, view) {
     const latest = await ownerStamp(app); guard(captured);
-    if (latest.stamp !== view.stamp) { cached = null; throw Error('会话归属已变化，请刷新后重试'); }
+    if (latest.stamp !== view.stamp || legacyDevices.owners(app, captured) !== view.enrollmentOwners)
+      throw Error('会话归属已变化，请刷新后重试');
   }
   async function page(options = {}, captured = actor()) {
     const limit = options.limit ?? 50;

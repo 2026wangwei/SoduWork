@@ -1045,15 +1045,23 @@ function renderChats() {
       if (!actions) {
         actions = document.createElement('div'); actions.id = 'wsLocalHistoryActions'; actions.className = 'ws-history-actions';
         const status = document.createElement('span'); status.setAttribute('role', 'status');
-        const button = document.createElement('button'); button.type = 'button';
-        button.onclick = () => { void refreshLocalHistory({ append: !localError, refresh: !!localError }); };
-        actions.append(status, button); ctx.root.querySelector('#wsChatsBox').appendChild(actions);
+        const more = document.createElement('button'); more.type = 'button';
+        more.onclick = () => { void refreshLocalHistory({ append: true }); };
+        const retry = document.createElement('button'); retry.type = 'button';
+        retry.onclick = () => { void refreshLocalHistory({ refresh: true }); };
+        actions.append(status, more, retry); ctx.root.querySelector('#wsChatsBox').appendChild(actions);
       }
       actions.hidden = !localNext && !localRestart && !localError && (localReady || !localLoad);
-      actions.querySelector('span').textContent = localError ? historyText('workspace.history.localError', '本机历史暂时无法读取') : '';
-      const button = actions.querySelector('button'); button.disabled = !!localLoad;
-      button.textContent = localLoad ? historyText('workspace.history.loading', '正在加载…') : localError
-        ? historyText('workspace.history.retry', '重新加载') : historyText('workspace.history.more', '加载更多');
+      const [status, more, retry] = actions.children;
+      let message = '';
+      if (localError === 'refresh') message = historyText('workspace.history.accountError', '部分会话暂时无法读取');
+      else if (localError) message = historyText('workspace.history.localError', '本机历史暂时无法读取');
+      status.textContent = message;
+      more.hidden = localError === 'unavailable' || !(localNext || localRestart || !localReady && localLoad);
+      retry.hidden = !localError;
+      more.disabled = retry.disabled = !!localLoad;
+      more.textContent = localLoad ? historyText('workspace.history.loading', '正在加载…') : historyText('workspace.history.more', '加载更多');
+      retry.textContent = historyText('workspace.history.retry', '重新加载');
     }
     for (const project of groups?.projects || []) {
       const items = projects.get(project.id);
@@ -1188,7 +1196,9 @@ function refreshAccountHistory() {
       if (append || !localReady || localRestart || addedUnloaded) localNext = got.next || null;
       else if (oldRows.length <= 50) localNext = got.next || null;
       localRestart = append && addedUnloaded;
-      localReady = true; localError = got.refreshError ? 'refresh' : '';
+      localReady = true;
+      if (got.refreshError) localError = 'refresh';
+      else if (refresh || localError !== 'refresh') localError = '';
       const remote = ctx.chatItems.filter(row => !isLocalId(row.id));
       ctx.setChats([...localRows, ...remote]);
       if (catalog.revision !== previousRevision) void firstSends?.refresh();

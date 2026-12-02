@@ -448,6 +448,8 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
       // Capture authorization before yielding on the index. For a trusted
       // desktop read the currently signed-in local profile is sufficient.
       let captured = deviceActor ? null : await auth();
+      if (deviceActor && sharedHistory?.store)
+        await require('./legacy-history-devices.cjs').prepare(app, deviceActor, sharedHistory.store);
       const cached = await lookupIndex(id);
       if (deviceActor) access.assertLocalCurrent(app, deviceActor);
       else await guard(captured);
@@ -523,7 +525,18 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
           return emptyCards(evidence.id);
         }
       }
-      if (row) row = ownedRow(id, captured, row);
+      if (row) {
+        try { row = ownedRow(id, captured, row); }
+        catch (error) {
+          // Some Pi archives predate native ownership markers. The indexed creator
+          // can authorize viewing the transcript, but cannot authorize private forms.
+          if (deviceActor && ['HISTORY_OWNER_MISSING', 'HISTORY_HUB_MISSING'].includes(error.code) &&
+              indexed?.creator && native?.id === id && !native.creator &&
+              access.usesDeviceChatContext(app, { chatId: id }, indexed, native) && !protection(app, id))
+            return emptyCards(id);
+          throw error;
+        }
+      }
       if (accountHistory && (!row || row.accountProjection || row.adapterId === 'account-sync')) {
         // Card restoration runs before Agent opening. Resolve a trusted account
         // alias here as well, without starting a runtime or trusting renderer flags.

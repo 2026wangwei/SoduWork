@@ -9,6 +9,37 @@ const { scope } = require('../main/platform-connections/runtime.cjs');
 const cardsModule = require('../main/conversation/work-conversation-cards');
 const { createWorker } = require('../main/conversation/replica-store.cjs');
 
+test('a Pi archive with only indexed creator evidence opens without claiming work cards', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-indexed-creator-')), app = { getPath: () => root };
+  const store = createWorker(path.join(root, 'history.sqlite')), id = 'ordinary', user = identity();
+  t.after(async () => { await store.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.mock.method(require('../main/conversation/requirement-context'), 'cachedIdentity', () => user);
+  const access = require('../main/conversation/history-access');
+  const original = { id, adapterId: 'pi', count: 2 };
+  let native = original;
+  await store.register([{ ...original, creator: { account: 'one', hub: user.hub } }]);
+  const cards = cardsModule.create({ app, session: { archivedConversation: async () => native },
+    sharedHistory: { store }, identityOf: () => user });
+  const read = () => cards.read(id, access.actor(app));
+  assert.deepEqual(await read(), { ok: true, sessionId: id, cards: [], workOnly: false,
+    draftSelection: null, draftSelectionRevision: 0 });
+  assert.equal((await cards.read(id)).ok, false);
+  const form = { id: 'task', actionId: 'work.requirement.create', prompt: 'Private form' };
+  assert.equal((await cards.save(id, form)).ok, false);
+  assert.equal(fs.existsSync(cardsModule.location(app, id)), false);
+  for (const extra of [{ taskId: 'task' }, { workOwner: scope(identity('two')) }, { workOnly: true }]) {
+    native = { ...original, ...extra };
+    assert.equal((await read()).ok, false);
+  }
+  native = original;
+  const file = cardsModule.location(app, id);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ version: 1, sessionId: id, owner: scope(identity('two')), cards: [form] }));
+  const denied = await read();
+  assert.equal(denied.ok, false);
+  assert.equal(denied.cards, undefined);
+});
+
 test('opening a started local requirement reads its saved form without authenticating with Hub or opening a runner', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-local-requirement-form-')), app = { getPath: () => root };
   const store = createWorker(path.join(root, 'history.sqlite')), id = 'local-task-chat', a = identity();
