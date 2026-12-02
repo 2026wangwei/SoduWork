@@ -102,6 +102,7 @@ test('native rework stages the prior version in the bound scratch workspace when
   assert.equal(Buffer.from(read.data, 'base64').toString(), 'reviewed version');
   const aliasRow = { ...row, cwd: path.join(f.workRoot, 'temp', path.basename(row.cwd)) };
   assert.equal((await owners.read({ ...request, row: aliasRow })).data, read.data);
+  assert.equal(owners.stagingLocation(f.workRoot, dir + path.sep + '..'), null);
   const owner = { app: f.app, row, ref: path.basename(f.cwd) };
   assert.equal(owners.ownsStagingRef({ ...owner, filename }), true);
   assert.equal(owners.ownsStagingRef({ ...owner, filename: 'future-essay.txt' }), false);

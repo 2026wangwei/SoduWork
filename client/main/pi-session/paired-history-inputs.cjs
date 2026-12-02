@@ -48,8 +48,9 @@ function ownsStagingRef({ app, row, ref, filename }) {
 }
 function stagingLocation(workRoot, target) {
   if (!workRoot || !target || !path.isAbsolute(target)) return null;
-  const leaf = path.basename(target), ref = path.basename(path.dirname(path.dirname(target)));
-  if (!/^[a-z0-9_-]{1,160}$/i.test(ref)) return null;
+  const dir = path.dirname(target), leaf = path.basename(target), ref = path.basename(path.dirname(dir));
+  if (path.basename(dir) !== '.soduwork-inputs' || !leaf || leaf === '.' || leaf === '..' ||
+      !/^[a-z0-9_-]{1,160}$/i.test(ref)) return null;
   const tail = path.join('temp', ref, '.soduwork-inputs', leaf);
   try {
     // Resolve only the configured root. Children stay lexical for the link checks at the point of access.
