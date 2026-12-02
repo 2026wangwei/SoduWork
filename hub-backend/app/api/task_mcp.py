@@ -99,7 +99,7 @@ _TOOLS: list[dict] = [
                 "assigneeKind": {"type": "string", "enum": ["me", "ai"],
                                  "description": "me＝我自己办（只建不派）；ai＝交给 AI"},
                 "agentId": {"type": "string", "description": "assigneeKind=ai 时指定哪台执行机，取自 task_options"},
-                "flow": {"type": "string", "description": "走哪个流程（插件 bindingId），取自 task_options；空＝不走流程"},
+                "flow": {"type": "string", "description": "流程绑定 ID，使用 task_options 返回的 flows[].key；空＝不走流程"},
                 "repoId": {"type": "string", "description": "在哪个工程上干，取自 task_options"},
             },
         },
@@ -179,7 +179,7 @@ async def _options(session: AsyncSession, client: Client) -> dict:
         log.warning("MCP task_options 取 AI 清单失败：%s", type(e).__name__)
     return {
         "agents": agents[:20],
-        "flows": await svc._flow_choices(session),
+        "flows": await svc._flow_choices(session, client, use_binding_ids=True),
         "repos": await svc._repo_choices(session, client),
         "priorities": [{"key": "low", "name": "低"}, {"key": "normal", "name": "普通"},
                        {"key": "high", "name": "高"}, {"key": "critical", "name": "最高"}],
