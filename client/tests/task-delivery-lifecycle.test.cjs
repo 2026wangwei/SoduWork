@@ -46,6 +46,39 @@ test('file-backed rework with a prose contract captures only a revision in the b
   assert.deepEqual(receipts, ['prepare', 'fail', 'prepare', '<p>Revised essay</p>', 'complete']);
 });
 
+test('legacy rework uses the rejected version instead of an older primary attachment', async t => {
+  for (const mode of ['text', 'files', 'cached', 'current', 'unavailable']) await t.test(mode, async t => {
+    const f = workspace(t), calls = [];
+    const isFile = mode === 'files' || mode === 'cached';
+    const manifest = isFile ? { primary: [{name:'old.txt'}] } : { primary: [], text: 'Text-only version' };
+    const artifact = {id:'v2', taskId:'t', kind:'files', manifest};
+    const task = {id:'t', workRouting:{reworkPending:{requestId:'review', versionId:'v2'}}};
+    t.mock.method(global, 'fetch', async (url, options) => {
+      if (url.endsWith('/tasks/t')) return Response.json(task);
+      if (url.endsWith('/attachments')) return Response.json([{id:'old', filename:'old.txt', role:'output',
+        evidenceMeta:{category:'primary'}, url:'/api/v1/attachments/old?ticket=test'}]);
+      if (url.includes('/attachments/old?')) return new Response('Old file');
+      if (url.endsWith('/trace')) {
+        calls.push('trace');
+        if (mode === 'unavailable') return Response.json({}, {status:404});
+        return Response.json({approvals:[{id:'review', taskId:'t', action:'review', status:'rejected', artifactVersionId:'v2'}],
+          artifacts:[artifact]});
+      }
+      const {action} = JSON.parse(options.body);
+      calls.push(action);
+      return Response.json({turn:{state:'queued', ...(mode === 'current' ? {requiresReworkFiles:false} : {})},
+        task:{...task, ...(mode === 'cached' ? {delivery:{artifact, manifest}} : {})}});
+    });
+    const turn = await require('../main/pi-session/task-input').prepare({hub:'https://fixture.invalid'},
+      't', 'chat', 'turn', 'Revise', {reworkSession:true, expectedReworkRequestId:'review'}, {handle:f.handle});
+    if (isFile) {
+      await assert.rejects(turn.afterTurn('completed'), /未采集到.*交付文件/);
+      await turn.afterTurn('failed');
+    } else await turn.afterTurn('completed');
+    assert.deepEqual(calls, ['prepare', ...(['cached', 'current'].includes(mode) ? [] : ['trace']), isFile ? 'fail' : 'complete']);
+  });
+});
+
 for (const contract of [{}, {kind:'repository-change'}, {kind:'office-artifact'}]) {
   test('text and kind-only contracts retain normal no-file completion: ' + (contract.kind || 'text'), async t => {
     const f = workspace(t), actions = [];

@@ -184,6 +184,7 @@ async def deliver_artifacts(session, task, *, conversation_id: str, turn_id: str
         raise HTTPException(409, "这项需求的当前轮次已经结束，产出不重复收取")
     if len(files) > MAX_DELIVERY_FILES:
         raise HTTPException(413, f"产出超过 {MAX_DELIVERY_FILES} 个文件，请合并后重新交付")
+    await _restore_rework_obligation(session, task, routing, current)
 
     # Skip files already received for this turn when the client retries after a lost completion response.
     # Increment the conversation's receipt round so rework files become new versions.
@@ -479,6 +480,16 @@ async def _received_rework_file(session, task_id, conversation_id, turn_id):
     ).limit(1))) is not None
 
 
+async def _restore_rework_obligation(session, task, routing, current):
+    # An in-flight native receipt can predate the file requirement field.
+    # Recover it only from the rejected version already bound to that receipt.
+    if (current.get("executor") == "native" and current.get("reworkRequestId") and
+            "requiresReworkFiles" not in current and current.get("state") in ACTIVE):
+        current["requiresReworkFiles"] = await _revises_files(session, task, current["reworkRequestId"])
+        routing["conversationTurn"] = current
+        task.work_routing = routing
+
+
 async def apply(session, task, body, actor=""):
     model_source = receipt_model_source(task, body)
     action = str(body.get("action") or "prepare")
@@ -500,6 +511,8 @@ async def apply(session, task, body, actor=""):
     continuation_ref = str(body.get("continuationRef") or "")
     if executor not in {"native", "workflow", "dispatch"}:
         raise HTTPException(422, "不支持的需求执行方式")
+    if same:
+        await _restore_rework_obligation(session, task, routing, current)
     native_choice = body.get("executionChoice") == "native"
     if action == "prepare":
         choice = routing.get("executionSubmissionChoice") if executor == "native" else None
@@ -646,13 +659,16 @@ async def apply(session, task, body, actor=""):
                     "conversationId": conversation_id, "turnId": turn_id, "source": "native"}, actor)
             return current
         issue = body.get("deliveryIssue")
-        if (action == "complete" and current.get("requiresReworkFiles") and
-                current.get("state") in {"running", "waiting", "failed"} and issue is None and
-                current.get("deliveryIssue", {}).get("code") not in {"invalid_delivery", "review_unassigned"} and
-                not await _received_rework_file(session, task.id, conversation_id, turn_id)):
-            # Older clients may send completion after collecting an empty inventory.
-            action = "fail"
-            issue = {"code": "capture_failed", "reason": CAPTURE_REASONS["capture_failed"]}
+        if action == "complete" and current.get("requiresReworkFiles") and issue is None:
+            previous_code = current.get("deliveryIssue", {}).get("code")
+            if current.get("state") == "failed" and previous_code == "capture_failed":
+                return current
+            if (current.get("state") in {"running", "waiting"} and
+                    previous_code not in {"invalid_delivery", "review_unassigned"} and
+                    not await _received_rework_file(session, task.id, conversation_id, turn_id)):
+                # Older clients may send completion after collecting an empty inventory.
+                action = "fail"
+                issue = {"code": "capture_failed", "reason": CAPTURE_REASONS["capture_failed"]}
         state = {"start": "running", "complete": "completed", "fail": "failed",
                  "wait": "waiting", "cancel": "cancelled"}.get(action)
         if not state:
