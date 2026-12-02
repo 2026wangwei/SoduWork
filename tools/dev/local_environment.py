@@ -540,16 +540,21 @@ def prepare_desktop(state: Path, log: Path) -> Path:
     cache_env = prepare_environment(state)
     client = state / 'application/client'
     stamp = state / 'desktop-dependencies.sha256'
+    npm_stamp = state / 'desktop-npm.sha256'
     wanted = hashlib.sha256((client / 'package-lock.json').read_bytes()).hexdigest()
-    dependencies_current = read_stamp(stamp) == wanted
+    # Earlier launchers recorded npm and Electron readiness together.
+    dependencies_current = wanted in (read_stamp(npm_stamp), read_stamp(stamp))
     if not dependencies_current or not (client / 'node_modules/electron/install.js').is_file():
+        npm_stamp.unlink(missing_ok=True)
         stamp.unlink(missing_ok=True)
-        dependencies_current = False
         run([npm, 'ci', '--include=dev', '--no-audit', '--no-fund', '--ignore-scripts'], cwd=client, log=log,
             env=cache_env,
             label='[Desktop] 安装桌面端 / Installing the desktop application (first run needs internet)')
+    if read_stamp(npm_stamp) != wanted:
+        npm_stamp.write_text(wanted, encoding='utf-8')
     # Download the locked runtime explicitly without enabling unrelated npm scripts.
     if not electron_runtime_ready(client):
+        stamp.unlink(missing_ok=True)
         print(f"桌面运行环境下载最多等待 {electron_download_timeout():.0f} 秒 / Electron download allows up to {electron_download_timeout():.0f} seconds. "
               "If GitHub is unreachable, configure ELECTRON_MIRROR or your proxy and retry.", flush=True)
         try:
@@ -574,7 +579,7 @@ def prepare_desktop(state: Path, log: Path) -> Path:
             ) from exc
         if not electron_runtime_ready(client):
             raise StartupError(f"Electron was not downloaded or its installation is incomplete. See {log}; then retry.")
-    if not dependencies_current:
+    if read_stamp(stamp) != wanted:
         stamp.write_text(wanted, encoding='utf-8')
     if sys.platform == 'win32':
         # Electron's dependency stamp does not cover the Shell payload. The

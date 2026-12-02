@@ -1394,6 +1394,34 @@ class LocalStartupTests(unittest.TestCase):
                 build.prepare_desktop(self.state, self.state / 'startup.log')
         self.assertFalse((self.state / 'desktop-dependencies.sha256').exists())
 
+    def test_first_electron_download_retry_reuses_successful_npm_install(self):
+        client = self.state / 'application/client'
+        client.mkdir(parents=True)
+        (client / 'package-lock.json').write_text('{}')
+        installer = client / 'node_modules/electron/install.js'
+        installer.parent.mkdir(parents=True)
+        downloads = 0
+
+        def run(command, **_kwargs):
+            nonlocal downloads
+            if command[:2] == ['npm', 'ci']:
+                installer.touch()
+            elif command[-1] == str(client / 'scripts/install-electron.cjs'):
+                downloads += 1
+                if downloads == 1:
+                    raise build.StartupError('fixture download interrupted')
+                self.install_electron_fixture(client)
+
+        with patch.object(build, 'check_dependencies', return_value=('node', 'npm')), \
+                patch.object(build, 'check_desktop_session'), patch.object(build, 'run', side_effect=run) as calls:
+            with self.assertRaisesRegex(build.StartupError, 'fixture download interrupted'):
+                build.prepare_desktop(self.state, self.state / 'startup.log')
+            self.assertFalse((self.state / 'desktop-dependencies.sha256').exists())
+            for _ in range(2):
+                self.assertEqual(build.prepare_desktop(self.state, self.state / 'startup.log'), client)
+        self.assertEqual(sum(call.args[0][:2] == ['npm', 'ci'] for call in calls.call_args_list), 1)
+        self.assertEqual(downloads, 2)
+
     def cached_desktop(self):
         client = self.state / 'application/client'
         client.mkdir(parents=True)
@@ -1460,7 +1488,8 @@ class LocalStartupTests(unittest.TestCase):
                     patch.dict(os.environ, {'DISPLAY': ':fixture', **environment}), \
                     patch.object(build, 'check_dependencies', return_value=('node', 'npm')), \
                     patch.object(build, 'run') as run:
-                (self.state / 'desktop-dependencies.sha256').unlink(missing_ok=True)
+                for name in ('desktop-dependencies.sha256', 'desktop-npm.sha256'):
+                    (self.state / name).unlink(missing_ok=True)
                 self.assertEqual(build.prepare_desktop(self.state, self.state / 'startup.log'), client)
                 command = next(call.args[0] for call in run.call_args_list if call.args[0][:2] == ['npm', 'ci'])
                 self.assertIn('--include=dev', command)
