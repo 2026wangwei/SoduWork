@@ -363,8 +363,8 @@ def record_user_sync(ref: str, text: str, attachments: list[dict] | None = None,
     value = str(text or "").strip()
     if not value:
         return {"ok": False, "error": "empty user turn"}
-    from .runtime_messages import epoch_ms, input_attachments
     from .local_base import rehydrate
+    from .runtime_messages import epoch_ms, input_attachments
     from .turn_correlation import submission_fields
     with _LOCK:
         missing = ref not in _RUNS

@@ -793,8 +793,8 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
             _RUNS[sid].update(goalContract=goal_seed["goalContract"], goalState=goal_seed["goalState"],
                               goalTurnOwned=True, conversationMode="goal")
             prompt = local_task_goal.work_prompt(_RUNS[sid], prompt)
-    from .runtime_messages import epoch_ms, input_attachments
     from . import turn_correlation
+    from .runtime_messages import epoch_ms, input_attachments
     conversation_text = str(ctx.get("conversationUserText") or "").strip()
     if conversation_text:
         try:

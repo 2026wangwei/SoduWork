@@ -2,10 +2,8 @@
 from __future__ import annotations
 
 import hashlib
-from contextlib import contextmanager
 import json
 import os
-from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
@@ -14,11 +12,12 @@ import sys
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 from . import managed_agent_network
 from .acp_process import OwnedProcessGroup, close_process
-
 
 # Cold native npm extraction can take several minutes on Windows.
 TIMEOUT = 600 if os.name == "nt" else 120
