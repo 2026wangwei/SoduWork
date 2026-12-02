@@ -793,7 +793,7 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
             _RUNS[sid].update(goalContract=goal_seed["goalContract"], goalState=goal_seed["goalState"],
                               goalTurnOwned=True, conversationMode="goal")
             prompt = local_task_goal.work_prompt(_RUNS[sid], prompt)
-    from .runtime_messages import epoch_ms
+    from .runtime_messages import epoch_ms, input_attachments
     from . import turn_correlation
     conversation_text = str(ctx.get("conversationUserText") or "").strip()
     if conversation_text:
@@ -804,9 +804,7 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
                 "sentAt": epoch_ms(ctx.get("conversationSentAt")) or int(time.time() * 1000),
                 **turn_correlation.desktop_submission(cfg, ctx),
                 "plugins": conversation_plugins.badges(ctx.get("conversationPlugins")),
-                "attachments": [{"name": str(item.get("name") or ""),
-                                 "path": str(item.get("path") or "")}
-                                for item in staged],
+                "attachments": input_attachments(staged),
             })
             if recorded is None:
                 return {"ok": False, "error": "会话已关闭，未保存本轮消息"}

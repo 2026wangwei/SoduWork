@@ -1,6 +1,14 @@
 /* System-authored capability and requirement copy, shared by renderer and main process. */
 (function (global) {
   const rows = {
+    '快捷访问': ['Quick access', 'クイックアクセス', '바로 가기'],
+    '浏览其他位置': ['Browse other locations', '他の場所を参照', '다른 위치 찾아보기'],
+    '桌面': ['Desktop', 'デスクトップ', '바탕 화면'],
+    '下载文件夹': ['Downloads', 'ダウンロード', '다운로드'],
+    '文档文件夹': ['Documents', 'ドキュメント', '문서'],
+    '图片文件夹': ['Pictures', 'ピクチャ', '사진'],
+    '视频文件夹': ['Videos', 'ビデオ', '동영상'],
+    '音乐': ['Music', 'ミュージック', '음악'],
     'SoduWork 内置住宅示例': ['Residential example from SoduWork', 'SoduWork 内蔵の住宅サンプル', 'SoduWork 기본 주택 예시'],
     '下载可编辑户型草图': ['Download editable floor plan', '編集できる間取り図をダウンロード', '편집 가능한 평면도 다운로드'],
     '思考已达到输出上限': ['Reasoning reached the output limit', '思考が出力上限に達しました', '추론이 출력 한도에 도달했습니다'],

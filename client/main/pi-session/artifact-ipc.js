@@ -97,6 +97,22 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
     } else if (!cwd && !handle.requirementPreview) return '';
     const target = path.isAbsolute(source) ? path.resolve(source) : cwd && path.resolve(cwd, source);
     if (!target) return '';
+    // Runner retains its own copy after dispatch. Never treat a path in a
+    // message as permission to browse the Runner directory or another run.
+    const profile = app.getPath?.('userData');
+    const archives = profile && path.join(profile, 'runner', 'data', 'local-runs');
+    if (archives && attachments.inside(archives, target)) {
+      const parts = path.relative(archives, target).split(path.sep);
+      if (parts.length !== 3 || !/^[\w-]+$/.test(parts[0]) || parts[1] !== 'inputs' ||
+          !parts[2] || parts[2].includes(':') || !recordedInput(handle, token)) return '';
+      const owns = handle.localReplica ? await handle.ownsRunnerInputs?.(parts[0]) :
+        inputAttachments.ownsRunnerInputs(app, handle.historyRow?.(), parts[0]);
+      if (!owns) return '';
+      require('../plugin-resources').assertNoLinks(profile, target);
+      const realTarget = await fs.promises.realpath(target);
+      const expected = path.join(await fs.promises.realpath(profile), 'runner', 'data', 'local-runs', ...parts);
+      return path.relative(expected, realTarget) ? '' : realTarget;
+    }
     const originalRef = stagingRef(target);
     if (originalRef) {
       if (handle.localReplica) {

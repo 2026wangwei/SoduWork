@@ -68,7 +68,8 @@ function window(body, limit, before, toolBefore) {
   return { items, turnMetrics, toolPageBefore: selected.before, start, end, total: messages.length, bytes, digest: body.digest, userIndex,
     partial: !body.coverage?.complete || Boolean(body.nativeConflict || body.nativeReadError || body.taskOutputIncomplete),
     modelName: body.snapshot.modelSelection?.name,
-    userSubmissionId: messages[userIndex]?.submissionId, turnStartedAt: epoch(messages[userIndex]?.sentAt),
+    userSubmissionId: messages[userIndex]?.submissionId,
+    userInstallOnly: require('../../core/named-deliverables').packageAuthoring(messages[userIndex]?.plugins), turnStartedAt: epoch(messages[userIndex]?.sentAt),
     nextIsUser: messages[end]?.role === 'user' };
 }
 

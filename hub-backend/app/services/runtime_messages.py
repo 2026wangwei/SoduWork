@@ -4,6 +4,14 @@ import json
 import math
 
 
+def input_attachments(staged):
+    """Keep local archive references and display metadata, never transport bytes."""
+    return [{"name": str(item.get("name") or ""), "path": str(item.get("path") or ""),
+             **({"type": item["contentType"]} if item.get("contentType") else {}),
+             **({"size": item["size"]} if isinstance(item.get("size"), int) else {})}
+            for item in (staged or []) if isinstance(item, dict)]
+
+
 def short_arguments(value):
     if not isinstance(value, dict):
         return {}

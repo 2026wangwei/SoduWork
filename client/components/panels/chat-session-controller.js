@@ -348,15 +348,31 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
       if (global.ChatChrome) ChatChrome.identify(got.sessionId);
       if (global.WorkIntent) WorkIntent.showGoal(ctx._mount(), got.goal || ctx._sessionOptions, 'nchat');
       ctx._paintBar();
+      let liveScanPending = false, liveScanDirty = false;
+      function refreshLiveOutputs() {
+        if (liveScanPending) { liveScanDirty = true; return; }
+        liveScanPending = true;
+        setTimeout(async () => {
+          const current = () => activeRef === ctx._ref && epoch === ctx._viewEpoch &&
+            (ctx._snap?.status === 'streaming' || ctx._snap?.execution?.running);
+          liveScanDirty = false;
+          try { if (current()) await ctx._pullOuts(0, true); }
+          finally {
+            liveScanPending = false;
+            if (liveScanDirty && current()) refreshLiveOutputs();
+          }
+        }, 150);
+      }
       const handleEvent = (p, effects) => {
         if (!p || p.ref !== activeRef || activeRef !== ctx._ref || epoch !== ctx._viewEpoch) return;
         if (Array.isArray(p?.events)) {
-          const batchEffects = {};
+          const batchEffects = { before: ctx._snap };
           for (const event of p.events) {
             try { handleEvent({ ...p, ...event, events: undefined }, batchEffects); } catch (_) {}
           }
           if (batchEffects.proposal) ctx._maybeProposal(ctx._snap);
           if (batchEffects.outputs) ctx._pullOuts();
+          else if (batchEffects.liveOutputs) refreshLiveOutputs();
           if (batchEffects.history) ctx.refreshHistory();
           return;
         }
@@ -440,6 +456,8 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
             was === 'streaming' && ctx._lastStatus !== 'streaming') {
           if (effects) { effects.outputs = true; effects.history = true; }
           else { ctx._pullOuts(); ctx.refreshHistory(); }
+        } else if (global.ChatOutputLinks?.liveFilesChanged?.(p, effects?.before || before)) {
+          if (effects) effects.liveOutputs = true; else refreshLiveOutputs();
         }
       };
       ctx._off = (api.onEventBatch || api.onEvent)(handleEvent);

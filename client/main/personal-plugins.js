@@ -848,7 +848,7 @@ function install({ app, ipcMain, dialog, safeStorage, identityOf, fetchImpl }) {
   _safeStorage = safeStorage;
   const access = sourceAccess.authorizer({ app, identityOf, fetchImpl, read, normalizeBody });
   const shared = service({ app, identityOf, fetchImpl });
-  ipcMain.handle('personal-plugin-choose-package', () => require('./plugin-package-picker').choose(dialog));
+  ipcMain.handle('personal-plugin-choose-package', (_event, place) => require('./plugin-package-picker').choose(dialog, app, place));
   ipcMain.handle('personal-plugin-list', async (_event, options) => ({ ok: true,
     items: await require('./personal-plugin-catalog-worker.cjs').catalog(app, Boolean(options && options.includeDisabled)) }));
   ipcMain.handle('personal-plugin-get', (_event, pluginId) => ({ ok: true, plugin: get(app, pluginId) }));

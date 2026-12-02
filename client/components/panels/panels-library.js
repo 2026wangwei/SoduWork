@@ -164,6 +164,7 @@
       state.query = event.target.value || ''; requestId++; clearTimeout(searchTimer);
       searchTimer = setTimeout(load, 220);
     });
+    global.SoduWorkFilePlaces?.bindInput(uploadInput, error => dialogs.showError(error, '上传失败'));
     uploadInput.addEventListener('change', uploadFiles);
     document.addEventListener('pointerdown', event => { if (root.classList.contains('show') && !event.target.closest('#libraryPanel .library-menu-wrap')) closeMenus(); });
     root.addEventListener('keydown', event => { if (event.key === 'Escape') closeMenus(); });
@@ -1192,7 +1193,7 @@
     return previewPane.open(item);
   }
   function closeLibraryPanel() {
-    requestId++; storageStatusRequest++; lifecycleEpoch++; uploadTarget = null; clearTimeout(searchTimer);
+    requestId++; storageStatusRequest++; lifecycleEpoch++; clearTimeout(searchTimer);
     clearTimeout(libraryRefreshTimer); libraryRefreshTimer = null; listRequest = null; statusRequest = null;
     shareBusy = false;
     batchBusy = false;

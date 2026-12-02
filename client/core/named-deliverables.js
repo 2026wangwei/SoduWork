@@ -147,7 +147,11 @@
     }
     return false;
   }
-  const api = { generic, siteAsset, kindOf, isProcess, namesFile };
+  const authoringPlugins = new Set(['local:app-developer', 'local:plugin-builder', 'local:skill-studio']);
+  function packageAuthoring(plugins) {
+    return Array.isArray(plugins) && plugins.some(item => authoringPlugins.has(item?.pluginId || item));
+  }
+  const api = { generic, siteAsset, kindOf, isProcess, namesFile, packageAuthoring };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else global.ChatNamedDeliverables = api;
 })(typeof window !== 'undefined' ? window : globalThis);

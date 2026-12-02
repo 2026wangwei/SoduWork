@@ -34,6 +34,22 @@ function fixture(t) {
   return { app, id, logs, runtime, get store() { return store; }, get history() { return history; },
     async restart() { await history.close(); store.close(); open(); } };
 }
+test('ordinary Runner history replays per-turn badges from a pre-upgrade native checkpoint', async t => {
+  const f = fixture(t), events = f.logs.get(f.id);
+  events[0].plugins = [{ pluginId: 'demo', name: 'Demo', context: 'private' }];
+  events.push({ seq: 4, kind: 'user', text: 'Clear plugins', plugins: [] });
+  const before = await f.history.refresh(f.id);
+  delete before.coverage.sources[0].journalDigest;
+  delete before.coverage.sources[0].userBadgesVersion;
+  delete before.snapshot.messages[0].plugins;
+  assert.ok(f.store.saveDeviceHistory(f.id, { snapshot: before.snapshot, coverage: before.coverage },
+    { expectedRevision: f.store.get(f.id).replicaRevision }).ok);
+  await f.restart();
+  const updated = await f.history.saved(f.id, { preferRecorded: true });
+  assert.deepEqual(updated.snapshot.messages[0].plugins, [{ pluginId: 'demo', name: 'Demo', scopeLabel: '', version: '' }]);
+  assert.equal(updated.snapshot.messages.at(-1).plugins?.length || 0, 0);
+  assert.equal(updated.coverage.sources[0].userBadgesVersion, 1);
+});
 for (const legacy of [false, true]) test('Runner history preserves durable evidence on ' +
   (legacy ? 'upgrade from a cursor-only snapshot' : 'subsequent reads'), async t => {
   for (const change of ['truncation', 'replacement', 'longer rewrite', 'tool rewrite']) await t.test(change, async t => {

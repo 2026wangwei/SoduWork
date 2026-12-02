@@ -549,6 +549,7 @@
     const slim = { ...s, messages: undefined, tools: undefined, notices: undefined, fileChanges: undefined,
       history: s.history ? { messageStart: s.history.messageStart, messageIndices: s.history.messageIndices,
         leadingUserMessageIndex: s.history.leadingUserMessageIndex, leadingUserSubmissionId: s.history.leadingUserSubmissionId,
+        leadingUserSentAt: s.history.leadingUserSentAt,
         messageEnd: s.history.messageEnd, nextIsUser: s.history.nextIsUser,
         truncated: s.history.truncated, totalMessages: s.history.totalMessages } : undefined };
     if (s.execution && typeof s.execution === 'object') slim.execution = { ...s.execution, fileChanges: undefined };
@@ -637,6 +638,12 @@
       }
       media.forEach(node => evidence.appendChild(node));
     });
+    // Package authoring has its own installation UI. Files remain addressable
+    // from the reply and workbench, including any explicitly linked examples.
+    for (const message of root.querySelectorAll('.nmsg.ai[data-install-only="true"]')) {
+      message.querySelectorAll(':scope > .noutput-image,:scope > .noutput-video,:scope > .noutput-gallery')
+        .forEach(card => card.remove());
+    }
     const decorated = root.innerHTML;
     if (!LEGACY) decorateMemo = { ref: String(ref || ''), html, filesSig, stateSig, carrySig, decorated };
     return decorated;
@@ -671,6 +678,7 @@
       const sameRevision = old && (old.dataset.pluginDraftRevision || old.dataset.pluginDraftAt) === revision &&
         old.dataset.pluginDraftValidation === validationKey;
       if (owned === false) continue;
+      if (owned) owned.dataset.installOnly = 'true';
       if (owned === null && old && (sameRevision || !file.pluginRevision)) {
         const previousMessage = old.closest('.nmsg.ai');
         if (previousMessage && draftPlacement?.matchesOwner(old, previousMessage, snapshot) === false) {
@@ -1403,6 +1411,19 @@
     })().finally(() => materializeTaskPending.delete(id));
     materializeTaskPending.set(id, pending); return pending;
   }
+  function liveFilesChanged(event, before) {
+    const after = event.snapshot;
+    if (!after || after.localReplica || !['tool', 'tool-end', 'changed'].includes(event.kind) ||
+        !(after.status === 'streaming' || after.execution?.running)) return false;
+    const user = (after.messages || []).findLastIndex(message => message?.role === 'user');
+    // Unknown tools and failed commands can still leave previewable files behind.
+    const completed = (after.tools || []).filter(tool => tool?.id && ['done', 'error', 'cancelled'].includes(tool.state) &&
+      Number(tool.after || 0) >= user && !['read', 'search', 'think'].includes(tool.toolKind) &&
+      !/^(?:read(?:_file)?|list_directory|ls|glob|grep|web_search|think|update_plan)$/i.test(tool.name));
+    if (!completed.length) return false;
+    const previous = new Set((before?.tools || []).filter(tool => ['done', 'error', 'cancelled'].includes(tool?.state)).map(tool => tool.id));
+    return completed.some(tool => !previous.has(tool.id));
+  }
   function shouldRefresh(event, before) {
     const after=event.snapshot||{}, execution=after.execution||{}, previous=before?.execution||{};
     // Delivery receipts can arrive after the session's settled publication
@@ -1432,7 +1453,7 @@
     screenshotObserver?.disconnect();
     waitingScreenshots.clear();
   }
-  const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,markdownPath,mergeFileChanges,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,
+  const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,markdownPath,mergeFileChanges,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,liveFilesChanged,
     isImage,isVideo,readPreview,imageUrl,videoUrl,hydrateImages,hydrateVideos,
     isPluginDraft,pluginDrafts,_supersededDraftCard:supersededDraftCard,_claimInlineMedia:claimInlineMedia,
     _buildLinkIndex:buildLinkIndex,_decorateStateSignature:decorateStateSignature,resetDecorateCache};

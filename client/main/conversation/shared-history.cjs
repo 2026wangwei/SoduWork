@@ -551,10 +551,16 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     }
     const close = view.close;
     view.close = async () => { disposed = true; return close(); };
-    view.resolveInputDirectory = async stagingRef => {
+    async function currentInputOwner() {
       authorize(row);
       const latest = await store.get(row.id);
       authorize(latest);
+      return latest;
+    }
+    view.ownsRunnerInputs = async run => require('./presented-input-attachments.cjs')
+      .ownsRunnerInputs(app, await currentInputOwner(), run);
+    view.resolveInputDirectory = async stagingRef => {
+      const latest = await currentInputOwner();
       if (stagingRef) {
         const owners = require('../pi-session/paired-history-inputs.cjs');
         if (!owners.ownsStagingRef({ app, row: latest, ref: stagingRef }))
@@ -710,7 +716,8 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
         !items.some(item => item.attachments?.some(file => file.path));
       const pageRevision = stablePage && (checkedPi || await store.deviceHistoryVersion?.(row.id) === indexed) &&
         !access.assertDeviceReadable(app, row.id, currentActor(captured), latest)?.sharedOnDevice ? indexed : undefined;
-      return { items: previewCache.owns(messages) ? structuredClone(items) : items, pageRevision, start, end, total: messages.length, userIndex, userSubmissionId: messages[userIndex]?.submissionId, turnStartedAt: require('./message-time').epoch(messages[userIndex]?.sentAt),
+      return { items: previewCache.owns(messages) ? structuredClone(items) : items, pageRevision, start, end, total: messages.length, userIndex, userSubmissionId: messages[userIndex]?.submissionId,
+        userInstallOnly: require('../../core/named-deliverables').packageAuthoring(messages[userIndex]?.plugins), turnStartedAt: require('./message-time').epoch(messages[userIndex]?.sentAt),
         nextIsUser: messages[end]?.role === 'user' };
     } : undefined;
     // Only an authorized native original can advertise business attachments. A

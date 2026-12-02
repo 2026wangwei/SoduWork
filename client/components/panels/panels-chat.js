@@ -367,7 +367,7 @@
     }
     refreshTaskOutputs();
   });
-  async function _pullOuts(retry = 0) {
+  async function _pullOuts(retry = 0, live = false) {
     const api = _api(), ref = _ref, epoch = _viewEpoch, request = ++_outRequest;
     if (!ref || !api || !api.outputs) return;
     clearTimeout(_outRetryTimer); _outRetryTimer = null;
@@ -447,7 +447,7 @@
       }
     }
     finally {
-      if (shouldRetry && !requirementPreview && retry < 2 && isCurrent())
+      if (shouldRetry && !live && !requirementPreview && retry < 2 && isCurrent())
         _outRetryTimer = setTimeout(() => {
           if (ref === _ref && epoch === _viewEpoch) void _pullOuts(retry + 1);
         }, retry ? 1800 : 500);

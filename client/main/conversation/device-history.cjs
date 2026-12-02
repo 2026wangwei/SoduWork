@@ -451,6 +451,8 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       (!row.deliveryWorkspaceKey && data?.coverage?.sources?.some(source => source.id === row.id &&
         source.adapterId === 'pi' && !(source.artifactEvidenceVersion >= 2)) ||
         !data?.localPiOriginReviewed && native.retiredPiOrigin(manifest));
+    const legacyRunner = local && !shared && data?.coverage?.sources?.some(source =>
+      source.adapterId !== 'pi' && !source.dormant && !source.userBadgesVersion && !source.requirementPresentation);
     const checkTail = checkLocalTail && manifest && !manifest.deviceShared && !manifest.deviceTransferId &&
       (manifest.active?.started === false || manifest.historyRecovery?.transcriptTail);
     const recorded = preferRecorded && dialogue.length && (checkTail || continuationPreview) ? withTranscript(data, dialogue) : null;
@@ -460,12 +462,12 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     // the SQLite checkpoint. Recheck outstanding evidence before enabling a new turn.
     const verifyReceipts = continuationPreview && hasUnresolvedTools(data);
     const localDisplay = preferRecorded && !shared && !verify && dialogue.length > 0 &&
-      !verifyTail && !legacyPi && (!continuationPreview || recorded?.coverage?.complete && !verifyReceipts);
+      !verifyTail && !legacyPi && !legacyRunner && (!continuationPreview || recorded?.coverage?.complete && !verifyReceipts);
     // A dormant source certifies absence only at the time of its probe. It
     // cannot stand in for an independently archived turn on a later resume.
     const hadDormantSegment = data?.coverage?.sources?.some(source => source.dormant);
     let refreshed = false;
-    if (!onlyUpgrade && !localDisplay && (update || legacyPi || !data || !data.coverage?.complete || hadDormantSegment || transcriptError)) {
+    if (!onlyUpgrade && !localDisplay && (update || legacyPi || legacyRunner || !data || !data.coverage?.complete || hadDormantSegment || transcriptError)) {
       try {
         // A background read can predate a late receipt or a change to a dormant segment.
         data = await refresh(row.id, { verify: checkTail || verifyReceipts ? check : verify }, priorBody);

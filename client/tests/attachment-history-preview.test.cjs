@@ -22,12 +22,15 @@ function fixture(t) {
     return target;
   };
   let messages = [], current = true;
+  const revealed = [];
   const sender = { mainFrame: {} }, event = { sender, senderFrame: sender.mainFrame };
   const handle = {cwd, attachedWindow: { webContents: sender }, snapshot: () => ({messages})}, handlers = new Map();
   require('../main/pi-session/artifact-ipc').install({app: {getPath: () => root},
     ipcMain: {handle: (name, fn) => handlers.set(name, fn)}, BrowserWindow: {}, workDir: () => work,
+    revealInput: target => revealed.push(target),
     session: {get: ref => current && ref === 'chat-reopened' ? handle : null}});
-  return {root, bytes, write, handle,
+  return {root, bytes, write, handle, revealed,
+    open: target => handlers.get('pi-session-open-input-attachment')(event, 'chat-reopened', contract.previewRef(target)),
     record(target, role = 'user') {
       // Round trip through the same legacy message protocol used by history.
       messages = [{role, attachments: contract.parse(contract.augment('旧图片', [{path: target, name: '旧图片.png'}])).files}];
@@ -148,4 +151,36 @@ test('an earlier history page can preview its displayed input until its local ha
   assert.deepEqual(Buffer.from(result.data, 'base64'), f.bytes);
   f.handle.resolveInputDirectory = async () => { f.close(); return ''; };
   assert.equal((await f.read(staged)).ok, false);
+});
+
+test('a reopened Runner chat previews and reveals only recorded inputs belonging to its native run', async t => {
+  const f = fixture(t), app = { getPath: () => f.root };
+  const row = { id: 'own-run', adapterId: 'opencode' };
+  const owns = run => require('../main/conversation/presented-input-attachments.cjs').ownsRunnerInputs(app, row, run);
+  Object.assign(f.handle, { sessionId: row.id, adapterId: row.adapterId, historyRow: () => row });
+  const image = f.write('runner/data/local-runs/own-run/inputs/image.png');
+  const file = f.write('runner/data/local-runs/own-run/inputs/notes.bin');
+  const sibling = f.write('runner/data/local-runs/own-run/inputs/other.png');
+  const unrelated = f.write('runner/data/local-runs/other-run/inputs/image.png');
+  for (const passive of [false, true]) {
+    if (passive) Object.assign(f.handle, { cwd: undefined, localReplica: true, resolveInputDirectory: async () => '', ownsRunnerInputs: owns });
+    f.record(image);
+    const read = await f.read(image);
+    assert.equal(read.ok, true, read.reason);
+    assert.deepEqual(Buffer.from(read.data, 'base64'), f.bytes);
+    assert.equal((await f.read(sibling)).ok, false);
+    f.record(file);
+    assert.equal((await f.open(file)).revealed, true);
+    assert.equal(f.revealed.at(-1), fs.realpathSync.native(file));
+    f.record(unrelated);
+    assert.equal((await f.read(unrelated)).ok, false);
+  }
+  const alias = path.join(f.root, 'runner/data/local-runs/own-run/inputs/junction');
+  const external = f.write('outside/image.png');
+  fs.symlinkSync(path.dirname(external), alias, process.platform === 'win32' ? 'junction' : 'dir');
+  f.record(path.join(alias, 'image.png'));
+  assert.equal((await f.read(path.join(alias, 'image.png'))).ok, false);
+  f.handle.ownsRunnerInputs = async () => false;
+  f.record(image);
+  assert.equal((await f.read(image)).ok, false);
 });
