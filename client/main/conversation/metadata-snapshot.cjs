@@ -48,14 +48,14 @@ function readRecorded(root, relative, expected, maxBytes) {
   return verified;
 }
 
-function digest(root, file) {
+function digest(root, file, maxBytes = Infinity) {
   assertNoLinks(root, file);
   const before = fs.lstatSync(file, { bigint: true });
-  if (!before.isFile() || before.isSymbolicLink()) throw Error('Invalid conversation metadata');
+  if (!before.isFile() || before.isSymbolicLink() || Number(before.size) > maxBytes) throw Error('Invalid conversation metadata');
   const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
   try {
     const opened = fs.fstatSync(fd, { bigint: true });
-    if (!opened.isFile() || identity(opened) !== identity(before)) throw Error('Conversation metadata changed');
+    if (!opened.isFile() || Number(opened.size) > maxBytes || identity(opened) !== identity(before)) throw Error('Conversation metadata changed');
     const hash = crypto.createHash('sha256'), buffer = Buffer.alloc(64 * 1024);
     const limit = Number(opened.size) + 1; let size = 0;
     while (size < limit) {

@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { mtimeMs } = require('../file-stat-time.cjs');
 const contract = require('./delivery-contract');
+const namedFiles = require('../../core/named-deliverables');
+const { matchesRoot: matchesJournalRoot } = require('./file-change-journal');
 const versions = require('./runtime-artifacts.cjs');
 const { assertNoLinks } = require('../plugin-resources');
 const { excludedName, portablePath, MAX_BYTES: MAX_TRANSFER_BYTES } = require('./portable-workspace');
@@ -15,14 +17,15 @@ const realpath = fs.realpathSync.native || fs.realpathSync;
 const webResource = /\.(?:css|m?js|woff2?|ttf|ico|wasm|mp3|wav|ogg|svg)$/i;
 const epoch = value => Number.isFinite(value) && value > 0 ? (value < 1e11 ? value * 1000 : value) : 0;
 
-function eligible(relative, includePackageResources = false) {
+function eligible(relative, includePackageResources = false, named = false) {
   try { portablePath(relative); } catch (_) { return false; }
   if (/^\.soduwork\/evidence\/[^/.][^/]*\.(?:png|jpe?g|gif|webp)$/i.test(relative)) return true;
   return !relative.split('/').some(part => part.startsWith('.') || excludedName(part)) &&
     Boolean(contract._kindOf(relative) || webResource.test(relative) || drafts.ARCHIVE.test(relative) ||
-      includePackageResources && packages.resource(relative));
+      includePackageResources && packages.resource(relative) || named && namedFiles.generic(relative));
 }
 
+const namedOutput = file => file?.kind === 'file' && file.primary === true;
 const deliverable = name => contract._kindOf(name) || (drafts.ARCHIVE.test(name) ? 'archive' : '');
 
 // Match the trusted allocation in either the configured or native spelling.
@@ -45,8 +48,8 @@ function allocation(row, workRoot, workspace) {
   return start && end >= start && end <= Date.now() ? { start, end } : null;
 }
 
-function stable(root, relative) {
-  if (!eligible(relative, true)) return null;
+function stable(root, relative, named = false) {
+  if (!eligible(relative, true, named)) return null;
   const target = path.join(root, relative);
   try {
     assertNoLinks(root, target);
@@ -61,17 +64,17 @@ function during(stat, window) {
   return changed >= window.start && changed <= window.end && modified >= window.start && modified <= window.end;
 }
 
-function classify(root, files, window, snapshot, executionCwd, turnWindow) {
+function classify(root, files, window, snapshot, executionCwd, turnWindow, journal, references) {
   // Only classify verified file identities. Even a valid manifest cannot add
   // paths absent from this inventory, or grant a renderer directory access.
-  let primary, manifestPrimary;
+  let primary, manifestPrimary, manifestRoles;
   const processFiles = new Set(), shotSources = new Map(), captured = new Set();
   const inferredEvidence = new Set();
-  let references, wantsCaptures;
+  let wantsCaptures;
   if (snapshot) {
     const selection = require('./delivery-selection');
     const { request, answer } = selection.turn(snapshot);
-    references = contract.replyReferences(root, answer);
+    references ||= contract.replyReferences(root, answer, files);
     wantsCaptures = selection.requestsCaptures(request);
     if (!wantsCaptures) {
       const captures = require('./screenshot-evidence').capturePaths(executionCwd || root, snapshot, references.previews, shotSources);
@@ -95,11 +98,13 @@ function classify(root, files, window, snapshot, executionCwd, turnWindow) {
     const modified = turnWindow ? Math.floor(mtimeMs) : mtimeMs;
     const current = window && !turnWindow ? during(stat, window)
       : modified >= manifestWindow.start && modified <= manifestWindow.end;
-    if (!stat.isFile() || stat.nlink !== 1n || !current) throw Error('Unverified delivery manifest');
+    const previousTurn = Boolean(snapshot && modified < manifestWindow.start);
+    if (!stat.isFile() || stat.nlink !== 1n || (!current && !previousTurn)) throw Error('Unverified delivery manifest');
     const verified = require('./metadata-snapshot.cjs').read(root, manifest, { maxBytes: 256 * 1024 });
     if (!versions.same(versions.stamp(stat), versions.stamp(verified.stat))) throw Error('Delivery manifest changed');
     const parsed = JSON.parse(verified.bytes);
-    if (parsed.schemaVersion === 1 && Array.isArray(parsed.deliverables)) {
+    if (parsed.schemaVersion === 1 && Array.isArray(parsed.deliverables) &&
+        (current || !contract.simpleManifest(parsed))) {
       const byPath = new Map(files.map(file => [file.relative, file]));
       for (const name of Array.isArray(parsed.processFiles) ? parsed.processFiles : []) {
         if (byPath.has(name)) processFiles.add(name);
@@ -108,19 +113,28 @@ function classify(root, files, window, snapshot, executionCwd, turnWindow) {
         const name = spec?.path || spec?.entry;
         if (byPath.has(name) && versions.recordedEvidence({ relative: name, role: spec.role })) processFiles.add(name);
       }
+      manifestRoles = new Map(parsed.deliverables.filter(spec => typeof spec?.role === 'string')
+        .map(spec => [spec.path || spec.entry, spec.role]));
       primary = new Map((parsed.presentation === 'summary' ? [] : parsed.deliverables)
-        .filter(spec => spec && byPath.has(spec.path || spec.entry) && spec.primary !== false)
+        .filter(spec => spec && byPath.has(spec.path || spec.entry) && spec.primary !== false &&
+          spec.role !== 'supporting' && !require('./delivery-selection').processRoles.has(spec.role))
         .map(spec => [spec.path || spec.entry, { title: String(spec.title || '').slice(0, 160) }]));
-      if (turnWindow) manifestPrimary = primary;
+      if (turnWindow && current) manifestPrimary = primary;
     }
   } catch (_) { /* Legacy workspaces may have no manifest. */ }
   if (!primary) {
-    primary = new Map(contract.infer(files, root).items.map(file => [file.relative, file]));
-    if (references?.linked.size) {
-      const nominated = contract.fromReply(root, snapshot, { files: files.map(file => ({ ...file, changedInTurn: true })) }, references);
-      for (const file of nominated.delivery?.items || []) {
-        if (file.kind === 'image') primary.set(file.relative, file);
+    const changed = new Set(journal?.files?.filter(change => change.after?.exists).map(change => change.path));
+    const inventory = files.map(file => ({ ...file, changedInTurn: changed.has(file.relative) || Boolean(window) }));
+    primary = new Map(contract.infer(inventory, root).items.map(file => [file.relative, file]));
+    if (references?.linked.size || references?.named.size) {
+      for (const file of files) if (processFiles.has(file.relative)) {
+        references.linked.delete(file.path);
+        references.named.delete(file.path);
       }
+      const nominated = contract.fromReply(root, snapshot, { files: inventory,
+        fileChanges: journal, delivery: { source: 'inferred', items: [...primary.values()] } }, references);
+      if (nominated.delivery?.source === 'conversation')
+        primary = new Map(nominated.delivery.items.map(file => [file.relative, file]));
     }
   }
   const items = files.map(file => {
@@ -130,6 +144,8 @@ function classify(root, files, window, snapshot, executionCwd, turnWindow) {
     const evidence = evidenced || inferredEvidence.has(file.relative);
     return { ...file, ...declared, kind, artifactId: contract._artifactId(kind, file.relative),
       title: declared?.title || file.name, primary: Boolean(declared) && !evidence,
+      ...(manifestRoles?.get(file.relative) ? { role: manifestRoles.get(file.relative) } :
+        manifestRoles && !declared ? { role: 'supporting' } : {}),
       preview: ['website', 'image', 'video', 'pdf'].includes(kind),
       ...(captured.has(file.relative) ? { evidenceSource: 'capture',
         evidenceToolId: shotSources.get(process.platform === 'win32' ? file.path.toLowerCase() : file.path) } : {}),
@@ -138,26 +154,15 @@ function classify(root, files, window, snapshot, executionCwd, turnWindow) {
   return { items, inferredEvidence, manifestPrimary };
 }
 
-function matchesJournalRoot(root, cwd) {
-  if (cwd === root) return true;
-  if (typeof cwd !== 'string' || !path.isAbsolute(cwd) || cwd.split(/[\\/]/).includes('..')) return false;
-  try {
-    // Older Windows receipts can use an 8.3 spelling for the same directory.
-    // Check the original path before resolving it so a junction cannot bind a receipt.
-    const supplied = path.resolve(cwd);
-    assertNoLinks(path.parse(supplied).root, supplied);
-    return realpath(supplied) === root;
-  } catch (_) { return false; }
-}
-
-async function journalFiles(root, journal, maxFileBytes) {
+async function journalFiles(root, journal, maxFileBytes, named) {
   if (!journal?.turnId || journal.truncated || !Array.isArray(journal.files) || !matchesJournalRoot(root, journal.cwd)) return [];
   const files = [];
   for (const change of journal.files) {
     const receipt = change.after, relative = change.path;
+    const explicit = named?.has(relative);
     if (!['created', 'modified', 'renamed'].includes(change.action) || !receipt?.exists || receipt.path !== relative ||
-        !/^[a-f0-9]{64}$/.test(receipt.hash) || !eligible(relative, true)) continue;
-    const stat = stable(root, relative);
+        !/^[a-f0-9]{64}$/.test(receipt.hash) || !eligible(relative, true, explicit)) continue;
+    const stat = stable(root, relative, explicit);
     if (!stat || Number(stat.size) !== receipt.size || stat.size > maxFileBytes) continue;
     const file = path.join(root, relative), stamp = versions.stamp(stat);
     let fd;
@@ -166,7 +171,7 @@ async function journalFiles(root, journal, maxFileBytes) {
       if (!versions.same(stamp, versions.stamp(await fd.stat({ bigint: true })))) continue;
       const hash = require('node:crypto').createHash('sha256');
       for await (const chunk of fd.createReadStream({ autoClose: false })) hash.update(chunk);
-      const current = stable(root, relative);
+      const current = stable(root, relative, explicit);
       if (!current || !versions.same(stamp, versions.stamp(current)) || hash.digest('hex') !== receipt.hash) continue;
       files.push({ path: file, relative, name: path.basename(file), size: receipt.size,
         at: Math.round(mtimeMs(stat)), verifiedStamp: stamp });
@@ -182,15 +187,15 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
   try { root = realpath(row.cwd); } catch (_) { return previous || null; }
   const prior = previous?.root === root ? previous : null;
   const records = new Map([...(prior?.items || []), ...(prior?.resources || [])]
-    .filter(entry => eligible(entry.metadata?.relative, true)).map(entry => [entry.metadata.relative, entry]));
+    .filter(entry => eligible(entry.metadata?.relative, true, namedOutput(entry.metadata))).map(entry => [entry.metadata.relative, entry]));
   // A later segment may have produced a new version under the same relative
   // name. Keep its receipt only when it authenticates the file that exists now.
   if (retained?.root === root) for (const entry of [...(retained.items || []), ...(retained.resources || [])]) {
     const relative = entry.metadata?.relative;
-    if (!eligible(relative, true)) continue;
+    if (!eligible(relative, true, namedOutput(entry.metadata))) continue;
     const older = records.get(relative);
     if (older && versions.same(older.stamp, entry.stamp)) continue;
-    const stat = stable(root, relative);
+    const stat = stable(root, relative, namedOutput(entry.metadata));
     if (stat && versions.same(entry.stamp, versions.stamp(stat))) {
       // A retained segment can prove a file revision but cannot assign that
       // revision to a message in a different execution segment.
@@ -225,7 +230,27 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
       records.get(change.path)?.source?.turnId !== change.piTurn.turnId);
     if (files.length) pending = { ...journal, files };
   }
-  const changes = pending ? await journalFiles(root, pending, verifiedTransfer ? BigInt(MAX_TRANSFER_BYTES) : 32n * 1024n * 1024n) : [];
+  // Unrecognized formats have no passive inventory entitlement. Read only an
+  // exact portable path nominated in the finished turn (or its manifest).
+  const named = new Set();
+  let references;
+  if (pending && verifiedTurn && snapshot) {
+    const changed = pending.files.filter(change => typeof change.path === 'string' && change.after?.exists)
+      .map(change => ({ relative: change.path, path: path.join(root, change.path) }));
+    const ordinary = changed.filter(file => !deliverable(file.relative) && namedFiles.generic(file.relative));
+    if (ordinary.length) {
+      const { answer } = require('./delivery-selection').turn(snapshot);
+      references = contract.replyReferences(root, answer, [...files, ...changed]);
+      for (const file of ordinary) if (references.named.has(file.path) || references.linked.has(file.path)) named.add(file.relative);
+      try {
+        const manifest = require('./metadata-snapshot.cjs').read(root, path.join(root, contract.MANIFEST_RELATIVE), { maxBytes: 256 * 1024 });
+        const parsed = JSON.parse(manifest.bytes);
+        if (parsed.schemaVersion === 1 && Array.isArray(parsed.deliverables))
+          for (const row of parsed.deliverables) if (row?.primary !== false) named.add(row?.path || row?.entry);
+      } catch (_) { /* Classification below verifies any declared primary before retaining it. */ }
+    }
+  }
+  const changes = pending ? await journalFiles(root, pending, verifiedTransfer ? BigInt(MAX_TRANSFER_BYTES) : 32n * 1024n * 1024n, named) : [];
   const turnFiles = new Map(changes.map(file => [file.relative, file.verifiedStamp]));
   const piTurns = new Map(nativePiEvidence && !verifiedTransfer ? journal?.files?.map(change => [change.path, change.piTurn]) : []);
   let turnWindow;
@@ -236,11 +261,11 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
   files.push(...changes);
   if (files.length) {
     const expected = new Map(files.map(file => [file.relative, file.verifiedStamp]));
-    const { items, inferredEvidence, manifestPrimary } = classify(root, files, window, verifiedTurn && snapshot, executionCwd, turnWindow);
+    const { items, inferredEvidence, manifestPrimary } = classify(root, files, window, verifiedTurn && snapshot, executionCwd, turnWindow, pending, references);
     const indexed = versions.capture(root, { items }, { sessionId: row.id, adapterId: row.adapterId });
     for (const entry of indexed.items) {
       const relative = entry.metadata.relative;
-      if (!versions.same(expected.get(relative), entry.stamp)) continue;
+      if (!versions.same(expected.get(relative), entry.stamp) || !eligible(relative, true, namedOutput(entry.metadata))) continue;
       const matchesTurn = versions.same(turnFiles.get(relative), entry.stamp);
       const inferred = inferredEvidence.has(relative);
       let inferredEvidenceTurnId = row.adapterId === 'pi' && !verifiedTurn && !verifiedTransfer &&
@@ -276,8 +301,8 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
   if (!records.size && !window) return null;
   const all = [...records.values()];
   return { version: 1, packageRecordedUntil: Math.max(window?.end || 0, packageUntil),
-    packageTurnId: (completeJournal && journal.turnId) || prior?.packageTurnId || '', root, items: all.filter(entry => deliverable(entry.metadata.relative)),
-    resources: all.filter(entry => !deliverable(entry.metadata.relative)),
+    packageTurnId: (completeJournal && journal.turnId) || prior?.packageTurnId || '', root, items: all.filter(entry => deliverable(entry.metadata.relative) || namedOutput(entry.metadata)),
+    resources: all.filter(entry => !deliverable(entry.metadata.relative) && !namedOutput(entry.metadata)),
     recordedUntil: Math.max(window?.end || 0, prior?.recordedUntil || 0), turnId: journal?.turnId || prior?.turnId || '' };
 }
 
@@ -286,8 +311,8 @@ function view(cwd, history, guard, authorize = guard) {
   const cards = new Map(), receipts = new Map();
   for (const row of [...(history?.items || []), ...(history?.resources || [])]) {
     if (row.archiveOnly) continue;
-    if (eligible(row.metadata?.relative, true)) receipts.set(row.metadata.relative, row.stamp);
-    if (!eligible(row.metadata?.relative)) continue;
+    if (eligible(row.metadata?.relative, true, namedOutput(row.metadata))) receipts.set(row.metadata.relative, row.stamp);
+    if (!eligible(row.metadata?.relative, false, namedOutput(row.metadata))) continue;
     byPath.set(path.resolve(cwd, row.metadata.relative), row);
     byPath.set(path.resolve(history.root, row.metadata.relative), row);
   }
@@ -295,7 +320,7 @@ function view(cwd, history, guard, authorize = guard) {
     const record = byPath.get(target);
     if (!record) return false;
     try { if (realpath(cwd) !== history.root) return false; } catch (_) { return false; }
-    const current = stable(history.root, record.metadata.relative);
+    const current = stable(history.root, record.metadata.relative, namedOutput(record.metadata));
     return Boolean(current && versions.same(record.stamp, versions.stamp(current)) &&
       (!stat || versions.same(record.stamp, versions.stamp(stat))));
   }

@@ -8,7 +8,7 @@ const vm = require('node:vm');
 const code = fs.readFileSync(path.join(__dirname, '../components/panels/chat-deliveries.js'), 'utf8');
 
 function helper(document, extra = {}) {
-  const global = { addEventListener() {}, document, ...extra };
+  const global = { addEventListener() {}, document, ChatNamedDeliverables: require('../core/named-deliverables'), ...extra };
   vm.runInNewContext(code, { window: global, globalThis: global, URL, document });
   return global.ChatDeliveries;
 }
@@ -148,6 +148,81 @@ test('the single-file card title opens its archived revision despite a same-size
   assert.match(card.innerHTML, /data-open-app="version:frozen"/);
   assert.doesNotMatch(card.dataset.delivery, /"live"/);
 });
+
+for (const localReplica of [false, true]) {
+  test(`named archived files retain their preview and grouped file actions in ${localReplica ? 'restored' : 'live'} chat`, () => {
+    const image = Object.freeze({ kind: 'image', name: '插画.png', relative: '插画.png',
+      primary: false, processEvidence: false, artifactId: 'version:art', originalArtifactId: 'live-art',
+      versionId: 'art', turnId: 'first', userMessageIndex: 0, size: 300 });
+    const secondary = [
+      { artifactId: 'version:other-turn', turnId: 'second' }, { artifactId: 'version:preview', previewOf: 'page.html' },
+      { artifactId: 'version:evidence', processEvidence: true }, { artifactId: 'version:asset', role: 'supporting' },
+      { artifactId: 'version:unmentioned' }, { artifactId: 'version:command' },
+      { artifactId: 'live-art', versionId: '' },
+    ].map(row => ({ ...image, ...row }));
+    const child = () => ({ dataset: {}, classList: { toggle() {} }, setAttribute() {}, removeAttribute() {},
+      parentElement: { removeAttribute() {}, setAttribute() {} },
+      appendChild() {}, replaceWith() {}, replaceChildren() {}, querySelector: child });
+    const document = { createTextNode: textContent => ({ textContent }), createElement: child };
+    const content = [], links = [];
+    const message = { ownerDocument: document,
+      dataset: { chatNode: 'message:1', deliveryCurrent: 'true', deliveryFinal: 'true', deliveryTurn: 'first' },
+      querySelector: () => null,
+      querySelectorAll: selector => selector === '.noutput-image' ? [preview] : links,
+      appendChild: node => content.push(node),
+      insertBefore(node, card) { content.splice(content.indexOf(node), 1); content.splice(content.indexOf(card), 0, node); },
+    };
+    const preview = { dataset: { outputImage: image.artifactId },
+      closest: selector => selector === '.nmsg.ai,[data-task-stream]' ? message : null };
+    for (const file of [image, ...secondary].filter(file => file.artifactId !== 'version:unmentioned')) {
+      links.push({ dataset: { openApp: file.artifactId }, textContent: file.name,
+        parentElement: { textContent: (file.artifactId === 'version:command' ? 'cat ' : '') + file.name },
+        closest(selector) { return selector === '.nmsg.ai' ? message : selector === 'code' ? this.parentElement : null; } });
+    }
+    content.push(links[0], preview);
+    const root = { ownerDocument: document, querySelectorAll: selector =>
+      selector.includes('button.noutput-inline') ? links :
+        ['.nmsg.ai', '.nmsg.ai,[data-task-stream]'].includes(selector) ? [message] : [] };
+    const deliveries = helper(document);
+    deliveries.decorate(root, [image, ...secondary], 'chat', { status: 'idle', localReplica,
+      execution: { readOnly: localReplica }, messages: [{ role: 'user', submissionId: 'first' }, { role: 'assistant' }] });
+    assert.equal(content.length, 3);
+    const [filename, thumbnail, card] = content;
+    assert.equal(filename.dataset.openApp, image.artifactId);
+    assert.equal(thumbnail.dataset.outputImage, image.artifactId);
+    assert.equal(card.className, 'ndelivery');
+    assert.match(card.innerHTML, /data-open-app="version:art"/);
+    assert.match(card.innerHTML, /data-delivery-reveal/);
+    assert.match(card.innerHTML, /data-delivery-retry/);
+    assert.doesNotMatch(card.dataset.delivery, /other-turn|preview|evidence|asset|unmentioned|command|live-art/);
+    assert.equal(image.primary, false);
+
+    const formats = [['site/index.html', 'website'], ['report.docx', 'document'], ['data.csv', 'spreadsheet'],
+      ['brief.pdf', 'pdf'], ['song.mp3', 'audio'], ['slide.pptx', 'presentation'], ['files.zip', 'archive'],
+      ['模型.stl', 'file']];
+    const results = formats.map(([relative, kind], index) => ({ ...image, relative, name: path.basename(relative), kind,
+      artifactId: 'version:' + kind, originalArtifactId: 'live-' + kind, versionId: kind, primary: index === 0 }));
+    const other = { ...image, artifactId: 'version:outside', versionId: 'outside' };
+    const ancillary = ['README.md', 'config.js', 'src/example.pdf', 'site/assets/banner.png', 'verify-shot2.png',
+      'drafts/.private/notes.txt', 'images/vendor/sprite.gif', 'output/config.json', 'quoted.docx', 'withdrawn.pdf'].map((relative, index) =>
+      ({ ...image, relative, name: path.basename(relative), artifactId: 'version:ancillary' + index }));
+    for (const result of [...results, other, ...ancillary]) {
+      links.push({ dataset: { openApp: result.artifactId, ...(result.kind === 'audio' ? { exactDestination: 'true' } : {}) },
+        previousSibling: { textContent: result === other ? '/foreign/' : '' },
+        textContent: result.kind === 'audio' ? 'Listen' : result.relative,
+        closest: selector => selector === '.nmsg.ai' ? message :
+          result.relative === 'quoted.docx' && selector.includes('blockquote') ||
+          result.relative === 'withdrawn.pdf' && selector.includes('del,') ? {} : null });
+    }
+    content.splice(2);
+    deliveries.decorate(root, [image, ...secondary, ...results, other, ...ancillary], 'chat', { status: 'idle', localReplica });
+    assert.equal(content.length, 3);
+    const bundle = content[2];
+    assert.match(bundle.innerHTML, /data-delivery-archive/);
+    for (const file of [image, ...results]) assert.ok(bundle.dataset.delivery.includes(file.artifactId));
+    assert.doesNotMatch(bundle.dataset.delivery, /ancillary|version:outside|other-turn|preview|evidence|asset|unmentioned|command|live-art/);
+  });
+}
 
 test('an old receipt for the website plus its preview cannot restore a ZIP on the single-file card', () => {
   const child = () => ({ dataset: {}, classList: { toggle() {} }, setAttribute() {},

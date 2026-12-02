@@ -46,7 +46,7 @@
     get restoreReadImageSnapshot() { return restoreReadImageSnapshot; },
   };
   const controls = global.ChatWorkspaceControls || (typeof require === 'function' ? require('./chat-workspace-controls') : null);
-  const { loadText, normalizedPath, inputPath, matchesInput, fileChangeFor, fileKey, fileLocation, promoteFileTab, restoreFileView, canEditFile, isCodeFile, isEditorFile, codeMode, destroyEditor, editorSource, mountEditor, diffTexts, mergeFileChanges, codeModeToolbar, codeEditorBody, diffBody, tabBody, copyText, closeTab, cycleTab, focusAddress, bindWorkbench, hydrateRemoteMedia } = controls.create(controlsContext);
+  const { loadText, normalizedPath, inputPath, matchesInput, fileChangeFor, fileKey, fileLocation, promoteFileTab, restoreFileView, canEditFile, isCodeFile, isEditorFile, codeMode, destroyEditor, editorSource, mountEditor, diffTexts, codeModeToolbar, codeEditorBody, diffBody, tabBody, copyText, closeTab, cycleTab, focusAddress, bindWorkbench, hydrateRemoteMedia } = controls.create(controlsContext);
   const links = global.ChatOutputLinks || (typeof require === 'function' ? require('./chat-output-links') : null);
   const split = global.ChatWorkspaceSplit || (typeof require === 'function' ? require('./chat-workspace-split') : null);
   const tools = global.ChatTools;
@@ -809,7 +809,13 @@
     const turnTools = currentTurnTools(snapshot || {});
     const nextChanges = changes(turnTools);
     WB.fileChanges = info.currentWorkJournal(snapshot);
-    const nextFiles = mergeFileChanges(files, WB.fileChanges);
+    const nextFiles = links.mergeFileChanges(files, WB.fileChanges);
+    // Text and HTML can open through their workspace path before the artifact
+    // index arrives. Binary previews need the indexed file's read action.
+    for (const file of nextFiles) {
+      if (!file.artifactId && !file.deleted && !file.processEvidence && typeof file.change?.after?.text === 'string' &&
+          ['markdown', 'web'].includes(previewKind(file))) file.primary = true;
+    }
     const settled = !global.ChatDeliveries || global.ChatDeliveries.isSettled(snapshot || {});
     const hasVersions = nextFiles.some(file => file.versionId);
     const turn = hasVersions ? links.deliveryTurns(snapshot || {}, nextFiles).at(-1) : '';

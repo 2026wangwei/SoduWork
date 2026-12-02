@@ -87,23 +87,12 @@
       const text = (row.blocks || []).filter(block => block.kind === 'text').map(block => block.text || '').join('\n');
       const declared = [...text.matchAll(/\[[^\]]*\]\(([^)]+)\)/g)];
       for (const match of declared) {
-        const target = match[1].trim().replace(/^<|>$/g, '');
-        let decoded = target;
-        // Native image turns publish URI-encoded relative links. Preserve an
-        // exact literal filename first; file URLs already decode in the matcher.
-        if (!/^file:/i.test(target)) try { decoded = decodeURIComponent(target); } catch (_) { /* literal percent path */ }
-        const candidates = [target];
-        if (decoded !== target && !/^file:/i.test(decoded)) candidates.push(decoded);
-        let file;
-        for (const candidate of candidates) {
-          file = links.workspaceFileTarget(candidate, available, root);
-          // Match bare names literally: the general link helper decodes again,
-          // which could turn an encoded separator into a basename fallback.
-          if (!file && !/[\\/:]/.test(candidate)) {
-            const matches = available.filter(row => baseName(row.relative || row.path || row.name) === candidate);
-            if (matches.length === 1) file = matches[0];
-          }
-          if (file) break;
+        const target = links.markdownPath(match[1].trim().replace(/^<|>$/g, ''));
+        if (!target) continue;
+        let file = links.workspaceFileTarget(target, available, root);
+        if (!file && !/[\\/:]/.test(target)) {
+          const matches = available.filter(row => baseName(row.relative || row.path || row.name) === target);
+          if (matches.length === 1) file = matches[0];
         }
         // An explicitly linked screenshot is previewable evidence, without
         // changing its authoritative primary/processEvidence delivery role.

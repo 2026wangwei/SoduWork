@@ -99,9 +99,10 @@ test('URI-encoded nested image links own the exact current output without crossi
     assert.deepEqual(info.currentWorkFiles(current('[查看图片](' + target + ')'), files, 'C:/Project'), [], target);
   }
   const literalPercent = [file('outputs/image%20result.png'), file('outputs/image result.png')];
-  for (const target of ['outputs/image%20result.png', 'outputs/image%2520result.png', 'file:///C:/Project/outputs/image%2520result.png']) {
+  for (const [target, expected] of [['outputs/image%20result.png', literalPercent[1]], ['outputs/image%2520result.png', literalPercent[0]],
+    ['file:///C:/Project/outputs/image%2520result.png', literalPercent[0]]]) {
     assert.deepEqual(info.currentWorkFiles(current('[查看图片](' + target + ')'), literalPercent, 'C:/Project')
-      .map(row => row.relative), ['outputs/image%20result.png'], 'decode exactly once: ' + target);
+      .map(row => row.relative), [expected.relative], 'decode exactly once: ' + target);
   }
   const malformedLiteral = file('outputs/raw%zz.png');
   assert.deepEqual(info.currentWorkFiles(current('[查看图片](outputs/raw%zz.png)'), [malformedLiteral], 'C:/Project'),

@@ -61,6 +61,33 @@ test('Chinese filenames and word boundaries',()=>{
   assert.equal(links.mentions('生成 report.html 和 汇报 方案.pdf',files).length,2);
   assert.equal(links.mentions('other-report.html.bak',files).length,0);
 });
+test('Markdown anchors bind encoded and literal-percent paths to exactly one archived version', () => {
+  const rows = ['文件/材 料.pdf', '文件/100%20份.txt', '文件/100 份.txt', '文件/预算%zz.txt'].map((relative, index) =>
+    ({ relative, name: relative.split('/').pop(), artifactId: 'version:' + index, versionId: String(index + 1), primary: false }));
+  const cases = [
+    [encodeURI(rows[0].relative), 0], [rows[1].relative, 2], [encodeURI(rows[1].relative), 1],
+    [rows[3].relative, 3], [encodeURI(rows[3].relative), 3],
+    ['%2e%2e%2f' + encodeURI(rows[0].relative)], ['%252e%252e%252f' + encodeURI(rows[0].relative)],
+    ['https://outside.test/' + encodeURI(rows[0].relative)], ['%2f%2foutside.test%2f' + encodeURI(rows[0].relative)],
+    ['file%3a%2f%2f%2f' + encodeURI(rows[0].relative)],
+    ['file:///elsewhere/%252e%252e%252f' + encodeURI(rows[0].relative)],
+  ];
+  for (const row of rows)
+    assert.equal(links.mentions(row.relative, rows)[0]?.file.artifactId, row.artifactId, 'literal prose: ' + row.relative);
+  for (const strict of [false, true]) {
+    const anchors = cases.map(([href]) => ({ textContent: '下载', getAttribute: key => key === 'href' ? href : null,
+      closest: () => null, replaceWith(node) { this.resolved = node.dataset; } }));
+    const document = { defaultView: { NodeFilter: {} }, createElement: () => ({ dataset: {} }),
+      createTreeWalker: () => ({ nextNode: () => false }) };
+    const root = { ownerDocument: document, querySelectorAll: selector => selector === '.ntext a,.nmd a' ? anchors : [] };
+    links.linkify(root, rows, '', strict);
+    for (const [index, [href, expected]] of cases.entries()) {
+      const resolved = anchors[index].resolved;
+      if (expected === undefined) assert.equal(resolved, undefined, href);
+      else assert.deepEqual(resolved, { openApp: rows[expected].artifactId, exactDestination: 'true' }, href);
+    }
+  }
+});
 test('settled and controlled completion refresh without a streaming transition',()=>{
   assert(links.shouldRefresh({kind:'settled',snapshot:{status:'idle'}},{status:'idle'}));
   assert(links.shouldRefresh({kind:'delivery-sync',snapshot:{status:'idle'}},{status:'idle'}));
@@ -68,6 +95,13 @@ test('settled and controlled completion refresh without a streaming transition',
   assert(!links.shouldRefresh({kind:'snapshot',snapshot:{status:'idle'}},{status:'idle'}));
   const snapshot={execution:{taskExecutions:[{taskId:'t',runId:'r',status:'completed'}]}};
   assert(!links.shouldRefresh({kind:'task-execution',snapshot},snapshot));
+});
+test('a late file journal refreshes the open reply after an earlier idle scan', () => {
+  const idle = { status: 'idle' };
+  const journal = { files: [{ relative: '小女孩.png', status: 'created' }] };
+  assert(links.shouldRefresh({ kind: 'file-changes', snapshot: { ...idle, fileChanges: journal } }, idle));
+  assert(!links.shouldRefresh({ kind: 'file-changes', snapshot: { ...idle, fileChanges: { files: [] } } }, idle));
+  assert(!links.shouldRefresh({ kind: 'snapshot', snapshot: { ...idle, fileChanges: journal } }, idle));
 });
 test('task files merge with local files; inputs and tickets stay out of rendered metadata',async()=>{
   const hub={listAttachments:async taskId=>[
@@ -184,6 +218,30 @@ test('tool-written files stay work evidence: no primary promotion, build/telemet
     cwd:'C:/work/ws',files:[{path:'keep.md',action:'modified',after:{mtimeMs:9}}]});
   assert.equal(again[0].primary,false);
   assert.equal(again[0].changedInTurn,true);
+});
+
+test('merging a live journal preserves the versions of a reused filename in each turn', () => {
+  const live = { name: '成品.png', relative: 'outputs/成品.png', artifactId: 'workspace-art', kind: 'image' };
+  const archived = turnId => ({ ...live, turnId, versionId: turnId, artifactId: 'version:' + turnId,
+    originalArtifactId: live.artifactId, path: '/private/archive/' + turnId + '/' + live.relative });
+  const first = archived('first'), second = archived('second');
+  const change = { path: live.relative, action: 'modified', after: { exists: true, size: 120 } };
+  const journal = { cwd: '/workspace', turnId: 'second', files: [change] };
+  for (const rows of [[live, first, second], [first, second]]) {
+    const result = links.mergeFileChanges(rows, journal);
+    assert.equal(result.length, rows.length);
+    for (const [turnId, current] of [['first', false], ['second', true]]) {
+      const scoped = links.filesForTurn(result, turnId, current);
+      assert.equal(links.fileTarget(live.name, scoped)?.artifactId, 'version:' + turnId);
+      assert.equal(links.workspaceFileTarget(live.relative, scoped)?.artifactId, 'version:' + turnId);
+      assert.equal(scoped[0].change, undefined);
+    }
+    if (rows.includes(live)) assert.equal(result.find(file => file.artifactId === live.artifactId).change, change);
+  }
+  const journalOnly = links.mergeFileChanges([first], journal);
+  assert.equal(journalOnly.length, 2);
+  assert.equal(links.fileTarget(live.name, links.filesForTurn(journalOnly, 'first', false)).artifactId, first.artifactId);
+  assert.equal(links.fileTarget(live.name, links.filesForTurn(journalOnly, 'second', true)).change, change);
 });
 
 test('task file clicks refresh tickets and save via the explicit download dialog',async()=>{
