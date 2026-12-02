@@ -16,9 +16,10 @@ function loadText(tab) {
     ctx.WB.previewRequest = token;
     ctx.WB.previewKey = key; ctx.WB.previewLoading = true; ctx.WB.previewText = ''; ctx.WB.previewError = ''; ctx.WB.previewTooBig = false;
     const api = ctx.sessionApi();
-    const request = ctx.links.readPreview(file, api, ctx.context().ref, tab.kind === 'image' ? 'image-full' : tab.kind === 'video' ? 'preview' : 'read');
+    const current = () => ownsPreview() && ctx.WB.previewKey === key && ctx.WB.previewRequest === token;
+    const request = ctx.links.readPreview(file, api, ctx.context().ref, tab.kind === 'image' ? 'image-full' : tab.kind === 'video' ? 'preview' : 'read', current);
     Promise.resolve(request).then((got) => {
-      if (!ownsPreview() || ctx.WB.previewKey !== key || ctx.WB.previewRequest !== token) return;
+      if (!current()) return;
       if (!got || got.ok === false) ctx.WB.previewError = (got && got.reason) || '这份文件暂时读不出来';
       else {
         if (absolutePath(got.path) && !file.taskId && !file.attachmentId && !file.cloudPending)
@@ -28,9 +29,9 @@ function loadText(tab) {
         if (tab.kind === 'image' && !ctx.WB.previewText) ctx.WB.previewError = '图片暂时无法预览';
         if (tab.kind === 'video' && !ctx.WB.previewText) ctx.WB.previewError = '视频暂时无法预览';
       }
-    }).catch((error) => { if (ownsPreview() && ctx.WB.previewKey === key && ctx.WB.previewRequest === token) ctx.WB.previewError = String(error && error.message || error); })
+    }).catch((error) => { if (current()) ctx.WB.previewError = String(error && error.message || error); })
       .finally(() => {
-        if (ownsPreview() && ctx.WB.previewKey === key && ctx.WB.previewRequest === token) { ctx.WB.previewLoading = false; if (ctx.WB.active === tab.id) ctx.paint(); }
+        if (current()) { ctx.WB.previewLoading = false; if (ctx.WB.active === tab.id) ctx.paint(); }
       });
   }
 
@@ -426,7 +427,7 @@ function bindWorkbench(root, getContext) {
       if (!hit) return;
       if (hit.hasAttribute('data-wb-maximize')) { ctx.maximizeWorkbench(); return; }
       if (hit.hasAttribute('data-output-video')) {
-        ctx.openOutput(hit.dataset.outputVideo);
+        ctx.openOutput(hit.dataset.outputVideo, { source: hit });
         if (hit.dataset.videoState === 'error') {
           delete hit.dataset.videoState;
           ctx.links.hydrateVideos(root, ctx.WB.files, { ref: ctx.context().ref, api: ctx.sessionApi() });
@@ -434,7 +435,7 @@ function bindWorkbench(root, getContext) {
         return;
       }
       if (hit.hasAttribute('data-output-image')) {
-        ctx.openOutput(hit.dataset.outputImage);
+        ctx.openOutput(hit.dataset.outputImage, { source: hit });
         if (hit.dataset.imageState === 'error') {
           delete hit.dataset.imageState;
           ctx.links.hydrateImages(root, ctx.WB.files, { ref: ctx.context().ref, api: ctx.sessionApi() });

@@ -801,13 +801,18 @@ function _bind(el) {
       if (!save.disabled) void global.LibraryTransfer?.saveDecorated(save);
       return true;
     }
+    function handleDeliveryAction(target) {
+      const action = target.closest('[data-delivery-export-version],[data-delivery-reveal],[data-delivery-archive],[data-delivery-retry],[data-delivery-local],[data-cloud-artifact-url]');
+      if (!action) return false;
+      void global.ChatDeliveries?.handle(action, ctx._api(), ctx._ref);
+      return true;
+    }
     // Archived pages expose reading actions. Live task and session commands
     // stay delegated to the active message list.
     el.querySelector('#nchatScroll').addEventListener('click', event => {
       if (!event.target.closest('.nchat-archive') || handleMessageContent(event) || openMarkdownLink(event)) return;
       if (handleLibraryAction(event.target)) return;
-      const version = event.target.closest('[data-delivery-export-version],[data-delivery-reveal],[data-delivery-local]');
-      if (version) { void global.ChatDeliveries?.handle(version, ctx._api(), ctx._ref); return; }
+      if (handleDeliveryAction(event.target)) return;
       const preview = outputPreviewButton(event.target);
       if (preview) global.ChatWorkbench?.openOutput(preview.dataset.openApp, { source: preview });
     });
@@ -907,8 +912,7 @@ function _bind(el) {
         return;
       }
       if (openMarkdownLink(e)) return;
-      const deliveryAction = e.target.closest('[data-delivery-export-version],[data-delivery-reveal],[data-delivery-archive],[data-delivery-retry],[data-delivery-local],[data-cloud-artifact-url]');
-      if (deliveryAction) { void global.ChatDeliveries?.handle(deliveryAction, ctx._api(), ctx._ref); return; }
+      if (handleDeliveryAction(e.target)) return;
       if (handleLibraryAction(e.target)) return;
       const preview = outputPreviewButton(e.target);
       const pluginDraft = e.target.closest('[data-install-plugin-draft]');

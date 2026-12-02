@@ -502,8 +502,6 @@
     }
     const rows = result?.files || job?.manifest?.files || group.package?.files;
     const count = rows?.length || group.files.length;
-    if (count === 1 && group.files.length === 1 && canPreviewFile(group.files[0])) card.dataset.previewFile = '';
-    else delete card.dataset.previewFile;
     const archive = card.querySelector('.ndelivery-actions [data-delivery-archive]');
     if (archive) archive.hidden = count < 2 && !/\.zip$/i.test(group.files[0]?.name || '');
     const format = card.querySelector('[data-delivery-format]');
@@ -511,6 +509,8 @@
     const title = card.querySelector('[data-delivery-title]');
     const primary = group.files.filter(file => file.primary !== false && file.role !== 'supporting');
     const website = primary.length === 1 && primary[0].kind === 'website' ? primary[0] : null;
+    if (website || count === 1 && group.files.length === 1 && canPreviewFile(group.files[0])) card.dataset.previewFile = '';
+    else delete card.dataset.previewFile;
     // CSS/JS dependencies enlarge the package, not the number of website results.
     if (title && count > 1) {
       title.textContent = (String(website?.title || '').trim() || result?.title || job?.manifest?.title || group.package?.title || '成果包').replace(/\.zip$/i, '') + '.zip';
@@ -723,7 +723,7 @@
       return true;
     }
     const card = node.closest('[data-delivery]'), group = card && groups.get(card.dataset.delivery);
-    if (!group || group.scope !== scope()) return false;
+    if (!group || (ref && group.ref !== ref) || group.scope !== scope()) return false;
     if (node.closest('[data-delivery-local]')) {
       const button = node.closest('[data-delivery-local]');
       if (button.disabled) return true;
@@ -767,7 +767,8 @@
       if (job.opening) return true;
       job.opening = true; job.localError = ''; job.localUnavailable = false; repaint(group);
       try {
-        if (!api?.openLocalDelivery) throw Error('\u65e0\u6cd5\u5728 SoduWork \u4e2d\u6253\u5f00\u672c\u673a\u6210\u679c');
+        const action = node.closest('[data-delivery-archive]') ? api?.openDeliveryArchive : api?.openLocalDelivery;
+        if (!action) throw Error('请重新打开客户端后操作成果');
         await materialize(group, api);
         if (group.scope !== scope()) return true;
         // Cloud receipts identify the server collection. Inspect its verified
@@ -778,8 +779,6 @@
           if (!metadata?.ok) throw Error(metadata?.reason || '成果文件尚未准备好');
           job.manifest = metadata.manifest; job.filename = metadata.filename;
         }
-        const action = node.closest('[data-delivery-archive]') ? api.openDeliveryArchive : api.openLocalDelivery;
-        if (!action) throw Error('请重新打开客户端后操作成果');
         const manifest = job.manifest || group.delivery;
         const revision = job.manifest?.revision || (!group.remote ? group.delivery?.revision : undefined);
         const result = await action(group.ref, group.files.map(f => f.artifactId).filter(Boolean), {

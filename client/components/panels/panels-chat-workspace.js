@@ -308,17 +308,22 @@
     const candidates = remoteId ? files.filter(item => attachmentKey(item) === remoteId) : files;
     let file = candidates.find(item => fileKey(item) === value || item.path === value);
     if (!file && remoteId && candidates.length === 1) file = candidates[0];
-    if (!file && (row || source?.closest('[data-delivery]'))) {
-      // A live card keeps its upload ID after the turn is archived. Resolve the
-      // preview against that reply's immutable bytes, even after closing its tab.
-      const owner = source.closest('[data-output-task]')?.dataset;
-      const archiveIds = new Set((owner?.deliveryArchiveIds || '').split(' '));
-      const versions = files.filter(item => item.versionId && item.originalArtifactId === value &&
+    const owner = source?.closest('[data-output-task]')?.dataset;
+    if (!file?.versionId && (owner?.deliveryTurn || owner?.deliveryArchiveIds)) {
+      // A task's mutable copy may still be indexed alongside the reply's
+      // archived bytes. Retained controls can carry its original ID or path.
+      const originals = new Set([value]);
+      for (const item of WB.files) if (!item.versionId && item.path === value && item.artifactId) originals.add(item.artifactId);
+      const archiveIds = new Set((owner.deliveryArchiveIds || '').split(' '));
+      const versions = files.filter(item => item.versionId && originals.has(item.originalArtifactId) &&
         (!remoteId || !attachmentKey(item) || attachmentKey(item) === remoteId) &&
         ((owner?.deliveryTurn && item.turnId === owner.deliveryTurn) || archiveIds.has(item.artifactId)));
-      if (versions.length === 1) file = versions[0];
+      if (versions.length) file = versions.length === 1 ? versions[0] : null;
     }
-    if (!file) return false;
+    if (!file) {
+      if (source) global.petSay?.('这条会话中没有可打开的对应文件');
+      return false;
+    }
     if (openPendingCloud(file, true)) return true;
     if (isTaskPreview(file)) { openTaskPreview(file, true); return true; }
     if (openTaskOutput(file)) return true;
@@ -330,7 +335,10 @@
     WB.manualClosed = false;
     if (WB.previewError) WB.previewKey = '';
     const tab = openFile(file, true);
-    if (tab) tab.autoPreview = false;
+    if (tab) {
+      tab.autoPreview = false;
+      if (needsNative(tab) && stateFor(tab).error) { tab.nativeReady = false; tab.reloadNative = true; }
+    }
     paint();
     return true;
   }
@@ -650,7 +658,7 @@
     try { const pending = api.hide(); pending?.catch?.(() => {}); } catch (_) { /* preview already closed */ }
   }
   function scheduleNative() {
-    if (WB.frame && global.cancelAnimationFrame) global.cancelAnimationFrame(WB.frame);
+    if (WB.frame) return;
     const run = async () => {
       WB.frame = 0;
       const tab = activeTab();
@@ -673,10 +681,15 @@
         }
         else Object.assign(payload, { kind: 'url', url: tab.url });
       }
-      WB.nativePending = true;
+      // Keep the same opening alive across transcript paints and resize
+      // notifications. A new tab, revision or geometry still takes priority.
+      const pending = JSON.stringify([payload, tab.file?.at, tab.file?.size]);
+      if (WB.nativePending === pending) return;
+      WB.nativePending = pending;
       const request = ++WB.nativeRequest;
       let result;
-      try { result = await api.show(payload); } catch (_) { if (request === WB.nativeRequest) WB.nativePending = false; return; }
+      try { result = await api.show(payload); }
+      catch (error) { result = { ok: false, reason: error?.message || '页面没有打开' }; }
       if (request !== WB.nativeRequest) return;
       WB.nativePending = false;
       if (WB.active !== tab.id) return;

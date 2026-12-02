@@ -11,12 +11,16 @@ const electron = require('electron');
 if (typeof electron === 'string') {
   const env = { ...process.env };
   for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'CHROME_CRASHPAD_PIPE_NAME', 'CHROME_CRASHPAD_PIPE_HANDLE']) delete env[key];
-  require('node:child_process').spawn(electron, [__filename], { env, stdio: 'inherit' })
-    .on('exit', code => { process.exitCode = code ?? 1; });
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'requirement-output-card-')));
+  require('node:child_process').spawn(electron, [__filename, root], { env, stdio: 'inherit' })
+    .on('close', async code => {
+      process.exitCode = code ?? 1;
+      await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    });
 } else {
   const { app, BrowserWindow, ipcMain, WebContentsView } = electron;
   const client = path.resolve(__dirname, '..'), ref = 'accepted-task-session';
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'requirement-output-card-')));
+  const root = process.argv[2];
   const cwd = path.join(root, 'work'), file = path.join(cwd, 'index.html');
   fs.mkdirSync(cwd);
   fs.writeFileSync(file, '<!doctype html><title>Requirement output</title><h1>Accepted website</h1>');
@@ -86,7 +90,9 @@ if (typeof electron === 'string') {
       await js(`(async()=>{
         const root = document.querySelector('#chat'), list = root.querySelector('#nchatList');
         const page = ${JSON.stringify(page)}, ref = ${JSON.stringify(ref)};
-        const api = { outputs: async () => ({ ok: true, files: [] }) };
+        const api = { outputs: async () => ({ ok: true, files: [] }), openDeliveryArchive: async (ref, ids) => {
+          window.openedArchive = { ref, ids }; return { ok: true };
+        } };
         window.SoduWorkAPI = { listAttachments: async () => [page], taskStorageKey: () => 'isolated-owner',
           libraryOutputKey: () => 'saved-page', getLibraryOutputStatus: async () => ({ item: { id: 'saved-page' } }) };
         const snapshot = { status: 'idle', messages: [{ role: 'user', text: '制作网页' },
@@ -155,7 +161,9 @@ if (typeof electron === 'string') {
         const api = { snapshot: async (id, options) => { requests.push([id, options.messageEnd]); return {ok:true, snapshot: earlier}; },
           outputs: async () => ({ok:true, files:[]}) };
         SoduWorkAPI.listAttachments = async () => { listings++; return [older]; };
-        const ctx = { _mount: () => root, _api: () => api, _ref: ref, _snap: tail, _outs: [],
+        const zip = { artifactId: 'version:bundle', originalArtifactId: 'bundle', name: 'bundle.zip', relative: 'bundle.zip',
+          kind: 'archive', size: 20, primary: true, versionId: 'frozen', turnId: 'earlier-turn', userMessageIndex: 76 };
+        const ctx = { _mount: () => root, _api: () => api, _ref: ref, _snap: tail, _outs: [zip],
           esc: ChatTools.esc, _collabEntries: () => [], _sessionOptions: {} };
         Object.assign(ctx, ChatMessageRenderer.create(ctx));
         const reading = ChatReadingPosition.create(ctx);
@@ -179,6 +187,12 @@ if (typeof electron === 'string') {
       await until(earlyView, 'open the earlier-page historical attachment by clicking its own card');
       assert.equal(await earlyView().webContents.executeJavaScript('document.querySelector("h1").textContent'), 'Original star map');
       assert.equal(earlierPreparations, 1);
+      await click('[data-wb-close]');
+      const archiveHeading = '.nchat-archive [data-history-index="77"] .ndelivery-heading [data-delivery-archive]';
+      await js(`document.querySelector('${archiveHeading}').scrollIntoView({block:'center'})`);
+      await click(archiveHeading);
+      await until(() => js('Boolean(window.openedArchive)'), 'open a ZIP by its title on an earlier history page');
+      assert.deepEqual(await js('openedArchive'), { ref, ids: ['version:bundle'] });
 
     } catch (error) {
       console.error('Task preview diagnostics', { preparations, state: await js('ChatWorkbench.state()'),
@@ -190,12 +204,11 @@ if (typeof electron === 'string') {
     }
   }
   app.whenReady().then(check).then(() => {
-    console.log('Passed: original and paged requirement cards reopen their own HTML, including after late delivery metadata.');
+    console.log('Passed: original and paged requirement cards reopen their HTML after late delivery metadata, and paged ZIP titles open their own archive.');
   }).catch(error => {
     console.error(error); process.exitCode = 1;
   }).finally(async () => {
     require('../main/conversation/artifact-runtime').closeRef(ref);
-    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     app.exit(process.exitCode || 0);
   });
 }
