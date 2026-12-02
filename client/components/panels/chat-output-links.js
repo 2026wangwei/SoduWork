@@ -862,7 +862,7 @@
         });
       }
       message.querySelectorAll('[data-output-image-ref]').forEach(node => {
-        const file = historyMedia ? workspaceFileTarget(node.dataset.outputImageRef,available) : fileTarget(node.dataset.outputImageRef,available);
+        const file = markdownLink(node.dataset.outputImageRef, available, historyMedia)?.file;
         if (file && !file.deleted && isImage(file)) {
           candidates.set(key(file),file);
           if (file.processEvidence || !target) node.replaceWith(button(doc,file,node.textContent || file.name));
