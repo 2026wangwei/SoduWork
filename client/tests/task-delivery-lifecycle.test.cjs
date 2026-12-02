@@ -18,6 +18,34 @@ test('an explicit file contract cannot silently complete with an empty output in
   assert.deepEqual(actions, ['prepare', 'fail']);
 });
 
+test('file-backed rework with a prose contract captures only a revision in the bound workspace', async t => {
+  const bound = workspace(t), staging = workspace(t), receipts = [], task = {
+    id: 't', workRouting: {outputContract: {kind: 'office-artifact', deliverables: ['Revised essay']}},
+  };
+  bound.write('essay.txt', 'First delivery', Date.now() - 10000);
+  staging.write('essay.html', '<p>Unrelated workspace</p>');
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url.endsWith('/attachments')) return Response.json([]);
+    if (url.endsWith('/tasks/t')) return Response.json(task);
+    if (url.endsWith('/conversation-delivery')) {
+      receipts.push(await options.body.get('files').text());
+      return Response.json({ok: true});
+    }
+    const {action} = JSON.parse(options.body);
+    receipts.push(action);
+    return Response.json({turn: {state: 'queued', requiresReworkFiles: true}, task});
+  });
+  const prepare = id => require('../main/pi-session/task-input').prepare({hub: 'https://fixture.invalid'},
+    't', 'chat', id, 'Convert to HTML', {}, {handle: bound.handle});
+  const missing = await prepare('first');
+  await assert.rejects(missing.afterTurn('completed'), /未采集到.*交付文件/);
+  await missing.afterTurn('failed');
+  const revision = await prepare('retry');
+  bound.write('essay.html', '<p>Revised essay</p>');
+  await revision.afterTurn('completed');
+  assert.deepEqual(receipts, ['prepare', 'fail', 'prepare', '<p>Revised essay</p>', 'complete']);
+});
+
 for (const contract of [{}, {kind:'repository-change'}, {kind:'office-artifact'}]) {
   test('text and kind-only contracts retain normal no-file completion: ' + (contract.kind || 'text'), async t => {
     const f = workspace(t), actions = [];

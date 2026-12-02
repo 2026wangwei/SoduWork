@@ -167,7 +167,15 @@ class FailCancelsAutoReviewTests(_Base):
                 await conversation_turns.apply(session, task, prepare)
                 self.assertNotIn("reworkPending", task.work_routing)
                 self.assertEqual((await conversation_turns.apply(session, task, prepare))["state"], "queued")
-                await conversation_turns.apply(session, task, {**prepare, "action": "fail"})
+                self.assertTrue(task.work_routing["conversationTurn"]["requiresReworkFiles"])
+                await conversation_turns.apply(session, task, {**prepare, "action": "start"})
+                await conversation_turns.apply(session, task, {**prepare, "action": "wait",
+                    "deliveryIssue": {"code": "capture_pending", "reason": "Collecting"}})
+                for _ in range(2):
+                    # An old client reports success even though this revision produced no receipt.
+                    failed = await conversation_turns.apply(session, task, {**prepare, "action": "complete"})
+                    self.assertEqual((failed["state"], failed["deliveryIssue"]["code"]), ("failed", "capture_failed"))
+                self.assertEqual([r.status for r in await self._requests(session)], ["rejected"])
                 retry = {**prepare, "retryOfTurnId": "turn-10", "turnId": "retry-10"}
                 with self.assertRaises(HTTPException) as unrelated:
                     await conversation_turns.apply(session, task, {**retry, "retryOfTurnId": "another-turn"})
@@ -177,9 +185,14 @@ class FailCancelsAutoReviewTests(_Base):
                 await conversation_turns.apply(session, task, {**retry, "action": "start"})
                 await session.commit()
                 self.assertNotIn("reworkPending", task.work_routing)
-                result = await deliver("revised.md", "retry-10")
-                self.assertNotIn("deferred", result)
-                await deliver("revised.md", "retry-10")
+                for _ in range(2):
+                    result = await conversation_turns.deliver_artifacts(session, task,
+                        conversation_id="conv-9", turn_id="retry-10", outcome="completed",
+                        files=[("revised.html", b"<!doctype html><title>Revised essay</title>", "text/html")])
+                    self.assertNotIn("deferred", result)
+                completed = await conversation_turns.apply(session, task, {**retry, "action": "complete"})
+                self.assertEqual(completed["state"], "completed")
+                self.assertNotIn("deliveryIssue", completed)
                 self.assertEqual(sorted(r.status for r in await self._requests(session)), ["pending", "rejected"])
                 api = await tasks.task_to_api_live(session, task)
                 self.assertEqual(api["requirementStage"], "reviewing")

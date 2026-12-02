@@ -281,6 +281,8 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   if (!followUp && text.length > 50000) throw new Error('需求文字超过 50000 字符，请把长材料作为附件后重试；内容没有被截断或执行');
   let attachments = followUp || runnerContinuation ? [] : await loadTaskAttachments(identity, route,
     requested.inputManifest ? {inputManifest: requested.inputManifest} : reworkSession ? {latestDelivery: true} : undefined, observeList);
+  const legacyReworkFiles = Boolean(expectedReworkRequestId && !task.artifactUrl && attachments.some(
+    file => file.role === 'output' && file.evidenceMeta?.category === 'primary'));
   const scope = { conversationId, turnId };
   const nativeReceiptScope = () => capturedModel.source === 'device'
     ? { ...scope, modelSource: 'device', modelAgentId: capturedModel.agentId } : scope;
@@ -349,9 +351,9 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
       if (startReceipt && action === 'complete') await startReceipt.finish(nativeReceiptScope(),
         captureIssue('capture_pending'), {started:executionStarted && !startAcknowledged});
       const contract = (receipt.task?.workRouting || task.workRouting || {}).outputContract || {};
-      // A kind or prose requirement alone does not require local files. Only
-      // explicit file entries authorize treating an empty inventory as failure.
-      const requiresFiles = !['repository-change', 'production-release'].includes(contract.kind) &&
+      // Hub pins file-backed rework to the rejected version through retries.
+      // A legacy Hub can still identify prior output among the selected revision inputs.
+      const requiresFiles = (receipt.turn?.requiresReworkFiles ?? legacyReworkFiles) || !['repository-change', 'production-release'].includes(contract.kind) &&
         !String(receipt.task?.artifactUrl || task.artifactUrl || '').trim() &&
         [contract.deliverables, contract.expectedArtifacts, contract.outputs].some(rows =>
           Array.isArray(rows) && rows.some(row => row && typeof row === 'object' &&
