@@ -37,6 +37,7 @@ dependencies:
   path_provider: ^2.1.5
   web: ^1.1.1
   crypto: 3.0.7
+  uuid: 4.6.0
   webview_flutter: ^4.13.0
   webview_flutter_android: ^4.14.1
   # MIT-licensed helpers for peer certificates and the iOS PKCS12 identity.

@@ -88,7 +88,7 @@ class AutomationClockFields extends StatelessWidget {
             display,
             semanticsLabel: '$label $display',
             style: const TextStyle(
-              fontSize: 23,
+              fontSize: 18,
               fontWeight: FontWeight.w600,
               fontFeatures: [FontFeature.tabularFigures()],
             ),
@@ -206,7 +206,7 @@ class _ClockUnit extends StatelessWidget {
           child: Text(
             _two(value),
             style: Theme.of(context).textTheme.titleLarge?.copyWith(
-              fontSize: 23,
+              fontSize: 18,
               height: 1.25,
               fontWeight: FontWeight.w600,
               fontFeatures: const [FontFeature.tabularFigures()],
@@ -331,42 +331,43 @@ class _AutomationDateTimeFieldsState extends State<AutomationDateTimeFields> {
             ? mobileText(context, '请输入有效日期，如 2026-11-02')
             : null,
       ),
-      Row(
+      Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          for (final entry in const [(0, '今天'), (1, '明天')])
-            TextButton(
-              onPressed: !widget.enabled
-                  ? null
-                  : () {
-                      final now = automationDisplayTime(
-                        DateTime.now(),
-                        widget.zone,
-                      );
-                      _dateText.text = _date(
-                        DateTime(now.year, now.month, now.day + entry.$1),
-                      );
-                      _changed();
-                    },
-              child: Text(mobileText(context, entry.$2)),
-            ),
-          const Spacer(),
-          Text(
-            mobileText(context, '24 小时制'),
-            style: Theme.of(context).textTheme.bodySmall,
+          Wrap(
+            children: [
+              for (final entry in const [(0, '今天'), (1, '明天')])
+                TextButton(
+                  onPressed: !widget.enabled
+                      ? null
+                      : () {
+                          final now = automationDisplayTime(
+                            DateTime.now(),
+                            widget.zone,
+                          );
+                          _dateText.text = _date(
+                            DateTime(now.year, now.month, now.day + entry.$1),
+                          );
+                          _changed();
+                        },
+                  child: Text(mobileText(context, entry.$2)),
+                ),
+            ],
+          ),
+          AutomationClockFields(
+            hour: _hour,
+            minute: _minute,
+            enabled: widget.enabled,
+            onChanged: (hour, minute) {
+              setState(() {
+                _hour = hour;
+                _minute = minute;
+              });
+              _changed();
+            },
           ),
         ],
-      ),
-      AutomationClockFields(
-        hour: _hour,
-        minute: _minute,
-        enabled: widget.enabled,
-        onChanged: (hour, minute) {
-          setState(() {
-            _hour = hour;
-            _minute = minute;
-          });
-          _changed();
-        },
       ),
     ],
   );

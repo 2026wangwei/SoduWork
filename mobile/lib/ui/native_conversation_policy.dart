@@ -1,3 +1,8 @@
+bool usePackagedConversation(String hostOS) =>
+    const bool.hasEnvironment('SODUWORK_SHARED_CONVERSATION')
+    ? const bool.fromEnvironment('SODUWORK_SHARED_CONVERSATION')
+    : hostOS == 'android' || hostOS == 'ios';
+
 /// Only the app's packaged main document can own the privileged bridge.
 /// Android and WKWebView have different sandbox prefixes; after first load the
 /// complete URL is pinned, including the app's sandbox directory on iOS.

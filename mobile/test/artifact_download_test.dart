@@ -11,6 +11,85 @@ import 'package:soduwork_mobile/core/device_store.dart';
 import 'package:soduwork_mobile/core/soduwork_api.dart';
 
 void main() {
+  const fixed = '/api/v1/tasks/task-1/artifacts.zip?artifactVersionId=v1';
+  test(
+    'a task archive is fetched with the owner session and exact version',
+    () async {
+      final api = _api(
+        MockClient((request) async {
+          expect(request.url.toString(), 'https://hub.test$fixed');
+          expect(request.headers['Authorization'], 'Device original-session');
+          expect(request.followRedirects, isFalse);
+          return http.Response.bytes(
+            [80, 75],
+            200,
+            headers: {
+              'content-type': 'application/zip',
+              'content-disposition': 'attachment; filename="proof.zip"',
+              'x-artifact-version': 'v1',
+            },
+          );
+        }),
+      );
+      addTearDown(api.client.close);
+      final downloader = ArtifactDownloader(api);
+      expect(downloader.isPrivateDeliveryUrl(fixed), isTrue);
+      final file = await downloader.download(fixed);
+      expect(file.bytes, [80, 75]);
+      expect(file.filename, 'proof.zip');
+      expect(file.contentType, 'application/zip');
+    },
+  );
+
+  test(
+    'task archives reject unpinned requests and foreign hosts before requesting credentials',
+    () async {
+      final api = _api(
+        MockClient((_) async => fail('Unexpected network request')),
+      );
+      addTearDown(api.client.close);
+      final downloader = ArtifactDownloader(api);
+      for (final url in [
+        '/api/v1/tasks/task-1/artifacts.zip',
+        '$fixed&artifactVersionId=v2',
+        '$fixed&other=v2',
+        '/api/v1/tasks/task-1/artifacts.zip?artifactVersionId=..',
+        'https://other.test$fixed',
+      ]) {
+        await expectLater(downloader.download(url), throwsA(isA<ApiFailure>()));
+      }
+    },
+  );
+
+  test(
+    'expired and rejected task archives never fall back to the latest version',
+    () async {
+      for (final response in [
+        http.Response('', 403),
+        http.Response('', 404),
+        http.Response('', 410),
+        http.Response('', 302, headers: {'location': 'https://other.test'}),
+        http.Response('wrong', 200, headers: {'x-artifact-version': 'v2'}),
+        http.Response('unversioned', 200),
+      ]) {
+        var requests = 0;
+        final api = _api(
+          MockClient((request) async {
+            requests++;
+            expect(request.url.toString(), 'https://hub.test$fixed');
+            return response;
+          }),
+        );
+        await expectLater(
+          ArtifactDownloader(api).download(fixed),
+          throwsA(isA<ApiFailure>()),
+        );
+        expect(requests, 1);
+        api.client.close();
+      }
+    },
+  );
+
   test(
     'library archive member download stays authenticated and rejects path traversal',
     () async {

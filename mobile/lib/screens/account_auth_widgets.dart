@@ -149,6 +149,7 @@ class AccountAuthFooter extends StatelessWidget {
   final ClientAuthPolicy? policy;
   final bool busy, local;
   final Future<void> Function(Map<String, dynamic>) onLegal;
+  final VoidCallback? onConnectionOptions;
   const AccountAuthFooter({
     super.key,
     required this.state,
@@ -156,19 +157,21 @@ class AccountAuthFooter extends StatelessWidget {
     required this.busy,
     required this.local,
     required this.onLegal,
+    this.onConnectionOptions,
   });
   @override
   Widget build(BuildContext context) {
     final theme = context.soduWorkTheme;
     String t(String zh, String en) => authText(context, zh, en);
+    final documents = policy?.documentsForLocale(t('zh-CN', 'en-US')).toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (policy?.legalDocuments.isNotEmpty == true)
+        if (documents != null && documents.isNotEmpty)
           Wrap(
             alignment: WrapAlignment.center,
             children: [
-              for (final document in policy!.legalDocuments)
+              for (final document in documents)
                 TextButton(
                   onPressed: () => onLegal(document),
                   child: Text(
@@ -211,7 +214,15 @@ class AccountAuthFooter extends StatelessWidget {
           textAlign: TextAlign.center,
           style: TextStyle(fontSize: 12, color: theme.inkMuted),
         ),
-        if (!state.signingOut && (state.enrollment?.deviceId ?? '').isNotEmpty)
+        if (onConnectionOptions != null && !state.endpointLocked)
+          TextButton(
+            onPressed: busy ? null : onConnectionOptions,
+            child: Text(t('更换服务地址', 'Change service address')),
+          ),
+        if (!state.signingOut &&
+            state.signOutNotice.isEmpty &&
+            state.enrollment?.authState == 'pending' &&
+            (state.enrollment?.deviceId ?? '').isNotEmpty)
           ExpansionTile(
             key: const Key('administrator-activation'),
             tilePadding: EdgeInsets.zero,
@@ -220,11 +231,6 @@ class AccountAuthFooter extends StatelessWidget {
               style: TextStyle(color: theme.inkSecondary, fontSize: 13),
             ),
             children: [_activation(context)],
-          ),
-        if (Navigator.of(context).canPop())
-          TextButton(
-            onPressed: busy ? null : () => Navigator.of(context).maybePop(),
-            child: Text(t('返回连接选项', 'Connection options')),
           ),
       ],
     );

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -15,10 +16,7 @@ import 'conversation_composer_controller.dart';
 import 'composer_command_transport.dart';
 import 'mobile_display_preferences.dart';
 
-const sharedConversationAvailable = bool.fromEnvironment(
-  'SODUWORK_SHARED_CONVERSATION',
-  defaultValue: false,
-);
+final sharedConversationAvailable = usePackagedConversation(Platform.operatingSystem);
 
 /// iOS and Android host the same packaged conversation bundle. Authentication,
 /// Hub requests, and task capabilities remain owned by Flutter; the WebView
@@ -53,10 +51,13 @@ class _SharedConversationViewState extends State<SharedConversationView> {
   final Set<String> _pending = <String>{};
   final List<Map<String, dynamic>> _outbox = <Map<String, dynamic>>[];
   bool _pageReady = false;
+  bool _surfaceThemed = false;
   String _channel = mobileRequestId();
   String? _documentUrl;
   int _epoch = 0;
   String? _error;
+
+  Color get _pageBackground => widget.dark ? Colors.black : Colors.white;
 
   @override
   void initState() {
@@ -70,6 +71,7 @@ class _SharedConversationViewState extends State<SharedConversationView> {
     );
     _composer = ConversationComposerController(send: _composerTransport.send);
     _controller = WebViewController()
+      ..setBackgroundColor(_pageBackground)
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..addJavaScriptChannel(
         'SoduWorkNativeBridge',
@@ -91,6 +93,7 @@ class _SharedConversationViewState extends State<SharedConversationView> {
             return NavigationDecision.prevent;
           },
           onPageStarted: (url) {
+            if (mounted && _surfaceThemed) setState(() => _surfaceThemed = false);
             _composer.reset();
             _composerTransport.reset();
             _epoch++;
@@ -175,12 +178,20 @@ class _SharedConversationViewState extends State<SharedConversationView> {
     }
     _pageReady = true;
     try {
+      // Style the packaged document before it becomes visible, even when
+      // the host's ready response is still waiting for session metadata.
+      await _controller.runJavaScript(
+        'document.documentElement.dataset.theme = ${jsonEncode(widget.dark ? 'dark' : 'light')};'
+        'document.documentElement.dataset.accent = ${jsonEncode(widget.accent)};',
+      );
+      if (!await _trustedPage() || epoch != _epoch) return;
       // Only the main document receives the nonce. Sandboxed delivery frames
       // cannot authorize requests even when Android exposes a JS channel there.
       await _controller.runJavaScript(
         'window.soduWorkNativeActivate(${jsonEncode(_channel)});',
       );
       if (mounted && epoch == _epoch) {
+        setState(() => _surfaceThemed = true);
         _flushOutbox();
         if (!_refreshController.visible) {
           _post({'event': 'visibility', 'visible': false});
@@ -302,6 +313,9 @@ class _SharedConversationViewState extends State<SharedConversationView> {
   @override
   void didUpdateWidget(SharedConversationView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.dark != oldWidget.dark) {
+      unawaited(_controller.setBackgroundColor(_pageBackground));
+    }
     _refreshController.updateStream(widget.refreshEvents);
     if (widget.dark != oldWidget.dark ||
         widget.accent != oldWidget.accent ||
@@ -335,7 +349,13 @@ class _SharedConversationViewState extends State<SharedConversationView> {
           onRetry: () => unawaited(
             _controller.loadFlutterAsset('assets/shared-conversation/native-index.html'),
           ),
-          child: WebViewWidget(controller: _controller),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              WebViewWidget(controller: _controller),
+              if (!_surfaceThemed) ColoredBox(color: _pageBackground),
+            ],
+          ),
         )
       : Center(
           child: Padding(

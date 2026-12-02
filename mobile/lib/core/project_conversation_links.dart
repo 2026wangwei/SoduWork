@@ -12,13 +12,15 @@ class ProjectConversationLinks {
 
   static Future<ProjectConversationLinks> load(
     MobileState state,
-    List<ConversationProject> projects,
-  ) async {
+    List<ConversationProject> projects, {
+    bool forDisplay = false,
+  }) async {
     final identity = state.identityRevision, pc = state.api.historyDesktopId;
     final desktop = state.accountConversations.conversations;
     final hub = <AccountConversation>[];
     final needsDirectory =
-        desktop.any((r) => r.localReplica && r.taskProjectionId.isEmpty) ||
+        (!forDisplay &&
+            desktop.any((r) => r.localReplica && r.taskProjectionId.isEmpty)) ||
         projects.any(
           (p) => p.chatIds.any(
             (id) =>

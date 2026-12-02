@@ -50,6 +50,6 @@ const styles = [
   'components/panels/chat-work-cards.css', 'components/panels/work-intent.css',
   'components/panels/chat-collaboration.css',
 ];
-const composerScripts = ['composer-projects.js', 'composer-catalog.js', 'recent-photos.js', 'quick-actions.js', 'composer-actions.js'];
+const composerScripts = ['composer-projects.js', 'composer-catalog.js', 'recent-photos.js', 'quick-actions.js', 'composer-actions.js', 'sent-inputs.js'];
 const composerStyles = ['action-theme.css', 'composer-actions.css', 'composer-catalog.css'];
 module.exports = {scripts, styles, composerScripts, composerStyles};

@@ -7,6 +7,7 @@ import 'plugin_improvement.dart';
 import 'conversation_plugin_draft.dart';
 import 'conversation_acceptance.dart';
 import 'dart:convert';
+import 'package:uuid/uuid.dart';
 import 'package:image_picker/image_picker.dart';
 import '../state/mobile_state.dart';
 import 'direct_work_sender.dart';
@@ -33,7 +34,7 @@ class SharedConversationHost {
   final AccountConversation? accountConversation;
   late final _personal = accountConversation == null
       ? null
-      : PersonalConversationHost(state, accountConversation!, _check);
+      : PersonalConversationHost(state, accountConversation!, _check, openInput: onPairedInput);
   final RequirementReviewConversation? review;
   String? taskId;
   final String title;
@@ -66,6 +67,7 @@ class SharedConversationHost {
   final Future<void> Function(String) onResource;
   final Future<void> Function(String) onExternal;
   final Future<bool?> Function(Map<String, dynamic>)? onArtifact;
+  final Future<void> Function(DownloadedArtifact)? onPairedInput;
   final Future<DownloadedArtifact?> Function()? onLibraryPick;
   final Future<bool> Function(DownloadedArtifact, Map<String, dynamic>)?
   onLibrarySave;
@@ -160,6 +162,7 @@ class SharedConversationHost {
     required this.onResource,
     required this.onExternal,
     this.onArtifact,
+    this.onPairedInput,
     this.onLibraryPick,
     this.onLibrarySave,
     this.onHandoff,
@@ -229,6 +232,18 @@ class SharedConversationHost {
         ? _sendOnce(args, method)
         : _call(method, args));
     _check();
+    final owner = state.enrollment?.ownerUserId;
+    if (method == 'say' && (args['files'] as List?)?.isNotEmpty == true &&
+        result is Map && result['ok'] == true && result['admissionKey'] == null &&
+        result['messageId'] == args['messageId'] && result['messageId'] is String &&
+        owner != null && owner.isNotEmpty) {
+      // A queued receipt can precede Runner admission. Match the same UUIDv5
+      // used by conversation_message_receipts; only an actual matching user
+      // event can expose this locally retained preview.
+      final key = const Uuid().v5(Namespace.url.value,
+          'soduwork:cloud-message:$owner:${args['taskId']}:${args['messageId']}');
+      return {...result, 'mobileInputKey': 'comment:$key'};
+    }
     return result;
   }
 

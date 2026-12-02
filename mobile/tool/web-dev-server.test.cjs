@@ -238,7 +238,8 @@ test('local gateway preserves device auth while isolating the fixed upstream', a
         response.writeHead(302, { Location: 'https://other.example', 'Set-Cookie': 'fixture=private' }).end();
       } else if (request.url.includes('download')) {
         response.writeHead(200, { 'Content-Type': 'application/octet-stream',
-          'Content-Disposition': 'attachment; filename="fixture.bin"' }).end(Buffer.from([0, 1, 255]));
+          'Content-Disposition': 'attachment; filename="fixture.bin"',
+          'X-Artifact-Version': 'fixed-version' }).end(Buffer.from([0, 1, 255]));
       } else {
         response.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': 'fixture=private' })
           .end('{"ok":true}');
@@ -316,6 +317,7 @@ test('local gateway preserves device auth while isolating the fixed upstream', a
       });
       assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from([0, 1, 255]));
       assert.match(response.headers.get('content-disposition'), /fixture.bin/);
+      assert.equal(response.headers.get('x-artifact-version'), 'fixed-version');
       assert.equal(calls.at(-1).headers.authorization, 'Device fixture-token');
     });
     await t.test('blocks upstream redirects rather than forwarding secrets elsewhere', async () => {

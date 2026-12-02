@@ -8,6 +8,8 @@ import 'package:soduwork_mobile/state/mobile_scope.dart';
 import 'package:soduwork_mobile/state/mobile_state.dart';
 
 class _Api extends SoduWorkApi {
+  bool? originDevice;
+  bool enabled = false;
   bool ready = false;
   int consumerChecks = 0, preflights = 0, runs = 0, toggles = 0;
   Map<String, dynamic> preflight = {'state': 'ready'};
@@ -38,7 +40,8 @@ class _Api extends SoduWorkApi {
     AutomationSchedule.fromJson({
       'id': 'schedule',
       'title': '周报验收',
-      'enabled': false,
+      'enabled': enabled,
+      if (originDevice != null) 'isOriginDevice': originDevice,
       'every': 'weekly',
       'assigneeId': 'local:pi',
     }),
@@ -67,6 +70,7 @@ class _Api extends SoduWorkApi {
       'id': id,
       'title': '周报验收',
       'enabled': enabled,
+      if (originDevice != null) 'isOriginDevice': originDevice,
     });
   }
 
@@ -85,12 +89,12 @@ class _Api extends SoduWorkApi {
 }
 
 void main() {
-  Future<_Api> mount(WidgetTester tester) async {
+  Future<_Api> mount(WidgetTester tester, {_Api? fixture}) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final api = _Api();
+    final api = fixture ?? _Api();
     final state = MobileState()
       ..api = api
       ..phase = MobilePhase.ready;
@@ -105,6 +109,31 @@ void main() {
     await tester.pumpAndSettle();
     return api;
   }
+
+  testWidgets('plans from another device can be paused and inspected', (
+    tester,
+  ) async {
+    final api = await mount(
+      tester,
+      fixture: _Api()
+        ..originDevice = false
+        ..enabled = true,
+    );
+    expect(find.text('请在创建此计划的设备上编辑、启用或运行'), findsOneWidget);
+    await tester.ensureVisible(find.text('立即运行'));
+    await tester.tap(find.text('立即运行'));
+    expect(api.preflights, 0);
+    expect(api.runs, 0);
+    await tester.ensureVisible(find.byType(Switch));
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+    expect(api.toggles, 1);
+    expect(tester.widget<Switch>(find.byType(Switch)).onChanged, isNull);
+    await tester.tap(find.byTooltip('管理自动化'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<PopupMenuItem<String>>(
+      find.widgetWithText(PopupMenuItem<String>, '编辑计划')).enabled, isFalse);
+  });
 
   testWidgets(
     'manual run cannot bypass missing consumer and can retry after recovery',

@@ -1,5 +1,6 @@
 import '../core/desktop_plugin_use.dart';
 import '../ui/mobile_page_header.dart';
+import '../ui/compact_action_confirmation.dart';
 import '../ui/review_conversation_header.dart';
 import '../core/workspace_location_store.dart';
 import '../core/workspace_conversation_location.dart';
@@ -107,12 +108,54 @@ class AppShell extends StatefulWidget {
   const AppShell({super.key, this.preview = false});
 
   @override
-  State<AppShell> createState() => _AppShellState();
+  State<AppShell> createState() => AppShellState();
 }
 
-class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
+class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   final _scaffold = GlobalKey<ScaffoldState>();
   final _sidebar = GlobalKey<MobileSidebarSurfaceState>();
+  Future<void> handleAndroidWorkspaceBack() async {
+    if (MediaQuery.viewInsetsOf(context).bottom > 0 &&
+        FocusManager.instance.primaryFocus?.hasFocus == true) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      return;
+    }
+    if (_resource != null || MobileScope.read(context).tabIndex != 0) {
+      _select(0);
+      return;
+    }
+    if (_activeTask != null ||
+        _activeAccount != null ||
+        _previewText != null ||
+        _reviewDraft != null) {
+      await _newConversation();
+      return;
+    }
+    final close = await showCompactActionConfirmation(
+      context: _scaffold.currentContext ?? context,
+      icon: Icons.home_outlined,
+      title: _display.text('返回手机桌面？'),
+      message: _display.text('可以从最近任务回到当前页面。'),
+      cancelLabel: _display.text('取消'),
+      confirmLabel: _display.text('返回桌面'),
+    );
+    if (!mounted || close != true) return;
+    try {
+      const navigation = MethodChannel('soduwork/navigation');
+      final moved = await navigation.invokeMethod<bool>('background');
+      if (moved == true) return;
+    } on MissingPluginException {
+      // An embedded workspace can use a different host Activity.
+    } on PlatformException {
+      // The system may refuse to move the current task.
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(_display.text('请使用系统主页手势返回桌面。'))));
+    }
+  }
+
   final _workAddAnchor = GlobalKey();
   final _workModelAnchor = GlobalKey();
   GeneralChatModel? _workModel;
@@ -1327,6 +1370,10 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             check: check,
           );
         },
+        onPairedInput: (file) async {
+          bool current() => mounted && epoch == _sharedEpoch;
+          if (current()) await exportMobileFile(context, file, openOnDevice: true, stillCurrent: current);
+        },
         onArtifact: (row) async {
           if (!mounted || epoch != _sharedEpoch) {
             throw const ApiFailure('会话已切换。');
@@ -1564,7 +1611,11 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                                   )
                                 else if (sharedConversationAvailable &&
                                     !widget.preview)
-                                  _sharedConversation(state, dark)
+                                  TickerMode(
+                                    enabled:
+                                        _resource == null && state.tabIndex < 2,
+                                    child: _sharedConversation(state, dark),
+                                  )
                                 else if (_previewText != null)
                                   ConversationPreviewScreen(
                                     key: ValueKey(_previewText),

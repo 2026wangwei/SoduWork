@@ -348,8 +348,6 @@ void main() {
           });
         }),
       );
-      await tester.tap(find.byTooltip('电脑与目录选项'));
-      await tester.pumpAndSettle();
       await tester.tap(find.text('企业目录'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '个人方法');

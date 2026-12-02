@@ -183,38 +183,35 @@ class _ConversationDrawerState extends State<ConversationDrawer> {
     if (store.storageKey.isEmpty) return;
     final identity = widget.state.identityRevision,
         pc = store.api?.historyDesktopId ?? '';
+    bool current() =>
+        mounted &&
+        request == _projectRequest &&
+        identity == widget.state.identityRevision &&
+        pc == (_projectStore.api?.historyDesktopId ?? '') &&
+        store.storageKey == _projectStore.storageKey;
     _readingProjects = true;
     _projectReadFailed = false;
     try {
       final projects = await store.read();
-      if (!mounted || request != _projectRequest) return;
-      final links = store.api == null
-          ? ProjectConversationLinks(
-              widget.state.accountConversations.conversations,
-              const [],
-              projects,
-            )
-          : await ProjectConversationLinks.load(widget.state, projects);
-      if (!mounted ||
-          identity != widget.state.identityRevision ||
-          pc != (_projectStore.api?.historyDesktopId ?? '') ||
-          request != _projectRequest ||
-          store.storageKey != _projectStore.storageKey) {
-        return;
-      }
+      if (!current()) return;
       setState(() {
         _projects = projects;
-        _projectLinks = links;
+        _projectLinks = ProjectConversationLinks(
+          widget.state.accountConversations.conversations,
+          const [],
+          projects,
+        );
         _projectReadFailed = false;
       });
+      if (store.api == null) return;
+      final links = await ProjectConversationLinks.load(
+        widget.state,
+        projects,
+        forDisplay: true,
+      );
+      if (current()) setState(() => _projectLinks = links);
     } catch (_) {
-      if (mounted &&
-          request == _projectRequest &&
-          identity == widget.state.identityRevision &&
-          pc == (_projectStore.api?.historyDesktopId ?? '') &&
-          store.storageKey == _projectStore.storageKey) {
-        setState(() => _projectReadFailed = true);
-      }
+      if (current()) setState(() => _projectReadFailed = true);
     } finally {
       if (request == _projectRequest) _readingProjects = false;
     }
@@ -400,7 +397,7 @@ class _ConversationDrawerState extends State<ConversationDrawer> {
           ],
         ),
       ),
-      if (projects.isEmpty)
+      if (projects.isEmpty || _projectReadFailed)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12),
           child: InkWell(
@@ -416,7 +413,7 @@ class _ConversationDrawerState extends State<ConversationDrawer> {
                 mobileText(
                   context,
                   _projectReadFailed
-                      ? '项目加载失败，点此重试'
+                      ? (projects.isEmpty ? '项目加载失败，点此重试' : '项目列表未完全更新，点此重试')
                       : (_readingProjects || !_projectReady
                             ? '正在读取项目…'
                             : '创建项目，整理会话'),
@@ -892,9 +889,9 @@ class _ConversationDrawerState extends State<ConversationDrawer> {
     builder: (context, constraints) {
       // Keep labels readable when the drawer is narrow or text is enlarged.
       final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
-      final hasCount = widget.state.requirementApprovals.isNotEmpty;
-      // Reserve enough room for a three-character label and the capped badge.
-      final minimumGridWidth = hasCount ? 148 + 132 * textScale : 240;
+      // Each cell needs its insets, icon, gap and a three-character label.
+      // The optional badge wraps locally without moving the other destinations.
+      final minimumGridWidth = 8 + 2 * (24 + 24 + 10 + 3 * 14 * textScale);
       final columns =
           constraints.maxWidth >= minimumGridWidth && textScale <= 18 / 14
           ? 2
@@ -993,49 +990,53 @@ class _ConversationDrawerState extends State<ConversationDrawer> {
                         ),
                         const SizedBox(width: 10),
                         Expanded(
-                          child: Text(
-                            mobileText(context, label),
-                            style: TextStyle(
-                              color: selected
-                                  ? theme.primary
-                                  : quiet
-                                  ? context.soduWorkTheme.inkSecondary
-                                  : context.soduWorkTheme.ink,
-                              fontSize: 14,
-                              height: 1.25,
-                              fontWeight: selected
-                                  ? FontWeight.w600
-                                  : FontWeight.w500,
-                            ),
+                          child: Wrap(
+                            spacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                mobileText(context, label),
+                                style: TextStyle(
+                                  color: selected
+                                      ? theme.primary
+                                      : quiet
+                                      ? context.soduWorkTheme.inkSecondary
+                                      : context.soduWorkTheme.ink,
+                                  fontSize: 14,
+                                  height: 1.25,
+                                  fontWeight: selected
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
+                                ),
+                              ),
+                              if (count > 0)
+                                Container(
+                                  constraints: const BoxConstraints(
+                                    minWidth: 24,
+                                    minHeight: 22,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: context.soduWorkTheme.surfaceMuted,
+                                    borderRadius: BorderRadius.circular(7),
+                                  ),
+                                  child: Text(
+                                    count > 99 ? '99+' : '$count',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: context.soduWorkTheme.inkSecondary,
+                                      fontSize: 12,
+                                      height: 1.3,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
-                        if (count > 0) ...[
-                          const SizedBox(width: 4),
-                          Container(
-                            constraints: const BoxConstraints(
-                              minWidth: 24,
-                              minHeight: 22,
-                            ),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 3,
-                            ),
-                            decoration: BoxDecoration(
-                              color: context.soduWorkTheme.surfaceMuted,
-                              borderRadius: BorderRadius.circular(7),
-                            ),
-                            child: Text(
-                              count > 99 ? '99+' : '$count',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                color: context.soduWorkTheme.inkSecondary,
-                                fontSize: 12,
-                                height: 1.3,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
                       ],
                     ),
                   ),

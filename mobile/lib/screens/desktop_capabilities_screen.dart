@@ -1,6 +1,7 @@
 import '../ui/mobile_outline_icon.dart';
 import '../core/desktop_plugin_use.dart';
 import '../ui/compact_filter_tabs.dart';
+import '../ui/mobile_display_preferences.dart';
 import '../ui/pinned_list_layout.dart';
 import 'dart:convert';
 import 'dart:async';
@@ -661,12 +662,15 @@ class _DesktopCapabilitiesScreenState extends State<DesktopCapabilitiesScreen> {
                 ),
               ),
             ),
+            TextButton(
+              onPressed: widget.onEnterprise,
+              child: Text(mobileText(context, '企业目录')),
+            ),
             PopupMenuButton<String>(
               tooltip: '电脑与目录选项',
               enabled: !_busy,
               icon: const MobileOutlineIcon(Icons.more_horiz_rounded),
               onSelected: (action) {
-                if (action == 'enterprise') widget.onEnterprise();
                 if (action == 'refresh') _load();
                 if (action == 'help') {
                   showModalBottomSheet<void>(
@@ -684,7 +688,6 @@ class _DesktopCapabilitiesScreenState extends State<DesktopCapabilitiesScreen> {
                 }
               },
               itemBuilder: (_) => const [
-                PopupMenuItem(value: 'enterprise', child: Text('企业目录')),
                 PopupMenuItem(value: 'refresh', child: Text('刷新')),
                 PopupMenuItem(value: 'help', child: Text('同步说明')),
               ],

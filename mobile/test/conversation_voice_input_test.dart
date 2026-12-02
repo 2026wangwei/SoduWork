@@ -1,8 +1,10 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:soduwork_mobile/core/voice_input.dart';
 import 'package:soduwork_mobile/ui/conversation_composer_controller.dart';
 import 'package:soduwork_mobile/ui/conversation_voice_input.dart';
+import 'package:soduwork_mobile/ui/mobile_display_preferences.dart';
 
 import 'voice_input_test_engine.dart';
 
@@ -11,7 +13,10 @@ void main() {
   late ConversationComposerController controller;
   late List<Map<String, dynamic>> commands;
 
-  Future<void> mount(WidgetTester tester) async {
+  Future<void> mount(WidgetTester tester, {bool english = false}) async {
+    final prefs = MobileDisplayPreferences(persist: false);
+    if (english) await prefs.update(language: MobileLanguage.english);
+    addTearDown(prefs.dispose);
     engine = TestVoiceInputEngine();
     commands = [];
     controller = ConversationComposerController(
@@ -25,13 +30,16 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: ConversationVoiceInput(
-            controller: controller,
-            enabled: true,
-            engine: engine,
-            editor: TextField(
-              controller: controller.editor,
-              focusNode: controller.focus,
+          body: MobileDisplayScope(
+            preferences: prefs,
+            child: ConversationVoiceInput(
+              controller: controller,
+              enabled: true,
+              engine: engine,
+              editor: TextField(
+                controller: controller.editor,
+                focusNode: controller.focus,
+              ),
             ),
           ),
         ),
@@ -95,5 +103,50 @@ void main() {
     engine.ended!();
     await tester.pump(const Duration(milliseconds: 40));
     expect(commands.last['value'], '完整的话');
+  });
+
+  testWidgets('a system prompt interrupts the first hold without sending', (
+    tester,
+  ) async {
+    await mount(tester);
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.bySemanticsLabel('语音输入')),
+    );
+    await tester.pump(kLongPressTimeout + const Duration(milliseconds: 10));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    engine.started!();
+    engine.transcript!('不应发送');
+    engine.ended!();
+    await gesture.up();
+    await tester.pump();
+    expect(commands, isEmpty);
+    expect(controller.error, contains('重新按住'));
+    final next = await hold(tester, find.bySemanticsLabel('语音输入'));
+    engine.transcript!('第二次按住');
+    await next.up();
+    engine.ended!();
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(commands.last['value'], '第二次按住');
+  });
+
+  testWidgets('missing recognizer returns to editable input without sending', (
+    tester,
+  ) async {
+    await mount(tester, english: true);
+    await tester.tap(find.bySemanticsLabel('Voice input'));
+    await tester.pump();
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.text('Hold to speak')),
+    );
+    await tester.pump(kLongPressTimeout + const Duration(milliseconds: 10));
+    expect(engine.locale, 'en-US');
+    engine.error!(const VoiceInputFailure('no-service'));
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsOneWidget);
+    expect(controller.error, contains('No system speech recognizer'));
+    expect(commands, isEmpty);
   });
 }

@@ -314,6 +314,7 @@ class _ConversationComposerState extends State<ConversationComposer> {
 
   Future<void> _submit() async {
     if (!_canSubmit) return;
+    _focus.unfocus();
     final state = MobileScope.read(context);
     final endpoint = state.endpoint.baseUrl;
     setState(() {
@@ -506,6 +507,7 @@ class _ConversationComposerState extends State<ConversationComposer> {
                               controller: _message,
                               readOnly: locked,
                               focusNode: _focus,
+                              onTapOutside: (_) => _focus.unfocus(),
                               minLines: 3,
                               maxLines: 6,
                               autofocus: false,

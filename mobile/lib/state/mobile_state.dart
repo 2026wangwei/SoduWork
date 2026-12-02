@@ -335,8 +335,12 @@ class MobileState extends ChangeNotifier {
       return;
     }
     if (signingOut) return;
-    if (await store.isSignedOut(endpoint.baseUrl)) {
-      final credentials = await store.credentials(endpoint.baseUrl);
+    final currentEndpoint = endpoint.baseUrl;
+    if (await store.isSignedOut(currentEndpoint)) {
+      if (scope != _scopeVersion || _disposed) return;
+      final credentials = await store.credentials(currentEndpoint);
+      if (scope != _scopeVersion || _disposed) return;
+      final uncertain = await store.hasUncertainLogout(currentEndpoint);
       if (scope != _scopeVersion || _disposed) return;
       enrollment = EnrollmentState(
         active: false,
@@ -346,10 +350,9 @@ class MobileState extends ChangeNotifier {
         ownerUserId: '',
       );
       phase = MobilePhase.pendingActivation;
-      signOutNotice = await store.hasUncertainLogout(endpoint.baseUrl)
+      signOutNotice = uncertain
           ? '已退出此设备。远端旧设备注销尚未确认，需要时请联系管理员撤销旧设备。'
           : '已退出此设备，请重新登录。';
-      if (scope != _scopeVersion || _disposed) return;
       notifyListeners();
       return;
     }
@@ -579,6 +582,9 @@ class MobileState extends ChangeNotifier {
     _refreshTask = null;
     syncing = false;
     endpoint = next;
+    signOutNotice = '';
+    blockingError = '';
+    refreshError = '';
     api.setEndpoint(next);
     _clearRemoteData();
     phase = MobilePhase.connecting;

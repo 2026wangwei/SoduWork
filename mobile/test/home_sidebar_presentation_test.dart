@@ -22,6 +22,8 @@ Future<void> _drawer(
   required ValueChanged<String> onEntry,
   List<WorkTask>? tasks,
   List<String> projectMembers = const [],
+  double textScale = 2,
+  int requirementCount = 0,
 }) async {
   tester.view.physicalSize = const Size(320, 568);
   tester.view.devicePixelRatio = 1;
@@ -39,6 +41,13 @@ Future<void> _drawer(
             'status': 'doing',
           }),
         ];
+  state.pendingApprovals = List.generate(
+    requirementCount,
+    (i) => ApprovalItem.fromJson({
+      'id': 'review-$i',
+      'task': {'id': 'requirement-$i'},
+    }),
+  );
   final projects = ConversationProjects(
     state.endpoint.baseUrl,
     'offline-preview',
@@ -71,7 +80,7 @@ Future<void> _drawer(
           builder: (context, child) => MediaQuery(
             data: MediaQuery.of(
               context,
-            ).copyWith(textScaler: TextScaler.linear(2)),
+            ).copyWith(textScaler: TextScaler.linear(textScale)),
             child: child!,
           ),
           home: Scaffold(
@@ -95,6 +104,39 @@ Future<void> _drawer(
 }
 
 void main() {
+  for (final count in [0, 103]) {
+    testWidgets(
+      'a compact phone keeps two sidebar columns with $count approvals',
+      (tester) async {
+        await _drawer(
+          tester,
+          onEntry: (_) {},
+          textScale: 1,
+          requirementCount: count,
+        );
+        final home = tester.getTopLeft(find.text('主页'));
+        final pool = tester.getTopLeft(find.text('需求池'));
+        final plugins = tester.getTopLeft(find.text('插件'));
+        expect(pool.dx, greaterThan(home.dx));
+        expect(plugins.dy, greaterThan(pool.dy));
+        if (count > 0) expect(find.text('99+'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('large text keeps enough width for each sidebar destination', (
+    tester,
+  ) async {
+    await _drawer(tester, onEntry: (_) {}, requirementCount: 103);
+    final home = tester.getTopLeft(find.text('主页'));
+    final pool = tester.getTopLeft(find.text('需求池'));
+    expect(pool.dx, home.dx);
+    expect(pool.dy, greaterThan(home.dy));
+    expect(find.text('99+'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('an expanded project lays out only nearby conversation rows', (
     tester,
   ) async {

@@ -168,6 +168,43 @@ Future<void> revealSettingsProfile(
 }
 
 void main() {
+  testWidgets('signed-in settings opens the editable current service address', (
+    tester,
+  ) async {
+    final unexpected = <String>[];
+    final api = SettingsProfileApi(unexpected);
+    final state = SettingsProfileState(api, unexpected);
+    final preferences = MobileDisplayPreferences(persist: false);
+    addTearDown(state.dispose);
+    addTearDown(api.client.close);
+    addTearDown(preferences.dispose);
+    await tester.pumpWidget(
+      settingsProfileHarness(
+        state: state,
+        preferences: preferences,
+        page: settingsEntry(preferences, unexpected),
+        scale: 1,
+        dark: false,
+      ),
+    );
+    await tester.tap(find.text('open settings'));
+    await tester.pumpAndSettle();
+    final service = find.text('服务地址');
+    await revealSettingsProfile(tester, service, SettingsSheet);
+    await tester.tap(service);
+    await tester.pumpAndSettle();
+    final address = find.widgetWithText(TextField, '服务地址');
+    expect(
+      tester.widget<TextField>(address).controller!.text,
+      state.endpoint.baseUrl,
+    );
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsSheet), findsOneWidget);
+    expect(unexpected, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final variant in surfaceVariants) {
     testWidgets(
       'settings and profile retain readable complete content ${variant.name}',

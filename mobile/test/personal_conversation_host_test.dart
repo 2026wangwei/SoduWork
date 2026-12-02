@@ -118,6 +118,27 @@ class Fixture {
 }
 
 void main() {
+  test('shared PC history keeps original user attachment names after reopening', () async {
+    final fixture = Fixture();
+    await fixture.init(local: true);
+    addTearDown(fixture.state.dispose);
+    fixture.messages.first['attachments'] = [
+      {'name':'page.png', 'file':'a' * 64, 'after':0, 'limit':100},
+      {'name':'readme.txt'},
+    ];
+    fixture.messages.last['attachments'] = [{'name':'wrong-turn.txt'}];
+    for (var opening = 0; opening < 2; opening++) {
+      final host = fixture.host();
+      final result = await fixture.poll(host);
+      final items = (result['items'] as List).cast<Map>();
+      expect(items.first['attachments'], [
+        {'name':'page.png', 'previewRef':'mobile-paired:${'a' * 64}'}, {'name':'readme.txt'},
+      ]);
+      expect(items.last['attachments'], isNull);
+      await expectLater(host.call('pairedInput', {'taskId':fixture.viewId,
+        'token':'mobile-paired:${'b' * 64}', 'mode':'full'}), throwsA(isA<ApiFailure>()));
+    }
+  });
   test('desktop history projects only recorded public plugin badges per turn after reopening', () async {
     final fixture = Fixture();
     await fixture.init(local: true);

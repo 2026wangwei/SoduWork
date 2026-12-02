@@ -1,6 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
+import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'core/device_store.dart';
 
@@ -35,6 +38,9 @@ class SoduWorkMobileApp extends StatefulWidget {
 }
 
 class _SoduWorkMobileAppState extends State<SoduWorkMobileApp> {
+  static const _launchTheme = MethodChannel('soduwork/launch-theme');
+  final _display = MobileDisplayPreferences();
+  MobileAppearanceMode? _lastLaunchMode;
   late SoduWorkBrandController _brandController;
   late bool _ownsBrandController;
 
@@ -42,6 +48,32 @@ class _SoduWorkMobileAppState extends State<SoduWorkMobileApp> {
   void initState() {
     super.initState();
     _attachBrandController();
+    _display.addListener(_syncLaunchTheme);
+    // Keep the platform launch surface until Flutter can paint the saved colors.
+    final binding = WidgetsBinding.instance;
+    binding.deferFirstFrame();
+    unawaited(_display.restore().whenComplete(binding.allowFirstFrame));
+  }
+
+  void _syncLaunchTheme() {
+    final mode = _display.appearance;
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        _lastLaunchMode == mode) {
+      return;
+    }
+    _lastLaunchMode = mode;
+    unawaited(_applyLaunchTheme(mode));
+  }
+
+  Future<void> _applyLaunchTheme(MobileAppearanceMode mode) async {
+    try {
+      await _launchTheme.invokeMethod<void>('setAppearance', mode.name);
+    } on MissingPluginException {
+      // A Flutter host can supply its own launch theme.
+    } on PlatformException {
+      if (_lastLaunchMode == mode) _lastLaunchMode = null;
+    }
   }
 
   @override
@@ -73,25 +105,38 @@ class _SoduWorkMobileAppState extends State<SoduWorkMobileApp> {
 
   @override
   void dispose() {
+    _display.removeListener(_syncLaunchTheme);
+    _display.dispose();
     if (_ownsBrandController) _brandController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<SoduWorkBrandTheme>(
-      valueListenable: _brandController,
-      builder: (context, brand, _) => MaterialApp(
+    return ListenableBuilder(
+      listenable: Listenable.merge([_brandController, _display]),
+      builder: (context, _) => MaterialApp(
         debugShowCheckedModeBanner: false,
-        title: brand.brandName,
-        theme: SoduWorkTheme.light(brand),
-        home: SoduWorkWorkspace(
-          configuration: widget.configuration.copyWith(
-            initialTheme: brand,
-            assets: _brandController.resolveAssets(widget.configuration.assets),
+        title: _brandController.value.brandName,
+        themeAnimationDuration: Duration.zero,
+        theme: SoduWorkTheme.light(
+          _display.apply(_brandController.value, MediaQuery.platformBrightnessOf(context)),
+        ),
+        locale: _display.locale,
+        supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        home: MobileDisplayScope(
+          preferences: _display,
+          child: SoduWorkWorkspace(
+            configuration: widget.configuration.copyWith(
+              initialTheme: _brandController.value,
+              assets: _brandController.resolveAssets(
+                widget.configuration.assets,
+              ),
+            ),
+            brandController: _brandController,
+            state: widget.state,
           ),
-          brandController: _brandController,
-          state: widget.state,
         ),
       ),
     );
@@ -122,7 +167,9 @@ class SoduWorkWorkspace extends StatefulWidget {
 }
 
 class _SoduWorkWorkspaceState extends State<SoduWorkWorkspace> {
-  final _displaySettings = MobileDisplayPreferences();
+  final _shellKey = GlobalKey<AppShellState>();
+  late final MobileDisplayPreferences _displaySettings;
+  late final bool _ownsDisplay;
   late MobileState _state;
   late bool _ownsState;
   late SoduWorkBrandController _brandController;
@@ -136,7 +183,12 @@ class _SoduWorkWorkspaceState extends State<SoduWorkWorkspace> {
     _attachState();
     _attachBrandController();
     _navigatorKey = widget.navigatorKey ?? GlobalKey<NavigatorState>();
-    unawaited(_displaySettings.restore());
+    final shared = context
+        .getInheritedWidgetOfExactType<MobileDisplayScope>()
+        ?.notifier;
+    _ownsDisplay = shared == null;
+    _displaySettings = shared ?? MobileDisplayPreferences();
+    if (_ownsDisplay) unawaited(_displaySettings.restore());
   }
 
   @override
@@ -239,7 +291,7 @@ class _SoduWorkWorkspaceState extends State<SoduWorkWorkspace> {
   @override
   void dispose() {
     _state.removeListener(_identityChanged);
-    _displaySettings.dispose();
+    if (_ownsDisplay) _displaySettings.dispose();
     if (_ownsState) _state.dispose();
     if (_ownsBrandController) _brandController.dispose();
     super.dispose();
@@ -259,11 +311,13 @@ class _SoduWorkWorkspaceState extends State<SoduWorkWorkspace> {
           base: brand,
           child: MobileScope(
             state: _state,
-            child: Navigator(
-              key: _navigatorKey,
-              onGenerateRoute: (settings) => MaterialPageRoute<void>(
-                settings: settings,
-                builder: (_) => const _AppRoot(),
+            child: _withAndroidBack(
+              Navigator(
+                key: _navigatorKey,
+                onGenerateRoute: (settings) => MaterialPageRoute<void>(
+                  settings: settings,
+                  builder: (_) => _AppRoot(shellKey: _shellKey),
+                ),
               ),
             ),
           ),
@@ -271,10 +325,49 @@ class _SoduWorkWorkspaceState extends State<SoduWorkWorkspace> {
       ),
     );
   }
+
+  Widget _withAndroidBack(Widget navigator) {
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        context.findAncestorWidgetOfExactType<SoduWorkMobileApp>() == null) {
+      return navigator;
+    }
+    return ListenableBuilder(
+      listenable: _state,
+      child: navigator,
+      builder: (context, child) {
+        final ready =
+            _state.phase == MobilePhase.ready && !_state.legalRequired;
+        if (!ready) {
+          return NavigatorPopHandler<Object?>(
+            onPopWithResult: (_) => _navigatorKey.currentState?.maybePop(),
+            child: child!,
+          );
+        }
+        return PopScope<Object?>(
+          canPop: false,
+          onPopInvokedWithResult: (didPop, _) async {
+            final inner = _navigatorKey.currentState;
+            final shell = _shellKey.currentState;
+            final identity = _state.identityRevision;
+            if (didPop || inner == null || await inner.maybePop()) return;
+            if (shell != null &&
+                shell.mounted &&
+                shell == _shellKey.currentState &&
+                identity == _state.identityRevision) {
+              await shell.handleAndroidWorkspaceBack();
+            }
+          },
+          child: child!,
+        );
+      },
+    );
+  }
 }
 
 class _AppRoot extends StatelessWidget {
-  const _AppRoot();
+  final GlobalKey<AppShellState> shellKey;
+  const _AppRoot({required this.shellKey});
 
   @override
   Widget build(BuildContext context) {
@@ -283,7 +376,10 @@ class _AppRoot extends StatelessWidget {
       MobilePhase.booting => const _BootScreen(),
       MobilePhase.connecting when !state.authenticatingAccount =>
         const _BootScreen(),
-      MobilePhase.ready => state.legalRequired ? const LegalReviewScreen() : const AppShell(),
+      MobilePhase.ready =>
+        state.legalRequired
+            ? const LegalReviewScreen()
+            : AppShell(key: shellKey),
       _ => const ConnectScreen(),
     };
   }

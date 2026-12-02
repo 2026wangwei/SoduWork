@@ -26,20 +26,42 @@ void main() {
     addTearDown(events.close);
   });
 
-  Widget view(Stream<void>? stream, {Key? key}) => Directionality(
-    textDirection: TextDirection.ltr,
-    child: SharedConversationView(
-      key: key,
-      refreshEvents: stream,
-      onRequest: (_, _) async => null,
-    ),
-  );
+  Widget view(Stream<void>? stream, {Key? key, bool dark = false}) =>
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: SharedConversationView(
+          key: key,
+          dark: dark,
+          refreshEvents: stream,
+          onRequest: (_, _) async => null,
+        ),
+      );
 
   Future<void> activate(WidgetTester tester) async {
     platform.navigation.started(_url);
     platform.navigation.finished(_url);
     await tester.pump();
   }
+
+  testWidgets(
+    'packaged history stays covered until the document has its theme',
+    (tester) async {
+      await tester.pumpWidget(view(null, dark: true));
+      final controller = platform.controller;
+      final cover = find.byWidgetPredicate(
+        (w) => w is ColoredBox && w.color == const Color(0xFF000000),
+      );
+      expect(controller.background, const Color(0xFF000000));
+      expect(cover, findsOneWidget);
+      await activate(tester);
+      await tester.pump();
+      expect(controller.themeScript, contains('dataset.theme = "dark"'));
+      expect(cover, findsNothing);
+      await tester.pumpWidget(view(null));
+      expect(controller.background, const Color(0xFFFFFFFF));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   test(
     'shared conversation defaults to the fresh palette and respects explicit neutral',
@@ -247,6 +269,10 @@ class _Controller extends PlatformWebViewController {
   _Controller(super.params) : super.implementation();
 
   final messages = <Map<String, dynamic>>[];
+  Color? background;
+  String? themeScript;
+  @override
+  Future<void> setBackgroundColor(Color color) async => background = color;
   String url = _url;
   String? nonce;
   int loads = 0;
@@ -280,6 +306,9 @@ class _Controller extends PlatformWebViewController {
 
   @override
   Future<void> runJavaScript(String script) async {
+    if (script.startsWith('document.documentElement.dataset.theme')) {
+      themeScript = script;
+    }
     if (script.startsWith('window.soduWorkNativeActivate(')) {
       nonce =
           jsonDecode(

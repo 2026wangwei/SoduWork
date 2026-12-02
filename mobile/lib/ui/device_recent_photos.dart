@@ -15,9 +15,11 @@ class DeviceRecentPhotos extends StatefulWidget {
     super.key,
     required this.controller,
     required this.fallback,
+    required this.columns,
   });
   final ConversationComposerController controller;
   final Widget fallback;
+  final int columns;
   @override
   State<DeviceRecentPhotos> createState() => _DeviceRecentPhotosState();
 }
@@ -108,12 +110,16 @@ class _DeviceRecentPhotosState extends State<DeviceRecentPhotos>
       return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (offerAccess)
-            TextButton(
-              onPressed: () => load(true),
-              child: Text(mobileText(context, '显示手机最近照片')),
-            ),
           widget.fallback,
+          if (offerAccess)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton.icon(
+                onPressed: requesting ? null : () => load(true),
+                icon: const Icon(Icons.photo_library_outlined, size: 17),
+                label: Text(mobileText(context, '显示手机最近照片')),
+              ),
+            ),
         ],
       );
     }
@@ -123,7 +129,7 @@ class _DeviceRecentPhotosState extends State<DeviceRecentPhotos>
         shrinkWrap: true,
         primary: false,
         physics: const NeverScrollableScrollPhysics(),
-        crossAxisCount: 4,
+        crossAxisCount: widget.columns,
         crossAxisSpacing: 5,
         mainAxisSpacing: 5,
         children: [

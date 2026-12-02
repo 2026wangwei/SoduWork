@@ -124,7 +124,7 @@ class MobileSheetPagesState extends State<MobileSheetPages> {
 
   @override
   Widget build(BuildContext context) => NavigatorPopHandler<Object?>(
-    onPopWithResult: (result) => _navigator.currentState!.pop(result),
+    onPopWithResult: (result) => _navigator.currentState?.maybePop(result),
     child: Navigator(
       key: _navigator,
       onGenerateRoute: (_) => CupertinoPageRoute<void>(

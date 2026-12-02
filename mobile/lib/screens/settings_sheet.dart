@@ -9,6 +9,7 @@ import '../state/mobile_state.dart';
 import '../ui/mobile_display_preferences.dart';
 import '../ui/mobile_theme.dart';
 import 'account_privacy_screen.dart';
+import 'connect_screen.dart';
 import 'signed_in_devices_screen.dart';
 import 'account_profile_editor.dart';
 import '../ui/mobile_sheet.dart';
@@ -352,7 +353,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
               ),
             _row(
               CupertinoIcons.building_2_fill,
-              '企业服务',
+              !widget.preview && !state.endpointLocked ? '服务地址' : '企业服务',
               value: widget.preview
                   ? 'SoduWork'
                   : (SoduWorkSdkScope.maybeOf(
@@ -362,6 +363,14 @@ class _SettingsSheetState extends State<SettingsSheet> {
                   ? SoduWorkSdkScope.of(context).serviceDisplayName
                   : Uri.tryParse(state.endpoint.baseUrl)?.host ?? '—',
               selectableValue: true,
+              onTap: widget.preview || state.endpointLocked || state.signingOut
+                  ? null
+                  : () => Navigator.of(context).push(MaterialPageRoute<void>(
+                      builder: (_) => MobileScope(
+                        state: state,
+                        child: const ConnectScreen(editConnection: true),
+                      ),
+                    )),
             ),
             if (!widget.preview)
               _row(

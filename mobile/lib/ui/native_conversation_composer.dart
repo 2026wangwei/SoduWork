@@ -13,6 +13,7 @@ import 'conversation_voice_input.dart';
 import 'device_recent_photos.dart';
 import 'mobile_outline_icon.dart';
 import 'conversation_composer_panel.dart';
+import 'mobile_sidebar_surface.dart';
 import 'mobile_display_preferences.dart';
 import 'mobile_theme.dart';
 
@@ -34,6 +35,10 @@ class ConversationComposerLayout extends StatelessWidget {
     builder: (context, page) {
       final view = controller.view;
       final panels = ConversationComposerController.rows(view?['panels']);
+      final handlesBack =
+          panels.isNotEmpty &&
+          TickerMode.valuesOf(context).enabled &&
+          !MobileSidebarInteraction.blockedOf(context);
       final sheet = panels.isNotEmpty && isComposerSheet(panels.last)
           ? panels.last
           : null;
@@ -44,9 +49,9 @@ class ConversationComposerLayout extends StatelessWidget {
               (view!.containsKey('attachmentActions') && workPicker));
       return LayoutBuilder(
         builder: (context, constraints) => PopScope(
-          canPop: ConversationComposerController.rows(view?['panels']).isEmpty,
+          canPop: !handlesBack,
           onPopInvokedWithResult: (didPop, result) {
-            if (!didPop) controller.act('close');
+            if (!didPop && handlesBack) controller.act('close');
           },
           child: Stack(
             alignment: Alignment.topLeft,
@@ -58,7 +63,11 @@ class ConversationComposerLayout extends StatelessWidget {
                       alignment: Alignment.topLeft,
                       fit: StackFit.expand,
                       children: [
-                        page!,
+                        Listener(
+                          behavior: HitTestBehavior.translucent,
+                          onPointerUp: (_) => controller.touchTranscript(),
+                          child: page!,
+                        ),
                         if (anchored)
                           LayoutBuilder(
                             builder: (context, area) => TextFieldTapRegion(
@@ -271,7 +280,7 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
   bool _attachmentsOpen = false;
   final _sourceAnchors = <String, GlobalKey>{};
   final _cameraAnchor = GlobalKey();
-  Offset? _swipeStart;
+  Set<String> _attachmentIdsAtOpen = {};
   String _quickGroup = '';
   final _groupAnchors = <String, GlobalKey>{};
   int? _returnToSettings;
@@ -312,12 +321,25 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
     });
   }
 
+  Set<String> _attachmentIds(Map<String, dynamic>? view) =>
+      ConversationComposerNodes.flatten(
+            ConversationComposerController.rows(
+              view?['inputChips'] ?? view?['chips'],
+            ),
+          )
+          .where((row) => row['attachment'] == true)
+          .map((row) => row['id'].toString())
+          .toSet();
+
   void _toggleAttachments() {
     _returnToSettings = null;
-    widget.controller.focus.unfocus();
+    widget.controller.dismissKeyboard();
     setState(() {
       _quickGroup = '';
       _attachmentsOpen = !_attachmentsOpen;
+      if (_attachmentsOpen) {
+        _attachmentIdsAtOpen = _attachmentIds(widget.controller.view);
+      }
       unawaited(widget.controller.act('attachment-home'));
     });
   }
@@ -347,6 +369,13 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
   void didUpdateWidget(covariant NativeConversationComposer oldWidget) {
     super.didUpdateWidget(oldWidget);
     final controller = widget.controller;
+    if (_attachmentsOpen &&
+        _attachmentIds(
+          controller.view,
+        ).any((id) => !_attachmentIdsAtOpen.contains(id))) {
+      _attachmentsOpen = false;
+      unawaited(controller.act('attachment-home'));
+    }
     final openPanels = ConversationComposerController.rows(
       controller.view?['panels'],
     );
@@ -394,6 +423,7 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
     if (anchor == null) return;
     final controller = widget.controller, generation = controller.generation;
     _returnToSettings = null;
+    if (_attachmentsOpen) unawaited(controller.act('attachment-home'));
     setState(() {
       _attachmentsOpen = false;
       _quickGroup = group;
@@ -449,7 +479,7 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
           ? _sourceAnchors[action['slot']]
           : _cameraAnchor;
       final rect = key == null ? null : popoverAnchor(context, key);
-      controller.focus.unfocus();
+      controller.dismissKeyboard();
       if (rect != null &&
           controller.openWebAttachment?.call(action['id'].toString(), rect) ==
               true) {
@@ -458,13 +488,18 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
     } else {
       _closeLocalPanels();
     }
-    widget.controller.act('quick', id: action['id'].toString());
+    widget.controller.act(
+      'quick',
+      id: action['id'].toString(),
+      dismissEditor: action['group'] == 'attachments',
+    );
   }
 
   Widget _attachmentToggle({
     required String key,
     required bool enabled,
     bool primary = false,
+    bool besideAttachment = false,
   }) {
     final colors = Theme.of(context).colorScheme;
     final outline = enabled
@@ -490,7 +525,11 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
           border: Border.all(color: outline, width: 1.8),
         ),
         child: MobileOutlineIcon(
-          _attachmentsOpen ? Icons.close_rounded : Icons.add_rounded,
+          _attachmentsOpen
+              ? (besideAttachment
+                    ? Icons.expand_more_rounded
+                    : Icons.close_rounded)
+              : Icons.add_rounded,
           size: primary ? 21 : 18,
           color: outline,
         ),
@@ -519,7 +558,12 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
     if (send.isNotEmpty &&
         !(controller.editor.value.composing.isValid &&
             !controller.editor.value.composing.isCollapsed)) {
-      controller.act('click', id: send.first['id'].toString());
+      _closeLocalPanels();
+      controller.act(
+        'click',
+        id: send.first['id'].toString(),
+        dismissEditor: true,
+      );
     }
   }
 
@@ -539,10 +583,13 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
             !widget.controller.editor.value.composing.isCollapsed);
     void activate() {
       _closeLocalPanels();
-      if (['more', 'location', 'model', 'runtime'].contains(row['slot'])) {
-        widget.controller.focus.unfocus();
-      }
-      widget.controller.act('click', id: row['id'].toString());
+      widget.controller.act(
+        'click',
+        id: row['id'].toString(),
+        dismissEditor:
+            (primary && row['stop'] != true) ||
+            ['more', 'location', 'model', 'runtime'].contains(row['slot']),
+      );
     }
 
     final key = ValueKey('native-composer-${row['slot']}');
@@ -675,13 +722,32 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
     final height = widget.availableHeight.isFinite
         ? widget.availableHeight
         : MediaQuery.sizeOf(context).height;
+    final trayWidth = math.max(
+      1.0,
+      widget.availableWidth - MediaQuery.paddingOf(context).horizontal - 24,
+    );
+    final labelSize = MediaQuery.textScalerOf(context).scale(12);
+    const trayGap = 5.0;
+    final trayColumns =
+        ((trayWidth + trayGap) / (math.max(64.0, labelSize * 4) + trayGap))
+            .floor()
+            .clamp(1, math.max(4, (trayWidth / 100).round()))
+            .toInt();
+    final cellWidth = (trayWidth + trayGap) / trayColumns - trayGap;
+    final actionHeight = math.max(cellWidth, 34 + labelSize * 2.4);
+    final actionRows = (attachmentActions.length / trayColumns).ceil();
+    final hasPhotoGrid =
+        attachmentActions.any((a) => a['slot'] == 'photo') &&
+        (supportsDevicePhotos ||
+            ConversationComposerController.rows(
+              view['recentPhotos'],
+            ).isNotEmpty);
     final attachmentPanelHeight = math.min(
-      height * .32,
-      (ConversationComposerController.rows(view['recentPhotos']).isEmpty &&
-                  !supportsDevicePhotos
-              ? 68.0
-              : 180.0) *
-          MediaQuery.textScalerOf(context).scale(1).clamp(1, 1.7),
+      height * .35,
+      12 +
+          actionRows * (actionHeight + trayGap) -
+          trayGap +
+          (hasPhotoGrid ? (cellWidth + trayGap) * 2 : 0),
     );
     final disclaimer = mobileText(context, '内容由 AI 生成，请核实重要信息');
     double textHeight(
@@ -878,10 +944,14 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
         ),
       ),
     );
+    final handlesAttachmentBack =
+        showAttachmentPanel &&
+        TickerMode.valuesOf(context).enabled &&
+        !MobileSidebarInteraction.blockedOf(context);
     return PopScope(
-      canPop: !showAttachmentPanel,
+      canPop: !handlesAttachmentBack,
       onPopInvokedWithResult: (didPop, result) {
-        if (!didPop && showAttachmentPanel) {
+        if (!didPop && handlesAttachmentBack) {
           _closeLocalPanels();
         }
       },
@@ -1025,6 +1095,7 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
                                       key:
                                           'native-composer-attachment-add-tail',
                                       enabled: true,
+                                      besideAttachment: true,
                                     )
                                   : null,
                             ),
@@ -1077,10 +1148,12 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
                               child: ConversationVoiceInput(
                                 key: ValueKey(controller.generation),
                                 controller: controller,
-                                enabled: view['disabled'] != true &&
+                                enabled:
+                                    view['disabled'] != true &&
                                     send?['busy'] != true &&
                                     send?['stop'] != true &&
-                                    openPanels.isEmpty && !showAttachmentPanel,
+                                    openPanels.isEmpty &&
+                                    !showAttachmentPanel,
                                 editor: editor,
                               ),
                             ),
@@ -1157,58 +1230,39 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
                     constraints: BoxConstraints(
                       maxHeight: attachmentPanelHeight,
                     ),
-                    child: Listener(
-                      onPointerDown: (event) => _swipeStart = event.position,
-                      onPointerCancel: (_) => _swipeStart = null,
-                      onPointerUp: (event) {
-                        final start = _swipeStart;
-                        _swipeStart = null;
-                        if (start == null) return;
-                        final delta = event.position - start;
-                        final photo = attachmentActions
-                            .where(
-                              (row) =>
-                                  row['slot'] == 'photo' &&
-                                  row['disabled'] != true,
-                            )
-                            .firstOrNull;
-                        if (photo != null &&
-                            delta.dy < -52 &&
-                            -delta.dy > delta.dx.abs()) {
-                          _quick(photo);
-                        }
-                      },
-                      child: SingleChildScrollView(
-                        primary: false,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            ComposerAttachmentActions(
-                              actions: attachmentActions,
-                              anchorFor: (slot) => _sourceAnchors.putIfAbsent(
-                                slot,
-                                GlobalKey.new,
-                              ),
-                              onActivate: _quick,
-                            ),
-                            if (attachmentActions.any(
-                              (a) => a['slot'] == 'photo',
-                            ))
-                              if (supportsDevicePhotos)
-                                DeviceRecentPhotos(
-                                  controller: controller,
-                                  fallback: ComposerRecentPhotos(
-                                    controller: controller,
-                                    onPicked: _closeLocalPanels,
-                                  ),
-                                )
-                              else
-                                ComposerRecentPhotos(
+                    child: SingleChildScrollView(
+                      primary: false,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ComposerAttachmentActions(
+                            actions: attachmentActions,
+                            tileWidth: cellWidth,
+                            tileHeight: actionHeight,
+                            anchorFor: (slot) =>
+                                _sourceAnchors.putIfAbsent(slot, GlobalKey.new),
+                            onActivate: _quick,
+                          ),
+                          if (attachmentActions.any(
+                            (a) => a['slot'] == 'photo',
+                          ))
+                            if (supportsDevicePhotos)
+                              DeviceRecentPhotos(
+                                columns: trayColumns,
+                                controller: controller,
+                                fallback: ComposerRecentPhotos(
+                                  columns: trayColumns,
                                   controller: controller,
                                   onPicked: _closeLocalPanels,
                                 ),
-                          ],
-                        ),
+                              )
+                            else
+                              ComposerRecentPhotos(
+                                columns: trayColumns,
+                                controller: controller,
+                                onPicked: _closeLocalPanels,
+                              ),
+                        ],
                       ),
                     ),
                   ),

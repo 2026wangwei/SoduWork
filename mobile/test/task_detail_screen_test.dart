@@ -1,15 +1,38 @@
 import 'dart:async';
 
+import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:soduwork_mobile/core/device_store.dart';
 import 'package:soduwork_mobile/core/soduwork_api.dart';
+import 'package:soduwork_mobile/screens/library_screen.dart';
 import 'package:soduwork_mobile/models/conversation_models.dart';
 import 'package:soduwork_mobile/models/work_models.dart';
 import 'package:soduwork_mobile/screens/task_detail_screen.dart';
 import 'package:soduwork_mobile/state/mobile_scope.dart';
 import 'package:soduwork_mobile/state/mobile_state.dart';
 import 'package:soduwork_mobile/ui/mobile_theme.dart';
+import 'package:soduwork_mobile/ui/task_detail_sections.dart';
 import 'package:soduwork_mobile/ui/work_widgets.dart';
+
+class _ArchiveApi extends SoduWorkApi {
+  _ArchiveApi(http.Client client)
+    : super(
+        store: DeviceStore(),
+        endpoint: const EndpointSettings(
+          environment: SoduWorkEnvironment.development,
+          baseUrl: 'https://hub.test',
+        ),
+        client: client,
+      );
+
+  @override
+  Future<Map<String, String>> authorizationHeaders() async => {
+    'Authorization': 'Device current',
+  };
+}
 
 class TaskFixture extends MobileState {
   TaskFixture({
@@ -36,6 +59,9 @@ class TaskFixture extends MobileState {
   ApiFailure? traceFailure;
   Completer<void>? pendingTrace;
   Completer<void>? pendingTask;
+  List<Map<String, dynamic>> outputArtifacts = [
+    {'id': 'output', 'name': '交付记录.txt', 'role': 'output'},
+  ];
 
   @override
   Stream<Set<String>?> get requirementChanges => changes.stream;
@@ -87,9 +113,7 @@ class TaskFixture extends MobileState {
     await pendingTrace?.future;
     if (traceFailure != null) throw traceFailure!;
     return {
-      'artifacts': [
-        {'id': 'output', 'name': '交付记录.txt', 'role': 'output'},
-      ],
+      'artifacts': outputArtifacts,
       'attachments': [
         {'id': 'input', 'name': '参考资料.txt', 'role': 'input'},
       ],
@@ -144,6 +168,118 @@ Future<void> showTask(
 }
 
 void main() {
+  testWidgets(
+    'explicit delivery links are retained and code versions remain links only',
+    (tester) async {
+      final state = TaskFixture()
+        ..outputArtifacts = [
+          {
+            'id': 'v2',
+            'kind': 'files',
+            'url': '',
+            'downloadUrl': '/api/v1/deliveries/d/download',
+            'title': 'Supplied archive',
+          },
+          {
+            'id': 'v3',
+            'kind': 'code',
+            'url': '',
+            'title': 'Repository revision',
+          },
+        ];
+      addTearDown(state.dispose);
+      await showTask(tester, state);
+      await tester.drag(find.byType(ListView).first, const Offset(0, -400));
+      await tester.pumpAndSettle();
+      final rows = tester
+          .widget<TaskArtifactList>(find.byType(TaskArtifactList))
+          .artifacts;
+      expect(rows[0]['url'], '/api/v1/deliveries/d/download');
+      expect(rows[1]['url'], isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'a linkless file version opens and saves the same authorized archive',
+    (tester) async {
+      final archive = Archive()
+        ..addFile(ArchiveFile.string('proof.txt', 'fixed version data'));
+      final zipBytes = ZipEncoder().encodeBytes(archive);
+      var requests = 0;
+      final api = _ArchiveApi(
+        MockClient((r) async {
+          if (!r.url.path.endsWith('artifacts.zip')) {
+            return http.Response(
+              '{}',
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          expect(
+            r.url.toString(),
+            'https://hub.test/api/v1/tasks/task/artifacts.zip?artifactVersionId=version-one',
+          );
+          expect(r.headers['Authorization'], 'Device current');
+          requests++;
+          return http.Response.bytes(
+            zipBytes,
+            200,
+            headers: {
+              'content-disposition': 'attachment; filename="delivery.zip"',
+              'content-type': 'application/zip',
+              'x-artifact-version': 'version-one',
+            },
+          );
+        }),
+      );
+      final state = TaskFixture()
+        ..api = api
+        ..outputArtifacts = [
+          {'id': 'version-one', 'kind': 'files', 'url': '', 'title': '已交付版本'},
+        ];
+      addTearDown(api.client.close);
+      addTearDown(state.dispose);
+      await showTask(tester, state);
+      final row = find.widgetWithText(ListTile, '已交付版本');
+      await tester.ensureVisible(row);
+      await tester.runAsync(() async {
+        await tester.tap(row);
+        await Future<void>.delayed(Duration.zero);
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('delivery.zip'), findsOneWidget);
+      expect(
+        find.text('fixed version data', findRichText: true),
+        findsAtLeastNWidgets(1),
+      );
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: row,
+          matching: find.byType(PopupMenuButton<String>),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(find.text('保存到资料库'));
+        await Future<void>.delayed(Duration.zero);
+      });
+      await tester.pumpAndSettle();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+      expect(find.byType(LibraryScreen), findsOneWidget);
+      final selected = tester
+          .widget<LibraryScreen>(find.byType(LibraryScreen))
+          .saveFile!;
+      expect(selected.filename, 'delivery.zip');
+      expect(selected.bytes, zipBytes);
+      expect(requests, 2);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets(
     'list detail shows only the account heading until authorization',
     (tester) async {

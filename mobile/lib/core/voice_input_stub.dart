@@ -11,6 +11,7 @@ class _UnavailableVoiceInput implements VoiceInputEngine {
 
   @override
   void start({
+    String localeId = 'zh-CN',
     required void Function() onStarted,
     required void Function(String text) onTranscript,
     required void Function(VoiceInputFailure failure) onError,

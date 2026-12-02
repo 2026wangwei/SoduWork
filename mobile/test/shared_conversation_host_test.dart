@@ -231,6 +231,8 @@ void main() {
     'follow-up files retain binary contract and cannot escape the bound task',
     () async {
       final state = _State();
+      state.enrollment = const EnrollmentState(active:true, deviceId:'d',
+          deviceName:'phone', authState:'active', ownerUserId:'u');
       addTearDown(state.dispose);
       final api = _MaterialApi(state);
       state.api = api;
@@ -243,7 +245,8 @@ void main() {
         ],
       };
       final host = _host(state);
-      await host.call('say', args);
+      final queued = await host.call('say', args) as Map;
+      expect(queued['mobileInputKey'], 'comment:dc7c1094-05c5-520b-8472-178030a07957');
       expect(api.turns.single['task'], 'owned-task');
       expect(
         (api.turns.single['files'] as List).single['contentType'],
@@ -1123,7 +1126,7 @@ class _MaterialApi extends SoduWorkApi {
       'plugins': plugins,
       'skills': skills,
     });
-    return {'ok': true};
+    return {'ok': true, 'delivery':'queued', 'messageId':messageId};
   }
 }
 

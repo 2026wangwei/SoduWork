@@ -613,6 +613,7 @@ class _AutomationCard extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final fired =
         item.every == 'once' && item.configuration['onceFired'] == true;
+    final otherDevice = item.belongsToOtherDevice;
     final state = item.needsAttention
         ? ('运行失败', brand.danger, brand.dangerSoft)
         : item.retrying
@@ -681,6 +682,7 @@ class _AutomationCard extends StatelessWidget {
                 itemBuilder: (_) => [
                   PopupMenuItem(
                     value: 'edit',
+                    enabled: !otherDevice,
                     child: Row(
                       children: [
                         MobileOutlineIcon(
@@ -721,7 +723,14 @@ class _AutomationCard extends StatelessWidget {
               children: [
                 Expanded(
                   child: Text(
-                    mobileText(context, fired ? '再次定时运行，请修改时间' : '按计划自动运行'),
+                    mobileText(
+                      context,
+                      otherDevice
+                          ? '请在创建此计划的设备上编辑、启用或运行'
+                          : fired
+                          ? '再次定时运行，请修改时间'
+                          : '按计划自动运行',
+                    ),
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: brand.inkMuted,
                       height: 1.4,
@@ -730,7 +739,9 @@ class _AutomationCard extends StatelessWidget {
                 ),
                 Switch.adaptive(
                   value: item.enabled,
-                  onChanged: busy || fired ? null : onToggle,
+                  onChanged: busy || fired || (otherDevice && !item.enabled)
+                      ? null
+                      : onToggle,
                 ),
               ],
             ),
@@ -852,7 +863,7 @@ class _AutomationCard extends StatelessWidget {
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                onPressed: busy ? null : onRun,
+                onPressed: busy || otherDevice ? null : onRun,
                 icon: busy
                     ? const SizedBox(
                         width: 16,

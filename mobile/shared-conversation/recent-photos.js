@@ -89,7 +89,7 @@
         kept = [item];
         let bytes = item.size;
         for (const row of previous) {
-          const duplicate = row.name === item.name && row.size === item.size && row.thumbnail === thumbnail;
+          const duplicate = row.name === item.name && row.size === item.size && row.thumbnail === item.thumbnail;
           if (duplicate || kept.length >= maxCount || bytes + row.size > maxBytes) store.delete([scope,row.id]);
           else {kept.push(row);bytes += row.size;}
         }

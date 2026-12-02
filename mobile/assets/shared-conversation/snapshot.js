@@ -32,7 +32,7 @@
         runner.finish(item.at);
         turnStarted = epoch(item.at); usage = null;
         state.messages.push({role: 'user', text, done: true, blocks: [], sentAt: handle.localTimes?.get(item.seq) || Date.parse(item.at) || 0,
-          attachments: item.attachments || [], plugins: pluginBadges(item.plugins),
+          attachments: global.SoduWorkSentInputs?.project(handle, item) || item.attachments || [], plugins: pluginBadges(item.plugins),
           ...(!Array.isArray(item.plugins) && global.SoduWorkMobileSession?.acceptedBuilderTurn?.(handle.taskId, item.admissionKey)
             ? {mobileRequestedPluginDraft: true} : {}),
           taskOutputKey: 'remote:' + handle.taskId + ':' + item.seq});

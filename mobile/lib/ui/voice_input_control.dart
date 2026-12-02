@@ -122,7 +122,10 @@ class _VoiceInputControlState extends State<VoiceInputControl>
     if (_controller.isActive) {
       _controller.stop();
     } else {
-      _controller.start();
+      final english =
+          MobileDisplayScope.maybeOf(context)?.language ==
+          MobileLanguage.english;
+      _controller.start(localeId: english ? 'en-US' : 'zh-CN');
     }
   }
 
@@ -216,7 +219,7 @@ class _VoiceInputControlState extends State<VoiceInputControl>
                 child: Semantics(
                   liveRegion: true,
                   child: Text(
-                    _controller.message,
+                    mobileText(context, _controller.message),
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: brand.inkSecondary,
                       height: 1.5,
@@ -335,7 +338,7 @@ class _VoiceInputControlState extends State<VoiceInputControl>
                 child: Text(
                   _controller.message.isEmpty
                       ? mobileText(context, '说话转文字')
-                      : _controller.message,
+                      : mobileText(context, _controller.message),
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: failed ? Theme.of(context).colorScheme.error : null,
                   ),

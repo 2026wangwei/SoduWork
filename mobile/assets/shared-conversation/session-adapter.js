@@ -4,7 +4,7 @@
   const handles = new Map(), observers = new Set();
   let draftTarget = null, draftTargetExplicit = false;
   let identity = '', catalog = null, stopped = false, catalogVersion = 0, catalogJob = null, modelJob = null;
-  let hostVisible = true;
+  let hostVisible = true, inputScope = '';
   const visible = () => hostVisible && global.document?.visibilityState !== 'hidden';
   const unavailable = reason => ({ok: false, reason});
   // Older Runners omit plugin badges on history reads. Keep only the opaque
@@ -46,6 +46,7 @@
     // Cached, unchanged history is not a new render. Explicit receipts still
     // reach subscribers even when they share the same transcript snapshot.
     if (kind === 'snapshot' && handle.publishedSnapshot === snapshot) return;
+    global.SoduWorkSentInputs?.refreshStreamingCards(handle.publishedSnapshot, snapshot, handle.ref, session);
     handle.publishedSnapshot = snapshot;
     global.document?.documentElement?.setAttribute('data-remote-status', handle.status);
     global.document?.documentElement?.setAttribute('data-conversation-restoring', handle.restoring ? (handle.error ? 'retrying' : 'loading') : 'false');
@@ -324,7 +325,12 @@
         // workflow restore request that returns 404 and then falsely tells the
         // user that the service lost workflow state.
         handle.restorePending = !handle.personal && !(handle.cloud && handle.workflowKnown && !handle.workflowExpected);
-        await initialSnapshot(handle);
+        await Promise.all([initialSnapshot(handle), (async () => {
+          if (!handle.personal && inputScope) {
+            handle.sentInputs = await global.SoduWorkSentInputs?.load(inputScope, handle.taskId);
+            if (handle.sentInputs?.size) handle.eventsRevision++;
+          }
+        })()]);
         if (handle.closed || stopped) return unavailable('对话已关闭');
         emit(handle);
       }
@@ -415,6 +421,9 @@
           return unavailable('发送前未能保存重试回执，尚未发出请求；请保留本页重试：' + error.message);
         }
         const starting = !handle.taskId;
+        const senderScope = inputScope;
+        const previews = senderScope && attachments.length && global.SoduWorkSentInputs
+          ? global.SoduWorkSentInputs.prepare(attachments) : null;
         const result = await bridge.call(starting ? 'send' : 'say', {taskId: handle.taskId, text: submittedText,
           // Preserve the user's message separately from execution-only instructions.
           ...(submittedText !== userText ? {userText} : {}),
@@ -432,8 +441,23 @@
           if (!result.taskId) throw Error('服务没有返回任务回执，请核对后重试');
           handle.taskId = result.taskId;
           // Keep the UI view id stable; taskId is a separate server authority.
-          void notifyCreated();
         }
+        if (previews) {
+          const firstKey = result.ref ? 'dispatch:' + result.ref : 'first';
+          const key = result.admissionKey || (starting ? firstKey : result.mobileInputKey);
+          if (key) {
+            const task = handle.taskId;
+            // Accept the send immediately; image decoding and cache writes
+            // must not hold the composer or invalidate a successful receipt.
+            void previews.then(inputs => global.SoduWorkSentInputs.save(senderScope, task, key, inputs)).then(row => {
+              if (handle.closed || stopped || handle.taskId !== task || inputScope !== senderScope) return;
+              (handle.sentInputs ||= new Map()).set(key, row);
+              handle.eventsRevision++;
+              emit(handle);
+            }).catch(() => {});
+          }
+        }
+        if (starting) void notifyCreated();
         if (builderSelected) {
           const admissionKey = result.admissionKey || (starting && result.ref ? 'dispatch:' + result.ref : '');
           acceptedBuilderTurn(handle.taskId, admissionKey, true);
@@ -692,6 +716,18 @@
     async openWorkdir() {global.petSay?.('手机暂不支持浏览执行目录，请在 PC 查看'); return unavailable('手机暂不支持浏览执行目录，请在 PC 查看');},
     async openSessionWorkdir() {return unavailable('手机暂不支持浏览执行目录，请在 PC 查看');},
     async saveAttachment(file) {return file;},
+    async attachmentImage(ref, token, mode) {
+      const handle = handleOf(ref);
+      if (handle.personal && token.startsWith('mobile-paired:')) {
+        return bridge.call('pairedInput', {taskId:handle.taskId, token, mode});
+      }
+      return global.SoduWorkSentInputs?.image(handle, token) || unavailable('图片预览暂不可用');
+    },
+    async openInputAttachment(ref, token) {
+      const handle = handleOf(ref);
+      if (!handle.personal || !token.startsWith('mobile-paired:')) return unavailable('附件暂不可用');
+      return bridge.call('pairedInput', {taskId:handle.taskId, token, mode:'open'});
+    },
     async pickShareFolder() {return unavailable('手机请使用添加文件，文件夹可在电脑端打包后添加');},
     pathForFile: () => '',
   };
@@ -774,9 +810,10 @@
       if (ref && (!handle || (handle.taskId && !handle.runnerId))) return [];
       return runtimes(catalog || {}, handle?.runnerId || handle?.targetRunnerId);
     },
-    initialize(value) {
+    initialize(value, deviceScope = value) {
       if (identity !== value) {draftTarget = null; draftTargetExplicit = false;}
       identity = value;
+      inputScope = deviceScope;
     },
     dispose() {
       stopped = true;
