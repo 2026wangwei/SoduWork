@@ -264,6 +264,12 @@
       return (user?.submissionId || snapshot?.history?.leadingUserSubmissionId) === receipt.turnId && blockIndex > lastTool && text === saved;
     }
 
+    function reviewPlaceholder(taskId, failed) {
+      return '<section class="tfd-inline-approval nreview-placeholder" role="status"><header><b>验收交付结果</b></header>' +
+        (failed ? '<p>证据暂时不可用</p><button type="button" data-review-retry="' +
+          ctx.esc(taskId) + '">重新加载</button>' : '<p>正在核对审批权限与证据…</p>') + '</section>';
+    }
+
     function timeline(entries, messages = [], start = 0, snapshot = ctx._snap, historicalPage = false) {
       const owner = index => snapshot?.history?.messageIndices?.[index] ??
         ((Number(snapshot?.history?.messageStart) || 0) + index);
@@ -279,9 +285,7 @@
             if (index < start - 1 || index < 0 && !(card.after === -1 && owner(0) === 0)) continue;
             const key = JSON.stringify([entry.taskId, card.id]);
             const body = card.result ? operationHtml(entry, card.id, card.result) :
-              '<section class="tfd-inline-approval" role="status"><header><b>验收交付结果</b></header>' +
-              (reviewReads.get(entry) === 'failed' ? '<p>证据暂时不可用</p><button type="button" data-review-retry="' +
-                ctx.esc(entry.taskId) + '">重新加载</button>' : '<p>正在核对审批权限与证据…</p>') + '</section>';
+              reviewPlaceholder(entry.taskId, reviewReads.get(entry) === 'failed');
             positions.push({ index: index + 1, key, taskId: entry.taskId, at: card.at, order: positions.length,
               html: '<div class="nchat-task-confirmation" data-chat-node="task-confirmation:approval:' +
                 ctx.esc(key) + '">' + body + '</div>' });
@@ -380,7 +384,10 @@
             remember({ taskId, id, after: anchor.after, messageKey: anchor.messageKey, at: anchor.at, pending: true });
           if (body) positions.push({ index, key, taskId: entry.taskId, at: anchor.at, order: anchor.order,
             html: '<div class="nchat-task-confirmation" data-chat-node="task-confirmation:approval:' +
-            ctx.esc(key) + '" data-task-confirmation="' + ctx.esc(entry.taskId) + '">' + body + '</div>' });
+            ctx.esc(key) + '" data-task-confirmation="' + ctx.esc(entry.taskId) + '">' + body +
+            (entry.verifiedPreviewReview && pending.has(id) && !results.has(id) &&
+              saved().rows.some(card => card.taskId === taskId && card.id === id && card.pending)
+              ? reviewPlaceholder(taskId, false) : '') + '</div>' });
         }
       }
       return positions.sort((left, right) => left.index - right.index ||

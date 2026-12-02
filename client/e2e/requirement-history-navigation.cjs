@@ -76,9 +76,28 @@ if (typeof electron === 'string') {
     await js('lateReview()');
     assert.doesNotMatch(await afterReview(),/验收交付结果/);
     assert.equal(await js("NativeChat.enter('','owner',{passiveHistory:true})"),true);
+    await js(`SoduWorkAPI.approvalDetail=()=>new Promise(resolve=>{window.verifyReviewer=()=>resolve({
+      item:{id:'pending-review', taskId:'task', action:'review', status:'pending', assignment:{userId:'owner'}}});});
+      SoduWorkAPI.listApprovals=async()=>({items:reviewTrace.approvals});void 0`);
     await js('finishReview()');
     await afterReview();
+    assert.equal(await js(`document.querySelector('.nreview-placeholder').checkVisibility()`),true);
+    await js('verifyReviewer()');
+    await afterReview();
+    assert.equal(await js(`document.querySelector('${card}').checkVisibility()`),true);
     assert.equal(await js(`document.querySelectorAll('${card} [data-tfd-approval-action="approve"]').length`),1);
+    await js(`SoduWorkAPI.decideApproval=async(id, decision, note)=>{
+      Object.assign(reviewTrace.task,{status:'doing', reviewRejected:true, canContinueExecution:true});
+      reviewTrace.task.workRouting.reworkPending={requestId:id,feedback:note};
+      Object.assign(reviewTrace.approvals[0],{status:'rejected', myDecision:{decision:'reject',note}});
+      return {ok:true,request:{status:'rejected'}};
+    };
+    SoduWorkAPI.getTask=async()=>reviewTrace.task;
+    SoduWorkAPI.taskTrace=async()=>reviewTrace;
+    document.querySelector('${card} [data-tfd-approval-note]').value='Expand the essay';
+    document.querySelector('${card} [data-tfd-approval-action="reject"]').click();void 0`);
+    await afterReview();
+    assert.match(await js("document.querySelector('#nchatInput').value"), /Expand the essay/);
     assert.deepEqual(await js('errors'),[]);
     await require('./fixtures/settled-requirement-history.cjs')(app,win);
     assert.deepEqual(network,[]);
