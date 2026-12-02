@@ -339,9 +339,9 @@ function fromReply(cwd, snapshot, scanned, references) {
   const { linked, previews, named } = references || replyReferences(cwd, answer, scanned.files);
   // Prose and code can name an output alongside links. A complete journal
   // ties these weaker declarations to the bytes produced in this exact turn.
-  const candidates = new Set(named);
-  for (const file of scanned.files) if (!kindOf(file.relative) && file.path && linked.has(path.resolve(file.path)))
-    candidates.add(path.resolve(file.path));
+  // Filesystems may retain a timestamp before the turn. An explicit link can
+  // recover that specific file under the same byte receipt as a named output.
+  const candidates = new Set([...named, ...linked]);
   const literal = journalReceipts(cwd, snapshot, scanned, candidates);
   if (!linked.size && !literal.size) return scanned;
   if (existing) {
@@ -380,7 +380,7 @@ function fromReply(cwd, snapshot, scanned, references) {
         const bound = require('./file-change-journal').DEFAULTS.maxHashBytes;
         const receipt = require('./metadata-snapshot.cjs').digest(root, target, bound);
         if (receipt.revision !== literal.get(targetPath) || receipt.stat.nlink !== 1n) continue;
-        acceptedName = true;
+        if (named.has(targetPath) || !kindOf(file.relative)) acceptedName = true;
       }
       items.push(publicFile(fromLiteral ? { ...file, changedInTurn: true } : file, { primary: true }, cwd));
       linked.delete(targetPath);
@@ -398,7 +398,7 @@ function fromReply(cwd, snapshot, scanned, references) {
     const changed = new Set(scanned.fileChanges.files.filter(row => row.after?.exists).map(row => row.path));
     for (const file of scanned.delivery?.items || []) {
       if (changed.has(file.relative) && file.primary !== false && !file.processEvidence && !isProcess(file) &&
-          !selected.has(file.relative)) items.push(file);
+          !selected.has(file.relative) && !candidates.has(path.resolve(file.path))) items.push(file);
     }
   }
   return { ...scanned, delivery: { schemaVersion: 1, source: 'conversation', presentation: 'artifacts',

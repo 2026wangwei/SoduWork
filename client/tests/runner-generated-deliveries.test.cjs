@@ -19,16 +19,23 @@ test('Runner settlement keeps mixed final file references together in the chat a
       const cwd = path.join(root, runtimeSpec.id);
       fs.mkdirSync(cwd);
       const files = { 'meeting.md': '# Meeting\n', '报名表.csv': 'name,status\nGuest,confirmed\n' };
+      const oldTime = new Date(Date.now() - 60000);
+      const writeOld = (name, text) => {
+        const target = path.join(cwd, name);
+        fs.writeFileSync(target, text);
+        fs.utimesSync(target, oldTime, oldTime);
+      };
+      writeOld('old.md', 'Existing workspace file');
       const app = { getPath: () => root };
       const runnerRuntime = { async rpc(op, payload) {
         if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: false, nativeDefaultAvailable: true, models: [] } };
         if (op === 'job.dispatch') {
-          for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(cwd, name), text);
+          for (const [name, text] of Object.entries(files)) writeOld(name, text);
           fs.writeFileSync(path.join(cwd, 'format.js'), '// Format the exports.\n');
           return { ok: true, data: { ok: true, ref: runnerRefForDispatch(payload.dispatchId) } };
         }
         if (op === 'job.session') return { ok: true, data: { ok: true, status: 'done', round: 1,
-          items: [{ seq: 1, kind: 'say', text: '已交付 [会议纪要](meeting.md) 和 `报名表.csv`。' }] } };
+          items: [{ seq: 1, kind: 'say', text: '已交付 [会议纪要](meeting.md) 和 `报名表.csv`。此前文件 [旧资料](old.md)。' }] } };
         if (op === 'job.stop') return { ok: true, data: { ok: true } };
         throw Error('Unexpected Runner RPC ' + op);
       } };
@@ -36,7 +43,8 @@ test('Runner settlement keeps mixed final file references together in the chat a
         modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture', key: 'synthetic', baseUrl: 'http://model.invalid' } }) } });
       const session = await adapter.createSession({ native: { runner: { openOptions: { app, cwd, ref: 'delivery-' + runtimeSpec.id } } } });
       try {
-        const result = await session.send({ text: '请交付会议纪要和报名表。' }).completion;
+        const submissionId = runtimeSpec.id === 'qwen' ? '' : 'accepted-' + runtimeSpec.id;
+        const result = await session.send({ text: '请交付会议纪要和报名表。', options: { submissionId } }).completion;
         assert.equal(result.ok, true, result.reason);
         const handle = getRunnerSessionDetails(session).handle;
         const index = await artifacts.snapshotAsync(handle);
@@ -45,6 +53,19 @@ test('Runner settlement keeps mixed final file references together in the chat a
         for (const item of delivered) {
           const opened = await artifacts.resolveAsync(handle, item.artifactId);
           assert.equal(fs.readFileSync(opened.path, 'utf8'), files[item.relative]);
+        }
+        if (submissionId) assert.equal(handle.fileChanges.turnId, submissionId);
+        for (const changed of Object.keys(files)) {
+          writeOld(changed, 'x'.repeat(Buffer.byteLength(files[changed])));
+          const remaining = Object.keys(files).filter(name => name !== changed);
+          for (const snapshot of [artifacts.snapshot(handle), await artifacts.snapshotAsync(handle)]) {
+            assert.deepEqual(snapshot.items.filter(item => item.primary).map(item => item.relative), remaining);
+          }
+          writeOld(changed, files[changed]);
+        }
+        for (const [name, content] of Object.entries(files)) writeOld(name, 'z'.repeat(Buffer.byteLength(content)));
+        for (const snapshot of [artifacts.snapshot(handle), await artifacts.snapshotAsync(handle)]) {
+          assert.deepEqual(snapshot.items.filter(item => Object.hasOwn(files, item.relative)), []);
         }
       } finally { await session.dispose(); }
     });

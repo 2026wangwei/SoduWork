@@ -73,7 +73,14 @@ function collect(dir, since, depth, out, changed, root = dir) {
     // Compare at the same precision as stored output timestamps. Filesystem
     // conversion can report an exact millisecond as e.g. 123.999 instead of 124.
     const at = Math.round(st.mtimeMs);
-    if (since && at < since && !changed?.has(full)) continue;
+    if (since && at < since) {
+      const receipt = matchingChange(changed, full, st);
+      if (!receipt) continue;
+      try {
+        const got = require('../conversation/metadata-snapshot.cjs').digest(receipt.root, receipt.file, receipt.size);
+        if (got.stat.nlink !== 1n || got.revision !== receipt.hash) continue;
+      } catch (_) { continue; }
+    }
     out.push({ path: full, name, size: st.size, at });
   }
   for (const ent of entries) {
@@ -96,7 +103,10 @@ async function collectAsync(dir, since, depth, out, changed, root = dir) {
       try {
         const st = await fileIO(() => fs.promises.stat(full));
         const at = Math.round(st.mtimeMs);
-        if (since && at < since && !changed?.has(full)) return null;
+        if (since && at < since) {
+          const receipt = matchingChange(changed, full, st);
+          if (!receipt || !await fileIO(() => verifyChange(receipt))) return null;
+        }
         return { path: full, name: ent.name, size: st.size, at };
       } catch (_) { return null; }
     }));
@@ -118,11 +128,37 @@ function journalCandidates(cwd, journal, canonicalRoot) {
   // Only a complete content comparison can extend the time-filtered inventory.
   // The regular walk still enforces directory, depth, symlink and count limits.
   if (!cwd || !journal || journal.truncated || !canonicalRoot ||
-      path.resolve(journal.cwd || '') !== canonicalRoot) return new Set();
-  return new Set((journal.files || []).filter(row =>
+      !require('../conversation/file-change-journal').matchesRoot(canonicalRoot, journal.cwd)) return new Map();
+  return new Map((journal.files || []).filter(row =>
     ['created', 'modified', 'renamed'].includes(row.action) && row.after?.exists &&
     row.after.path === row.path && /^[a-f0-9]{64}$/.test(row.after.hash || '')
-  ).map(row => path.join(cwd, row.path)));
+  ).map(row => [path.join(cwd, row.path), { ...row.after, root: canonicalRoot, file: path.join(canonicalRoot, row.path) }]));
+}
+
+function matchingChange(changed, file, stat) {
+  const receipt = changed?.get(file);
+  return receipt && stat.size === receipt.size && Math.round(stat.mtimeMs) === Math.round(receipt.mtimeMs) ? receipt : null;
+}
+
+// The receipt can add an otherwise invisible path only while the opened file
+// still contains the captured bytes. Stream while checking its path and handle.
+async function verifyChange(receipt) {
+  const { assertNoLinks } = require('../plugin-resources');
+  const { stamp, same } = require('../conversation/runtime-artifacts.cjs');
+  const { root, file, size, hash } = receipt;
+  assertNoLinks(root, file);
+  const before = await fs.promises.lstat(file, { bigint: true });
+  if (!before.isFile() || before.nlink !== 1n || Number(before.size) !== size) return false;
+  const expected = stamp(before);
+  const handle = await fs.promises.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    if (!same(expected, stamp(await handle.stat({ bigint: true })))) return false;
+    const digest = require('node:crypto').createHash('sha256');
+    if (size) for await (const part of handle.createReadStream({ autoClose: false, end: size - 1 })) digest.update(part);
+    assertNoLinks(root, file);
+    return digest.digest('hex') === hash && same(expected, stamp(await handle.stat({ bigint: true }))) &&
+      same(expected, stamp(await fs.promises.lstat(file, { bigint: true })));
+  } finally { await handle.close(); }
 }
 
 function scan(cwd, since, turnSince, journal) {

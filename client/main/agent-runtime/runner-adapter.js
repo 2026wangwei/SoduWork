@@ -735,10 +735,15 @@ async function createRunnerHandle(request, defaults, initialSession) {
     });
   }
 
-  let activeFileJournal = null;
+  let activeFileJournal = null, completedOutputJournal = null;
+  function currentOutputJournal() {
+    return completedOutputJournal && completedOutputJournal.startedAt === state.startedAt && completedOutputJournal.changes === outputChanges()
+      ? completedOutputJournal.changes : null;
+  }
   async function beginFileJournal(turnId) {
     const journal = { turnId: String(turnId || ''), before: null };
     activeFileJournal = journal;
+    completedOutputJournal = null;
     state.artifactCaptureWarning = '';
     if (deliveryWorkspace) state.deliveryFileChanges = null;
     [journal.before, journal.draftBefore] = await Promise.all([
@@ -749,6 +754,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
   async function finishFileJournal() {
     const journal = activeFileJournal;
     if (!journal) return;
+    const startedAt = state.startedAt;
     if (!generationGateActive) activeFileJournal = null;
     try {
       const after = await fileChangeJournal.snapshot(cwd);
@@ -766,6 +772,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       const after = await deliveryWorkspaces.deliverySnapshot(cwd, deliveryWorkspace, fileChangeJournal.snapshot);
       state.deliveryFileChanges = deliveryWorkspaces.changes(journal.draftBefore, after, journal.turnId);
     }
+    completedOutputJournal = { startedAt, changes: outputChanges() };
   }
 
   function settle(result) {
@@ -1799,7 +1806,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
           emit('changed');
         },
       });
-      if (gate.canStart() && samePolicy()) await beginFileJournal('turn:' + state.alias + ':' + (state.turnSerial + 1) + ':' + Date.now().toString(36));
+      if (gate.canStart() && samePolicy()) await beginFileJournal(turn?.runnerUserMessage?.submissionId ||
+        'turn:' + state.alias + ':' + (state.turnSerial + 1) + ':' + Date.now().toString(36));
     } catch (error) {
       preparationError = error;
     } finally {
@@ -2423,10 +2431,10 @@ async function createRunnerHandle(request, defaults, initialSession) {
       return goalControls.disableGoal();
     } } : {}),
     outputs() { return outputs.list(outputRoot(), outputSince); },
-    outputSnapshot() { return { ...outputs.scan(outputRoot(), outputSince, state.startedAt), fileChanges: outputChanges(), pluginValidation: pluginGeneration.records(handle) }; },
+    outputSnapshot() { return { ...outputs.scan(outputRoot(), outputSince, state.startedAt, currentOutputJournal()), fileChanges: outputChanges(), pluginValidation: pluginGeneration.records(handle) }; },
     async outputSnapshotAsync() {
       const since = outputSince, turnSince = state.startedAt, fileChanges = outputChanges();
-      const scanned = await outputs.scanAsync(outputRoot(), since, turnSince);
+      const scanned = await outputs.scanAsync(outputRoot(), since, turnSince, currentOutputJournal());
       if (outputSince !== since || state.startedAt !== turnSince || outputChanges() !== fileChanges)
         throw Error('当前轮次的成果已变化，请刷新后重试');
       return { ...scanned, fileChanges, pluginValidation: pluginGeneration.records(handle) };
