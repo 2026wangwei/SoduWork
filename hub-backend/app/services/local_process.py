@@ -468,6 +468,10 @@ def spawn(
                 delivery_kind = dialogue_delivery.requested(execution)
                 if delivery_kind:
                     argv[2:2] = ["--expected-chat-file", delivery_kind]
+                    if execution.get("cli") == "opencode" and cfg and cfg.get("local_workspace_root"):
+                        from .local_base import managed_temp_directory
+                        # _env_for allocated this private directory for this Runner ref.
+                        argv[2:2] = ["--opencode-scratch", str(managed_temp_directory(ref) / "opencode")]
                 if execution.get("desktopDeliveryKey") and (delivery_kind or execution.get("cli") in ("codex", "codex-harness")):
                     argv[2:2] = ["--delivery-workspace-key", execution["desktopDeliveryKey"]]
                 scope = skill_read_scope.channel_scope(execution).combine(index_scope)

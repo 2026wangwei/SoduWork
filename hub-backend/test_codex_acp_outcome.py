@@ -195,6 +195,40 @@ class CodexAcpOutcomeTests(unittest.TestCase):
                 self.assertIn(Path(bridge.codex_generated_image.__file__), runner_sources.build_inputs(
                     Path(__file__).resolve().parent, Path(__file__).resolve().parent.parent))
 
+    def test_description_after_a_native_drawing_gets_a_link_in_the_desktop_draft(self):
+        home = Path(self.temp.name).resolve()
+        receipt = home / "generated_images/session/painting.png"
+        receipt.parent.mkdir(parents=True)
+        receipt.write_bytes(base64.b64decode(_PNG))
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp).resolve()
+            acp = bridge.AcpBridge([], str(work), "codex", "workspace")
+            acp.delivery_workspace_key = str(uuid4())
+            acp.expected_chat_file = "image"
+            events, prompts = [], []
+
+            def request(method, params):
+                if method == "initialize":
+                    return {"protocolVersion": 1}
+                if method == "session/new":
+                    return {"sessionId": "session"}
+                self.assertEqual(method, "session/prompt")
+                prompts.append(params["prompt"])
+                acp._update(tool_update("painting", sessionUpdate="tool_call", title="Image generation",
+                    kind="other", rawInput={"id": "painting"}))
+                acp._update(tool_update("painting", status="completed", rawOutput={"savedPath": str(receipt)}))
+                acp._update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Moonrise."}})
+                return {"stopReason": "end_turn"}
+
+            with patch.object(acp, "start"), patch.object(acp, "request", side_effect=request), \
+                    patch.dict(os.environ, {"CODEX_HOME": str(home)}), patch.object(bridge, "_emit", events.append):
+                self.assertEqual(acp.run("Draw a moonrise"), 0)
+            self.assertEqual(len(prompts), 1)
+            draft = work / ".soduwork-drafts" / acp.delivery_workspace_key
+            saved, = draft.glob("*.png")
+            self.assertEqual(saved.read_bytes(), receipt.read_bytes())
+            self.assertEqual(events[-1]["part"]["text"], f"[{saved.name}]({saved.name})")
+
     def test_path_only_generation_must_belong_to_current_native_thread_and_call(self):
         home, work = Path(self.temp.name, "home"), Path(self.temp.name, "work")
         home.mkdir()

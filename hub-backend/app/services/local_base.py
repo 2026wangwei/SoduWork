@@ -1047,6 +1047,11 @@ def bind_command_environment(env: dict, argv: list[str]) -> dict:
     return env
 
 
+def managed_temp_directory(scope: str, runtime_root: str | None = None) -> Path:
+    root = Path(runtime_root or _data_root()).resolve()
+    return root / "agent-runtimes" / "temp" / hashlib.sha256(scope.encode()).hexdigest()[:32]
+
+
 def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: bool = True,
              runtime_root: str | None = None) -> dict:
     """Build the child environment; native recovery terminals may omit model admission.
@@ -1098,12 +1103,9 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
     if work_root and prof is not _PROFILES.get("codex") and prof.get("acp_key") != "dsh":
         # Scratch files are internal to a Runner execution, including during a
         # recovered terminal or probe. The project may be a user's Git checkout.
-        root = Path(runtime_root or _data_root()).resolve()
-        namespace = root / "agent-runtimes" / "temp"
-        scope = hashlib.sha256(str(runtime_ref or work_root or "shared").encode()).hexdigest()[:32]
-        temporary = namespace / scope
+        temporary = managed_temp_directory(str(runtime_ref or work_root or "shared"), runtime_root)
         try:
-            if not temporary.resolve().is_relative_to(namespace):
+            if not temporary.resolve().is_relative_to(temporary.parent):
                 raise OSError("Runtime temp directory leaves the managed root")
             temporary.mkdir(mode=0o700, parents=True, exist_ok=True)
         except (OSError, RuntimeError) as exc:
