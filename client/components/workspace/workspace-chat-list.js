@@ -1142,7 +1142,7 @@ function refreshAccountHistory() {
     if (!supportsLocalHistory()) return Promise.resolve(false);
     if (localLoad) return localLoad;
     if (append && !localNext && !localRestart) return Promise.resolve(true);
-    const workspace = localCatalog?.workspace, epoch = historyEpoch;
+    const workspace = localCatalog?.workspace, epoch = historyEpoch, startedAt = mutationGeneration;
     const presenceAtStart = presenceSequence;
     const current = () => { syncHistoryOwner(); return !closed && epoch === historyEpoch; };
     const options = { source: 'local', limit: 50, ...(refresh ? { refresh: true } : {}),
@@ -1169,7 +1169,8 @@ function refreshAccountHistory() {
         for (const row of catalog.items) {
           if (global.WorkspaceSidebarState.localHistoryId(row.id) !== row.id) continue;
           if (row.archived || row.deleted || hiddenRow(row)) {
-            applyLifecycle({ ...row, lifecycleRevision: catalog.revision });
+            // A page captured before a confirmed lifecycle change can still arrive afterward.
+            if (!applyLifecycle({ ...row, lifecycleRevision: catalog.revision }, undefined, startedAt)) continue;
             if (row.deleted) deleted.push(row.id); else if (row.archived) archived.push(row.id);
           }
         }
