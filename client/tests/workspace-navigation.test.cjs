@@ -97,8 +97,9 @@ test('changing a selected chat updates the restore target; utility pages have no
   assert.equal(state.resolve({ panel: 'workspace' }).chatId, undefined);
 });
 
-test('restoration reopens the same chat with no first message and restores scroll following', async () => {
-  const { state, navigation, shell, scroll, frames } = setup();
+test('restoration reopens the same chat and handle with no first message and restores scroll following', async () => {
+  const { global, state, navigation, shell, scroll, frames } = setup();
+  global.NativeChat.sessionInfo = () => ({ sessionId: shell.activeChatId, ref: 'live-ref-1' });
   await navigation.record('create');
   const saved = state.resolve({ panel: 'workspace' });
   scroll.scrollTop = 0; scroll.__soduworkScrollFollow.follow = true;
@@ -109,11 +110,15 @@ test('restoration reopens the same chat with no first message and restores scrol
   });
   while (frames.length) frames.shift()();
   assert.equal(input.payload.chatId, 'chat-one');
+  assert.equal(input.payload.restoreRef, 'live-ref-1');
   assert.equal(input.payload.newSession, undefined);
   assert.equal(input.payload.prefill, undefined);
   assert.equal(input.payload.workspaceRestore, undefined);
   assert.equal(scroll.scrollTop, 330);
   assert.equal(scroll.__soduworkScrollFollow.follow, false);
+  let explicit;
+  await navigation.open('create', { chatId: 'chat-one' }, (_key, payload) => { explicit = payload; });
+  assert.equal(explicit.restoreRef, undefined);
 });
 
 for (const failure of ['failed page', 'rejected read']) {

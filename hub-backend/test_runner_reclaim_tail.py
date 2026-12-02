@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from app.services import (
     ai_local,
+    dialogue_delivery,
     local_base,
     local_ctx,
     local_dialogue_outcome,
@@ -57,6 +58,22 @@ class RunnerReclaimTailTests(unittest.TestCase):
         self.assertEqual(item["plugins"], [{**plugin, "version": "", "scopeLabel": ""}])
         self.assertEqual(item["attachments"], [{"name": "notes.png", "path": "/work/notes.png", "type": "image/png", "size": 64}])
         self.assertEqual(archive.read_bytes(), raw)
+
+    def test_appended_journal_preserves_current_file_request_on_cold_resume(self):
+        ref = "resumed-delivery"
+        archive = self.journal(ref, seq=2, turnStartSeq=2, conversationMode="adaptive")
+        archive.write_bytes(b'{"seq":1,"kind":"say","text":"Previous reply"}\n')
+        with archive.open("ab") as stream:
+            stream.write('{"seq":2,"kind":"user","text":"画一个小狗"}\n'.encode())
+        # An older mtime also exercises Windows' separate pathname and handle
+        # timestamp semantics when both writes happened in the same clock tick.
+        os.utime(archive, (1600000000, 1600000000))
+        local_base.reclaim()
+        run = local_base._RUNS[ref]
+        self.assertEqual(dialogue_delivery.requested(run), "image")
+        self.assertTrue(local_stream.record_user_sync(ref, "What style did you use?")["ok"])
+        self.assertEqual(run["seq"], 3)
+        self.assertEqual(dialogue_delivery.requested({**run, "turnStartSeq": 3}), "")
 
     def test_giant_tool_payload_has_bounded_startup_and_does_not_hide_adjacent_cursors(self):
         path = self.journal("big")

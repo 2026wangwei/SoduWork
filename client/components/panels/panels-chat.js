@@ -824,7 +824,7 @@
       : '';
     const nextDraftKey = inputFiles.length ? 'file-input' : String(chatId || launchOptions.sessionId || launchOptions.conversationId ||
       activeDraftKey || 'new').trim() || 'new';
-    if (chatId && (_ref || _sessionId || _busy) && (String(chatId) !== _sessionId || _busy)) reset();
+    if (chatId && (_ref || _sessionId || _busy) && (String(chatId) !== _sessionId || (_busy && !_ref))) reset();
     else if (chatId && String(chatId) !== _sessionId) {
       // New navigation invalidates earlier asynchronous history restoration, even from an empty page.
       _viewEpoch += 1;

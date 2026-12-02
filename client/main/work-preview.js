@@ -633,9 +633,20 @@ async function show(event, raw) {
 
   let target = '';
   if (payload.kind === 'artifact' && item.artifactId) {
-    const active = await require('./conversation/cloud-output-cache').project(sessions.get(item.ref));
-    const started = await artifactRuntime.preview(active, item.ref, item.artifactId);
-    if (!liveContents(owner, item)) return closedResult();
+    const source = sessions.get(item.ref), ref = item.ref, artifactId = item.artifactId;
+    const project = require('./conversation/cloud-output-cache').project;
+    const prepare = async () => artifactRuntime.preview(await project(source), ref, artifactId);
+    let started;
+    try { started = await prepare(); }
+    catch (error) {
+      if (error?.code !== 'ARTIFACT_SOURCE_CHANGED') throw error;
+      if (!liveContents(owner, item) || owner.pendingShows.get(id) !== opening ||
+          order !== owner.showOrder || sessions.get(ref) !== source) return closedResult();
+      // The output index can be replaced while a reopened artifact is loading.
+      // Reauthorize one read against the same session and the same artifact.
+      started = await prepare();
+    }
+    if (!liveContents(owner, item) || sessions.get(ref) !== source) return closedResult();
     if (generation !== item.showGeneration) return { ok: false, reason: '预览内容已切换' };
     if (!started.ok) return started;
     target = started.url;

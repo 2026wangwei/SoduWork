@@ -39,6 +39,7 @@
     const chatId = selected || current.sessionId || global.WorkspaceShell?.activeChatId || '';
     if (!chatId) return row;
     row.chatId = String(chatId);
+    if (current.sessionId === row.chatId && current.ref) row.restoreRef = current.ref;
     const scroll = chatScroll();
     if (scroll && String(current.sessionId || '') === row.chatId) {
       row.reading = global.NativeChat?.readingPosition?.() || { top: Math.max(0, Number(scroll.scrollTop) || 0),
@@ -104,7 +105,8 @@
     }
     // A restored window has its own saved destination, including following
     // the latest message. A second per-chat seek could fetch the wrong page.
-    const opened = await opener(viewKey, saved.chatId ? { ...payload, restoreReadingPosition: false } : payload);
+    const opened = await opener(viewKey, saved.chatId ? { ...payload, restoreReadingPosition: false,
+      ...(saved.restoreRef ? { restoreRef: saved.restoreRef } : {}) } : payload);
     if (!active(ticket)) return false;
     const verified = await readContext(true);
     if (!active(ticket)) return false;

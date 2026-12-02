@@ -485,7 +485,8 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         source.adapterId === 'pi' && !(source.artifactEvidenceVersion >= 2)) ||
         !data?.localPiOriginReviewed && native.retiredPiOrigin(manifest));
     const legacyRunner = local && !shared && data?.coverage?.sources?.some(source =>
-      source.adapterId !== 'pi' && !source.dormant && !source.userBadgesVersion && !source.requirementPresentation);
+      source.adapterId !== 'pi' && !source.dormant && !source.requirementPresentation &&
+      (!source.userBadgesVersion || !source.planStatusVersion));
     const checkTail = checkLocalTail && manifest && !manifest.deviceShared && !manifest.deviceTransferId &&
       (manifest.active?.started === false || manifest.historyRecovery?.transcriptTail);
     const recorded = preferRecorded && dialogue.length && (checkTail || continuationPreview) ? withTranscript(data, dialogue) : null;

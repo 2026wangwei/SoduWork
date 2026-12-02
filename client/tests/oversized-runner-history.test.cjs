@@ -196,6 +196,7 @@ test('one large supported Runner event retains its full native cursor and digest
   events[0] = { seq: 1, kind: 'user', text: 'Original question' };
   const large = 301;
   events[large] = { seq: large + 1, kind: 'out', text: 'Output retained with native metadata' };
+  events[large + 1] = { seq: large + 2, kind: 'step', tool: 'Plan', text: 'Whole answer' };
   events[602] = { seq: 603, kind: 'say', text: 'Whole answer' };
   const bytes = 8 * 1024 * 1024;
   fs.writeFileSync(file, events.slice(0, large).map(line).join('') +
@@ -204,18 +205,30 @@ test('one large supported Runner event retains its full native cursor and digest
   for (let n = 0; n < 8; n++) fs.appendFileSync(file, chunk);
   fs.appendFileSync(file, '"}\n' + events.slice(large + 1).map(line).join(''));
   const limits = [];
+  let reclaimed = false;
   const runtime = { async rpc(_op, { since, limit }) {
     limits.push(limit);
     const items = events.slice(since, since + limit).map(event => event.seq === large + 1 ?
       { ...event, details: 'x'.repeat(bytes) } : event);
-    return { ok: true, data: { ok: true, ref: id, seq: events.length, status: 'done', items } };
+    const cursor = reclaimed ? { last: items.at(-1)?.seq ?? since } : { seq: events.length, status: 'done' };
+    return { ok: true, data: { ok: true, ref: id, ...cursor, items } };
   } };
   const native = require('../main/conversation/device-history-native.cjs');
-  const body = await native.read({ app, row: { id, adapterId }, session: {}, runtime, guard() {} });
+  const options = { app, row: { id, adapterId }, session: {}, runtime, guard() {} };
+  const body = await native.read(options);
   assert.equal(body.coverage.complete, true);
   assert.equal(body.coverage.sources[0].revision, '603');
   assert.match(body.coverage.sources[0].journalDigest, /^[0-9a-f]{64}$/);
-  assert.deepEqual(body.snapshot.messages.map(m => m.text || m.blocks[0].text), ['Original question', 'Whole answer']);
+  assert.deepEqual(body.snapshot.messages.map(m => m.text || m.blocks[0].text), ['Original question', 'Whole answer', 'Whole answer']);
   assert.equal(body.snapshot.tools[0].result, events[large].text);
   assert.deepEqual(limits, [200, 101, 1, 200, 200]);
+  reclaimed = true;
+  const reopened = await native.read({ ...options, previousSources: body.coverage.sources });
+  assert.deepEqual(reopened.coverage.sources, body.coverage.sources);
+  assert.equal(reopened.coverage.sources[0].planStatusVersion, 1);
+  assert.equal(reopened.snapshot.messages[1].nativeStatusOnly, true);
+  const { conversationTranscriptMessages } = require('../main/conversation/conversation-transcript.cjs');
+  assert.deepEqual(conversationTranscriptMessages(reopened.snapshot.messages), [
+    { role: 'user', text: 'Original question' }, { role: 'assistant', text: 'Whole answer' },
+  ]);
 });

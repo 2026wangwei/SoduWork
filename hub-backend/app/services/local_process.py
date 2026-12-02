@@ -464,7 +464,11 @@ def spawn(
             from . import acp_agents, skill_read_scope
             if (argv[:1] == [sys.executable] and len(argv) > 1
                     and argv[1] in ("--acp-bridge", acp_agents._bridge_path())):
-                if execution.get("desktopDeliveryKey") and execution.get("cli") in ("codex", "codex-harness"):
+                from . import dialogue_delivery
+                delivery_kind = dialogue_delivery.requested(execution)
+                if delivery_kind:
+                    argv[2:2] = ["--expected-chat-file", delivery_kind]
+                if execution.get("desktopDeliveryKey") and (delivery_kind or execution.get("cli") in ("codex", "codex-harness")):
                     argv[2:2] = ["--delivery-workspace-key", execution["desktopDeliveryKey"]]
                 scope = skill_read_scope.channel_scope(execution).combine(index_scope)
                 if scope.payload():
