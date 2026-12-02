@@ -178,9 +178,9 @@
       const bodies = [], owners = new Map(), renderedMessages = new WeakMap();
       const reviewCards = ctx._historyReviewCards(snap);
       const workCards = ctx._workCards?.timeline?.(snap.messages, 0, snap) || [];
-      let submission = history.leadingUserSubmissionId || '';
+      let submission = history.leadingUserSubmissionId || '', turnPlugins;
       for (const [index, message] of snap.messages.entries()) {
-        if (message.role === 'user') submission = message.submissionId || '';
+        if (message.role === 'user') { submission = message.submissionId || ''; turnPlugins = message.plugins || []; }
         const absolute = history.messageIndices[index];
         if (absolute < start || absolute >= end) continue;
         const row = document.createElement('div');
@@ -194,7 +194,7 @@
         }
         if (user) agents?.breakRun?.();
         agents?.before(prefix, user ? null : message.sourceAgent, anchor, !user);
-        const source = ctx._historyMessageHtml(snap, index, finals.has(index) && !turn?.outcome, turn?.lastToolBlock ?? -1);
+        const source = ctx._historyMessageHtml(snap, index, finals.has(index) && !turn?.outcome, turn?.lastToolBlock ?? -1, turnPlugins);
         bodies.push(source);
         owners.set(index, row);
         row.append(global.ChatDomPatch.htmlFragment(prefix.join('')));

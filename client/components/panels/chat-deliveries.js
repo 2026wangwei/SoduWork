@@ -168,11 +168,12 @@
       const turns = new Set(files.filter(file => file.versionId && file.originalArtifactId === key(draft) &&
         file.at === draft.at && file.size === draft.size).map(file => file.turnId));
       if (owner?.dataset.deliveryTurn) turns.add(owner.dataset.deliveryTurn);
-      // A completed reply may already carry its ordinary card from before
-      // package inspection finished. Keep any independent results on that reply.
+      // Drop carried results when their owning turn has gained an install card.
+      // Legacy fallback placement only establishes which package files it represents.
       for (const carried of owner?.querySelectorAll('[data-delivery]') || []) {
         const group = groups.get(carried.dataset.delivery);
         if (group?.ref !== ref || group.scope !== scope() || group.taskId) continue;
+        if (owner.dataset.installOnly === 'true') { carried.remove(); continue; }
         const keep = group.files.filter(file => !paths.has(file.relative) ||
           file.versionId && !turns.has(file.turnId));
         if (keep.length !== group.files.length) {
@@ -270,6 +271,10 @@
     };
     const messages = [...root.querySelectorAll('.nmsg.ai,[data-task-stream]')].filter(n => n.dataset.deliveryFinal !== 'false').reverse();
     for (const message of messages) {
+      if (message.dataset.installOnly === 'true') {
+        message.querySelectorAll('.ndelivery').forEach(card => card.remove());
+        continue;
+      }
       if (message.querySelector('.nacceptance-result')) continue;
       const existing = message.querySelector('.ndelivery');
       let inferredOriginals;
@@ -354,11 +359,13 @@
   }
   function historyDeliveryTurns(snapshot, replies) {
     const history = snapshot.history || {}, messages = Array.isArray(snapshot.messages) ? snapshot.messages : [];
-    if (snapshot.historyRecovery?.incomplete || history.truncated || history.messageStart > 0 ||
-        (history.totalMessages != null && history.totalMessages !== messages.length)) return [];
+    if (snapshot.historyRecovery?.incomplete) return [];
+    const partial = history.truncated || history.messageStart > 0 ||
+      (history.totalMessages != null && history.totalMessages !== messages.length);
     const owners = new Map(replies.map(reply => [reply.dataset.chatNode, reply]));
     const turns = [];
     const time = value => Number(value) || Date.parse(value || '') || 0;
+    if (messages[0]?.role === 'assistant' && history.leadingUserSentAt) turns.push({ start: time(history.leadingUserSentAt) });
     for (const [index, message] of messages.entries()) {
       if (message?.role === 'user') {
         turns.push({ start: time(message.sentAt || message.timestamp) });
@@ -368,7 +375,10 @@
         turn.end = time(message.completedAt);
       }
     }
-    return turns;
+    // A clipped page cannot claim the whole index. Only hide a legacy file
+    // from a known installation reply when its timestamp falls inside that turn.
+    return partial ? turns.filter(turn => turn.reply?.dataset.installOnly === 'true' && turn.start > 0 && turn.end >= turn.start)
+      .map(turn => ({ ...turn, bounded: true })) : turns;
   }
   function decorateHistoryFiles(root, files, ref, snapshot) {
     const recorded = new Set(files.filter(file => file.versionId).map(file => file.originalArtifactId));
@@ -437,7 +447,7 @@
     for (const [id, file] of remaining) {
       if (file.versionId) continue;
       const at = Number(file.at);
-      const owners = turns.length === 1 ? turns : turns.filter((turn, index) => {
+      const owners = turns.length === 1 && !turns[0].bounded ? turns : turns.filter((turn, index) => {
         const next = turns[index + 1]?.start;
         return turn.start > 0 && at >= turn.start && (turn.end > 0 || next > 0) &&
           (!turn.end || at <= turn.end) && (!next || at < next);
@@ -447,7 +457,7 @@
         remaining.delete(id);
       }
     }
-    const groupsWithFiles = [...rowsByReply].filter(([, rows]) => rows.length);
+    const groupsWithFiles = [...rowsByReply].filter(([reply, rows]) => rows.length && reply.dataset.installOnly !== 'true');
     if (remaining.size && groupsWithFiles.length === 1) {
       const [reply, rows] = groupsWithFiles[0];
       // A legacy install result can name only part of its export set. Keep

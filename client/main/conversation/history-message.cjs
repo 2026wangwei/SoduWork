@@ -25,6 +25,13 @@ function excerpt(text) {
 // Only the IPC projection is shortened. Continuation and export read the original journal.
 function display(message, budget = MAX_MESSAGE_BYTES, toolDetailsAvailable = false, { nativePreview, wholeNativeMessage } = {}) {
   let row = project(message);
+  if (Object.hasOwn(row, 'plugins')) {
+    // Historical plugin badges are presentation data, including on native
+    // whole-message pages. Never return a stored execution grant or context.
+    const { plugins, ...publicMessage } = row;
+    const badges = row.role === 'user' ? require('./plugin-badges').publicBadges(plugins) : [];
+    row = badges.length ? { ...publicMessage, plugins: badges } : publicMessage;
+  }
   const largeText = typeof row.text === 'string' && row.text.length > budget;
   const largeResult = tool => typeof tool?.result === 'string' && tool.result.length > budget;
   let size = largeText || Array.isArray(row.historyTools) && row.historyTools.some(largeResult) ? Infinity : bytes(row);
@@ -84,6 +91,8 @@ function display(message, budget = MAX_MESSAGE_BYTES, toolDetailsAvailable = fal
   const bounded = project(summary);
   if (Array.isArray(row.attachments) && bytes(row.attachments) + bytes(bounded) + 32 <= budget)
     bounded.attachments = row.attachments;
+  if (row.plugins?.length && bytes(row.plugins) + bytes(bounded) + 16 <= budget)
+    bounded.plugins = row.plugins;
   return { row: bounded, size: bytes(bounded) };
 }
 

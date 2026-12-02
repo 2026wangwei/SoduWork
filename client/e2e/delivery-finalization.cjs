@@ -23,7 +23,7 @@ if (typeof electron === 'string') {
     const scripts = [...desktop.matchAll(/<script src="(components\/panels\/([^/]+)\.js)"><\/script>/g)]
       .filter(match => needed.has(match[2])).map(match => match[1]);
     assert.equal(scripts.length, needed.size);
-    for (const file of scripts) {
+    for (const file of ['core/named-deliverables.js', ...scripts]) {
       await js(fs.readFileSync(path.join(client, file), 'utf8') + '\nvoid 0;');
     }
     await js(`
@@ -202,6 +202,33 @@ if (typeof electron === 'string') {
     assert.equal(await js('nchatList.querySelector("[data-task-stream=task-A] [data-library-output]").dataset.libraryOutput'), 'task-file-A');
     assert.equal(await js('nchatList.querySelector("[data-task-stream=task-B] [data-library-output]").dataset.libraryOutput'), 'task-file-B');
     report.cases.push('Nested legacy task messages never split user turns or mix same-named outputs from different tasks');
+    for (const pluginId of ['local:plugin-builder', 'local:skill-studio', 'local:app-developer']) {
+      await js(`renderer.reset();nchatList.innerHTML='';ctx._ref='authoring';
+        ctx._snap={status:'idle',execution:{},tools:[],messages:[{...user('Create it'),sentAt:10,plugins:[{pluginId:`+
+        JSON.stringify(pluginId)+`}]},{...answer('Open demo.html'),completedAt:30}]};
+        ctx._outs=[file('demo','demo.html',20),{...file('package','soduwork-plugin-draft.json',20),pluginDraft:true,
+          pluginIdentity:'fixture',pluginName:'Demo',pluginRevisionAt:20,pluginValidation:{state:'ready'}}];render();`);
+      assert.equal(await js('count()'), 0);
+      assert.equal(await js('nchatList.querySelectorAll("[data-install-plugin-draft]").length'), 1);
+      assert.equal(await js('nchatList.querySelector(".ntext [data-open-app]")?.dataset.openApp'), 'demo');
+      await js("ctx._snap.localReplica=true;render();");
+      assert.equal(await js('count()'), 0);
+      assert.equal(await js('nchatList.querySelectorAll("[data-install-plugin-draft]").length'), 1);
+    }
+    report.cases.push('Plugin, skill and quick-app authoring retain one install card and usable reply links live and on history reload');
+    await js(`renderer.reset();nchatList.innerHTML='';ctx._ref='clipped-authoring';
+      ctx._snap={status:'idle',localReplica:true,execution:{},tools:[],history:{truncated:true,messageStart:80,
+        messageEnd:81,totalMessages:81,messageIndices:[80],leadingUserSentAt:100,leadingUserSubmissionId:'create'},
+        messages:[{...answer('Open demo.html'),completedAt:300}]};
+      ctx._outs=[file('demo','demo.html',175),file('unlisted','gallery.png',180),{...file('draft','soduwork-plugin-draft.json',150),pluginDraft:true,
+        pluginIdentity:'fixture',pluginName:'Demo',pluginRevisionAt:200,pluginValidation:{state:'ready'}}];render();`);
+    assert.equal(await js('count()'), 0);
+    assert.equal(await js('nchatList.querySelector(".nmsg.ai .nplugin-draft")?.dataset.pluginDraftOwner'), '80');
+    assert.equal(await js('nchatList.querySelector(".ntext [data-open-app]")?.dataset.openApp'), 'demo');
+    await js(`ctx._snap.history.leadingInstallOnly=true;ctx._outs=ctx._outs.slice(0,2);render();`);
+    assert.equal(await js('nchatList.querySelector(".nmsg.ai")?.dataset.installOnly'), 'true');
+    assert.equal(await js('count()'), 0);
+    report.cases.push('An assistant-only page recognizes its installation turn with a verified draft or an omitted authoring user');
     report.errors = await js('errors'); assert.deepEqual(report.errors, []); report.ok = true;
   }).catch(error => { report.error = error.stack; }).finally(() => {
     fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify(report));

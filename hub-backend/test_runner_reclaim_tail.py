@@ -34,6 +34,30 @@ class RunnerReclaimTailTests(unittest.TestCase):
         (folder / "meta.json").write_text(json.dumps({**meta, **values}), encoding="utf-8")
         return folder / "events.jsonl"
 
+    def test_archived_followup_keeps_public_badge_and_attachment_after_cold_reclaim(self):
+        ref = "archived-badge"
+        archive = self.journal(ref)
+        archive.write_bytes(b'{"seq":1,"kind":"user","text":"original"}\n')
+        icon = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAw"
+                "CAAAAC0lEQVR42mP8/x8AAwMCAO+jxqkAAAAASUVORK5CYII=")
+        plugin = {"pluginId": "notes", "name": "Notes", "icon": icon}
+        attachment = {"name": "notes.png", "path": "/work/notes.png", "contentType": "image/png", "size": 64}
+        saved = local_stream.record_user_sync(ref, "check the note", [{**attachment, "data": b"private"}],
+                                              [{**plugin, "grant": "private"}], submission_id="turn-2")
+        self.assertTrue(saved["ok"])
+        raw = archive.read_bytes()
+        self.assertNotIn(b"private", raw)
+        local_base._RUNS.pop(ref)
+        with patch.object(local_history_tail, "CACHE_BYTES", 128):
+            page = ai_local.session_sync({"historyRead": True}, ref, since=1)
+        self.assertIsInstance(local_base._RUNS[ref]["lines"][-1], local_history_tail.DeferredEvent)
+        self.assertEqual(page["items"], [saved["item"]])
+        item = page["items"][0]
+        self.assertEqual((item["seq"], item["submissionId"]), (2, "turn-2"))
+        self.assertEqual(item["plugins"], [{**plugin, "version": "", "scopeLabel": ""}])
+        self.assertEqual(item["attachments"], [{"name": "notes.png", "path": "/work/notes.png", "type": "image/png", "size": 64}])
+        self.assertEqual(archive.read_bytes(), raw)
+
     def test_giant_tool_payload_has_bounded_startup_and_does_not_hide_adjacent_cursors(self):
         path = self.journal("big")
         with path.open("wb") as stream:

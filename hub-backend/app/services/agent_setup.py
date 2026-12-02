@@ -954,6 +954,9 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
         else:
             if private:
                 from . import access_policy
+                if key == "opencode" and managed_agents.managed_binary() == binp:
+                    from .opencode_dependencies import copy_for_probe
+                    copy_for_probe(_data_root(), runtime_root, ver)
                 cfg["local_workspace_root"] = ws
                 cfg["accessPolicy"] = access_policy.normalize({
                     "schema": access_policy.SCHEMA, "mode": "readonly", "revision": 1,

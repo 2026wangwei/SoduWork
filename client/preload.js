@@ -497,7 +497,7 @@ const soduWorkBridge = {
   },
   personalPlugins: {
     debug: (ref, options) => ipcRenderer.invoke('personal-plugin-debug', ref || '', options || {}),
-    choosePackage: () => ipcRenderer.invoke('personal-plugin-choose-package'),
+    choosePackage: place => ipcRenderer.invoke('personal-plugin-choose-package', place),
     editMedia: (id, version) => ipcRenderer.invoke('personal-plugin-edit-media', id, version),
     list: (options) => timedPageInvoke('personal-plugin-list', options || {}),
     get: (pluginId) => ipcRenderer.invoke('personal-plugin-get', pluginId || ''),

@@ -300,6 +300,11 @@
       if (streamMarkup.get(text) !== html) {
         const next = text.cloneNode(false);
         next.innerHTML = html;
+        if (ctx._outs?.length && global.ChatOutputLinks) {
+          const owner = node.cloneNode(false);
+          owner.appendChild(next);
+          global.ChatOutputLinks.linkify(owner, ctx._outs, ctx._outAt || '', false, snap);
+        }
         _patchStreamNode(text, next);
         streamMarkup.set(text, html);
       }
@@ -359,14 +364,17 @@
         '</div>' + tail + '</div>';
   }
 
-  // Older pages are mounted separately to preserve the scroll anchor. Build
-  // their message bodies with the same block, footer and evidence components.
-  function _historyMessageHtml(snapshot, index, final, lastTool) {
+  function installOnly(plugins, history) {
+    return (plugins === undefined ? history?.leadingInstallOnly : global.ChatNamedDeliverables?.packageAuthoring(plugins))
+      ? ' data-install-only="true"' : '';
+  }
+  // Older pages use the same reply presentation as the live transcript.
+  function _historyMessageHtml(snapshot, index, final, lastTool, turnPlugins) {
     const message = snapshot.messages[index], owner = _messageOwner(index, snapshot);
     if (message.role === 'user') return userMessageHtml(message, owner === '0' ? ctx._sessionOptions : {});
     const blocks = message.blocks || [];
     const text = blocks.slice(lastTool + 1).filter(block => block.kind === 'text').map(block => block.text).join('\n\n');
-    return '<div class="nmsg ai" data-chat-node="message:' + index + '" data-message-owner="' + owner +
+    return '<div class="nmsg ai"' + installOnly(turnPlugins, snapshot.history) + ' data-chat-node="message:' + index + '" data-message-owner="' + owner +
       '" data-delivery-current="false" data-delivery-final="' + final + '" data-output-task="' + ctx.esc(message.taskId || '') + '">' +
       blocks.map((block, at) => _blockHtml(index, block, at, snapshot, true)).join('') + historyOmission(message) +
       (final ? _messageFooter(message, text, lastTool, owner) : '') + _workflowSlot(message) + '</div>';
@@ -594,7 +602,7 @@
     if (publicationIndex !== ctx._outs) {
       publicationIndex = ctx._outs;
       publishedFiles = (publicationIndex || []).filter(file => file.taskId && file.publishedTurnId);
-      if (hadPublications || publishedFiles.length) liveStreamShape = null;
+      liveStreamShape = null; // New local files also need live links and a refreshed workbench.
     }
     // One index per frame, rather than rescanning the transcript DOM for every
     // work card. Missing slots still force the full structural renderer.
@@ -774,7 +782,7 @@
       },
     });
     const pluginsByReply = new Map();
-    let turnPlugins = [];
+    let turnPlugins;
     allMessages.forEach((message, index) => {
       if (message.role === 'user') turnPlugins = message.plugins || [];
       else pluginsByReply.set(index, turnPlugins);
@@ -818,7 +826,7 @@
           (!finalReplies.has(mi) || index > lastTool)).map(block => block.text || '').join('\n\n');
         const footer = finalReplies.has(mi) && reply.trim() ? _messageFooter(m, reply, lastTool, _messageOwner(mi)) : '';
         if (inner) agents?.before(parts, m.sourceAgent, 'message:' + mi, true);
-        if (inner) parts.push('<div class="nmsg ai" data-streaming="' + (st === 'streaming' && ctx._liveTextKey.startsWith(mi + ':')) + '" data-delivery-final="' + finalReplies.has(mi) + '" data-delivery-current="' + (mi > latestUser && !ctx._pending) + '" data-output-task="' + ctx.esc(m.taskId || '') + '" data-message-owner="' + _messageOwner(mi) + '" data-chat-node="message:' + mi + '">' + inner + footer + _workflowSlot(m) + '</div>');
+        if (inner) parts.push('<div class="nmsg ai"' + installOnly(pluginsByReply.get(mi), ctx._snap?.history) + ' data-streaming="' + (st === 'streaming' && ctx._liveTextKey.startsWith(mi + ':')) + '" data-delivery-final="' + finalReplies.has(mi) + '" data-delivery-current="' + (mi > latestUser && !ctx._pending) + '" data-output-task="' + ctx.esc(m.taskId || '') + '" data-message-owner="' + _messageOwner(mi) + '" data-chat-node="message:' + mi + '">' + inner + footer + _workflowSlot(m) + '</div>');
       }
       /* Tools may anchor to the previous visible user after internal review messages are hidden; preserve their chronological placement. */
       const mine = toolsByMessage.get(mi) || [];

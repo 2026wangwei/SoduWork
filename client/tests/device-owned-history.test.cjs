@@ -305,7 +305,8 @@ test('retired Runner descriptors without a started flag need both dispatch absen
   const sessionId = require('../main/agent-runtime/runner-adapter').runnerRefForDispatch(dispatchId);
   const legacy = { sessionId, adapterId: 'codex', path: sessionId, ref, usedHarnesses: [] };
   const old = { ...legacy, nativeDispatchId: dispatchId };
-  const user = { role: 'user', text: 'Original', sentAt: 1700000000000 };
+  const user = { role: 'user', text: 'Original', sentAt: 1700000000000,
+    plugins: [{ pluginId: 'local:skill-studio', name: 'Skill Studio', icon: '🔧' }] };
   const prefix = { messages: [user], tools: [] };
   const used = { sessionId: 'used', adapterId: 'qwen' }, active = { sessionId: 'current', adapterId: 'dsh' };
   let pending = false, receipt = false, permitted = true;
@@ -318,7 +319,8 @@ test('retired Runner descriptors without a started flag need both dispatch absen
     }
     if (op === 'job.session') {
       if (p.ref === sessionId) return { ok: true, data: { ok: false, ref: p.ref, code: 'NATIVE_HISTORY_MISSING', items: [] } };
-      const event = { seq: 1, kind: 'user', text: p.ref === 'used' ? user.text : 'Later', sentAt: user.sentAt };
+      const event = { seq: 1, kind: 'user', text: p.ref === 'used' ? user.text : 'Later', sentAt: user.sentAt,
+        plugins: p.ref === 'used' ? [{ pluginId: 'local:skill-studio', name: 'Skill Studio' }] : [] };
       return { ok: true, data: { ref: p.ref, seq: 1, items: [event] } };
     }
     assert.equal(op, 'job.has');
@@ -336,6 +338,10 @@ test('retired Runner descriptors without a started flag need both dispatch absen
   assert.deepEqual([...busy.values()], [0, 0, 0]);
   assert.equal(saved.coverage.sources[1].dormant, true);
   assert.deepEqual(saved.snapshot.messages.map(m => m.text), ['Original', 'Later']);
+  assert.equal(saved.snapshot.messages[0].plugins[0].pluginId, user.plugins[0].pluginId);
+  const { plugins, ...unmarked } = user;
+  await save({ prefix: { ...prefix, messages: [unmarked] } });
+  assert.deepEqual((await read()).coverage, saved.coverage);
   await save({ segments: [used, legacy] });
   assert.deepEqual((await read()).coverage, saved.coverage);
   await save({});
@@ -350,6 +356,8 @@ test('retired Runner descriptors without a started flag need both dispatch absen
   for (const change of [
     { prefix: { ...prefix, messages: [user, { ...user, text: 'Lost dispatch' }] } },
     { prefix: { ...prefix, messages: [{ ...user, sentAt: user.sentAt + 1 }] } },
+    { prefix: { ...prefix, messages: [{ ...user, plugins: [{ pluginId: 'other-app' }] }] } },
+    { prefix: { ...prefix, messages: [{ ...user, plugins: [] }] } },
     { prefix: { ...prefix, tools: [{ id: sessionId + ':tool', callId: 'unrecorded' }] } },
     { deviceShared: true }, { deviceTransferId: 'other-device' },
     { segments: [used, { ...old, usedHarnesses: ['codex'] }] },

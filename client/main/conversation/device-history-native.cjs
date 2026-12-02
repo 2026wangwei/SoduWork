@@ -209,7 +209,15 @@ function matchesLegacyRunner(id, adapterId, snapshot, messages, tools, candidate
   const sameProjection = (item, old) => canonicalJson(old.sourceAgent ?
     { ...item, ...nativeSource.fields(item, adapterId) } : item) === canonicalJson(old);
   if (messages.length !== oldMessages.length || tools.length !== oldTools.length ||
-      messages.some((item, i) => !sameProjection(item, oldMessages[i]))) return false;
+      messages.some((item, i) => {
+        const old = oldMessages[i];
+        // Cursor-only replicas predate per-turn badges in ordinary Runner history.
+        if (item.role === 'user' && item.plugins && !Object.hasOwn(old, 'plugins')) {
+          const { plugins, ...legacy } = item;
+          return !sameProjection(legacy, old);
+        }
+        return !sameProjection(item, old);
+      })) return false;
   const offset = oldMessages.length ? snapshot.messages.indexOf(oldMessages[0]) : oldTools[0]?.after || 0;
   for (const [index, item] of tools.entries()) {
     const old = { ...oldTools[index] }, current = { ...item, id: prefix + item.id, after: offset + item.after };
@@ -318,7 +326,8 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
       const previousCount = messages.length;
       if (item.kind === 'user') {
         pendingCalls.clear();
-        messages.push({ id: id + ':' + item.seq, role: 'user', text,
+        const badges = require('./plugin-badges').publicBadges(item.plugins);
+        messages.push({ id: id + ':' + item.seq, role: 'user', text, ...(badges.length ? { plugins: badges } : {}),
           sentAt: item.sentAt || item.at, attachments: item.attachments || [], submissionId: item.submissionId || '' });
       } else if (archivedPlan || item.kind === 'step' && item.tool === 'Plan') {
         if (text) messages.push({ id: id + ':' + item.seq, role: 'assistant', blocks: [{ kind: 'text', text }], done: true });
@@ -361,8 +370,6 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
         // Keep supplemental fields off the cursor-only legacy evidence used above.
         const facts = { nativeSequence: item.seq, role: message.role, blocks: [] };
         if (item.kind === 'step' && item.tool === 'Plan') facts.nativeStatusOnly = true;
-        if (message.role === 'user')
-          facts.plugins = require('./plugin-badges').publicBadges(item.plugins);
         sequences.set(message.id, facts);
         usageState.messages.push(facts);
       } else if (requirement && item.kind === 'usage') usage.apply(item, '');
@@ -412,7 +419,7 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
       if (facts) {
         message.nativeSequence = facts.nativeSequence;
         if (facts.nativeStatusOnly) message.nativeStatusOnly = true;
-        if (facts.plugins) { message.plugins = facts.plugins; message.sentAt = timing(message.sentAt); }
+        if (message.role === 'user') { message.plugins ||= []; message.sentAt = timing(message.sentAt); }
         if (message.role === 'assistant' && !facts.nativeStatusOnly && streams.has(message.id.slice(id.length + 1))) {
           message.completedAt = timing(message.completedAt);
           for (const block of message.blocks) block.done = message.done;
@@ -423,7 +430,7 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
     for (const tool of projected.tools) Object.assign(tool, toolPresentation.get(tool.id));
   }
   return { snapshot: require('./native-agent-source.cjs').snapshot(projected, adapterId),
-    source: { id, adapterId, revision: String(after), journalDigest: evidence.digest('hex') },
+    source: { id, adapterId, revision: String(after), journalDigest: evidence.digest('hex'), userBadgesVersion: 1 },
     localToolReceipts, localWorkspace, busy, terminal };
 }
 // Older switches omitted "started" on the retired descriptor. An empty
@@ -434,8 +441,14 @@ function matchesRetiredPrefix(prefix, snapshot) {
   return prefix.messages.every((old, index) => {
     const current = snapshot.messages[index];
     if (old.role !== current.role) return false;
-    if (old.role === 'user') return old.text === current.text && Number.isFinite(old.sentAt) &&
-      old.sentAt === current.sentAt && canonicalJson(old.attachments || []) === canonicalJson(current.attachments || []);
+    if (old.role === 'user') {
+      // Old Runner journals kept the selected plugin IDs but omitted badge artwork.
+      const badges = current.plugins || [];
+      if (Object.hasOwn(old, 'plugins') && (!Array.isArray(old.plugins) || old.plugins.length !== badges.length ||
+          old.plugins.some((badge, i) => !badge?.pluginId || badge.pluginId !== badges[i]?.pluginId))) return false;
+      return old.text === current.text && Number.isFinite(old.sentAt) && old.sentAt === current.sentAt &&
+        canonicalJson(old.attachments || []) === canonicalJson(current.attachments || []);
+    }
     if (old.role !== 'assistant' || !old.sourceAgent?.agentId || old.sourceAgent.agentId !== current.sourceAgent?.agentId ||
         !Array.isArray(old.blocks) || old.blocks.length !== current.blocks?.length) return false;
     return old.blocks.every((block, i) => {

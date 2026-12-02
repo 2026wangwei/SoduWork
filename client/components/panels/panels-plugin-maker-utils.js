@@ -73,7 +73,9 @@
     const bridge = global.soduWorkAPI && global.soduWorkAPI.personalPlugins;
     if (bridge && typeof bridge.choosePackage === 'function') {
       try {
-        const picked = await bridge.choosePackage();
+        const place = await global.SoduWorkFilePlaces?.choose();
+        if (place === null) { callbacks.cancel?.(); return; }
+        const picked = await bridge.choosePackage(place);
         if (!picked || picked.canceled) { callbacks.cancel?.(); return; }
         if (picked.kind === 'draft') await callbacks.local(picked.body, await api.preflightPluginDraft(picked.body));
         else {

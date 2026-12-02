@@ -786,6 +786,7 @@
       const row = rows.splice(index, 1)[0]; release(row); paint(); changed();
     }
 
+    global.SoduWorkFilePlaces?.bindInput(fileInput, error => notify(error.message));
     if (button && fileInput) button.addEventListener('click', () => fileInput.click());
     if (fileInput) fileInput.addEventListener('change', () => {
       add(fileInput.files, 'picker'); fileInput.value = '';

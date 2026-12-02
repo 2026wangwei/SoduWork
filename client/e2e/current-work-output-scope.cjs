@@ -173,15 +173,14 @@ if (typeof electron === 'string') {
       historyRow: () => textRow, snapshot: () => textSnapshot, outputSnapshot: () => outputs.scan(textDir, 0, 1), close: async () => true });
     deviceHistory.observe(textHandle, identity);
     fs.writeFileSync(path.join(textDir, textName), originalText);
-    await textHandle.captureArtifactTurn(journal.compare(textBefore, await journal.snapshot(textDir), { turnId: 'spring-turn' }));
 
     // Mount the production message renderer, composer click delegate and workbench together.
     const transcriptFixture = path.join(client, 'e2e/fixtures/tool-details-lazy.html');
-    async function openTranscript(ref, snap) {
+    async function openTranscript(ref, snap, loadIndex = true) {
       await win.loadFile(transcriptFixture);
       await js(`(async () => {
         ctx._ref = ${JSON.stringify(ref)};
-        ctx._outs = (await soduWorkAPI.conversationSession.outputs(ctx._ref)).artifacts;
+        ctx._outs = ${loadIndex} ? (await soduWorkAPI.conversationSession.outputs(ctx._ref)).artifacts : [];
         showSnapshot(${JSON.stringify(snap)});
       })()`);
     }
@@ -205,6 +204,24 @@ if (typeof electron === 'string') {
         'reading the original essay in the right pane after clicking its filename');
       return version.artifactId;
     }
+    const live = { ...textSnapshot, status: 'streaming', execution: { running: true }, messages: [
+      textSnapshot.messages[0], { ...textSnapshot.messages[1], done: false },
+    ] };
+    await openTranscript(textHandle.ref, live, false);
+    assert.equal(await js('document.querySelector(' + JSON.stringify(textLink) + ')'), null);
+    await js(`(async () => {
+      ctx._outs = (await soduWorkAPI.conversationSession.outputs(ctx._ref)).artifacts;
+      showSnapshot(ctx._snap);
+      ctx._snap.messages[1].blocks[0].text += ' Work continues.';
+      showSnapshot(ctx._snap);
+    })()`);
+    await until(() => js('Boolean(document.querySelector(' + JSON.stringify(textLink) + '))'), 'an indexed intermediate file link');
+    if (await js('ChatWorkbench.state().open')) await click('[data-wb-close]');
+    await click(textLink);
+    await until(() => js(`ctx._snap.execution.running && ChatWorkbench.state().open &&
+      document.querySelector('.ncw-body')?.innerText.includes(${JSON.stringify(originalText)})`), 'opening the live file before the turn is archived');
+    report.cases.push('Clicking a private draft reference opens the indexed working copy while its turn is still running');
+    await textHandle.captureArtifactTurn(journal.compare(textBefore, await journal.snapshot(textDir), { turnId: 'spring-turn' }));
     await openTranscript(textHandle.ref, textHandle.snapshot());
     const originalId = await clickEssay();
     await textHandle.close();

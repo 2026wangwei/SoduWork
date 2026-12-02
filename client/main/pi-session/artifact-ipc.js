@@ -30,6 +30,24 @@ function inputError(error) {
   return String(error?.message || error);
 }
 
+const runnerArchivePath = path.join('runner', 'data', 'local-runs');
+async function runnerArchiveProfile(profile, physicalProfile, target) {
+  const known = [profile, physicalProfile].find(base => base && attachments.inside(path.join(base, runnerArchivePath), target));
+  if (known || !physicalProfile || process.platform !== 'win32') return known;
+  // A historical path can use DOS short names even if today's profile does not.
+  // Only examine a matching archive on the same volume with plausible alias components.
+  const root = path.parse(physicalProfile).root;
+  if (path.relative(root, path.parse(target).root)) return;
+  const actual = path.relative(root, physicalProfile).split(path.sep);
+  const parts = path.relative(root, target).split(path.sep);
+  if (!actual.every((name, i) => parts[i]?.toLowerCase() === name.toLowerCase() ||
+    /^[^~.\s]{1,6}~\d+(?:\.[^.\s]{1,3})?$/.test(parts[i] || ''))) return;
+  const candidate = path.join(root, ...parts.slice(0, actual.length));
+  if (!attachments.inside(path.join(candidate, runnerArchivePath), target)) return;
+  const resolved = await fs.promises.realpath(candidate).catch(() => '');
+  if (resolved && !path.relative(physicalProfile, resolved)) return candidate;
+}
+
 function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession = async handle => handle,
   revealInput = target => shell.showItemInFolder(target) }) {
   async function outputAccess(ref, target) {
@@ -97,6 +115,25 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
     } else if (!cwd && !handle.requirementPreview) return '';
     const target = path.isAbsolute(source) ? path.resolve(source) : cwd && path.resolve(cwd, source);
     if (!target) return '';
+    // Runner retains its own copy after dispatch. Never treat a path in a
+    // message as permission to browse the Runner directory or another run.
+    const profile = app.getPath?.('userData');
+    const physicalProfile = profile && await fs.promises.realpath(profile).catch(() => '');
+    const recordedProfile = await runnerArchiveProfile(profile, physicalProfile, target);
+    if (recordedProfile) {
+      const parts = path.relative(path.join(recordedProfile, runnerArchivePath), target).split(path.sep);
+      if (parts.length !== 3 || !/^[\w-]+$/.test(parts[0]) || parts[1] !== 'inputs' ||
+          !parts[2] || parts[2].includes(':') || !recordedInput(handle, token)) return '';
+      const owns = handle.localReplica ? await handle.ownsRunnerInputs?.(parts[0]) :
+        inputAttachments.ownsRunnerInputs(app, handle.historyRow?.(), parts[0]);
+      if (!owns || !physicalProfile) return '';
+      const { assertNoLinks } = require('../plugin-resources');
+      assertNoLinks(profile, path.join(profile, runnerArchivePath, ...parts));
+      assertNoLinks(recordedProfile, target);
+      const realTarget = await fs.promises.realpath(target);
+      const expected = path.join(physicalProfile, runnerArchivePath, ...parts);
+      return path.relative(expected, realTarget) ? '' : realTarget;
+    }
     const originalRef = stagingRef(target);
     if (originalRef) {
       if (handle.localReplica) {
@@ -114,6 +151,7 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
     // or a document action only gets a grant for a staged, session-owned input.
     if (document || handle.localReplica || !cwd || !attachments.inside(cwd, target)) return '';
     const [realRoot, realTarget] = await Promise.all([fs.promises.realpath(cwd), fs.promises.realpath(target)]);
+    if (physicalProfile && attachments.inside(path.join(physicalProfile, runnerArchivePath), realTarget)) return '';
     return attachments.inside(realRoot, realTarget) ? realTarget : '';
   }
 

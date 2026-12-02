@@ -62,6 +62,7 @@ test('linked older files stay in session inventory but only matching receipts at
   const { cwd, write } = fixture(t), turn = Date.now(), since = turn - 2000, at = turn - 1000;
   const journal = require('../main/conversation/file-change-journal');
   const names = ['minutes.md', 'roster.csv'];
+  write('older.md', at, 'Earlier, unrelated work');
   const before = await journal.snapshot(cwd);
   for (const name of names) write(name, at, 'Original');
   const changes = journal.compare(before, await journal.snapshot(cwd), { turnId: 'turn' });
@@ -75,7 +76,8 @@ test('linked older files stay in session inventory but only matching receipts at
     if (replaced) write(names[replaced - 1], at, 'Replaced');
     const verified = names.slice(replaced);
     for (const scan of [handle.outputSnapshot(), await handle.outputSnapshotAsync()]) {
-      assert.deepEqual(scan.files.map(file => file.relative).sort(), names);
+      assert.deepEqual(scan.files.map(file => file.relative).sort(), ['minutes.md', 'older.md', 'roster.csv']);
+      assert.equal(scan.files.find(file => file.relative === 'older.md').changedInTurn, false);
       assert.deepEqual(scan.files.filter(file => file.changedInTurn).map(file => file.relative).sort(), verified);
     }
     for (const index of [runtime.snapshot(handle), await runtime.snapshotAsync(handle)]) {

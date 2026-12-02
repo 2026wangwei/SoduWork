@@ -101,7 +101,7 @@ function _seed(acc, piSession, options) {
   }
   const leading = prefix.state.messages.at(-1);
   acc.state.leadingTurn = leading ? { sentAt: leading.sentAt, submissionId: leading.submissionId,
-    turnOutcome: leading.turnOutcome } : null;
+    installOnly: require('../../core/named-deliverables').packageAuthoring(leading.plugins), turnOutcome: leading.turnOutcome } : null;
   let n = 0;
   const toolCalls = new Map(), accountingHistory = [];
   sequence.forEach((entry, sequenceIndex) => {

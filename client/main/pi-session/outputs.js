@@ -178,19 +178,21 @@ function scanned(cwd, since, turnSince, out) {
   const truncated = out.length > MAX_FILES;
   // The extra row only detects truncation. Select by the traversal priority
   // before sorting for display, so a newer overflow row cannot evict a root report.
-  const rejected = new Set(out.filter(item => item.recorded === false).map(item => item.path));
   const files = out.slice(0, MAX_FILES).sort((a, b) => b.at - a.at).map(({ recorded, ...item }) => ({
     ...item,
+    ...(recorded === false && { unverifiedTurnReceipt: true }),
     relative: path.relative(cwd, item.path).split(path.sep).join('/'),
     changedInTurn: Boolean(Number(turnSince) && (Number(item.at) >= Number(turnSince) || recorded)),
   }));
   const delivery = deliveryContract.classify(cwd || '', files);
   // Keep older files in the session inventory. An inferred delivery cannot
   // promote a file whose current bytes failed its completed-turn receipt.
-  if (!taskCapture.getStore() && delivery.source === 'inferred' && delivery.items.some(file => rejected.has(file.path))) {
+  if (!taskCapture.getStore() && delivery.source === 'inferred' && files.some(file => file.unverifiedTurnReceipt)) {
+    const rejected = new Set(files.filter(file => file.unverifiedTurnReceipt).map(file => file.path));
+    const count = delivery.items.length;
     delivery.items = delivery.items.filter(file => !rejected.has(file.path));
     delivery.omittedCount = files.length - delivery.items.length;
-    delivery.warnings.push('部分交付链接未匹配本轮工作区文件，请核对后重新交付');
+    if (delivery.items.length < count) delivery.warnings.push('部分交付链接未匹配本轮工作区文件，请核对后重新交付');
   }
   if (Number(turnSince)) {
     const verified = new Set(files.filter(file => file.changedInTurn && file.at < turnSince).map(file => file.relative));

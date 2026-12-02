@@ -395,8 +395,10 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
       for (let i = first - 1; i >= 0; i--) {
         if (prefix.messages[i]?.role !== 'user') continue;
         page.history.leadingUserMessageIndex = i;
-        if (prefix.messages[i].submissionId) page.history.leadingUserSubmissionId = prefix.messages[i].submissionId;
-        else delete page.history.leadingUserSubmissionId;
+        delete page.history.leadingUserSubmissionId;
+        delete page.history.leadingUserSentAt;
+        delete page.history.leadingInstallOnly;
+        Object.assign(page.history, windowed.leadingUserMetadata(prefix.messages[i]));
         break;
       }
     }
@@ -428,7 +430,8 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
       messages, tools, turnMetrics: [...(earlier?.turnMetrics || []), ...(page.turnMetrics || []).map(turn => ({
         ...turn, fromMessage: offset + turn.fromMessage, toMessage: offset + turn.toMessage }))],
       toolPreparations: (page.toolPreparations || []).map(row => ({ ...row, after: leading + row.after })),
-      history: { ...nativeHistory, ...(requirement ? { toolPageBefore: joined.before } : {}), ...(leading ? { leadingUserSubmissionId: earlier.history.leadingUserSubmissionId } : {}),
+      history: { ...nativeHistory, ...(requirement ? { toolPageBefore: joined.before } : {}), ...(leading ? { leadingUserSubmissionId: earlier.history.leadingUserSubmissionId,
+        leadingUserSentAt: earlier.history.leadingUserSentAt, leadingInstallOnly: earlier.history.leadingInstallOnly } : {}),
         ...(end < offset ? { nextIsUser: prefix.messages[end]?.role === 'user' } : {}),
         messageLimit, messageStart: start, messageEnd: end, messageIndices: indices, totalMessages: total, totalTools,
         loadedMessages: messages.length, loadedTools: tools.length, truncated: start > 0 || end < total || !requirement && tools.length < totalTools } });

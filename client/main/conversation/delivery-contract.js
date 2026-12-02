@@ -465,9 +465,11 @@ function fromReply(cwd, snapshot, scanned, references) {
   // Filesystems may retain a timestamp before the turn. An explicit link can
   // recover that specific file under the same byte receipt as a named output.
   const candidates = new Set([...named, ...linked]);
+  const rejectedReference = scanned.files.some(file => file.unverifiedTurnReceipt && file.path &&
+    candidates.has(path.resolve(file.path)));
   const literal = journalReceipts(cwd, snapshot, scanned, candidates);
   const policy = exportFormats(request);
-  if (!linked.size && !literal.size) return named.size || previews.size
+  if (!linked.size && !literal.size && !rejectedReference) return named.size || previews.size
     ? scanned : inferredExports(cwd, snapshot, scanned, request, policy, references?.excluded);
   if (existing) {
     // An explicitly updated manifest and policies for grouped, withdrawn or
@@ -513,7 +515,9 @@ function fromReply(cwd, snapshot, scanned, references) {
       linked.delete(targetPath);
     } catch (_) { /* A stale or non-portable link is not an output receipt. */ }
   }
-  if (!items.length) return scanned;
+  // When every named receipt fails verification, keep the delivery empty.
+  // Inferring again here could present an unrelated older file as this turn's result.
+  if (!items.length && (existing || !rejectedReference)) return scanned;
   if (existing) {
     const declared = new Set(scanned.delivery.items.map(file => file.relative));
     if (items.every(file => declared.has(file.relative))) return scanned;
@@ -529,7 +533,7 @@ function fromReply(cwd, snapshot, scanned, references) {
   }
   const deliverables = selectExports(cwd, snapshot, request, items, selected, policy);
   return { ...scanned, delivery: { schemaVersion: 1, source: 'conversation', presentation: 'artifacts',
-    items: deliverables, warnings: linked.size ? ['部分交付链接未匹配本轮工作区文件，请核对后重新交付'] : [],
+    items: deliverables, warnings: linked.size || rejectedReference ? ['部分交付链接未匹配本轮工作区文件，请核对后重新交付'] : [],
     workspaceFileCount: scanned.files.length, omittedCount: scanned.files.length - deliverables.length } };
 }
 
