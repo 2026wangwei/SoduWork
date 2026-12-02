@@ -560,6 +560,24 @@ test('an unpaired native tool call remains readable but blocks recovery and migr
   assert.equal((await require('../main/conversation/native-history-opening.cjs').resolve({ ...f, history: f.history })).readOnly, true);
   assert.match((await f.history.open('one')).snapshot().historyRecovery.reason, /缺少终结回执/);
 });
+test('reopening a large Pi turn keeps the full native answer for continuation after a restart', async t => {
+  const f = fixture(t), text = 'Result ' + '画'.repeat(800000);
+  f.write(2);
+  fs.appendFileSync(f.file, JSON.stringify({ type: 'message', id: 'large-answer', message: {
+    role: 'assistant', content: [{ type: 'text', text }] } }) + '\n');
+  await f.history.register([f.row]);
+  await f.history.backfill(f.row.id);
+  await f.restart();
+  const view = await f.history.open(f.row.id, { historyPreview: true, allowContinuation: true });
+  t.after(() => view.close());
+  assert.equal(view.snapshot().execution.canContinueOnDevice, true);
+  assert.ok(view.snapshot().messages.some(row => row.historyDisplayTruncated));
+  assert.ok(view.snapshot().history.pageBytes < 100000);
+  const { prefix } = await f.history.prepareContinuation(f.row.id);
+  assert.equal(prefix.messages.at(-1).text, text);
+  assert.equal(prefix.tools[0].result, 'Full synthetic receipt');
+});
+
 test('a visible preview receives a late native tool receipt without reopening the chat', async t => {
   const f = fixture(t); f.write(2);
   const lines = fs.readFileSync(f.file, 'utf8').trimEnd().split('\n');
