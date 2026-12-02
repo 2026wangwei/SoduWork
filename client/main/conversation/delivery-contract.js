@@ -325,6 +325,129 @@ function simpleManifest(manifest) {
       item.primary !== false && !item.role));
 }
 
+// Group only interchangeable representations with the exact same relative
+// stem. A document and a diagram with the same title are independent outputs.
+function defaultExportPath(file) {
+  const rel = file.relative;
+  const ext = path.posix.extname(rel);
+  const kind = kindOf(rel);
+  const suffix = kind === 'image' ? '.png' : ['document', 'pdf'].includes(kind) ? '.md' : '';
+  return suffix ? rel.slice(0, -ext.length) + suffix : '';
+}
+
+// Verification directories and reports found only by scanning should stay
+// secondary to the final file. A user can still ask for them by name or use.
+function verificationCompanion(file, request) {
+  const name = file.relative;
+  const stem = path.posix.parse(name).name;
+  if (request.includes(name)) return false;
+  if (['document', 'pdf', 'image'].includes(kindOf(name)) && /(?:^|\/)(?:previews?|预览)\//i.test(name))
+    return !/(?:预览|截图|效果图|preview|screenshot)/i.test(request);
+  if (/^(?:verif(?:y|ication)[-_. ]report|验证报告|验收报告)$/i.test(stem))
+    return !/(?:(?:验证|验收|核验)报告|(?:verification|validation|audit)[ -]report)/i.test(request);
+  if (/^(?:delivery[-_ ]notes?|交付说明)(?:$|[-_ 与和及、])/i.test(stem))
+    return !/(?:交付说明|验收对照|delivery notes?|handoff)/i.test(request);
+  return false;
+}
+
+function exportFormats(text) {
+  const { positive: request, excluded } = require('./delivery-selection').formatExclusions(text);
+  const keep = /(?:各一份|(?:所有|多种|各种|全部|两种)格式|(?:保留|交付|生成|提供|输出)(?:原来(?:的)?|原有(?:的)?|原始|所有|全部|不同|多个|两个|两种)?(?:格式|版本|原版|旧版|原件|源文件)|\b(?:(?:both|all|every|multiple) (?:formats?|versions?)|(?:keep|retain) (?:the )?(?:(?:original|source|both) (?:files?|formats?|versions?)|(?:original|both)(?=\s*(?:$|[.,;!?]))))\b)/i.test(request);
+  // An input and a single explicit output clause describe a conversion. Do
+  // not mistake the input extension for an additional requested export.
+  const negated = /(?:不要|不用|无需|不(?:输出|导出|转换)|禁止|避免|\b(?:not|never|without|except)\b|n't)/i.test(request);
+  const direct = request.match(/^\s*(?:请\s*)?(?:改[成为]|换[成为]|只要|仅需|只(?:输出|交付)|[a-z0-9]+\s*转(?:换)?(?:为|成)?|(?:please )?(?:change (?:it )?to|only (?:deliver |output )?))\s*(\w+)\s*(?:格式|文件|文档|format|file)?[。.!！]?\s*$/i);
+  const conversion = !keep && !negated && (direct ||
+    /(?:读取|参考|根据|使用|转换|\b(?:read|use|convert)\b)/i.test(request) &&
+      request.match(/(?:输出(?:为)?|导出为|转换?[成为]|\boutput(?: as)? |\b(?:to|as) )\s*(\w+)\s*(?:格式|文件|文档|format|file)?[。.!！]?\s*$/i));
+  const supported = /\b(?:markdown|md|pdf|docx?|word|odt|txt|png|svg|jpe?g|webp|gif)\b/g;
+  const target = conversion && conversion[1].toLowerCase().match(supported);
+  const formats = new Set(target || request.toLowerCase().match(supported));
+  if (formats.has('word')) formats.add('docx');
+  if (formats.has('markdown')) formats.add('md');
+  if (formats.has('jpeg')) formats.add('jpg');
+  if (formats.has('jpg')) formats.add('jpeg');
+  const unspecified = request && !formats.size && !keep &&
+    !/(?:格式|模板|矢量|动图|可编辑|フォーマット|形式|형식|포맷|\b(?:formats?|template|animated|editable|vector)\b)/i.test(request);
+  return { formats, keep, conversion: Boolean(target), unspecified, excluded };
+}
+
+// Consult only an earlier delivery of this exact path. An old request for
+// two formats must not change the default for a different product later.
+function retainedExports(snapshot, cwd, items, candidates) {
+  const retained = new Set();
+  if (!candidates.length) return retained;
+  const selection = require('./delivery-selection');
+  const messages = snapshot?.messages || [];
+  const decided = new Set();
+  let answer;
+  for (let i = messages.findLastIndex(row => row.role === 'user') - 1; i >= 0; i--) {
+    const row = messages[i];
+    if (row.role === 'assistant') answer ||= row;
+    if (row.role !== 'user' || !answer) continue;
+    const previous = selection.turn({messages:[row, answer]});
+    answer = null;
+    const { formats, keep, excluded } = exportFormats(previous.request);
+    if ((!formats.size && !keep && !excluded.size) || !previous.answer) continue;
+    const refs = replyReferences(cwd, previous.answer, items);
+    const groups = new Set(items.filter(file => refs.linked.has(file.path) || refs.named.has(file.path))
+      .map(defaultExportPath));
+    for (const file of candidates) {
+      if (decided.has(file.relative) || !groups.has(defaultExportPath(file))) continue;
+      const ext = path.extname(file.relative).slice(1).toLowerCase();
+      if (!formats.size && !keep && !excluded.has(ext)) continue;
+      decided.add(file.relative);
+      if (!excluded.has(ext) && (formats.has(ext) || keep && !formats.size))
+        retained.add(file.relative);
+    }
+    if (decided.size === candidates.length) break;
+  }
+  return retained;
+}
+
+function selectExports(cwd, snapshot, request, items, selected, policy) {
+  const { formats, keep: keepVariants, conversion, unspecified, excluded } = policy;
+  const refused = file => excluded.has(path.extname(file.relative).slice(1).toLowerCase());
+  const nominatedDefaults = new Set(items.filter(file => selected.has(file.relative) && !refused(file) &&
+    /\.(?:png|md)$/i.test(file.relative)).map(defaultExportPath));
+  const alternate = file => !/\.(?:png|md)$/i.test(file.relative) && nominatedDefaults.has(defaultExportPath(file));
+  const retained = unspecified ? retainedExports(snapshot, cwd, items, items.filter(alternate)) : new Set();
+  const requested = file => formats.has(path.extname(file.relative).slice(1).toLowerCase());
+  const conversions = new Set(conversion ? items.filter(requested).map(defaultExportPath).filter(Boolean) : []);
+  const redundant = file => {
+    if (refused(file)) return true;
+    if (conversions.has(defaultExportPath(file))) return !requested(file);
+    if (!alternate(file) || retained.has(file.relative)) return false;
+    if (selected.has(file.relative)) return Boolean(unspecified);
+    return !requested(file) && !(keepVariants && !formats.size);
+  };
+  const removed = items.filter(redundant);
+  if (!removed.length) return items;
+  const remaining = items.filter(file => !removed.includes(file));
+  if (!remaining.some(file => !verificationCompanion(file, request))) return remaining;
+  const directories = [...new Set(removed.map(file => path.posix.dirname(file.relative)))];
+  const companion = file => verificationCompanion(file, request) && directories.some(dir => {
+    const rel = path.posix.relative(dir, file.relative);
+    return !rel.includes('/') || /^(?:previews?|预览)\//i.test(rel);
+  });
+  return remaining.filter(file => !companion(file));
+}
+
+// With no named result, narrow only existing inference backed by this turn's
+// complete journal. A filename match alone must never introduce a new root.
+function inferredExports(cwd, snapshot, scanned, request, policy, excluded) {
+  const delivery = scanned.delivery;
+  if (!policy.unspecified || scanned.truncated || delivery?.source !== 'inferred' ||
+      !scanned.fileChanges || delivery.warnings?.length || !delivery.items?.length) return scanned;
+  const receipts = journalReceipts(cwd, snapshot, scanned, new Set(delivery.items.map(file => file.path)));
+  const verified = delivery.items.filter(file => receipts.has(file.path) && !excluded?.has(file.path));
+  const chosen = selectExports(cwd, snapshot, request, verified, new Set(verified.map(file => file.relative)), policy);
+  if (chosen.length === verified.length) return scanned;
+  const removed = new Set(verified.filter(file => !chosen.includes(file)));
+  const items = delivery.items.filter(file => !removed.has(file));
+  return { ...scanned, delivery: { ...delivery, items, omittedCount: scanned.files.length - items.length } };
+}
+
 // A final reply can nominate an output already observed during this turn.
 // A link alone never grants access to a file or satisfies execution checks.
 function fromReply(cwd, snapshot, scanned, references) {
@@ -343,7 +466,9 @@ function fromReply(cwd, snapshot, scanned, references) {
   for (const file of scanned.files) if (!kindOf(file.relative) && file.path && linked.has(path.resolve(file.path)))
     candidates.add(path.resolve(file.path));
   const literal = journalReceipts(cwd, snapshot, scanned, candidates);
-  if (!linked.size && !literal.size) return scanned;
+  const policy = exportFormats(request);
+  if (!linked.size && !literal.size) return named.size || previews.size
+    ? scanned : inferredExports(cwd, snapshot, scanned, request, policy, references?.excluded);
   if (existing) {
     // An explicitly updated manifest and policies for grouped, withdrawn or
     // networked outputs remain authoritative. A stale simple list from an
@@ -391,19 +516,19 @@ function fromReply(cwd, snapshot, scanned, references) {
     const declared = new Set(scanned.delivery.items.map(file => file.relative));
     if (items.every(file => declared.has(file.relative))) return scanned;
   }
-  // A bare filename can add to independently inferred primaries. A list of
-  // explicit delivery links retains its existing shortlist semantics.
+  const selected = new Set(items.map(file => file.relative));
   if (acceptedName) {
-    const selected = new Set(items.map(file => file.relative));
     const changed = new Set(scanned.fileChanges.files.filter(row => row.after?.exists).map(row => row.path));
     for (const file of scanned.delivery?.items || []) {
-      if (changed.has(file.relative) && file.primary !== false && !file.processEvidence && !isProcess(file) &&
-          !selected.has(file.relative)) items.push(file);
+      if (!changed.has(file.relative) || file.primary === false || file.processEvidence || isProcess(file) ||
+          selected.has(file.relative) || verificationCompanion(file, request)) continue;
+      items.push(file);
     }
   }
+  const deliverables = selectExports(cwd, snapshot, request, items, selected, policy);
   return { ...scanned, delivery: { schemaVersion: 1, source: 'conversation', presentation: 'artifacts',
-    items, warnings: linked.size ? ['部分交付链接未匹配本轮工作区文件，请核对后重新交付'] : [],
-    workspaceFileCount: scanned.files.length, omittedCount: scanned.files.length - items.length } };
+    items: deliverables, warnings: linked.size ? ['部分交付链接未匹配本轮工作区文件，请核对后重新交付'] : [],
+    workspaceFileCount: scanned.files.length, omittedCount: scanned.files.length - deliverables.length } };
 }
 
 function instructions() {
@@ -411,7 +536,7 @@ function instructions() {
     '[SoduWork 交付清单协议]',
     '说明、问答、开发和审查以答复、实际改动及验证结果收尾。需要交付文件时，在最终答复中用 Markdown 链接逐一指向本轮完成的成品，例如 [打开网页](dist/index.html)。',
     '使用工作区相对路径。多个文件组成一个交付包时，保留真实依赖结构并链接入口；独立成品分别给出链接。涉及服务时必须实际启动、验证接口并给出实际运行地址。',
-    '不要在用户工程中创建会话清单、进度文件或验证目录。验证结果保留在工具回执和答复中；只有用户需要截图等文件时才保存到交付位置。',
+    '不要在用户工程中创建会话清单或进度文件。验证结果保留在工具回执和答复中；只有用户需要截图等文件时才保存到交付位置。',
     '已存在的工程交付清单仍可读取，保留用户定义的文件、替代关系、网络依赖与导出规则。',
   ].join('\n');
 }

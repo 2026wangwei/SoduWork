@@ -14,6 +14,6 @@ async function choose(dialog, app, place) {
   const result = await dialog.showOpenDialog(options);
   if (result.canceled || !result.filePaths?.length) return { canceled: true };
   const file = path.resolve(result.filePaths[0]);
-  return require('./app-resource-cache.cjs').request({ action: 'import-file', file });
+  return require('./app-resource-cache.cjs').request({ action: 'import-file', file, profile: app?.getPath('userData') });
 }
 module.exports = { choose, MAX_PACKAGE_BYTES };

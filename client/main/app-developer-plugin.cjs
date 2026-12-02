@@ -5,7 +5,7 @@ const FILES = ['SKILL.md', 'references/bridge-and-delivery.md', 'references/host
 const VALIDATION_FILES = ['main/plugin-resources.js', 'main/personal-plugin-schema.cjs',
   'main/personal-plugin-workflow.js', 'main/personal-plugin-agent-route.cjs',
   'main/plugin-capability-names.cjs', 'core/plugin-platforms.js', 'core/plugin-icon.js',
-  'core/jiyong-initialization.cjs', 'core/plugin-extensions.cjs', 'core/jiyong-contract.cjs', 'core/plugin-app-contract.cjs', 'core/plugin-package-page.cjs', 'core/plugin-locales.js',
+  'core/jiyong-initialization.cjs', 'core/plugin-extensions.cjs', 'core/jiyong-contract.cjs', 'core/plugin-app-contract.cjs', 'core/plugin-package-page.cjs', 'core/plugin-shared-media.cjs', 'core/plugin-locales.js',
   'core/plugin-cover.cjs', 'core/app-window-sizing.js'];
 function body(app) {
   const root = app.isPackaged ? path.join(process.resourcesPath, 'skills/app-developer') : path.resolve(__dirname, '../../skills/app-developer');

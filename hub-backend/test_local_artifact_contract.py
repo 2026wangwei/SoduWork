@@ -54,6 +54,22 @@ class LocalArtifactContractTests(unittest.TestCase):
         full.write_bytes(body)
         os.utime(full, (1700000000 + timestamp, 1700000000 + timestamp))
 
+    def test_verification_exports_do_not_create_a_requirement_bundle(self):
+        self.write("Plan.md", b"# Test plan", 1)
+        self.write(".soduwork/tmp/Plan.docx", b"working copy", 2)
+        self.write(".soduwork/tmp/preview/Plan.pdf", b"rendered preview", 3)
+        self.write(".soduwork/tmp/check.txt", b"verified", 4)
+        entries = ai_local._fresh_entries(self.run)
+        self.assertEqual([name for name, _ in entries], ["Plan.md"])
+        with patch.object(ai_local, "_store_dir") as store:
+            self.assertIsNone(ai_local._bundle_artifact(self.run, entries))
+            store.assert_not_called()
+
+        from app.services import agent_runner
+        with patch.object(agent_runner.storage, "put", return_value="fixture"):
+            files = agent_runner._collect_files_sync(str(self.workspace), "task")
+        self.assertEqual([file["filename"] for file in files], ["Plan.md"])
+
     def test_archive_preserves_directories_exact_bytes_and_live_store_override(self):
         expected = {"index.html": b'<link href="css/site.css">',
                     "css/site.css": b"body { color: blue }", "assets/data.bin": b"\x00\xff",

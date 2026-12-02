@@ -58,6 +58,23 @@ function isBinary(buffer) {
 
 function hash(buffer) { return crypto.createHash('sha256').update(buffer).digest('hex'); }
 
+const mediaDigests = new Map();
+async function mediaDigest(root, file, relative, size, guard) {
+  require('../plugin-resources').assertNoLinks(root, file);
+  const current = await fsp.lstat(file, {bigint:true});
+  if (!current.isFile() || current.nlink !== 1n || current.size !== BigInt(size)) return null;
+  const expected = require('./runtime-artifacts.cjs').stamp(current), key = expected.join(':');
+  // Windows can report identical timestamps for consecutive same-sized writes.
+  const cacheable = current.ino !== 0n && process.platform !== 'win32';
+  if (cacheable && mediaDigests.get(file)?.key === key) return mediaDigests.get(file).sha;
+  const sha = await require('./archive-shared-media.cjs').streamDigest(root, relative, expected, null, guard);
+  if (sha && cacheable) {
+    if (mediaDigests.size >= 128) mediaDigests.delete(mediaDigests.keys().next().value);
+    mediaDigests.set(file, { key, sha });
+  }
+  return sha;
+}
+
 async function readFileRecord(root, full, relative, stat, opts, budget) {
   throwIfAborted(opts.signal);
   const base = {
@@ -69,10 +86,19 @@ async function readFileRecord(root, full, relative, stat, opts, budget) {
     text: null,
     textTruncated: false,
   };
-  // Large binaries are represented by metadata only.  This keeps a turn
-  // snapshot from blocking the Electron main process or crossing IPC limits.
+  // Large files keep metadata-only receipts unless an app can reference them.
   if (base.size > opts.maxHashBytes) {
     base.hash = `meta:${base.size}:${base.mtimeMs}`;
+    const media = require('./archive-shared-media.cjs');
+    if (media.possible(relative) && budget.media + base.size <= require('../../core/plugin-shared-media.cjs').MAX_BYTES) {
+      budget.media += base.size;
+      // App archives and their passive media can have strong journal receipts
+      // without retaining hundreds of MiB in either memory or the journal.
+      try {
+        const digest = await mediaDigest(root, full, relative, base.size, () => throwIfAborted(opts.signal));
+        if (digest) base.hash = digest;
+      } catch { throwIfAborted(opts.signal); }
+    }
     base.textTruncated = true;
     return base;
   }
@@ -92,7 +118,7 @@ async function readFileRecord(root, full, relative, stat, opts, budget) {
 
 async function walk(root, opts) {
   const files = new Map();
-  const budget = { used: 0 };
+  const budget = { used: 0, media: 0 };
   let truncated = false;
   async function visit(dir, depth) {
     throwIfAborted(opts.signal);

@@ -515,6 +515,17 @@ async def apply(session, task, body, actor=""):
                 routing["executionSubmissionMode"] = submission_mode
             task.work_routing = routing
             return current
+        expected_rework = body.get("expectedReworkRequestId")
+        if expected_rework is not None:
+            pending = routing.get("reworkPending") or {}
+            # A model retry can inherit the round consumed by its own failed turn.
+            retry = (not pending and current.get("state") in {"failed", "cancelled"}
+                     and current.get("turnId") == body.get("retryOfTurnId")
+                     and current.get("conversationId") == conversation_id
+                     and current.get("reworkRequestId") == expected_rework)
+            if not isinstance(expected_rework, str) or not expected_rework or (
+                    pending.get("requestId") != expected_rework and not retry):
+                raise HTTPException(409, "返修轮次已变化，请从当前需求重新选择继续修正")
         if native_choice and (executor != "native" or task.status != "todo" or
                               current.get("state") == "completed"):
             raise HTTPException(409, "仅待开始且没有交付结果的需求可以重新选择执行方式")
@@ -571,6 +582,8 @@ async def apply(session, task, body, actor=""):
         else:
             routing.pop("executionSubmissionChoice", None)
         current = {"turnId": turn_id, "conversationId": conversation_id, "state": "queued", "executor": executor}
+        if expected_rework:
+            current["reworkRequestId"] = expected_rework
         if choice == "infer":
             current["initialSubmissionMode"] = submission_mode
         if model_source == "device":

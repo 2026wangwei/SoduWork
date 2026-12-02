@@ -43,7 +43,7 @@
     const reviewerKey = (taskId, approvalId) => JSON.stringify([ctx._ref, ctx._sessionId,
       currentReviewer(), global.SoduWorkAPI?.taskStorageKey?.('acceptance-position') || '', taskId, approvalId]);
     let savedKey, savedCards;
-    const backfills = new Set();
+    let reviewReads = new WeakMap();
     const historyKey = () => storageKey(ctx._sessionId);
     function saved() {
       const key = historyKey();
@@ -55,14 +55,25 @@
       }
       return savedCards;
     }
+    function saveHistory(history) {
+      try { global.localStorage?.setItem(savedKey, JSON.stringify(history)); } catch (_) { /* Keep the card in this view. */ }
+    }
+    function forgetPending(taskId, keep) {
+      const history = saved();
+      const rows = history.rows.filter(card => !card.pending || card.taskId !== taskId || keep.has(card.id));
+      if (rows.length === history.rows.length) return;
+      history.rows = rows;
+      saveHistory(history);
+    }
     function remember(card) {
       const history = saved();
       if (!savedKey) return;
       const index = history.rows.findIndex(row => row.id === card.id && row.taskId === card.taskId && row.inline === card.inline);
-      if (index >= 0 && JSON.stringify(history.rows[index]) === JSON.stringify(card)) return;
+      if (index >= 0 && (card.pending && history.rows[index].result ||
+          JSON.stringify(history.rows[index]) === JSON.stringify(card))) return;
       if (index < 0) history.rows.push(card);
       else history.rows[index] = card;
-      try { global.localStorage?.setItem(savedKey, JSON.stringify(history)); } catch (_) { /* Keep the receipt in this view. */ }
+      saveHistory(history);
     }
     function rememberInline(taskId, approvalId, messageKey, outcome) {
       resultOutcomes.set(messageKey, outcome);
@@ -72,7 +83,7 @@
       remember({ taskId, id: approvalId, inline: source?.taskOutputKey || messageKey, result: outcome });
     }
     function reset() {
-      epoch++; savedKey = undefined; backfills.clear();
+      epoch++; savedKey = undefined; reviewReads = new WeakMap();
       acceptanceHandoffs.clear(); acceptanceResultActions.clear(); resultApprovals.clear();
       approvalResults.clear(); resultOutcomes.clear(); pendingActions.clear();
       approvalAnchors.clear(); approvalReviewers.clear();
@@ -253,6 +264,12 @@
       return (user?.submissionId || snapshot?.history?.leadingUserSubmissionId) === receipt.turnId && blockIndex > lastTool && text === saved;
     }
 
+    function reviewPlaceholder(taskId, failed) {
+      return '<section class="tfd-inline-approval nreview-placeholder" role="status"><header><b>验收交付结果</b></header>' +
+        (failed ? '<p>证据暂时不可用</p><button type="button" data-review-retry="' +
+          ctx.esc(taskId) + '">重新加载</button>' : '<p>正在核对审批权限与证据…</p>') + '</section>';
+    }
+
     function timeline(entries, messages = [], start = 0, snapshot = ctx._snap, historicalPage = false) {
       const owner = index => snapshot?.history?.messageIndices?.[index] ??
         ((Number(snapshot?.history?.messageStart) || 0) + index);
@@ -261,16 +278,20 @@
         if (entry.executionElsewhere || !global.TaskTraceApproval) continue;
         if (!entry.trace || historicalPage) {
           for (const card of saved().rows) {
-            if (card.taskId !== entry.taskId || card.inline || !card.result) continue;
+            if (card.taskId !== entry.taskId || card.inline) continue;
+            if (!card.result && (!card.pending || historicalPage)) continue;
             const index = card.messageKey ? messages.findIndex(message => message.taskOutputKey === card.messageKey) :
               messages.findIndex((message, i) => owner(i) === card.after);
             if (index < start - 1 || index < 0 && !(card.after === -1 && owner(0) === 0)) continue;
             const key = JSON.stringify([entry.taskId, card.id]);
+            const body = card.result ? operationHtml(entry, card.id, card.result) :
+              reviewPlaceholder(entry.taskId, reviewReads.get(entry) === 'failed');
             positions.push({ index: index + 1, key, taskId: entry.taskId, at: card.at, order: positions.length,
               html: '<div class="nchat-task-confirmation" data-chat-node="task-confirmation:approval:' +
-                ctx.esc(key) + '">' + operationHtml(entry, card.id, card.result) + '</div>' });
+                ctx.esc(key) + '">' + body + '</div>' });
           }
-          if (!entry.trace && !historicalPage && snapshot?.execution?.requirementPreview) restoreLegacy(entry, messages, snapshot);
+          if (!entry.trace && !historicalPage && (snapshot?.execution?.requirementPreview || entry.passive && !snapshot?.localReplica))
+            restoreReview(entry, messages);
           continue;
         }
         const pending = new Map((entry.historyResultsOnly ? [] : pendingApprovals(entry)).map(row => [row.id, row]));
@@ -359,55 +380,62 @@
             remember({ taskId, id, after: anchor.after, messageKey: anchor.messageKey, at: anchor.at,
               result: { decision, status, note } });
           }
+          if (body && selfReview && pending.has(id) && !results.has(id))
+            remember({ taskId, id, after: anchor.after, messageKey: anchor.messageKey, at: anchor.at, pending: true });
           if (body) positions.push({ index, key, taskId: entry.taskId, at: anchor.at, order: anchor.order,
             html: '<div class="nchat-task-confirmation" data-chat-node="task-confirmation:approval:' +
-            ctx.esc(key) + '" data-task-confirmation="' + ctx.esc(entry.taskId) + '">' + body + '</div>' });
+            ctx.esc(key) + '" data-task-confirmation="' + ctx.esc(entry.taskId) + '">' + body +
+            (entry.verifiedPreviewReview && pending.has(id) && !results.has(id) &&
+              saved().rows.some(card => card.taskId === taskId && card.id === id && card.pending)
+              ? reviewPlaceholder(taskId, false) : '') + '</div>' });
         }
       }
       return positions.sort((left, right) => left.index - right.index ||
         (left.at && right.at ? left.at - right.at : 0) || left.order - right.order);
     }
 
-    // Older builds kept review decisions only in the independent requirement record.
-    // Migrate confirmed results after the local transcript has painted. A saved
-    // receipt is sufficient on subsequent offline opens and never authorizes an action.
-    function restoreLegacy(entry, messages, snapshot) {
+    // Reopen a bound conversation independently of file deliveries or a later task event.
+    // A saved pending position can paint immediately. Only a fresh Hub trace restores actions.
+    function restoreReview(entry, messages) {
       const scope = historyKey(), taskId = entry.taskId;
       const api = global.SoduWorkAPI;
-      if (!scope || !api?.taskTrace || !messages.length || backfills.has(taskId)) return;
-      const analyses = messages.map(analysisReceipt).filter(row => row?.taskId === taskId);
-      if (!analyses.length && !snapshot.requirementDeliveryReceipts?.tasks?.[taskId]?.length) return;
-      const history = saved().rows, revision = snapshot.history?.pageRevision;
-      if (revision && history.some(card => card.taskId === taskId && card.checked === revision)) return;
-      const ids = new Set(history.filter(card => card.result && !card.inline && card.taskId === taskId &&
-        ['approve', 'reject'].includes(card.result.decision)).map(card => card.id));
-      if (ids.size && analyses.every(row => ids.has(row.approvalId))) return;
+      if (!scope || !api?.taskTrace || !messages.length || reviewReads.has(entry)) return;
+      // The Hub can open another review without changing the local transcript revision.
       const generation = epoch;
-      backfills.add(taskId);
-      Promise.resolve().then(() => api.taskTrace(taskId)).then(reply => {
-        if (generation !== epoch || scope !== historyKey() || ctx._collabTasks?.get(taskId) !== entry) return;
+      const current = () => generation === epoch && scope === historyKey() && ctx._collabTasks?.get(taskId) === entry && !entry.trace;
+      reviewReads.set(entry, 'loading');
+      Promise.resolve().then(() => current() && api.taskTrace(taskId)).then(reply => {
+        if (!current()) return;
         const trace = reply?.trace || reply;
-        if (trace?.task?.id !== taskId || !Array.isArray(trace.approvals)) return;
+        if (trace?.task?.id !== taskId || !Array.isArray(trace.approvals)) throw Error('Invalid task trace');
         const approvals = trace.approvals.filter(review => {
           const origin = review.confirmation?.lockedArtifact?.sourceRef;
-          return !origin?.startsWith('conversation:') || origin === 'conversation:' + ctx._sessionId;
+          if (origin?.startsWith('conversation:')) return origin === 'conversation:' + ctx._sessionId;
+          const executionId = trace.task.workRouting?.conversationTurn?.conversationId;
+          return review.status !== 'pending' || !executionId || executionId === ctx._sessionId;
         });
         const record = { ...entry, task: trace.task, trace: { ...trace, approvals }, historyResultsOnly: true };
-        if (revision && trace.task.reviewedAt && currentReviewer())
-          remember({ taskId, id: '', checked: revision });
         const results = operationResults(record);
         if (results.size) timeline([record], ctx._snap?.messages || [], 0);
         // An outstanding review still has a live card after the execution turn
         // ends. Use the current account's business response for its controls.
         const pending = approvals.filter(review => review.action === 'review' && review.status === 'pending' &&
           !results.has(review.id) && !review.myDecision);
-        if (pending.length && !trace.task.reviewedAt && trace.task.canReview !== false) {
+        const reviewable = !trace.task.reviewedAt && trace.task.canReview !== false;
+        forgetPending(taskId, new Set(reviewable ? pending.map(review => review.id) : []));
+        if (pending.length && reviewable) {
           entry.task = { ...entry.task, ...trace.task };
-          entry.trace = { ...trace, approvals };
+          entry.trace = { ...trace, approvals: approvals.filter(row => row.action === 'review') };
           entry.verifiedPreviewReview = true;
         }
-        if (results.size || entry.verifiedPreviewReview) invalidate();
-      }).catch(() => {});
+        reviewReads.set(entry, 'ready');
+        invalidate();
+      }).catch(error => {
+        if (!current()) return;
+        if ([403, 404, 410].includes(Number(error?.status))) forgetPending(taskId, new Set());
+        reviewReads.set(entry, 'failed');
+        invalidate();
+      });
     }
 
     function _acceptanceResultHtml(text, resultKey, sourceIndex, snapshot = ctx._snap, historicalPage = false) {
@@ -578,7 +606,11 @@
         invalidate();
         // A failed refresh cannot turn an accepted decision into a retryable form.
         try { await ctx._loadCollabTask?.(taskId); } catch (_) { /* Hub accepted the decision. */ }
-        if (currentEpoch === epoch) invalidate();
+        if (currentEpoch === epoch && initialScope === historyKey()) {
+          if (decision === 'reject') ctx._offerReworkDraft?.(taskId,
+            approvalId.startsWith('direct:') ? result.task?.workRouting?.reworkPending?.requestId : approvalId);
+          invalidate();
+        }
       } catch (error) {
         if (currentEpoch !== epoch || acceptanceResultActions.has(key)) return;
         card.removeAttribute('aria-busy');
@@ -609,25 +641,39 @@
       const messages = Array.isArray(ctx._snap?.messages) ? ctx._snap.messages : [];
       const latestUser = messages.findLastIndex?.(message => message?.role === 'user') ??
         messages.reduce((last, message, index) => message?.role === 'user' ? index : last, -1);
-      const analysisAfterLatestUser = latestUser >= 0 && activeTaskId && activeTaskId === String(entry.taskId || '').trim() &&
-        messages.slice(latestUser + 1).some(message => message?.role === 'assistant' &&
-          (message.blocks || []).some(block => block?.kind === 'text' &&
-            /【验收分析结果】/.test(String(block.text || ''))) ||
-          message?.role === 'assistant' && analysisReceipt(message)?.taskId === activeTaskId);
+      const replies = latestUser >= 0 && activeTaskId && activeTaskId === String(entry.taskId || '').trim()
+        ? messages.slice(latestUser + 1).filter(message => message.role === 'assistant') : [];
+      const receipts = replies.map(analysisReceipt).filter(Boolean);
+      const legacyAnalysis = !receipts.length && replies.findLast(message =>
+        message.blocks?.some(block => block.kind === 'text' && /【验收分析结果】/.test(block.text || '')));
+      const coveredByAnalysis = approval => {
+        if (approval.action !== 'review') return false;
+        if (receipts.length) return receipts.some(receipt => receipt.taskId === activeTaskId &&
+          receipt.approvalId === approval.id && receipt.artifactVersionId === approval.artifactVersionId);
+        if (!legacyAnalysis) return false;
+        const at = timestamp(legacyAnalysis.sentAt || legacyAnalysis.completedAt);
+        return !at || at >= timestamp(approval.createdAt);
+      };
       /*
        * task.updated may arrive before taskTrace after acceptance elsewhere. reviewedAt is
        * authoritative completion evidence; stale approval snapshots must not restore a
        * pending-review card.
        */
       const taskReviewed = Boolean(entry.task?.reviewedAt || entry.task?.reviewed_at);
-      return cloudConversation || acceptanceConversation || taskReviewed || analysisAfterLatestUser ? [] : (entry.trace.approvals || []).filter(a =>
-        a.status === 'pending' && !a.myDecision && !acceptanceHandoffs.has(acceptanceKey(entry.taskId, a.id)));
+      return cloudConversation || acceptanceConversation || taskReviewed ? [] : (entry.trace.approvals || []).filter(a =>
+        a.status === 'pending' && !a.myDecision && !coveredByAnalysis(a) && !acceptanceHandoffs.has(acceptanceKey(entry.taskId, a.id)));
     }
 
     function bind(list) {
       if (list && list.dataset && !list.dataset.acceptanceResultBound) {
         list.dataset.acceptanceResultBound = '1';
         list.addEventListener('click', event => {
+          const retry = event.target.closest?.('[data-review-retry]');
+          const entry = retry && ctx._collabTasks?.get(retry.dataset.reviewRetry);
+          if (entry && reviewReads.get(entry) === 'failed') {
+            reviewReads.delete(entry);
+            invalidate();
+          }
           const button = event.target.closest?.('[data-acceptance-result-action]');
           if (button) { event.preventDefault(); void _acceptanceResultAction(button); }
         });
@@ -640,6 +686,7 @@
     }
 
     function bindApproval(root, id, entry) {
+      let rejectedId = '';
       const boundEpoch = epoch, boundMe = currentReviewer();
       const boundRef = ctx._ref, boundSession = ctx._sessionId;
       const scope = () => global.SoduWorkAPI?.taskStorageKey?.('acceptance-position') || '';
@@ -671,12 +718,16 @@
           const approvalId = block.getAttribute('data-tfd-approval-id');
           if (!entry.trace?.approvals?.some(approval => approval.id === approvalId && approval.action === 'review')) return false;
           const key = acceptanceKey(id, approvalId);
+          if (outcome.decision === 'reject') rejectedId = approvalId.startsWith('direct:') ? outcome.reworkRequestId : approvalId;
           acceptanceHandoffs.set(key, outcome.decision);
           approvalResults.set(key, { ...outcome, taskId: id, approvalId });
           invalidate();
           return true;
         },
-      }, refresh: () => ctx._loadCollabTask(id) });
+      }, refresh: async () => {
+        await ctx._loadCollabTask(id);
+        if (rejectedId && current()) ctx._offerReworkDraft?.(id, rejectedId);
+      } });
     }
 
     return { reset, html: _acceptanceResultHtml, supersededText, pendingApprovals, resultsHtml, timeline, bind, bindApproval };

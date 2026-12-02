@@ -154,8 +154,10 @@ test('a corrected same-path draft is read again from disk even if the caller hol
     options: [{ value: 'confirm', label: '每步人工确认（默认）' }], default: '每步人工确认' }] }));
   const session = handle(cwd), indexed = runtime.snapshot(session), shown = publicDraft(session);
   assert.throws(() => personal.preflight(drafts.readSession(session, shown.artifactId, indexed).body), /默认值不在选项/);
+  const displayedRevision = indexed.items.find(row => row.pluginDraft).pluginRevision;
   const corrected = JSON.parse(fs.readFileSync(file, 'utf8')); corrected.inputs[0].default = 'confirm';
   fs.writeFileSync(file, JSON.stringify(corrected));
+  assert.equal(drafts.readSession(session, shown.artifactId, indexed, undefined, displayedRevision).ok, false);
   assert.equal(personal.preflight(drafts.readSession(session, shown.artifactId, indexed).body).ok, true);
 });
 
@@ -494,4 +496,40 @@ test('archive discovery stops inflation at the declared entry size', t => {
   const item = candidates.describe(cwd, { path: file });
   assert.equal(item.pluginName, '');
   assert.equal(item.pluginKey, '', 'invalid metadata cannot merge with another plugin');
+});
+
+test('reading a selected draft preserves its discovered manifest and resource revisions', t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-read-revision-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const relative = 'ui/index.html';
+  const resource = path.join(cwd, relative);
+  const file = path.join(cwd, drafts.DRAFT_NAME);
+  fs.mkdirSync(path.dirname(resource));
+  fs.writeFileSync(resource, '<p>First</p>');
+  const body = { template: 'method', name: 'Sample', resources: [{ path: relative, kind: 'ui' }] };
+  fs.writeFileSync(file, JSON.stringify(body));
+  const select = () => ({ handle: { cwd }, file: candidates.describe(cwd, { path: file }) });
+  const selected = select();
+  const readSelected = candidate => drafts.readCandidate(candidate, undefined, { verifyRevision: true });
+  const read = fs.readSync;
+  let saving = true;
+  const finalSave = t.mock.method(fs, 'readSync', (...args) => {
+    const count = read(...args);
+    if (saving && args[1].toString() === '<p>First</p>') {
+      saving = false;
+      fs.writeFileSync(resource, '<p>Complete</p>');
+    }
+    return count;
+  });
+  const busy = readSelected(selected);
+  finalSave.mock.restore();
+  assert.equal(saving, false);
+  assert.equal(busy.code, 'EAGAIN');
+  assert.equal(readSelected(selected).ok, false, 'a later stable version still needs a new selection');
+  const fresh = select();
+  const current = readSelected(fresh);
+  assert.equal(current.ok, true, current.reason);
+  assert.equal(Buffer.from(current.body.resources[0].content, 'base64').toString(), '<p>Complete</p>');
+  fs.writeFileSync(file, JSON.stringify({ ...body, name: 'Changed' }));
+  assert.equal(readSelected(fresh).ok, false);
 });

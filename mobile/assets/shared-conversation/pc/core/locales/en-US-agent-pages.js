@@ -201,7 +201,6 @@
     /* (没有这个 agent / 这个不用配 / 还没有能用的模型——… / 配好了 are above.) */
     /* ---- client panel extras ---- */
     "重装": "Reinstall",
-    "后端没给作业号": "The server did not return a job id",
     "用的模型：{value1}（走我自己的额度）": "Model in use: {value1} (on my own quota)",
     "用的模型：{value1}（走公司那把）": "Model in use: {value1} (on the company key)",
     "用的模型：{value1}": "Model in use: {value1}",
@@ -221,6 +220,7 @@
     "不用配。SoduWork 在派活那一刻把模型配置塞进它的环境变量里，不落文件——写成文件会被这台机器的透明加密弄成密文，它自己就读不了了。": "Nothing to configure. SoduWork injects the model configuration into its environment variables at dispatch time instead of writing a file — a file would be turned into ciphertext by this machine's transparent encryption and become unreadable to it.",
     "这是个人账号版。需要使用企业模型时，请安装旁边的 Codex Harness；企业网关需支持 OpenAI Responses 接口。": "This is the personal-account edition. For enterprise models, install the Codex Harness next to it; the enterprise gateway must support the OpenAI Responses interface.",
     "它自己管登录。没登录过的话，去执行机上跑一次 codex login 按提示登录（或给它环境变量 OPENAI_API_KEY）。个人登录与企业 Codex Harness 完全隔离。": "It manages its own sign-in. If you have never signed in, run codex login once on the machine and follow the prompts (or set the OPENAI_API_KEY environment variable). The personal sign-in is fully isolated from the enterprise Codex Harness.",
+    "请点击「连接 Codex」复用执行机上的个人登录，或使用独立授权。连接后点击「测一下」验证实际执行。": "Click “Connect Codex” to reuse the personal sign-in on the execution machine or authorize a separate account. Then click “Test” to verify execution.",
     "Apache-2.0 开源编码 Agent；通过 ACP 接入，支持OpenAI 兼容模型。": "Apache-2.0 open-source coding agent; connects over ACP and supports OpenAI-compatible models.",
     "SoduWork 每次派活时通过环境变量注入模型配置和密钥，明文不落盘。": "Each dispatch, SoduWork injects the model configuration and key through environment variables — no plaintext on disk.",
     "MIT 开源的 DeepSeek 官方 Agent 框架（dsh）；通过 ACP 接入，支持OpenAI 兼容模型或个人 DeepSeek Key。": "MIT-licensed official DeepSeek agent framework (dsh); connects over ACP and supports OpenAI-compatible models or a personal DeepSeek key."

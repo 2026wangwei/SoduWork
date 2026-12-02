@@ -98,7 +98,7 @@
       const file = input.files && input.files[0];
       if (!file) { callbacks.cancel?.(); return; }
       try {
-        if (file.size > MAX_PACKAGE_BYTES) throw new Error('插件文件超过10MB，请精简资源后重试');
+        if (file.size > MAX_PACKAGE_BYTES) throw new Error('浏览器本地导入上限为 10 MiB。含大媒体的插件包请用最新版桌面客户端选择文件，或在 Hub 管理端导入');
         if (/\.json$/i.test(file.name || '')) {
           const body = JSON.parse(await file.text());
           await callbacks.local(body, await api.preflightPluginDraft(body));

@@ -141,6 +141,7 @@
         const keptEmpty = keepsEmptyFirstSend(key, row?.firstSendRetry);
         if (key && (text.trim() || skills.length || keptEmpty))
           ctx._conversationDrafts.set(key, { text, skills, updatedAt: updatedAt || Date.now(),
+            ...(row.rework ? { rework: row.rework } : {}),
             ...(row.firstSendRetry ? { firstSendRetry: row.firstSendRetry } : {}) });
       });
     } catch (_) { /* a corrupt browser draft must never block the chat */ }
@@ -157,6 +158,7 @@
         .sort((a, b) => a[1].updatedAt - b[1].updatedAt)
         .slice(-30)
         .map(([key, row]) => ({ key, text: String(row.text || ''), skills: _skillDraftNames(row.skills), updatedAt: row.updatedAt,
+          ...(row.rework ? { rework: row.rework } : {}),
           ...(row.firstSendRetry ? { firstSendRetry: row.firstSendRetry } : {}) }));
       if (rows.length) storage.setItem(ctx._draftStorageKey, JSON.stringify(rows));
       else storage.removeItem(ctx._draftStorageKey);
@@ -173,9 +175,16 @@
     const text = String(value || '');
     const skills = _skillDraftNames(selections === undefined ? ctx._conversationDrafts.get(resolvedKey)?.skills : selections);
     const firstSendRetry = ctx._conversationDrafts.get(resolvedKey)?.firstSendRetry;
+    const opts = ctx._sessionOptions || {};
+    const owner = _draftOwnerScope();
+    const existing = ctx._conversationDrafts.get(resolvedKey)?.rework;
+    const rework = resolvedKey === ctx._sessionId && opts.reworkSession && opts.reworkTaskId && owner
+      ? { taskId: opts.reworkTaskId, requestId: opts.reworkRequestId || '', header: opts.reworkDraftHeader || '', owner }
+      : existing?.owner === owner ? existing : null;
     if (text.trim() || skills.length || firstSendRetry && (attachmentDrafts.get(resolvedKey)?.length ||
         keepsEmptyFirstSend(resolvedKey, firstSendRetry)))
-      ctx._conversationDrafts.set(resolvedKey, { text, skills, updatedAt: Date.now(), ...(firstSendRetry ? { firstSendRetry } : {}) });
+      ctx._conversationDrafts.set(resolvedKey, { text, skills, updatedAt: Date.now(),
+        ...(rework && text.trim() && (!rework.header || text.startsWith(rework.header)) ? { rework } : {}), ...(firstSendRetry ? { firstSendRetry } : {}) });
     else ctx._conversationDrafts.delete(resolvedKey);
     while (ctx._conversationDrafts.size > 30) {
       const oldest = [...ctx._conversationDrafts.entries()]
@@ -460,6 +469,14 @@
       const execution = snapshot?.execution || {}, queue = execution.turnQueue || {};
       const receipt = task.workRouting?.conversationTurn || {};
       const sameReceipt = receipt.conversationId === conversationId && receipt.turnId === saved.submissionId;
+      const requestId = task.workRouting?.reworkPending?.requestId;
+      const expectedRequestId = saved.taskExecution?.expectedReworkRequestId;
+      const pendingRework = expectedRequestId && expectedRequestId === requestId;
+      const settledRework = expectedRequestId && !requestId && receipt.reworkRequestId === expectedRequestId &&
+        receipt.conversationId === conversationId && receipt.turnId && ['cancelled', 'failed'].includes(receipt.state) &&
+        (sameReceipt || receipt.turnId === saved.taskExecution.retryOfTurnId);
+      if (expectedRequestId && !pendingRework && !settledRework && (requestId || !sameReceipt || receipt.reworkRequestId !== expectedRequestId))
+        throw new Error('这份草稿对应的返修轮次已结束，请查看当前需求');
       const accepted = queue.activeTaskId === saved.taskId ||
         (saved.submissionId && queue.activeSubmissionId === saved.submissionId) ||
         (execution.queue || []).some(row => row.taskId === saved.taskId ||
@@ -474,8 +491,9 @@
       const checkInterrupted = sameConversation && receipt.executor === 'native' && activeReceipt &&
         !runtimeActive && ['idle', 'aborted', 'unreachable'].includes(snapshot?.status);
       const completed = ['done', 'cancel'].includes(task.status) ||
-        ['reviewing', 'delivered', 'closed'].includes(task.requirementStage) || receipt.state === 'completed' ||
-        /^(done|completed|delivered|reviewing|pending_review)$/.test(String(task.ai?.executionState || task.ai?.state || ''));
+        ['reviewing', 'delivered', 'closed'].includes(task.requirementStage) ||
+        !pendingRework && !settledRework && (receipt.state === 'completed' ||
+          /^(done|completed|delivered|reviewing|pending_review)$/.test(String(task.ai?.executionState || task.ai?.state || '')));
       const discard = () => {
         if (ctx._retryDraft === draft) ctx._retryDraft = null;
         if (ctx._failedConversationDrafts.get(key)?.draft === draft) ctx._failedConversationDrafts.delete(key);
@@ -501,6 +519,7 @@
       const entry = ctx._collabTasks?.get(saved.taskId);
       if (entry) { entry.task = task; entry.queueState = 'failed'; }
       const taskExecution = { ...(saved.taskExecution || {}) };
+      if (settledRework) taskExecution.retryOfTurnId = receipt.turnId;
       if (checkInterrupted) {
         taskExecution.reuseConversation = true;
         if (!taskExecution.reworkSession) taskExecution.followUp = true;

@@ -260,7 +260,7 @@ def _compose(t, ctx: dict) -> str:
     """
     ctx = ctx or {}
     conversation_mode = str(ctx.get("conversationMode") or "") == "adaptive"
-    parts = [ai_prompts.LANG_RULE]
+    parts = [ai_prompts.LANG_RULE, ai_prompts.FILE_FORMAT_RULE]
     if ctx.get("planRule"):
         parts.append(str(ctx["planRule"]))
     if (ctx.get("brief") or "").strip():

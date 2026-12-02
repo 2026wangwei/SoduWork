@@ -347,13 +347,27 @@
     ctx._render();
   }
 
-  function _prefillReworkInput(taskSnapshot, title) {
+  function _prepareReworkDraft(task, suggested = false) {
     const input = ctx._mount()?.querySelector('#nchatInput');
-    if (!input || String(input.value || '').trim()) return;
-    const task = taskSnapshot || ctx._collaborationTask || { title };
-    const feedback = task?.workRouting?.reworkPending?.feedback || '';
-    input.value = reworkDraft(task, feedback);
+    if (!input) return;
+    const draft = reworkDraft(task, task.workRouting?.reworkPending?.feedback);
+    // A suggested draft can be replaced with an unrelated question. The visible heading
+    // identifies this draft only after the user has rejected this specific submission.
+    ctx._sessionOptions = { ...ctx._sessionOptions, reworkSession: true, reworkTaskId: task.id,
+      reworkRequestId: task.workRouting?.reworkPending?.requestId || '', reworkDraftHeader: suggested ? draft.split('\n')[0] : '',
+      acceptanceSession: false, acceptanceExecutionSession: false, approvalId: '', acceptanceAttachmentIds: [] };
+    if (!input.value.trim()) input.value = draft;
     input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  function _offerReworkDraft(taskId, approvalId) {
+    const task = ctx._collabTasks.get(taskId)?.task;
+    const pending = task?.workRouting?.reworkPending;
+    const input = ctx._mount()?.querySelector('#nchatInput');
+    if (!approvalId || ctx._activeCollabTaskId !== taskId || ctx._sessionOptions?.acceptanceSession || !input || input.value.trim() ||
+        ctx._runtimeBusy?.() || task?.canContinueExecution !== true || !pending ||
+        pending.requestId !== approvalId || task.workRouting.conversationTurn?.conversationId !== ctx._sessionId) return;
+    _prepareReworkDraft(task, true);
   }
 
   function _activateAcceptanceContext(opts, taskSnapshot, label) {
@@ -886,12 +900,12 @@
         if (seq !== ctx._taskOpenSeq || !current()) return false;
         if (!bound) { ctx._taskOpenPending = false; ctx._render(); return false; }
       }
-      _bindCollaborationTask(id, label, { persist: false, taskMeta: taskSnapshot || {},
+      _bindCollaborationTask(id, label, { persist: false, activate: opts.reworkSession, taskMeta: taskSnapshot || {},
         projectId: taskProjectId, repoId: taskRepoId, queueMode });
       _activateAcceptanceContext(opts, taskSnapshot, label);
       ctx._taskOpenPending = false;
       ctx._render();
-      if (opts.reworkSession) _prefillReworkInput(taskSnapshot, label);
+      if (opts.reworkSession) _prepareReworkDraft(taskSnapshot);
       return true;
     }
     if (ctx._ref && ctx._snap && !_taskSnapshotIsStale() && !opts.forceNew && (reuseCurrent || sameProject)) {
@@ -900,10 +914,11 @@
       if (!bound) { ctx._taskOpenPending = false; return false; }
       ctx._sessionOptions = {...ctx._sessionOptions, projectId: currentProjectId || taskProjectId,
         repoId: ctx._sessionOptions.repoId || taskRepoId, queueMode};
-      _bindCollaborationTask(id, label, { persist: false, taskMeta: taskSnapshot || {},
+      _bindCollaborationTask(id, label, { persist: false, activate: opts.reworkSession, taskMeta: taskSnapshot || {},
         projectId: taskProjectId, repoId: taskRepoId, queueMode });
       ctx._taskOpenPending = false;
       ctx._render();
+      if (opts.reworkSession) _prepareReworkDraft(taskSnapshot);
       return true;
     }
     const mappedChatId = opts.forceNew ? '' : String(exactChatId ||
@@ -1048,7 +1063,7 @@
       if (seq !== ctx._taskOpenSeq || !current()) return false;
       if (!bound) { ctx._taskOpenPending = false; ctx._render(); return false; }
     }
-    _bindCollaborationTask(id, label, { persist: false, taskMeta: taskSnapshot || {},
+    _bindCollaborationTask(id, label, { persist: false, activate: opts.reworkSession, taskMeta: taskSnapshot || {},
       projectId: taskProjectId, repoId: taskRepoId, queueMode });
     if (!bindAfterDraftOpen && (!ctx._boundFromServer || opts.acceptanceExecutionSession === true)) {
       const bound = await _persistTaskBinding(id, label);
@@ -1072,9 +1087,7 @@
     }
     const newReworkSession = opts.reworkSession === true && (opts.forceNew === true || recoverDeletedRework);
     if (newReworkSession) {
-      const input = ctx._mount()?.querySelector('#nchatInput');
-      const feedback = taskSnapshot?.workRouting?.reworkPending?.feedback || '';
-      let reworkTask = taskSnapshot || {id, title: label};
+      let reworkTask = taskSnapshot;
       if (!reworkTask.attachments?.length && typeof global.SoduWorkAPI?.listAttachments === 'function') {
         try {
           const listed = await global.SoduWorkAPI.listAttachments(id);
@@ -1083,16 +1096,12 @@
         } catch (_) { /* send-time task-input loading remains authoritative */ }
       }
       if (seq !== ctx._taskOpenSeq || !current()) return false;
-      if (input && !input.value) {
-        input.value = reworkDraft(reworkTask, feedback);
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-      }
-    }
-    if (opts.reworkSession && !newReworkSession) _prefillReworkInput(taskSnapshot, label);
+      _prepareReworkDraft(reworkTask);
+    } else if (opts.reworkSession) _prepareReworkDraft(taskSnapshot);
     return true;
   }
 
-    return { _taskExecutionConfig, _collabState, _ensureCollabView, _collabAction, _openTaskPicker, _selectCollabTask, _loadCollabTask, _restoreTaskTranscript, _clearFinishedAcceptanceContext, _loadCollabRun, _scheduleCollabPoll, _taskSnapshotIsStale, _isEmptyStalledSnapshot, _collabTerminal, _collabRunning, _collabStatus, _collabEntryStatus, _collabEntries, _collabQueueMode, _collabProjectId, _setCollabEntryStatus, _nextCollabEntry, _persistTaskBinding, _bindCollaborationTask, _restoreCollaboration, _openTask, _renderTaskStartPrompt, _startTask, _startTaskCommand, enqueueTask };
+    return { _offerReworkDraft, _taskExecutionConfig, _collabState, _ensureCollabView, _collabAction, _openTaskPicker, _selectCollabTask, _loadCollabTask, _restoreTaskTranscript, _clearFinishedAcceptanceContext, _loadCollabRun, _scheduleCollabPoll, _taskSnapshotIsStale, _isEmptyStalledSnapshot, _collabTerminal, _collabRunning, _collabStatus, _collabEntryStatus, _collabEntries, _collabQueueMode, _collabProjectId, _setCollabEntryStatus, _nextCollabEntry, _persistTaskBinding, _bindCollaborationTask, _restoreCollaboration, _openTask, _renderTaskStartPrompt, _startTask, _startTaskCommand, enqueueTask };
   }
   global.ChatTaskController = { create, isPickableTask, acceptanceDraft, reworkDraft, acceptanceResolution };
 })(window);

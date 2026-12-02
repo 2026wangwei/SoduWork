@@ -997,3 +997,111 @@ test('an app turn forwards its explicit attachment references without consuming 
   assert.equal(f.input.value,'Keep native composer text');
   assert.equal(f.added.length,0);
 });
+
+test('a rework draft in the execution chat submits one task turn even from a removed queue row', async () => {
+  const receipt = deferred(), f = fixture({send: () => receipt.promise});
+  const task = { id:'revision', status:'doing', reviewRejected:true };
+  f.ctx.global.SoduWorkAPI = {taskStorageKey: () => 'owner'};
+  f.ctx._collabTasks = new Map([[task.id, {task, nativeTurn:true, queueRemoved:true}]]);
+  f.ctx._activeCollabTaskId = task.id;
+  f.ctx._sessionOptions = { reworkSession:true, reworkTaskId:task.id };
+  f.input.value = 'Revise the essay to 300 words';
+  const submitted = f.ctx._sendCore(); await flush();
+  f.input.value = 'Explain the metaphor';
+  f.ctx._rememberConversationDraft();
+  receipt.resolve({ok:true});
+  assert.equal(await submitted, true);
+  const options = f.requests[0][3];
+  assert.equal(options.taskId, task.id);
+  assert.equal(options.taskExecution.reworkSession, true);
+  assert.equal(options.taskExecution.followUp, false);
+  assert.equal(f.ctx._sessionOptions.reworkSession, false);
+  assert.equal(f.input.value, 'Explain the metaphor');
+  assert.equal(await f.ctx._sendCore(), true);
+  assert.equal(f.requests[1][3].taskId, '');
+});
+
+test('selecting a different task never transfers the first task’s rework draft intent', async () => {
+  const f = fixture();
+  f.ctx._activeCollabTaskId = 'different';
+  f.ctx._sessionOptions = { reworkSession:true, reworkTaskId:'revision' };
+  f.input.value = 'An ordinary question';
+  assert.equal(await f.ctx._sendCore(), true);
+  assert.equal(f.requests[0][3].taskId, '');
+  assert.equal(f.requests[0][3].taskExecution, undefined);
+});
+
+test('the visible post-rejection draft survives reopening but a replacement or app prompt stays ordinary', async () => {
+  const f = fixture();
+  const header = '请继续修复需求：Example';
+  const task = {id:'revision', status:'doing'};
+  f.ctx.global.SoduWorkAPI = {taskStorageKey: () => 'signed-in-owner'};
+  f.ctx._collabTasks = new Map([[task.id, {task, nativeTurn:true}]]);
+  f.ctx._activeCollabTaskId = task.id;
+  f.ctx._sessionOptions = {reworkSession:true, reworkTaskId:task.id, reworkDraftHeader:header};
+  f.input.value = header + '\nRevise the second paragraph';
+  f.ctx._rememberConversationDraft();
+  f.ctx._sessionOptions = {};
+  f.ctx._restoreConversationDraft();
+  assert.equal(await f.ctx._sendCore('Open an unrelated app', {useComposer:false}), true);
+  assert.equal(f.requests[0][3].taskId, '');
+  assert.equal(await f.ctx._sendCore(), true);
+  assert.equal(f.requests[1][3].taskId, task.id);
+  assert.ok(f.requests[1][3].taskExecution.reworkSession);
+  f.ctx._sessionOptions = {reworkSession:true, reworkTaskId:task.id, reworkDraftHeader:header};
+  f.input.value = 'Explain this phrase';
+  assert.equal(await f.ctx._sendCore(), true);
+  assert.equal(f.requests[2][3].taskId, '');
+});
+
+
+test('a saved revision can only be sent for its original rejection', async () => {
+  const f = fixture(), task = {id:'req-a', status:'doing', workRouting:{reworkPending:{requestId:'second'}}};
+  f.ctx.global.SoduWorkAPI = {taskStorageKey: () => 'owner', getTask: async () => task};
+  f.ctx._activeCollabTaskId = task.id;
+  f.ctx._sessionOptions = {reworkSession:true, reworkTaskId:task.id, reworkRequestId:'first'};
+  f.input.value = 'Private first-round edits'; f.ctx._rememberConversationDraft();
+  f.ctx._sessionOptions = {};
+  assert.equal(await f.ctx._sendCore(), false);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.input.value, 'Private first-round edits');
+  assert.equal(f.ctx._conversationDrafts.get('archive-a').rework.requestId, 'first');
+});
+
+test('failed revision recovery can retry the matching rejection despite its old completed receipt', async () => {
+  const f = fixture({send: async () => ({ok:false, reason:'not sent'})});
+  const task = {id:'req-a', status:'doing', workRouting:{reworkPending:{requestId:'first'},
+    conversationTurn:{conversationId:'archive-a', turnId:'prior', state:'completed'}}};
+  f.ctx.global.SoduWorkAPI = {getTask:async () => task};
+  f.ctx._activeCollabTaskId = task.id;
+  f.ctx._sessionOptions = {reworkSession:true, reworkTaskId:task.id, reworkRequestId:'first'};
+  f.input.value = 'Make the requested revision';
+  assert.equal(await f.ctx._sendCore(), false);
+  assert.equal(f.requests[0][3].taskExecution.expectedReworkRequestId, 'first');
+  const starts = requirementRecovery(f, {task});
+  task.workRouting.reworkPending.requestId = 'second';
+  assert.equal(await f.ctx._restoreRetryDraft(), false);
+  assert.equal(starts.length, 0);
+  task.workRouting.reworkPending.requestId = 'first';
+  assert.equal(await f.ctx._restoreRetryDraft(), true);
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].options.taskExecution.reworkSession, true);
+  assert.equal(starts[0].options.taskExecution.expectedReworkRequestId, 'first');
+});
+
+test('a local admission failure retries only its cancelled rework receipt after Hub consumed the rejection', async () => {
+  const f = fixture({send: async () => ({ok:false, reason:'queue admission failed'})});
+  const options = {taskId:'req-a', taskExecution:{reuseConversation:true, reworkSession:true, expectedReworkRequestId:'review-a'}};
+  assert.equal(await f.ctx._sendCore('Revise', options), false);
+  const submitted = f.requests[0][3].submissionId;
+  const receipt = {conversationId:'archive-a', executor:'native', state:'cancelled', reworkRequestId:'another', turnId:submitted};
+  const task = {id:'req-a', status:'doing', workRouting:{conversationTurn:receipt}};
+  const starts = requirementRecovery(f, {task});
+  assert.equal(await f.ctx._restoreRetryDraft(), false);
+  assert.equal(starts.length, 0);
+  receipt.reworkRequestId = 'review-a';
+  assert.equal(await f.ctx._restoreRetryDraft(), true);
+  assert.equal(starts[0].options.submissionId, '');
+  assert.equal(starts[0].options.taskExecution.expectedReworkRequestId, 'review-a');
+  assert.equal(starts[0].options.taskExecution.retryOfTurnId, submitted);
+});

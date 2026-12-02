@@ -426,6 +426,7 @@
         ...(draft.locales != null ? {locales:clone(draft.locales)} : {}),
         ...(draft.appWindow != null ? { appWindow: clone(draft.appWindow) } : {}),
         ...(draft.coverUrl ? { coverUrl: draft.coverUrl } : {}),
+        ...(template === 'app' && draft.sharedMedia ? { sharedMedia: clone(draft.sharedMedia) } : {}),
         ...(preservedResources.length ? { resources: clone(preservedResources) } : {}),
         ...(provenance.sourceKind ? { sourceKind: provenance.sourceKind } : {}),
         ...(provenance.importChecksum ? { importChecksum: provenance.importChecksum } : {}),

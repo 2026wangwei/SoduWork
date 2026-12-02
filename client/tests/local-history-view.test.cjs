@@ -154,11 +154,57 @@ test('byte-bound eviction never resurrects a message without its original delta 
   assert.equal(snapshot.history.totalMessages, 110);
   await view.close();
 });
-test('an oversized message fails explicitly while its source remains readable', async () => {
-  const items = [{ id: 'large', role: 'user', blocks: [{ text: 'x'.repeat(2 * 1024 * 1024) }] }];
-  const f = source(items);
-  await assert.rejects(create({ row: { id: 'large' }, read: f.read }), /单条历史消息过大/);
-  assert.equal((await f.read('large', { after: 0 })).items[0].blocks[0].text.length, 2 * 1024 * 1024);
+test('oversized event streams stay browsable across pages and preserve continuation eligibility', async () => {
+  const text = 'Full answer ' + '画'.repeat(800000);
+  const items = [{ role: 'user', id: 'q', text: 'Draw' },
+    { role: 'assistant', streamId: 'answer', text, delta: true, stopReason: 'length', sourceAgent: { agentId: 'pi' } },
+    { role: 'assistant', streamId: 'answer', text: 'extra delta', delta: true },
+    { role: 'user', id: 'next', text: 'Continue' }];
+  const f = source(items, 'events', 1);
+  const view = await create({ row: { id: 'large', historyContentState: 'available' }, read: f.read,
+    historyPreview: true, allowContinuation: true });
+  const snapshot = view.snapshot();
+  assert.equal(snapshot.execution.canContinueOnDevice, true);
+  assert.deepEqual(snapshot.history.messageIndices, [0, 1, 2]);
+  assert.equal(snapshot.messages[1].id, 'answer');
+  assert.match(snapshot.messages[1].blocks[0].text, /^Full answer/);
+  assert.equal(snapshot.messages[1].historyDisplayTruncated, true);
+  assert.equal(snapshot.messages[1].sourceAgent.agentId, 'pi');
+  assert.equal(snapshot.messages[1].stopReason, 'length');
+  assert.ok(snapshot.history.pageBytes < 100000);
+  assert.deepEqual((await view.loadHistory({ messageEnd: 2 })).messages[1], snapshot.messages[1]);
+  assert.equal(items[1].text, text);
+  assert.equal(snapshot.messages[2].text, 'Continue');
+  await view.close();
+});
+
+test('a large grouped tool result preserves the answer and tool identity in indexed history', async () => {
+  const tool = { id: 'read-1', name: 'read', after: 1, state: 'done',
+    result: 'image'.repeat(500000), args: { path: 'drawing.png' } };
+  const items = [{ role: 'user', text: 'Convert' },
+    { role: 'assistant', text: 'Ready', historyTools: [tool, { id: 'check', state: 'done', result: 'ok' }] }];
+  const view = await create({ row: { id: 'indexed', deviceHistory: true },
+    readWindow: async () => ({ start: 0, end: 2, total: 2, items }) });
+  const snap = view.snapshot();
+  assert.equal(snap.messages[1].blocks[0].text, 'Ready');
+  assert.deepEqual(snap.tools.map(t => [t.id, t.after, t.detailsDeferred]), [['read-1', 1, undefined], ['check', 1, undefined]]);
+  assert.ok(snap.history.pageBytes < 4096);
+  assert.ok(snap.tools[0].result.length > 0 && snap.tools[0].result.length < 200);
+  assert.equal(snap.tools[1].result, 'ok');
+  assert.equal(tool.result.length, 2500000);
+  await view.close();
+});
+
+test('an oversized requirement message stays attached to its paged tool receipt', () => {
+  const { window } = require('../main/conversation/requirement-history-preview.cjs');
+  const body = { snapshot: { messages: [{ role: 'user', id: 'ask', submissionId: 'dispatch',
+    text: 'Q'.repeat(3 * 1024 * 1024) }], tools: [{ id: 'receipt', state: 'done', after: 0 }] } };
+  const page = window(body, 80);
+  assert.equal(page.items[0].historyDisplayTruncated, true);
+  assert.equal(page.items[0].submissionId, 'dispatch');
+  assert.equal(page.items[0].historyTools[0].id, 'receipt');
+  assert.ok(page.bytes < 100000);
+  assert.equal(body.snapshot.messages[0].text.length, 3 * 1024 * 1024);
 });
 
 test('the byte limit includes the serialized array separators of a full answer window', async () => {

@@ -43,6 +43,80 @@ if (typeof electron === 'string') {
     await until(() => js('Number(getComputedStyle(document.querySelector(".ncw")).opacity) >= .999'), 'preview opening transition');
     await delay(100); fs.writeFileSync(path.join(output, name + '.png'), (await win.webContents.capturePage()).toPNG());
   }
+  async function verifyDraftLinks() {
+    const ref = 'preview-fixture';
+    const project = fs.realpathSync.native(fs.mkdtempSync(path.join(app.getPath('userData'), 'app-work-')));
+    const journal = require('../main/conversation/file-change-journal');
+    const before = await journal.snapshot(project);
+    const folder = path.join(project, 'app');
+    const { draft } = require('../../skills/app-developer/scripts/scaffold.cjs').scaffold({
+      out: folder, key: 'calendar-app', name: 'Calendar', nameEn: 'Calendar',
+    });
+    const body = JSON.parse(fs.readFileSync(draft));
+    body.resources.push({ path: 'assets/theme.css', kind: 'asset' }, { path: 'references/design.md', kind: 'reference' });
+    const audio = Buffer.from('declared media bytes');
+    const digest = require('node:crypto').createHash('sha256').update(audio).digest('hex');
+    body.sharedMedia = { 'shared-media/theme.mp3': { size: audio.length, sha256: digest },
+      'shared-media/stale.mp3': { size: audio.length, sha256: '0'.repeat(64) } };
+    fs.mkdirSync(path.join(folder, 'shared-media'));
+    for (const name of ['theme.mp3', 'stale.mp3']) fs.writeFileSync(path.join(folder, 'shared-media', name), audio);
+    fs.writeFileSync(draft, JSON.stringify(body));
+    for (const dir of ['assets', 'references']) fs.mkdirSync(path.join(folder, dir));
+    fs.writeFileSync(path.join(folder, 'references/design.md'), '# Calendar design');
+    fs.writeFileSync(path.join(folder, 'assets/theme.css'), 'h1 {color: rgb(7, 32, 81)}');
+    fs.appendFileSync(path.join(folder, 'ui/index.html'), '<link rel="stylesheet" href="../assets/theme.css">');
+    fs.mkdirSync(path.join(project, 'activity'));
+    for (let n = 0; n < 64; n++) fs.writeFileSync(path.join(project, 'activity', n + '.txt'), 'Workspace file');
+    // Same-name nonmembers must not capture the package-relative reply links.
+    fs.writeFileSync(path.join(project, 'design.md'), '# Unrelated design');
+    fs.writeFileSync(path.join(project, 'index.html'), '<title>Other page</title>');
+    const markdown = '[Install draft](app/soduwork-plugin-draft.json) [Preview](ui/index.html) [Design](references/design.md)';
+    const snapshot = { status: 'idle', messages: [
+      { role: 'user', blocks: [{ kind: 'text', text: 'Create an application' }] },
+      { role: 'assistant', blocks: [{ kind: 'text', text: markdown }] },
+    ] };
+    const source = { cwd: project, sessionId: ref, snapshot: () => snapshot, outputSnapshot: () => outputs.scan(project, 0, 1) };
+    sessions.set(ref, source);
+    await js(`ChatWorkbench.reset(); window.previewMarkdown=${JSON.stringify(markdown)}; ChatOutputLinks.load(soduWorkAPI.conversationSession,'preview-fixture',[],[],null).then(configure)`);
+    const entry = () => views.find(view => view.webContents && !view.webContents.isDestroyed() && view.webContents.getTitle() === 'Calendar');
+    await until(() => Boolean(entry()), 'automatic preview of the declared package page');
+    await until(async () => (await entry().webContents.executeJavaScript('getComputedStyle(document.querySelector("h1")).color')) === 'rgb(7, 32, 81)', 'declared sibling stylesheet');
+    const uri = entry().webContents.getURL();
+    assert.equal((await fetch(new URL('../soduwork-plugin-draft.json', uri))).status, 404);
+    assert.equal((await fetch(new URL('../references/design.md', uri))).status, 200);
+    const clip = await fetch(new URL('../shared-media/theme.mp3', uri), { headers: { Range: 'bytes=0-7' } });
+    assert.equal(clip.status, 206); assert.equal(clip.headers.get('content-type'), 'audio/mpeg');
+    assert.equal(await clip.text(), 'declared');
+    assert.equal((await fetch(new URL('/shared-media/stale.mp3', uri))).status, 404);
+    for (const [label, relative] of [['Install draft', 'app/soduwork-plugin-draft.json'], ['Design', 'app/references/design.md'], ['Preview', 'app/ui/index.html']]) {
+      const id = await js(`document.querySelectorAll('.nmd [data-open-app]').length && [...document.querySelectorAll('.nmd [data-open-app]')].find(button => button.textContent === ${JSON.stringify(label)})?.dataset.openApp`);
+      assert.ok(id, 'Missing action: ' + label);
+      assert.equal(await js(`files.find(file => file.artifactId === ${JSON.stringify(id)}).relative`), relative);
+      await click('.nmd [data-open-app="' + id + '"]');
+      if (label === 'Design') await until(() => js('document.querySelector(".ncw-markdown h1")?.textContent === "Calendar design"'), 'linked design document');
+      else if (label === 'Install draft') await until(() => js('document.querySelector(".CodeMirror")?.CodeMirror?.getValue().includes("calendar-app")'), 'linked JSON draft');
+      else await until(() => Boolean(entry()), 'manual package page preview');
+    }
+    const turnId = 'app-turn', profile = app.getPath('userData');
+    const changes = journal.compare(before, await journal.snapshot(project), { turnId });
+    changes.userMessageIndex = 0;
+    const history = await require('../main/conversation/device-history-artifacts.cjs').capture({
+      row: { id: ref, cwd: project, adapterId: 'pi' }, journal: changes, verifiedTurn: true, snapshot,
+    });
+    const saved = await require('../main/conversation/device-artifact-archive.cjs').preserve(profile, ref, history, undefined, () => {});
+    runtime.bindTurnArchives(source, () => require('../main/conversation/artifact-versions.cjs').readers(profile, ref, saved.archive, () => {}));
+    const records = await js('soduWorkAPI.conversationSession.outputs("preview-fixture")');
+    const originals = records.artifacts.filter(file => file.turnId === turnId && file.versionId);
+    const page = originals.find(file => file.pluginPageEntry);
+    assert.equal(page?.pluginRelativePath, 'ui/index.html');
+    assert.equal(originals.find(file => file.relative === 'app/references/design.md')?.pluginRelativePath, 'references/design.md');
+    const historical = await runtime.preview(source, ref, page.artifactId);
+    assert.equal(historical.ok, true);
+    assert.equal(await (await fetch(new URL('../assets/theme.css',historical.url))).text(), 'h1 {color: rgb(7, 32, 81)}');
+    assert.equal((await fetch(new URL('../soduwork-plugin-draft.json',historical.url))).status, 404);
+    assert.equal((await fetch(new URL('/shared-media/stale.mp3',historical.url))).status, 404);
+    report.cases.push('With a truncated workspace index, app links open the draft, design document and page. CSS siblings and verified media ranges load, while undeclared and mismatched bytes stay unavailable.');
+  }
   async function verifySavedTurnPreview() {
     const journal = require('../main/conversation/file-change-journal');
     const history = require('../main/conversation/device-history-artifacts.cjs');
@@ -228,6 +302,7 @@ if (typeof electron === 'string') {
     }
     win.setSize(1280, 860);
     await verifySavedTurnPreview();
+    await verifyDraftLinks();
     assert.deepEqual(await js('errors'), []); report.ok = true;
   }).catch(async error => {
     report.error = error.stack || String(error);

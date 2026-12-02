@@ -31,6 +31,7 @@
   const localIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>';
   const archiveIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M10 4v3h3v3h-3v3h3v4h-3v-4"/></svg>';
   const saveIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 18.25h9a4.25 4.25 0 0 0 .56-8.46A5.75 5.75 0 0 0 6.2 8.5a4.9 4.9 0 0 0 1.3 9.75Z"/><path d="M12 16V9.5m-2.5 2.5L12 9.5l2.5 2.5"/></svg>';
+  const exportIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m-4-4 4 4 4-4M4 15v5h16v-5"/></svg>';
   const savedIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l4 4L19 6"/></svg>';
   const tx = source => global.SoduWorkI18n?.t(source, source) || source;
   const action = (attr, label, glyph, hidden = false) => '<button type="button" class="ndelivery-action" ' + attr +
@@ -190,11 +191,52 @@
     }
     return files;
   }
+  function recoverNamedDeliveries(root, files) {
+    // Older archives kept named results as secondary files. A link resolved
+    // to that immutable version in its own final answer can recover the card.
+    const policy = global.ChatNamedDeliverables;
+    if (!policy) return files;
+    const siteTurns = new Set(files.filter(file => file.versionId && file.kind === 'website' &&
+      !file.deleted && !file.processEvidence).map(file => file.turnId));
+    const candidates = new Map(files.filter(file => file.versionId && file.artifactId && file.turnId &&
+      file.primary === false && !file.deleted && !file.processEvidence &&
+      !file.previewOf && !file.requirementScreenshot && !file.pluginDraft && !file.taskId && !file.cloudTaskId &&
+      (!file.role || file.role === 'output') && policy.generic(file.relative)).map(file => [key(file), file]));
+    if (!candidates.size) return files;
+    const named = new Set();
+    for (const link of root.querySelectorAll('.nmsg.ai[data-delivery-final="true"] .ntext button.noutput-inline[data-open-app]')) {
+      const file = candidates.get(link.dataset.openApp);
+      if (!file) continue;
+      const reply = link.closest('.nmsg.ai');
+      if (reply?.dataset.deliveryTurn !== file.turnId || link.closest('pre,blockquote,del,.ntool,.nthink,.nacceptance-result')) continue;
+      const afterTool = reply.querySelector('.nmessage-footer [data-copy-after-block]')?.dataset.copyAfterBlock;
+      if (afterTool !== undefined && Number(link.closest('.ntext').dataset.block) <= Number(afterTool)) continue;
+      // Prose linkification also recognizes a basename inside a longer path.
+      // Only a whole filename or an exact Markdown destination is a nomination.
+      if (link.dataset.exactDestination === 'false') continue;
+      if (link.dataset.exactDestination !== 'true') {
+        if (siteTurns.has(file.turnId) && policy.siteAsset(file.relative)) continue;
+        const relative = file.relative.replace(/\\/g, '/');
+        const code = link.closest('code');
+        if (code) {
+          if (code.textContent.trim().replace(/\\/g, '/').replace(/^\.\//, '') !== relative) continue;
+        } else {
+          const before = (link.previousSibling?.textContent || '').slice(-3);
+          const after = (link.nextSibling?.textContent || '').slice(0, 2);
+          const prose = (before + link.textContent + after).replace(/\\/g, '/');
+          if (!policy.namesFile(prose, relative) && !policy.namesFile(prose, './' + relative)) continue;
+        }
+      }
+      named.add(file);
+    }
+    return named.size ? files.map(file => named.has(file) ? { ...file, primary: true } : file) : files;
+  }
   function decorate(root, files, ref, snapshot = {}) {
     if (!root || !ref || !isSettled(snapshot)) return;
     files = filesOutsideInstallCards(root, files, ref, snapshot);
     const summaryOnly = snapshot.delivery?.presentation === 'summary' || snapshot.deliveryPresentation === 'summary' ||
       snapshot.deliveryMode === 'git' || snapshot.cloudHandoff?.deliveryMode === 'git';
+    if (!summaryOnly && !snapshot.cloudHandoff?.taskId) files = recoverNamedDeliveries(root, files);
     if (snapshot.localReplica === true && !snapshot.cloudHandoff?.taskId) {
       if (!summaryOnly) decorateHistoryFiles(root, files, ref, snapshot);
       return;
@@ -335,9 +377,9 @@
     const append = (owner, rows) => {
       if (!rows.length) return;
       const doc = root.ownerDocument;
-      const mount = card => {
+      const mount = (card, nodeKey = 'history-deliverables') => {
         if (owner === root) {
-          card.dataset.chatNode = 'history-deliverables';
+          card.dataset.chatNode = nodeKey;
           card.setAttribute('aria-label', tx('会话成果'));
         }
         owner.appendChild(card);
@@ -352,6 +394,18 @@
         rows = rows.filter(file => !frozen.includes(file));
         if (!rows.length) return;
       }
+      // Independently archived versions retain their preview and export actions.
+      // A shared filename or session does not establish a common delivery package.
+      const separate = rows.filter(file => file.versionId);
+      for (const file of separate) {
+        const id = key(file);
+        const card = deliverySection(doc, '<header>' + deliveryHeading([file], false) +
+          '<div class="ndelivery-actions">' + action('data-delivery-export-version="' + esc(id) + '"', tx('导出'), exportIcon) + '</div></header>');
+        if (canPreviewFile(file)) card.dataset.previewFile = '';
+        mount(card, 'history-file:' + id);
+      }
+      rows = rows.filter(file => !file.versionId);
+      if (!rows.length) return;
       const card = deliverySection(doc, owner === root && rows.length > 1 ? '' : '<header>' + deliveryHeading(rows, false) + '</header>');
       if (rows.length === 1 && canPreviewFile(rows[0])) card.dataset.previewFile = '';
       if (rows.length > 1) {
