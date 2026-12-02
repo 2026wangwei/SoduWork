@@ -220,10 +220,12 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       } else await archive.retire(profile, row.id, prior?.archive, backup?.archive, false).catch(() => {});
     }
   }
-  async function refresh(id, { verify, journal } = {}, priorBody) {
+  async function refresh(id, { verify, journal, allowOversizedPrefix = false } = {}, priorBody) {
     // A stricter caller must inspect its own native ownership receipt instead
     // of borrowing a background read authorized only for the local desktop.
-    const key = verify || journal ? Symbol(id) : id;
+    // A desktop preview may return an incomplete prefix. Never share that job
+    // with callers reading a complete native history for export or transfer.
+    const key = verify || journal || allowOversizedPrefix ? Symbol(id) : id;
     if (pending.has(key)) return pending.get(key);
     const work = (async () => {
       // Preserve per-turn file receipts when an independent strict read overlaps a capture.
@@ -257,9 +259,11 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       try {
         data = await native.read({ app, session, row, guard: check, runtime, previousToolReceipts,
           mayVerifyLegacyRetired: () => !previous?.imported && usesDeviceDialogue(check.evidence()),
+          mayPreviewOversizedPrefix: () => allowOversizedPrefix && !previous?.imported &&
+            usesDeviceDialogue(check.evidence()) && !requiresNativeEvidence(check.evidence()),
           previousSources: previous?.coverage?.complete ? previous.coverage.sources : [], previousSnapshot: previous?.snapshot });
       } catch (error) {
-        if (error.history && ['NATIVE_SEGMENT_UNAVAILABLE', 'RUNNER_HISTORY_BUSY'].includes(error.code)) {
+        if (error.history && ['NATIVE_SEGMENT_UNAVAILABLE', 'RUNNER_HISTORY_BUSY', 'HISTORY_TOO_LARGE'].includes(error.code)) {
           const latest = await resolve(id); check();
           if (!latest || latest.deleted || latest.replicaRevision !== row.replicaRevision ||
               latest.deviceTransferId !== row.deviceTransferId)
@@ -403,7 +407,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     catch (_) { return false; }
   }
   async function saved(id, { refresh: update = false, verify, preferRecorded = false, onlyUpgrade = false,
-    continuationPreview = false, allowUndispatchedTail = continuationPreview, onStoredBody } = {}) {
+    continuationPreview = false, allowUndispatchedTail = continuationPreview, onStoredBody, allowOversizedPrefix = false } = {}) {
     const row = await resolve(id);
     if (!row || row.deleted || row.cached) return null;
     const check = readGuard(row, verify); check();
@@ -468,13 +472,13 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     if (!onlyUpgrade && !localDisplay && (update || legacyPi || !data || !data.coverage?.complete || hadDormantSegment || transcriptError)) {
       try {
         // A background read can predate a late receipt or a change to a dormant segment.
-        data = await refresh(row.id, { verify: checkTail || verifyReceipts ? check : verify }, priorBody);
+        data = await refresh(row.id, { verify: checkTail || verifyReceipts ? check : verify, allowOversizedPrefix }, priorBody);
         refreshed = true;
         if (checkTail || continuationPreview) inspected = false;
       }
       catch (error) {
         if (error.historyAccessFailure || error.code === 'HISTORY_CONCURRENT_UPDATE') throw error;
-        if (error.history && ['NATIVE_SEGMENT_UNAVAILABLE', 'RUNNER_HISTORY_BUSY'].includes(error.code)) {
+        if (error.history && ['NATIVE_SEGMENT_UNAVAILABLE', 'RUNNER_HISTORY_BUSY', 'HISTORY_TOO_LARGE'].includes(error.code)) {
           // Render the longest verified prefix without saving it over a complete
           // independent replica. Every execution path still checks coverage.
           const prefix = error.history;

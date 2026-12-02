@@ -294,6 +294,8 @@
 .nstatus{display:none;position:relative;min-height:22px;
   font-size:max(var(--font-min-readable, 14.5px), 13.5px);line-height:1.55;color:var(--ink-3);padding:2px 0}
 .nstatus.show{display:block}
+.nstatus [data-new-chat-from-history]{display:inline-block;margin-inline-start:8px;padding:2px 8px;
+  font:inherit;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:6px;cursor:pointer}
 .nstatus .ndot{width:6px;height:6px;border-radius:50%;background:var(--s-doing);
   display:inline-block;margin:0 7px 1px 0;vertical-align:middle;animation:nchat-pulse 1.1s ease-in-out infinite}
 .nstatus-copy{display:inline-block;min-width:0;max-width:min(100%,680px);overflow:hidden;

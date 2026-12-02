@@ -927,7 +927,8 @@
       (!quotaBlocked && (st === 'unreachable' || st === 'no-output' || outputIncomplete || budgetStopped) ? ' show' : '') + '">' +
       '<span class="nbad-copy" translate="no" data-runtime-notice="' + ctx.esc(runtimeNotice || '') + '">' +
       ctx.esc((global.ChatStatus?.notice || uiText)(runtimeNotice)) + '</span>' +
-      (sessionOpenFailure ?
+      (sessionOpenFailure && ctx._snap.sessionOpenCode === 'HISTORY_TOO_LARGE' ?
+        '<button type="button" data-new-chat-from-history>' + uiText('新建对话') + '</button>' : sessionOpenFailure ?
         '<button type="button" data-session-retry>' + uiText(ctx._snap?.sessionOpenCode === 'WORKSPACE_RELOCATION_REQUIRED' ? '重新定位工作目录' : '重新打开会话') + '</button>' :
        execution.modelRecovery && execution.modelRecovery.available && ctx._ref ?
         '<button type="button" data-model-retry="' + ctx.esc(execution.modelRecovery.id) + '">' + uiText('恢复这一轮') + '</button>' :

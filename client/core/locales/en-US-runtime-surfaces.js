@@ -1,5 +1,9 @@
 (function (global) {
   const messages = {
+    "历史超过本机完整保存上限": "The history exceeds the full snapshot limit.",
+    "历史超过本机完整保存上限，原档案保持不变": "The history exceeds the full snapshot limit. The original archive is preserved.",
+    "这条会话的历史超过完整保存上限，当前可分页查看对话文字。请新建会话继续工作。": "This chat exceeds the full snapshot limit. You can browse its text in pages or start a new chat.",
+    "这条会话的历史超过完整保存上限，当前显示已核验的记录。请新建会话继续工作。": "This chat exceeds the full snapshot limit. You can view the verified history or start a new chat.",
     "本机附件暂时无法读取，请检查文件权限": "Cannot read this attachment. Check the file permissions.",
     "账号或服务已变化，请重新打开附件": "The account or service changed. Open the attachment again.",
     "工作目录已变化，请重新打开会话": "The workspace changed. Reopen the conversation.",

@@ -226,7 +226,7 @@ async function fixture(t, spec, legacySendIdentity = false, confirmFullAccess) {
     }
     return result;
   }
-  return { root, app, open, send, installed, bridge, ipcBridge, turns, runnerDispatches, memories, handlers,
+  return { root, app, open, send, installed, bridge, ipcBridge, engine, turns, runnerDispatches, memories, handlers,
     event, listeners, frames, controls, closeWindow: () => window.emit('closed'),
     emit: (handle, kind) => nativeHandles.get(handle.ref).emit(kind),
     openInstalled: options => handlers.get('pi-session-open')(event, { capabilities: [], ...options }),
@@ -409,6 +409,147 @@ test('a second account can page its desktop preview without granting embedded wi
   await assert.rejects(Promise.resolve().then(() => snapshot({ ...f.event, senderFrame: {} })), /账号|归属/);
   await assert.rejects(history.exportPortable(id), /账号|归属/);
   assert.equal(f.frames.some(frame => frame.channel === 'pi-session-event' && frame.data.ref === opened.ref), false);
+  assert.deepEqual(f.turns, []);
+});
+
+test('the desktop sidebar pages an oversized legacy Pi archive without resuming or replacing it', async t => {
+  const f = await fixture(t, catalog.runtime('pi'));
+  const history = f.installed.deviceHistory, owner = await f.identity(), id = 'oversized-upgrade';
+  const file = path.join(f.root, 'pi-agent', 'sessions', 'fixture', id + '.jsonl');
+  const line = value => JSON.stringify(value) + '\n';
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const fd = fs.openSync(file, 'wx');
+  try {
+    fs.writeSync(fd, line({ type: 'session', id, cwd: f.root }));
+    for (let i = 0; i < 125; i++) {
+      fs.writeSync(fd, line({ type: 'message', id: 'm-' + i, message: {
+        role: i % 2 ? 'assistant' : 'user', content: 'Saved line ' + i,
+      } }));
+    }
+    // Large tool results can outgrow the complete snapshot even for a short conversation.
+    const tool = Buffer.from(line({ type: 'message', message: {
+      role: 'toolResult', toolName: 'read', toolCallId: 'synthetic-read',
+      content: [{ type: 'text', text: 'x'.repeat(64 * 1024) }],
+    } }));
+    for (let bytes = 0; bytes < 128 * 1024 * 1024; bytes += tool.length) fs.writeSync(fd, tool);
+  } finally { fs.closeSync(fd); }
+  const digest = async () => {
+    const hash = require('node:crypto').createHash('sha256');
+    for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+    return hash.digest('hex');
+  };
+  const original = await digest();
+  t.mock.method(f.engine, 'historyEntry', require('../main/pi-session/session').historyEntry);
+  const pages = require('../main/conversation/oversized-pi-pages.cjs'), createPages = pages.create;
+  const pageGuards = [];
+  const builds = t.mock.method(pages, 'create', async options => {
+    const reader = await createPages(options);
+    pageGuards.push(options.guard);
+    if (reader.rebind) {
+      const bind = reader.rebind;
+      t.mock.method(reader, 'rebind', (guard, entry) => { pageGuards.push(guard); return bind(guard, entry); });
+    }
+    return reader;
+  });
+  await history.register([{ id, adapterId: 'pi', cwd: f.root, path: file, count: 125,
+    workOwner: scope(owner), creator: { account: 'fixture-account-a', hub: owner.hub } }]);
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const preview = await f.openInstalled({ chatId: id, historyIntent: 'view' });
+    assert.equal(preview.ok, true, preview.reason);
+    assert.equal(preview.snapshot.execution.readOnly, true);
+    assert.equal(preview.snapshot.execution.canContinueOnDevice, false);
+    assert.equal(preview.snapshot.historyRecovery.incomplete, true);
+    assert.equal(preview.snapshot.historyRecovery.reasonCode, 'HISTORY_TOO_LARGE');
+    assert.equal(preview.snapshot.history.totalMessages, 125);
+    assert.equal(preview.snapshot.messages.at(-1).text, 'Saved line 124');
+    const first = await f.handlers.get('pi-session-snapshot')(f.event, preview.ref, { messageEnd: 25, messageLimit: 25 });
+    assert.equal(first.ok, true, first.reason);
+    assert.equal(first.snapshot.messages.length, 25);
+    assert.equal(first.snapshot.messages[0].text, 'Saved line 0');
+    assert.equal(first.snapshot.messages.at(-1).text, 'Saved line 24');
+    const send = await f.handlers.get('pi-session-send')(f.event, preview.ref, 'Should not run', [], {});
+    assert.equal(send.accepted, false);
+    await f.handlers.get('pi-session-release')(f.event, preview.ref);
+    await f.bridge.get(preview.ref)?.close();
+    assert.throws(pageGuards[attempt], /会话已关闭/);
+  }
+  const firstIndex = await builds.mock.calls[0].result;
+  assert.equal(builds.mock.callCount(), firstIndex.reusableOnDisk && process.env.SODUWORK_DISABLE_HISTORY_TAIL_INDEX !== '1' ? 1 : 2);
+  const resume = await f.openInstalled({ chatId: id, historyIntent: 'continue', adapterId: 'pi' });
+  assert.equal(resume.ok, false, 'A preview cannot authorize resuming a partial history');
+  assert.deepEqual(f.turns, []);
+  assert.equal(await digest(), original);
+  assert.ok(!(await history.store.deviceHistory(id))?.coverage?.complete);
+
+  const fresh = await f.openInstalled({ cwd: f.root, adapterId: 'pi' });
+  assert.equal(fresh.ok, true, fresh.reason);
+  assert.notEqual(fresh.sessionId, id);
+  const handle = f.bridge.get(fresh.ref);
+  assert.equal(handle.cwd, f.root);
+  assert.deepEqual(handle.snapshot().messages, []);
+  assert.equal((await f.send(handle, 'Start a separate task', f.event)).accepted, true);
+  assert.deepEqual(f.turns, [{ adapter: 'pi', text: 'Start a separate task' }]);
+  assert.equal(await digest(), original);
+
+  const switched = 'switched-upgrade', retired = path.join(path.dirname(file), switched + '.jsonl');
+  fs.writeFileSync(retired, line({ type: 'session', id: switched, cwd: f.root }) +
+    line({ type: 'message', message: { role: 'user', content: 'Verified earlier segment' } }));
+  await require('../main/conversation/runtime-segments').save(f.app, {
+    version: 1, id: switched, owner: scope(owner), cwd: f.root, originAdapter: 'pi', at: 1,
+    segments: [{ adapterId: 'pi', sessionId: switched, path: retired }],
+    active: { adapterId: 'pi', sessionId: id, path: file },
+    prefix: { messages: [], tools: [] },
+  });
+  await history.register([{ id: switched, adapterId: 'pi', cwd: f.root, path: retired, count: 126,
+    workOwner: scope(owner), creator: { account: 'fixture-account-a', hub: owner.hub } }]);
+  const tooLarge = { code: 'HISTORY_TOO_LARGE' };
+  const [mixed] = await Promise.all([
+    f.openInstalled({ chatId: switched, historyIntent: 'view' }),
+    assert.rejects(history.read(switched, { accountOnly: true }), tooLarge),
+    assert.rejects(history.read(switched), tooLarge),
+  ]);
+  assert.equal(mixed.ok, true, mixed.reason);
+  assert.equal(mixed.snapshot.historyRecovery.reasonCode, 'HISTORY_TOO_LARGE');
+  assert.equal(mixed.snapshot.execution.canContinueOnDevice, false);
+  assert.deepEqual(mixed.snapshot.messages.map(message => message.text), ['Verified earlier segment']);
+  await f.handlers.get('pi-session-release')(f.event, mixed.ref);
+  assert.ok(!(await history.store.deviceHistory(switched))?.coverage?.complete);
+
+  // The catalog predates a late private task binding; the native file controls access.
+  fs.appendFileSync(file, line({ type: 'custom', customType: 'soduwork.task.binding', data: { taskId: 'private-task' } }));
+  assert.equal((await f.login()).ok, true);
+  const other = await f.openInstalled({ chatId: id, historyIntent: 'view' });
+  assert.equal(other.ok, false);
+  assert.equal(other.snapshot, undefined);
+});
+
+test('an owner can start a fresh chat when opaque extension history exceeds the complete limit', async t => {
+  const f = await fixture(t, catalog.runtime('pi'));
+  const history = f.installed.deviceHistory, owner = await f.identity(), id = 'oversized-extension';
+  const file = path.join(f.root, 'pi-agent', 'sessions', 'fixture', id + '.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const fd = fs.openSync(file, 'wx');
+  try {
+    fs.writeSync(fd, JSON.stringify({ type: 'session', id, cwd: f.root }) + '\n');
+    fs.writeSync(fd, JSON.stringify({ type: 'message', message: { role: 'user', content: 'hidden conversation' } }) + '\n');
+    fs.writeSync(fd, '{"type":"custom","customType":"third-party.private-state","data":"');
+    const chunk = Buffer.alloc(1024 * 1024, 120);
+    for (let i = 0; i < 128; i++) fs.writeSync(fd, chunk);
+    fs.writeSync(fd, '"}\n');
+  } finally { fs.closeSync(fd); }
+  t.mock.method(f.engine, 'historyEntry', require('../main/pi-session/session').historyEntry);
+  await history.register([{ id, adapterId: 'pi', cwd: f.root, path: file, count: 1,
+    workOwner: scope(owner), creator: { account: 'fixture-account-a', hub: owner.hub } }]);
+  const open = () => f.openInstalled({ chatId: id, historyIntent: 'view' });
+  // Even a successful ownership-only pass cannot return a handle, workspace or text.
+  assert.deepEqual(await open(), { ok: false, code: 'HISTORY_TOO_LARGE', reason: '历史超过本机完整保存上限，原档案保持不变' });
+  await assert.rejects(history.read(id, { accountOnly: true }), { code: 'NATIVE_HISTORY_UNAVAILABLE' });
+  fs.appendFileSync(file, JSON.stringify({ type: 'custom', customType: 'soduwork.task.binding', data: { taskId: 'private' } }) + '\n');
+  const privateResult = await open();
+  assert.equal(privateResult.ok, false);
+  assert.notEqual(privateResult.code, 'HISTORY_TOO_LARGE');
+  assert.equal(privateResult.snapshot, undefined);
   assert.deepEqual(f.turns, []);
 });
 

@@ -7,7 +7,7 @@ const inputAttachments = require('./presented-input-attachments.cjs');
 
 // Passive history never constructs a runtime or imports source credentials.
 // Retain only indexes, cursors and fixed-size attachment reference digests between window reads.
-async function create({ row, read, readWindow, historyPreview = false, deriveInputRefs = false, allowContinuation = false, requirementPreview = false, previewReason = '', choice,
+async function create({ row, read, readWindow, historyPreview = false, deriveInputRefs = false, allowContinuation = false, requirementPreview = false, previewReason = '', previewReasonCode, choice,
   pendingUserTail, unconfirmedUserTail = false, retiredTools = false, historyOutputTaskIds = [] }) {
   const MAX_BYTES = 8 * 1024 * 1024, MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
   let closed = false, pending, indexed = false;
@@ -24,7 +24,9 @@ async function create({ row, read, readWindow, historyPreview = false, deriveInp
       ...(requirementPreview ? { requirementPreview: true } : {}),
       ...(choice?.accessMode ? { continuationAccess: { adapterId, mode: choice.accessMode } } : {}),
       canContinueOnDevice: allowContinuation && row.historyContentState === 'available' } : {}) }, localReplica: true };
-  if (value.execution.canContinueOnDevice && pendingUserTail) value.historyRecovery = {
+  if (historyPreview && previewReasonCode) value.historyRecovery = {
+    mode: 'device-history', incomplete: true, reasonCode: previewReasonCode, reason: previewReason };
+  else if (value.execution.canContinueOnDevice && pendingUserTail) value.historyRecovery = {
     mode: 'device-history', reasonCode: 'HISTORY_UNDISPATCHED_USER_TAIL', pendingUserText: pendingUserTail.text,
     pendingUserDigest: pendingUserTail.marker.digest,
     reason: '发送未确认' };

@@ -7,9 +7,20 @@ const access = require('../conversation/history-access');
 const workspaces = require('../conversation/workspace-binding.cjs');
 const { localRow } = require('../conversation/requirement-history-preview.cjs');
 const { mergeNativeEvidence } = require('../conversation/history-evidence.cjs');
+const { isScratchDirectory } = require('../conversation/device-history-artifacts.cjs');
 
 const unavailable = () => Error('未找到可核验的本机会话工作目录');
 const relocated = '原工作目录已移动、被替换或无法验证，请重新定位工作目录';
+
+function inSessionScratch(cwd) {
+  // The work root may have changed since the archive was written. Walk the
+  // verified native path so old allocations and their subdirectories stay private.
+  for (let dir = cwd; dir !== path.dirname(dir); dir = path.dirname(dir)) {
+    const candidateRoot = path.dirname(path.dirname(dir));
+    if (isScratchDirectory(candidateRoot, dir, dir, path.basename(dir))) return true;
+  }
+  return false;
+}
 
 async function openArchive(app, session, id, actor, assertActive, openDirectory) {
   function authorize(row) {
@@ -57,7 +68,7 @@ async function openArchive(app, session, id, actor, assertActive, openDirectory)
 }
 
 function create({ app, session, shell, isRemote = () => false }) {
-  return async (event, ref) => {
+  return async (event, ref, purpose) => {
     try {
       const handle = session.get(ref);
       if (!handle) throw Error('会话不在了，请重新打开');
@@ -74,6 +85,12 @@ function create({ app, session, shell, isRemote = () => false }) {
       async function openDirectory(binding, cwd = binding.cwd) {
         assertActive();
         workspaces.check(binding, cwd);
+        if (purpose === 'new-chat') {
+          if (!handle.localReplica || handle.snapshot().historyRecovery?.reasonCode !== 'HISTORY_TOO_LARGE')
+            throw unavailable();
+          if (inSessionScratch(binding.cwd)) return { ok: true };
+          return { ok: true, cwd: binding.cwd };
+        }
         try {
           if (!await shell.openPath(binding.cwd)) return { ok: true };
         } catch { /* The file manager can reject instead of returning an error string. */ }

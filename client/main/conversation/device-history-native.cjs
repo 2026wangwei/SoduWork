@@ -124,10 +124,15 @@ function extendsPiArchive(bytes, revision, previous) {
   }
   return false;
 }
-async function pi(app, session, id, guard, previous, row, { retired = false } = {}) {
-  const found = await session.historyEntry(app, id, { strict: true }); guard(found?.entry);
-  if (!found?.ok || !found.entry?.path) throw failure(found?.notFound ? 'NATIVE_HISTORY_MISSING' : 'NATIVE_HISTORY_UNAVAILABLE',
-    found?.reason || '原生会话暂时无法读取');
+async function pi(app, session, id, guard, previous, row, { retired = false, knownOversizedPath } = {}) {
+  const found = await session.historyEntry(app, id, { strict: true, ...(knownOversizedPath ? { knownOversizedPath } : {}) });
+  guard(found?.entry);
+  if (!found?.ok || !found.entry?.path) {
+    const error = failure(found?.notFound ? 'NATIVE_HISTORY_MISSING' : 'NATIVE_HISTORY_UNAVAILABLE',
+      found?.reason || '原生会话暂时无法读取');
+    if (knownOversizedPath && found?.oversizedCandidate) error.oversizedCandidate = true;
+    throw error;
+  }
   if (found.entry.id !== id) throw failure('NATIVE_HISTORY_UNAVAILABLE', '原生会话标识不匹配');
   const root = path.join(app.getPath('userData'), 'pi-agent'), checkedPath = require('../app-readonly-history.cjs').plainArchivePath;
   const file = await checkedPath(root, found.entry.path);
@@ -459,7 +464,7 @@ async function retiredTailAbsent(app, runtime, parts, firstId, guard) {
   return true;
 }
 async function read({ app, session, row, guard, previousToolReceipts = [], previousSources = [], previousSnapshot,
-  mayVerifyLegacyRetired = () => false, runtime = require('../runner-runtime') }) {
+  mayVerifyLegacyRetired = () => false, mayPreviewOversizedPrefix = () => false, runtime = require('../runner-runtime') }) {
   const record = require('./runtime-segments').read(app, row.id);
   const parts = record ? [...record.segments, record.active] : [{ sessionId: row.id, adapterId: row.adapterId || 'pi' }];
   const snapshot = { messages: [], tools: [] }, sources = [], localToolReceipts = [];
@@ -481,8 +486,9 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
   async function unavailable(index, part, cause) {
     await probe({ app, session, row, guard });
     verifyManifest();
+    if (cause?.code === 'HISTORY_TOO_LARGE' && !mayPreviewOversizedPrefix()) throw cause;
     const ordinal = record?.deviceHistoryComplete ? record.segments.length + 1 : index + 1;
-    const partial = cause?.code === 'RUNNER_HISTORY_BUSY' ? cause :
+    const partial = cause?.code === 'RUNNER_HISTORY_BUSY' || cause?.code === 'HISTORY_TOO_LARGE' ? cause :
       failure('NATIVE_SEGMENT_UNAVAILABLE', '无法核验第 ' + ordinal + ' 个执行段（' +
         part.adapterId + '），已显示可读取的历史。请恢复原档后继续');
     partial.history = { snapshot, coverage: { complete: false, sources, unresolvedTools: unresolvedTools(snapshot) } };
@@ -499,11 +505,13 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
     if (source && source.adapterId !== part.adapterId) throw runnerConflict();
     let saved;
     try {
-      saved = part.adapterId === 'pi' ? await pi(app, session, part.sessionId, guard, source, row)
+      saved = part.adapterId === 'pi' ? await pi(app, session, part.sessionId, guard, source, row, {
+        knownOversizedPath: nativeParts.length === 1 && part.sessionId === row.id && row.path && mayPreviewOversizedPrefix() ? row.path : undefined })
         : await runner(runtime, part.sessionId, part.adapterId, guard, previous, source, previousSnapshot, requirement);
     } catch (error) {
       if (error.code === 'RUNNER_HISTORY_BUSY') return unavailable(index, part, error);
-      if (error.historyAccessFailure || !['NATIVE_HISTORY_MISSING', 'NATIVE_HISTORY_UNAVAILABLE'].includes(error.code)) throw error;
+      if (error.historyAccessFailure || !['NATIVE_HISTORY_MISSING', 'NATIVE_HISTORY_UNAVAILABLE', 'HISTORY_TOO_LARGE'].includes(error.code)) throw error;
+      if (error.code === 'HISTORY_TOO_LARGE' && !mayPreviewOversizedPrefix()) throw error;
       const legacyRetired = record && !record.deviceShared && !record.deviceHistoryComplete && !record.deviceTransferId &&
         !row.deviceTransferId && nativeParts.length === parts.length && part !== record.active && !Object.hasOwn(part, 'started') &&
         Array.isArray(part.usedHarnesses) && !part.usedHarnesses.length && mayVerifyLegacyRetired();
@@ -527,7 +535,7 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
       if (previousSources.length === nativeParts.length && previousSources.every((item, i) =>
         !item.dormant && item.id === nativeParts[i].sessionId && item.adapterId === nativeParts[i].adapterId)) throw error;
       if (!snapshot.messages.length && !snapshot.tools.length) throw error;
-      await unavailable(index, part);
+      await unavailable(index, part, error);
     }
     for (const proof of saved.localToolReceipts || []) localToolReceipts.push(proof);
     const offset = snapshot.messages.length;

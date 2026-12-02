@@ -400,7 +400,9 @@ async function historyEntry(app, id, options = {}) {
     if (!row) return { ok: false, notFound: true, reason: '这条会话已经不存在了' };
     return { ok: true, entry: row };
   } catch (error) {
-    return { ok: false, reason: '找不到这条会话的安全存档：' + String(error && error.message || error) };
+    return { ok: false, reason: '找不到这条会话的安全存档：' + String(error && error.message || error),
+      ...(options.strict && options.knownOversizedPath && error.oversizedCandidate?.id === wanted &&
+        error.oversizedCandidate.path === options.knownOversizedPath ? { oversizedCandidate: true } : {}) };
   }
 }
 /*

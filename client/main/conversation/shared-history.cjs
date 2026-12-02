@@ -280,7 +280,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     }
     return [...states.values()];
   }
-  async function read(id, options = {}, captured = scoped.actor(), openingBody) {
+  async function read(id, options = {}, captured = scoped.actor(), openingBody, desktopPreview = false) {
     const row = await resolve(id, captured);
     if (!row || row.deleted) throw Error('这条会话已经不存在了');
     access.assertLocalCurrent(app, captured, row, identityOf());
@@ -306,7 +306,8 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       await verifyCurrent();
       return { ...page, nextCursor: page.next == null ? null : page.next + 1, cursor: page.items.at(-1)?.position + 1 || after };
     }
-    const saved = openingBody || await deviceHistory.saved(row.id, { refresh: after === 0, verify });
+    const saved = openingBody || await deviceHistory.saved(row.id, { refresh: after === 0, verify,
+      allowOversizedPrefix: desktopPreview && !verify });
     scoped.guard(captured);
     verify?.();
     if (saved) {
@@ -487,8 +488,16 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
   }
   async function previewBody(row, captured, historyPreview, allowContinuation) {
     let stored;
-    const normal = () => deviceHistory.saved(row.id, { refresh: true, preferRecorded: true,
-      continuationPreview: historyPreview && allowContinuation, onStoredBody: body => { stored = body; } });
+    const normal = async () => {
+      const body = await deviceHistory.saved(row.id, { refresh: true, preferRecorded: true,
+        continuationPreview: historyPreview && allowContinuation, allowOversizedPrefix: historyPreview,
+        onStoredBody: body => { stored = body; } });
+      if (historyPreview && allowContinuation && stored && row.adapterId === 'pi' &&
+          await require('./oversized-pi-preview.cjs').outgrewReplica(app, row, body))
+        return { ...body, nativeReadError: { code: 'HISTORY_TOO_LARGE',
+          reason: '历史超过本机完整保存上限，原档案保持不变' } };
+      return body;
+    };
     previewCache.select(captured.historyEpoch);
     if (!historyPreview || !useTailIndex || !store.previewGeneration || row.adapterId !== 'pi' ||
         row.deviceTransferId || !captured.readScope || !ordinaryDeviceChat(row) ||
@@ -602,7 +611,15 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     let content = null, bodyMissing = false;
     if (!row.cached) {
       try { content = await previewBody(row, captured, historyPreview, allowContinuation); }
-      catch (error) { if (error.code !== 'NATIVE_HISTORY_MISSING') throw error; bodyMissing = true; }
+      catch (error) {
+        if (historyPreview && !error.historyAccessFailure && (error.code === 'HISTORY_TOO_LARGE' ||
+            error.code === 'NATIVE_HISTORY_UNAVAILABLE' && error.oversizedCandidate))
+          return require('./oversized-pi-preview.cjs').open({ app, session, row, cause: error,
+            resolve: () => resolve(row.id, captured), actor: () => currentActor(captured),
+            cache: useTailIndex ? previewCache : undefined });
+        if (error.code !== 'NATIVE_HISTORY_MISSING') throw error;
+        bodyMissing = true;
+      }
     }
     const nativeUnavailable = content?.nativeReadError && content.nativeReadError.code !== 'NATIVE_HISTORY_MISSING';
     const actor = currentActor(captured);
@@ -648,7 +665,8 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       if (body && body !== openingBody && await store.deviceHistoryVersion(row.id) !== body.digest)
         body = null;
       const borrowed = body && body !== openingBody;
-      if (!body) body = await deviceHistory.saved(row.id, { preferRecorded: !shared, refresh: !!shared });
+      if (!body) body = await deviceHistory.saved(row.id, { preferRecorded: !shared, refresh: !!shared,
+        allowOversizedPrefix: historyPreview });
       if (!body?.snapshot || body.historyProtection) throw Error('会话归属已变化，请重新打开历史');
       const { messages, tools } = body.snapshot;
       const end = Math.min(before ?? messages.length, messages.length), start = Math.max(0, end - limit);
@@ -719,15 +737,20 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       !row.importedHistory && !row.deviceTransferId ? [...new Set([
         row.taskId, row.activeTaskId, ...(row.taskIds || []), ...(row.taskBindings || []).map(binding => binding?.taskId),
       ].filter(id => typeof id === 'string' && id))] : [];
+    const oversizedReplica = historyPreview && content?.nativeReadError?.code === 'HISTORY_TOO_LARGE' &&
+      !shared && !content.historyProtection && ordinaryDeviceChat(row);
     const view = await require('./local-history-view.cjs').create({ historyPreview, allowContinuation: canContinue, choice,
       deriveInputRefs: historyPreview && !shared && !content?.historyProtection && require('./requirement-history-preview.cjs').localRow(row),
       historyOutputTaskIds,
       pendingUserTail: canContinue && !shared ? content?.pendingUserTail : null, retiredTools: Boolean(retired),
       unconfirmedUserTail: content?.unconfirmedUserTail === true,
-      previewReason: busyReason || (['TRANSCRIPT_CHECKSUM_MISMATCH', 'NATIVE_SEGMENT_UNAVAILABLE', 'RUNNER_HISTORY_BUSY'].includes(content?.nativeReadError?.code)
+      previewReasonCode: oversizedReplica ? 'HISTORY_TOO_LARGE' : undefined,
+      previewReason: oversizedReplica ? '这条会话的历史超过完整保存上限，当前显示已核验的记录。请新建会话继续工作。' :
+        busyReason || (['TRANSCRIPT_CHECKSUM_MISMATCH', 'NATIVE_SEGMENT_UNAVAILABLE', 'RUNNER_HISTORY_BUSY'].includes(content?.nativeReadError?.code)
         ? content.nativeReadError.reason : nativeUnavailable ? '可查看已有本机记录。原始档案暂时无法核验，请恢复后再继续' : previewReason),
       row: previewRow, readWindow,
-      read: bodyMissing ? async () => ({ items: [], nextCursor: null }) : (id, options) => read(id, options, captured, openingBody) });
+      read: bodyMissing ? async () => ({ items: [], nextCursor: null }) :
+        (id, options) => read(id, options, captured, openingBody, historyPreview) });
     openingBody = null;
     scoped.guard(captured);
     for (const name of ['snapshot', 'uiSnapshot', 'historyRow', 'hasPresentedInputAttachment']) {

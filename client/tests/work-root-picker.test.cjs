@@ -47,6 +47,7 @@ function fixture(t) {
   install();
   return { temporary, app, picker, owner, config, install, sessions, opened, sender, shell,
     open: (ref, event = { sender, senderFrame: sender.mainFrame }) => handlers.get('pi-session-open-session-workdir')(event, ref),
+    draft: ref => handlers.get('pi-session-open-session-workdir')({ sender, senderFrame: sender.mainFrame }, ref, 'new-chat'),
     reopen: () => module.exports.createConfiguration(() => app),
     select: options => handlers.get('pi-session-pick-workdir')({ sender: {} }, options),
     save: dir => handlers.get('pi-session-save-workdir')({ sender: {} }, dir) };
@@ -147,6 +148,51 @@ test('open location resolves a DeepSeek archive from its verified binding withou
   assert.equal((await f.open('view')).ok, false);
   assert.equal(fs.existsSync(f.dir), false, 'Opening a missing folder must not recreate it');
   assert.equal(f.opened.length, 1);
+});
+
+test('a fresh draft can use only the verified folder of the current oversized preview', async t => {
+  const f = historyFixture(t);
+  f.handle.snapshot = () => ({ historyRecovery: { reasonCode: 'HISTORY_TOO_LARGE' } });
+  assert.deepEqual(await f.draft('view'), { ok: true, cwd: f.dir });
+  assert.deepEqual(f.opened, []);
+  f.handle.snapshot = () => ({});
+  assert.equal((await f.draft('view')).ok, false);
+  f.handle.snapshot = () => ({ historyRecovery: { reasonCode: 'HISTORY_TOO_LARGE' } });
+  f.switchUser();
+  assert.equal((await f.draft('view')).ok, false);
+});
+
+test('a draft from oversized history gets a new scratch directory, including after a work root change', async t => {
+  const f = historyFixture(t);
+  f.handle.snapshot = () => ({ historyRecovery: { reasonCode: 'HISTORY_TOO_LARGE' } });
+  const oldRoot = fs.realpathSync.native(f.temporary);
+  f.config._saveConf({ workDir: oldRoot });
+  const scratch = f.config._newSessionCwd(f.app, 'chat-abcdef-1234', {});
+  f.row.cwd = scratch;
+  fs.writeFileSync(path.join(scratch, 'staged.txt'), 'old chat');
+  assert.deepEqual(await f.draft('view'), { ok: true });
+  assert.equal((await f.open('view')).ok, true);
+  assert.deepEqual(f.opened, [scratch]);
+
+  const currentRoot = path.join(oldRoot, 'new-root');
+  f.config._saveConf({ workDir: currentRoot });
+  const draft = await f.draft('view');
+  assert.deepEqual(draft, { ok: true });
+  const next = f.config._newSessionCwd(f.app, 'chat-fedcba-4321', draft);
+  assert.equal(next, path.join(currentRoot, 'temp', 'chat-fedcba-4321'));
+  assert.deepEqual(fs.readdirSync(next), []);
+  assert.equal(fs.readFileSync(path.join(scratch, 'staged.txt'), 'utf8'), 'old chat');
+
+  const uuid = 'chat-' + require('node:crypto').randomUUID();
+  const privateSubdir = path.join(oldRoot, 'temp', uuid, 'staged-files');
+  fs.mkdirSync(privateSubdir, { recursive: true });
+  f.row.cwd = privateSubdir;
+  assert.deepEqual(await f.draft('view'), { ok: true });
+
+  const project = path.join(oldRoot, 'projects', uuid);
+  fs.mkdirSync(project, { recursive: true });
+  f.row.cwd = project;
+  assert.deepEqual(await f.draft('view'), { ok: true, cwd: project });
 });
 
 test('legacy history resolves native metadata only for the current owner and exact local session', async t => {
