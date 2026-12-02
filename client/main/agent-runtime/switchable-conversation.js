@@ -94,7 +94,7 @@ function resumeOptions(options) {
 function create({ raw: initial, options, restored, openNative, disposeNative, probe, catalog, changed,
   verifyRecoveredTurn, checkpointRetiringRunner }) {
   let raw = initial, record = restored, switching = false, closed = false, unsub = null, switchingCompletion = null, pendingModel = null;
-  let pendingPiAdmission = null;
+  let pendingPiAdmission = null, piAdmissionError = null;
   let prefix = restored?.prefix || { messages: [], tools: [] }, persistError = '';
   const listeners = new Set(), overlays = Object.create(null), methods = new Map();
   const pagedInputs = inputAttachments.create();
@@ -141,28 +141,62 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
       const result = { ok: false, reason: String(error.message || error) };
       return key === 'submit' ? { accepted: false, result } : result;
     };
-    // Pi creates its journal lazily. Fence a recovered segment's first
-    // admission on disk before a native send can change the workspace.
+    if (piAdmissionError) return refuse(piAdmissionError);
+    // Pi creates its journal lazily. The manifest queue dispatches all turns
+    // waiting on this first fence, or restores the previous state if none ran.
     if (!pendingPiAdmission) {
-      record = { ...record, active: { ...record.active, started: true } };
-      pendingPiAdmission = segments.save(options.app, record, undefined, current => {
-        if (!current || current.owner !== record.owner || current.executionOwner !== record.executionOwner ||
+      const before = record;
+      const attempt = { requests: [], sealed: false, identity: require('node:crypto').randomUUID() };
+      pendingPiAdmission = attempt;
+      record = { ...before, active: { ...before.active, piAdmissionAttempt: attempt.identity, started: true } };
+      attempt.done = segments.save(options.app, record, undefined, current => {
+        if (!current || current.owner !== before.owner || current.executionOwner !== before.executionOwner ||
             current.active.sessionId !== native.sessionId || current.active.piAdmissionVersion !== 1 || current.active.started !== false)
           throw Error('会话的执行段已变化，请重新打开');
-      }).catch(error => {
-        record = { ...record, active: { ...record.active, started: false } };
-        throw error;
+      }, () => {
+        attempt.sealed = true;
+        let entered = false;
+        for (const request of attempt.requests) if (request.dispatch()) entered = true;
+        return entered;
+      }).then(entered => {
+        if (entered === false) record = before;
+      }, error => {
+        // A failed write or a changed manifest cannot license a retry unless
+        // the original allocation is still explicitly marked as unstarted.
+        let current;
+        try { current = segments.read(options.app, publicId, true); } catch { /* Keep an uncertain allocation fenced. */ }
+        if (current && current.owner === before.owner && current.executionOwner === before.executionOwner &&
+            current.active.sessionId === native.sessionId && current.active.piAdmissionVersion === 1 &&
+            current.active.started === false) record = before;
+        else piAdmissionError = error;
+        for (const request of attempt.requests) request.deny(error);
       }).finally(() => { pendingPiAdmission = null; });
     }
-    const admission = pendingPiAdmission.then(() => {
-      try {
-        if (closed || switching || native !== raw) throw Error('会话已变化，请重新打开');
-        if (actor) access.assertLocalCurrent(options.app, actor);
-        if (workspace) require('../pi-session/resume-cwd').check(workspace, native.cwd);
-        if (options.deviceContinuationGrant) switchIdentity({});
-      } catch (error) { return refuse(error); }
-      return native[key](...args);
-    }, refuse);
+    const attempt = pendingPiAdmission;
+    if (attempt.sealed) return attempt.entered ? native[key](...args) : refuse(Error('会话状态正在确认，请稍后重试'));
+    const admission = new Promise((resolve, reject) => {
+      attempt.requests.push({
+        deny: error => resolve(refuse(error)),
+        dispatch() {
+          try {
+            if (closed || switching || native !== raw) throw Error('会话已变化，请重新打开');
+            if (actor) access.assertLocalCurrent(options.app, actor);
+            if (workspace) require('../pi-session/resume-cwd').check(workspace, native.cwd);
+            if (options.deviceContinuationGrant) switchIdentity({});
+          } catch (error) {
+            // Complete the rejection after the safe rollback has finished.
+            void attempt.done.then(() => resolve(refuse(error)));
+            return false;
+          }
+          attempt.entered = true;
+          try {
+            const reply = native[key](...args);
+            void Promise.all([reply, attempt.done]).then(([value]) => resolve(value), reject);
+          } catch (error) { reject(error); }
+          return true;
+        },
+      });
+    });
     if (key === 'send') return admission;
     // Local callers await receipt.completion directly. The desktop IPC awaits
     // admission first so a denied turn can keep its unsent composer draft.
@@ -177,7 +211,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
       if (closed) return;
       // A newly-created Runner segment has no archive until the first dispatch.
       // Persist admission immediately, then recovery can load its native journal.
-      if (record && event.kind !== 'block') {
+      if (record && event.kind !== 'block' && !(pendingPiAdmission && !pendingPiAdmission.entered)) {
         const snap = value || raw.snapshot();
         const current = raw.historyRow?.();
         const next = { ...record, title: segments.title(record) || current?.title || '', accessPolicy: snap.nextAccessPolicy || snap.accessPolicy || record.accessPolicy,
@@ -444,7 +478,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
     async close() { closed = true; unsub?.(); listeners.clear(); pagedInputs.clear(); overlays.ui?.memorySubscription?.();
       await switchingCompletion;
       await pendingModel;
-      await pendingPiAdmission?.catch(() => {});
+      await pendingPiAdmission?.done;
       if (record) await segments.flush(options.app, publicId); return true; },
   };
   const handle = new Proxy({}, {
@@ -479,7 +513,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
           pendingModel = job; return job;
         }
         if ((key === 'submit' || key === 'send') && record?.active.piAdmissionVersion === 1 &&
-            (pendingPiAdmission || record.active.started === false)) return admitPiTurn(key, args);
+            (piAdmissionError || pendingPiAdmission || record.active.started === false)) return admitPiTurn(key, args);
         return raw[key](...args);
       } });
       return methods.get(key).call;

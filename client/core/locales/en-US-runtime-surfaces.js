@@ -1,6 +1,7 @@
 (function (global) {
   const messages = {
     "此处仅显示工具记录节选，完整内容保存在原会话中。": "Only an excerpt of this tool record is shown. The original chat retains the full record.",
+    "会话状态正在确认，请稍后重试": "The chat status is being checked. Try again in a moment.",
     "在新对话中继续": "Continue in a new chat",
     "历史超过本机完整保存上限，当前仅显示原档开头或结尾可核验的对话文字。可新建会话继续工作。": "The history exceeds the full snapshot limit. Showing verified text from the beginning or end of the archive. Start a new chat to continue.",
     "历史超过本机完整保存上限，当前仅显示原档开头或结尾可核验的对话文字。执行队列状态尚未确认。": "The history exceeds the full snapshot limit. Showing verified text from the beginning or end of the archive. The execution queue status is still unknown.",
