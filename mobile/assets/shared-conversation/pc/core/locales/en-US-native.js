@@ -163,7 +163,6 @@
   "🚨 紧急解锁（鼠标穿透）": "🚨 Emergency unlock (click-through)",
   "🔄 强制重载（修复卡死）": "🔄 Force reload",
   "开机自启": "Launch at startup",
-  "退出 SoduWork": "Quit SoduWork",
   "SoduWork 已紧急暂停": "SoduWork paused for recovery",
   "SoduWork · 桌面任务助手": "SoduWork · Desktop task assistant",
   "这台电脑还没连上 SoduWork 后台（先打开桌宠登录一次）": "This computer is not connected to SoduWork. Open SoduWork and sign in first.",

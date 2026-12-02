@@ -363,6 +363,7 @@ function view(cwd, history, guard, authorize = guard) {
       else if (!item.pluginKey && item.pluginIdentity?.includes(item.path.toLowerCase()))
         item.pluginIdentity = 'draft-file:' + item.artifactId;
     }
+    require('./draft-page-preview.cjs').annotate(items, selected);
     const delivery = { schemaVersion: 1, source: 'history', items: items.filter(item => item.primary && !item.processEvidence) };
     return { got: { files: [], delivery }, items, delivery };
   }
@@ -423,11 +424,11 @@ function view(cwd, history, guard, authorize = guard) {
       return stat && versions.same(receipts.get(name), versions.stamp(stat));
     });
   }
-  async function readPlugin(item) {
+  async function readPlugin(item, profile) {
     guard();
     if (!packages.candidate(item.relative) || !verifyPlugin(item) || byPath.get(item.path)?.metadata.artifactId !== item.artifactId)
       throw Error('插件成果已改变');
-    return require('../app-resource-cache.cjs').request({ action: 'read-history-package', root: history.root,
+    return require('../app-resource-cache.cjs').request({ action: 'read-history-package', root: history.root, profile,
       relative: item.relative, receipts: packageReceipts([item]), skillRuntimeEntry: require('./skill-frontmatter').runtimeEntry(undefined, true) });
   }
   return { prepare, contains(target) { guard(); return matches(target); },
@@ -468,7 +469,7 @@ function archivedView(profile, id, cwd, history, guard, authorize) {
       return copy.items.length === history.items.length ? copy : combine(await original.snapshotAsync(), copy);
     },
     readSkill: item => owner(item).readSkill(item),
-    readPlugin: item => owner(item).readPlugin(item),
+    readPlugin: (item, profile) => owner(item).readPlugin(item, profile),
     verifyPlugin: item => owner(item).verifyPlugin(item) };
 }
 

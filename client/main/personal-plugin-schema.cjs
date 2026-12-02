@@ -261,7 +261,8 @@ function create({ pluginWorkflow, pluginResources, pluginPlatforms }) {
             requested.some((item) => !UI_BRIDGE_CAPABILITIES.has(item)) || requested.length > UI_BRIDGE_CAPABILITIES.size)) {
           throw new Error('鍛樺伐鐣岄潰鐨勮兘鍔涚敵璇蜂笉鍚堟硶');
         }
-        safeSource = { ...(type === 'package' ? { type, entry: require('../core/plugin-package-page.cjs').entry(source.entry) } : { type, url }),
+        safeSource = { ...(type === 'package' ? { type, entry: require('../core/plugin-package-page.cjs').entry(source.entry),
+          ...require('../core/plugin-package-page.cjs').mediaUrls(source.mediaUrls) } : { type, url }),
           openMode: source.openMode === 'external' ? 'external' : 'workspace',
           ...(bridge ? { bridge: { version: 1, capabilities: [...new Set(requested)] } } : {}) };
       } else throw new Error('员工界面只支持外部系统页面、包内页面或 SoduWork 原生页面');
@@ -318,6 +319,8 @@ function create({ pluginWorkflow, pluginResources, pluginPlatforms }) {
     }
     require('../core/plugin-app-contract.cjs').validate(template, ui);
     const resources = pluginResources.normalize(body.resources);
+    const sharedMedia = body.sharedMedia && require('../core/plugin-shared-media.cjs').normalize(body.sharedMedia);
+    if (sharedMedia && template !== 'app') throw Error('只有即用应用可以声明共享媒体');
     if(jiyong?.initialization)require('../core/jiyong-initialization.cjs').parse(jiyong,resources);
     require('../core/plugin-package-page.cjs').validate(ui, resources);
     const entrypoints = body.entrypoints == null ? null : body.entrypoints;
@@ -364,6 +367,7 @@ function create({ pluginWorkflow, pluginResources, pluginPlatforms }) {
       ...(body.appWindow != null ? { appWindow: require('../core/app-window-sizing').normalize(body.appWindow) } : {}),
       importWarnings, unsupportedComponents, inputs, setup, workflow, ui,
       ...(icon ? { icon } : {}), ...(author ? { author } : {}),
+      ...(sharedMedia && Object.keys(sharedMedia).length ? { sharedMedia } : {}),
       ...(resources.length ? { resources } : {}), ...(entrypoints ? { entrypoints: { ...entrypoints } } : {}),
     };
   }

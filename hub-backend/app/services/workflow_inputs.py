@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import automation_models as am
 from .. import models
-from . import plugin_packages, skills, storage, workflow_contracts
+from . import file_io, plugin_packages, skills, storage, workflow_contracts
 
 
 _DECISION_REASONS = {
@@ -281,8 +281,7 @@ async def requirement_manifest(session: AsyncSession, task: models.Task,
 async def plugin_skills(session: AsyncSession, version: am.PluginVersion,
                         names: list[str] | None = None) -> list[dict]:
     report = dict(version.capability_report or {})
-    bundled = plugin_packages.materialize_skills(
-        version.package_path, version.checksum, report)
+    bundled = await file_io.run(plugin_packages.materialize_skills, version.package_path, version.checksum, report)
     selected = set(str(x) for x in names) if names is not None else None
     bundled_names = {x["name"] for x in bundled}
     bundled = [x for x in bundled if selected is None or x["name"] in selected]

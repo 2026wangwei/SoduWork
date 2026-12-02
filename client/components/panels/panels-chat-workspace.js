@@ -202,7 +202,7 @@
   function canAutoPreview(file) {
     // Automatic output handling stays inside the right pane. Other results
     // remain conversation cards until the user chooses an explicit file action.
-    return !WB.historyPreview && (!file.archivedReadOnly || currentTurnOriginal(file)) && !requiresExternalOpen(file, previewKind(file));
+    return !WB.historyPreview && (!file.archivedReadOnly || currentTurnOriginal(file) || file.pluginPageEntry && file.turnId === WB.settledTurn && WB.settledTurn) && !requiresExternalOpen(file, previewKind(file));
   }
   function requiresExternalOpen(file, kind) {
     return kind === 'external' || (kind === 'pdf' && !((WB.historyPreview || file.archivedReadOnly) ? file.artifactId : file.path));
@@ -286,7 +286,7 @@
     const change = fileChangeFor(file);
     // Declared results open as usable content. Source files and explicit
     // change links still use the editor/diff surface.
-    const deliverablePreview = file.primary !== false && ['web', 'markdown', 'image', 'video', 'pdf'].includes(kind);
+    const deliverablePreview = (file.primary !== false || file.pluginRelativePath) && ['web', 'markdown', 'image', 'video', 'pdf'].includes(kind);
     const editorFile = !deliverablePreview && (isCodeFile(file) || (kind === 'markdown' && Boolean(change)));
     const tabKind = editorFile && kind === 'markdown' ? 'text' : kind;
     return addTab({ key: 'file:' + workScope() + ':' + id,
@@ -335,7 +335,9 @@
     return true;
   }
   function linkTarget(value, files) {
-    const file = WB.historyPreview ? links?.workspaceFileTarget(value, files) : links?.fileTarget(value, files);
+    const target = links?.markdownPath ? links.markdownPath(value) : value;
+    const file = target && (links?.workspaceFileTarget?.(target, files) || links?.packageLink?.(target, files)) ||
+      (target && !WB.historyPreview && links?.fileTarget(value, files));
     if (file) return { kind: 'file', file };
     const raw = String(value || '').trim();
     if (!raw || raw.startsWith('#')) return null;
@@ -876,7 +878,8 @@
       }
     });
     const previewFiles = WB.summaryFiles.filter(canAutoPreview);
-    const firstWeb = latestTurnWebFile(previewFiles, WB.changes);
+    const packageEntry = previewFiles.find(file => file.pluginPageEntry && file.versionId && file.turnId === WB.settledTurn);
+    const firstWeb = packageEntry || latestTurnWebFile(previewFiles, WB.changes);
     const firstVideo = previewFiles.filter((item) => previewKind(item) === 'video' && item.changedInTurn && item.primary !== false && !item.processEvidence)
       .sort((left, right) => Number(right.at || 0) - Number(left.at || 0))[0];
     const firstDocument = previewFiles.filter((item) => previewKind(item) === 'markdown' &&

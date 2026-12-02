@@ -90,7 +90,7 @@ function resourceDraft(entries, manifest) {
   });
 }
 
-function readPersonalArchive(input) {
+function readPersonalArchive(input, sharedMedia) {
   const entries = readEntries(input);
   const manifest = jsonEntry(entries, 'plugin.json') || jsonEntry(entries, 'soduwork/plugin.json');
   if (!manifest) throw new Error('插件包缺少 plugin.json');
@@ -130,6 +130,13 @@ function readPersonalArchive(input) {
       ? manifest.unsupportedComponents : [],
     resources: resourceDraft(entries, manifest),
   };
+  if (sharedMedia) {
+    if (manifest.sharedMedia && !require('node:util').isDeepStrictEqual(
+      require('../core/plugin-shared-media.cjs').normalize(manifest.sharedMedia), sharedMedia)) throw Error('共享媒体与清单不匹配');
+    draft.sharedMedia = sharedMedia;
+  } else if (manifest.sharedMedia || [...entries.keys()].some(name => name.startsWith('shared-media/'))) {
+    throw Error('请选择本机媒体插件包，以校验其共享媒体');
+  }
   if (manifest.extensions != null) draft.extensions = require('../core/plugin-extensions.cjs').normalize(manifest.extensions);
   if (manifest.distribution) draft.distribution = String(manifest.distribution);
   if (manifest.locales != null) draft.locales = require('../core/plugin-locales').normalize(manifest.locales);
@@ -142,4 +149,9 @@ function readPersonalArchive(input) {
   return draft;
 }
 
-module.exports = { readPersonalArchive, _readEntries: readEntries };
+function hasSharedMedia(bytes) {
+  if (!bytes.includes(Buffer.from('shared-media/'))) return false;
+  try { return [...readEntries(bytes).keys()].some(name => name.startsWith('shared-media/')); }
+  catch { return false; }
+}
+module.exports = { readPersonalArchive, hasSharedMedia, _readEntries: readEntries };

@@ -7,6 +7,7 @@ import asyncio
 import base64
 from datetime import datetime, timedelta, timezone
 import json
+import zipfile
 import os
 import sys
 import tempfile
@@ -346,6 +347,43 @@ class PluginAccessTests(unittest.IsolatedAsyncioTestCase):
         await self.save(use={"mode": "none"})
         with self.assertRaises(ValueError):
             await plugin_service.resolve_binding(self.session, task, binding_id="permission-binding")
+
+    async def test_edit_media_uses_current_edit_version_and_grant_without_installation(self):
+        ui = {'contributions': [{'id': 'main', 'title': 'Video', 'slot': 'workspace.navigation',
+              'source': {'type': 'package', 'entry': 'ui/index.html'}}]}
+        package = Path(self.version.package_path)
+        package.write_bytes(plugin_drafts.build(draft(template='app', ui=ui, resources=[
+            {'path': 'ui/index.html', 'kind': 'ui', 'encoding': 'utf8', 'content': '<video/>'}])))
+        with zipfile.ZipFile(package, 'a') as archive:
+            archive.writestr('shared-media/demo.mp4', b'immutable original')
+        parsed = plugin_packages.parse_file(package)
+        self.version.checksum = parsed['checksum']
+        self.version.manifest = parsed['manifest']
+        self.version.capability_report = parsed['capabilities']
+        await self.session.commit()
+        base = '/api/v1/plugins/permission-plugin'
+        media = base + '/versions/permission-v1/edit-media/demo.mp4'
+        self.assertEqual((await self.http.get(media)).status_code, 403)
+        await self.save(use={'mode': 'none'}, edit={'mode': 'users', 'userIds': ['employee', 'author']})
+        metadata = (await self.http.get(base + '/draft')).json()
+        self.assertEqual(metadata['draft']['sharedMedia'], parsed['manifest']['sharedMedia'])
+        self.assertEqual(metadata['versionId'], self.version.id)
+        response = await self.http.get(media, headers={'Range': 'bytes=-8'})
+        self.assertEqual((response.status_code, response.content), (206, b'original'))
+        self.assertEqual((await self.http.get(media, headers={'x-test-user': 'outside'})).status_code, 404)
+        self.assertEqual((await self.http.get(media.replace('permission-v1', 'older-version'))).status_code, 404)
+        self.assertEqual((await self.http.get(media.replace('/edit-media/', '/shared-media/'))).status_code, 403)
+        self.version.enabled = False
+        self.version.trust_state = 'quarantined'
+        await self.session.commit()
+        self.assertEqual((await self.http.get(media)).status_code, 409)
+        author = await self.http.get(media, headers={'x-test-user': 'author'})
+        self.assertEqual((author.status_code, author.content), (200, b'immutable original'))
+        self.version.enabled = True
+        self.version.trust_state = 'approved'
+        await self.session.commit()
+        await self.save(edit={'mode': 'none'})
+        self.assertEqual((await self.http.head(media)).status_code, 403)
 
     async def test_permission_api_and_draft_are_immediate_without_relogin(self):
         path = "/api/v1/plugins/permission-plugin"

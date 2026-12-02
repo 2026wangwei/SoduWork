@@ -3,11 +3,11 @@ not grant trust or enable execution.
 """
 from __future__ import annotations
 import hashlib
-import io
 import json
 import os
 import re
 import stat
+import shutil
 import tempfile
 import unicodedata
 import zipfile
@@ -18,6 +18,7 @@ from . import (execution_capabilities, execution_policy, plugin_adapters,
                plugin_setup_contracts, plugin_signatures, plugin_skill_cache,
                plugin_ui_contracts, plugin_icons, plugin_window_contracts,
                workflow_contracts)
+from . import plugin_shared_media as shared_media
 from . import plugin_platforms
 from . import plugin_app_contracts
 from . import plugin_covers
@@ -84,26 +85,38 @@ def _canonical_digest(zf: zipfile.ZipFile, names: dict[str, zipfile.ZipInfo],
             continue
         digest.update(name.encode("utf-8"))
         digest.update(b"\0")
-        digest.update(zf.read(names[name]))
+        with zf.open(names[name]) as stream:
+            for chunk in iter(lambda: stream.read(shared_media.CHUNK), b''):
+                digest.update(chunk)
         digest.update(b"\0")
     return digest.hexdigest()
 
 
 def parse_file(filename: str) -> dict:
     """Read and validate a stored package with the same bounded import contract."""
-    with open(filename, "rb") as stream:
-        return parse(stream.read(_MAX_PACKAGE + 1))
+    return parse(filename)
 
 
-def parse(data: bytes) -> dict:
-    if not data or len(data) > _MAX_PACKAGE:
-        raise ValueError("插件包为空或超过 10MB")
-    try:
-        zf = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile as e:
-        raise ValueError("插件包不是有效的 ZIP 压缩包") from e
+def parse(data) -> dict:
+    with shared_media.source_stream(data) as stream:
+        size = stream.seek(0, os.SEEK_END)
+        shared_media.bound_directory(stream, size, _MAX_FILES, _MAX_PACKAGE)
+        try:
+            with zipfile.ZipFile(stream) as zf:
+                return _parse_archive(data, size, zf)
+        except (zipfile.BadZipFile, NotImplementedError, RuntimeError) as exc:
+            raise ValueError("插件包不是有效的 ZIP 压缩包") from exc
+
+
+def _parse_archive(data, size, zf):
     infos = zf.infolist()
-    if len(infos) > _MAX_FILES or sum(x.file_size for x in infos) > _MAX_UNPACKED:
+    media = shared_media.classify(infos)
+    media_size = sum(x.file_size for x in media.values())
+    if media_size > size:
+        raise ValueError("共享媒体目录大小无效")
+    if size - media_size > _MAX_PACKAGE:
+        raise ValueError("插件包普通内容超过 10MB")
+    if len(infos) > _MAX_FILES or sum(x.file_size for x in infos) - media_size > _MAX_UNPACKED:
         raise ValueError("插件包文件过多或解压后超过 30MB")
     if any(not _safe_zip(info) for info in infos):
         raise ValueError("插件包包含越界路径或符号链接")
@@ -113,9 +126,10 @@ def parse(data: bytes) -> dict:
         raise ValueError("插件包包含重复文件路径")
     if len({_portable_zip_name(name) for name in names}) != len(names):
         raise ValueError("插件包包含跨平台会冲突的文件路径")
-    checksum = _canonical_digest(zf, names)
-    content_checksum = _canonical_digest(
-        zf, names, {plugin_signatures.SIGNATURE_PATH})
+    checksum, content_checksum, media_index = shared_media.digests(
+        zf, names, media, plugin_signatures.SIGNATURE_PATH)
+    if media and 'plugin.json' not in names:
+        raise ValueError("共享媒体需要原生即用包")
     manifest_name = "plugin.json" if "plugin.json" in names else (
         "soduwork/plugin.json" if "soduwork/plugin.json" in names else "")
     if not manifest_name:
@@ -168,6 +182,16 @@ def parse(data: bytes) -> dict:
             "找不到 SoduWork、Codex 或 Claude 插件入口（plugin.json / "
             ".codex-plugin/plugin.json / .claude-plugin/plugin.json / skills/*/SKILL.md）")
     normalized, wf, report = normalize(adapter["manifest"], adapter.get("workflow"))
+    declared_media = adapter["manifest"].get("sharedMedia")
+    if declared_media is not None and declared_media != media_index:
+        raise ValueError('声明的共享媒体文件、大小或 SHA-256 与压缩包不匹配')
+    if media:
+        if (adapter["sourceKind"] != 'soduwork' or normalized.get('template') != 'app'
+                or not any(c.get('source', {}).get('type') == 'package'
+                           for c in normalized.get('ui', {}).get('contributions', []))):
+            raise ValueError('共享媒体需要声明包内页面的即用')
+        normalized['sharedMedia'] = media_index
+        report['sharedMedia'] = media_index
     from . import plugin_resources
     resource_prefix = manifest_name.rsplit('/', 1)[0] + '/' if '/' in manifest_name else ''
     resources = plugin_resources.from_archive(
@@ -191,11 +215,11 @@ def parse(data: bytes) -> dict:
             "archiveRoot": adapter.get("archiveRoot", resource_prefix),
             "excludedResourcePaths": list(adapter.get("excludedResourcePaths") or []),
             "resources": resources,
-            "bytes": data}
+            **({"bytes": data} if isinstance(data, bytes) else {"archiveSource": data})}
     # Validate the exact runtime files before installation/publication, not only
     # when the first conversation is started. Never silently truncate a package.
     from . import plugin_package_resources
-    parsed["resourceBundle"] = plugin_package_resources.build(parsed)
+    parsed["resourceBundle"] = plugin_package_resources.build(parsed, zf)
     report["runtimeResources"] = plugin_resources.summary(parsed["resourceBundle"]["resources"])
     if (adapter["sourceKind"] in {"codex", "claude", "agent-plugins"}
             or (report.get("bundledSkills") and not resources)):
@@ -224,7 +248,9 @@ def _stored_checksum(path: str) -> str:
 def store(parsed: dict) -> str:
     key = parsed["manifest"]["key"]
     checksum = parsed["checksum"]
-    content_checksum = hashlib.sha256(parsed["bytes"]).hexdigest()
+    source = parsed.get("archiveSource", parsed.get("bytes"))
+    with shared_media.source_stream(source) as stream:
+        content_checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
     folder = os.path.join(package_root(), key)
     os.makedirs(folder, exist_ok=True)
     # Preserve existing content-addressed paths; new packages use the current brand.
@@ -242,7 +268,8 @@ def store(parsed: dict) -> str:
     fd, tmp = tempfile.mkstemp(prefix=".plugin-", suffix=".tmp", dir=folder)
     try:
         with os.fdopen(fd, "wb") as pending:
-            pending.write(parsed["bytes"])
+            with shared_media.source_stream(source) as stream:
+                shutil.copyfileobj(stream, pending, shared_media.CHUNK)
             pending.flush()
             os.fsync(pending.fileno())
         try:
@@ -283,7 +310,8 @@ def personal_draft(parsed: dict) -> dict:
     bundled = [item for item in report.get("bundledSkills") or []
                if isinstance(item, dict)][:12]
     if bundled:
-        with zipfile.ZipFile(io.BytesIO(parsed.get("bytes") or b"")) as archive:
+        source = parsed.get("archiveSource", parsed.get("bytes"))
+        with shared_media.source_stream(source) as stream, zipfile.ZipFile(stream) as archive:
             names = {item.filename.replace("\\", "/"): item
                      for item in archive.infolist() if not item.is_dir()}
             for item in bundled:
@@ -347,6 +375,7 @@ def personal_draft(parsed: dict) -> dict:
         **({'locales': manifest['locales']} if manifest.get('locales') else {}),
         "author": _text(manifest.get("author"), 120),
         **({"appCategory": manifest["appCategory"]} if manifest.get("appCategory") is not None else {}),
+        **({"sharedMedia": manifest["sharedMedia"]} if manifest.get("sharedMedia") else {}),
         **({"extensions": manifest["extensions"]} if manifest.get("extensions") is not None else {}),
         **({"distribution": _text(manifest.get("distribution"), 24)}
            if _text(manifest.get("distribution"), 24) else {}),
@@ -415,4 +444,4 @@ def materialize_skills(package_path: str, checksum: str, report: dict) -> list[d
     return plugin_skill_cache.materialize_skills(
         package_path, checksum, report, safe_zip=_safe_zip,
         canonical_digest=_canonical_digest, max_files=_MAX_FILES,
-        max_unpacked=_MAX_UNPACKED)
+        max_unpacked=_MAX_UNPACKED + sum(r["size"] for r in (report or {}).get("sharedMedia", {}).values()))

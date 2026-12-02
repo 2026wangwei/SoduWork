@@ -30,7 +30,8 @@ function dependencies(name, bytes) {
   } else if (require('./device-history-plugins.cjs').candidate(name) && ext === '.json') {
     try {
       const parsed = JSON.parse(bytes.toString('utf8'));
-      refs = (parsed.resources || []).filter(row => row && !Object.hasOwn(row, 'content')).map(row => row.path);
+      refs = [...(parsed.resources || []).filter(row => row && !Object.hasOwn(row, 'content')).map(row => row.path),
+        ...Object.keys(require('../../core/plugin-shared-media.cjs').normalize(parsed.sharedMedia))];
     } catch (_) { return []; }
   } else return [];
   const result = new Set();
@@ -273,7 +274,7 @@ function mergedReader(groups, guard, authorize) {
     snapshot() { guard(); return decorate(owners.map(reader => reader.snapshot())); },
     async snapshotAsync() { await authorize(); return decorate(await Promise.all(owners.map(reader => reader.snapshotAsync()))); },
     readSkill(item) { return owner(item).readSkill(item); },
-    readPlugin(item) { return owner(item).readPlugin(item); },
+    readPlugin(item, profile) { return owner(item).readPlugin(item, profile); },
     verifyPlugin(item) { return owner(item).verifyPlugin(item); },
   };
 }

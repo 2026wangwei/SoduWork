@@ -6,7 +6,8 @@ is handled separately; executable files are stored but never run during install.
 from __future__ import annotations
 
 import base64
-import io
+import contextlib
+from functools import lru_cache
 import os
 import zipfile
 
@@ -20,15 +21,20 @@ METADATA = {
 }
 
 
-def build(parsed: dict) -> dict:
+def build(parsed: dict, archive=None) -> dict:
     report = dict(parsed.get("capabilities") or {})
     root = str(parsed.get("archiveRoot") or "")
     excluded = METADATA | set(parsed.get("excludedResourcePaths") or [])
     files = []
-    with zipfile.ZipFile(io.BytesIO(parsed["bytes"])) as archive:
+    from . import plugin_shared_media
+    with contextlib.ExitStack() as stack:
+        if archive is None:
+            source = parsed.get("archiveSource", parsed.get("bytes"))
+            stream = stack.enter_context(plugin_shared_media.source_stream(source))
+            archive = stack.enter_context(zipfile.ZipFile(stream))
         for info in archive.infolist():
             name = info.filename.replace("\\", "/")
-            if info.is_dir() or not name.startswith(root):
+            if info.is_dir() or not name.startswith(root) or name in parsed.get("manifest", {}).get("sharedMedia", {}):
                 continue
             relative = name[len(root):]
             # Control/configuration files are not runtime resources. In particular,
@@ -89,9 +95,7 @@ def for_version(version) -> dict:
         return {"resources": [], "skills": [], "digest": plugin_resources.digest([])}
     if not os.path.isfile(path):
         raise ValueError("插件原始包缺失，请重新发布完整版本")
-    with open(path, "rb") as stream:
-        data = stream.read(plugin_packages._MAX_PACKAGE + 1)
-    parsed = plugin_packages.parse(data)
+    parsed = plugin_packages.parse_file(path)
     if parsed["checksum"] != version.checksum:
         raise ValueError("插件原始包校验失败，禁止加载被修改的资源")
     return parsed["resourceBundle"]
@@ -110,20 +114,34 @@ def cache_tag(version) -> str:
     return '"' + hashlib.sha256(fingerprint.encode()).hexdigest() + '"'
 
 
+@lru_cache(maxsize=2)
+def _media_ui_resources(path, checksum, tag):
+    # A replaced file receives a new tag. Keep bounded UI resources only.
+    from . import plugin_packages
+    parsed = plugin_packages.parse_file(path)
+    if parsed['checksum'] != checksum:
+        raise ValueError('插件原始包校验失败，禁止加载被修改的资源')
+    return tuple(row for row in parsed.get('resources', []) if row['kind'] in ('ui', 'asset'))
+
+
 def ui_for_version(version) -> dict:
     from . import plugin_packages, plugin_app_contracts
     path = str(version.package_path or '')
     if not path or not os.path.isfile(path):
         raise ValueError('插件原始包缺失，请重新发布完整版本')
-    with open(path, 'rb') as stream:
-        parsed = plugin_packages.parse(stream.read(plugin_packages._MAX_PACKAGE + 1))
-    if parsed['checksum'] != version.checksum:
-        raise ValueError('插件原始包校验失败，禁止加载被修改的资源')
-    ui = dict(version.manifest or {}).get('ui') or {}
-    files = [row for row in parsed.get('resources', []) if row['kind'] in ('ui', 'asset')]
+    manifest = dict(version.manifest or {})
+    if manifest.get('sharedMedia'):
+        files = [dict(row) for row in _media_ui_resources(path, version.checksum, cache_tag(version))]
+    else:
+        parsed = plugin_packages.parse_file(path)
+        if parsed['checksum'] != version.checksum:
+            raise ValueError('插件原始包校验失败，禁止加载被修改的资源')
+        files = [row for row in parsed.get('resources', []) if row['kind'] in ('ui', 'asset')]
+    ui = manifest.get('ui') or {}
     plugin_app_contracts.validate_resources(ui, files)
     result = {'ui': ui, 'resources': files}
-    manifest = dict(version.manifest or {})
+    if manifest.get('sharedMedia'):
+        result.update(sharedMedia=manifest['sharedMedia'], versionId=version.id)
     if manifest.get('jiyong'):
         result.update(jiyong=manifest['jiyong'], versionId=version.id,
                       capabilities=dict(version.capability_report or {}))

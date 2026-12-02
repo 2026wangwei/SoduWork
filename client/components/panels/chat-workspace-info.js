@@ -89,16 +89,21 @@
       for (const match of declared) {
         const target = links.markdownPath(match[1].trim().replace(/^<|>$/g, ''));
         if (!target) continue;
-        let file = links.workspaceFileTarget(target, available, root);
+        let file = links.workspaceFileTarget(target, available, root) || links.packageLink(target, available);
         if (!file && !/[\\/:]/.test(target)) {
           const matches = available.filter(row => baseName(row.relative || row.path || row.name) === target);
           if (matches.length === 1) file = matches[0];
+        }
+        if (file?.pluginDraft && !file.pluginSuperseded) {
+          const entries = available.filter(item => item.pluginPageEntry && !item.deleted &&
+            file.pluginDeliveryPaths?.includes(item.relative));
+          if (entries.length === 1) current.add(entries[0]);
         }
         // An explicitly linked screenshot is previewable evidence, without
         // changing its authoritative primary/processEvidence delivery role.
         if (file && !file.deleted && links.isImage(file)) {
           explicitImages.add(file); current.add(file);
-        } else if (file?.primary !== false && file && !file.processEvidence) current.add(file);
+        } else if (file && (file.primary !== false || file.pluginPageEntry) && !file.processEvidence) current.add(file);
       }
       for (const hit of links.mentions(text, available)) {
         if (declared.some(match => hit.start >= match.index && hit.end <= match.index + match[0].length)) continue;
