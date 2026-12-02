@@ -489,13 +489,27 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
   async function previewBody(row, captured, historyPreview, allowContinuation) {
     let stored;
     const normal = async () => {
-      const body = await deviceHistory.saved(row.id, { refresh: true, preferRecorded: true,
+      let body = await deviceHistory.saved(row.id, { refresh: true, preferRecorded: true,
         continuationPreview: historyPreview && allowContinuation, allowOversizedPrefix: historyPreview,
         onStoredBody: body => { stored = body; } });
       if (historyPreview && allowContinuation && stored && row.adapterId === 'pi' &&
           await require('./oversized-pi-preview.cjs').outgrewReplica(app, row, body))
         return { ...body, nativeReadError: { code: 'HISTORY_TOO_LARGE',
           reason: '历史超过本机完整保存上限，原档案保持不变' } };
+      if (historyPreview && allowContinuation && stored && row.adapterId !== 'pi' && body?.coverage?.complete &&
+          !body.nativeReadError && !body.historyProtection && !body.imported && body.coverage.sources?.length === 1 &&
+          body.coverage.sources[0].adapterId === row.adapterId && body.coverage.sources[0].id === row.id) {
+        try { await require('./oversized-runner-history.cjs').assertFits(app, row.id, row.adapterId, () => currentActor(captured)); }
+        catch (error) {
+          if (error.historyAccessFailure) throw error;
+          body = { ...body, nativeReadError: { code: error.code, reason: error.message } };
+        }
+      }
+      if (historyPreview && row.adapterId && row.adapterId !== 'pi' && stored &&
+          body?.nativeReadError?.code === 'HISTORY_TOO_LARGE' && body.coverage?.sources?.length === 1 &&
+          body.coverage.sources[0].id === row.id && body.coverage.sources[0].adapterId === row.adapterId &&
+          !await require('./oversized-runner-history.cjs').settled(row.id, () => currentActor(captured)))
+        return { ...body, nativeReadError: { code: 'RUNNER_HISTORY_BUSY', reason: '执行队列状态尚未确认，当前仅供查看。' } };
       return body;
     };
     previewCache.select(captured.historyEpoch);
@@ -612,6 +626,9 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     if (!row.cached) {
       try { content = await previewBody(row, captured, historyPreview, allowContinuation); }
       catch (error) {
+        if (historyPreview && !error.historyAccessFailure && error.code === 'HISTORY_TOO_LARGE' && row.adapterId && row.adapterId !== 'pi')
+          return require('./oversized-runner-history.cjs').open({ app, row, cause: error, actor: () => currentActor(captured),
+            resolve: () => resolve(row.id, captured) });
         if (historyPreview && !error.historyAccessFailure && (error.code === 'HISTORY_TOO_LARGE' ||
             error.code === 'NATIVE_HISTORY_UNAVAILABLE' && error.oversizedCandidate))
           return require('./oversized-pi-preview.cjs').open({ app, session, row, cause: error,
@@ -737,23 +754,25 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       !row.importedHistory && !row.deviceTransferId ? [...new Set([
         row.taskId, row.activeTaskId, ...(row.taskIds || []), ...(row.taskBindings || []).map(binding => binding?.taskId),
       ].filter(id => typeof id === 'string' && id))] : [];
-    const oversizedReplica = historyPreview && content?.nativeReadError?.code === 'HISTORY_TOO_LARGE' &&
+    const mayStartDraft = historyPreview && !content?.unconfirmedUserTail && !content?.pendingUserTail;
+    const oversizedReplica = mayStartDraft && content?.nativeReadError?.code === 'HISTORY_TOO_LARGE' &&
       !shared && !content.historyProtection && ordinaryDeviceChat(row);
-    const unavailablePi = historyPreview && allowContinuation && actor.readScope && !shared &&
-      content?.nativeReadError?.code === 'NATIVE_SEGMENT_UNAVAILABLE' && content.nativeReadError.nativeAdapterId === 'pi' &&
+    const unavailableSegment = mayStartDraft && allowContinuation && actor.readScope && !shared &&
+      content?.nativeReadError?.code === 'NATIVE_SEGMENT_UNAVAILABLE' &&
       !content.historyProtection && !content.imported && require('./requirement-history-preview.cjs').localRow(row) && ordinaryDeviceChat(row);
     const view = await require('./local-history-view.cjs').create({ historyPreview, allowContinuation: canContinue, choice,
       deriveInputRefs: historyPreview && !shared && !content?.historyProtection && require('./requirement-history-preview.cjs').localRow(row),
       historyOutputTaskIds,
       pendingUserTail: canContinue && !shared ? content?.pendingUserTail : null, retiredTools: Boolean(retired),
       unconfirmedUserTail: content?.unconfirmedUserTail === true,
-      previewReasonCode: oversizedReplica || unavailablePi ? content.nativeReadError.code : undefined,
+      previewReasonCode: oversizedReplica || unavailableSegment ? content.nativeReadError.code : undefined,
       previewReason: oversizedReplica ? '这条会话的历史超过完整保存上限，当前显示已核验的记录。请新建会话继续工作。' :
         busyReason || (['TRANSCRIPT_CHECKSUM_MISMATCH', 'NATIVE_SEGMENT_UNAVAILABLE', 'RUNNER_HISTORY_BUSY'].includes(content?.nativeReadError?.code)
         ? content.nativeReadError.reason : nativeUnavailable ? '可查看已有本机记录。原始档案暂时无法核验，请恢复后再继续' : previewReason),
       row: previewRow, readWindow,
       read: bodyMissing ? async () => ({ items: [], nextCursor: null }) :
         (id, options) => read(id, options, captured, openingBody, historyPreview) });
+    if (oversizedReplica || unavailableSegment) require('./oversized-runner-history.cjs').bindDraft(view, app, row);
     openingBody = null;
     scoped.guard(captured);
     for (const name of ['snapshot', 'uiSnapshot', 'historyRow', 'hasPresentedInputAttachment']) {

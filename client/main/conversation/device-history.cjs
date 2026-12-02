@@ -263,6 +263,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       const ordinaryPi = frozenPi !== undefined && usesDeviceDialogue(check.evidence());
       try {
         data = await native.read({ app, session, row, guard: check, runtime, previousToolReceipts, frozenPi,
+          previousBusyRunnerIds: previous?.localBusyRunnerIds,
           expectedManifest: manifest, retainsScope: () => !ordinaryPi || usesDeviceDialogue(check.evidence()),
           mayVerifyLegacyRetired: () => !previous?.imported && usesDeviceDialogue(check.evidence()),
           async mayRecoverUnstartedPi(record, verifySources) {
@@ -293,12 +294,15 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
             throw Object.assign(Error('历史记录已变化，请重新读取'), { code: 'HISTORY_CONCURRENT_UPDATE' });
           if (check.evidence().historyProtection === 'account') error.history.historyProtection = 'account';
         }
-        if (error.code !== 'NATIVE_HISTORY_DIVERGED' || !previous) throw error;
+        const busy = error.history?.localBusyRunnerIds;
+        const newlyBusy = busy?.some(source => !previous?.localBusyRunnerIds?.includes(source));
+        if (!previous || error.code !== 'NATIVE_HISTORY_DIVERGED' && !newlyBusy) throw error;
         check();
-        // Keep the complete body and its original proof across restart. A
-        // subsequent missing file is not evidence that the divergence is gone.
+        // Preserve the sealed body. A missing archive after restart cannot
+        // undo an observed admission or prove a previously divergent journal.
         const { digest, savedAt, ...preserved } = previous;
-        preserved.nativeConflict = { code: error.code, reason: error.message };
+        if (newlyBusy) preserved.localBusyRunnerIds = [...new Set([...(previous.localBusyRunnerIds || []), ...busy])];
+        if (error.code === 'NATIVE_HISTORY_DIVERGED') preserved.nativeConflict = { code: error.code, reason: error.message };
         if (check.evidence().historyProtection === 'account') preserved.historyProtection = 'account';
         const result = await store.saveDeviceHistory(row.id, preserved, expected); check();
         if (!result.ok) throw Object.assign(Error('历史记录已变化，请重新读取'), { code: 'HISTORY_CONCURRENT_UPDATE' });
@@ -486,14 +490,14 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       manifest?.historyRecovery?.transcriptTail && recorded && recorded !== data);
     // Displayed messages and tool receipts can reach the native journal after
     // the SQLite checkpoint. Recheck outstanding evidence before enabling a new turn.
-    const verifyReceipts = continuationPreview && hasUnresolvedTools(data);
+    const verifyReceipts = continuationPreview && (hasUnresolvedTools(data) || data?.localBusyRunnerIds?.length);
     const localDisplay = preferRecorded && !shared && !verify && dialogue.length > 0 &&
       !verifyTail && !legacyPi && (!continuationPreview || recorded?.coverage?.complete && !verifyReceipts);
     // A dormant source certifies absence only at the time of its probe. It
     // cannot stand in for an independently archived turn on a later resume.
     const hadDormantSegment = data?.coverage?.sources?.some(source => source.dormant);
     let refreshed = false;
-    if (!onlyUpgrade && !localDisplay && (update || legacyPi || !data || !data.coverage?.complete || hadDormantSegment || transcriptError)) {
+    if (!onlyUpgrade && !localDisplay && (update || legacyPi || !data || !data.coverage?.complete || verifyReceipts || hadDormantSegment || transcriptError)) {
       try {
         // A background read can predate a late receipt or a change to a dormant segment.
         data = await refresh(row.id, { verify: checkTail || verifyReceipts ? check : verify, allowOversizedPrefix }, priorBody);
@@ -520,6 +524,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
               imported: data.imported } : {}), ...(data.historyProtection ? { historyProtection: data.historyProtection } : {}) };
           }
           if (prefix.historyProtection) data = { ...data, historyProtection: prefix.historyProtection };
+          if (prefix.localBusyRunnerIds?.length) data = { ...data, localBusyRunnerIds: prefix.localBusyRunnerIds };
         }
         if (!data) await readDialogue();
         if (!data && transcriptError && error.code === 'NATIVE_HISTORY_MISSING') throw transcriptError;
@@ -536,8 +541,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         // Reading an independent copy does not grant permission to resume an
         // unavailable native runtime. Continuation performs its own strict probe.
         data = { ...data, nativeReadError: require('./unstarted-pi-recovery.cjs').carry(error, {
-          code: error.code || 'NATIVE_HISTORY_UNAVAILABLE', reason: error.message,
-          ...(error.nativeAdapterId ? { nativeAdapterId: error.nativeAdapterId } : {}) }) };
+          code: error.code || 'NATIVE_HISTORY_UNAVAILABLE', reason: error.message }) };
       }
     }
     // Legacy replicas can outlive the native CLI journal. Upgrade only their
@@ -578,6 +582,8 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     }
     if (localDisplay && update) schedule([row], { includeSaved: true });
     if (data?.nativeConflict) data = { ...data, nativeReadError: data.nativeConflict };
+    if (data?.localBusyRunnerIds?.length) data = { ...data, nativeReadError: { code: 'RUNNER_HISTORY_BUSY',
+      reason: '原执行段仍在运行或尚未确认结束。可以查看历史，确认结束后再继续。' } };
     check(data?.historyProtection ? { historyProtection: data.historyProtection } : undefined);
     await readDialogue();
     if (data?.snapshot && Array.isArray(data.coverage?.sources) && data.coverage.sources.length) {

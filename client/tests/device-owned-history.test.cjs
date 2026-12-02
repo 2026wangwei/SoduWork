@@ -214,10 +214,52 @@ test('a partial native read retains the verified tools and artifact binding at a
   assert.equal((await read()).localArtifactHistory, undefined);
 });
 
+for (const { id: adapterId } of require('../main/agent-runtime/runtime-catalog').runnerRuntimes())
+  test('v1.13.13 unused ' + adapterId + ' segment can continue after its original dispatch alias is verified', async t => {
+    const f = fixture(t), segments = require('../main/conversation/runtime-segments');
+    const ref = 'chat-' + require('node:crypto').randomUUID();
+    const sessionId = require('../main/agent-runtime/runner-adapter').runnerRefForDispatch('chat:' + ref + ':' + adapterId);
+    const active = { adapterId, ref, sessionId, path: sessionId, started: false, usedHarnesses: [] };
+    const record = { version: 1, id: f.row.id, owner: f.row.workOwner, cwd: f.row.cwd,
+      originAdapter: 'pi', segments: [{ sessionId: f.row.id, adapterId: 'pi' }], active };
+    let mode = 'absent';
+    t.mock.method(require('../main/runner-runtime'), 'rpc', async (op, p) => {
+      if (op === 'job.session') {
+        if (mode === 'queued') return { ok: true, data: { ok: true, ref: p.ref,
+          items: [], seq: 0, status: 'queued', admissionKey: 'dispatch:' + p.ref } };
+        return { ok: true, data: { ok: false, ref: p.ref, items: [], code: 'NATIVE_HISTORY_MISSING' } };
+      }
+      assert.equal(op, 'job.has');
+      return { ok: true, data: { has: mode === 'admitted', persisted: mode === 'admitted',
+        inflight: false, localWorkPending: false, admissionDurable: true, bootId: 'boot', admissionKey: p.admissionKey || '' } };
+    });
+    f.write(3); await f.history.projectRows([f.row]);
+    const save = part => segments.save(f.app, { ...record, active: part });
+    const open = () => f.history.prepareContinuation(f.row.id, { refresh: true });
+    const refuse = () => assert.rejects(open(), { code: 'HISTORY_INCOMPLETE' });
+    await save(active);
+    mode = 'admitted'; await refuse();
+    mode = 'absent'; await save({ ...active, ref: 'unrelated-alias' }); await refuse();
+    await save({ ...active, nativeDispatchId: 'unrelated-explicit-id' }); await refuse();
+    await save({ ...active, usedHarnesses: [adapterId] }); await refuse();
+    await save({ ...active, started: true }); await refuse();
+    await save(active);
+    const recovered = await open();
+    assert.equal(recovered.row.id, f.row.id);
+    assert.equal(recovered.prefix.messages[0].text, 'Message 0');
+    assert.equal(recovered.prefix.tools[0].result, 'Full synthetic receipt');
+    assert.deepEqual((await f.store.deviceHistory(f.row.id)).coverage.sources.filter(s => s.dormant)
+      .map(s => [s.id, s.adapterId]), [[sessionId, adapterId]]);
+    mode = 'queued'; await assert.rejects(open(), { code: 'RUNNER_HISTORY_BUSY' });
+    mode = 'absent'; await assert.rejects(open(), { code: 'RUNNER_HISTORY_BUSY' });
+  });
+
 test('retired Runner descriptors without a started flag need both dispatch absence and the full frozen prefix', async t => {
   const f = fixture(t), segments = require('../main/conversation/runtime-segments');
-  const sessionId = require('../main/agent-runtime/runner-adapter').runnerRefForDispatch('legacy-codex');
-  const old = { sessionId, adapterId: 'codex', nativeDispatchId: 'legacy-codex', usedHarnesses: [] };
+  const ref = 'chat-' + require('node:crypto').randomUUID(), dispatchId = 'chat:' + ref + ':codex';
+  const sessionId = require('../main/agent-runtime/runner-adapter').runnerRefForDispatch(dispatchId);
+  const legacy = { sessionId, adapterId: 'codex', path: sessionId, ref, usedHarnesses: [] };
+  const old = { ...legacy, nativeDispatchId: dispatchId };
   const user = { role: 'user', text: 'Original', sentAt: 1700000000000 };
   const prefix = { messages: [user], tools: [] };
   const used = { sessionId: 'used', adapterId: 'qwen' }, active = { sessionId: 'current', adapterId: 'dsh' };
@@ -249,6 +291,9 @@ test('retired Runner descriptors without a started flag need both dispatch absen
   assert.deepEqual([...busy.values()], [0, 0, 0]);
   assert.equal(saved.coverage.sources[1].dormant, true);
   assert.deepEqual(saved.snapshot.messages.map(m => m.text), ['Original', 'Later']);
+  await save({ segments: [used, legacy] });
+  assert.deepEqual((await read()).coverage, saved.coverage);
+  await save({});
   busy.set('live', Infinity);
   await assert.rejects(read(), error => error.code === 'RUNNER_HISTORY_BUSY' &&
     error.history.coverage.complete === false && /暂忙/.test(error.message));

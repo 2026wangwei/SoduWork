@@ -39,7 +39,7 @@ function newAuth() {
   return require(file);
 }
 
-async function fixture(t, spec, legacySendIdentity = false, confirmFullAccess) {
+async function fixture(t, spec, legacySendIdentity = false, confirmFullAccess, historyFixture) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-send-auth-'));
   const app = new EventEmitter();
   app.getPath = () => root;
@@ -188,9 +188,14 @@ async function fixture(t, spec, legacySendIdentity = false, confirmFullAccess) {
     if (op === 'runtime.sessions') return { ok: true, data: { runs: [...runnerInventory.values()] } };
     throw Error('Unexpected isolated RPC: ' + op);
   } };
-  bridge = createPiSessionBridge({ app, sessionModule: engine,
-    runnerAdapters: catalog.runtimes().filter(row => row.transport === 'runner').map(row => createRunnerRuntimeAdapter({
-      app, runtimeSpec: row, runnerRuntime: runtime,
+  // A cold upgrade may start with only a Runner journal from a retired Agent.
+  const fixtureCatalog = historyFixture?.catalog || catalog;
+  const runnerRuntime = historyFixture ? historyFixture.runtime : runtime;
+  bridge = createPiSessionBridge({ app, sessionModule: engine, catalog: fixtureCatalog,
+    ...(historyFixture && { historyAdapters: ['claude', 'harness2'].map(adapterId =>
+      require('../main/agent-runtime/runner-history.cjs').createRunnerHistoryProvider({ app, adapterId, runnerRuntime })) }),
+    runnerAdapters: fixtureCatalog.runtimes().filter(row => row.transport === 'runner').map(row => createRunnerRuntimeAdapter({
+      app, runtimeSpec: row, runnerRuntime,
       modelConfig: { fetchModel: async (_identity, name) => name === 'denied-model'
         ? { ok: false, reason: 'Synthetic model admission refusal' }
         : { ok: true, model: { ...model, id: name || model.id, name: name || model.id } } },
@@ -1469,3 +1474,5 @@ test('a started or damaged Pi recovery segment never grants another send based o
     assert.deepEqual(fs.readFileSync(file), beforeOpen);
   });
 });
+
+require('./fixture/runner-upgrade-history.cjs').register(fixture);

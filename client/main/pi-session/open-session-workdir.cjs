@@ -22,15 +22,26 @@ function inSessionScratch(cwd) {
   return false;
 }
 
-async function openArchive(app, session, id, actor, assertActive, openDirectory, draft) {
+async function openArchive(app, session, id, actor, assertActive, openDirectory, draft, verifyDraft) {
   function authorize(row) {
     if (!localRow(row) || row.id !== id || draft && !access.usesDeviceChatContext(app, { chatId: id }, row)) throw unavailable();
     access.assertReadable(app, id, actor, row);
   }
   // Only use this after account, handle and catalog ownership have been checked.
   function withoutDirectory(error) {
-    if (draft) return { ok: true };
+    if (draft) return deliver();
     throw error;
+  }
+  async function deliver(binding) {
+    if (verifyDraft) {
+      await verifyDraft(assertActive);
+      const latest = await session.indexedHistoryRow(id);
+      assertActive();
+      authorize(latest);
+      if (latest.revision !== row.revision || latest.replicaRevision !== row.replicaRevision ||
+          latest.cwd !== row.cwd || latest.adapterId !== row.adapterId) throw unavailable();
+    }
+    return binding ? openDirectory(binding) : { ok: true };
   }
   const row = await session.indexedHistoryRow(id);
   assertActive();
@@ -46,7 +57,7 @@ async function openArchive(app, session, id, actor, assertActive, openDirectory,
   }
   authorize(row);
   const binding = workspaces.read(app, id);
-  if (binding) return openDirectory(binding);
+  if (binding) return deliver(binding);
 
   // Older chats may predate directory bindings. Corroborate their catalog
   // entry with native archive metadata, without resuming or relocating them.
@@ -77,7 +88,7 @@ async function openArchive(app, session, id, actor, assertActive, openDirectory,
     const knownBirth = process.platform === 'darwin' || process.platform === 'win32' || stat.birthtimeMs !== stat.ctimeMs;
     if (knownBirth && stat.birthtimeMs > Math.max(indexedAt, nativeAt) + 2000) return withoutDirectory(Error(relocated));
   }
-  return openDirectory(observed);
+  return deliver(observed);
 }
 
 function create({ app, session, shell, isRemote = () => false }) {
@@ -114,7 +125,8 @@ function create({ app, session, shell, isRemote = () => false }) {
         } catch { /* The file manager can reject instead of returning an error string. */ }
         return { ok: false, reason: '系统文件管理器无法打开这个目录' };
       }
-      if (handle.localReplica) return await openArchive(app, session, id, actor, assertActive, openDirectory, draft);
+      if (handle.localReplica) return await openArchive(app, session, id, actor, assertActive, openDirectory, draft,
+        draft ? handle.verifyHistoryDraft : undefined);
       const cwd = handle.cwd;
       if (!path.isAbsolute(cwd || '')) throw unavailable();
       const binding = handle.workspaceBinding || workspaces.read(app, id) || workspaces.capture(cwd);

@@ -218,6 +218,32 @@ if (typeof electron === 'string') {
     assert.deepEqual(await js('drafts.at(-1)'), { route: 'create', options: {
       newSession: true, tab: 'chat', cwd: project, historyDraftText: question,
     } });
+    // A conversation can switch runtimes and lose its active Runner journal
+    // while the earlier Pi segment and verified project still exist.
+    await enter('live');
+    const runner = require('../main/runner-runtime');
+    const rpc = runner.rpc;
+    const missing = 'missing-qwen-run';
+    runner.rpc = async (method, args, ...options) => {
+      if (method === 'job.has' && args.ref === missing) return { ok: true, data: {
+        admissionKey: args.admissionKey, admissionDurable: true, bootId: 'test-boot',
+        inflight: false, localWorkPending: false, localAdmissionsPending: false } };
+      if (method !== 'job.session' || args.ref !== missing) return rpc(method, args, ...options);
+      return { ok: true, data: { ok: false, ref: missing, code: 'NATIVE_HISTORY_MISSING', items: [] } };
+    };
+    try {
+      const prior = segments.read(app, incomplete);
+      await segments.save(app, { ...prior, active: { sessionId: missing, adapterId: 'qwen', started: true } });
+      await enter(incomplete);
+      await until(() => js('document.querySelector("[data-new-chat-from-history]")?.textContent === "在新对话中继续"'), 'independent draft action for a missing Runner segment');
+      await js('document.querySelector("[data-new-chat-from-history]").scrollIntoView({block:"center",behavior:"instant"}); new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+      await js('document.querySelector("#nchatInput").value = ' + JSON.stringify(question));
+      await click('[data-new-chat-from-history]');
+      await until(() => js('drafts.length === 5'), 'missing Runner segment opens an independent draft');
+      assert.deepEqual(await js('drafts.at(-1)'), { route: 'create', options: {
+        newSession: true, tab: 'chat', cwd: project, historyDraftText: question,
+      } });
+    } finally { runner.rpc = rpc; }
     // The main process can observe an account transition before the renderer
     // receives its draft-scope event. A denied lookup must never copy the text.
     pauseDirectory = true; releaseDirectory = null;
@@ -227,14 +253,14 @@ if (typeof electron === 'string') {
     currentIdentity = identity('two');
     pauseDirectory = false; releaseDirectory();
     await until(() => js('notices.length > 0'), 'rejected old-account draft');
-    assert.equal(await js('drafts.length'), 4);
+    assert.equal(await js('drafts.length'), 5);
     assert.equal(await js('document.querySelector("#nchatInput").value'), question);
 
     await enter('oversized-open-error');
     await until(() => js('document.querySelector("[data-new-chat-from-history]")?.textContent === "新建对话"'), 'empty draft action without a history ref');
     await js('document.querySelector("[data-new-chat-from-history]").scrollIntoView({block:"center",behavior:"instant"}); new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
     await click('[data-new-chat-from-history]');
-    await until(() => js('drafts.length === 5'), 'empty draft without private text');
+    await until(() => js('drafts.length === 6'), 'empty draft without private text');
     assert.deepEqual(await js('drafts.at(-1)'), { route: 'create', options: { newSession: true, tab: 'chat', historyDraftText: '' } });
   }
   app.whenReady().then(async () => {
