@@ -19,19 +19,16 @@ test('native selection cancel reads nothing; archives preserve exact bytes',asyn
  const dir=fixture(t),file=path.join(dir,'test.zip'),bytes=Buffer.from([0,80,75,255]);fs.writeFileSync(file,bytes);
  const x=await picker.choose({showOpenDialog:async()=>({filePaths:[file]})});assert.equal(x.content,bytes.toString('base64'));
 });
-test('plugin picker resolves shortcuts through the OS and accepts only known folders', async () => {
-  const requested = [];
-  const app = { getPath: place => path.join('redirected', place) };
-  const dialog = { showOpenDialog: async options => { requested.push(options); return { canceled: true }; } };
-  for (const place of ['desktop', 'downloads', 'documents', 'pictures', 'music', 'videos']) {
-    await picker.choose(dialog, app, place);
-    assert.equal(requested.at(-1).defaultPath, app.getPath(place));
-    assert.deepEqual(requested.at(-1).filters[0].extensions, ['json', 'zip', 'soduwork-plugin']);
-  }
-  for (const place of [undefined, '', 'userData', 'C:/other']) {
-    await picker.choose(dialog, app, place);
-    assert.equal(requested.at(-1).defaultPath, undefined);
-  }
+test('plugin import opens the owning window’s native file dialog in the system-selected location', async () => {
+  const owner = {}, calls = [];
+  const dialog = {showOpenDialog: async (...args) => { calls.push(args); return {canceled: true}; }};
+  assert.deepEqual(await picker.choose(dialog, undefined, owner), {canceled: true});
+  assert.equal(calls.length, 1);
+  const [window, options] = calls[0];
+  assert.equal(window, owner);
+  assert.deepEqual(options.properties, ['openFile']);
+  assert.deepEqual(options.filters[0].extensions, ['json', 'zip', 'soduwork-plugin']);
+  assert.equal(options.defaultPath, undefined);
 });
 test('native import rejects missing files and junction escapes instead of dropping resources',async t=>{
  const dir=fixture(t),other=fixture(t),file=path.join(dir,'draft.json');
