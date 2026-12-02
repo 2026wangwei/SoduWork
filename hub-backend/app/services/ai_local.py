@@ -547,7 +547,6 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
     if (_sk or ctx.get("mcpServers") or ctx.get("mcpConfig")
             or ctx.get("runtimeSecrets") or "networkAllowed" in ctx):
         cfg = dict(cfg or {})
-        cfg["skillPaths"] = [s["path"] for s in _sk] if _native else []
         # Keep MCP configuration outside the repository; the bridge reads its path from SODUWORK_MCP_SERVERS.
         if ctx.get("mcpServers"):
             cfg["mcpServers"] = ctx["mcpServers"]
@@ -624,15 +623,26 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
     # Runner grants are trusted device state, not task input. Keep the second
     # gate, but evaluate it with the same grants already checked by Runner.
     # Backend-local callers omit this argument and retain conservative defaults.
-    verdict = execution_capabilities.evaluate(
-        execution_capabilities.runtime_report(ws, grants=capability_grants),
-        required)
+    report = execution_capabilities.runtime_report(ws, grants=capability_grants)
+    verdict = execution_capabilities.evaluate(report, required)
     if not verdict["ok"]:
         return {"ok": False, "error": execution_capabilities.error_message(
             verdict, "本机执行器"), "capabilityPreflight": verdict}
     cfg = dict(cfg or {})
     cfg["requiredCapabilities"] = list(required)
-    cfg["skillSelection"] = _sk
+    required_skills = {item.get("name") if isinstance(item, dict) else item for item in ctx.get("requiredSkills") or []}
+    if ctx.get("automaticSkills", True):
+        optional = [row for row in scope_skills if row.get("name") not in required_skills]
+        eligible = skill_read_scope.automatic(optional, report, grants=capability_grants,
+            readonly=(cfg.get("accessPolicy") or {}).get("mode") == "readonly" or ctx.get("mode") == "plan")
+        names = required_skills | {row["name"] for row in eligible}
+        scope_skills = [row for row in scope_skills if row.get("name") in names]
+    scope_skills, pinned_scope = skill_read_scope.pin(scope_skills)
+    missing = required_skills - {row["name"] for row in scope_skills}
+    if missing:
+        return {"ok": False, "error": "必需技能在执行机上不可用：" + "、".join(sorted(missing))}
+    cfg["skillPaths"] = [row["path"] for row in scope_skills] if key == "pi" else []
+    cfg["skillSelection"] = scope_skills
     try:
         resource_scope = skill_read_scope.materialize_bundles(cfg.get("pluginResourceBundles", []), ws)
     except (ValueError, OSError) as exc:
@@ -709,7 +719,8 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
     goal_seed = {"cli": key}
     if goal_contract and not local_task_goal.initialize(goal_seed, goal_contract):
         return {"ok": False, "error": "当前底座尚未验证任务级自动续跑，请使用受支持的底座"}
-    prompt = _compose(t, ctx)
+    # Runner attaches its current, bounded skill catalog at each process launch.
+    prompt = _compose(t, {**ctx, "skills": []})
     mode = "plan" if ctx.get("mode") == "plan" or (policy or {}).get("mode") == "readonly" else "work"
     artifact_mode = str(ctx.get("deliveryMode") or "").strip().lower()
     if artifact_mode not in ("files", "git", "mixed"):
@@ -750,7 +761,8 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
             "executionPolicy": execution_policy.normalize(ctx.get("executionPolicy")),
             "executionPolicyState": {},
             "skillSelection": scope_skills,
-            "_skillReadScope": skill_read_scope.ReadScope.skills(scope_skills),
+            "terminalCapability": "terminal" in required,
+            "_skillReadScope": pinned_scope,
             "_resourceReadScope": resource_scope.combine(ctx.get("_resourceReadScope")),
             "accessPolicy": policy, "appliedAccessPolicy": {},
             "pendingPermissions": [], "permissionWaiting": False,

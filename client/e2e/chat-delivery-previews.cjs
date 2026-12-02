@@ -263,6 +263,22 @@ if (typeof electron === 'string') {
     assert.deepEqual(recoveredCards, [[1,'version:backup',true],[2,'version:backup',true],[1,'version:backup',true],
       [2,'site',true],[1,'version:'+'2'.repeat(64),true]]);
     report.cases.push('A recovered website uses one frozen card, preserves real archive warnings, and keeps different revisions reachable');
+    const journalCards = await js(`(()=>{
+      const html=[0,1,2,3].map(i => i % 2 === 0 ? '<article class="nmsg user">Request</article>' :
+        '<article class="nmsg ai" data-chat-node="message:'+i+'" data-delivery-final="true" data-output-task=""><div class="ntext">Done</div></article>').join('');
+      const files=['notes.txt','site.html'].map((name,i)=>({...site,name,relative:name,originalArtifactId:'original-'+i,
+        artifactId:'version:'+i,versionId:String(i),turnId:'turn:runner:'+i,userMessageIndex:2*i}));
+      const snapshot={status:'idle',localReplica:true,messages:[{role:'user',submissionId:'send-a'},{role:'assistant',done:true},
+        {role:'user',submissionId:'send-b'},{role:'assistant',done:true}]};
+      const host=document.createElement('div');
+      return [true,false].map(localReplica=>{
+        host.innerHTML=ChatOutputLinks.decorate(html,files,'journal-cards',{...snapshot,localReplica});
+        return [...host.querySelectorAll('.ndelivery')].map(card=>[card.parentElement.dataset.chatNode,
+          card.querySelector('[data-open-app]')?.dataset.openApp,!!card.querySelector('[data-delivery-reveal]')]);
+      });
+    })()`);
+    for (const cards of journalCards) assert.deepEqual(cards,[['message:1','version:0',true],['message:3','version:1',true]]);
+    report.cases.push('Runner journal versions restore actionable cards to each originating submission');
     const patchedScope = await js(`(()=>{
       const host=document.createElement('div'), ref='scrolled-deliveries';
       const html=owner=>'<article class="nmsg ai" data-chat-node="message:1" data-delivery-final="true" data-message-owner="'+owner+'" data-output-task=""><div class="ntext">index.html</div></article>';

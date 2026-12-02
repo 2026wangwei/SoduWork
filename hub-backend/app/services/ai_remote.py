@@ -323,6 +323,61 @@ def _drop_packet(r, packet: dict) -> None:
             pass
 
 
+def ensure_skill_packages(runner, rows, *, required_names=None):
+    """Install each authorized package at most once on this Runner, before admission."""
+    native = [row for row in rows if not row.get("bundled")]
+
+    def skip(row, error):
+        if required_names is None or row["name"] in required_names:
+            raise ValueError(str(error)) from error
+        log.warning("Skipping unavailable optional skill %s: %s", row["name"], error)
+
+    packages = []
+    for row in rows:
+        if not row.get("bundled"):
+            continue
+        try:
+            archive = runner_skills.build([row])
+            if not archive:
+                raise ValueError("已选择的技能包不可读取：" + row["name"])
+        except (ValueError, OSError) as error:
+            skip(row, error)
+            continue
+        digest = hashlib.sha256(archive).hexdigest()
+        packages.append((row, {"name": row["name"], "bundleChecksum": digest, "bundled": True}))
+    if not packages:
+        return native
+    reply = runner_hub.call_sync(runner, "skill.cached", {"selection": [meta for _, meta in packages]})
+    if not reply.get("ok"):
+        raise OSError(reply.get("error") or "技能缓存暂时不可用")
+    cached = set(reply["data"]["digests"])
+    installed = list(native)
+    for row, meta in packages:
+        digest = meta["bundleChecksum"]
+        if digest not in cached:
+            try:
+                data = runner_skills.build([row])
+                if hashlib.sha256(data).hexdigest() != digest:
+                    raise ValueError("技能版本在传输前已变更：" + row["name"])
+            except (ValueError, OSError) as error:
+                skip(row, error)
+                continue
+            packet, error = _upload_inputs(runner, [("skill.zip", data, "application/zip")])
+            if error:
+                raise OSError(error)
+            try:
+                receipt = runner_hub.call_sync(runner, "skill.install", {"packet": packet, "digest": digest}, timeout=60)
+                if not receipt.get("ok"):
+                    if receipt.get("code") == "INVALID_SKILL_BUNDLE":
+                        skip(row, ValueError(receipt.get("error") or "技能包无效"))
+                        continue
+                    raise OSError(receipt.get("error") or "技能包尚未安装")
+            finally:
+                _drop_packet(runner, packet)
+        installed.append(meta)
+    return installed
+
+
 def dispatch_sync(cfg: dict, t, files: list | None = None,
                   assignee: dict | None = None, ctx: dict | None = None) -> dict:
     """Dispatch to the selected Runner and return the same result shape as ai_local, including
@@ -399,8 +454,14 @@ def dispatch_sync(cfg: dict, t, files: list | None = None,
         if input_error:
             return {"ok": False, "error": input_error}
         try:
-            bundle = runner_skills.build(list((ctx or {}).get("skills") or []))
-        except ValueError as exc:
+            selected = list((ctx or {}).get("skills") or [])
+            if "turnSkillCatalog1" in (getattr(r, "caps", []) or []):
+                ctx = {**(ctx or {}), "skills": ensure_skill_packages(
+                    r, selected, required_names=(ctx or {}).get("requiredSkills") or [])}
+                bundle = b""
+            else:
+                bundle = runner_skills.build(selected)
+        except (ValueError, OSError) as exc:
             _drop_packet(r, input_packet)
             return {"ok": False, "error": str(exc)}
         skill_packet, skill_error = _upload_inputs(

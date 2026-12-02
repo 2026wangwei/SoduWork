@@ -323,28 +323,9 @@ class _Repo:
         self.default_branch = str(d.get("branch") or "")
 
 
-def _localize_skills(ctx: dict, catalog: list[dict] | None = None) -> None:
-    """Resolve skill names to this machine's bundled or user skill paths. Skip missing paths rather
-    than passing invalid --skill arguments to the runtime.
-    """
-    incoming = [s for s in (ctx.get("skills") or []) if isinstance(s, dict)]
-    if not incoming:
-        return
-    if catalog is None:
-        from app.services import skills
-        catalog = skills.scan()
-    local = {s.get("name"): s for s in catalog if s.get("name")}
-    mapped = []
-    for item in incoming:
-        path = str(item.get("path") or "")
-        if path and os.path.isdir(path):
-            mapped.append(item)
-            continue
-        hit = local.get(str(item.get("name") or ""))
-        if hit:
-            mapped.append({**item, "path": hit["path"], "root": hit.get("root", ""),
-                           "dir": hit.get("dir", "")})
-    ctx["skills"] = mapped
+def _localize_skills(ctx: dict, catalog: list[dict] | None = None, *, desktop=False) -> None:
+    from app.services import skill_read_scope
+    ctx["skills"] = skill_read_scope.localize(ctx.get("skills"), catalog, desktop=desktop)
 
 
 def _open_dir(path: str) -> None:
@@ -1061,7 +1042,7 @@ class Runner:
             **admission,
             "skills": self._skill_inventory,
             "skillCatalog": _skill_report(self._skill_catalog),
-            "tags": self.tags, "caps": [ws_frames.CAP_BIN1, "handoff1", "executionSelection1", "sessionAck1", "turnFiles1", "turnSkills1", "conversationContent1", "outputSnapshot1"],
+            "tags": self.tags, "caps": [ws_frames.CAP_BIN1, "handoff1", "executionSelection1", "sessionAck1", "turnFiles1", "turnSkills1", "turnSkillCatalog1", "conversationContent1", "outputSnapshot1"],
         }
         if getattr(self, "desktop_owned", False):
             payload["caps"].append("desktopCapabilities1")
@@ -1720,7 +1701,8 @@ class Runner:
                     # A Skill may have been installed by Pi/Codex moments ago. Refresh
                     # only on a cache miss so ordinary dispatch never rescans every root.
                     await self._refresh_skills(force=True)
-                _localize_skills(ctx, self._skill_catalog)
+                await runner_local_rpc.to_thread(_localize_skills, ctx, self._skill_catalog,
+                                                  desktop=m.get("_localParent") is True)
                 if (ctx.get("personalPlugin") or {}).get("key"):
                     # Resolve personal-plugin context and optional MCP tickets on this device.
                     # Fail explicitly if loading fails rather than omitting the requested method.
@@ -2288,6 +2270,16 @@ class Runner:
             return
         if op.startswith("mcp."):
             res = await self._mcp(m)
+            await self._send({**res, "op": "reply", "id": m.get("id")})
+            return
+        if op in ("skill.cached", "skill.install"):
+            from app.services import runner_skills
+            try:
+                data = await asyncio.to_thread(runner_skills.cache_request, m, _read_packet)
+                res = {"ok": True, "data": data}
+            except (ValueError, OSError) as exc:
+                res = {"ok": False, "error": str(exc),
+                       "code": "INVALID_SKILL_BUNDLE" if isinstance(exc, ValueError) else "SKILL_CACHE_UNAVAILABLE"}
             await self._send({**res, "op": "reply", "id": m.get("id")})
             return
         if op.startswith("input."):

@@ -916,12 +916,14 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       // those local steps, so a new chat does not serialize policy latency
       // ahead of every other preparation task.
       const skillDirs = _skillDirs(app);
+      const deviceGrants = () => capabilityGrantsOf ? capabilityGrantsOf(app) : [];
+      const openingGrants = deviceGrants();
+      const requestedCapabilities = Array.isArray(opts.capabilities) ? opts.capabilities : undefined;
       const capabilityPromise = capabilities.resolve({
         app,
         identity,
         skillDirs,
-        requested: Array.isArray(opts.capabilities) ? opts.capabilities : undefined,
-        deviceGrants: capabilityGrantsOf ? capabilityGrantsOf(app) : [],
+        requested: requestedCapabilities, deviceGrants: openingGrants,
         selectedSkills: Array.isArray(opts.skills) ? opts.skills : [],
       });
       // The native consent dialog can outlive capability discovery. Observe a
@@ -1057,6 +1059,10 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       const staged = resume ? { files: [], warnings: [] }
         : await attachments.stage(cwd, opts.attachments, { stagingDir: inputDir });
       const resolved = await capabilityPromise;
+      const liveSkills = require('../conversation/enabled-skill-catalog.cjs').create({
+        app, identity, identityOf: sendIdentityOf || identityOf, skillDirs: () => _skillDirs(app),
+        deviceGrants, openingGrants, requested: requestedCapabilities, opening: resolved,
+      });
       const explicitMissing = (resolved.catalog.businessSkills || []).filter((item) =>
         resolved.selectedSkills.includes(item.name) && !item.installed);
       if (explicitMissing.length) {
@@ -1113,10 +1119,11 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         readOnly: spec.readOnly,
         accessPolicy: spec.accessPolicy,
         skillDirs: spec.skillDirs, optionalSkillDirs: spec.optionalSkillDirs,
+        resolveEnabledSkills: liveSkills.refresh,
         resolveSkills: skillTurn.resolver({ app, identity, identityOf: sendIdentityOf || identityOf,
           skillDirs: () => _skillDirs(app) }),
         resolveConnectors: require('../conversation-connectors.cjs').resolver({ app, identity, identityOf: sendIdentityOf || identityOf,
-          ref, allowed: (resolved.skills || []).some(row => row.name === 'mcp-tools'), explicitlySelected: spec.selectedSkills.includes('mcp-tools') }),
+          ref, allowed: liveSkills.allowsConnectors, explicitlySelected: spec.selectedSkills.includes('mcp-tools') }),
         taskRef: spec.taskRef, taskTitle: spec.taskTitle,
         ...(resume?.title || opts.sessionTitle ? { sessionTitle: String(resume?.title || opts.sessionTitle).replace(/\s+/g, ' ').trim().slice(0, 240) } : {}),
         ...(opts.projectId ? { projectId: String(opts.projectId).trim().slice(0, 36) } : {}),
@@ -1154,12 +1161,8 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         inputAttachments: staged.files,
         contextPrompts: [
           ...(deliveryWorkspace ? [deliveryWorkspaces.prompt(deliveryWorkspace)] : []),
-          ...(resolved.capabilityIds.includes('browser') ? [
-            '【Browser Use 会话】本次隔离浏览器会话 ID：' + ref +
-            '。调用 browser.mjs 时每条命令末尾都追加 --session ' + ref +
-            '；后续操作当前页面时 URL 写 current。任务完成后执行 close。' +
-            '不要连接或接管用户自己已打开的浏览器。',
-          ] : []),
+          '【Browser Use 会话】仅当本轮已授权并使用 Browser Use 时，调用 browser.mjs 的每条命令都追加 --session ' +
+            ref + '；后续操作当前页面时 URL 写 current。任务完成后执行 close。不要接管用户已打开的浏览器。',
           ...(resolved.selectedSkills && resolved.selectedSkills.length ? [
             '【本次明确选用的 Skill】' + resolved.selectedSkills.join('、') +
             '。若任务匹配，请优先遵循这些 Skill；仍须以已加载的 SKILL.md 为准。',

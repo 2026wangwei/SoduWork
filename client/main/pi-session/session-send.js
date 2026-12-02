@@ -113,6 +113,16 @@ async send(text, turnAttachments, sendOptions) {
         if (restored.cancelled || interrupted() || ctx.closed) return { ok: true, cancelled: true, manualStop: true };
         if (!restored.ok) return { ...restored, snapshot: ctx._snapshot() };
       }
+      if (!turn.internal && typeof ctx.opts.resolveEnabledSkills === 'function') {
+        const cancelled = () => interrupted() || ctx.closed;
+        try { await require('./live-skill-catalog.cjs').refresh(ctx, cancelled); }
+        catch (error) {
+          if (cancelled()) return { ok: true, cancelled: true, manualStop: true };
+          ctx.skillSelectionFailure = skillTurn.failure(error); ctx.failedLastTurn = true;
+          return { ...ctx.skillSelectionFailure, snapshot: ctx._snapshot() };
+        }
+        if (cancelled()) return { ok: true, cancelled: true, manualStop: true };
+      }
       const selectedSkills = await skillTurn.prepare(ctx.opts, turn, ctx.sdk);
       if (interrupted() || ctx.closed) return { ok: true, cancelled: true, manualStop: true };
       if (!selectedSkills.ok) {
@@ -292,8 +302,14 @@ async send(text, turnAttachments, sendOptions) {
           modelPrompt = visionContract.augment(modelPrompt, observed);
         }
         if (interrupted()) return { ok: true, cancelled: true, manualStop: true };
+        const guide = require('../conversation/on-demand-skills.cjs').forTurn(inputPrepText,
+          ctx.resources.resourceLoader.getSkills().skills || [], {
+            capabilityIds: ctx.opts.capabilityIds, readScope: ctx.resources.skillReadScope, allowedDirs: ctx.opts.skillDirs || [],
+            readOnly: ctx.accessPolicy ? ctx.accessPolicy.mode === 'readonly' : ctx.opts.readOnly,
+            explicit: selectedSkills.names.length || effectivePluginIds.length || internal || turn.controlled,
+          });
         modelPrompt = require('./input-context.cjs').augment(modelPrompt,
-          [turn.promptText, materialUnderstanding.eligible ? materialUnderstanding.prompt : ''].filter(Boolean).join('\n\n'));
+          [turn.promptText, guide, materialUnderstanding.eligible ? materialUnderstanding.prompt : ''].filter(Boolean).join('\n\n'));
         await ctx.beginTurnJournal(turn);
         // Native recovery remains part of the original logical submission.
         if (!(turn.internal && turn.runtimeRecovery) || !ctx.run.pluginGenerationTurn)

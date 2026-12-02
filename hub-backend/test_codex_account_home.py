@@ -1,5 +1,7 @@
 """Native account login never transfers credentials through the Runner."""
+import json
 import os
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -175,12 +177,12 @@ class AccountHomeTests(unittest.TestCase):
         from app.services import agent_setup
         self.activate()
         seen = []
-        def probe(key, exe, **options):
-            seen.append(options["env"]["CODEX_HOME"])
+        def probe(exe, env):
+            seen.append(env["CODEX_HOME"])
             return "", "unrecognized"
         with patch.object(agent_setup, "_data_root", return_value=self.root), \
              patch.object(agent_setup, "_bin_of", return_value="native"), \
-             patch.object(agent_setup, "_account_auth_probe", side_effect=probe), \
+             patch.object(account, "status", side_effect=probe), \
              patch.dict(os.environ, {"OPENAI_API_KEY": "unrelated-personal-key"}):
             result = agent_setup._auth_probe("codex")
         self.assertEqual(result[0], "", "An unavailable status is unknown, never proof of logout or login")
@@ -198,6 +200,35 @@ class AccountHomeTests(unittest.TestCase):
             for key in ["codex-harness", "pi", "opencode"]:
                 with self.assertRaises(ValueError):
                     agent_setup.start_install(key, "login")
+
+    def test_execution_account_requires_a_positive_native_protocol_response(self):
+        # A CLI can report "Logged in" with a stored login that its app server rejects.
+        child = """import json,sys
+assert json.loads(input())["method"] == "initialize"
+print(json.dumps({"id": 1, "result": {}}), flush=True)
+assert json.loads(input())["method"] == "initialized"
+assert json.loads(input()) == {"id": 2, "method": "account/read", "params": {"refreshToken": False}}
+print(json.dumps({"method": "account/updated", "params": {}}), flush=True)
+print(sys.argv[1], flush=True)
+"""
+        spawn = subprocess.Popen
+        env = account.environment(self.root, create=True)
+        for frame, expected in [
+            ({"result": {"account": {"type": "chatgpt"}, "requiresOpenaiAuth": True}}, "authed"),
+            ({"result": {"account": {"type": "apiKey"}, "requiresOpenaiAuth": True}}, "authed"),
+            ({"result": {"account": None, "requiresOpenaiAuth": True}}, "unauthed"),
+            ({"result": {"account": None, "requiresOpenaiAuth": False}}, ""),
+            ({"result": {"requiresOpenaiAuth": True}}, ""),
+            ({"error": {"message": "private diagnostic"}}, ""),
+        ]:
+            def launch(argv, **kwargs):
+                self.assertEqual(argv, ["fixture-codex", "app-server"])
+                self.assertEqual(kwargs["cwd"], env["CODEX_HOME"])
+                return spawn([sys.executable, "-c", child, json.dumps({"id": 2, **frame})], **kwargs)
+            with self.subTest(frame=frame), patch.object(subprocess, "Popen", side_effect=launch):
+                state, detail = account.status("fixture-codex", env)
+                self.assertEqual(state, expected)
+                self.assertNotIn("private diagnostic", detail)
 
     def test_native_status_environment_is_private_and_does_not_mutate_parent(self):
         from app.services import cli_account_auth

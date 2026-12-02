@@ -1,6 +1,7 @@
 """Explicit native Codex login without reading or copying account credentials."""
 from __future__ import annotations
 
+import json
 import os
 import queue
 import re
@@ -8,6 +9,7 @@ import stat
 import subprocess
 import threading
 import time
+import uuid
 
 from . import durable_file
 
@@ -15,6 +17,7 @@ _MODE = b"native-account-v1\n"
 _CONNECTED = b"connected-account-v1\n"
 _LOCK = threading.RLock()
 _LOGINS: set[str] = set()
+_PROBE_GENERATION = uuid.uuid4()
 _DESKTOP_SCOPE: str | None = None
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
@@ -98,6 +101,7 @@ def selected_home(data_root: str) -> str:
 
 def activate(data_root: str, *, connected: bool = False) -> None:
     """Select a private profile only after its native login has been verified."""
+    global _PROBE_GENERATION
     with _LOCK:
         marker = _selection_file(data_root)
         _safe(marker)
@@ -106,6 +110,7 @@ def activate(data_root: str, *, connected: bool = False) -> None:
             durable_file.remove(marker)
         else:
             durable_file.write_bytes(marker, _MODE)
+        _PROBE_GENERATION = uuid.uuid4()
 
 
 def model_catalog_home(data_root: str, ref: str) -> str:
@@ -170,9 +175,84 @@ def environment(data_root: str, *, create: bool = False, connected: bool = False
     return env
 
 
+def probe_revision(home: str, executable: str) -> str:
+    """Bind explicit execution evidence to this process, profile and installed binaries."""
+    from . import codex_account_acp
+    if not home or not executable:
+        return ""
+    auth = os.path.join(home, "auth.json")
+    prefix = ""
+    identity = []
+    for path in (auth, executable, codex_account_acp.adapter_bin()):
+        try:
+            info = os.stat(path)
+        except FileNotFoundError:
+            if path != auth:
+                return ""
+            # The CLI can authenticate through the OS keychain without a file.
+            prefix = "opaque-"
+            identity.append(os.path.realpath(auth))
+            continue
+        except OSError:
+            return ""
+        identity.append((os.path.realpath(path), info.st_dev, info.st_ino,
+                         info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+    return prefix + uuid.uuid5(_PROBE_GENERATION, repr(identity)).hex
+
+
 def status(executable: str, env: dict) -> tuple[str, str]:
-    from .cli_account_auth import probe
-    return probe("codex", executable, env=env)
+    """Check the same local account/read response used by codex-acp before opening a session."""
+    from .acp_process import OwnedProcessGroup, close_process
+    flags = ({"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+             if os.name == "nt" else {"start_new_session": True})
+    try:
+        proc = subprocess.Popen([executable, "app-server"], env=env, cwd=env["CODEX_HOME"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **flags)
+    except (OSError, ValueError):
+        return "", ""
+    ownership = OwnedProcessGroup(proc.pid) if os.name != "nt" else None
+    result = ("", "")
+
+    def send(frame):
+        proc.stdin.write(json.dumps(frame).encode("ascii") + b"\n")
+        proc.stdin.flush()
+
+    def inspect():
+        nonlocal result
+        try:
+            send({"id": 1, "method": "initialize", "params": {
+                "clientInfo": {"name": "soduwork-runner", "version": "1"}}})
+            expected = 1
+            for _ in range(64):
+                line = proc.stdout.readline(65537)
+                if not line.endswith(b"\n") or len(line) > 65536:
+                    return
+                frame = json.loads(line)
+                if not isinstance(frame, dict) or type(frame.get("id")) is not int or frame["id"] != expected:
+                    continue
+                data = frame.get("result")
+                if not isinstance(data, dict) or "error" in frame:
+                    return
+                if expected == 1:
+                    send({"method": "initialized"})
+                    send({"id": 2, "method": "account/read", "params": {"refreshToken": False}})
+                    expected = 2
+                    continue
+                if isinstance(data.get("account"), dict) and data["account"].get("type"):
+                    result = ("authed", "已用自己的 OpenAI/ChatGPT 账号登录")
+                elif "account" in data and data["account"] is None and data.get("requiresOpenaiAuth") is True:
+                    result = ("unauthed", "还没登录：请在 Agent 管理中连接 Codex")
+                return
+        except (OSError, ValueError, RecursionError):
+            return
+
+    reader = threading.Thread(target=inspect, daemon=True, name="codex-account-status")
+    reader.start()
+    try:
+        reader.join(timeout=6)
+        return ("", "") if reader.is_alive() else result
+    finally:
+        close_process(proc, [reader], ownership)
 
 
 def login_progress(line: str, say) -> None:

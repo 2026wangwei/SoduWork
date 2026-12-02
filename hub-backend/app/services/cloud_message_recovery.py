@@ -113,6 +113,20 @@ async def _accept(session, row, attempts, handoff, receipt):
     return changed
 
 
+async def _default_skills(session, client, runner, repo_id=""):
+    """Resolve preferences on the Hub and move only authorized package bytes."""
+    from . import skills
+    rows = await skills.resolve(session, repo_id=repo_id, client=client)
+    inventory = set(runner.skills or [])
+    selected = [row for row in rows if not row.get("disableModelInvocation") and (
+        row.get("bundled") or (row["name"] in inventory and (
+            not row.get("runtimeRunnerId") or row["runtimeRunnerId"] == runner.id)))]
+    await session.commit()  # Release the policy transaction before cache probes or uploads.
+    installed = await asyncio.to_thread(ai_remote.ensure_skill_packages, runner, selected, required_names=[])
+    return [{key: row[key] for key in ("name", "bundleChecksum", "packageChecksum") if key in row}
+            for row in installed]
+
+
 async def deliver(row_id):
     async with SessionLocal() as session:
         row = await session.get(Receipt, row_id)
@@ -189,6 +203,18 @@ async def deliver(row_id):
         cfg = dict(ai_exec._cfg_of(ctx, ai_remote))
         selection = cfg.pop("_executionSelection", None)
         plugin_turn = None
+        if payload.get("plugins") and not payload.get("skills") and "turnSkillCatalog1" in runner.caps:
+            cfg["skillSelection"] = []
+        elif not payload.get("skills") and "turnSkillCatalog1" in runner.caps:
+            try:
+                cfg["skillSelection"] = await _default_skills(session, caller, runner, task.repo_id or "")
+                cfg["automaticSkills"] = True
+            except ValueError as error:
+                await _save(session, row, attempts, "rejected", {"error": str(error)})
+                return "rejected"
+            except Exception as error:
+                log.warning("Cloud skill selection for %s awaits preparation: %s", row.id, type(error).__name__)
+                return "waiting"
         if payload.get("skills"):
             from . import conversation_turn_skills
             try:

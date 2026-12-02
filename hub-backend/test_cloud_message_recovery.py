@@ -268,6 +268,28 @@ class CloudMessageRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.comment_calls, 1)
         self.assertEqual((await self.receipt()).phase, 'accepted')
 
+    async def test_ordinary_cloud_turn_uses_current_skill_preferences_once_after_lost_ack(self):
+        from app.services import skills
+        self.runner.caps.append("turnSkillCatalog1")
+        self.runner.skills = ["new-guide", "other-device"]
+        self.failure = "after"
+        rows = [{"name": "new-guide", "runtimeRunnerId": "cloud"},
+                {"name": "other-device", "runtimeRunnerId": "wrong-runner"}, {"name": "not-installed"}]
+        with patch.object(recovery, 'attempt', side_effect=asyncio.CancelledError):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.send(text="ordinary request without a hashtag")
+        row = await self.receipt()
+        with patch.object(skills, "resolve", AsyncMock(return_value=rows)) as resolve:
+            await recovery.attempt(row.id)
+            accepted = self.queue.active_items()[0].payload
+            self.assertTrue(accepted["cfg"]["automaticSkills"])
+            self.assertEqual(accepted["cfg"]["skillSelection"], [{"name": "new-guide"}])
+            self.assertNotIn("turnSkills", accepted)
+            await recovery.attempt(row.id)
+            self.assertEqual(resolve.await_count, 1)
+        self.assertEqual(self.comment_calls, 1)
+        self.assertEqual((await self.receipt()).phase, "accepted")
+
     async def test_files_survive_caller_exit_and_lost_ack_without_text_only_replay(self):
         self.runner.caps.append('turnFiles1')
         self.ctx['_turnFiles'] = [('proof.txt', b'actual content', 'text/plain')]

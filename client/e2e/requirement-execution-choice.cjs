@@ -670,6 +670,13 @@ if (typeof electron === 'string') {
       row.workflowModels=await js(`[...document.querySelector('[data-fwp-model]').options].map(o=>o.value)`);
       assert.equal(row.workflowModels.includes('local:model-fixture'),false);
       assert.equal(row.workflowModels.includes('隔离模型'),true);
+      // The Hub omits the catalog default from its legacy model-name list.
+      await js(`_fwdOptions.defaultModel='hub-default';
+        _fwdOptions.modelOptions.push({name:'hub-default', label:'Team assistant'});
+        _fwdRenderAIPickers('qa-task', document.querySelector('#fwdList'));void 0;`);
+      assert.equal(await js(`document.querySelector('[data-fwp-model] option[value="hub-default"]').textContent`),'Team assistant');
+      await select('[data-fwp-model]', 'hub-default');
+      assert.equal(await js(`_fwdWorkflowChoices.get('flow-office').model`), 'hub-default');
       await choosePopup('fwdPluginSelect','');
       assert.equal(await js(`document.querySelector('#fwdModel').value`),'local:model-fixture');
       await choosePopup('fwdPluginSelect','flow-office');

@@ -13,7 +13,7 @@ async function send(context) {
   const selectedSkills = await skillTurn.prepareRunner(opts, next.options);
   // Use current turn permissions over the opening snapshot so a read-only revision cannot issue connector tickets.
   const accessPolicy = state.nextAccessPolicy || state.accessPolicy || opts.accessPolicy;
-  const current = { ...opts, accessPolicy, readOnly: accessPolicy ? accessPolicy.mode === 'readonly' : opts.readOnly };
+  const current = { ...opts, capabilityIds: state.capabilityIds, accessPolicy, readOnly: accessPolicy ? accessPolicy.mode === 'readonly' : opts.readOnly };
   const prepared = selectedSkills.ok ? await pluginTurn.prepare(current, next.options, cancelled, {
     allowUnavailableApp: !next.options.taskId && !current.taskRef && current.intent !== 'goal' &&
       !state.goalEnabled && !state.goalVisible && !next.options.goalMode && !next.attachments?.length,

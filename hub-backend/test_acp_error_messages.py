@@ -53,6 +53,12 @@ class AcpErrorMessagesTests(unittest.TestCase):
         self.assertIn("qwen 缺少可用的模型凭据", result)
         self.assertTrue(result.endswith("原始信息：" + message))
 
+    def test_personal_codex_authentication_points_to_its_own_connection(self):
+        result = bridge._friendly_bridge_error("codex", "Authentication required")
+        self.assertIn("连接 Codex", result)
+        self.assertNotIn("模型服务", result)
+        self.assertIn("模型服务", bridge._friendly_bridge_error("codex-harness", "Authentication required"))
+
     def test_unknown_error_is_unchanged(self):
         message = "Internal error: upstream unavailable"
         self.assertEqual(bridge._friendly_bridge_error("dsh", message), message)

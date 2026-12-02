@@ -145,7 +145,7 @@ class CodexLoginFlowTests(unittest.TestCase):
         flow.account.connected_home(self.root, create=True)
         with patch.object(agent_setup, "_data_root", return_value=self.root), \
                 patch.object(agent_setup, "_bin_of", return_value="fixture"), \
-                patch.object(agent_setup, "_account_auth_probe", return_value=("", "")), \
+                patch.object(flow.account, "status", return_value=("", "")), \
                 patch.dict(os.environ, {"OPENAI_API_KEY": "not-proof-of-native-login"}), \
                 patch.object(flow.os, "makedirs") as makedirs, \
                 patch.object(agent_setup.os.path, "isfile", side_effect=AssertionError("Do not inspect credentials")):

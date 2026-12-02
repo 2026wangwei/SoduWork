@@ -394,8 +394,13 @@ class AcpBridge:
         return result if isinstance(result, dict) else {}
 
     def _read_text_file(self, params: dict) -> dict:
-        path = (self.access.path(self.cwd, str(params.get("path") or ""))
-                if self.access.enabled else _safe_path(self.cwd, str(params.get("path") or "")))
+        value = str(params.get("path") or "")
+        if self.access.enabled:
+            path = self.access.path(self.cwd, value)
+        elif os.path.isabs(value) and self.access.read_scope.allows(self.cwd, value):
+            path = os.path.realpath(value)
+        else:
+            path = _safe_path(self.cwd, value)
         if not os.path.isfile(path):
             raise BridgeError("Requested file does not exist")
         if os.path.getsize(path) > _MAX_FILE_BYTES:
@@ -996,6 +1001,9 @@ def _friendly_bridge_error(agent_name: str, message: str) -> str:
                 "可先使用其他已验证可用的底座。原始信息：" + message)
     # Keep the existing authentication guidance separate from storage failures.
     if "authentication required" in message.lower():
+        if agent_name == "codex":
+            return ("Codex 个人账号需要重新连接。请在 Agent 管理中打开「连接 Codex」，"
+                    "选择复用本机登录或完成独立授权，再测试连接。")
         return ("%s 缺少可用的模型凭据：通常是这台设备没有被授权模型"
                 "（请在管理端「模型服务」配置或授权后重试），或在执行机上"
                 "登录该 Agent 的个人账号。原始信息：%s"

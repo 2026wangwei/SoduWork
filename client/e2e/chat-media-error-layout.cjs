@@ -37,7 +37,7 @@ if (typeof electron === 'string') {
   app.whenReady().then(async () => {
     fs.mkdirSync(output, { recursive: true });
     const html = path.join(scratch, 'fixture.html');
-    fs.writeFileSync(html, '<!doctype html><meta charset="utf-8"><style>body{margin:20px}#list{width:600px}</style><div id="list"></div>');
+    fs.writeFileSync(html, '<!doctype html><meta charset="utf-8"><style>body{margin:20px}#list{width:600px}</style><div id="nchatScroll"><div id="list"></div></div><div data-history-status></div>');
     win = new BrowserWindow({ show: false, width: 960, height: 720, webPreferences: {
       offscreen: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
     } });
@@ -270,6 +270,7 @@ if (typeof electron === 'string') {
       const cases = {
         active: [[live, frozen], { messages }], away: [[], { messages: [] }],
         reopened: [[live, frozen], passive], legacy: [[live], passive], multiple: [[frozen, notes], passive],
+        independent: [[prior, { ...prior, artifactId: 'version:other', versionId: 'other', turnId: 'pi-archive:other' }], incomplete],
         unassigned: [[prior], incomplete], unversioned: [[loose], incomplete], inferred: [[prior], passive],
         resumed: [[frozen, { ...live, changedInTurn: false }], {
           messages: [...messages, { role: 'user', submissionId: 'second' }, { role: 'assistant', done: true }],
@@ -359,6 +360,14 @@ if (typeof electron === 'string') {
       await until('deliveryFixture.calls.at(-1)[0] === "preview" && deliveryFixture.calls.at(-1)[1] === ' + JSON.stringify(id) +
         ' && deliveryFixture.calls.at(-1)[2] === ' + JSON.stringify(owner));
     }
+    const independent = await run('deliveryFixture.render("independent")');
+    assert.deepEqual(independent.map(row => [row.owner,row.preview,row.list,row.exports]), [
+      ['session','version:prior',false,['version:prior']], ['session','version:other',false,['version:other']],
+    ]);
+    const beforeExport = await run('deliveryFixture.calls.length');
+    await clickDelivery('[data-delivery-export-version="version:other"]');
+    await until('deliveryFixture.calls.length > ' + beforeExport);
+    assert.deepEqual(await run('deliveryFixture.calls.at(-1)'), ['export','pi-history-card',['version:other']]);
     report.cases.push({ switchedChatDelivery: 'single-file cards stay compact when live, reopened, and continued; title, folder and library buttons work; multi-file versions export individually' });
     const recovered = await run(`(() => {
       const ordinary = { artifactId: 'current-index', name: 'index.html', relative: 'index.html', size: 99,

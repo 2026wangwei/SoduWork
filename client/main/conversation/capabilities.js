@@ -281,10 +281,15 @@ async function inspect(options) {
   const input = options || {};
   // Directory discovery and the policy request are independent; await both
   // without serializing disk preparation ahead of authentication/network.
-  const [policy, skillDirsInput] = await Promise.all([
+  const [fetchedPolicy, skillDirsInput] = await Promise.all([
     input.policy || fetchPolicy(input.identity, input.timeoutMs, input.fetchImpl, input.forcePolicy === true),
     input.skillDirs || [],
   ]);
+  const revoked = new Set(fetchedPolicy.revoked || []);
+  const policy = revoked.size ? { ...fetchedPolicy,
+    skills: (fetchedPolicy.skills || []).filter(row => !revoked.has(row.name)),
+    enabled: (fetchedPolicy.enabled || []).filter(name => !revoked.has(name)),
+  } : fetchedPolicy;
   const opts = { ...input, skillDirs: skillDirsInput };
   let runtime = {
     dirs: opts.skillDirs || [],
