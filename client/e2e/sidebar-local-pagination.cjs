@@ -14,7 +14,7 @@ if (typeof electron === 'string') {
   fs.mkdirSync(output, { recursive: true });
   app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-local-pages-')));
   const report = { ok: false, cases: [], screenshots: [] }, calls = [];
-  let win, revision = 1;
+  let win, revision = 1, discoveryUnavailable = true;
   const rows = Array.from({ length: 123 }, (_, i) => ({ id: 'saved-' + i, title: 'Saved ' + i, at: 123 - i, adapterId: 'pi' }));
   ipcMain.handle('pi-session-history', (_event, options) => {
     if (options?.source === 'account') return { ok: true, chats: [] };
@@ -22,6 +22,7 @@ if (typeof electron === 'string') {
     const start = options.after ? rows.findIndex(row => row.id === options.after.id) + 1 : 0;
     const chats = rows.slice(start, start + options.limit), last = chats.at(-1);
     return { ok: true, chats, next: start + chats.length < rows.length ? { id: last.id, at: last.at } : null,
+      ...(options.refresh && discoveryUnavailable ? { refreshError: 'Native inventory unavailable' } : {}),
       localCatalog: { workspace: 'pagination-fixture', revision,
         ...(options.catalogRevision === revision ? {} : { items: rows.map(row => ({ id: row.id, historyAliasIds: [] })) }) } };
   });
@@ -54,7 +55,15 @@ if (typeof electron === 'string') {
       offscreen: true, backgroundThrottling: false,
     } });
     await win.loadFile(path.join(__dirname, 'fixtures/sidebar-projects.html'));
-    await until(count + '===50'); await clickMore(100); await clickMore(123);
+    await until(count + '===50');
+    await until('document.querySelector("#wsLocalHistoryActions span")?.textContent === "部分会话暂时无法读取"');
+    await clickMore(100); await clickMore(123);
+    assert.equal(await js('document.querySelector("#wsLocalHistoryActions button").hidden'), true);
+    discoveryUnavailable = false;
+    await js('document.querySelector("#wsLocalHistoryActions button:last-child").click()');
+    await until('document.querySelector("#wsLocalHistoryActions").hidden');
+    assert.equal(calls.at(-1).refresh, true);
+    report.cases.push('A partial native discovery failure leaves all verified pages accessible and can be retried independently');
     assert.equal(await js('document.querySelector("#wsLocalHistoryActions").hidden'), true);
     for (let i = 0; i < 20; i++) rows.push({ id: 'older-' + i, title: 'Older import ' + i, at: -i - 1 });
     revision++;
