@@ -19,10 +19,11 @@
         !data.items.length || data.items.length > 100 || data.type !== 'gallery' && data.items.length !== 1 ||
         Object.keys(data).some(key => !['type', 'items'].includes(key))) return;
     if (!data.items.every(item => typeof item?.url === 'string' && Object.keys(item).every(key => ['url', 'title'].includes(key)))) return;
-    const remote = match[1] && data.items.every(item => /^https?:\/\//i.test(item.url));
+    const remote = data.items.every(item => /^https?:\/\//i.test(item.url));
     if (!remote && data.items.some(({ url }) => /[:\\?#\u0000-\u001f]/.test(url) ||
         url.replace(/^\.\//, '').split('/').some(part => !part || part === '.' || part === '..'))) return;
-    return { type: 'compatibleMediaLine', raw: match[0], text: match[0].trimEnd(), remote: Boolean(remote) };
+    const presentation = remote ? (match[1] ? 'remote' : 'reference') : 'local';
+    return { type: 'compatibleMediaLine', raw: match[0], text: match[0].trimEnd(), presentation };
   }
   marked.use({
     extensions: [{
@@ -36,7 +37,7 @@
       renderer(token) {
         // Keep the declaration literal until the chat resolves files or validates an explicit remote reference.
         const text = token.text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-        return '<p data-media-candidate="' + (token.remote ? 'remote' : 'local') + '">' + text + '</p>\n';
+        return '<p data-media-candidate="' + token.presentation + '">' + text + '</p>\n';
       },
     }, {
       name: 'splitMediaDeclaration',

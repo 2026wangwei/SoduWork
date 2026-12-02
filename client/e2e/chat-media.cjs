@@ -97,9 +97,13 @@ if (typeof electron === 'string') {
       await show('我来为你绘制一只可爱的小猫插画。\n\n' + payload);
       await run('list.innerHTML=ChatOutputLinks.decorate(list.innerHTML, [], ctx._ref);ChatMedia.hydrate(list);void 0;');
       assert.deepEqual(await run('[...list.querySelectorAll("a[href]")].map(a=>a.href)'), [url]);
-      assert(await run('list.textContent.includes(' + JSON.stringify(payload) + ')'));
+      assert.equal(await run('list.textContent.includes(' + JSON.stringify(payload) + ')'), false);
+      assert.equal(await run('list.querySelector("a[data-media-reference]").textContent'), new URL(url).host);
       assert.equal(await run('list.querySelectorAll("img,video,.nmedia-group,.noutput-image").length'), 0);
       assert.deepEqual(requests, []);
+      await show(payload);
+      await run('list.innerHTML=ChatOutputLinks.decorate(\'<div class="nmsg user">Explain this JSON example</div>\'+list.innerHTML, [], ctx._ref);void 0;');
+      assert.ok(await run('list.textContent.includes(' + JSON.stringify(payload) + ')'));
     });
     await check('explicit remote brace media uses the canonical URL and reports a retryable source failure', async () => {
       const target = origin + '/broken-brace?width=800&sig=%22%7D';
@@ -347,7 +351,11 @@ if (typeof electron === 'string') {
       assert.equal(await run('document.querySelectorAll("[data-wb-tab]").length'), 3);
       assert.equal(views.length, 0); assert.deepEqual(downloads, []);
       fail = true;
-      await run(`ChatWorkbench.openLink(${JSON.stringify(origin + '/broken?right=1')},{mediaType:'image'});void 0;`);
+      const reference = origin + '/broken?right=1&signed=%22%7D';
+      await show(JSON.stringify({ type: 'image', items: [{ url: reference }] }));
+      await run('list.innerHTML=ChatOutputLinks.decorate(list.innerHTML,[],ctx._ref);ChatMedia.hydrate(list);void 0;');
+      assert.equal(await run('list.querySelector("a[data-media-reference]").href'), reference);
+      await run('list.querySelector("a[data-media-reference]").click();void 0;');
       await until('document.querySelector("[data-wb-remote-media]")?.dataset.mediaState==="error"');
       assert.equal(await run('document.querySelector("[data-wb-media-error]").hidden'), false);
       fail = false;

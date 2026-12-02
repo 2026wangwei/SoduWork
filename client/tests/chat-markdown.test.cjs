@@ -59,9 +59,9 @@ test('an unfenced Pi image declaration keeps JSON delimiters out of its clickabl
   const url = 'https://images.unsplash.com/photo-1514888286974-6c03e2f1c64a?w=800&h=600&fit=crop';
   const payload = JSON.stringify({ type: 'image', items: [{ url }] });
   const source = '现在让我为你创作一幅专业品质的小猫插画：\n\n' + payload;
-  const link = '<a href="' + url + '">' + url.replaceAll('&', '&amp;') + '</a>';
   for (const html of [view.render(source), view.markdown.rich(source)]) {
-    assert.ok(html.includes(link + '&quot;}]}'), html);
+    assert.match(html, /data-media-candidate="reference"/);
+    assert.ok(html.includes(url.replaceAll('&', '&amp;')), html);
     assert.doesNotMatch(html, /<img\b|class="nmedia-/);
   }
 });
@@ -84,13 +84,13 @@ test('local media lines keep path punctuation literal between rich Markdown para
   }
 });
 
-test('examples, malformed wrappers and external or unsafe paths stay ordinary Markdown', () => {
+test('examples, malformed wrappers and unsafe paths stay ordinary Markdown', () => {
   const marked = require('../core/markdown.js');
   const line = url => JSON.stringify({ type: 'image', items: [{ url }] });
   for (const example of ['[x](' + line('x.png') + ')', '\x60' + line('x.png') + '\x60',
     '    ' + line('x.png'), '\x60\x60\x60json\n' + line('x.png') + '\n\x60\x60\x60', 'before ' + line('x.png'),
     '{soduwork-media} ' + line('x.png') + ' {/media}', line('x.png') + ' trailing text',
-    line('../x.png'), line('https://example.test/x.png'), line('file:///x.png'), line('/x.png'),
+    line('../x.png'), line('file:///x.png'), line('/x.png'),
     line('x.png?x=1'), '{"type":"image","items":[{"url":"x.png","extra":true}]}']) {
     assert.ok(!marked.parse(example).includes('data-media-candidate'), example);
   }

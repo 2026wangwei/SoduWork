@@ -521,6 +521,23 @@
       const text = node.textContent.trim();
       const wrapped = /^\{soduwork-media\}\s*([\s\S]+?)\s*\{\/soduwork-media\}$/.exec(text);
       const source = wrapped ? wrapped[1] : text;
+      if (node.dataset.mediaCandidate === 'reference') {
+        const media = global.ChatMedia?.declaration(source);
+        if (media) {
+          node.replaceChildren();
+          for (const item of media.items) {
+            const link = node.ownerDocument.createElement('a');
+            link.href = item.url;
+            link.dataset.mediaReference = media.type === 'video' ? 'video' : 'image';
+            const host = new URL(item.url).host;
+            link.textContent = item.title ? item.title + ' · ' + host : host;
+            if (node.childNodes.length) node.append(node.ownerDocument.createElement('br'));
+            node.append(link);
+          }
+          delete node.dataset.mediaCandidate;
+        }
+        continue;
+      }
       if (node.dataset.mediaCandidate === 'remote') {
         const media = wrapped && global.ChatMedia?.declaration(source);
         if (media) node.replaceWith(global.ChatMedia.remoteGroup(node.ownerDocument, media, ref));

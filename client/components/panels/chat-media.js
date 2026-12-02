@@ -168,7 +168,15 @@
     const target = url(figure.dataset.mediaUrl);
     if (target) global.ChatWorkbench?.openLink(target, { mediaType: figure.querySelector('video') ? 'video' : 'image' });
   }
+  function openReference(event) {
+    const link = event.currentTarget, target = url(link.href);
+    if (!global.ChatWorkbench || !target) return;
+    event.preventDefault();
+    event.stopPropagation();
+    global.ChatWorkbench.openLink(target, { mediaType: link.dataset.mediaReference });
+  }
   function hydrate(root) {
+    root.querySelectorAll('a[data-media-reference]').forEach(link => { link.onclick = openReference; });
     root.querySelectorAll('.nmedia-group .nmedia-item').forEach(figure => {
       const src = url(figure.dataset.mediaUrl); if (!src) return;
       load(figure, () => src);
