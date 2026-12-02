@@ -19,6 +19,17 @@
 
 上表中的后端 `app/` 和 `runner_main.py` 均相对于 `hub-backend/`。三个工程分别安装依赖；根目录没有统一的 npm 工作区。
 
+## JavaScript 静态检查
+
+在仓库根目录运行以下命令，检查桌面客户端和管理端。
+
+```sh
+npm --prefix tools/js-quality ci --ignore-scripts
+npm --prefix tools/js-quality run lint
+```
+
+指定文件时，运行 `npm --prefix tools/js-quality run lint:files -- client/main.js hub-frontend/src/main.jsx`。CI 对两个应用使用同一套规则。
+
 ## 管理页面
 
 推荐开发循环：一个终端从根目录运行 `sh start.sh`，另一个终端启动 Vite。源码服务默认端口为 **18989**；Vite 默认后端为 **9080**，因此需要显式设置代理目标。
@@ -60,9 +71,14 @@ node --test tests/*.test.mjs
 ```sh
 cd hub-backend
 python3 -m pip install -r requirements-test.txt
+python3 scripts/check_changed_lint.py origin/release/1.13.x
+python3 -m mypy app
+python3 -m scripts.check_changed_types origin/release/1.13.x
 python3 quality_gate.py --list
 python3 quality_gate.py --profile release --scope backend
 ```
+
+增量检查使用本地 Git 中的目标分支或基线提交。CI 拦截 PR 中新增的 lint 和 mypy 诊断。完整 mypy 报告列出已有类型错误。
 
 完整离线门禁耗时较长；日常修改先运行清单中对应的检查。`live` 检查连接真实服务或模型，需要自行准备隔离环境，不包含在默认离线验证中。
 
