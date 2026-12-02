@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const contract = require('../main/pi-session/attachment-contract');
 
-function fixture(t) {
+function fixture(t, profilePath = value => value) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-history-image-'));
   t.after(() => {
     assert.equal(path.dirname(fs.realpathSync(root)), fs.realpathSync(os.tmpdir()));
@@ -25,7 +25,7 @@ function fixture(t) {
   const revealed = [];
   const sender = { mainFrame: {} }, event = { sender, senderFrame: sender.mainFrame };
   const handle = {cwd, attachedWindow: { webContents: sender }, snapshot: () => ({messages})}, handlers = new Map();
-  require('../main/pi-session/artifact-ipc').install({app: {getPath: () => root},
+  require('../main/pi-session/artifact-ipc').install({app: {getPath: () => profilePath(root)},
     ipcMain: {handle: (name, fn) => handlers.set(name, fn)}, BrowserWindow: {}, workDir: () => work,
     revealInput: target => revealed.push(target),
     session: {get: ref => current && ref === 'chat-reopened' ? handle : null}});
@@ -164,10 +164,13 @@ test('a reopened Runner chat previews and reveals only recorded inputs belonging
   const unrelated = f.write('runner/data/local-runs/other-run/inputs/image.png');
   for (const passive of [false, true]) {
     if (passive) Object.assign(f.handle, { cwd: undefined, localReplica: true, resolveInputDirectory: async () => '', ownsRunnerInputs: owns });
-    f.record(image);
-    const read = await f.read(image);
-    assert.equal(read.ok, true, read.reason);
-    assert.deepEqual(Buffer.from(read.data, 'base64'), f.bytes);
+    // Windows can give Electron a short profile path and Runner its long spelling.
+    for (const recorded of new Set([image, fs.realpathSync.native(image)])) {
+      f.record(recorded);
+      const read = await f.read(recorded);
+      assert.equal(read.ok, true, read.reason);
+      assert.deepEqual(Buffer.from(read.data, 'base64'), f.bytes);
+    }
     assert.equal((await f.read(sibling)).ok, false);
     f.record(file);
     assert.equal((await f.open(file)).revealed, true);
@@ -183,4 +186,26 @@ test('a reopened Runner chat previews and reveals only recorded inputs belonging
   f.handle.ownsRunnerInputs = async () => false;
   f.record(image);
   assert.equal((await f.read(image)).ok, false);
+});
+
+test('a canonical profile can reopen the original Runner attachment recorded through an OS profile alias', async t => {
+  const f = fixture(t, fs.realpathSync.native);
+  Object.assign(f.handle, { localReplica: true, resolveInputDirectory: async () => '', ownsRunnerInputs: run => run === 'own-run' });
+  const file = f.write('runner/data/local-runs/own-run/inputs/original.png');
+  f.record(file);
+  const result = await f.read(file);
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(Buffer.from(result.data, 'base64'), f.bytes);
+});
+
+test('project directories that resemble Runner archives keep normal image previews', async t => {
+  const f = fixture(t, fs.realpathSync.native);
+  const project = f.write('project/runner/data/local-runs/project-run/inputs/diagram.png');
+  const image = await f.read(project);
+  assert.equal(image.ok, true, image.reason);
+  assert.deepEqual(Buffer.from(image.data, 'base64'), f.bytes);
+  // A broad workspace must not turn other files in the actual archive into previews.
+  f.handle.cwd = f.root;
+  const nested = f.write('runner/data/local-runs/own-run/notes/nested/image.png');
+  assert.equal((await f.read(nested)).ok, false);
 });

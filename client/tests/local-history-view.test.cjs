@@ -197,11 +197,16 @@ test('a large grouped tool result preserves the answer and tool identity in inde
 
 test('an oversized requirement message stays attached to its paged tool receipt', () => {
   const { window } = require('../main/conversation/requirement-history-preview.cjs');
+  const icon = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6ZioAAAAASUVORK5CYII=';
   const body = { snapshot: { messages: [{ role: 'user', id: 'ask', submissionId: 'dispatch',
-    text: 'Q'.repeat(3 * 1024 * 1024) }], tools: [{ id: 'receipt', state: 'done', after: 0 }] } };
+    text: 'Q'.repeat(3 * 1024 * 1024), attachments: [{ name: 'guide.txt', size: 42 }],
+    plugins: [{ pluginId: 'local:app-developer', name: 'Builder', icon, privateContext: 'internal' }] }],
+    tools: [{ id: 'receipt', state: 'done', after: 0 }] } };
   const page = window(body, 80);
   assert.equal(page.items[0].historyDisplayTruncated, true);
   assert.equal(page.items[0].submissionId, 'dispatch');
+  assert.deepEqual(page.items[0].attachments, [{ name: 'guide.txt', size: 42 }]);
+  assert.deepEqual(page.items[0].plugins, [{ pluginId: 'local:app-developer', name: 'Builder', version: '', scopeLabel: '', icon }]);
   assert.equal(page.items[0].historyTools[0].id, 'receipt');
   assert.ok(page.bytes < 100000);
   assert.equal(body.snapshot.messages[0].text.length, 3 * 1024 * 1024);

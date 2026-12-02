@@ -58,6 +58,10 @@ function display(message, budget = MAX_MESSAGE_BYTES, toolDetailsAvailable = fal
   const bounded = project(summary);
   if (Array.isArray(row.attachments) && bytes(row.attachments) + bytes(bounded) + 32 <= budget)
     bounded.attachments = row.attachments;
+  if (row.role === 'user' && row.plugins?.length) {
+    const plugins = require('./plugin-badges').publicBadges(row.plugins);
+    if (plugins.length && bytes(plugins) + bytes(bounded) + 16 <= budget) bounded.plugins = plugins;
+  }
   return { row: bounded, size: bytes(bounded) };
 }
 
