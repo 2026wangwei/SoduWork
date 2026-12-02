@@ -1,0 +1,31 @@
+'use strict';
+
+const path = require('node:path');
+const attachments = require('./attachments');
+const owners = require('./paired-history-inputs.cjs');
+const workspaces = require('./resume-cwd');
+const { assertNoLinks } = require('../plugin-resources');
+
+async function stage({ app, workRoot, handle, ref, files }) {
+  const temp = path.join(workRoot, 'temp');
+  const relative = handle.cwd && path.relative(temp, handle.cwd);
+  // A resumed IPC ref can differ from the directory that the active runtime
+  // and its output journal own. Shared project folders keep isolated staging.
+  const inWorkspace = handle.workspaceBinding && !handle.deliveryWorkspace && /^chat-[a-z0-9_-]+$/i.test(relative);
+  const stagingRef = inWorkspace ? relative : ref;
+  const stagingDir = path.join(temp, stagingRef, '.soduwork-inputs');
+  const verifyDirectory = inWorkspace ? () => {
+    workspaces.check(handle.workspaceBinding, handle.cwd);
+    assertNoLinks(temp, stagingDir);
+  } : undefined;
+  const result = await attachments.stage(handle.cwd, files, { stagingDir, verifyDirectory });
+  if (stagingRef !== ref) {
+    // Selecting a directory gives no authority over other conversations'
+    // existing inputs. Only the newly created, exclusive copies get receipts.
+    await Promise.all(result.files.filter(file => file.kind !== 'dir')
+      .map(file => owners.remember(app, handle.sessionId, stagingRef, path.basename(file.path))));
+  } else if (result.files.length) await owners.remember(app, handle.sessionId, ref);
+  return result;
+}
+
+module.exports = { stage };

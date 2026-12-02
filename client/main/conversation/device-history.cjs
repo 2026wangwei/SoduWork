@@ -644,7 +644,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       !data?.imported && allowsArtifacts(check.evidence()));
     const files = authorized && data?.localArtifactHistory
       ? sources.artifactFiles(app.getPath('userData'), id, data.localArtifactHistory) : [];
-    files.push(...await sources.inputFiles(workRoot?.(), ref, data?.snapshot));
+    files.push(...await sources.inputFiles(workRoot?.(), ref, data?.snapshot, { app, row }));
     check();
     return files;
   }

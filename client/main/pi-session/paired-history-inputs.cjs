@@ -19,12 +19,12 @@ function key(id, message, slot, file) {
 }
 // A picker can select an arbitrary workspace. Only runtime records and refs
 // observed by main while staging a real input can establish its owner.
-function ownerFile(app, id, ref) {
-  return path.join(app.getPath('userData'), 'paired-history-input-owners', hash([id, ref]));
+function ownerFile(app, id, ref, filename) {
+  return path.join(app.getPath('userData'), 'paired-history-input-owners', hash(filename ? [id, ref, filename] : [id, ref]));
 }
-async function remember(app, id, ref) {
+async function remember(app, id, ref, filename) {
   if (!id || typeof ref !== 'string' || !/^[a-z0-9_-]{1,160}$/i.test(ref)) return;
-  const file = ownerFile(app, id, ref);
+  const file = ownerFile(app, id, ref, filename);
   try {
     await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     await fs.promises.writeFile(file, '', { flag: 'wx', mode: 0o600 });
@@ -32,9 +32,13 @@ async function remember(app, id, ref) {
     if (error.code !== 'EEXIST') console.warn('Could not retain paired input provenance:', error.code);
   }
 }
-function ownsStagingRef({ app, row, ref }) {
+function hasFileReceipt(app, id, ref, filename) {
+  return Boolean(id && filename && fs.existsSync(ownerFile(app, id, ref, filename)));
+}
+function ownsStagingRef({ app, row, ref, filename }) {
   if (!row?.id || row.deviceTransferId || !/^[a-z0-9_-]{1,160}$/i.test(ref || '')) return false;
-  if (row.ref === ref || fs.existsSync(ownerFile(app, row.id, ref))) return true;
+  if (row.ref === ref || fs.existsSync(ownerFile(app, row.id, ref)) ||
+      hasFileReceipt(app, row.id, ref, filename)) return true;
   const record = require('../conversation/runtime-segments').read(app, row.id, true);
   const segments = [record?.active, ...(record?.segments || [])].filter(Boolean);
   if (segments.some(part => part.ref === ref)) return true;
@@ -54,7 +58,7 @@ async function read({ app, row, session, workRoot, file, offset, version }) {
   const target = path.isAbsolute(source) ? path.normalize(source) : row.cwd && path.resolve(row.cwd, source);
   if (target) {
     const ref = path.basename(path.dirname(path.dirname(target)));
-    if (fs.existsSync(ownerFile(app, row.id, ref))) refs.add(ref);
+    if (fs.existsSync(ownerFile(app, row.id, ref)) || hasFileReceipt(app, row.id, ref, path.basename(target))) refs.add(ref);
   }
   if (!target || ![...refs].some(ref => typeof ref === 'string' && /^[a-z0-9_-]{1,160}$/i.test(ref) &&
       path.dirname(target) === path.join(temp, ref, '.soduwork-inputs'))) throw unavailable();
@@ -81,4 +85,4 @@ async function read({ app, row, session, workRoot, file, offset, version }) {
     } finally { await handle.close(); }
   } catch { throw unavailable(); }
 }
-module.exports = { hasSource, key, read, remember, ownsStagingRef };
+module.exports = { hasSource, key, read, remember, hasFileReceipt, ownsStagingRef };

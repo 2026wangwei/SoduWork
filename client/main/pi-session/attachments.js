@@ -114,8 +114,11 @@ async function stageFiles(cwd, rawItems, options) {
   let bytes = 0;
   let inputDir = stagingDir;
   async function inputDirectory() {
-    if (inputDir) await fs.mkdir(inputDir, { recursive: true, mode: 0o700 });
-    else inputDir = await fs.mkdtemp(path.join(os.tmpdir(), 'soduwork-inputs-'));
+    if (inputDir) {
+      options?.verifyDirectory?.();
+      await fs.mkdir(inputDir, { recursive: true, mode: 0o700 });
+      options?.verifyDirectory?.();
+    } else inputDir = await fs.mkdtemp(path.join(os.tmpdir(), 'soduwork-inputs-'));
     return inputDir;
   }
   if (Array.isArray(rawItems) && rawItems.length > MAX_FILES) warnings.push(`最多接收 ${MAX_FILES} 个附件，其余已忽略`);
