@@ -195,6 +195,67 @@ test('a large grouped tool result preserves the answer and tool identity in inde
   await view.close();
 });
 
+test('a complete native window preserves its structured text, attachment and terminal excerpt together', async () => {
+  const text = 'x'.repeat(4095) + '😀' + '画'.repeat(800000) + '😀' + 'y'.repeat(4095);
+  const attachment = { name: 'notes.txt', previewRef: 'existing' };
+  const block = { kind: 'text', index: 7, text };
+  const tool = { id: 'receipt', callId: 'command', state: 'done', result: 'x'.repeat(3 * 1024 * 1024) + ' terminal result' };
+  const item = { role: 'assistant', id: 'native-answer', text, blocks: [block], attachments: [attachment], historyTools: [tool] };
+  for (const importedHistory of [false, true]) {
+    const view = await create({ row: { id: 'chat', deviceHistory: true, historyContentState: 'available', importedHistory },
+      historyPreview: true, readWindow: async () => ({ start: 0, end: 1, total: 1, items: [item] }) });
+    const { messages: [message], tools: [receipt], history } = view.snapshot();
+    assert.equal(message.id, item.id);
+    assert.equal(message.historyDisplayTruncated, true);
+    assert.ok(message.text.startsWith('xxx') && message.text.endsWith('yyy') && message.text.isWellFormed());
+    assert.deepEqual(message.attachments, [attachment]);
+    assert.equal(receipt.callId, 'command');
+    assert.equal(receipt.state, 'done');
+    assert.ok(history.pageBytes < 100000);
+    if (importedHistory) {
+      assert.doesNotMatch(receipt.result, /terminal result/);
+    } else {
+      assert.deepEqual(message.blocks, [{ ...block, text: message.text }]);
+      assert.equal(receipt.historyDetailsTruncated, true);
+      assert.match(receipt.result, /terminal result$/);
+    }
+    await view.close();
+  }
+  assert.equal(item.blocks[0].text, text);
+  assert.equal(tool.result.length, 3 * 1024 * 1024 + ' terminal result'.length);
+});
+
+test('native history retains only public plugin badges beside the original user attachment at every size', async () => {
+  const plugin = { pluginId: 'local:skill-studio', name: 'Studio', version: '1.0',
+    scopeLabel: 'Local', privateContext: 'secret', grants: ['write'] };
+  const expected = { pluginId: plugin.pluginId, name: plugin.name, version: plugin.version, scopeLabel: plugin.scopeLabel };
+  const attachment = { name: 'instructions.txt', previewRef: 'existing' };
+  const text = 'x'.repeat(4095) + '😀' + '画'.repeat(800000) + '😀' + 'y'.repeat(4095);
+  const originals = [
+    { role: 'user', id: 'short', text: 'Draft', attachments: [attachment], plugins: [plugin] },
+    { role: 'user', id: 'long', text, submissionId: 'dispatch', attachments: [attachment], plugins: [plugin] },
+    { role: 'assistant', id: 'answer', text: 'Done', plugins: [plugin] },
+  ];
+  const view = await create({ row: { id: 'local', deviceHistory: true, historyContentState: 'available' },
+    historyPreview: true, allowContinuation: true,
+    readWindow: async () => ({ start: 0, end: 3, total: 3, items: originals }) });
+  const snap = view.snapshot();
+  assert.equal(snap.execution.canContinueOnDevice, true);
+  assert.deepEqual(snap.messages.map(item => item.id), originals.map(item => item.id));
+  for (const item of snap.messages.slice(0, 2)) {
+    assert.deepEqual(item.plugins, [expected]);
+    assert.deepEqual(item.attachments, [attachment]);
+  }
+  assert.equal(snap.messages[1].historyDisplayTruncated, true);
+  assert.equal(snap.messages[1].submissionId, 'dispatch');
+  assert.ok(snap.messages[1].text.startsWith('xxx') && snap.messages[1].text.endsWith('yyy') && snap.messages[1].text.isWellFormed());
+  assert.ok(snap.history.pageBytes < 100000);
+  assert.equal(snap.messages[2].plugins, undefined);
+  assert.equal(originals[1].text, text);
+  assert.deepEqual(originals[1].plugins, [plugin]);
+  await view.close();
+});
+
 test('an oversized requirement message stays attached to its paged tool receipt', () => {
   const { window } = require('../main/conversation/requirement-history-preview.cjs');
   const icon = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6ZioAAAAASUVORK5CYII=';

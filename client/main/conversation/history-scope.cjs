@@ -71,6 +71,21 @@ async function ownerEvidence(app, entries) {
 function create({ app, store, identityOf }) {
   let selected, epoch = 0, cached, flight, publishedRevision = -1;
   let deviceSelection, deviceEpoch = 0;
+  // Concurrent SQLite replies can arrive in one event-loop turn. Share the
+  // budget for synchronous filesystem ownership checks across all those pages.
+  let pageChecks = 0, pageDeadline = 0, nextTurn;
+  function takePageCheck() {
+    const now = performance.now();
+    if (!pageChecks) pageDeadline = now + 8;
+    if (pageChecks >= 32 || now >= pageDeadline) return false;
+    pageChecks++;
+    return true;
+  }
+  function yieldPageChecks() {
+    return nextTurn ||= new Promise(resolve => setImmediate(() => {
+      pageChecks = 0; nextTurn = null; resolve();
+    }));
+  }
   const sameDevice = (left, right) => left && left.connectionEpoch === right.connectionEpoch && left.readScope === right.readScope &&
     left.identity?.hub === right.identity?.hub && left.identity?.clientId === right.identity?.clientId;
   function actor() {
@@ -168,7 +183,14 @@ function create({ app, store, identityOf }) {
     do {
       const batch = await store.list({ after, limit: Math.min(200, limit + 1 - chats.length), archived: options.archived === true });
       guard(captured);
-      chats.push(...batch.items.filter(row => view.allowed.has(row.id) && readable(row, captured)));
+      for (const row of batch.items) {
+        if (!view.allowed.has(row.id)) continue;
+        while (!takePageCheck()) {
+          await yieldPageChecks();
+          guard(captured);
+        }
+        if (readable(row, captured)) chats.push(row);
+      }
       after = batch.next; more = !!after;
     } while (after && chats.length <= limit);
     const overflow = chats.length > limit;

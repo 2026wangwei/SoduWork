@@ -99,8 +99,25 @@ function enqueue(file, action) {
     .finally(() => { if (writes.get(file) === job) writes.delete(file); });
   writes.set(file, job); return job;
 }
-function save(app, row, previousPrefix) {
-  return enqueue(location(app, row.id), () => write(app, row, previousPrefix));
+function save(app, row, previousPrefix, validate, admit) {
+  const file = location(app, row.id);
+  return enqueue(file, async () => {
+    const previous = validate && read(app, row.id, !admit);
+    if (validate) validate(previous);
+    await write(app, row, previousPrefix);
+    if (!admit) return;
+    // Run the final checks and native admission while this logical ID's
+    // manifest queue is still held. Only a wholly unused fence may be undone.
+    const expected = snapshot(app, file, true);
+    if (expected.record?.owner !== row.owner || expected.record?.executionOwner !== row.executionOwner ||
+        expected.record?.active?.piAdmissionAttempt !== row.active.piAdmissionAttempt ||
+        expected.record?.active?.sessionId !== row.active.sessionId || expected.record?.active?.piAdmissionVersion !== 1 ||
+        expected.record?.active?.started !== true) throw Error('会话的执行段已变化，请重新打开');
+    if (admit()) return true;
+    if (snapshot(app, file, true).revision !== expected.revision) throw Error('会话的执行段已变化，请重新打开');
+    await write(app, previous);
+    return false;
+  });
 }
 async function flush(app, id) { await writes.get(location(app, id)); }
 function assertOwner(app, row, identity) {

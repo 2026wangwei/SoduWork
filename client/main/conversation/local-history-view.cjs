@@ -8,7 +8,7 @@ const inputAttachments = require('./presented-input-attachments.cjs');
 
 // Passive history never constructs a runtime or imports source credentials.
 // Retain only indexes, cursors and fixed-size attachment reference digests between window reads.
-async function create({ row, read, readWindow, historyPreview = false, deriveInputRefs = false, allowContinuation = false, requirementPreview = false, previewReason = '', choice,
+async function create({ row, read, readWindow, historyPreview = false, deriveInputRefs = false, allowContinuation = false, requirementPreview = false, previewReason = '', previewReasonCode, choice,
   pendingUserTail, unconfirmedUserTail = false, retiredTools = false, historyOutputTaskIds = [] }) {
   const MAX_BYTES = 8 * 1024 * 1024;
   let closed = false, pending, indexed = false;
@@ -25,7 +25,9 @@ async function create({ row, read, readWindow, historyPreview = false, deriveInp
       ...(requirementPreview ? { requirementPreview: true } : {}),
       ...(choice?.accessMode ? { continuationAccess: { adapterId, mode: choice.accessMode } } : {}),
       canContinueOnDevice: allowContinuation && row.historyContentState === 'available' } : {}) }, localReplica: true };
-  if (value.execution.canContinueOnDevice && pendingUserTail) value.historyRecovery = {
+  if (historyPreview && previewReasonCode) value.historyRecovery = {
+    mode: 'device-history', incomplete: true, reasonCode: previewReasonCode, reason: previewReason };
+  else if (value.execution.canContinueOnDevice && pendingUserTail) value.historyRecovery = {
     mode: 'device-history', reasonCode: 'HISTORY_UNDISPATCHED_USER_TAIL', pendingUserText: pendingUserTail.text,
     pendingUserDigest: pendingUserTail.marker.digest,
     reason: '发送未确认' };
@@ -44,6 +46,8 @@ async function create({ row, read, readWindow, historyPreview = false, deriveInp
   const keyFor = (page, item, cursor, index) => page.format === 'events'
     ? 'stream:' + String(item.streamId || item.id || cursor + ':' + index)
     : 'message:' + cursor + ':' + index;
+  const nativePreview = historyPreview && row.deviceHistory && !row.importedHistory && !requirementPreview;
+  const displayOptions = { nativePreview, wholeNativeMessage: Boolean(nativePreview && readWindow && row.historyContentState === 'available') };
   function window(limit, total = () => entries.length, entryAt = index => entries[index], priorUser = {}) {
     const messages = new Map(); let bytes = 2;
     function apply(entry, item) {
@@ -56,7 +60,7 @@ async function create({ row, read, readWindow, historyPreview = false, deriveInp
         input.attachments = input.attachments.map(file => !file?.previewRef && typeof file?.path === 'string' && inputAttachments.openable(file)
           ? { ...file, previewRef: previewRef(file.path) } : file);
       }
-      const { row: message, size } = display(input, MAX_MESSAGE_BYTES * (requirementPreview ? 2 : 1), requirementPreview);
+      const { row: message, size } = display(input, MAX_MESSAGE_BYTES * (requirementPreview ? 2 : 1), requirementPreview, displayOptions);
       // Account for the JSON array brackets and separators sent over IPC.
       bytes += size - (old ? Buffer.byteLength(JSON.stringify(old)) : 0) + (!old && messages.size ? 1 : 0);
       messages.set(entry.index, message);

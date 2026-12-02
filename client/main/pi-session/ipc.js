@@ -1298,7 +1298,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         throw error;
       }
     } catch (e) {
-      if (['HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED'].includes(e?.code)) return { ok: false, code: e.code, reason: e.message };
+      if (['HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED', 'HISTORY_TOO_LARGE'].includes(e?.code)) return { ok: false, code: e.code, reason: e.message };
       return { ok: false, reason: '起会话失败：' + String((e && e.message) || e) };
     } finally {
       accessConsent?.finish();

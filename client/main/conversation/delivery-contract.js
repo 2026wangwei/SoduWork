@@ -462,12 +462,14 @@ function fromReply(cwd, snapshot, scanned, references) {
   const { linked, previews, named } = references || replyReferences(cwd, answer, scanned.files);
   // Prose and code can name an output alongside links. A complete journal
   // ties these weaker declarations to the bytes produced in this exact turn.
-  const candidates = new Set(named);
-  for (const file of scanned.files) if (!kindOf(file.relative) && file.path && linked.has(path.resolve(file.path)))
-    candidates.add(path.resolve(file.path));
+  // Filesystems may retain a timestamp before the turn. An explicit link can
+  // recover that specific file under the same byte receipt as a named output.
+  const candidates = new Set([...named, ...linked]);
+  const rejectedReference = scanned.files.some(file => file.unverifiedTurnReceipt && file.path &&
+    candidates.has(path.resolve(file.path)));
   const literal = journalReceipts(cwd, snapshot, scanned, candidates);
   const policy = exportFormats(request);
-  if (!linked.size && !literal.size) return named.size || previews.size
+  if (!linked.size && !literal.size && !rejectedReference) return named.size || previews.size
     ? scanned : inferredExports(cwd, snapshot, scanned, request, policy, references?.excluded);
   if (existing) {
     // An explicitly updated manifest and policies for grouped, withdrawn or
@@ -487,11 +489,13 @@ function fromReply(cwd, snapshot, scanned, references) {
   for (const file of scanned.files) {
     if (!file.path || !file.relative || file.processEvidence || file.role === 'supporting' || selection.processRoles.has(file.role)) continue;
     const targetPath = path.resolve(file.path), kind = replyKind(file.relative);
-    const strongLink = linked.has(targetPath) && file.changedInTurn && Boolean(kindOf(file.relative));
+    const strongLink = linked.has(targetPath) && file.changedInTurn && Boolean(kindOf(file.relative)) &&
+      (!scanned.turnSince || file.at >= scanned.turnSince);
     const fromLiteral = !strongLink && literal.has(targetPath);
-    if (!strongLink && !fromLiteral) continue;
+    if (!strongLink && !fromLiteral && !(file.journalConflict && candidates.has(targetPath))) continue;
     if (!kind || (!requestCaptures && previews.has(targetPath)) ||
-        (isProcess(file) && (fromLiteral || !requestCaptures || kind !== 'image'))) continue;
+        (isProcess(file) && (fromLiteral || file.journalConflict || !requestCaptures || kind !== 'image'))) continue;
+    if (file.journalConflict) throw Error('本轮成果内容已经变化，请刷新后重新交付');
     try {
       portablePath(file.relative);
       if (file.relative.split('/').some(part => part.startsWith('.') || excludedName(part))) continue;
@@ -505,13 +509,15 @@ function fromReply(cwd, snapshot, scanned, references) {
         const bound = require('./file-change-journal').DEFAULTS.maxHashBytes;
         const receipt = require('./metadata-snapshot.cjs').digest(root, target, bound);
         if (receipt.revision !== literal.get(targetPath) || receipt.stat.nlink !== 1n) continue;
-        acceptedName = true;
+        if (named.has(targetPath) || !kindOf(file.relative)) acceptedName = true;
       }
       items.push(publicFile(fromLiteral ? { ...file, changedInTurn: true } : file, { primary: true }, cwd));
       linked.delete(targetPath);
     } catch (_) { /* A stale or non-portable link is not an output receipt. */ }
   }
-  if (!items.length) return scanned;
+  // When every named receipt fails verification, keep the delivery empty.
+  // Inferring again here could present an unrelated older file as this turn's result.
+  if (!items.length && (existing || !rejectedReference)) return scanned;
   if (existing) {
     const declared = new Set(scanned.delivery.items.map(file => file.relative));
     if (items.every(file => declared.has(file.relative))) return scanned;
@@ -521,13 +527,13 @@ function fromReply(cwd, snapshot, scanned, references) {
     const changed = new Set(scanned.fileChanges.files.filter(row => row.after?.exists).map(row => row.path));
     for (const file of scanned.delivery?.items || []) {
       if (!changed.has(file.relative) || file.primary === false || file.processEvidence || isProcess(file) ||
-          selected.has(file.relative) || verificationCompanion(file, request)) continue;
+          selected.has(file.relative) || candidates.has(path.resolve(file.path)) || verificationCompanion(file, request)) continue;
       items.push(file);
     }
   }
   const deliverables = selectExports(cwd, snapshot, request, items, selected, policy);
   return { ...scanned, delivery: { schemaVersion: 1, source: 'conversation', presentation: 'artifacts',
-    items: deliverables, warnings: linked.size ? ['部分交付链接未匹配本轮工作区文件，请核对后重新交付'] : [],
+    items: deliverables, warnings: linked.size || rejectedReference ? ['部分交付链接未匹配本轮工作区文件，请核对后重新交付'] : [],
     workspaceFileCount: scanned.files.length, omittedCount: scanned.files.length - deliverables.length } };
 }
 

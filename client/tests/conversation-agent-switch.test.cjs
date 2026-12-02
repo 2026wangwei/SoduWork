@@ -1412,3 +1412,94 @@ test('ordinary chat reopens from desktop history after two runtimes, a model swi
     assert.equal(view.snapshot().execution.canContinueOnDevice, false);
   } finally { await history.close(); }
 });
+
+test('recovered Pi waits for a durable first admission before any native dispatch', async t => {
+  const { runtime, handle, calls } = await recoveredPiFixture(t);
+  const save = runtime.save;
+  let release, reject;
+  const write = t.mock.method(runtime, 'save', (...args) => new Promise((resolve, fail) => {
+    release = () => resolve(save(...args));
+    reject = fail;
+  }));
+  const failed = handle.submit('retryable');
+  assert.equal(handle.inFlight(), true);
+  assert.equal(failed.queued, true);
+  reject(Error('Simulated disk error'));
+  assert.deepEqual(await failed.completion, { ok: false, reason: 'Simulated disk error' });
+  assert.deepEqual(await failed, { accepted: false, result: { ok: false, reason: 'Simulated disk error' } });
+  assert.deepEqual(calls, []);
+
+  const first = handle.submit('first'), next = handle.send('next');
+  assert.equal(write.mock.callCount(), 2);
+  assert.equal(write.mock.calls[1].arguments[1].active.started, true);
+  assert.deepEqual(calls, []);
+  assert.equal((await handle.selectAgent('codex')).code, 'EXECUTION_SWITCH_BUSY');
+  release();
+  assert.deepEqual(await first, { accepted: true });
+  assert.deepEqual(await first.completion, { accepted: true });
+  assert.deepEqual(await next, { ok: true });
+  assert.deepEqual(calls, ['first', 'next']);
+  assert.equal(handle.inFlight(), false);
+  assert.deepEqual(handle.submit('later'), { accepted: true });
+  assert.equal(write.mock.callCount(), 2);
+});
+
+async function recoveredPiFixture(t) {
+  const runtime = require('../main/conversation/runtime-segments'), calls = [];
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'recovered-pi-gate-')), app = { getPath: () => root };
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const native = { sessionId: 'private-pi', adapterId: 'pi', ref: 'native',
+    snapshot: () => ({ messages: [], tools: [] }),
+    submit(text) { calls.push(text); return { accepted: true }; },
+    send(text) { calls.push(text); return { ok: true }; } };
+  const record = { id: 'public-chat', version: 1, originAdapter: 'pi', owner: 'a'.repeat(32),
+    segments: [], deviceHistoryComplete: true, prefix: { messages: [], tools: [] },
+    active: { sessionId: native.sessionId, adapterId: 'pi', piAdmissionVersion: 1, started: false } };
+  await runtime.save(app, record);
+  const reopen = () => require('../main/agent-runtime/switchable-conversation').create({ raw: native, options: { app },
+    restored: runtime.read(app, record.id) });
+  return { app, record, runtime, calls, handle: reopen(), reopen };
+}
+
+test('closing a recovered Pi before native admission leaves its same logical chat retryable', async t => {
+  const { app, record, runtime, calls, handle, reopen } = await recoveredPiFixture(t);
+  const first = handle.submit('never dispatched'), closed = handle.close();
+  assert.equal((await first).accepted, false);
+  await closed;
+  assert.deepEqual(calls, []);
+  assert.deepEqual(runtime.read(app, record.id).active, record.active);
+  const next = reopen();
+  assert.equal((await next.submit('one retry')).accepted, true);
+  assert.equal(next.sessionId, record.id);
+  assert.equal(runtime.read(app, record.id).active.started, true);
+  assert.deepEqual(calls, ['one retry']); await next.close();
+});
+
+test('one refused Pi waiter cannot undo a concurrent native admission or overwrite a replaced manifest', async t => {
+  const access = require('../main/conversation/history-access');
+  for (const replaced of [false, true]) await t.test(replaced ? 'manifest changed' : 'one turn admitted', async t => {
+    const { app, record, runtime, calls, handle } = await recoveredPiFixture(t);
+    let checks = 0;
+    t.mock.method(access, 'assertLocalCurrent', () => {
+      if (++checks !== 1) return;
+      if (replaced) {
+        const folder = path.join(app.getPath('userData'), 'conversation-runtime-segments');
+        const file = path.join(folder, fs.readdirSync(folder).find(item => item.endsWith('.json')));
+        fs.writeFileSync(file, JSON.stringify({ ...record, active: { ...record.active, sessionId: 'other-native' } }));
+      }
+      throw Error('Account changed before native admission');
+    });
+    const first = handle.submit('refused'), other = !replaced && handle.submit('approved');
+    assert.equal((await first).accepted, false);
+    if (replaced) {
+      assert.deepEqual(calls, []);
+      assert.equal(runtime.read(app, record.id).active.sessionId, 'other-native');
+      assert.equal((await handle.submit('stale retry')).accepted, false);
+    } else {
+      assert.equal((await other).accepted, true);
+      assert.equal(runtime.read(app, record.id).active.started, true);
+      assert.deepEqual(calls, ['approved']);
+    }
+    await handle.close();
+  });
+});

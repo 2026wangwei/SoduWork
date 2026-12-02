@@ -149,3 +149,48 @@ test('a changing page boundary, queue placeholder or unrelated ref cannot replac
   f.logs.set(f.id, original.map(event => Object.fromEntries(Object.entries(event).reverse())));
   assert.equal((await f.history.refresh(f.id)).coverage.sources[0].journalDigest, before.coverage.sources[0].journalDigest);
 });
+
+test('a busy Runner remains readable across restart and can continue only after its terminal receipt', async t => {
+  const f = fixture(t), rpc = f.runtime.rpc;
+  f.logs.set(f.id, [{ seq: 1, kind: 'user', text: 'Already admitted' },
+    { seq: 2, kind: 'say', text: 'Work in progress', done: false }]);
+  let state = { status: 'running', canStop: true, eventDestination: 'local', deviceTransfer: { quiescent: false } };
+  f.runtime.rpc = async (...args) => {
+    const result = await rpc(...args);
+    if (result.data.ok !== false) Object.assign(result.data, state);
+    return result;
+  };
+  const prepare = () => f.history.prepareContinuation(f.id, { refresh: true });
+  const preview = () => f.history.saved(f.id, { continuationPreview: true, preferRecorded: true });
+  await assert.rejects(prepare(), { code: 'RUNNER_HISTORY_BUSY' });
+  assert.equal((await preview()).snapshot.messages[1].blocks[0].text, 'Work in progress');
+  await assert.rejects(f.history.exportPortable(f.id), /无法核验/);
+  await f.restart();
+  const original = f.logs.get(f.id);
+  f.logs.delete(f.id);
+  await assert.rejects(prepare(), { code: 'RUNNER_HISTORY_BUSY' });
+  f.logs.set(f.id, original);
+  state = { status: 'unknown' };
+  await assert.rejects(prepare(), { code: 'RUNNER_HISTORY_BUSY' });
+  state = { status: 'done', eventDestination: 'local', deviceTransfer: { quiescent: false } };
+  await assert.rejects(prepare(), { code: 'RUNNER_HISTORY_BUSY' });
+  state.deviceTransfer.quiescent = true;
+  original.push({ seq: 3, kind: 'say', text: 'Work complete', done: true });
+  assert.equal((await preview()).nativeReadError, undefined);
+  assert.equal((await prepare()).prefix.messages.at(-1).text, 'Work complete');
+  assert.equal((await f.history.exportPortable(f.id)).coverage.complete, true);
+  assert.equal(f.store.deviceHistory(f.id).localBusyRunnerIds, undefined);
+});
+
+test('a newly queued follow-up keeps the settled checkpoint fenced if the native archive then disappears', async t => {
+  const f = fixture(t), rpc = f.runtime.rpc;
+  f.logs.get(f.id).push({ seq: 4, kind: 'out', callId: 'one', text: 'Verified output' });
+  const old = await f.history.refresh(f.id);
+  f.runtime.rpc = async () => ({ ok: true, data: { ok: true, status: 'queued', items: [],
+    admissionKey: 'comment:next', seq: 0, canStop: true } });
+  const prepare = () => f.history.prepareContinuation(f.id, { refresh: true });
+  await assert.rejects(prepare(), { code: 'RUNNER_HISTORY_BUSY' });
+  await f.restart(); f.logs.clear(); f.runtime.rpc = rpc;
+  await assert.rejects(prepare(), { code: 'RUNNER_HISTORY_BUSY' });
+  assert.deepEqual(f.store.deviceHistory(f.id).snapshot, JSON.parse(JSON.stringify(old.snapshot)));
+});

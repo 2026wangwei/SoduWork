@@ -379,15 +379,16 @@ function createPiSessionBridge(options) {
           artifactHistory: require('../conversation/runtime-artifacts.cjs').forContinuation(
             require('../conversation/delivery-workspace.cjs').root(legacyOptions.cwd, legacyOptions.deliveryWorkspace),
             row.deviceTransferId ? undefined : historyRecovery.artifactHistory, previous?.artifactHistory),
-          segments: previous ? [...previous.segments, previous.active] : deviceContinuation ?
+          segments: await require('../conversation/unstarted-pi-recovery.cjs').retire(previous, historyRecovery, deviceContinuation ?
             [{ sessionId: row.id, adapterId: row.adapterId || adapterId, path: row.path || row.id,
-              executionOwner: deviceContinuation.original }] : [], deviceHistoryComplete: true,
+              executionOwner: deviceContinuation.original }] : []), deviceHistoryComplete: true,
           deviceTransferId: row.deviceTransferId || '',
           deviceHistoryContext: require('../conversation/device-history-handover.cjs').context(row, historyRecovery.historyRecovery?.attachments || []),
           historyRecovery: historyRecovery.historyRecovery, readOnly: legacyOptions.readOnly,
           accessPolicy: legacyOptions.accessPolicy, activePluginIds: [],
           active: { sessionId: raw.sessionId, adapterId, ref: raw.ref,
             ...(deviceContinuation ? { executionOwner: deviceContinuation.executionOwner } : {}),
+            ...(adapterId === 'pi' ? { piAdmissionVersion: 1 } : {}),
             path: raw.resumeLocation?.() || raw.sessionId, modelName: raw.snapshot()?.modelSelection?.name || '',
             nativeDispatchId: raw.historyRow?.()?.nativeDispatchId, started: false } };
         await runtimeSegments.save(legacyOptions.app, restored);

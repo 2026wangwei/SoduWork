@@ -911,7 +911,7 @@ test('different stream boundaries for identical assistant text preserve native m
 test('rapidly captured chats on different Runners reopen once and retain their own continuation', async t => {
   const f = setup(t);
   const { conversationTranscriptMessages } = require('../main/conversation/conversation-transcript.cjs');
-  const rows = ['codex', 'opencode', 'qwen', 'kimi', 'codex-harness'].map(adapterId =>
+  const rows = require('../main/agent-runtime/runtime-catalog').runnerRuntimes().map(({ id: adapterId }) =>
     ({ ...f.row, id: 'chat-' + adapterId, adapterId, path: '' }));
   const entries = new Map(rows.map(row => [row.id, row]));
   const image = ref => path.join(f.root, 'runner', 'data', 'local-runs', ref, 'inputs', 'diagram.png');
@@ -926,7 +926,8 @@ test('rapidly captured chats on different Runners reopen once and retain their o
   t.mock.method(require('../main/runner-runtime'), 'rpc', async (_method, { ref, since }) => ({
     ok: true, data: { ref, seq: 2, items: [
       { seq: 1, kind: 'user', text: 'Hello', plugins: [{ pluginId: ref, name: 'App ' + ref }],
-        attachments: [{ name: 'diagram.png', path: image(ref), type: 'image/png', size: bytes.length }] },
+        attachments: [ref, rows.find(row => row.id !== ref).id].map(run =>
+          ({ name: 'diagram.png', path: image(run), type: 'image/png', size: bytes.length })) },
       { seq: 2, kind: 'say', streamId: 'answer', text: 'Reply from ' + ref, done: true },
     ].filter(item => item.seq > since) },
   }));
@@ -935,7 +936,7 @@ test('rapidly captured chats on different Runners reopen once and retain their o
     await f.history.capture({ historyRow: () => row, snapshot: () => ({ messages }) }, f.identityOf());
     await f.history.backfill(row.id);
   }));
-  for (const row of rows.reverse()) {
+  for (const row of rows.toReversed()) {
     const view = await f.history.open(row.id, { historyPreview: true, allowContinuation: true });
     const expected = [{ role: 'user', text: 'Hello' }, { role: 'assistant', text: 'Reply from ' + row.id }];
     try {
@@ -948,10 +949,14 @@ test('rapidly captured chats on different Runners reopen once and retain their o
       require('../main/pi-session/artifact-ipc').install({ app: f.app, BrowserWindow: {},
         session: { get: ref => ref === view.ref ? view : null }, workDir: () => path.join(f.root, 'work'),
         ipcMain: { handle: (name, fn) => ipc.set(name, fn) } });
-      const result = await ipc.get('pi-session-attachment-image')({ sender, senderFrame: sender.mainFrame },
-        view.ref, message.attachments[0].previewRef, 'full');
+      const readInput = file => ipc.get('pi-session-attachment-image')({ sender, senderFrame: sender.mainFrame },
+        view.ref, file.previewRef, 'full');
+      const result = await readInput(message.attachments[0]);
       assert.equal(result.ok, true, result.reason);
       assert.deepEqual(Buffer.from(result.data, 'base64'), bytes);
+      const foreign = await readInput(message.attachments[1]);
+      assert.equal(foreign.ok, false, 'A recorded path cannot authorize a different run');
+      assert.equal(foreign.data, undefined);
       const resumed = await f.history.prepareContinuation(row.id, { refresh: true });
       assert.deepEqual(conversationTranscriptMessages(resumed.prefix.messages), expected, row.id);
     } finally { await view.close(); }

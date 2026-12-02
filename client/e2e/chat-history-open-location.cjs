@@ -33,19 +33,20 @@ if (typeof electron === 'string') {
   app.setPath('documents', profile);
   app.setPath('temp', profile);
   const root = path.join(profile, 'configured-root');
+  const incomplete = 'partial-pi-history';
   const liveCwd = path.join(root, 'live-project');
   fs.mkdirSync(liveCwd, { recursive: true });
   const opened = [], requested = [], handles = new Map();
-  let win, history, shellError = '', releaseOpen;
+  let win, history, shellError = '', releaseOpen, pauseDirectory = false, releaseDirectory;
   const js = expression => win.webContents.executeJavaScript(expression, true);
   const delay = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
   async function until(check, label) {
     for (let i = 0; i < 150; i++) { if (await check()) return; await delay(25); }
     throw Error('Timed out: ' + label);
   }
-  async function click() {
+  async function click(selector = '[data-chat-open-location]') {
     const point = await js(`(() => {
-      const b = document.querySelector('[data-chat-open-location]'), r = b.getBoundingClientRect();
+      const b = document.querySelector(${JSON.stringify(selector)}), r = b.getBoundingClientRect();
       return {x:Math.round(r.x+r.width/2), y:Math.round(r.y+r.height/2)};
     })()`);
     for (const type of ['mouseDown', 'mouseUp']) {
@@ -65,7 +66,8 @@ if (typeof electron === 'string') {
   }
   async function main() {
     const { identity } = require('../tests/helpers/platform-session-fixture.cjs');
-    require('../main/conversation/requirement-context').cachedIdentity = () => identity();
+    let currentIdentity = identity();
+    require('../main/conversation/requirement-context').cachedIdentity = () => currentIdentity;
     // Substitute only the platform file manager; native path checks still run in main.
     shell.openPath = async dir => { opened.push(dir); return shellError; };
     history = await require('./fixtures/legacy-pi-website.cjs').create(app, profile, handles);
@@ -74,22 +76,27 @@ if (typeof electron === 'string') {
       app, ipcMain, workDir: () => root, _conf: () => ({}),
       session: {
         get: ref => handles.get(ref),
-        indexedHistoryRow: id => history.indexedRow(id),
+        async indexedHistoryRow(id) {
+          if (pauseDirectory) await new Promise(resolve => { releaseDirectory = resolve; });
+          return history.indexedRow(id);
+        },
         archivedConversation: require('../main/agent-runtime/pi-session-bridge').archivedConversation,
       },
     });
     ipcMain.handle('pi-session-open-application', () => ({ ok: true, handled: false }));
     ipcMain.handle('pi-session-open', async (_event, opts) => {
       requested.push(opts.chatId);
+      if (opts.chatId === 'oversized-open-error') return { ok: false, code: 'HISTORY_TOO_LARGE', reason: '历史超过本机完整保存上限' };
       if (opts.chatId === 'delayed') await new Promise(resolve => { releaseOpen = resolve; });
-      const handle = opts.chatId === history.id ? await history.preview(history.id) : {
+      const nativeHistory = [history.id, incomplete].includes(opts.chatId);
+      const handle = nativeHistory ? await history.preview(opts.chatId) : {
         ref: 'ref-' + opts.chatId, sessionId: opts.chatId, adapterId: 'pi', cwd: liveCwd,
         snapshot: () => ({ status: 'idle', tools: [], messages: [] }),
       };
       handle.attachedWindow = win;
       handle.detached = false;
       handles.set(handle.ref, handle);
-      if (opts.chatId === history.id) {
+      if (nativeHistory) {
         assert.equal(handle.localReplica, true);
         assert.equal(handle.cwd, undefined, 'Fixture must reopen the passive local archive');
       }
@@ -149,11 +156,117 @@ if (typeof electron === 'string') {
     releaseOpen();
     await js('pendingNavigation');
     assert.equal(await js('NativeChat.sessionInfo().sessionId'), 'delayed');
+
+    const archive = (await history.indexedRow(history.id)).path;
+    const fd = fs.openSync(archive, 'a');
+    try {
+      fs.writeSync(fd, '\n{"type":"message","message":{"role":"toolResult","content":[{"type":"text","text":"');
+      const chunk = Buffer.alloc(1024 * 1024, 120);
+      for (let i = 0; i < 129; i++) fs.writeSync(fd, chunk);
+      fs.writeSync(fd, '"}]}}\n');
+    } finally { fs.closeSync(fd); }
+    await enter(history.id);
+    await until(() => js('Boolean(document.querySelector("[data-new-chat-from-history]"))'), 'fresh draft action');
+    await until(() => js('document.body.innerText.includes("旧版 Pi 生成的网站")'), 'rendered conversation history');
+    await until(() => js('document.body.innerText.includes("完整保存上限")'), 'visible preview notice');
+    await js('window.drafts=[]; window.WorkspaceHost={open:(route,options)=>{drafts.push({route,options});return true;}}; void 0');
+    await click('[data-new-chat-from-history]');
+    await until(() => js('drafts.length === 1'), 'new draft with a moved workspace');
+    assert.deepEqual(await js('drafts[0]'), { route: 'create', options: { newSession: true, tab: 'chat' } });
+
+    fs.renameSync(history.cwd + '-moved', history.cwd);
+    await click('[data-new-chat-from-history]');
+    await until(() => js('drafts.length === 2'), 'separate draft for a verified temporary workspace');
+    assert.deepEqual(await js('drafts[1]'), { route: 'create', options: { newSession: true, tab: 'chat' } });
+
+    const project = path.join(root, 'archived-project');
+    fs.mkdirSync(project);
+    binding.write(app, history.id, binding.capture(project), binding.read(app, history.id));
+    await click('[data-new-chat-from-history]');
+    await until(() => js('drafts.length === 3'), 'new draft in the verified project directory');
+    assert.deepEqual(await js('drafts[2]'), { route: 'create', options: { newSession: true, tab: 'chat', cwd: project } });
+
+    pauseDirectory = true;
+    await click('[data-new-chat-from-history]');
+    await until(() => releaseDirectory, 'pending draft directory verification');
+    await enter('live');
+    pauseDirectory = false; releaseDirectory();
+    await until(() => js('document.querySelector("[data-new-chat-from-history]") === null'), 'left history preview');
+    await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+    assert.equal(await js('drafts.length'), 3, 'A late directory response cannot navigate away from another chat');
+
+    const segments = require('../main/conversation/runtime-segments');
+    const segmentFile = path.join(path.dirname(archive), incomplete + '.jsonl');
+    fs.writeFileSync(segmentFile, [
+      { type: 'session', id: incomplete, cwd: project },
+      { type: 'custom', customType: 'soduwork.work-entry', data: { version: 1, owner: segments.scope(identity()) } },
+      { type: 'message', message: { role: 'user', content: 'Verified original question' } },
+    ].map(entry => JSON.stringify(entry)).join('\n'));
+    await segments.save(app, { version: 1, id: incomplete, owner: segments.scope(identity()), cwd: project, originAdapter: 'pi',
+      segments: [{ sessionId: incomplete, path: segmentFile, adapterId: 'pi' }], active: { sessionId: 'unavailable-pi', adapterId: 'pi' },
+      prefix: { messages: [], tools: [] }, at: 1 });
+    await history.register([{ id: incomplete, path: segmentFile, cwd: project, count: 1, adapterId: 'pi',
+      workOwner: segments.scope(identity()), creator: (await history.indexedRow(history.id)).creator }]);
+    binding.write(app, incomplete, binding.capture(project), null);
+    await enter(incomplete);
+    await until(() => js('document.querySelector("[data-new-chat-from-history]")?.textContent === "在新对话中继续"'), 'independent draft action for an unavailable Pi segment');
+    await js('document.querySelector("[data-new-chat-from-history]").scrollIntoView({block:"center",behavior:"instant"}); new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+    const question = '  帮我检查这段代码\n保留换行和 emoji 🙂';
+    await js('document.querySelector("#nchatInput").value = ' + JSON.stringify(question));
+    await click('[data-new-chat-from-history]');
+    await until(() => js('drafts.length === 4'), 'unsent question passed to the independent draft');
+    assert.deepEqual(await js('drafts.at(-1)'), { route: 'create', options: {
+      newSession: true, tab: 'chat', cwd: project, historyDraftText: question,
+    } });
+    // A conversation can switch runtimes and lose its active Runner journal
+    // while the earlier Pi segment and verified project still exist.
+    await enter('live');
+    const runner = require('../main/runner-runtime');
+    const rpc = runner.rpc;
+    const missing = 'missing-qwen-run';
+    runner.rpc = async (method, args, ...options) => {
+      if (method === 'job.has' && args.ref === missing) return { ok: true, data: {
+        admissionKey: args.admissionKey, admissionDurable: true, bootId: 'test-boot',
+        inflight: false, localWorkPending: false, localAdmissionsPending: false } };
+      if (method !== 'job.session' || args.ref !== missing) return rpc(method, args, ...options);
+      return { ok: true, data: { ok: false, ref: missing, code: 'NATIVE_HISTORY_MISSING', items: [] } };
+    };
+    try {
+      const prior = segments.read(app, incomplete);
+      await segments.save(app, { ...prior, active: { sessionId: missing, adapterId: 'qwen', started: true } });
+      await enter(incomplete);
+      await until(() => js('document.querySelector("[data-new-chat-from-history]")?.textContent === "在新对话中继续"'), 'independent draft action for a missing Runner segment');
+      await js('document.querySelector("[data-new-chat-from-history]").scrollIntoView({block:"center",behavior:"instant"}); new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+      await js('document.querySelector("#nchatInput").value = ' + JSON.stringify(question));
+      await click('[data-new-chat-from-history]');
+      await until(() => js('drafts.length === 5'), 'missing Runner segment opens an independent draft');
+      assert.deepEqual(await js('drafts.at(-1)'), { route: 'create', options: {
+        newSession: true, tab: 'chat', cwd: project, historyDraftText: question,
+      } });
+    } finally { runner.rpc = rpc; }
+    // The main process can observe an account transition before the renderer
+    // receives its draft-scope event. A denied lookup must never copy the text.
+    pauseDirectory = true; releaseDirectory = null;
+    await js('notices.length = 0');
+    await click('[data-new-chat-from-history]');
+    await until(() => releaseDirectory, 'pending draft ownership check');
+    currentIdentity = identity('two');
+    pauseDirectory = false; releaseDirectory();
+    await until(() => js('notices.length > 0'), 'rejected old-account draft');
+    assert.equal(await js('drafts.length'), 5);
+    assert.equal(await js('document.querySelector("#nchatInput").value'), question);
+
+    await enter('oversized-open-error');
+    await until(() => js('document.querySelector("[data-new-chat-from-history]")?.textContent === "新建对话"'), 'empty draft action without a history ref');
+    await js('document.querySelector("[data-new-chat-from-history]").scrollIntoView({block:"center",behavior:"instant"}); new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+    await click('[data-new-chat-from-history]');
+    await until(() => js('drafts.length === 6'), 'empty draft without private text');
+    assert.deepEqual(await js('drafts.at(-1)'), { route: 'create', options: { newSession: true, tab: 'chat', historyDraftText: '' } });
   }
   app.whenReady().then(async () => {
     try { await main(); }
     finally { await history?.close(); win?.destroy(); }
-    console.log('Verified live and archived directories, visible failures and pending navigation.');
+    console.log('Verified live and archived directories, visible failures, oversized-history draft actions and pending navigation.');
     app.exit(0);
   }).catch(error => { console.error(error.stack); app.exit(1); });
 }

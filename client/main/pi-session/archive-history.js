@@ -27,75 +27,104 @@ async function mapLimit(items, visit) {
   return results;
 }
 
-async function readSummary(file, stat, project, wanted = '') {
-  let header, firstMessage = '', name, count = 0, activity, workOwner, initialized = false, movedCwd = '';
-  const bindings = [];
-  // Pi appends branches to one file. Track the model and permissions inherited
-  // by each entry so a choice from an abandoned branch cannot win on reopen.
-  const branchChoices = new Map();
-  let choice, lastAccessPolicy, lastPendingAccessPolicy;
-  const turn = require('./history-state').archiveTurn();
-  const usedHarnesses = new Set();
+async function* summaryEntries(file, oversized, wanted) {
+  if (oversized) {
+    const { readEntries } = require('../conversation/oversized-pi-pages.cjs');
+    const handle = await fs.promises.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+    try {
+      for await (const { entry } of readEntries(handle)) yield entry;
+    } finally { await handle.close(); }
+    return;
+  }
   const input = fs.createReadStream(file, { encoding: 'utf8', ...(wanted ? { highWaterMark: 8192 } : {}) });
   const lines = createInterface({ input, crlfDelay: Infinity });
   try {
     for await (const line of lines) {
       let entry;
       try { entry = JSON.parse(line); } catch { continue; } // Includes an incomplete final append.
-      if (!entry || typeof entry !== 'object') continue;
-      if (!header) {
-        if (entry.type !== 'session' || typeof entry.id !== 'string' || !entry.id) return null;
-        if (wanted && entry.id !== wanted) return unrelatedArchive;
-        header = entry;
-        continue;
-      }
-      turn.observe(entry);
-      if (Object.hasOwn(entry, 'parentId')) choice = branchChoices.get(entry.parentId);
-      if (entry.type === 'custom' && entry.customType === 'soduwork.model.selection')
-        choice = { ...choice, modelName: typeof entry.data?.name === 'string' ? entry.data.name : '' };
-      if (entry.type === 'model_change' && typeof entry.modelId === 'string' && entry.modelId)
-        choice = { ...choice, observed: entry.localOnly && !entry.modelId.startsWith('local:') ? '' : entry.modelId };
-      if (entry.type === 'message' && entry.message?.role === 'assistant' &&
-          typeof entry.message.model === 'string' && entry.message.model && entry.message.model !== 'task-executor')
-        choice = { ...choice, observed: entry.message.usageLocalOnly && !entry.message.model.startsWith('local:') ? '' : entry.message.model };
-      if (entry.type === 'session_info') name = typeof entry.name === 'string' ? entry.name.trim() : '';
-      if (entry.type === 'custom' && entry.customType === 'soduwork.work-entry' && entry.data?.version === 1 &&
-          typeof entry.data.owner === 'string') workOwner = entry.data.owner;
-      // An explicit workspace move (「换个文件夹继续」) supersedes the session header's
-      // original directory; later moves win.
-      if (entry.type === 'custom' && entry.customType === 'soduwork.workspace.moved' &&
-          entry.data?.version === 1 && typeof entry.data.cwd === 'string' && entry.data.cwd) {
-        movedCwd = entry.data.cwd;
-      }
-      // Permission metadata indicates an initialized runtime even if no message was sent before exit.
-      if (entry.type === 'custom' && entry.customType === 'soduwork.access.policy') {
-        initialized = true; lastAccessPolicy = entry.data;
-        choice = { ...choice, accessPolicy: entry.data };
-      }
-      if (entry.type === 'custom' && entry.customType === 'soduwork.access.pending') {
-        lastPendingAccessPolicy = entry.data;
-        choice = { ...choice, pendingAccessPolicy: entry.data };
-      }
-      if (entry.id && choice) branchChoices.set(entry.id, choice);
-      if (entry.type === 'custom' && entry.customType === 'soduwork.task.binding') bindings.push(entry);
-      if (entry.type === 'custom' && entry.customType === 'soduwork.task.tool') harnesses.add(usedHarnesses, entry.data?.event);
-      if (entry.type !== 'message') continue;
-      count++;
-      const message = entry.message;
-      if (['assistant', 'toolResult'].includes(message?.role)) harnesses.add(usedHarnesses, message, 'pi');
-      if (!message || typeof message !== 'object' || !('content' in message) ||
-          !['user', 'assistant'].includes(message.role)) continue;
-      const time = typeof message.timestamp === 'number' ? message.timestamp : Date.parse(entry.timestamp);
-      if (Number.isFinite(time)) activity = Math.max(activity || 0, time);
-      if (!firstMessage && message.role === 'user') {
-        firstMessage = typeof message.content === 'string' ? message.content :
-          Array.isArray(message.content) ? message.content.filter(block => block && block.type === 'text')
-            .map(block => block.text || '').join(' ') : '';
-      }
+      yield entry;
     }
   } finally {
     lines.close();
     input.destroy();
+  }
+}
+
+async function readSummary(file, stat, project, wanted = '') {
+  const oversized = stat.size > require('../conversation/device-history-native.cjs').MAX_BYTES;
+  const choices = oversized ? require('./large-archive-choices.cjs').create() : new Map();
+  try {
+    return await projectSummary(file, stat, project, wanted, oversized, choices);
+  } finally { if (oversized) choices.close(); }
+}
+
+async function projectSummary(file, stat, project, wanted, oversized, branchChoices) {
+  let header, firstMessage = '', name, count = 0, activity, workOwner, initialized = false, movedCwd = '';
+  const bindings = [];
+  // Pi appends branches to one file. Track the model and permissions inherited
+  // by each entry so a choice from an abandoned branch cannot win on reopen.
+  let bindingBytes = 0;
+  let choice, lastAccessPolicy, lastPendingAccessPolicy;
+  const turn = require('./history-state').archiveTurn();
+  const usedHarnesses = new Set();
+  for await (const entry of summaryEntries(file, oversized, wanted)) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (!header) {
+      if (entry.type !== 'session' || typeof entry.id !== 'string' || !entry.id) return null;
+      if (wanted && entry.id !== wanted) return unrelatedArchive;
+      header = entry;
+      continue;
+    }
+    turn.observe(entry);
+    if (Object.hasOwn(entry, 'parentId')) choice = branchChoices.get(entry.parentId);
+    if (entry.type === 'custom' && entry.customType === 'soduwork.model.selection')
+      choice = { ...choice, modelName: typeof entry.data?.name === 'string' ? entry.data.name : '' };
+    if (entry.type === 'model_change' && typeof entry.modelId === 'string' && entry.modelId)
+      choice = { ...choice, observed: entry.localOnly && !entry.modelId.startsWith('local:') ? '' : entry.modelId };
+    if (entry.type === 'message' && entry.message?.role === 'assistant' &&
+        typeof entry.message.model === 'string' && entry.message.model && entry.message.model !== 'task-executor')
+      choice = { ...choice, observed: entry.message.usageLocalOnly && !entry.message.model.startsWith('local:') ? '' : entry.message.model };
+    if (entry.type === 'session_info') name = typeof entry.name === 'string' ? entry.name.trim() : '';
+    if (entry.type === 'custom' && entry.customType === 'soduwork.work-entry' && entry.data?.version === 1 &&
+        typeof entry.data.owner === 'string') workOwner = entry.data.owner;
+    // The most recent explicit workspace move supersedes the session header's original directory.
+    if (entry.type === 'custom' && entry.customType === 'soduwork.workspace.moved' &&
+        entry.data?.version === 1 && typeof entry.data.cwd === 'string' && entry.data.cwd) {
+      movedCwd = entry.data.cwd;
+    }
+    // Permission metadata indicates an initialized runtime even if no message was sent before exit.
+    if (entry.type === 'custom' && entry.customType === 'soduwork.access.policy') {
+      initialized = true; lastAccessPolicy = entry.data;
+      choice = { ...choice, accessPolicy: entry.data };
+    }
+    if (entry.type === 'custom' && entry.customType === 'soduwork.access.pending') {
+      lastPendingAccessPolicy = entry.data;
+      choice = { ...choice, pendingAccessPolicy: entry.data };
+    }
+    if (entry.id && choice) branchChoices.set(entry.id, choice);
+    if (entry.type === 'custom' && entry.customType === 'soduwork.task.binding') {
+      if (oversized) {
+        // Never drop ownership evidence to make an archive eligible for an ordinary chat preview.
+        bindingBytes += Buffer.byteLength(JSON.stringify(entry));
+        if (bindingBytes > 1024 * 1024)
+          throw Object.assign(Error('无法完整核验本机历史记录，请检查原档案'), { code: 'NATIVE_HISTORY_UNAVAILABLE' });
+      }
+      bindings.push(entry);
+    }
+    if (entry.type === 'custom' && entry.customType === 'soduwork.task.tool') harnesses.add(usedHarnesses, entry.data?.event);
+    if (entry.type !== 'message') continue;
+    count++;
+    const message = entry.message;
+    if (['assistant', 'toolResult'].includes(message?.role)) harnesses.add(usedHarnesses, message, 'pi');
+    if (!message || typeof message !== 'object' || !('content' in message) ||
+        !['user', 'assistant'].includes(message.role)) continue;
+    const time = typeof message.timestamp === 'number' ? message.timestamp : Date.parse(entry.timestamp);
+    if (Number.isFinite(time)) activity = Math.max(activity || 0, time);
+    if (!firstMessage && message.role === 'user') {
+      firstMessage = typeof message.content === 'string' ? message.content :
+        Array.isArray(message.content) ? message.content.filter(block => block && block.type === 'text')
+          .map(block => block.text || '').join(' ') : '';
+    }
   }
   if (!header) return null;
   const headerTime = Date.parse(header.timestamp);
@@ -149,7 +178,16 @@ function createArchiveHistory({ root, project, read = readSummary }) {
         const cached = files.get(file);
         if (cached && cached.target === safe.target && cached.version === version)
           return requireTarget(cached.row, candidate, strictId);
-        const row = await read(safe.target, safe.stat, project, candidate ? '' : wanted);
+        let row;
+        try { row = await read(safe.target, safe.stat, project, candidate ? '' : wanted); }
+        catch (error) {
+          // Internal hint only. The desktop still verifies the original file,
+          // header and all ownership evidence before returning its action.
+          if (candidate && error.code === 'NATIVE_HISTORY_UNAVAILABLE' &&
+              safe.stat.size > require('../conversation/device-history-native.cjs').MAX_BYTES)
+            error.oversizedCandidate = { id: strictId, path: safe.target };
+          throw error;
+        }
         // A header proves a different identity but cannot populate the listing cache.
         if (row === unrelatedArchive) { forget(file); return null; }
         requireTarget(row, candidate, strictId);
@@ -165,6 +203,7 @@ function createArchiveHistory({ root, project, read = readSummary }) {
         // Keep the last verified identity on strict failures so a later retry
         // cannot reinterpret an unreadable renamed archive as an unrelated row.
         if (!strictId || error.code === 'ENOENT') forget(file);
+        if (!strictId && error.code === 'NATIVE_HISTORY_UNAVAILABLE') return null;
         if ((strictId ? ['ENOENT'] : ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM']).includes(error.code)) return null;
         throw error;
       }

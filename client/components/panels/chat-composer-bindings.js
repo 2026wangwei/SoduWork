@@ -893,6 +893,29 @@ function _bind(el) {
           .finally(() => { if (button.isConnected) button.disabled = false; appCard?.removeAttribute('aria-busy'); });
         return;
       }
+      const newChat = e.target.closest('[data-new-chat-from-history]');
+      const unavailableSegment = ctx._snap?.localReplica && ctx._snap.historyRecovery?.reasonCode === 'NATIVE_SEGMENT_UNAVAILABLE';
+      if (newChat && (ctx._snap?.sessionOpenCode === 'HISTORY_TOO_LARGE' ||
+          ctx._snap?.localReplica && ctx._snap.historyRecovery?.reasonCode === 'HISTORY_TOO_LARGE' || unavailableSegment)) {
+        if (newChat.disabled) return;
+        newChat.disabled = true;
+        const ref = ctx._ref, epoch = ctx._viewEpoch, owner = ctx._draftScopeEpoch;
+        const current = () => ref === ctx._ref && epoch === ctx._viewEpoch && owner === ctx._draftScopeEpoch;
+        void (async () => {
+          const folder = ref ? await ctx._api()?.newChatWorkdir?.(ref) : null;
+          if (!current()) return;
+          if ((ref || unavailableSegment) && !folder?.ok) throw Error(folder?.reason || '会话已变化，请重新打开');
+          // Only the current owner's verified workspace may carry over to a fresh draft.
+          const draft = { newSession: true, tab: 'chat' };
+          if (folder?.ok && folder.cwd) draft.cwd = folder.cwd;
+          if (unavailableSegment) draft.historyDraftText = input.value;
+          else if (!ref) draft.historyDraftText = '';
+          if (!global.WorkspaceHost?.open || await global.WorkspaceHost.open('create', draft) === false)
+            throw Error('新建会话入口暂不可用，请重试');
+        })().catch(error => { if (current()) global.petSay?.(String(error.message || error)); })
+          .finally(() => { if (newChat.isConnected) newChat.disabled = false; });
+        return;
+      }
       const pluginRetry = e.target.closest('[data-plugin-retry]');
       const pluginNewSession = e.target.closest('[data-plugin-new-session]');
       const sessionRetry = e.target.closest('[data-session-retry]');

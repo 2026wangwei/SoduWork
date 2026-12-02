@@ -889,14 +889,15 @@
         repoId: typeof sessionOptions.repoId === 'string' ? sessionOptions.repoId.trim() : '' };
       void global.ComposeDirectoryPreferences?.begin({ newSession: true });
       _usedAtts = [];
-      if (_intent && q.prefill) _intent.reset();
+      const historyDraft = typeof q.historyDraftText === 'string';
+      if (_intent && (historyDraft || q.prefill)) _intent.reset();
       _loadSetup();
       if (global.NativeChat) NativeChat.reset();
       const input = p.querySelector('#cpInput');
-      if (input && q.prefill) {
+      if (input && (historyDraft || q.prefill)) {
         _clearComposeDraft();
         _restoreComposeDraft();
-        input.value = String(q.prefill).slice(0, 50000);
+        input.value = historyDraft ? q.historyDraftText : String(q.prefill).slice(0, 50000);
         input.dispatchEvent(new Event('input', { bubbles: true }));
       } else _restoreComposeDraft();
       if (Array.isArray(q.initialPlugins) && q.initialPlugins.length && _pluginMention?.restore) {
