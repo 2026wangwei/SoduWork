@@ -41,6 +41,9 @@ test('authored app streams offline after a portable archive install on another d
   const session = { cwd:dir, sessionId:'media-output', inFlight:() => false,
     outputSnapshot:() => ({ files:[{ path:target }], since:0 }) };
   const candidate = require('../main/pi-session/plugin-draft-candidates').describe(dir, { path:target });
+  assert.equal(candidate.pluginMediaArchive, true);
+  await assert.rejects(require('../main/personal-media-archive.cjs').read(target, undefined, '0'.repeat(64)),
+    {code:'EAGAIN'});
   const gate = require('../main/pi-session/plugin-generation-gate.cjs');
   const [receipt] = await gate.inspect({ handle:session, files:[candidate] });
   assert.equal(receipt.state, 'ready', JSON.stringify(receipt));
@@ -188,7 +191,10 @@ test('small media ZIPs from a streaming encoder use the native offline importer'
   const script = [
     'import json, sys, zipfile',
     'manifest = json.loads(sys.stdin.buffer.read())',
-    'with zipfile.ZipFile(sys.stdout.buffer, "w") as archive:',
+    'class OutputPipe:',
+    '    def write(self, data): return sys.stdout.buffer.write(data)',
+    '    def flush(self): sys.stdout.buffer.flush()',
+    'with zipfile.ZipFile(OutputPipe(), "w") as archive:',
     '    archive.writestr("plugin.json", json.dumps(manifest).encode())',
     '    archive.write(sys.argv[1], sys.argv[2])',
     '    archive.writestr("skills/media-lesson/ui/index.html", "<p>Lesson</p>")',
@@ -295,8 +301,9 @@ test('a reopened app streams its large frozen media after the source workspace d
   }
   const restored = path.join(dir, 'working-copy');
   fs.mkdirSync(restored);
+  const destination = require('../main/conversation/delivery-workspace.cjs').allocate(restored);
   const copies = await versions.exportTurn({ profile, id, archive:second.archive, turnId:'second',
-    workspace:fs.realpathSync(restored), workspaceKey:crypto.randomUUID(), guard });
+    workspace:destination.projectRoot, workspaceKey:destination.key, guard });
   const copied = copies.find(row => row.path.endsWith(path.join(...member.split('/'))));
   assert.equal(fs.statSync(copied.path).size, size);
 });
@@ -315,9 +322,13 @@ test('a native large app archive remains installable from its frozen chat card',
   const published = personal.create(author, draft).plugin;
   await personal.writeArchive(author, target, personal.get(author, published.pluginId).localDraft);
   const changes = journal.compare(before, await journal.snapshot(cwd), {turnId:'archive'});
+  assert.match(changes.files.find(file => file.path === 'lesson.soduwork-plugin')?.after?.hash || '',
+    /^[0-9a-f]{64}$/, 'the journal must record the completed archive checksum');
   const history = await require('../main/conversation/device-history-artifacts.cjs').capture({
     row:{id, cwd, adapterId:'pi'}, journal:changes, verifiedTurn:true,
   });
+  assert.ok(history?.items.some(row => row.metadata.relative === 'lesson.soduwork-plugin'),
+    'the completed turn must retain the validated native archive before preserving its bytes');
   const guard = () => {};
   const saved = await require('../main/conversation/device-artifact-archive.cjs').preserve(profile, id, history, null, guard);
   assert.ok(saved.archive.files.find(row => row.relative === 'lesson.soduwork-plugin')?.sharedMedia);

@@ -58,10 +58,13 @@ def directory(archive):
 
 def unpack(source, folder, expected):
     rows = {}
+    named = source.lstat()
     with source.open("rb") as stream:
         def identity(stat):
             return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
         opened = os.fstat(stream.fileno())
+        if not os.path.samestat(named, opened):
+            raise ValueError("PACKAGE_REVISION_CHANGED")
         if expected:
             digest = hashlib.sha256()
             copy(stream, None, opened.st_size, digest)
@@ -83,8 +86,10 @@ def unpack(source, folder, expected):
                 with archive.open(info) as src, (folder / str(i)).open("xb") as dest:
                     copy(src, dest, info.file_size, digest)
                 rows[name] = {"size": info.file_size, "sha256": digest.hexdigest(), "part": i}
+        # Windows can report birth time for a path's ctime and change time for
+        # a handle's ctime. Compare revisions through the same API on each side.
         if (identity(os.fstat(stream.fileno())) != identity(opened) or
-                identity(os.stat(source, follow_symlinks=False)) != identity(opened)):
+                identity(source.lstat()) != identity(named)):
             raise ValueError("PACKAGE_REVISION_CHANGED")
     return rows
 

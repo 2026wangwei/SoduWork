@@ -1281,6 +1281,11 @@ test('a named output can supersede only a stale simple manifest in both live and
 
 test('unversioned archived app preview streams the declared media from its retained generation', async t => {
   const f = fixture(t);
+  const profile = path.join(f.workRoot, 'home', 'profile');
+  fs.mkdirSync(profile, {recursive:true});
+  const alias = path.join(f.workRoot, 'profile-ancestor');
+  fs.symlinkSync(path.dirname(profile), alias, 'junction');
+  const throughAlias = path.join(alias, 'profile');
   const store = require('../main/conversation/device-artifact-archive.cjs');
   const {stamp} = require('../main/conversation/runtime-artifacts.cjs');
   const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -1292,7 +1297,7 @@ test('unversioned archived app preview streams the declared media from its retai
     resources:[{path:'ui/index.html',kind:'ui'}] };
   const history = {version:1,root:f.cwd,items:[],resources:[],archive:{version:1,generation:latest,files:[]}};
   function add(name, bytes, kind, generation) {
-    const root = store.location(f.workRoot, f.row.id, {version:1,generation});
+    const root = store.location(profile, f.row.id, {version:1,generation});
     const relative = 'demo/' + name, file = path.join(root, relative);
     fs.mkdirSync(path.dirname(file), {recursive:true});
     fs.writeFileSync(file, bytes);
@@ -1309,11 +1314,12 @@ test('unversioned archived app preview streams the declared media from its retai
   const saved = add(name, media, 'video', earlier);
   fs.writeFileSync(path.join(path.dirname(saved), 'other.mp4'), 'private');
   fs.rmSync(f.cwd, { recursive:true });
-  const session = {cwd:f.cwd, historyArtifacts:project.archivedView(f.workRoot, f.row.id, f.cwd, history, () => {}, async () => {})};
+  const session = {cwd:f.cwd, historyArtifacts:project.archivedView(throughAlias, f.row.id, f.cwd, history, () => {}, async () => {})};
   const ref = 'unversioned-frozen-media';
   t.after(() => runtime.closeRef(ref));
   const snapshot = await runtime.snapshotAsync(session);
-  assert.equal(snapshot.items.find(row => row.pluginDraft)?.pluginValidation?.state, 'ready');
+  const validation = snapshot.items.find(row => row.pluginDraft)?.pluginValidation;
+  assert.equal(validation?.state, 'ready', validation?.diagnostic?.message);
   const preview = await runtime.preview(session, ref, 'ui/index.html');
   assert.equal(preview.ok, true, preview.reason);
   const url = new URL('/' + name, preview.url);

@@ -65,7 +65,8 @@ function projection(profile, id, history) {
     // An OS-supplied profile may use an 8.3 alias. Resolve only that trusted
     // base; location still rejects any link along the private generation path.
     if (!path.isAbsolute(profile) || !lstatSync(profile).isDirectory()) return null;
-    root = location(realpathSync.native(profile), id, archive);
+    profile = realpathSync.native(profile);
+    root = location(profile, id, archive);
   } catch (_) { return null; }
   if (!root) return null;
   const byName = new Map(archive.files.map(record => [record.relative, record]));
