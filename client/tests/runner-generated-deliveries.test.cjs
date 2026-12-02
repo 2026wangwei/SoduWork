@@ -18,14 +18,29 @@ test('Runner settlement keeps mixed final file references together in the chat a
     await t.test(runtimeSpec.id, async () => {
       const cwd = path.join(root, runtimeSpec.id);
       fs.mkdirSync(cwd);
+      fs.writeFileSync(path.join(cwd, 'previous.pdf'), 'An earlier document');
+      fs.utimesSync(path.join(cwd, 'previous.pdf'), new Date(0), new Date(0));
       const files = { 'meeting.md': '# Meeting\n', '报名表.csv': 'name,status\nGuest,confirmed\n' };
       const app = { getPath: () => root };
+      let duringFollowUp;
       const runnerRuntime = { async rpc(op, payload) {
         if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: false, nativeDefaultAvailable: true, models: [] } };
         if (op === 'job.dispatch') {
-          for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(cwd, name), text);
+          // Restoring a timestamp during export also reproduces a filesystem clock
+          // behind the session clock. The completed journal still proves the writes.
+          const earlier = new Date(Date.now() - 60_000);
+          for (const [name, text] of Object.entries(files)) {
+            const file = path.join(cwd, name);
+            fs.writeFileSync(file, text);
+            fs.utimesSync(file, earlier, earlier);
+          }
           fs.writeFileSync(path.join(cwd, 'format.js'), '// Format the exports.\n');
           return { ok: true, data: { ok: true, ref: runnerRefForDispatch(payload.dispatchId) } };
+        }
+        if (op === 'job.comment') {
+          const { handle } = getRunnerSessionDetails(session);
+          duringFollowUp = [handle.outputSnapshot(), await handle.outputSnapshotAsync()];
+          return { ok: true, data: { ok: true, state: 'running' } };
         }
         if (op === 'job.session') return { ok: true, data: { ok: true, status: 'done', round: 1,
           items: [{ seq: 1, kind: 'say', text: '已交付 [会议纪要](meeting.md) 和 `报名表.csv`。' }] } };
@@ -36,15 +51,26 @@ test('Runner settlement keeps mixed final file references together in the chat a
         modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture', key: 'synthetic', baseUrl: 'http://model.invalid' } }) } });
       const session = await adapter.createSession({ native: { runner: { openOptions: { app, cwd, ref: 'delivery-' + runtimeSpec.id } } } });
       try {
-        const result = await session.send({ text: '请交付会议纪要和报名表。' }).completion;
+        const result = await session.send({ text: '请交付会议纪要和报名表。', options: { submissionId: 'runner-' + runtimeSpec.id } }).completion;
         assert.equal(result.ok, true, result.reason);
         const handle = getRunnerSessionDetails(session).handle;
+        for (const scan of [handle.outputSnapshot(), await handle.outputSnapshotAsync()]) {
+          assert.ok(!scan.files.some(file => file.relative === 'previous.pdf'));
+          for (const name of Object.keys(files)) assert.ok(scan.files.some(file => file.relative === name && file.changedInTurn), name);
+        }
         const index = await artifacts.snapshotAsync(handle);
+        assert.equal(index.delivery.source, 'conversation', 'the journal must bind both final references to the submitted turn');
+        assert.deepEqual(index.delivery.warnings, []);
         const delivered = index.items.filter(item => item.primary);
         assert.deepEqual(delivered.map(item => item.relative).sort(), Object.keys(files).sort());
         for (const item of delivered) {
           const opened = await artifacts.resolveAsync(handle, item.artifactId);
           assert.equal(fs.readFileSync(opened.path, 'utf8'), files[item.relative]);
+        }
+        assert.equal((await session.send('谢谢').completion).ok, true);
+        for (const scan of duringFollowUp) {
+          assert.ok(!scan.files.some(file => Object.hasOwn(files, file.relative)),
+            'a new turn must not extend its scan with the previous journal');
         }
       } finally { await session.dispose(); }
     });
