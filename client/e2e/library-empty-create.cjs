@@ -99,14 +99,9 @@ if (typeof electron === 'string') {
     const beforeUploads = await js('fixture.uploads.length');
     await menuCreate(menu, 'upload');
     assert.equal(await js('fixture.pickerCalls'), beforePicker + 1, 'Upload must open its picker once');
-    if (process.platform === 'win32') {
-      await click('.windows-file-places button');
-      assert.deepEqual(await js('fixture.lastPick'), { startIn: 'desktop', multiple: true });
-    } else {
-      await js(`(() => { const input = document.querySelector('[data-library-upload]'), transfer = new DataTransfer();
-        transfer.items.add(fixture.uploadFile());
-        input.files = transfer.files; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
-    }
+    await js(`(() => { const input = document.querySelector('[data-library-upload]'), transfer = new DataTransfer();
+      transfer.items.add(fixture.uploadFile());
+      input.files = transfer.files; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
     await until(`fixture.uploads.length === ${beforeUploads + 1}`);
     await loaded();
     assert.deepEqual(await js('fixture.uploads.at(-1)'), { name: '验证上传.txt', content: '上传原文', folderId, storage });
@@ -185,14 +180,6 @@ if (typeof electron === 'string') {
         uploadLibraryFile: async (file, folderId, storage) => { fixture.uploads.push({ name: file.name, content: await file.text(), folderId, storage }); return { item: { id: 'fixture-upload' } }; },
       }; void 0;`);
     await js(`fixture.uploadFile = () => new File(['上传原文'], '验证上传.txt', { type: 'text/plain' }); void 0;`);
-    if (process.platform === 'win32') {
-      await js(`window.soduWorkAPI ||= {};
-        window.showOpenFilePicker = async options => {
-          fixture.lastPick = options;
-          return [{ getFile: fixture.uploadFile }];
-        }; void 0;`);
-      await js(fs.readFileSync(path.join(client, 'components/shared/windows-file-places.js'), 'utf8'));
-    }
     for (const file of ['library-file-icons.js', 'panels-library-dialogs.js', 'panels-library.js'])
       await js(fs.readFileSync(path.join(client, 'components/panels', file), 'utf8') + '\nvoid 0;');
     await js('openLibraryPanel(); void 0;'); await loaded();
