@@ -315,7 +315,9 @@ async function create({ app, session, id, guard, verifyOnlyPath }) {
   }
   const root = path.join(app.getPath('userData'), 'pi-agent');
   const spelling = verifyOnlyPath || found.entry.path, file = await plainArchivePath(root, spelling);
-  const realRoot = fs.realpathSync(root);
+  // plainArchivePath uses the native resolver, which expands Windows short paths
+  // and returns the filesystem's spelling on case-insensitive volumes.
+  const realRoot = fs.realpathSync.native(root);
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
   let reusableOnDisk, originalDigest, version, size, total = 0, stride = 64, prior = {};
   let points = [];
@@ -335,13 +337,16 @@ async function create({ app, session, id, guard, verifyOnlyPath }) {
   }
   function assertCurrent(verify) {
     verify();
-    if (fs.lstatSync(root).isSymbolicLink() || fs.realpathSync(root) !== realRoot ||
-        fs.realpathSync(spelling) !== file || fs.lstatSync(spelling).isSymbolicLink()) throw changed();
+    if (fs.lstatSync(root).isSymbolicLink() || fs.realpathSync.native(root) !== realRoot ||
+        fs.realpathSync.native(spelling) !== file) throw changed();
     // Reinspect the index spelling as well as the resolved path. An intermediate
     // junction can be replaced after the initial plainArchivePath check.
-    for (let cursor = path.resolve(spelling); path.relative(realRoot, fs.realpathSync(cursor));) {
-      if (fs.lstatSync(cursor).isSymbolicLink() || path.dirname(cursor) === cursor) throw changed();
-      cursor = path.dirname(cursor);
+    for (let cursor = path.resolve(spelling);;) {
+      if (fs.lstatSync(cursor).isSymbolicLink()) throw changed();
+      if (fs.realpathSync.native(cursor) === realRoot) break;
+      const parent = path.dirname(cursor);
+      if (parent === cursor) throw changed();
+      cursor = parent;
     }
     require('../plugin-resources').assertNoLinks(realRoot, file);
     if (generation(fs.lstatSync(file, { bigint: true })) !== version) throw changed();

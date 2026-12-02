@@ -538,8 +538,22 @@ test('an owner can start a fresh chat when opaque extension history exceeds the 
     for (let i = 0; i < 128; i++) fs.writeSync(fd, chunk);
     fs.writeSync(fd, '"}\n');
   } finally { fs.closeSync(fd); }
-  t.mock.method(f.engine, 'historyEntry', require('../main/pi-session/session').historyEntry);
-  await history.register([{ id, adapterId: 'pi', cwd: f.root, path: file, count: 1,
+  const lookup = require('../main/pi-session/session').historyEntry;
+  t.mock.method(f.engine, 'historyEntry', lookup);
+  // Reproduce equivalent long/short userData spellings even on CI hosts
+  // whose temp directory has a single spelling. Links inside pi-agent are unsafe.
+  const aliasDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-catalog-spelling-'));
+  t.after(() => fs.rmSync(aliasDir, { recursive: true, force: true }));
+  const alias = path.join(aliasDir, 'profile'), linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.symlinkSync(fs.realpathSync(f.root), alias, linkType);
+  const catalogPath = path.join(alias, path.relative(f.root, file));
+  const linked = path.join(f.root, 'pi-agent', 'linked-folder');
+  fs.symlinkSync(fs.realpathSync(path.dirname(file)), linked, linkType);
+  const otherFile = path.join(path.dirname(file), 'unrelated.jsonl');
+  fs.writeFileSync(otherFile, JSON.stringify({ type: 'session', id: 'unrelated' }));
+  for (const wrongPath of [path.join(linked, path.basename(file)), otherFile])
+    assert.equal((await lookup(f.app, id, { strict: true, knownOversizedPath: wrongPath })).oversizedCandidate, undefined);
+  await history.register([{ id, adapterId: 'pi', cwd: f.root, path: catalogPath, count: 1,
     workOwner: scope(owner), creator: { account: 'fixture-account-a', hub: owner.hub } }]);
   const open = () => f.openInstalled({ chatId: id, historyIntent: 'view' });
   // Even a successful ownership-only pass cannot return a handle, workspace or text.

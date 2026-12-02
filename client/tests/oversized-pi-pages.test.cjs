@@ -18,9 +18,37 @@ async function archive(t, rows, guard = () => {}) {
   const text = rows.map(row => typeof row === 'string' ? row : JSON.stringify(row)).join('\r\n');
   await fs.writeFile(file, text);
   const app = { getPath: () => root };
-  const session = { historyEntry: () => ({ ok: true, entry: { id, path: file } }) };
-  return { open: () => create({ app, session, id, guard }), file, text };
+  const open = (spelling = file) => create({ app, id, guard, session: {
+    historyEntry: () => ({ ok: true, entry: { id, path: spelling } }),
+  } });
+  return { open, file, text, root };
 }
+
+test('a different case spelling of the same native file can open and page its history', async t => {
+  const f = await archive(t, [header, message('user', 'saved')]);
+  const alternate = path.join(path.dirname(f.file), path.basename(f.file).toUpperCase());
+  try { await fs.stat(alternate); }
+  catch (error) {
+    if (error.code === 'ENOENT') return t.skip('This filesystem treats case variants as different paths');
+    throw error;
+  }
+  const view = await f.open(alternate);
+  assert.equal((await view(1)).items[0].text, 'saved');
+});
+
+test('changing a trusted profile alias to a junction at the archive root invalidates an open view', async t => {
+  const f = await archive(t, [header, message('user', 'saved')]);
+  const alias = path.join(f.root, 'profile-alias');
+  await fs.symlink(f.root, alias, 'junction');
+  const spelling = path.join(alias, path.relative(f.root, f.file));
+  const view = await f.open(spelling);
+  assert.equal((await view(1)).items[0].text, 'saved');
+  await fs.unlink(alias);
+  await fs.mkdir(alias);
+  await fs.symlink(path.join(f.root, 'pi-agent'), path.join(alias, 'pi-agent'), 'junction');
+  assert.equal(await fs.realpath(spelling), await fs.realpath(f.file));
+  assert.throws(view.assertCurrent, { code: 'NATIVE_HISTORY_CHANGED' });
+});
 
 test('indexed windows preserve text, clocks and indexes across non-text lines and cache eviction', async t => {
   const rows = [header, message('toolResult', 'private-tool-result'), message('user', 'first', {
