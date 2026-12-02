@@ -143,7 +143,7 @@ async function complete(session, accumulator, initialPrompt, initialOptions, hoo
         : thinkingBudgetExhausted(accumulator, messageFrom) ? 'reasoning-limit' : 'length';
     }
     if (hasUnansweredThinking(accumulator, messageFrom)) return 'missing-answer';
-    if (looksSemanticallyIncomplete(accumulator, messageFrom, toolFrom, cfg.userPrompt ?? initialPrompt)) return 'semantic';
+    if (!cfg.drawingRequest && looksSemanticallyIncomplete(accumulator, messageFrom, toolFrom, cfg.userPrompt ?? initialPrompt)) return 'semantic';
     return '';
   };
   await contextRecovery.prompt(session, accumulator, initialPrompt, initialOptions, cfg);
@@ -193,6 +193,8 @@ async function complete(session, accumulator, initialPrompt, initialOptions, hoo
 function bind(session, accumulator, shouldStop, emit) {
   return (prompt, options) => complete(session, accumulator, prompt, options, {
     shouldStop,
+    drawingRequest: options?.drawingRequest,
+    ...(options?.drawingCorrection ? { maxContinuations: 0 } : {}),
     onContext: () => { if (typeof emit === 'function') emit({ kind: 'compaction' }); },
     onContinue: (attempt, max) => {
       if (typeof emit === 'function') emit({ kind: 'output-continuing', attempt, max });
@@ -207,6 +209,6 @@ function bind(session, accumulator, shouldStop, emit) {
 }
 
 module.exports = {
-  MARKER, MAX_CONTINUATIONS, continuationPrompt, isContinuationPrompt,
+  MARKER, MAX_CONTINUATIONS, continuationPrompt, isContinuationPrompt, lastAssistantText,
   looksSemanticallyIncomplete, looksLikeOutputLoop, complete, bind,
 };

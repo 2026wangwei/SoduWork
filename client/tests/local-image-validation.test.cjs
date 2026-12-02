@@ -31,6 +31,21 @@ test('a generated image needs complete, decodable pixels within the preview budg
   await assert.rejects(validate(png, AbortSignal.abort()), { name: 'AbortError' });
 });
 
+test('drawing verification checks the declared format, GIF pixels and standalone SVG structure', async () => {
+  const signal = new AbortController().signal;
+  const svg = content => Buffer.from('<svg xmlns="http://www.w3.org/2000/svg">' + content + '</svg>');
+  const check = bytes => validate(bytes, signal, 'image/svg+xml');
+  assert.equal(await check(svg('<circle r="4"/>')), 'image/svg+xml');
+  await assert.rejects(check(svg('')));
+  await assert.rejects(check(svg('<path>')));
+  await assert.rejects(check(svg('<image href="https://example.invalid/reference.png"/>')));
+  await assert.rejects(check(Buffer.from('<html><svg/></html>')));
+  await assert.rejects(validate(Buffer.from(fixtures.png, 'base64'), signal, 'image/jpeg'));
+  const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
+  assert.equal(await validate(gif, signal, 'image/gif'), 'image/gif');
+  await assert.rejects(validate(gif.subarray(0, -1), signal, 'image/gif'));
+});
+
 test('replaying a local image receipt rechecks the saved pixels without billing again', async t => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'image-receipt-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));

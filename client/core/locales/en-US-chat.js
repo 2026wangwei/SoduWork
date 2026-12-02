@@ -296,6 +296,7 @@
     "会话设置已变化，请重新发送": "Chat settings changed. Send your message again.",
     "上一项尚未完成，请处理后继续队列": "The previous item is incomplete. Review it before resuming the queue.",
     "会话工具恢复超时，请重试；已有对话和文件均已保留": "Restoring chat tools timed out. Try again; your conversation and files are preserved.",
+    "本轮未能确认生成了可打开的本地图片。请检查会话成果和图片生成工具。": "No viewable local image could be verified for this turn. Check the chat outputs and image generation tools.",
     "模型未能完成本轮请求，已停止自动重试。已有内容和工具结果已保留，可以检查原因后重试。": "The model did not complete this request, so automatic retries have stopped. Your content and tool results are preserved. Review the issue before trying again.",
     "模型的单次输出上限已被思考内容用完，尚未生成答复。请在模型管理中提高最大输出量，或关闭深度思考后继续。已有内容和工具结果已保留，不会自动重复执行。": "The model used its single-response output limit on thinking before producing an answer. Increase the maximum output in model settings, or turn off deep thinking, then continue. Existing content and tool results are preserved; completed actions will not be repeated automatically.",
   };

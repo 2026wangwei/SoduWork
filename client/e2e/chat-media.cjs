@@ -101,6 +101,26 @@ if (typeof electron === 'string') {
       assert.equal(await run('list.querySelectorAll("img,video,.nmedia-group,.noutput-image").length'), 0);
       assert.deepEqual(requests, []);
     });
+    await check('a local image reply shows the verified drawing when it echoes the media format hint', async () => {
+      const name = '小女孩.png', line = 'soduwork-media 代码围栏内写 ' + JSON.stringify({ type: 'image', items: [{ url: name }] });
+      const source = ['已完成，画好了一个卡通小女孩。', line, '成图已保存为工作区里的 ' + name + '。'].join('\n');
+      const files = [{ artifactId: 'portrait', name, relative: name, changedInTurn: true, primary: true }];
+      const draw = (inventory, request) => run(`(() => {
+        const body = md.rich(${JSON.stringify(source)});
+        const message = '<div class="nmsg ai" data-chat-node="message:1" data-delivery-final="true"><div class="ntext">' + body + '</div></div>';
+        const user = document.createElement('div'); user.className='nmsg user'; user.textContent=${JSON.stringify(request)};
+        list.innerHTML = ChatOutputLinks.decorate(user.outerHTML + message, ${JSON.stringify(inventory)}, 'local-portrait',
+          { messages:[{role:'user',text:${JSON.stringify(request)}},{role:'assistant'}] });
+      })()`);
+      await draw(files, '画一个小女孩');
+      assert.equal(await run('list.textContent.includes("代码围栏内写")'), false);
+      assert.equal(await run('list.querySelectorAll("[data-output-image=portrait]").length'), 1);
+      assert(await run('list.textContent.includes("卡通小女孩") && list.textContent.includes("成图已保存")'));
+      await draw([], '画一个小女孩');
+      assert(await run('list.textContent.includes("代码围栏内写")'));
+      await draw(files, '请解释 soduwork-media 的代码围栏');
+      assert(await run('list.textContent.includes("代码围栏内写")'));
+    });
     await check('single landscape and portrait images stay complete within 360x280px and have 6px corners', async () => {
       for (const name of ['wide', 'tall', 'small']) {
         await show(block('image', [image(name)]));

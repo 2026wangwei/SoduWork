@@ -637,6 +637,9 @@ function statusText(state) {
     if (state.incompleteReason === 'context-full') {
       return '会话上下文已超过模型窗口，自动压缩后仍未恢复。这个会话在新窗口模型下才能继续；请新建会话接着做，或在模型管理里检查该模型的上下文窗口配置。';
     }
+    if (state.incompleteReason === 'missing-image') {
+      return '本轮未能确认生成了可打开的本地图片。请检查会话成果和图片生成工具。';
+    }
     if (['action-handoff', 'output-loop', 'missing-answer'].includes(state.incompleteReason)) {
       return '模型未能完成本轮请求，已停止自动重试。已有内容和工具结果已保留，可以检查原因后重试。';
     }
@@ -683,7 +686,7 @@ function create() {
     status: () => deriveStatus(state),
     abort: () => { preparation.clear(state); state.aborted = true; },
     markIncomplete: (reason) => {
-      state.incompleteReason = ['action-handoff', 'output-loop', 'reasoning-limit', 'missing-answer', 'length', 'context-full'].includes(reason) ? reason : 'length';
+      state.incompleteReason = ['action-handoff', 'output-loop', 'reasoning-limit', 'missing-answer', 'missing-image', 'length', 'context-full'].includes(reason) ? reason : 'length';
     },
     recoverProtocol: () => {
       const last = state.messages[state.messages.length - 1];

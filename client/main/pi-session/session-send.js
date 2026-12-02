@@ -3,6 +3,7 @@
 // State remains owned by the session; accessors keep async transitions live.
 const sessionHelpers = require('./session-helpers');
 const modelErrors = require('./model-errors');
+const drawingDelivery = require('./drawing-delivery.cjs');
 
 function create(ctx) {
   const {
@@ -284,9 +285,9 @@ async send(text, turnAttachments, sendOptions) {
         // model captured when the conversation was originally opened.
         // Raw image blocks require a server-declared native route; legacy clients
         // optimistically cached [text, image] for every gateway model.
-        releaseImageTool = require('./image-generation-tool.cjs').prepare(ctx,
-          !effectivePluginIds.length && !turn.controlled && !turn.internal && !turn.taskId && !ctx.handle.taskRef &&
-          !ctx.handle.taskIds?.length && !runAsGoal && !ctx.goalVisible && turn.source !== 'automation',
+        const ordinaryChat = !effectivePluginIds.length && !turn.controlled && !turn.internal && !turn.taskId && !ctx.handle.taskRef &&
+          !ctx.handle.taskIds?.length && !runAsGoal && !ctx.goalVisible && turn.source !== 'automation';
+        releaseImageTool = require('./image-generation-tool.cjs').prepare(ctx, ordinaryChat,
           turn.submissionId || ctx.desktopControlScope);
         restoreTools = require('./model-tools.cjs').prepare(ctx.piSession, ctx.prep.model,
           Boolean(effectivePluginIds.length || selectedSkills.skills.length ||
@@ -341,9 +342,17 @@ async send(text, turnAttachments, sendOptions) {
           },
         });
         if (!pluginGate.canStart()) return { ok: true, cancelled: true, manualStop: true };
-        let completion;
+        let completion, verifyDrawing = false;
+        const drawingRequest = ordinaryChat && drawingDelivery.requested(inputPrepText);
         try {
-          completion = await ctx._promptComplete(modelPrompt, { images: nativeImages ? visualInputs : [] });
+          completion = await ctx._promptComplete(modelPrompt, { images: nativeImages ? visualInputs : [], drawingRequest });
+          verifyDrawing = !completion?.incomplete && drawingRequest &&
+            !stopped() && ctx.acc.status() === 'idle' && drawingDelivery.needsFile(ctx.acc.state, initialFromMessage);
+          if (verifyDrawing && repairAllowed() && drawingDelivery.canCorrect(ctx, ctx.acc.state.tools.slice(toolFrom))) {
+            completion = await ctx._promptComplete(drawingDelivery.RECOVERY,
+              { images: [], drawingRequest, drawingCorrection: true, canResume: repairAllowed });
+            verifyDrawing = drawingDelivery.needsFile(ctx.acc.state, initialFromMessage);
+          }
         } catch (error) {
           const described = modelErrors.describe(error);
           if (described.status === 404) modelRequestError = described;
@@ -552,6 +561,22 @@ async send(text, turnAttachments, sendOptions) {
         });
         deliveryResult = await pluginGate.finish({ ok: true, paused: Boolean(ctx.limitRequest) && !recovering,
           recovering, modelRecoveryGoal: runAsGoal, snapshot: ctx._snapshot() });
+        if (verifyDrawing && !stopped() && require('./task-turn').resultState(deliveryResult) === 'completed') {
+          // Finalize once so asynchronous media downloads and the ordinary
+          // delivery archive share the same turn boundary and file receipts.
+          const verified = await ctx.finishTurnJournal(deliveryResult, async () => {
+            const file = !stopped() && await drawingDelivery.verify(ctx, toolFrom, initialFromMessage, inputPrepText, stopped).catch(() => null);
+            if (!file || stopped()) return false;
+            if (file.link) ctx.handle.appendTaskMessage('assistant', file.link, [], '', 'drawing:' + ctx.desktopControlScope, ctx.prep.model.id);
+            return true;
+          });
+          if (interrupted() || ctx.closed) return (deliveryResult = { ok: true, cancelled: true, manualStop: true });
+          if (!stopped() && !verified) {
+            ctx.acc.markIncomplete('missing-image');
+            deliveryResult = { ok: false, failureKind: 'output-incomplete', retrySafe: false,
+              reason: ctx.acc.snapshot().statusText };
+          }
+        }
         deliveryResult = { ...deliveryResult, snapshot: ctx._snapshot() };
         if (deliveryResult.ok === false) ctx.failedLastTurn = true;
         return deliveryResult;
