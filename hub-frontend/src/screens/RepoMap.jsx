@@ -45,7 +45,9 @@ export default function RepoMap() {
           <div className="f-lbl" style={{ marginBottom: 8 }}>{tx("等着配映射")}{pending.length > 0 && <span className="rm-badge">{pend.data.total}{tx(" 条 bug 卡在这儿")}</span>}
           </div>
           {pend.error && <ErrorState msg={pend.error.message} onRetry={pend.reload} />}
-          {!shownPending.length && !pend.error && <div className="empty">{tx("没有卡住的：推进来的 bug 都认出了工程（或者还没有 bug 推进来）。")}</div>}
+          {!shownPending.length && !pend.error && <div className="empty">{pending.length
+            ? tx("当前筛选范围没有匹配记录")
+            : tx("没有卡住的：推进来的 bug 都认出了工程（或者还没有 bug 推进来）。")}</div>}
           {shownPending.map((g) => (
               <PendingRow key={g.integrationId + '|' + g.externalRepo} g={g} repos={repos}
                 intName={intName(g.integrationId)} onSaved={reload} />
@@ -55,7 +57,9 @@ export default function RepoMap() {
         <div className="card rm-map-list">
           <div className="f-lbl" style={{ marginBottom: 8 }}>{tx("已配的映射（")}{binds.data ? list.length : '—'}）</div>
           {binds.error && <ErrorState msg={binds.error.message} onRetry={binds.reload} />}
-          {!shownBindings.length && !binds.error && <div className="empty">{tx("还没有映射。上面有 bug 卡着的时候，直接在那儿选工程就会生成一条。")}</div>}
+          {!shownBindings.length && !binds.error && <div className="empty">{list.length
+            ? tx("当前筛选范围没有匹配记录")
+            : tx("还没有映射。上面有 bug 卡着的时候，直接在那儿选工程就会生成一条。")}</div>}
           {shownBindings.map((b) => (
               <div className="repo-row" key={b.id}>
                 <span className="tag">{intName(b.integrationId)}</span>
