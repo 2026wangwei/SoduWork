@@ -3,8 +3,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app import automation_models as automation, models
 from app.api import plugin_client_runs, task_mcp, tasks
+from app.db import Base
 
 
 class TaskMcpDispatchTests(unittest.IsolatedAsyncioTestCase):
@@ -72,3 +76,61 @@ class TaskMcpDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["dispatched"])
         self.assertFalse(result["flowStarted"])
         self.assertEqual(result["warn"], "")
+
+
+class TaskMcpWorkflowCatalogTests(unittest.IsolatedAsyncioTestCase):
+    async def test_visible_binding_can_be_selected_and_persisted_once(self):
+        # Import the application so every table used by real task creation is registered.
+        import app.main  # noqa: F401
+
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with sessions() as session:
+            session.add_all([
+                models.OrgUnit(id="fixture-company", name="Fixture company"),
+                models.OrgUnit(id="fixture-other-company", name="Fixture other company"),
+                models.User(id="fixture-user", username="fixture-user", org_id="fixture-company", is_active=True),
+                models.Client(id="fixture-device", user_ref="fixture-user", auth_state="active"),
+            ])
+            for suffix, org_id in (("visible", "fixture-company"), ("hidden", "fixture-other-company")):
+                plugin_id, version_id = f"fixture-plugin-{suffix}", f"fixture-version-{suffix}"
+                session.add_all([
+                    automation.Plugin(
+                        id=plugin_id, key=f"fixture-key-{suffix}", name=f"Fixture {suffix}",
+                        org_id=org_id, enabled=True,
+                    ),
+                    automation.PluginVersion(
+                        id=version_id, plugin_id=plugin_id, version="1.0.0", checksum=f"fixture-{suffix}",
+                        workflow={"nodes": [{"key": "check", "type": "condition",
+                                             "config": {"inputKey": "optional", "equals": False}}]},
+                        trust_state="approved", enabled=True,
+                    ),
+                    automation.PluginBinding(
+                        id=f"fixture-binding-{suffix}", org_id=org_id, plugin_id=plugin_id,
+                        version_id=version_id, enabled=True,
+                    ),
+                ])
+            await session.commit()
+            client = await session.get(models.Client, "fixture-device")
+
+            with patch.object(tasks, "list_ai_agents", AsyncMock(return_value={"agents": []})):
+                options = await task_mcp._call_tool("task_options", {}, session, client)
+            self.assertEqual([row["key"] for row in options["flows"]], ["fixture-binding-visible"])
+            parser_choices = await task_mcp.svc._flow_choices(session, client)
+            self.assertEqual([row["key"] for row in parser_choices], ["fixture-key-visible"])
+
+            result = await task_mcp._call_tool(
+                "task_create",
+                {"title": "Fixture workflow request", "assigneeKind": "ai", "flow": options["flows"][0]["key"]},
+                session, client,
+            )
+            self.assertTrue(result["flowStarted"], result["warn"])
+            self.assertEqual(result["warn"], "")
+            self.assertEqual(list(await session.scalars(select(models.Task.id))), [result["id"]])
+            runs = list(await session.scalars(select(automation.WorkflowRun)))
+            self.assertEqual(len(runs), 1)
+            self.assertEqual(runs[0].task_id, result["id"])
+            self.assertEqual(runs[0].binding_id, "fixture-binding-visible")
