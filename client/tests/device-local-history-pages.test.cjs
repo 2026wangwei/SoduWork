@@ -637,17 +637,21 @@ test('retired history registration lookup observes committed WAL changes across 
   } finally { db.close(); }
 });
 
-test('simultaneous small pages yield while checking current ownership of their rows', async t => {
-  const count = 24, f = await fixture(t, count + 10), first = await f.read({ limit: count });
-  const list = f.store.list;
+function batchListReplies(t, store, count) {
+  const list = store.list;
   let replies = 0, release;
   const together = new Promise(resolve => { release = resolve; });
-  t.mock.method(f.store, 'list', async (...args) => {
+  t.mock.method(store, 'list', async (...args) => {
     const result = await list(...args);
     if (++replies === count) release();
     await together;
     return result;
   });
+}
+
+test('simultaneous small pages yield while checking current ownership of their rows', async t => {
+  const count = 24, f = await fixture(t, count + 10), first = await f.read({ limit: count });
+  batchListReplies(t, f.store, count);
   const access = require('../main/conversation/history-access'), authorize = access.assertDeviceReadable;
   let checked = 0, beforeNextTurn;
   t.mock.method(access, 'assertDeviceReadable', (...args) => {
@@ -660,4 +664,28 @@ test('simultaneous small pages yield while checking current ownership of their r
   assert.ok(pages.every(page => page.chats.length === 5));
   assert.equal(checked, count * 6, 'Every returned row, including the lookahead, receives a live check');
   assert.ok(beforeNextTurn > 0 && beforeNextTurn < checked, 'Concurrent replies must leave room for another event-loop turn');
+});
+
+test('anonymous and authenticated windows share one per-turn budget for live history checks', async t => {
+  const f = await fixture(t, 50), guest = { user: '' };
+  // Keep the time limit from masking a second window's independent row allowance.
+  t.mock.method(performance, 'now', () => 100);
+  const accountPage = await f.read({ limit: 1 }), guestPage = await f.read({ viewer: guest, limit: 1 });
+  assert.notEqual(accountPage.localCatalog.workspace, guestPage.localCatalog.workspace);
+  batchListReplies(t, f.store, 2);
+  const access = require('../main/conversation/history-access'), authorize = access.assertDeviceReadable;
+  let checked = 0, beforeNextTurn;
+  t.mock.method(access, 'assertDeviceReadable', (...args) => {
+    if (++checked === 1) setImmediate(() => { beforeNextTurn = checked; });
+    return authorize(...args);
+  });
+  const more = (page, viewer) => f.read({ viewer, limit: 40, after: page.next,
+    workspace: page.localCatalog.workspace, catalogRevision: page.localCatalog.revision });
+  const [accountRows, guestRows] = await Promise.all([more(accountPage), more(guestPage, guest)]);
+  assert.equal(accountRows.localCatalog.workspace, accountPage.localCatalog.workspace);
+  assert.equal(guestRows.localCatalog.workspace, guestPage.localCatalog.workspace);
+  assert.equal(accountRows.chats.length, 40);
+  assert.equal(guestRows.chats.length, 40);
+  assert.equal(checked, 82);
+  assert.ok(beforeNextTurn > 0 && beforeNextTurn <= 32, 'Both windows together can check at most 32 rows per turn');
 });

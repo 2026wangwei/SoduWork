@@ -31,10 +31,11 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
   void artifactArchive.reclaim(app.getPath('userData')).catch(() => {});
   let closed = false, closing;
   const historyScope = require('./history-scope.cjs');
-  const scoped = historyScope.create({ app, store, identityOf });
+  const pageBudget = historyScope.createPageBudget();
+  const scoped = historyScope.create({ app, store, identityOf, pageBudget });
   // Anonymous windows have a separate catalog and in-flight pages, even when
   // another window has already restored its authenticated or offline owner.
-  const signedOut = historyScope.create({ app, store, actorOf: () => access.signedOutActor });
+  const signedOut = historyScope.create({ app, store, actorOf: () => access.signedOutActor, pageBudget });
   const ordinaryDeviceChat = row => !row.cached && !row.historyProtection && access.usesDeviceChatContext(app, { chatId: row.id }, row);
   const deviceHistory = require('./device-history.cjs').create({ app, session, store, resolve, identityOf, register, workRoot,
     onToolsSettled: id => receipts.emit(id),

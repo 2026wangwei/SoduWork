@@ -68,11 +68,9 @@ async function ownerEvidence(app, entries) {
   }
   return id => records.get(crypto.createHash('sha256').update(String(id)).digest('hex')) || { records: [], legacy: null };
 }
-function create({ app, store, identityOf, actorOf = () => access.actor(app, identityOf()) }) {
-  let selected, epoch = 0, cached, flight, publishedRevision = -1;
-  let deviceSelection, deviceEpoch = 0;
-  // Concurrent SQLite replies can arrive in one event-loop turn. Share the
-  // budget for synchronous filesystem ownership checks across all those pages.
+// Concurrent SQLite replies from different windows can arrive in one event-loop turn.
+// The synchronous check budget belongs to the service, regardless of the page's viewer.
+function createPageBudget() {
   let pageChecks = 0, pageDeadline = 0, nextTurn;
   function takePageCheck() {
     const now = performance.now();
@@ -86,6 +84,11 @@ function create({ app, store, identityOf, actorOf = () => access.actor(app, iden
       pageChecks = 0; nextTurn = null; resolve();
     }));
   }
+  return { takePageCheck, yieldPageChecks };
+}
+function create({ app, store, identityOf, actorOf = () => access.actor(app, identityOf()), pageBudget = createPageBudget() }) {
+  let selected, epoch = 0, cached, flight, publishedRevision = -1;
+  let deviceSelection, deviceEpoch = 0;
   const sameDevice = (left, right) => left && left.connectionEpoch === right.connectionEpoch && left.readScope === right.readScope &&
     left.identity?.hub === right.identity?.hub && left.identity?.clientId === right.identity?.clientId;
   function actor() {
@@ -186,8 +189,8 @@ function create({ app, store, identityOf, actorOf = () => access.actor(app, iden
       guard(captured);
       for (const row of batch.items) {
         if (!view.allowed.has(row.id)) continue;
-        while (!takePageCheck()) {
-          await yieldPageChecks();
+        while (!pageBudget.takePageCheck()) {
+          await pageBudget.yieldPageChecks();
           guard(captured);
         }
         if (readable(row, captured)) chats.push(row);
@@ -230,4 +233,4 @@ function create({ app, store, identityOf, actorOf = () => access.actor(app, iden
   }
   return { actor, guard, captureActor, readable, page, list, directory, lifecycleRows };
 }
-module.exports = { create };
+module.exports = { create, createPageBudget };
