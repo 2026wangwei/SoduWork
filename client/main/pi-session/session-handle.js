@@ -233,11 +233,13 @@ submit(text, turnAttachments, sendOptions) {
         return { accepted: false, result: { ok: false, reason: '空消息' } };
       }
       // An automatic pause belongs to the previous turn. Once that turn has
-      // settled and no recovery/permission/goal state is waiting, a new user
-      // message starts a fresh turn instead of inheriting the old queue stop.
+      // settled, an ordinary follow-up can also supersede an optional model
+      // continuation when no dependent work or control decision is waiting.
       // Explicit pauses remain untouched by resetIfIdle().
       if (!ctx.inFlight && !ctx.turnQueue.active() && !ctx.turnQueue.size() && !ctx.limitRequest &&
-          !ctx.run.stallPending && !ctx.modelRecovery.view() && !ctx.acc.state.pendingUi &&
+          !ctx.run.stallPending && !ctx.acc.state.pendingUi &&
+          (!ctx.modelRecovery.view() || !ctx.goalVisible && !ctx.handle.taskRef &&
+            ctx.modelRecovery.allowsFollowUp(sendOptions)) &&
           ctx.acc.status() !== 'waiting-user') ctx.turnQueue.resetIfIdle();
       const resumeAfterTerminalAt = !sendOptions?.internal && !ctx.limitRequest &&
         ctx.run.stopKind === 'agent-stall' ? Number(ctx.run.terminalAt || 0) : 0;

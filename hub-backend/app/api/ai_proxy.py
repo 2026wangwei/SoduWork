@@ -102,7 +102,7 @@ def _upstream_message(status: int, detail: str, *, responses: bool = False) -> s
     if status in (502, 503, 504):
         return f"模型服务暂时不可用（HTTP {status}），上游连接超时或被重置，请稍后重试"
     if status == 429:
-        return "模型服务当前繁忙或额度受限，请稍后重试"
+        return "模型服务当前繁忙或额度受限（HTTP 429），请稍后重试"
     hint = {
         401: "密钥不对或已过期",
         403: "模型请求被拒绝",
