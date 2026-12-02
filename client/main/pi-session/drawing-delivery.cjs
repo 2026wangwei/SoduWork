@@ -59,6 +59,13 @@ function writesPath(tool, file, ctx) {
   if (!['write', 'edit'].includes(tool.name) || typeof tool.args?.path !== 'string') return false;
   const target = path.resolve(ctx.effectiveCwd, tool.args.path);
   if (!path.relative(target, file.path)) return true;
+  const project = ctx.opts.deliveryWorkspace?.projectRoot;
+  if (project) {
+    // Journals use the verified project root; native tools may retain its original spelling.
+    const relative = path.relative(project, file.path);
+    if (relative && !path.isAbsolute(relative) && relative.split(path.sep)[0] !== '..' &&
+        !path.relative(target, path.join(ctx.effectiveCwd, relative))) return true;
+  }
   return !path.relative(path.basename(target), file.name) && require('../conversation/file-change-journal')
     .matchesRoot(path.dirname(target), path.dirname(file.path));
 }

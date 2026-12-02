@@ -19,10 +19,12 @@ const bash = (id, command) => ({ index: 0, finish_reason: 'tool_calls', delta: {
   { index: 0, id, type: 'function', function: { name: 'bash', arguments: JSON.stringify({ command }) } },
 ] } });
 
-async function setup(t, respond, options = {}, model = {}) {
+async function setup(t, respond, { aliasProject = false, ...options } = {}, model = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-drawing-proof-'));
-  const cwd = path.join(root, 'project');
-  fs.mkdirSync(cwd);
+  const project = path.join(root, 'project');
+  fs.mkdirSync(project);
+  const cwd = aliasProject ? path.join(root, 'workspace-alias') : project;
+  if (aliasProject) fs.symlinkSync(project, cwd, process.platform === 'win32' ? 'junction' : 'dir');
   const workspace = workspaces.allocate(cwd), draft = workspaces.ensure(cwd, workspace);
   const requests = [];
   try {
@@ -113,7 +115,7 @@ for (const fresh of [false, true]) test(fresh ? 'a new drawing can be staged by 
     if (step === 1) return bash('stage', 'cp source.svg ' + dest);
     if (step === 2) return bash('inspect', 'ls -l ' + dest);
     return answer('Here is your cat: [cat.svg](cat.svg)');
-  });
+  }, { aliasProject: true });
   if (!fresh) fs.writeFileSync(path.join(cwd, 'source.svg'), svg);
   const result = await session.submit('Draw a cat.').completion;
   assert.equal(fs.readFileSync(path.join(draft, 'cat.svg'), 'utf8'), svg);
