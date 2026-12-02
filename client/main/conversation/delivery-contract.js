@@ -370,10 +370,11 @@ function fromReply(cwd, snapshot, scanned, references) {
     try {
       portablePath(file.relative);
       if (file.relative.split('/').some(part => part.startsWith('.') || excludedName(part))) continue;
-      const root = fs.realpathSync(cwd), target = path.join(root, file.relative);
+      const realpath = fs.realpathSync.native || fs.realpathSync;
+      const root = realpath(cwd), target = path.join(root, file.relative);
       assertNoLinks(root, target);
       const stat = fs.lstatSync(target);
-      if (!stat.isFile() || stat.nlink !== 1 || fs.realpathSync(file.path) !== target ||
+      if (!stat.isFile() || stat.nlink !== 1 || realpath(file.path) !== target ||
           stat.size !== file.size || Math.round(stat.mtimeMs) !== file.at) continue;
       if (fromLiteral) {
         const bound = require('./file-change-journal').DEFAULTS.maxHashBytes;

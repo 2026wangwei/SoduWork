@@ -245,14 +245,20 @@ async function capture(cwd, turnId, fn, rawOptions) {
 }
 
 function matchesRoot(root, cwd) {
+  const absolute = value => typeof value === 'string' && path.isAbsolute(value) && !value.split(/[\\/]/).includes('..');
+  if (!absolute(root) || !absolute(cwd)) return false;
   if (cwd === root) return true;
-  if (typeof cwd !== 'string' || !path.isAbsolute(cwd) || cwd.split(/[\\/]/).includes('..')) return false;
   try {
-    // Older Windows receipts can use an 8.3 spelling for the same directory.
-    // Check the original path before resolving it so a junction cannot bind a receipt.
-    const supplied = path.resolve(cwd);
-    require('../plugin-resources').assertNoLinks(path.parse(supplied).root, supplied);
-    return (fs.realpathSync.native || fs.realpathSync)(supplied) === root;
+    // A Windows workspace and its journal can use different 8.3 spellings
+    // in either order. Reject junctions before comparing native identities.
+    const { assertNoLinks } = require('../plugin-resources');
+    const realpath = fs.realpathSync.native || fs.realpathSync;
+    const canonical = value => {
+      const supplied = path.resolve(value), volume = path.parse(supplied).root;
+      if (supplied !== volume) assertNoLinks(volume, supplied);
+      return realpath(supplied);
+    };
+    return canonical(root) === canonical(cwd);
   } catch (_) { return false; }
 }
 
