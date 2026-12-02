@@ -822,7 +822,11 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     const row = await resolve(id);
     if (!row || row.deleted || row.cached) throw Error('这条历史不能继续执行');
     authorizeContinuation(row);
-    const check = guard(row), data = await saved(row.id, { refresh, allowUndispatchedTail: refresh && allowUndispatchedTail }); check();
+    // Native opening can request recovery without an explicit refresh after
+    // finding a missing Pi archive. A cached prefix cannot certify that allocation.
+    const manifest = refresh ? null : require('./runtime-segments').read(app, row.id, true);
+    const recheck = refresh || require('./unstarted-pi-recovery.cjs').applies(manifest);
+    const check = guard(row), data = await saved(row.id, { refresh: recheck, allowUndispatchedTail: refresh && allowUndispatchedTail }); check();
     // Desktop sends bind to the state shown when the user chose to continue.
     // An admission that arrived since preview must not trigger a second dispatch.
     if (expectedPendingUserDigest !== undefined && expectedPendingUserDigest !== (data?.pendingUserTail?.marker.digest ?? null))

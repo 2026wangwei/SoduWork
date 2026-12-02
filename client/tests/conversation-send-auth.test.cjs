@@ -1298,7 +1298,7 @@ test('a fenced Pi allocation remains usable after unrelated workspace chat activ
 });
 
 test('a later Pi recovery rechecks a new private binding on the original logical chat after another segment has run', async t => {
-  const { f, file, continueChat, openView, close } = await unstartedPiContinuation(t, false);
+  const { f, id, file, continueChat, openView, close } = await unstartedPiContinuation(t, false);
   const writing = await continueChat();
   assert.equal(writing.ok, true, writing.reason);
   const sent = await f.send(f.bridge.get(writing.ref), 'One follow-up.', f.event);
@@ -1311,12 +1311,20 @@ test('a later Pi recovery rechecks a new private binding on the original logical
   assert.equal(preview.ok, true, preview.reason);
   assert.equal(preview.snapshot.execution.canContinueOnDevice, true);
   await close(preview.ref);
+  const history = f.installed.deviceHistory, row = await history.store.get(id);
+  const openNative = () => require('../main/conversation/native-history-opening.cjs').resolve({ app: f.app, session: f.engine, history, row });
+  // The original native-open entry also handles an allocated, unwritten Pi
+  // file. It requests recovery using the default refresh option.
+  assert.equal((await openNative()).recovery?.row.id, id);
 
   // The newest checkpoint covers the follow-up. Ordinary-chat authorization
   // still depends on the original logical Pi archive at its own path.
   fs.appendFileSync(file, JSON.stringify({ type: 'custom', customType: 'soduwork.task.binding',
     data: { taskId: 'private-original-task' } }) + '\n');
   const bound = fs.readFileSync(file);
+  const native = await openNative();
+  assert.equal(native.readOnly, true);
+  assert.equal(native.recovery, undefined);
   const next = await continueChat();
   assert.equal(next.ok, false, 'A new private binding on the original must prevent ordinary continuation.');
   assert.deepEqual(f.turns, [{ adapter: 'pi', text: 'One follow-up.' }]);
