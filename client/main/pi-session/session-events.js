@@ -278,7 +278,7 @@ async function beginTurnJournal(turn) {
     ctx.activeTurnJournal = { turnId, startedAt, cwd, before, draftBefore };
   }
 
-async function finishTurnJournal(result) {
+async function finishTurnJournal(result, verifyDelivery) {
     const journal = ctx.activeTurnJournal;
     ctx.activeTurnJournal = null;
     if (!journal) return;
@@ -315,7 +315,9 @@ async function finishTurnJournal(result) {
       ctx.handle.deliveryFileChanges = changes;
     }
     ctx.completedOutputJournal = { startedAt: journal.startedAt, changes };
-    if (require('./task-turn').resultState(result) === 'completed') {
+    const completed = require('./task-turn').resultState(result) === 'completed' &&
+      (!verifyDelivery || await verifyDelivery());
+    if (completed) {
       // Carry the Pi run boundary with the journal sent to the history writer.
       // The renderer snapshot describes the session, not this completed turn.
       const captureJournal = changes && { ...changes, startedAt: journal.startedAt };
@@ -326,6 +328,7 @@ async function finishTurnJournal(result) {
         });
     }
     ctx._emit({ kind: 'file-changes', turnId: journal.turnId });
+    return completed;
   }
   return { _persistScope, _beginGoalTurn, _beginAudit, _beginFinalAnswer, _endGoalTurn, _checkpoint, _setHarness, _captureDirectDelivery, _runContext, _execution, _thinkingView, _snapshot, _stopForLimit, _stopProtocolIssue, beginTurnJournal, finishTurnJournal, onPiEvent };
 }

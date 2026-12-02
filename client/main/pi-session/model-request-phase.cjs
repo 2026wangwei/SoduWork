@@ -13,10 +13,14 @@ async function withReasoningRecovery(session, prompt, run) {
 }
 
 function recoveryOptions(session, model, options) {
-  const result = { ...options, maxTokens: Math.min(RECOVERY_TOKENS,
-    options?.maxTokens ?? Infinity, model.maxTokens ?? Infinity) };
-  if (!model.reasoning || !options?.reasoning) return result;
   const levels = session.getAvailableThinkingLevels?.() || [];
+  const mandatory = model.reasoning && levels.length > 0 && !levels.includes('off');
+  // Mandatory reasoning and the answer share a single output budget. A
+  // smaller retry can exhaust it again before the model emits its first tool.
+  const limit = Math.min(options?.maxTokens ?? Infinity, model.maxTokens ?? Infinity, mandatory ? Infinity : RECOVERY_TOKENS);
+  const result = { ...options };
+  if (Number.isFinite(limit)) result.maxTokens = limit;
+  if (!model.reasoning || !options?.reasoning) return result;
   const format = model.compat?.thinkingFormat;
   const explicitOff = typeof model.thinkingLevelMap?.off === 'string' ||
     ['zai', 'deepseek', 'qwen', 'qwen-chat-template', 'openrouter', 'together', 'string-thinking'].includes(format);

@@ -19,6 +19,64 @@ test('only compatible, available image generators in the selected account are el
   assert.equal(generation.route({}), null);
 });
 
+const stockReply = '技能确认：需要使用视觉设计技能来创作一只小猫插画。我将设计一只具有专业水准的可爱小猫插画，注重毛皮质感、神态表情和温馨氛围。\n\n' +
+  '现在让我为你创作一幅专业品质的小猫插画：\n\n' +
+  '{"type":"image","items":[{"url":"https://images.unsplash.com/photo-1514888286974-6c03e2f1c64a?w=800&h=600&fit=crop"}]}';
+const answer = content => ({ index: 0, finish_reason: 'stop', delta: { role: 'assistant', content } });
+
+test('original drawing requests distinguish the subject from software, instructions and references', () => {
+  const { requested } = require('../main/pi-session/drawing-delivery.cjs');
+  for (const text of ['画一个小猫', '帮我画小猫', '生成一张程序员写代码的插画', 'Please draw a poster about teaching code.'])
+    assert.equal(requested(text), true, text);
+  for (const text of ['如何画一个小猫', '设计一个图书管理系统', '制作一个图片压缩工具', 'Generate an image viewer.',
+    'Draw inspiration from this artwork and show me an existing reference photo.', 'Draw an ASCII cat.'])
+    assert.equal(requested(text), false, text);
+});
+
+test('asking for feedback about a presented drawing cannot waive evidence of delivery', () => {
+  const { needsFile } = require('../main/pi-session/drawing-delivery.cjs');
+  const required = text => needsFile({ lastStopReason: 'stop', messages: [
+    { role: 'assistant', blocks: [{ kind: 'text', text }] },
+  ] }, 0);
+  assert.equal(required('这是你要的小猫图。[打开成品](cat.png) 你喜欢吗？'), true);
+  assert.equal(required('Here is your illustration. Would you like another style?'), true);
+  assert.equal(required('你希望参考这张图片吗？\n' + stockReply.split('\n').at(-1)), false);
+  assert.equal(required('我无法生成图片，这是一张参考图：![示例](https://example.test/cat.png)'), false);
+});
+
+test('ordinary Pi drawings reject a stock image response after one correction; reference requests can use it', async t => {
+  const root = tmp(t);
+  const opened = await require('./fixture/pi-skill-model.cjs').open(t, root, {}, { respond: () => answer(stockReply) });
+  fs.writeFileSync(path.join(root, 'work', 'cat.png'), png);
+  const result = await opened.session.submit('画一个小猫').completion;
+  assert.equal(result.ok, false);
+  assert.equal(result.snapshot.status, 'incomplete');
+  assert.match(result.reason, /本地图片/);
+  assert.equal(opened.received.length, 2);
+  assert.equal(opened.session.snapshot().messages.filter(row => row.role === 'user').length, 1);
+  assert.equal((await opened.session.submit('给我找一张小猫照片作为参考').completion).ok, true);
+  assert.equal(opened.received.length, 3);
+});
+
+test('a corrected Pi submission can deliver a local drawing without an image provider', async t => {
+  const root = tmp(t);
+  let requests = 0;
+  const opened = await require('./fixture/pi-skill-model.cjs').open(t, root, {}, { respond() {
+    if (++requests === 1) return answer(stockReply);
+    if (requests === 2) return { index: 0, finish_reason: 'tool_calls', delta: { role: 'assistant', tool_calls: [
+      { index: 0, id: 'drawing', type: 'function', function: { name: 'write', arguments: JSON.stringify({
+        path: 'cat.svg', content: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M1 1l3 2h4l3-2v7H1Z"/></svg>',
+      }) } },
+    ] } };
+    return answer('[cat.svg](cat.svg)');
+  } });
+  const result = await opened.session.submit('画一个小猫').completion;
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(requests, 3);
+  assert.ok(fs.existsSync(path.join(root, 'work', 'cat.svg')));
+  assert.equal(opened.session.snapshot().messages.filter(row => row.role === 'user').length, 1);
+});
+
 test('ordinary Pi chat persists one provider PNG when the model retries the same brief with a new tool-call ID', async t => {
   const root = tmp(t), requests = [], declarations = [];
   const hub = http.createServer(async (req, res) => {

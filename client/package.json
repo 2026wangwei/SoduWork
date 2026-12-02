@@ -45,6 +45,7 @@
   "desktopName": "soduwork.desktop",
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.4.0",
+    "@xmldom/xmldom": "0.8.15",
     "openai": "7.19.0",
     "ssh2": "1.17.0"
   },

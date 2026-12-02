@@ -54,6 +54,7 @@ function inputPath(value) {
   }
 
 function matchesInput(file, input) {
+    if (file.versionId) return false;
     // Public artifacts deliberately omit absolute paths. Resolve their trusted
     // workspace-relative name against this conversation, never by basename.
     const root = ctx.context().cwd || ctx.context().intent?.cwd || ctx.WB.fileChanges?.cwd;
@@ -82,10 +83,11 @@ function promoteFileTab(tab, files) {
     const ordinary = file => file && !file.versionId && !file.taskId && !file.attachmentId && !file.cloudPending && !file.readSnapshot;
     const previous = tab.file, scope = ctx.workScope();
     const root = ctx.context().cwd || ctx.context().intent?.cwd || ctx.WB.fileChanges?.cwd;
-    if (!ctx.context().ref || !root || tab.inputFile || !ordinary(previous) ||
+    if (!ctx.context().ref || tab.inputFile || !ordinary(previous) ||
         (previous.artifactId && files.some(file => file.artifactId === previous.artifactId)) ||
         tab.key !== 'file:' + scope + ':' + fileKey(previous)) return null;
-    const next = ctx.links.workspaceFileTarget(previous.path || previous.relative,
+    const archived = tab.kind === 'web' && ctx.links.archivedJournalWebsite(previous, files);
+    const next = archived || root && ctx.links.workspaceFileTarget(previous.path || previous.relative,
       files.filter(file => ordinary(file) && file.artifactId && (file.path || file.relative)), root);
     if (!next || ctx.WB.tabs.some(other => other !== tab && other.key === 'file:' + scope + ':' + fileKey(next))) return null;
     const oldId = fileKey(previous), newId = fileKey(next);
@@ -120,7 +122,7 @@ function promoteFileTab(tab, files) {
     if (ctx.WB.autoPreviewKey === scope + ':artifact:' + ctx.artifactKey(previous))
       ctx.WB.autoPreviewKey = scope + ':artifact:' + ctx.artifactKey(next);
     tab.file = next; tab.key = 'file:' + scope + ':' + newId;
-    if (changed) { tab.nativeReady = false; tab.reloadNative = true; }
+    if (changed || archived) { tab.nativeReady = false; tab.reloadNative = true; }
     return next;
   }
 
@@ -274,6 +276,9 @@ function diffBody(tab) {
 
 function tabBody(tab) {
     if (!tab) return '';
+    if (tab.kind === 'pending-output') return ctx.context().outputsReady
+      ? '<div class="ncw-empty" role="status">这条会话中没有可打开的对应文件</div>'
+      : '<div class="ncw-loading" role="status"><span></span>正在准备预览…</div>';
     if (tab.kind === 'files') return ctx.filesHtml();
     if (tab.kind === 'browser' && tab.mediaType) {
       const media = tab.mediaType === 'video'
@@ -554,7 +559,10 @@ function bindWorkbench(root, getContext) {
       }
       if (hit.hasAttribute('data-wb-nav')) {
         const tab = ctx.activeTab(); const preview = ctx.nativeApi(); const action = hit.dataset.wbNav;
-        if (tab && preview) preview.command(tab.id, action);
+        if (tab && preview) {
+          if (action === 'reload' && !tab.nativeReady && ctx.stateFor(tab).error) ctx.scheduleNative();
+          else preview.command(tab.id, action);
+        }
       }
     });
     root.addEventListener('keydown', (event) => {

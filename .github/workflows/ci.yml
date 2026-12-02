@@ -123,7 +123,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-2022]
+        os: [ubuntu-22.04, windows-2022, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -138,6 +138,7 @@ jobs:
           node-version: '22'
           package-manager-cache: false
       - name: Prepare backend interpreter used by client contracts
+        if: runner.os != 'macOS'
         shell: bash
         run: |
           python -m venv hub-backend/.venv
@@ -179,6 +180,14 @@ jobs:
       - run: npm test
         if: runner.os == 'Windows'
         working-directory: client
+      - name: Verify drawing delivery and conversation preview on macOS
+        if: runner.os == 'macOS'
+        working-directory: client
+        run: |
+          node --test tests/pi-drawing-delivery.test.cjs tests/chat-image-generation.test.cjs tests/reasoning-output-recovery.test.cjs
+          node e2e/delivery-finalization.cjs
+          node e2e/website-delivery-preview.cjs
+          node e2e/output-reopen.cjs
 
   runner-compatibility:
     name: Runner TLS and process cleanup (${{ matrix.os }})

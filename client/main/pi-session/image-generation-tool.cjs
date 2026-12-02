@@ -36,7 +36,7 @@ function prepare(ctx, allowed, turnId) {
   const controller = new AbortController();
   const account = generation.accountLifetime(ctx.identity);
   const signal = account ? AbortSignal.any([controller.signal, account]) : controller.signal;
-  const grant = { route, turnId, signal, requests: new Map(), current() {
+  const grant = { route, turnId, signal, requests: new Map(), files: new Map(), current() {
     const now = selected(ctx);
     return ctx.piSession === session && model === ctx.prep.model.id && revision === ctx.accessPolicy?.revision &&
       owner === ctx.handle.deliveryOwner && now?.name === route.name && now.providerId === route.providerId;
@@ -76,6 +76,10 @@ function definitions(ctx, resources) {
         }).then(file => {
           lifetime.throwIfAborted();
           checkCurrent();
+          try {
+            const stat = require('node:fs').lstatSync(file.path, { bigint: true });
+            grant.files.set(file.relative, require('../conversation/runtime-artifacts.cjs').stamp(stat));
+          } catch { /* The completed-turn journal can still verify an indexed file. */ }
           ctx._emit({ kind: 'image-generation', mediaArtifact: file });
           return file;
         }));
@@ -88,4 +92,9 @@ function definitions(ctx, resources) {
   }];
 }
 
-module.exports = { definitions, prepare, recordUsage };
+function fileStamp(ctx, relative) {
+  const grant = turns.get(ctx);
+  return grant?.current() ? grant.files.get(relative) : undefined;
+}
+
+module.exports = { definitions, prepare, recordUsage, fileStamp };

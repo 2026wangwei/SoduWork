@@ -1,4 +1,5 @@
 """Real ACP turn settlement with controlled model answers and filesystem writes."""
+import base64
 import os
 import tempfile
 import unittest
@@ -143,3 +144,89 @@ class DialogueDeliveryTests(unittest.TestCase):
         links, issue = delivery.assess(self.root, "", "png", before, self.claim, {target})
         self.assertEqual(links, [])
         self.assertEqual(issue, delivery.LINK_REQUEST)
+
+    def test_completed_native_read_publishes_a_fresh_scoped_image_without_overwriting(self):
+        raw = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgMvoAAAF2AS0I82MqAAAAAElFTkSuQmCC")
+        scratch = self.root / "private" / "opencode"
+        scratch.mkdir(parents=True)
+        target = scratch / "地图 (2).png"
+        foreign = scratch.parent / "other.png"
+        stale = scratch / "old.png"
+        stale.write_bytes(raw)
+        collector = delivery.OpenCodeScratchImages(scratch, "image")
+        target.write_bytes(raw)
+        foreign.write_bytes(raw)
+        invalid = scratch / "bad.png"
+        invalid.write_bytes(raw[:30])
+        draft = self.root / ".soduwork-drafts" / self.key
+        draft.mkdir(parents=True)
+        (draft / target.name).write_text("previous result")
+
+        def read(source, status):
+            collector.observe({"sessionUpdate": "tool_call", "toolCallId": "read-1",
+                               "kind": "read", "rawInput": {"filePath": str(source)}})
+            collector.observe({"sessionUpdate": "tool_call_update", "toolCallId": "read-1", "status": status})
+
+        for path, status in [(target, "failed"), (stale, "completed"), (foreign, "completed"), (invalid, "completed")]:
+            read(path, status)
+            self.assertEqual(collector.publish(self.root, self.key, path.name), ([], False))
+        read(target, "completed")
+        self.assertEqual(collector.publish(self.root, self.key, "[地图 (2).png](https://example.test/stock.png)"), ([], False))
+        links, published = collector.publish(self.root, self.key, "[打开](%E5%9C%B0%E5%9B%BE%20%282%29.png)")
+        self.assertTrue(published)
+        self.assertEqual(links, ["[地图 (2)-1.png](%E5%9C%B0%E5%9B%BE%20%282%29-1.png)"])
+        self.assertEqual((draft / "地图 (2)-1.png").read_bytes(), raw)
+        self.assertEqual((draft / target.name).read_text(), "previous result")
+        self.assertEqual(target.read_bytes(), raw)
+        self.assertEqual(collector.publish(self.root, self.key, "[打开](%E5%9C%B0%E5%9B%BE%20%282%29.png)"),
+                         (links, True))
+        self.assertEqual(len(list(draft.iterdir())), 2)
+
+        # The previous turn already has these same pixels under the same name.
+        new = delivery.OpenCodeScratchImages(scratch, "png")
+        collector = new
+        read(target, "completed")
+        target.write_bytes(raw + b"changed")
+        self.assertEqual(new.publish(self.root, self.key, target.name), ([], False))
+        target.write_bytes(raw)
+        new_time = new.before[target.name][2] + 2_000_000_000
+        os.utime(target, ns=(new_time, new_time))
+        read(target, "completed")
+        new_links, published = new.publish(self.root, self.key, target.name)
+        self.assertTrue(published)
+        self.assertNotEqual(new_links, links)
+        self.assertEqual((draft / "地图 (2)-2.png").read_bytes(), raw)
+
+    def test_description_only_links_a_verified_current_write_once(self):
+        draft = self.root / ".soduwork-drafts" / self.key
+        draft.mkdir(parents=True)
+        before = delivery.inventory(self.root, self.key, "svg")
+        saved = draft / "eclipse.svg"
+        saved.write_text('<svg xmlns="http://www.w3.org/2000/svg"><circle r="1"/></svg>')
+        (draft / "unrelated.svg").write_bytes(saved.read_bytes())
+        self.assertEqual(delivery.assess(self.root, self.key, "svg", before, "A lunar eclipse.", {saved}),
+                         (["[eclipse.svg](eclipse.svg)"], ""))
+        with patch.object(delivery, "_LIMIT", 0):
+            self.assertEqual(delivery.assess(self.root, self.key, "svg", None, "A lunar eclipse.", {saved}),
+                             (["[eclipse.svg](eclipse.svg)"], ""))
+        self.assertEqual(delivery.assess(self.root, self.key, "svg", before, "[View](eclipse.svg)", {saved}), ([], ""))
+        self.assertEqual(delivery.assess(self.root, self.key, "svg", before, "A lunar eclipse.", set()), ([], ""))
+        saved.write_text("invalid")
+        self.assertEqual(delivery.assess(self.root, self.key, "svg", before, "A lunar eclipse.", {saved}), ([], ""))
+
+    def test_completed_read_cannot_publish_an_in_place_change_before_open(self):
+        target = self.root / "receipt.png"
+        target.write_bytes(b"original")
+        meta = target.stat()
+        stamp = meta.st_ino, meta.st_size, meta.st_mtime_ns
+        native_open = os.open
+
+        def open_after_change(path, flags):
+            target.write_bytes(b"replaced")
+            changed = meta.st_mtime_ns + 2_000_000_000
+            os.utime(target, ns=(changed, changed))
+            return native_open(path, flags)
+
+        with patch.object(os, "open", side_effect=open_after_change):
+            with self.assertRaisesRegex(ValueError, "replaced"):
+                delivery.codex_generated_image._read_package_file(target, expected_stamp=stamp)

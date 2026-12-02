@@ -825,6 +825,9 @@ def _on_line(ref: str, raw: str, term: dict, stream: str = "out",
         if m is None:
             new.append({"kind": "out", "tool": "", "text": ln[:300]})
         else:
+            if isinstance(m.get("error"), dict) and m["error"].get("name") == "AcpDeliveryMissing":
+                from .dialogue_delivery import MISSING
+                m["error"] = MISSING
             local_turn_outcome.observe(str(run.get("cli") or ""), m, term)
             event_type = str(m.get("type") or "").replace("-", "_").replace(".", "_")
             if (term.get("piFinalResponse") and event_type == "message_end"

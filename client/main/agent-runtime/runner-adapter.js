@@ -1403,6 +1403,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       if (!active) {
         await finishFileJournal();
         if (state.disposed || state.cancelRequested || stalePoll()) return;
+        if (activeFileJournal) activeFileJournal.nativeFailed = data.status === 'failed';
         messageStream.finish(messageTime.epoch(Number(data.ended || 0) * 1000));
         state.turnEndedAt = state.turnEndedAt || Math.round(Number(data.ended || 0) * 1000) || Date.now();
         // Observers receive cloned tools. Close native activity before the
@@ -1851,9 +1852,10 @@ async function createRunnerHandle(request, defaults, initialSession) {
           state.status = 'aborted'; state.statusText = '\u5df2\u505c\u6b62';
           state.completion = { reason: 'cancelled' };
         }
-      } else if (result?.ok && !result.paused && !result.recovering && !stopped()) {
+      } else if (result && (result.ok || activeFileJournal?.nativeFailed) && !result.paused && !result.recovering && !stopped()) {
         // The validation gate may have run a repair in the same user turn.
-        // Publish its final journal once, before admitting the next queued turn.
+        // A confirmed native failure can also leave finished files. Preserve
+        // their receipts before releasing the queue, keeping the turn failed.
         const changes = outputChanges();
         // A fast write can have an mtime before session creation. Only the
         // settled journal for this turn and delivery root can prove that write.
@@ -1864,7 +1866,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
             state.artifactCaptureWarning = reason;
             emit('artifact-capture-error', { reason });
           });
-        state.status = 'idle'; state.statusText = '';
+        if (result.ok) { state.status = 'idle'; state.statusText = ''; }
       }
       return result;
     }).finally(() => {

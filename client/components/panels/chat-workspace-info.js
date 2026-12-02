@@ -429,7 +429,7 @@
       '<div class="ncw-progress"></div><div class="ncw-browser-error"' + (state.error ? '' : ' hidden') + '>' +
         esc(state.error || '') + '</div>' + (blank
         ? '<div class="ncw-browser-start">' + ICONS.globe + '<b>开始浏览</b><span>输入网址，或等待 SoduWork 启动程序后自动打开。</span></div>'
-        : '<div class="ncw-native" data-wb-native><span>正在准备页面…</span></div>') + '</div>';
+        : '<div class="ncw-native" data-wb-native><span' + (state.error ? ' hidden' : '') + '>正在准备页面…</span></div>') + '</div>';
   }
 
   function mediaToolbar(tab) {

@@ -50,18 +50,21 @@ def _resolved(path):
         raise ValueError("Generated image path was redirected") from exc
 
 
-def _read_package_file(path):
+def _read_package_file(path, *, expected_stamp=None):
     """Read one stable regular file. Refuse redirects, reparse points and devices."""
     if _resolved(path) != path:
         raise ValueError("Generated image path was redirected")
     before = path.lstat()
+    if expected_stamp is not None and expected_stamp != (before.st_ino, before.st_size, before.st_mtime_ns):
+        raise ValueError("Generated image changed after the native tool read it")
     if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
             or getattr(before, "st_reparse_tag", 0) or not 0 < before.st_size <= _MAX_BYTES):
         raise ValueError("Invalid generated image file")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     with os.fdopen(os.open(path, flags), "rb") as stream:
         opened = os.fstat(stream.fileno())
-        if not os.path.samestat(before, opened) or _resolved(path) != path:
+        if (not os.path.samestat(before, opened) or before.st_size != opened.st_size
+                or before.st_mtime_ns != opened.st_mtime_ns or _resolved(path) != path):
             raise ValueError("Generated image file was replaced")
         data = stream.read(_MAX_BYTES + 1)
         after = os.fstat(stream.fileno())
@@ -110,9 +113,11 @@ def _exclusive_write(path, data):
             raise
 
 
-def _publish(workspace, data, call_id, ext):
-    fingerprint = hashlib.sha256(call_id.encode() + b"\0" + data).hexdigest()[:16]
-    stem = "generated-image-" + fingerprint
+def _publish(workspace, data, call_id, ext, *, filename_stem=None):
+    stem = filename_stem
+    if not stem:
+        fingerprint = hashlib.sha256(call_id.encode() + b"\0" + data).hexdigest()[:16]
+        stem = "generated-image-" + fingerprint
     if _resolved(workspace) != workspace:
         raise ValueError("Generated image destination was redirected")
     fd, name = tempfile.mkstemp(prefix=".soduwork-image-", suffix=".tmp", dir=workspace)
@@ -139,6 +144,9 @@ def _publish(workspace, data, call_id, ext):
                         _exclusive_write(path, data)
                 return path
             except FileExistsError:
+                if filename_stem:
+                    # A new conversation turn needs a fresh path for its versioned archive.
+                    continue
                 try:
                     if _read_package_file(path) == data:
                         return path

@@ -159,8 +159,8 @@ class RunnerSkillCatalogTests(unittest.TestCase):
                 wire = (self.work / "wire").read_text(encoding="utf8")
                 self.assertEqual(run["lastPrompt"], text)
                 self.assertTrue(wire.endswith(text))
-                for row in (first, second):
-                    self.assertEqual(wire.count(str(Path(row["path"]) / "SKILL.md")), int(row in selection))
+                guides = [json.loads(line)["file"] for line in wire.splitlines() if line.startswith("{")]
+                self.assertEqual(guides, [str(Path(row["path"]) / "SKILL.md") for row in selection])
 
     def test_renewed_model_config_preserves_only_an_existing_terminal_grant(self):
         from app.services import local_ctx, local_stream

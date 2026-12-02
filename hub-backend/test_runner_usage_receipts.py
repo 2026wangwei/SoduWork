@@ -151,6 +151,23 @@ class RunnerUsageReceiptTests(unittest.TestCase):
         self.assertEqual(runner_usage_receipts.sanitize_event(run, warning)["text"],
                          "Warning: [local model] metadata is unavailable")
 
+    def test_missing_delivery_has_a_fixed_public_reason_but_later_errors_are_sanitized(self):
+        from app.services.dialogue_delivery import MISSING
+        run = {"cli": "opencode", "seq": 0, "modelLocalOnly": True}
+        terminal = {}
+        with tempfile.TemporaryDirectory() as root, patch.object(local_base, "_STORE", root), \
+                patch.dict(local_base._RUNS, {"fixture": run}):
+            for name, expected in [("AcpDeliveryMissing", MISSING),
+                                    ("AcpCleanupError", "Local model request failed; check the device model settings.")]:
+                local_stream._on_line("fixture", json.dumps({"error": {"name": name, "message": "private fixture"}}), terminal)
+                self.assertEqual(run["lines"][-1]["text"], expected)
+                self.assertEqual(terminal["result"], expected)
+                self.assertTrue(terminal["isError"])
+                self.assertNotIn("private fixture", json.dumps(run["lines"]))
+                remote = runner_usage_receipts.public_snapshot({"error": terminal["result"]}, run)
+                self.assertEqual(remote["error"], MISSING if name == "AcpDeliveryMissing" else
+                                 "Local model execution failed; inspect the device model settings.")
+
     def test_remote_projection_removes_local_model_and_per_event_usage(self):
         run = {"modelLocalOnly": True, "usageReceipts": [
             {"localOnly": True, "reportable": False, "usage": {"total": 99}}]}

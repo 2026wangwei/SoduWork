@@ -107,6 +107,32 @@ test('a reasoning-only length stop and the next response are distinguishable in 
   assert.match(renderer._blockHtml(2, thought, 0), /深度思考/);
 });
 
+test('merged Pi thinking blocks retain native response boundaries in live, paged and restored rendering', () => {
+  const stream = require('../main/pi-session/event-stream');
+  const control = require('../main/pi-session/output-continuation').continuationPrompt(1, 'reasoning-limit');
+  const thought = thinking => ({ type: 'thinking', thinking });
+  const entries = [
+    { role: 'user', content: 'Draw a cat.' },
+    { role: 'assistant', stopReason: 'length', content: [thought('First thought'), thought('At limit')] },
+    { role: 'user', content: control },
+    { role: 'assistant', stopReason: 'stop', content: [thought('Recovered'), thought('Finished thinking'), { type: 'text', text: 'Answer' }] },
+  ];
+  const live = stream.create(), restored = stream.create();
+  for (const message of entries) live.push({ type: 'message_end', message });
+  require('../main/pi-session/history-seed').seed(restored, { state: { messages: JSON.parse(JSON.stringify(entries)) } });
+  const { renderer } = setup();
+  const labels = (snapshot, history) => snapshot.messages.flatMap((message, mi) =>
+    message.blocks.flatMap((block, i) => block.kind === 'thinking'
+      ? [renderer._blockHtml(mi, block, i, snapshot, history).match(/<span>([^<]+)<\/span>/)[1]] : []));
+  for (const acc of [live, restored]) {
+    const snapshot = acc.snapshot();
+    assert.equal(snapshot.messages.length, 2);
+    assert.deepEqual(labels(snapshot, acc === restored), ['深度思考', '思考已达到输出上限', '续接答复', '深度思考']);
+    assert.deepEqual(labels(acc.uiSnapshot({ messageLimit: 1 }), true), ['续接答复', '深度思考']);
+    assert.deepEqual(labels(acc.snapshot(), true), ['深度思考', '思考已达到输出上限', '续接答复', '深度思考']);
+  }
+});
+
 test('manual acceptance analysis is shown as a pending human review result', () => {
   const { renderer } = setup();
   const html = renderer._blockHtml(0, {

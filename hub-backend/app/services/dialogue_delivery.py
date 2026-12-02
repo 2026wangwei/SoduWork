@@ -54,7 +54,98 @@ CORRECTION = ("本轮回复称已生成文件，但会话成果目录没有找�
               "保留已经完成的工作，不要重复收费调用或外部操作。若仍缺少文件，请用当前已授权的工具完成原请求，"
               "核实文件已保存，并给出工作区内真实的 Markdown 链接。如果做不到，说明原因或所需信息。")
 LINK_REQUEST = ("请从本轮实际执行的工具回执中核对已生成的文件，并提供工作区相对路径的 Markdown 链接。"
-                "保留已有成果，只核对文件并补充链接，不要重新生成文件或重复收费调用。无法核实的请说明。")
+                "如果文件还在工具临时目录，请用已授权的工具把已有文件复制到指定交付目录，再补充链接。"
+                "不要重新生成文件或重复收费调用。无法核实的请说明。")
+
+
+def _root(cwd, key):
+    folder = Path(cwd)
+    if key:
+        if not codex_generated_image._DRAFT_KEY.fullmatch(key):
+            raise ValueError("Invalid desktop delivery workspace")
+        folder = folder / ".soduwork-drafts" / key
+    return folder
+
+
+def location(cwd, key):
+    folder = _root(cwd, key)
+    return {"type": "text", "text": (
+        "Save the requested final files in this conversation's delivery directory: " + str(folder)
+        + "\nUse absolute paths for native tool writes. Copy any finished files from tool scratch space "
+          "into this directory before replying, then link them relative to this directory.")}
+
+
+class OpenCodeScratchImages:
+    """Collect named, newly produced images observed by a completed native read in this turn."""
+
+    def __init__(self, root, kind):
+        self.root = Path(root)
+        self.kind = kind
+        self.before = inventory(self.root, "", kind, recursive=False)
+        self.pending: dict[str, Path] = {}
+        self.read: dict[Path, tuple[int, int, int]] = {}
+        self.published: dict[Path, Path] = {}
+
+    def observe(self, update):
+        event = update.get("sessionUpdate")
+        call = update.get("toolCallId")
+        if event not in {"tool_call", "tool_call_update"} or not isinstance(call, str):
+            return
+        if event == "tool_call":
+            self.pending.pop(call, None)
+        raw = update.get("rawInput")
+        if raw is not None or update.get("kind") not in (None, "read"):
+            self.pending.pop(call, None)
+            if update.get("kind") == "read" and isinstance(raw, dict):
+                value = raw.get("filePath")
+                if isinstance(value, str) and len(value) < 4096 and len(self.pending) < 64:
+                    path = Path(value)
+                    if (path.parent == self.root and path.suffix.lower() in FORMATS[self.kind]
+                            and path.suffix.lower() in {".png", ".gif"}):
+                        self.pending[call] = path
+        if update.get("status") in {"completed", "failed"}:
+            source = self.pending.pop(call, None)
+            if source and update.get("status") == "completed" and len(self.read) < 64:
+                try:
+                    if source.resolve(strict=True) == source:
+                        info = source.lstat()
+                        self.read[source] = (info.st_ino, info.st_size, info.st_mtime_ns)
+                except (OSError, RuntimeError):
+                    pass
+
+    def publish(self, cwd, key, answer):
+        if self.before is None or not self.read or len(answer) > 256 * 1024:
+            return [], False
+        links, published = [], False
+        budget = 16 * 1024 * 1024
+        after = inventory(self.root, "", self.kind, recursive=False) or {}
+        targets, prose = _destinations(answer)
+        for path in sorted(self.read):
+            name = path.name
+            stamp = after.get(name)
+            if (stamp != self.read[path] or stamp == self.before.get(name) or stamp[1] > budget
+                    or any(ord(c) < 32 for c in name)
+                    or not ({name, path.as_posix()} & targets or _mentions(prose, name, path.as_posix()))):
+                continue
+            budget -= stamp[1]
+            try:
+                data = codex_generated_image._read_package_file(path, expected_stamp=stamp)
+                if delivery_manifest.validate_bytes(name, data)["state"] != "passed":
+                    continue
+                pixels = codex_generated_image.codex_image_pixels
+                if not (pixels.png(data) if path.suffix.lower() == ".png" else pixels.gif(data)):
+                    continue
+                dest = codex_generated_image._destination(Path(cwd), key)
+                result = self.published.get(path)
+                if result is None or not result.exists() or codex_generated_image._read_package_file(result) != data:
+                    result = codex_generated_image._publish(dest, data, "", path.suffix, filename_stem=path.stem)
+                    self.published[path] = result
+                published = True
+                if not {result.name, result.relative_to(cwd).as_posix(), result.as_posix()} & targets:
+                    links.append(_link(result.name))
+            except (ValueError, OSError):
+                continue
+        return links, published
 
 
 def requested(run):
@@ -85,15 +176,11 @@ def claims_delivery(text):
     return bool(text and _CLAIM.search(text) and not _NEGATIVE.search(text))
 
 
-def inventory(cwd, key, kind):
+def inventory(cwd, key, kind, *, recursive=True):
     """Use bounded metadata in the current delivery namespace, without reading file contents."""
-    root = Path(cwd)
-    if key:
-        if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", key):
-            return None
-        root = root / ".soduwork-drafts" / key
-    entries, pending, visited = {}, [root], 0
     try:
+        root = _root(cwd, key)
+        entries, pending, visited = {}, [root], 0
         while pending:
             folder = pending.pop()
             if folder.resolve() != folder:
@@ -110,7 +197,8 @@ def inventory(cwd, key, kind):
                     path = Path(entry.path)
                     rel = path.relative_to(root)
                     if entry.is_dir(follow_symlinks=False):
-                        pending.append(path)
+                        if recursive:
+                            pending.append(path)
                     elif path.suffix.lower() in FORMATS[kind]:
                         # Windows DirEntry.stat can omit the link count and identity.
                         meta = path.lstat()
@@ -132,50 +220,74 @@ _MARKDOWN_LINK = re.compile(r"!?\[(?:\\.|[^\[\]\\])*\]\(\s*(?:<([^>\r\n]+)>|((?:
                             r"(?:\s+\"[^\"\r\n]*\")?\s*\)")
 
 
+def _destinations(answer):
+    targets = {unquote(m[1] or m[2]).replace("\\", "/").removeprefix("./")
+               for m in _MARKDOWN_LINK.finditer(answer)}
+    return targets, _MARKDOWN_LINK.sub(" ", answer).replace("\\", "/")
+
+
+def _mentions(prose, name, relative):
+    if name not in prose:
+        return False
+    choices = "|".join(re.escape(value) for value in {name, relative})
+    return bool(re.search(r"(?<![\w./-])(?:\./)?(?:" + choices + r")(?![\w/-]|\.[a-zA-Z0-9])", prose))
+
+
 def assess(cwd, key, kind, before, answer, writes, correcting=False):
-    if not kind or (not correcting and not claims_delivery(answer)):
+    claimed = correcting or claims_delivery(answer)
+    if not kind or (not claimed and not writes):
         return [], ""
     if correcting and answer and (_NEGATIVE.search(answer) or
                                  (not claims_delivery(answer) and answer.rstrip().endswith(("?", "？")))):
         return [], ""
-    if before is None or len(answer) > 256 * 1024:
+    if len(answer) > 256 * 1024:
         return [], ""
-    after = inventory(cwd, key, kind)
-    if after is None:
-        # Incomplete metadata cannot prove a missing file or authorize a replay.
+    try:
+        root = _root(cwd, key)
+    except ValueError:
         return [], ""
-    changed = [name for name, stamp in after.items() if before.get(name) != stamp]
+    after = inventory(cwd, key, kind) if before is not None and claimed else None
+    changed = {name: stamp[1] for name, stamp in (after or {}).items() if before.get(name) != stamp}
+    # A completed write is evidence even in a workspace too large to inventory.
+    for target in writes:
+        if not target.is_relative_to(root) or target.suffix.lower() not in FORMATS[kind]:
+            continue
+        rel = target.relative_to(root)
+        if (any(p.startswith(".") or p in _EXCLUDED for p in rel.parts)
+                or delivery_manifest.classify_name(rel) in {"internal", "evidence"}):
+            continue
+        try:
+            if target.resolve(strict=True) == target:
+                changed[rel.as_posix()] = target.lstat().st_size
+        except (OSError, RuntimeError):
+            continue
     prefix = ".soduwork-drafts/%s/" % key if key else ""
     # A label such as [puppy.png](missing.png) cannot vouch for its destination.
-    targets = {unquote(m[1] or m[2]).replace("\\", "/").removeprefix("./")
-               for m in _MARKDOWN_LINK.finditer(answer)}
-    prose = _MARKDOWN_LINK.sub(" ", answer).replace("\\", "/")
+    targets, prose = _destinations(answer)
     verified, links = False, []
+    inconclusive = False
     budget = 16 * 1024 * 1024
-    for name in changed:
+    for name, size in changed.items():
         relative = prefix + name
         target = Path(cwd, relative)
         linked = name in targets or relative in targets or target.as_posix() in targets
-        mentioned = linked
-        if not linked and name in prose:
-            choices = "|".join(re.escape(value) for value in {name, relative})
-            mentioned = bool(re.search(r"(?<![\w./-])(?:\./)?(?:" + choices + r")(?![\w/-]|\.[a-zA-Z0-9])", prose))
-        if not mentioned and target not in writes:
+        if not linked and target not in writes and not _mentions(prose, name, relative):
             continue
-        size = after[name][1]
         if size > budget:
-            return [], ""
+            inconclusive = True
+            continue
         budget -= size
         try:
             data = codex_generated_image._read_package_file(target)
         except (ValueError, OSError):
-            return [], ""
+            inconclusive = True
+            continue
         if delivery_manifest.validate_bytes(name, data)["state"] != "passed":
-            return [], LINK_REQUEST
+            continue
         verified = True
         # Only successful writes handled by this bridge can supply an unnamed file.
         if not linked and not any(ord(c) < 32 for c in name):
             links.append(_link(name))
-    if verified:
+    if verified or inconclusive or after is None:
         return links, ""
     return [], LINK_REQUEST if changed else CORRECTION

@@ -144,6 +144,10 @@ class BridgeError(RuntimeError):
     pass
 
 
+class DeliveryError(BridgeError):
+    pass
+
+
 def _safe_path(root: str, value: str) -> str:
     """Resolve an ACP path and reject workspace and symlink escapes."""
     if not value or not os.path.isabs(value):
@@ -270,6 +274,8 @@ class AcpBridge:
         self.native_image_calls = set()
         self.delivery_workspace_key = ""
         self.expected_chat_file = ""
+        self.opencode_scratch = ""
+        self.scratch_images: dialogue_delivery.OpenCodeScratchImages | None = None
         self.delivery_answer_parts: list[str] = []
         self.chat_file_writes: set[Path] = set()
         self.terminals: dict[str, _Terminal] = {}
@@ -667,6 +673,8 @@ class AcpBridge:
             return
         if self.transition.update(update) is False:
             return
+        if self.scratch_images and self.prompt_active and same_session:
+            self.scratch_images.observe(update)
         self.codex_tool_output.consume(update)
         self.access.observe_tool(update)
         if kind in {"tool_call", "tool_call_update", "plan"}:
@@ -911,6 +919,16 @@ class AcpBridge:
         correcting_delivery = False
         delivery_before = (dialogue_delivery.inventory(self.cwd, self.delivery_workspace_key, self.expected_chat_file)
                            if self.expected_chat_file else None)
+        destination = []
+        if self.expected_chat_file and self.permission == "workspace" and self.access.mode != "readonly":
+            try:
+                destination = [dialogue_delivery.location(self.cwd, self.delivery_workspace_key)]
+            except ValueError as exc:
+                raise BridgeError(str(exc)) from exc
+            content = [*content, *destination]
+            if (self.agent_name == "opencode" and self.opencode_scratch and
+                    dialogue_delivery.FORMATS[self.expected_chat_file] & {".png", ".gif"}):
+                self.scratch_images = dialogue_delivery.OpenCodeScratchImages(self.opencode_scratch, self.expected_chat_file)
         while True:
             if self.outcome:
                 self.outcome.begin(self.session_id)
@@ -957,9 +975,14 @@ class AcpBridge:
                         continue
                 if (reason == "end_turn" and self.expected_chat_file
                         and not self.transition.requested and not self.transition.cancel_sent and not self.transition.busy()):
+                    answer = "".join(self.delivery_answer_parts)
+                    scratch_links, published = (self.scratch_images.publish(self.cwd, self.delivery_workspace_key, answer)
+                                                if self.scratch_images and self.access.mode != "readonly" else ([], False))
                     links, issue = dialogue_delivery.assess(
                         self.cwd, self.delivery_workspace_key, self.expected_chat_file, delivery_before,
-                        "".join(self.delivery_answer_parts), self.chat_file_writes, correcting_delivery)
+                        answer, self.chat_file_writes, correcting_delivery)
+                    if published:
+                        links, issue = list(dict.fromkeys([*links, *scratch_links])), ""
                     if links:
                         _emit({"type": "text", "part": {"text": "\n".join(links)}})
                     if issue:
@@ -972,10 +995,10 @@ class AcpBridge:
                             correcting_delivery = True
                             # If a native tool already ran, request verification only.
                             prompt = dialogue_delivery.LINK_REQUEST if self.tools else issue
-                            content = [{"type": "text", "text": prompt}]
+                            content = [{"type": "text", "text": prompt}, *destination]
                             _emit({"type": "step_start"})
                             continue
-                        raise BridgeError(dialogue_delivery.MISSING)
+                        raise DeliveryError(dialogue_delivery.MISSING)
                 if (self.agent_name == "dsh" and result.get("stopReason") == "max_tokens"
                         and not requested_answer and not self.task_output_recovery_owned
                         and not self.transition.requested
@@ -1043,6 +1066,7 @@ def _parse() -> argparse.Namespace:
     parser.add_argument("--terminal", action="store_true")
     parser.add_argument("--delivery-workspace-key", default="")
     parser.add_argument("--expected-chat-file", choices=tuple(dialogue_delivery.FORMATS), default="")
+    parser.add_argument("--opencode-scratch", default="")
     parser.add_argument("agent", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.agent and args.agent[0] == "--":
@@ -1083,8 +1107,12 @@ def main() -> int:
         args.session, allow_terminal=args.terminal)
     bridge.delivery_workspace_key = getattr(args, "delivery_workspace_key", "")
     bridge.expected_chat_file = getattr(args, "expected_chat_file", "")
+    bridge.opencode_scratch = getattr(args, "opencode_scratch", "")
     try:
         code = bridge.run(prompt)
+    except DeliveryError:
+        _emit({"error": {"name": "AcpDeliveryMissing", "message": dialogue_delivery.MISSING}})
+        code = 2
     except (BridgeError, AccessError, opencode_turn_outcome.OutcomeError) as exc:
         message = _friendly_bridge_error(bridge.agent_name, str(exc))
         _emit({"error": {"name": "AcpBridgeError", "message": message}})

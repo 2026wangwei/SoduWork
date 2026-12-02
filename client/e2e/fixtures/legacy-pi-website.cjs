@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('node:fs'), path = require('node:path'), { randomUUID } = require('node:crypto');
 const assert = require('node:assert/strict');
+const { pathToFileURL } = require('node:url');
 const native = require('../../main/conversation/device-history-native.cjs');
 const segments = require('../../main/conversation/runtime-segments');
 
@@ -11,6 +12,8 @@ async function create(app, root, sessions) {
   const history = require('../../main/conversation/shared-history.cjs').create({ app, session, store, identityOf: () => identity, workRoot: () => root });
   const oldHeading = '旧版 Pi 生成的网站', newHeading = '新临时目录生成的网站';
   const html = heading => '<!doctype html><meta charset="utf-8"><title>' + heading + '</title><h1>' + heading + '</h1>';
+  const retiredRoot = '/Users/fixture/Library/Application Support/SoduWork/source-service/workspaces/temp/chat-abcdef-1111';
+  const archivedLinks = ' [原位置](file://' + encodeURI(retiredRoot) + '/index.html) [其他目录](file:///foreign/index.html)';
   const fileRoot = path.join(root, 'pi-agent', 'sessions', 'legacy-project');
   fs.mkdirSync(fileRoot, { recursive: true });
   const owner = segments.scope(identity), creator = { account: 'one', hub: identity.hub };
@@ -24,7 +27,7 @@ async function create(app, root, sessions) {
       { role: 'user', content: '创建' + heading, submissionId: 'user-' + id },
       { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'write1', name: 'write', arguments: { path: 'index.html', content } }] },
       { role: 'toolResult', toolCallId: 'write1', toolName: 'write', isError: false, content: [] },
-      { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: heading + '，已创建 `index.html`。' }] },
+      { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: heading + '，已创建 [index.html](index.html)。' + (heading === oldHeading ? archivedLinks : '') + ' [当前目录](' + pathToFileURL(path.join(cwd, 'index.html')).href + ')' }] },
     ].map((message, index) => ({ type: 'message', message: { ...message, timestamp: sentAt + index * 20 } }))];
     const file = path.join(fileRoot, id + '.jsonl');
     fs.writeFileSync(file, entries.map(entry => JSON.stringify(entry)).join('\n'));
@@ -41,10 +44,10 @@ async function create(app, root, sessions) {
   }
   const row = websiteArchive(randomUUID(), path.join(root, 'temp', 'chat-abcdef-1111'), oldHeading, sendAt);
   await saveLegacy(row);
-  const currentDir = path.join(root, 'temp', 'chat-abcdef-2222');
-  fs.mkdirSync(currentDir, { recursive: true });
+  const relocatedDir = path.join(root, 'temp', 'chat-abcdef-2222');
+  fs.mkdirSync(relocatedDir, { recursive: true });
   let serial = 0;
-  async function continued(collision) {
+  async function continued(collision, currentDir = relocatedDir) {
     // The application binds the original receipt to the new runtime only after
     // resolving the authorized logical chat. The test replaces model execution.
     const recovered = await history.prepareContinuation(row.id, { refresh: true });
@@ -88,7 +91,7 @@ async function create(app, root, sessions) {
   await segments.save(app, { version: 1, id: logicalId, owner, originAdapter: 'pi', cwd: active.cwd,
     deviceHistoryComplete: true, segments: [part(retired)], active: part(active), prefix, at: Date.now() });
   await saveLegacy({ ...active, id: logicalId, runtimeConversationId: logicalId });
-  return { id: row.id, cwd: row.cwd, retiredId: logicalId, oldHeading, newHeading, continued,
+  return { id: row.id, cwd: row.cwd, retiredId: logicalId, oldHeading, newHeading, retiredRoot, continued,
     indexedRow: id => history.indexedRow(id), register: rows => history.register(rows),
     preview: id => history.open(id, { historyPreview: true, allowContinuation: true }), close: () => history.close() };
 }

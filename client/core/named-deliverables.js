@@ -90,15 +90,14 @@
     });
   }
 
+  function inProcessDirectory(relative) {
+    return relative.toLowerCase().split('/').slice(0, -1).some(part => PROCESS_DIRS.has(part));
+  }
+
   function isProcess(file) {
     const rel = String(file.relative || file.name || '').replace(/\\/g, '/').replace(/^\/+/, '');
     const name = rel.split('/').pop().toLowerCase();
     const stem = name.replace(/\.[^.]+$/, '');
-    const inProcessDir = rel
-      .toLowerCase()
-      .split('/')
-      .slice(0, -1)
-      .some((part) => PROCESS_DIRS.has(part));
     const configured = PROCESS_FILES.has(name) ||
       PROCESS_PREFIXES.some((prefix) => {
         return stem === prefix || stem.startsWith(prefix + '.');
@@ -117,7 +116,7 @@
     // same file (such as "test-plan-screenshot") still apply.
     const processStem = ['document', 'pdf'].includes(kindOf(name))
       ? stem.replace(/(?<![a-z0-9])test[-_ ]plans?(?![a-z0-9])/ig, '') : stem;
-    return inProcessDir || configured || verificationShot || jsonProcess || isProcessName(processStem);
+    return inProcessDirectory(rel) || configured || verificationShot || jsonProcess || isProcessName(processStem);
   }
   // A weak filename reference cannot turn build inputs, helpers or secrets
   // into a delivery. An explicit manifest can still declare custom formats.
@@ -155,7 +154,7 @@
   function packageAuthoring(plugins) {
     return Array.isArray(plugins) && plugins.some(item => authoringPlugins.has(item?.pluginId || item));
   }
-  const api = { generic, siteAsset, kindOf, isProcess, namesFile, packageAuthoring };
+  const api = { generic, siteAsset, kindOf, inProcessDirectory, isProcess, namesFile, packageAuthoring };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else global.ChatNamedDeliverables = api;
 })(typeof window !== 'undefined' ? window : globalThis);

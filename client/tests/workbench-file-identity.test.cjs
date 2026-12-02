@@ -213,3 +213,36 @@ test('an obsolete indexed identity for the same unique workspace path reuses the
   f.wb.openOutput('current-index-id'); await f.flush();
   assert.deepEqual(f.tabs(), first);
 });
+
+test('a retained website uses its journal revision even after the original workspace moves', async () => {
+  const old = '/Users/fixture/Library/Application Support/SoduWork/temp/old';
+  const name = 'site/index.html', hash = 'a'.repeat(64), turn = 'submission-a';
+  for (const mode of ['turn', 'native-index', 'legacy-hash', 'wrong-turn', 'wrong-path', 'wrong-hash', 'ambiguous']) {
+    const f = fixture('/new-workspace'), snapshot = journal(name, old);
+    snapshot.localReplica = true;
+    Object.assign(snapshot.fileChanges, { turnId: turn, userMessageIndex: 4 });
+    Object.assign(snapshot.fileChanges.files[0].after, { path: name, hash });
+    f.render(snapshot, []);
+    assert.equal(f.wb.openOutput(old + '/' + name), true);
+    await f.flush();
+    const tabs = f.tabs();
+    assert.deepEqual(f.shows, [], 'passive history never opens the journal path as a local file');
+    const archived = artifact(mode === 'wrong-path' ? 'other/index.html' : name, { artifactId: 'v1', versionId: 'v1',
+      archivedReadOnly: true, kind: 'website', turnId: turn, userMessageIndex: 4 });
+    if (mode === 'native-index') archived.turnId = 'pi-history:restored:4';
+    if (mode === 'wrong-turn') archived.turnId = 'different-submission';
+    if (mode.endsWith('hash')) Object.assign(archived, { turnId: 'pi-archive:legacy', userMessageIndex: undefined,
+      versionHash: mode === 'legacy-hash' ? hash : 'b'.repeat(64) });
+    const files = [archived, artifact(name, { artifactId: 'current-working-copy' })];
+    if (mode === 'ambiguous') files.push({ ...archived, artifactId: 'v2', versionId: 'v2' });
+    f.render(snapshot, files); await f.flush();
+    assert.deepEqual(f.tabs(), tabs, mode);
+    const supported = ['turn', 'native-index', 'legacy-hash'].includes(mode);
+    assert.equal(f.shows.at(-1)?.artifactId, supported ? 'v1' : undefined, mode);
+    if (supported) {
+      f.click('data-wb-tab-close', { wbTabClose: tabs[0] });
+      assert.equal(f.wb.openOutput(old + '/' + name), true, 'a still-visible path control can reopen the same receipt');
+      await f.flush(); assert.equal(f.shows.at(-1)?.artifactId, 'v1');
+    }
+  }
+});

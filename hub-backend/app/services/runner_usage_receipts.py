@@ -67,9 +67,10 @@ def sanitize_event(run: dict, event: dict, *, diagnostic: bool = False) -> dict:
     metadata = diagnostic or row.get("kind") == "out" and row.get("tool", "") in {"", "提示"}
     row = redact_metadata(run, row, diagnostic=metadata)
     if diagnostic and row.get("kind") in {"out", "say", "text"}:
+        from .dialogue_delivery import MISSING
         # Provider failures can contain arbitrary echoed request bodies. Keep
         # their details on the provider side rather than in Hub-visible events.
-        row["text"] = "Local model request failed; check the device model settings."
+        row["text"] = MISSING if event.get("text") == MISSING else "Local model request failed; check the device model settings."
         row.pop("full", None)
     return row
 
@@ -172,7 +173,8 @@ def public_snapshot(value: dict, run: dict) -> dict:
                 elif private and key in model_keys:
                     result[key] = ""
                 elif key == "error" and field and private and (run or source_private):
-                    result[key] = "Local model execution failed; inspect the device model settings."
+                    from .dialogue_delivery import MISSING
+                    result[key] = MISSING if field == MISSING else "Local model execution failed; inspect the device model settings."
                 else:
                     result[key] = clean(field, path + (key,), private, source_private)
             if path in {(), ("data",)}:

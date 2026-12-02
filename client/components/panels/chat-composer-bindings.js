@@ -699,7 +699,8 @@ function _bind(el) {
       });
     }
     if (global.ChatWorkbench) ChatWorkbench.bind(el, () => ({
-      ref: ctx._ref, cwd: ctx._wd?.dir, intent: ctx._sessionOptions, pending: ctx._pending,
+      ref: ctx._ref, sessionId: ctx._sessionId, outputsReady: Boolean(ctx._outAt),
+      cwd: ctx._wd?.dir, intent: ctx._sessionOptions, pending: ctx._pending,
     }));
     if (global.ChatWorkbenchAnnotations) ChatWorkbenchAnnotations.bind(el, {
       scope: () => ctx._sessionId || ctx._ref || 'draft:' + ctx._viewEpoch,

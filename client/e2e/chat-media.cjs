@@ -87,6 +87,63 @@ if (typeof electron === 'string') {
       assert.equal(await run('list.querySelectorAll("img[src],video[src]").length'), 0);
       assert.equal(await run('list.querySelectorAll("a[href]").length'), 1);
     });
+    await check('an archived Pi reply with bare media JSON preserves the URL and has no generated image', async () => {
+      const url = 'https://images.unsplash.com/photo-1514888286974-6c03e2f1c64a?w=800&h=600&fit=crop';
+      const requests = [];
+      win.webContents.session.webRequest.onBeforeRequest({ urls: ['https://images.unsplash.com/*'] }, (request, done) => {
+        requests.push(request.url); done({ cancel: true });
+      });
+      const payload = JSON.stringify({ type: 'image', items: [{ url }] });
+      await show('我来为你绘制一只可爱的小猫插画。\n\n' + payload);
+      await run('list.innerHTML=ChatOutputLinks.decorate(list.innerHTML, [], ctx._ref);ChatMedia.hydrate(list);void 0;');
+      assert.deepEqual(await run('[...list.querySelectorAll("a[href]")].map(a=>a.href)'), [url]);
+      assert.equal(await run('list.textContent.includes(' + JSON.stringify(payload) + ')'), false);
+      assert.equal(await run('list.querySelector("a[data-media-reference]").textContent'), new URL(url).host);
+      assert.equal(await run('list.querySelectorAll("img,video,.nmedia-group,.noutput-image").length'), 0);
+      assert.deepEqual(requests, []);
+      await show(payload);
+      await run('list.innerHTML=ChatOutputLinks.decorate(\'<div class="nmsg user">Explain this JSON example</div>\'+list.innerHTML, [], ctx._ref);void 0;');
+      assert.ok(await run('list.textContent.includes(' + JSON.stringify(payload) + ')'));
+    });
+    await check('explicit remote brace media uses the canonical URL and reports a retryable source failure', async () => {
+      const target = origin + '/broken-brace?width=800&sig=%22%7D';
+      const payload = JSON.stringify({type:'image',items:[{url:target}]});
+      const wrapped = '{soduwork-media} ' + payload + ' {/soduwork-media}';
+      const decorate = request => run(`(()=>{const user=document.createElement('div');user.className='nmsg user';
+        user.textContent=${JSON.stringify(request)};
+        list.innerHTML=ChatOutputLinks.decorate(user.outerHTML+list.innerHTML, [], ctx._ref);
+        ChatMedia.hydrate(list);})()`);
+      await show(wrapped); await decorate('展示参考图');
+      await until('list.querySelector(".nmedia-item")?.dataset.mediaState==="error"');
+      assert.equal(await run('list.querySelector("img").src'), target);
+      assert.ok(await run('list.querySelector(".nmedia-status").textContent.includes(' + JSON.stringify(new URL(origin).host) + ')'));
+      assert.equal(await run('list.querySelector(".nmedia-retry").hidden'), false);
+      assert.equal(await run('list.querySelectorAll("[data-open-app],[data-output-image],.ndelivery").length'), 0);
+      await show(block('image',[{url:target}]));
+      assert.equal(await run('list.querySelector("img").src'), target);
+      await show(wrapped); await decorate('Explain this JSON example');
+      assert.ok(await run('list.textContent.includes("{soduwork-media}") && !list.querySelector("img")'));
+    });
+    await check('a local image reply shows the verified drawing when it echoes the media format hint', async () => {
+      const name = '小女孩.png', line = 'soduwork-media 代码围栏内写 ' + JSON.stringify({ type: 'image', items: [{ url: name }] });
+      const source = ['已完成，画好了一个卡通小女孩。', line, '成图已保存为工作区里的 ' + name + '。'].join('\n');
+      const files = [{ artifactId: 'portrait', name, relative: name, changedInTurn: true, primary: true }];
+      const draw = (inventory, request) => run(`(() => {
+        const body = md.rich(${JSON.stringify(source)});
+        const message = '<div class="nmsg ai" data-chat-node="message:1" data-delivery-final="true"><div class="ntext">' + body + '</div></div>';
+        const user = document.createElement('div'); user.className='nmsg user'; user.textContent=${JSON.stringify(request)};
+        list.innerHTML = ChatOutputLinks.decorate(user.outerHTML + message, ${JSON.stringify(inventory)}, 'local-portrait',
+          { messages:[{role:'user',text:${JSON.stringify(request)}},{role:'assistant'}] });
+      })()`);
+      await draw(files, '画一个小女孩');
+      assert.equal(await run('list.textContent.includes("代码围栏内写")'), false);
+      assert.equal(await run('list.querySelectorAll("[data-output-image=portrait]").length'), 1);
+      assert(await run('list.textContent.includes("卡通小女孩") && list.textContent.includes("成图已保存")'));
+      await draw([], '画一个小女孩');
+      assert(await run('list.textContent.includes("代码围栏内写")'));
+      await draw(files, '请解释 soduwork-media 的代码围栏');
+      assert(await run('list.textContent.includes("代码围栏内写")'));
+    });
     await check('single landscape and portrait images stay complete within 360x280px and have 6px corners', async () => {
       for (const name of ['wide', 'tall', 'small']) {
         await show(block('image', [image(name)]));
@@ -224,11 +281,12 @@ if (typeof electron === 'string') {
       assert(await run('list.querySelector("pre code").textContent.includes("Application Support")'));
     });
     await check('trusted local image outputs now load inline using the existing preview API', async () => {
-      await run(`window.files=[{artifactId:'local-image',name:'result.png',relative:'result.png',changedInTurn:true,primary:true}];
-        list.innerHTML=ChatOutputLinks.decorate('<div class="nmsg ai" data-delivery-final="true"><div class="ntext">result.png</div></div>',files,'local');
+      await run(`window.files=[{artifactId:'local-image',name:'cat.png',relative:'cat.png',changedInTurn:true,primary:true}];
+        list.innerHTML=ChatOutputLinks.decorate('<div class="nmsg ai" data-delivery-final="true"><div class="ntext">cat.png</div></div>',files,'local');
         ChatOutputLinks.hydrateImages(list,files,{ref:'local',api:{artifactAction:async()=>({ok:true,mimeType:'image/png',data:${JSON.stringify(wide.toString('base64'))}})}});void 0;`);
       await until('list.querySelector(".nmedia-item")?.dataset.mediaState==="ready"');
       assert.equal(await run('list.querySelector("img").naturalWidth'), 1200);
+      assert.equal(await run('list.querySelector("img").alt'), 'cat.png');
       assert.equal(await run('list.querySelectorAll(".noutput-image-caption").length'), 0);
       const local = await run(`(()=>{const img=list.querySelector('img'),frame=img.parentElement;return {w:img.getBoundingClientRect().width,frameW:frame.getBoundingClientRect().width,bg:getComputedStyle(frame).backgroundColor}})()`);
       assert.equal(local.bg, 'rgba(0, 0, 0, 0)'); assert(Math.abs(local.w - local.frameW) < 1, JSON.stringify(local));
@@ -293,7 +351,11 @@ if (typeof electron === 'string') {
       assert.equal(await run('document.querySelectorAll("[data-wb-tab]").length'), 3);
       assert.equal(views.length, 0); assert.deepEqual(downloads, []);
       fail = true;
-      await run(`ChatWorkbench.openLink(${JSON.stringify(origin + '/broken?right=1')},{mediaType:'image'});void 0;`);
+      const reference = origin + '/broken?right=1&signed=%22%7D';
+      await show(JSON.stringify({ type: 'image', items: [{ url: reference }] }));
+      await run('list.innerHTML=ChatOutputLinks.decorate(list.innerHTML,[],ctx._ref);ChatMedia.hydrate(list);void 0;');
+      assert.equal(await run('list.querySelector("a[data-media-reference]").href'), reference);
+      await run('list.querySelector("a[data-media-reference]").click();void 0;');
       await until('document.querySelector("[data-wb-remote-media]")?.dataset.mediaState==="error"');
       assert.equal(await run('document.querySelector("[data-wb-media-error]").hidden'), false);
       fail = false;

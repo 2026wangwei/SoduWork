@@ -27,6 +27,8 @@ assert.match(normal[0], /用户指定的模板、格式或多个版本优先/);
 assert.match(normal[0], /最终答复必须以结果开头/);
 assert.match(normal[0], /最多 3 个关键成果/);
 assert.match(normal[0], /真实成果渲染成可打开的文件链接/);
+assert.match(normal[0], /画图或生成图片.*实际生成并核验的图片文件.*相对路径/);
+assert.match(normal[0], /查找参考图或展示已有远程媒体.*HTTP\(S\)/);
 assert.match(normal[0], /不逐条翻译命令/);
 assert.match(normal[0], /重新读取用户的目标与验收标准/);
 assert.match(normal[0], /自我声称完成不算证据/);
