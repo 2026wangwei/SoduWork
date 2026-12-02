@@ -50,11 +50,43 @@ test('a journal may mark a file from earlier in the same session only while its 
   for (const content of ['Original', 'Replaced']) {
     write('report.md', at, content);
     for (const scan of [outputs.scan, outputs.scanAsync]) {
-      const result = outputs.withJournal(await scan(cwd, since, turn, changes), changes);
-      assert.equal(result.files.some(file => file.name === 'report.md'), content === 'Original');
-      assert.equal(result.files.some(file => file.name === 'historical.md' && !file.changedInTurn), true);
+      const result = await scan(cwd, since, turn, changes);
+      assert.equal(result.files.find(file => file.name === 'report.md')?.changedInTurn, content === 'Original');
+      assert.equal(result.files.find(file => file.name === 'historical.md')?.changedInTurn, false);
       assert.equal(result.delivery.items.some(file => file.name === 'report.md' && file.changedInTurn), content === 'Original');
     }
+  }
+});
+
+test('linked older files stay in session inventory but only matching receipts attest this turn', async t => {
+  const { cwd, write } = fixture(t), turn = Date.now(), since = turn - 2000, at = turn - 1000;
+  const journal = require('../main/conversation/file-change-journal');
+  const names = ['minutes.md', 'roster.csv'];
+  const before = await journal.snapshot(cwd);
+  for (const name of names) write(name, at, 'Original');
+  const changes = journal.compare(before, await journal.snapshot(cwd), { turnId: 'turn' });
+  const pack = scan => ({ ...scan, fileChanges: changes });
+  const handle = { cwd, sessionId: 'chat', snapshot: () => ({ status: 'idle', messages: [
+    { role: 'user', text: 'Please deliver the minutes and roster.', submissionId: 'turn', sentAt: turn },
+    { role: 'assistant', text: 'Ready: [minutes](minutes.md) and [roster](roster.csv).' },
+  ] }), outputSnapshot: () => pack(outputs.scan(cwd, since, turn, changes)),
+  outputSnapshotAsync: async () => pack(await outputs.scanAsync(cwd, since, turn, changes)) };
+  for (let replaced = 0; replaced <= names.length; replaced++) {
+    if (replaced) write(names[replaced - 1], at, 'Replaced');
+    const verified = names.slice(replaced);
+    for (const scan of [handle.outputSnapshot(), await handle.outputSnapshotAsync()]) {
+      assert.deepEqual(scan.files.map(file => file.relative).sort(), names);
+      assert.deepEqual(scan.files.filter(file => file.changedInTurn).map(file => file.relative).sort(), verified);
+    }
+    for (const index of [runtime.snapshot(handle), await runtime.snapshotAsync(handle)]) {
+      assert.deepEqual(index.delivery.items.filter(file => file.primary).map(file => file.relative).sort(), verified);
+      assert.deepEqual(index.items.filter(file => file.primary).map(file => file.relative).sort(), verified);
+      if (verified.length) assert.equal(index.delivery.source, 'conversation');
+      if (replaced) assert.ok(index.delivery.warnings.length, 'A stale final link remains unresolved');
+    }
+    const capture = require('../main/pi-session/task-delivery.cjs').capture(handle, 'completed');
+    if (replaced) await assert.rejects(capture, /变化|更新/);
+    else assert.deepEqual((await capture).files.map(file => file.name).sort(), names);
   }
 });
 
@@ -85,16 +117,24 @@ test('completed content changes retain an indexed edit despite timestamp precisi
   const changes = journal.compare(before, await journal.snapshot(cwd), { turnId: 'completed' });
   const scanned = await outputs.scanAsync(cwd, turn - 1000, turn);
   assert.ok(scanned.files.every(file => !file.changedInTurn));
-  const marked = outputs.withJournal(scanned, changes);
+  const marked = await outputs.scanAsync(cwd, turn - 1000, turn, changes);
   assert.deepEqual(marked.files.filter(file => file.changedInTurn).map(file => file.name), ['report.md']);
   assert.equal(marked.delivery.items.find(file => file.name === 'report.md').changedInTurn, true);
   assert.ok(scanned.files.every(file => !file.changedInTurn), 'Keep the original scan immutable');
-  assert.ok(outputs.withJournal(scanned, {...changes, truncated:true}).files.every(file => !file.changedInTurn),
+  const truncated = await outputs.scanAsync(cwd, turn - 1000, turn, {...changes, truncated:true});
+  assert.ok(truncated.files.every(file => !file.changedInTurn),
     'an incomplete before inventory must not promote historical files as new');
-  for (const change of [{ size: 999 }, { mtimeMs: turn + 99 }, { path: '../outside.md' }, { exists: false }]) {
+  for (const change of [{ size: 999 }, { mtimeMs: turn + 99 }, { mtimeMs: NaN }, { mtimeMs: Infinity },
+    { path: '../outside.md' }, { exists: false }]) {
     const stale = structuredClone(changes); Object.assign(stale.files[0].after, change);
-    assert.ok(outputs.withJournal(scanned, stale).files.every(file => !file.changedInTurn));
+    for (const scan of [outputs.scan, outputs.scanAsync]) {
+      const current = await scan(cwd, turn - 1000, turn, stale);
+      assert.ok(current.files.every(file => !file.changedInTurn));
+    }
   }
+  write('report.md', turn - 2, 'forged');
+  const replaced = await outputs.scanAsync(cwd, turn - 1000, turn, changes);
+  assert.ok(replaced.files.some(file => file.name === 'report.md' && !file.changedInTurn));
 });
 
 test('inventory compares file and conversation boundaries at the same millisecond precision', async t => {

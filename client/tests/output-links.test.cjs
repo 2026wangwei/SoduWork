@@ -64,9 +64,16 @@ test('Chinese filenames and word boundaries',()=>{
 test('Markdown anchors bind encoded and literal-percent paths to exactly one archived version', () => {
   const rows = ['文件/材 料.pdf', '文件/100%20份.txt', '文件/100 份.txt', '文件/预算%zz.txt'].map((relative, index) =>
     ({ relative, name: relative.split('/').pop(), artifactId: 'version:' + index, versionId: String(index + 1), primary: false }));
+  rows.push({ relative: 'one/同 名.txt', name: '同 名.txt', artifactId: 'one' },
+    { relative: 'two/同 名.txt', name: '同 名.txt', artifactId: 'two' });
   const cases = [
     [encodeURI(rows[0].relative), 0], [rows[1].relative, 2], [encodeURI(rows[1].relative), 1],
     [rows[3].relative, 3], [encodeURI(rows[3].relative), 3],
+    ['sandbox:/mnt/data/' + encodeURIComponent(rows[0].name), 0, true],
+    ['sandbox:/mnt/data/' + encodeURIComponent(rows[1].name), 1, true],
+    ['sandbox:/mnt/data/' + encodeURIComponent(rows[4].name)],
+    ['sandbox:/mnt/data/%2e%2e/' + encodeURIComponent(rows[0].name)],
+    ['sandbox:/mnt/other/' + encodeURIComponent(rows[0].name)],
     ['%2e%2e%2f' + encodeURI(rows[0].relative)], ['%252e%252e%252f' + encodeURI(rows[0].relative)],
     ['https://outside.test/' + encodeURI(rows[0].relative)], ['%2f%2foutside.test%2f' + encodeURI(rows[0].relative)],
     ['file%3a%2f%2f%2f' + encodeURI(rows[0].relative)],
@@ -81,10 +88,10 @@ test('Markdown anchors bind encoded and literal-percent paths to exactly one arc
       createTreeWalker: () => ({ nextNode: () => false }) };
     const root = { ownerDocument: document, querySelectorAll: selector => selector === '.ntext a,.nmd a' ? anchors : [] };
     links.linkify(root, rows, '', strict);
-    for (const [index, [href, expected]] of cases.entries()) {
+    for (const [index, [href, expected, legacy]] of cases.entries()) {
       const resolved = anchors[index].resolved;
-      if (expected === undefined) assert.equal(resolved, undefined, href);
-      else assert.deepEqual(resolved, { openApp: rows[expected].artifactId, exactDestination: 'true' }, href);
+      if (expected === undefined || (legacy && strict)) assert.equal(resolved, undefined, href);
+      else assert.deepEqual(resolved, { openApp: rows[expected].artifactId, exactDestination: String(!legacy) }, href);
     }
   }
 });

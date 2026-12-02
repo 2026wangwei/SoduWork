@@ -22,7 +22,8 @@ test('Runner settlement keeps mixed final file references together in the chat a
       fs.writeFileSync(path.join(cwd, 'previous.pdf'), 'An earlier document');
       fs.utimesSync(path.join(cwd, 'previous.pdf'), new Date(0), new Date(0));
       const files = { 'meeting.md': '# Meeting\n', '报名表.csv': 'name,status\nGuest,confirmed\n' };
-      const oldTime = new Date(Date.now() - 60000);
+      // Use a fixed timestamp to reproduce a workspace clock behind the session.
+      const oldTime = new Date('2020-01-01T00:00:00Z');
       const writeOld = (name, text) => {
         const target = path.join(cwd, name);
         fs.writeFileSync(target, text);
@@ -76,6 +77,9 @@ test('Runner settlement keeps mixed final file references together in the chat a
         for (const changed of Object.keys(files)) {
           writeOld(changed, 'x'.repeat(Buffer.byteLength(files[changed])));
           const remaining = Object.keys(files).filter(name => name !== changed);
+          for (const scan of [handle.outputSnapshot(), await handle.outputSnapshotAsync()]) {
+            assert.deepEqual(scan.files.filter(item => Object.hasOwn(files, item.relative)).map(item => item.relative), remaining);
+          }
           // History preview and strict capture can request the same in-flight scan.
           const capture = () => assert.rejects(taskDelivery.capture(handle, 'completed'), /内容已经变化/);
           const preview = () => artifacts.snapshotAsync(handle);

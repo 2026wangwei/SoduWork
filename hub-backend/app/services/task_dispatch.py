@@ -28,7 +28,7 @@ async def _active_workflow(session, tid):
     ).order_by(WorkflowRun.created_at.desc()).limit(1))).scalar_one_or_none()
 
 
-async def dispatch(tid, body, client, session, *, actor=None):
+async def dispatch(tid, body, client, session, *, actor=None, stable_dispatch_id=""):
     import asyncio as _aio
 
     from ..services import ai_exec, dispatch_attempts
@@ -165,7 +165,7 @@ async def dispatch(tid, body, client, session, *, actor=None):
     if active_dispatch is not None:
         active_dispatch["task"] = await svc.task_to_api_live(session, t)
         return active_dispatch
-    stable_id = conversation_handoffs.dispatch_id(handoff) if handoff else ""
+    stable_id = conversation_handoffs.dispatch_id(handoff) if handoff else stable_dispatch_id
     if instruction_scope:
         from uuid import uuid4
         from .dispatch_identity import execution_ref

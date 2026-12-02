@@ -29,7 +29,7 @@ from app.schema_migrations import (
 
 OLD_MERGE = "0067_merge_release_account_ownership"
 CANONICAL_MERGE = "0067_merge_account_ownership"
-CURRENT_HEAD = "0099_schedule_installation_reset"
+CURRENT_HEAD = "0101_mcp_task_create_receipts"
 
 
 class IntegratedMigrationHistoryTests(unittest.TestCase):
@@ -44,6 +44,8 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
                     INSERT INTO ai_schedule VALUES ('fixture-schedule');
                     CREATE TABLE ai_schedule_run (id VARCHAR(36) PRIMARY KEY);
                     INSERT INTO ai_schedule_run VALUES ('fixture-run');
+                    CREATE TABLE automation_workflow_run (id VARCHAR(36) PRIMARY KEY);
+                    INSERT INTO automation_workflow_run VALUES ('fixture-workflow');
                 """)
             with patch.dict(os.environ, {"DATABASE_URL": "sqlite+aiosqlite:///" + database.as_posix()}):
                 get_settings.cache_clear()
@@ -71,6 +73,63 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
                         self.assertEqual(connection.execute(
                             "SELECT id, sequence, attempts FROM runner_notification_outbox").fetchall(),
                             [("pending", 7, 2)])
+                        self.assertEqual(connection.execute(
+                            "SELECT id, last_polled_at FROM automation_workflow_run").fetchall(),
+                            [("fixture-workflow", None)])
+                        self.assertEqual(connection.execute(
+                            "SELECT COUNT(*) FROM mcp_task_create_receipt").fetchone(), (0,))
+                finally:
+                    get_settings.cache_clear()
+
+    def test_mcp_receipt_upgrade_downgrade_preserves_existing_workflow(self):
+        with tempfile.TemporaryDirectory(prefix="soduwork-mcp-schema-") as temporary:
+            database = Path(temporary) / "test.db"
+            with closing(sqlite3.connect(database)) as connection:
+                connection.executescript("""
+                    CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY);
+                    INSERT INTO alembic_version VALUES ('0099_schedule_installation_reset');
+                    CREATE TABLE automation_workflow_run (id VARCHAR(36) PRIMARY KEY, state TEXT);
+                    INSERT INTO automation_workflow_run VALUES ('existing', 'running');
+                """)
+            environment = {"DATABASE_URL": "sqlite+aiosqlite:///" + database.as_posix(),
+                           "SODUWORK_DATA_ROOT": str(Path(temporary) / "data")}
+            with patch.dict(os.environ, environment):
+                get_settings.cache_clear()
+                try:
+                    config = _config()
+                    command.upgrade(config, "head")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT * FROM automation_workflow_run").fetchone(), ("existing", "running", None))
+                        columns = connection.execute("PRAGMA table_info(mcp_task_create_receipt)").fetchall()
+                        self.assertEqual([column[1] for column in columns],
+                                         ["id", "request_digest", "task_id", "direct_started",
+                                          "result", "legacy_until"])
+                        self.assertEqual([column[1] for column in columns if column[5]], ["id"])
+                        insert = "INSERT INTO mcp_task_create_receipt (id,request_digest,task_id) VALUES (?,?,?)"
+                        connection.execute(insert, ("fixture-key", "digest", "task"))
+                        self.assertEqual(connection.execute(
+                            "SELECT direct_started, result, legacy_until FROM mcp_task_create_receipt"
+                        ).fetchone(), (0, None, None))
+                        with self.assertRaises(sqlite3.IntegrityError):
+                            connection.execute(insert, ("fixture-key", "other-digest", "task2"))
+                        connection.rollback()
+                    command.downgrade(config, "0100_workflow_poll_fairness")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT * FROM automation_workflow_run").fetchone(), ("existing", "running", None))
+                        self.assertFalse(connection.execute(
+                            "PRAGMA table_info(mcp_task_create_receipt)").fetchall())
+                    command.downgrade(config, "0099_schedule_installation_reset")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT * FROM automation_workflow_run").fetchone(), ("existing", "running"))
+                    command.upgrade(config, "head")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute("SELECT version_num FROM alembic_version").fetchone(),
+                                         (CURRENT_HEAD,))
+                        self.assertEqual(connection.execute(
+                            "SELECT COUNT(*) FROM mcp_task_create_receipt").fetchone(), (0,))
                 finally:
                     get_settings.cache_clear()
 
@@ -218,7 +277,9 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
         script = ScriptDirectory.from_config(_config())
         self.assertEqual(script.get_heads(), [CURRENT_HEAD])
         expected = {
-            CURRENT_HEAD: "0098_merge_runner_notifications",
+            CURRENT_HEAD: "0100_workflow_poll_fairness",
+            "0100_workflow_poll_fairness": "0099_schedule_installation_reset",
+            "0099_schedule_installation_reset": "0098_merge_runner_notifications",
             "0098_merge_runner_notifications": ("0096_schedule_target_desktop", "0097_runner_notifications"),
             "0097_runner_notifications": "0095_schedule_device_scope",
             "0096_schedule_target_desktop": "0095_schedule_device_scope",
@@ -458,12 +519,37 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
 
 
 class SQLiteMergeCompatibilityTests(unittest.TestCase):
+    def _historical_snapshot(self, revision):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="soduwork-migration-base-")))
+        database = directory / "base.db"
+        environment = {
+            "DATABASE_URL": "sqlite+aiosqlite:///" + database.as_posix(),
+            "SODUWORK_DATA_ROOT": str(directory / "data"),
+            "SODUWORK_ENV": "development",
+            "CLUSTER_REDIS_URL": "",
+        }
+        with patch.dict(os.environ, environment):
+            get_settings.cache_clear()
+            try:
+                command.upgrade(_config(), revision)
+            finally:
+                get_settings.cache_clear()
+        return database
+
+    @staticmethod
+    def _copy_snapshot(source, target):
+        # Each branch still migrates its own database from the actual common parent.
+        with closing(sqlite3.connect(source)) as base, closing(sqlite3.connect(target)) as copy:
+            base.backup(copy)
+
     def test_proxy_and_peer_merge_preserves_data_from_either_installed_branch(self):
         proxy = "0093_proxy_usage_shadow"
         peer = "0093_device_peer_identity"
+        snapshot = self._historical_snapshot("0092_task_text_storage")
         for installed in ((proxy,), (peer,), (proxy, peer)):
             with self.subTest(installed=installed), tempfile.TemporaryDirectory(prefix="soduwork-peer-merge-") as folder:
                 filename = Path(folder) / "test.db"
+                self._copy_snapshot(snapshot, filename)
                 environment = {
                     "DATABASE_URL": "sqlite+aiosqlite:///" + filename.as_posix(),
                     "SODUWORK_DATA_ROOT": str(Path(folder) / "data"),
@@ -594,9 +680,11 @@ class SQLiteMergeCompatibilityTests(unittest.TestCase):
                     get_settings.cache_clear()
 
     def test_legal_account_merge_preserves_data_from_either_installed_branch(self):
+        snapshot = self._historical_snapshot("0079_native_discovery")
         for installed in ("0080_legal_publications", "0080_account_lifecycle", "both"):
             with self.subTest(installed=installed), tempfile.TemporaryDirectory(prefix="soduwork-legal-merge-") as folder:
                 filename = Path(folder) / ".smoke-merge.db"
+                self._copy_snapshot(snapshot, filename)
                 environment = {"DATABASE_URL": "sqlite+aiosqlite:///" + filename.as_posix(),
                     "AUTH_SECRET": "isolated-legal-merge-secret", "ADMIN_PASS": "isolated-legal-merge-password",
                     "SODUWORK_ENV": "development", "CLUSTER_REDIS_URL": "", "SODUWORK_DATA_ROOT": str(Path(folder) / "data")}

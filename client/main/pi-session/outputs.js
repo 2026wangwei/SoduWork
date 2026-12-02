@@ -19,7 +19,10 @@ const fs = require('fs');
 const path = require('path');
 const { fileURLToPath } = require('url');
 const deliveryContract = require('../conversation/delivery-contract');
+const fileChangeJournal = require('../conversation/file-change-journal');
+const metadata = require('../conversation/metadata-snapshot.cjs');
 const { publishedDirectory } = require('../conversation/delivery-workspace.cjs');
+const { mtimeMs } = require('../file-stat-time.cjs');
 
 const SKIP_DIRS = new Set(['skills', 'node_modules', '.git', '.pi', '__pycache__', '.venv', 'node-compile-cache']);
 const SKIP_EXT = new Set(['.tmp', '.part', '.crdownload', '.swp']);
@@ -28,8 +31,7 @@ const SCAN_CAP = MAX_FILES + 1;       // Scan one extra entry to distinguish an 
 const MAX_DEPTH = 3;
 const IO_LIMIT = 16;
 const pendingScans = new Map();
-// Task capture needs a rejected receipt to diagnose a selected delivery.
-// Ordinary artifact readers must never receive that path.
+// A strict delivery can report a changed receipt without exposing it in previews.
 const taskCapture = new (require('node:async_hooks').AsyncLocalStorage)();
 const journalIds = new WeakMap();
 let nextJournalId = 0;
@@ -56,15 +58,9 @@ function _skip(name) {
   return SKIP_EXT.has(path.extname(name).toLowerCase());
 }
 
-// A completed journal can promote a file from earlier in the session into the
-// current turn. Check those bytes just as we do for a file predating the session.
-function needsReceipt(full, at, since, turnSince, changed) {
-  return (since && at < since) || (turnSince && at < turnSince && changed?.has(full));
-}
-
 /* Synchronous compatibility entry for legacy API users and tests. Main-process requests use
    scanAsync: the result cap does not bound visits to older workspace files. */
-function collect(dir, since, depth, out, changed, root = dir, turnSince = 0) {
+function collect(dir, since, depth, out, changed, root = dir, verifyBefore = since) {
   if (depth > MAX_DEPTH || out.length >= SCAN_CAP) return out;
   let entries;
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return out; }
@@ -82,27 +78,24 @@ function collect(dir, since, depth, out, changed, root = dir, turnSince = 0) {
     // Compare at the same precision as stored output timestamps. Filesystem
     // conversion can report an exact millisecond as e.g. 123.999 instead of 124.
     const at = Math.round(st.mtimeMs);
-    let journalConflict = false;
-    if (needsReceipt(full, at, since, turnSince, changed)) {
-      const receipt = matchingChange(changed, full, st);
-      if (!receipt) continue;
-      try {
-        const got = require('../conversation/metadata-snapshot.cjs').digest(receipt.root, receipt.file, receipt.size);
-        journalConflict = got.stat.nlink !== 1n || got.revision !== receipt.hash;
-      } catch (_) { journalConflict = true; }
-      if (journalConflict && !taskCapture.getStore()) continue;
+    const receipt = at < verifyBefore && changed?.get(full);
+    let proof;
+    if (shouldReadReceipt(receipt, st, at)) {
+      try { proof = metadata.digest(receipt.root, receipt.file, receipt.size); }
+      catch (_) { /* Only strict capture needs to distinguish an unreadable receipt. */ }
     }
-    out.push({ path: full, name, size: st.size, at, ...(journalConflict && { journalConflict }) });
+    const row = inventoryRow(full, name, st, at, since, receipt, proof);
+    if (row) out.push(row);
   }
   for (const ent of entries) {
     if (out.length >= SCAN_CAP) break;
     if (!ent.isDirectory() || _skip(ent.name) || SKIP_DIRS.has(ent.name) || publishedDirectory(root, dir, ent.name)) continue;
-    collect(path.join(dir, ent.name), since, depth + 1, out, changed, root, turnSince);
+    collect(path.join(dir, ent.name), since, depth + 1, out, changed, root, verifyBefore);
   }
   return out;
 }
 
-async function collectAsync(dir, since, depth, out, changed, root = dir, turnSince = 0) {
+async function collectAsync(dir, since, depth, out, changed, root = dir, verifyBefore = since) {
   if (depth > MAX_DEPTH || out.length >= SCAN_CAP) return out;
   let entries;
   try { entries = await fileIO(() => fs.promises.readdir(dir, { withFileTypes: true })); }
@@ -114,14 +107,13 @@ async function collectAsync(dir, since, depth, out, changed, root = dir, turnSin
       try {
         const st = await fileIO(() => fs.promises.stat(full));
         const at = Math.round(st.mtimeMs);
-        let journalConflict = false;
-        if (needsReceipt(full, at, since, turnSince, changed)) {
-          const receipt = matchingChange(changed, full, st);
-          if (!receipt) return null;
-          journalConflict = !await fileIO(() => verifyChange(receipt)).catch(() => false);
-          if (journalConflict && !taskCapture.getStore()) return null;
+        const receipt = at < verifyBefore && changed?.get(full);
+        let proof;
+        if (shouldReadReceipt(receipt, st, at)) {
+          try { proof = await fileIO(() => metadata.digestAsync(receipt.root, receipt.file, receipt.size)); }
+          catch (_) { /* Only strict capture needs to distinguish an unreadable receipt. */ }
         }
-        return { path: full, name: ent.name, size: st.size, at, ...(journalConflict && { journalConflict }) };
+        return inventoryRow(full, ent.name, st, at, since, receipt, proof);
       } catch (_) { return null; }
     }));
     // Concurrent metadata reads must not change which first 60 files win.
@@ -132,56 +124,53 @@ async function collectAsync(dir, since, depth, out, changed, root = dir, turnSin
   for (const ent of entries) {
     if (out.length >= SCAN_CAP) break;
     if (!ent.isDirectory() || _skip(ent.name) || SKIP_DIRS.has(ent.name) || publishedDirectory(root, dir, ent.name)) continue;
-    await collectAsync(path.join(dir, ent.name), since, depth + 1, out, changed, root, turnSince);
+    await collectAsync(path.join(dir, ent.name), since, depth + 1, out, changed, root, verifyBefore);
   }
   return out;
 }
 
 /* List outputs newest first using since as the session-start boundary. */
 function journalCandidates(cwd, journal, canonicalRoot) {
-  // Only a complete content comparison can extend the time-filtered inventory.
+  // A completed content receipt can recover writes when the filesystem clock lags.
   // The regular walk still enforces directory, depth, symlink and count limits.
-  if (!cwd || !journal || journal.truncated || !canonicalRoot ||
-      !require('../conversation/file-change-journal').matchesRoot(canonicalRoot, journal.cwd)) return new Map();
-  return new Map((journal.files || []).filter(row =>
+  if (!cwd || !journal || journal.truncated || !canonicalRoot || !Array.isArray(journal.files) ||
+      !fileChangeJournal.matchesRoot(canonicalRoot, journal.cwd)) return new Map();
+  return new Map(journal.files.filter(row =>
     ['created', 'modified', 'renamed'].includes(row.action) && row.after?.exists &&
     row.after.path === row.path && /^[a-f0-9]{64}$/.test(row.after.hash || '')
-  ).map(row => [path.join(cwd, row.path), { ...row.after, root: canonicalRoot, file: path.join(canonicalRoot, row.path) }]));
+  ).map(({path: relative, after}) => [path.join(cwd, relative),
+    { ...after, root: canonicalRoot, file: path.join(canonicalRoot, relative) }]));
 }
 
-function matchingChange(changed, file, stat) {
-  const receipt = changed?.get(file);
-  // Keep the complete journal candidate for task capture, including when a
-  // replacement changed its size. Packaging decides eligibility for that turn.
-  if (taskCapture.getStore()) return receipt;
-  return receipt && stat.size === receipt.size && Math.round(stat.mtimeMs) === Math.round(receipt.mtimeMs) ? receipt : null;
+function matchesTimeAndSize(receipt, size, at) {
+  return receipt && receipt.size === size && size <= fileChangeJournal.DEFAULTS.maxHashBytes &&
+    Math.round(receipt.mtimeMs) === at;
 }
 
-// The receipt can add an otherwise invisible path only while the opened file
-// still contains the captured bytes. Stream while checking its path and handle.
-async function verifyChange(receipt) {
-  const { assertNoLinks } = require('../plugin-resources');
-  const { stamp, same } = require('../conversation/runtime-artifacts.cjs');
-  const { root, file, size, hash } = receipt;
-  assertNoLinks(root, file);
-  const before = await fs.promises.lstat(file, { bigint: true });
-  if (!before.isFile() || before.nlink !== 1n || Number(before.size) !== size) return false;
-  const expected = stamp(before);
-  const handle = await fs.promises.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-  try {
-    if (!same(expected, stamp(await handle.stat({ bigint: true })))) return false;
-    const digest = require('node:crypto').createHash('sha256');
-    if (size) for await (const part of handle.createReadStream({ autoClose: false, end: size - 1 })) digest.update(part);
-    assertNoLinks(root, file);
-    return digest.digest('hex') === hash && same(expected, stamp(await handle.stat({ bigint: true }))) &&
-      same(expected, stamp(await fs.promises.lstat(file, { bigint: true })));
-  } finally { await handle.close(); }
+function shouldReadReceipt(receipt, stat, at) {
+  if (!receipt || receipt.size !== stat.size || stat.size > fileChangeJournal.DEFAULTS.maxHashBytes) return false;
+  return taskCapture.getStore() || matchesTimeAndSize(receipt, stat.size, at);
+}
+
+function inventoryRow(full, name, observed, at, since, receipt, proof) {
+  const sameContent = proof && proof.stat.nlink === 1n && proof.revision === receipt.hash &&
+    Number(proof.stat.dev) === observed.dev && Number(proof.stat.ino) === observed.ino;
+  const recorded = sameContent && matchesTimeAndSize(receipt, Number(proof.stat.size), Math.round(mtimeMs(proof.stat))) &&
+    matchesTimeAndSize(receipt, observed.size, at);
+  // A timestamp-only change can keep the file in ordinary session history.
+  // A changed or unreadable selected file requires an explicit error during packaging.
+  const journalConflict = receipt && !sameContent && taskCapture.getStore();
+  if (since && at < since && !recorded && !journalConflict) return null;
+  return { path: full, name, size: observed.size, at, ...(receipt && { recorded: Boolean(recorded) }),
+    ...(journalConflict && { journalConflict: true }) };
 }
 
 function scan(cwd, since, turnSince, journal) {
+  const scopeSince = Number(since) || 0, scopeTurn = Number(turnSince) || 0;
   let root;
   if (cwd && journal) { try { root = (fs.realpathSync.native || fs.realpathSync)(cwd); } catch (_) { /* No recovery outside a verified root. */ } }
-  return scanned(cwd, since, turnSince, cwd ? collect(cwd, Number(since) || 0, 0, [], journalCandidates(cwd, journal, root), cwd, Number(turnSince) || 0) : []);
+  return scanned(cwd, scopeSince, scopeTurn,
+    cwd ? collect(cwd, scopeSince, 0, [], journalCandidates(cwd, journal, root), cwd, Math.max(scopeSince, scopeTurn)) : []);
 }
 
 function scanned(cwd, since, turnSince, out) {
@@ -189,16 +178,25 @@ function scanned(cwd, since, turnSince, out) {
   const truncated = out.length > MAX_FILES;
   // The extra row only detects truncation. Select by the traversal priority
   // before sorting for display, so a newer overflow row cannot evict a root report.
-  const files = out.slice(0, MAX_FILES).sort((a, b) => b.at - a.at).map((item) => ({
+  const rejected = new Set(out.filter(item => item.recorded === false).map(item => item.path));
+  const files = out.slice(0, MAX_FILES).sort((a, b) => b.at - a.at).map(({ recorded, ...item }) => ({
     ...item,
     relative: path.relative(cwd, item.path).split(path.sep).join('/'),
-    changedInTurn: Boolean(Number(turnSince) && Number(item.at) >= Number(turnSince)),
+    changedInTurn: Boolean(Number(turnSince) && (Number(item.at) >= Number(turnSince) || recorded)),
   }));
   const delivery = deliveryContract.classify(cwd || '', files);
+  // Keep older files in the session inventory. An inferred delivery cannot
+  // promote a file whose current bytes failed its completed-turn receipt.
+  if (!taskCapture.getStore() && delivery.source === 'inferred' && delivery.items.some(file => rejected.has(file.path))) {
+    delivery.items = delivery.items.filter(file => !rejected.has(file.path));
+    delivery.omittedCount = files.length - delivery.items.length;
+    delivery.warnings.push('部分交付链接未匹配本轮工作区文件，请核对后重新交付');
+  }
   if (Number(turnSince)) {
+    const verified = new Set(files.filter(file => file.changedInTurn && file.at < turnSince).map(file => file.relative));
     delivery.items = delivery.items.map((item) => ({
       ...item,
-      changedInTurn: Number(item.at || 0) >= Number(turnSince),
+      changedInTurn: Number(item.at || 0) >= Number(turnSince) || verified.has(item.relative),
     }));
   }
   return { files, truncated, delivery, ...scope };
@@ -213,7 +211,7 @@ function scanAsync(cwd, since, turnSince, journal) {
   const request = (async () => {
     const root = cwd && journal ? await fileIO(() => fs.promises.realpath(cwd)).catch(() => '') : '';
     return scanned(cwd, scopeSince, scopeTurn,
-      cwd ? await collectAsync(cwd, scopeSince, 0, [], journalCandidates(cwd, journal, root), cwd, scopeTurn) : []);
+      cwd ? await collectAsync(cwd, scopeSince, 0, [], journalCandidates(cwd, journal, root), cwd, Math.max(scopeSince, scopeTurn)) : []);
   })()
     .finally(() => { if (pendingScans.get(key) === request) pendingScans.delete(key); });
   pendingScans.set(key, request);
@@ -221,23 +219,6 @@ function scanAsync(cwd, since, turnSince, journal) {
 }
 
 function list(cwd, since, turnSince) { return scan(cwd, since, turnSince).files; }
-
-// A fast write can receive a filesystem timestamp slightly before Date.now()
-// at the turn boundary. A completed content journal provides stronger evidence
-// for an already indexed file, without broadening the time window or file scope.
-function withJournal(scanned, journal) {
-  if (!journal || journal.truncated) return scanned;
-  const changed = new Map((journal?.files || []).filter(row =>
-    ['created', 'modified', 'renamed'].includes(row.action) && row.after?.exists &&
-    row.after.path === row.path).map(row => [row.path, row.after]));
-  const mark = file => {
-    const after = changed.get(file.relative);
-    return after && after.size === file.size && Math.round(after.mtimeMs) === file.at
-      ? { ...file, changedInTurn: true } : file;
-  };
-  return { ...scanned, files: scanned.files.map(mark),
-    delivery: { ...scanned.delivery, items: scanned.delivery.items.map(mark) } };
-}
 
 /*
  * Restrict renderer-opened files to this conversation's workspace.
@@ -271,4 +252,4 @@ function navigation(cwd, raw) {
   return { kind: 'blocked' };
 }
 
-module.exports = { captureSnapshot: read => taskCapture.run(true, read), fileIO, inventoryAsync: (cwd, since) => collectAsync(cwd, since, 0, []), list, scan, scanAsync, withJournal, inside, navigation, _collect: collect };
+module.exports = { captureSnapshot: read => taskCapture.run(true, read), fileIO, inventoryAsync: (cwd, since) => collectAsync(cwd, since, 0, []), list, scan, scanAsync, inside, navigation, _collect: collect };

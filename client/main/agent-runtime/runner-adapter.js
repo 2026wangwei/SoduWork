@@ -741,6 +741,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       ? completedOutputJournal.changes : null;
   }
   async function beginFileJournal(turnId) {
+    completedOutputJournal = null;
     const journal = { turnId: String(turnId || ''), before: null };
     activeFileJournal = journal;
     state.artifactCaptureWarning = '';
@@ -2437,7 +2438,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     outputSnapshot() {
       const journal = scanJournal();
       const scanned = outputs.scan(outputRoot(), outputSince, state.startedAt, journal);
-      return { ...outputs.withJournal(scanned, journal), fileChanges: outputChanges(), pluginValidation: pluginGeneration.records(handle) };
+      return { ...scanned, fileChanges: outputChanges(), pluginValidation: pluginGeneration.records(handle) };
     },
     async outputSnapshotAsync() {
       const since = outputSince, turnSince = state.startedAt, fileChanges = outputChanges();
@@ -2445,7 +2446,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       const scanned = await outputs.scanAsync(outputRoot(), since, turnSince, journal);
       if (outputSince !== since || state.startedAt !== turnSince || outputChanges() !== fileChanges || scanJournal() !== journal)
         throw Error('当前轮次的成果已变化，请刷新后重试');
-      return { ...outputs.withJournal(scanned, journal), fileChanges, pluginValidation: pluginGeneration.records(handle) };
+      return { ...scanned, fileChanges, pluginValidation: pluginGeneration.records(handle) };
     },
     async closeForDeviceTransfer() {
       const refusal = () => Object.assign(Error('原执行尚未确认结束，迁移保持冻结；请核对本机执行状态后重试'),

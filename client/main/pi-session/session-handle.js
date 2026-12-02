@@ -38,10 +38,6 @@ function create(ctx) {
     return journal && journal.startedAt === ctx.run.startedAt && journal.changes === outputJournal()
       ? journal.changes : null;
   }
-  function completedOutputs(scanned) {
-    const journal = completedJournal();
-    return journal ? require('./outputs').withJournal(scanned, journal) : scanned;
-  }
   return {
 ref: ctx.ref,
 resumeLocation() { return ctx.piSession.sessionManager.getSessionFile(); },
@@ -71,16 +67,17 @@ outputs() {
     },
 outputSnapshot() {
       const since = outputsSince();
-      return { ...completedOutputs(require('./outputs').scan(outputRoot(), since, ctx.run.startedAt || 0, completedJournal())),
+      return { ...require('./outputs').scan(outputRoot(), since, ctx.run.startedAt || 0, completedJournal()),
         pluginSince: ctx.pluginOutputSince, pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges: outputJournal() };
     },
 async outputSnapshotAsync() {
       const since = outputsSince();
       const turnSince = ctx.run.startedAt || 0, fileChanges = outputJournal();
-      const scanned = await require('./outputs').scanAsync(outputRoot(), since, turnSince, completedJournal());
-      if ((ctx.run.startedAt || 0) !== turnSince || outputJournal() !== fileChanges)
+      const journal = completedJournal();
+      const scanned = await require('./outputs').scanAsync(outputRoot(), since, turnSince, journal);
+      if ((ctx.run.startedAt || 0) !== turnSince || outputJournal() !== fileChanges || completedJournal() !== journal)
         throw Error('当前轮次的成果已变化，请刷新后重试');
-      return { ...completedOutputs(scanned), pluginSince: ctx.pluginOutputSince, pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges };
+      return { ...scanned, pluginSince: ctx.pluginOutputSince, pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges };
     },
 fileChanges: null,
 model: ctx.prep.model,
