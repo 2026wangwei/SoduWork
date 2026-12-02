@@ -238,6 +238,7 @@ RELEASE_SMOKES = tuple(sorted((
     "smoke/smoke_managed_agents.py",
     "smoke/smoke_managed_work_route.py",
     "test_workflow_route_policy.py",
+    "test_workflow_poll_fairness.py",
     "test_plugin_binding_contract.py",
     "test_plugin_manifest_contract.py",
     "test_environment_contracts.py",
