@@ -227,6 +227,17 @@ if (typeof electron === 'string') {
       assert.equal(await js('ChatWorkbench.state().open'), true);
       return visibleWebsite;
     }
+    async function captureWebsite(view) {
+      // Chromium can acknowledge navigation before the child compositor has
+      // produced its first frame after a Windows view becomes visible.
+      let image;
+      await until(async () => {
+        try { image = await view.webContents.capturePage(undefined, { stayAwake: true }); }
+        catch (error) { if (error.message !== 'UnknownVizError') throw error; return false; }
+        return !image.isEmpty();
+      });
+      return image;
+    }
     const reset = async () => {
       await js('NativeChat.reset();void 0;');
       await until(() => win.contentView.children.length === 0);
@@ -244,7 +255,7 @@ if (typeof electron === 'string') {
       await click(link);
       const visibleWebsite = await website(legacyHistory.oldHeading);
       if (visit) {
-        const pixels = await visibleWebsite.webContents.capturePage();
+        const pixels = await captureWebsite(visibleWebsite);
         assert.ok(!pixels.isEmpty());
         fs.writeFileSync(path.join(out, 'legacy-pi-website-preview.png'), pixels.toPNG());
       }
@@ -269,7 +280,7 @@ if (typeof electron === 'string') {
       }
       const oldPage = await checkResult(legacyHistory.oldHeading, '.ndelivery [data-open-app]');
       if (scenario === 'collision') {
-        const image = await oldPage.webContents.capturePage();
+        const image = await captureWebsite(oldPage);
         assert.ok(!image.isEmpty());
         fs.writeFileSync(path.join(out, 'continued-pi-website-preview.png'), image.toPNG());
       }
