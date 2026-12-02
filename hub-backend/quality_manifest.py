@@ -418,6 +418,7 @@ RELEASE_SMOKES = tuple(sorted((
     "test_acp_plan_history.py",
     "test_codex_account_acp.py",
     "test_codex_acp_outcome.py",
+    "test_dialogue_delivery.py",
     "test_dsh_access_policy.py",
     "test_dsh_gateway.py",
     "test_execution_stream_identity.py",
