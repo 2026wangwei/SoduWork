@@ -421,7 +421,7 @@ function assertClassifiedReadable(app, id, captured, row, classified, desktop = 
   // Desktop sharing applies only to native rows. Transfers, imports and remote
   // locators keep their original account boundary even when stored locally.
   const recordHubs = new Set();
-  const creatorOwner = provenance?.account && crypto.createHash('sha256').update('soduwork-account\0' + provenance.account).digest('hex').slice(0, 32);
+  const creatorOwner = provenance?.account && accountOwner(provenance.account);
   let proven = false;
   if (provenance) {
     const creatorHub = origin(provenance.hub);
@@ -503,6 +503,16 @@ function assertClassifiedReadable(app, id, captured, row, classified, desktop = 
     assertClassifiedOwner(app, id, captured, row, { readOnly: true }, local);
 }
 function origin(value) { try { return new URL(value).origin; } catch (_) { return ''; } }
+const signedOutActor = Object.freeze({ identity: null, owner: '', readScope: '', authenticated: false, candidates: Object.freeze([]) });
+function accountOwner(account) {
+  return crypto.createHash('sha256').update('soduwork-account\0' + account).digest('hex').slice(0, 32);
+}
+function assertHistoryViewer(captured, viewer) {
+  // A renderer identity can only narrow the authorized main-process view.
+  if (captured.readScope && (!viewer || typeof viewer.user !== 'string' || !viewer.user ||
+      origin(viewer.hub) !== origin(captured.identity?.hub) || accountOwner(viewer.user) !== captured.owner))
+    throw Error('账号已切换，请在当前账号重新打开会话');
+}
 function readScope(identity, trustedOwner = '') {
   let owner = trustedOwner;
   try { owner = runtime.scope(identity); } catch (_) {}
@@ -516,13 +526,13 @@ function assertLocalMutation(app, id, captured = actor(app), row = {}) {
     throw Error('请先登录 SoduWork 后查看会话');
   assertClassifiedReadable(app, id, captured, row, local);
 }
-function authorizedRows(app, rows, identity, desktop = false) {
-  const captured = actor(app, identity), metadata = metadataReader(app, true);
+function authorizedRows(app, rows, identity, desktop = false, captured = actor(app, identity)) {
+  const metadata = metadataReader(app, true);
   return filterVisible(app, rows, captured, row => classify(app, row.sessionId || row.id, row, metadata), desktop);
 }
 const publicRow = ({ workOwner, historyNativeOwners, ...row }) => row;
-function visible(app, rows, identity, desktop = false) {
-  return authorizedRows(app, rows, identity, desktop).map(publicRow);
+function visible(app, rows, identity, desktop = false, captured) {
+  return authorizedRows(app, rows, identity, desktop, captured).map(publicRow);
 }
 const visibleOnDevice = (app, rows, identity) => visible(app, rows, identity, true);
 async function visibleAsync(app, rows, identityOf) {
@@ -564,5 +574,6 @@ function assertSameActor(captured, current) {
     throw Error('账号已切换，请在当前账号重新打开会话');
 }
 module.exports = { assertLocalCurrent, assertLocalMutation, actor, assertOwner, assertReadable, assertCurrent, assertSameActor,
-  assertDeviceReadable, assertOriginalPreviewReadable, usesDeviceChatContext, requestsAccountContext, visible, visibleOnDevice,
+  assertHistoryViewer, signedOutActor, assertDeviceReadable, assertOriginalPreviewReadable,
+  usesDeviceChatContext, requestsAccountContext, visible, visibleOnDevice,
   authorizedRows, visibleAsync, isOwnerlessNativeArchive, classifyLocal, catalogChecker, readScope };

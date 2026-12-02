@@ -22,7 +22,7 @@ async function fixture(t, count = 123) {
   const app = { getPath: () => root };
   const counters = { native: 0, external: 0 };
   let account = 'a', workspace;
-  const actor = () => account === 'a' ? identity() : identity('two');
+  const actor = () => account && identity(account === 'a' ? 'one' : 'two');
   let discover = async () => ({ ok: true, chats: [] }), discoverArchived = discover;
   const bridge = createPiSessionBridge({ app, runnerAdapters: [], sessionModule: {
     open: async () => assert.fail('Listing local history cannot start a runtime'),
@@ -299,6 +299,7 @@ test('trusted signed-out desktop can browse native rows and stale discovery cann
   require('../main/pi-session/environment-ipc').install({ app: f.app, session: f.bridge,
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) } });
   const read = options => handlers.get('pi-session-history')(desktopEvent(), options);
+  f.switch(null);
   const anonymous = await read({ source: 'local' });
   assert.equal(anonymous.ok, true);
   assert.equal(anonymous.chats.length, 42);
@@ -307,6 +308,46 @@ test('trusted signed-out desktop can browse native rows and stale discovery cann
   const initial = identity();
   auth.identity = () => initial; auth.session = () => initial.session;
   auth.localOwner = () => require('../main/platform-connections/runtime.cjs').scope(initial);
+  f.switch('a');
+  const viewer = { hub: initial.hub, user: 'one' };
+  const expired = await read({ source: 'local', viewer, workspace: anonymous.localCatalog.workspace,
+    catalogRevision: anonymous.localCatalog.revision, refresh: true });
+  assert.equal(expired.ok, false); assert.equal(expired.code, 'LOCAL_HISTORY_WORKSPACE_CHANGED');
+  assert.deepEqual(expired.chats, []); assert.equal(expired.localCatalog, undefined);
+  const restored = await read({ source: 'local', viewer });
+  assert.equal(restored.ok, true, restored.reason);
+  assert.notEqual(restored.localCatalog.workspace, anonymous.localCatalog.workspace);
+  assert.equal(restored.chats.length, 42);
+  for (const mismatch of [{ ...viewer, user: 'two' }, { ...viewer, hub: 'https://other.invalid' }]) {
+    for (const source of ['local', 'account']) {
+      const denied = await read({ source, viewer: mismatch });
+      assert.equal(denied.ok, false); assert.equal(denied.code, undefined);
+      assert.deepEqual(denied.chats, []); assert.equal(denied.localCatalog, undefined);
+    }
+  }
+  await f.store.register([{ id: 'account-private', historyAliasIds: ['private-alias'], historyProtection: 'account',
+    workOwner: auth.localOwner(), adapterId: 'pi', creator: { hub: viewer.hub, account: viewer.user }, at: 100 }]);
+  assert.ok((await read({ source: 'local', viewer })).localCatalog.items.some(item => item.id === 'account-private'));
+  for (const retainedOffline of [false, true]) {
+    if (retainedOffline) {
+      auth.identity = () => ({ hub: initial.hub, clientId: initial.clientId }); auth.session = () => ''; f.switch(null);
+      assert.equal(require('../main/conversation/history-access').actor(f.app).authenticated, false);
+      assert.ok(require('../main/conversation/history-access').actor(f.app).readScope);
+    }
+    const guest = { hub: viewer.hub, user: '' };
+    const page = await read({ source: 'local', viewer: guest, limit: 2 });
+    assert.equal(page.ok, true, page.reason);
+    assert.equal(page.localCatalog.workspace, anonymous.localCatalog.workspace);
+    assert.equal(page.localCatalog.items.length, 42);
+    assert.ok(page.localCatalog.items.every(item => item.id.startsWith('local-') && !item.historyAliasIds.includes('private-alias')));
+    assert.equal(page.chats.length, 2); assert.ok(page.chats.every(item => item.id.startsWith('local-')));
+    const more = await read({ source: 'local', viewer: guest, after: page.next, limit: 2,
+      workspace: page.localCatalog.workspace, catalogRevision: page.localCatalog.revision });
+    assert.ok(more.ok && more.chats.every(item => item.id.startsWith('local-')));
+    assert.equal(more.localCatalog.items, undefined);
+    assert.equal((await read({ source: 'account', viewer: guest })).ok, false);
+  }
+  auth.identity = () => initial; auth.session = () => initial.session; f.switch('a');
   f.discover(() => new Promise(resolve => { release = resolve; }));
   const pending = read({ source: 'local', refresh: true });
   while (!release) await new Promise(resolve => setImmediate(resolve));
@@ -596,17 +637,21 @@ test('retired history registration lookup observes committed WAL changes across 
   } finally { db.close(); }
 });
 
-test('simultaneous small pages yield while checking current ownership of their rows', async t => {
-  const count = 24, f = await fixture(t, count + 10), first = await f.read({ limit: count });
-  const list = f.store.list;
+function batchListReplies(t, store, count) {
+  const list = store.list;
   let replies = 0, release;
   const together = new Promise(resolve => { release = resolve; });
-  t.mock.method(f.store, 'list', async (...args) => {
+  t.mock.method(store, 'list', async (...args) => {
     const result = await list(...args);
     if (++replies === count) release();
     await together;
     return result;
   });
+}
+
+test('simultaneous small pages yield while checking current ownership of their rows', async t => {
+  const count = 24, f = await fixture(t, count + 10), first = await f.read({ limit: count });
+  batchListReplies(t, f.store, count);
   const access = require('../main/conversation/history-access'), authorize = access.assertDeviceReadable;
   let checked = 0, beforeNextTurn;
   t.mock.method(access, 'assertDeviceReadable', (...args) => {
@@ -619,4 +664,28 @@ test('simultaneous small pages yield while checking current ownership of their r
   assert.ok(pages.every(page => page.chats.length === 5));
   assert.equal(checked, count * 6, 'Every returned row, including the lookahead, receives a live check');
   assert.ok(beforeNextTurn > 0 && beforeNextTurn < checked, 'Concurrent replies must leave room for another event-loop turn');
+});
+
+test('anonymous and authenticated windows share one per-turn budget for live history checks', async t => {
+  const f = await fixture(t, 50), guest = { user: '' };
+  // Keep the time limit from masking a second window's independent row allowance.
+  t.mock.method(performance, 'now', () => 100);
+  const accountPage = await f.read({ limit: 1 }), guestPage = await f.read({ viewer: guest, limit: 1 });
+  assert.notEqual(accountPage.localCatalog.workspace, guestPage.localCatalog.workspace);
+  batchListReplies(t, f.store, 2);
+  const access = require('../main/conversation/history-access'), authorize = access.assertDeviceReadable;
+  let checked = 0, beforeNextTurn;
+  t.mock.method(access, 'assertDeviceReadable', (...args) => {
+    if (++checked === 1) setImmediate(() => { beforeNextTurn = checked; });
+    return authorize(...args);
+  });
+  const more = (page, viewer) => f.read({ viewer, limit: 40, after: page.next,
+    workspace: page.localCatalog.workspace, catalogRevision: page.localCatalog.revision });
+  const [accountRows, guestRows] = await Promise.all([more(accountPage), more(guestPage, guest)]);
+  assert.equal(accountRows.localCatalog.workspace, accountPage.localCatalog.workspace);
+  assert.equal(guestRows.localCatalog.workspace, guestPage.localCatalog.workspace);
+  assert.equal(accountRows.chats.length, 40);
+  assert.equal(guestRows.chats.length, 40);
+  assert.equal(checked, 82);
+  assert.ok(beforeNextTurn > 0 && beforeNextTurn <= 32, 'Both windows together can check at most 32 rows per turn');
 });

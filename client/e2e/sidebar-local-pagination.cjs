@@ -14,16 +14,20 @@ if (typeof electron === 'string') {
   fs.mkdirSync(output, { recursive: true });
   app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-local-pages-')));
   const report = { ok: false, cases: [], screenshots: [] }, calls = [];
-  let win, revision = 1, discoveryUnavailable = true;
+  let win, revision = 1, discoveryUnavailable = true, unavailable = false;
+  let workspace = 'pagination-fixture';
   const rows = Array.from({ length: 123 }, (_, i) => ({ id: 'saved-' + i, title: 'Saved ' + i, at: 123 - i, adapterId: 'pi' }));
   ipcMain.handle('pi-session-history', (_event, options) => {
     if (options?.source === 'account') return { ok: true, chats: [] };
     assert.equal(options?.source, 'local'); calls.push(options);
+    if (unavailable) return { ok: false, reason: 'Local catalog unavailable', chats: [] };
+    if (options.workspace && options.workspace !== workspace)
+      return { ok: false, reason: 'Local history workspace changed', code: 'LOCAL_HISTORY_WORKSPACE_CHANGED', chats: [] };
     const start = options.after ? rows.findIndex(row => row.id === options.after.id) + 1 : 0;
     const chats = rows.slice(start, start + options.limit), last = chats.at(-1);
     return { ok: true, chats, next: start + chats.length < rows.length ? { id: last.id, at: last.at } : null,
       ...(options.refresh && discoveryUnavailable ? { refreshError: 'Native inventory unavailable' } : {}),
-      localCatalog: { workspace: 'pagination-fixture', revision,
+      localCatalog: { workspace, revision,
         ...(options.catalogRevision === revision ? {} : { items: rows.map(row => ({ id: row.id, historyAliasIds: [] })) }) } };
   });
   const js = code => win.webContents.executeJavaScript(code, true);
@@ -85,6 +89,27 @@ if (typeof electron === 'string') {
     assert.equal(await js('new Set([...document.querySelectorAll("#wsChats .ws-chat")].map(row=>row.dataset.chatId)).size'), 163);
     assert.deepEqual(await js('errors'), []);
     report.cases.push('A catalog revision during append keeps the restart button visible and its mouse click loads records before the old cursor');
+    unavailable = true;
+    await js('WorkspaceShell.refreshConversationHistory()');
+    const reload = 'document.querySelector("#wsLocalHistoryActions button:last-child")';
+    await until(reload + '?.checkVisibility() && !' + reload + '.disabled');
+    const beforeReload = calls.length;
+    unavailable = false;
+    workspace = 'restored-fixture';
+    revision = 1;
+    rows.splice(0, rows.length, { id: 'restored-chat', title: 'Verified after sign-in', at: 1, adapterId: 'pi' });
+    await js(reload + '.click()');
+    await until('row("restored-chat") && !row("saved-0") && document.querySelector("#wsLocalHistoryActions").hidden');
+    const reloadCalls = calls.slice(beforeReload);
+    assert.equal(reloadCalls.length, 2);
+    assert.equal(reloadCalls[0].workspace, 'pagination-fixture');
+    assert.equal(reloadCalls[1].workspace, undefined);
+    assert.equal(reloadCalls[1].catalogRevision, undefined);
+    assert.equal(reloadCalls[1].after, undefined);
+    assert.equal(reloadCalls[1].viewer.user, 'employee');
+    assert.equal(await js(count), 1);
+    assert.deepEqual(await js('errors'), []);
+    report.cases.push('Reload recovers the signed-in workspace in one fresh request and replaces previously displayed rows');
     report.ok = true;
   }).catch(async error => {
     report.error = error.stack; console.error(error.stack);

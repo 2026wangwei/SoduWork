@@ -8,6 +8,7 @@ function fixture(user = 'user-a', options = {}) {
   const window = { URL,
     setTimeout: options.setTimeout, clearTimeout: options.clearTimeout,
     addEventListener(name, fn) { (events.get(name) || events.set(name, []).get(name)).push(fn); },
+    dispatchEvent(event) { for (const fn of events.get(event.type) || []) fn(event); },
     SoduWorkAPI: { hubBase: () => hub, clientAuthSnapshot: () => ({ user: user ? { id: user } : null, clientId: device }),
       taskStorageKey: () => ['cache', hub, device, user || 'unbound'].join('@') },
     soduWorkAPI: { conversationSession: {
@@ -17,7 +18,7 @@ function fixture(user = 'user-a', options = {}) {
       onEventBatch(fn) { const sub = { fn, closed: false }; subscriptions.push(sub); return () => { sub.closed = true; }; },
     } },
   };
-  const sandbox = vm.createContext({ window, URL, document: options.document });
+  const sandbox = vm.createContext({ window, URL, Event, document: options.document });
   for (const name of ['workspace-chat-history', 'workspace-sidebar-state', 'workspace-chat-list']) {
     let source = fs.readFileSync(path.join(__dirname, '../components/workspace', name + '.js'), 'utf8');
     if (options.realHistory && name === 'workspace-chat-list') {
@@ -539,6 +540,77 @@ test('local read failure and changed-profile replies preserve the last successfu
   assert.equal(await f.api.refreshLocalHistory(), false);
   assert.deepEqual(Array.from(f.ctx.chatItems, row => row.id), f.rows.map(row => row.id));
   f.profile('profile-one'); assert.equal(await f.api.refreshLocalHistory(), true);
+});
+
+test('an authoritative workspace change clears the old sidebar and retries the first page once', async () => {
+  const calls = [], accounts = [];
+  let changed = false, finish;
+  const reply = (workspace, id) => ({ ok: true, chats: [{ id, title: id }], next: { at: 4, id },
+    localCatalog: { workspace, revision: 1, items: [{ id, historyAliasIds: ['alias-' + id] }] } });
+  const f = fixture('user-a', { local: true, realHistory: true, history: async options => {
+    if (options.source === 'account') return new Promise(resolve => accounts.push(resolve));
+    calls.push(options);
+    if (!changed) return reply('old-workspace', 'old-row');
+    if (options.workspace === 'old-workspace') return { ok: false, code: 'LOCAL_HISTORY_WORKSPACE_CHANGED' };
+    return new Promise(resolve => { finish = resolve; });
+  } });
+  f.api.subscribeConversationPresence();
+  assert.equal(await f.api.refreshLocalHistory(), true);
+  f.ctx.activeChatId = 'old-row'; f.ctx.chatNames.set('old-row', { title: 'Old name' });
+  changed = true;
+  const reloading = f.api.refreshLocalHistory({ append: true });
+  await tick();
+  assert.equal(calls.length, 3);
+  assert.equal(calls[1].after.id, 'old-row');
+  assert.equal(calls[2].after, undefined);
+  assert.equal(calls[2].workspace, undefined);
+  assert.equal(calls[2].catalogRevision, undefined);
+  assert.equal(calls[2].viewer.user, 'user-a');
+  assert.equal(f.ctx.activeChatId, ''); assert.equal(f.ctx.chatNames.size, 0);
+  assert.equal(f.window.WorkspaceSidebarState.localHistoryId('alias-old-row'), '');
+  assert.equal(f.subscriptions[0].closed, true);
+  accounts[0]({ ok: true, chats: [row('old-account-row')] });
+  f.subscriptions[0].fn({ sessionId: 'old-presence', presence: row('old-presence') });
+  await tick(); assert.equal(f.ctx.chatItems.length, 0);
+  finish(reply('new-workspace', 'new-row'));
+  assert.equal(await reloading, true);
+  assert.deepEqual(Array.from(f.ctx.chatItems, item => item.id), ['new-row']);
+  assert.equal(f.window.WorkspaceSidebarState.localHistoryId('alias-new-row'), 'new-row');
+});
+
+test('restoring the same account retries a local read after the pending authentication state', async () => {
+  const f = localFixture('user-a', 3);
+  let state = 'pending';
+  const snapshot = f.window.SoduWorkAPI.clientAuthSnapshot;
+  f.window.SoduWorkAPI.clientAuthSnapshot = () => ({ ...snapshot(), state });
+  f.fail(true); assert.equal(await f.api.refreshLocalHistory(), false);
+  await f.switch('user-a', 'soduwork-client-auth-required');
+  f.fail(false); state = 'active';
+  await f.switch('user-a', 'soduwork-device-auth');
+  assert.equal(f.ctx.chatItems.length, 3);
+  const calls = f.calls.length;
+  await f.switch('user-a', 'soduwork-device-auth');
+  assert.equal(f.calls.length, calls, 'An unchanged active credential leaves a healthy catalog in place');
+});
+
+test('workspace recovery keeps the mounted chat and restores selection only for its verified native session', async () => {
+  for (const mounted of ['running', 'new-draft']) {
+    let workspace = 'before';
+    const f = fixture('user-a', { local: true, realHistory: true, history: async options => {
+      if (options.source === 'account') return { ok: true, chats: [] };
+      if (options.workspace && options.workspace !== workspace) return { ok: false, code: 'LOCAL_HISTORY_WORKSPACE_CHANGED' };
+      return { ok: true, chats: [{ id: 'running', title: 'Active thread', live: true }],
+        localCatalog: { workspace, revision: 1, items: [{ id: 'running', historyAliasIds: ['native-running'] }] } };
+    } });
+    f.ctx.root = { querySelectorAll: () => [] };
+    f.ctx.active = 'create'; f.ctx.activeChatId = 'running';
+    f.window.NativeChat = { sessionInfo: () => ({ sessionId: mounted === 'running' ? 'native-running' : mounted }) };
+    f.window.WorkspaceHost = { open: () => assert.fail('A sidebar refresh cannot remount the chat') };
+    await f.api.refreshLocalHistory(); workspace = 'after';
+    assert.equal(await f.api.refreshLocalHistory({ refresh: true }), true);
+    assert.equal(f.ctx.activeChatId, mounted === 'running' ? 'running' : '');
+    assert.equal(f.ctx.active, 'create');
+  }
 });
 
 test('initial local tombstones do not discard an unrelated concurrently loading account directory', async () => {

@@ -214,19 +214,23 @@ function install({ app, ipcMain, session, isRemote, identityOf, capabilityGrants
         if (app.getPath('userData') !== profile) throw Error('Local history workspace changed');
       }
       checkIdentity();
-      const identity = require('../conversation/requirement-context').cachedIdentity(app);
+      const anonymous = local && options.viewer?.user === '';
+      if (!anonymous && desktop && (local || account) && options.viewer !== undefined) access.assertHistoryViewer(captured, options.viewer);
+      const recipient = anonymous ? access.signedOutActor : captured;
+      const identity = anonymous ? null : require('../conversation/requirement-context').cachedIdentity(app);
       if (desktop && !isTrusted(event)) throw Error('页面已变化，请重新读取会话');
-      const rows = require('../conversation/work-conversation-cards').visibleHistory(app, result.chats || [], identity, desktop && !account);
+      const rows = require('../conversation/work-conversation-cards').visibleHistory(app, result.chats || [], identity, desktop && !account, recipient);
       // Device tombstones also carry native aliases. Only desktop navigation
       // consumes them; other clients keep their account lifecycle receipts.
       const lifecycle = !desktop && result.lifecycle ? result.lifecycle.filter(row => !row.localReplica) : result.lifecycle;
       const present = values => desktop && !account
-        ? require('../conversation/requirement-partitions.cjs').visibleRows(app, values, captured) : values;
+        ? require('../conversation/requirement-partitions.cjs').visibleRows(app, values, recipient) : values;
       const chats = rows.map(row => conversationTitles.decorate(app, require('../conversation/requirement-context').decorate(app, row, identity)));
       return { ...result, ...(lifecycle ? { lifecycle: present(lifecycle) } : {}), chats: present(chats),
         ...(result.localCatalog?.items ? {localCatalog: { ...result.localCatalog, items: present(result.localCatalog.items) }} : {}) };
     }
-    catch (e) { return { ok: false, reason: String((e && e.message) || e), chats: [] }; }
+    catch (e) { return { ok: false, reason: String((e && e.message) || e), chats: [],
+      ...(e?.code === 'LOCAL_HISTORY_WORKSPACE_CHANGED' ? { code: e.code } : {}) }; }
   });
 
 }
