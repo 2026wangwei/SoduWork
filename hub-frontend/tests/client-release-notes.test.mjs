@@ -26,3 +26,38 @@ test('six packages share one escaped release note and legacy empty releases stay
   assert.ok(page.nodes(node => node.type === 'summary' && node.props.children === 'Release notes').length)
   assert.equal(page.nodes(node => node.type === 'div' && node.props['data-user-content'])[0].props.children, notes)
 })
+
+test('a release notes outage leaves installer actions available and lets notes retry independently', async t => {
+  let releaseReads = 0, notesReads = 0
+  const version = '2.0.0'
+  const content = () => page.nodes(node => node.props['data-user-content']).map(node => node.props.children)
+  const page = await createComponentHarness(new URL('../src/screens/ClientReleases.jsx', import.meta.url), {
+    dependencies: { '../api.js': { can: () => true, api: {
+      clientReleases: async () => {
+        releaseReads++
+        return { releases: [{ id: 'installer', version, channel: 'stable', platform: 'linux',
+          artifactName: 'soduwork.deb', notes: 'Notes stored with the installer' }] }
+      },
+      clientReleaseNotes: async () => {
+        if (++notesReads === 1) throw Object.assign(new Error('Service unavailable'), { status: 503 })
+        return { notes: [{ version, channel: 'stable', locales: {
+          'en-US': { summary: 'Localized release notes', sections: [] },
+        } }] }
+      },
+      clientUpdateAttempts: async () => ({ attempts: [], counts: {} }),
+    } }, '../ui.jsx': { Icon: 'Icon', Loading: 'Loading' }, './client-releases.css': {} },
+  })
+  t.after(() => { page.unmount(); setLocale('zh-CN') })
+  setLocale('en-US')
+  page.render()
+  await page.flush()
+  assert.deepEqual(content(), ['Notes stored with the installer'])
+  assert.ok(page.nodes(node => node.type === 'button' && node.props.children === 'Enable').length)
+  const retry = page.nodes(node => node.type === 'button' && node.props.children === 'Retry')[0]
+  assert.ok(retry)
+  page.act(retry.props.onClick)
+  await page.flush()
+  assert.deepEqual(content(), ['Localized release notes'])
+  assert.equal(releaseReads, 1)
+  assert.equal(notesReads, 2)
+})

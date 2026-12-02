@@ -102,6 +102,9 @@ export default function ClientReleases() {
   const [releases, setReleases] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [localizedNotes, setLocalizedNotes] = useState(() => new Map())
+  const [notesFailed, setNotesFailed] = useState(false)
+  const [notesRevision, setNotesRevision] = useState(0)
   const [uploadOpen, setUploadOpen] = useState(false)
   const [confirmEnable, setConfirmEnable] = useState(null)   // Release awaiting enablement.
   const [toggling, setToggling] = useState('')
@@ -120,13 +123,8 @@ export default function ClientReleases() {
     setLoading(true)
     setError('')
     try {
-      const [data, localized] = await Promise.all([api.clientReleases(), api.clientReleaseNotes().catch(error => {
-        if (error.status === 404) return { notes: [] }; // Rolling upgrade: older Hub.
-        throw error;
-      })]);
-      const byVersion = new Map((localized.notes || []).map(row => [row.version + '/' + row.channel, row]));
-      setReleases((Array.isArray(data?.releases) ? data.releases : []).map(row => ({ ...row,
-        localizedNotes: byVersion.get(row.version + '/' + row.channel)?.locales })))
+      const data = await api.clientReleases()
+      setReleases(Array.isArray(data?.releases) ? data.releases : [])
     } catch (e) {
       setError(e.message || tx("版本列表没有加载出来"))
     }
@@ -134,6 +132,22 @@ export default function ClientReleases() {
   }, [])
 
   useEffect(() => { load() }, [load])
+
+  useEffect(() => {
+    let active = true
+    setNotesFailed(false)
+    api.clientReleaseNotes().then(data => {
+      if (!active) return
+      const notes = Array.isArray(data?.notes) ? data.notes : []
+      setLocalizedNotes(new Map(notes.map(row => [row.version + '/' + row.channel, row.locales])))
+    }).catch(error => {
+      if (!active) return
+      // Older Hubs have no localized release-notes endpoint.
+      if (error.status === 404) setLocalizedNotes(new Map())
+      else setNotesFailed(true)
+    })
+    return () => { active = false }
+  }, [notesRevision])
 
   useEffect(() => {
     let active = true
@@ -195,6 +209,10 @@ export default function ClientReleases() {
       </button>}
     </div>
 
+    {!loading && !error && releases.length > 0 && notesFailed && <div className="cr-error" role="status">
+      {tx('多语言更新内容暂时无法加载。')}{' '}
+      <button type="button" className="admin-text-action" onClick={() => setNotesRevision(revision => revision + 1)}>{tx('重试')}</button>
+    </div>}
     {loading ? <Loading /> : error ? <div className="cr-error">{error}</div> :
       releases.length ? <div className="cr-list" role="region" aria-label={tx("版本列表")}>
         <div className="cr-table-head" role="row">
@@ -217,7 +235,8 @@ export default function ClientReleases() {
               </span>
             </div>
             {[...new Set(group.rows.map(row => {
-              const content = row.localizedNotes?.[uiLocale] || row.localizedNotes?.['en-US'];
+              const locales = localizedNotes.get(row.version + '/' + row.channel)
+              const content = locales?.[uiLocale] || locales?.['en-US'];
               return content ? [content.summary, ...content.sections.flatMap(s =>
                 [s.title, ...s.items.map(i => '• ' + i.text)])].join('\n') : row.notes;
             }).filter(Boolean))].map(notes =>
