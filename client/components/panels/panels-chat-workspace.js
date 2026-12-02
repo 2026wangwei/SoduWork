@@ -714,6 +714,9 @@
         if (result.state) receiveNativeState(result.state);
       } else {
         tab.nativeReady = false;
+        // A failed open leaves the previous native page attached above the
+        // renderer. Reveal the selected tab's error until its source recovers.
+        hideNative();
         WB.states[tab.id] = { ...(WB.states[tab.id] || {}), error: result && result.reason || '页面没有打开' };
         updateNativeChrome();
       }

@@ -15,6 +15,9 @@ const answer = content => ({ index: 0, delta: { role: 'assistant', content }, fi
 const write = (file, content) => ({ index: 0, finish_reason: 'tool_calls', delta: { role: 'assistant', tool_calls: [
   { index: 0, id: 'write-drawing', type: 'function', function: { name: 'write', arguments: JSON.stringify({ path: file, content }) } },
 ] } });
+const bash = (id, command) => ({ index: 0, finish_reason: 'tool_calls', delta: { role: 'assistant', tool_calls: [
+  { index: 0, id, type: 'function', function: { name: 'bash', arguments: JSON.stringify({ command }) } },
+] } });
 
 async function setup(t, respond, options = {}, model = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-drawing-proof-'));
@@ -29,7 +32,7 @@ async function setup(t, respond, options = {}, model = {}) {
         return respond(requests.length, draft);
       },
     });
-    return { session, requests, draft };
+    return { session, requests, draft, cwd };
   } finally { t.after(() => fs.rmSync(root, { recursive: true, force: true })); }
 }
 
@@ -99,4 +102,22 @@ test('a verified first-pass local drawing completes even when the answer does no
   assert.equal(result.ok, true, result.reason);
   assert.equal(fs.readFileSync(path.join(draft, 'cat.svg'), 'utf8'), svg);
   assert.equal(requests.length, 2, 'The native tool result completes the first model turn');
+});
+
+for (const fresh of [false, true]) test(fresh ? 'a new drawing can be staged by copying its verified bytes' :
+  'copying and inspecting an existing image cannot fulfill an original drawing request', async t => {
+  const { session, draft, cwd, requests } = await setup(t, (count, dir) => {
+    const dest = '.soduwork-drafts/' + path.basename(dir) + '/cat.svg';
+    if (fresh && count === 1) return write('source.svg', svg);
+    const step = count - Number(fresh);
+    if (step === 1) return bash('stage', 'cp source.svg ' + dest);
+    if (step === 2) return bash('inspect', 'ls -l ' + dest);
+    return answer('Here is your cat: [cat.svg](cat.svg)');
+  });
+  if (!fresh) fs.writeFileSync(path.join(cwd, 'source.svg'), svg);
+  const result = await session.submit('Draw a cat.').completion;
+  assert.equal(fs.readFileSync(path.join(draft, 'cat.svg'), 'utf8'), svg);
+  assert.ok(result.snapshot.tools.every(tool => !tool.isError));
+  assert.equal(requests.length, fresh ? 4 : 3);
+  assert.equal(result.ok, fresh, result.reason);
 });

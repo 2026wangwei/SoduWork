@@ -38,8 +38,14 @@ function needsFile(state, firstMessage) {
   const claimed = /(?:已(?:经)?|成功)(?:为你|帮你)?(?:生成|绘制|创建|画好|保存)|(?:画好|做好|画完)了|\b(?:I(?:'ve| have)? (?:drawn|generated|created|saved)|(?:image|drawing) is ready)\b/i.test(prose);
   if (claimed) return true;
   const blocked = /(?:无法|不能|没法|未能|没有办法|尚未能)(?:实际|直接|为你|继续|在[^，。\n]{1,24})*(?:绘制|生成|创建|画|保存|使用.{0,10}(?:工具|模型))|(?:生图|图片生成)(?:工具|模型)?(?:失败|不可用|未配置)|\b(?:unable to|cannot|can't|could not|couldn't) (?:generate|create|draw|paint|save)\b/i;
-  const question = /(?:你(?:希望|想|喜欢|需要|偏好)|想要什么|请(?:先)?(?:告诉|确认|选择|提供)|需要.{0,8}确认)[^。！？?\n]{0,140}[?？]|\b(?:which|what|would you|do you|could you|can you)\b[^.!?\n]{0,180}\?/i;
-  return !blocked.test(prose) && !question.test(prose);
+  if (blocked.test(prose)) return false;
+  const question = /(?:你(?:希望|想|喜欢|需要|偏好)|想要什么|请(?:先)?(?:告诉|确认|选择|提供)|需要.{0,8}确认)[^。！？?\n]{0,140}[?？]|\b(?:which|what|would you|do you|could you|can you)\b[^.!?\n]{0,180}\?/i.exec(prose);
+  if (!question) return true;
+  // Asking about changes after presenting a result is not a clarification.
+  const before = prose.slice(0, question.index);
+  if (/成品|作品如下|\bhere(?:'s| is| are)\s+(?:the|your)\s+(?:new |original )?(?:illustration|drawing|artwork|poster)\b/i.test(before))
+    return true;
+  return /[。.!！]/.test(before) && !/参考|开始|先确认|为了|需要|可以画|\b(?:reference|before|clarif\w*|to (?:draw|create))\b/i.test(before);
 }
 
 const readOnly = new Set(['read', 'ls', 'grep', 'find']);
@@ -57,6 +63,20 @@ function writesPath(tool, file, ctx) {
     .matchesRoot(path.dirname(target), path.dirname(file.path));
 }
 
+function onlyTransfersOrReads(command) {
+  // Recognize direct transfers, including common directory setup around
+  // them. An image editor or rendering pipeline can still produce a drawing.
+  const steps = command.trim().split(/\s*(?:&&|\|\||[;\n])\s*/).filter(Boolean);
+  const transfer = /^(?:cp|copy|copy-item|curl(?:\.exe)?|wget|invoke-webrequest|iwr|start-bitstransfer)\s/i;
+  const read = /^(?:cd|mkdir|new-item|ls|dir|echo|printf|stat|pwd|set-location|file|identify|cat|head|tail|test|md5sum|sha256sum|get-item|get-filehash)\b/i;
+  if (steps.length && steps.every(step => transfer.test(step) || read.test(step)) &&
+      (steps.some(step => transfer.test(step)) || !command.includes('>'))) return true;
+  const copied = /\b(?:shutil\.(?:copy|copy2|copyfile)|urllib\.request\.urlretrieve|(?:fs\.)?copyFile(?:Sync)?)\s*\(/i.test(command);
+  const downloaded = /\b(?:requests\.get|urllib\.request\.urlopen|fetch)\s*\(/i.test(command) &&
+    /\b(?:write_bytes|writeFile(?:Sync)?|write|createWriteStream)\s*\(/i.test(command);
+  return (copied || downloaded) && !/(?:\b(?:ImageDraw|canvas|sharp|cairo|matplotlib|render|drawImage)\b|\.save\s*\()/i.test(command);
+}
+
 function associated(tool, file, ctx, tools) {
   const relative = file.relative;
   const staged = ctx.opts.deliveryWorkspace && '.soduwork-drafts/' + ctx.opts.deliveryWorkspace.key + '/' + relative;
@@ -64,14 +84,24 @@ function associated(tool, file, ctx, tools) {
   const names = text => paths.some(name => namedFiles.namesFile(String(text || '').replaceAll('\\', '/'), name.replaceAll('\\', '/')));
   const args = tool.args || {};
   if (tool.name === 'write' || tool.name === 'edit') return writesPath(tool, file, ctx);
-  if (names(tool.result)) return true;
-  if (!['bash', 'shell', 'exec_command'].includes(tool.name)) return false;
+  if (!['bash', 'shell', 'exec_command'].includes(tool.name)) return names(tool.result);
   const command = String(args.command || args.cmd || '').replaceAll('\\', '/');
-  if (names(command)) return true;
+  if (onlyTransfersOrReads(command)) return false;
+  if (names(command) || names(tool.result)) return true;
   // A shell may run a script written earlier in this turn. Bind both the
   // script invocation and its output filename, not an arbitrary shell call.
   return tools.some(script => script.name === 'write' && script.args?.path &&
-    namedFiles.namesFile(command, script.args.path.replaceAll('\\', '/')) && names(script.args.content));
+    namedFiles.namesFile(command, script.args.path.replaceAll('\\', '/')) &&
+    !onlyTransfersOrReads(String(script.args.content || '')) && names(script.args.content));
+}
+
+function stagedDrawing(file, digest, ctx, tools, journal) {
+  if (!tools.some(tool => onlyTransfersOrReads(String(tool.args?.command || tool.args?.cmd || '')))) return false;
+  return [journal, ctx.handle.fileChanges].some(source => source && !source.truncated && source.files.some(row => {
+    if (row.after?.hash !== digest) return false;
+    const original = { name: path.basename(row.path), relative: row.path, path: path.join(source.cwd, row.path) };
+    return path.relative(original.path, file.path) && tools.some(tool => associated(tool, original, ctx, tools));
+  }));
 }
 
 async function verify(ctx, toolFrom, firstMessage, userText, stopped) {
@@ -96,7 +126,9 @@ async function verify(ctx, toolFrom, firstMessage, userText, stopped) {
         namedFiles.inProcessDirectory(file.relative)) continue;
     if (stopped() || signal.aborted) break;
     const produced = require('./image-generation-tool.cjs').fileStamp(ctx, file.relative);
-    const associatedChange = changes.has(file.relative) && tools.some(tool => associated(tool, file, ctx, tools));
+    const digest = changes.get(file.relative);
+    const associatedChange = digest && (tools.some(tool => associated(tool, file, ctx, tools)) ||
+      stagedDrawing(file, digest, ctx, tools, journal));
     const write = tools.findLast(tool => tool.name === 'write' && writesPath(tool, file, ctx));
     if (!produced && !associatedChange && !write) continue;
     try {

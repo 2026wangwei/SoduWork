@@ -33,6 +33,17 @@ test('original drawing requests distinguish the subject from software, instructi
     assert.equal(requested(text), false, text);
 });
 
+test('asking for feedback about a presented drawing cannot waive evidence of delivery', () => {
+  const { needsFile } = require('../main/pi-session/drawing-delivery.cjs');
+  const required = text => needsFile({ lastStopReason: 'stop', messages: [
+    { role: 'assistant', blocks: [{ kind: 'text', text }] },
+  ] }, 0);
+  assert.equal(required('这是你要的小猫图。[打开成品](cat.png) 你喜欢吗？'), true);
+  assert.equal(required('Here is your illustration. Would you like another style?'), true);
+  assert.equal(required('你希望参考这张图片吗？\n' + stockReply.split('\n').at(-1)), false);
+  assert.equal(required('我无法生成图片，这是一张参考图：![示例](https://example.test/cat.png)'), false);
+});
+
 test('ordinary Pi drawings reject a stock image response after one correction; reference requests can use it', async t => {
   const root = tmp(t);
   const opened = await require('./fixture/pi-skill-model.cjs').open(t, root, {}, { respond: () => answer(stockReply) });

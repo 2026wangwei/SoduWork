@@ -97,7 +97,7 @@ if (typeof electron === 'string') {
   }
   app.whenReady().then(async () => {
     const bridge = require('../main/agent-runtime/pi-session-bridge'); bridge.get = ref => sessions.get(ref);
-    let restoredJournal, delayedIndex;
+    let restoredJournal, delayedIndex, selectedCwd;
     const snapshotOf = handle => restoredJournal && handle ? { ...handle.snapshot(), fileChanges: restoredJournal } : handle?.snapshot();
     const artifactIpc = { handle(name, handler) {
       ipcMain.handle(name, async (...args) => {
@@ -118,6 +118,7 @@ if (typeof electron === 'string') {
       if (![legacyId, legacyHistory.retiredId].includes(options.chatId)) return restore(options.adapterId || 'pi');
       const view = options.chatId === legacyId && continuation
         ? await legacyHistory.continued(continuation === 'collision') : await legacyHistory.preview(options.chatId);
+      selectedCwd = view.cwd;
       sessions.set(view.ref, view);
       return { ok: true, ref: view.ref, cwd: view.cwd, sessionId: view.sessionId, adapterId: 'pi',
         localReplica: Boolean(view.localReplica), snapshot: snapshotOf(view) };
@@ -276,12 +277,19 @@ if (typeof electron === 'string') {
         files: [{ path: 'index.html', action: 'created', after: { path: 'index.html', exists: true, text: 'Stale journal text' } }] };
       delayedIndex = Promise.withResolvers();
       await enter(legacyId);
+      if (live) {
+        await until(() => js('ChatWorkbench.state().count > 0'));
+        const current = { path: path.join(selectedCwd, 'index.html'), name: 'index.html', kind: 'website' };
+        assert.equal(await js('ChatWorkbench.openInput(' + JSON.stringify(current) + ')'), true);
+        await website(legacyHistory.newHeading);
+      }
       await until(() => js('ChatWorkbench.openOutput(' + JSON.stringify(oldRoot + '/index.html') + ')'));
       await until(() => js('Boolean(document.querySelector(".ncw-browser-error:not([hidden])"))'));
       if (live) assert.match(await js('document.querySelector(".ncw-browser-error").textContent'), /当前会话工作区/);
       const selected = 'document.querySelector(\'[role="tab"][aria-selected="true"]\').dataset.wbTab';
       const pendingTab = await js(selected);
       assert.equal(await js('document.querySelector("[data-wb-native] span").checkVisibility()'), false);
+      await until(() => !win.contentView.children.some(view => view.getVisible()));
       delayedIndex.resolve(); delayedIndex = null;
       await website(legacyHistory.oldHeading);
       assert.equal(await js(selected), pendingTab);
