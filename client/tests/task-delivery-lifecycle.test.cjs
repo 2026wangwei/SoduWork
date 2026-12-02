@@ -85,10 +85,11 @@ test('preview and task capture retain distinct outcomes for a backdated receipt'
       if (state === 'retimed original') f.write('report.md', 'First', 2000);
       if (state === 'missing') fs.unlinkSync(target);
       if (state === 'unreadable') {
+        const sourcePaths = new Set([target, fs.realpathSync.native(target)]);
         for (const [api, key] of [[fs, 'openSync'], [fs.promises, 'open']]) {
           const open = api[key].bind(api);
           t.mock.method(api, key, (file, ...args) => {
-            if (file === target) throw Object.assign(Error('EACCES'), { code: 'EACCES' });
+            if (sourcePaths.has(file)) throw Object.assign(Error('EACCES'), { code: 'EACCES' });
             return open(file, ...args);
           });
         }
