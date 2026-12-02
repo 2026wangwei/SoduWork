@@ -841,7 +841,7 @@ function service({ app, identityOf, fetchImpl, beforeWrite = async () => {}, val
     async create(body) {
       const authorized=await access.body(body), checked=await preflightCandidate(app,authorized,{identityOf,fetchImpl});
       if(checked.ok===false)return {ok:false,installed:false,reason:checked.checks.filter(row=>row.ok===false).map(row=>row.label).join('\n'),checks:checked.checks};
-      if (authorized.sharedMedia) await require('./personal-plugin-shared-media.cjs').prime(app, authorized);
+      if (authorized.sharedMedia) await require('./personal-plugin-shared-media.cjs').prime(app, authorized, { fresh: true });
       const current=await access.body(body);
       if(build(current).checksum!==build(authorized).checksum)throw Error('即用候选内容已变化，请重新检查后安装');
       await beforeWrite(current);

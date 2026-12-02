@@ -12,19 +12,19 @@ function blob(profile, key, name, row, sourcePluginId) {
   return path.join(profile, 'personal-plugin-media', id);
 }
 function stamp(stat) { return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':'); }
-function digest(file, size) {
+function digest(file, size, fresh = false) {
   const stat = fs.lstatSync(file, { bigint: true });
   if (!stat.isFile() || stat.size !== BigInt(size)) throw Object.assign(Error('共享媒体正在更新'), { code: 'EAGAIN' });
   const signature = stamp(stat), cached = verified.get(file);
-  if (cached?.stamp === signature) return cached.digest;
+  if (!fresh && cached?.stamp === signature) return cached.digest;
   const result = require('./conversation/metadata-snapshot.cjs').digest(path.dirname(file), file, size);
   if (stamp(result.stat) !== signature) throw Object.assign(Error('共享媒体正在更新'), { code:'EAGAIN' });
   if (verified.size >= 600) verified.delete(verified.keys().next().value);
   verified.set(file, { stamp: signature, digest: result.revision });
   return result.revision;
 }
-function verify(file, row) {
-  if (digest(file, row.size) !== row.sha256) throw Error('共享媒体摘要和草稿声明不一致');
+function verify(file, row, fresh = false) {
+  if (digest(file, row.size, fresh) !== row.sha256) throw Error('共享媒体摘要和草稿声明不一致');
 }
 function copy(source, target, row) {
   const temp = target + '.' + crypto.randomUUID();
@@ -62,35 +62,40 @@ function sweep(directory) {
     }
   }
 }
-function collect(body, root, base, profile, origins) {
+function collect(body, root, base, profile, origins, { verifyContents = false } = {}) {
   const index = contract.normalize(body.sharedMedia);
   for (const [name, row] of Object.entries(index)) {
     const origin = origins?.get(name);
     const source = origin?.file || path.join(base, name);
     resources.assertNoLinks(origin?.root || root, source);
-    verify(source, row);
+    if (!verifyContents || !profile) verify(source, row);
     if (!profile) continue;
     const target = blob(profile, body.key, name, row, body.sourcePluginId);
     fs.mkdirSync(profile, { recursive: true });
     resources.assertNoLinks(profile, target);
-    if (fs.existsSync(target)) { verify(target, row); continue; }
-    const temporary = staging(profile, target);
-    resources.assertNoLinks(profile, temporary);
-    fs.mkdirSync(path.dirname(temporary), { recursive:true, mode:0o700 });
-    sweep(path.dirname(temporary));
-    try { verify(temporary, row); } catch { copy(source, temporary, row); }
+    if (fs.existsSync(target)) {
+      verify(target, row, verifyContents);
+    } else {
+      const temporary = staging(profile, target);
+      resources.assertNoLinks(profile, temporary);
+      fs.mkdirSync(path.dirname(temporary), { recursive:true, mode:0o700 });
+      sweep(path.dirname(temporary));
+      // Copying streams and verifies the source bytes against the manifest.
+      try { verify(temporary, row, verifyContents); } catch { copy(source, temporary, row); continue; }
+    }
+    if (verifyContents) verify(source, row, true);
   }
   return index;
 }
-function files(app, body, promote = false) {
+function files(app, body, promote = false, fresh = false) {
   const result = {}, profile = path.resolve(app.getPath('userData'));
   for (const [name, row] of Object.entries(contract.normalize(body.sharedMedia))) {
     const file = blob(profile, body.key, name, row, body.sourcePluginId);
     resources.assertNoLinks(profile, file);
-    if (fs.existsSync(file)) { verify(file, row); result[name] = file; continue; }
+    if (fs.existsSync(file)) { verify(file, row, fresh); result[name] = file; continue; }
     const temporary = staging(profile, file);
     resources.assertNoLinks(profile, temporary);
-    verify(temporary, row);
+    verify(temporary, row, fresh);
     if (promote) {
       fs.mkdirSync(path.dirname(file), { recursive:true, mode:0o700 });
       fs.renameSync(temporary, file);
@@ -99,18 +104,18 @@ function files(app, body, promote = false) {
   }
   return result;
 }
-async function prime(app, body) {
+async function prime(app, body, { fresh = false } = {}) {
   if (!body.sharedMedia) return;
   const result = await require('./app-resource-cache.cjs').request({ action:'prime-local-media', profile:app.getPath('userData'),
-    key:body.key, sharedMedia:body.sharedMedia, sourcePluginId:body.sourcePluginId });
+    key:body.key, sharedMedia:body.sharedMedia, sourcePluginId:body.sourcePluginId, fresh });
   // The main process checks the worker's file identity again on promotion.
   for (const { file, signature, sha256 } of result) {
     if (verified.size >= 600) verified.delete(verified.keys().next().value);
     verified.set(file, { stamp:signature, digest:sha256 });
   }
 }
-function receipts(app, body) {
-  return Object.entries(files(app, body)).map(([name, file]) => {
+function receipts(app, body, fresh = false) {
+  return Object.entries(files(app, body, false, fresh)).map(([name, file]) => {
     verify(file, body.sharedMedia[name]);
     return { file, signature:verified.get(file).stamp, sha256:body.sharedMedia[name].sha256 };
   });

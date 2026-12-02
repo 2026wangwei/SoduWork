@@ -35,7 +35,7 @@ function run(request) {
       .then(cards => [...skills, ...cards]);
   }
   if (request.action === 'prime-local-media')
-    return require('./personal-plugin-shared-media.cjs').receipts({ getPath:() => request.profile }, request);
+    return require('./personal-plugin-shared-media.cjs').receipts({ getPath:() => request.profile }, request, request.fresh === true);
   if (request.action === 'read-loose-media-draft') {
     const { cwd, file, profile } = request;
     return require('./pi-session/plugin-draft').readCandidate({handle:{cwd},file},
