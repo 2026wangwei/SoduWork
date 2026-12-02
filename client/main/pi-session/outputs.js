@@ -56,9 +56,15 @@ function _skip(name) {
   return SKIP_EXT.has(path.extname(name).toLowerCase());
 }
 
+// A completed journal can promote a file from earlier in the session into the
+// current turn. Check those bytes just as we do for a file predating the session.
+function needsReceipt(full, at, since, turnSince, changed) {
+  return (since && at < since) || (turnSince && at < turnSince && changed?.has(full));
+}
+
 /* Synchronous compatibility entry for legacy API users and tests. Main-process requests use
    scanAsync: the result cap does not bound visits to older workspace files. */
-function collect(dir, since, depth, out, changed, root = dir) {
+function collect(dir, since, depth, out, changed, root = dir, turnSince = 0) {
   if (depth > MAX_DEPTH || out.length >= SCAN_CAP) return out;
   let entries;
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return out; }
@@ -77,7 +83,7 @@ function collect(dir, since, depth, out, changed, root = dir) {
     // conversion can report an exact millisecond as e.g. 123.999 instead of 124.
     const at = Math.round(st.mtimeMs);
     let journalConflict = false;
-    if (since && at < since) {
+    if (needsReceipt(full, at, since, turnSince, changed)) {
       const receipt = matchingChange(changed, full, st);
       if (!receipt) continue;
       try {
@@ -91,12 +97,12 @@ function collect(dir, since, depth, out, changed, root = dir) {
   for (const ent of entries) {
     if (out.length >= SCAN_CAP) break;
     if (!ent.isDirectory() || _skip(ent.name) || SKIP_DIRS.has(ent.name) || publishedDirectory(root, dir, ent.name)) continue;
-    collect(path.join(dir, ent.name), since, depth + 1, out, changed, root);
+    collect(path.join(dir, ent.name), since, depth + 1, out, changed, root, turnSince);
   }
   return out;
 }
 
-async function collectAsync(dir, since, depth, out, changed, root = dir) {
+async function collectAsync(dir, since, depth, out, changed, root = dir, turnSince = 0) {
   if (depth > MAX_DEPTH || out.length >= SCAN_CAP) return out;
   let entries;
   try { entries = await fileIO(() => fs.promises.readdir(dir, { withFileTypes: true })); }
@@ -109,7 +115,7 @@ async function collectAsync(dir, since, depth, out, changed, root = dir) {
         const st = await fileIO(() => fs.promises.stat(full));
         const at = Math.round(st.mtimeMs);
         let journalConflict = false;
-        if (since && at < since) {
+        if (needsReceipt(full, at, since, turnSince, changed)) {
           const receipt = matchingChange(changed, full, st);
           if (!receipt) return null;
           journalConflict = !await fileIO(() => verifyChange(receipt)).catch(() => false);
@@ -126,7 +132,7 @@ async function collectAsync(dir, since, depth, out, changed, root = dir) {
   for (const ent of entries) {
     if (out.length >= SCAN_CAP) break;
     if (!ent.isDirectory() || _skip(ent.name) || SKIP_DIRS.has(ent.name) || publishedDirectory(root, dir, ent.name)) continue;
-    await collectAsync(path.join(dir, ent.name), since, depth + 1, out, changed, root);
+    await collectAsync(path.join(dir, ent.name), since, depth + 1, out, changed, root, turnSince);
   }
   return out;
 }
@@ -175,7 +181,7 @@ async function verifyChange(receipt) {
 function scan(cwd, since, turnSince, journal) {
   let root;
   if (cwd && journal) { try { root = (fs.realpathSync.native || fs.realpathSync)(cwd); } catch (_) { /* No recovery outside a verified root. */ } }
-  return scanned(cwd, since, turnSince, cwd ? collect(cwd, Number(since) || 0, 0, [], journalCandidates(cwd, journal, root)) : []);
+  return scanned(cwd, since, turnSince, cwd ? collect(cwd, Number(since) || 0, 0, [], journalCandidates(cwd, journal, root), cwd, Number(turnSince) || 0) : []);
 }
 
 function scanned(cwd, since, turnSince, out) {
@@ -207,7 +213,7 @@ function scanAsync(cwd, since, turnSince, journal) {
   const request = (async () => {
     const root = cwd && journal ? await fileIO(() => fs.promises.realpath(cwd)).catch(() => '') : '';
     return scanned(cwd, scopeSince, scopeTurn,
-      cwd ? await collectAsync(cwd, scopeSince, 0, [], journalCandidates(cwd, journal, root)) : []);
+      cwd ? await collectAsync(cwd, scopeSince, 0, [], journalCandidates(cwd, journal, root), cwd, scopeTurn) : []);
   })()
     .finally(() => { if (pendingScans.get(key) === request) pendingScans.delete(key); });
   pendingScans.set(key, request);

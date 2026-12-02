@@ -5,6 +5,8 @@ const outputRoot = handle => deliveryWorkspaces.root(handle.cwd, handle.delivery
 // Only execution calls begin/finish. Snapshot readers can copy receipts but never
 // request a repair, submit a turn, install a package or execute bundled code.
 const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+const SETTLE_DELAYS_MS = [50, 150, 450];
 const candidates = require('./plugin-draft-candidates');
 const receipts = new WeakMap(), activeGates = new WeakMap(), receiptScopes = new WeakMap(), inspections = new WeakMap(), logicalTurns = new WeakMap();
 const completed = result => result?.ok === true && require('./task-turn').resultState(result) === 'completed';
@@ -73,7 +75,9 @@ async function validateFile(handle, file, app, preflight) {
     if(!checked?.ok || failures.length)throw Error(failures.map(row=>row.label || row.key).join('; ') || 'Static package validation failed');
   }
   const [fresh] = await candidates.collectAsync(outputRoot(handle), { files: [{ path: file.path }] });
-  if(!fresh || fresh.pluginRevision!==file.pluginRevision)throw Error('Draft or resource bytes changed during validation');
+  if (!fresh || fresh.pluginRevision !== file.pluginRevision) {
+    throw Object.assign(Error('插件草稿或资源正在更新，请稍后重新检查'), { code: 'EAGAIN', retryable: true });
+  }
 }
 // Restored drafts have no in-memory generation receipt. This read-only path can
 // validate bytes for review, but never owns a model callback or launches repair.
@@ -200,10 +204,11 @@ async function begin({handle, app, identity, logicalOwner, outputSnapshot, selec
       for(let attempt=logical.repairs;attempt<=2;attempt++) {
         let failed=[];
         const checked=new Map();
-        let checks=0;
+        let checks=0, settleAttempts=0;
         // Recollect after every batch. A repair or concurrent file write can
         // replace a candidate, introduce another draft, or supersede its path.
         while(true) {
+          let settling = false;
           for(const file of targets.filter(file=>checked.get(file.path)!==file.pluginRevision)) {
             if(!current())return stopped();
             put(file,'checking',attempt);checks++;
@@ -215,6 +220,12 @@ async function begin({handle, app, identity, logicalOwner, outputSnapshot, selec
               if(!current())return stopped();
               if (error.retryable) {
                 const issue = diagnostic(file,error);
+                // Re-index after the writer settles and validate the new revision from disk.
+                if (error.code === 'EAGAIN' && settleAttempts < SETTLE_DELAYS_MS.length) {
+                  checked.delete(file.path);
+                  settling = true;
+                  continue;
+                }
                 put(file,'pending',attempt,issue);
                 return { ...result, ok:false, retrySafe:false, failureKind:'plugin-validation', reason:issue.message };
               }
@@ -223,6 +234,10 @@ async function begin({handle, app, identity, logicalOwner, outputSnapshot, selec
             checked.set(file.path,file.pluginRevision);
           }
           if(!current())return stopped();
+          if (settling) {
+            await delay(SETTLE_DELAYS_MS[settleAttempts++]);
+            if (!current()) return stopped();
+          }
           const latest=await collectTargets();
           if(!current())return stopped();
           const missing = missingDrafts(targets, latest);
@@ -235,7 +250,7 @@ async function begin({handle, app, identity, logicalOwner, outputSnapshot, selec
             break;
           }
           const pending=latest.filter(file=>checked.get(file.path)!==file.pluginRevision);
-          if(pending.length && checks<64){targets=latest;continue;}
+          if(pending.length && (settling || checks<64)){targets=latest;continue;}
           for(const file of pending)put(file,'invalid',attempt,diagnostic(file,{message:'Draft set changed repeatedly during validation'}));
           failed=latest.flatMap(file=>{
             const receipt=store.get(file.relative);

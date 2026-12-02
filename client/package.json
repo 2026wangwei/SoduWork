@@ -95,6 +95,8 @@
       "!node_modules/**"
     ],
     "extraResources": [
+      { "from": "main/personal_media_archive.py", "to": "plugin-media/personal_media_archive.py" },
+      { "from": "../hub-backend/app/services/plugin_shared_media.py", "to": "plugin-media/plugin_shared_media.py" },
       { "from": "node_modules/openai", "to": "node_modules/openai" },
       { "from": "runtime-manifest.json", "to": "runtime-manifest.json" },
       { "from": ".runtime/node", "to": "node" },

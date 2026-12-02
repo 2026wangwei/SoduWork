@@ -63,6 +63,7 @@ RELEASE_SMOKES = tuple(sorted((
     "smoke/smoke_app_publication.py",
     "test_plugin_app_contracts.py",
     "test_jiyong_contract.py",
+    "test_plugin_shared_media.py",
     "test_jiyong_cloud_data.py",
     "test_schedule_source_app.py",
     "test_schedule_requirement_source.py",

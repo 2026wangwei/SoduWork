@@ -52,6 +52,11 @@ function metadata(file, bytes, digest, archive) {
           body = Object.fromEntries(['name', 'key', 'version', 'template', 'description', 'instructions']
             .map(key => [key, typeof parsed[key] === 'string' ? parsed[key].slice(0, 256) : '']));
           body.packageMembers = packageMembers(parsed.resources);
+          if (!archive && parsed.sharedMedia) {
+            body.sharedMedia = require('../../core/plugin-shared-media.cjs').normalize(parsed.sharedMedia);
+            body.packageMembers.push(...Object.keys(body.sharedMedia));
+          }
+          if (!archive) body.looseResources = require('../conversation/draft-page-preview.cjs').declarations(parsed);
           body.resourcePaths = !archive && Array.isArray(parsed.resources) && parsed.resources.length <= resources.MAX_FILES
             ? parsed.resources.filter(item => item && !Object.hasOwn(item, 'content')).map(item => item.path).filter(value => typeof value === 'string' && value.length <= 240) : [];
           const skill = skillPackages.legacy(parsed, undefined, archive ? bytes : undefined);
@@ -69,6 +74,7 @@ function metadata(file, bytes, digest, archive) {
 function revision(cwd, target, digest, body, at) {
   let updatedAt = Number(at) || 0;
   const signatures = [digest];
+  const loose = new Map((body?.looseResources || []).map(member => [member.name, { ...member }]));
   let remaining = resources.MAX_BYTES;
   // Resource-only repairs belong to their own completed turn. Keep the manifest's
   // ownership boundary unchanged so a new chat cannot inherit another chat's draft.
@@ -83,11 +89,23 @@ function revision(cwd, target, digest, body, at) {
       remaining = Math.max(0, remaining - current.size);
       signatures.push([relative, permitted
         ? crypto.createHash('sha256').update(resources.readSized(file, current.size)).digest('hex') : ['oversized', current.size]]);
+      if (permitted && loose.has(relative)) Object.assign(loose.get(relative), { size: current.size, at: Math.round(current.mtimeMs) });
       updatedAt = Math.max(updatedAt, Math.round(current.mtimeMs), Math.round(current.ctimeMs));
     } catch (_) { signatures.push([value, 'unavailable']); }
   }
+  for (const [name, row] of Object.entries(body?.sharedMedia || {})) {
+    try {
+      const file = path.join(path.dirname(target), name);
+      resources.assertNoLinks(path.resolve(cwd), file);
+      const stat = fs.statSync(file);
+      const actual = stat.isFile() && stat.size === row.size
+        ? require('../personal-plugin-shared-media.cjs').digest(file, row.size) : 'unavailable';
+      signatures.push([name, actual]);
+      updatedAt = Math.max(updatedAt, Math.round(stat.mtimeMs), Math.round(stat.ctimeMs));
+    } catch { signatures.push([name, 'unavailable']); }
+  }
   return { pluginRevision: revisionOf(signatures), pluginManifestDigest: digest,
-    pluginRevisionAt: updatedAt };
+    pluginRevisionAt: updatedAt, looseResources: [...loose.values()] };
 }
 
 function describe(cwd, file) {
@@ -105,20 +123,28 @@ function describe(cwd, file) {
     stat = { size: Number(actual.size), mtimeMs: mtimeMs(actual) };
     fileIdentity = actual.ino ? actual.dev + ':' + actual.ino + ':' + actual.birthtimeNs : '';
   } catch (_) { return null; }
-  let bytes;
-  try { bytes = stat.size <= MAX_BYTES ? resources.readSized(target, stat.size) : null; }
+  let bytes, mediaDigest;
+  const limits = require('../plugin-package-limits.cjs');
+  try {
+    if (archive && stat.size > limits.MAX_PACKAGE_BYTES && stat.size <= require('../../core/plugin-shared-media.cjs').MAX_BYTES)
+      mediaDigest = require('../personal-plugin-shared-media.cjs').digest(target, stat.size);
+    else if (stat.size <= MAX_BYTES) {
+      bytes = resources.readSized(target, stat.size);
+      if (archive && require('../plugin-package-reader.cjs').hasSharedMedia(bytes)) mediaDigest = hash(bytes);
+    }
+  }
   catch (error) {
     if (error.code === 'ENOENT' || !(canonical || archive || skillArchive)) return null;
     return { ...file, path: target, name, relative: path.relative(cwd, target).split(path.sep).join('/'),
       at: Math.round(stat.mtimeMs), pluginRevision: 'unreadable:' + stat.size + ':' + stat.mtimeMs,
       pluginDraft: true, pluginPackage: archive, skillPackage: skillArchive, unavailable: true };
   }
-  const digest = bytes ? hash(bytes) : 'oversized:' + stat.size;
+  const digest = mediaDigest || (bytes ? hash(bytes) : 'oversized:' + stat.size);
   const body = metadata(target, bytes, digest, archive);
-  if (!canonical && !archive && !skillArchive && !(body && ['method', 'connector', 'workflow'].includes(body.template) &&
+  if (!canonical && !archive && !skillArchive && !(body && ['method', 'connector', 'workflow', 'app'].includes(body.template) &&
       ['name', 'description', 'instructions'].every(key => typeof body[key] === 'string' && body[key].trim()))) return null;
   const relative = path.relative(cwd, target).split(path.sep).join('/');
-  return { ...file, path: target, name, fileIdentity, relative,
+  return { ...file, path: target, name, fileIdentity, relative, ...(mediaDigest ? { pluginMediaArchive: true } : {}), ...(body?.sharedMedia ? { pluginLooseMedia:true } : {}),
     size: stat.size, at: file.at == null ? Math.round(stat.mtimeMs) : file.at,
     ...revision(cwd, target, digest, body, file.at == null ? Math.round(stat.mtimeMs) : file.at),
     pluginDeliveryPaths: body?.members ? skillPackages.deliveryPaths(relative, body)

@@ -889,6 +889,8 @@
 .nbox.work-composer .wc-actions{margin-left:auto}
 .nchat-task-confirmation { width:100%; min-width:0; margin:16px 0; font-size:max(var(--font-min-readable, 14.5px), 14px); line-height:1.6; }
 .nchat-task-confirmation :is(small, em, label, input, textarea, button) { font-size:max(var(--font-min-readable, 14.5px), max(12px, 0.875rem)); }
+.nchat-task-confirmation[data-task-confirmation] > .nreview-placeholder { display:none; }
+.nchat-task-confirmation > [data-approval-access="loading"][hidden] + .nreview-placeholder { display:block; }
 .nchat-task-confirmation .tfd-inline-approval { margin:12px 0; padding:0; }
 .nchat-task-confirmation :is(textarea, .tfd-inline-actions) { max-width:100%; box-sizing:border-box; }
 .nchat-task-confirmation .tfd-inline-actions { display:flex; flex-wrap:wrap; gap:8px; }

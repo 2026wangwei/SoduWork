@@ -498,6 +498,7 @@ const soduWorkBridge = {
   personalPlugins: {
     debug: (ref, options) => ipcRenderer.invoke('personal-plugin-debug', ref || '', options || {}),
     choosePackage: () => ipcRenderer.invoke('personal-plugin-choose-package'),
+    editMedia: (id, version) => ipcRenderer.invoke('personal-plugin-edit-media', id, version),
     list: (options) => timedPageInvoke('personal-plugin-list', options || {}),
     get: (pluginId) => ipcRenderer.invoke('personal-plugin-get', pluginId || ''),
     preflight: (body) => ipcRenderer.invoke('personal-plugin-preflight', body || {}),
@@ -517,6 +518,7 @@ const soduWorkBridge = {
     exportToFile: (pluginId) => ipcRenderer.invoke('personal-plugin-export', pluginId || ''),
     exportDraft: (pluginId) => ipcRenderer.invoke('personal-plugin-export', pluginId || ''),
     publisherIdentity: () => ipcRenderer.invoke('personal-plugin-publisher-identity'),
+    publishArchive: (pluginId, options) => ipcRenderer.invoke('personal-plugin-publish-archive', pluginId, options),
     signPayload: (payload) => ipcRenderer.invoke('personal-plugin-sign', payload || {}),
   },
 

@@ -342,12 +342,17 @@
     return true;
   }
 
+  function historyOmission(message) {
+    return message.historyDisplayTruncated ? '<div class="nruntime-notice is-info">' +
+      ctx.esc(uiText('单条历史消息过大，请在原执行底座查看完整内容')) + '</div>' : '';
+  }
+
   function userMessageHtml(message, goal = {}, deliveryUnconfirmed = false) {
     const { text, attachments, plugins, sentAt } = message;
     const footer = _messageFooter({ role: 'user', sentAt, deliveryUnconfirmed }, text);
     const files = global.ConversationAttachments ? ConversationAttachments.messageHtml(attachments) : '';
     const badges = pluginBadges?.html(plugins) || (plugins || []).map(item => '<span class="nmessage-plugin"><span class="nmessage-plugin-label">' + ctx.esc(item.name || item.key || 'Plugin') + '</span></span>').join('');
-    const tail = (badges ? '<div class="nmessage-plugins">' + badges + '</div>' : '') + files + footer + _workflowSlot(message);
+    const tail = (badges ? '<div class="nmessage-plugins">' + badges + '</div>' : '') + files + historyOmission(message) + footer + _workflowSlot(message);
     return global.WorkIntent && typeof WorkIntent.userMessage === 'function'
       ? WorkIntent.userMessage(text, goal, tail)
       : '<div class="nmsg user"><div class="nbubble"><span data-user-content>' + ctx.esc(text) + '</span>' +
@@ -363,7 +368,7 @@
     const text = blocks.slice(lastTool + 1).filter(block => block.kind === 'text').map(block => block.text).join('\n\n');
     return '<div class="nmsg ai" data-chat-node="message:' + index + '" data-message-owner="' + owner +
       '" data-delivery-current="false" data-delivery-final="' + final + '" data-output-task="' + ctx.esc(message.taskId || '') + '">' +
-      blocks.map((block, at) => _blockHtml(index, block, at, snapshot, true)).join('') +
+      blocks.map((block, at) => _blockHtml(index, block, at, snapshot, true)).join('') + historyOmission(message) +
       (final ? _messageFooter(message, text, lastTool, owner) : '') + _workflowSlot(message) + '</div>';
   }
   function _historyReviewCards(snap) {
@@ -807,7 +812,7 @@
         if (!ctx._pending && mi === latestUser && !summaryTurns.has(mi)) parts.push(turnMetrics());
       } else {
         appendSummary(mi);
-        const inner = (m.blocks || []).map((b, blockIndex) => _blockHtml(mi, b, blockIndex)).join('');
+        const inner = (m.blocks || []).map((b, blockIndex) => _blockHtml(mi, b, blockIndex)).join('') + historyOmission(m);
         const lastTool = summaryTurns.get(mi)?.lastToolBlock ?? -1;
         const reply = (m.blocks || []).filter((block, index) => block.kind === 'text' &&
           (!finalReplies.has(mi) || index > lastTool)).map(block => block.text || '').join('\n\n');

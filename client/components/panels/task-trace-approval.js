@@ -531,7 +531,8 @@
         : await global.SoduWorkAPI.decideApproval(id, decision, text, undefined, reworkAttachmentIds);
       if (!result || result.ok === false) throw new Error('审批未被接受');
       block.dataset.approvalSubmitted = 'true';
-      dismissAcceptanceCard(block, state, { decision, note: text, status: result.request?.status || '' });
+      dismissAcceptanceCard(block, state, { decision, note: text, status: result.request?.status || '',
+        ...(direct && decision === 'reject' ? { reworkRequestId: result.task?.workRouting?.reworkPending?.requestId } : {}) });
       const request = result.request || {};
       const blocking = block.getAttribute('data-tfd-blocking') !== 'false';
       const rework = (result || {}).rework || {};

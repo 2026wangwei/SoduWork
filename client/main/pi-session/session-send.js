@@ -358,7 +358,7 @@ async send(text, turnAttachments, sendOptions) {
             ctx.goalEnabled = false; ctx._endGoalTurn();
             ctx._checkpoint('run.blocked', { reason: ctx.qualityReason });
           }
-          return { ok: false, failureKind: 'output-incomplete', retrySafe: false,
+          return { ok: false, failureKind: 'output-incomplete', retrySafe: false, modelRecoveryGoal: runAsGoal,
             reason: ctx.acc.snapshot().statusText, snapshot: ctx._snapshot() };
         }
         /*

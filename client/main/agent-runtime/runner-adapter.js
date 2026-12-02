@@ -736,14 +736,13 @@ async function createRunnerHandle(request, defaults, initialSession) {
   }
 
   let activeFileJournal = null, completedOutputJournal = null;
-  function currentOutputJournal() {
+  function scanJournal() {
     return completedOutputJournal && completedOutputJournal.startedAt === state.startedAt && completedOutputJournal.changes === outputChanges()
       ? completedOutputJournal.changes : null;
   }
   async function beginFileJournal(turnId) {
     const journal = { turnId: String(turnId || ''), before: null };
     activeFileJournal = journal;
-    completedOutputJournal = null;
     state.artifactCaptureWarning = '';
     if (deliveryWorkspace) state.deliveryFileChanges = null;
     [journal.before, journal.draftBefore] = await Promise.all([
@@ -754,7 +753,6 @@ async function createRunnerHandle(request, defaults, initialSession) {
   async function finishFileJournal() {
     const journal = activeFileJournal;
     if (!journal) return;
-    const startedAt = state.startedAt;
     if (!generationGateActive) activeFileJournal = null;
     try {
       const after = await fileChangeJournal.snapshot(cwd);
@@ -772,7 +770,6 @@ async function createRunnerHandle(request, defaults, initialSession) {
       const after = await deliveryWorkspaces.deliverySnapshot(cwd, deliveryWorkspace, fileChangeJournal.snapshot);
       state.deliveryFileChanges = deliveryWorkspaces.changes(journal.draftBefore, after, journal.turnId);
     }
-    completedOutputJournal = { startedAt, changes: outputChanges() };
   }
 
   function settle(result) {
@@ -1749,6 +1746,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     return completion;
   }
   async function sendWithGenerationGate(send, text, attachments, options, stopRequested = () => false) {
+    completedOutputJournal = null;
     const turn = turnQueue.active();
     const revision = (state.nextAccessPolicy || state.accessPolicy)?.revision;
     const cancellation = observationCancellation;
@@ -1855,7 +1853,12 @@ async function createRunnerHandle(request, defaults, initialSession) {
       } else if (result?.ok && !result.paused && !result.recovering && !stopped()) {
         // The validation gate may have run a repair in the same user turn.
         // Publish its final journal once, before admitting the next queued turn.
-        await deliveryWorkspaces.freezeTurn(handle, outputChanges(), state.messages,
+        const changes = outputChanges();
+        // A fast write can have an mtime before session creation. Only the
+        // settled journal for this turn and delivery root can prove that write.
+        if (changes && !changes.truncated && fileChangeJournal.matchesRoot(outputRoot(), changes.cwd))
+          completedOutputJournal = { startedAt: state.startedAt, changes };
+        await deliveryWorkspaces.freezeTurn(handle, changes, state.messages,
           reason => {
             state.artifactCaptureWarning = reason;
             emit('artifact-capture-error', { reason });
@@ -2431,13 +2434,18 @@ async function createRunnerHandle(request, defaults, initialSession) {
       return goalControls.disableGoal();
     } } : {}),
     outputs() { return outputs.list(outputRoot(), outputSince); },
-    outputSnapshot() { return { ...outputs.scan(outputRoot(), outputSince, state.startedAt, currentOutputJournal()), fileChanges: outputChanges(), pluginValidation: pluginGeneration.records(handle) }; },
+    outputSnapshot() {
+      const journal = scanJournal();
+      const scanned = outputs.scan(outputRoot(), outputSince, state.startedAt, journal);
+      return { ...outputs.withJournal(scanned, journal), fileChanges: outputChanges(), pluginValidation: pluginGeneration.records(handle) };
+    },
     async outputSnapshotAsync() {
       const since = outputSince, turnSince = state.startedAt, fileChanges = outputChanges();
-      const scanned = await outputs.scanAsync(outputRoot(), since, turnSince, currentOutputJournal());
-      if (outputSince !== since || state.startedAt !== turnSince || outputChanges() !== fileChanges)
+      const journal = scanJournal();
+      const scanned = await outputs.scanAsync(outputRoot(), since, turnSince, journal);
+      if (outputSince !== since || state.startedAt !== turnSince || outputChanges() !== fileChanges || scanJournal() !== journal)
         throw Error('当前轮次的成果已变化，请刷新后重试');
-      return { ...scanned, fileChanges, pluginValidation: pluginGeneration.records(handle) };
+      return { ...outputs.withJournal(scanned, journal), fileChanges, pluginValidation: pluginGeneration.records(handle) };
     },
     async closeForDeviceTransfer() {
       const refusal = () => Object.assign(Error('原执行尚未确认结束，迁移保持冻结；请核对本机执行状态后重试'),

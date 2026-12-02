@@ -131,7 +131,36 @@ test('repeated native reasoning truncation pauses queued work after one recovery
   assert.equal(f.handle.snapshot().execution.turnQueue.paused, true);
   assert.equal(f.handle.snapshot().execution.queue.length, 1);
   assert.equal(f.handle.snapshot().completion.incompleteReason, 'reasoning-limit');
-  f.handle.cancel(); assert.equal((await queued.completion).cancelled, true);
+  await new Promise(resolve => setImmediate(resolve));
+  const retry = f.handle.snapshot().execution.modelRecovery;
+  assert.equal(retry.id, first.queueId);
+  f.reply(() => ({ text: 'Finished after explicit recovery.' }));
+  assert.equal(f.handle.updateQueue(retry.id, 'retry-model').ok, true);
+  assert.equal(f.handle.updateQueue(retry.id, 'retry-model').ok, false);
+  assert.equal(resultState(await queued.completion), 'completed');
+  assert.equal(f.requests.length, 4);
+  assert.equal(f.requests[2].messages.filter(row => row.role === 'user' &&
+    JSON.stringify(row.content).includes('Complete the first request.')).length, 1);
+  assert.doesNotMatch(JSON.stringify(f.requests[2].messages), /Wait for the first request/);
+  assert.match(JSON.stringify(f.requests[3].messages.at(-1)), /Wait for the first request/);
+});
+
+test('a new ordinary message can follow a reasoning limit without replaying the failed request', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t);
+  f.reply(() => ({ respond: reasoningLength }));
+  const first = f.handle.submit('Finish the first task.', [], { submissionId: 'first' });
+  assert.equal((await first.completion).failureKind, 'output-incomplete');
+  await new Promise(resolve => setImmediate(resolve));
+  const retry = f.handle.snapshot().execution.modelRecovery;
+  assert.equal(f.handle.submit('Finish the first task.', [], { submissionId: 'first' }).queueId, first.queueId);
+  assert.deepEqual(f.handle.snapshot().execution.modelRecovery, retry);
+  f.reply(() => ({ text: 'Finished from the previous request.' }));
+  const next = f.handle.submit('Continue with a shorter answer.', [], { submissionId: 'next' });
+  assert.equal(next.queued, false);
+  assert.equal(resultState(await next.completion), 'completed');
+  assert.equal(f.requests.length, 3);
+  assert.match(JSON.stringify(f.requests[2].messages.at(-1)), /Continue with a shorter answer/);
+  assert.equal(f.handle.updateQueue(retry.id, 'retry-model').ok, false);
 });
 
 test('native reasoning recovery never executes a length-truncated tool call', { timeout: 30000 }, async t => {

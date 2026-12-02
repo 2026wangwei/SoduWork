@@ -44,6 +44,29 @@ if (typeof electron === 'string') {
       messages.addEventListener('click',event=>{if(event.target.closest('[data-delivery-retry],[data-delivery-local]'))void ChatDeliveries.handle(event.target,api)});
       window.render=(html,files,snapshot={},previous=null)=>messages.innerHTML=ChatOutputLinks.decorate(html,files,currentRef,{status:'idle',...snapshot},previous);void 0;`);
     for (const name of ['chat-dom-patch.js', 'panels-chat-tools.js', 'library-file-icons.js', 'chat-deliveries.js', 'chat-output-links.js', 'chat-composer-bindings.js']) await js(fs.readFileSync(path.resolve(__dirname, '../components/panels', name), 'utf8'));
+    const converted = await js(`(()=>{
+      const svg = { artifactId: 'vector', name: '山水画.svg', relative: '山水画.svg' };
+      const png = { artifactId: 'bitmap', name: '山水画.png', relative: '山水画.png', primary: true, changedInTurn: true };
+      const archived = { ...png, changedInTurn: false, artifactId: 'version:png', originalArtifactId: 'bitmap',
+        versionId: 'png', turnId: 'export', userMessageIndex: 2 };
+      const transcript = [{role:'user',text:'Draw',submissionId:'draw'}, {role:'assistant',text:svg.name},
+        {role:'user',text:'Convert to PNG',submissionId:'export'}, {role:'assistant',text:png.name}];
+      const html = transcript.map((row,i)=>'<article class="nmsg '+(row.role==='user'?'user':'ai')+'" data-chat-node="message:'+i+
+        '" data-output-task="" data-delivery-current="'+(i===3)+'" data-delivery-final="true"><div class="ntext">'+row.text+'</div></article>').join('');
+      const ids = () => [...messages.querySelectorAll('[data-output-image]')].map(node=>node.dataset.outputImage);
+      const previews = [false,true].map(localReplica=>{
+        render(html,[svg,png,archived],{messages:transcript,localReplica});
+        return ids();
+      });
+      // A task can retain older versions of the same working path in arbitrary index order.
+      const old = {...archived, artifactId:'version:old', versionId:'old', turnId:'draw',userMessageIndex:0};
+      render(html.replaceAll('data-output-task=""','data-output-task="task"').replace(png.name,'Done'),
+        [png,archived,old].map(file=>({...file,taskId:'task'})),{messages:transcript});
+      return [...previews, ids()];
+    })()`);
+    assert.deepEqual(converted, [['version:png'], ['version:png'], ['version:png']]);
+    report.cases.push('Converting a vector to PNG shows the frozen output once in live and reopened chats');
+
     await js('render(base,[site,shot]);');
     assert.equal(await js('messages.querySelector("[data-delivery-continue]")'), null, 'file actions replace the retired continue shortcut');
     assert.equal(await js('messages.querySelector("[data-delivery-retry]").hidden'),false);

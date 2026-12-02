@@ -777,15 +777,17 @@ function _bind(el) {
       return false;
     }
     function openMarkdownLink(e) {
-      const link = e.target.closest('.nmd a[href]');
+      const link = e.target.closest('.nmd a[href],.nmd a[data-output-href]');
       if (link) {
         e.preventDefault();
-        const href = link.getAttribute('href') || '';
+        const href = link.getAttribute('data-output-href') || link.getAttribute('href') || '';
         const opened = global.ChatWorkbench && typeof ChatWorkbench.openLink === 'function'
           ? ChatWorkbench.openLink(href, { source: link }) : false;
         if (!opened && /^https?:\/\//i.test(href) && global.soduWorkAPI &&
             typeof global.soduWorkAPI.openExternal === 'function') {
           global.soduWorkAPI.openExternal(href);
+        } else if (!opened && global.ChatOutputLinks?.markdownPath(href)) {
+          global.petSay?.('这条会话中没有可打开的对应文件');
         }
         return true;
       }

@@ -40,6 +40,24 @@ test('journal recovery accepts a workspace root alias without following links in
   assert.deepEqual(outputs.scan(alias, since, since, changes).files.map(x => x.relative), ['report.md']);
 });
 
+test('a journal may mark a file from earlier in the same session only while its bytes match', async t => {
+  const { cwd, write } = fixture(t), turn = Date.now(), since = turn - 2000, at = turn - 1000;
+  const journal = require('../main/conversation/file-change-journal');
+  write('historical.md', at, 'Unchanged');
+  const before = await journal.snapshot(cwd);
+  write('report.md', at, 'Original');
+  const changes = journal.compare(before, await journal.snapshot(cwd), { turnId: 'current' });
+  for (const content of ['Original', 'Replaced']) {
+    write('report.md', at, content);
+    for (const scan of [outputs.scan, outputs.scanAsync]) {
+      const result = outputs.withJournal(await scan(cwd, since, turn, changes), changes);
+      assert.equal(result.files.some(file => file.name === 'report.md'), content === 'Original');
+      assert.equal(result.files.some(file => file.name === 'historical.md' && !file.changedInTurn), true);
+      assert.equal(result.delivery.items.some(file => file.name === 'report.md' && file.changedInTurn), content === 'Original');
+    }
+  }
+});
+
 function fixture(t) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-output-async-'));
   t.after(() => {

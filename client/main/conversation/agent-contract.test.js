@@ -22,6 +22,8 @@ assert.match(normal[0], /不要把每条消息默认当成任务/);
 assert.match(normal[0], /咨询讨论.*直接回答/);
 assert.match(normal[0], /先不要做.*不授权实施/);
 assert.match(normal[0], /明确说“去做、执行、修改”/);
+assert.match(normal[0], /未指定格式时，每项成果只生成一种.*Markdown（\.md）.*PNG/);
+assert.match(normal[0], /用户指定的模板、格式或多个版本优先/);
 assert.match(normal[0], /最终答复必须以结果开头/);
 assert.match(normal[0], /最多 3 个关键成果/);
 assert.match(normal[0], /真实成果渲染成可打开的文件链接/);

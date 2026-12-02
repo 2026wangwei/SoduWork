@@ -30,7 +30,11 @@ function dependencies(name, bytes) {
   } else if (require('./device-history-plugins.cjs').candidate(name) && ext === '.json') {
     try {
       const parsed = JSON.parse(bytes.toString('utf8'));
-      refs = (parsed.resources || []).filter(row => row && !Object.hasOwn(row, 'content')).map(row => row.path);
+      refs = [...(parsed.resources || []).filter(row => row && !Object.hasOwn(row, 'content')).map(row => row.path),
+        ...Object.keys(require('../../core/plugin-shared-media.cjs').normalize(parsed.sharedMedia))];
+      const editRoot = /^(jiyong-development\/[^/]+)\//.exec(name)?.[1];
+      if (editRoot && parsed.template === 'app')
+        refs.push(path.posix.relative(path.posix.dirname(name), editRoot + '/baseline.json'));
     } catch (_) { return []; }
   } else return [];
   const result = new Set();
@@ -113,7 +117,8 @@ function record(archive, prior, history, dependencyRows) {
       if (!resource && !dependencyRows && row.source?.sessionId)
         identifiedDeliveries.set(unassignedTurn(row), source);
       versions.push({ turnId, relative, versionId: versionId(turnId, relative, file.sha256),
-        generation: archive.generation, sha256: file.sha256, stamp: file.stamp,
+        generation: file.generation || archive.generation, sha256: file.sha256, stamp: file.stamp,
+        ...(file.sharedMedia ? { sharedMedia:true } : {}),
         metadata: row.metadata, source, resource, aliases: [], ...(evidence ? { deliveryDependency: false } : {}) });
     }
   }
@@ -261,6 +266,26 @@ function mergedReader(groups, guard, authorize) {
   return {
     authorize,
     root: groups.length === 1 ? groups[0].root : undefined,
+    appPreview(members) {
+      const files = new Map();
+      for (const group of groups) {
+        for (const file of group.proofs) {
+          if (!members.has(file.relative)) continue;
+          const digest = members.get(file.relative);
+          if (!digest || digest === file.sha256) files.set(path.join(file.root, file.relative), file);
+        }
+      }
+      // The frozen manifest and the turn receipt grant access to an embedded
+      // resource independently of whether it has a standalone delivery card.
+      function verify(target, opened) {
+        guard();
+        const file = files.get(target);
+        if (!file) return false;
+        const stat = require('./device-history-artifacts.cjs').stable(file.root, file.relative);
+        return Boolean(stat && same(stamp(stat), file.stamp) && (!opened || same(stamp(opened), file.stamp)));
+      }
+      return { authorize, verify, packageFiles:() => [...files].filter(([target]) => verify(target)).map(([, file]) => file) };
+    },
     packageFiles() {
       guard();
       return groups.flatMap(group => group.proofs.filter(file => group.reader.verify(path.join(file.root, file.relative))));
@@ -273,7 +298,7 @@ function mergedReader(groups, guard, authorize) {
     snapshot() { guard(); return decorate(owners.map(reader => reader.snapshot())); },
     async snapshotAsync() { await authorize(); return decorate(await Promise.all(owners.map(reader => reader.snapshotAsync()))); },
     readSkill(item) { return owner(item).readSkill(item); },
-    readPlugin(item) { return owner(item).readPlugin(item); },
+    readPlugin(item, profile) { return owner(item).readPlugin(item, profile); },
     verifyPlugin(item) { return owner(item).verifyPlugin(item); },
   };
 }
@@ -293,6 +318,9 @@ async function readers(profile, id, archive, guard, authorize = guard) {
     const { root } = checked;
     const turn = byTurn.get(version.turnId) || { groups: new Map(), userMessageIndex: version.source.userMessageIndex };
     byTurn.set(version.turnId, turn);
+    if (version.sharedMedia) {
+      (turn.mediaOrigins ||= []).push([version.relative, { root, stamp:checked.stamp }]);
+    }
     const group = turn.groups.get(root) || { version: 1, root, items: [], resources: [], ids: new Map(), proofs: [] };
     turn.groups.set(root, group);
     group[version.resource ? 'resources' : 'items'].push({ metadata: version.metadata, source: version.source, stamp: checked.stamp });
@@ -303,7 +331,7 @@ async function readers(profile, id, archive, guard, authorize = guard) {
   await authorize();
   return [...byTurn].map(([turnId, turn]) => {
     const groups = [...turn.groups.values()].map(group => ({
-      root: group.root, ids: group.ids, proofs: group.proofs, reader: require('./device-history-artifacts.cjs').view(group.root, group, guard, authorize) }));
+      root: group.root, ids: group.ids, proofs: group.proofs, reader: require('./device-history-artifacts.cjs').view(group.root, group, guard, authorize, turn.mediaOrigins) }));
     return { turnId, userMessageIndex: turn.userMessageIndex, reader: mergedReader(groups, guard, authorize) };
   });
 }
@@ -423,8 +451,6 @@ async function exportTurn({ profile, id, archive, turnId, workspace, workspaceKe
     for (const version of versions) {
       await authorize();
       const original = await proof(profile, id, version);
-      const bytes = await storage().readVersion(original.root, version.relative, original.stamp);
-      if (!bytes || digest(bytes) !== version.sha256) throw Error('成果原件已变化');
       checkStaging();
       const target = path.join(staging, portablePath(version.relative));
       assertNoLinks(workspace, target);
@@ -432,7 +458,12 @@ async function exportTurn({ profile, id, archive, turnId, workspace, workspaceKe
       assertNoLinks(workspace, target);
       const handle = await fs.promises.open(target, 'wx', 0o600);
       let written;
-      try { await handle.writeFile(bytes); await handle.sync(); written = await handle.stat({ bigint: true }); }
+      try {
+        if (!await require('./archive-shared-media.cjs').copy(original.root, version.relative, original.stamp, version.sha256, handle, checkStaging))
+          throw Error('成果原件已变化');
+        await handle.sync();
+        written = await handle.stat({ bigint: true });
+      }
       finally { await handle.close(); }
       const closed = await storage().restoredStamp(workspace, staging, {
         relative: version.relative, sha256: version.sha256, stamp: stamp(written) }, version.metadata.size);

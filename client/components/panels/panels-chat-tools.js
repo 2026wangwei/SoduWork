@@ -777,7 +777,7 @@
     return (snap.tools || []).filter((item) => Number(item && item.after || 0) >= turnAt);
   }
   function latestTurnWebFile(files, changes, previewKind) {
-    const candidates = (files || []).filter((item) => previewKind(item) === 'web' && item.primary !== false && !item.processEvidence)
+    const candidates = (files || []).filter((item) => previewKind(item) === 'web' && (item.primary !== false || item.pluginPageEntry) && !item.processEvidence)
       .sort((left, right) => Number(right.at || 0) - Number(left.at || 0));
     const normalized = (changes || []).map((item) =>
       String(item && item.path || '').replace(/\\/g, '/').replace(/^\.\//, ''));

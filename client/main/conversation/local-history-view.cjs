@@ -1,6 +1,6 @@
 ﻿'use strict';
 
-const { project } = require('./history-message.cjs');
+const { display, MAX_MESSAGE_BYTES } = require('./history-message.cjs');
 const { epoch } = require('./message-time');
 const { previewRef } = require('../pi-session/attachment-contract');
 const inputAttachments = require('./presented-input-attachments.cjs');
@@ -9,7 +9,7 @@ const inputAttachments = require('./presented-input-attachments.cjs');
 // Retain only indexes, cursors and fixed-size attachment reference digests between window reads.
 async function create({ row, read, readWindow, historyPreview = false, deriveInputRefs = false, allowContinuation = false, requirementPreview = false, previewReason = '', previewReasonCode, choice,
   pendingUserTail, unconfirmedUserTail = false, retiredTools = false, historyOutputTaskIds = [] }) {
-  const MAX_BYTES = 8 * 1024 * 1024, MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
+  const MAX_BYTES = 8 * 1024 * 1024;
   let closed = false, pending, indexed = false;
   const entries = [], streams = new Map(), presentedInputs = inputAttachments.create();
   const adapterId = choice?.adapterId || row.adapterId || 'pi';
@@ -45,49 +45,21 @@ async function create({ row, read, readWindow, historyPreview = false, deriveInp
   const keyFor = (page, item, cursor, index) => page.format === 'events'
     ? 'stream:' + String(item.streamId || item.id || cursor + ':' + index)
     : 'message:' + cursor + ':' + index;
+  const nativePreview = historyPreview && row.deviceHistory && !row.importedHistory && !requirementPreview;
+  const displayOptions = { nativePreview, wholeNativeMessage: Boolean(nativePreview && readWindow && row.historyContentState === 'available') };
   function window(limit, total = () => entries.length, entryAt = index => entries[index], priorSubmission = '') {
     const messages = new Map(); let bytes = 2;
     function apply(entry, item) {
       const evicted = [];
       const old = messages.get(entry.index);
-      const message = project({ ...item, id: entry.id, done: true,
-        text: item.delta === true ? (old?.text || '') + (item.text || '') : item.text || '' });
-      if (deriveInputRefs && message.role === 'user' && Array.isArray(message.attachments)) {
-        message.attachments = message.attachments.map(file => !file?.previewRef && typeof file?.path === 'string' && inputAttachments.openable(file)
+      if (old?.historyDisplayTruncated && item.delta === true) return evicted;
+      const input = { ...item, id: entry.id, done: true,
+        text: item.delta === true ? (old?.text || '') + (item.text || '') : item.text || '' };
+      if (deriveInputRefs && input.role === 'user' && Array.isArray(input.attachments)) {
+        input.attachments = input.attachments.map(file => !file?.previewRef && typeof file?.path === 'string' && inputAttachments.openable(file)
           ? { ...file, previewRef: previewRef(file.path) } : file);
       }
-      const nativePreview = historyPreview && row.deviceHistory && !row.importedHistory && !requirementPreview;
-      const nativeTools = nativePreview && Array.isArray(message.historyTools) ? message.historyTools : [];
-      // A valid native receipt can exceed the IPC budget by itself. Keep it
-      // in the complete SQLite/native history and compress only the card.
-      let size = nativeTools.some(tool => typeof tool?.result === 'string' && tool.result.length > MAX_MESSAGE_BYTES)
-        ? Infinity : Buffer.byteLength(JSON.stringify(message));
-      if (size > MAX_MESSAGE_BYTES && nativeTools.length) {
-        message.historyTools = nativeTools.map(tool => {
-          const reduced = require('../pi-session/tool-detail').project(tool);
-          if (!reduced.detailsDeferred) return reduced;
-          const { detailsDeferred, detailVersion, ...summary } = reduced;
-          return { ...summary, historyDetailsTruncated: true };
-        });
-        size = Buffer.byteLength(JSON.stringify(message));
-      }
-      if (size > MAX_MESSAGE_BYTES && nativePreview && readWindow && row.historyContentState === 'available') {
-        // Materialized windows contain whole messages. Keep both ends of long
-        // text in the UI without altering the message used for native resume.
-        const excerpt = text => {
-          const edge = 32 * 1024;
-          if (typeof text !== 'string' || text.length <= 2 * edge) return text;
-          const end = edge - Number(/[\uD800-\uDBFF]/.test(text[edge - 1]));
-          const start = text.length - edge + Number(/[\uDC00-\uDFFF]/.test(text[text.length - edge]));
-          return text.slice(0, end) + '\n\n[…]\n\n' + text.slice(start);
-        };
-        message.text = excerpt(message.text);
-        if (Array.isArray(message.blocks)) message.blocks = message.blocks.map(block =>
-          typeof block?.text === 'string' && (!block.kind || block.kind === 'text')
-            ? { ...block, text: excerpt(block.text) } : block);
-        size = Buffer.byteLength(JSON.stringify(message));
-      }
-      if (size > MAX_MESSAGE_BYTES * (requirementPreview ? 2 : 1)) throw Error('单条历史消息过大，请在原执行底座查看完整内容');
+      const { row: message, size } = display(input, MAX_MESSAGE_BYTES * (requirementPreview ? 2 : 1), requirementPreview, displayOptions);
       // Account for the JSON array brackets and separators sent over IPC.
       bytes += size - (old ? Buffer.byteLength(JSON.stringify(old)) : 0) + (!old && messages.size ? 1 : 0);
       messages.set(entry.index, message);
