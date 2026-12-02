@@ -44,7 +44,7 @@ def for_launch(run, archive):
     selected = run.get("skillSelection") or []
     if not selected:
         return "", skill_read_scope.ReadScope()
-    instruction = ("根据用户原话和明确指代的上下文，核对所要执行的操作、已有输入和预期成果。仅在这些条件符合本轮已启用的技能说明时，才读取对应的 SKILL.md。"
+    instruction = ("根据用户原话和明确指代的上下文，核对所要执行的操作、已有输入和预期成果。这些条件符合本轮已启用的技能说明时，先读取对应的 SKILL.md，再按指南执行这一步。跳过不符合的指南。"
                    "没有匹配技能或指南中的做法不可用时，直接用当前模型和已授权工具继续完成原请求。\n")
     if run.get("cli") == "pi":
         # Pi already advertises the verified catalog through its native skill arguments.

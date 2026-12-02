@@ -231,6 +231,7 @@ async send(text, turnAttachments, sendOptions) {
       let restoreSkills = () => {};
       let restoreTools = () => {};
       let releaseImageTool = () => {};
+      let releaseReminder;
       let connectors = null;
       let modelRequestError = null;
       try {
@@ -302,9 +303,14 @@ async send(text, turnAttachments, sendOptions) {
           modelPrompt = visionContract.augment(modelPrompt, observed);
         }
         if (interrupted()) return { ok: true, cancelled: true, manualStop: true };
+        const contract = require('../conversation/agent-contract');
+        const guide = !internal && !turn.controlled && !selectedSkills.names.length && !effectivePluginIds.length &&
+          ctx.piSession.getActiveToolNames?.()?.includes('read')
+          ? contract.skillReminder(ctx.resources?.resourceLoader?.getSkills?.()?.skills || []) : '';
         modelPrompt = require('./input-context.cjs').augment(modelPrompt,
-          [turn.promptText, require('../conversation/agent-contract').originalRequest(rawText, turn.inputPreparation),
+          [turn.promptText, contract.originalRequest(rawText, turn.inputPreparation),
             materialUnderstanding.eligible ? materialUnderstanding.prompt : ''].filter(Boolean).join('\n\n'));
+        if (guide) releaseReminder = ctx.resources.remindForPrompt?.(modelPrompt, guide);
         await ctx.beginTurnJournal(turn);
         // Native recovery remains part of the original logical submission.
         if (!(turn.internal && turn.runtimeRecovery) || !ctx.run.pluginGenerationTurn)
@@ -623,6 +629,7 @@ async send(text, turnAttachments, sendOptions) {
       } finally {
         pluginGate?.dispose();
         runControl.finishTurn(ctx.run);
+        releaseReminder?.();
         releaseImageTool();
         try { restoreTools(); restoreSkills(); }
         finally {
