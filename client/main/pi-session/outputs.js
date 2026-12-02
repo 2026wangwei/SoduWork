@@ -139,7 +139,7 @@ function journalCandidates(cwd, journal, canonicalRoot) {
     ['created', 'modified', 'renamed'].includes(row.action) && row.after?.exists &&
     row.after.path === row.path && /^[a-f0-9]{64}$/.test(row.after.hash || '')
   ).map(({path: relative, after}) => [path.join(cwd, relative),
-    { ...after, root: canonicalRoot, file: path.join(canonicalRoot, relative) }]));
+    { ...after, replaced: false, root: canonicalRoot, file: path.join(canonicalRoot, relative) }]));
 }
 
 function matchesTimeAndSize(receipt, size, at) {
@@ -153,14 +153,20 @@ function shouldReadReceipt(receipt, stat, at) {
 }
 
 function inventoryRow(full, name, observed, at, since, receipt, proof) {
-  const sameContent = proof && proof.stat.nlink === 1n && proof.revision === receipt.hash &&
+  const sameFile = proof && proof.stat.nlink === 1n &&
     Number(proof.stat.dev) === observed.dev && Number(proof.stat.ino) === observed.ino;
+  const sameContent = sameFile && proof.revision === receipt.hash;
   const recorded = sameContent && matchesTimeAndSize(receipt, Number(proof.stat.size), Math.round(mtimeMs(proof.stat))) &&
     matchesTimeAndSize(receipt, observed.size, at);
   // A timestamp-only change can keep the file in ordinary session history.
   // A changed or unreadable selected file requires an explicit error during packaging.
   const journalConflict = receipt && !sameContent && taskCapture.getStore();
-  if (since && at < since && !recorded && !journalConflict) return null;
+  if (since && at < since && !recorded && !journalConflict) {
+    // Only a stable, verified content mismatch proves that the old result was
+    // replaced. An inaccessible, missing, or simply retimed file proves none.
+    if (sameFile && !sameContent) receipt.replaced = true;
+    return null;
+  }
   return { path: full, name, size: observed.size, at, ...(receipt && { recorded: Boolean(recorded) }),
     ...(journalConflict && { journalConflict: true }) };
 }
@@ -169,11 +175,12 @@ function scan(cwd, since, turnSince, journal) {
   const scopeSince = Number(since) || 0, scopeTurn = Number(turnSince) || 0;
   let root;
   if (cwd && journal) { try { root = (fs.realpathSync.native || fs.realpathSync)(cwd); } catch (_) { /* No recovery outside a verified root. */ } }
-  return scanned(cwd, scopeSince, scopeTurn,
-    cwd ? collect(cwd, scopeSince, 0, [], journalCandidates(cwd, journal, root), cwd, Math.max(scopeSince, scopeTurn)) : []);
+  const changes = journalCandidates(cwd, journal, root);
+  const out = cwd ? collect(cwd, scopeSince, 0, [], changes, cwd, Math.max(scopeSince, scopeTurn)) : [];
+  return scanned(cwd, scopeSince, scopeTurn, out, journal, changes);
 }
 
-function scanned(cwd, since, turnSince, out) {
+function scanned(cwd, since, turnSince, out, journal, changes) {
   const scope = { since: Number(since) || 0, turnSince: Number(turnSince) || 0 };
   const truncated = out.length > MAX_FILES;
   // The extra row only detects truncation. Select by the traversal priority
@@ -184,6 +191,11 @@ function scanned(cwd, since, turnSince, out) {
     relative: path.relative(cwd, item.path).split(path.sep).join('/'),
     changedInTurn: Boolean(Number(turnSince) && (Number(item.at) >= Number(turnSince) || recorded)),
   }));
+  const replaced = [];
+  for (const [full, receipt] of changes) {
+    if (receipt.replaced) replaced.push({ path: full, relative: path.relative(cwd, full).split(path.sep).join('/'), unverifiedTurnReceipt: true });
+  }
+  if (replaced.length) deliveryContract.rememberReplaced(files, journal, replaced);
   const delivery = deliveryContract.classify(cwd || '', files);
   // Keep older files in the session inventory. An inferred delivery cannot
   // promote a file whose current bytes failed its completed-turn receipt.
@@ -212,8 +224,9 @@ function scanAsync(cwd, since, turnSince, journal) {
   // Only share in-flight work, never stale file contents or a failed scan.
   const request = (async () => {
     const root = cwd && journal ? await fileIO(() => fs.promises.realpath(cwd)).catch(() => '') : '';
-    return scanned(cwd, scopeSince, scopeTurn,
-      cwd ? await collectAsync(cwd, scopeSince, 0, [], journalCandidates(cwd, journal, root), cwd, Math.max(scopeSince, scopeTurn)) : []);
+    const changes = journalCandidates(cwd, journal, root);
+    const out = cwd ? await collectAsync(cwd, scopeSince, 0, [], changes, cwd, Math.max(scopeSince, scopeTurn)) : [];
+    return scanned(cwd, scopeSince, scopeTurn, out, journal, changes);
   })()
     .finally(() => { if (pendingScans.get(key) === request) pendingScans.delete(key); });
   pendingScans.set(key, request);

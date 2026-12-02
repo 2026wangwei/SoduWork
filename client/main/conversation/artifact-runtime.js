@@ -200,7 +200,8 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
     ? session.outputSnapshot() : { files: typeof session.outputs === 'function' ? session.outputs() : [] };
   const state = session.snapshot?.() || {};
   const { request, answer } = selection.turn(state);
-  const references = deliveryContract.replyReferences(cwd, answer, scanned.files);
+  const referenceFiles = deliveryContract.replyFiles(cwd, state, scanned);
+  const references = deliveryContract.replyReferences(cwd, answer, referenceFiles);
   // Tool paths are relative to the execution workspace. A conversation's
   // private delivery folder can be nested under that workspace.
   const requirement = Boolean(session.taskId || session.taskIds?.length || state.taskId || state.taskIds?.length);
@@ -235,14 +236,14 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
   }
   // Preview-only links cannot replace a valid inferred delivery, even if the
   // assistant linked only the screenshot and left the website itself unlinked.
-  for (const file of scanned.files || []) {
+  for (const file of referenceFiles) {
     if (file.path && evidenceSource(file, allowCaptures)) {
       (references.excluded ||= new Set()).add(path.resolve(file.path));
       references.linked.delete(path.resolve(file.path));
       references.named.delete(path.resolve(file.path));
     }
   }
-  scanned = deliveryContract.fromReply(cwd, state, scanned, references);
+  scanned = deliveryContract.fromReply(cwd, state, scanned, references, referenceFiles);
   const got = { ...scanned, files: savedReports.currentFiles(cwd, scanned?.files, recovered).filter(currentFile).map(file => metadata(file)) };
   for (const file of reused) if (!got.files.some(item => item.path === file.path)) got.files.push(file);
   const scannedDelivery = got.delivery || { source: 'legacy', items: got.files };
