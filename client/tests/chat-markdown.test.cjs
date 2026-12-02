@@ -66,6 +66,36 @@ test('an unfenced Pi image declaration keeps JSON delimiters out of its clickabl
   }
 });
 
+test('local media lines keep path punctuation literal between rich Markdown paragraphs', () => {
+  const marked = require('../core/markdown.js');
+  const payload = JSON.stringify({ type: 'gallery', items: [
+    { url: './图库/黑_白 **猫**.WEBP', title: '<b>Album</b>' }, { url: 'pages/猫.gif' },
+  ] });
+  for (const line of [payload, '{soduwork-media} ' + payload + ' {/soduwork-media}',
+    ['{soduwork-media}', JSON.stringify(JSON.parse(payload), null, 2), '{/soduwork-media}'].join('\n')]) {
+    const tokens = marked.lexer('[before](guide.md)\n' + line + '\n[after](done.pdf)');
+    assert.deepEqual(tokens.map(token => token.type), ['paragraph', 'compatibleMediaLine', 'paragraph']);
+    assert.equal(tokens[1].text, line);
+    const html = marked.parser(tokens);
+    assert.ok(html.includes('&lt;b&gt;Album&lt;/b&gt;'));
+    assert.ok(!html.includes('<strong>'));
+    assert.match(html, /href="guide.md"/);
+    assert.match(html, /href="done.pdf"/);
+  }
+});
+
+test('examples, malformed wrappers and external or unsafe paths stay ordinary Markdown', () => {
+  const marked = require('../core/markdown.js');
+  const line = url => JSON.stringify({ type: 'image', items: [{ url }] });
+  for (const example of ['[x](' + line('x.png') + ')', '\x60' + line('x.png') + '\x60',
+    '    ' + line('x.png'), '\x60\x60\x60json\n' + line('x.png') + '\n\x60\x60\x60', 'before ' + line('x.png'),
+    '{soduwork-media} ' + line('x.png') + ' {/media}', line('x.png') + ' trailing text',
+    line('../x.png'), line('https://example.test/x.png'), line('file:///x.png'), line('/x.png'),
+    line('x.png?x=1'), '{"type":"image","items":[{"url":"x.png","extra":true}]}']) {
+    assert.ok(!marked.parse(example).includes('data-media-candidate'), example);
+  }
+});
+
 test('quoted HTTP autolinks preserve encoded delimiters, signed punctuation and adjacent JSON fields', () => {
   const marked = require('../core/markdown.js');
   const urls = ['https://example.test/image?sig=%22%7D%5D%7D+a%2Fb!', 'http://example.test/(album)/photo'];

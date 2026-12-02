@@ -9,8 +9,36 @@
   const nonAscii = /[^\x00-\x7f]/u;
   const punctuation = /\p{P}/u;
   const cjkStrongEnd = /[^\x00-\x7f](?=\*{2}(?!\*)[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])/gu;
+  function compatibleMediaLine(src) {
+    if (!/^ {0,3}\{/.test(src)) return;
+    const match = /^ {0,3}(?:\{soduwork-media\}[ \t]*(?:\n[ \t]*)?(\{[\s\S]{1,16382}?\})[ \t]*(?:\n[ \t]*)?\{\/soduwork-media\}|(\{[^\r\n]{1,16382}\}))[ \t]*(?:\n|$)/.exec(src);
+    if (!match) return;
+    let data;
+    try { data = JSON.parse(match[1] || match[2]); } catch { return; }
+    if (!['image', 'gallery', 'video'].includes(data?.type) || !Array.isArray(data.items) ||
+        !data.items.length || data.items.length > 100 || data.type !== 'gallery' && data.items.length !== 1 ||
+        Object.keys(data).some(key => !['type', 'items'].includes(key))) return;
+    if (!data.items.every(item => typeof item?.url === 'string' && Object.keys(item).every(key => ['url', 'title'].includes(key)))) return;
+    const remote = match[1] && data.items.every(item => /^https?:\/\//i.test(item.url));
+    if (!remote && data.items.some(({ url }) => /[:\\?#\u0000-\u001f]/.test(url) ||
+        url.replace(/^\.\//, '').split('/').some(part => !part || part === '.' || part === '..'))) return;
+    return { type: 'compatibleMediaLine', raw: match[0], text: match[0].trimEnd(), remote: Boolean(remote) };
+  }
   marked.use({
     extensions: [{
+      name: 'compatibleMediaLine',
+      level: 'block',
+      start(src) {
+        const marker = /\n {0,3}\{(?:soduwork-media\}|[ \t]*"(?:type|items)"[ \t]*:)/.exec(src);
+        if (marker) return marker.index + 1;
+      },
+      tokenizer: compatibleMediaLine,
+      renderer(token) {
+        // Keep the declaration literal until the chat resolves files or validates an explicit remote reference.
+        const text = token.text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+        return '<p data-media-candidate="' + (token.remote ? 'remote' : 'local') + '">' + text + '</p>\n';
+      },
+    }, {
       name: 'splitMediaDeclaration',
       level: 'block',
       start(src) {

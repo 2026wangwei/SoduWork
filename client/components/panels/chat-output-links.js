@@ -500,6 +500,63 @@
     node.before(ref);
     node.deleteData(match.index, match[0].length);
   }
+  function mediaExample(node, message = node.closest('.nmsg.ai')) {
+    if (node.closest('blockquote,li,table')) return true;
+    let user = message?.previousElementSibling;
+    while (user && !user.matches('.nmsg.user')) user = user.previousElementSibling;
+    const request = (user?.querySelector('.nbubble') || user)?.textContent || '';
+    const intro = node.closest('pre,p')?.previousElementSibling?.textContent?.trim() || '';
+    const syntax = /soduwork-media|代码围栏|媒体(?:声明|展示格式)|\b(?:json|schema)\b/i.test(request);
+    const example = /示例|样例|解释|讲解|原样|教程|格式|语法|结构|\b(?:examples?|explain|documentation|syntax|verbatim|raw)\b/i.test(request);
+    return syntax && example || /(?:示例|样例|示范|example|example payload|sample json)[：:]\s*$/i.test(intro);
+  }
+  function recoverMediaLines(root, files, ref, snapshot, liveText) {
+    const liveOwner = liveText?.closest('.nmsg.ai');
+    const existing = (liveOwner || root).querySelectorAll('[data-output-image],[data-output-video]');
+    const shown = new Set([...existing].filter(node => !liveText?.contains(node))
+      .map(node => node.dataset.outputImage || node.dataset.outputVideo));
+    for (const node of root.querySelectorAll('.nmsg.ai .nmd > p[data-media-candidate]')) {
+      const message = liveOwner || node.closest('.nmsg.ai');
+      if (message.parentElement?.closest('.nmsg') || mediaExample(node, message) || node.closest('.ntool,.nthink')) continue;
+      const text = node.textContent.trim();
+      const wrapped = /^\{soduwork-media\}\s*([\s\S]+?)\s*\{\/soduwork-media\}$/.exec(text);
+      const source = wrapped ? wrapped[1] : text;
+      if (node.dataset.mediaCandidate === 'remote') {
+        const media = wrapped && global.ChatMedia?.declaration(source);
+        if (media) node.replaceWith(global.ChatMedia.remoteGroup(node.ownerDocument, media, ref));
+        continue;
+      }
+      if (!files.length) continue;
+      const spec = parseLocalImageDeclaration(source, false, true);
+      if (!spec) continue;
+      const turn = message.dataset.deliveryTurn;
+      const inferred = (message.dataset.deliveryArchiveIds || '').split(' ');
+      const available = scoped(message, files).filter(file => file.artifactId && !file.deleted && !file.processEvidence &&
+        !file.previewOf && (spec.type === 'video' ? isVideo(file) : isImage(file)));
+      const archived = available.filter(file => file.versionId && (turn && file.turnId === turn || inferred.includes(key(file))));
+      const current = !snapshot.localReplica && message.dataset.deliveryCurrent !== 'false'
+        ? available.filter(file => !file.versionId && file.changedInTurn && (!file.turnId || file.turnId === turn)) : [];
+      const entries = spec.paths.map(path => {
+        const match = file => file.relative === path || file.deliveryRelativePath === path;
+        const frozen = archived.filter(match);
+        if (frozen.length) return frozen.length === 1 ? frozen[0] : null;
+        const live = current.filter(match);
+        return live.length === 1 ? live[0] : null;
+      });
+      if (!entries.every(Boolean)) continue;
+      const group = node.ownerDocument.createElement('div');
+      group.className = 'noutput-gallery nmedia-group' + (spec.type === 'gallery' && entries.length > 1 ? ' nmedia-grid' : '');
+      group.dataset.chatMedia = JSON.stringify([ref, global.SoduWorkAPI?.taskStorageKey?.('ops'), spec.type,
+        entries.map(file => [key(file), file.at, file.size])]);
+      for (const file of entries) {
+        if (shown.has(key(file))) continue;
+        shown.add(key(file));
+        group.append((spec.type === 'video' ? videoCard : imageCard)(node.ownerDocument, file, ref));
+      }
+      if (group.childElementCount) node.replaceWith(group);
+      else node.remove();
+    }
+  }
   function linkify(root, files, filesSig = '', strictPaths = false, snapshot) {
     files = asFiles(files);
     if (!root) return 0;
@@ -507,7 +564,7 @@
     if (snapshot && (hasTurnFiles || snapshot.historyRecovery?.prefixMessageCount) &&
         root.querySelector?.('.nmsg.ai[data-chat-node]:not([data-delivery-turn])')) assignDeliveryTurns(root, snapshot, files);
     if (!files.length) return 0;
-    const doc=root.ownerDocument, filter=doc.defaultView.NodeFilter;
+    const doc = root.ownerDocument, filter = doc.defaultView?.NodeFilter || global.NodeFilter;
     const byMessage = new Map(), versioned = hasTurnFiles || Boolean(root.querySelector?.('[data-delivery-restored]'));
     function localFiles(node) {
       if (!versioned) return scoped(node, files);
@@ -535,7 +592,7 @@
     const turnIndexes = new Map();
     const walker=doc.createTreeWalker(root,filter.SHOW_TEXT,{acceptNode(node){
       const parent=node.parentElement;
-      return parent && !parent.closest('a,button,pre,textarea,input,[data-staged-output],[contenteditable="true"],.user,.ntool,.nthink,.ndelivery,.noutput-library,.noutput-image,.noutput-video,.nplugin-draft') &&
+      return parent && !parent.closest('a,button,pre,textarea,input,[data-media-candidate],[data-staged-output],[contenteditable="true"],.user,.ntool,.nthink,.ndelivery,.noutput-library,.noutput-image,.noutput-video,.nplugin-draft') &&
         String(node.nodeValue||'').trim() ? filter.FILTER_ACCEPT : filter.FILTER_REJECT;
     }});
     const nodes=[]; while(walker.nextNode())nodes.push(walker.currentNode);
@@ -628,7 +685,8 @@
         decorateMemo.filesSig === filesSig && decorateMemo.stateSig === stateSig && decorateMemo.carrySig === carrySig)
       return decorateMemo.decorated;
     const historyMedia = snapshot.localReplica === true && (html.includes('<pre>') || html.includes('data-local-media-declaration'));
-    if (!files.length && !historyMedia && !snapshot?.artifactUrl && !snapshot?.cloudHandoff?.artifactUrl && !snapshot?.execution?.artifactUrl && !carrySig) return html;
+    const mediaLines = html.includes('data-media-candidate=');
+    if (!files.length && !historyMedia && !mediaLines && !snapshot?.artifactUrl && !snapshot?.cloudHandoff?.artifactUrl && !snapshot?.execution?.artifactUrl && !carrySig) return html;
     const root = document.createElement('div'); root.innerHTML = html;
     const hasVersions = files.some(file => file.versionId);
     if (hasVersions || files.some(file => file.publishedTurnId || file.requirementScreenshot) || snapshot.historyRecovery?.prefixMessageCount) assignDeliveryTurns(root, snapshot, files);
@@ -654,6 +712,7 @@
     // A cloud run may return a reachable URL (preview/deployment/PR) without
     // attachments. Still run the delivery decorator so that URL-only output
     // is visible and clickable in the conversation.
+    if (mediaLines) recoverMediaLines(root, files, ref, snapshot);
     if (files.length) linkify(root,files,(ref || '') + '\u0000' + filesSig,snapshot.localReplica === true,snapshot);
     if (files.length || historyMedia) inlineImages(root, files, ref, snapshot);
     if (files.length) {
@@ -828,13 +887,14 @@
     const source = (explicit ? code.dataset.localMediaDeclaration : code.textContent).trim();
     return parseLocalImageDeclaration(source, explicit);
   }
-  function parseLocalImageDeclaration(source, explicit) {
+  function parseLocalImageDeclaration(source, explicit, allowVideo = false) {
     if (!source.startsWith('{') || source.length > 16384) return null;
     let value;
     try { value = JSON.parse(source); } catch (_) { return null; }
-    if (!['image', 'gallery'].includes(value?.type) || Object.keys(value).some(name => !['type', 'items'].includes(name)) ||
+    if (!['image', 'gallery'].includes(value?.type) && !(allowVideo && value?.type === 'video') ||
+        Object.keys(value).some(name => !['type', 'items'].includes(name)) ||
         !Array.isArray(value.items) || !value.items.length || value.items.length > 100 ||
-        (value.type === 'image' && value.items.length !== 1)) return null;
+        (value.type !== 'gallery' && value.items.length !== 1)) return null;
     const paths = [];
     for (const item of value.items) {
       const url = item?.url;
@@ -849,10 +909,24 @@
     return { type: value.type, paths };
   }
   function restorePreviousImages(root, files, ref, snapshot, quotedHints) {
-    if (!files?.length) return;
+    files = asFiles(files);
     const previous = '.nmsg.ai[data-delivery-current="false"][data-delivery-final="true"]';
-    if (!root.querySelector(previous + (quotedHints ? ' .nmd' : ' :is([data-local-media-declaration],[data-output-image-ref])'))) return;
+    const candidate = root.querySelector('[data-media-candidate]');
+    if (!files.length && !candidate) return;
+    const frozen = files.filter(file => file.versionId && file.artifactId && !file.deleted && isImage(file));
+    if (!candidate && !root.querySelector(previous + (quotedHints || frozen.length ? ' .nmd' :
+      ' :is([data-local-media-declaration],[data-output-image-ref])'))) return;
     assignDeliveryTurns(root, snapshot, files);
+    if (candidate) recoverMediaLines(root, files, ref, snapshot);
+    // A cold return during another turn has no carried cards. Resolve the old reply's
+    // Markdown links and filename mentions against its immutable images before patching.
+    if (frozen.length) {
+      for (const message of root.querySelectorAll(previous)) {
+        const inferred = (message.dataset.deliveryArchiveIds || '').split(' ');
+        const own = scoped(message, frozen).filter(file => file.turnId && file.turnId === message.dataset.deliveryTurn || inferred.includes(key(file)));
+        if (own.length) linkify(message, own, '', true);
+      }
+    }
     if (quotedHints) {
       for (const paragraph of root.querySelectorAll(previous + ' .nmd p')) {
         for (const node of [...paragraph.childNodes]) {
@@ -884,6 +958,7 @@
       const candidates = new Map(), available = scoped(message,files);
       if (target === message || historyMedia) {
         message.querySelectorAll('.nmd pre > code, .nmd [data-local-media-declaration]').forEach(code => {
+          if (code.matches('pre > code') && mediaExample(code)) return;
           const declaration = localImageDeclaration(code);
           if (!declaration) return;
           // A basename is not proof that a screenshot belongs to this gallery.
@@ -1545,7 +1620,7 @@
     waitingScreenshots.clear();
   }
   const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,markdownPath,packageLink,mergeFileChanges,archivedJournalWebsite,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,liveFilesChanged,
-    isImage,isVideo,readPreview,imageUrl,videoUrl,hydrateImages,hydrateVideos,restorePreviousImages,
+    isImage,isVideo,readPreview,imageUrl,videoUrl,hydrateImages,hydrateVideos,recoverMediaLines,restorePreviousImages,
     isPluginDraft,pluginDrafts,_supersededDraftCard:supersededDraftCard,_claimInlineMedia:claimInlineMedia,
     _buildLinkIndex:buildLinkIndex,_decorateStateSignature:decorateStateSignature,resetDecorateCache};
   global.ChatOutputLinks=api;

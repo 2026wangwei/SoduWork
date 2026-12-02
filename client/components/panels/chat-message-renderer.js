@@ -300,12 +300,19 @@
       if (streamMarkup.get(text) !== html) {
         const next = text.cloneNode(false);
         next.innerHTML = html;
-        if (ctx._outs?.length && global.ChatOutputLinks) {
+        const lines = html.includes('<p data-media-candidate=');
+        if ((ctx._outs?.length || lines) && global.ChatOutputLinks) {
           const owner = node.cloneNode(false);
           owner.appendChild(next);
-          global.ChatOutputLinks.linkify(owner, ctx._outs, ctx._outAt || '', false, snap);
+          if (lines) ChatOutputLinks.recoverMediaLines(owner, ctx._outs || [], ctx._ref, snap, text);
+          if (ctx._outs?.length) ChatOutputLinks.linkify(owner, ctx._outs, ctx._outAt || '', false, snap);
         }
         _patchStreamNode(text, next);
+        if (lines && ctx._outs?.length && global.ChatOutputLinks) {
+          const options = { ref: ctx._ref, api: ctx._api() };
+          ChatOutputLinks.hydrateImages(text, ctx._outs, options);
+          ChatOutputLinks.hydrateVideos(text, ctx._outs, options);
+        }
         streamMarkup.set(text, html);
       }
       const copyText = (messages[block.index]?.blocks || []).filter(item => item.kind === 'text').map(item => item.text || '').join('\n\n');
@@ -993,11 +1000,12 @@
       ? ChatOutputLinks.decorate(rawMessageHtml, ctx._outs, ctx._ref, deliverySnapshot, outputScope === nextOutputScope ? list : null) : rawMessageHtml;
     outputScope = nextOutputScope;
     const quotedMediaHint = !settledNow && messageHtml.includes('代码围栏内写');
+    const archivedImages = !settledNow && ctx._outs?.some(file => file.versionId && global.ChatOutputLinks?.isImage(file));
     if (global.ChatTools && ChatTools.patchList) ChatTools.patchList(list, messageHtml, {
       preserveDeco: Boolean(carriedCards),
       // Resolve earlier inline declarations before diffing so their decoded
       // pixels survive a later running or incomplete turn.
-      prepareFragment: !settledNow && (quotedMediaHint || /data-(?:local-media-declaration|output-image-ref)/.test(messageHtml))
+      prepareFragment: !settledNow && (archivedImages || quotedMediaHint || /data-(?:local-media-declaration|media-candidate|output-image-ref)/.test(messageHtml))
         ? fragment => global.ChatOutputLinks?.restorePreviousImages(fragment, ctx._outs, ctx._ref, deliverySnapshot, quotedMediaHint) : undefined,
     });
     else list.innerHTML = messageHtml;

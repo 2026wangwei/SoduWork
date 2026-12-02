@@ -39,6 +39,17 @@
     frame.append(media, status, retry); figure.append(frame);
     return figure;
   }
+  function remoteGroup(doc, data, scope) {
+    const group = doc.createElement('div'); group.className = 'nmedia-group';
+    if (data.type === 'gallery' && data.items.length > 1) group.classList.add('nmedia-grid');
+    group.dataset.chatMedia = JSON.stringify([String(scope || ''), data]);
+    data.items.forEach(item => {
+      const figure = card(doc, data.type === 'video' ? 'video' : 'image', item.title);
+      figure.dataset.mediaUrl = item.url;
+      group.append(figure);
+    });
+    return group;
+  }
   function prepare(html, scope) {
     if (!html.includes('soduwork-media')) return html;
     // The Markdown owner has already sanitized this HTML. Parse it in an inert
@@ -69,14 +80,7 @@
         (pre || code).replaceWith(notice);
         return;
       }
-      const group = document.createElement('div'); group.className = 'nmedia-group';
-      if (data.type === 'gallery' && data.items.length > 1) group.classList.add('nmedia-grid');
-      group.dataset.chatMedia = JSON.stringify([String(scope || ''), data]);
-      data.items.forEach(item => {
-        const figure = card(document, data.type === 'video' ? 'video' : 'image', item.title);
-        figure.dataset.mediaUrl = item.url;
-        group.append(figure);
-      });
+      const group = remoteGroup(document, data, scope);
       if (fenced) code.parentElement.replaceWith(group);
       else if (code.parentElement.tagName === 'P') {
         // Keep block media outside the surrounding paragraph and preserve both
@@ -131,7 +135,10 @@
     const status = figure.querySelector('.nmedia-status'), retry = figure.querySelector('.nmedia-retry');
     const failed = () => {
       if (!figure.isConnected) return;
-      figure.dataset.mediaState = 'error'; status.textContent = tr('媒体加载失败'); retry.hidden = false;
+      const address = url(figure.dataset.mediaUrl);
+      figure.dataset.mediaState = 'error';
+      status.textContent = tr('媒体加载失败') + (address ? ' · ' + new URL(address).host : '');
+      retry.hidden = false;
     };
     const ready = () => {
       if (!figure.isConnected) return;
@@ -177,7 +184,7 @@
   function same(current, next) {
     return current?.dataset?.chatMedia && current.dataset.chatMedia === next?.dataset?.chatMedia;
   }
-  const api = { url, spec, declaration, card, prepare, hydrate, load, same };
+  const api = { url, spec, declaration, card, remoteGroup, prepare, hydrate, load, same };
   global.ChatMedia = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

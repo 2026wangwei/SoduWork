@@ -101,6 +101,25 @@ if (typeof electron === 'string') {
       assert.equal(await run('list.querySelectorAll("img,video,.nmedia-group,.noutput-image").length'), 0);
       assert.deepEqual(requests, []);
     });
+    await check('explicit remote brace media uses the canonical URL and reports a retryable source failure', async () => {
+      const target = origin + '/broken-brace?width=800&sig=%22%7D';
+      const payload = JSON.stringify({type:'image',items:[{url:target}]});
+      const wrapped = '{soduwork-media} ' + payload + ' {/soduwork-media}';
+      const decorate = request => run(`(()=>{const user=document.createElement('div');user.className='nmsg user';
+        user.textContent=${JSON.stringify(request)};
+        list.innerHTML=ChatOutputLinks.decorate(user.outerHTML+list.innerHTML, [], ctx._ref);
+        ChatMedia.hydrate(list);})()`);
+      await show(wrapped); await decorate('展示参考图');
+      await until('list.querySelector(".nmedia-item")?.dataset.mediaState==="error"');
+      assert.equal(await run('list.querySelector("img").src'), target);
+      assert.ok(await run('list.querySelector(".nmedia-status").textContent.includes(' + JSON.stringify(new URL(origin).host) + ')'));
+      assert.equal(await run('list.querySelector(".nmedia-retry").hidden'), false);
+      assert.equal(await run('list.querySelectorAll("[data-open-app],[data-output-image],.ndelivery").length'), 0);
+      await show(block('image',[{url:target}]));
+      assert.equal(await run('list.querySelector("img").src'), target);
+      await show(wrapped); await decorate('Explain this JSON example');
+      assert.ok(await run('list.textContent.includes("{soduwork-media}") && !list.querySelector("img")'));
+    });
     await check('a local image reply shows the verified drawing when it echoes the media format hint', async () => {
       const name = '小女孩.png', line = 'soduwork-media 代码围栏内写 ' + JSON.stringify({ type: 'image', items: [{ url: name }] });
       const source = ['已完成，画好了一个卡通小女孩。', line, '成图已保存为工作区里的 ' + name + '。'].join('\n');
