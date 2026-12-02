@@ -36,6 +36,7 @@ from .agent_setup_runtime import (
     _codex_native_binary,
     _codex_native_matches,
     _codex_native_name,
+    _codex_native_spec,  # noqa: F401  re-exported for smoke_acp_team_admin
     _codex_native_version,
     _short,
 )
