@@ -116,6 +116,8 @@ for (const withTool of [false, true]) {
     if (withTool) assert.equal(fs.readFileSync(f.executed, 'utf8'), 'once-before-reasoning-limit\n');
     f.handle.close(); await f.open();
     assert.match(JSON.stringify(f.handle.snapshot().messages), /Completed using the retained results/);
+    assert.ok(f.handle.snapshot().messages.some(row => row.blocks?.some(block =>
+      block.text === 'Preserved reasoning checkpoint.' && block.reasoningPhase === 'limit')));
     assert.equal(f.handle.snapshot().messages.filter(row => row.role === 'user').length, 2);
   });
 }
@@ -131,6 +133,9 @@ test('repeated native reasoning truncation pauses queued work after one recovery
   assert.equal(f.handle.snapshot().execution.turnQueue.paused, true);
   assert.equal(f.handle.snapshot().execution.queue.length, 1);
   assert.equal(f.handle.snapshot().completion.incompleteReason, 'reasoning-limit');
+  const phases = f.handle.snapshot().messages.flatMap(row => (row.blocks || [])
+    .filter(block => block.text === 'Preserved reasoning checkpoint.').map(block => block.reasoningPhase));
+  assert.deepEqual(phases, ['limit', 'recovery']);
   await new Promise(resolve => setImmediate(resolve));
   const retry = f.handle.snapshot().execution.modelRecovery;
   assert.equal(retry.id, first.queueId);

@@ -221,6 +221,7 @@
   function patchList(host, html, opts = {}) {
     if (!host || typeof document === 'undefined') return;
     const fragment = htmlFragment(html);
+    opts.prepareFragment?.(fragment);
     const old = new Map([...host.children].map((node) => [node.dataset.chatNode || '', node]));
     [...fragment.children].forEach((wanted, index) => {
       const key = wanted.dataset.chatNode || '';

@@ -204,11 +204,30 @@
     // Separator-bounded so 'contest' does not match 'test' or 'logistic' 'log'.
     return PROCESS_WORDS.some(word => new RegExp(`(?:^|[-_.])${word}(?:[-_.]|$)`).test(stem));
   }
+  function archivedJournalWebsite(file, files) {
+    const journal = file?.journalOrigin, change = file?.change;
+    if (!journal || !change || file.artifactId || !/\.html?$/i.test(change.path)) return null;
+    const versions = asFiles(files).filter(item => item.versionId && item.artifactId && item.kind === 'website' && !item.deleted);
+    const match = candidates => workspaceFileTarget(change.path, candidates, journal.cwd);
+    const owned = versions.filter(item => journal.turnId && item.turnId === journal.turnId ||
+      (!journal.turnId || /^(?:pi-history|turn):/.test(item.turnId)) && Number.isSafeInteger(journal.userMessageIndex) &&
+      journal.userMessageIndex >= 0 && item.userMessageIndex === journal.userMessageIndex);
+    const result = match(owned);
+    if (result || owned.some(item => match([item]))) return result;
+    // Older session backups can lack a turn index. The completed journal
+    // must identify the exact relative file and its archived bytes.
+    const hash = change.after?.hash;
+    return /^[a-f0-9]{64}$/.test(hash || '') && change.after?.exists && change.after.path === change.path
+      ? match(versions.filter(item => !Number.isSafeInteger(item.userMessageIndex) &&
+          /^(?:legacy|pi)-archive:/.test(item.turnId) && item.versionHash === hash)) : null;
+  }
   function mergeFileChanges(files, changeSet) {
     const current = asFiles(files).map(file => ({ ...file }));
     const changes = Array.isArray(changeSet?.files) ? changeSet.files : [];
     if (!changes.length) return current;
+    const archivedSites = current.filter(file => file.versionId && file.kind === 'website');
     const workspace = current.filter(file => !file.versionId);
+    const journalOrigin = { cwd: changeSet.cwd, turnId: changeSet.turnId, userMessageIndex: changeSet.userMessageIndex };
     const frozen = changeSet.turnId ? current.filter(file => file.versionId && file.turnId === changeSet.turnId)
       .map(({ artifactId, relative, deliveryRelativePath }) => ({ artifactId, relative, deliveryRelativePath })) : [];
     changes.forEach(change => {
@@ -219,8 +238,8 @@
       // have the very same path. They must never receive a later edit or delete.
       let file = workspaceFileTarget(raw, workspace, changeSet.cwd);
       if (!file) {
-        if (workspaceFileTarget(raw, frozen, changeSet.cwd)) return;
-        const name = raw.split('/').pop() || raw;
+        if (workspaceFileTarget(raw, frozen, changeSet.cwd) || archivedSites.length && archivedJournalWebsite({ change, journalOrigin }, archivedSites)) return;
+        const name = raw.split(/[\\/]/).pop() || raw;
         const after = change.after || {};
         const root = String(changeSet.cwd || '').replace(/\\/g, '/').replace(/\/$/, '');
         const absolute = /^(?:[A-Za-z]:[\\/]|\/)/.test(raw) ? raw : root ? root + '/' + raw : raw;
@@ -228,6 +247,7 @@
           name, relative: raw, path: absolute, kind: 'file',
           size: Number(after.size) || 0, at: Number(after.mtimeMs || change.before?.mtimeMs || changeSet.capturedAt) || 0,
           changedInTurn: true, primary: false, change,
+          ...(/\.html?$/i.test(raw) ? { journalOrigin } : {}),
           processEvidence: looksLikeProcessEvidence(target),
         };
         current.push(file);
@@ -239,7 +259,7 @@
       }
       if (change.action === 'deleted') file.deleted = true;
     });
-    return current;
+    return archivedSites.length ? current.filter(file => !file.journalOrigin || !archivedJournalWebsite(file, archivedSites)) : current;
   }
   /* Long transcripts re-scan every text node on every full render. The label
      set and its fileTarget resolution were rebuilt per node, which made the
@@ -459,6 +479,27 @@
      entry stores the exact nodeValue plus the (ref + files) signature, so any
      text growth or file-set change invalidates it and forces a rescan. */
   const linkScanCache = new WeakMap();
+  function recoverQuotedMediaHint(node, files) {
+    // Older prompts could be echoed as a literal line in a finished answer.
+    // Convert only an exact local declaration backed by this reply's file.
+    const parent = node.parentElement;
+    const message = parent?.closest('.nmsg.ai[data-delivery-final="true"]');
+    if (!message || !parent.matches('.nmd p') || parent.closest('blockquote,pre,code')) return;
+    const match = /^[ \t]*soduwork-media[ \t]+代码围栏内写[ \t]*[：:]?[ \t]*(\{[^\r\n]{1,16382}\})[ \t]*$/m.exec(node.nodeValue);
+    if (!match) return;
+    let user = message.previousElementSibling;
+    while (user && !user.matches('.nmsg.user')) user = user.previousElementSibling;
+    if (!user || /soduwork-media|代码围栏|媒体(?:声明|展示格式)/i.test(user.textContent)) return;
+    const declaration = parseLocalImageDeclaration(match[1], false);
+    if (declaration?.type !== 'image') return;
+    const path = declaration.paths[0];
+    const file = workspaceFileTarget(path, files.filter(item => item.artifactId && isImage(item) && !item.deleted && !item.processEvidence));
+    if (!file) return;
+    const ref = node.ownerDocument.createElement('span');
+    ref.dataset.outputImageRef = path;
+    node.before(ref);
+    node.deleteData(match.index, match[0].length);
+  }
   function linkify(root, files, filesSig = '', strictPaths = false, snapshot) {
     files = asFiles(files);
     if (!root) return 0;
@@ -499,6 +540,7 @@
     }});
     const nodes=[]; while(walker.nextNode())nodes.push(walker.currentNode);
     nodes.forEach(node => {
+      if (node.nodeValue.includes('soduwork-media')) recoverQuotedMediaHint(node, localFiles(node.parentElement));
       const text=node.nodeValue;
       let hits;
       if (LEGACY) {
@@ -784,6 +826,9 @@
     if (!explicit && code.className && !code.classList.contains('language-soduwork-media') &&
         !code.classList.contains('language-json')) return null;
     const source = (explicit ? code.dataset.localMediaDeclaration : code.textContent).trim();
+    return parseLocalImageDeclaration(source, explicit);
+  }
+  function parseLocalImageDeclaration(source, explicit) {
     if (!source.startsWith('{') || source.length > 16384) return null;
     let value;
     try { value = JSON.parse(source); } catch (_) { return null; }
@@ -803,7 +848,21 @@
     }
     return { type: value.type, paths };
   }
-  function inlineImages(root, files, ref, snapshot) {
+  function restorePreviousImages(root, files, ref, snapshot, quotedHints) {
+    if (!files?.length) return;
+    const previous = '.nmsg.ai[data-delivery-current="false"][data-delivery-final="true"]';
+    if (!root.querySelector(previous + (quotedHints ? ' .nmd' : ' :is([data-local-media-declaration],[data-output-image-ref])'))) return;
+    assignDeliveryTurns(root, snapshot, files);
+    if (quotedHints) {
+      for (const paragraph of root.querySelectorAll(previous + ' .nmd p')) {
+        for (const node of [...paragraph.childNodes]) {
+          if (node.nodeType === 3 && node.nodeValue.includes('soduwork-media')) recoverQuotedMediaHint(node, scoped(paragraph, files));
+        }
+      }
+    }
+    inlineImages(root, files, ref, snapshot, true);
+  }
+  function inlineImages(root, files, ref, snapshot, previousOnly = false) {
     const historyMedia = snapshot.localReplica === true, historyImagesLoading = snapshot.historyImagesLoading;
     files = asFiles(files);
     const doc = root.ownerDocument, shown = new Set([...root.querySelectorAll('[data-output-image],[data-delivery-preview]')]
@@ -817,7 +876,8 @@
     const owners = new Map();
     [...root.querySelectorAll('.nmsg.user,.nmsg.ai,[data-task-stream]')].reverse().forEach(message => {
       if (message.classList.contains('user')) { owners.clear(); return; }
-      if (!outputMessage(message)) return;
+      if (!outputMessage(message) || previousOnly &&
+          (message.dataset.deliveryCurrent !== 'false' || message.dataset.deliveryFinal !== 'true')) return;
       const task = message.dataset.outputTask || message.dataset.taskStream || '';
       if (message.dataset.deliveryFinal !== 'false') owners.set(task, message);
       const target = owners.get(task);
@@ -832,7 +892,8 @@
             if (/^(?:[a-z]:)?\//i.test(relative)) {
               return workspaceFileTarget(relative, images);
             }
-            const originals = images.filter(file => !file.previewOf && file.relative === relative);
+            const originals = images.filter(file => !file.previewOf &&
+              (file.relative === relative || file.deliveryRelativePath === relative));
             const captured = originals.filter(file => file.versionId && file.turnId === message.dataset.deliveryTurn);
             if (captured.length) return captured.length === 1 ? captured[0] : null;
             const previews = images.filter(file => file.versionId && file.turnId === message.dataset.deliveryTurn && file.previewOf === relative);
@@ -898,6 +959,7 @@
         shown.add(key(file)); target.appendChild(imageCard(doc,file,ref));
       });
     });
+    if (previousOnly) return;
     // Earlier clients showed screenshots returned by a tool without writing an
     // image declaration in the assistant text. Only verified requirement evidence
     // can restore that preview. Keep each version at its own completed turn.
@@ -1482,8 +1544,8 @@
     screenshotObserver?.disconnect();
     waitingScreenshots.clear();
   }
-  const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,markdownPath,packageLink,mergeFileChanges,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,liveFilesChanged,
-    isImage,isVideo,readPreview,imageUrl,videoUrl,hydrateImages,hydrateVideos,
+  const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,markdownPath,packageLink,mergeFileChanges,archivedJournalWebsite,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,liveFilesChanged,
+    isImage,isVideo,readPreview,imageUrl,videoUrl,hydrateImages,hydrateVideos,restorePreviousImages,
     isPluginDraft,pluginDrafts,_supersededDraftCard:supersededDraftCard,_claimInlineMedia:claimInlineMedia,
     _buildLinkIndex:buildLinkIndex,_decorateStateSignature:decorateStateSignature,resetDecorateCache};
   global.ChatOutputLinks=api;

@@ -97,8 +97,16 @@ if (typeof electron === 'string') {
   }
   app.whenReady().then(async () => {
     const bridge = require('../main/agent-runtime/pi-session-bridge'); bridge.get = ref => sessions.get(ref);
-    require('../main/pi-session/artifact-ipc').install({ app, ipcMain, BrowserWindow, session: sessions, workDir: () => root });
-    ipcMain.handle('pi-session-snapshot', (_event, ref) => ({ ok: true, snapshot: sessions.get(ref)?.snapshot() }));
+    let restoredJournal, delayedIndex;
+    const snapshotOf = handle => restoredJournal && handle ? { ...handle.snapshot(), fileChanges: restoredJournal } : handle?.snapshot();
+    const artifactIpc = { handle(name, handler) {
+      ipcMain.handle(name, async (...args) => {
+        if (name === 'pi-session-outputs' && delayedIndex) await delayedIndex.promise;
+        return handler(...args);
+      });
+    } };
+    require('../main/pi-session/artifact-ipc').install({ app, ipcMain: artifactIpc, BrowserWindow, session: sessions, workDir: () => root });
+    ipcMain.handle('pi-session-snapshot', (_event, ref) => ({ ok: true, snapshot: snapshotOf(sessions.get(ref)) }));
     require('../main/work-preview').install({ app, ipcMain, BrowserWindow, WebContentsView, shell: { openExternal: async () => { throw Error('No external navigation in fixture'); } } });
     legacyHistory = await require('./fixtures/legacy-pi-website.cjs').create(app, root, sessions);
     const legacyId = legacyHistory.id;
@@ -112,7 +120,7 @@ if (typeof electron === 'string') {
         ? await legacyHistory.continued(continuation === 'collision') : await legacyHistory.preview(options.chatId);
       sessions.set(view.ref, view);
       return { ok: true, ref: view.ref, cwd: view.cwd, sessionId: view.sessionId, adapterId: 'pi',
-        localReplica: Boolean(view.localReplica), snapshot: view.snapshot() };
+        localReplica: Boolean(view.localReplica), snapshot: snapshotOf(view) };
     });
     ipcMain.handle('pi-session-history', () => ({ ok: true, chats: [] }));
     ipcMain.handle('pi-session-runtime-models', () => ({ ok: true, items: [] }));
@@ -262,6 +270,29 @@ if (typeof electron === 'string') {
       await reset();
     }
     report.cases.push('Pi 1.13.19 archive: full permission remains selected and available; click the historical HTML filename, reopen the chat, click its delivery card and verify the original heading in the right WebContentsView');
+    async function retainedWebsite(live) {
+      const oldRoot = '/Users/fixture/Library/Application Support/SoduWork/source-service/workspaces/temp/chat-abcdef-1111';
+      restoredJournal = { cwd: oldRoot, turnId: 'user-' + legacyId, capturedAt: Date.now(),
+        files: [{ path: 'index.html', action: 'created', after: { path: 'index.html', exists: true, text: 'Stale journal text' } }] };
+      delayedIndex = Promise.withResolvers();
+      await enter(legacyId);
+      await until(() => js('ChatWorkbench.openOutput(' + JSON.stringify(oldRoot + '/index.html') + ')'));
+      await until(() => js('Boolean(document.querySelector(".ncw-browser-error:not([hidden])"))'));
+      if (live) assert.match(await js('document.querySelector(".ncw-browser-error").textContent'), /当前会话工作区/);
+      const selected = 'document.querySelector(\'[role="tab"][aria-selected="true"]\').dataset.wbTab';
+      const pendingTab = await js(selected);
+      assert.equal(await js('document.querySelector("[data-wb-native] span").checkVisibility()'), false);
+      delayedIndex.resolve(); delayedIndex = null;
+      await website(legacyHistory.oldHeading);
+      assert.equal(await js(selected), pendingTab);
+      if (!live) assert.equal(await js('document.querySelectorAll(\'.ncw-tabs [role="tab"]\').length'), 1);
+      assert.equal(await js('document.querySelector(".ncw-browser-error").hidden'), true);
+      restoredJournal = null;
+      await reset();
+      report.cases.push((live ? 'Continued Pi chat with a same-named result' : 'Reopened Pi archive') +
+        ': a selected HTML tab with a retired macOS path shows the original page in place when the verified index arrives');
+    }
+    await retainedWebsite(false);
     for (const scenario of ['empty', 'collision', 'retired']) {
       continuation = scenario;
       await enter(scenario === 'retired' ? legacyHistory.retiredId : legacyId);
@@ -292,6 +323,8 @@ if (typeof electron === 'string') {
         retired: 'Upgraded multi-segment Pi history: retired turn card and filename open the original website',
       }[scenario]);
     }
+    continuation = 'collision';
+    await retainedWebsite(true);
     report.ok = true;
   }).catch(error => { report.error = error.stack || String(error); })
     .finally(async () => {

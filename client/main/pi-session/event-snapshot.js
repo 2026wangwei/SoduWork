@@ -8,12 +8,25 @@ const { selectTools, requestedEnd, leadingSubmission } = require('./snapshot-win
 const agentSource = require('../conversation/agent-source.cjs');
 const turnMetrics = require('./turn-metrics');
 
+function reasoningLimit(message) {
+  return message?.role === 'assistant' && ['length', 'max_tokens'].includes(message.stopReason) &&
+    message.blocks.some(block => block.kind === 'thinking') &&
+    message.blocks.every(block => block.kind === 'thinking' || block.kind === 'text' && !block.text?.trim());
+}
+
 // Never mutate a cached projection. The same completed message can appear in
 // a later live snapshot or on a page with a different continuation boundary.
 function mergeContinuation(previous, visible, continuation) {
   if (!continuation || !previous || previous.role !== 'assistant' || previous.scope !== visible.scope ||
       !agentSource.same(previous.sourceAgent, visible.sourceAgent)) return null;
-  const blocks = previous.blocks.concat(visible.blocks.map((block, index) => ({ ...block, index: previous.blocks.length + index })));
+  const last = previous.blocks.findLastIndex(block => block.kind === 'thinking');
+  const afterLimit = reasoningLimit(previous) || previous.blocks.at(-1)?.reasoningPhase === 'limit';
+  const prior = afterLimit && !previous.blocks[last]?.reasoningPhase
+    ? previous.blocks.map((block, index) => index === last ? { ...block, reasoningPhase: 'limit' } : block) : previous.blocks;
+  const first = afterLimit ? visible.blocks.findIndex(block => block.kind === 'thinking') : -1;
+  const limited = reasoningLimit(visible) ? visible.blocks.findLastIndex(block => block.kind === 'thinking') : -1;
+  const blocks = prior.concat(visible.blocks.map((block, index) => ({ ...block, index: prior.length + index,
+    ...(index === first ? { reasoningPhase: 'recovery' } : index === limited ? { reasoningPhase: 'limit' } : {}) })));
   return { ...previous, blocks, done: visible.done, completedAt: visible.done ? visible.completedAt || 0 : 0,
     usage: visible.usage || previous.usage, stopReason: visible.stopReason || previous.stopReason,
     errorMessage: visible.errorMessage || previous.errorMessage };
@@ -156,6 +169,16 @@ function snapshot(state, options, { SCOPES, deriveStatus, statusText }) {
       if (m.done === true) cache.messages.set(m, visible);
     }
     const previous = messages[messages.length - 1];
+    if (!previous && m.continuation) {
+      // A bounded page can start in the middle of the logical response.
+      const prior = state.messages[messageIndex - 1];
+      if (reasoningLimit(prior) && (prior.scope || SCOPES.NORMAL) === visible.scope &&
+          agentSource.same(prior.sourceAgent, visible.sourceAgent)) {
+        const first = visible.blocks.findIndex(block => block.kind === 'thinking');
+        if (first >= 0) visible = { ...visible, blocks: visible.blocks.map((block, index) =>
+          index === first ? { ...block, reasoningPhase: 'recovery' } : block) };
+      }
+    }
     const merged = mergeContinuation(previous, visible, m.continuation);
     if (merged) {
       messages[messages.length - 1] = merged;

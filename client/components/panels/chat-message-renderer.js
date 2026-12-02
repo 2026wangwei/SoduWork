@@ -395,7 +395,10 @@
       const followsLimit = blockIndex === 0 && (!indices || indices[mi] === indices[mi - 1] + 1) &&
         truncatedReasoning(previous) && previous.sourceAgent?.agentId === message?.sourceAgent?.agentId &&
         previous.sourceAgent?.runId === message?.sourceAgent?.runId;
-      const label = followsLimit ? '续接答复' : truncatedReasoning(message) ? '思考已达到输出上限' : '深度思考';
+      const limit = b.reasoningPhase === 'limit' || truncatedReasoning(message) &&
+        blockIndex === message.blocks.findLastIndex(block => block.kind === 'thinking');
+      const label = b.reasoningPhase === 'recovery' || !b.reasoningPhase && followsLimit
+        ? '续接答复' : limit ? '思考已达到输出上限' : '深度思考';
       const active = !historicalPage && snapshot?.status === 'streaming' && mi === messages.length - 1 &&
         !message?.done && !b.done && blockIndex === (message?.blocks || []).length - 1;
       if (active) liveThinkingKeys.add(k);
@@ -989,7 +992,14 @@
     const messageHtml = global.ChatOutputLinks && (ctx._snap.status !== 'streaming' || global.ChatDeliveries)
       ? ChatOutputLinks.decorate(rawMessageHtml, ctx._outs, ctx._ref, deliverySnapshot, outputScope === nextOutputScope ? list : null) : rawMessageHtml;
     outputScope = nextOutputScope;
-    if (global.ChatTools && ChatTools.patchList) ChatTools.patchList(list, messageHtml, { preserveDeco: Boolean(carriedCards) });
+    const quotedMediaHint = !settledNow && messageHtml.includes('代码围栏内写');
+    if (global.ChatTools && ChatTools.patchList) ChatTools.patchList(list, messageHtml, {
+      preserveDeco: Boolean(carriedCards),
+      // Resolve earlier inline declarations before diffing so their decoded
+      // pixels survive a later running or incomplete turn.
+      prepareFragment: !settledNow && (quotedMediaHint || /data-(?:local-media-declaration|output-image-ref)/.test(messageHtml))
+        ? fragment => global.ChatOutputLinks?.restorePreviousImages(fragment, ctx._outs, ctx._ref, deliverySnapshot, quotedMediaHint) : undefined,
+    });
     else list.innerHTML = messageHtml;
     ctx._workCards?.paint?.();
     if (carriedCards && global.ChatDecorateCarry) ChatDecorateCarry.reconcile(list, ctx._outs, carriedCards, deliverySnapshot);

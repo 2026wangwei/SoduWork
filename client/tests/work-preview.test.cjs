@@ -321,7 +321,7 @@ test('streaming conversation keeps tool rows stable instead of replacing the who
   const chat = read('components', 'panels', 'panels-chat.js');
   const renderer = read('components', 'panels', 'chat-message-renderer.js');
   const tools = read('components', 'panels', 'panels-chat-tools.js');
-  assert.match(chat, /ChatTools\.patchList\(list, messageHtml, \{ preserveDeco: Boolean\(carriedCards\) \}\)/);
+  assert.match(renderer, /ChatTools\.patchList\(list, messageHtml, \{\s*preserveDeco:\s*Boolean\(carriedCards\)/);
   assert.match(renderer, /ChatDecorateCarry\.reconcile\(list, ctx\._outs, carriedCards, deliverySnapshot\)/);
   assert.match(renderer, /ChatOutputLinks\.decorate\(rawMessageHtml, ctx\._outs, ctx\._ref, deliverySnapshot,/);
   assert.match(renderer, /ctx\._snap\.status !== 'streaming'/);

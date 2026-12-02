@@ -320,6 +320,14 @@
         ((owner?.deliveryTurn && item.turnId === owner.deliveryTurn) || archiveIds.has(item.artifactId)));
       if (versions.length) file = versions.length === 1 ? versions[0] : null;
     }
+    if (!file && !remoteId && WB.fileChanges?.files?.length) {
+      // A control painted before the archive index arrived can still carry its
+      // journal path. Resolve it against that journal and the reply's receipts.
+      const journal = WB.fileChanges;
+      const recorded = links.workspaceFileTarget(value, journal.files.map(change =>
+        ({ relative: change.path, change, journalOrigin: journal })), journal.cwd);
+      if (recorded) file = links.archivedJournalWebsite(recorded, files);
+    }
     if (!file) {
       if (source) global.petSay?.('这条会话中没有可打开的对应文件');
       return false;
@@ -683,16 +691,24 @@
       }
       // Keep the same opening alive across transcript paints and resize
       // notifications. A new tab, revision or geometry still takes priority.
-      const pending = JSON.stringify([payload, tab.file?.at, tab.file?.size]);
+      const sourceKey = () => JSON.stringify([tab.file && fileKey(tab.file), tab.file?.at, tab.file?.size]);
+      const source = sourceKey();
+      const pending = JSON.stringify([payload, source]);
       if (WB.nativePending === pending) return;
       WB.nativePending = pending;
       const request = ++WB.nativeRequest;
       let result;
-      try { result = await api.show(payload); }
+      try {
+        // A passive transcript may still contain an old workspace journal.
+        // Its recorded path can name an unrelated file even on this device.
+        result = WB.historyPreview && tab.file?.journalOrigin && payload.kind === 'file' && !tab.inputFile
+          ? { ok: false, reason: '历史成果仅支持查看已核验的文件' } : await api.show(payload);
+      }
       catch (error) { result = { ok: false, reason: error?.message || '页面没有打开' }; }
       if (request !== WB.nativeRequest) return;
       WB.nativePending = false;
       if (WB.active !== tab.id) return;
+      if (source !== sourceKey()) { scheduleNative(); return; }
       if (result && result.ok) {
         tab.nativeReady = true; tab.reloadNative = false; WB.nativeShown = tab.id;
         if (result.state) receiveNativeState(result.state);
@@ -742,6 +758,8 @@
     if (browser) browser.classList.toggle('is-loading', Boolean(state.loading));
     const error = WB.root.querySelector('.ncw-browser-error');
     if (error) { error.hidden = !state.error; error.textContent = state.error || ''; }
+    const preparing = WB.root.querySelector('[data-wb-native] > span');
+    if (preparing) preparing.hidden = Boolean(state.error);
     const inspect = WB.root.querySelector('[data-wb-inspect]');
     if (inspect) {
       inspect.disabled = !(['browser', 'service', 'web'].includes(tab.kind) && Boolean(state.url || tab.url));
