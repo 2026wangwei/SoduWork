@@ -322,7 +322,14 @@ function resolve(modelRef) {
   const provider = value.providers.find(row => row.id === model.providerId);
   if (!provider || (provider.authMode !== 'none' && !value.keys[provider.id])) return null;
   const projected = capabilities.enrich(value).find(row => row.id === model.id);
-  return { ...model, ...projected, modelRef: model.id, runtimeId: model.id, catalogRevision: value.revision, baseUrl: provider.baseUrl,
+  // Local chat authorizes only its selected service. The local catalog has no
+  // implicit image default when that service exposes several generators.
+  const images = model.modality === 'chat' && provider.kind === 'openai-compat'
+    ? value.models.filter(row => row.modality === 'image' && row.providerId === provider.id) : [];
+  const generator = images.length === 1 ? images[0] : null;
+  return { ...model, ...projected,
+    ...(generator ? { imageGeneration: { name: generator.id, providerId: generator.providerId } } : {}),
+    modelRef: model.id, runtimeId: model.id, catalogRevision: value.revision, baseUrl: provider.baseUrl,
     key: provider.authMode === 'none' ? '' : value.keys[provider.id],
     provider: provider.id, providerName: provider.name, kind: provider.kind, authMode: provider.authMode,
     localOnly: true,

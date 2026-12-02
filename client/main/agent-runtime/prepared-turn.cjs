@@ -20,6 +20,7 @@ async function send(context) {
   })
     : { ...selectedSkills, cleanup() {} };
   state.preparingPlugins = false;
+  let imageGrant;
   try {
     if (cancelled()) {
       state.status = 'aborted'; state.statusText = '已停止';
@@ -50,16 +51,37 @@ async function send(context) {
       }
     }
     if (cancelled()) return { ok: true, cancelled: true };
+    if (context.selectedImage) {
+      const revision = (state.nextAccessPolicy || state.accessPolicy)?.revision;
+      imageGrant = await require('./image-generation-grant.cjs').acquire({
+        app: context.app, handle: context.handle, identity: context.identity, selected: context.selectedImage,
+        localChatRef: state.model.localOnly ? state.model.modelRef || state.model.id : undefined,
+        turnId: next.options.submissionId || next.id,
+        isCurrent: () => !cancelled() && state.status !== 'unreachable' && state.turnQueue.active() === next &&
+          (state.nextAccessPolicy || state.accessPolicy)?.revision === revision &&
+          require('./image-generation-grant.cjs').sameRoute(state, opts, next, context.selectedImage),
+        onLocalUsage: receipt => {
+          (state.imageUsage ||= []).push({ ...receipt, agent: state.adapterId, provider: '' });
+          emit('usage');
+        },
+        onFile: mediaArtifact => emit('image-generation', { mediaArtifact }),
+      });
+      if (imageGrant) redactors.add(imageGrant.redact);
+    }
+    if (cancelled()) return { ok: true, cancelled: true };
     const materialPrompt = materialUnderstanding.eligible ? materialUnderstanding.prompt : '';
     const options = { ...next.options, plugins: prepared.badges,
       [TURN_SKILLS]: skillTurn.runnerRows(skillRows(state.selectedSkills), selectedSkills),
       [pluginTurn.RESOURCE_BUNDLES]: prepared.resourceBundles,
       promptText: prepared.augment([materialPrompt, next.options.promptText || conversationPrompt(next.text, current, state.messages),
-        selectedSkills.prompt].filter(Boolean).join('\n\n')) };
+        selectedSkills.prompt, imageGrant?.guide].filter(Boolean).join('\n\n')) };
     appendUser(next.text, next.attachments, prepared.badges, next.options.sentAt, next.options.submissionId);
     emit('turn-dequeued', { queueId: next.id, taskId: next.options.taskId || '' });
     return await (state.started ? continueTurn(next.text, next.attachments, options)
       : dispatch(next.text, next.attachments, options));
-  } finally { prepared.cleanup(); }
+  } finally {
+    if (imageGrant) { imageGrant.cleanup(); redactors.delete(imageGrant.redact); }
+    prepared.cleanup();
+  }
 }
 module.exports = { send };

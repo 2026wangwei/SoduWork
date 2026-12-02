@@ -89,23 +89,21 @@ function safeRef(value) {
 }
 
 function writeConfig(app, identity, ref, ticket) {
+  return writeServers(app, ref, { [SERVER_NAME]: {
+    type: 'http',
+    url: String(identity.hub).replace(/\/+$/, '') + '/api/v1/mcp',
+    headers: { Authorization: 'Bearer ' + String(ticket || '') },
+    // The Hub ticket remains the authority for the actual deadline.
+    toolTimeoutSeconds: 300,
+    description: '仅限当前 @插件 轮次的企业 MCP 代理',
+  } });
+}
+
+function writeServers(app, ref, servers) {
   const root = grantRoot(app);
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  const file = path.join(root, safeRef(ref) + '-' + crypto.randomBytes(6).toString('hex') + '.json');
-  const payload = {
-    servers: {
-      [SERVER_NAME]: {
-        type: 'http',
-        url: String(identity.hub).replace(/\/+$/, '') + '/api/v1/mcp',
-        headers: { Authorization: 'Bearer ' + String(ticket || '') },
-        // The Hub ticket remains the authority for the actual deadline.  The
-        // local bridge must allow long-running video generation to reach it.
-        toolTimeoutSeconds: 300,
-        description: '仅限当前 @插件 轮次的企业 MCP 代理',
-      },
-    },
-  };
-  fs.writeFileSync(file, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
+  const file = path.join(root, safeRef(ref) + '-' + crypto.randomBytes(12).toString('hex') + '.json');
+  fs.writeFileSync(file, JSON.stringify({ servers }), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
   try { fs.chmodSync(file, 0o600); } catch (_) { /* Windows ACL follows the user profile. */ }
   return file;
 }
@@ -296,6 +294,6 @@ async function resolve(options) {
 }
 
 module.exports = {
-  resolve, request, writeConfig, removeConfig, guide, headers,
+  resolve, request, writeConfig, writeServers, removeConfig, guide, headers,
   SERVER_NAME, _unique: unique, _grantRoot: grantRoot, _bridgePath: bridgePath,
 };

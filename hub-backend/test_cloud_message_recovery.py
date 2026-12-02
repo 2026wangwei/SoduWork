@@ -290,6 +290,21 @@ class CloudMessageRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.comment_calls, 1)
         self.assertEqual((await self.receipt()).phase, "accepted")
 
+    async def test_unavailable_optional_catalog_does_not_reject_or_replay_an_ordinary_request(self):
+        self.runner.caps.append("turnSkillCatalog1")
+        with patch.object(recovery, "attempt", side_effect=asyncio.CancelledError):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.send(text="Create an original illustration")
+        row = await self.receipt()
+        with patch.object(recovery, "_default_skills", AsyncMock(side_effect=ValueError("optional package unavailable"))):
+            await recovery.attempt(row.id)
+        accepted = self.queue.active_items()[0].payload
+        self.assertEqual(accepted["text"], "Create an original illustration")
+        self.assertEqual(accepted["cfg"]["skillSelection"], [])
+        self.assertTrue(accepted["cfg"]["automaticSkills"])
+        self.assertEqual(self.comment_calls, 1)
+        self.assertEqual((await self.receipt()).phase, "accepted")
+
     async def test_files_survive_caller_exit_and_lost_ack_without_text_only_replay(self):
         self.runner.caps.append('turnFiles1')
         self.ctx['_turnFiles'] = [('proof.txt', b'actual content', 'text/plain')]

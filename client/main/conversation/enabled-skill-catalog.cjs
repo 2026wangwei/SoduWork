@@ -24,12 +24,19 @@ function create({ app, identity, identityOf, skillDirs, deviceGrants, openingGra
       policy?.skills?.map(row => [row.name, row.checksum, row.downloadable]), grants]);
   }
   let previous = opening, key = fingerprint(opening.catalog.policy, openingGrants);
+  let lastPolicy = opening.catalog.policy?.ok ? opening.catalog.policy : null;
   let checkedAt = Date.now();
   return {
     allowsConnectors: () => (previous.skills || []).some(row => row.name === 'mcp-tools'),
     async refresh() {
       const current = await currentIdentity();
-      const policy = await fetchPolicy(current, 4000, undefined, true);
+      let policy = await fetchPolicy(current, 4000, undefined, true, app);
+      if (policy.ok) lastPolicy = policy;
+      else if (lastPolicy && !Array.isArray(policy.revoked)) {
+        // An outage can drop optional packages, but cannot undo a known opt-out
+        // on a built-in device guide while its underlying integration stays ready.
+        policy = { ...policy, revoked: capabilities.disabledGuides(lastPolicy) };
+      }
       const grants = deviceGrants();
       const nextKey = fingerprint(policy, grants);
       // Local prerequisites can be installed or removed during a conversation.

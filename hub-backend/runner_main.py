@@ -1628,6 +1628,11 @@ class Runner:
             cfg["_eventDestination"] = payload_destination(m)
             cfg["local_cli"] = m.get("cli") or cfg.get("local_cli") or "opencode"
             ctx = dict(m.get("ctx") or {})
+            from app.services import codex_generated_image
+            try:
+                ctx["_desktopDeliveryKey"] = codex_generated_image.desktop_key(m)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
             from app.services import dispatch_identity, execution_capabilities
             dispatch_id = dispatch_identity.clean_dispatch_id(m.get("dispatchId"))
             if not dispatch_id:

@@ -464,6 +464,8 @@ def spawn(
             from . import acp_agents, skill_read_scope
             if (argv[:1] == [sys.executable] and len(argv) > 1
                     and argv[1] in ("--acp-bridge", acp_agents._bridge_path())):
+                if execution.get("desktopDeliveryKey") and execution.get("cli") in ("codex", "codex-harness"):
+                    argv[2:2] = ["--delivery-workspace-key", execution["desktopDeliveryKey"]]
                 scope = skill_read_scope.channel_scope(execution).combine(index_scope)
                 if scope.payload():
                     env['SODUWORK_SKILL_READ_SCOPE'] = runner_skill_catalog.scope_file(archive, scope)
