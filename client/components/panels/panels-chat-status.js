@@ -486,6 +486,9 @@
     function statusHtml(busy) {
       const current = state();
       const notices = [];
+      const reasonCode = current.snap?.historyRecovery?.reasonCode;
+      const newChatLabel = current.snap?.localReplica && (reasonCode === 'HISTORY_TOO_LARGE' ? '新建对话' :
+        reasonCode === 'NATIVE_SEGMENT_UNAVAILABLE' ? '在新对话中继续' : '');
       if (current.snap?.historyRecovery?.bodyMissing || current.snap?.historyRecovery?.incomplete ||
           current.snap?.localReplica && !current.snap.execution?.canContinueOnDevice)
         notices.push(current.snap.historyRecovery?.reason || '这条历史当前仅可查看');
@@ -493,8 +496,9 @@
         notices.push(current.snap.artifactCaptureWarning || '部分成果尚未保存到会话档案，请保留原工作目录');
       if (notices.length)
         return '<div data-chat-node="runtime-status" class="nstatus show"><span class="nstatus-copy' +
-          (current.snap.historyRecovery?.reasonCode === 'HISTORY_UNCONFIRMED_USER_TAIL' ? ' nstatus-history-reason' : '') + '">' +
-          notices.map(note => escape(tx(note))).join('<br>') + '</span></div>';
+          (newChatLabel || reasonCode === 'HISTORY_UNCONFIRMED_USER_TAIL' ? ' nstatus-history-reason' : '') + '">' +
+          notices.map(note => escape(tx(note))).join('<br>') + '</span>' +
+          (newChatLabel ? '<button type="button" data-new-chat-from-history>' + escape(tx(newChatLabel)) + '</button>' : '') + '</div>';
       if (!current.pending && waiting(current.snap)) return '<div data-chat-node="runtime-status" class="nstatus show">' +
         '<span class="nstatus-copy">' + escape(work(current.snap, '', current.ref)) + '</span></div>';
       return '<div data-chat-node="runtime-status" class="nstatus' + (busy ? ' show' : '') + '">' +

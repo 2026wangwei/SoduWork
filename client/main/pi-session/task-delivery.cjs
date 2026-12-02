@@ -17,7 +17,7 @@ async function capture(handle, outcome, diagnosticScope = {}, {requiresFiles = f
   const note = captureReason => require('../requirement-diagnostics.cjs').record('native.capture',
     {...diagnosticScope,conversationId:diagnosticScope.conversationId || handle?.sessionId,outcome,captureReason});
   if (!handle) { note('no-handle'); return null; }
-  const snapshot = await artifacts.snapshotAsync(handle);
+  const snapshot = await require('./outputs').captureSnapshot(() => artifacts.snapshotAsync(handle));
   const required = outcome === 'completed' && requiresFiles;
   if (required && snapshot?.delivery?.source !== 'manifest' &&
       (snapshot?.got?.truncated || snapshot?.got?.fileChanges?.truncated))
@@ -31,6 +31,7 @@ async function capture(handle, outcome, diagnosticScope = {}, {requiresFiles = f
   let items = (snapshot?.delivery?.items || snapshot?.items || []).filter(item =>
     item?.path && !item.processEvidence && item.primary !== false &&
     (!item.pluginDraft || item.skillPackage && /\.skill$/i.test(item.name || item.relative || item.path)));
+  if (items.some(item => item.journalConflict)) throw Error('本轮成果内容已经变化，请刷新后重新交付');
   if (!items.length) return empty('no-primary');
   const options = { completedTurn: true, includeEntries: true, snapshot, turnSince: snapshot?.got?.turnSince };
   let captured;

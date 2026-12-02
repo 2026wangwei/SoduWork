@@ -400,7 +400,17 @@ async function historyEntry(app, id, options = {}) {
     if (!row) return { ok: false, notFound: true, reason: '这条会话已经不存在了' };
     return { ok: true, entry: row };
   } catch (error) {
-    return { ok: false, reason: '找不到这条会话的安全存档：' + String(error && error.message || error) };
+    let oversizedCandidate = false;
+    if (options.strict && options.knownOversizedPath && error.oversizedCandidate?.id === wanted) {
+      try {
+        // The catalog can retain the OS spelling of userData (e.g. a Windows
+        // short name). Compare canonical paths after checking the catalog path.
+        const file = await require('../app-readonly-history.cjs').plainArchivePath(archiveRoot(app), options.knownOversizedPath);
+        oversizedCandidate = file === error.oversizedCandidate.path;
+      } catch { /* An untrusted or missing catalog path cannot authorize recovery. */ }
+    }
+    return { ok: false, reason: '找不到这条会话的安全存档：' + String(error && error.message || error),
+      ...(oversizedCandidate ? { oversizedCandidate: true } : {}) };
   }
 }
 /*

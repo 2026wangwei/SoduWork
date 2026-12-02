@@ -89,6 +89,8 @@
     return request;
   }
   function bodyHtml(ctx, tool, view) {
+    if (tool.historyDetailsTruncated) return '<div class="nd-skip">' + global.ChatTools.esc(
+      translate('此处仅显示工具记录节选，完整内容保存在原会话中。')) + '</div>' + (view.body || '');
     // Command summaries have no details; restored expansion state must not trigger receipt reads.
     if (view?.commandOnly) return view.body || '';
     if (!tool.detailsDeferred) return view.body || '';

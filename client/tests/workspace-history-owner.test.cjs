@@ -119,17 +119,29 @@ test('automatic cloud cache remains a read-only fallback and keeps its display k
 
 test('a confirmed cloud deletion clears the merged row through selection, stale refresh and reload', async t => {
   const f = await cloudCacheFixture(t);
+  const session = f.window.soduWorkAPI.conversationSession;
+  const history = session.history, captured = Promise.withResolvers(), release = Promise.withResolvers();
+  session.history = async options => {
+    if (options.source !== 'local') return history(options);
+    const page = await f.history.page(options);
+    if (options.refresh) {
+      // Hold the initial background scan after SQLite has produced its pre-delete page.
+      captured.resolve();
+      await release.promise;
+    }
+    return page;
+  };
   let confirmations = 0;
   f.window.SoduWorkConfirmDialog = { open: async () => { confirmations++; return true; } };
   f.window.WorkspaceHost = { open: async () => true };
-  f.window.soduWorkAPI.conversationSession.deleteHistory = async (id, options) => {
+  session.deleteHistory = async (id, options) => {
     assert.equal(id, f.cloud.id);
     if (!options?.confirmed) return { ok: false, needsConfirm: true, confirm: {} };
     f.setRemote([]);
     const copies = await f.history.deleteCloudCaches([id]);
-    return { ok: true, id, deleted: true, aliasIds: [id, ...copies] };
+    return { ok: true, id, deleted: true, aliasIds: [id, ...copies], lifecycleRevision: 1 };
   };
-  await f.api.refreshConversationHistory(); await tick();
+  await f.api.refreshConversationHistory(); await captured.promise;
   f.ctx.active = 'create'; f.ctx.activeChatId = f.cloud.id;
   assert.equal(await f.api.deleteHistoryChat(f.cloud.id), true);
   assert.equal(confirmations, 1);
@@ -137,7 +149,10 @@ test('a confirmed cloud deletion clears the merged row through selection, stale 
   f.ctx.root = { querySelectorAll: () => [] };
   f.api.setActiveChat(f.manual.id);
   f.api.updateChatState({ sessionId: f.cloud.id, presence: { ...f.cloud, state: 'completed' } });
-  await f.api.refreshConversationHistory(); await tick();
+  const refreshing = f.api.refreshConversationHistory();
+  release.resolve();
+  await refreshing; await tick();
+  assert.equal(f.store.get(f.copy.id).deleted, true);
   assert.deepEqual(f.ids(), [f.manual.id]);
   const restarted = fixture('one', { local: true, realHistory: true, history: async options => options.source === 'local'
     ? f.history.page() : { ok: true, chats: [] } });

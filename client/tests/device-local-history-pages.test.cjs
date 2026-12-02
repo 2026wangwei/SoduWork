@@ -636,3 +636,28 @@ test('retired history registration lookup observes committed WAL changes across 
     assert.ok(read().includes('another-source'));
   } finally { db.close(); }
 });
+
+test('simultaneous small pages yield while checking current ownership of their rows', async t => {
+  const count = 24, f = await fixture(t, count + 10), first = await f.read({ limit: count });
+  const list = f.store.list;
+  let replies = 0, release;
+  const together = new Promise(resolve => { release = resolve; });
+  t.mock.method(f.store, 'list', async (...args) => {
+    const result = await list(...args);
+    if (++replies === count) release();
+    await together;
+    return result;
+  });
+  const access = require('../main/conversation/history-access'), authorize = access.assertDeviceReadable;
+  let checked = 0, beforeNextTurn;
+  t.mock.method(access, 'assertDeviceReadable', (...args) => {
+    if (++checked === 1) setImmediate(() => { beforeNextTurn = checked; });
+    return authorize(...args);
+  });
+  const pages = await Promise.all(first.chats.map(row => f.read({
+    limit: 5, after: { at: row.replicaUpdatedAt, id: row.id }, catalogRevision: first.localCatalog.revision,
+  })));
+  assert.ok(pages.every(page => page.chats.length === 5));
+  assert.equal(checked, count * 6, 'Every returned row, including the lookahead, receives a live check');
+  assert.ok(beforeNextTurn > 0 && beforeNextTurn < checked, 'Concurrent replies must leave room for another event-loop turn');
+});
