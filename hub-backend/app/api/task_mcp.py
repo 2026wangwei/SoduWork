@@ -218,9 +218,10 @@ async def _call_tool(name: str, args: dict, session: AsyncSession, client: Clien
         title = str(args.get("title") or "").strip()
         if not title:
             raise ValueError("title 不能为空")
+        note = _note_with(str(args.get("note") or ""), args.get("checklist"))
         data = {
             "title": title[:80],
-            "note": _note_with(str(args.get("note") or ""), args.get("checklist")),
+            "note": note,
             "source": "对话",
             "status": "todo",
             "priority": str(args.get("priority") or "normal"),
@@ -237,25 +238,25 @@ async def _call_tool(name: str, args: dict, session: AsyncSession, client: Clien
             return out
 
         # Start a workflow when selected; otherwise dispatch directly, matching the confirmation card.
-        brief = data["note"] or title
+        brief = note or title
         flow = str(args.get("flow") or "").strip()
         try:
             if flow:
-                from .plugins import client_start_run
-                body = {"bindingId": flow, "instruction": brief}
+                from .plugin_client_runs import client_start_run
+                workflow_body: dict[str, str | dict[str, str]] = {"bindingId": flow, "instruction": brief}
                 if args.get("repoId"):
-                    body["repoId"] = str(args["repoId"])
+                    workflow_body["repoId"] = str(args["repoId"])
                 if args.get("agentId"):
-                    body["execution"] = {"agentId": str(args["agentId"])}
-                await client_start_run(task_id=tid, body=body, client=client, session=session)
+                    workflow_body["execution"] = {"agentId": str(args["agentId"])}
+                await client_start_run(task_id=tid, body=workflow_body, client=client, session=session)
                 out["flowStarted"] = True
             else:
                 from .tasks import ai_dispatch_task
-                body = {"brief": brief[:2000]}
+                dispatch_body = {"brief": brief[:2000]}
                 if args.get("agentId"):
-                    body["assigneeId"] = str(args["agentId"])
-                    body["assigneeType"] = "agent"
-                await ai_dispatch_task(tid=tid, body=body, client=client, session=session)
+                    dispatch_body["assigneeId"] = str(args["agentId"])
+                    dispatch_body["assigneeType"] = "agent"
+                await ai_dispatch_task(tid=tid, body=dispatch_body, client=client, session=session)
                 out["dispatched"] = True
         except Exception as e:  # noqa: BLE001
             # Report dispatch failure separately from successful task creation.

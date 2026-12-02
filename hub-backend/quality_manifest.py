@@ -123,6 +123,8 @@ RELEASE_SMOKES = tuple(sorted((
     "test_schedule_router_domains.py",
     "test_schedule_account_ownership.py",
     "test_task_owner_access.py",
+    "test_task_mcp_dispatch.py",
+    "test_check_changed_types.py",
     "test_task_account_ownership.py",
     "test_account_task_isolation.py",
     "test_account_task_surfaces.py",
