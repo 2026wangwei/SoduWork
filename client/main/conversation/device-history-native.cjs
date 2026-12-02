@@ -13,6 +13,9 @@ const verifiedPiStamps = new WeakMap();
 const { unresolvedTools } = require('./tool-terminal-receipts.cjs');
 const runnerHistory = require('../agent-runtime/runner-dispatch-absence.cjs');
 const runnerMessages = require('../agent-runtime/runner-messages');
+const activeRunnerStates = new Set(['starting', 'queued', 'dispatching', 'running', 'streaming', 'stopping',
+  'access-changing', 'waiting', 'waiting-user', 'waiting-permission', 'compacting']);
+const terminalRunnerStates = new Set(['done', 'failed', 'stopped', 'interrupted']);
 function distinguishPiCalls(entries) {
   const used = new Set(), declarations = new Set(), current = new Map(), original = new Map();
   let reused = false;
@@ -124,10 +127,15 @@ function extendsPiArchive(bytes, revision, previous) {
   }
   return false;
 }
-async function pi(app, session, id, guard, previous, row, { retired = false } = {}) {
-  const found = await session.historyEntry(app, id, { strict: true }); guard(found?.entry);
-  if (!found?.ok || !found.entry?.path) throw failure(found?.notFound ? 'NATIVE_HISTORY_MISSING' : 'NATIVE_HISTORY_UNAVAILABLE',
-    found?.reason || '原生会话暂时无法读取');
+async function pi(app, session, id, guard, previous, row, { retired = false, knownOversizedPath } = {}) {
+  const found = await session.historyEntry(app, id, { strict: true, ...(knownOversizedPath ? { knownOversizedPath } : {}) });
+  guard(found?.entry);
+  if (!found?.ok || !found.entry?.path) {
+    const error = failure(found?.notFound ? 'NATIVE_HISTORY_MISSING' : 'NATIVE_HISTORY_UNAVAILABLE',
+      found?.reason || '原生会话暂时无法读取');
+    if (knownOversizedPath && found?.oversizedCandidate) error.oversizedCandidate = true;
+    throw error;
+  }
   if (found.entry.id !== id) throw failure('NATIVE_HISTORY_UNAVAILABLE', '原生会话标识不匹配');
   const root = path.join(app.getPath('userData'), 'pi-agent'), checkedPath = require('../app-readonly-history.cjs').plainArchivePath;
   const file = await checkedPath(root, found.entry.path);
@@ -223,7 +231,7 @@ function matchesLegacyRunner(id, adapterId, snapshot, messages, tools, candidate
   }
   return true;
 }
-async function runner(runtime, id, adapterId, guard, previousToolReceipts, previousSource, previousSnapshot, requirement) {
+async function runner(runtime, id, adapterId, guard, previousToolReceipts, previousSource, previousSnapshot, requirement, pageLimit) {
   const messages = [], tools = [], streams = new Map(), pendingCalls = new Map();
   const planRows = [], messageCounts = [];
   const candidates = new Map(), localToolReceipts = [];
@@ -240,10 +248,11 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
     prefixMatches = previousSource.journalDigest ? evidence.copy().digest('hex') === previousSource.journalDigest
       : previousSnapshot && matchesLegacyRunner(id, adapterId, previousSnapshot, messages, tools, candidates);
   }
-  let after = 0, size = 0, target, localWorkspace;
+  let after = 0, size = 0, target, localWorkspace, busy = false, terminal = false;
   while (true) {
     let reply;
-    try { reply = await runnerHistory.historyPage(runtime, { ref: id, since: after, limit: 200 }, 15000); }
+    const limit = pageLimit(after);
+    try { reply = await runnerHistory.historyPage(runtime, { ref: id, since: after, limit }, 15000); }
     catch (error) {
       if (error.code === 'RUNNER_HISTORY_BUSY') throw error;
       throw failure('NATIVE_HISTORY_UNAVAILABLE', '执行底座暂时无法读取完整历史');
@@ -255,10 +264,20 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
       throw failure('NATIVE_HISTORY_UNAVAILABLE', '执行底座暂时无法读取完整历史');
     const data = reply.data, events = data.items;
     if (data.ref !== undefined && data.ref !== id) throw failure('NATIVE_HISTORY_UNAVAILABLE', '执行底座历史标识不匹配');
-    // Admission status can briefly stand in for an existing journal before
-    // launch. A queue receipt cannot establish truncation of the archive.
-    if (checkpoint > 0 && data.admissionKey && data.seq === 0 && !events.length)
-      throw failure('NATIVE_HISTORY_UNAVAILABLE', '执行记录正在等待队列恢复，请稍后再试');
+    const state = data.status || data.state;
+    const notQuiescent = data.deviceTransfer?.quiescent === false && (data.eventDestination === 'local' ||
+      (data.eventDestination === undefined && data.ref === id && typeof data.taskId === 'string' && data.taskId.startsWith('chat-') &&
+        require('../agent-runtime/runner-adapter').runnerRefForDispatch('chat:' + data.taskId + ':' + adapterId) === id));
+    busy ||= data.canStop === true || data.detached === true || activeRunnerStates.has(state) ||
+      notQuiescent;
+    terminal ||= terminalRunnerStates.has(state);
+    // The admission journal can answer before any native event is written.
+    // An accepted turn must never appear to be an unused execution segment.
+    if (data.admissionKey && data.seq === 0 && !events.length) {
+      const error = failure(busy ? 'RUNNER_HISTORY_BUSY' : 'NATIVE_HISTORY_UNAVAILABLE', '执行记录正在等待队列恢复，请稍后再试');
+      if (busy) error.admittedRunnerId = id;
+      throw error;
+    }
     // Runner metadata binds this directory to the original desktop allocation.
     // Omit the receipt when pages disagree or the run has no terminal window.
     const workspace = data.ref === id && data.workDir && data.ended && ['done', 'failed', 'stopped', 'interrupted'].includes(data.status)
@@ -412,7 +431,7 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
   }
   return { snapshot: require('./native-agent-source.cjs').snapshot(projected, adapterId),
     source: { id, adapterId, revision: String(after), journalDigest: evidence.digest('hex'), userBadgesVersion: 1 },
-    localToolReceipts, localWorkspace };
+    localToolReceipts, localWorkspace, busy, terminal };
 }
 // Older switches omitted "started" on the retired descriptor. An empty
 // usage badge alone cannot distinguish an unused selection from a lost turn.
@@ -422,8 +441,14 @@ function matchesRetiredPrefix(prefix, snapshot) {
   return prefix.messages.every((old, index) => {
     const current = snapshot.messages[index];
     if (old.role !== current.role) return false;
-    if (old.role === 'user') return old.text === current.text && Number.isFinite(old.sentAt) &&
-      old.sentAt === current.sentAt && canonicalJson(old.attachments || []) === canonicalJson(current.attachments || []);
+    if (old.role === 'user') {
+      // Old Runner journals kept the selected plugin IDs but omitted badge artwork.
+      const badges = current.plugins || [];
+      if (Object.hasOwn(old, 'plugins') && (!Array.isArray(old.plugins) || old.plugins.length !== badges.length ||
+          old.plugins.some((badge, i) => !badge?.pluginId || badge.pluginId !== badges[i]?.pluginId))) return false;
+      return old.text === current.text && Number.isFinite(old.sentAt) && old.sentAt === current.sentAt &&
+        canonicalJson(old.attachments || []) === canonicalJson(current.attachments || []);
+    }
     if (old.role !== 'assistant' || !old.sourceAgent?.agentId || old.sourceAgent.agentId !== current.sourceAgent?.agentId ||
         !Array.isArray(old.blocks) || old.blocks.length !== current.blocks?.length) return false;
     return old.blocks.every((block, i) => {
@@ -439,10 +464,18 @@ function matchesRetiredPrefix(prefix, snapshot) {
       old.callId === current.callId && old.name === current.name && old.state === current.state;
   });
 }
-async function emptyRunnerSegment(app, runtime, part, source, legacyRetired = false) {
-  if ((!legacyRetired && part.started !== false) || !part.nativeDispatchId || part.adapterId === 'pi' ||
+async function emptyRunnerSegment(app, runtime, part, source, { legacyRetired, legacyAlias } = {}) {
+  // v1.13.13 recorded the desktop ref, from which its Runner derived the
+  // dispatch ID. Reopened aliases are usable only if they reproduce the same UUID.
+  let dispatchId = part.nativeDispatchId;
+  if (legacyAlias && !Object.hasOwn(part, 'nativeDispatchId') && part.path === part.sessionId &&
+      Array.isArray(part.usedHarnesses) && !part.usedHarnesses.length &&
+      typeof part.ref === 'string' && /^chat-[\w-]{1,128}$/.test(part.ref) &&
+      require('../agent-runtime/runtime-catalog').runtime(part.adapterId)?.transport === 'runner')
+    dispatchId = 'chat:' + part.ref + ':' + part.adapterId;
+  if ((!legacyRetired && part.started !== false) || !dispatchId || part.adapterId === 'pi' ||
       (source && !(source.dormant === true && source.revision === '0' && source.journalDigest === EMPTY_JOURNAL)) ||
-      require('../agent-runtime/runner-adapter').runnerRefForDispatch(part.nativeDispatchId) !== part.sessionId) return false;
+      require('../agent-runtime/runner-adapter').runnerRefForDispatch(dispatchId) !== part.sessionId) return false;
   if (!await runnerHistory.confirmedAbsent(runtime, part.sessionId, undefined, { reportBusy: true })) return false;
   try { return !await require('./task-output-journal').hasRecordedOutput(app, part.sessionId); }
   catch { return false; }
@@ -460,18 +493,24 @@ async function retiredTailAbsent(app, runtime, parts, firstId, guard) {
     catch { guard(); return false; }
     guard();
     if (!runnerHistory.missingArchive(reply, part.sessionId) ||
-        !await emptyRunnerSegment(app, runtime, part)) { guard(); return false; }
+        !await emptyRunnerSegment(app, runtime, part, undefined, { legacyAlias: true })) { guard(); return false; }
     guard();
   }
   return true;
 }
-async function read({ app, session, row, guard, previousToolReceipts = [], previousSources = [], previousSnapshot,
-  mayVerifyLegacyRetired = () => false, runtime = require('../runner-runtime') }) {
+async function read({ app, session, row, guard, previousToolReceipts = [], previousSources = [], previousSnapshot, frozenPi,
+  previousBusyRunnerIds = [],
+  expectedManifest, retainsScope = () => true,
+  mayVerifyLegacyRetired = () => false, mayRecoverUnstartedPi = () => false,
+  mayPreviewOversizedPrefix = () => false, runtime = require('../runner-runtime') }) {
   const record = require('./runtime-segments').read(app, row.id);
+  if (expectedManifest !== undefined && record !== expectedManifest)
+    throw failure('NATIVE_HISTORY_CHANGED', '会话的执行段已变化，请重新读取');
   const parts = record ? [...record.segments, record.active] : [{ sessionId: row.id, adapterId: row.adapterId || 'pi' }];
   const snapshot = { messages: [], tools: [] }, sources = [], localToolReceipts = [];
   let localWorkspace, localJournal;
   const previous = new Set(previousToolReceipts);
+  const busyRunnerIds = new Set(previousBusyRunnerIds);
   const requirement = require('./requirement-history-preview.cjs').eligible(row);
   function verifyManifest() {
     if (record && require('./runtime-segments').read(app, row.id) !== record)
@@ -488,11 +527,14 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
   async function unavailable(index, part, cause) {
     await probe({ app, session, row, guard });
     verifyManifest();
+    if (cause?.admittedRunnerId === part.sessionId) busyRunnerIds.add(part.sessionId);
+    if (cause?.code === 'HISTORY_TOO_LARGE' && !mayPreviewOversizedPrefix()) throw cause;
     const ordinal = record?.deviceHistoryComplete ? record.segments.length + 1 : index + 1;
-    const partial = cause?.code === 'RUNNER_HISTORY_BUSY' ? cause :
+    const partial = cause?.code === 'RUNNER_HISTORY_BUSY' || cause?.code === 'HISTORY_TOO_LARGE' ? cause :
       failure('NATIVE_SEGMENT_UNAVAILABLE', '无法核验第 ' + ordinal + ' 个执行段（' +
         part.adapterId + '），已显示可读取的历史。请恢复原档后继续');
-    partial.history = { snapshot, coverage: { complete: false, sources, unresolvedTools: unresolvedTools(snapshot) } };
+    partial.history = { snapshot, coverage: { complete: false, sources, unresolvedTools: unresolvedTools(snapshot) },
+      ...(busyRunnerIds.size ? { localBusyRunnerIds: [...busyRunnerIds] } : {}) };
     throw partial;
   }
   // Recovered transcripts freeze retired segments in the trusted prefix. An
@@ -506,17 +548,41 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
     if (source && source.adapterId !== part.adapterId) throw runnerConflict();
     let saved;
     try {
-      saved = part.adapterId === 'pi' ? await pi(app, session, part.sessionId, guard, source, row)
-        : await runner(runtime, part.sessionId, part.adapterId, guard, previous, source, previousSnapshot, requirement);
+      // Runner pages cap the event count, not the bytes in one event. Probe
+      // the local journal before asking the subprocess to parse its first page.
+      const pageLimit = part.adapterId !== 'pi' && await require('./oversized-runner-history.cjs').assertFits(app, part.sessionId, part.adapterId, guard);
+      saved = part.adapterId === 'pi' ? await pi(app, session, part.sessionId, guard, source, row, {
+        knownOversizedPath: nativeParts.length === 1 && part.sessionId === row.id && row.path && mayPreviewOversizedPrefix() ? row.path : undefined })
+        : await runner(runtime, part.sessionId, part.adapterId, guard, previous, source, previousSnapshot, requirement, pageLimit);
     } catch (error) {
       if (error.code === 'RUNNER_HISTORY_BUSY') return unavailable(index, part, error);
-      if (error.historyAccessFailure || !['NATIVE_HISTORY_MISSING', 'NATIVE_HISTORY_UNAVAILABLE'].includes(error.code)) throw error;
-      const legacyRetired = record && !record.deviceShared && !record.deviceHistoryComplete && !record.deviceTransferId &&
-        !row.deviceTransferId && nativeParts.length === parts.length && part !== record.active && !Object.hasOwn(part, 'started') &&
-        Array.isArray(part.usedHarnesses) && !part.usedHarnesses.length && mayVerifyLegacyRetired();
+      if (error.historyAccessFailure || !['NATIVE_HISTORY_MISSING', 'NATIVE_HISTORY_UNAVAILABLE', 'HISTORY_TOO_LARGE'].includes(error.code)) throw error;
+      if (error.code === 'HISTORY_TOO_LARGE' && !mayPreviewOversizedPrefix()) throw error;
+      if (error.code === 'NATIVE_HISTORY_MISSING' && part === record?.active && part.adapterId === 'pi' &&
+          part.started === false && part.sessionId !== row.id && !source && record.deviceHistoryComplete === true &&
+          !record.deviceShared && !record.deviceTransferId && record.historyRecovery?.mode === 'device-history' &&
+          !record.historyRecovery.transcriptTail && !record.historyRecovery.retiredRunnerSources?.length) {
+        const recovery = require('./unstarted-pi-recovery.cjs');
+        const check = async () => {
+          const valid = await mayRecoverUnstartedPi(record, () => recovery.verified({
+            app, session, row, record, sources: frozenPi || previousSources, guard, matchesRevision: matchesPiRevision }));
+          verifyManifest();
+          return valid;
+        };
+        // Keep the independent checkpoint (including native revisions and tool
+        // receipts). Only genuine absence permits the existing continuation path.
+        if (await check()) {
+          recovery.remember(error, record, check);
+          throw error;
+        }
+      }
+      const legacyAlias = error.code === 'NATIVE_HISTORY_MISSING' && part.adapterId !== 'pi' &&
+        record && !record.deviceShared && !record.deviceTransferId && !row.deviceTransferId && mayVerifyLegacyRetired();
+      const legacyRetired = legacyAlias && !record.deviceHistoryComplete && nativeParts.length === parts.length &&
+        part !== record.active && !Object.hasOwn(part, 'started') && Array.isArray(part.usedHarnesses) && !part.usedHarnesses.length;
       let empty = false;
       if (error.code === 'NATIVE_HISTORY_MISSING') {
-        try { empty = await emptyRunnerSegment(app, runtime, part, source, legacyRetired); }
+        try { empty = await emptyRunnerSegment(app, runtime, part, source, { legacyRetired, legacyAlias }); }
         catch (cause) {
           if (cause.code === 'RUNNER_HISTORY_BUSY') return unavailable(index, part, cause);
           throw cause;
@@ -534,8 +600,16 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
       if (previousSources.length === nativeParts.length && previousSources.every((item, i) =>
         !item.dormant && item.id === nativeParts[i].sessionId && item.adapterId === nativeParts[i].adapterId)) throw error;
       if (!snapshot.messages.length && !snapshot.tools.length) throw error;
-      await unavailable(index, part);
+      await unavailable(index, part, error);
     }
+    // The active archive's bytes do not speak for the frozen logical archive
+    // or for any earlier segment. Revalidate them before publishing a complete read.
+    if (frozenPi && (!await require('./unstarted-pi-recovery.cjs').verified({
+      app, session, row, record, sources: frozenPi, guard, matchesRevision: matchesPiRevision, retiredOnly: true,
+    }) || !retainsScope())) await unavailable(index, part, failure('NATIVE_HISTORY_UNAVAILABLE', '无法核验已保存的原生执行段'));
+    // An events-only archive cannot clear an earlier observation of live work.
+    if (saved.busy) busyRunnerIds.add(part.sessionId);
+    else if (saved.terminal) busyRunnerIds.delete(part.sessionId);
     for (const proof of saved.localToolReceipts || []) localToolReceipts.push(proof);
     const offset = snapshot.messages.length;
     snapshot.messages.push(...saved.snapshot.messages);
@@ -551,7 +625,8 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
     }
   }
   verifyManifest();
-  return { snapshot, ...(localWorkspace ? { localWorkspace } : {}), ...(localJournal ? { localJournal } : {}), coverage: { complete: true, sources, unresolvedTools: unresolvedTools(snapshot) },
+  return { snapshot, ...(localWorkspace ? { localWorkspace } : {}), ...(localJournal ? { localJournal } : {}),
+    ...(busyRunnerIds.size ? { localBusyRunnerIds: [...busyRunnerIds] } : {}), coverage: { complete: true, sources, unresolvedTools: unresolvedTools(snapshot) },
     ...(localToolReceipts.length ? { localToolReceipts } : {}) };
 }
 // A complete device transcript can keep the first segment only in its

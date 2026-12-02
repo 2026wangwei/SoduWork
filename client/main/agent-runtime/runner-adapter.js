@@ -737,7 +737,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
 
   let activeFileJournal = null, completedOutputJournal = null;
   function scanJournal() {
-    return completedOutputJournal?.startedAt === state.startedAt && completedOutputJournal.changes === outputChanges()
+    return completedOutputJournal && completedOutputJournal.startedAt === state.startedAt && completedOutputJournal.changes === outputChanges()
       ? completedOutputJournal.changes : null;
   }
   async function beginFileJournal(turnId) {

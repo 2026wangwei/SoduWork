@@ -3,6 +3,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const native = require('./device-history-native.cjs');
 const archive = require('./device-artifact-archive.cjs');
 const { hasUnresolvedTools } = require('./tool-terminal-receipts.cjs');
@@ -220,10 +221,12 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       } else await archive.retire(profile, row.id, prior?.archive, backup?.archive, false).catch(() => {});
     }
   }
-  async function refresh(id, { verify, journal } = {}, priorBody) {
+  async function refresh(id, { verify, journal, allowOversizedPrefix = false } = {}, priorBody) {
     // A stricter caller must inspect its own native ownership receipt instead
     // of borrowing a background read authorized only for the local desktop.
-    const key = verify || journal ? Symbol(id) : id;
+    // A desktop preview may return an incomplete prefix. Never share that job
+    // with callers reading a complete native history for export or transfer.
+    const key = verify || journal || allowOversizedPrefix ? Symbol(id) : id;
     if (pending.has(key)) return pending.get(key);
     const work = (async () => {
       // Preserve per-turn file receipts when an independent strict read overlaps a capture.
@@ -254,24 +257,52 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         expectedHistoryDigest: previous?.digest ?? null };
       check(previous?.historyProtection ? { historyProtection: previous.historyProtection } : undefined);
       let data;
+      const piRecovery = require('./unstarted-pi-recovery.cjs');
+      const frozenPi = piRecovery.applies(manifest) && !row.deviceTransferId && !previous?.imported
+        ? piRecovery.frozen(manifest, previous) : undefined;
+      const ordinaryPi = frozenPi !== undefined && usesDeviceDialogue(check.evidence());
       try {
-        data = await native.read({ app, session, row, guard: check, runtime, previousToolReceipts,
+        data = await native.read({ app, session, row, guard: check, runtime, previousToolReceipts, frozenPi,
+          previousBusyRunnerIds: previous?.localBusyRunnerIds,
+          expectedManifest: manifest, retainsScope: () => !ordinaryPi || usesDeviceDialogue(check.evidence()),
           mayVerifyLegacyRetired: () => !previous?.imported && usesDeviceDialogue(check.evidence()),
+          async mayRecoverUnstartedPi(record, verifySources) {
+            if (!previous?.digest || !previous.coverage?.complete || !previous.coverage.sources?.length ||
+                previous.imported || previous.nativeConflict || previous.historyProtection || row.deviceTransferId ||
+                !row.cwd || !record.cwd || path.relative(row.cwd, record.cwd) ||
+                !record.prefix?.messages?.length || hasUnresolvedTools(previous) ||
+                !isDeepStrictEqual(record.prefix.messages, previous.snapshot?.messages) ||
+                !isDeepStrictEqual(record.prefix.tools, previous.snapshot?.tools) ||
+                !await verifySources()) return false;
+            const evidence = check.evidence();
+            if (requiresNativeEvidence(evidence) || !usesDeviceDialogue(evidence)) return false;
+            authorize(evidence);
+            require('./runtime-segments').assertOwner(app, record, identityOf());
+            const dialogue = await store.conversationTranscript(row.id, { includeDraftState: true });
+            const digest = await store.deviceHistoryVersion(row.id);
+            check();
+            return digest === previous.digest && withTranscript(previous, dialogue) === previous;
+          },
+          mayPreviewOversizedPrefix: () => allowOversizedPrefix && !previous?.imported &&
+            usesDeviceDialogue(check.evidence()) && !requiresNativeEvidence(check.evidence()),
           previousSources: previous?.coverage?.complete ? previous.coverage.sources : [], previousSnapshot: previous?.snapshot });
       } catch (error) {
-        if (error.history && ['NATIVE_SEGMENT_UNAVAILABLE', 'RUNNER_HISTORY_BUSY'].includes(error.code)) {
+        if (error.history && ['NATIVE_SEGMENT_UNAVAILABLE', 'RUNNER_HISTORY_BUSY', 'HISTORY_TOO_LARGE'].includes(error.code)) {
           const latest = await resolve(id); check();
           if (!latest || latest.deleted || latest.replicaRevision !== row.replicaRevision ||
               latest.deviceTransferId !== row.deviceTransferId)
             throw Object.assign(Error('历史记录已变化，请重新读取'), { code: 'HISTORY_CONCURRENT_UPDATE' });
           if (check.evidence().historyProtection === 'account') error.history.historyProtection = 'account';
         }
-        if (error.code !== 'NATIVE_HISTORY_DIVERGED' || !previous) throw error;
+        const busy = error.history?.localBusyRunnerIds;
+        const newlyBusy = busy?.some(source => !previous?.localBusyRunnerIds?.includes(source));
+        if (!previous || error.code !== 'NATIVE_HISTORY_DIVERGED' && !newlyBusy) throw error;
         check();
-        // Keep the complete body and its original proof across restart. A
-        // subsequent missing file is not evidence that the divergence is gone.
+        // Preserve the sealed body. A missing archive after restart cannot
+        // undo an observed admission or prove a previously divergent journal.
         const { digest, savedAt, ...preserved } = previous;
-        preserved.nativeConflict = { code: error.code, reason: error.message };
+        if (newlyBusy) preserved.localBusyRunnerIds = [...new Set([...(previous.localBusyRunnerIds || []), ...busy])];
+        if (error.code === 'NATIVE_HISTORY_DIVERGED') preserved.nativeConflict = { code: error.code, reason: error.message };
         if (check.evidence().historyProtection === 'account') preserved.historyProtection = 'account';
         const result = await store.saveDeviceHistory(row.id, preserved, expected); check();
         if (!result.ok) throw Object.assign(Error('历史记录已变化，请重新读取'), { code: 'HISTORY_CONCURRENT_UPDATE' });
@@ -280,6 +311,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       check();
       previous = await restoreArchiveReceipts(row, previous, check, false);
       expected.expectedHistoryDigest = previous?.digest ?? null;
+      if (frozenPi?.length) data.localFrozenPiSources = frozenPi;
       if (previous?.localPiOriginReviewed) data.localPiOriginReviewed = previous.localPiOriginReviewed;
       const original = !data.localPiOriginReviewed && !previous?.imported && !row.deviceTransferId &&
         !check.evidence().historyProtection && allowsArtifacts(check.evidence()) && native.retiredPiOrigin(manifest)
@@ -403,7 +435,8 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     catch (_) { return false; }
   }
   async function saved(id, { refresh: update = false, verify, preferRecorded = false, onlyUpgrade = false,
-    continuationPreview = false, allowUndispatchedTail = continuationPreview, onStoredBody } = {}) {
+    continuationPreview = false, freshNativeRead = false, allowUndispatchedTail = continuationPreview,
+    onStoredBody, allowOversizedPrefix = false } = {}) {
     const row = await resolve(id);
     if (!row || row.deleted || row.cached) return null;
     const check = readGuard(row, verify); check();
@@ -460,23 +493,25 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       manifest?.historyRecovery?.transcriptTail && recorded && recorded !== data);
     // Displayed messages and tool receipts can reach the native journal after
     // the SQLite checkpoint. Recheck outstanding evidence before enabling a new turn.
-    const verifyReceipts = continuationPreview && hasUnresolvedTools(data);
+    const verifyReceipts = continuationPreview && (hasUnresolvedTools(data) || data?.localBusyRunnerIds?.length);
     const localDisplay = preferRecorded && !shared && !verify && dialogue.length > 0 &&
       !verifyTail && !legacyPi && !legacyRunner && (!continuationPreview || recorded?.coverage?.complete && !verifyReceipts);
     // A dormant source certifies absence only at the time of its probe. It
     // cannot stand in for an independently archived turn on a later resume.
     const hadDormantSegment = data?.coverage?.sources?.some(source => source.dormant);
     let refreshed = false;
-    if (!onlyUpgrade && !localDisplay && (update || legacyPi || legacyRunner || !data || !data.coverage?.complete || hadDormantSegment || transcriptError)) {
+    if (!onlyUpgrade && !localDisplay && (update || legacyPi || legacyRunner || !data || !data.coverage?.complete ||
+        verifyReceipts || hadDormantSegment || transcriptError)) {
       try {
-        // A background read can predate a late receipt or a change to a dormant segment.
-        data = await refresh(row.id, { verify: checkTail || verifyReceipts ? check : verify }, priorBody);
+        // Continuation and export must sample admission after the user's request.
+        // A shared background read can predate an Agent switch or a queued turn.
+        data = await refresh(row.id, { verify: freshNativeRead || checkTail || verifyReceipts ? check : verify, allowOversizedPrefix }, priorBody);
         refreshed = true;
         if (checkTail || continuationPreview) inspected = false;
       }
       catch (error) {
         if (error.historyAccessFailure || error.code === 'HISTORY_CONCURRENT_UPDATE') throw error;
-        if (error.history && ['NATIVE_SEGMENT_UNAVAILABLE', 'RUNNER_HISTORY_BUSY'].includes(error.code)) {
+        if (error.history && ['NATIVE_SEGMENT_UNAVAILABLE', 'RUNNER_HISTORY_BUSY', 'HISTORY_TOO_LARGE'].includes(error.code)) {
           // Render the longest verified prefix without saving it over a complete
           // independent replica. Every execution path still checks coverage.
           const prefix = error.history;
@@ -494,6 +529,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
               imported: data.imported } : {}), ...(data.historyProtection ? { historyProtection: data.historyProtection } : {}) };
           }
           if (prefix.historyProtection) data = { ...data, historyProtection: prefix.historyProtection };
+          if (prefix.localBusyRunnerIds?.length) data = { ...data, localBusyRunnerIds: prefix.localBusyRunnerIds };
         }
         if (!data) await readDialogue();
         if (!data && transcriptError && error.code === 'NATIVE_HISTORY_MISSING') throw transcriptError;
@@ -509,7 +545,8 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         }
         // Reading an independent copy does not grant permission to resume an
         // unavailable native runtime. Continuation performs its own strict probe.
-        data = { ...data, nativeReadError: { code: error.code || 'NATIVE_HISTORY_UNAVAILABLE', reason: error.message } };
+        data = { ...data, nativeReadError: require('./unstarted-pi-recovery.cjs').carry(error, {
+          code: error.code || 'NATIVE_HISTORY_UNAVAILABLE', reason: error.message }) };
       }
     }
     // Legacy replicas can outlive the native CLI journal. Upgrade only their
@@ -550,6 +587,8 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     }
     if (localDisplay && update) schedule([row], { includeSaved: true });
     if (data?.nativeConflict) data = { ...data, nativeReadError: data.nativeConflict };
+    if (data?.localBusyRunnerIds?.length) data = { ...data, nativeReadError: { code: 'RUNNER_HISTORY_BUSY',
+      reason: '原执行段仍在运行或尚未确认结束。可以查看历史，确认结束后再继续。' } };
     check(data?.historyProtection ? { historyProtection: data.historyProtection } : undefined);
     await readDialogue();
     if (data?.snapshot && Array.isArray(data.coverage?.sources) && data.coverage.sources.length) {
@@ -612,7 +651,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     const row = await resolve(id);
     if (!row || row.deleted || row.cached) throw Error('没有可迁移的本机会话');
     authorize(row);
-    const check = guard(row), data = await saved(row.id, { refresh: true }); check();
+    const check = guard(row), data = await saved(row.id, { refresh: true, freshNativeRead: true }); check();
     if (!data?.coverage?.complete) throw Error('本机历史尚未完整保存，无法迁移');
     assertSettled(data);
     if (data.nativeReadError && data.nativeReadError.code !== 'NATIVE_HISTORY_MISSING')
@@ -794,7 +833,12 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     const row = await resolve(id);
     if (!row || row.deleted || row.cached) throw Error('这条历史不能继续执行');
     authorizeContinuation(row);
-    const check = guard(row), data = await saved(row.id, { refresh, allowUndispatchedTail: refresh && allowUndispatchedTail }); check();
+    // Native opening can request recovery without an explicit refresh after
+    // finding a missing Pi archive. A cached prefix cannot certify that allocation.
+    const manifest = refresh ? null : require('./runtime-segments').read(app, row.id, true);
+    const recheck = refresh || require('./unstarted-pi-recovery.cjs').applies(manifest);
+    const check = guard(row), data = await saved(row.id, { refresh: recheck, freshNativeRead: true,
+      allowUndispatchedTail: refresh && allowUndispatchedTail }); check();
     // Desktop sends bind to the state shown when the user chose to continue.
     // An admission that arrived since preview must not trigger a second dispatch.
     if (expectedPendingUserDigest !== undefined && expectedPendingUserDigest !== (data?.pendingUserTail?.marker.digest ?? null))
@@ -813,12 +857,12 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     authorizeContinuation(verified);
     const nativeArchiveMissing = !refresh || data.nativeReadError?.code === 'NATIVE_HISTORY_MISSING' ||
       Boolean(data.imported && data.historyRecovery?.nativeArchiveMissing);
-    return { row: verified, prefix: native.publicSnapshot(data.snapshot),
+    return require('./unstarted-pi-recovery.cjs').carry(data.nativeReadError, { row: verified, prefix: native.publicSnapshot(data.snapshot),
       ...(data.localArtifactHistory && !data.historyProtection && (locallyReceivedArtifacts(row, data) || !data.imported && allowsArtifacts(verified))
         ? { artifactHistory: data.localArtifactHistory } : {}), historyRecovery: { mode: 'device-history',
       ...(data.pendingUserTail ? { transcriptTail: data.pendingUserTail.marker } : {}),
       ...(retired ? { retiredRunnerSources: retired } : {}),
-      nativeArchiveMissing, savedAt: data.savedAt || Date.now(), attachments: references } };
+      nativeArchiveMissing, savedAt: data.savedAt || Date.now(), attachments: references } });
   }
   async function verifyRecoverySend(id, nativeId, marker) {
     const row = await resolve(id);

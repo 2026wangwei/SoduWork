@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 
 from . import codex_runtime_home as _codex_runtime_home
-from . import opencode_model_selection
+from . import local_history_tail, opencode_model_selection
 from .runtime_defaults import DEFAULT_OUTPUT
 
 log = logging.getLogger("uvicorn.error")
@@ -70,8 +70,8 @@ _WIN = os.name == "nt"
 
 def _npm_roots() -> list[str]:
     """Enumerate package trees; an unrelated first tree cannot hide an Agent."""
-    from .agent_npm_runtime import configured_global_root
     from .agent_installation import known_bin_dirs
+    from .agent_npm_runtime import configured_global_root
     candidates = []
     for name in ("npm_config_prefix", "NPM_CONFIG_PREFIX"):
         prefix = str(os.environ.get(name) or "").strip()
@@ -513,27 +513,41 @@ _PERSIST_KEYS += ("usageReceipts", "modelLocalOnly", "activeUsageOwner")
 _PERSIST_KEYS += ("eventDestination", "desktopDeliveryKey")
 
 
-def _save_meta(ref: str) -> None:
+def _save_meta(ref: str, *, settled_pid: int | None = None) -> None:
     """Persist runtime metadata with atomic replacement to avoid partial JSON after a crash."""
     with _LOCK:
         run = _RUNS.get(ref)
         if not run:
             return
-        from . import runner_usage_receipts
-        if run.get("error"):
-            run["error"] = runner_usage_receipts.redact_metadata(run, run["error"], diagnostic=True)
-        try:
-            _record_terminal(ref, run)
-        except HistoryWriteError:
-            # Persist the storage failure instead of publishing a successful boundary.
-            pass
-        if run.get("cli") == "codex":
-            run["codexTransport"] = (run.get("cfg") or {}).get(_account_acp.TRANSPORT_KEY, run.get("codexTransport") or "")
-        data = {k: run.get(k) for k in _PERSIST_KEYS}
-        if "eventDestination" not in run:
-            data.pop("eventDestination", None)
-        # Keep snapshot and replacement in one ordered critical section.
-        data["ref"] = ref
+        if run.get("_historyReclaimBlocked"):
+            if not settled_pid or run.get("pid") != settled_pid or run.get("state") == "running":
+                return
+            # A confirmed host exit survives a second restart. Leave the original
+            # cursor, checkpoints and every other field untouched until repaired.
+            try:
+                with open(os.path.join(_STORE, ref, "meta.json"), encoding="utf-8") as source:
+                    data = json.load(source)
+            except (OSError, ValueError):
+                return
+            if not isinstance(data, dict) or data.get("state") != "running" or data.get("pid") != settled_pid:
+                return
+            data.update(state=run["state"], ended=run["ended"], detached=False, pid=0)
+            run.update(detached=False, pid=0)
+        else:
+            from . import runner_usage_receipts
+            if run.get("error"):
+                run["error"] = runner_usage_receipts.redact_metadata(run, run["error"], diagnostic=True)
+            try:
+                _record_terminal(ref, run)
+            except HistoryWriteError:
+                # Persist the storage failure instead of publishing a successful boundary.
+                pass
+            if run.get("cli") == "codex":
+                run["codexTransport"] = (run.get("cfg") or {}).get(_account_acp.TRANSPORT_KEY, run.get("codexTransport") or "")
+            data = {k: run.get(k) for k in _PERSIST_KEYS}
+            if "eventDestination" not in run:
+                data.pop("eventDestination", None)
+            data["ref"] = ref
         try:
             d = _store_dir(ref)
             blob = json.dumps(data, ensure_ascii=False)
@@ -574,6 +588,15 @@ def _load_baseline(ref: str) -> set:
 
 _HISTORY_FAILURE = "history_storage"
 _HISTORY_ERROR = "无法保存本地会话记录，请检查磁盘空间和目录写入权限。"
+_RECLAIM_ERROR = "无法核验本地会话记录的末尾，请保留原档并检查历史记录。"
+
+
+def history_write_error(run):
+    if run and run.get("_historyReclaimBlocked"):
+        return _RECLAIM_ERROR
+    if run and run.get("failureKind") == _HISTORY_FAILURE:
+        return run.get("error") or _HISTORY_ERROR
+    return None
 
 
 class HistoryWriteError(OSError):
@@ -602,8 +625,8 @@ def _write_event_batch(ref: str, items: list[dict]) -> None:
 def _append_events(ref: str, items: list[dict]) -> None:
     """Commit under the caller's sequence lock before publishing or acknowledging."""
     run = _RUNS[ref]
-    if run.get("failureKind") == _HISTORY_FAILURE:
-        raise HistoryWriteError(run["error"])
+    if error := history_write_error(run):
+        raise HistoryWriteError(error)
     try:
         _write_event_batch(ref, items)
     except (OSError, ValueError, TypeError) as exc:
@@ -641,7 +664,7 @@ def _record_event(ref: str, item: dict) -> dict | None:
 
 def _record_terminal(ref: str, run: dict) -> None:
     """Caller holds the run lock; commit the boundary before another turn can start."""
-    if run.get("failureKind") == _HISTORY_FAILURE:
+    if history_write_error(run):
         return
     from . import turn_correlation
     event = turn_correlation.terminal(run)
@@ -759,12 +782,12 @@ def _pid_alive(pid: int | None) -> bool:
         return False
 
 
-def _restore_stream_checkpoint(run: dict) -> None:
+def _restore_stream_checkpoint(run: dict, events=None) -> None:
     """Merge durable event checkpoints into the possibly stale meta cursor."""
     stream = dict(run.get("stream") or {})
     offsets = dict(stream.get("offsets") or {})
     terminal = dict(run.get("terminal") or {})
-    for item in run.get("lines") or []:
+    for item in (run.get("lines") or []) if events is None else events:
         if (item.get("kind") == "turn-end" and item.get("turnState") and item.get("admissionKey")
                 and item.get("admissionKey") == run.get("admissionKey")
                 and item.get("round") == run.get("round")):
@@ -819,9 +842,14 @@ def _reclaim_missing() -> dict:
         try:
             with open(os.path.join(_STORE, ref, "meta.json"), encoding="utf-8") as f:
                 meta = json.load(f)
+            if not isinstance(meta, dict):
+                continue
+            for key in ("seq", "segment", "round", "turnStartSeq", "pid"):
+                if meta.get(key) is not None and (type(meta[key]) is not int or meta[key] < 0):
+                    raise ValueError("Invalid native metadata counter")
         except Exception:  # noqa: BLE001
             continue
-        run = {k: meta.get(k) for k in _PERSIST_KEYS}
+        run: dict = {k: meta.get(k) for k in _PERSIST_KEYS}
         if "eventDestination" not in meta:
             run.pop("eventDestination", None)
         from .runner_event_scope import restore_destination
@@ -845,12 +873,17 @@ def _reclaim_missing() -> dict:
             run["accessReauthorizationRequired"] = True
             run["appliedAccessPolicy"] = {}
         run["seen"] = _load_baseline(ref)
-        run["lines"] = _read_events(ref, 0, 10 ** 9)[-_MEM_LINES:]
-        _restore_stream_checkpoint(run)
-        # Resume sequence numbering from the maximum archived event, not throttled metadata.
-        # Reusing an old sequence number would hide events from incremental clients.
-        run["seq"] = max(int(run.get("seq") or 0),
-                         max((int(x.get("seq") or 0) for x in run["lines"]), default=0))
+        try:
+            run["lines"], run["seq"] = local_history_tail.restore(
+                os.path.join(_STORE, ref, "events.jsonl"), run, _MEM_LINES, _restore_stream_checkpoint)
+        except (OSError, ValueError, TypeError, RecursionError):
+            # Neither a stale metadata cursor nor a truncated JSONL record
+            # authorizes appending to this ref or replaying its native spool.
+            run["lines"] = []
+            run["_historyReclaimBlocked"] = True
+            run["stopping"] = True
+            if run.get("failureKind") != _LAUNCH_TREE_UNCONFIRMED:
+                run.update(failureKind=_HISTORY_FAILURE, error=_RECLAIM_ERROR)
         run["segment"] = int(run.get("segment") or 1)
         run["round"] = int(run.get("round") or 1)
         with _LOCK:
@@ -867,6 +900,23 @@ def _reclaim_missing() -> dict:
             run.update(detached=True, stopping=True, error=_LAUNCH_TREE_UNCONFIRMED_ERROR)
             n_live += 1
             _save_meta(ref)
+            continue
+        if run.get("_historyReclaimBlocked"):
+            if run.get("state") == "running":
+                # Revoked permission channels must still be closed. Retain an
+                # unconfirmed host as running; never attach a replay reader.
+                from .local_stream import _kill_pid_tree
+                pid = int(run.get("pid") or 0)
+                exit_unconfirmed = not _kill_pid_tree(pid) if run.get("accessPolicy") else _pid_alive(pid)
+                if exit_unconfirmed:
+                    run["detached"] = True
+                    n_live += 1
+                    if pid:
+                        _watch_detached(ref)
+                else:
+                    run.update(state="interrupted", ended=time.time())
+                    _save_meta(ref, settled_pid=pid)
+                    n_dead += 1
             continue
         if run.get("state") == "running" and run.get("accessPolicy"):
             # The approval token and session grants deliberately die with the
@@ -938,7 +988,7 @@ def _watch_detached(ref: str) -> None:
                     return
                 observed = run
                 reclaim_cleanup = bool(run.get("accessReauthorizationRequired") and
-                    run.get("failureKind") == "access_reauthorization_cleanup")
+                    (run.get("failureKind") == "access_reauthorization_cleanup" or run.get("_historyReclaimBlocked")))
             if reclaim_cleanup:
                 # Unknown process identity or an inconclusive probe cannot authorize resume.
                 if not pid:
@@ -963,11 +1013,14 @@ def _watch_detached(ref: str) -> None:
                                         if reclaim_cleanup else "你把它叫停了" if run.get("stopping") else
                                         "这一轮的实时输出没接回来（执行机中途断过或被重启）；"
                                         "产出以工作目录为准")
-                        if reclaim_cleanup:
+                        if reclaim_cleanup and not run.get("_historyReclaimBlocked"):
                             run["failureKind"] = "access_reauthorization"
                             run["detached"] = False
                         run["stopping"] = False
-                _save_meta(ref)
+                if observed.get("_historyReclaimBlocked"):
+                    _save_meta(ref, settled_pid=pid)
+                else:
+                    _save_meta(ref)
                 return
     th = threading.Thread(target=_w, name="ai_local:watch:" + ref[:8], daemon=True)
     _THREADS.add(th)
@@ -1021,7 +1074,7 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
     if prof.get("acp_key") == "dsh":
         # DSH's restricted-token sandbox requires a separate runtime temp root.
         # Keep its existing sandbox/approval policy; isolate only host internals.
-        from .dsh_runtime import prepare_temp, apply_access_env
+        from .dsh_runtime import apply_access_env, prepare_temp
         prepare_temp(env, runtime_root or _data_root(), runtime_ref, work_root)
         apply_access_env(env, cfg.get("accessPolicy"))
     if prof is _PROFILES.get("codex"):

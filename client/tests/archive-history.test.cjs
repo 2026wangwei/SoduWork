@@ -68,6 +68,31 @@ function tracked(root, reader = readSummary) {
   return { index, reads: () => reads };
 }
 
+test('oversized history restores the parent model and permission choices when a displaced Pi branch is selected', async t => {
+  const f = await fixture(t);
+  const custom = (id, parentId, customType, data) => ({ id, parentId, type: 'custom', customType, data });
+  const file = await f.write('branch-choices', [
+    header('branch-choices'),
+    custom('original-model', null, 'soduwork.model.selection', { name: 'original' }),
+    custom('original-policy', 'original-model', 'soduwork.access.policy', { mode: 'readonly' }),
+    custom('original-tip', 'original-policy', 'soduwork.access.pending', { mode: 'standard' }),
+    custom('later-model', 'original-tip', 'soduwork.model.selection', { name: 'later' }),
+    custom('later-policy', 'later-model', 'soduwork.access.policy', { mode: 'full' }),
+    custom('later-tip', 'later-policy', 'soduwork.access.pending', { mode: 'readonly' }),
+    { ...message('Back on the original branch'), id: 'reopened', parentId: 'original-tip' },
+  ]);
+  const stat = await fs.stat(file);
+  const project = row => ({
+    model: row.modelName, mode: row.accessPolicy.mode, pending: row.pendingAccessPolicy.mode,
+    latestMode: row.lastAccessPolicy.mode, latestPending: row.lastPendingAccessPolicy.mode,
+  });
+  const expected = { model: 'original', mode: 'readonly', pending: 'standard', latestMode: 'full', latestPending: 'readonly' };
+  assert.deepEqual(await readSummary(file, stat, project), expected);
+  // Select the on-disk parent index using the same entries as the in-memory control.
+  const oversized = { ...stat, size: require('../main/conversation/device-history-native.cjs').MAX_BYTES + 1 };
+  assert.deepEqual(await readSummary(file, oversized, project), expected);
+});
+
 test('more than 500 archives remain cached; an identity lookup reads no other transcript', async t => {
   const f = await fixture(t);
   await Promise.all(Array.from({ length: 512 }, (_, n) => f.write('chat-' + n)));

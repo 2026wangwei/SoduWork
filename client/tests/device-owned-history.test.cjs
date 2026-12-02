@@ -214,11 +214,99 @@ test('a partial native read retains the verified tools and artifact binding at a
   assert.equal((await read()).localArtifactHistory, undefined);
 });
 
+for (const { id: adapterId } of require('../main/agent-runtime/runtime-catalog').runnerRuntimes())
+  test('v1.13.13 unused ' + adapterId + ' segment can continue after its original dispatch alias is verified', async t => {
+    const f = fixture(t), segments = require('../main/conversation/runtime-segments');
+    const ref = 'chat-' + require('node:crypto').randomUUID();
+    const sessionId = require('../main/agent-runtime/runner-adapter').runnerRefForDispatch('chat:' + ref + ':' + adapterId);
+    const active = { adapterId, ref, sessionId, path: sessionId, started: false, usedHarnesses: [] };
+    const record = { version: 1, id: f.row.id, owner: f.row.workOwner, cwd: f.row.cwd,
+      originAdapter: 'pi', segments: [{ sessionId: f.row.id, adapterId: 'pi' }], active };
+    let mode = 'absent';
+    t.mock.method(require('../main/runner-runtime'), 'rpc', async (op, p) => {
+      if (op === 'job.session') {
+        if (mode === 'queued') return { ok: true, data: { ok: true, ref: p.ref,
+          items: [], seq: 0, status: 'queued', admissionKey: 'dispatch:' + p.ref } };
+        return { ok: true, data: { ok: false, ref: p.ref, items: [], code: 'NATIVE_HISTORY_MISSING' } };
+      }
+      assert.equal(op, 'job.has');
+      return { ok: true, data: { has: mode === 'admitted', persisted: mode === 'admitted',
+        inflight: false, localWorkPending: false, admissionDurable: true, bootId: 'boot', admissionKey: p.admissionKey || '' } };
+    });
+    f.write(3); await f.history.projectRows([f.row]);
+    const save = part => segments.save(f.app, { ...record, active: part });
+    const open = () => f.history.prepareContinuation(f.row.id, { refresh: true });
+    const refuse = () => assert.rejects(open(), { code: 'HISTORY_INCOMPLETE' });
+    await save(active);
+    mode = 'admitted'; await refuse();
+    mode = 'absent'; await save({ ...active, ref: 'unrelated-alias' }); await refuse();
+    await save({ ...active, nativeDispatchId: 'unrelated-explicit-id' }); await refuse();
+    await save({ ...active, usedHarnesses: [adapterId] }); await refuse();
+    await save({ ...active, started: true }); await refuse();
+    await save(active);
+    const recovered = await open();
+    assert.equal(recovered.row.id, f.row.id);
+    assert.equal(recovered.prefix.messages[0].text, 'Message 0');
+    assert.equal(recovered.prefix.tools[0].result, 'Full synthetic receipt');
+    assert.deepEqual((await f.store.deviceHistory(f.row.id)).coverage.sources.filter(s => s.dormant)
+      .map(s => [s.id, s.adapterId]), [[sessionId, adapterId]]);
+    mode = 'queued'; await assert.rejects(open(), { code: 'RUNNER_HISTORY_BUSY' });
+    mode = 'absent'; await assert.rejects(open(), { code: 'RUNNER_HISTORY_BUSY' });
+  });
+
+for (const initialManifest of [false, true])
+  test('continuation and export recheck an admitted Runner after a background read ' +
+    (initialManifest ? 'observed an unused segment' : 'predating the first switch'), async t => {
+    const f = fixture(t), segments = require('../main/conversation/runtime-segments');
+    f.write(3); await f.history.register([f.row]);
+    const ref = 'chat-' + require('node:crypto').randomUUID(), adapterId = 'qwen';
+    const sessionId = require('../main/agent-runtime/runner-adapter').runnerRefForDispatch('chat:' + ref + ':' + adapterId);
+    const save = () => segments.save(f.app, { version: 1, id: f.row.id, owner: f.row.workOwner, cwd: f.row.cwd,
+      originAdapter: 'pi', segments: [{ sessionId: f.row.id, adapterId: 'pi' }],
+      active: { adapterId, ref, sessionId, path: sessionId, started: false, usedHarnesses: [] } });
+    if (initialManifest) await save();
+    let admitted = false, admissionChecks = 0;
+    t.mock.method(require('../main/runner-runtime'), 'rpc', async (op, p) => {
+      assert.equal(p.ref, sessionId);
+      if (op === 'job.session') return { ok: true, data: { ok: false, ref: sessionId, items: [], code: 'NATIVE_HISTORY_MISSING' } };
+      assert.equal(op, 'job.has');
+      if (admitted) admissionChecks++;
+      return { ok: true, data: { has: admitted, persisted: admitted, inflight: false, localWorkPending: false,
+        admissionDurable: true, bootId: 'boot', admissionKey: p.admissionKey || '' } };
+    });
+    const native = require('../main/conversation/device-history-native.cjs'), read = native.read;
+    const sampled = Promise.withResolvers(), release = Promise.withResolvers();
+    t.mock.method(native, 'read', async args => {
+      const body = await read(args);
+      sampled.resolve(); await release.promise;
+      return body;
+    });
+    const background = f.history.backfill(f.row.id);
+    await sampled.promise;
+    if (!initialManifest) await save();
+    admitted = true;
+    const stored = f.store.deviceHistory;
+    t.mock.method(f.store, 'deviceHistory', (...args) => {
+      setImmediate(release.resolve);
+      return stored(...args);
+    });
+    try {
+      await Promise.all([
+        assert.rejects(f.history.prepareContinuation(f.row.id, { refresh: true }), { code: 'HISTORY_INCOMPLETE' }),
+        assert.rejects(f.history.exportPortable(f.row.id), /完整/),
+      ]);
+      assert.equal(admissionChecks, 2);
+    } finally { release.resolve(); await background; }
+  });
+
 test('retired Runner descriptors without a started flag need both dispatch absence and the full frozen prefix', async t => {
   const f = fixture(t), segments = require('../main/conversation/runtime-segments');
-  const sessionId = require('../main/agent-runtime/runner-adapter').runnerRefForDispatch('legacy-codex');
-  const old = { sessionId, adapterId: 'codex', nativeDispatchId: 'legacy-codex', usedHarnesses: [] };
-  const user = { role: 'user', text: 'Original', sentAt: 1700000000000 };
+  const ref = 'chat-' + require('node:crypto').randomUUID(), dispatchId = 'chat:' + ref + ':codex';
+  const sessionId = require('../main/agent-runtime/runner-adapter').runnerRefForDispatch(dispatchId);
+  const legacy = { sessionId, adapterId: 'codex', path: sessionId, ref, usedHarnesses: [] };
+  const old = { ...legacy, nativeDispatchId: dispatchId };
+  const user = { role: 'user', text: 'Original', sentAt: 1700000000000,
+    plugins: [{ pluginId: 'local:skill-studio', name: 'Skill Studio', icon: '🔧' }] };
   const prefix = { messages: [user], tools: [] };
   const used = { sessionId: 'used', adapterId: 'qwen' }, active = { sessionId: 'current', adapterId: 'dsh' };
   let pending = false, receipt = false, permitted = true;
@@ -231,7 +319,8 @@ test('retired Runner descriptors without a started flag need both dispatch absen
     }
     if (op === 'job.session') {
       if (p.ref === sessionId) return { ok: true, data: { ok: false, ref: p.ref, code: 'NATIVE_HISTORY_MISSING', items: [] } };
-      const event = { seq: 1, kind: 'user', text: p.ref === 'used' ? user.text : 'Later', sentAt: user.sentAt };
+      const event = { seq: 1, kind: 'user', text: p.ref === 'used' ? user.text : 'Later', sentAt: user.sentAt,
+        plugins: p.ref === 'used' ? [{ pluginId: 'local:skill-studio', name: 'Skill Studio' }] : [] };
       return { ok: true, data: { ref: p.ref, seq: 1, items: [event] } };
     }
     assert.equal(op, 'job.has');
@@ -249,6 +338,13 @@ test('retired Runner descriptors without a started flag need both dispatch absen
   assert.deepEqual([...busy.values()], [0, 0, 0]);
   assert.equal(saved.coverage.sources[1].dormant, true);
   assert.deepEqual(saved.snapshot.messages.map(m => m.text), ['Original', 'Later']);
+  assert.equal(saved.snapshot.messages[0].plugins[0].pluginId, user.plugins[0].pluginId);
+  const { plugins, ...unmarked } = user;
+  await save({ prefix: { ...prefix, messages: [unmarked] } });
+  assert.deepEqual((await read()).coverage, saved.coverage);
+  await save({ segments: [used, legacy] });
+  assert.deepEqual((await read()).coverage, saved.coverage);
+  await save({});
   busy.set('live', Infinity);
   await assert.rejects(read(), error => error.code === 'RUNNER_HISTORY_BUSY' &&
     error.history.coverage.complete === false && /暂忙/.test(error.message));
@@ -260,6 +356,8 @@ test('retired Runner descriptors without a started flag need both dispatch absen
   for (const change of [
     { prefix: { ...prefix, messages: [user, { ...user, text: 'Lost dispatch' }] } },
     { prefix: { ...prefix, messages: [{ ...user, sentAt: user.sentAt + 1 }] } },
+    { prefix: { ...prefix, messages: [{ ...user, plugins: [{ pluginId: 'other-app' }] }] } },
+    { prefix: { ...prefix, messages: [{ ...user, plugins: [] }] } },
     { prefix: { ...prefix, tools: [{ id: sessionId + ':tool', callId: 'unrecorded' }] } },
     { deviceShared: true }, { deviceTransferId: 'other-device' },
     { segments: [used, { ...old, usedHarnesses: ['codex'] }] },
