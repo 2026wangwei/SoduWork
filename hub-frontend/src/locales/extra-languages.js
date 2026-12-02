@@ -20,6 +20,7 @@ import { ja as quotaJa, ko as quotaKo } from './quota-management.js'
 import { ja as accessCatalogJa, ko as accessCatalogKo } from './access-catalog.js'
 import { ja as operationsJa, ko as operationsKo } from './operations-overview.js'
 const ja = {
+  '多语言更新内容暂时无法加载。': '現在、各言語のリリースノートを読み込めません。',
   '未配置拉取账号': '同期用アカウントが未設定',
   '请先在上方代码源卡片保存拉取账号。': '上のソースカードで同期用アカウントを保存してください。',
   '点击已配置代码源上的「立即同步」。': '設定済みのソースで「今すぐ同期」を選択してください。',
@@ -98,6 +99,7 @@ const ja = {
 };
 
 const ko = {
+  '多语言更新内容暂时无法加载。': '현재 다국어 릴리스 노트를 불러올 수 없습니다.',
   '未配置拉取账号': '동기화 계정 미설정',
   '请先在上方代码源卡片保存拉取账号。': '위의 소스 카드에서 동기화 계정을 저장하세요.',
   '点击已配置代码源上的「立即同步」。': '설정된 소스에서 ‘지금 동기화’를 선택하세요.',

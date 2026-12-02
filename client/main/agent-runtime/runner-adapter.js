@@ -678,7 +678,9 @@ async function createRunnerHandle(request, defaults, initialSession) {
   }
 
   let activeFileJournal = null;
+  let completedOutputJournal = null;
   async function beginFileJournal(turnId) {
+    completedOutputJournal = null;
     const journal = { turnId: String(turnId || ''), before: null };
     activeFileJournal = journal;
     try { journal.before = await fileChangeJournal.snapshot(cwd); } catch (_) { journal.before = null; }
@@ -1672,6 +1674,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
           state.completion = { reason: 'cancelled' };
         }
       } else if (result?.ok && !result.paused && !result.recovering && !cancelled()) {
+        // Only the successful current turn can extend the output inventory.
+        completedOutputJournal = state.fileChanges || null;
         state.status = 'idle'; state.statusText = '';
       }
       return result;
@@ -2153,11 +2157,19 @@ async function createRunnerHandle(request, defaults, initialSession) {
       return goalControls.disableGoal();
     } } : {}),
     outputs() { return outputs.list(cwd, outputSince); },
-    outputSnapshot() { return { ...outputs.scan(cwd, outputSince, state.startedAt), fileChanges: state.fileChanges || null, pluginValidation: pluginGeneration.records(handle) }; },
+    outputSnapshot() {
+      const fileChanges = state.fileChanges || null;
+      const journal = completedOutputJournal === fileChanges ? fileChanges : null;
+      const scanned = outputs.scan(cwd, outputSince, state.startedAt, journal);
+      return { ...scanned, fileChanges, pluginValidation: pluginGeneration.records(handle) };
+    },
     async outputSnapshotAsync() {
       const since = outputSince, turnSince = state.startedAt, fileChanges = state.fileChanges || null;
-      const scanned = await outputs.scanAsync(cwd, since, turnSince);
-      if (outputSince !== since || state.startedAt !== turnSince || (state.fileChanges || null) !== fileChanges)
+      const completed = completedOutputJournal;
+      const journal = completed === fileChanges ? fileChanges : null;
+      const scanned = await outputs.scanAsync(cwd, since, turnSince, journal);
+      if (outputSince !== since || state.startedAt !== turnSince || (state.fileChanges || null) !== fileChanges ||
+          completedOutputJournal !== completed)
         throw Error('当前轮次的成果已变化，请刷新后重试');
       return { ...scanned, fileChanges, pluginValidation: pluginGeneration.records(handle) };
     },
