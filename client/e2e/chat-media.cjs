@@ -87,6 +87,20 @@ if (typeof electron === 'string') {
       assert.equal(await run('list.querySelectorAll("img[src],video[src]").length'), 0);
       assert.equal(await run('list.querySelectorAll("a[href]").length'), 1);
     });
+    await check('an archived Pi reply with bare media JSON preserves the URL and has no generated image', async () => {
+      const url = 'https://images.unsplash.com/photo-1514888286974-6c03e2f1c64a?w=800&h=600&fit=crop';
+      const requests = [];
+      win.webContents.session.webRequest.onBeforeRequest({ urls: ['https://images.unsplash.com/*'] }, (request, done) => {
+        requests.push(request.url); done({ cancel: true });
+      });
+      const payload = JSON.stringify({ type: 'image', items: [{ url }] });
+      await show('我来为你绘制一只可爱的小猫插画。\n\n' + payload);
+      await run('list.innerHTML=ChatOutputLinks.decorate(list.innerHTML, [], ctx._ref);ChatMedia.hydrate(list);void 0;');
+      assert.deepEqual(await run('[...list.querySelectorAll("a[href]")].map(a=>a.href)'), [url]);
+      assert(await run('list.textContent.includes(' + JSON.stringify(payload) + ')'));
+      assert.equal(await run('list.querySelectorAll("img,video,.nmedia-group,.noutput-image").length'), 0);
+      assert.deepEqual(requests, []);
+    });
     await check('single landscape and portrait images stay complete within 360x280px and have 6px corners', async () => {
       for (const name of ['wide', 'tall', 'small']) {
         await show(block('image', [image(name)]));
@@ -224,11 +238,12 @@ if (typeof electron === 'string') {
       assert(await run('list.querySelector("pre code").textContent.includes("Application Support")'));
     });
     await check('trusted local image outputs now load inline using the existing preview API', async () => {
-      await run(`window.files=[{artifactId:'local-image',name:'result.png',relative:'result.png',changedInTurn:true,primary:true}];
-        list.innerHTML=ChatOutputLinks.decorate('<div class="nmsg ai" data-delivery-final="true"><div class="ntext">result.png</div></div>',files,'local');
+      await run(`window.files=[{artifactId:'local-image',name:'cat.png',relative:'cat.png',changedInTurn:true,primary:true}];
+        list.innerHTML=ChatOutputLinks.decorate('<div class="nmsg ai" data-delivery-final="true"><div class="ntext">cat.png</div></div>',files,'local');
         ChatOutputLinks.hydrateImages(list,files,{ref:'local',api:{artifactAction:async()=>({ok:true,mimeType:'image/png',data:${JSON.stringify(wide.toString('base64'))}})}});void 0;`);
       await until('list.querySelector(".nmedia-item")?.dataset.mediaState==="ready"');
       assert.equal(await run('list.querySelector("img").naturalWidth'), 1200);
+      assert.equal(await run('list.querySelector("img").alt'), 'cat.png');
       assert.equal(await run('list.querySelectorAll(".noutput-image-caption").length'), 0);
       const local = await run(`(()=>{const img=list.querySelector('img'),frame=img.parentElement;return {w:img.getBoundingClientRect().width,frameW:frame.getBoundingClientRect().width,bg:getComputedStyle(frame).backgroundColor}})()`);
       assert.equal(local.bg, 'rgba(0, 0, 0, 0)'); assert(Math.abs(local.w - local.frameW) < 1, JSON.stringify(local));

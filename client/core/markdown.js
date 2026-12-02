@@ -4,6 +4,7 @@
   const commonjs = typeof module !== 'undefined' && module.exports;
   const marked = commonjs ? require('../vendor/markdown/marked.umd.js') : global.marked;
   const nativeEmStrong = marked.Tokenizer.prototype.emStrong;
+  const nativeUrl = marked.Tokenizer.prototype.url;
   const cjkCharacter = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
   const nonAscii = /[^\x00-\x7f]/u;
   const punctuation = /\p{P}/u;
@@ -41,6 +42,16 @@
       },
     },
     tokenizer: {
+      url(src) {
+        // A JSON delimiter following a quoted URL belongs to the surrounding
+        // text. Marked otherwise consumes it and encodes it into the href.
+        const raw = /^https?:\/\/[^\s"<>\\]+(?="\s*[,}\]])/i.exec(src)?.[0];
+        if (!raw) return false;
+        const token = nativeUrl.call(this, raw);
+        if (!token || token.raw === raw) return token;
+        // Quoting also disambiguates legal trailing punctuation in signed URLs.
+        return { ...token, raw, href: raw, text: raw, tokens: [{ type: 'text', raw, text: raw }] };
+      },
       emStrong(src, maskedSrc, prevChar) {
         if (!/^\*{2}(?!\*)/.test(src)) return false;
         const first = String.fromCodePoint(src.codePointAt(2) || 0);

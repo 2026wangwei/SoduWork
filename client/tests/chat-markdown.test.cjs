@@ -54,6 +54,30 @@ test('closing a renderer cancels pending flush work', () => {
   assert.equal(view.parseCount,1);
 });
 
+test('an unfenced Pi image declaration keeps JSON delimiters out of its clickable URL', () => {
+  const view = setup();
+  const url = 'https://images.unsplash.com/photo-1514888286974-6c03e2f1c64a?w=800&h=600&fit=crop';
+  const payload = JSON.stringify({ type: 'image', items: [{ url }] });
+  const source = '现在让我为你创作一幅专业品质的小猫插画：\n\n' + payload;
+  const link = '<a href="' + url + '">' + url.replaceAll('&', '&amp;') + '</a>';
+  for (const html of [view.render(source), view.markdown.rich(source)]) {
+    assert.ok(html.includes(link + '&quot;}]}'), html);
+    assert.doesNotMatch(html, /<img\b|class="nmedia-/);
+  }
+});
+
+test('quoted HTTP autolinks preserve encoded delimiters, signed punctuation and adjacent JSON fields', () => {
+  const marked = require('../core/markdown.js');
+  const urls = ['https://example.test/image?sig=%22%7D%5D%7D+a%2Fb!', 'http://example.test/(album)/photo'];
+  const source = JSON.stringify({ links: urls });
+  const tokens = marked.lexer(source)[0].tokens;
+  assert.deepEqual(tokens.filter(token => token.type === 'link').map(token => token.href), urls);
+  assert.equal(tokens.map(token => token.raw).join(''), source);
+  const encoded = 'https://example.test/?q=%22%7D%5D%7D';
+  assert.equal(marked.lexer('[original](' + encoded + ')')[0].tokens[0].href, encoded);
+  assert.equal(marked.lexer('Visit ' + urls[1] + '.')[0].tokens[1].href, urls[1]);
+});
+
 test('numeric ranges retain literal tildes in completed, cached and streaming replies', () => {
   const view = setup();
   const source = '找 3~5 个用户，运行 7~14 天。';
