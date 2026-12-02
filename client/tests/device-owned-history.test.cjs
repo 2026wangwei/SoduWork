@@ -1048,6 +1048,73 @@ test('archived Codex plan metadata is not mistaken for an unverified tool with a
   assert.deepEqual(saved.coverage.unresolvedTools.map(t => t.callId), ['real-call']);
   assert.equal(saved.snapshot.messages[0].blocks[0].text, 'Check the output');
 });
+
+for (const cursorOnly of [false, true]) test('a reopened DSH chat verifies Plan progress against its ' +
+  (cursorOnly ? 'cursor-only snapshot' : 'original journal digest'), async t => {
+  const f = fixture(t), row = { ...f.row, adapterId: 'dsh', path: '' };
+  f.session.archivedConversation = async () => row;
+  const events = [], dialogue = [];
+  const append = event => events.push({ seq: events.length + 1, ...event });
+  const progress = 'Review the outline';
+  for (let turn = 1; turn <= 5; turn++) {
+    const user = 'Request ' + turn, answer = turn === 3 ? progress : 'Answer ' + turn;
+    append({ kind: 'user', text: user, round: turn });
+    for (let step = 0; step < (turn <= 3 ? 2 : 1); step++) {
+      const key = turn + '-' + step;
+      append({ kind: 'thinking', streamId: key, text: 'Considering ' + key, round: turn });
+      append({ kind: 'do', tool: 'Read', callId: key, round: turn });
+      append({ kind: 'out', callId: key, text: 'Checked', round: turn });
+    }
+    if (turn <= 3) append({ kind: 'step', tool: 'Plan', text: progress, round: turn });
+    append({ kind: 'say', text: answer, round: turn, done: true });
+    dialogue.push({ role: 'user', text: user }, { role: 'assistant', text: answer });
+  }
+  t.mock.method(require('../main/runner-runtime'), 'rpc', async (_method, { ref, since }) => ({
+    ok: true, data: { ok: true, ref, seq: events.length, items: events.slice(since, since + 5) },
+  }));
+  await f.history.register([row]);
+  await f.history.backfill(row.id);
+  const body = f.store.deviceHistory(row.id), before = f.store.get(row.id);
+  const source = body.coverage.sources[0], digest = source.journalDigest;
+  delete source.planStatusVersion;
+  if (cursorOnly) delete source.journalDigest;
+  for (const message of body.snapshot.messages.filter(m => m.nativeStatusOnly)) {
+    delete message.nativeStatusOnly;
+    message.blocks[0].kind = 'text';
+  }
+  assert.equal(body.snapshot.messages.length, 21);
+  assert.equal(body.snapshot.tools.length, 8);
+  const { conversationTranscriptMessages } = require('../main/conversation/conversation-transcript.cjs');
+  assert.equal(conversationTranscriptMessages(body.snapshot.messages).length, 13);
+  assert.equal(f.store.saveDeviceHistory(row.id, { snapshot: body.snapshot, coverage: body.coverage },
+    { expectedRevision: before.replicaRevision }).ok, true);
+  assert.equal(f.store.saveConversationTranscript(row.id, dialogue, { expectedRevision: before.replicaRevision,
+    expectedCatalogRevision: before.revision, expectedTransferId: '' }).ok, true);
+  await f.restart();
+  const plan = events.find(event => event.kind === 'step');
+  plan.text = 'Changed since the original checkpoint';
+  await assert.rejects(f.history.prepareContinuation(row.id, { refresh: true }), { code: 'HISTORY_INCOMPLETE' });
+  assert.equal(f.store.deviceHistory(row.id).nativeConflict.code, 'NATIVE_HISTORY_DIVERGED');
+  plan.text = progress;
+  const view = await f.history.open(row.id, { historyPreview: true, allowContinuation: true });
+  try {
+    const snapshot = view.snapshot();
+    assert.equal(snapshot.execution.canContinueOnDevice, true);
+    assert.deepEqual(conversationTranscriptMessages(snapshot.messages), dialogue);
+    assert.deepEqual(snapshot.messages.filter(m => m.nativeStatusOnly).map(m => m.blocks[0].kind), Array(3).fill('status'));
+    assert.equal(snapshot.messages.filter(m => m.historyTranscriptBoundary).length, 0);
+  } finally { await view.close(); }
+  const restored = await f.history.prepareContinuation(row.id, { refresh: true });
+  assert.deepEqual(conversationTranscriptMessages(restored.prefix.messages), dialogue);
+  const updated = f.store.deviceHistory(row.id);
+  assert.equal(updated.coverage.sources[0].journalDigest, digest);
+  assert.equal(updated.coverage.sources[0].planStatusVersion, 1);
+  assert.deepEqual(updated.coverage.unresolvedTools, []);
+  assert.deepEqual(require('../main/conversation/conversation-body.cjs').withTranscript(updated,
+    dialogue.map((entry, i) => i === 3 ? { ...entry, text: 'Different confirmed answer' } : entry)).coverage.complete, false);
+  append({ kind: 'do', tool: 'Plan', callId: 'still-open', text: progress });
+  await assert.rejects(f.history.prepareContinuation(row.id, { refresh: true }), { code: 'HISTORY_UNRESOLVED_TOOLS' });
+});
 test('explicit continuation rechecks native evidence and can still use a complete copy after removal', async t => {
   const f = fixture(t); f.write(2);
   await f.history.projectRows([f.row]); await f.history.backfill('one');

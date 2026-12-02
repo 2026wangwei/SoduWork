@@ -168,7 +168,7 @@
     };
     messages.forEach((message, index) => {
       if (message.role === 'user') { finish(index, true); return; }
-      if (message.role !== 'assistant') return;
+      if (message.role !== 'assistant' || message.nativeStatusOnly) return;
       const blocks = (message.blocks || []).filter(block => block.kind === 'toolcall' || String(block.text || '').trim());
       const incomplete = message.done === false || message.errorMessage ||
         /^(tool_?use|tool_?calls?|error|aborted|cancelled|canceled|length|max_tokens)$/i.test(message.stopReason || '');
@@ -384,6 +384,8 @@
   }
 
   function _blockHtml(mi, b, blockIndex, snapshot = ctx._snap, historicalPage = false) {
+    if (b.kind === 'status') return '<div class="nruntime-notice"><span aria-hidden="true"></span><p data-user-content>' +
+      ctx.esc(b.text) + '</p></div>';
     if (b.kind === 'thinking') {
       if (thinkingRef !== ctx._ref) { thinkingRef = ctx._ref; liveThinkingKeys.clear(); }
       const k = (historicalPage ? 'history-' + _messageOwner(mi, snapshot) : mi) + ':' + (b.index ?? blockIndex);
