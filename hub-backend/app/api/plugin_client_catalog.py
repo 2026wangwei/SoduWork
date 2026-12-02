@@ -547,7 +547,9 @@ async def client_publish_personal_plugin(
 ):
     """Upload an explicit personal snapshot into enterprise quarantine with a planned audience."""
     actor = await _client_actor(session, client)
-    draft = body.get("draft") if isinstance(body.get("draft"), dict) else {}
+    draft = body.get("draft")
+    if not isinstance(draft, dict):
+        draft = {}
     if draft.get("sharedMedia"):
         raise HTTPException(400, "共享媒体应用需要连同签名的媒体归档提交")
     return await _publish_snapshot(session, actor, body, draft)
