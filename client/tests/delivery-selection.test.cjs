@@ -7,7 +7,7 @@ const taskDelivery = require('../main/pi-session/task-delivery.cjs');
 const {create} = require('../main/conversation/local-delivery-sync');
 
 function fixture(t) {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-delivery-selection-'));
+  const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-delivery-selection-')));
   t.after(() => fs.rmSync(cwd, {recursive:true, force:true}));
   const now = Date.now(), turnSince = now - 5000;
   const state = {status:'idle', messages:[], tools:[]};
@@ -48,6 +48,95 @@ test('Word conversion selects the new document in both local cards and requireme
   f.manifest({deliverables:[{path:'中学生课表.md'},{path:'中学生课表.docx'}]});
   snapshot = runtime.snapshot(f.handle);
   assert.deepEqual(names(snapshot), ['中学生课表.docx', '中学生课表.md']);
+});
+
+async function captureProducedFiles(t, files) {
+  const f = fixture(t);
+  const journal = require('../main/conversation/file-change-journal');
+  const outputs = require('../main/pi-session/outputs');
+  const before = await journal.snapshot(f.cwd);
+  for (const [name, data] of Object.entries(files)) f.write(name, data);
+  const proof = journal.compare(before, await journal.snapshot(f.cwd), {turnId:'production'});
+  const scan = await outputs.scanAsync(f.cwd, 0, Date.now() - 5000, proof);
+  f.handle.outputSnapshotAsync = async () => ({...scan, fileChanges:proof});
+  return async (request, answer, prior = []) => {
+    f.messages(request, answer);
+    f.state.messages[0].submissionId = proof.turnId;
+    f.state.messages.unshift(...prior);
+    const result = await taskDelivery.capture(f.handle, 'completed', {}, {requiresFiles:true});
+    return result.files.map(item => item.name).sort();
+  };
+}
+
+test('verified final documents exclude alternate exports and verification files', async t => {
+  const capture = await captureProducedFiles(t, {
+    '方案.md':'# Test plan', '方案.docx':'working copy', '方案.pdf':'rendered copy',
+    'preview/plan.pdf':'preview', 'preview/plan.docx.png':'preview image',
+    'verify-report.txt':'verification', '交付说明与验收对照.md':'notes',
+  });
+  for (const answer of ['已生成：方案.md。', '已生成 `方案.md`。', '[查看方案](方案.md)',
+    '已生成 `方案.md`、`方案.pdf` 和 `方案.docx`。', '[方案](方案.md) [PDF](方案.pdf)',
+    '[方案](方案.md) [PDF](方案.pdf) [预览](preview/plan.pdf) [验证](verify-report.txt) [说明](交付说明与验收对照.md)']) {
+    assert.deepEqual(await capture('输出 SoduWork 的测试方案', answer), ['方案.md'], answer);
+  }
+  assert.deepEqual(await capture('同时输出 Markdown 和 PDF', '已生成 `方案.md` 和 `方案.pdf`。'),
+    ['方案.md', '方案.pdf']);
+  assert.deepEqual(await capture('同时输出 Markdown 和 PDF', '已生成 `方案.md`。'), ['方案.md', '方案.pdf']);
+  assert.deepEqual(await capture('给我方案以及验证报告和交付说明', '已生成 `方案.md`。'),
+    ['verify-report.txt', '交付说明与验收对照.md', '方案.md']);
+});
+
+test('revisions preserve the requested formats of the same product', async t => {
+  const capture = await captureProducedFiles(t, {'plan.md':'revised plan', 'plan.pdf':'updated export'});
+  const both = '[Plan](plan.md) [Printable](plan.pdf)';
+  const earlier = [{role:'user', text:'Deliver Markdown and PDF.'}, {role:'assistant', text:both}];
+  for (const update of ['继续', '修正错别字']) {
+    assert.deepEqual(await capture(update, both, earlier), ['plan.md', 'plan.pdf']);
+    assert.deepEqual(await capture(update, '已更新 `plan.md`。', earlier), ['plan.md', 'plan.pdf']);
+  }
+  assert.deepEqual(await capture('输出一个方案', both, [
+    earlier[0], {role:'assistant', text:'[Other report](other.md) [Print](other.pdf)'},
+  ]), ['plan.md']);
+  assert.deepEqual(await capture('读取 PDF，输出 Markdown', both, earlier), ['plan.md']);
+  assert.deepEqual(await capture('Read Markdown and output PDF', both, earlier), ['plan.pdf']);
+  assert.deepEqual(await capture('修正错别字', both, [...earlier,
+    {role:'user', text:'读取 PDF，输出 Markdown'}, {role:'assistant', text:'[Plan](plan.md)'},
+  ]), ['plan.md']);
+});
+
+test('a direct format choice selects the target without hiding other named products', async t => {
+  const capture = await captureProducedFiles(t, {
+    'drawing.svg':'original', 'drawing.png':'converted image', 'plan.md':'original plan', 'plan.pdf':'PDF',
+    'minutes.md':'independent minutes',
+  });
+  const images = '[Source](drawing.svg) [Image](drawing.png) [Minutes](minutes.md)';
+  for (const request of ['改为PNG', 'SVG转PNG', '请换成 PNG 格式']) {
+    assert.deepEqual(await capture(request, images), ['drawing.png', 'minutes.md'], request);
+  }
+  const documents = '[编辑版](plan.md) [印刷版](plan.pdf) [纪要](minutes.md)';
+  assert.deepEqual(await capture('只要PDF', documents), ['minutes.md', 'plan.pdf']);
+  assert.deepEqual(await capture('解释 SVG转PNG', images), ['drawing.png', 'drawing.svg', 'minutes.md']);
+});
+
+test('a named plan preserves an independent spreadsheet and other document', async t => {
+  const capture = await captureProducedFiles(t, {
+    'plan.md':'plan', 'plan.docx':'alternate', 'budget.xlsx':'budget', 'terms.md':'terms',
+  });
+  assert.deepEqual(await capture('Create the plan, budget workbook and terms', 'Saved `plan.md`.'),
+    ['budget.xlsx', 'plan.md', 'terms.md']);
+});
+
+test('a converted PNG excludes the rendering script mentioned in the reply', async t => {
+  const capture = await captureProducedFiles(t, {'山水画.png':'finished image', 'draw_shanshui.py':'print(1)'});
+  assert.deepEqual(await capture('改为 PNG', '已保存为 `山水画.png`，使用了 `draw_shanshui.py`。'), ['山水画.png']);
+});
+
+test('a published website must move its dependencies out of verification scratch', async t => {
+  const f = fixture(t);
+  f.write('index.html', '<img src=".soduwork/tmp/render.png">');
+  f.write('.soduwork/tmp/render.png', 'verification');
+  f.messages('生成一个网站', '[网站](index.html)');
+  await assert.rejects(taskDelivery.capture(f.handle, 'completed'), /不适合交付的路径/);
 });
 
 test('exclusive final-format requests exclude old manifest roots from cards and transport', async t => {
