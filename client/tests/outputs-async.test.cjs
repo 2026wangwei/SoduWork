@@ -92,6 +92,46 @@ test('linked older files stay in session inventory but only matching receipts at
   }
 });
 
+test('replaced pre-session outputs can reject exact names without appearing in the workspace inventory', async t => {
+  const { cwd, write } = fixture(t), turn = Date.now(), since = turn - 2000, oldTime = since - 1000;
+  const names = ['minutes.md', 'roster.csv'];
+  write('older.md', turn - 1000, 'Unrelated');
+  const journal = require('../main/conversation/file-change-journal'), before = await journal.snapshot(cwd);
+  for (const name of names) write(name, oldTime, 'Original');
+  const changes = journal.compare(before, await journal.snapshot(cwd), { turnId: 'current' });
+  let answer, submissionId = 'current';
+  const handle = { cwd, sessionId: 'local', snapshot: () => ({ status: 'idle', messages: [
+    { role: 'user', text: 'Deliver the minutes and roster.', submissionId, sentAt: turn },
+    { role: 'assistant', text: answer },
+  ] }), outputSnapshot: () => ({ ...outputs.scan(cwd, since, turn, changes), fileChanges: changes }),
+  outputSnapshotAsync: async () => ({ ...await outputs.scanAsync(cwd, since, turn, changes), fileChanges: changes }) };
+  for (let replaced = 1; replaced <= names.length; replaced++) {
+    write(names[replaced - 1], oldTime, 'Replaced');
+    const verified = names.slice(replaced);
+    for (answer of ['Saved [minutes](minutes.md) and [roster](roster.csv).', 'Saved minutes.md and roster.csv.']) {
+      for (const scan of [outputs.scan, outputs.scanAsync]) {
+        const inventory = await scan(cwd, since, turn, changes);
+        assert.deepEqual(inventory.files.map(file => file.relative).sort(), ['older.md', ...verified].sort());
+        for (const missing of names.slice(0, replaced)) assert.ok(!JSON.stringify(inventory).includes(missing));
+      }
+      for (const view of [runtime.snapshot(handle), await runtime.snapshotAsync(handle)]) {
+        assert.deepEqual(view.items.filter(item => item.primary).map(item => item.relative), verified);
+        assert.ok(view.delivery.warnings.length);
+      }
+      await assert.rejects(require('../main/pi-session/task-delivery.cjs').capture(handle, 'completed'), /变化/);
+    }
+  }
+  answer = 'Saved old-minutes.md and roster.csv.bak.';
+  assert.deepEqual((await runtime.snapshotAsync(handle)).delivery.warnings, []);
+  answer = 'Saved minutes.md and roster.csv.';
+  submissionId = 'other-turn';
+  assert.deepEqual((await runtime.snapshotAsync(handle)).delivery.warnings, []);
+  submissionId = 'current';
+  fs.unlinkSync(path.join(cwd, names[0]));
+  write(names[1], oldTime + 100, 'Original');
+  assert.deepEqual((await runtime.snapshotAsync(handle)).delivery.warnings, []);
+});
+
 function fixture(t) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-output-async-'));
   t.after(() => {

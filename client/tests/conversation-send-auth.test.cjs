@@ -572,6 +572,66 @@ test('an owner can start a fresh chat when opaque extension history exceeds the 
   assert.deepEqual(f.turns, []);
 });
 
+test('a retired Pi registration grants an oversized text view and a blank independent draft', async t => {
+  const f = await fixture(t, catalog.runtime('pi')), who = await f.identity();
+  const history = f.installed.deviceHistory, id = 'retired-original-pi';
+  const crypto = require('node:crypto'), digest = value => crypto.createHash('sha256').update(value).digest('hex');
+  const retired = 'retired-fixture-device', legacy = require('../main/platform-connections/runtime.cjs').legacyScope(who.hub, retired, who);
+  const backup = path.join(f.root, 'device-auth.json.bak');
+  const registration = JSON.stringify({ v: 1, profiles: { [digest(who.hub).slice(0, 24)]: { hub: who.hub, clientId: retired } } });
+  fs.writeFileSync(backup, registration);
+  const binding = path.join(f.root, 'session-memory-bindings', digest(id) + '.json');
+  fs.mkdirSync(path.dirname(binding), { recursive: true });
+  fs.writeFileSync(binding, JSON.stringify({ owner: legacy, ids: [] }));
+  const cwd = path.join(f.root, 'original-private-workspace');
+  fs.mkdirSync(cwd);
+  const file = path.join(f.root, 'pi-agent', 'sessions', 'fixture', id + '.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const line = value => JSON.stringify(value) + '\n';
+  const entry = owner => ({ type: 'custom', customType: 'soduwork.work-entry', data: { version: 1, owner } });
+  const fd = fs.openSync(file, 'wx');
+  try {
+    fs.writeSync(fd, line({ type: 'session', id, cwd }) + line(entry(legacy)) +
+      line({ type: 'message', message: { role: 'user', content: 'original request',
+        attachments: [{ name: 'previous-file.pdf', path: path.join(cwd, 'previous-file.pdf') }] } }));
+    const block = Buffer.alloc(1024 * 1024, 'x');
+    fs.writeSync(fd, '{"type":"message","message":{"role":"toolResult","content":[{"type":"text","text":"');
+    for (let i = 0; i < 128; i++) fs.writeSync(fd, block);
+    fs.writeSync(fd, '"}]}}\n' + line({ type: 'message', message: { role: 'assistant', content: 'visible answer' } }));
+  } finally { fs.closeSync(fd); }
+  t.mock.method(f.engine, 'historyEntry', require('../main/pi-session/session').historyEntry);
+  await history.register([{ id, adapterId: 'pi', path: file, cwd, count: 2, workOwner: scope(who),
+    creator: { account: 'fixture-account-a', hub: who.hub } }]);
+  const open = () => f.openInstalled({ chatId: id, historyIntent: 'view' });
+  const view = await open();
+  assert.equal(view.ok, true, view.reason);
+  assert.deepEqual(view.snapshot.messages.map(message => message.text), ['original request', 'visible answer']);
+  assert.equal(view.snapshot.execution.canContinueOnDevice, false);
+
+  const workdir = purpose => f.handlers.get('pi-session-open-session-workdir')(f.event, view.ref, purpose);
+  const independent = await workdir('new-chat');
+  assert.deepEqual(independent, { ok: true });
+  assert.equal((await workdir()).ok, false);
+  assert.equal((await f.handlers.get('pi-session-send')(f.event, view.ref, 'must not execute', [], {})).accepted, false);
+  assert.equal((await f.openInstalled({ chatId: id, historyIntent: 'continue', adapterId: 'pi' })).ok, false);
+  const draft = await f.openInstalled({ adapterId: 'pi' });
+  assert.equal(draft.ok, true, draft.reason);
+  assert.notEqual(f.bridge.get(draft.ref).cwd, cwd);
+  assert.deepEqual(draft.snapshot.messages, []);
+  assert.doesNotMatch(JSON.stringify(draft.snapshot), /previous-file\.pdf|original-private-workspace/);
+  assert.deepEqual(f.turns, []);
+
+  const snapshot = async () => f.handlers.get('pi-session-snapshot')(f.event, view.ref, { messageLimit: 2 });
+  fs.writeFileSync(backup, registration.replace(retired, 'x'.repeat(retired.length)));
+  await assert.rejects(snapshot, /账号|归属/, 'cached text must observe a same-size registration revocation');
+  assert.equal((await workdir('new-chat')).ok, false);
+  fs.writeFileSync(backup, registration);
+  fs.appendFileSync(file, line(entry('b'.repeat(32))));
+  const conflict = await open();
+  assert.equal(conflict.ok, false, 'a retired binding cannot erase conflicting native owner evidence');
+  assert.equal(conflict.snapshot, undefined);
+});
+
 async function signedOutArchive(f, id) {
   const history = f.installed.deviceHistory, owner = await f.identity();
   const [row] = await history.register([{id, adapterId:'pi', count:220, workOwner:scope(owner),
