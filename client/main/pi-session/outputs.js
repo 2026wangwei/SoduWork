@@ -28,6 +28,9 @@ const SCAN_CAP = MAX_FILES + 1;       // Scan one extra entry to distinguish an 
 const MAX_DEPTH = 3;
 const IO_LIMIT = 16;
 const pendingScans = new Map();
+// Task capture needs a rejected receipt to diagnose a selected delivery.
+// Ordinary artifact readers must never receive that path.
+const taskCapture = new (require('node:async_hooks').AsyncLocalStorage)();
 const journalIds = new WeakMap();
 let nextJournalId = 0;
 const ioQueue = [];
@@ -73,15 +76,17 @@ function collect(dir, since, depth, out, changed, root = dir) {
     // Compare at the same precision as stored output timestamps. Filesystem
     // conversion can report an exact millisecond as e.g. 123.999 instead of 124.
     const at = Math.round(st.mtimeMs);
+    let journalConflict = false;
     if (since && at < since) {
       const receipt = matchingChange(changed, full, st);
       if (!receipt) continue;
       try {
         const got = require('../conversation/metadata-snapshot.cjs').digest(receipt.root, receipt.file, receipt.size);
-        if (got.stat.nlink !== 1n || got.revision !== receipt.hash) continue;
-      } catch (_) { continue; }
+        journalConflict = got.stat.nlink !== 1n || got.revision !== receipt.hash;
+      } catch (_) { journalConflict = true; }
+      if (journalConflict && !taskCapture.getStore()) continue;
     }
-    out.push({ path: full, name, size: st.size, at });
+    out.push({ path: full, name, size: st.size, at, ...(journalConflict && { journalConflict }) });
   }
   for (const ent of entries) {
     if (out.length >= SCAN_CAP) break;
@@ -103,11 +108,14 @@ async function collectAsync(dir, since, depth, out, changed, root = dir) {
       try {
         const st = await fileIO(() => fs.promises.stat(full));
         const at = Math.round(st.mtimeMs);
+        let journalConflict = false;
         if (since && at < since) {
           const receipt = matchingChange(changed, full, st);
-          if (!receipt || !await fileIO(() => verifyChange(receipt))) return null;
+          if (!receipt) return null;
+          journalConflict = !await fileIO(() => verifyChange(receipt)).catch(() => false);
+          if (journalConflict && !taskCapture.getStore()) return null;
         }
-        return { path: full, name: ent.name, size: st.size, at };
+        return { path: full, name: ent.name, size: st.size, at, ...(journalConflict && { journalConflict }) };
       } catch (_) { return null; }
     }));
     // Concurrent metadata reads must not change which first 60 files win.
@@ -190,7 +198,7 @@ function scanned(cwd, since, turnSince, out) {
 function scanAsync(cwd, since, turnSince, journal) {
   const scopeSince = Number(since) || 0, scopeTurn = Number(turnSince) || 0;
   if (journal && !journalIds.has(journal)) journalIds.set(journal, ++nextJournalId);
-  const key = JSON.stringify([cwd || '', scopeSince, scopeTurn, journal ? journalIds.get(journal) : 0]);
+  const key = JSON.stringify([cwd || '', scopeSince, scopeTurn, journal ? journalIds.get(journal) : 0, Boolean(taskCapture.getStore())]);
   if (pendingScans.has(key)) return pendingScans.get(key);
   // Only share in-flight work, never stale file contents or a failed scan.
   const request = (async () => {
@@ -254,4 +262,4 @@ function navigation(cwd, raw) {
   return { kind: 'blocked' };
 }
 
-module.exports = { fileIO, inventoryAsync: (cwd, since) => collectAsync(cwd, since, 0, []), list, scan, scanAsync, withJournal, inside, navigation, _collect: collect };
+module.exports = { captureSnapshot: read => taskCapture.run(true, read), fileIO, inventoryAsync: (cwd, since) => collectAsync(cwd, since, 0, []), list, scan, scanAsync, withJournal, inside, navigation, _collect: collect };

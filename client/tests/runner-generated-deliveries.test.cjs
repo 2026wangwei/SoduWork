@@ -8,6 +8,7 @@ const path = require('node:path');
 const catalog = require('../main/agent-runtime/runtime-catalog');
 const { createRunnerRuntimeAdapter, getRunnerSessionDetails, runnerRefForDispatch } = require('../main/agent-runtime/runner-adapter');
 const artifacts = require('../main/conversation/artifact-runtime');
+const taskDelivery = require('../main/pi-session/task-delivery.cjs');
 
 // Exercise native settlement and the chat's artifact index for each Runner adapter.
 // Only the model transport is substituted. Both the workspace journal and files are real.
@@ -31,7 +32,7 @@ test('Runner settlement keeps mixed final file references together in the chat a
         if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: false, nativeDefaultAvailable: true, models: [] } };
         if (op === 'job.dispatch') {
           for (const [name, text] of Object.entries(files)) writeOld(name, text);
-          fs.writeFileSync(path.join(cwd, 'format.js'), '// Format the exports.\n');
+          writeOld('format.js', '// Format the exports.\n');
           return { ok: true, data: { ok: true, ref: runnerRefForDispatch(payload.dispatchId) } };
         }
         if (op === 'job.session') return { ok: true, data: { ok: true, status: 'done', round: 1,
@@ -55,11 +56,20 @@ test('Runner settlement keeps mixed final file references together in the chat a
           assert.equal(fs.readFileSync(opened.path, 'utf8'), files[item.relative]);
         }
         if (submissionId) assert.equal(handle.fileChanges.turnId, submissionId);
+        writeOld('format.js', '// Format the imports.\n');
+        const captured = await taskDelivery.capture(handle, 'completed');
+        assert.deepEqual(captured.files.map(file => file.name).sort(), Object.keys(files).sort());
         for (const changed of Object.keys(files)) {
           writeOld(changed, 'x'.repeat(Buffer.byteLength(files[changed])));
           const remaining = Object.keys(files).filter(name => name !== changed);
-          for (const snapshot of [artifacts.snapshot(handle), await artifacts.snapshotAsync(handle)]) {
+          // History preview and strict capture can request the same in-flight scan.
+          const capture = () => assert.rejects(taskDelivery.capture(handle, 'completed'), /内容已经变化/);
+          const preview = () => artifacts.snapshotAsync(handle);
+          const pair = changed === 'meeting.md' ? [capture(), preview()] : [preview(), capture()];
+          const results = await Promise.all(pair);
+          for (const snapshot of [artifacts.snapshot(handle), results[changed === 'meeting.md' ? 1 : 0]]) {
             assert.deepEqual(snapshot.items.filter(item => item.primary).map(item => item.relative), remaining);
+            assert.equal(snapshot.items.some(item => item.relative === changed), false);
           }
           writeOld(changed, files[changed]);
         }

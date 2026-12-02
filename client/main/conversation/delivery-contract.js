@@ -367,6 +367,7 @@ function fromReply(cwd, snapshot, scanned, references) {
     if (!strongLink && !fromLiteral) continue;
     if (!kind || (!requestCaptures && previews.has(targetPath)) ||
         (isProcess(file) && (fromLiteral || !requestCaptures || kind !== 'image'))) continue;
+    if (file.journalConflict) throw Error('本轮成果内容已经变化，请刷新后重新交付');
     try {
       portablePath(file.relative);
       if (file.relative.split('/').some(part => part.startsWith('.') || excludedName(part))) continue;
