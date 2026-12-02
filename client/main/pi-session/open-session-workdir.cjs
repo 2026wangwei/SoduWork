@@ -109,6 +109,13 @@ function create({ app, session, shell, isRemote = () => false }) {
       const draft = purpose === 'new-chat';
       if (draft && (!actor.readScope || !handle.localReplica ||
           !['HISTORY_TOO_LARGE', 'NATIVE_SEGMENT_UNAVAILABLE'].includes(handle.snapshot().historyRecovery?.reasonCode))) throw unavailable();
+      if (draft && handle.verifyIndependentDraft) {
+        // A retired enrollment proves the original text, not control over its workspace.
+        await handle.verifyHistoryDraft?.(assertActive);
+        await handle.verifyIndependentDraft();
+        assertActive();
+        return { ok: true };
+      }
       async function openDirectory(binding, cwd = binding.cwd) {
         assertActive();
         try { workspaces.check(binding, cwd); }

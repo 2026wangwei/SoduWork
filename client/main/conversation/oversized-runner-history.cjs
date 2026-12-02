@@ -127,7 +127,7 @@ function authorize(app, row, actor) {
   const record = require('./runtime-segments').read(app, row.id, true);
   if (record && (record.deviceHistoryComplete || record.deviceShared || record.deviceTransferId ||
       record.segments.length || record.active.adapterId !== row.adapterId || record.active.sessionId !== row.id)) throw unavailable();
-  access.assertReadable(app, row.id, actor, row);
+  return access.assertOriginalPreviewReadable(app, row.id, actor, row, local);
 }
 
 async function settledBoot(ref, guard) {
@@ -255,7 +255,7 @@ async function open({ app, row, resolve, actor, cause }) {
   let closed = false, witness;
   const guard = () => {
     if (closed) throw changed();
-    authorize(app, row, actor());
+    return authorize(app, row, actor());
   };
   guard();
   const archive = source(app, row.id, row.adapterId);
@@ -318,6 +318,7 @@ async function open({ app, row, resolve, actor, cause }) {
   }
   const load = view.loadHistory;
   view.loadHistory = async options => { const page = await load(options); await checkRow(); return page; };
+  if (guard()?.retiredRegistration) view.verifyIndependentDraft = checkRow;
   const close = view.close;
   view.close = async () => { closed = true; messages.length = 0; return close(); };
   return bindDraft(view, app, row);

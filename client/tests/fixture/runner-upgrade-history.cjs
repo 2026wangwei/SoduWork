@@ -119,6 +119,114 @@ function register(fixture) {
     });
   }
 
+  test('retired device registration opens an oversized Runner archive only for the original account on the original Hub', async t => {
+    const f = await setup(t, fixture, 'opencode'), history = f.installed.deviceHistory;
+    const runtime = require('../../main/platform-connections/runtime.cjs');
+    const { hub } = f.owner, clientId = 'retired-device';
+    const owner = runtime.legacyScope(hub, clientId, f.owner);
+    const root = path.join(f.root, 'runner', 'data', 'local-runs');
+    const bindings = path.join(f.root, 'session-memory-bindings');
+    const saveRoute = sourceClientId => {
+      const outbox = require('../../main/conversation/account-sync-store').create(
+        path.join(f.root, 'account-conversations-sync', 'outbox.json'));
+      const route = JSON.stringify([hub, 'account:fixture-account-a', 'replacement-device']);
+      try { outbox.saveDirectory(route, [{ id: 'directory-row', sourceClientId }], 1); }
+      finally { outbox.close(); }
+    };
+    saveRoute(clientId);
+    fs.mkdirSync(root, { recursive: true });
+    fs.mkdirSync(bindings, { recursive: true });
+    const template = path.join(root, 'fixture-journal');
+    const fd = fs.openSync(template, 'wx');
+    try {
+      const chunk = Buffer.alloc(1024 * 1024, 120);
+      fs.writeSync(fd, '{"seq":1,"kind":"out","text":"');
+      for (let n = 0; n < 128; n++) fs.writeSync(fd, chunk);
+      fs.writeSync(fd, '"}\n{"seq":2,"kind":"user","text":"Saved original question"}\n' +
+        '{"seq":3,"kind":"say","text":"Saved original answer"}\n');
+    } finally { fs.closeSync(fd); }
+    const visible = ['Saved original question', 'Saved original answer'];
+    const list = () => history.page({ refresh: true });
+    const page = (ref, options) => f.handlers.get('pi-session-snapshot')(f.event, ref, options);
+    async function assertHidden(op) {
+      let reply;
+      try { reply = await op(); } catch (error) { reply = { ok: false, reason: error.message }; }
+      assert.equal(reply.ok, false);
+      assert.equal(reply.snapshot, undefined);
+      assert.equal(reply.cwd, undefined);
+      assert.doesNotMatch(JSON.stringify(reply), /Saved original (?:question|answer)/);
+    }
+    const ids = [...catalog.runnerRuntimes().map(item => item.id), ...retired];
+    for (const cli of ids) {
+      const taskId = 'chat-' + randomUUID(), id = runnerRefForDispatch('chat:' + taskId + ':' + cli);
+      const dir = path.join(root, id), file = path.join(dir, 'events.jsonl'), metaFile = path.join(dir, 'meta.json');
+      fs.mkdirSync(dir);
+      fs.renameSync(template, file);
+      // 1.13.13 may omit eventDestination. The dispatch alias must still identify this run.
+      const meta = { ref: id, cli, taskId, seq: 3, state: 'done', ws: f.root };
+      fs.writeFileSync(metaFile, JSON.stringify(meta));
+      const binding = path.join(bindings, createHash('sha256').update(id).digest('hex') + '.json');
+      fs.writeFileSync(binding, JSON.stringify({ owner, ids: [] }));
+      await history.register([{ id, adapterId: cli, cwd: f.root, path: id, workOwner: owner,
+        creator: { account: 'fixture-account-a', hub } }]);
+      assert.ok((await list()).chats.some(row => row.id === id), cli);
+      const open = () => f.openInstalled({ chatId: id, historyIntent: 'view' });
+      const opened = await open();
+      assert.equal(opened.ok, true, cli + ': ' + opened.reason);
+      assert.equal(opened.snapshot.historyRecovery.reasonCode, 'HISTORY_TOO_LARGE');
+      assert.equal(opened.snapshot.execution.canContinueOnDevice, false);
+      assert.deepEqual(texts(opened.snapshot), visible);
+      const window = await page(opened.ref, { messageLimit: 1, messageEnd: 1 });
+      assert.equal(window.ok, true, window.reason);
+      assert.deepEqual(texts(window.snapshot), [visible[0]]);
+      const handle = f.bridge.get(opened.ref);
+      const denied = await f.send(handle, 'Do not execute', f.event);
+      assert.equal(denied.accepted, false);
+      assert.ok(!(await history.store.deviceHistory(id))?.coverage?.complete);
+      if (cli === 'opencode') {
+        const workdir = f.handlers.get('pi-session-open-session-workdir');
+        assert.deepEqual(await workdir(f.event, opened.ref, 'new-chat'), { ok: true });
+        f.queued.add(id);
+        await assertHidden(() => workdir(f.event, opened.ref, 'new-chat'));
+        f.queued.delete(id);
+        await assertHidden(() => workdir(f.event, opened.ref));
+        await assertHidden(() => f.openInstalled({ chatId: id, historyIntent: 'continue', adapterId: cli }));
+        await assert.rejects(history.exportPortable(id));
+        await assert.rejects(history.read(id, { accountOnly: true }));
+        const independent = await f.openInstalled({ adapterId: 'pi' });
+        assert.equal(independent.ok, true, independent.reason);
+        assert.notEqual(independent.sessionId, id);
+        assert.notEqual(f.bridge.get(independent.ref).cwd, f.root);
+        assert.deepEqual(independent.snapshot.messages, []);
+        await f.bridge.get(independent.ref).close();
+        saveRoute('unrelated-device');
+      } else if (cli === 'codex') {
+        fs.writeFileSync(metaFile, JSON.stringify({ ...meta, eventDestination: 'hub' }));
+      } else if (cli === 'qwen') {
+        fs.writeFileSync(binding, JSON.stringify({ owner, ids: ['private-memory'] }));
+      } else if (cli === 'claude') {
+        assert.equal((await f.enrollHub('http://127.0.0.1:10')).ok, true);
+      } else if (cli === 'harness2') {
+        assert.equal((await f.login()).ok, true);
+      }
+      if (['opencode', 'codex', 'qwen', 'claude', 'harness2'].includes(cli)) {
+        await assertHidden(() => page(opened.ref));
+        await assertHidden(() => page(opened.ref, { messageLimit: 1 }));
+        await assertHidden(() => f.handlers.get('pi-session-open-session-workdir')(f.event, opened.ref, 'new-chat'));
+        await assertHidden(open);
+      }
+      await handle.close();
+      if (cli === 'opencode') {
+        assert.ok((await list()).chats.every(row => row.id !== id));
+        saveRoute(clientId);
+      }
+      if (cli === 'claude') { await f.selectHub(hub); await f.identity(); }
+      fs.renameSync(file, template);
+    }
+    assert.deepEqual(f.writes, []);
+    assert.deepEqual(f.turns, []);
+  });
+
   test('cold Runner upgrade IPC: unregistered journal cannot select an executable or disclose undiscovered history', async t => {
     const id = 'custom-no-longer-installed', f = await setup(t, fixture, id);
     const ref = randomUUID();

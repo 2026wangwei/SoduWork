@@ -63,20 +63,24 @@ function directoryDevices(db, hub, account) {
   return [...devices];
 }
 
-function readDevices(root, hub, account) {
-  const devices = new Set();
+function readDevices(root, hub, account, withProof = false) {
+  const proof = { backupDevice: '', backupRevision: '', routes: [], directoryStamp: '' };
+  const result = () => withProof ? proof : [...new Set([proof.backupDevice, ...proof.routes].filter(Boolean))];
   try {
     const backup = snapshots.read(root, path.join(root, 'device-auth.json.bak'));
     const doc = JSON.parse(backup.bytes.toString('utf8'));
     const key = require('node:crypto').createHash('sha256').update(hub).digest('hex').slice(0, 24);
     const row = doc.v === 1 && doc.profiles?.[key];
-    if (row?.hub === hub && typeof row.clientId === 'string' && deviceId.test(row.clientId)) devices.add(row.clientId);
+    if (row?.hub === hub && typeof row.clientId === 'string' && deviceId.test(row.clientId)) {
+      proof.backupDevice = row.clientId;
+      proof.backupRevision = backup.revision;
+    }
   } catch (_) { /* The backup is optional. */ }
   const file = path.join(root, 'account-conversations-sync', 'outbox.json.sqlite');
   let db;
   try {
     const state = databaseState(root, file);
-    if (!state) return [...devices];
+    if (!state) return result();
     if (cachedDatabase?.file !== file || cachedDatabase.stamp !== state.stamp)
       cachedDatabase = { file, stamp: state.stamp, routes: new Map() };
     const key = JSON.stringify([hub, account]);
@@ -87,13 +91,14 @@ function readDevices(root, hub, account) {
         (state.wal ? '?mode=ro' : '?mode=ro&immutable=1'), { readOnly: true });
       db.exec('PRAGMA trusted_schema=OFF; BEGIN');
       routes = directoryDevices(db, hub, account);
-      if (databaseState(root, file)?.stamp !== state.stamp) return [...devices];
+      if (databaseState(root, file)?.stamp !== state.stamp) return result();
       cachedDatabase.routes.set(key, routes);
     }
-    for (const id of routes) devices.add(id);
+    proof.routes = routes;
+    proof.directoryStamp = state.stamp;
   } catch (_) { /* Retry unavailable legacy storage on a later refresh. */ }
   finally { db?.close(); }
-  return [...devices];
+  return result();
 }
 
 async function prepare(app, captured, store, refresh = false) {
@@ -103,14 +108,20 @@ async function prepare(app, captured, store, refresh = false) {
     current = { scope: captured.readScope };
     sessions.set(app, current);
   }
-  if (!current.pending && (refresh || !current.owners)) {
+  if (!current.pending && (refresh || !current.owners || current.stale)) {
     const hub = new URL(captured.identity.hub).origin;
     current.pending = Promise.resolve().then(() =>
-      store.legacyHistoryDevices(app.getPath('userData'), hub, accountScopeKey(captured.identity))).then(devices => {
-      const owners = new Set(devices.map(device => runtime.legacyScope(hub, device, captured.identity)));
+      store.legacyHistoryDevices(app.getPath('userData'), hub, accountScopeKey(captured.identity), true)).then(proof => {
+      const fingerprint = id => runtime.legacyScope(hub, id, captured.identity);
+      const directory = new Set(proof.routes.map(fingerprint));
+      const backup = proof.backupDevice && fingerprint(proof.backupDevice);
+      const owners = new Set(directory);
+      if (backup) owners.add(backup);
+      current.proof = { backup, backupRevision: proof.backupRevision, directory, directoryStamp: proof.directoryStamp };
+      current.stale = false;
       if (!current.owners || owners.size !== current.owners.size || [...owners].some(owner => !current.owners.has(owner)))
         current.owners = owners;
-    }).catch(() => { current.owners = undefined; }).finally(() => { current.pending = null; });
+    }).catch(() => { current.owners = current.proof = undefined; }).finally(() => { current.pending = null; });
   }
   await current.pending;
 }
@@ -120,4 +131,28 @@ function owners(app, captured) {
   return captured.authenticated && current?.scope === captured.readScope ? current?.owners : undefined;
 }
 
-module.exports = { readDevices, prepare, owners };
+// Long-lived desktop previews release cached text synchronously. Verify the exact
+// worker-observed sources without opening SQLite or enumerating registrations.
+function verified(app, captured, required) {
+  const known = owners(app, captured), current = sessions.get(app);
+  if (!known || !required.length || required.some(owner => !known.has(owner))) return false;
+  const proof = current.proof, root = app.getPath('userData');
+  let backup = '', directory = false;
+  if (proof.backup && required.includes(proof.backup)) {
+    try {
+      if (snapshots.read(root, path.join(root, 'device-auth.json.bak')).revision === proof.backupRevision)
+        backup = proof.backup;
+    } catch (_) { /* The backup may have been revoked. */ }
+  }
+  if (required.every(owner => owner === backup)) return true;
+  if (required.every(owner => owner === backup || proof.directory.has(owner))) {
+    try {
+      const file = path.join(root, 'account-conversations-sync', 'outbox.json.sqlite');
+      directory = databaseState(root, file)?.stamp === proof.directoryStamp;
+    } catch (_) { /* Unverified routes cannot release a page. */ }
+  }
+  if (!directory) current.stale = true;
+  return directory;
+}
+
+module.exports = { readDevices, prepare, owners, verified };

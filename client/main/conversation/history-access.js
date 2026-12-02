@@ -374,6 +374,13 @@ function assertReadable(app, id, captured = actor(app), row = {}) {
 function assertDeviceReadable(app, id, captured = actor(app), row = {}) {
   return assertClassifiedReadable(app, id, captured, row, null, true);
 }
+// An original oversized archive may use a retired enrollment only for its
+// authenticated creator on the original Hub. General desktop sharing is wider.
+function assertOriginalPreviewReadable(app, id, captured, row, local) {
+  const hub = origin(captured.identity?.hub);
+  const sameHub = captured.candidates.filter(candidate => origin(candidate.hub) === hub);
+  return assertClassifiedReadable(app, id, { ...captured, candidates: sameHub }, row, local, false, true);
+}
 function isDeviceChat(row, classification) {
   return classification.kind === 'ordinary' && !row.deviceTransferId && !row.importedHistory &&
     !row.importDigest && !row.sourceSessionId && !row.sourceClientId && !row.sourceLocalId &&
@@ -396,7 +403,7 @@ function usesDeviceChatContext(app, options, indexedRow, nativeRow) {
   const row = require('./history-evidence.cjs').mergeNativeEvidence(indexedRow, nativeRow);
   return isDeviceChat(row, classifyLocal(app, indexedRow.id, row));
 }
-function assertClassifiedReadable(app, id, captured, row, classified, desktop = false) {
+function assertClassifiedReadable(app, id, captured, row, classified, desktop = false, originalPreview = false) {
   if (!id || typeof id !== 'string' || id.length > 512 || (row.id || row.sessionId) !== id)
     throw Error('会话标识无效');
   // Trusted local provenance is necessary even for offline native data.
@@ -463,6 +470,10 @@ function assertClassifiedReadable(app, id, captured, row, classified, desktop = 
   if (unmatched.length) {
     // Reconstructed enrollments can prove ordinary desktop history. Keep the
     // original execution permissions and private memory behind their own checks.
+    if (originalPreview && captured.authenticated && creatorOwner === captured.owner && recordHubs.size === 1 &&
+        recordHubs.has(hub) && local.ids.length === 1 && isDeviceChat(row, local) &&
+        require('./legacy-history-devices.cjs').verified(app, captured, unmatched))
+      return { retiredRegistration: true };
     if (deviceChat && creatorOwner === captured.owner && recordHubs.size === 1 && recordHubs.has(hub)) {
       const retired = require('./legacy-history-devices.cjs').owners(app, captured);
       if (retired?.size && unmatched.every(value => retired.has(value))) {
@@ -553,5 +564,5 @@ function assertSameActor(captured, current) {
     throw Error('账号已切换，请在当前账号重新打开会话');
 }
 module.exports = { assertLocalCurrent, assertLocalMutation, actor, assertOwner, assertReadable, assertCurrent, assertSameActor,
-  assertDeviceReadable, usesDeviceChatContext, requestsAccountContext, visible, visibleOnDevice,
+  assertDeviceReadable, assertOriginalPreviewReadable, usesDeviceChatContext, requestsAccountContext, visible, visibleOnDevice,
   authorizedRows, visibleAsync, isOwnerlessNativeArchive, classifyLocal, catalogChecker, readScope };

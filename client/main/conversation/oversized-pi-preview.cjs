@@ -35,10 +35,11 @@ function originalGuard(app, row, actor, cause, lifetime) {
         evidence.historyProtection || (evidence.adapterId || 'pi') !== 'pi') throw cause;
     const local = access.classifyLocal(app, row.id, evidence);
     if (local.kind !== 'ordinary' || local.ids.length !== 1) throw cause;
-    access.assertReadable(app, row.id, current, evidence);
+    const proof = access.assertOriginalPreviewReadable(app, row.id, current, evidence, local);
     const record = segments.read(app, row.id, true);
     if (record && (record.deviceHistoryComplete || record.deviceShared || record.deviceTransferId ||
         record.segments.length || record.active.adapterId !== 'pi' || record.active.sessionId !== row.id)) throw cause;
+    return proof;
   };
 }
 
@@ -100,6 +101,7 @@ async function open({ app, session, row, resolve, actor, cause, cache }) {
     assertCurrent();
     return page;
   };
+  if (guard()?.retiredRegistration) view.verifyIndependentDraft = async () => { await checkRow(); assertCurrent(); };
   const close = view.close;
   view.close = async () => { lifetime.closed = true; return close(); };
   return view;
