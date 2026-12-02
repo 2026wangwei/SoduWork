@@ -113,7 +113,11 @@
       /(?:^|[-_.])(?:config|settings|lock|credentials?|secrets?|auth|tokens?|service[-_]account)(?:[-_.]|$)/i.test(stem) ||
       rel.split('/').slice(0, -1).some(part => part.startsWith('.') || /^(?:cache|config|configs|settings)$/i.test(part))
     );
-    return inProcessDir || configured || verificationShot || jsonProcess || isProcessName(stem);
+    // A test plan is a user-facing document. Other evidence markers on the
+    // same file (such as "test-plan-screenshot") still apply.
+    const processStem = ['document', 'pdf'].includes(kindOf(name))
+      ? stem.replace(/(?<![a-z0-9])test[-_ ]plans?(?![a-z0-9])/ig, '') : stem;
+    return inProcessDir || configured || verificationShot || jsonProcess || isProcessName(processStem);
   }
   // A weak filename reference cannot turn build inputs, helpers or secrets
   // into a delivery. An explicit manifest can still declare custom formats.

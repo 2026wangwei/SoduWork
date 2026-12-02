@@ -2,7 +2,7 @@
 const errors = require('./model-errors');
 // This is an explicit continuation, not another dispatch or an automatic retry
 // loop. The original messages, attachment context and tool results stay intact.
-const PROMPT = '<soduwork-internal-output-continue>\n上一轮因模型服务临时故障中断。请从当前会话中最后一个已确认的工具结果继续完成原请求，不要从头重新执行任务，不要重复已有正文。已成功的写入、发送、提交和发布不得重复；结果不确定的操作先只读核验，无法核验时请向用户确认。\n</soduwork-internal-output-continue>';
+const PROMPT = '<soduwork-internal-output-continue>\n用户已选择恢复上一轮未完成的请求。请从当前会话中最后一个已确认的工具结果继续完成原请求，不要从头重新执行任务，不要重复已有正文。已成功的写入、发送、提交和发布不得重复；结果不确定的操作先只读核验，无法核验时请向用户确认。\n</soduwork-internal-output-continue>';
 function create({ beforeRetry } = {}) {
   let failed = null;
   function remember(item, result) {
@@ -15,9 +15,18 @@ function create({ beforeRetry } = {}) {
       ? completion.retryable : errors.describe(completion.error).retryable;
     const authExpired = completion.authExpired === true || errors.describe(completion.error).authExpired;
     if (!item || item.options.controlled || result && (result.cancelled || result.paused || result.recovering)) return;
-    if (!modelUnavailable && (completion.reason !== 'error' || !retryable)) return;
+    const outputIncomplete = result?.failureKind === 'output-incomplete' &&
+      ['reasoning-limit', 'missing-answer', 'length'].includes(completion.incompleteReason);
+    if (!outputIncomplete && !modelUnavailable && (completion.reason !== 'error' || !retryable)) return;
     failed = { item, goalMode: Boolean(result.modelRecoveryGoal), authExpired, modelUnavailable,
       failedModelName: String(result.failedModelName || item.options.modelName || '') };
+  }
+  function allowsFollowUp(options) {
+    if (!failed || failed.goalMode || failed.authExpired || failed.modelUnavailable) return false;
+    const ordinary = turn => !turn?.taskId && !turn?.controlled && !turn?.goalMode &&
+      !turn?.internal && turn?.source !== 'automation';
+    return ordinary(failed.item.options) && ordinary(options) &&
+      (!options?.submissionId || options.submissionId !== failed.item.options.submissionId);
   }
   function view() {
     return failed ? { id: failed.item.id, taskId: failed.item.options.taskId || '', available: true,
@@ -41,6 +50,6 @@ function create({ beforeRetry } = {}) {
     failed = null;
     return payload;
   }
-  return { remember, view, take, clear: () => { failed = null; } };
+  return { remember, view, take, allowsFollowUp, clear: () => { failed = null; } };
 }
 module.exports = { create, PROMPT };

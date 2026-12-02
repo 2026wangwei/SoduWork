@@ -157,14 +157,29 @@ class FailCancelsAutoReviewTests(_Base):
                     self.assertEqual(api["requirementStage"], "delivering")
                     self.assertTrue(api["canContinueExecution"])
                     self.assertEqual(api["workRouting"]["reworkPending"]["feedback"], "Revise report")
-                for action in ("prepare", "start"):
-                    await conversation_turns.apply(session, task,
-                        {"action": action, "turnId": "turn-10", "conversationId": "conv-9"})
+                from fastapi import HTTPException
+                prepare = {"action": "prepare", "conversationId": "conv-9", "turnId": "turn-10",
+                           "expectedReworkRequestId": request.id}
+                with self.assertRaises(HTTPException) as stale:
+                    await conversation_turns.apply(session, task, {**prepare, "expectedReworkRequestId": "older-review"})
+                self.assertEqual(stale.exception.status_code, 409)
+                self.assertEqual(task.work_routing["reworkPending"]["requestId"], request.id)
+                await conversation_turns.apply(session, task, prepare)
+                self.assertNotIn("reworkPending", task.work_routing)
+                self.assertEqual((await conversation_turns.apply(session, task, prepare))["state"], "queued")
+                await conversation_turns.apply(session, task, {**prepare, "action": "fail"})
+                retry = {**prepare, "retryOfTurnId": "turn-10", "turnId": "retry-10"}
+                with self.assertRaises(HTTPException) as unrelated:
+                    await conversation_turns.apply(session, task, {**retry, "retryOfTurnId": "another-turn"})
+                self.assertEqual(unrelated.exception.status_code, 409)
+                await conversation_turns.apply(session, task, retry)
+                self.assertEqual(task.work_routing["conversationTurn"]["reworkRequestId"], request.id)
+                await conversation_turns.apply(session, task, {**retry, "action": "start"})
                 await session.commit()
                 self.assertNotIn("reworkPending", task.work_routing)
-                result = await deliver("revised.md", "turn-10")
+                result = await deliver("revised.md", "retry-10")
                 self.assertNotIn("deferred", result)
-                await deliver("revised.md", "turn-10")
+                await deliver("revised.md", "retry-10")
                 self.assertEqual(sorted(r.status for r in await self._requests(session)), ["pending", "rejected"])
                 api = await tasks.task_to_api_live(session, task)
                 self.assertEqual(api["requirementStage"], "reviewing")

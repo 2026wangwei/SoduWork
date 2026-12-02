@@ -30,17 +30,15 @@ function window(body, limit, before, toolBefore) {
   let start = Math.max(0, end - limit);
   const toolPages = require('../pi-session/requirement-tool-page.cjs');
   const sources = body.coverage?.sources || [];
-  const project = require('./history-message.cjs').project;
+  const { display } = require('./history-message.cjs');
   const visible = [];
   let messageBytes = 2;
   // Reserve the rest of the 8 MiB IPC envelope for the separately paged tool
   // receipts and their ownership arrays. Tool navigation keeps these rows fixed.
   for (let index = end - 1; index >= start; index--) {
-    const message = project(messages[index]);
-    const size = Buffer.byteLength(JSON.stringify(message)) + 1;
-    if (size > 2 * 1024 * 1024) throw Error('单条历史消息过大，请在原执行底座查看完整内容');
-    if (messageBytes + size + 32 > 6 * 1024 * 1024) break;
-    messageBytes += size + 32; visible.push(message);
+    const { row: message, size } = display(messages[index]);
+    if (messageBytes + size + 33 > 6 * 1024 * 1024) break;
+    messageBytes += size + 33; visible.push(message);
   }
   start = end - visible.length;
   const selected = toolPages.page(tools, start, end, toolPages.cursor({ toolBefore }));

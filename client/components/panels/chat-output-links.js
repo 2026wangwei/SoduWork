@@ -927,12 +927,31 @@
     }
     // Explicit, current-turn image deliverables also appear when the agent did
     // not repeat their filename. Do not dump unrelated workspace assets.
-    files.filter(file=>isImage(file) && file.changedInTurn && file.primary!==false && !shown.has(key(file)))
-      .forEach(file=>{
-        const target = messages.filter(message=>message.dataset.deliveryCurrent !== 'false' && (!file.taskId || message.dataset.outputTask===file.taskId ||
-          message.dataset.taskStream===file.taskId)).pop();
-        if (target && claimInlineMedia(file, shown)) target.appendChild(imageCard(doc,file,ref));
-      });
+    const currentFiles = new Map();
+    for (const file of files) {
+      if (!isImage(file) || !file.changedInTurn || file.primary === false || file.deleted || file.processEvidence) continue;
+      const target = messages.findLast(message => message.dataset.deliveryCurrent !== 'false' &&
+        (!file.taskId || message.dataset.outputTask === file.taskId || message.dataset.taskStream === file.taskId));
+      if (!target) continue;
+      if (!currentFiles.has(target)) {
+        const archiveIds = new Set((target.dataset.deliveryArchiveIds || '').split(' '));
+        const available = scoped(target, files);
+        const byId = new Map(available.filter(entry => !entry.versionId).map(entry => [key(entry), entry]));
+        for (const entry of available) {
+          if (!entry.versionId || !(entry.turnId && entry.turnId === target.dataset.deliveryTurn || archiveIds.has(key(entry)))) continue;
+          byId.set(key(entry), entry);
+          const original = entry.originalArtifactId;
+          if (original) {
+            const prior = byId.get(original);
+            byId.set(original, prior === null || prior?.versionId && key(prior) !== key(entry) ? null : entry);
+          }
+        }
+        currentFiles.set(target, byId);
+      }
+      // Use the same turn-owned version as an explicit filename in this reply.
+      const selected = currentFiles.get(target).get(key(file));
+      if (selected && isImage(selected) && claimInlineMedia(selected, shown)) target.appendChild(imageCard(doc, selected, ref));
+    }
   }
   function videoCard(doc, file, ref) {
     const card = doc.createElement('figure');

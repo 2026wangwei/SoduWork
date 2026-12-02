@@ -63,6 +63,13 @@ test('fallback recognizes Chinese result names and excludes process evidence', (
     ['\u6700\u7ec8\u4ea7\u54c1\u65b9\u6848.md']);
 });
 
+test('a test plan is a deliverable in English as well as Chinese', () => {
+  const root = path.join(os.tmpdir(), 'soduwork-test-plan');
+  const rows = ['SoduWork-test-plan.md', 'SoduWork_test_plan_v1.md', '测试方案.md', 'test-plan-debug.md', 'test-plan-screenshot.pdf',
+    'tests/test-plan.md'].map(name => file(root, name));
+  assert.deepEqual(delivery.infer(rows).items.map(item => item.relative), ['SoduWork-test-plan.md', 'SoduWork_test_plan_v1.md', '测试方案.md']);
+});
+
 test('explicit manifest is authoritative and rejects workspace escapes', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-manifest-'));
   try {

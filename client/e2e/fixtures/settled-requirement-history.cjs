@@ -148,18 +148,18 @@ module.exports = async function settledRequirement(app, win) {
     const cold = preview.uiSnapshot();
     assert.ok(cold.messages.some(message=>message.taskOutputKey===key));
     assert.deepEqual(await loadView(cold,preview,true),expected);
-    assert.equal(await js('[traceReads,detailReads].join(",")'),'0,0','Saved operation receipt renders offline on restart');
+    assert.equal(await js('[traceReads,detailReads].join(",")'),'1,0','Saved operations are displayed while the current review state is checked once');
     // Simulate an older profile that has no saved approval card and only an inferred todo.
     await js(`localStorage.clear();ChatCollaborationStore.upsertTask(${JSON.stringify(id)},
       {taskId:${JSON.stringify(taskId)},title:${JSON.stringify(task.title)},status:'todo'});void 0`);
     assert.deepEqual(await loadView(cold,preview,true),expected);
-    assert.equal(await js('[traceReads,detailReads].join(",")'),'1,0','Only the missing personal receipt requires migration');
+    assert.equal(await js('[traceReads,detailReads].join(",")'),'1,0','A missing personal receipt is restored by the same review check');
     const evidenceViews = await js('(' + undeclaredEvidence.toString() + ')()');
     const revisions = [['message:1','ui-one','version:original'], ['message:3','ui-two','version:updated']];
     assert.deepEqual(evidenceViews, [revisions, revisions, [['message:3','ui-two','current-png']]],
       'Receipted screenshots render once on the original user turn without any filename in the reply');
     console.log('PASS: undeclared same-name screenshots stay on their indexed user turns and prefer each archived version.');
-    console.log('PASS: same completed turn restores its screenshot, site, approval and acceptance analysis in order. The composer is available; a saved approval needs zero task reads, a legacy approval needs one.');
+    console.log('PASS: same completed turn restores its screenshot, site, approval and acceptance analysis in order. The composer is available; saved and legacy approvals share one current review check.');
   } finally {
     await preview?.close(); await history.close(); runtime.closeRef(id);
   }

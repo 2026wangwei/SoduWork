@@ -46,6 +46,12 @@ def _is_noise(rel: str) -> bool:
     return False
 
 
+def skip_delivery_scratch(root: str, dirs: list[str]) -> None:
+    """Keep private render and conversion files out of artifact inventories."""
+    if os.path.basename(root) == ".soduwork" and "tmp" in dirs:
+        dirs.remove("tmp")
+
+
 def _snapshot(ws: str) -> set:
     """Snapshot the workspace before execution so collection includes only files added or changed
     in this run.
@@ -56,6 +62,7 @@ def _snapshot(ws: str) -> set:
             # Exclude tool-cache directories from workspace snapshots.
             # Running tests creates cache files unrelated to delivery.
             # Those files must not appear as task outputs.
+            skip_delivery_scratch(root, dirs)
             dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
             for n in names:
                 p = os.path.join(root, n)

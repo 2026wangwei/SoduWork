@@ -126,15 +126,15 @@ function classify(root, files, window, snapshot, executionCwd, turnWindow, journ
     const changed = new Set(journal?.files?.filter(change => change.after?.exists).map(change => change.path));
     const inventory = files.map(file => ({ ...file, changedInTurn: changed.has(file.relative) || Boolean(window) }));
     primary = new Map(contract.infer(inventory, root).items.map(file => [file.relative, file]));
-    if (references?.linked.size || references?.named.size) {
+    if (references && (references.linked.size || references.named.size || journal)) {
       for (const file of files) if (processFiles.has(file.relative)) {
+        (references.excluded ||= new Set()).add(file.path);
         references.linked.delete(file.path);
         references.named.delete(file.path);
       }
       const nominated = contract.fromReply(root, snapshot, { files: inventory,
         fileChanges: journal, delivery: { source: 'inferred', items: [...primary.values()] } }, references);
-      if (nominated.delivery?.source === 'conversation')
-        primary = new Map(nominated.delivery.items.map(file => [file.relative, file]));
+      primary = new Map(nominated.delivery.items.map(file => [file.relative, file]));
     }
   }
   const items = files.map(file => {

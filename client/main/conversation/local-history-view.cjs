@@ -1,6 +1,6 @@
 ﻿'use strict';
 
-const { project } = require('./history-message.cjs');
+const { display, MAX_MESSAGE_BYTES } = require('./history-message.cjs');
 const { epoch } = require('./message-time');
 const { previewRef } = require('../pi-session/attachment-contract');
 const inputAttachments = require('./presented-input-attachments.cjs');
@@ -9,7 +9,7 @@ const inputAttachments = require('./presented-input-attachments.cjs');
 // Retain only indexes, cursors and fixed-size attachment reference digests between window reads.
 async function create({ row, read, readWindow, historyPreview = false, deriveInputRefs = false, allowContinuation = false, requirementPreview = false, previewReason = '', choice,
   pendingUserTail, unconfirmedUserTail = false, retiredTools = false, historyOutputTaskIds = [] }) {
-  const MAX_BYTES = 8 * 1024 * 1024, MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
+  const MAX_BYTES = 8 * 1024 * 1024;
   let closed = false, pending, indexed = false;
   const entries = [], streams = new Map(), presentedInputs = inputAttachments.create();
   const adapterId = choice?.adapterId || row.adapterId || 'pi';
@@ -48,14 +48,14 @@ async function create({ row, read, readWindow, historyPreview = false, deriveInp
     function apply(entry, item) {
       const evicted = [];
       const old = messages.get(entry.index);
-      const message = project({ ...item, id: entry.id, done: true,
-        text: item.delta === true ? (old?.text || '') + (item.text || '') : item.text || '' });
-      if (deriveInputRefs && message.role === 'user' && Array.isArray(message.attachments)) {
-        message.attachments = message.attachments.map(file => !file?.previewRef && typeof file?.path === 'string' && inputAttachments.openable(file)
+      if (old?.historyDisplayTruncated && item.delta === true) return evicted;
+      const input = { ...item, id: entry.id, done: true,
+        text: item.delta === true ? (old?.text || '') + (item.text || '') : item.text || '' };
+      if (deriveInputRefs && input.role === 'user' && Array.isArray(input.attachments)) {
+        input.attachments = input.attachments.map(file => !file?.previewRef && typeof file?.path === 'string' && inputAttachments.openable(file)
           ? { ...file, previewRef: previewRef(file.path) } : file);
       }
-      const size = Buffer.byteLength(JSON.stringify(message));
-      if (size > MAX_MESSAGE_BYTES * (requirementPreview ? 2 : 1)) throw Error('单条历史消息过大，请在原执行底座查看完整内容');
+      const { row: message, size } = display(input, MAX_MESSAGE_BYTES * (requirementPreview ? 2 : 1), requirementPreview);
       // Account for the JSON array brackets and separators sent over IPC.
       bytes += size - (old ? Buffer.byteLength(JSON.stringify(old)) : 0) + (!old && messages.size ? 1 : 0);
       messages.set(entry.index, message);

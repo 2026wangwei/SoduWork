@@ -12,6 +12,7 @@ const LEGACY_CAPACITY_STATUS = new Map([
   ['模型等待队列已满，请稍后重试', 429],
   ['等待模型服务超时，请稍后重试', 429],
   ['模型服务当前繁忙，请稍后重试', 429],
+  ['模型服务当前繁忙或额度受限，请稍后重试', 429],
 ]);
 const TRANSIENT_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 const TRANSIENT_RE = /time[ -]?out|timed\s*out|upstream\s+connect|disconnect\s*\/\s*reset|connection\s+reset|connection\s+refused|(?:network|connection)\s+error|fetch\s+failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|socket\s+hang\s+up|temporarily\s+unavailable|(?:bad\s+gateway|gateway\s+error)|didn'?t\s+respond\s+in\s+time/i;
@@ -58,7 +59,10 @@ function statusOf(source, payload, error) {
     .find(value => value >= 400 && value < 600);
   if (explicit >= 400 && explicit < 600) return explicit;
   const match = source.match(/\bHTTP(?:\/\d(?:\.\d)?)?\s+([45]\d{2})\b|^([45]\d{2})(?=$|[\s:<({])|(?:^|\s)([45]\d{2})(?=\s*(?:[:{<]|status\s+code|\(no body\)))|<(?:title|h1)\b[^>]*>\s*([45]\d{2})\b|rejected this request\s*\(([45]\d{2})\)/i);
-  return Number(match && match.slice(1).find(Boolean) || LEGACY_CAPACITY_STATUS.get(source) || 0);
+  if (match) return Number(match.slice(1).find(Boolean));
+  // A message-only SDK retains the optional Hub trace and Retry-After suffix.
+  const legacy = source.replace(/(?: \[soduwork-trace:[a-f0-9]{32}\])?(?: Retry after \d+(?:\.\d+)? seconds\.)?$/, '');
+  return LEGACY_CAPACITY_STATUS.get(legacy) || 0;
 }
 
 function describe(value, afterToolResult = false) {
