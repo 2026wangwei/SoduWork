@@ -295,9 +295,73 @@
       // directly in CodeMirror. Existing edits still open in Diff by default.
       view: editorFile ? (change && change.action !== 'created' ? 'diff' : 'code') : 'preview' }, activate);
   }
+  // Cached transcript links can be clicked before the native session and its
+  // output index arrive. Keep only the user's selection until the same reply
+  // can resolve it against the authenticated turn. Never load a cached path.
+  function deferOutput(value, source) {
+    const ctx = context();
+    if (!source || !ctx.sessionId || ctx.ref && ctx.outputsReady !== false) return false;
+    value = String(value || '');
+    const reply = source.closest('.nmsg.ai[data-message-owner]');
+    if (!reply || !/^\d+$/.test(reply.dataset.messageOwner)) return false;
+    const scoped = links.scoped(source, WB.files);
+    const target = links.markdownPath(value).replace(/^sandbox:\/mnt\/data\//i, '');
+    const recorded = scoped.find(file => fileKey(file) === value) || links.workspaceFileTarget(target, scoped) ||
+      links.workspaceFileTarget(target, WB.files.filter(file => file.journalOrigin));
+    const currentReply = reply.dataset.deliveryCurrent === 'true' && !reply.dataset.deliveryRestored;
+    if (ctx.ref && recorded && (!recorded.journalOrigin || currentReply)) return false;
+    const version = source.dataset?.openApp === value && value.startsWith('version:') ? value : '';
+    const path = recorded?.artifactId === value ? recorded.relative : target;
+    const change = recorded?.change;
+    const journal = change && recorded.journalOrigin && { journalOrigin: recorded.journalOrigin,
+      change: { path: change.path, after: { exists: change.after?.exists, path: change.after?.path, hash: change.after?.hash } } };
+    if (!version && (!path || previewKind({ name: path }) === 'external' || linkTarget(value, [])?.kind === 'url')) return false;
+    const scope = global.SoduWorkAPI?.taskStorageKey?.('ops');
+    const pending = { sessionId: ctx.sessionId, scope, message: reply.dataset.messageOwner, path, version, journal };
+    WB.manualClosed = false;
+    addTab({ key: 'pending:' + JSON.stringify(pending), kind: 'pending-output',
+      label: baseName(path) || source.textContent, pendingOutput: pending, autoPreview: false }, true);
+    paint();
+    return true;
+  }
+  function restoreDeferredOutput(tab) {
+    const pending = tab.pendingOutput;
+    if (!pending) return;
+    const ctx = context();
+    if (!ctx.ref || ctx.sessionId !== pending.sessionId ||
+        pending.scope !== global.SoduWorkAPI?.taskStorageKey?.('ops')) return;
+    const reply = WB.root.querySelector('.nmsg.ai[data-message-owner="' + pending.message + '"]');
+    if (!reply) return;
+    const archivedIds = (reply.dataset.deliveryArchiveIds || '').split(' ');
+    const scoped = links.scoped(reply, WB.files).filter(file => file.artifactId && !file.deleted);
+    const versions = scoped.filter(file => file.versionId && (file.turnId && file.turnId === reply.dataset.deliveryTurn ||
+      archivedIds.includes(fileKey(file))));
+    const cwd = ctx.cwd;
+    let file = pending.version ? versions.find(file => fileKey(file) === pending.version) :
+      links.workspaceFileTarget(pending.path, versions, cwd) || links.archivedJournalWebsite(pending.journal, versions);
+    if (!file && !pending.version && reply.dataset.deliveryCurrent === 'true' && !reply.dataset.deliveryRestored &&
+        !versions.some(item => links.workspaceFileTarget(pending.path, [item], cwd))) {
+      file = links.workspaceFileTarget(pending.path, scoped.filter(item => !item.versionId && item.changedInTurn), cwd);
+    }
+    if (!file || requiresExternalOpen(file, previewKind(file))) return;
+    // Reuse the tab selected by the initial click without stealing focus if
+    // another tab was selected while the conversation was opening.
+    const key = 'file:' + workScope() + ':' + fileKey(file);
+    const existing = WB.tabs.find(other => other.key === key || other.inputFile && matchesInput(file, other.inputFile));
+    if (existing) {
+      if (WB.active === tab.id) WB.active = existing.id;
+      WB.tabs = WB.tabs.filter(other => other !== tab);
+    } else {
+      delete tab.pendingOutput;
+      tab.key = key;
+      openFile(file, false);
+    }
+    return true;
+  }
   function openOutput(target, { source } = {}) {
     const value = String(target || '');
     if (!value) return false;
+    if (deferOutput(value, source)) return true;
     const row = source?.closest('.noutput-library-row');
     const cardAttachment = row && links.taskOutputId(row.dataset?.outputTaskId, row.dataset?.outputAttachmentId);
     const files = source && (cardAttachment || !value.startsWith('version:')) ? links.scoped(source, WB.files) : WB.files;
@@ -384,6 +448,7 @@
     return true;
   }
   function openLink(value, options = {}) {
+    if (deferOutput(value, options.source)) return true;
     const target = linkTarget(value, options.source ? links.scoped(options.source, WB.files) : WB.files);
     if (!target) return false;
     const mediaType = ['image', 'video'].includes(options.mediaType) ? options.mediaType : '';
@@ -876,13 +941,19 @@
         title: tr(item.title), state: tr(item.state) }));
     const scope = workScope();
     const signature = scope + '::' + nextFiles.map((item) => artifactKey(item) + ':' + item.at + ':' + item.size + ':' + (item.title || '') + ':' + (item.change?.action || '')).join('|') + '::' +
-      [WB.historyPreview, settled, turn, deliveryFiles.map(artifactKey).join('|')].join(':') + '::' +
+      [WB.historyPreview, context().outputsReady, settled, turn, deliveryFiles.map(artifactKey).join('|')].join(':') + '::' +
       nextSummaryFiles.map(item => artifactKey(item) + ':' + Boolean(item.changedInTurn)).join('|') + '::' +
       selection.images.map(item => artifactKey(item) + ':' + Boolean(item.changedInTurn)).join('|') + '::' +
       nextChanges.map((item) => item.id + ':' + item.state).join('|') + '::' +
       (WB.fileChanges?.capturedAt || 0) + '::' +
       nextServices.map((item) => item.id + ':' + item.state + ':' + item.url).join('|');
-    if (signature === WB.signature) { scheduleNative(); return; }
+    if (signature === WB.signature) {
+      let restored = false;
+      for (const tab of WB.tabs) if (tab.pendingOutput && restoreDeferredOutput(tab)) restored = true;
+      if (restored) paint();
+      else scheduleNative();
+      return;
+    }
     WB.signature = signature;
     WB.files = nextFiles; WB.summaryFiles = nextSummaryFiles; WB.changes = [
       ...nextChanges,
@@ -893,6 +964,7 @@
       })) : []),
     ]; WB.services = nextServices;
     WB.tabs.forEach((tab) => {
+      restoreDeferredOutput(tab);
       if (tab.file && !tab.file.readSnapshot) {
         const next = WB.files.find((item) => artifactKey(item) === artifactKey(tab.file) ||
           (tab.inputFile && matchesInput(item, tab.inputFile))) || promoteFileTab(tab, WB.files);
@@ -950,7 +1022,8 @@
     const live = (!WB.historyPreview || snapshot?.cloudHandoff?.taskId) && WB.services.find((item) => item.url && !/失败|停止|failed|stopped/i.test(item.stateSource || item.state || ''));
     // An explicitly presented new screenshot may replace an automatic page,
     // while the existing manual-focus/close guards below remain authoritative.
-    const candidate = explicitImage ? { kind: 'file', item: explicitImage,
+    const attaching = context().sessionId && !context().ref;
+    const candidate = attaching ? null : explicitImage ? { kind: 'file', item: explicitImage,
       key: scope + ':artifact:' + artifactKey(explicitImage) }
       : live ? { kind: 'service', item: live,
       key: scope + ':service:' + live.id + ':' + live.url }

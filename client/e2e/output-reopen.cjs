@@ -14,6 +14,7 @@ if (typeof electron === 'string') {
   const report = { ok: false, cases: [] }, sessions = new Map(), live = new Set();
   const artifacts = require('../main/conversation/artifact-runtime');
   const catalog = require('../main/agent-runtime/runtime-catalog');
+  const drawingFixture = require('./fixtures/switched-drawings.cjs'), drawings = new Map();
   const { createRunnerRuntimeAdapter, getRunnerSessionDetails } = require('../main/agent-runtime/runner-adapter');
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   let win, legacyHistory, serial = 0, mode = 'mixed';
@@ -72,36 +73,51 @@ if (typeof electron === 'string') {
     fs.mkdirSync(path.join(work, '.soduwork'));
     fs.writeFileSync(path.join(work, '.soduwork', 'delivery.json'), JSON.stringify({ schemaVersion: 1, deliverables: [{ path: 'index.html' }] }));
   }
-  async function restore(id) {
-    const cwd = path.join(root, 'work-' + id), ref = id + '-restored-' + (++serial);
+  async function restore(id, chatId) {
+    const drawing = drawings.get(chatId);
+    const entries = drawing?.entries || (mode === 'markdown' ? documentArchive : archive);
+    const cwd = drawing?.cwd || path.join(root, 'work-' + id), ref = id + '-restored-' + (++serial);
     let handle;
     if (id === 'pi') {
       // Pi already scans resumed workspaces without a turn cutoff. This case
       // verifies its shared artifact index and UI using an archived snapshot.
-      handle = { ref, sessionId: 'archive-pi', cwd, adapterId: 'pi', displayName: 'Pi',
+      handle = { ref, sessionId: chatId, cwd, adapterId: 'pi', displayName: 'Pi',
         outputSnapshot: () => require('../main/pi-session/outputs').scan(cwd, 0, recent),
-        snapshot: () => ({ status: 'idle', tools: [], messages: (mode === 'markdown' ? documentArchive : archive).map(item => item.kind === 'user'
+        snapshot: () => ({ status: 'idle', tools: [], messages: entries.map(item => item.kind === 'user'
           ? { role: 'user', text: item.text } : { role: 'assistant', done: true, blocks: [{ kind: 'text', text: item.text }] }) }) };
     } else {
       const adapter = createRunnerRuntimeAdapter({ runtimeSpec: catalog.runtime(id),
         modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture', key: 'fixture' } }) },
         runnerRuntime: { async rpc(op) { return op === 'job.session'
-          ? { ok: true, data: { status: 'done', round: 2, started: recent / 1000, firstStarted: old / 1000, ended: (recent + 5000) / 1000, items: mode === 'markdown' ? documentArchive : archive } }
+          ? { ok: true, data: { status: 'done', round: drawing ? 1 : 2, started: recent / 1000, firstStarted: old / 1000, ended: (recent + 5000) / 1000, items: entries } }
           : { ok: true, data: {} }; } } });
-      const session = await adapter.resumeSession({ native: { runner: { openOptions: { cwd, ref, resumePath: 'archive-' + id } } } });
+      const session = await adapter.resumeSession({ native: { runner: { openOptions: { cwd, ref, resumePath: chatId } } } });
       live.add(session); handle = getRunnerSessionDetails(session).handle;
       await until(() => handle.snapshot().status === 'idle');
     }
+    if (drawing) artifacts.bindTurnArchives(handle, drawing.readers);
     sessions.set(handle.ref, handle);
     return { ok: true, ref: handle.ref, cwd, sessionId: handle.sessionId, adapterId: id, displayName: handle.displayName, snapshot: handle.snapshot() };
   }
   app.whenReady().then(async () => {
     const bridge = require('../main/agent-runtime/pi-session-bridge'); bridge.get = ref => sessions.get(ref);
     let restoredJournal, delayedIndex, selectedCwd;
-    const snapshotOf = handle => restoredJournal && handle ? { ...handle.snapshot(), fileChanges: restoredJournal } : handle?.snapshot();
+    let streamingChat, delayedOpen, lateRef;
+    const snapshotOf = handle => {
+      if (!handle) return undefined;
+      const snapshot = handle.snapshot();
+      if (restoredJournal) return { ...snapshot, fileChanges: restoredJournal };
+      if (streamingChat !== handle.sessionId) return snapshot;
+      return { ...snapshot, status: 'streaming', messages: [...snapshot.messages,
+        { role: 'user', text: 'Draw another landscape.' },
+        { role: 'assistant', done: false, blocks: [{ kind: 'text', text: 'Rendering another landscape.' }] }] };
+    };
     const artifactIpc = { handle(name, handler) {
       ipcMain.handle(name, async (...args) => {
-        if (name === 'pi-session-outputs' && delayedIndex) await delayedIndex.promise;
+        if (name === 'pi-session-outputs' && delayedIndex) {
+          delayedIndex.requested = true;
+          await delayedIndex.promise;
+        }
         return handler(...args);
       });
     } };
@@ -115,9 +131,15 @@ if (typeof electron === 'string') {
     ipcMain.handle('access-preferences-get', () => ({ ok: true, mode: 'standard' }));
     ipcMain.handle('pi-session-runtimes', () => ({ ok: true, runtimes: catalog.runtimes() }));
     ipcMain.handle('pi-session-open', async (_event, options) => {
-      if (![legacyId, legacyHistory.retiredId].includes(options.chatId)) return restore(options.adapterId || 'pi');
+      const held = delayedOpen?.id === options.chatId;
+      if (held) await delayedOpen.promise;
+      if (![legacyId, legacyHistory.retiredId].includes(options.chatId)) {
+        const view = await restore(options.adapterId || 'pi', options.chatId);
+        return { ...view, snapshot: snapshotOf(sessions.get(view.ref)) };
+      }
       const view = options.chatId === legacyId && continuation
-        ? await legacyHistory.continued(continuation === 'collision') : await legacyHistory.preview(options.chatId);
+        ? await legacyHistory.continued(continuation !== 'empty', continuation === 'original' ? legacyHistory.cwd : undefined) : await legacyHistory.preview(options.chatId);
+      if (held) lateRef = view.ref;
       selectedCwd = view.cwd;
       sessions.set(view.ref, view);
       return { ok: true, ref: view.ref, cwd: view.cwd, sessionId: view.sessionId, adapterId: 'pi',
@@ -135,7 +157,7 @@ if (typeof electron === 'string') {
     const html = fs.readFileSync(source, 'utf8').replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (_, attrs, body) => {
       const src = attrs.match(/src=["']([^"']+)/); scripts.push(src ? fs.readFileSync(path.resolve(path.dirname(source), src[1]), 'utf8') : body); return '';
     });
-    scripts.unshift(...['chat-plugin-mention-model', 'chat-plugin-mention'].map(file =>
+    scripts.unshift(...['chat-media', 'chat-plugin-mention-model', 'chat-plugin-mention'].map(file =>
       fs.readFileSync(path.join(client, 'components/panels', file + '.js'), 'utf8')));
     const page = html.replace('<meta charset="utf-8">', '<meta charset="utf-8"><base href="' + pathToFileURL(path.dirname(source) + path.sep).href + '">');
     win = new BrowserWindow({ show: false, width: 1280, height: 860, webPreferences: { preload: path.join(client, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
@@ -180,6 +202,25 @@ if (typeof electron === 'string') {
         assert.equal(win.webContents.listenerCount('destroyed'), destroyedListeners, 'reopening previews must not accumulate owner cleanup listeners');
       }
       report.cases.push(spec.id + ': close/reopen twice; inline-code HTML opens real right WebContentsView; Markdown and PNG open in right panel; zh/en');
+      for (const module of ['chat-decorate-carry', 'chat-deliveries']) {
+        await js(fs.readFileSync(path.join(client, 'components/panels', module + '.js'), 'utf8'));
+      }
+      const width = 13 + catalog.runtimes().findIndex(item => item.id === spec.id);
+      const originalChat = 'drawing-a-' + spec.id, otherChat = 'drawing-b-' + spec.id;
+      drawings.set(originalChat, await drawingFixture.create(root, originalChat, 1));
+      drawings.set(otherChat, await drawingFixture.create(root, otherChat, width));
+      const visitImage = (id, size) => drawingFixture.visit({ js, until, click }, spec.id, id, size);
+      streamingChat = originalChat;
+      await visitImage(originalChat, 1);
+      await until(() => js('document.querySelector("#nchatScroll").textContent.includes("Rendering another landscape.")'));
+      await visitImage(otherChat, width);
+      await visitImage(originalChat, 1);
+      streamingChat = null;
+      await visitImage(otherChat, width);
+      await visitImage(originalChat, 1);
+      await js('NativeChat.reset();void 0;');
+      report.cases.push(spec.id + ': switch away and back during a later turn and after completion; '
+        + 'inline and clicked previews decode the correct same-named image in each chat');
       mode = 'markdown';
       const work = path.join(root, 'work-' + spec.id);
       fs.unlinkSync(path.join(work, 'index.html'));
@@ -272,7 +313,7 @@ if (typeof electron === 'string') {
     }
     report.cases.push('Pi 1.13.19 archive: full permission remains selected and available; click the historical HTML filename, reopen the chat, click its delivery card and verify the original heading in the right WebContentsView');
     async function retainedWebsite(live) {
-      const oldRoot = '/Users/fixture/Library/Application Support/SoduWork/source-service/workspaces/temp/chat-abcdef-1111';
+      const oldRoot = legacyHistory.retiredRoot;
       restoredJournal = { cwd: oldRoot, turnId: 'user-' + legacyId, capturedAt: Date.now(),
         files: [{ path: 'index.html', action: 'created', after: { path: 'index.html', exists: true, text: 'Stale journal text' } }] };
       delayedIndex = Promise.withResolvers();
@@ -333,6 +374,60 @@ if (typeof electron === 'string') {
     }
     continuation = 'collision';
     await retainedWebsite(true);
+    mode = 'mixed';
+    for (const action of ['retired', 'relative', 'foreign', 'close', 'switch', 'current']) {
+      const switchAway = action === 'switch';
+      if (action === 'current') continuation = 'original';
+      const label = { retired: '原位置', foreign: '其他目录', current: '当前目录' }[action] || 'index.html';
+      const earlyLink = 'Array.from(document.querySelectorAll(".nmsg.ai .ntext a, .nmsg.ai .ntext [data-open-app]")).find(link => ' +
+        'link.closest(".ntext").textContent.includes(' + JSON.stringify(legacyHistory.oldHeading) + ') && link.textContent === ' + JSON.stringify(label) + ')';
+      lateRef = '';
+      delayedOpen = { id: legacyId, ...Promise.withResolvers() };
+      delayedIndex = Promise.withResolvers();
+      await enter(legacyId);
+      await click(earlyLink);
+      const selected = 'document.querySelector(\'[role="tab"][aria-selected="true"]\')?.dataset.wbTab';
+      await until(() => js(selected));
+      const earlyTab = await js(selected);
+      assert.ok(earlyTab, 'first click selects a tab before the native session attaches');
+      assert.equal(await js('Boolean(document.querySelector(".ncw-loading[role=status]"))'), true);
+      assert.equal(win.contentView.children.some(view => view.getVisible()), false);
+      if (action === 'close') {
+        await click('document.querySelector("[data-wb-tab-close]")');
+        await until(() => js('!ChatWorkbench.state().open'));
+      } else if (switchAway) {
+        await enter('archive-pi');
+        await until(() => js('document.querySelector("#nchatScroll").textContent.includes("生成网页与说明")'));
+      }
+      delayedOpen.resolve(); delayedOpen = null;
+      if (!switchAway) {
+        await until(() => delayedIndex.requested);
+        if (action !== 'close') assert.equal(await js(selected), earlyTab);
+        assert.equal(win.contentView.children.some(view => view.getVisible()), false);
+      }
+      delayedIndex.resolve(); delayedIndex = null;
+      if (action === 'close') {
+        await until(() => js('ChatWorkbench.state().count>0'));
+        assert.equal(await js('ChatWorkbench.state().open'), false);
+        assert.equal(win.contentView.children.some(view => view.getVisible()), false);
+      } else if (action === 'foreign') {
+        await until(() => js('document.querySelector(".ncw-body")?.textContent.includes("这条会话中没有可打开的对应文件")'));
+        assert.equal(await js(selected), earlyTab);
+        assert.equal(win.contentView.children.some(view => view.getVisible()), false);
+      } else if (!switchAway) {
+        await website(legacyHistory.oldHeading);
+        assert.equal(await js(selected), earlyTab);
+      } else {
+        await until(() => lateRef && !sessions.has(lateRef));
+        await until(() => js('ChatWorkbench.state().count>0'));
+        assert.notEqual(await js(selected), earlyTab);
+        for (const view of win.contentView.children) if (view.getVisible()) {
+          assert.notEqual(await view.webContents.executeJavaScript('document.querySelector("h1")?.textContent'), legacyHistory.oldHeading);
+        }
+      }
+      await reset();
+    }
+    report.cases.push('Cached HTML links wait for attachment and the originating version. Relative, current and retired absolute locations reopen, a foreign same-name path is refused, and closing or switching cancels the late result');
     report.ok = true;
   }).catch(error => { report.error = error.stack || String(error); })
     .finally(async () => {

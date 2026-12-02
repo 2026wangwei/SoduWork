@@ -1,0 +1,48 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { nativeImage } = require('electron');
+const journal = require('../../main/conversation/file-change-journal');
+const history = require('../../main/conversation/device-history-artifacts.cjs');
+const storage = require('../../main/conversation/device-artifact-archive.cjs');
+const versions = require('../../main/conversation/artifact-versions.cjs');
+
+async function create(profile, id, width) {
+  const cwd = path.join(profile, id);
+  fs.mkdirSync(cwd);
+  const relative = 'gallery/林间航线.png', file = path.join(cwd, relative);
+  const before = await journal.snapshot(cwd), turnId = 'turn:' + id;
+  const pixels = Buffer.alloc(width * 2 * 4, width * 8);
+  const bytes = nativeImage.createFromBitmap(pixels, { width, height: 2 }).toPNG();
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, bytes);
+  const changes = journal.compare(before, await journal.snapshot(cwd), { turnId });
+  changes.userMessageIndex = 0;
+  const capture = await history.capture({ row: { id, cwd }, journal: changes, verifiedTurn: true });
+  const saved = await storage.preserve(profile, id, capture, null, () => {});
+  assert.equal(saved.archive.files.length, 1);
+  const versionsForTurn = await versions.readers(profile, id, saved.archive, () => {});
+  assert.equal(versionsForTurn.length, 1);
+  assert.equal(versionsForTurn[0].turnId, turnId);
+  assert.equal(versionsForTurn[0].userMessageIndex, 0);
+  const entries = [{ seq: 1, kind: 'user', text: 'Draw a flight map.', at: new Date().toISOString() },
+    { seq: 2, kind: 'say', text: '已生成航线图。\n\n[林间航线.png](' + encodeURI(relative) + ')' }];
+  // The working copy can disappear between visits. Only the producing turn's bytes may reopen.
+  fs.unlinkSync(file);
+  return { cwd, entries, readers: () => versions.readers(profile, id, saved.archive, () => {}) };
+}
+
+async function visit({ js, until, click }, adapter, id, width) {
+  await js('NativeChat.enter("",' + JSON.stringify(id) + ',{adapterId:' + JSON.stringify(adapter) + '});void 0;');
+  try {
+    await until(() => js('document.querySelector(".nmsg.ai .noutput-image img")?.naturalWidth===' + width));
+    await click('document.querySelector(".nmsg.ai .noutput-image")');
+    await until(() => js('document.querySelector(".ncw-image img")?.naturalWidth===' + width));
+  } catch (error) {
+    const state = await js('({ widths: [...document.querySelectorAll(".noutput-image img,.ncw-image img")].map(image => image.naturalWidth), workbench: ChatWorkbench.state() })');
+    throw Error(id + ': expected the ' + width + 'px archived drawing. ' + error.message + ' ' + JSON.stringify(state));
+  }
+}
+
+module.exports = { create, visit };

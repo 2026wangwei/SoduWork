@@ -54,6 +54,7 @@ function inputPath(value) {
   }
 
 function matchesInput(file, input) {
+    if (file.versionId) return false;
     // Public artifacts deliberately omit absolute paths. Resolve their trusted
     // workspace-relative name against this conversation, never by basename.
     const root = ctx.context().cwd || ctx.context().intent?.cwd || ctx.WB.fileChanges?.cwd;
@@ -275,6 +276,9 @@ function diffBody(tab) {
 
 function tabBody(tab) {
     if (!tab) return '';
+    if (tab.kind === 'pending-output') return ctx.context().outputsReady
+      ? '<div class="ncw-empty" role="status">这条会话中没有可打开的对应文件</div>'
+      : '<div class="ncw-loading" role="status"><span></span>正在准备预览…</div>';
     if (tab.kind === 'files') return ctx.filesHtml();
     if (tab.kind === 'browser' && tab.mediaType) {
       const media = tab.mediaType === 'video'
