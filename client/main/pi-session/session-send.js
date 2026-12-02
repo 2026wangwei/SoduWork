@@ -81,12 +81,7 @@ async send(text, turnAttachments, sendOptions) {
           await ctx.beginTurnJournal(turn);
           const result = await require('./image-turn').generate({ handle: ctx.handle, identity: ctx.identity, choice: imageChoice,
             text: rawText, submissionId: turn.submissionId, signal: ctx.imageController.signal,
-            push: ev => ctx.acc.push(ev), emit: ctx._emit, onLocalUsage(receipt) {
-              ctx.acc.state.accountingHistory = [...(ctx.acc.state.accountingHistory || []), receipt];
-              try {
-                ctx.piSession.sessionManager.appendCustomEntry(require('./local-image-turn.cjs').USAGE_ENTRY, receipt);
-              } catch (_) { /* The live receipt is still delivered to device accounting. */ }
-            } });
+            push: ev => ctx.acc.push(ev), emit: ctx._emit, onLocalUsage: receipt => require('./image-generation-tool.cjs').recordUsage(ctx, receipt) });
           ctx.failedLastTurn = !result.ok;
           return (deliveryResult = result);
         } finally {
@@ -235,6 +230,8 @@ async send(text, turnAttachments, sendOptions) {
       let pluginGate = null;
       let restoreSkills = () => {};
       let restoreTools = () => {};
+      let releaseImageTool = () => {};
+      let releaseReminder;
       let connectors = null;
       let modelRequestError = null;
       try {
@@ -287,8 +284,12 @@ async send(text, turnAttachments, sendOptions) {
         // model captured when the conversation was originally opened.
         // Raw image blocks require a server-declared native route; legacy clients
         // optimistically cached [text, image] for every gateway model.
+        releaseImageTool = require('./image-generation-tool.cjs').prepare(ctx,
+          !effectivePluginIds.length && !turn.controlled && !turn.internal && !turn.taskId && !ctx.handle.taskRef &&
+          !ctx.handle.taskIds?.length && !runAsGoal && !ctx.goalVisible && turn.source !== 'automation',
+          turn.submissionId || ctx.desktopControlScope);
         restoreTools = require('./model-tools.cjs').prepare(ctx.piSession, ctx.prep.model,
-          Boolean((ctx.opts.capabilityIds || []).length || effectivePluginIds.length || selectedSkills.skills.length ||
+          Boolean(effectivePluginIds.length || selectedSkills.skills.length ||
             runAsGoal && profile.kind !== 'conversation'));
         const nativeImages = Boolean(ctx.prep.model?.imageRouting === 'native' &&
           ctx.prep.model?.input?.includes('image'));
@@ -302,14 +303,14 @@ async send(text, turnAttachments, sendOptions) {
           modelPrompt = visionContract.augment(modelPrompt, observed);
         }
         if (interrupted()) return { ok: true, cancelled: true, manualStop: true };
-        const guide = require('../conversation/on-demand-skills.cjs').forTurn(inputPrepText,
-          ctx.resources.resourceLoader.getSkills().skills || [], {
-            capabilityIds: ctx.opts.capabilityIds, readScope: ctx.resources.skillReadScope, allowedDirs: ctx.opts.skillDirs || [],
-            readOnly: ctx.accessPolicy ? ctx.accessPolicy.mode === 'readonly' : ctx.opts.readOnly,
-            explicit: selectedSkills.names.length || effectivePluginIds.length || internal || turn.controlled,
-          });
+        const contract = require('../conversation/agent-contract');
+        const guide = !internal && !turn.controlled && !selectedSkills.names.length && !effectivePluginIds.length &&
+          ctx.piSession.getActiveToolNames?.()?.includes('read')
+          ? contract.skillReminder(ctx.resources?.resourceLoader?.getSkills?.()?.skills || []) : '';
         modelPrompt = require('./input-context.cjs').augment(modelPrompt,
-          [turn.promptText, guide, materialUnderstanding.eligible ? materialUnderstanding.prompt : ''].filter(Boolean).join('\n\n'));
+          [turn.promptText, contract.originalRequest(rawText, turn.inputPreparation),
+            materialUnderstanding.eligible ? materialUnderstanding.prompt : ''].filter(Boolean).join('\n\n'));
+        if (guide) releaseReminder = ctx.resources.remindForPrompt?.(modelPrompt, guide);
         await ctx.beginTurnJournal(turn);
         // Native recovery remains part of the original logical submission.
         if (!(turn.internal && turn.runtimeRecovery) || !ctx.run.pluginGenerationTurn)
@@ -628,6 +629,8 @@ async send(text, turnAttachments, sendOptions) {
       } finally {
         pluginGate?.dispose();
         runControl.finishTurn(ctx.run);
+        releaseReminder?.();
+        releaseImageTool();
         try { restoreTools(); restoreSkills(); }
         finally {
           connectors?.cleanup();

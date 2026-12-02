@@ -194,6 +194,7 @@ async function open(opts) {
   if (prep.model.localOnly) modelName = prep.model.modality === 'image'
     ? prep.model.imageChoice || modelName : require('./local-model-runtime-privacy.cjs').reference(prep.model);
   else if (!modelName) modelName = prep.model.id;
+  const imageTools = resources => require('./image-generation-tool.cjs').definitions(state, resources);
   const MODEL_TICKET_REFRESH_SKEW_MS = 2 * 60 * 1000;
   const MODEL_TICKET_FALLBACK_MS = 10 * 60 * 1000;
   const contextPrompts = Array.isArray(opts.contextPrompts)
@@ -287,7 +288,7 @@ async function open(opts) {
      * Wrap the SDK Bash tool with a default timeout while retaining its native cancellation
      * and process-tree termination behavior.
      */
-    args.customTools = [prepared[1],
+    args.customTools = [prepared[1], ...imageTools(resources),
       require('./vision-read-tool').create(sdk, args.cwd, identity, () => prep.model)];
     created = await require('./background-process').run(() => sdk.createAgentSession(args));
     require('../access-control/pi-tool-selection').restore(created.session, sdk,
@@ -417,7 +418,7 @@ async function open(opts) {
         settingsManager: nextResources.settingsManager, resourceLoader: nextResources.resourceLoader,
         sessionManager: previous.sessionManager,
         ...(policy.mode === 'readonly' ? { tools: ['read', 'list', 'glob', 'grep'] } : {}),
-        customTools: [bash,
+        customTools: [bash, ...imageTools(nextResources),
           require('./vision-read-tool').create(sdk, effectiveCwd, identity, () => prep.model)],
       }));
       try {
@@ -638,7 +639,7 @@ async function open(opts) {
         modelRuntime: runtime, cwd: effectiveCwd, agentDir: prep.agentDir,
         settingsManager: nextResources.settingsManager, resourceLoader: nextResources.resourceLoader,
         sessionManager: previous.session.sessionManager,
-        customTools: [bash,
+        customTools: [bash, ...imageTools(nextResources),
           require('./vision-read-tool').create(sdk, effectiveCwd, identity, () => prep.model)],
       }));
       try {

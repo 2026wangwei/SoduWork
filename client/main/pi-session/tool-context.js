@@ -102,10 +102,29 @@ function projectHistory(messages, activeTools) {
   return projected ? [...projected, ...messages.slice(copied)] : messages;
 }
 
-function extension(pi) {
+// Only the provider projection receives the current reminder. Persisted user
+// messages, their attachments and previous tool results keep their own content.
+function remindCurrent(messages, turn) {
+  if (!turn?.guide) return messages;
+  const index = messages.findLastIndex(message => message.role === 'user');
+  const message = messages[index];
+  const blocks = message?.content;
+  if (!Array.isArray(blocks)) return messages;
+  const match = blocks.findIndex(block => block.type === 'text' && block.text === turn.prompt);
+  if (match < 0) return messages;
+  const content = blocks.slice();
+  content[match] = { ...blocks[match], text: turn.prompt + '\n\n' + turn.guide };
+  const projected = messages.slice();
+  projected[index] = { ...message, content };
+  return projected;
+}
+
+function extension(pi, currentReminder) {
   let turnGuide = '';
   pi.on('context', event => {
-    const messages = projectHistory(event.messages, pi.getActiveTools());
+    const active = pi.getActiveTools();
+    const history = projectHistory(event.messages, active);
+    const messages = active.includes('read') ? remindCurrent(history, currentReminder?.()) : history;
     if (messages !== event.messages) return { messages };
   });
   pi.on('before_agent_start', (event, ctx) => {

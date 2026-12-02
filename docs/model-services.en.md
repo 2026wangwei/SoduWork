@@ -38,6 +38,12 @@ Changing the endpoint, credential, model ID, protocol or request policy invalida
 
 The runtime uses the resulting native-image route, output limit and supported compatibility options. Pi requires streaming, and operations that explicitly require tools reject models declared or verified as lacking that capability. Unknown capabilities retain the existing execution behavior. A change applies to later model selections or turns, without changing an already running request. Provider and runtime acceptance should still be verified with the intended deployment before rollout.
 
+## Generating an image in ordinary chat
+
+To request a new image, describe the subject, style and file format in the conversation. An enabled skill can guide the work when its intended use matches the request. Chat can also use an available image tool directly.
+
+The **Image input** capability lets a chat model read pictures. For model-generated output, use a runtime with a native image tool or configure an OpenAI-compatible image-generation model. Hub-managed chat uses the authorized image catalog. For a device-local chat model, add the image model provided by the same service under **My models**. Ordinary chat can use it when that service has a single configured image model. If you configure several image models, select the one you want in the composer's image-generation mode.
+
 ## Zhipu GLM endpoints and error 1113
 
 Zhipu documents separate endpoints and credentials for its standard API and Coding Plan. The [official configuration guide](https://zcode.z.ai/cn/docs/configuration) lists:

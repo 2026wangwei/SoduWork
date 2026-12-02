@@ -16,14 +16,15 @@ description: Use when a real web page must be opened, inspected, interacted with
 
 ## 快速参考
 
+从本轮技能目录实际读取的 `SKILL.md` 定位同目录下的 `scripts/browser.mjs`，将该脚本的绝对路径设为 `S`。在会话工作目录中运行命令，截图会保存到当前目录。
+
 ```bash
-S=skills/browser-use/scripts/browser.mjs
-node $S shot https://example.com out.png --session task-123
-node $S text current --session task-123
-node $S errors current --session task-123
-node $S do current '[{"click":"#open"},{"wait":300},{"shot":"after.png"},{"text":true}]' --session task-123
-node $S status --session task-123
-node $S close --session task-123
+node "$S" shot https://example.com out.png --session task-123
+node "$S" text current --session task-123
+node "$S" errors current --session task-123
+node "$S" do current '[{"click":"#open"},{"wait":300},{"shot":"after.png"},{"text":true}]' --session task-123
+node "$S" status --session task-123
+node "$S" close --session task-123
 ```
 
 `do` 支持 `goto`、`click`、`fill`、`upload`（输入框、文本域和 contenteditable）、`wait`、`eval`、`shot`、`text`，一次最多 50 步；单步等待最多 30 秒、总等待最多 2 分钟。动作在连接浏览器前先校验，避免无效 JSON 启动会话。点击会自动滚动到可见区域并拒绝隐藏、禁用元素；截图会自动创建父目录。

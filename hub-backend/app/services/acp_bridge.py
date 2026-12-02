@@ -30,7 +30,7 @@ try:
     from . import opencode_turn_outcome
     from . import qwen_runtime
     from . import opencode_model_selection
-    from . import codex_acp_outcome
+    from . import codex_acp_outcome, codex_generated_image
 except ImportError:  # direct script entry used by source Runner
     from acp_access import BridgeAccess, AccessError
     from acp_transition import Transition
@@ -42,6 +42,7 @@ except ImportError:  # direct script entry used by source Runner
     import qwen_runtime
     import opencode_model_selection
     import codex_acp_outcome
+    import codex_generated_image
 
 _PROTOCOL = 1
 _MAX_FILE_BYTES = 4 * 1024 * 1024
@@ -259,6 +260,8 @@ class AcpBridge:
         self.tools: dict[str, str] = {}
         self.initial_tool_receipts: dict[str, bytes] = {}
         self.codex_tool_output = codex_acp_outcome.ToolOutput(agent_name)
+        self.native_image_calls = set()
+        self.delivery_workspace_key = ""
         self.terminals: dict[str, _Terminal] = {}
         self.stderr_head: list[str] = []
         self.stderr_tail: list[str] = []
@@ -530,7 +533,7 @@ class AcpBridge:
                         if _emit_usage(meta["soduworkUsage"]) and meta.get("soduworkRootUsage") is True:
                             self.dsh_root_usage_seen = True
                         return  # This accounting-only notification has no transcript content.
-            self._update(update)
+            self._update(update, same_session=bool(self.session_id and params.get("sessionId") == self.session_id))
             return
         if "id" not in message:
             return
@@ -638,7 +641,7 @@ class AcpBridge:
             _emit({"type": "reasoning", "part": {"streamId": stream, "delta": "", "done": True}})
         self.thought_stream = ""
 
-    def _update(self, update: dict) -> None:
+    def _update(self, update: dict, *, same_session=True) -> None:
         kind = str(update.get("sessionUpdate") or "")
         if self.agent_name == "dsh" and kind == "available_commands_update":
             self.dsh_can_compact = any(
@@ -717,6 +720,11 @@ class AcpBridge:
             self.tools[tool_id] = title
             raw = update.get("rawInput")
             raw_input = raw if isinstance(raw, dict) else {}
+            if same_session:
+                self.native_image_calls.discard(tool_id)
+                if (self.agent_name in ("codex", "codex-harness") and title == "Image generation"
+                        and update.get("kind") == "other" and raw_input.get("id", tool_id) == tool_id):
+                    self.native_image_calls.add(tool_id)
             locations = update.get("locations") or []
             path = ""
             if locations and isinstance(locations[0], dict):
@@ -741,6 +749,15 @@ class AcpBridge:
             text = self.codex_tool_output.finish(update, _text(update.get("content")))
             receipt = {"type": "tool_execution_end", "toolName": self.tools.get(tool_id, "Tool"),
                        "toolCallId": tool_id, **self.transition.result_fields(update), "result": text[:2000]}
+            if (same_session and tool_id in self.native_image_calls and self.prompt_active and update.get("status") == "completed"
+                    and self.permission == "workspace" and self.access.mode != "readonly"):
+                try:
+                    image = codex_generated_image.collect(update, self.cwd, os.environ.get("CODEX_HOME"),
+                                                          self.session_id, tool_id, self.delivery_workspace_key)
+                    receipt["result"] = "Generated image: " + str(image.relative_to(self.cwd))
+                except (OSError, ValueError) as exc:
+                    detail = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+                    receipt.update(isError=True, result="Generated image could not be delivered: " + detail)
             # ACP permits the first notification to carry the terminal status.
             # Some agents repeat it as an update. Preserve changed diagnostics.
             if kind == "tool_call" or tool_id in self.initial_tool_receipts:
@@ -793,6 +810,7 @@ class AcpBridge:
         self.prompt_thought = self.prompt_activity = False
         self.answered_question = ""
         self.initial_tool_receipts.clear()
+        self.native_image_calls.clear()
         self.dsh_root_usage_seen = False
         try:
             result = self.request("session/prompt", {"sessionId": self.session_id, "prompt": content})
@@ -980,6 +998,7 @@ def _parse() -> argparse.Namespace:
         "--permission", choices=("workspace", "readonly"), default="workspace")
     parser.add_argument("--session", default="")
     parser.add_argument("--terminal", action="store_true")
+    parser.add_argument("--delivery-workspace-key", default="")
     parser.add_argument("agent", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.agent and args.agent[0] == "--":
@@ -1018,6 +1037,7 @@ def main() -> int:
     bridge = AcpBridge(
         args.agent, args.cwd, args.agent_name, args.permission,
         args.session, allow_terminal=args.terminal)
+    bridge.delivery_workspace_key = getattr(args, "delivery_workspace_key", "")
     try:
         code = bridge.run(prompt)
     except (BridgeError, AccessError, opencode_turn_outcome.OutcomeError) as exc:

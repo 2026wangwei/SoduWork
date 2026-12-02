@@ -215,7 +215,7 @@ test('Codex Harness queues follow-ups FIFO, keeps transcript order and supports 
     assert.match(dispatched.payload.task.note, /【用户原话】\s*创建 HTML 网页/);
     assert.match(dispatched.payload.task.note, /<soduwork-conversation-input-understanding>/);
     assert.match(dispatched.payload.task.note, /证据\.png/);
-    assert.match(dispatched.payload.task.note, /Guide body for frontend-design/);
+    assert.doesNotMatch(dispatched.payload.task.note, /Guide body for frontend-design/);
     assert.doesNotMatch(dispatched.payload.task.note, /Guide body for imagegen/);
     assert.equal(dispatched.payload.ctx.skills[0].description,
       'Design polished interfaces for real users.');
@@ -232,7 +232,7 @@ test('Codex Harness queues follow-ups FIFO, keeps transcript order and supports 
       'follow-up attachments must preserve staged mimeType too');
     assert.match(commented.payload.promptText, /不要把每条消息默认当成任务/);
     assert.match(commented.payload.promptText, /【用户原话】\s*生成一张图片/);
-    assert.match(commented.payload.promptText, /Guide body for imagegen/);
+    assert.doesNotMatch(commented.payload.promptText, /Guide body for imagegen/);
     assert.doesNotMatch(commented.payload.promptText, /Guide body for frontend-design/);
     assert.ok(!commented.payload.promptText.includes(skill), 'irrelevant paths stay out of the follow-up prompt');
     assert.deepEqual(commented.payload.cfg.skillSelection, dispatched.payload.ctx.skills);

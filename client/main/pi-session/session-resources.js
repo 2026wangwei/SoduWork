@@ -160,6 +160,7 @@ async function sessionResources(sdk, cwd, agentDir, skillDirs, appendSystemPromp
   let settingsManager = sdk.SettingsManager.create(cwd, agentDir);
   const requestedNoExtensions = Boolean(options && (options.noExtensions ||
     options.accessPolicy && options.accessPolicy.mode !== 'full'));
+  let turnReminder;
   const loaderOptions = {
     cwd, agentDir, settingsManager,
     additionalSkillPaths: dirs,
@@ -169,7 +170,7 @@ async function sessionResources(sdk, cwd, agentDir, skillDirs, appendSystemPromp
     // A SoduWork-owned context hook remains active when user extensions are
     // disabled. Historical tool calls must not advertise unavailable tools.
     extensionFactories: [{ name: 'soduwork-tool-context', hidden: true,
-      factory: require('./tool-context').extension }],
+      factory: pi => require('./tool-context').extension(pi, () => turnReminder) }],
   };
   let resourceLoader = new sdk.DefaultResourceLoader(loaderOptions);
   let degraded = requestedNoExtensions;
@@ -197,6 +198,11 @@ async function sessionResources(sdk, cwd, agentDir, skillDirs, appendSystemPromp
   return {
     settingsManager,
     resourceLoader,
+    remindForPrompt(prompt, guide) {
+      const turn = { prompt, guide };
+      turnReminder = turn;
+      return () => { if (turnReminder === turn) turnReminder = undefined; };
+    },
     skillReadScope: resourceReads.fromSkills(skills),
     skillCatalogRoots: resourceReads.create(dirs),
     skills: Object.freeze(skills.map((item) => item.name || path.basename(item.filePath || ''))),

@@ -34,22 +34,22 @@ test('an open Pi session applies additions, revocations, device grants and expli
     ...next, resolveEnabledSkills: async () => { calls++; return next; },
     resolveSkills: async names => ({ items: names.map(name => ({ name, path: manual })) }),
   });
-  async function submit(text, advertised, body, options) {
+  async function submit(text, advertised, options) {
     const result = await session.submit(text, [], options).completion;
     assert.equal(result.ok, true, result.reason);
     const prompt = JSON.stringify(system.at(-1));
     for (const name of ['frontend-design', 'browser-use', 'manual-tool']) {
       assert.equal(prompt.includes('<name>' + name + '</name>'), advertised.includes(name), 'SDK catalog ' + name);
-      assert.equal(JSON.stringify(received.at(-1)).includes('Use the workflow in ' + name + '.'), body === name,
+      assert.equal(JSON.stringify(received.at(-1)).includes('Use the workflow in ' + name + '.'), false,
         'current user turn ' + name);
     }
   }
-  await submit('Create a website.', ['frontend-design'], 'frontend-design');
+  await submit('Create a website.', ['frontend-design']);
   next = catalog([browser]);
   await submit('Open the website in the browser.', ['browser-use']);
   next = catalog([browser], ['browser']);
-  await submit('Open the website in the browser.', ['browser-use'], 'browser-use');
-  await submit('Format this report.', ['browser-use', 'manual-tool'], undefined, { skills: ['manual-tool'] });
+  await submit('Open the website in the browser.', ['browser-use']);
+  await submit('Format this report.', ['browser-use', 'manual-tool'], { skills: ['manual-tool'] });
   next = catalog([]);
   await submit('Open the website in the browser.', []);
   assert.equal(calls, 5);

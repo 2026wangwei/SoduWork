@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import SQLAlchemyError
 
 from .. import models
 from ..automation_models import ExecutionSession
@@ -206,15 +207,16 @@ async def deliver(row_id):
         if payload.get("plugins") and not payload.get("skills") and "turnSkillCatalog1" in runner.caps:
             cfg["skillSelection"] = []
         elif not payload.get("skills") and "turnSkillCatalog1" in runner.caps:
+            cfg["automaticSkills"] = True
             try:
                 cfg["skillSelection"] = await _default_skills(session, caller, runner, task.repo_id or "")
-                cfg["automaticSkills"] = True
-            except ValueError as error:
-                await _save(session, row, attempts, "rejected", {"error": str(error)})
-                return "rejected"
-            except Exception as error:
-                log.warning("Cloud skill selection for %s awaits preparation: %s", row.id, type(error).__name__)
+            except SQLAlchemyError as error:
+                log.warning("Cloud message awaits a healthy policy transaction: %s", type(error).__name__)
                 return "waiting"
+            except Exception as error:
+                # Clear the prior segment's catalog before sending the original request.
+                cfg["skillSelection"] = []
+                log.warning("Skipping unavailable automatic skill catalog: %s", type(error).__name__)
         if payload.get("skills"):
             from . import conversation_turn_skills
             try:

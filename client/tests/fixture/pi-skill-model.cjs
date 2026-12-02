@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 
-async function open(t, root, options) {
+async function open(t, root, options, wire = {}) {
   const cwd = path.join(root, 'work'), agentDir = path.join(root, 'agent');
   fs.mkdirSync(cwd); fs.mkdirSync(agentDir);
   const received = [], system = [];
@@ -13,17 +13,18 @@ async function open(t, root, options) {
   const server = http.createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
-    const messages = JSON.parse(raw).messages;
+    const body = JSON.parse(raw);
+    const messages = body.messages;
     system.push(messages.filter(row => row.role === 'system' || row.role === 'developer'));
     received.push(messages.filter(row => row.role === 'user').at(-1).content);
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    const choice = { index: 0, delta: { role: 'assistant', content: 'Fixture response.' }, finish_reason: 'stop' };
+    const choice = wire.respond?.(body) || { index: 0, delta: { role: 'assistant', content: 'Fixture response.' }, finish_reason: 'stop' };
     res.end('data: ' + JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', choices: [choice] }) + '\n\ndata: [DONE]\n\n');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
   const config = require('../../main/pi-session/model-config');
-  const model = { id: 'fixture', label: 'Fixture', contextWindow: 32000, input: ['text'], key: 'fixture',
+  const model = { id: 'fixture', label: 'Fixture', contextWindow: 32000, input: ['text'], key: 'fixture', ...wire.model,
     baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1' };
   config.noProxyFor(model.baseUrl);
   const modelsPath = config.writeModels(agentDir, model);
@@ -43,7 +44,7 @@ async function open(t, root, options) {
     identity: {}, cwd, ephemeral: true, ...options });
   assert.equal(opened.ok, true, opened.reason);
   session = opened.session;
-  return { session, received, system };
+  return { session, received, system, model };
 }
 
 module.exports = { open };

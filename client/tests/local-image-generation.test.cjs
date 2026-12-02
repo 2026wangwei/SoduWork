@@ -4,7 +4,7 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const store = require('../main/local-model-store.cjs'), image = require('../main/pi-session/image-model');
 const turn = require('../main/pi-session/image-turn'), media = require('../main/pi-session/local-image-turn.cjs');
 const quota = require('../main/conversation/quota-admission.cjs');
-const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ1kAAAAASUVORK5CYII=', 'base64');
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgMvoAAAF2AS0I82MqAAAAAElFTkSuQmCC', 'base64');
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-local-images-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

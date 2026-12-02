@@ -42,15 +42,19 @@ def scope_file(archive, scope):
 def for_launch(run, archive):
     scope = skill_read_scope.channel_scope(run)
     selected = run.get("skillSelection") or []
-    if not selected or run.get("cli") == "pi":
+    if not selected:
         return "", skill_read_scope.ReadScope()
+    instruction = ("根据用户原话和明确指代的上下文，核对所要执行的操作、已有输入和预期成果。这些条件符合本轮已启用的技能说明时，先读取对应的 SKILL.md，再按指南执行这一步。跳过不符合的指南。"
+                   "没有匹配技能或指南中的做法不可用时，直接用当前模型和已授权工具继续完成原请求。\n")
+    if run.get("cli") == "pi":
+        # Pi already advertises the verified catalog through its native skill arguments.
+        return instruction + "\n", skill_read_scope.ReadScope()
     roots = {row["path"] for row in scope.payload()}
     rows = [{"name": row["name"], "description": row.get("description") or "",
              "file": os.path.join(row["path"], "SKILL.md")}
             for row in selected if row.get("path") in roots]
     if not rows:
         return "", skill_read_scope.ReadScope()
-    instruction = "本轮已启用的技能如下。根据当前请求匹配名称和说明，先读取相关 SKILL.md，再按现有权限使用其资源。\n"
     listing = "\n".join(json.dumps(row, ensure_ascii=False, separators=(",", ":")) for row in rows)
     data = listing.encode("utf8")
     if len(data) <= 4096:

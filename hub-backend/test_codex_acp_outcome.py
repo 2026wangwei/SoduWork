@@ -1,14 +1,22 @@
 """Codex ACP failures must not become successful turns or replay user work."""
+import asyncio
+import base64
 import io
 import json
 import os
 from pathlib import Path
+import struct
 import tempfile
+import zlib
 from types import SimpleNamespace
 import unittest
+from uuid import uuid4
 from unittest.mock import patch
 
 from app.services import acp_bridge as bridge, codex_acp_outcome as outcome, codex_image_history, runner_sources
+
+
+_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgMvoAAAF2AS0I82MqAAAAAElFTkSuQmCC"
 
 
 def prompt_result(item, version=1):
@@ -159,6 +167,201 @@ class CodexAcpOutcomeTests(unittest.TestCase):
         sources = runner_sources.build_inputs(backend, backend.parent)
         self.assertIn(Path(outcome.__file__), sources)
         self.assertIn(Path(codex_image_history.__file__), sources)
+
+    def test_native_generated_image_becomes_a_real_workspace_artifact_once(self):
+        from app.services import local_artifacts
+        for agent in ("codex", "codex-harness"):
+            with self.subTest(agent=agent):
+                work = Path(self.temp.name, agent)
+                work.mkdir()
+                acp = bridge.AcpBridge([], str(work), agent, "workspace", session_id="thread")
+                acp.prompt_active = True
+                events = []
+                state = {"ws": str(work), "seen": local_artifacts._snapshot(str(work))}
+                update = tool_update("call", status="completed", rawOutput={"result": _PNG},
+                    content=[{"type": "content", "content": {"type": "image", "data": _PNG, "mimeType": "image/png"}}])
+                with patch.object(bridge, "_emit", events.append):
+                    acp._update(tool_update("call", sessionUpdate="tool_call", title="Image generation",
+                                            kind="other", rawInput={"id": "call"}))
+                    acp._update(update)
+                    acp._update(update)
+                entries = local_artifacts._fresh_entries(state)
+                self.assertEqual(len(entries), 1)
+                path = Path(local_artifacts._safe_work_file(state, entries[0][0]))
+                self.assertEqual(path.read_bytes(), base64.b64decode(_PNG))
+                self.assertFalse(events[-1]["isError"])
+                self.assertIn(path.name, events[-1]["result"])
+                self.assertNotIn(_PNG, json.dumps(events))
+                self.assertIn(Path(bridge.codex_generated_image.__file__), runner_sources.build_inputs(
+                    Path(__file__).resolve().parent, Path(__file__).resolve().parent.parent))
+
+    def test_path_only_generation_must_belong_to_current_native_thread_and_call(self):
+        home, work = Path(self.temp.name, "home"), Path(self.temp.name, "work")
+        home.mkdir()
+        work.mkdir()
+        acp = bridge.AcpBridge([], str(work), "codex", "workspace", session_id="current")
+        acp.prompt_active = True
+        png = base64.b64decode(_PNG)
+        receipt = home / "generated_images/current/call.png"
+        receipt.parent.mkdir(parents=True)
+        receipt.write_bytes(png)
+        other = home / "generated_images/other/call.png"
+        other.parent.mkdir()
+        other.write_bytes(png)
+        events = []
+        def send(path):
+            acp._update(tool_update("call", sessionUpdate="tool_call", title="Image generation", kind="other",
+                status="completed", rawOutput={"status": "completed", "fileId": "native-ref", "savedPath": str(path)}))
+        with patch.object(bridge, "_emit", events.append), patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+            send(other)
+            self.assertTrue(events[-1]["isError"])
+            send(home / "auth.json")
+            self.assertTrue(events[-1]["isError"])
+            self.assertEqual(list(work.iterdir()), [])
+            with patch.object(bridge.codex_generated_image.Path, "resolve", side_effect=RuntimeError("symlink loop")):
+                send(receipt)
+            self.assertTrue(events[-1]["isError"])
+            if os.name != "nt":
+                receipt.unlink()
+                receipt.symlink_to(other)
+                send(receipt)
+                self.assertTrue(events[-1]["isError"])
+                receipt.unlink()
+                receipt.write_bytes(png)
+            send(receipt)
+            self.assertFalse(events[-1]["isError"])
+            existing, = list(work.iterdir())
+            self.assertEqual(existing.read_bytes(), png)
+            existing.write_bytes(b"user edit")
+            send(receipt)
+            self.assertEqual(existing.read_bytes(), b"user edit")
+            self.assertEqual(len(list(work.iterdir())), 2)
+
+    def test_foreign_or_unidentified_session_cannot_declare_or_complete_an_image(self):
+        work = Path(self.temp.name).resolve()
+        acp = bridge.AcpBridge([], str(work), "codex", "workspace", session_id="here")
+        acp.prompt_active = True
+        start = tool_update("shared", sessionUpdate="tool_call", title="Image generation", kind="other")
+        end = tool_update("shared", status="completed", rawOutput={"result": _PNG})
+        def receive(session, update):
+            acp._incoming({"method": "session/update", "params": {"sessionId": session, "update": update}})
+        with patch.object(bridge, "_emit"):
+            for foreign in ("elsewhere", None):
+                receive(foreign, start)
+                receive("here", end)
+                receive(foreign, {**start, "status": "completed", "rawOutput": {"result": _PNG}})
+                self.assertEqual(list(work.iterdir()), [])
+            receive("here", start)
+            receive("elsewhere", end)
+            receive(None, end)
+            self.assertEqual(list(work.iterdir()), [])
+            receive("here", end)
+            self.assertEqual(len(list(work.glob("*.png"))), 1)
+
+    def test_image_reads_readonly_replays_and_unverified_results_never_create_artifacts(self):
+        work = Path(self.temp.name).resolve()
+        for agent, permission, active, loading, title, kind, data in (
+                ("codex", "readonly", True, False, "Image generation", "other", _PNG),
+                ("codex", "workspace", True, True, "Image generation", "other", _PNG),
+                ("codex", "workspace", False, False, "Image generation", "other", _PNG),
+                ("codex", "workspace", True, False, "View image", "read", _PNG),
+                ("codex", "workspace", True, False, "Image generation", "read", _PNG),
+                ("qwen", "workspace", True, False, "Image generation", "other", _PNG),
+                ("codex", "workspace", True, False, "Image generation", "other", "broken!"),
+                ("codex", "workspace", True, False, "Image generation", "other", "aGk=")):
+            with self.subTest(agent=agent, permission=permission, title=title, data=data):
+                acp = bridge.AcpBridge([], str(work), agent, permission, session_id="current")
+                acp.prompt_active, acp.loading = active, loading
+                events = []
+                with patch.object(bridge, "_emit", events.append):
+                    acp._update(tool_update("call", sessionUpdate="tool_call", kind=kind, title=title,
+                                            status="completed", rawOutput={"result": data}))
+                self.assertEqual(list(work.iterdir()), [])
+                if agent == "codex" and permission == "workspace" and active and not loading and title == "Image generation" and kind == "other":
+                    self.assertTrue(events[-1]["isError"])
+
+    def test_only_local_desktop_can_select_the_current_project_delivery_directory(self):
+        work = Path(self.temp.name).resolve()
+        images = bridge.codex_generated_image
+        key = str(uuid4())
+        self.assertEqual(images.desktop_key({"deliveryWorkspaceKey": key}), "")
+        with self.assertRaises(ValueError):
+            images.desktop_key({"_localParent": True, "deliveryWorkspaceKey": "../elsewhere"})
+        acp = bridge.AcpBridge([], str(work), "codex", "workspace", session_id="current")
+        acp.prompt_active = True
+        acp.delivery_workspace_key = images.desktop_key({"_localParent": True, "deliveryWorkspaceKey": key})
+        event = tool_update("call", sessionUpdate="tool_call", title="Image generation", kind="other",
+                            status="completed", rawOutput={"result": _PNG})
+        events = []
+        with patch.object(bridge, "_emit", events.append):
+            acp._update(event)
+        draft = work / ".soduwork-drafts" / key
+        image, = work.rglob("*.png")
+        self.assertEqual(image.parent, draft)
+        self.assertIn(str(image.relative_to(work)), events[-1]["result"])
+        if os.name != "nt":
+            sibling = work / "sibling"
+            draft.rename(sibling)
+            draft.symlink_to(sibling, target_is_directory=True)
+            with patch.object(bridge, "_emit", events.append):
+                acp._update(event)
+            self.assertTrue(events[-1]["isError"])
+            self.assertEqual(list(sibling.iterdir()), [sibling / image.name])
+
+    def test_local_comment_pins_legacy_draft_for_resume_and_rejects_rebinding(self):
+        from app.services import local_base, local_stream, runner_comments
+        key = str(uuid4())
+        row = {"eventDestination": "local", "cli": "codex", "ws": self.temp.name}
+        message = {"ref": "existing", "text": "image", "turnId": "turn", "_admitted": True,
+                   "_localParent": True, "deliveryWorkspaceKey": key, "recordUser": True}
+        with patch.dict(local_base._RUNS, {"existing": row}), patch.object(local_base, "_STORE", self.temp.name), \
+                patch.object(local_stream, "record_user_sync", return_value={"ok": True}) as record, \
+                patch.object(local_stream, "comment_sync", return_value={"ok": True}):
+            send = lambda **fields: asyncio.run(runner_comments.comment(None, {**message, **fields}, None))
+            self.assertTrue(send(_localParent=False)["ok"])
+            self.assertNotIn("desktopDeliveryKey", row)
+            self.assertTrue(send()["ok"])
+            self.assertEqual(row["desktopDeliveryKey"], key)
+            record.reset_mock()
+            self.assertFalse(send(deliveryWorkspaceKey=str(uuid4()))["ok"])
+            record.assert_not_called()
+            self.assertIn("desktopDeliveryKey", local_base._PERSIST_KEYS)
+
+    def test_native_png_rejects_corrupt_chunks_and_gif_keeps_its_format(self):
+        collect = bridge.codex_generated_image.collect
+        work = str(Path(self.temp.name).resolve())
+        corrupt = bytearray(base64.b64decode(_PNG))
+        corrupt[45] ^= 1
+        with self.assertRaisesRegex(ValueError, "Invalid generated image"):
+            collect({"rawOutput": {"result": base64.b64encode(corrupt).decode()}}, work, None, "session", "call")
+        png = base64.b64decode(_PNG)
+        # Recompute CRC so corrupt deflate streams and invalid scanlines still
+        # have an otherwise correct PNG envelope and checksum.
+        for payload in (b"invalid deflate", zlib.compress(b"\0abc")[:-1], zlib.compress(b"\0a"),
+                        zlib.compress(b"\7abc"), zlib.compress(b"\0abcdef")):
+            chunk = b"IDAT" + payload
+            image = png[:33] + struct.pack(">I", len(payload)) + chunk + struct.pack(">I", zlib.crc32(chunk)) + png[-12:]
+            with self.subTest(payload=payload), self.assertRaisesRegex(ValueError, "Invalid generated image"):
+                collect({"rawOutput": {"result": base64.b64encode(image).decode()}}, work, None, "session", "call")
+        gif = "R0lGODdhAQABAIEAAAoy8AAAAAAAAAAAACwAAAAAAQABAAAIBAABBAQAOw=="
+        result = collect({"content": [{"type": "content", "content": {"type": "image", "data": gif}}]},
+                         work, None, "session", "call")
+        self.assertEqual(result.suffix, ".gif")
+        self.assertEqual(result.read_bytes(), base64.b64decode(gif))
+        damaged = bytearray(result.read_bytes())
+        damaged[-6:-2] = b"\xff" * 4
+        with self.assertRaisesRegex(ValueError, "Invalid generated image"):
+            collect({"rawOutput": {"result": base64.b64encode(damaged).decode()}}, work, None, "session", "call")
+
+    def test_native_adam7_scanlines_use_pass_dimensions(self):
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        ihdr = struct.pack(">IIBBBBB", 3, 3, 8, 2, 0, 0, 1)
+        # A 3x3 RGB image uses five of the seven passes. The fifth populated
+        # pass has a full three-pixel row, the preceding pass has two 1px rows.
+        scanlines = b"".join(bytes(1 + 3 * width) for width in (1, 1, 2, 1, 1, 3))
+        data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(scanlines)) + chunk(b"IEND", b"")
+        self.assertTrue(bridge.codex_generated_image.codex_image_pixels.png(data))
 
     def test_single_notification_tool_has_a_terminal_receipt(self):
         acp = bridge.AcpBridge([], self.temp.name, "codex-harness", "readonly")

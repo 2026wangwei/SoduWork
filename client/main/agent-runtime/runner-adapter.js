@@ -292,6 +292,10 @@ function _nativeExecution(adapterId, options) {
 }
 
 function _snapshot(state, forWindow = false) {
+  const nativeReceipts = state.usageReceipts || (state.usage ? [{ usage: { ...state.usage },
+    at: state.updatedAt || 0, model: state.model?.id || '', agent: state.adapterId, cumulative: true,
+    ...(state.model?.localOnly || state.localUsageObserved ? { reportable: false } : {}) }] : null);
+  const usageReceipts = state.imageUsage ? [...(nativeReceipts || []), ...state.imageUsage] : nativeReceipts;
   const turn = state.turnQueue?.active();
   const controlled = turn?.options.controlled && !turn.options.pluginDebug &&
     state.taskExecutions?.find(row => row.taskId === turn.options.taskId);
@@ -348,11 +352,7 @@ function _snapshot(state, forWindow = false) {
     // the current context watermark returned by the runner. Keep both so the
     // context meter never has to guess from cumulative billing data.
     usage: state.usage ? { ...state.usage } : null,
-    // The Runner's cumulative receipt includes tool-only/hidden work and cost.
-    // Display fragments intentionally contain only per-message token details.
-    ...(state.usageReceipts ? { usageReceipts: state.usageReceipts } : state.usage ? { usageReceipts: [{ usage: { ...state.usage },
-      at: state.updatedAt || 0, model: state.model?.id || '', agent: state.adapterId, cumulative: true,
-      ...(state.model?.localOnly || state.localUsageObserved ? { reportable: false } : {}) }] } : {}),
+    ...(usageReceipts ? { usageReceipts } : {}),
     contextUsage: state.contextUsage ? { ...state.contextUsage } : null,
     tokens: state.contextUsage ? { ...state.contextUsage } : null,
     contextWindow: Number(state.contextWindow || 0) || 0,
@@ -1478,23 +1478,19 @@ async function createRunnerHandle(request, defaults, initialSession) {
     if (active) active.runnerUserMessage = row;
   }
 
-  function turnSkills(text, next, policy) {
+  function turnSkills(next) {
     const skills = next[TURN_SKILLS] || selectedSkillRows(state.selectedSkills);
-    const request = next.inputPreparation?.userText ?? text;
-    const explicit = Boolean(next.skills?.length || next.plugins?.length || next.controlled || next.recordUser === false);
-    const guide = require('../conversation/on-demand-skills.cjs').forTurn(request, skills, {
-      capabilityIds: state.capabilityIds, readScope: skillReadScope,
-      readOnly: policy ? policy.mode === 'readonly' : opts.readOnly,
-      explicit,
-    });
-    return { skills, guide, automaticSkills: !explicit };
+    const automaticSkills = !(next.skills?.length || next.plugins?.length || next.controlled || next.recordUser === false);
+    return { skills, automaticSkills };
   }
 
   function dispatch(text, attachments, turnOptions) {
     sameDispatchConnection = null;
-    const generation = beginSubmission();
     const turnPolicy = state.nextAccessPolicy || state.accessPolicy;
     const next = turnOptions || {};
+    const toolsRequired = Boolean(next.skills?.length || next.plugins?.length || state.intent === 'goal');
+    const runnerConfig = _runnerConfig(state.model, adapterId, state.capabilityIds, toolsRequired);
+    const generation = beginSubmission();
     // Only a goal explicitly configured through session options may create a
     // persistent Runner loop. Ordinary task wording must remain ordinary chat.
     const dispatchedGoal = taskGoalSupported && !next.controlled && state.taskGoalContract;
@@ -1524,18 +1520,19 @@ async function createRunnerHandle(request, defaults, initialSession) {
     state.completion = null;
     state.title = state.title || _title(text || state.goal, displayName + ' 工作会话');
     emit('started');
-    const { skills, guide, automaticSkills } = turnSkills(text, next, turnPolicy);
+    const { skills, automaticSkills } = turnSkills(next);
     const taskContext = taskJournal.context();
     const note = [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }, state.messages, state.messages.length - 1),
-      next.materialUnderstandingPrompt,
-      ...(opts.contextPrompts || []), guide, taskContext, _goalBrief(state), _languageContract()].filter(Boolean).join('\n\n');
+      next.materialUnderstandingPrompt, agentContract.originalRequest(text, next.inputPreparation),
+      ...(opts.contextPrompts || []), taskContext, _goalBrief(state), _languageContract()].filter(Boolean).join('\n\n');
     const completion = waitForTurn();
     const dispatchedModelId = executionModelId(state.model);
     const dispatchedEffort = state.agentExecution?.reasoningEffort || '';
     runtime.rpc('job.dispatch', {
+      ...(deliveryWorkspace ? { deliveryWorkspaceKey: deliveryWorkspace.key } : {}),
       cli: adapterId,
       dispatchId: state.dispatchId,
-      cfg: { ..._runnerConfig(state.model, adapterId, state.capabilityIds), pluginResourceBundles: next[pluginTurn.RESOURCE_BUNDLES] || [],
+      cfg: { ...runnerConfig, pluginResourceBundles: next[pluginTurn.RESOURCE_BUNDLES] || [],
         ...(adapterId === 'codex' ? { codex_reasoning_effort: dispatchedEffort } : {}),
         ...(turnPolicy ? { accessPolicy: turnPolicy } : {}) },
       task: { id: state.alias, title: state.title, note, status: 'doing',
@@ -1550,7 +1547,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
         conversationMode: state.intent === 'goal' ? 'goal' : 'adaptive',
         ...(dispatchedGoal ? { taskGoal: dispatchedGoal } : {}),
         skills, automaticSkills,
-        requiredAgentCapabilities: state.capabilityIds,
+        requiredAgentCapabilities: runnerConfig.requiredCapabilities || [],
         conversationUserText: text, conversationSentAt: messageTime.epoch(next.sentAt),
         ...(next.submissionId ? { conversationSubmissionId: next.submissionId } : {}),
         conversationPlugins: publicPluginBadges(next.plugins),
@@ -1625,9 +1622,11 @@ async function createRunnerHandle(request, defaults, initialSession) {
   }
 
   function continueTurn(text, attachments, turnOptions, repairing = false) {
-    const generation = beginSubmission();
     const turnPolicy = state.nextAccessPolicy || state.accessPolicy;
     const next = turnOptions || {};
+    const toolsRequired = Boolean(next.skills?.length || next.plugins?.length || state.intent === 'goal');
+    const runnerConfig = _runnerConfig(state.model, adapterId, state.capabilityIds, toolsRequired);
+    const generation = beginSubmission();
     state.status = 'streaming';
     state.cancelRequested = false;
     state.manualStopRequested = false;
@@ -1657,10 +1656,11 @@ async function createRunnerHandle(request, defaults, initialSession) {
     const turnId = 'turn:' + state.alias + ':' + state.turnSerial + ':' + Date.now().toString(36);
     state.unconfirmedAdmissionKey = 'comment:' + turnId;
     bindUserEcho(state.unconfirmedAdmissionKey, next);
-    const { skills, guide, automaticSkills } = turnSkills(text, next, turnPolicy);
+    const { skills, automaticSkills } = turnSkills(next);
     const taskContext = taskJournal.context();
     const dispatchedEffort = state.agentExecution?.reasoningEffort || '';
     runtime.rpc('job.comment', {
+      ...(deliveryWorkspace ? { deliveryWorkspaceKey: deliveryWorkspace.key } : {}),
       ref: state.runnerRef, text, turnId,
       ...(next.recordUser !== false && next.submissionId ? { conversationSubmissionId: next.submissionId } : {}),
       ...(taskGoalSupported && !repairing && next.taskGoalControl ? { taskGoalControl: next.taskGoalControl } : {}),
@@ -1669,10 +1669,10 @@ async function createRunnerHandle(request, defaults, initialSession) {
       sentAt: messageTime.epoch(next.sentAt),
       plugins: publicPluginBadges(next.plugins),
       promptText: [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }, state.messages, state.messages.length - 1),
-        next.materialUnderstandingPrompt,
+        next.materialUnderstandingPrompt, agentContract.originalRequest(text, next.inputPreparation),
         ...(opts.contextPrompts || []),
-        guide, taskContext, _languageContract()].filter(Boolean).join('\n\n'),
-      cfg: { ..._runnerConfig(state.model, adapterId, state.capabilityIds), skillSelection: skills, automaticSkills,
+        taskContext, _languageContract()].filter(Boolean).join('\n\n'),
+      cfg: { ...runnerConfig, skillSelection: skills, automaticSkills,
         ...(adapterId === 'codex' ? { codex_reasoning_effort: state.agentExecution?.reasoningEffort || '' } : {}),
         pluginResourceBundles: next[pluginTurn.RESOURCE_BUNDLES] || [],
         ...(turnPolicy ? { accessPolicy: turnPolicy } : {}) },
@@ -1934,16 +1934,18 @@ async function createRunnerHandle(request, defaults, initialSession) {
         const preparedOptions = materialUnderstanding.eligible && materialUnderstanding.prompt
           ? { ...next.options, materialUnderstandingPrompt: materialUnderstanding.prompt }
           : next.options;
+        const selectedImage = require('./image-generation-grant.cjs').selected(state, opts, next);
         // Preserve the synchronous start/cancel contract of ordinary turns.
-        if (!pluginTurn.requestedIds(preparedOptions).length && !preparedOptions.skills?.length && typeof opts.resolveConnectors !== 'function') {
+        if (!selectedImage && !pluginTurn.requestedIds(preparedOptions).length && !preparedOptions.skills?.length && typeof opts.resolveConnectors !== 'function') {
           appendUser(next.text, next.attachments, [], preparedOptions.sentAt, preparedOptions.submissionId);
           emit('turn-dequeued', { queueId: next.id, taskId: next.options.taskId || '' });
           return sendWithGenerationGate(state.started ? continueTurn : dispatch,
             next.text, next.attachments, preparedOptions, () => next.stopRequested);
         }
-        return sendWithPlugins();
+        return sendWithPlugins(selectedImage);
       };
-      const sendWithPlugins = () => require('./prepared-turn.cjs').send({
+      const sendWithPlugins = selectedImage => require('./prepared-turn.cjs').send({
+        selectedImage, app, handle, identity,
         state, opts, next, skillTurn, pluginTurn, emit, invalidateObservation, redactors,
         appendUser,
         dispatch: (text, files, options) => sendWithGenerationGate(dispatch, text, files, options, () => next.stopRequested),

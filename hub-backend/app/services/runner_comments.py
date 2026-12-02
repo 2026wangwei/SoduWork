@@ -112,8 +112,9 @@ async def comment(machine, m, read_local_files, read_packet=None, drop_transfer=
             text += "\n\n\u3010\u672c\u8f6e\u8865\u5145\u6587\u4ef6\u3011\n" + "\n".join(
                 "- %s\uff1a%s" % (item.get("name") or "\u9644\u4ef6", item.get("path") or "")
                 for item in staged)
-    from app.services import runtime_images
+    from app.services import codex_generated_image, runtime_images
     try:
+        desktop_key = codex_generated_image.desktop_key(m)
         cfg = {**dict(m.get("cfg") or {}), "_admissionKey": str(m.get("_admissionKey") or "")}
         # Controls belong to the admitted message, never a renewable model grant.
         for key in ("taskGoal", "taskGoalControl"):
@@ -136,6 +137,19 @@ async def comment(machine, m, read_local_files, read_packet=None, drop_transfer=
             staged, os.path.join(ai_local._store_dir(ref), "inputs"))
     except (ValueError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
+    if desktop_key:
+        from .local_base import rehydrate
+        from .runner_event_scope import is_local
+        with ai_local._LOCK:
+            loaded = ref in ai_local._RUNS
+        if not loaded:
+            await runner_local_rpc.to_thread(rehydrate, ref)
+        with ai_local._LOCK:
+            run = ai_local._RUNS.get(ref)
+            if run and is_local(run, ref):
+                if run.get("desktopDeliveryKey") not in ("", None, desktop_key):
+                    return {"ok": False, "error": "The desktop delivery workspace changed"}
+                run["desktopDeliveryKey"] = desktop_key
     if m.get("recordUser"):
         local_submission = (m.get("conversationSubmissionId")
                             if m.get("_localParent") is True and m.get("_eventDestination") == "local" else None)

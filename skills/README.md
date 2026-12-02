@@ -15,6 +15,11 @@ can identify when it applies. Use `#` to choose a skill explicitly. Packages
 that set `disable-model-invocation: true` require that explicit choice.
 Browser and desktop actions also require the corresponding runtime and device
 permissions. An existing conversation refreshes its enabled skills on the next turn.
+Each agent compares the requested action, available inputs and expected output
+with the enabled descriptions before reading a guide. For example, a skill
+that converts an existing picture into an avatar applies when you ask for that
+conversion. An original illustration can use the model's image-generation
+tool directly. If no skill fits, the agent continues with its authorized tools.
 
 ## Development catalog
 

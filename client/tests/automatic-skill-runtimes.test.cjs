@@ -16,6 +16,7 @@ const descriptions = {
   'frontend-design': 'Design and build polished web pages.',
   'browser-use': 'Inspect web pages, interact with the browser and take screenshots.',
   'computer-use': 'Click controls in native desktop applications.',
+  'avatar-converter': 'Convert an existing image into a square avatar for use as a profile picture.',
   'studio-illustrator': 'Generate illustrations and images for ordinary chat requests.',
   'workflow-pack-a': 'Reconcile purchase orders against supplier invoices and report unmatched invoice lines.',
   'disabled-workflow': 'Reconcile purchase orders against supplier invoices.',
@@ -24,13 +25,10 @@ const descriptions = {
 };
 const marker = name => 'Instruction inside fixture guide [' + name + ']';
 const turns = [
-  ['帮我设计一个工作室网页', ['frontend-design']],
-  ['请用浏览器打开刚才的网页，截图验证页面效果', ['browser-use']],
-  ['请在本机桌面应用中点击保存按钮', ['computer-use']],
-  ['创建工作室网页，然后用浏览器打开页面截图验证', ['frontend-design', 'browser-use']],
-  ['生成一张风景图片', ['studio-illustrator']],
-  ['Reconcile supplier invoices against purchase orders.', ['workflow-pack-a']],
-  ['谢谢', []],
+  '生成一个可爱的小女孩，PNG 格式。',
+  '请把已有的图片转成头像。',
+  '创建工作室网页，然后用浏览器打开页面截图验证。',
+  '谢谢。',
 ];
 
 function installGuide(parent, name) {
@@ -66,7 +64,7 @@ async function defaultSpec(root) {
   ]);
   require('../main/conversation/skill-cache').install(app, other.data, other.checksum);
   let fetched = false;
-  const local = ['browser-use', 'computer-use', 'studio-illustrator', 'disabled-workflow', 'manual-workflow'];
+  const local = ['browser-use', 'computer-use', 'studio-illustrator', 'avatar-converter', 'disabled-workflow', 'manual-workflow'];
   const dirs = local.map(key => installGuide(path.join(root, 'local'), key));
   const scripts = path.join(root, 'local/computer-use/scripts');
   fs.mkdirSync(scripts); fs.writeFileSync(path.join(scripts, 'screen.ps1'), '');
@@ -77,7 +75,7 @@ async function defaultSpec(root) {
     ok: true,
     skills: [...packages.map(row => ({ ...row, downloadable: true, checksum: 'v1' })),
       ...local.map(name => ({ name }))],
-    enabled: ['frontend-design', 'studio-illustrator', 'workflow-pack-a', 'manual-workflow'],
+    enabled: ['avatar-converter', 'browser-use', 'computer-use', 'frontend-design', 'studio-illustrator', 'workflow-pack-a', 'manual-workflow'],
   };
   const resolved = await capabilities.resolve({
     app, identity, skillDirs: dirs, policy,
@@ -95,11 +93,11 @@ async function defaultSpec(root) {
   assert.deepEqual(spec.selectedSkills, []);
   assert.equal(fetched, true);
   assert.deepEqual(spec.skillDirs.map(dir => path.basename(dir)).sort(),
-    ['browser-use', 'computer-use', 'frontend-design', 'manual-workflow', 'studio-illustrator', 'workflow-pack-a']);
+    ['avatar-converter', 'browser-use', 'computer-use', 'frontend-design', 'manual-workflow', 'studio-illustrator', 'workflow-pack-a']);
   return spec;
 }
 
-test('ordinary chat sends applicable enabled guides through every Runner substrate', { timeout: 120000 }, async t => {
+test('every Runner substrate sends the original request and a live catalog without choosing a guide for the model', { timeout: 120000 }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-auto-guides-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const spec = await defaultSpec(root);
@@ -109,11 +107,11 @@ test('ordinary chat sends applicable enabled guides through every Runner substra
     const runnerRuntime = { async rpc(op, payload) {
       if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: false, nativeDefaultAvailable: true, models: [] } };
       if (op === 'job.dispatch') {
-        requests.push(payload.task.note);
+        requests.push({ prompt: payload.task.note, skills: payload.ctx.skills, automatic: payload.ctx.automaticSkills });
         return { ok: true, data: { ref: runnerRefForDispatch(payload.dispatchId) } };
       }
       if (op === 'job.comment') {
-        requests.push(payload.promptText);
+        requests.push({ prompt: payload.promptText, skills: payload.cfg.skillSelection, automatic: payload.cfg.automaticSkills });
         return { ok: true, data: { ok: true } };
       }
       if (op === 'job.session') return { ok: true, data: {
@@ -129,22 +127,21 @@ test('ordinary chat sends applicable enabled guides through every Runner substra
     const session = await adapter.createSession({ runtimeId: runtimeSpec.id, identity: { clientId: 'fixture-user' },
       native: { runner: { openOptions: { ...spec, resolveEnabledSkills: async () => enabled, ref: 'skill-test-' + runtimeSpec.id } } } });
     try {
-      const followups = [
-        ['Reconcile supplier invoices against purchase orders.', []],
-        ['Reconcile supplier invoices against purchase orders.', ['workflow-pack-a']],
-      ];
-      for (const [index, [text, expected]] of [...turns, ...followups].entries()) {
-        if (index === turns.length) enabled = { ...spec,
-          skillDirs: spec.skillDirs.filter(dir => path.basename(dir) !== 'workflow-pack-a') };
-        if (index === turns.length + 1) enabled = spec;
-        const turn = session.send({ text });
-        assert.notEqual(turn.ok, false, turn.reason);
-        const result = await turn.completion;
+      for (const [index, raw] of turns.entries()) {
+        if (index === 2) enabled = { ...spec, skillDirs: [] };
+        if (index === 3) enabled = spec;
+        const text = index === 0 ? '附件示例：请把已有照片转成头像。\n' + raw : raw;
+        const result = await session.send({ text, options: { inputPreparation: { userText: raw } } }).completion;
         assert.equal(result.ok, true, result.reason);
         assert.equal(requests.length, index + 1);
-        for (const name of Object.keys(descriptions)) {
-          assert.equal(requests[index].includes(marker(name)), expected.includes(name), text + ' · ' + name);
-        }
+        const request = requests[index];
+        assert.ok(request.prompt.includes(raw));
+        if (text !== raw) assert.ok(request.prompt.includes('输入框原话：' + JSON.stringify(raw)));
+        assert.equal(request.automatic, true);
+        const expected = enabled.skillDirs.map(dir => path.basename(dir)).filter(name => name !== 'manual-workflow');
+        assert.deepEqual(request.skills.map(row => row.name).sort(), expected.sort());
+        for (const row of request.skills) assert.equal(row.description, descriptions[row.name]);
+        for (const name of Object.keys(descriptions)) assert.ok(!request.prompt.includes(marker(name)));
       }
     } finally {
       await session.dispose();
