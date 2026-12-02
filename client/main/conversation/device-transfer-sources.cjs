@@ -32,25 +32,24 @@ function artifactFiles(profile, id, history) {
 
 async function inputFiles(workRoot, ref, snapshot, owner) {
   if (!workRoot || !path.isAbsolute(workRoot) || !/^[a-z0-9_-]{1,160}$/i.test(ref || '')) return [];
-  const temp = path.join(workRoot, 'temp'), root = path.join(temp, ref, '.soduwork-inputs');
+  const owners = require('../pi-session/paired-history-inputs.cjs');
   const files = [], seen = new Set();
   for (const message of snapshot?.messages || []) {
     if (message.role !== 'user') continue;
     for (const item of message.attachments || []) {
       const token = previewPath(item?.previewRef);
       if (!token || files.length >= MAX_FILES) continue;
-      const source = path.isAbsolute(token) ? token : owner?.row?.cwd && path.resolve(owner.row.cwd, token);
-      if (!source || seen.has(source)) continue;
+      const location = owners.stagingLocation(workRoot,
+        path.isAbsolute(token) ? token : owner?.row?.cwd && path.resolve(owner.row.cwd, token));
+      if (!location || seen.has(location.source)) continue;
+      const { source, root, ref: stagingRef } = location;
       const leaf = path.basename(source), dir = path.dirname(source), key = hash(item.previewRef);
       if (!allowed(leaf)) continue;
       // Relative or cross-ref materials need a receipt for this individual file.
-      if (!path.isAbsolute(token) || dir !== root) {
-        const stagingRef = path.basename(path.dirname(dir));
-        if (!owner || owner.row.deviceTransferId || dir !== path.join(temp, stagingRef, '.soduwork-inputs') ||
-            !require('../pi-session/paired-history-inputs.cjs').hasFileReceipt(owner.app, owner.row.id, stagingRef, leaf)) continue;
-      }
+      if ((!path.isAbsolute(token) || stagingRef !== ref) && (!owner || owner.row.deviceTransferId ||
+          !owners.hasFileReceipt(owner.app, owner.row.id, stagingRef, leaf))) continue;
       try {
-        assertNoLinks(workRoot, source);
+        assertNoLinks(root, source);
         const stat = await fs.lstat(source, { bigint: true });
         if (!stat.isFile() || stat.nlink !== 1n || Number(stat.size) !== item.size || Number(stat.size) > MAX_BYTES) continue;
         seen.add(source);

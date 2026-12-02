@@ -46,6 +46,19 @@ function ownsStagingRef({ app, row, ref, filename }) {
   return [row, ...segments].some(part => part.adapterId && part.adapterId !== 'pi' &&
     (part.sessionId || part.id) === require('../agent-runtime/runner-adapter').runnerRefForDispatch('chat:' + ref + ':' + part.adapterId));
 }
+function stagingLocation(workRoot, target) {
+  if (!workRoot || !target || !path.isAbsolute(target)) return null;
+  const leaf = path.basename(target), ref = path.basename(path.dirname(path.dirname(target)));
+  if (!/^[a-z0-9_-]{1,160}$/i.test(ref)) return null;
+  const tail = path.join('temp', ref, '.soduwork-inputs', leaf);
+  try {
+    // Resolve only the configured root. Children stay lexical for the link checks at the point of access.
+    const root = fs.realpathSync.native(workRoot), source = path.join(root, tail);
+    if (!path.relative(source, target) || !path.relative(path.join(workRoot, tail), target))
+      return { ref, root, source };
+  } catch { /* Unavailable roots cannot authorize an input. */ }
+  return null;
+}
 async function read({ app, row, session, workRoot, file, offset, version }) {
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > file.size ||
       file.size > 256 * 1024 * 1024 || (offset > 0 && !/^[a-f0-9]{64}$/.test(version)))
@@ -53,17 +66,14 @@ async function read({ app, row, session, workRoot, file, offset, version }) {
   const manifest = require('../conversation/runtime-segments').read(app, row.id, true);
   const live = session.findBySessionId?.(row.id);
   const refs = new Set([row.ref, live?.ref, manifest?.active?.ref, ...(manifest?.segments || []).map(segment => segment.ref)]);
-  const temp = path.join(workRoot, 'temp');
   const source = sourcePath(file);
-  const target = path.isAbsolute(source) ? path.normalize(source) : row.cwd && path.resolve(row.cwd, source);
-  if (target) {
-    const ref = path.basename(path.dirname(path.dirname(target)));
-    if (fs.existsSync(ownerFile(app, row.id, ref)) || hasFileReceipt(app, row.id, ref, path.basename(target))) refs.add(ref);
-  }
-  if (!target || ![...refs].some(ref => typeof ref === 'string' && /^[a-z0-9_-]{1,160}$/i.test(ref) &&
-      path.dirname(target) === path.join(temp, ref, '.soduwork-inputs'))) throw unavailable();
+  const location = stagingLocation(workRoot, path.isAbsolute(source) ? path.normalize(source) : row.cwd && path.resolve(row.cwd, source));
+  if (!location) throw unavailable();
+  const { ref, root, source: target } = location;
+  if (!refs.has(ref) && !fs.existsSync(ownerFile(app, row.id, ref)) &&
+      !hasFileReceipt(app, row.id, ref, path.basename(target))) throw unavailable();
   try {
-    assertNoLinks(workRoot, target);
+    assertNoLinks(root, target);
     const before = await fs.promises.lstat(target, { bigint: true });
     if (!before.isFile() || before.nlink !== 1n || before.size !== BigInt(file.size)) throw unavailable();
     const expected = stamp(before), current = hash(expected);
@@ -78,11 +88,11 @@ async function read({ app, row, session, workRoot, file, offset, version }) {
         if (!bytesRead) throw unavailable();
         read += bytesRead;
       }
-      assertNoLinks(workRoot, target);
+      assertNoLinks(root, target);
       if (!same(stamp(await handle.stat({ bigint: true })), expected) ||
           !same(stamp(await fs.promises.lstat(target, { bigint: true })), expected)) throw unavailable();
       return { offset, size: file.size, version: current, data: bytes.toString('base64') };
     } finally { await handle.close(); }
   } catch { throw unavailable(); }
 }
-module.exports = { hasSource, key, read, remember, hasFileReceipt, ownsStagingRef };
+module.exports = { hasSource, key, read, remember, stagingLocation, hasFileReceipt, ownsStagingRef };

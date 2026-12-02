@@ -5,14 +5,20 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const { EventEmitter } = require('node:events'), { createRequire } = require('node:module');
 const { MAX_FILES, MAX_BYTES } = require('../main/pi-session/attachments');
 
-function fixture(t, taskFiles = [], preparationError = '', scratch = false) {
+function fixture(t, taskFiles = [], preparationError = '', location = 'project') {
   // HTTP is mocked separately; native WebSocket also needs an offline fixture.
   t.mock.method(global, 'WebSocket', function () { throw new Error('Fixture WebSocket is unavailable'); });
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-task-send-attachments-'));
-  const workRoot = path.join(directory, 'SoduWork');
-  const cwd = scratch ? path.join(workRoot, 'temp', 'chat-original') : path.join(directory, 'workspace');
+  const directory = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-task-send-attachments-')));
+  const profile = location === 'aliased scratch' ? path.join(directory, 'configured') : directory;
+  const physical = location === 'aliased scratch' ? path.join(directory, 'physical') : directory;
+  if (profile !== physical) {
+    fs.mkdirSync(physical);
+    fs.symlinkSync(physical, profile, process.platform === 'win32' ? 'junction' : 'dir');
+  }
+  const workRoot = path.join(profile, 'SoduWork');
+  const cwd = location === 'project' ? path.join(directory, 'workspace') : path.join(physical, 'SoduWork', 'temp', 'chat-original');
   fs.mkdirSync(cwd, { recursive: true });
-  const app = new EventEmitter(); app.getPath = () => directory;
+  const app = new EventEmitter(); app.getPath = key => key === 'documents' ? profile : physical;
   const handlers = new Map(), submitted = [], stopped = [], prepared = [];
   const handle = { ref: 'qa-ref', sessionId: 'qa-chat', cwd,
     on: () => () => {},
@@ -54,7 +60,7 @@ function fixture(t, taskFiles = [], preparationError = '', scratch = false) {
   const ready = installed.open({ adapterId: 'pi', cwd, capabilities: [] });
   t.after(async () => {
     app.emit('before-quit'); await installed.dispose();
-    assert.equal(path.dirname(path.resolve(directory)), path.resolve(os.tmpdir()));
+    assert.equal(path.dirname(directory), fs.realpathSync.native(os.tmpdir()));
     assert.ok(path.basename(directory).startsWith('soduwork-task-send-attachments-'));
     fs.rmSync(directory, { recursive: true, force: true });
   });
@@ -71,7 +77,7 @@ function fixture(t, taskFiles = [], preparationError = '', scratch = false) {
 const file = (name, text) => ({ name, data: Buffer.from(text) });
 
 test('native rework stages the prior version in the bound scratch workspace when the IPC ref changes', async t => {
-  const f = fixture(t, [file('future-essay.txt', 'reviewed version')], '', true);
+  const f = fixture(t, [file('future-essay.txt', 'reviewed version')], '', 'aliased scratch');
   const dir = path.join(f.cwd, '.soduwork-inputs'), filename = 'future-essay-2.txt';
   fs.mkdirSync(dir);
   fs.writeFileSync(path.join(dir, 'future-essay.txt'), 'preexisting file');
@@ -85,6 +91,7 @@ test('native rework stages the prior version in the bound scratch workspace when
   assert.ok(options.promptText.includes(f.cwd));
   assert.ok(!options.promptText.includes(path.join(f.workRoot, 'temp', f.handle.ref)));
   assert.ok(!text.includes(f.cwd));
+  assert.notEqual(f.workRoot, fs.realpathSync.native(f.workRoot));
 
   const contract = require('../main/pi-session/attachment-contract');
   const [attachment] = contract.parse(contract.augment(text, [material])).files;
@@ -93,6 +100,8 @@ test('native rework stages the prior version in the bound scratch workspace when
   const request = { app: f.app, workRoot: f.workRoot, row, file: attachment, session: {}, offset: 0 };
   const read = await owners.read(request);
   assert.equal(Buffer.from(read.data, 'base64').toString(), 'reviewed version');
+  const aliasRow = { ...row, cwd: path.join(f.workRoot, 'temp', path.basename(row.cwd)) };
+  assert.equal((await owners.read({ ...request, row: aliasRow })).data, read.data);
   const owner = { app: f.app, row, ref: path.basename(f.cwd) };
   assert.equal(owners.ownsStagingRef({ ...owner, filename }), true);
   assert.equal(owners.ownsStagingRef({ ...owner, filename: 'future-essay.txt' }), false);
@@ -101,7 +110,7 @@ test('native rework stages the prior version in the bound scratch workspace when
   await assert.rejects(owners.read({ ...request, file: previous }));
   const snapshot = { messages: [{ role: 'user', attachments: [previous, attachment] }] };
   const transfer = require('../main/conversation/device-transfer-sources.cjs');
-  const sources = await transfer.inputFiles(f.workRoot, f.handle.ref, snapshot, { app: f.app, row });
+  const sources = await transfer.inputFiles(f.workRoot, f.handle.ref, snapshot, { app: f.app, row: aliasRow });
   assert.deepEqual(sources.map(source => path.join(source.sourceRoot, source.relative)), [material.path]);
   assert.deepEqual(await transfer.inputFiles(f.workRoot, f.handle.ref, snapshot, {
     app: f.app, row: { ...row, id: 'other-conversation' },
@@ -109,7 +118,7 @@ test('native rework stages the prior version in the bound scratch workspace when
 });
 
 test('native rework rejects a linked input directory and releases the queued task receipt', async t => {
-  const f = fixture(t, [file('material.txt', 'must stay private')], '', true);
+  const f = fixture(t, [file('material.txt', 'must stay private')], '', 'scratch');
   const neighbor = path.join(f.workRoot, 'temp', 'chat-neighbor');
   fs.mkdirSync(neighbor);
   fs.symlinkSync(neighbor, path.join(f.cwd, '.soduwork-inputs'), process.platform === 'win32' ? 'junction' : 'dir');
@@ -118,6 +127,18 @@ test('native rework rejects a linked input directory and releases the queued tas
   assert.deepEqual(f.stopped, ['stopped']);
   assert.equal(f.submitted.length, 0);
   assert.deepEqual(fs.readdirSync(neighbor), []);
+});
+
+test('a link below the configured root cannot redirect private rework staging', async t => {
+  const f = fixture(t, [file('material.txt', 'private input')]);
+  const destination = path.join(f.cwd, 'neighbor');
+  fs.mkdirSync(destination);
+  fs.mkdirSync(f.workRoot, { recursive: true });
+  fs.symlinkSync(destination, path.join(f.workRoot, 'temp'), process.platform === 'win32' ? 'junction' : 'dir');
+  const result = await f.send([], { reworkSession: true });
+  assert.equal(result.ok, false);
+  assert.deepEqual(f.stopped, ['stopped']);
+  assert.deepEqual(fs.readdirSync(destination), []);
 });
 
 test('rework in a shared project keeps the private input stage separate and names the bound output directory', async t => {
