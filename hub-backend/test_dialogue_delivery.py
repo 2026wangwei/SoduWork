@@ -213,3 +213,20 @@ class DialogueDeliveryTests(unittest.TestCase):
         self.assertEqual(delivery.assess(self.root, self.key, "svg", before, "A lunar eclipse.", set()), ([], ""))
         saved.write_text("invalid")
         self.assertEqual(delivery.assess(self.root, self.key, "svg", before, "A lunar eclipse.", {saved}), ([], ""))
+
+    def test_completed_read_cannot_publish_an_in_place_change_before_open(self):
+        target = self.root / "receipt.png"
+        target.write_bytes(b"original")
+        meta = target.stat()
+        stamp = meta.st_ino, meta.st_size, meta.st_mtime_ns
+        native_open = os.open
+
+        def open_after_change(path, flags):
+            target.write_bytes(b"replaced")
+            changed = meta.st_mtime_ns + 2_000_000_000
+            os.utime(target, ns=(changed, changed))
+            return native_open(path, flags)
+
+        with patch.object(os, "open", side_effect=open_after_change):
+            with self.assertRaisesRegex(ValueError, "replaced"):
+                delivery.codex_generated_image._read_package_file(target, expected_stamp=stamp)

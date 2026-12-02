@@ -63,7 +63,8 @@ def _read_package_file(path, *, expected_stamp=None):
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     with os.fdopen(os.open(path, flags), "rb") as stream:
         opened = os.fstat(stream.fileno())
-        if not os.path.samestat(before, opened) or _resolved(path) != path:
+        if (not os.path.samestat(before, opened) or before.st_size != opened.st_size
+                or before.st_mtime_ns != opened.st_mtime_ns or _resolved(path) != path):
             raise ValueError("Generated image file was replaced")
         data = stream.read(_MAX_BYTES + 1)
         after = os.fstat(stream.fileno())
