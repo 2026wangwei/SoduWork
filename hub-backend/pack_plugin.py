@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import io
 import json
 import os
@@ -67,11 +68,15 @@ def pack_app_draft(path: Path, target: Path) -> Path:
         raise ValueError('输出文件必须位于媒体目录之外')
     target.parent.mkdir(exist_ok=True, parents=True)
     with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
-        tmp.write(base)
         staged = Path(tmp.name)
     try:
-        with zipfile.ZipFile(staged, 'a') as archive:
-            count, size = len(archive.infolist()), len(base)
+        with zipfile.ZipFile(io.BytesIO(base)) as ordinary, zipfile.ZipFile(staged, 'w') as archive:
+            manifest = json.loads(ordinary.read('plugin.json'))
+            for info in ordinary.infolist():
+                if info.filename != 'plugin.json':
+                    archive.writestr(info, ordinary.read(info))
+            index = {}
+            count, size = len(ordinary.infolist()), len(base)
             for asset in sorted(media_dir.rglob('*')):
                 plugin_resources._no_links(root, asset)
                 if asset.is_dir():
@@ -84,20 +89,26 @@ def pack_app_draft(path: Path, target: Path) -> Path:
                         or size > plugin_shared_media.MAX_ARCHIVE or count > plugin_packages._MAX_FILES):
                     raise ValueError('共享媒体格式、数量或容量超过限制：' + name)
                 with asset.open('rb') as source, archive.open(name, 'w') as entry:
+                    digest = hashlib.sha256()
                     remaining = before.st_size
                     while remaining:
                         chunk = source.read(min(plugin_shared_media.CHUNK, remaining))
                         if not chunk:
                             raise ValueError('打包过程中共享媒体已变化：' + name)
+                        digest.update(chunk)
                         entry.write(chunk)
                         remaining -= len(chunk)
                     after = os.fstat(source.fileno())
                     if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != (
                             before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns):
                         raise ValueError('打包过程中共享媒体已变化：' + name)
-        parsed = plugin_packages.parse_file(staged)
-        if declared_media is not None and declared_media != parsed['manifest'].get('sharedMedia', {}):
-            raise ValueError('本地 shared-media 文件与草稿清单不匹配')
+                index[name] = {'size': before.st_size, 'sha256': digest.hexdigest()}
+            if declared_media is not None and declared_media != index:
+                raise ValueError('本地 shared-media 文件与草稿清单不匹配')
+            if index:
+                manifest['sharedMedia'] = index
+            archive.writestr('plugin.json', json.dumps(manifest, ensure_ascii=False), compress_type=zipfile.ZIP_DEFLATED)
+        plugin_packages.parse_file(staged)
         staged.replace(target)
     finally:
         staged.unlink(missing_ok=True)

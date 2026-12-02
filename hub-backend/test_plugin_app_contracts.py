@@ -33,7 +33,7 @@ class PluginAppTests(unittest.TestCase):
         imported = plugin_packages.personal_draft(plugin_packages.parse(plugin_drafts.build(body)))
         self.assertEqual(imported['ui']['contributions'][0]['source']['mediaUrls'], [image])
         for bad in (None, ['http://assets.example.org/movie'], ['https://localhost/movie'],
-                    ['https://a.example.org/movie?token=private'], ['https://a.example.org/../movie']):
+                    ['https://a.example.org/movie?token=private'], ['https://a.example.org/movie?to%6Ben=private'], ['https://a.example.org/../movie']):
             source['mediaUrls'] = bad
             with self.subTest(value=bad), self.assertRaises(ValueError):
                 plugin_drafts.build(body)

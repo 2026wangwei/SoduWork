@@ -10,7 +10,7 @@ from sqlalchemy import inspect as sa_inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import automation_models as am, models
-from . import file_io, product_brand
+from . import product_brand
 from . import (approval_routing, plugin_audience, plugin_compat,
                plugin_identity, plugin_marketplace, plugin_packages,
                plugin_route_readiness, plugin_runtime, plugin_signatures, rbac,
@@ -297,6 +297,8 @@ async def install(session: AsyncSession, data, user, org_id: str | None = None, 
                   source_channel: str = "admin-import", source_name: str = "",
                   publisher_candidate: dict | None = None,
                   source_plugin_id: str = "", parsed_package: dict | None = None) -> dict:
+    from . import file_io
+
     parsed = parsed_package if parsed_package is not None else await file_io.run(plugin_packages.parse, data)
     if source_plugin_id:
         from . import plugin_access
@@ -383,6 +385,8 @@ async def approve_version(session: AsyncSession, version: am.PluginVersion, enab
         if signature_state not in {"unsigned", "platform"}:
             if not version.package_path or not os.path.isfile(version.package_path):
                 raise ValueError("签名插件的原始包已缺失，不能发布")
+            from . import file_io
+
             parsed = await file_io.run(plugin_packages.parse_file, version.package_path)
             if parsed.get("checksum") != version.checksum:
                 raise ValueError("插件包内容与不可变版本不一致")

@@ -88,7 +88,7 @@
 
 在桌面端打开已安装即用的设置，选择「申请上架」和可见范围。客户端在本机为完整归档签名，并流式提交 Hub 审核。审核通过后，范围内成员安装该版本即可查看共享素材。
 
-使用仓库的 Hub Python 环境运行 `python hub-backend/pack_plugin.py --app-draft project/soduwork-plugin-draft.json --output gallery.soduwork-plugin`，会收集 `project/shared-media/` 中的素材并校验整个包。在 Hub 插件中心导入该文件，审核后发布。桌面端直接安装散装草稿时，草稿的 `sharedMedia` 对象按媒体路径声明小写 SHA-256 和字节数。使用反向代理部署时，请为上传请求预留 ZIP 和 multipart 边界所需的容量。 桌面客户端可通过原生文件选择器导入草稿或 ZIP，并将已安装版本导出到其他设备离线使用。仅有旧版文件选择器的浏览器可通过 Hub 管理端导入超过 10 MiB 的媒体包。
+使用仓库的 Hub Python 环境运行 `python hub-backend/pack_plugin.py --app-draft project/soduwork-plugin-draft.json --output gallery.soduwork-plugin`，会将素材的 SHA-256 和字节数写入 `plugin.json` 的 `sharedMedia` 清单，并校验整个包。缺少该原生清单的旧包继续按普通资源处理同名目录。在 Hub 插件中心导入该文件，审核后发布。桌面端直接安装散装草稿时，草稿的 `sharedMedia` 对象按媒体路径声明小写 SHA-256 和字节数。使用反向代理部署时，请为上传请求预留 ZIP 和 multipart 边界所需的容量。 桌面客户端可通过原生文件选择器导入草稿或 ZIP，并将已安装版本导出到其他设备离线使用。仅有旧版文件选择器的浏览器可通过 Hub 管理端导入超过 10 MiB 的媒体包。
 也可以把 `workflow` 拆到同目录的 `workflow.json`。
 
 ```json

@@ -18,13 +18,14 @@ function mediaUrls(value) {
   if (!Array.isArray(value) || value.length > 300) throw Error('包内页面最多声明 300 个公共媒体地址');
   const urls = new Set();
   const invalid = () => Error('媒体资源须使用不带凭据的完整公共 HTTPS 地址');
+  const secretKey = /^(?:password|passwd|token|secret|api[_-]?key|access[_-]?key|authorization|credential|signature|sig|x-amz-.+|x-goog-(?:credential|signature))$/i;
   for (const raw of value) {
     if (typeof raw !== 'string' || raw.length > 2048 || !/^https:\/\/[!-~]+$/.test(raw) ||
-        /[#\\'"<>\x60]/.test(raw) || /[?&](?:password|passwd|token|secret|api[_-]?key|access[_-]?key|authorization|credential|signature|sig|x-amz-[^=]+)=/i.test(raw)) throw invalid();
+        /[#\\'"<>\x60]/.test(raw)) throw invalid();
     let url;
     try { url = new URL(raw); } catch { throw invalid(); }
     const labels = url.hostname.split('.');
-    if (url.href !== raw || url.username || url.password || url.port ||
+    if ([...url.searchParams.keys()].some(key => secretKey.test(key)) || url.href !== raw || url.username || url.password || url.port ||
         labels.length < 2 || labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) ||
         !/^[a-z][a-z0-9-]*$/.test(labels.at(-1)) || /\.(?:invalid|localhost|local|internal|test|onion)$/.test(url.hostname)) throw invalid();
     urls.add(raw);

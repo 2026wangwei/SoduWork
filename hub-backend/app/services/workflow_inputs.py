@@ -12,7 +12,6 @@ from .. import automation_models as am
 from .. import models
 from . import file_io, plugin_packages, skills, storage, workflow_contracts
 
-
 _DECISION_REASONS = {
     "ready", "missing_toolchain", "missing_credentials", "missing_input",
     "no_reproducible_issue", "unsafe_change", "other",

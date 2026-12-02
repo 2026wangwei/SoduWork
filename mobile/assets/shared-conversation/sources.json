@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "sourceHash": "720f23db66f8b576076e833f86540ce877ef684062a681ebc0792b54f77b10da",
-  "assetHash": "a72189aeee4c75380e587ff5086edb87a025a275ae14b387d4ff29df3f5fd067",
+  "sourceHash": "c645fab0aa1e96fafc69e896db461b92c58bca0ceaeffbd6f963df8b54bc05a6",
+  "assetHash": "02523ebd83df10b01b2d72261580ce937bc693f5a3394e121173f56b122066ae",
   "runtimeCatalogSha256": "c5b22865efd96603d5eeb4e0cdad72d9261af1d60e873fab0c9168468d420013",
   "files": [
     {
@@ -271,8 +271,8 @@
     },
     {
       "path": "components/panels/panels-plugin-builder-entry.js",
-      "sha256": "e3c933312432e39bdd519553c4e9bab16dc1a8bf6b38dc0b4c8d274325a75248",
-      "bytes": 5730
+      "sha256": "1c3baab8f556beb124f8f03f64d18e27790bc6182ce5c343e72a174d5ae70c33",
+      "bytes": 5909
     },
     {
       "path": "components/panels/chat-mate-mention.js",

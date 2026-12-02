@@ -3,11 +3,11 @@ not grant trust or enable execution.
 """
 from __future__ import annotations
 import hashlib
+import io
 import json
 import os
 import re
 import stat
-import shutil
 import tempfile
 import unicodedata
 import zipfile
@@ -18,7 +18,6 @@ from . import (execution_capabilities, execution_policy, plugin_adapters,
                plugin_setup_contracts, plugin_signatures, plugin_skill_cache,
                plugin_ui_contracts, plugin_icons, plugin_window_contracts,
                workflow_contracts)
-from . import plugin_shared_media as shared_media
 from . import plugin_platforms
 from . import plugin_app_contracts
 from . import plugin_covers
@@ -78,6 +77,8 @@ def _portable_zip_name(name: str) -> str:
 def _canonical_digest(zf: zipfile.ZipFile, names: dict[str, zipfile.ZipInfo],
                       excluded: set[str] | None = None) -> str:
     """Package identity ignores zip timestamps, compression and entry order."""
+    from . import plugin_shared_media as shared_media
+
     digest = hashlib.sha256()
     skipped = excluded or set()
     for name in sorted(names):
@@ -98,8 +99,10 @@ def parse_file(filename: str) -> dict:
 
 
 def parse(data) -> dict:
+    from . import plugin_shared_media as shared_media
+
     with shared_media.source_stream(data) as stream:
-        size = stream.seek(0, os.SEEK_END)
+        size = stream.seek(0, io.SEEK_END)
         shared_media.bound_directory(stream, size, _MAX_FILES, _MAX_PACKAGE)
         try:
             with zipfile.ZipFile(stream) as zf:
@@ -108,15 +111,21 @@ def parse(data) -> dict:
             raise ValueError("插件包不是有效的 ZIP 压缩包") from exc
 
 
+def _read_manifest(zf, member):
+    try:
+        manifest = json.loads(zf.read(member).decode('utf-8'))
+    except (ValueError, UnicodeError) as exc:
+        raise ValueError("插件清单不是有效的 UTF-8 JSON") from exc
+    if not isinstance(manifest, dict):
+        raise ValueError("插件清单必须是 JSON 对象")
+    return manifest
+
+
 def _parse_archive(data, size, zf):
+    from . import plugin_shared_media as shared_media
+
     infos = zf.infolist()
-    media = shared_media.classify(infos)
-    media_size = sum(x.file_size for x in media.values())
-    if media_size > size:
-        raise ValueError("共享媒体目录大小无效")
-    if size - media_size > _MAX_PACKAGE:
-        raise ValueError("插件包普通内容超过 10MB")
-    if len(infos) > _MAX_FILES or sum(x.file_size for x in infos) - media_size > _MAX_UNPACKED:
+    if len(infos) > _MAX_FILES:
         raise ValueError("插件包文件过多或解压后超过 30MB")
     if any(not _safe_zip(info) for info in infos):
         raise ValueError("插件包包含越界路径或符号链接")
@@ -126,10 +135,29 @@ def _parse_archive(data, size, zf):
         raise ValueError("插件包包含重复文件路径")
     if len({_portable_zip_name(name) for name in names}) != len(names):
         raise ValueError("插件包包含跨平台会冲突的文件路径")
+    # A historical package can have ordinary files named shared-media/*.
+    # Only the native app manifest can opt into the larger binary budget.
+    root_manifest = None
+    if 'plugin.json' in names:
+        if names['plugin.json'].file_size > _MAX_UNPACKED:
+            raise ValueError("插件包文件过多或解压后超过 30MB")
+        root_manifest = _read_manifest(zf, names['plugin.json'])
+    declared_media = None
+    if (root_manifest and root_manifest.get('template') == 'app'
+            and not str(root_manifest.get('$schema') or '').startswith('https://agent-plugins.org/')):
+        declared_media = root_manifest.get('sharedMedia')
+        if declared_media is not None and not isinstance(declared_media, dict):
+            raise ValueError('无效的共享媒体清单')
+    media = shared_media.classify(infos) if declared_media else {}
+    media_size = sum(x.file_size for x in media.values())
+    if media_size > size:
+        raise ValueError("共享媒体目录大小无效")
+    if size - media_size > _MAX_PACKAGE:
+        raise ValueError("插件包普通内容超过 10MB")
+    if sum(x.file_size for x in infos) - media_size > _MAX_UNPACKED:
+        raise ValueError("插件包文件过多或解压后超过 30MB")
     checksum, content_checksum, media_index = shared_media.digests(
         zf, names, media, plugin_signatures.SIGNATURE_PATH)
-    if media and 'plugin.json' not in names:
-        raise ValueError("共享媒体需要原生即用包")
     manifest_name = "plugin.json" if "plugin.json" in names else (
         "soduwork/plugin.json" if "soduwork/plugin.json" in names else "")
     if not manifest_name:
@@ -145,7 +173,7 @@ def _parse_archive(data, size, zf):
     adapter = None
     if manifest_name:
         try:
-            manifest = json.loads(zf.read(names[manifest_name]).decode("utf-8"))
+            manifest = root_manifest if manifest_name == "plugin.json" else _read_manifest(zf, names[manifest_name])
             workflow = None
             workflow_name = (manifest_name.rsplit("/", 1)[0] + "/workflow.json"
                              if "/" in manifest_name else "workflow.json")
@@ -153,8 +181,6 @@ def _parse_archive(data, size, zf):
                 workflow = json.loads(zf.read(names[workflow_name]).decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as e:
             raise ValueError("插件清单不是有效的 UTF-8 JSON") from e
-        if not isinstance(manifest, dict):
-            raise ValueError("插件清单必须是 JSON 对象")
         if str(manifest.get("$schema") or "").startswith("https://agent-plugins.org/"):
             adapter = plugin_adapters.adapt(
                 zf, names, "agent-plugins", manifest_name, checksum)
@@ -182,7 +208,6 @@ def _parse_archive(data, size, zf):
             "找不到 SoduWork、Codex 或 Claude 插件入口（plugin.json / "
             ".codex-plugin/plugin.json / .claude-plugin/plugin.json / skills/*/SKILL.md）")
     normalized, wf, report = normalize(adapter["manifest"], adapter.get("workflow"))
-    declared_media = adapter["manifest"].get("sharedMedia")
     if declared_media is not None and declared_media != media_index:
         raise ValueError('声明的共享媒体文件、大小或 SHA-256 与压缩包不匹配')
     if media:
@@ -246,6 +271,10 @@ def _stored_checksum(path: str) -> str:
 
 
 def store(parsed: dict) -> str:
+    import shutil
+
+    from . import plugin_shared_media as shared_media
+
     key = parsed["manifest"]["key"]
     checksum = parsed["checksum"]
     source = parsed.get("archiveSource", parsed.get("bytes"))
@@ -310,6 +339,8 @@ def personal_draft(parsed: dict) -> dict:
     bundled = [item for item in report.get("bundledSkills") or []
                if isinstance(item, dict)][:12]
     if bundled:
+        from . import plugin_shared_media as shared_media
+
         source = parsed.get("archiveSource", parsed.get("bytes"))
         with shared_media.source_stream(source) as stream, zipfile.ZipFile(stream) as archive:
             names = {item.filename.replace("\\", "/"): item

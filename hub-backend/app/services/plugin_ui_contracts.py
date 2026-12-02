@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 MAX_CONTRIBUTIONS = 12
 BRIDGE_CAPABILITIES = {
@@ -95,11 +95,13 @@ def _media_urls(value: dict) -> dict:
     for raw in urls:
         error = ValueError("媒体资源须使用不带凭据的完整公共 HTTPS 地址")
         if (not isinstance(raw, str) or len(raw) > 2048 or not re.fullmatch(r"https://[!-~]+", raw)
-                or re.search(r"""[#\\"'<>`]""", raw)
-                or re.search(r"[?&](?:password|passwd|token|secret|api[_-]?key|access[_-]?key|"
-                             r"authorization|credential|signature|sig|x-amz-[^=]+)=", raw, re.I)):
+                or re.search(r"""[#\\"'<>`]""", raw)):
             raise error
         parsed = urlsplit(raw)
+        keys = (name for name, _ in parse_qsl(parsed.query, keep_blank_values=True))
+        if any(re.fullmatch(r"password|passwd|token|secret|api[_-]?key|access[_-]?key|authorization|"
+                            r"credential|signature|sig|x-amz-.+|x-goog-(?:credential|signature)", key, re.I) for key in keys):
+            raise error
         labels = parsed.netloc.split(".")
         if (len(labels) < 2 or not parsed.path.startswith("/") or not all(
                 re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels)

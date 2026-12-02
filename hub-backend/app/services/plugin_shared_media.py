@@ -1,15 +1,15 @@
 """Disk-backed, versioned passive media for installed package pages."""
-from contextlib import contextmanager
-from functools import lru_cache
 import hashlib
 import io
 import os
-from pathlib import Path
 import re
 import struct
 import tempfile
 import unicodedata
 import zipfile
+from contextlib import contextmanager
+from functools import lru_cache
+from pathlib import Path
 
 PREFIX = 'shared-media/'
 MAX_ARCHIVE = 512 * 1024 * 1024

@@ -2,21 +2,48 @@
 from __future__ import annotations
 
 import json
-from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, UploadFile, Request, Response
-from starlette.concurrency import run_in_threadpool
+
+from fastapi import (
+    APIRouter,
+    Body,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+)
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from .. import automation_models as am
 from ..auth import verify_claims
 from ..db import get_session
 from ..deps import current_client
 from ..models import Client, OrgUnit, User
-from ..services import (audit, file_io, device_auth, mcp_servers, plugin_audience,
-                        plugin_access, plugin_conversation, plugin_drafts, plugin_installations,
-                        plugin_marketplace, plugin_mcp_gateway, plugin_mcp_limits, plugin_packages,
-                        plugin_service, plugin_setup_contracts, plugin_builtin,
-                        plugin_signatures, rbac, plugin_application_mcp)
+from ..services import (
+    audit,
+    device_auth,
+    file_io,
+    mcp_servers,
+    plugin_access,
+    plugin_application_mcp,
+    plugin_audience,
+    plugin_builtin,
+    plugin_conversation,
+    plugin_drafts,
+    plugin_installations,
+    plugin_marketplace,
+    plugin_mcp_gateway,
+    plugin_mcp_limits,
+    plugin_packages,
+    plugin_service,
+    plugin_setup_contracts,
+    plugin_signatures,
+    rbac,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["plugins"])
 
@@ -280,8 +307,8 @@ async def client_plugin_ui_package(plugin_id: str, request: Request, response: R
 @router.api_route("/plugins/{plugin_id}/versions/{version_id}/shared-media/{name:path}", methods=["GET", "HEAD"])
 async def installed_shared_media(plugin_id: str, version_id: str, name: str,
     client: Client = Depends(current_client), session: AsyncSession = Depends(get_session)):
-    from .plugin_media import version_file
     from ..services import plugin_installed
+    from .plugin_media import version_file
     actor = await _client_actor(session, client)
     try:
         selected = await plugin_installed.resolve(session, actor.org_id, actor.user_id,

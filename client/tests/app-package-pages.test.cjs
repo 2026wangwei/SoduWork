@@ -253,3 +253,10 @@ test('a package page streams only media pinned to its authorized Hub version', a
   assert.equal((await f.request(origin + '/' + mediaPath)).status, 403);
   assert.equal(mediaRequests, 1);
 });
+
+test('public package media checks credential parameter names after URL decoding', () => {
+  const { mediaUrls } = require('../core/plugin-package-page.cjs');
+  assert.throws(() => mediaUrls(['https://assets.example.org/image.png?ap%69_key=fixture']), /公共 HTTPS/);
+  const url = 'https://assets.example.org/image.png?width=1600';
+  assert.deepEqual(mediaUrls([url]), { mediaUrls: [url] });
+});

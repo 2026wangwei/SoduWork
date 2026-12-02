@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import base64
 import contextlib
-from functools import lru_cache
 import os
 import zipfile
+from copy import deepcopy
+from functools import lru_cache
 
 from . import plugin_resources
 
@@ -95,6 +96,9 @@ def for_version(version) -> dict:
         return {"resources": [], "skills": [], "digest": plugin_resources.digest([])}
     if not os.path.isfile(path):
         raise ValueError("插件原始包缺失，请重新发布完整版本")
+    if manifest.get("sharedMedia"):
+        _, bundle = _resources_for_media_version(version)
+        return deepcopy(bundle)
     parsed = plugin_packages.parse_file(path)
     if parsed["checksum"] != version.checksum:
         raise ValueError("插件原始包校验失败，禁止加载被修改的资源")
@@ -115,13 +119,23 @@ def cache_tag(version) -> str:
 
 
 @lru_cache(maxsize=2)
-def _media_ui_resources(path, checksum, tag):
-    # A replaced file receives a new tag. Keep bounded UI resources only.
+def _media_resources(path, checksum, tag):
+    # Each collection contains at most MAX_BYTES of decoded resources. The LRU
+    # retains two versions and never holds the archive or its shared media.
     from . import plugin_packages
     parsed = plugin_packages.parse_file(path)
     if parsed['checksum'] != checksum:
         raise ValueError('插件原始包校验失败，禁止加载被修改的资源')
-    return tuple(row for row in parsed.get('resources', []) if row['kind'] in ('ui', 'asset'))
+    files = tuple(row for row in parsed.get('resources', []) if row['kind'] in ('ui', 'asset'))
+    return files, parsed['resourceBundle']
+
+
+def _resources_for_media_version(version):
+    tag = cache_tag(version)
+    resources = _media_resources(str(version.package_path), version.checksum, tag)
+    if cache_tag(version) != tag:
+        raise ValueError('插件包在读取期间发生变化，请重试')
+    return resources
 
 
 def ui_for_version(version) -> dict:
@@ -131,7 +145,8 @@ def ui_for_version(version) -> dict:
         raise ValueError('插件原始包缺失，请重新发布完整版本')
     manifest = dict(version.manifest or {})
     if manifest.get('sharedMedia'):
-        files = [dict(row) for row in _media_ui_resources(path, version.checksum, cache_tag(version))]
+        cached, _ = _resources_for_media_version(version)
+        files = [dict(row) for row in cached]
     else:
         parsed = plugin_packages.parse_file(path)
         if parsed['checksum'] != version.checksum:

@@ -14,12 +14,24 @@ from .. import automation_models as am
 from ..db import get_session
 from ..deps import require_any_perm, require_perm
 from ..models import Task, User
-from ..services import (audit, file_io, plugin_audience, plugin_evaluations,
-                        plugin_governance, plugin_marketplace, plugin_mcp_gateway,
-                        plugin_lifecycle_notifications,
-                        plugin_packages, plugin_rollout, plugin_service, plugin_signatures,
-                        plugin_starter, rbac,
-                        workflow_control, workflow_engine)
+from ..services import (
+    audit,
+    file_io,
+    plugin_audience,
+    plugin_evaluations,
+    plugin_governance,
+    plugin_lifecycle_notifications,
+    plugin_marketplace,
+    plugin_mcp_gateway,
+    plugin_packages,
+    plugin_rollout,
+    plugin_service,
+    plugin_signatures,
+    plugin_starter,
+    rbac,
+    workflow_control,
+    workflow_engine,
+)
 from .scope import task_or_404, visible_clients
 
 router = APIRouter(prefix="/api/v1/admin/plugins", tags=["plugins"])

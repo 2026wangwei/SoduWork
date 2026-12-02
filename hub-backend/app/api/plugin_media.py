@@ -1,11 +1,12 @@
 """Serve a passive member after its caller has authorized a specific version."""
-from pathlib import Path
 import zipfile
+from pathlib import Path
 
 from fastapi import HTTPException
 from starlette.responses import FileResponse
 
-from ..services import file_io, plugin_shared_media as media
+from ..services import file_io
+from ..services import plugin_shared_media as media
 
 
 async def version_file(version, version_id, name):
