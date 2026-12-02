@@ -153,7 +153,7 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
         !selected.taskRef && !selected.attachTask && !selected.requireTaskBinding && !selected.relocateWorkspace;
       const openOptions = requirementActivation
         ? { ...selected, chatId, taskSession: true, requireTaskBinding: Boolean(selected.taskRef) }
-        : passiveOpen ? { chatId, historyIntent: 'view' }
+        : passiveOpen ? { chatId, historyIntent: 'view', ...(selected.restoreRef ? { restoreRef: selected.restoreRef } : {}) }
         : previewRef
         ? { chatId, historyIntent: 'continue', adapterId: selected.adapterId, modelName: selected.modelName,
           ...(expectedPendingUserDigest ? { expectedPendingUserDigest } : {}),
