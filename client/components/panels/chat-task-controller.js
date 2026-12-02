@@ -332,6 +332,8 @@
     const key = String(id || '').trim();
     const x = ctx._collabTasks.get(key);
     if (!x) return;
+    const intent = ctx._composerRework?.();
+    if (intent && intent.taskId !== key && !options?.preview && !options?.keepPicker) ctx._discardComposerRework();
     ctx._activeCollabTaskId = key;
     ctx._collaborationTask = x.task || ctx._collaborationTask;
     ctx._collaborationTaskId = key;
@@ -347,31 +349,31 @@
     ctx._render();
   }
 
-  function _prepareReworkDraft(task, suggested = false) {
+  function _prepareReworkDraft(task) {
     const input = ctx._mount()?.querySelector('#nchatInput');
     if (!input) return;
     const draft = reworkDraft(task, task.workRouting?.reworkPending?.feedback);
-    // A suggested draft can be replaced with an unrelated question. The visible heading
-    // identifies this draft only after the user has rejected this specific submission.
     ctx._sessionOptions = { ...ctx._sessionOptions, reworkSession: true, reworkTaskId: task.id,
-      reworkRequestId: task.workRouting?.reworkPending?.requestId || '', reworkDraftHeader: suggested ? draft.split('\n')[0] : '',
+      reworkRequestId: task.workRouting?.reworkPending?.requestId || '', reworkOwner: ctx._draftOwnerScope?.() || '',
       acceptanceSession: false, acceptanceExecutionSession: false, approvalId: '', acceptanceAttachmentIds: [] };
     if (!input.value.trim()) input.value = draft;
     input.dispatchEvent(new Event('input', { bubbles: true }));
+    ctx._render?.();
   }
 
   function _offerReworkDraft(taskId, approvalId) {
     const task = ctx._collabTasks.get(taskId)?.task;
     const pending = task?.workRouting?.reworkPending;
     const input = ctx._mount()?.querySelector('#nchatInput');
-    if (!approvalId || ctx._activeCollabTaskId !== taskId || ctx._sessionOptions?.acceptanceSession || !input || input.value.trim() ||
+    if (!approvalId || ctx._activeCollabTaskId !== taskId || ctx._sessionOptions?.acceptanceSession || ctx._composerRework?.() || !input || input.value.trim() ||
         ctx._runtimeBusy?.() || task?.canContinueExecution !== true || !pending ||
         pending.requestId !== approvalId || task.workRouting.conversationTurn?.conversationId !== ctx._sessionId) return;
-    _prepareReworkDraft(task, true);
+    _prepareReworkDraft(task);
   }
 
   function _activateAcceptanceContext(opts, taskSnapshot, label) {
     if (!opts?.acceptanceSession && !opts?.acceptanceExecutionSession) return;
+    ctx._discardComposerRework?.();
     const taskId = String(opts.taskId || taskSnapshot?.id || ctx._sessionOptions.taskRef || '').trim();
     const approvalId = String(opts.approvalId || ''), mode = opts.acceptanceMode === 'auto' ? 'auto' : 'manual';
     const scope = JSON.stringify([taskId,approvalId,mode]);

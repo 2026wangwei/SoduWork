@@ -103,6 +103,7 @@
   function _clearConversationDraftScope() {
     ctx._draftScopeEpoch += 1;
     ctx._viewEpoch += 1;
+    _discardComposerRework();
     ctx._conversationDrafts.clear(); ctx._failedConversationDrafts.clear(); ctx._submissionDrafts.clear();
     attachmentDrafts.clear(); pluginDrafts.clear(); actionDrafts.clear();
     ctx._draftStorageLoaded = true;
@@ -139,7 +140,7 @@
         const updatedAt = Number(row && row.updatedAt || 0);
         const skills = _skillDraftNames(row && row.skills);
         const keptEmpty = keepsEmptyFirstSend(key, row?.firstSendRetry);
-        if (key && (text.trim() || skills.length || keptEmpty))
+        if (key && (text.trim() || skills.length || keptEmpty || row?.rework?.taskId && row.rework.owner))
           ctx._conversationDrafts.set(key, { text, skills, updatedAt: updatedAt || Date.now(),
             ...(row.rework ? { rework: row.rework } : {}),
             ...(row.firstSendRetry ? { firstSendRetry: row.firstSendRetry } : {}) });
@@ -168,6 +169,25 @@
     if (ctx._draftStorageTimer) return;
     ctx._draftStorageTimer = setTimeout(_flushConversationDrafts, 120);
   }
+  function _composerRework(includeSaved = true) {
+    const owner = _draftOwnerScope();
+    const opts = ctx._sessionOptions;
+    if (opts?.reworkSession && (!opts.reworkOwner || opts.reworkOwner === owner) && (opts.reworkTaskId || ctx._activeCollabTaskId))
+      return { taskId: opts.reworkTaskId || ctx._activeCollabTaskId, requestId: opts.reworkRequestId || '', owner };
+    if (!includeSaved || !owner || !ctx._sessionId) return null;
+    _loadConversationDrafts();
+    const stored = ctx._conversationDrafts.get(ctx._sessionId)?.rework;
+    return stored?.owner === owner && stored.taskId ? stored : null;
+  }
+  function _discardComposerRework() {
+    if (ctx._sessionOptions?.reworkSession) ctx._sessionOptions = { ...ctx._sessionOptions,
+      reworkSession: false, reworkTaskId: '', reworkRequestId: '', reworkOwner: '' };
+    const stored = ctx._conversationDrafts.get(ctx._sessionId);
+    if (stored?.rework) {
+      delete stored.rework;
+      _scheduleDraftStorage();
+    }
+  }
   function _rememberConversationText(key, value, selections) {
     if (restoringDraft) return;
     _loadConversationDrafts();
@@ -175,16 +195,14 @@
     const text = String(value || '');
     const skills = _skillDraftNames(selections === undefined ? ctx._conversationDrafts.get(resolvedKey)?.skills : selections);
     const firstSendRetry = ctx._conversationDrafts.get(resolvedKey)?.firstSendRetry;
-    const opts = ctx._sessionOptions || {};
     const owner = _draftOwnerScope();
     const existing = ctx._conversationDrafts.get(resolvedKey)?.rework;
-    const rework = resolvedKey === ctx._sessionId && opts.reworkSession && opts.reworkTaskId && owner
-      ? { taskId: opts.reworkTaskId, requestId: opts.reworkRequestId || '', header: opts.reworkDraftHeader || '', owner }
-      : existing?.owner === owner ? existing : null;
-    if (text.trim() || skills.length || firstSendRetry && (attachmentDrafts.get(resolvedKey)?.length ||
+    const storedRework = existing?.owner === owner ? existing : null;
+    const rework = resolvedKey === ctx._sessionId ? _composerRework() : storedRework;
+    if (text.trim() || skills.length || rework?.owner || firstSendRetry && (attachmentDrafts.get(resolvedKey)?.length ||
         keepsEmptyFirstSend(resolvedKey, firstSendRetry)))
       ctx._conversationDrafts.set(resolvedKey, { text, skills, updatedAt: Date.now(),
-        ...(rework && text.trim() && (!rework.header || text.startsWith(rework.header)) ? { rework } : {}), ...(firstSendRetry ? { firstSendRetry } : {}) });
+        ...(rework?.owner ? { rework } : {}), ...(firstSendRetry ? { firstSendRetry } : {}) });
     else ctx._conversationDrafts.delete(resolvedKey);
     while (ctx._conversationDrafts.size > 30) {
       const oldest = [...ctx._conversationDrafts.entries()]
@@ -239,6 +257,7 @@
   function _clearConversationDraft(key, options) {
     _loadConversationDrafts();
     const resolvedKey = draftKey(key || _draftKeyForCurrentSession());
+    if (resolvedKey === _draftKeyForCurrentSession()) _discardComposerRework();
     ctx._conversationDrafts.delete(resolvedKey);
     attachmentDrafts.delete(resolvedKey);
     pluginDrafts.delete(resolvedKey);
@@ -541,7 +560,7 @@
       say(String(error?.message || error)); return false;
     } finally { recoveringRequirements.delete(draft); }
   }
-  return { firstSendEditState, restoreFirstSendForEdit, _hasConversationDraft, _withConversationDraftRestore, _draftKeyForCurrentSession, _draftOwnerScope, _clearConversationDraftScope, _flushConversationDrafts, _rememberConversationText, _rememberConversationDraft, _conversationDraftText, _conversationDraftSkills, _clearConversationDraft, _moveConversationDraft, _restoreConversationDraft, _retainFailedConversationDraft, _restoreRetainedConversationFailure, _restoreRetryDraft, _openPluginAuthRecovery, _restoreFailedDraft };
+  return { firstSendEditState, restoreFirstSendForEdit, _hasConversationDraft, _composerRework, _discardComposerRework, _withConversationDraftRestore, _draftKeyForCurrentSession, _draftOwnerScope, _clearConversationDraftScope, _flushConversationDrafts, _rememberConversationText, _rememberConversationDraft, _conversationDraftText, _conversationDraftSkills, _clearConversationDraft, _moveConversationDraft, _restoreConversationDraft, _retainFailedConversationDraft, _restoreRetainedConversationFailure, _restoreRetryDraft, _openPluginAuthRecovery, _restoreFailedDraft };
   }
   global.ChatDraftRecovery = { create };
 })(window);

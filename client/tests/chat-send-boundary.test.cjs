@@ -1031,27 +1031,48 @@ test('selecting a different task never transfers the first task’s rework draft
   assert.equal(f.requests[0][3].taskExecution, undefined);
 });
 
-test('the visible post-rejection draft survives reopening but a replacement or app prompt stays ordinary', async () => {
+test('a fully rewritten rework draft survives switching chats and keeps its rejection on send', async () => {
   const f = fixture();
-  const header = '请继续修复需求：Example';
-  const task = {id:'revision', status:'doing'};
-  f.ctx.global.SoduWorkAPI = {taskStorageKey: () => 'signed-in-owner'};
+  const task = {id:'revision', status:'doing', workRouting:{reworkPending:{requestId:'approval-a'}}};
+  f.ctx.global.SoduWorkAPI = {taskStorageKey: () => 'signed-in-owner', getTask: async () => task};
+  const stored = new Map();
+  f.ctx._draftStorageKey = 'conversation-drafts';
+  f.ctx.global.localStorage = { getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value), removeItem: key => stored.delete(key) };
   f.ctx._collabTasks = new Map([[task.id, {task, nativeTurn:true}]]);
   f.ctx._activeCollabTaskId = task.id;
-  f.ctx._sessionOptions = {reworkSession:true, reworkTaskId:task.id, reworkDraftHeader:header};
-  f.input.value = header + '\nRevise the second paragraph';
+  f.ctx._sessionOptions = {reworkSession:true, reworkTaskId:task.id, reworkRequestId:'approval-a'};
+  f.input.value = '请继续修复需求：Example\nRevise the second paragraph';
   f.ctx._rememberConversationDraft();
-  f.ctx._sessionOptions = {};
-  f.ctx._restoreConversationDraft();
-  assert.equal(await f.ctx._sendCore('Open an unrelated app', {useComposer:false}), true);
+  f.input.value = '';
+  f.ctx._rememberConversationDraft();
+  f.ctx._flushConversationDrafts();
+  f.ctx._conversationDrafts.clear(); f.ctx._draftStorageLoaded = false;
+  f.switchTo('b');
+  f.input.value = 'Ordinary chat';
+  assert.equal(await f.ctx._sendCore(), true);
   assert.equal(f.requests[0][3].taskId, '');
+  f.switchTo('a');
+  f.ctx._activeCollabTaskId = task.id;
+  f.ctx._restoreConversationDraft();
+  assert.equal(f.input.value, '');
+  f.input.value = 'Completely different wording, including the first line';
+  f.ctx._rememberConversationDraft();
+  f.switchTo('b'); f.switchTo('a');
+  f.ctx._restoreConversationDraft();
+  assert.equal(f.input.value, 'Completely different wording, including the first line');
+  assert.equal(await f.ctx._sendCore('Open an unrelated app', {useComposer:false}), true);
+  assert.equal(f.requests[1][3].taskId, '');
   assert.equal(await f.ctx._sendCore(), true);
-  assert.equal(f.requests[1][3].taskId, task.id);
-  assert.ok(f.requests[1][3].taskExecution.reworkSession);
-  f.ctx._sessionOptions = {reworkSession:true, reworkTaskId:task.id, reworkDraftHeader:header};
+  assert.equal(f.requests[2][1], 'Completely different wording, including the first line');
+  assert.equal(f.requests[2][3].taskId, task.id);
+  assert.equal(f.requests[2][3].taskExecution.reworkSession, true);
+  assert.equal(f.requests[2][3].taskExecution.expectedReworkRequestId, 'approval-a');
+  f.ctx._sessionOptions = {reworkSession:true, reworkTaskId:task.id, reworkRequestId:'approval-a'};
   f.input.value = 'Explain this phrase';
+  f.ctx._rememberConversationDraft();
+  f.ctx._discardComposerRework();
   assert.equal(await f.ctx._sendCore(), true);
-  assert.equal(f.requests[2][3].taskId, '');
+  assert.equal(f.requests[3][3].taskId, '');
 });
 
 

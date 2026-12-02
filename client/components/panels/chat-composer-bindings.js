@@ -215,6 +215,8 @@ function _mount() {
         '</div>' +
         '<div class="nchat-foot"><div class="nchat-footin"><div class="nchat-entry-dock">' +
           '<div class="nchat-queue" id="nchatQueue" aria-live="polite"></div>' +
+          '<div class="nchat-rework-mode" data-chat-rework hidden><span data-i18n="返修中">返修中</span>' +
+            '<span data-chat-rework-title></span><button type="button" data-chat-rework-exit data-i18n="返回普通对话">返回普通对话</button></div>' +
           '<div class="nbox">' +
             '<textarea id="nchatInput" rows="1" placeholder="接着说…"></textarea>' +
             '<div class="nbar">' +
@@ -492,6 +494,12 @@ function bindHistoryScroll(el) {
 function _bind(el) {
     bindHistoryScroll(el);
     const input = el.querySelector('#nchatInput');
+    el.querySelector('[data-chat-rework-exit]')?.addEventListener('click', () => {
+      ctx._discardComposerRework();
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      ctx._render();
+      input.focus();
+    });
     if (global.ComposeSkills) {
       ctx._skillPicker = ComposeSkills.create({
         host: el.querySelector('.nbox'), input, loading: false,
