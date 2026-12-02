@@ -234,6 +234,7 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
   // assistant linked only the screenshot and left the website itself unlinked.
   for (const file of scanned.files || []) {
     if (file.path && evidenceSource(file, allowCaptures)) {
+      (references.excluded ||= new Set()).add(path.resolve(file.path));
       references.linked.delete(path.resolve(file.path));
       references.named.delete(path.resolve(file.path));
     }

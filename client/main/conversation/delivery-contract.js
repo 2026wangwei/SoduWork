@@ -350,8 +350,9 @@ function verificationCompanion(file, request) {
   return false;
 }
 
-function exportFormats(request) {
-  const keep = /(?:保留|所有格式|多种格式|各种格式|全部格式|两种格式|各一份|\b(?:both|all formats|every format|keep|retain)\b)/i.test(request);
+function exportFormats(text) {
+  const { positive: request, excluded } = require('./delivery-selection').formatExclusions(text);
+  const keep = /(?:各一份|(?:所有|多种|各种|全部|两种)格式|(?:保留|交付|生成|提供|输出)(?:原来(?:的)?|原有(?:的)?|原始|所有|全部|不同|多个|两个|两种)?(?:格式|版本|原版|旧版|原件|源文件)|\b(?:(?:both|all|every|multiple) (?:formats?|versions?)|(?:keep|retain) (?:the )?(?:(?:original|source|both) (?:files?|formats?|versions?)|(?:original|both)(?=\s*(?:$|[.,;!?]))))\b)/i.test(request);
   // An input and a single explicit output clause describe a conversion. Do
   // not mistake the input extension for an additional requested export.
   const negated = /(?:不要|不用|无需|不(?:输出|导出|转换)|禁止|避免|\b(?:not|never|without|except)\b|n't)/i.test(request);
@@ -366,7 +367,9 @@ function exportFormats(request) {
   if (formats.has('markdown')) formats.add('md');
   if (formats.has('jpeg')) formats.add('jpg');
   if (formats.has('jpg')) formats.add('jpeg');
-  return { formats, keep, conversion: Boolean(target) };
+  const unspecified = request && !formats.size && !keep &&
+    !/(?:格式|模板|矢量|动图|可编辑|フォーマット|形式|형식|포맷|\b(?:formats?|template|animated|editable|vector)\b)/i.test(request);
+  return { formats, keep, conversion: Boolean(target), unspecified, excluded };
 }
 
 // Consult only an earlier delivery of this exact path. An old request for
@@ -384,20 +387,65 @@ function retainedExports(snapshot, cwd, items, candidates) {
     if (row.role !== 'user' || !answer) continue;
     const previous = selection.turn({messages:[row, answer]});
     answer = null;
-    const { formats, keep } = exportFormats(previous.request);
-    if ((!formats.size && !keep) || !previous.answer) continue;
+    const { formats, keep, excluded } = exportFormats(previous.request);
+    if ((!formats.size && !keep && !excluded.size) || !previous.answer) continue;
     const refs = replyReferences(cwd, previous.answer, items);
     const groups = new Set(items.filter(file => refs.linked.has(file.path) || refs.named.has(file.path))
       .map(defaultExportPath));
     for (const file of candidates) {
       if (decided.has(file.relative) || !groups.has(defaultExportPath(file))) continue;
+      const ext = path.extname(file.relative).slice(1).toLowerCase();
+      if (!formats.size && !keep && !excluded.has(ext)) continue;
       decided.add(file.relative);
-      if (formats.has(path.extname(file.relative).slice(1).toLowerCase()) || keep && !formats.size)
+      if (!excluded.has(ext) && (formats.has(ext) || keep && !formats.size))
         retained.add(file.relative);
     }
     if (decided.size === candidates.length) break;
   }
   return retained;
+}
+
+function selectExports(cwd, snapshot, request, items, selected, policy) {
+  const { formats, keep: keepVariants, conversion, unspecified, excluded } = policy;
+  const refused = file => excluded.has(path.extname(file.relative).slice(1).toLowerCase());
+  const nominatedDefaults = new Set(items.filter(file => selected.has(file.relative) && !refused(file) &&
+    /\.(?:png|md)$/i.test(file.relative)).map(defaultExportPath));
+  const alternate = file => !/\.(?:png|md)$/i.test(file.relative) && nominatedDefaults.has(defaultExportPath(file));
+  const retained = unspecified ? retainedExports(snapshot, cwd, items, items.filter(alternate)) : new Set();
+  const requested = file => formats.has(path.extname(file.relative).slice(1).toLowerCase());
+  const conversions = new Set(conversion ? items.filter(requested).map(defaultExportPath).filter(Boolean) : []);
+  const redundant = file => {
+    if (refused(file)) return true;
+    if (conversions.has(defaultExportPath(file))) return !requested(file);
+    if (!alternate(file) || retained.has(file.relative)) return false;
+    if (selected.has(file.relative)) return Boolean(unspecified);
+    return !requested(file) && !(keepVariants && !formats.size);
+  };
+  const removed = items.filter(redundant);
+  if (!removed.length) return items;
+  const remaining = items.filter(file => !removed.includes(file));
+  if (!remaining.some(file => !verificationCompanion(file, request))) return remaining;
+  const directories = [...new Set(removed.map(file => path.posix.dirname(file.relative)))];
+  const companion = file => verificationCompanion(file, request) && directories.some(dir => {
+    const rel = path.posix.relative(dir, file.relative);
+    return !rel.includes('/') || /^(?:previews?|预览)\//i.test(rel);
+  });
+  return remaining.filter(file => !companion(file));
+}
+
+// With no named result, narrow only existing inference backed by this turn's
+// complete journal. A filename match alone must never introduce a new root.
+function inferredExports(cwd, snapshot, scanned, request, policy, excluded) {
+  const delivery = scanned.delivery;
+  if (!policy.unspecified || scanned.truncated || delivery?.source !== 'inferred' ||
+      !scanned.fileChanges || delivery.warnings?.length || !delivery.items?.length) return scanned;
+  const receipts = journalReceipts(cwd, snapshot, scanned, new Set(delivery.items.map(file => file.path)));
+  const verified = delivery.items.filter(file => receipts.has(file.path) && !excluded?.has(file.path));
+  const chosen = selectExports(cwd, snapshot, request, verified, new Set(verified.map(file => file.relative)), policy);
+  if (chosen.length === verified.length) return scanned;
+  const removed = new Set(verified.filter(file => !chosen.includes(file)));
+  const items = delivery.items.filter(file => !removed.has(file));
+  return { ...scanned, delivery: { ...delivery, items, omittedCount: scanned.files.length - items.length } };
 }
 
 // A final reply can nominate an output already observed during this turn.
@@ -418,7 +466,9 @@ function fromReply(cwd, snapshot, scanned, references) {
   for (const file of scanned.files) if (!kindOf(file.relative) && file.path && linked.has(path.resolve(file.path)))
     candidates.add(path.resolve(file.path));
   const literal = journalReceipts(cwd, snapshot, scanned, candidates);
-  if (!linked.size && !literal.size) return scanned;
+  const policy = exportFormats(request);
+  if (!linked.size && !literal.size) return named.size || previews.size
+    ? scanned : inferredExports(cwd, snapshot, scanned, request, policy, references?.excluded);
   if (existing) {
     // An explicitly updated manifest and policies for grouped, withdrawn or
     // networked outputs remain authoritative. A stale simple list from an
@@ -467,11 +517,6 @@ function fromReply(cwd, snapshot, scanned, references) {
     if (items.every(file => declared.has(file.relative))) return scanned;
   }
   const selected = new Set(items.map(file => file.relative));
-  const nominatedDefaults = new Set(items.filter(file => /\.(?:png|md)$/i.test(file.relative)).map(defaultExportPath));
-  const alternate = file => !/\.(?:png|md)$/i.test(file.relative) && nominatedDefaults.has(defaultExportPath(file));
-  const { formats, keep: keepVariants, conversion } = exportFormats(request);
-  const unspecified = request && !formats.size && !keepVariants &&
-    !/(?:格式|版本|模板|矢量|动图|可编辑|フォーマット|形式|형식|포맷|\b(?:formats?|versions?|template|animated|editable|vector)\b)/i.test(request);
   if (acceptedName) {
     const changed = new Set(scanned.fileChanges.files.filter(row => row.after?.exists).map(row => row.path));
     for (const file of scanned.delivery?.items || []) {
@@ -480,20 +525,7 @@ function fromReply(cwd, snapshot, scanned, references) {
       items.push(file);
     }
   }
-  const retained = unspecified ? retainedExports(snapshot, cwd, items, items.filter(alternate)) : new Set();
-  const requested = file => formats.has(path.extname(file.relative).slice(1).toLowerCase());
-  const conversions = new Set(conversion ? items.filter(requested).map(defaultExportPath).filter(Boolean) : []);
-  const redundant = file => {
-    if (conversions.has(defaultExportPath(file))) return !requested(file);
-    if (!alternate(file) || retained.has(file.relative)) return false;
-    if (selected.has(file.relative)) return Boolean(unspecified);
-    return !requested(file) && !(keepVariants && !formats.size);
-  };
-  const trimVariants = items.some(redundant);
-  const hasFinal = trimVariants && items.some(file => !redundant(file) && !verificationCompanion(file, request));
-  const deliverables = trimVariants
-    ? items.filter(file => !redundant(file) && !(hasFinal && verificationCompanion(file, request)))
-    : items;
+  const deliverables = selectExports(cwd, snapshot, request, items, selected, policy);
   return { ...scanned, delivery: { schemaVersion: 1, source: 'conversation', presentation: 'artifacts',
     items: deliverables, warnings: linked.size ? ['部分交付链接未匹配本轮工作区文件，请核对后重新交付'] : [],
     workspaceFileCount: scanned.files.length, omittedCount: scanned.files.length - deliverables.length } };

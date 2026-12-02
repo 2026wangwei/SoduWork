@@ -86,12 +86,64 @@ test('verified final documents exclude alternate exports and verification files'
     ['verify-report.txt', '交付说明与验收对照.md', '方案.md']);
 });
 
+test('a completed reply without filenames submits only the default export and independent products', async t => {
+  const pack = 'SoduWork-test-plan/', plan = pack + 'SoduWork测试方案_v1.0';
+  const files = {
+    [plan + '.md']:'# Test plan', [plan + '.docx']:'working copy', [plan + '.pdf']:'rendered copy',
+    [pack + 'preview/plan.pdf']:'preview', [pack + 'preview/plan.docx.png']:'preview image',
+    [pack + 'verify-report.txt']:'verification', [pack + '交付说明与验收对照.md']:'notes',
+  };
+  const capture = await captureProducedFiles(t, files);
+  const request = '输出 SoduWork 的测试方案', answer = '文件已完成。';
+  assert.deepEqual(await capture(request, answer), [plan + '.md']);
+  assert.deepEqual(await capture('输出所有格式的方案', answer),
+    [plan + '.md', plan + '.docx', plan + '.pdf', pack + 'preview/plan.pdf',
+      pack + 'verify-report.txt', pack + '交付说明与验收对照.md'].sort());
+  const independent = await captureProducedFiles(t, {...files, 'budget.xlsx':'budget', 'minutes.md':'minutes',
+    'other/SoduWork测试方案_v1.0.pdf':'separate product'});
+  assert.deepEqual(await independent(request, answer), [plan + '.md', 'budget.xlsx', 'minutes.md',
+    'other/SoduWork测试方案_v1.0.pdf']);
+  assert.deepEqual(await capture('输出方案以及验证报告和交付说明', answer),
+    [plan + '.md', pack + 'verify-report.txt', pack + '交付说明与验收对照.md'].sort());
+});
+
+test('inference needs a verified default sibling and respects explicit declarations', async t => {
+  const capture = await captureProducedFiles(t, {
+    'final.png':'image', 'final.svg':'source', 'separate.pdf':'PDF only', 'other/final.svg':'independent image',
+  });
+  const answer = '文件已完成。';
+  assert.deepEqual(await capture('画一张图', answer), ['final.png', 'other/final.svg', 'separate.pdf']);
+  const f = fixture(t);
+  f.write('plan.md', '# Plan'); f.write('plan.pdf', 'print');
+  f.messages('输出方案', answer);
+  assert.deepEqual(names(runtime.snapshot(f.handle)), ['plan.md', 'plan.pdf'], 'timestamps alone cannot narrow inference');
+  f.manifest({deliverables:[{path:'plan.md'}, {path:'plan.pdf'}]});
+  assert.deepEqual(names(runtime.snapshot(f.handle)), ['plan.md', 'plan.pdf']);
+});
+
+test('reopening an unnamed delivery keeps the same inferred primary and supporting files', async t => {
+  const f = fixture(t), journal = require('../main/conversation/file-change-journal');
+  const before = await journal.snapshot(f.cwd);
+  f.write('plan.md', '# Plan'); f.write('plan.pdf', 'rendered plan');
+  f.write('other/verify-report.txt', 'independent report');
+  const proof = journal.compare(before, await journal.snapshot(f.cwd), {turnId:'archived'});
+  f.messages('输出方案', '文件已完成。');
+  f.state.messages[0].submissionId = proof.turnId;
+  const recorded = await require('../main/conversation/device-history-artifacts.cjs').capture({
+    row:{id:'archived-delivery', cwd:f.cwd, adapterId:'pi'}, snapshot:f.state, journal:proof, verifiedTurn:true,
+  });
+  assert.deepEqual(recorded.items.filter(item => item.metadata.primary).map(item => item.metadata.relative).sort(),
+    ['other/verify-report.txt', 'plan.md']);
+  assert.ok(recorded.items.some(item => item.metadata.relative === 'plan.pdf'), 'the original export remains addressable');
+});
+
 test('revisions preserve the requested formats of the same product', async t => {
   const capture = await captureProducedFiles(t, {'plan.md':'revised plan', 'plan.pdf':'updated export'});
   const both = '[Plan](plan.md) [Printable](plan.pdf)';
   const earlier = [{role:'user', text:'Deliver Markdown and PDF.'}, {role:'assistant', text:both}];
   for (const update of ['继续', '修正错别字']) {
     assert.deepEqual(await capture(update, both, earlier), ['plan.md', 'plan.pdf']);
+    assert.deepEqual(await capture(update, '文件已完成。', earlier), ['plan.md', 'plan.pdf']);
     assert.deepEqual(await capture(update, '已更新 `plan.md`。', earlier), ['plan.md', 'plan.pdf']);
   }
   assert.deepEqual(await capture('输出一个方案', both, [
@@ -116,6 +168,23 @@ test('a direct format choice selects the target without hiding other named produ
   const documents = '[编辑版](plan.md) [印刷版](plan.pdf) [纪要](minutes.md)';
   assert.deepEqual(await capture('只要PDF', documents), ['minutes.md', 'plan.pdf']);
   assert.deepEqual(await capture('解释 SVG转PNG', images), ['drawing.png', 'drawing.svg', 'minutes.md']);
+});
+
+test('content instructions and excluded formats cannot select an extra export', async t => {
+  const capture = await captureProducedFiles(t, {'plan.md':'plan', 'plan.pdf':'print copy'});
+  const both = '[方案](plan.md) [PDF](plan.pdf)';
+  for (const request of ['生成测试方案，保留原来的章节结构', '输出一份适用于 SoduWork 不同版本的测试方案',
+    '生成测试方案，不需要PDF', 'Generate a plan without a PDF.', 'Create a plan and keep the original section structure.']) {
+    for (const answer of [both, '文件已完成。']) assert.deepEqual(await capture(request, answer), ['plan.md'], request);
+  }
+  assert.deepEqual(await capture('生成测试方案，不需要 Markdown', both), ['plan.pdf']);
+  assert.deepEqual(await capture('生成测试方案，不需要PDF和DOCX', both), ['plan.md']);
+  const deniedOnly = await captureProducedFiles(t, {'plan.pdf':'unrequested copy'});
+  await assert.rejects(deniedOnly('生成测试方案，不需要PDF', '[PDF](plan.pdf)'), /未采集到/);
+  assert.deepEqual(await capture('生成 PDF，不需要 Markdown', both), ['plan.pdf']);
+  assert.deepEqual(await capture('生成 PDF，保留原来的章节结构', both), ['plan.pdf']);
+  assert.deepEqual(await capture('生成方案，保留 Markdown 和 PDF 两种格式', both), ['plan.md', 'plan.pdf']);
+  assert.deepEqual(await capture('同时交付两个版本', both), ['plan.md', 'plan.pdf']);
 });
 
 test('a named plan preserves an independent spreadsheet and other document', async t => {
