@@ -122,6 +122,7 @@ test('native rework rejects a linked input directory and releases the queued tas
 
 test('rework in a shared project keeps the private input stage separate and names the bound output directory', async t => {
   const f = fixture(t, [file('material.txt', 'original')]);
+  f.handle.deliveryWorkspace = require('../main/conversation/delivery-workspace.cjs').allocate(f.cwd);
   const result = await f.send([], { reworkSession: true });
   assert.equal(result.ok, true, result.reason);
   const [{ files: [material], options }] = f.submitted;
@@ -129,6 +130,12 @@ test('rework in a shared project keeps the private input stage separate and name
   assert.equal(fs.existsSync(path.join(f.cwd, '.soduwork-inputs')), false);
   const root = require('../main/conversation/delivery-workspace.cjs').root(f.cwd, f.handle.deliveryWorkspace);
   assert.ok(options.promptText.includes(root));
+  fs.mkdirSync(path.dirname(root), { recursive: true });
+  fs.symlinkSync(f.workRoot, root, process.platform === 'win32' ? 'junction' : 'dir');
+  const failed = await f.send([], { reworkSession: true });
+  assert.equal(failed.ok, false);
+  assert.deepEqual(f.stopped, ['stopped']);
+  assert.equal(f.submitted.length, 1);
 });
 
 test('需求原有附件和执行者本轮同名补充材料均进入真实发送，不按文件名去重', async t => {

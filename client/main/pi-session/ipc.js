@@ -1553,8 +1553,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       ...(automationTurn ? { source: 'automation' } : {}),
       ...(taskTurn?.acceptanceOnly ? { beforeTurn: taskTurn.beforeTurn, afterTurn: taskTurn.afterTurn,
         promptText: taskTurn.text } : {}),
-      ...(nativeRework ? { promptText: '本轮工作目录：' + s.cwd + '\n附件位置只用于读取输入。请在成果目录 ' +
-        require('../conversation/delivery-workspace.cjs').root(s.cwd, s.deliveryWorkspace) + ' 内写入本轮成品，并通过相对路径交付。' } : {}),
+      ...(nativeRework ? { promptText: staged.promptText } : {}),
       ...(taskLifecycle ? { taskId, taskTitle: taskTurn.task.title || '',
         beforeTurn: taskTurn.beforeTurn, afterTurn: taskTurn.afterTurn, beforeRetry: taskTurn.beforeRetry,
         ...(taskTurn.onStarted ? { onStarted: taskTurn.onStarted } : {}), retry: rawOptions.retry === true,
