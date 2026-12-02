@@ -95,6 +95,21 @@ test('Markdown anchors bind encoded and literal-percent paths to exactly one arc
     }
   }
 });
+test('new tool receipts refresh intermediate files even when a custom writer fails', () => {
+  const live = tools => ({ status: 'streaming', messages: [{role: 'user'}], tools });
+  for (const [tool, expected] of [
+    [{ name: 'Tool', toolKind: 'other', state: 'done' }, true],
+    [{ name: '导出表格', state: 'done' }, true],
+    [{ name: 'bash', state: 'error', isError: true }, true],
+    [{ name: 'bash', state: 'running' }, false],
+    [{ name: '读取目录', toolKind: 'read', state: 'done' }, false],
+    [{ name: 'read_file', state: 'done' }, false],
+  ]) {
+    const row = { id: 'receipt', after: 0, ...tool }, event = { kind: 'changed', snapshot: live([row]) };
+    assert.equal(links.liveFilesChanged(event, live([])), expected, row.name);
+    assert.equal(links.liveFilesChanged(event, live([row])), false);
+  }
+});
 test('settled and controlled completion refresh without a streaming transition',()=>{
   assert(links.shouldRefresh({kind:'settled',snapshot:{status:'idle'}},{status:'idle'}));
   assert(links.shouldRefresh({kind:'delivery-sync',snapshot:{status:'idle'}},{status:'idle'}));

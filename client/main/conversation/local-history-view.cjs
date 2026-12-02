@@ -2,6 +2,7 @@
 
 const { display, MAX_MESSAGE_BYTES } = require('./history-message.cjs');
 const { epoch } = require('./message-time');
+const { packageAuthoring } = require('../../core/named-deliverables');
 const { previewRef } = require('../pi-session/attachment-contract');
 const inputAttachments = require('./presented-input-attachments.cjs');
 
@@ -43,7 +44,7 @@ async function create({ row, read, readWindow, historyPreview = false, deriveInp
   const keyFor = (page, item, cursor, index) => page.format === 'events'
     ? 'stream:' + String(item.streamId || item.id || cursor + ':' + index)
     : 'message:' + cursor + ':' + index;
-  function window(limit, total = () => entries.length, entryAt = index => entries[index], priorSubmission = '') {
+  function window(limit, total = () => entries.length, entryAt = index => entries[index], priorUser = {}) {
     const messages = new Map(); let bytes = 2;
     function apply(entry, item) {
       const evicted = [];
@@ -73,7 +74,7 @@ async function create({ row, read, readWindow, historyPreview = false, deriveInp
         (Array.isArray(message.historyTools) ? message.historyTools : []).map(tool => ({ ...tool, after }))) : [];
       const first = entryAt(indices[0]), leadingUserSentAt = first?.turnStartedAt;
       const leadingUser = first && !first.isUser && Number.isSafeInteger(first.userIndex) && entryAt(first.userIndex);
-      const leadingSubmission = first && !first.isUser && (leadingUser ? leadingUser.submissionId : priorSubmission);
+      const leadingSubmission = first && !first.isUser && (leadingUser ? leadingUser.submissionId : priorUser.userSubmissionId);
       const publicMessages = visible.map(message => {
         if (!Object.hasOwn(message, 'historyTools')) return message;
         const { historyTools, ...publicMessage } = message;
@@ -87,6 +88,7 @@ async function create({ row, read, readWindow, historyPreview = false, deriveInp
         ...(pageRevision && !hasInputs ? { pageRevision } : {}),
         ...(!first?.isUser && Number.isSafeInteger(first?.userIndex) ? { leadingUserMessageIndex: first.userIndex } : {}),
         ...(leadingUserSentAt ? { leadingUserSentAt } : {}),
+        ...(first && !first.isUser && (leadingUser ? leadingUser.installOnly : priorUser.userInstallOnly) ? { leadingInstallOnly: true } : {}),
         ...(leadingSubmission ? { leadingUserSubmissionId: leadingSubmission } : {}),
         ...(end < total() && entryAt(end)?.isUser ? { nextIsUser: true } : {}) } };
     } };
@@ -103,7 +105,7 @@ async function create({ row, read, readWindow, historyPreview = false, deriveInp
         if (fresh) {
           if (item.role === 'user') { turnStartedAt = epoch(item.sentAt); userIndex = entries.length; }
           entry = { index: entries.length, id: String(item.streamId || item.id || key), pages: new Set(),
-            isUser: item.role === 'user', turnStartedAt, userIndex, ...(item.role === 'user' && item.submissionId ? { submissionId: item.submissionId } : {}) };
+            isUser: item.role === 'user', installOnly: item.role === 'user' && packageAuthoring(item.plugins), turnStartedAt, userIndex, ...(item.role === 'user' && item.submissionId ? { submissionId: item.submissionId } : {}) };
           entries.push(entry); streams.set(key, entry);
         }
         entry.pages.add(after);
@@ -138,12 +140,12 @@ async function create({ row, read, readWindow, historyPreview = false, deriveInp
   async function indexedWindow(limit, end, toolBefore) {
     const page = await readWindow(limit, end, toolBefore);
     if (closed) return;
-    const positions = new Map(), output = window(limit, () => page.total, i => positions.get(i), page.userSubmissionId);
+    const positions = new Map(), output = window(limit, () => page.total, i => positions.get(i), page);
     let userIndex = page.userIndex, turnStartedAt = page.turnStartedAt;
     for (const [offset, item] of page.items.entries()) {
       const index = page.start + offset, isUser = item.role === 'user';
       if (isUser) { userIndex = index; turnStartedAt = epoch(item.sentAt); }
-      const entry = { index, id: String(item.streamId || item.id || 'message:' + index), isUser, userIndex, turnStartedAt, ...(isUser && item.submissionId ? { submissionId: item.submissionId } : {}) };
+      const entry = { index, id: String(item.streamId || item.id || 'message:' + index), isUser, userIndex, turnStartedAt, installOnly: isUser && packageAuthoring(item.plugins), ...(isUser && item.submissionId ? { submissionId: item.submissionId } : {}) };
       positions.set(index, entry); output.apply(entry, item);
     }
     positions.set(page.end, { isUser: page.nextIsUser });

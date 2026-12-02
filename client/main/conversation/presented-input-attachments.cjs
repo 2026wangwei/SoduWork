@@ -40,4 +40,12 @@ function create() {
     clear: () => refs.clear(),
   };
 }
-module.exports = { openable, contains, sameSize, create };
+// A journal can only identify a file directly inside its own native input archive.
+function ownsRunnerInputs(app, row, run) {
+  if (!require('./requirement-history-preview.cjs').localRow(row)) return false;
+  const record = require('./runtime-segments').read(app, row.id, true);
+  if (record?.deviceTransferId || record?.deviceShared) return false;
+  const parts = record ? [...record.segments, record.active] : [{ sessionId: row.id, adapterId: row.adapterId }];
+  return parts.some(part => part.sessionId === run && part.adapterId && part.adapterId !== 'pi');
+}
+module.exports = { openable, contains, sameSize, create, ownsRunnerInputs };

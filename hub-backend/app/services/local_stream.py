@@ -363,8 +363,8 @@ def record_user_sync(ref: str, text: str, attachments: list[dict] | None = None,
     value = str(text or "").strip()
     if not value:
         return {"ok": False, "error": "empty user turn"}
-    from .runtime_messages import epoch_ms
     from .local_base import rehydrate
+    from .runtime_messages import epoch_ms, input_attachments
     from .turn_correlation import submission_fields
     with _LOCK:
         missing = ref not in _RUNS
@@ -376,9 +376,7 @@ def record_user_sync(ref: str, text: str, attachments: list[dict] | None = None,
             "plugins": conversation_plugins.badges(plugins),
             **submission_fields(submission_id),
             "sentAt": epoch_ms(sent_at) or int(time.time() * 1000),
-            "attachments": [{"name": str(row.get("name") or ""),
-                             "path": str(row.get("path") or "")}
-                            for row in (attachments or []) if isinstance(row, dict)],
+            "attachments": input_attachments(attachments),
         })
     except HistoryWriteError as exc:
         return {"ok": False, "error": str(exc)}

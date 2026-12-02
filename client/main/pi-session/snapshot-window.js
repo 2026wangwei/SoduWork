@@ -1,5 +1,7 @@
 'use strict';
 const toolDetail = require('./tool-detail');
+const { epoch } = require('../conversation/message-time');
+const { packageAuthoring } = require('../../core/named-deliverables');
 const taskTools = require('./requirement-tool-page.cjs');
 
 /* Keep the runtime's complete accumulator private while sending only a
@@ -42,9 +44,16 @@ function selectTools(tools, messageStart, toolLimit, pageEnd = null) {
     .sort((a, b) => a - b).map(index => tools[index]);
 }
 
+function leadingUserMetadata(user) {
+  const sentAt = epoch(user?.sentAt || user?.timestamp);
+  return { ...(user?.submissionId ? { leadingUserSubmissionId: user.submissionId } : {}),
+    ...(sentAt ? { leadingUserSentAt: sentAt } : {}),
+    ...(user?.installOnly || packageAuthoring(user?.plugins) ? { leadingInstallOnly: true } : {}) };
+}
+
 // The existing per-turn ranges index the omitted user row. Avoid walking an
 // arbitrarily long turn for each live paint.
-function leadingSubmission(messages, ranges, first, archived) {
+function leadingSubmission(messages, ranges, first, archivedUser) {
   if (messages[first]?.role !== 'assistant' || !ranges?.length) return {};
   let low = 0, high = ranges.length;
   while (low < high) {
@@ -54,8 +63,7 @@ function leadingSubmission(messages, ranges, first, archived) {
   }
   const start = ranges[low]?.fromMessage;
   if (!Number.isSafeInteger(start) || start > first) return {};
-  const id = messages[start]?.role === 'user' ? messages[start].submissionId : start <= 0 && archived;
-  return id ? { leadingUserSubmissionId: id } : {};
+  return leadingUserMetadata(messages[start]?.role === 'user' ? messages[start] : start <= 0 && archivedUser);
 }
 
 function limitSnapshot(snapshot, options, { windowTurnMetrics = false, requirementTools } = {}) {
@@ -93,7 +101,7 @@ function limitSnapshot(snapshot, options, { windowTurnMetrics = false, requireme
     loadedMessages: visibleMessages.length,
     loadedTools: visibleTools.length,
     messageStart, messageEnd,
-    ...(visibleMessages.length ? leadingSubmission(messages, source.turnMetrics, messageStart, archive?.leadingUserSubmissionId) : {}),
+    ...(visibleMessages.length ? leadingSubmission(messages, source.turnMetrics, messageStart, archive?.leadingUser) : {}),
     ...(cursor !== null && messages[messageEnd]?.role === 'user' ? { nextIsUser: true } : {}),
     messageLimit, messageIndices: visibleMessages.map((_, index) => messageStart + index),
   };
@@ -126,4 +134,4 @@ function seedBounds(sequence, maxMessages, finalType) {
   return { tailStart, lastFinalEntry };
 }
 
-module.exports = { leadingSubmission, limitSnapshot, seedBounds, limits, selectTools, requestedEnd };
+module.exports = { leadingUserMetadata, leadingSubmission, limitSnapshot, seedBounds, limits, selectTools, requestedEnd };

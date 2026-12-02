@@ -237,12 +237,13 @@ function snapshot(state, options, { SCOPES, deriveStatus, statusText }) {
       loadedTools: tools.length,
       messageStart: startRawIndex, messageEnd,
       messageLimit, messageIndices,
-      ...leadingSubmission(state.messages, rawMetrics, messageIndices[0], state.leadingTurn?.submissionId),
+      ...leadingSubmission(state.messages, rawMetrics, messageIndices[0], state.leadingTurn),
     };
   }
   if (state.archivePrefix) {
     const offset = state.archivePrefix.messages;
-    const archive = { ...(state.leadingTurn?.submissionId ? { leadingUserSubmissionId: state.leadingTurn.submissionId } : {}),
+    const leading = state.leadingTurn;
+    const archive = { ...(leading ? { leadingUser: { sentAt: leading.sentAt, submissionId: leading.submissionId, installOnly: leading.installOnly } } : {}),
       totalMessages: offset + state.messages.length,
       totalTools: state.archivePrefix.tools + state.tools.length,
       messageIndices: messageIndices.map(index => offset + index),

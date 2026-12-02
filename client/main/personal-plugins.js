@@ -862,7 +862,7 @@ function install({ app, ipcMain, dialog, safeStorage, identityOf, fetchImpl }) {
     if (!require('./platform-connections/index.cjs').trustedSender(event)) throw Error('只允许桌面客户端读取企业插件草稿');
     return require('./enterprise-edit-media.cjs').hydrate({ app, identityOf, fetchImpl }, pluginId, versionId);
   });
-  ipcMain.handle('personal-plugin-choose-package', () => require('./plugin-package-picker').choose(dialog, app));
+  ipcMain.handle('personal-plugin-choose-package', (_event, place) => require('./plugin-package-picker').choose(dialog, app, place));
   ipcMain.handle('personal-plugin-list', async (_event, options) => ({ ok: true,
     items: await require('./personal-plugin-catalog-worker.cjs').catalog(app, Boolean(options && options.includeDisabled)) }));
   ipcMain.handle('personal-plugin-get', (_event, pluginId) => ({ ok: true, plugin: get(app, pluginId) }));

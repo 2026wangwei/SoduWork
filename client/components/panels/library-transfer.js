@@ -310,6 +310,10 @@
     for (const bucket of turns.values()) {
       const current = bucket.turn === turn && bucket.messages.some(message => message.dataset.deliveryCurrent !== 'false');
       let cards = bucket.messages.flatMap(message => [...message.children].filter(node => node.matches('.noutput-library')));
+      if (bucket.messages.some(message => message.dataset.installOnly === 'true')) {
+        cards.forEach(card => card.remove());
+        continue;
+      }
       const last = bucket.messages[bucket.messages.length - 1];
       const index = /^message:(\d+)$/.exec(last.dataset.chatNode || '');
       const h = snapshot.history;
@@ -323,7 +327,10 @@
       });
       // A structural stream update restores only previously published
       // submissions. Ordinary decorations retain their existing carry path.
-      if (!settled && (!receipts.length || current)) continue;
+      if (!settled && (!receipts.length || current)) {
+        if (current) cards.forEach(card => card.remove());
+        continue;
+      }
       const final = [...bucket.messages].reverse().find(node => node.dataset.deliveryFinal !== 'false');
       const message = final || (receipts.length && last);
       if (!message) { cards.forEach(card => card.remove()); continue; }
@@ -390,7 +397,7 @@
   }
   function renderPublishedReply(message, files, ref, submission) {
     const cards = [...message.children].filter(node => node.dataset?.publishedSubmission === submission);
-    renderOutputGroup(message.ownerDocument, message, cards, files, ref, submission);
+    renderOutputGroup(message.ownerDocument, message, cards, message.dataset.installOnly === 'true' ? [] : files, ref, submission);
   }
   function renderOutputGroup(doc, message, cards, available, ref, submission) {
     if (!available.length) { cards.forEach(card => card.remove()); return; }

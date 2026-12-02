@@ -76,7 +76,7 @@ test('expanded windows use indexed pages rather than rescanning all prior messag
 
 test('a partial archived turn keeps its own saved send time in the first window', async () => {
   const summary = require('../components/panels/chat-turn-summary');
-  const items = [{ role: 'user', sentAt: 1000, submissionId: 'original' }, ...Array.from({ length: 120 }, () => ({
+  const items = [{ role: 'user', sentAt: 1000, submissionId: 'original', plugins: [{ pluginId: 'local:skill-studio' }] }, ...Array.from({ length: 120 }, () => ({
     role: 'assistant', text: 'Progress', completedAt: 3000 })), { role: 'user' },
     { role: 'assistant', text: 'Another turn', completedAt: 7000 }];
   const view = await create({ row: { id: 'clock' }, read: source(items).read });
@@ -84,14 +84,16 @@ test('a partial archived turn keeps its own saved send time in the first window'
   assert.equal(snap.messages[0].role, 'assistant');
   assert.equal(snap.history.leadingUserMessageIndex, 0);
   assert.equal(snap.history.leadingUserSubmissionId, 'original');
+  assert.equal(snap.history.leadingInstallOnly, true);
   assert.deepEqual(summary.project(snap, new Set([last - 2, last])).map(turn => turn.elapsedMs), [2000, null]);
   await view.close();
 });
 test('an indexed page beginning inside a turn carries its submission without reading prior pages', async () => {
   const view = await create({ row: { id: 'indexed' }, read() { throw Error('unexpected prior-page read'); },
-    readWindow: async () => ({ start: 130, end: 131, total: 131, userIndex: 0, userSubmissionId: 'original',
+    readWindow: async () => ({ start: 130, end: 131, total: 131, userIndex: 0, userSubmissionId: 'original', userInstallOnly: true,
       items: [{ role: 'assistant', text: 'Delivered' }] }) });
   assert.equal(view.snapshot().history.leadingUserSubmissionId, 'original');
+  assert.equal(view.snapshot().history.leadingInstallOnly, true);
   await view.close();
 });
 
@@ -195,11 +197,16 @@ test('a large grouped tool result preserves the answer and tool identity in inde
 
 test('an oversized requirement message stays attached to its paged tool receipt', () => {
   const { window } = require('../main/conversation/requirement-history-preview.cjs');
+  const icon = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6ZioAAAAASUVORK5CYII=';
   const body = { snapshot: { messages: [{ role: 'user', id: 'ask', submissionId: 'dispatch',
-    text: 'Q'.repeat(3 * 1024 * 1024) }], tools: [{ id: 'receipt', state: 'done', after: 0 }] } };
+    text: 'Q'.repeat(3 * 1024 * 1024), attachments: [{ name: 'guide.txt', size: 42 }],
+    plugins: [{ pluginId: 'local:app-developer', name: 'Builder', icon, privateContext: 'internal' }] }],
+    tools: [{ id: 'receipt', state: 'done', after: 0 }] } };
   const page = window(body, 80);
   assert.equal(page.items[0].historyDisplayTruncated, true);
   assert.equal(page.items[0].submissionId, 'dispatch');
+  assert.deepEqual(page.items[0].attachments, [{ name: 'guide.txt', size: 42 }]);
+  assert.deepEqual(page.items[0].plugins, [{ pluginId: 'local:app-developer', name: 'Builder', version: '', scopeLabel: '', icon }]);
   assert.equal(page.items[0].historyTools[0].id, 'receipt');
   assert.ok(page.bytes < 100000);
   assert.equal(body.snapshot.messages[0].text.length, 3 * 1024 * 1024);
