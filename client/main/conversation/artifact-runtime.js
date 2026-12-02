@@ -655,13 +655,15 @@ async function startResolvedPreview(found, ref, artifactId) {
   if (current) stopRecord(current);
   const root = packagePage?.root || found.previewRoot || fs.realpathSync(path.dirname(found.path));
   const entry = fs.realpathSync(found.path);
-  const entries = found.item.versionId && found.historyArtifacts?.packageFiles?.();
+  const historyArtifacts = found.item.frozenAppFiles && found.historyArtifacts?.appPreview
+    ? found.historyArtifacts.appPreview(found.item.frozenAppFiles) : found.historyArtifacts;
+  const entries = found.item.versionId && historyArtifacts?.packageFiles?.();
   const versionFiles = entries && require('./frozen-file-index.cjs').index(entries);
   const mount = versionFiles && found.item.kind === 'website' ? '.soduwork-preview-' + crypto.randomBytes(12).toString('hex') + '/' : '';
   const record = {
     packagePage, frozenAppFiles: found.item.frozenAppFiles, versionFiles, mount, siteRoot: mount && (found.item.pluginPageEntry
       ? found.item.relative.slice(0, -found.item.pluginRelativePath.length) : path.posix.dirname(found.item.relative)), key, ref: String(ref || ''), artifactId: String(artifactId || ''),
-    itemAt: Number(found.item.at || 0), version, root, entry, historyArtifacts: found.historyArtifacts,
+    itemAt: Number(found.item.at || 0), version, root, entry, historyArtifacts,
     server: null, sockets: new Set(), url: '', lastUsed: Date.now(),
   };
   record.server = http.createServer((request, response) => serve(record, request, response));

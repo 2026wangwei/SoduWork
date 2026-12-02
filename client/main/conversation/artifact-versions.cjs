@@ -266,6 +266,26 @@ function mergedReader(groups, guard, authorize) {
   return {
     authorize,
     root: groups.length === 1 ? groups[0].root : undefined,
+    appPreview(members) {
+      const files = new Map();
+      for (const group of groups) {
+        for (const file of group.proofs) {
+          if (!members.has(file.relative)) continue;
+          const digest = members.get(file.relative);
+          if (!digest || digest === file.sha256) files.set(path.join(file.root, file.relative), file);
+        }
+      }
+      // The frozen manifest and the turn receipt grant access to an embedded
+      // resource independently of whether it has a standalone delivery card.
+      function verify(target, opened) {
+        guard();
+        const file = files.get(target);
+        if (!file) return false;
+        const stat = require('./device-history-artifacts.cjs').stable(file.root, file.relative);
+        return Boolean(stat && same(stamp(stat), file.stamp) && (!opened || same(stamp(opened), file.stamp)));
+      }
+      return { authorize, verify, packageFiles:() => [...files].filter(([target]) => verify(target)).map(([, file]) => file) };
+    },
     packageFiles() {
       guard();
       return groups.flatMap(group => group.proofs.filter(file => group.reader.verify(path.join(file.root, file.relative))));

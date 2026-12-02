@@ -330,3 +330,44 @@ test('a native large app archive remains installable from its frozen chat card',
   const installed = personal.create(installer, loaded.body).plugin;
   assert.ok(installed.pluginId);
 });
+
+test('frozen app pages serve every declared passive media type without exposing undeclared resources', async t => {
+  const {dir, body} = fixture(t, 1);
+  const cwd = fs.realpathSync(fs.mkdtempSync(path.join(dir, 'formats-')));
+  const profile = path.join(dir, 'history'), id = 'media-types', ref = 'frozen-media-types';
+  fs.mkdirSync(profile);
+  const journal = require('../main/conversation/file-change-journal');
+  const initial = await journal.snapshot(cwd);
+  fs.mkdirSync(path.join(cwd, 'shared-media'));
+  fs.mkdirSync(path.join(cwd, 'ui'));
+  const entries = Object.keys(contract.MIME).map(ext => 'shared-media/sample.' + ext);
+  const bytes = Buffer.from('media bytes'), spec = {size:bytes.length, sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
+  const sharedMedia = Object.fromEntries(entries.map(name => [name, spec]));
+  const manifest = {...body, sharedMedia, resources:[{path:'ui/index.html',kind:'ui'}]};
+  fs.writeFileSync(path.join(cwd, 'soduwork-plugin-draft.json'), JSON.stringify(manifest));
+  fs.writeFileSync(path.join(cwd, 'ui/index.html'), '<h1>Formats</h1>');
+  for (const name of [...entries, 'shared-media/undeclared.avif']) fs.writeFileSync(path.join(cwd, name), bytes);
+  const changes = journal.compare(initial, await journal.snapshot(cwd), {turnId:'types'});
+  const history = await require('../main/conversation/device-history-artifacts.cjs').capture({
+    row:{id,cwd,adapterId:'pi'}, journal:changes, verifiedTurn:true,
+  });
+  const guard = () => {};
+  const saved = await require('../main/conversation/device-artifact-archive.cjs').preserve(profile, id, history, null, guard);
+  fs.rmSync(cwd, {recursive:true});
+  const versions = require('../main/conversation/artifact-versions.cjs');
+  const runtime = require('../main/conversation/artifact-runtime');
+  const view = {cwd:dir,outputs:() => []};
+  runtime.bindTurnArchives(view, () => versions.readers(profile, id, saved.archive, guard));
+  t.after(() => runtime.closeRef(ref));
+  const page = versions.list(saved.archive).find(file => file.relative === 'ui/index.html');
+  const result = await runtime.preview(view, ref, 'version:' + page.versionId);
+  assert.equal(result.ok, true, result.reason);
+  for (const name of entries) {
+    const response = await fetch(new URL('/' + name, result.url), {headers:{Range:'bytes=0-1'}});
+    assert.equal(response.status, 206, name);
+    assert.equal(response.headers.get('content-type'), contract.contentType(name));
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes.subarray(0,2));
+  }
+  assert.equal((await fetch(new URL('/shared-media/undeclared.avif', result.url))).status, 404);
+  assert.ok(!versions.list(saved.archive).some(file => file.relative.endsWith('.avif')));
+});
