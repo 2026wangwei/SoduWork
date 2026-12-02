@@ -1,5 +1,6 @@
 (function (global) {
   const messages = {
+    "在新对话中继续": "Continue in a new chat",
     "历史超过本机完整保存上限": "The history exceeds the full snapshot limit.",
     "历史超过本机完整保存上限，原档案保持不变": "The history exceeds the full snapshot limit. The original archive is preserved.",
     "这条会话的历史超过完整保存上限，当前可分页查看对话文字。请新建会话继续工作。": "This chat exceeds the full snapshot limit. You can browse its text in pages or start a new chat.",

@@ -118,6 +118,15 @@ test('opening the new-conversation entry restores its picked skill draft without
   assert.equal(pickerClosures, 2, 'prefilled entry also dismisses the previous requirement picker');
   assert.equal(f.input.value, '/login is ordinary text');
   assert.deepEqual(Array.from(f.global._skillPicker.selected()), []);
+  // A typed question can exceed the normal plug-in prefill limit. A blank
+  // question must likewise produce a clean draft rather than restoring chips.
+  const question = '保留这个未发送的问题\n'.repeat(6000);
+  for (const text of [question, '']) {
+    f.global._skillPicker.restore(['company-research']);
+    assert.equal(f.global.openComposePanel({ newSession: true, historyDraftText: text }), true);
+    assert.equal(f.input.value, text);
+    assert.deepEqual(Array.from(f.global._skillPicker.selected()), []);
+  }
   f.finish();
 });
 

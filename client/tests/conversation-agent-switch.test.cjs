@@ -1412,3 +1412,41 @@ test('ordinary chat reopens from desktop history after two runtimes, a model swi
     assert.equal(view.snapshot().execution.canContinueOnDevice, false);
   } finally { await history.close(); }
 });
+
+test('recovered Pi waits for a durable first admission before any native dispatch', async t => {
+  const runtime = require('../main/conversation/runtime-segments');
+  const calls = [];
+  let release, reject;
+  const write = t.mock.method(runtime, 'save', () => new Promise((resolve, fail) => {
+    release = resolve;
+    reject = fail;
+  }));
+  const native = { sessionId: 'private-pi', adapterId: 'pi', ref: 'native',
+    snapshot: () => ({ messages: [], tools: [] }),
+    submit(text) { calls.push(text); return { accepted: true }; },
+    send(text) { calls.push(text); return { ok: true }; } };
+  const handle = require('../main/agent-runtime/switchable-conversation').create({ raw: native, options: {},
+    restored: { id: 'public-chat', deviceHistoryComplete: true, prefix: { messages: [], tools: [] },
+      active: { sessionId: native.sessionId, adapterId: 'pi', piAdmissionVersion: 1, started: false } } });
+  const failed = handle.submit('retryable');
+  assert.equal(handle.inFlight(), true);
+  assert.equal(failed.queued, true);
+  reject(Error('Simulated disk error'));
+  assert.deepEqual(await failed.completion, { ok: false, reason: 'Simulated disk error' });
+  assert.deepEqual(await failed, { accepted: false, result: { ok: false, reason: 'Simulated disk error' } });
+  assert.deepEqual(calls, []);
+
+  const first = handle.submit('first'), next = handle.send('next');
+  assert.equal(write.mock.callCount(), 2);
+  assert.equal(write.mock.calls[1].arguments[1].active.started, true);
+  assert.deepEqual(calls, []);
+  assert.equal((await handle.selectAgent('codex')).code, 'EXECUTION_SWITCH_BUSY');
+  release();
+  assert.deepEqual(await first, { accepted: true });
+  assert.deepEqual(await first.completion, { accepted: true });
+  assert.deepEqual(await next, { ok: true });
+  assert.deepEqual(calls, ['first', 'next']);
+  assert.equal(handle.inFlight(), false);
+  assert.deepEqual(handle.submit('later'), { accepted: true });
+  assert.equal(write.mock.callCount(), 2);
+});

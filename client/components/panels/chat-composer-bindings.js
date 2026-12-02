@@ -887,8 +887,9 @@ function _bind(el) {
         return;
       }
       const newChat = e.target.closest('[data-new-chat-from-history]');
+      const unavailablePi = ctx._snap?.localReplica && ctx._snap.historyRecovery?.reasonCode === 'NATIVE_SEGMENT_UNAVAILABLE';
       if (newChat && (ctx._snap?.sessionOpenCode === 'HISTORY_TOO_LARGE' ||
-          ctx._snap?.localReplica && ctx._snap.historyRecovery?.reasonCode === 'HISTORY_TOO_LARGE')) {
+          ctx._snap?.localReplica && ctx._snap.historyRecovery?.reasonCode === 'HISTORY_TOO_LARGE' || unavailablePi)) {
         if (newChat.disabled) return;
         newChat.disabled = true;
         const ref = ctx._ref, epoch = ctx._viewEpoch, owner = ctx._draftScopeEpoch;
@@ -896,9 +897,12 @@ function _bind(el) {
         void (async () => {
           const folder = ref ? await ctx._api()?.newChatWorkdir?.(ref) : null;
           if (!current()) return;
+          if ((ref || unavailablePi) && !folder?.ok) throw Error(folder?.reason || '会话已变化，请重新打开');
           // Only the current owner's verified workspace may carry over to a fresh draft.
           const draft = { newSession: true, tab: 'chat' };
           if (folder?.ok && folder.cwd) draft.cwd = folder.cwd;
+          if (unavailablePi) draft.historyDraftText = input.value;
+          else if (!ref) draft.historyDraftText = '';
           if (!global.WorkspaceHost?.open || await global.WorkspaceHost.open('create', draft) === false)
             throw Error('新建会话入口暂不可用，请重试');
         })().catch(error => { if (current()) global.petSay?.(String(error.message || error)); })

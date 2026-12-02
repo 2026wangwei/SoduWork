@@ -3,6 +3,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const native = require('./device-history-native.cjs');
 const archive = require('./device-artifact-archive.cjs');
 const { hasUnresolvedTools } = require('./tool-terminal-receipts.cjs');
@@ -256,9 +257,31 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         expectedHistoryDigest: previous?.digest ?? null };
       check(previous?.historyProtection ? { historyProtection: previous.historyProtection } : undefined);
       let data;
+      const piRecovery = require('./unstarted-pi-recovery.cjs');
+      const frozenPi = piRecovery.applies(manifest) && !row.deviceTransferId && !previous?.imported
+        ? piRecovery.frozen(manifest, previous) : undefined;
+      const ordinaryPi = frozenPi !== undefined && usesDeviceDialogue(check.evidence());
       try {
-        data = await native.read({ app, session, row, guard: check, runtime, previousToolReceipts,
+        data = await native.read({ app, session, row, guard: check, runtime, previousToolReceipts, frozenPi,
+          expectedManifest: manifest, retainsScope: () => !ordinaryPi || usesDeviceDialogue(check.evidence()),
           mayVerifyLegacyRetired: () => !previous?.imported && usesDeviceDialogue(check.evidence()),
+          async mayRecoverUnstartedPi(record, verifySources) {
+            if (!previous?.digest || !previous.coverage?.complete || !previous.coverage.sources?.length ||
+                previous.imported || previous.nativeConflict || previous.historyProtection || row.deviceTransferId ||
+                !row.cwd || !record.cwd || path.relative(row.cwd, record.cwd) ||
+                !record.prefix?.messages?.length || hasUnresolvedTools(previous) ||
+                !isDeepStrictEqual(record.prefix.messages, previous.snapshot?.messages) ||
+                !isDeepStrictEqual(record.prefix.tools, previous.snapshot?.tools) ||
+                !await verifySources()) return false;
+            const evidence = check.evidence();
+            if (requiresNativeEvidence(evidence) || !usesDeviceDialogue(evidence)) return false;
+            authorize(evidence);
+            require('./runtime-segments').assertOwner(app, record, identityOf());
+            const dialogue = await store.conversationTranscript(row.id, { includeDraftState: true });
+            const digest = await store.deviceHistoryVersion(row.id);
+            check();
+            return digest === previous.digest && withTranscript(previous, dialogue) === previous;
+          },
           mayPreviewOversizedPrefix: () => allowOversizedPrefix && !previous?.imported &&
             usesDeviceDialogue(check.evidence()) && !requiresNativeEvidence(check.evidence()),
           previousSources: previous?.coverage?.complete ? previous.coverage.sources : [], previousSnapshot: previous?.snapshot });
@@ -284,6 +307,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       check();
       previous = await restoreArchiveReceipts(row, previous, check, false);
       expected.expectedHistoryDigest = previous?.digest ?? null;
+      if (frozenPi?.length) data.localFrozenPiSources = frozenPi;
       if (previous?.localPiOriginReviewed) data.localPiOriginReviewed = previous.localPiOriginReviewed;
       const original = !data.localPiOriginReviewed && !previous?.imported && !row.deviceTransferId &&
         !check.evidence().historyProtection && allowsArtifacts(check.evidence()) && native.retiredPiOrigin(manifest)
@@ -511,7 +535,9 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         }
         // Reading an independent copy does not grant permission to resume an
         // unavailable native runtime. Continuation performs its own strict probe.
-        data = { ...data, nativeReadError: { code: error.code || 'NATIVE_HISTORY_UNAVAILABLE', reason: error.message } };
+        data = { ...data, nativeReadError: require('./unstarted-pi-recovery.cjs').carry(error, {
+          code: error.code || 'NATIVE_HISTORY_UNAVAILABLE', reason: error.message,
+          ...(error.nativeAdapterId ? { nativeAdapterId: error.nativeAdapterId } : {}) }) };
       }
     }
     // Legacy replicas can outlive the native CLI journal. Upgrade only their
@@ -815,12 +841,12 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     authorizeContinuation(verified);
     const nativeArchiveMissing = !refresh || data.nativeReadError?.code === 'NATIVE_HISTORY_MISSING' ||
       Boolean(data.imported && data.historyRecovery?.nativeArchiveMissing);
-    return { row: verified, prefix: native.publicSnapshot(data.snapshot),
+    return require('./unstarted-pi-recovery.cjs').carry(data.nativeReadError, { row: verified, prefix: native.publicSnapshot(data.snapshot),
       ...(data.localArtifactHistory && !data.historyProtection && (locallyReceivedArtifacts(row, data) || !data.imported && allowsArtifacts(verified))
         ? { artifactHistory: data.localArtifactHistory } : {}), historyRecovery: { mode: 'device-history',
       ...(data.pendingUserTail ? { transcriptTail: data.pendingUserTail.marker } : {}),
       ...(retired ? { retiredRunnerSources: retired } : {}),
-      nativeArchiveMissing, savedAt: data.savedAt || Date.now(), attachments: references } };
+      nativeArchiveMissing, savedAt: data.savedAt || Date.now(), attachments: references } });
   }
   async function verifyRecoverySend(id, nativeId, marker) {
     const row = await resolve(id);

@@ -739,12 +739,15 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       ].filter(id => typeof id === 'string' && id))] : [];
     const oversizedReplica = historyPreview && content?.nativeReadError?.code === 'HISTORY_TOO_LARGE' &&
       !shared && !content.historyProtection && ordinaryDeviceChat(row);
+    const unavailablePi = historyPreview && allowContinuation && actor.readScope && !shared &&
+      content?.nativeReadError?.code === 'NATIVE_SEGMENT_UNAVAILABLE' && content.nativeReadError.nativeAdapterId === 'pi' &&
+      !content.historyProtection && !content.imported && require('./requirement-history-preview.cjs').localRow(row) && ordinaryDeviceChat(row);
     const view = await require('./local-history-view.cjs').create({ historyPreview, allowContinuation: canContinue, choice,
       deriveInputRefs: historyPreview && !shared && !content?.historyProtection && require('./requirement-history-preview.cjs').localRow(row),
       historyOutputTaskIds,
       pendingUserTail: canContinue && !shared ? content?.pendingUserTail : null, retiredTools: Boolean(retired),
       unconfirmedUserTail: content?.unconfirmedUserTail === true,
-      previewReasonCode: oversizedReplica ? 'HISTORY_TOO_LARGE' : undefined,
+      previewReasonCode: oversizedReplica || unavailablePi ? content.nativeReadError.code : undefined,
       previewReason: oversizedReplica ? '这条会话的历史超过完整保存上限，当前显示已核验的记录。请新建会话继续工作。' :
         busyReason || (['TRANSCRIPT_CHECKSUM_MISMATCH', 'NATIVE_SEGMENT_UNAVAILABLE', 'RUNNER_HISTORY_BUSY'].includes(content?.nativeReadError?.code)
         ? content.nativeReadError.reason : nativeUnavailable ? '可查看已有本机记录。原始档案暂时无法核验，请恢复后再继续' : previewReason),

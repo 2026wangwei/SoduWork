@@ -94,6 +94,7 @@ function resumeOptions(options) {
 function create({ raw: initial, options, restored, openNative, disposeNative, probe, catalog, changed,
   verifyRecoveredTurn, checkpointRetiringRunner }) {
   let raw = initial, record = restored, switching = false, closed = false, unsub = null, switchingCompletion = null, pendingModel = null;
+  let pendingPiAdmission = null;
   let prefix = restored?.prefix || { messages: [], tools: [] }, persistError = '';
   const listeners = new Set(), overlays = Object.create(null), methods = new Map();
   const pagedInputs = inputAttachments.create();
@@ -132,6 +133,45 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
     const snap = snapshot(value);
     for (const fn of listeners) { try { fn(event, snap); } catch (_) { /* independent observers */ } }
   }
+  function admitPiTurn(key, args) {
+    const native = raw, access = require('../conversation/history-access');
+    const actor = options.app && access.actor(options.app);
+    const workspace = handle.workspaceBinding || options.workspaceBinding;
+    const refuse = error => {
+      const result = { ok: false, reason: String(error.message || error) };
+      return key === 'submit' ? { accepted: false, result } : result;
+    };
+    // Pi creates its journal lazily. Fence a recovered segment's first
+    // admission on disk before a native send can change the workspace.
+    if (!pendingPiAdmission) {
+      record = { ...record, active: { ...record.active, started: true } };
+      pendingPiAdmission = segments.save(options.app, record, undefined, current => {
+        if (!current || current.owner !== record.owner || current.executionOwner !== record.executionOwner ||
+            current.active.sessionId !== native.sessionId || current.active.piAdmissionVersion !== 1 || current.active.started !== false)
+          throw Error('会话的执行段已变化，请重新打开');
+      }).catch(error => {
+        record = { ...record, active: { ...record.active, started: false } };
+        throw error;
+      }).finally(() => { pendingPiAdmission = null; });
+    }
+    const admission = pendingPiAdmission.then(() => {
+      try {
+        if (closed || switching || native !== raw) throw Error('会话已变化，请重新打开');
+        if (actor) access.assertLocalCurrent(options.app, actor);
+        if (workspace) require('../pi-session/resume-cwd').check(workspace, native.cwd);
+        if (options.deviceContinuationGrant) switchIdentity({});
+      } catch (error) { return refuse(error); }
+      return native[key](...args);
+    }, refuse);
+    if (key === 'send') return admission;
+    // Local callers await receipt.completion directly. The desktop IPC awaits
+    // admission first so a denied turn can keep its unsent composer draft.
+    return {
+      accepted: true, queued: true,
+      get completion() { return admission.then(reply => reply.completion || reply.result || reply); },
+      then(resolve, reject) { return admission.then(resolve, reject); },
+    };
+  }
   function subscribe() {
     unsub?.(); unsub = raw.on?.((event, value) => {
       if (closed) return;
@@ -147,7 +187,8 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
             ...(raw.adapterId === 'codex' ? { reasoningEffort: snap.thinking?.level || '' } : {}),
             usedHarnesses: harnesses.merge(record.active.usedHarnesses,
               current?.usedHarnesses || harnesses.fromSnapshot(snap, raw.adapterId)),
-            started: typeof current?.nativeSessionStarted === 'boolean' ? current.nativeSessionStarted
+            started: record.active.piAdmissionVersion === 1 ? record.active.started
+              : typeof current?.nativeSessionStarted === 'boolean' ? current.nativeSessionStarted
               : record.active.started || Number(current?.count || 0) > 0 } };
         if (next.title !== record.title || JSON.stringify(next.active) !== JSON.stringify(record.active) ||
             JSON.stringify(next.accessPolicy) !== JSON.stringify(record.accessPolicy) ||
@@ -161,6 +202,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
   }
   async function selectAgent(agentId, selection = {}) {
     if (closed || switching) return { ok: false, reason: '正在切换会话，请稍候' };
+    if (pendingPiAdmission) return { ok: false, code: 'EXECUTION_SWITCH_BUSY', reason: BUSY };
     if (pendingModel) return { ok: false, reason: '正在切换模型，请稍候再切换 Agent' };
     if (String(agentId) === raw.adapterId) return { ok: true, snapshot: snapshot() };
     if (busy(raw)) return { ok: false, code: 'EXECUTION_SWITCH_BUSY', reason: BUSY };
@@ -272,6 +314,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
         segments: [...(record?.segments || []), oldDescriptor],
         active: { ...descriptor(next), modelName: next.snapshot()?.modelSelection?.name ?? modelName,
           ...(record?.deviceShared ? { executionOwner: owner } : {}),
+          ...(record?.deviceHistoryComplete && agentId === 'pi' ? { piAdmissionVersion: 1 } : {}),
           ...(agentId === 'codex' ? { reasoningEffort: next.snapshot()?.thinking?.level || '' } : {}),
           started: false, usedHarnesses: [] } };
       if (closed) throw Error('会话已关闭，本次切换已取消');
@@ -388,7 +431,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
       generatedTitle = title;
       emit({ kind: 'renamed' });
     },
-    inFlight: () => switching || Boolean(raw.inFlight?.()),
+    inFlight: () => switching || Boolean(pendingPiAdmission || raw.inFlight?.()),
     historyRow(s) {
       const current = raw.historyRow?.(s);
       return { ...current, id: publicId, ref: publicRef,
@@ -401,6 +444,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
     async close() { closed = true; unsub?.(); listeners.clear(); pagedInputs.clear(); overlays.ui?.memorySubscription?.();
       await switchingCompletion;
       await pendingModel;
+      await pendingPiAdmission?.catch(() => {});
       if (record) await segments.flush(options.app, publicId); return true; },
   };
   const handle = new Proxy({}, {
@@ -434,6 +478,8 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
           const job = Promise.resolve(result).finally(() => { if (pendingModel === job) pendingModel = null; });
           pendingModel = job; return job;
         }
+        if ((key === 'submit' || key === 'send') && record?.active.piAdmissionVersion === 1 &&
+            (pendingPiAdmission || record.active.started === false)) return admitPiTurn(key, args);
         return raw[key](...args);
       } });
       return methods.get(key).call;

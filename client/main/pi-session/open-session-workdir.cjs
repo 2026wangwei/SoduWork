@@ -22,14 +22,20 @@ function inSessionScratch(cwd) {
   return false;
 }
 
-async function openArchive(app, session, id, actor, assertActive, openDirectory) {
+async function openArchive(app, session, id, actor, assertActive, openDirectory, draft) {
   function authorize(row) {
-    if (!localRow(row) || row.id !== id) throw unavailable();
+    if (!localRow(row) || row.id !== id || draft && !access.usesDeviceChatContext(app, { chatId: id }, row)) throw unavailable();
     access.assertReadable(app, id, actor, row);
+  }
+  // Only use this after account, handle and catalog ownership have been checked.
+  function withoutDirectory(error) {
+    if (draft) return { ok: true };
+    throw error;
   }
   const row = await session.indexedHistoryRow(id);
   assertActive();
   if (row?.deviceTransferId) {
+    if (draft) throw unavailable();
     // Only the local receiver's activated transfer can identify its workspace.
     if (row.id !== id || !localRow({ ...row, deviceTransferId: undefined })) throw unavailable();
     access.assertOwner(app, id, actor, row);
@@ -48,21 +54,28 @@ async function openArchive(app, session, id, actor, assertActive, openDirectory)
   const latest = await session.indexedHistoryRow(id);
   assertActive();
   authorize(latest);
-  if (!localRow(native) || native.id !== id || !path.isAbsolute(native.cwd || '') ||
-      !path.isAbsolute(latest.cwd || '') || latest.cwd !== row.cwd || !workspaces.samePath(latest.cwd, native.cwd)) throw unavailable();
+  if (!native) return withoutDirectory(unavailable());
+  if (!localRow(native) || native.id !== id) throw unavailable();
   const evidence = mergeNativeEvidence(latest, native);
   authorize(evidence);
   if (native.creator) authorize({ ...evidence, creator: native.creator });
-  if (workspaces.read(app, id)) throw Error(relocated);
-  const observed = workspaces.capture(native.cwd);
-  if (!workspaces.samePath(observed.cwd, native.cwd)) throw Error(relocated);
+  if (!path.isAbsolute(native.cwd || '') || !path.isAbsolute(latest.cwd || '') ||
+      latest.cwd !== row.cwd || !workspaces.samePath(latest.cwd, native.cwd)) return withoutDirectory(unavailable());
+  if (workspaces.read(app, id)) return withoutDirectory(Error(relocated));
+  let observed;
+  try { observed = workspaces.capture(native.cwd); }
+  catch (error) {
+    if (error.code === 'WORKSPACE_RELOCATION_REQUIRED' || error.syscall) return withoutDirectory(error);
+    throw error;
+  }
+  if (!workspaces.samePath(observed.cwd, native.cwd)) return withoutDirectory(Error(relocated));
   const indexedAt = epoch(latest.replicaUpdatedAt), nativeAt = epoch(native.at);
   if (indexedAt && nativeAt) {
     // Some Unix filesystems substitute ctime for an unavailable birth time.
     // Timestamps can rule a directory out, but can never grant access to it.
     const stat = fs.statSync(observed.cwd);
     const knownBirth = process.platform === 'darwin' || process.platform === 'win32' || stat.birthtimeMs !== stat.ctimeMs;
-    if (knownBirth && stat.birthtimeMs > Math.max(indexedAt, nativeAt) + 2000) throw Error(relocated);
+    if (knownBirth && stat.birthtimeMs > Math.max(indexedAt, nativeAt) + 2000) return withoutDirectory(Error(relocated));
   }
   return openDirectory(observed);
 }
@@ -82,12 +95,17 @@ function create({ app, session, shell, isRemote = () => false }) {
           throw Error('此会话没有可打开的本机工作目录');
       }
       assertActive();
+      const draft = purpose === 'new-chat';
+      if (draft && (!actor.readScope || !handle.localReplica ||
+          !['HISTORY_TOO_LARGE', 'NATIVE_SEGMENT_UNAVAILABLE'].includes(handle.snapshot().historyRecovery?.reasonCode))) throw unavailable();
       async function openDirectory(binding, cwd = binding.cwd) {
         assertActive();
-        workspaces.check(binding, cwd);
-        if (purpose === 'new-chat') {
-          if (!handle.localReplica || handle.snapshot().historyRecovery?.reasonCode !== 'HISTORY_TOO_LARGE')
-            throw unavailable();
+        try { workspaces.check(binding, cwd); }
+        catch (error) {
+          if (draft && error.code === 'WORKSPACE_RELOCATION_REQUIRED') return { ok: true };
+          throw error;
+        }
+        if (draft) {
           if (inSessionScratch(binding.cwd)) return { ok: true };
           return { ok: true, cwd: binding.cwd };
         }
@@ -96,7 +114,7 @@ function create({ app, session, shell, isRemote = () => false }) {
         } catch { /* The file manager can reject instead of returning an error string. */ }
         return { ok: false, reason: '系统文件管理器无法打开这个目录' };
       }
-      if (handle.localReplica) return await openArchive(app, session, id, actor, assertActive, openDirectory);
+      if (handle.localReplica) return await openArchive(app, session, id, actor, assertActive, openDirectory, draft);
       const cwd = handle.cwd;
       if (!path.isAbsolute(cwd || '')) throw unavailable();
       const binding = handle.workspaceBinding || workspaces.read(app, id) || workspaces.capture(cwd);

@@ -463,9 +463,13 @@ async function retiredTailAbsent(app, runtime, parts, firstId, guard) {
   }
   return true;
 }
-async function read({ app, session, row, guard, previousToolReceipts = [], previousSources = [], previousSnapshot,
-  mayVerifyLegacyRetired = () => false, mayPreviewOversizedPrefix = () => false, runtime = require('../runner-runtime') }) {
+async function read({ app, session, row, guard, previousToolReceipts = [], previousSources = [], previousSnapshot, frozenPi,
+  expectedManifest, retainsScope = () => true,
+  mayVerifyLegacyRetired = () => false, mayRecoverUnstartedPi = () => false,
+  mayPreviewOversizedPrefix = () => false, runtime = require('../runner-runtime') }) {
   const record = require('./runtime-segments').read(app, row.id);
+  if (expectedManifest !== undefined && record !== expectedManifest)
+    throw failure('NATIVE_HISTORY_CHANGED', '会话的执行段已变化，请重新读取');
   const parts = record ? [...record.segments, record.active] : [{ sessionId: row.id, adapterId: row.adapterId || 'pi' }];
   const snapshot = { messages: [], tools: [] }, sources = [], localToolReceipts = [];
   let localWorkspace, localJournal;
@@ -491,6 +495,7 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
     const partial = cause?.code === 'RUNNER_HISTORY_BUSY' || cause?.code === 'HISTORY_TOO_LARGE' ? cause :
       failure('NATIVE_SEGMENT_UNAVAILABLE', '无法核验第 ' + ordinal + ' 个执行段（' +
         part.adapterId + '），已显示可读取的历史。请恢复原档后继续');
+    if (partial.code === 'NATIVE_SEGMENT_UNAVAILABLE') partial.nativeAdapterId = part.adapterId;
     partial.history = { snapshot, coverage: { complete: false, sources, unresolvedTools: unresolvedTools(snapshot) } };
     throw partial;
   }
@@ -512,6 +517,24 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
       if (error.code === 'RUNNER_HISTORY_BUSY') return unavailable(index, part, error);
       if (error.historyAccessFailure || !['NATIVE_HISTORY_MISSING', 'NATIVE_HISTORY_UNAVAILABLE', 'HISTORY_TOO_LARGE'].includes(error.code)) throw error;
       if (error.code === 'HISTORY_TOO_LARGE' && !mayPreviewOversizedPrefix()) throw error;
+      if (error.code === 'NATIVE_HISTORY_MISSING' && part === record?.active && part.adapterId === 'pi' &&
+          part.started === false && part.sessionId !== row.id && !source && record.deviceHistoryComplete === true &&
+          !record.deviceShared && !record.deviceTransferId && record.historyRecovery?.mode === 'device-history' &&
+          !record.historyRecovery.transcriptTail && !record.historyRecovery.retiredRunnerSources?.length) {
+        const recovery = require('./unstarted-pi-recovery.cjs');
+        const check = async () => {
+          const valid = await mayRecoverUnstartedPi(record, () => recovery.verified({
+            app, session, row, record, sources: frozenPi || previousSources, guard, matchesRevision: matchesPiRevision }));
+          verifyManifest();
+          return valid;
+        };
+        // Keep the independent checkpoint (including native revisions and tool
+        // receipts). Only genuine absence permits the existing continuation path.
+        if (await check()) {
+          recovery.remember(error, record, check);
+          throw error;
+        }
+      }
       const legacyRetired = record && !record.deviceShared && !record.deviceHistoryComplete && !record.deviceTransferId &&
         !row.deviceTransferId && nativeParts.length === parts.length && part !== record.active && !Object.hasOwn(part, 'started') &&
         Array.isArray(part.usedHarnesses) && !part.usedHarnesses.length && mayVerifyLegacyRetired();
@@ -537,6 +560,11 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
       if (!snapshot.messages.length && !snapshot.tools.length) throw error;
       await unavailable(index, part, error);
     }
+    // The active archive's bytes do not speak for the frozen logical archive
+    // or for any earlier segment. Revalidate them before publishing a complete read.
+    if (frozenPi && (!await require('./unstarted-pi-recovery.cjs').verified({
+      app, session, row, record, sources: frozenPi, guard, matchesRevision: matchesPiRevision, retiredOnly: true,
+    }) || !retainsScope())) await unavailable(index, part, failure('NATIVE_HISTORY_UNAVAILABLE', '无法核验已保存的原生执行段'));
     for (const proof of saved.localToolReceipts || []) localToolReceipts.push(proof);
     const offset = snapshot.messages.length;
     snapshot.messages.push(...saved.snapshot.messages);

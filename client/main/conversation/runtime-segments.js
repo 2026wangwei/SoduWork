@@ -99,8 +99,11 @@ function enqueue(file, action) {
     .finally(() => { if (writes.get(file) === job) writes.delete(file); });
   writes.set(file, job); return job;
 }
-function save(app, row, previousPrefix) {
-  return enqueue(location(app, row.id), () => write(app, row, previousPrefix));
+function save(app, row, previousPrefix, validate) {
+  return enqueue(location(app, row.id), () => {
+    if (validate) validate(read(app, row.id, true));
+    return write(app, row, previousPrefix);
+  });
 }
 async function flush(app, id) { await writes.get(location(app, id)); }
 function assertOwner(app, row, identity) {

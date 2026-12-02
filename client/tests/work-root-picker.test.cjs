@@ -124,7 +124,7 @@ function historyFixture(t) {
   let actor = identity();
   t.mock.method(context, 'cachedIdentity', () => actor);
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(f.temporary, 'workspace-')));
-  const row = { id, adapterId: 'deepseek', cwd: dir, creator: { hub: actor.hub, account: 'one' } };
+  const row = { id, adapterId: 'deepseek', cwd: dir, localReplica: true, creator: { hub: actor.hub, account: 'one' } };
   const handle = { localReplica: true, sessionId: id, adapterId: row.adapterId, attachedWindow: { webContents: f.sender } };
   f.sessions.set('view', handle);
   f.sessions.indexedHistoryRow = async () => row;
@@ -154,12 +154,30 @@ test('a fresh draft can use only the verified folder of the current oversized pr
   const f = historyFixture(t);
   f.handle.snapshot = () => ({ historyRecovery: { reasonCode: 'HISTORY_TOO_LARGE' } });
   assert.deepEqual(await f.draft('view'), { ok: true, cwd: f.dir });
+  f.handle.snapshot = () => ({ historyRecovery: { reasonCode: 'NATIVE_SEGMENT_UNAVAILABLE' } });
+  assert.deepEqual(await f.draft('view'), { ok: true, cwd: f.dir });
   assert.deepEqual(f.opened, []);
   f.handle.snapshot = () => ({});
   assert.equal((await f.draft('view')).ok, false);
   f.handle.snapshot = () => ({ historyRecovery: { reasonCode: 'HISTORY_TOO_LARGE' } });
   f.switchUser();
   assert.equal((await f.draft('view')).ok, false);
+});
+
+test('a missing archive directory permits an independent draft only for the verified owner', async t => {
+  const f = historyFixture(t);
+  f.handle.snapshot = () => ({ historyRecovery: { reasonCode: 'NATIVE_SEGMENT_UNAVAILABLE' } });
+  const bindings = require('../main/conversation/workspace-binding.cjs');
+  fs.renameSync(f.dir, f.dir + '-moved');
+  assert.deepEqual(await f.draft('view'), { ok: true });
+  fs.renameSync(f.dir + '-moved', f.dir);
+  bindings.write(f.app, f.row.id, bindings.capture(f.dir), null);
+  fs.renameSync(f.dir, f.dir + '-moved');
+  assert.deepEqual(await f.draft('view'), { ok: true });
+  const lookup = f.sessions.indexedHistoryRow;
+  f.sessions.indexedHistoryRow = async id => { f.switchUser(); return lookup(id); };
+  assert.equal((await f.draft('view')).ok, false);
+  assert.deepEqual(f.opened, []);
 });
 
 test('a draft from oversized history gets a new scratch directory, including after a work root change', async t => {
@@ -170,6 +188,8 @@ test('a draft from oversized history gets a new scratch directory, including aft
   const scratch = f.config._newSessionCwd(f.app, 'chat-abcdef-1234', {});
   f.row.cwd = scratch;
   fs.writeFileSync(path.join(scratch, 'staged.txt'), 'old chat');
+  assert.deepEqual(await f.draft('view'), { ok: true });
+  f.handle.snapshot = () => ({ historyRecovery: { reasonCode: 'NATIVE_SEGMENT_UNAVAILABLE' } });
   assert.deepEqual(await f.draft('view'), { ok: true });
   assert.equal((await f.open('view')).ok, true);
   assert.deepEqual(f.opened, [scratch]);
