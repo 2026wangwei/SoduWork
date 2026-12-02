@@ -150,7 +150,7 @@ function snapshot(state, options, { SCOPES, deriveStatus, statusText }) {
         ...(m.taskId ? { taskId: String(m.taskId) } : {}),
         ...(m.taskOutputKey ? { taskOutputKey: String(m.taskOutputKey) } : {}),
         ...(m.role === 'user' && m.submissionId ? { submissionId: String(m.submissionId).slice(0, 128) } : {}),
-        errorMessage: modelErrors.forDisplay(m.errorMessage || '', 200, m.afterToolResult), text: m.text || '', attachments: m.attachments || [], plugins: m.plugins || [], blocks,
+        errorMessage: modelErrors.forDisplay(m.errorMessage || '', 200, m.afterToolResult, m.usageLocalOnly), text: m.text || '', attachments: m.attachments || [], plugins: m.plugins || [], blocks,
         scope: scope || SCOPES.NORMAL,
       };
       if (m.done === true) cache.messages.set(m, visible);
@@ -186,6 +186,8 @@ function snapshot(state, options, { SCOPES, deriveStatus, statusText }) {
     return { ...(bounded ? toolDetail.project(tool) : normalized), after: Math.max(0, mapped) };
   });
   const rawMetrics = metrics.finish();
+  const failure = state.lastStopReason === 'error' &&
+    modelErrors.describe(state.lastAssistantError, state.lastErrorAfterToolResult, state.lastErrorLocalOnly);
   const result = {
     // Accounting must include hidden audit/tool-only responses and every
     // continuation receipt. The presentation transcript intentionally merges
@@ -216,10 +218,10 @@ function snapshot(state, options, { SCOPES, deriveStatus, statusText }) {
       rawReason: state.rawStopReason,
       incomplete: deriveStatus(state) === 'incomplete',
       incompleteReason: state.incompleteReason || (state.lastStopReason === 'length' ? 'length' : ''),
-      error: modelErrors.forDisplay(state.lastAssistantError, 200, state.lastErrorAfterToolResult),
+      error: failure?.publicText || modelErrors.forDisplay(state.lastAssistantError, 200, state.lastErrorAfterToolResult, state.lastErrorLocalOnly),
       // Recovery must not parse localized display text (network errors have no HTTP code).
-      retryable: state.lastStopReason === 'error' && modelErrors.describe(state.lastAssistantError).retryable,
-      authExpired: state.lastStopReason === 'error' && modelErrors.describe(state.lastAssistantError).authExpired,
+      retryable: failure?.retryable === true,
+      authExpired: failure?.authExpired === true,
       protocolIssue: state.protocolIssue ? {
         code: state.protocolIssue.code,
         count: state.protocolIssue.count,

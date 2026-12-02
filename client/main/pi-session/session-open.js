@@ -451,7 +451,9 @@ async function open(opts) {
     beforeRetry: async ({ authExpired } = {}) => {
       if (!authExpired) return;
       const refreshed = await refreshModelTicketIfNeeded(true);
-      if (!refreshed.ok) throw new Error(refreshed.reason || '模型会话凭据刷新失败');
+      if (!refreshed.ok) throw Object.assign(new Error(refreshed.reason || '模型会话凭据刷新失败'), {
+        failureKind: 'model-ticket-renewal', retrySafe: refreshed.retryable === true,
+      });
     },
   });
   let failedLastTurn = opts.retainedExecutionFailure === true;
@@ -513,12 +515,14 @@ async function open(opts) {
   // protected by the bounded no-progress guard in session-events instead.
   const maxToolSteps = maxSteps;
   const taskExecutions = new Map();
-  let modelTicketExpiresAt = prep.historical ? 0 : Number(prep.model && prep.model.proxyExpiresAt) > Date.now()
-    ? Number(prep.model.proxyExpiresAt) : Date.now() + MODEL_TICKET_FALLBACK_MS;
+  function ticketExpiry(next) {
+    const expiry = Number(next?.proxyExpiresAt);
+    return expiry > 0 ? expiry : Date.now() + MODEL_TICKET_FALLBACK_MS;
+  }
+  let modelTicketExpiresAt = prep.historical ? 0 : ticketExpiry(prep.model);
   let modelTicketRefresh = null;
   function rememberModelTicket(next) {
-    const expiry = Number(next && next.proxyExpiresAt);
-    modelTicketExpiresAt = expiry > Date.now() ? expiry : Date.now() + MODEL_TICKET_FALLBACK_MS;
+    modelTicketExpiresAt = ticketExpiry(next);
     if (next && next.key) process.env[modelConfig.ENV_KEY] = String(next.key);
     else delete process.env[modelConfig.ENV_KEY];
     if (next && next.mcpKey) {
@@ -578,7 +582,8 @@ async function open(opts) {
       return { ok: false, reason: '原本地模型已删除或不可用，请先选择一个当前可用模型后再发送' };
     }
     if (prep.model.localOnly && !force) return { ok: true };
-    if (!force && modelTicketExpiresAt > Date.now() + MODEL_TICKET_REFRESH_SKEW_MS) return { ok: true };
+    if (!force && modelTicketExpiresAt > Date.now() + MODEL_TICKET_REFRESH_SKEW_MS &&
+        !modelConfig.ticketRejected(identity, prep.model)) return { ok: true };
     if (modelTicketRefresh) return modelTicketRefresh;
     modelTicketRefresh = (async () => {
       // A queued task may use a different model from the composer's future
@@ -597,6 +602,9 @@ async function open(opts) {
       const next = await modelConfig.fetchSelection(identity, name, 8000, global.fetch, true, 'pi', { app });
       if (!next || !next.ok || !next.model) {
         return { ok: false, reason: (next && next.reason) || '模型对话凭据刷新失败，请重试',
+          retryable: !prep.model.localOnly && (['MODEL_CONFIG_TIMEOUT', 'MODEL_CONFIG_NETWORK_ERROR',
+            'HUB_PROXY_TICKET_REJECTED'].includes(next?.code) ||
+            Boolean(next?.status && require('./model-errors').describe({ status: next.status, code: next.code }).retryable)),
           ...require('../../core/token-quota').fields(next) };
       }
       if (next.model.modality === 'image') return { ok: true };
@@ -609,6 +617,9 @@ async function open(opts) {
       prep.model = next.model;
       if (handle) handle.model = next.model;
       rememberModelTicket(next.model);
+      if (!next.model.localOnly && (modelTicketExpiresAt <= Date.now() || modelConfig.ticketRejected(identity, next.model))) {
+        return { ok: false, retryable: true, reason: '模型对话凭证已失效，请重新获取后重试' };
+      }
       return { ok: true };
     })().catch(error => ({
       ok: false,

@@ -32,7 +32,7 @@ export default async function(pi) {
     request.on('end', async () => {
       try {
         const body = JSON.parse(raw); requests.push(body);
-        const result = await reply(body, requests.length);
+        const result = await reply(body, requests.length, request.headers);
         if (response.destroyed) return;
         if (typeof result.respond === 'function') { await result.respond(response, body); return; }
         response.writeHead(200, { 'content-type': 'text/event-stream' });

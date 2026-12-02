@@ -458,6 +458,7 @@ function apply(state, ev) {
       state.lastStopReason = msg.stopReason;
       state.rawStopReason = msg.rawStopReason;
       state.lastAssistantError = msg.errorMessage;
+      state.lastErrorLocalOnly = msg.usageLocalOnly;
       if (m.usage) {
         state.usageRevision = (state.usageRevision || 0) + 1;
         // Pi's custom model registration uses unknown (zero) prices. Its SDK
@@ -565,6 +566,7 @@ function apply(state, ev) {
       state.lastStopReason = '';
       state.rawStopReason = '';
       state.lastAssistantError = '';
+      state.lastErrorLocalOnly = false;
       state.lastErrorAfterToolResult = false;
       state.incompleteReason = '';
       /*
@@ -642,12 +644,12 @@ function statusText(state) {
   }
   if (s === 'unreachable') {
     const raw = (state.lastAssistantError || state.retryError || state.lastError || '').trim();
-    const detail = modelErrors.forDisplay(raw, 200, state.lastAssistantError && state.lastErrorAfterToolResult);
+    const detail = modelErrors.forDisplay(raw, 200, state.lastAssistantError && state.lastErrorAfterToolResult, state.lastErrorLocalOnly);
     if (state.lastStopReason === 'error') {
       return '模型服务在回答过程中中断了这一轮' +
         (detail ? '（' + detail + '）' : '') + '。' +
         (state.modelRetry && state.modelRetry.attempt ? '已自动重试 ' + state.modelRetry.attempt + ' 次。' : '') +
-        '已有内容和工具结果已保留，' + (modelErrors.describe(raw).retryable
+        '已有内容和工具结果已保留，' + (modelErrors.describe(raw, false, state.lastErrorLocalOnly).retryable
           ? '可恢复这一轮继续。' : '请检查模型服务或配置后再继续。');
     }
     return '连不上模型服务，重试几次都没通' + (detail ? '（' + detail + '）' : '') +

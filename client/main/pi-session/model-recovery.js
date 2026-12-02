@@ -17,8 +17,11 @@ function create({ beforeRetry } = {}) {
     if (!item || item.options.controlled || result && (result.cancelled || result.paused || result.recovering)) return;
     const outputIncomplete = result?.failureKind === 'output-incomplete' &&
       ['reasoning-limit', 'missing-answer', 'length'].includes(completion.incompleteReason);
-    if (!outputIncomplete && !modelUnavailable && (completion.reason !== 'error' || !retryable)) return;
-    failed = { item, goalMode: Boolean(result.modelRecoveryGoal), authExpired, modelUnavailable,
+    const renewal = item.options.modelRecovery && !item.stopRequested && result?.notSent === true &&
+      result.failureKind === 'model-ticket-renewal' && result.retrySafe === true;
+    if (!renewal && !outputIncomplete && !modelUnavailable && (completion.reason !== 'error' || !retryable)) return;
+    failed = { item, goalMode: Boolean(renewal ? item.options.goalMode : result.modelRecoveryGoal),
+      authExpired: authExpired || Boolean(renewal), modelUnavailable,
       failedModelName: String(result.failedModelName || item.options.modelName || '') };
   }
   function allowsFollowUp(options) {
@@ -40,8 +43,9 @@ function create({ beforeRetry } = {}) {
       retry: true, modelRecovery: true, continuing: true, goalMode,
       recoveryBeforeTurn: originalBeforeTurn,
       beforeTurn: async function (...args) {
-        await item.options.beforeRetry?.(...args);
+        // Acquire the model ticket before opening a new requirement receipt.
         await beforeRetry?.({ authExpired });
+        await item.options.beforeRetry?.(...args);
         await originalBeforeTurn?.apply(this, args);
       },
     } };
