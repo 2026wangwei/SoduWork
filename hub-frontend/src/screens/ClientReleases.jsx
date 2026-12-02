@@ -142,9 +142,9 @@ export default function ClientReleases() {
       setLocalizedNotes(new Map(notes.map(row => [row.version + '/' + row.channel, row.locales])))
     }).catch(error => {
       if (!active) return
+      setLocalizedNotes(new Map())
       // Older Hubs have no localized release-notes endpoint.
-      if (error.status === 404) setLocalizedNotes(new Map())
-      else setNotesFailed(true)
+      setNotesFailed(error.status !== 404)
     })
     return () => { active = false }
   }, [notesRevision])
@@ -185,13 +185,18 @@ export default function ClientReleases() {
     }
   }, [releaseFilter, stateFilter])
 
+  function refreshAfterReleaseChange() {
+    load()
+    setNotesRevision(revision => revision + 1)
+  }
+
   async function toggle(row, enabled) {
     setToggling(row.id)
     try {
       await api.setClientReleaseEnabled(row.id, enabled)
       toast(enabled ? tx("已启用 {0}（{1}）", [row.version, row.platform]) : tx("已停用 {0}（{1}）", [row.version, row.platform]))
       setConfirmEnable(null)
-      load()
+      refreshAfterReleaseChange()
     } catch (e) {
       toast(tx("操作失败：") + (e.message || tx("请稍后重试")))
     }
@@ -286,7 +291,7 @@ export default function ClientReleases() {
         <p>{tx("点右上角「上传发布」，选择一个安装包，后台会自动解析、签名并登记。")}</p>
       </div>}
 
-    {uploadOpen && <UploadModal onClose={() => setUploadOpen(false)} onDone={() => { setUploadOpen(false); load() }} />}
+    {uploadOpen && <UploadModal onClose={() => setUploadOpen(false)} onDone={() => { setUploadOpen(false); refreshAfterReleaseChange() }} />}
     {confirmEnable && <Confirm
       title={tx("启用该版本？")}
       text={confirmEnable.platform === 'android'

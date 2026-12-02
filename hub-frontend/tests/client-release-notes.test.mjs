@@ -61,3 +61,69 @@ test('a release notes outage leaves installer actions available and lets notes r
   assert.equal(releaseReads, 1)
   assert.equal(notesReads, 2)
 })
+
+async function openReleasePage(t, readSummary) {
+  const installer = { id: 'linux', version: '2.0.0', channel: 'stable', platform: 'linux',
+    artifactName: 'installer.deb', notes: 'Bundled notes', enabled: false }
+  const page = await createComponentHarness(new URL('../src/screens/ClientReleases.jsx', import.meta.url), {
+    dependencies: { '../api.js': { can: () => true, api: {
+      clientReleases: async () => ({ releases: [{ ...installer }] }),
+      clientReleaseNotes: async () => ({ notes: [{ version: installer.version, channel: installer.channel,
+        locales: { 'zh-CN': { summary: readSummary(), sections: [] } } }] }),
+      setClientReleaseEnabled: async (id, enabled) => {
+        assert.equal(id, installer.id)
+        installer.enabled = enabled
+      },
+      clientUpdateAttempts: async () => ({ attempts: [], counts: {} }),
+    } }, '../ui.jsx': { Icon: 'Icon', Loading: 'Loading', Confirm: 'Confirm', toast() {} }, './client-releases.css': {} },
+  })
+  setLocale('zh-CN')
+  t.after(() => page.unmount())
+  page.render()
+  await page.flush()
+  return {
+    page,
+    notes: () => page.nodes(node => node.props['data-user-content']).map(node => node.props.children),
+    button: label => page.nodes(node => node.type === 'button' && [node.props.children].flat().includes(label))[0],
+  }
+}
+
+test('enabling and disabling an installer pick up updated localized notes', async t => {
+  let summary = 'Initial notes'
+  const { page, notes, button } = await openReleasePage(t, () => summary)
+  assert.deepEqual(notes(), ['Initial notes'])
+
+  summary = 'Notes updated before enabling'
+  page.act(button('启用').props.onClick)
+  await page.nodes(node => node.type === 'Confirm')[0].props.onConfirm()
+  page.render()
+  await page.flush()
+  assert.deepEqual(notes(), ['Notes updated before enabling'])
+
+  summary = 'Notes updated before disabling'
+  await button('停用').props.onClick()
+  page.render()
+  await page.flush()
+  assert.deepEqual(notes(), ['Notes updated before disabling'])
+})
+
+test('an upload refresh falls back to bundled notes on failure and can recover', async t => {
+  let summary = 'Previously loaded notes'
+  const { page, notes, button } = await openReleasePage(t, () => {
+    if (summary === null) throw Object.assign(new Error('Service unavailable'), { status: 503 })
+    return summary
+  })
+  assert.deepEqual(notes(), ['Previously loaded notes'])
+
+  summary = null
+  page.act(button('上传发布').props.onClick)
+  page.act(page.nodes(node => typeof node.props.onDone === 'function')[0].props.onDone)
+  await page.flush()
+  assert.deepEqual(notes(), ['Bundled notes'])
+  assert.ok(button('启用'))
+
+  summary = 'Updated notes after upload'
+  page.act(button('重试').props.onClick)
+  await page.flush()
+  assert.deepEqual(notes(), ['Updated notes after upload'])
+})
