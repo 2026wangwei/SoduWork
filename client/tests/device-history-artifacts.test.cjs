@@ -1278,3 +1278,55 @@ test('a named output can supersede only a stale simple manifest in both live and
     assert.deepEqual(JSON.parse(fs.readFileSync(manifest)), spec);
   }
 });
+
+test('unversioned archived app preview streams the declared media from its retained generation', async t => {
+  const f = fixture(t);
+  const profile = path.join(f.workRoot, 'home', 'profile');
+  fs.mkdirSync(profile, {recursive:true});
+  const alias = path.join(f.workRoot, 'profile-ancestor');
+  fs.symlinkSync(path.dirname(profile), alias, 'junction');
+  const throughAlias = path.join(alias, 'profile');
+  const store = require('../main/conversation/device-artifact-archive.cjs');
+  const {stamp} = require('../main/conversation/runtime-artifacts.cjs');
+  const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+  const latest = crypto.randomUUID(), earlier = crypto.randomUUID(), name = 'shared-media/demo.mp4';
+  const media = Buffer.from('verified bytes');
+  const body = { template:'app', key:'media-gallery', name:'Media gallery', description:'View a clip',
+    instructions:'Open the gallery.', version:'1.0.0', sharedMedia:{[name]:{sha256:hash(media), size:media.length}},
+    ui:{contributions:[{id:'main',title:'Gallery',slot:'workspace.navigation',source:{type:'package',entry:'ui/index.html'}}]},
+    resources:[{path:'ui/index.html',kind:'ui'}] };
+  const history = {version:1,root:f.cwd,items:[],resources:[],archive:{version:1,generation:latest,files:[]}};
+  function add(name, bytes, kind, generation) {
+    const root = store.location(profile, f.row.id, {version:1,generation});
+    const relative = 'demo/' + name, file = path.join(root, relative);
+    fs.mkdirSync(path.dirname(file), {recursive:true});
+    fs.writeFileSync(file, bytes);
+    const stat = fs.lstatSync(file, {bigint:true}), proof = stamp(stat);
+    const moved = generation !== latest;
+    history.archive.files.push({relative, stamp:proof, sourceStamp:proof, sha256:hash(bytes),
+      ...(moved ? {sharedMedia:true,generation} : {})});
+    history[moved ? 'resources' : 'items'].push({metadata:{relative, kind, artifactId:name, at:1,
+      name:path.basename(relative), size:Number(stat.size), primary:true}, stamp:proof, source:{sessionId:f.row.id}});
+    return file;
+  }
+  add('soduwork-plugin-draft.json', JSON.stringify(body), 'file', latest);
+  add('ui/index.html', '<video src="/' + name + '"></video>', 'website', latest);
+  const saved = add(name, media, 'video', earlier);
+  fs.writeFileSync(path.join(path.dirname(saved), 'other.mp4'), 'private');
+  fs.rmSync(f.cwd, { recursive:true });
+  const session = {cwd:f.cwd, historyArtifacts:project.archivedView(throughAlias, f.row.id, f.cwd, history, () => {}, async () => {})};
+  const ref = 'unversioned-frozen-media';
+  t.after(() => runtime.closeRef(ref));
+  const snapshot = await runtime.snapshotAsync(session);
+  const validation = snapshot.items.find(row => row.pluginDraft)?.pluginValidation;
+  assert.equal(validation?.state, 'ready', validation?.diagnostic?.message);
+  const preview = await runtime.preview(session, ref, 'ui/index.html');
+  assert.equal(preview.ok, true, preview.reason);
+  const url = new URL('/' + name, preview.url);
+  const response = await fetch(url, {headers:{Range:'bytes=-5'}});
+  assert.equal(response.status, 206);
+  assert.equal(await response.text(), 'bytes');
+  assert.equal((await fetch(new URL('/shared-media/other.mp4', preview.url))).status, 404);
+  fs.writeFileSync(saved, Buffer.alloc(media.length, 1));
+  assert.equal((await fetch(url)).status, 404);
+});

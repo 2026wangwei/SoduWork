@@ -11,6 +11,7 @@ const outputs = require('../pi-session/outputs');
 const deliveryContract = require('./delivery-contract');
 const shareArchive = require('./zip-archive');
 const pluginDrafts = require('../pi-session/plugin-draft-candidates');
+const draftPages = require('./draft-page-preview.cjs');
 const versions = require('./runtime-artifacts.cjs');
 const screenshotEvidence = require('./screenshot-evidence');
 const artifactTitle = require('./artifact-title');
@@ -138,7 +139,9 @@ async function turnArtifacts(session, requestedId) {
   const versions = [], checked = new Set();
   for (const { reader, turnId, userMessageIndex } of await turnArchives.get(archiveSource(session))()) {
     if (!checked.has(reader.authorize)) { await reader.authorize(); checked.add(reader.authorize); }
-    for (const file of reader.snapshot().items) {
+    const items = reader.snapshot().items;
+    await draftPages.annotateFrozen(items, reader);
+    for (const file of items) {
       if (!/^[a-f0-9]{64}$/.test(file.versionId) || !turnId || requestedId && requestedId !== 'version:' + file.versionId) continue;
       const item = { ...file, artifactId: 'version:' + file.versionId, originalArtifactId: file.artifactId,
         turnId, userMessageIndex, changedInTurn: false, pluginDraft: false, actions: ['open'] };
@@ -258,7 +261,17 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
   const screenshots = screenshotEvidence.collect(cwd, {
     since: got.since ?? session.outputSince ?? session.startedAt, turnSince: got.turnSince,
   });
-  for (const file of [...(got && got.files || []), ...recovered, ...screenshots]) {
+  const drafts = candidates || (continued ? pluginDrafts.mergePluginCandidates([
+    ...pluginDrafts.collect(cwd, { ...got, excludedDrafts: continued.paths }), ...recorded.values()])
+    : pluginDrafts.collect(cwd, got));
+  // The bounded workspace scan can fill before reaching an app's pages and
+  // documents. Discovery has already verified the loose manifest members.
+  const members = drafts.filter(draft => !draft.pluginSuperseded && !draft.historical).flatMap(draft =>
+    (draft.looseResources || []).filter(member => Number.isFinite(member.at)).map(member => ({
+      path: path.join(path.dirname(draft.path), member.name), name: path.posix.basename(member.name),
+      size: member.size, at: member.at, changedInTurn: Boolean(got.turnSince && member.at >= got.turnSince),
+    })));
+  for (const file of [...(got && got.files || []), ...recovered, ...screenshots, ...members]) {
     if (!currentFile(file)) continue;
     const kind = deliveryContract._kindOf(file.path);
     if (!file.path || !kind || indexed.has(path.resolve(file.path))) continue;
@@ -271,9 +284,6 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
     if (legacy >= 0) items[legacy] = item; else items.push(item);
     indexed.add(path.resolve(file.path));
   }
-  const drafts = candidates || (continued ? pluginDrafts.mergePluginCandidates([
-    ...pluginDrafts.collect(cwd, { ...got, excludedDrafts: continued.paths }), ...recorded.values()])
-    : pluginDrafts.collect(cwd, got));
   for (const file of drafts) {
     const checked = recorded.get(file.path);
     if (continued?.paths.includes(file.path) ? !checked || checked.pluginRevision !== file.pluginRevision
@@ -281,7 +291,7 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
     const existing = items.findIndex(row => row.path && path.resolve(row.path) === file.path);
     const previous = existing >= 0 ? items[existing] : null;
     const item = { ...file, ...previous, pluginDraft: true, pluginPackage: file.pluginPackage, skillPackage: file.skillPackage === true,
-      pluginName: file.pluginName, pluginVersion: file.pluginVersion, pluginDeliveryPaths: file.pluginDeliveryPaths,
+      pluginName: file.pluginName, pluginVersion: file.pluginVersion, pluginDeliveryPaths: file.pluginDeliveryPaths, looseResources: file.looseResources,
       // Identity/superseded come from this scan's merge, never from the row the
       // earlier snapshot cached here — a rename must move the identity forward.
       pluginIdentity: file.pluginIdentity || '', pluginSuperseded: file.pluginSuperseded === true,
@@ -292,6 +302,7 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
       preview: false, actions: ['open', 'reveal'] };
     if (existing >= 0) items[existing] = item; else items.push(item);
   }
+  draftPages.annotate(items, drafts);
   // Delivery consumers need the same installation metadata as the artifact index.
   const indexedByPath = new Map(items.filter(item => item.path).map(item => [path.resolve(item.path), item]));
   delivery.items = (delivery.items || []).map(item => item.path && indexedByPath.get(path.resolve(item.path)) || item);
@@ -405,6 +416,7 @@ function publicArtifact(ref, item, link) {
     summary: safeText(item && item.summary, 500),
     relative: safeText(item && item.relative, 600),
     ...(link ? { deliveryRelativePath: link } : {}),
+    ...(item.pluginRelativePath ? { pluginRelativePath: item.pluginRelativePath, pluginPageEntry: item.pluginPageEntry === true } : {}),
     size: Number(item && item.size || 0),
     at: Number(item && item.at || 0),
     preview: Boolean(item && item.preview),
@@ -494,10 +506,17 @@ function candidate(record, rawPath) {
   if (!within(record.root, target, true)) return null;
   let root = record.root;
   try {
+    const source = record.packagePage?.sources.get(target);
+    if (source) {
+      root = source.root;
+      target = source.file;
+    }
     if (record.versionFiles) {
       const relative = path.relative(root, target).split(path.sep).join('/');
       const receipt = record.versionFiles.get(relative) || record.versionFiles.get(path.posix.join(relative, 'index.html'));
       if (!receipt) throw Error('Missing archived asset');
+      if (record.frozenAppFiles && (!record.frozenAppFiles.has(receipt.relative) ||
+          record.frozenAppFiles.get(receipt.relative) && record.frozenAppFiles.get(receipt.relative) !== receipt.sha256)) return null;
       root = receipt.root; target = path.resolve(root, receipt.relative);
       if (!within(root, target, false)) return null;
     }
@@ -508,7 +527,7 @@ function candidate(record, rawPath) {
     }
     if (!stat.isFile()) throw new Error('not a file');
     const real = fs.realpathSync(target);
-    if (!within(root, real, false) || record.historyArtifacts &&
+    if (!within(root, real, false) || record.packagePage && !record.packagePage.verify(real) || record.historyArtifacts &&
         (real !== target || !(record.historyArtifacts.contains || record.historyArtifacts.verify)(target))) return null;
     return { path: real, stat };
   } catch (_) {
@@ -516,7 +535,7 @@ function candidate(record, rawPath) {
     if (!path.posix.extname(clean)) {
       try {
         const real = fs.realpathSync(record.entry), stat = fs.statSync(real);
-        if (stat.isFile() && within(record.root, real, false) && (!record.historyArtifacts || (record.historyArtifacts.contains || record.historyArtifacts.verify)(real))) return { path: real, stat, applicationRoute: true };
+        if (stat.isFile() && within(record.root, real, false) && (!record.packagePage || record.packagePage.verify(real)) && (!record.historyArtifacts || (record.historyArtifacts.contains || record.historyArtifacts.verify)(real))) return { path: real, stat, applicationRoute: true };
       } catch (_) { /* Entry was removed or replaced while previewing. */ }
     }
     return null;
@@ -570,19 +589,26 @@ async function serve(record, request, response) {
     status = 206;
   }
   const headers = {
-    'Content-Type': MIME[path.extname(found.path).toLowerCase()] || 'application/octet-stream',
+    'Content-Type': MIME[path.extname(found.path).toLowerCase()] || require('../../core/plugin-shared-media.cjs').contentType(found.path) || 'application/octet-stream',
     'Content-Length': String(found.stat.size ? end - start + 1 : 0), 'Accept-Ranges': 'bytes',
     'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer', 'Cross-Origin-Opener-Policy': 'same-origin',
   };
   if (status === 206) headers['Content-Range'] = 'bytes ' + start + '-' + end + '/' + found.stat.size;
   let fd;
-  if (record.historyArtifacts && method === 'GET') {
-    try { fd = openVerified({ ...found, historyArtifacts: record.historyArtifacts }); }
-    catch (_) { sendError(response, 404, 'Not found'); return; }
+  const reader = record.historyArtifacts || record.packagePage;
+  if (reader && (method === 'GET' || record.packagePage)) {
+    try {
+      fd = openVerified({ ...found, historyArtifacts: reader });
+      if (record.packagePage && (!record.packagePage.verify(found.path, fs.fstatSync(fd, { bigint: true })) ||
+          !await record.packagePage.verifyContent(found.path, fd))) throw Error('Package media changed');
+    } catch (_) {
+      if (fd !== undefined) fs.closeSync(fd);
+      sendError(response, 404, 'Not found'); return;
+    }
   }
   response.writeHead(status, headers);
-  if (method === 'HEAD') { response.end(); return; }
+  if (method === 'HEAD') { if (fd !== undefined) fs.closeSync(fd); response.end(); return; }
   const stream = fs.createReadStream(found.path, { ...(found.stat.size ? { start, end } : {}), ...(fd === undefined ? {} : { fd }) });
   response.once('close', () => stream.destroy());
   stream.on('error', () => { if (!response.headersSent) sendError(response, 500, 'Read failed'); else response.destroy(); });
@@ -619,21 +645,25 @@ async function startPreview(session, ref, artifactId, current) {
 
 async function startResolvedPreview(found, ref, artifactId) {
   const key = keyOf(ref, artifactId);
-  const version = found.path + ':' + found.stat.mtimeMs + ':' + found.stat.size;
+  const packagePage = draftPages.mount(found);
+  const version = [found.path, found.stat.mtimeMs, found.stat.size, packagePage?.revision].join(':');
   const current = RECORDS.get(key);
-  if (current && current.version === version && current.historyArtifacts === found.historyArtifacts && current.server.listening) {
+  if (current && current.version === version && current.sourceReader === found.historyArtifacts && current.server.listening) {
     current.lastUsed = Date.now();
     return { ok: true, artifactId, status: 'running', url: current.url };
   }
   if (current) stopRecord(current);
-  const root = found.previewRoot || fs.realpathSync(path.dirname(found.path));
+  const root = packagePage?.root || found.previewRoot || fs.realpathSync(path.dirname(found.path));
   const entry = fs.realpathSync(found.path);
-  const entries = found.item.versionId && found.historyArtifacts?.packageFiles?.();
+  const historyArtifacts = found.item.frozenAppFiles && found.historyArtifacts?.appPreview
+    ? found.historyArtifacts.appPreview(found.item.frozenAppFiles) : found.historyArtifacts;
+  const entries = found.item.versionId && historyArtifacts?.packageFiles?.();
   const versionFiles = entries && require('./frozen-file-index.cjs').index(entries);
   const mount = versionFiles && found.item.kind === 'website' ? '.soduwork-preview-' + crypto.randomBytes(12).toString('hex') + '/' : '';
   const record = {
-    versionFiles, mount, siteRoot: mount && path.posix.dirname(found.item.relative), key, ref: String(ref || ''), artifactId: String(artifactId || ''),
-    itemAt: Number(found.item.at || 0), version, root, entry, historyArtifacts: found.historyArtifacts,
+    packagePage, frozenAppFiles: found.item.frozenAppFiles, versionFiles, mount, siteRoot: mount && (found.item.pluginPageEntry
+      ? found.item.relative.slice(0, -found.item.pluginRelativePath.length) : path.posix.dirname(found.item.relative)), key, ref: String(ref || ''), artifactId: String(artifactId || ''),
+    itemAt: Number(found.item.at || 0), version, root, entry, sourceReader: found.historyArtifacts, historyArtifacts,
     server: null, sockets: new Set(), url: '', lastUsed: Date.now(),
   };
   record.server = http.createServer((request, response) => serve(record, request, response));

@@ -215,7 +215,7 @@ async function create({ app, row, captured, currentActor, store, cache, workRoot
       authorize: verify, prepare: file => reader.prepare(file), contains: file => reader.contains(file),
       verify: (...args) => reader.verify(...args), snapshot: () => reader.snapshot(),
       async snapshotAsync() { await load(); return reader.snapshotAsync(); },
-      readSkill: item => reader.readSkill(item), readPlugin: item => reader.readPlugin(item),
+      readSkill: item => reader.readSkill(item), readPlugin: (item, profile) => reader.readPlugin(item, profile),
       verifyPlugin: item => reader.verifyPlugin(item), deliveryLink: (...args) => reader.deliveryLink?.(...args),
     };
     require('./artifact-runtime').bindTurnArchives(view, async () => {

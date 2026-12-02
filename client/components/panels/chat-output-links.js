@@ -157,10 +157,17 @@
     if (unsafe(decoded) || absolute.test(decoded) && !absolute.test(raw)) return '';
     return /^file:/i.test(raw) ? raw : decoded;
   }
+  function packageLink(target, files) {
+    if (!target) return null;
+    const relative = target.replace(/^\.\//, '');
+    const members = files.filter(file => file.artifactId && !file.deleted &&
+      (file.pluginRelativePath === relative || file.pluginDraft && !file.pluginSuperseded && file.name === relative));
+    return members.length === 1 ? members[0] : null;
+  }
   function markdownLink(value, files, strictPaths) {
     const target = markdownPath(value);
     if (!target) return null;
-    const exact = workspaceFileTarget(target, files);
+    const exact = workspaceFileTarget(target, files) || packageLink(target, files);
     if (exact) return { file: exact, exact: true };
     if (strictPaths) return null;
     if (value.includes('%')) {
@@ -1432,7 +1439,7 @@
     screenshotObserver?.disconnect();
     waitingScreenshots.clear();
   }
-  const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,markdownPath,mergeFileChanges,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,
+  const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,markdownPath,packageLink,mergeFileChanges,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,
     isImage,isVideo,readPreview,imageUrl,videoUrl,hydrateImages,hydrateVideos,
     isPluginDraft,pluginDrafts,_supersededDraftCard:supersededDraftCard,_claimInlineMedia:claimInlineMedia,
     _buildLinkIndex:buildLinkIndex,_decorateStateSignature:decorateStateSignature,resetDecorateCache};

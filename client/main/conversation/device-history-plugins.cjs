@@ -12,12 +12,17 @@ function candidate(relative) {
 }
 
 function resource(relative) {
+  if (relative.startsWith('shared-media/') || relative.includes('/shared-media/')) {
+    const name = relative.slice(relative.lastIndexOf('shared-media/'));
+    try { require('../../core/plugin-shared-media.cjs').normalize({ [name]:{ size:0, sha256:'0'.repeat(64) } }); return true; }
+    catch { return false; }
+  }
   const match = /(?:^|\/)((?:templates|examples|assets|scripts|references|ui)\/.+)$/.exec(relative);
   if (!match) return false;
   try { resources.resourcePath(match[1]); return true; } catch (_) { return false; }
 }
 
-function load(root, relative, receipts, skillRuntimeEntry) {
+async function load(root, relative, receipts, skillRuntimeEntry, profile, mediaOrigins) {
   const dependencies = new Set([relative]), signatures = [];
   function verified(name, limit) {
     const stamp = receipts.get(name);
@@ -25,15 +30,40 @@ function load(root, relative, receipts, skillRuntimeEntry) {
     dependencies.add(name);
     return readRecorded(root, name, stamp, limit);
   }
-  const manifest = verified(relative, drafts.MAX_BYTES);
-  signatures.push(manifest.revision);
+  const disk = require('node:path'), fs = require('node:fs');
+  const versions = require('./runtime-artifacts.cjs');
+  const media = require('../personal-plugin-shared-media.cjs');
+  function recordedFile(name) {
+    const base = mediaOrigins?.get(name)?.root || root;
+    const file = disk.join(base, name);
+    resources.assertNoLinks(base, file);
+    const stat = fs.lstatSync(file, { bigint:true });
+    if (!stat.isFile() || stat.nlink !== 1n || !versions.same(receipts.get(name), versions.stamp(stat)))
+      throw Error('共享媒体缺少该会话版本的文件记录');
+    dependencies.add(name);
+    return file;
+  }
   const archive = drafts.ARCHIVE.test(relative);
-  let body = archive ? require('../plugin-package-reader.cjs').readPersonalArchive(manifest.bytes)
-    : drafts.parseJson(manifest.bytes.toString('utf8'));
+  const large = archive && Number(receipts.get(relative)?.[2]) > require('../plugin-package-limits.cjs').MAX_PACKAGE_BYTES;
+  const manifest = large ? {} : verified(relative, drafts.MAX_BYTES);
+  let body;
+  if (archive && (large || require('../plugin-package-reader.cjs').hasSharedMedia(manifest.bytes))) {
+    const file = recordedFile(relative);
+    const size = fs.statSync(file).size;
+    if (size > require('../../core/plugin-shared-media.cjs').MAX_BYTES) throw Error('插件包超过 512 MiB');
+    manifest.revision = media.digest(file, size);
+    body = (await require('../personal-media-archive.cjs').read(file, profile, manifest.revision)).body;
+    recordedFile(relative);
+  } else {
+    body = archive ? require('../plugin-package-reader.cjs').readPersonalArchive(manifest.bytes)
+      : drafts.parseJson(manifest.bytes.toString('utf8'));
+  }
+  signatures.push(manifest.revision);
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw Error('插件草稿格式无效');
   if (path.basename(relative).toLowerCase() === 'plugin.json' &&
       (!['method', 'connector', 'workflow', 'app'].includes(body.template) ||
        !['name', 'description', 'instructions'].every(key => typeof body[key] === 'string' && body[key].trim()))) return null;
+  const looseResources = archive ? [] : require('./draft-page-preview.cjs').declarations(body);
   if (body.resources != null) {
     if (!Array.isArray(body.resources) || body.resources.length > resources.MAX_FILES) throw Error('插件资源数量超过限制');
     let remaining = resources.MAX_BYTES;
@@ -46,6 +76,21 @@ function load(root, relative, receipts, skillRuntimeEntry) {
       return { ...row, encoding: 'base64', content: file.bytes.toString('base64') };
     });
     body = { ...body, resources: resources.normalize(rows) };
+  }
+  if (body.sharedMedia && !archive) {
+    const index = require('../../core/plugin-shared-media.cjs').normalize(body.sharedMedia);
+    const origins = new Map();
+    for (const name of Object.keys(index)) {
+      const member = path.join(path.dirname(relative), name);
+      recordedFile(member);
+      const origin = mediaOrigins?.get(member);
+      if (origin) origins.set(name, { root:origin.root, file:disk.join(origin.root, member) });
+    }
+    media.collect(body, root, disk.dirname(disk.join(root, relative)), profile, origins);
+    for (const [name, row] of Object.entries(index)) {
+      recordedFile(path.join(path.dirname(relative), name));
+      signatures.push([name, row.sha256]);
+    }
   }
   let editBaseline;
   if (body.template === 'app') {
@@ -67,16 +112,16 @@ function load(root, relative, receipts, skillRuntimeEntry) {
     const failed = preview.checks?.find(row => row.ok === false);
     if (!preview.ok || failed) throw Error(failed?.label || '插件静态检查未通过');
   }
-  return { body, ...(skill ? skills.result(skill) : {}), editBaseline, dependencies: [...dependencies],
+  return { body, looseResources, ...(skill ? skills.result(skill) : {}), editBaseline, dependencies: [...dependencies],
     revision: drafts.revisionOf(signatures), digest: manifest.revision, skillName: skill?.name };
 }
 
-function inspect(root, files, receipts, skillRuntimeEntry) {
+async function inspect(root, files, receipts, skillRuntimeEntry, mediaOrigins) {
   const cards = [];
   for (const { relative, stamp } of files) {
     let loaded, diagnostic;
     try {
-      loaded = load(root, relative, receipts, skillRuntimeEntry);
+      loaded = await load(root, relative, receipts, skillRuntimeEntry, undefined, mediaOrigins);
       if (!loaded) continue;
     } catch (error) {
       if (path.basename(relative).toLowerCase() === 'plugin.json') continue;
@@ -89,7 +134,7 @@ function inspect(root, files, receipts, skillRuntimeEntry) {
     cards.push({ relative, pluginDraft: true, pluginPackage: drafts.ARCHIVE.test(relative), skillPackage: Boolean(loaded?.skillName),
       pluginKey: loaded?.skillName || loaded?.body.key || '', pluginName: loaded?.skillName || loaded?.body.name || '',
       pluginVersion: loaded?.body.version || '', pluginRevision: revision, pluginManifestDigest: loaded?.digest,
-      dependencies, pluginDeliveryPaths: (loaded?.body.resources || []).map(row => path.join(path.dirname(relative), row.path)),
+      dependencies, looseResources: loaded?.looseResources, pluginDeliveryPaths: (loaded?.body.resources || []).map(row => path.join(path.dirname(relative), row.path)),
       pluginRevisionAt: Math.round(revisionAt), pluginValidation: { state: diagnostic ? 'invalid' : 'ready',
         revision, relative, attempt: 0, ...(diagnostic ? { diagnostic } : {}) } });
   }

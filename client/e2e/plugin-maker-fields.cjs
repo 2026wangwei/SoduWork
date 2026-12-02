@@ -54,7 +54,14 @@ app.whenReady().then(async () => {
     set('[data-setup-index="0"] [data-setup-field="defaultValue"]','one\\ntwo');click('#capMakerDo');await flush();
     const edited=structuredClone(checked.at(-1)),savesBeforeConfirmation=saved.length;click('#capMakerDo');await flush();const savedBody=structuredClone(saved.at(-1));
     SoduWorkPluginMaker.open(fixtureContext,{}, {...initial,inputs:[],setup:{}},[]);click('#capMakerDo');await flush();
-    return {first,edited,savedBody,savesBeforeConfirmation,resetLabel,untouched:JSON.stringify(initial)===before,reopened:checked.at(-1),markup};
+    const reopened=structuredClone(checked.at(-1));
+    fixtureContext.closeModal();
+    const media={'shared-media/clip.mp4':{sha256:'1'.repeat(64),size:1234}};
+    SoduWorkPluginMaker.open(fixtureContext,{}, {...initial,template:'app',sharedMedia:media},[]);
+    set('#capPluginName','Updated app');
+    click('#capMakerDo');await flush();click('#capMakerDo');await flush();
+    return {first,edited,savedBody,savesBeforeConfirmation,resetLabel,untouched:JSON.stringify(initial)===before,reopened,markup,media,editedApp:saved.at(-1)};
+
   })()`);
   assert.equal(result.first.inputs[0].default, false); assert.equal(result.first.inputs[1].default, 0);
   assert.equal(result.resetLabel, '检查并继续'); assert.equal(result.edited.inputs[0].default, true);
@@ -62,7 +69,9 @@ app.whenReady().then(async () => {
   assert.deepEqual(result.edited.setup.preferences[0].default, ['one', 'two']); assert.equal(result.savesBeforeConfirmation, 0);
   assert.deepEqual(result.savedBody, result.edited); assert.equal(result.untouched, true);
   assert.deepEqual(result.reopened.inputs, []); assert.deepEqual(result.reopened.setup.preferences, []);
-  fs.writeSync(1, JSON.stringify({ ok: true, scenarios: 7,
+  assert.equal(result.editedApp.name, 'Updated app');
+  assert.deepEqual(result.editedApp.sharedMedia, result.media);
+  fs.writeSync(1, JSON.stringify({ ok: true, scenarios: 8,
     markupHash: require('node:crypto').createHash('sha256').update(JSON.stringify(result.markup)).digest('hex') }) + '\n');
   win.destroy();
 }).catch(error => { fs.writeSync(2, String(error.stack || error) + '\n'); process.exitCode = 1; }).finally(() => {

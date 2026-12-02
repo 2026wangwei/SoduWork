@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "sourceHash": "30349048628f8d88ca2e4d2fe9a9cecdd292af5856113ab9a00b985388cde3b5",
-  "assetHash": "dbfd90cd9f8d71e97e97106c05861bf0b695a8f37e1ada55f05328d580a2958e",
+  "sourceHash": "c645fab0aa1e96fafc69e896db461b92c58bca0ceaeffbd6f963df8b54bc05a6",
+  "assetHash": "02523ebd83df10b01b2d72261580ce937bc693f5a3394e121173f56b122066ae",
   "runtimeCatalogSha256": "c5b22865efd96603d5eeb4e0cdad72d9261af1d60e873fab0c9168468d420013",
   "files": [
     {
@@ -11,18 +11,18 @@
     },
     {
       "path": "core/locales/en-US.js",
-      "sha256": "47d7b7fcf4e9fb6dedbcb660b6ea905e7537d9120ad716d0450ac8b9246aab6e",
-      "bytes": 81419
+      "sha256": "b68af553e44dfa6bc23e0533198d4b4e8aab7f3e23ade20fc73fdc8706fe8443",
+      "bytes": 77372
     },
     {
       "path": "core/locales/en-US-workspace.js",
-      "sha256": "8fa4fc68d3fcc25abdc0f8b827369361d9e5a34c3c23b8e1a729ad943cc39bac",
-      "bytes": 36616
+      "sha256": "6bf80d62becdbbeff1e4bacacf5cc908ac00b45b2c43faa823b25178828d0f41",
+      "bytes": 36569
     },
     {
       "path": "core/locales/en-US-chat.js",
-      "sha256": "8af1ea6ea2c9f4036706a49fc07637fbbecf204952bcf561169f0c605b810b24",
-      "bytes": 38270
+      "sha256": "67453c2b262b1b7de71b659ce9b99f738089885135fa230327c5118e971ed3dc",
+      "bytes": 38233
     },
     {
       "path": "core/locales/en-US-shared.js",
@@ -76,8 +76,8 @@
     },
     {
       "path": "core/locales/en-US-native.js",
-      "sha256": "dabf2944676bb84e6c252cec38b1d95c238752a56aeaf2c944c9d4a8661f7050",
-      "bytes": 20922
+      "sha256": "808268960593ec2b3c442fcc8683af073682a2e77b6c977299224aed4f1d9284",
+      "bytes": 20884
     },
     {
       "path": "core/locales/en-US-dynamic-pages.js",
@@ -106,18 +106,18 @@
     },
     {
       "path": "core/locales/en-US-library.js",
-      "sha256": "f5beb8377b2b19a7568d27bd299d1684d9ed2e26466e323fcffb549111af4ec0",
-      "bytes": 33258
+      "sha256": "0d8f263d1acb6189fc53889dbc94febaf2df172747622a8cf0133fcd1a5a22ea",
+      "bytes": 33214
     },
     {
       "path": "core/locales/en-US-gap-pages.js",
-      "sha256": "75bcba3f9a9653451ec8cf9f5b668e32ca08c24b1896756c65838ee2ef6fa6e7",
-      "bytes": 72077
+      "sha256": "103c09a53d08e201abeea7a52d542d02ffd172fa22ae929fdbb96b29c4b69754",
+      "bytes": 72043
     },
     {
       "path": "core/locales/en-US-agent-pages.js",
-      "sha256": "765c190c0a9b27cae2a158c5ac6a71ec5793754cb98b60afb68eea53a2758cf9",
-      "bytes": 34286
+      "sha256": "8cd15781f0ecc1b5ccdb70b39e16cf39cea81366f6cce88ccd0a91e1b8a3c0bc",
+      "bytes": 34525
     },
     {
       "path": "core/locales/en-US-runtime-surfaces.js",
@@ -138,6 +138,11 @@
       "path": "core/plugin-icon.js",
       "sha256": "ff1096b0a0d6ea04e7cb9e673c02f0c38115c83b7a1749ebdcd729f7e6ce45b5",
       "bytes": 5950
+    },
+    {
+      "path": "core/named-deliverables.js",
+      "sha256": "5f93e7672ac5c43e3bf2a7d5b044744b63be727a92ddb64f79fc927716e6abb3",
+      "bytes": 6904
     },
     {
       "path": "components/panels/agent-brand.js",
@@ -191,13 +196,13 @@
     },
     {
       "path": "components/panels/chat-output-links.js",
-      "sha256": "ea94e85914309f4ecde23c6a6c5dec43aab547e24eab1ec765ee9b6ce7351fb2",
-      "bytes": 86673
+      "sha256": "3df05c3b5078abd2de9e33942c40fe65453a7b50e41fc494f4863e3362f4751b",
+      "bytes": 90089
     },
     {
       "path": "components/panels/chat-deliveries.js",
-      "sha256": "c42a84cbac2da10a4fc1893be27d0e2b5b135c22b6429b8ec400f497be4d64a3",
-      "bytes": 49510
+      "sha256": "8d01cb7ec43bb7857b355c45d448dc41c38808dfa36fd7991bcaf65a0a919766",
+      "bytes": 53136
     },
     {
       "path": "components/panels/chat-thinking-collapse.js",
@@ -216,8 +221,8 @@
     },
     {
       "path": "components/panels/panels-chat-tools.js",
-      "sha256": "fb526c02de7c2cdef77a596888f2e47a05e4b3c68cc9e7da3b1af30888fe990b",
-      "bytes": 46800
+      "sha256": "6a9afe035c477e4ce00809a2b4d4b95a4d290dc045faabd2d91e66d2ed039a93",
+      "bytes": 46826
     },
     {
       "path": "components/panels/chat-tool-details.js",
@@ -266,8 +271,8 @@
     },
     {
       "path": "components/panels/panels-plugin-builder-entry.js",
-      "sha256": "e3c933312432e39bdd519553c4e9bab16dc1a8bf6b38dc0b4c8d274325a75248",
-      "bytes": 5730
+      "sha256": "1c3baab8f556beb124f8f03f64d18e27790bc6182ce5c343e72a174d5ae70c33",
+      "bytes": 5909
     },
     {
       "path": "components/panels/chat-mate-mention.js",
@@ -366,8 +371,8 @@
     },
     {
       "path": "components/panels/chat-composer-bindings.js",
-      "sha256": "86a3525723513a52aff2bddaeaab8394a91bf42a96b129b5b6e2346d368daf89",
-      "bytes": 58130
+      "sha256": "f7d0b95e601fbeebb198a64035a9eba4e42e131326db36d9ca17db91cea1c241",
+      "bytes": 58348
     },
     {
       "path": "components/panels/chat-session-controller.js",

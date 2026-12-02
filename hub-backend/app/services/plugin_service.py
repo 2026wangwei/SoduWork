@@ -291,13 +291,15 @@ async def list_plugins(session: AsyncSession, org_ids: set[str] | None = None) -
     return out
 
 
-async def install(session: AsyncSession, data: bytes, user, org_id: str | None = None, *,
+async def install(session: AsyncSession, data, user, org_id: str | None = None, *,
                   visibility: str = plugin_audience.ORGANIZATION,
                   audience_user_ids=None, audience_org_unit_ids=None,
                   source_channel: str = "admin-import", source_name: str = "",
                   publisher_candidate: dict | None = None,
-                  source_plugin_id: str = "") -> dict:
-    parsed = plugin_packages.parse(data)
+                  source_plugin_id: str = "", parsed_package: dict | None = None) -> dict:
+    from . import file_io
+
+    parsed = parsed_package if parsed_package is not None else await file_io.run(plugin_packages.parse, data)
     if source_plugin_id:
         from . import plugin_access
         source = await session.get(am.Plugin, str(source_plugin_id))
@@ -354,7 +356,7 @@ async def install(session: AsyncSession, data: bytes, user, org_id: str | None =
         raise plugin_identity.PluginVersionConflict(
             "同一个版本号的插件内容已经变化，请提升版本号后再导入")
 
-    path = plugin_packages.store(parsed)
+    path = await file_io.run(plugin_packages.store, parsed)
     capability_report = dict(parsed["capabilities"] or {})
     capability_report["sourceKind"] = parsed["sourceKind"]
     version = am.PluginVersion(
@@ -384,6 +386,7 @@ async def approve_version(session: AsyncSession, version: am.PluginVersion, enab
             if not version.package_path or not os.path.isfile(version.package_path):
                 raise ValueError("签名插件的原始包已缺失，不能发布")
             from . import file_io
+
             parsed = await file_io.run(plugin_packages.parse_file, version.package_path)
             if parsed.get("checksum") != version.checksum:
                 raise ValueError("插件包内容与不可变版本不一致")
