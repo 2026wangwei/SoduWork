@@ -648,7 +648,7 @@ async function startResolvedPreview(found, ref, artifactId) {
   const packagePage = draftPages.mount(found);
   const version = [found.path, found.stat.mtimeMs, found.stat.size, packagePage?.revision].join(':');
   const current = RECORDS.get(key);
-  if (current && current.version === version && current.historyArtifacts === found.historyArtifacts && current.server.listening) {
+  if (current && current.version === version && current.sourceReader === found.historyArtifacts && current.server.listening) {
     current.lastUsed = Date.now();
     return { ok: true, artifactId, status: 'running', url: current.url };
   }
@@ -663,7 +663,7 @@ async function startResolvedPreview(found, ref, artifactId) {
   const record = {
     packagePage, frozenAppFiles: found.item.frozenAppFiles, versionFiles, mount, siteRoot: mount && (found.item.pluginPageEntry
       ? found.item.relative.slice(0, -found.item.pluginRelativePath.length) : path.posix.dirname(found.item.relative)), key, ref: String(ref || ''), artifactId: String(artifactId || ''),
-    itemAt: Number(found.item.at || 0), version, root, entry, historyArtifacts,
+    itemAt: Number(found.item.at || 0), version, root, entry, sourceReader: found.historyArtifacts, historyArtifacts,
     server: null, sockets: new Set(), url: '', lastUsed: Date.now(),
   };
   record.server = http.createServer((request, response) => serve(record, request, response));

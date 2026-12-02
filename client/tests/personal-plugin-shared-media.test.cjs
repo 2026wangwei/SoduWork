@@ -357,11 +357,14 @@ test('frozen app pages serve every declared passive media type without exposing 
   const versions = require('../main/conversation/artifact-versions.cjs');
   const runtime = require('../main/conversation/artifact-runtime');
   const view = {cwd:dir,outputs:() => []};
-  runtime.bindTurnArchives(view, () => versions.readers(profile, id, saved.archive, guard));
+  const readers = await versions.readers(profile, id, saved.archive, guard);
+  runtime.bindTurnArchives(view, () => readers);
   t.after(() => runtime.closeRef(ref));
   const page = versions.list(saved.archive).find(file => file.relative === 'ui/index.html');
   const result = await runtime.preview(view, ref, 'version:' + page.versionId);
   assert.equal(result.ok, true, result.reason);
+  const reopened = await runtime.preview(view, ref, 'version:' + page.versionId);
+  assert.equal(reopened.url, result.url);
   for (const name of entries) {
     const response = await fetch(new URL('/' + name, result.url), {headers:{Range:'bytes=0-1'}});
     assert.equal(response.status, 206, name);
