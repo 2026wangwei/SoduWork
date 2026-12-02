@@ -22,7 +22,7 @@ function resource(relative) {
   try { resources.resourcePath(match[1]); return true; } catch (_) { return false; }
 }
 
-async function load(root, relative, receipts, skillRuntimeEntry, profile) {
+async function load(root, relative, receipts, skillRuntimeEntry, profile, mediaOrigins) {
   const dependencies = new Set([relative]), signatures = [];
   function verified(name, limit) {
     const stamp = receipts.get(name);
@@ -34,8 +34,9 @@ async function load(root, relative, receipts, skillRuntimeEntry, profile) {
   const versions = require('./runtime-artifacts.cjs');
   const media = require('../personal-plugin-shared-media.cjs');
   function recordedFile(name) {
-    const file = disk.join(root, name);
-    resources.assertNoLinks(root, file);
+    const base = mediaOrigins?.get(name)?.root || root;
+    const file = disk.join(base, name);
+    resources.assertNoLinks(base, file);
     const stat = fs.lstatSync(file, { bigint:true });
     if (!stat.isFile() || stat.nlink !== 1n || !versions.same(receipts.get(name), versions.stamp(stat)))
       throw Error('共享媒体缺少该会话版本的文件记录');
@@ -78,8 +79,14 @@ async function load(root, relative, receipts, skillRuntimeEntry, profile) {
   }
   if (body.sharedMedia && !archive) {
     const index = require('../../core/plugin-shared-media.cjs').normalize(body.sharedMedia);
-    for (const name of Object.keys(index)) recordedFile(path.join(path.dirname(relative), name));
-    media.collect(body, root, disk.dirname(disk.join(root, relative)), profile);
+    const origins = new Map();
+    for (const name of Object.keys(index)) {
+      const member = path.join(path.dirname(relative), name);
+      recordedFile(member);
+      const origin = mediaOrigins?.get(member);
+      if (origin) origins.set(name, { root:origin.root, file:disk.join(origin.root, member) });
+    }
+    media.collect(body, root, disk.dirname(disk.join(root, relative)), profile, origins);
     for (const [name, row] of Object.entries(index)) {
       recordedFile(path.join(path.dirname(relative), name));
       signatures.push([name, row.sha256]);
@@ -109,12 +116,12 @@ async function load(root, relative, receipts, skillRuntimeEntry, profile) {
     revision: drafts.revisionOf(signatures), digest: manifest.revision, skillName: skill?.name };
 }
 
-async function inspect(root, files, receipts, skillRuntimeEntry) {
+async function inspect(root, files, receipts, skillRuntimeEntry, mediaOrigins) {
   const cards = [];
   for (const { relative, stamp } of files) {
     let loaded, diagnostic;
     try {
-      loaded = await load(root, relative, receipts, skillRuntimeEntry);
+      loaded = await load(root, relative, receipts, skillRuntimeEntry, undefined, mediaOrigins);
       if (!loaded) continue;
     } catch (error) {
       if (path.basename(relative).toLowerCase() === 'plugin.json') continue;

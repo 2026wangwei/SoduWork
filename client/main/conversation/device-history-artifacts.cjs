@@ -154,16 +154,23 @@ function classify(root, files, window, snapshot, executionCwd, turnWindow, journ
   return { items, inferredEvidence, manifestPrimary };
 }
 
-async function journalFiles(root, journal, maxFileBytes, named) {
+async function journalFiles(root, journal, maxFileBytes, named, allowMedia) {
   if (!journal?.turnId || journal.truncated || !Array.isArray(journal.files) || !matchesJournalRoot(root, journal.cwd)) return [];
   const files = [];
+  let mediaBytes = 0n;
   for (const change of journal.files) {
     const receipt = change.after, relative = change.path;
     const explicit = named?.has(relative);
     if (!['created', 'modified', 'renamed'].includes(change.action) || !receipt?.exists || receipt.path !== relative ||
         !/^[a-f0-9]{64}$/.test(receipt.hash) || !eligible(relative, true, explicit)) continue;
     const stat = stable(root, relative, explicit);
-    if (!stat || Number(stat.size) !== receipt.size || stat.size > maxFileBytes) continue;
+    const limit = allowMedia && require('./archive-shared-media.cjs').possible(relative)
+      ? BigInt(require('../../core/plugin-shared-media.cjs').MAX_BYTES) : maxFileBytes;
+    if (!stat || Number(stat.size) !== receipt.size || stat.size > limit) continue;
+    if (stat.size > maxFileBytes) {
+      if (mediaBytes + stat.size > limit) continue;
+      mediaBytes += stat.size;
+    }
     const file = path.join(root, relative), stamp = versions.stamp(stat);
     let fd;
     try {
@@ -250,7 +257,17 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
       } catch (_) { /* Classification below verifies any declared primary before retaining it. */ }
     }
   }
-  const changes = pending ? await journalFiles(root, pending, verifiedTransfer ? BigInt(MAX_TRANSFER_BYTES) : 32n * 1024n * 1024n, named) : [];
+  const journalLimit = verifiedTransfer ? MAX_TRANSFER_BYTES : 32 * 1024 * 1024;
+  let changes = pending ? await journalFiles(root, pending, BigInt(journalLimit), named, verifiedTurn && !verifiedTransfer) : [];
+  if (changes.some(file => file.size > journalLimit)) {
+    const candidates = new Map(records);
+    for (const file of changes) candidates.set(file.relative, {
+      metadata:file, source:{sessionId:row.id}, stamp:file.verifiedStamp,
+    });
+    const allowed = await require('./archive-shared-media.cjs').plan(row.id, root, candidates, new Map(),
+      true, journalLimit, () => {});
+    changes = changes.filter(file => file.size <= journalLimit || allowed.has(file.relative));
+  }
   const turnFiles = new Map(changes.map(file => [file.relative, file.verifiedStamp]));
   const piTurns = new Map(nativePiEvidence && !verifiedTransfer ? journal?.files?.map(change => [change.path, change.piTurn]) : []);
   let turnWindow;
@@ -306,13 +323,21 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
     recordedUntil: Math.max(window?.end || 0, prior?.recordedUntil || 0), turnId: journal?.turnId || prior?.turnId || '' };
 }
 
-function view(cwd, history, guard, authorize = guard) {
+function view(cwd, history, guard, authorize = guard, archivedMedia = []) {
   const byPath = new Map();
-  const cards = new Map(), receipts = new Map();
+  const mediaOrigins = new Map(archivedMedia), relocated = new Map();
+  const cards = new Map(), receipts = new Map([...mediaOrigins].map(([name, row]) => [name, row.stamp]));
   for (const row of [...(history?.items || []), ...(history?.resources || [])]) {
     if (row.archiveOnly) continue;
     if (eligible(row.metadata?.relative, true, namedOutput(row.metadata))) receipts.set(row.metadata.relative, row.stamp);
-    if (!eligible(row.metadata?.relative, false, namedOutput(row.metadata))) continue;
+    const relative = row.metadata?.relative;
+    const origin = mediaOrigins.get(relative);
+    if (origin && origin.root !== history.root && versions.same(origin.stamp, row.stamp)) {
+      const file = path.resolve(origin.root, relative);
+      relocated.set(file, origin.root);
+      byPath.set(file, row);
+    }
+    if (!eligible(relative, false, namedOutput(row.metadata))) continue;
     byPath.set(path.resolve(cwd, row.metadata.relative), row);
     byPath.set(path.resolve(history.root, row.metadata.relative), row);
   }
@@ -320,7 +345,7 @@ function view(cwd, history, guard, authorize = guard) {
     const record = byPath.get(target);
     if (!record) return false;
     try { if (realpath(cwd) !== history.root) return false; } catch (_) { return false; }
-    const current = stable(history.root, record.metadata.relative, namedOutput(record.metadata));
+    const current = stable(relocated.get(target) || history.root, record.metadata.relative, namedOutput(record.metadata));
     return Boolean(current && versions.same(record.stamp, versions.stamp(current)) &&
       (!stat || versions.same(record.stamp, versions.stamp(stat))));
   }
@@ -386,7 +411,7 @@ function view(cwd, history, guard, authorize = guard) {
       let inspected;
       try {
         inspected = await require('../app-resource-cache.cjs').request({ action: 'history-package-cards', root: history.root,
-          files: batch, receipts: packageReceipts(batch), skillRuntimeEntry });
+          files: batch, receipts: packageReceipts(batch), mediaOrigins:[...mediaOrigins], skillRuntimeEntry });
       } catch (_) { continue; }
       guard();
       for (const file of batch) checked.set(file.relative, null);
@@ -420,7 +445,7 @@ function view(cwd, history, guard, authorize = guard) {
     const entry = byPath.get(item.path);
     if (!matches(item.path) || entry?.receiptHash && verified.get(entry) !== true) return false;
     return (cards.get(item.relative)?.dependencies || []).every(name => {
-      const stat = stable(history.root, name);
+      const stat = stable(mediaOrigins.get(name)?.root || history.root, name);
       return stat && versions.same(receipts.get(name), versions.stamp(stat));
     });
   }
@@ -429,9 +454,18 @@ function view(cwd, history, guard, authorize = guard) {
     if (!packages.candidate(item.relative) || !verifyPlugin(item) || byPath.get(item.path)?.metadata.artifactId !== item.artifactId)
       throw Error('插件成果已改变');
     return require('../app-resource-cache.cjs').request({ action: 'read-history-package', root: history.root, profile,
-      relative: item.relative, receipts: packageReceipts([item]), skillRuntimeEntry: require('./skill-frontmatter').runtimeEntry(undefined, true) });
+      relative: item.relative, receipts: packageReceipts([item]), mediaOrigins:[...mediaOrigins], skillRuntimeEntry: require('./skill-frontmatter').runtimeEntry(undefined, true) });
   }
-  return { prepare, contains(target) { guard(); return matches(target); },
+  function mediaSource(draft, name) {
+    guard();
+    if (!matches(draft.path)) return;
+    const relative = path.posix.join(path.posix.dirname(draft.relative), name);
+    const origin = mediaOrigins.get(relative);
+    if (!origin) return;
+    const file = path.resolve(origin.root, relative);
+    if (relocated.has(file) && matches(file)) return {root:origin.root, file};
+  }
+  return { prepare, mediaSource, contains(target) { guard(); return matches(target); },
     verify(target, stat) {
       guard();
       const entry = byPath.get(target);
@@ -443,7 +477,7 @@ function archivedView(profile, id, cwd, history, guard, authorize) {
   const original = view(cwd, history, guard, authorize);
   const saved = require('./device-artifact-archive.cjs').projection(profile, id, history);
   if (!saved?.items.length) return original;
-  const archived = view(saved.root, saved, guard, authorize);
+  const archived = view(saved.root, saved, guard, authorize, saved.mediaOrigins);
   function combine(live, copy) {
     // A larger or unavailable replacement may have kept the prior archived
     // revision. Prefer the newer original only while its own receipt verifies.
@@ -457,6 +491,7 @@ function archivedView(profile, id, cwd, history, guard, authorize) {
   }
   const owner = item => archived.verify(item.path) ? archived : original;
   return { authorize,
+    mediaSource: (draft, name) => owner(draft).mediaSource(draft, name),
     contains: file => archived.contains(file) || original.contains(file),
     prepare: file => archived.contains(file) ? archived.prepare(file) : original.prepare(file),
     verify: (file, stat) => archived.verify(file, stat) || original.verify(file, stat),

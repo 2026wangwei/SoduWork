@@ -37,7 +37,17 @@ def directory(archive):
     infos = archive.infolist()
     if len(infos) > 300 or len({x.filename.casefold() for x in infos}) != len(infos):
         raise ValueError("Invalid package directory")
-    members = media.classify(infos)
+    manifest = archive.getinfo("plugin.json")
+    if manifest.file_size > EXPANDED:
+        raise ValueError("Invalid native app manifest")
+    body = json.loads(archive.read(manifest).decode("utf-8-sig"))
+    index = body.get("sharedMedia")
+    native = body.get("template") == "app" and not str(body.get("$schema") or "").startswith("https://agent-plugins.org/")
+    if native and index is not None and not isinstance(index, dict):
+        raise ValueError("Invalid shared media index")
+    members = media.classify(infos) if native and index else {}
+    if native and index and members.keys() != index.keys():
+        raise ValueError("Shared media does not match the native app manifest")
     ordinary = [x for x in infos if x.filename not in members]
     if (sum(x.compress_size for x in ordinary) > ORDINARY or
             sum(x.file_size for x in ordinary) > EXPANDED or

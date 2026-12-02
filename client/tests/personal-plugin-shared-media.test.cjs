@@ -181,3 +181,152 @@ test('archived draft installation stages only media with matching conversation r
   fs.writeFileSync(source,Buffer.alloc(16,1));
   await assert.rejects(history.load(dir, relative, receipts, undefined, profile.getPath()));
 });
+
+test('small media ZIPs from a streaming encoder use the native offline importer', async t => {
+  const { app, dir, body, source, choose } = fixture(t, 16);
+  const python = process.env.SODUWORK_TEST_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+  const script = [
+    'import json, sys, zipfile',
+    'manifest = json.loads(sys.stdin.buffer.read())',
+    'with zipfile.ZipFile(sys.stdout.buffer, "w") as archive:',
+    '    archive.writestr("plugin.json", json.dumps(manifest).encode())',
+    '    archive.write(sys.argv[1], sys.argv[2])',
+    '    archive.writestr("skills/media-lesson/ui/index.html", "<p>Lesson</p>")',
+  ].join('\n');
+  const { status, stdout, stderr } = require('node:child_process').spawnSync(python, ['-I', '-c', script, source, name], {
+    input:JSON.stringify({ ...body, resources:[{ path:'ui/index.html', kind:'ui' }] }),
+  });
+  assert.equal(status, 0, stderr.toString());
+  assert.ok(stdout.readUInt16LE(6) & 8);
+  const file = path.join(dir, 'streamed.soduwork-plugin');
+  fs.writeFileSync(file, stdout);
+  const selected = await choose(file, app('streamed'));
+  assert.equal(selected.kind, 'draft');
+  assert.deepEqual(selected.body.sharedMedia, body.sharedMedia);
+  assert.equal(require('../main/pi-session/plugin-draft-candidates').describe(dir, {path:file}).pluginMediaArchive, true);
+});
+
+test('ordinary native and third-party ZIPs may keep compressed documents in shared-media', async t => {
+  const {app, dir, choose} = fixture(t, 16);
+  const python = process.env.SODUWORK_TEST_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+  const script = [
+    'import json, sys, zipfile',
+    'with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as archive:',
+    '    archive.writestr(sys.argv[2], json.dumps({"template":"app", "name":"Guide", "key":"guide"}))',
+    '    archive.writestr("shared-media/guide.md", "legacy documentation")',
+  ].join('\n');
+  for (const manifest of ['plugin.json', '.codex-plugin/plugin.json']) {
+    const file = path.join(dir, 'legacy.zip');
+    const run = require('node:child_process').spawnSync(python, ['-I', '-c', script, file, manifest]);
+    assert.equal(run.status, 0, run.stderr.toString());
+    const result = await choose(file, app('legacy'));
+    assert.equal(result.kind, 'archive');
+    if (manifest === 'plugin.json') {
+      const reader = require('../main/plugin-package-reader.cjs');
+      assert.equal(reader.readPersonalArchive(Buffer.from(result.content, 'base64')).key, 'guide');
+    }
+  }
+});
+
+test('a reopened app streams its large frozen media after the source workspace disappears', async t => {
+  const size = Math.max(129, Number(process.env.SODUWORK_TEST_MEDIA_MIB || 0)) * 1024 * 1024;
+  const {dir, app, source, body} = fixture(t, size);
+  const disk = require('node:fs/promises');
+  const workspace = path.join(dir, 'workspace'), profile = path.join(dir, 'frozen-profile');
+  fs.mkdirSync(workspace); fs.mkdirSync(profile);
+  const cwd = fs.realpathSync(workspace);
+  const history = require('../main/conversation/device-history-artifacts.cjs');
+  const archive = require('../main/conversation/device-artifact-archive.cjs');
+  const journal = require('../main/conversation/file-change-journal');
+  const versions = require('../main/conversation/artifact-versions.cjs');
+  const runtime = require('../main/conversation/artifact-runtime');
+  const guard = () => {}, id = 'media-chat', ref = 'media-preview';
+  const row = { id, cwd, adapterId:'pi' };
+  const edit = 'jiyong-development/lesson';
+  const member = path.posix.join(edit, name);
+  const pageName = edit + '/ui/index.html';
+  const draft = edit + '/soduwork-plugin-draft.json';
+  const html = '<video controls src="/' + name + '"></video>';
+  const manifest = {...body, resources:[{path:'ui/index.html',kind:'ui'}]};
+  async function capture(before, turnId, previous) {
+    const changes = journal.compare(before, await journal.snapshot(cwd), {turnId});
+    const received = await history.capture({row, previous, journal:changes, verifiedTurn:true});
+    return archive.preserve(profile, id, received, previous, guard);
+  }
+  const before = await journal.snapshot(cwd);
+  fs.mkdirSync(path.join(cwd, path.dirname(member)), {recursive:true});
+  fs.mkdirSync(path.join(cwd, edit, 'ui'));
+  fs.renameSync(source, path.join(cwd,member));
+  fs.writeFileSync(path.join(cwd, edit, 'baseline.json'), JSON.stringify({key:body.key}));
+  fs.writeFileSync(path.join(cwd,pageName), html);
+  fs.writeFileSync(path.join(cwd,draft), JSON.stringify(manifest));
+  // This oversized file has a journal receipt but no app declaration.
+  const other = path.join(cwd, 'unrelated.mp4');
+  fs.closeSync(fs.openSync(other, 'w')); fs.truncateSync(other, size);
+  const first = await capture(before, 'first');
+  const mediaReceipt = first.archive.files.find(file => file.relative === member);
+  assert.equal(mediaReceipt?.sha256, body.sharedMedia[name].sha256);
+  assert.ok(!first.archive.files.some(file => file.relative === 'unrelated.mp4'));
+  const after = await journal.snapshot(cwd);
+  fs.writeFileSync(path.join(cwd,pageName), html + '\n');
+  fs.writeFileSync(path.join(cwd,draft), JSON.stringify({...manifest,version:'1.0.1'}));
+  const second = await capture(after, 'second', first);
+  await archive.retire(profile, id, first.archive, second.archive, true);
+  const reused = second.archive.files.find(file => file.relative === member);
+  assert.equal(reused.generation, mediaReceipt.generation);
+  assert.deepEqual(reused.stamp, mediaReceipt.stamp);
+  await disk.rm(cwd, {recursive:true});
+  const view = {cwd:dir, outputs:() => []};
+  runtime.bindTurnArchives(view, () => versions.readers(profile, id, second.archive, guard));
+  t.after(() => runtime.closeRef(ref));
+  for (const turn of ['first', 'second']) {
+    const page = second.archive.versions.find(file => file.turnId === turn && file.relative === pageName);
+    const result = await runtime.preview(view, ref, 'version:' + page.versionId);
+    assert.equal(result.ok, true, result.reason);
+    assert.equal((await (await fetch(result.url)).text()).trim(), html);
+    const response = await fetch(new URL('/' + name, result.url), {headers:{Range:'bytes=-16'}});
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get('content-range'), 'bytes ' + (size-16) + '-' + (size-1) + '/' + size);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.alloc(16));
+    const {reader} = (await versions.readers(profile, id, second.archive, guard)).find(row => row.turnId === turn);
+    const card = (await reader.snapshotAsync()).items.find(item => item.pluginDraft);
+    assert.equal(card?.pluginValidation?.state, 'ready');
+    assert.deepEqual((await reader.readPlugin(card, app('reopened').getPath())).body.sharedMedia, body.sharedMedia);
+  }
+  const restored = path.join(dir, 'working-copy');
+  fs.mkdirSync(restored);
+  const copies = await versions.exportTurn({ profile, id, archive:second.archive, turnId:'second',
+    workspace:fs.realpathSync(restored), workspaceKey:crypto.randomUUID(), guard });
+  const copied = copies.find(row => row.path.endsWith(path.join(...member.split('/'))));
+  assert.equal(fs.statSync(copied.path).size, size);
+});
+
+test('a native large app archive remains installable from its frozen chat card', async t => {
+  const size = Math.max(129, Number(process.env.SODUWORK_TEST_MEDIA_MIB || 0)) * 1024 * 1024;
+  const {dir, app, file, row, choose} = fixture(t, size);
+  const author = app('zip-author'), installer = app('zip-reader');
+  const draft = (await choose(file, author)).body;
+  const workspace = path.join(dir, 'zip-workspace'), profile = path.join(dir, 'zip-history');
+  fs.mkdirSync(workspace); fs.mkdirSync(profile);
+  const cwd = fs.realpathSync(workspace), id = 'native-archive-chat';
+  const journal = require('../main/conversation/file-change-journal');
+  const before = await journal.snapshot(cwd);
+  const target = path.join(cwd, 'lesson.soduwork-plugin');
+  const published = personal.create(author, draft).plugin;
+  await personal.writeArchive(author, target, personal.get(author, published.pluginId).localDraft);
+  const changes = journal.compare(before, await journal.snapshot(cwd), {turnId:'archive'});
+  const history = await require('../main/conversation/device-history-artifacts.cjs').capture({
+    row:{id, cwd, adapterId:'pi'}, journal:changes, verifiedTurn:true,
+  });
+  const guard = () => {};
+  const saved = await require('../main/conversation/device-artifact-archive.cjs').preserve(profile, id, history, null, guard);
+  assert.ok(saved.archive.files.find(row => row.relative === 'lesson.soduwork-plugin')?.sharedMedia);
+  fs.rmSync(workspace, {recursive:true});
+  const [{reader}] = await require('../main/conversation/artifact-versions.cjs').readers(profile, id, saved.archive, guard);
+  const card = (await reader.snapshotAsync()).items.find(item => item.pluginDraft);
+  assert.equal(card?.pluginValidation?.state, 'ready');
+  const loaded = await reader.readPlugin(card, installer.getPath());
+  assert.deepEqual(loaded.body.sharedMedia[name], row);
+  const installed = personal.create(installer, loaded.body).plugin;
+  assert.ok(installed.pluginId);
+});

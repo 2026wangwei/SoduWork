@@ -28,10 +28,10 @@ function run(request) {
   if (request.action === 'history-package-cards' || request.action === 'read-history-package') {
     const plugins = require('./conversation/device-history-plugins.cjs'), receipts = new Map(request.receipts);
     if (request.action === 'read-history-package')
-      return plugins.load(request.root, request.relative, receipts, request.skillRuntimeEntry, request.profile);
+      return plugins.load(request.root, request.relative, receipts, request.skillRuntimeEntry, request.profile, new Map(request.mediaOrigins));
     const nativeSkills = request.files.filter(file => !plugins.candidate(file.relative));
     const skills = require('./conversation/device-history-skills.cjs').inspect(request.root, nativeSkills, request.skillRuntimeEntry);
-    return plugins.inspect(request.root, request.files.filter(file => plugins.candidate(file.relative)), receipts, request.skillRuntimeEntry)
+    return plugins.inspect(request.root, request.files.filter(file => plugins.candidate(file.relative)), receipts, request.skillRuntimeEntry, new Map(request.mediaOrigins))
       .then(cards => [...skills, ...cards]);
   }
   if (request.action === 'prime-local-media')

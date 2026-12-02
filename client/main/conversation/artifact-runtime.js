@@ -506,6 +506,11 @@ function candidate(record, rawPath) {
   if (!within(record.root, target, true)) return null;
   let root = record.root;
   try {
+    const source = record.packagePage?.sources.get(target);
+    if (source) {
+      root = source.root;
+      target = source.file;
+    }
     if (record.versionFiles) {
       const relative = path.relative(root, target).split(path.sep).join('/');
       const receipt = record.versionFiles.get(relative) || record.versionFiles.get(path.posix.join(relative, 'index.html'));

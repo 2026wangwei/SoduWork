@@ -32,6 +32,9 @@ function dependencies(name, bytes) {
       const parsed = JSON.parse(bytes.toString('utf8'));
       refs = [...(parsed.resources || []).filter(row => row && !Object.hasOwn(row, 'content')).map(row => row.path),
         ...Object.keys(require('../../core/plugin-shared-media.cjs').normalize(parsed.sharedMedia))];
+      const editRoot = /^(jiyong-development\/[^/]+)\//.exec(name)?.[1];
+      if (editRoot && parsed.template === 'app')
+        refs.push(path.posix.relative(path.posix.dirname(name), editRoot + '/baseline.json'));
     } catch (_) { return []; }
   } else return [];
   const result = new Set();
@@ -114,7 +117,8 @@ function record(archive, prior, history, dependencyRows) {
       if (!resource && !dependencyRows && row.source?.sessionId)
         identifiedDeliveries.set(unassignedTurn(row), source);
       versions.push({ turnId, relative, versionId: versionId(turnId, relative, file.sha256),
-        generation: archive.generation, sha256: file.sha256, stamp: file.stamp,
+        generation: file.generation || archive.generation, sha256: file.sha256, stamp: file.stamp,
+        ...(file.sharedMedia ? { sharedMedia:true } : {}),
         metadata: row.metadata, source, resource, aliases: [], ...(evidence ? { deliveryDependency: false } : {}) });
     }
   }
@@ -294,6 +298,9 @@ async function readers(profile, id, archive, guard, authorize = guard) {
     const { root } = checked;
     const turn = byTurn.get(version.turnId) || { groups: new Map(), userMessageIndex: version.source.userMessageIndex };
     byTurn.set(version.turnId, turn);
+    if (version.sharedMedia) {
+      (turn.mediaOrigins ||= []).push([version.relative, { root, stamp:checked.stamp }]);
+    }
     const group = turn.groups.get(root) || { version: 1, root, items: [], resources: [], ids: new Map(), proofs: [] };
     turn.groups.set(root, group);
     group[version.resource ? 'resources' : 'items'].push({ metadata: version.metadata, source: version.source, stamp: checked.stamp });
@@ -304,7 +311,7 @@ async function readers(profile, id, archive, guard, authorize = guard) {
   await authorize();
   return [...byTurn].map(([turnId, turn]) => {
     const groups = [...turn.groups.values()].map(group => ({
-      root: group.root, ids: group.ids, proofs: group.proofs, reader: require('./device-history-artifacts.cjs').view(group.root, group, guard, authorize) }));
+      root: group.root, ids: group.ids, proofs: group.proofs, reader: require('./device-history-artifacts.cjs').view(group.root, group, guard, authorize, turn.mediaOrigins) }));
     return { turnId, userMessageIndex: turn.userMessageIndex, reader: mergedReader(groups, guard, authorize) };
   });
 }
@@ -424,8 +431,6 @@ async function exportTurn({ profile, id, archive, turnId, workspace, workspaceKe
     for (const version of versions) {
       await authorize();
       const original = await proof(profile, id, version);
-      const bytes = await storage().readVersion(original.root, version.relative, original.stamp);
-      if (!bytes || digest(bytes) !== version.sha256) throw Error('成果原件已变化');
       checkStaging();
       const target = path.join(staging, portablePath(version.relative));
       assertNoLinks(workspace, target);
@@ -433,7 +438,12 @@ async function exportTurn({ profile, id, archive, turnId, workspace, workspaceKe
       assertNoLinks(workspace, target);
       const handle = await fs.promises.open(target, 'wx', 0o600);
       let written;
-      try { await handle.writeFile(bytes); await handle.sync(); written = await handle.stat({ bigint: true }); }
+      try {
+        if (!await require('./archive-shared-media.cjs').copy(original.root, version.relative, original.stamp, version.sha256, handle, checkStaging))
+          throw Error('成果原件已变化');
+        await handle.sync();
+        written = await handle.stat({ bigint: true });
+      }
       finally { await handle.close(); }
       const closed = await storage().restoredStamp(workspace, staging, {
         relative: version.relative, sha256: version.sha256, stamp: stamp(written) }, version.metadata.size);

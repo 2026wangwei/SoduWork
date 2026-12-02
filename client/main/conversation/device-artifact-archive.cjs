@@ -8,6 +8,7 @@ const { assertNoLinks } = require('../plugin-resources');
 const { portablePath } = require('./portable-workspace');
 const { stamp, same } = require('./runtime-artifacts.cjs');
 const MAX_FILE = 128 * 1024 * 1024, MAX_BYTES = 512 * 1024 * 1024, MAX_FILES = 4000;
+const shared = require('./archive-shared-media.cjs');
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 
 function directory(profile, id) {
@@ -52,7 +53,7 @@ function entries(history) { return [...(history?.items || []), ...(history?.reso
 
 function archiveRecords(archive) {
   if (!archive) return [];
-  return [...(archive.files || []).map(record => ({ ...record, generation: archive.generation })),
+  return [...(archive.files || []).map(record => ({ generation: archive.generation, ...record })),
     ...(archive.pendingFiles || [])];
 }
 
@@ -74,7 +75,9 @@ function projection(profile, id, history) {
       return record && same(entry.stamp, record.sourceStamp) ? [{ ...entry, archiveOnly: false, stamp: record.stamp }] : [];
     });
   }
-  return { root, version: 1, items: archived(history.items), resources: archived(history.resources) };
+  const mediaOrigins = archive.files.filter(file => file.sharedMedia && file.generation && file.generation !== archive.generation)
+    .map(file => [file.relative, {root:location(profile, id, {version:1, generation:file.generation}), stamp:file.stamp}]);
+  return { root, version: 1, mediaOrigins, items: archived(history.items), resources: archived(history.resources) };
 }
 
 // Carry forward only bytes that were actually archived when a new execution
@@ -109,9 +112,9 @@ async function verified(root, relative, expected) {
   } catch (error) { if (missing(error)) return false; throw error; }
 }
 
-function validSize(entry) {
+function validSize(entry, sharedMedia) {
   const size = entry.metadata.size;
-  return Number.isSafeInteger(size) && size >= 0 && size <= MAX_FILE && String(size) === entry.stamp?.[2];
+  return Number.isSafeInteger(size) && size >= 0 && size <= (sharedMedia ? MAX_BYTES : MAX_FILE) && String(size) === entry.stamp?.[2];
 }
 
 async function syncDirectories(profile, paths) {
@@ -152,13 +155,20 @@ async function preserveGeneration(profile, id, history, previous, guard, { readW
     if (!desired.has(name) || !entry.archiveOnly) desired.set(name, entry);
   }
 
+  const media = await shared.plan(id, history.root, desired, oldFiles, readWorkspace, MAX_FILE, guard);
+  const mediaKey = (name, sha) => JSON.stringify([name, sha]);
+  const pinned = new Map();
+  for (const record of [...(prior?.versions || []), ...oldFiles.values()]) {
+    if (record.sharedMedia) pinned.set(mediaKey(record.relative, record.sha256), record);
+  }
+  let retainedMedia = [...pinned.values()].reduce((total, file) => total + Number(file.stamp[2]), 0);
   // Previously archived receipts reserve capacity even while their media is
   // offline. They can return without exceeding the bound or evicting a result.
   let size = 0;
   for (const entry of rows) {
     guard();
     const name = entry.metadata.relative, key = keyOf(name), old = oldFiles.get(name);
-    if (!old || reserved.has(key) || !same(entry.stamp, old.sourceStamp) || !validSize(entry)) continue;
+    if (!old || reserved.has(key) || !same(entry.stamp, old.sourceStamp) || !validSize(entry, old.sharedMedia)) continue;
     if (reserved.size >= MAX_FILES || size + entry.metadata.size > MAX_BYTES) continue;
     reserved.set(key, entry.metadata.size);
     size += entry.metadata.size;
@@ -177,12 +187,15 @@ async function preserveGeneration(profile, id, history, previous, guard, { readW
     guard();
     const name = entry.metadata.relative, key = keyOf(name), existing = selected.get(key);
     const original = originals?.get(entry);
-    if ((!readWorkspace && !original) || !validSize(entry) || entry.archiveOnly || existing && (existing.entry.metadata.relative !== name ||
+    if ((!readWorkspace && !original) || !validSize(entry, media.has(name)) || entry.archiveOnly || existing && (existing.entry.metadata.relative !== name ||
         same(existing.entry.stamp, entry.stamp))) continue;
     const growth = Math.max(0, entry.metadata.size - (reserved.get(key) || 0));
     if ((!reserved.has(key) && reserved.size >= MAX_FILES) || size + growth > MAX_BYTES) continue;
+    const sha = media.get(name), reuse = sha && pinned.get(mediaKey(name, sha));
+    if (sha && !reuse && retainedMedia + entry.metadata.size > MAX_BYTES) continue;
     if (original || await verified(history.root, name, entry.stamp)) {
-      selected.set(key, { ...existing, entry, original });
+      if (sha && !reuse) retainedMedia += entry.metadata.size;
+      selected.set(key, { ...existing, entry, original, sha, reuse });
       reserved.set(key, (reserved.get(key) || 0) + growth);
       size += growth;
     }
@@ -197,7 +210,7 @@ async function preserveGeneration(profile, id, history, previous, guard, { readW
     require('./artifact-versions.cjs').record(archive, prior, history);
     return { ...history, items: keep(history.items), resources: keep(history.resources), archivePending: !!pendingFiles.length, archive };
   }
-  if (prior && [...selected.values()].every(choice => choice.old?.generation === prior.generation &&
+  if (prior && [...selected.values()].every(choice => choice.old && (choice.old.sharedMedia || choice.old.generation === prior.generation) &&
       same(choice.entry.stamp, choice.old.sourceStamp))) {
     guard();
     location(profile, id, prior);
@@ -232,17 +245,31 @@ async function preserveGeneration(profile, id, history, previous, guard, { readW
       guard();
       let { entry } = choice;
       const { old, fallback } = choice, relative = entry.metadata.relative;
-      let bytes = choice.original;
-      if (!bytes && (!old || !same(old.sourceStamp, entry.stamp))) bytes = await availableBytes(history.root, relative, entry.stamp);
-      if (!bytes && old) {
-        const sourceRoot = location(profile, id, { version: 1, generation: old.generation });
-        bytes = await availableBytes(sourceRoot, relative, old.stamp);
-        if (bytes && hash(bytes) === old.sha256) entry = fallback;
-        else bytes = null;
+      const largeDigest = choice.sha || (old?.sharedMedia && same(old.sourceStamp, entry.stamp) && old.sha256);
+      if (largeDigest) {
+        const stored = choice.reuse || (old?.sharedMedia && old.sha256 === largeDigest && old);
+        if (stored) {
+          const origin = location(profile, id, { version:1, generation:stored.generation });
+          if (await verified(origin, relative, stored.stamp)) {
+            files.push({ relative, sha256:largeDigest, sourceStamp:entry.stamp, stamp:stored.stamp, generation:stored.generation, sharedMedia:true });
+            continue;
+          }
+        }
+        if (entry.archiveOnly || !readWorkspace) continue;
       }
-      if (!bytes && readWorkspace && old && same(old.sourceStamp, entry.stamp) && !entry.archiveOnly)
-        bytes = await availableBytes(history.root, relative, entry.stamp);
-      if (!bytes) continue;
+      let bytes = choice.original;
+      if (!largeDigest) {
+        if (!bytes && (!old || !same(old.sourceStamp, entry.stamp))) bytes = await availableBytes(history.root, relative, entry.stamp);
+        if (!bytes && old) {
+          const sourceRoot = location(profile, id, { version: 1, generation: old.generation });
+          bytes = await availableBytes(sourceRoot, relative, old.stamp);
+          if (bytes && hash(bytes) === old.sha256) entry = fallback;
+          else bytes = null;
+        }
+        if (!bytes && readWorkspace && old && same(old.sourceStamp, entry.stamp) && !entry.archiveOnly)
+          bytes = await availableBytes(history.root, relative, entry.stamp);
+        if (!bytes) continue;
+      }
       guard();
       await owned();
       const target = path.join(root, relative);
@@ -251,20 +278,36 @@ async function preserveGeneration(profile, id, history, previous, guard, { readW
       assertNoLinks(profile, target);
       const output = await fs.open(target, 'wx', 0o600);
       let stat;
-      try { await output.writeFile(bytes); await output.sync(); stat = await output.stat({ bigint: true }); }
-      finally { await output.close(); }
-      if (stat.size !== BigInt(bytes.length)) throw Error('Incomplete artifact archive write');
+      try {
+        if (largeDigest) {
+          let complete;
+          try { complete = await shared.copy(history.root, relative, entry.stamp, largeDigest, output, guard); }
+          catch (error) { if (!missing(error)) throw error; }
+          if (!complete) continue;
+        } else await output.writeFile(bytes);
+        await output.sync();
+        stat = await output.stat({ bigint: true });
+      }
+      finally {
+        await output.close();
+        if (!stat) {
+          await owned();
+          assertNoLinks(profile, target);
+          await fs.unlink(target);
+        }
+      }
+      if (stat.size !== BigInt(entry.metadata.size)) throw Error('Incomplete artifact archive write');
       // Last-write times can finalize on close. Authenticate the closed file
       // before publishing its receipt and reject a replaced directory entry.
-      const written = stamp(stat), sha256 = hash(bytes);
-      const closed = await restoredStamp(profile, root, { relative, sha256, stamp: written }, bytes.length);
+      const written = stamp(stat), sha256 = largeDigest || hash(bytes);
+      const closed = await restoredStamp(profile, root, { relative, sha256, stamp: written }, entry.metadata.size);
       if (!closed || closed[0] !== written[0] || closed[1] !== written[1])
         throw Error('Artifact archive file changed after writing');
       for (let directory = path.dirname(target); !directories.has(directory); directory = path.dirname(directory))
         directories.add(directory);
-      const dependencies = !entry.source?.turnId ? [] : old?.sha256 === sha256 && old.dependencies
+      const dependencies = largeDigest || !entry.source?.turnId ? [] : old?.sha256 === sha256 && old.dependencies
         ? old.dependencies : require('./artifact-versions.cjs').dependencies(relative, bytes);
-      files.push({ relative, sha256, sourceStamp: entry.stamp, stamp: closed,
+      files.push({ relative, sha256, sourceStamp: entry.stamp, stamp: closed, ...(largeDigest ? {sharedMedia:true, generation} : {}),
         ...(dependencies.length ? { dependencies } : {}) });
     }
     guard();
@@ -289,7 +332,7 @@ async function retire(profile, id, before, after, accepted, createdOriginals = [
   if (before === after) return;
   // A pending file names the physical generation to retry if its media returns.
   // A failed CAS owns only new generations, including recovered turn originals.
-  const origins = archive => new Set([archive?.generation, ...(archive?.pendingFiles || []).map(file => file.generation),
+  const origins = archive => new Set([archive?.generation, ...(archive?.files || []).map(file => file.generation), ...(archive?.pendingFiles || []).map(file => file.generation),
     ...(archive?.versions || []).map(file => file.generation)].filter(Boolean));
   const retained = origins(accepted ? after : before);
   const obsolete = accepted ? origins(before) : [after?.generation, ...createdOriginals];
@@ -299,11 +342,11 @@ async function retire(profile, id, before, after, accepted, createdOriginals = [
   // An old full snapshot only needs the files referenced by surviving turn and
   // recovery receipts. Do not retain a second copy of every unchanged result.
   if (accepted && before?.generation && before.generation !== after?.generation && retained.has(before.generation)) {
-    const needed = new Set([...(after?.versions || []), ...(after?.pendingFiles || [])]
+    const needed = new Set([...(after?.versions || []), ...(after?.pendingFiles || []), ...(after?.files || [])]
       .filter(file => file.generation === before.generation).map(file => file.relative));
     const root = location(profile, id, before);
     for (const file of before.files) {
-      if (needed.has(file.relative) || !await verified(root, file.relative, file.stamp)) continue;
+      if (file.generation && file.generation !== before.generation || needed.has(file.relative) || !await verified(root, file.relative, file.stamp)) continue;
       const target = path.join(root, portablePath(file.relative));
       assertNoLinks(profile, target);
       await fs.unlink(target).catch(error => { if (!missing(error)) throw error; });
@@ -398,11 +441,14 @@ async function rebind(profile, id, history, guard) {
   let changed = false, complete = true, total = 0;
   async function inspect(record) {
     const row = byName.get(record.relative);
-    if (!row || !validSize(row) || String(row.metadata.size) !== record.stamp?.[2] ||
+    if (!row || !validSize(row, record.sharedMedia) || String(row.metadata.size) !== record.stamp?.[2] ||
         !/^[a-f0-9]{64}$/.test(record.sha256)) return null;
     total += row.metadata.size;
     if (total > MAX_BYTES) return null;
-    try { return await restoredStamp(profile, root, record, row.metadata.size, parents); }
+    try {
+      const origin = record.generation ? location(profile, id, { version:1, generation:record.generation }) : root;
+      return await restoredStamp(profile, origin, record, row.metadata.size, parents);
+    }
     catch (_) { return null; }
   }
   // Directory times do not change for an in-place edit or an added hard

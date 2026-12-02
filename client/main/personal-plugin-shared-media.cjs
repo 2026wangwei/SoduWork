@@ -62,11 +62,12 @@ function sweep(directory) {
     }
   }
 }
-function collect(body, root, base, profile) {
+function collect(body, root, base, profile, origins) {
   const index = contract.normalize(body.sharedMedia);
   for (const [name, row] of Object.entries(index)) {
-    const source = path.join(base, name);
-    resources.assertNoLinks(root, source);
+    const origin = origins?.get(name);
+    const source = origin?.file || path.join(base, name);
+    resources.assertNoLinks(origin?.root || root, source);
     verify(source, row);
     if (!profile) continue;
     const target = blob(profile, body.key, name, row, body.sourcePluginId);

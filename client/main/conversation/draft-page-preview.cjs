@@ -97,40 +97,44 @@ function mount(found) {
     row.looseResources?.some(member => member.entry && path.resolve(path.dirname(row.path), member.name) === found.item.path));
   if (!draft) return;
   const root = fs.realpathSync.native(path.dirname(draft.path));
-  const stamps = new Map(), digests = new Map(), verified = new Map();
+  const receipts = new Map(), sources = new Map(), verified = new Map();
   for (const member of draft.looseResources) {
-    const file = path.resolve(root, member.name);
+    const logical = path.resolve(root, member.name);
+    const source = member.sha256 && found.historyArtifacts?.mediaSource?.(draft, member.name);
+    const file = source?.file || logical;
     try {
-      resources.assertNoLinks(root, file);
+      resources.assertNoLinks(source?.root || root, file);
       const stat = fs.lstatSync(file, { bigint: true });
       if (!stat.isFile() || stat.nlink !== 1n || (member.sha256 && Number(stat.size) !== member.size)) continue;
-      stamps.set(file, stamp(stat));
-      if (member.sha256) digests.set(file, member.sha256);
+      // One retained generation can own the page while another owns its media.
+      if (source) sources.set(logical, source);
+      receipts.set(file, { root:source?.root || root, stamp:stamp(stat), sha256:member.sha256 });
     } catch (_) { /* Missing resources stay unavailable. */ }
   }
   function verify(file, opened) {
-    const expected = stamps.get(file);
+    const expected = receipts.get(file);
     if (!expected) return false;
     try {
-      resources.assertNoLinks(root, file);
+      resources.assertNoLinks(expected.root, file);
       const stat = fs.lstatSync(file, { bigint: true });
-      return stat.isFile() && stat.nlink === 1n && same(expected, stamp(stat)) && (!opened || same(expected, stamp(opened)));
+      return stat.isFile() && stat.nlink === 1n && same(expected.stamp, stamp(stat)) && (!opened || same(expected.stamp, stamp(opened)));
     } catch (_) { return false; }
   }
   async function verifyContent(file, fd) {
-    if (!digests.has(file)) return true;
+    const digest = receipts.get(file)?.sha256;
+    if (!digest) return true;
     if (!verified.has(file)) {
       const check = async () => {
         // The first range request authenticates the whole file with bounded memory.
         const hash = crypto.createHash('sha256');
         for await (const chunk of fs.createReadStream(file, { fd, autoClose: false, start: 0 })) hash.update(chunk);
-        return hash.digest('hex') === digests.get(file);
+        return hash.digest('hex') === digest;
       };
       verified.set(file, check().catch(() => false));
     }
     return await verified.get(file) && verify(file, fs.fstatSync(fd, { bigint: true }));
   }
-  return { root, revision: draft.pluginRevision, verify, verifyContent };
+  return { root, sources, revision: draft.pluginRevision, verify, verifyContent };
 }
 
 module.exports = { declarations, annotate, annotateFrozen, mount };
