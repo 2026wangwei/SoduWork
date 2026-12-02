@@ -812,7 +812,7 @@ test('an owner reopens the original operation card offline at its saved message'
   assert.equal(reads, 1);
   const live = helper.timeline([{ ...entry, trace }], messages)[0];
   helper.reset();
-  f.window.SoduWorkAPI.taskTrace = () => { throw Error('unexpected network read'); };
+  f.window.SoduWorkAPI.taskTrace = async () => { reads++; throw Error('offline'); };
   const restored = helper.timeline([entry], messages)[0];
   assert.equal(restored.index, live.index);
   for (const html of [live.html, restored.html]) {
@@ -821,6 +821,8 @@ test('an owner reopens the original operation card offline at its saved message'
     assert.doesNotMatch(html, /data-acceptance-result-action/);
   }
   assert.equal(helper.timeline([entry], messages.slice(2), 0, { history: { messageStart: 2 } }, true).length, 0);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 2, 'an offline refresh preserves the saved decision');
   scope = 'owner-two';
   assert.equal(helper.timeline([entry], messages, 0, f.ctx._snap, true).length, 0);
 });
@@ -846,4 +848,88 @@ test('a still-pending review gets its original controls only after the owner tra
   await new Promise(resolve => setImmediate(resolve));
   assert.match(helper.html(text, '2:0', 2), /data-acceptance-result-action="approve"/);
   assert.doesNotMatch(helper.html(text, '2:0', 2, snapshot, true), /data-acceptance-result-action/);
+});
+
+test('an earlier rejection cannot suppress a new unanalysed review when a passive chat reopens', async () => {
+  const f = selfReviewFixture(), helper = f.create(), messages = nativeTurnMessages();
+  const disk = new Map();
+  f.window.localStorage = { getItem: key => disk.get(key), setItem: (key, value) => disk.set(key, value) };
+  f.window.SoduWorkAPI = { taskStorageKey: () => 'owner' };
+  const old = f.entry.trace.approvals[0];
+  old.status = 'rejected';
+  old.myDecision = { decision: 'reject', note: 'Try again' };
+  f.ctx._snap = { messages };
+  helper.timeline([f.entry], messages);
+  helper.reset();
+  const entry = { taskId: 'task', passive: true };
+  f.ctx._collabTasks = new Map([['task', entry]]);
+  const next = { ...old, id: 'new-review', status: 'pending', myDecision: null };
+  const other = { ...next, id: 'other-chat', confirmation: { lockedArtifact: {sourceRef:'conversation:another'} } };
+  let reads = 0;
+  f.window.SoduWorkAPI.taskTrace = async () => {
+    reads++;
+    return { task: { ...f.entry.task, id:'task' }, approvals: [old,next,other] };
+  };
+  helper.timeline([entry], messages);
+  helper.timeline([entry], messages);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 1);
+  const cards = helper.timeline([entry], messages);
+  assert.equal(cards.length, 2);
+  assert.match(cards[0].html, /已退回修改/);
+  assert.match(cards[1].key, /new-review/);
+});
+
+test('a cached pending position permits retry on transient failure and disappears on denied access', async () => {
+  const f = selfReviewFixture(), helper = f.create(), messages = nativeTurnMessages(), disk = new Map();
+  f.window.localStorage = { getItem: key => disk.get(key), setItem: (key, value) => disk.set(key, value) };
+  f.window.SoduWorkAPI = { taskStorageKey: () => 'owner', taskTrace: async () => { throw Error('offline'); } };
+  f.ctx._snap = { messages, execution: { requirementPreview:true } };
+  helper.timeline([f.entry], messages);
+  helper.reset();
+  const entry = { taskId: 'task' };
+  f.ctx._collabTasks = new Map([['task', entry]]);
+  const render = () => helper.timeline([entry], messages);
+  assert.match(render()[0].html, /正在核对审批权限与证据/);
+  await new Promise(resolve => setImmediate(resolve));
+  const offline = render()[0].html;
+  assert.match(offline, /data-review-retry="task"/);
+  assert.doesNotMatch(offline, /data-tfd-approval-action/);
+  const events = {};
+  helper.bind({ dataset:{}, addEventListener: (name, fn) => { events[name] = fn; } });
+  f.window.SoduWorkAPI.taskTrace = async () => { throw Object.assign(Error('Denied'), { status:403 }); };
+  events.click({ target:{ closest: selector => selector === '[data-review-retry]' ? {dataset:{reviewRetry:'task'}} : null } });
+  render();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(render().length, 0);
+  helper.reset();
+  assert.equal(render().length, 0);
+});
+
+test('the same preview revision can acquire a new Hub review after a recorded approval', async () => {
+  const runtime = await require('./fixtures/acceptance-analysis-runtime.cjs').create({ cwd: __dirname });
+  await runtime.run();
+  const f = fixture(), { review } = runtime, helper = f.create();
+  const messages = runtime.acc.snapshot().messages;
+  f.ctx._snap = { messages, history: { pageRevision:'unchanged' }, execution:{ requirementPreview:true } };
+  f.ctx._sessionId = 'review-chat';
+  f.ctx._sessionOptions = { taskRef:review.task.id };
+  f.ctx._collabEntryStatus = () => 'completed';
+  const entry = { taskId:review.task.id }, disk = new Map();
+  f.ctx._collabTasks = new Map([[entry.taskId,entry]]);
+  f.window.localStorage = { getItem:key => disk.get(key), setItem:(key,value) => disk.set(key,value) };
+  const prior = { id:review.approvalId, action:'review', status:'approved', myDecision:{decision:'approve'} };
+  let trace = { task:{...review.task, reviewedAt:50}, approvals:[prior] };
+  f.window.SoduWorkAPI = { taskStorageKey:() => 'owner', taskTrace:async () => trace };
+  f.window.TaskTraceApproval = { html:() => 'Pending' };
+  helper.timeline([entry],messages);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(helper.timeline([entry],messages)[0].html, /已确认验收/);
+  helper.reset();
+  const pending = { id:'next-review', action:'review', status:'pending', artifactVersionId:'next-delivery' };
+  trace = { task:{...review.task, reviewedAt:null}, approvals:[prior,pending] };
+  helper.timeline([entry],messages);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(entry.trace?.approvals.some(row => row.id === 'next-review'));
+  assert.ok(helper.timeline([entry],messages).some(row => row.key.includes('next-review') && row.html.includes('Pending')));
 });

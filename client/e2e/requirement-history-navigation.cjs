@@ -29,7 +29,13 @@ if (typeof electron === 'string') {
       network.push(request.url); done({cancel:true});
     });
     await win.loadFile(path.join(__dirname,'fixtures/workbench-annotations.html'));
-    await js(`SoduWorkAPI.taskStorageKey=()=>'owner';
+    await js(fs.readFileSync(path.join(__dirname,'../components/panels/task-trace-approval.js'),'utf8'));
+    await js(`window.__teamCap={meId:'owner'};
+      const reviewTrace={task:{id:'task',title:'已有需求',createdBy:'owner',assigneeUserId:'owner',status:'done',
+        workRouting:{conversationTurn:{conversationId:'owner',state:'completed'}}},
+        approvals:[{id:'pending-review',action:'review',status:'pending',assignment:{userId:'owner'}}]};
+      SoduWorkAPI.taskTrace=()=>new Promise(resolve=>{window.finishReview=()=>resolve(reviewTrace);});
+      SoduWorkAPI.taskStorageKey=()=>'owner';
       const textHistory = text => [{role:'user',text,submissionId:'turn'},{role:'assistant',blocks:[{kind:'text',text:'完成'}],done:true}];
       const ownerSnap = {status:'idle',localReplica:true,historyOutputTaskIds:['task'],
         messages:textHistory('主人历史'),tools:[],execution:{readOnly:true,requirementPreview:true,canContinueOnDevice:true},
@@ -49,6 +55,11 @@ if (typeof electron === 'string') {
     assert.ok(ownerOpened, await js('JSON.stringify([errors,notices,document.body.innerText])'));
     assert.match(await js("document.querySelector('#nchatList').innerText"), /主人历史/);
     assert.equal(await js('typeof window.finishReceipt'), 'function');
+    const card = '[data-tfd-approval-id="pending-review"]';
+    const afterReview = () => js(`new Promise(resolve=>requestAnimationFrame(()=>resolve(document.querySelector('#nchatList').textContent)))`);
+    await js('finishReview()');
+    await afterReview();
+    assert.equal(await js(`document.querySelectorAll('${card} [data-tfd-approval-action="approve"]').length`),1);
     assert.equal(await js("NativeChat.enter('','ordinary',{passiveHistory:true})"),true);
     await js(`finishReceipt({ok:true,rows:[{id:'late',role:'output',filename:'late-owner.html',size:3,
       evidenceMeta:{conversationId:'owner',identifier:'turn'}}]});void 0`);
@@ -57,6 +68,17 @@ if (typeof electron === 'string') {
     const afterSwitch = await js("new Promise(resolve=>requestAnimationFrame(()=>resolve(document.querySelector('#nchatList').textContent)))");
     assert.match(afterSwitch,/普通会话/);
     assert.doesNotMatch(afterSwitch,/主人历史|late-owner/);
+    assert.equal(await js("NativeChat.enter('','owner',{passiveHistory:true})"),true);
+    assert.match(await js("document.querySelector('#nchatList').textContent"),/正在核对审批权限与证据/);
+    assert.equal(await js(`document.querySelector('${card}')===null`),true);
+    await js('window.lateReview=finishReview;void 0');
+    assert.equal(await js("NativeChat.enter('','ordinary',{passiveHistory:true})"),true);
+    await js('lateReview()');
+    assert.doesNotMatch(await afterReview(),/验收交付结果/);
+    assert.equal(await js("NativeChat.enter('','owner',{passiveHistory:true})"),true);
+    await js('finishReview()');
+    await afterReview();
+    assert.equal(await js(`document.querySelectorAll('${card} [data-tfd-approval-action="approve"]').length`),1);
     assert.deepEqual(await js('errors'),[]);
     await require('./fixtures/settled-requirement-history.cjs')(app,win);
     assert.deepEqual(network,[]);
