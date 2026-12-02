@@ -151,6 +151,7 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
     // or a document action only gets a grant for a staged, session-owned input.
     if (document || handle.localReplica || !cwd || !attachments.inside(cwd, target)) return '';
     const [realRoot, realTarget] = await Promise.all([fs.promises.realpath(cwd), fs.promises.realpath(target)]);
+    if (physicalProfile && attachments.inside(path.join(physicalProfile, runnerArchivePath), realTarget)) return '';
     return attachments.inside(realRoot, realTarget) ? realTarget : '';
   }
 
