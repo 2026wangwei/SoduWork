@@ -171,8 +171,11 @@
     if (exact) return { file: exact, exact: true };
     if (strictPaths) return null;
     if (value.includes('%')) {
-      if (/[/\\:]/.test(target)) return null;
-      const matches = files.filter(item => (item.name || String(item.relative || '').split(/[\\/]/).pop()) === target);
+      // Keep the decoded filename literal. The legacy sandbox alias can only
+      // name a unique file already present in the current output index.
+      const name = target.replace(/^sandbox:\/mnt\/data\//i, '');
+      if (!name || /[/\\:]/.test(name)) return null;
+      const matches = files.filter(item => (item.name || String(item.relative || '').split(/[\\/]/).pop()) === name);
       return matches.length === 1 ? { file: matches[0], exact: false } : null;
     }
     const file = fileTarget(target, files);
