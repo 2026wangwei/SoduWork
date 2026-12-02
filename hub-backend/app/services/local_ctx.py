@@ -9,13 +9,22 @@ import time
 import uuid
 from pathlib import Path
 
+from .local_base import (
+    _COMPACT_AT,
+    _CTX_WINDOW_DEFAULT,
+    _LOCK,
+    _PROFILES,
+    _RUNS,
+    _WIN,
+    _append_events,
+    _env_for,
+    _opencode_bin,
+    _save_meta,
+    _store_dir,
+    history_write_error,
+)
 from .opencode_runtime_config import OpenCodeEnvironmentError
 from .opencode_session_migration import OpenCodeSessionMigrationError
-
-from .local_base import (_COMPACT_AT, _CTX_WINDOW_DEFAULT, _LOCK, _HISTORY_FAILURE, _PROFILES,
-                         _RUNS, _WIN, _append_events)
-from .local_base import _env_for, _opencode_bin
-from .local_base import _save_meta, _store_dir
 
 log = logging.getLogger("uvicorn.error")
 
@@ -34,10 +43,11 @@ def _oc_compact(run: dict) -> bool:
     """Compact OpenCode's persisted session through a temporary server's summarize API. Avoid the
     unsupported compact command path.
     """
-    from .local_stream import _kill_pid_tree
     import urllib.error
     import urllib.request
     from urllib.parse import quote
+
+    from .local_stream import _kill_pid_tree
     exe = _opencode_bin()
     sid = run.get("cliSid")
     if not (exe and sid):
@@ -251,8 +261,8 @@ def prepare_resume(ref: str, text: str, cfg: dict | None, *, recovery: bool = Fa
         run = _RUNS.get(ref)
         if not run:
             return {"ok": False, "error": "这个本地会话已经不在了"}
-        if run.get("failureKind") == _HISTORY_FAILURE:
-            return {"ok": False, "error": run["error"]}
+        if error := history_write_error(run):
+            return {"ok": False, "error": error}
         if run.get('_hostCleanup'):
             return {"ok": False, "error": "The previous execution host is still stopping"}
         if recovery and (run.get("_accessTransition") or {}).get("cancelled"):

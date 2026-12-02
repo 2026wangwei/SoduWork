@@ -1021,6 +1021,8 @@ def session_sync(cfg: dict, ref: str, since: int = 0, limit: int = 400) -> dict:
                 return unavailable
     with _LOCK:
         if run:
+            if strict and run.get("_historyReclaimBlocked"):
+                return unavailable
             mem = list(run.get("lines") or [])
             state, seq = run.get("state"), int(run.get("seq") or 0)
             pct, seg = ctx_pct(run), run.get("segment", 1)
@@ -1075,7 +1077,12 @@ def session_sync(cfg: dict, ref: str, since: int = 0, limit: int = 400) -> dict:
                 "last": items[-1]["seq"] if items else since, "deviceTransfer": device_transfer}
     first = mem[0]["seq"] if mem else 0
     if mem and since >= first - 1:
-        items = [x for x in mem if x["seq"] > since][:limit]
+        from .local_history_tail import DeferredEvent
+        try:
+            items = [row.materialize() if isinstance(row, DeferredEvent) else row
+                     for row in [x for x in mem if x["seq"] > since][:limit]]
+        except (OSError, ValueError):
+            return unavailable
     else:
         try:
             items = _read_events(ref, since, limit, strict=strict and seq > 0)

@@ -11,12 +11,42 @@ import sys
 import time
 from datetime import datetime, timezone
 
-from .local_base import (_CTX_WINDOW_DEFAULT, _LOCK, _PROFILES, _RUNS,
-                         _WIN, _ANSI, _opencode_bin, _COMPACT_AT, _STORE, _friendly,
-                         ctx_pct)
-from .local_base import HistoryWriteError, _HISTORY_FAILURE, _append_events, _append_raw, _record_event, _record_terminal, _save_meta
-from .local_base import _LAUNCH_TREE_UNCONFIRMED, _LAUNCH_TREE_UNCONFIRMED_ERROR
-from . import codex_acp_outcome, conversation_plugins, local_turn_outcome, local_context_policy
+from . import (
+    codex_acp_outcome,
+    conversation_plugins,
+    local_context_policy,
+    local_turn_outcome,
+)
+from .local_base import (
+    _ANSI,
+    _LAUNCH_TREE_UNCONFIRMED,
+    _LAUNCH_TREE_UNCONFIRMED_ERROR,
+    _LOCK,
+    _PROFILES,
+    _RUNS,
+    _STORE,
+    _WIN,
+    HistoryWriteError,
+    _append_events,
+    _append_raw,
+    _friendly,
+    _record_event,
+    _record_terminal,
+    _save_meta,
+    history_write_error,
+)
+from .local_base import (
+    _COMPACT_AT as _COMPACT_AT,
+)
+from .local_base import (
+    _CTX_WINDOW_DEFAULT as _CTX_WINDOW_DEFAULT,
+)
+from .local_base import (
+    _opencode_bin as _opencode_bin,
+)
+from .local_base import (
+    ctx_pct as ctx_pct,
+)
 
 log = logging.getLogger("uvicorn.error")
 
@@ -314,8 +344,8 @@ def comment_sync(cfg: dict, ref: str, text: str) -> dict:
         run = rehydrate(ref)
     if not run:
         return {"ok": False, "error": "这个本地会话已经不在了"}
-    if run.get("failureKind") == _HISTORY_FAILURE:
-        return {"ok": False, "error": run["error"]}
+    if error := history_write_error(run):
+        return {"ok": False, "error": error}
     if run.get("_accessTransition"):
         with _LOCK:
             run.setdefault("queue", []).append(text)
@@ -363,8 +393,8 @@ def record_user_sync(ref: str, text: str, attachments: list[dict] | None = None,
     value = str(text or "").strip()
     if not value:
         return {"ok": False, "error": "empty user turn"}
-    from .runtime_messages import epoch_ms
     from .local_base import rehydrate
+    from .runtime_messages import epoch_ms
     from .turn_correlation import submission_fields
     with _LOCK:
         missing = ref not in _RUNS
@@ -722,6 +752,7 @@ def _llm_gate_check(prof: dict, cfg: dict) -> str:
     import urllib.error
     import urllib.request
     from urllib.parse import urlparse
+
     from .runtime_tls import https_handler
     host = urlparse(base).hostname or base
     try:
@@ -764,8 +795,8 @@ def _on_line(ref: str, raw: str, term: dict, stream: str = "out",
         run = _RUNS.get(ref)
         if run is None:
             return
-        if run.get("failureKind") == _HISTORY_FAILURE:
-            raise HistoryWriteError(run["error"])
+        if error := history_write_error(run):
+            raise HistoryWriteError(error)
         run["lastOut"] = time.time()
     ln = _ANSI.sub("", raw).strip()
     if not ln:
@@ -1064,7 +1095,7 @@ def _finish_task_goal(ref: str, term: dict) -> bool:
 def _finish(ref: str, code: int, term: dict, hard_err: str) -> None:
     from . import access_transition, local_dialogue_outcome, local_task_goal
     with _LOCK:
-        if (_RUNS.get(ref) or {}).get("failureKind") == _HISTORY_FAILURE:
+        if history_write_error(_RUNS.get(ref)):
             return
     if access_transition.finish(ref, code, hard_err):
         return
@@ -1122,7 +1153,9 @@ def _finish(ref: str, code: int, term: dict, hard_err: str) -> None:
     if (overflow and not hard_err and not stopping and not run.get("permissionDenied")
             and not (goal_owned and (run.get("goalUserPending") or
                                     local_task_goal.budget_reason(run)))):
-        from .local_ctx import _recover_overflow     # Defer the import because stream and context modules depend on each other.
+        from .local_ctx import (
+            _recover_overflow,  # Defer the import because stream and context modules depend on each other.
+        )
         if _recover_overflow(ref):
             return
     # A typed output-limit receipt may have bridge exit 2. Every other nonzero
@@ -1287,7 +1320,9 @@ def _finish(ref: str, code: int, term: dict, hard_err: str) -> None:
     if auto_answered:
         # Record automatic answers as system activity.
         # Preserve the fact that SoduWork supplied an assumption rather than hiding the intervention.
-        from .local_ctx import _note      # Defer imports because stream and context modules depend on each other.
+        from .local_ctx import (
+            _note,  # Defer imports because stream and context modules depend on each other.
+        )
         _note(ref, "（SoduWork 自动接管）它这一轮是拿问题收的尾。派活是无人值守的，"
                    "已经替你回了「你自己定、把假设写清楚、把活做完」，让它接着跑。"
                    "只会自动推这一次；要是它还卡着，就得你自己去看一眼了。")
