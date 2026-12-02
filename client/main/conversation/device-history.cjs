@@ -435,7 +435,8 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     catch (_) { return false; }
   }
   async function saved(id, { refresh: update = false, verify, preferRecorded = false, onlyUpgrade = false,
-    continuationPreview = false, allowUndispatchedTail = continuationPreview, onStoredBody, allowOversizedPrefix = false } = {}) {
+    continuationPreview = false, freshNativeRead = false, allowUndispatchedTail = continuationPreview,
+    onStoredBody, allowOversizedPrefix = false } = {}) {
     const row = await resolve(id);
     if (!row || row.deleted || row.cached) return null;
     const check = readGuard(row, verify); check();
@@ -499,8 +500,9 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     let refreshed = false;
     if (!onlyUpgrade && !localDisplay && (update || legacyPi || !data || !data.coverage?.complete || verifyReceipts || hadDormantSegment || transcriptError)) {
       try {
-        // A background read can predate a late receipt or a change to a dormant segment.
-        data = await refresh(row.id, { verify: checkTail || verifyReceipts ? check : verify, allowOversizedPrefix }, priorBody);
+        // Continuation and export must sample admission after the user's request.
+        // A shared background read can predate an Agent switch or a queued turn.
+        data = await refresh(row.id, { verify: freshNativeRead || checkTail || verifyReceipts ? check : verify, allowOversizedPrefix }, priorBody);
         refreshed = true;
         if (checkTail || continuationPreview) inspected = false;
       }
@@ -646,7 +648,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     const row = await resolve(id);
     if (!row || row.deleted || row.cached) throw Error('没有可迁移的本机会话');
     authorize(row);
-    const check = guard(row), data = await saved(row.id, { refresh: true }); check();
+    const check = guard(row), data = await saved(row.id, { refresh: true, freshNativeRead: true }); check();
     if (!data?.coverage?.complete) throw Error('本机历史尚未完整保存，无法迁移');
     assertSettled(data);
     if (data.nativeReadError && data.nativeReadError.code !== 'NATIVE_HISTORY_MISSING')
@@ -832,7 +834,8 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     // finding a missing Pi archive. A cached prefix cannot certify that allocation.
     const manifest = refresh ? null : require('./runtime-segments').read(app, row.id, true);
     const recheck = refresh || require('./unstarted-pi-recovery.cjs').applies(manifest);
-    const check = guard(row), data = await saved(row.id, { refresh: recheck, allowUndispatchedTail: refresh && allowUndispatchedTail }); check();
+    const check = guard(row), data = await saved(row.id, { refresh: recheck, freshNativeRead: true,
+      allowUndispatchedTail: refresh && allowUndispatchedTail }); check();
     // Desktop sends bind to the state shown when the user chose to continue.
     // An admission that arrived since preview must not trigger a second dispatch.
     if (expectedPendingUserDigest !== undefined && expectedPendingUserDigest !== (data?.pendingUserTail?.marker.digest ?? null))

@@ -254,6 +254,51 @@ for (const { id: adapterId } of require('../main/agent-runtime/runtime-catalog')
     mode = 'absent'; await assert.rejects(open(), { code: 'RUNNER_HISTORY_BUSY' });
   });
 
+for (const initialManifest of [false, true])
+  test('continuation and export recheck an admitted Runner after a background read ' +
+    (initialManifest ? 'observed an unused segment' : 'predating the first switch'), async t => {
+    const f = fixture(t), segments = require('../main/conversation/runtime-segments');
+    f.write(3); await f.history.register([f.row]);
+    const ref = 'chat-' + require('node:crypto').randomUUID(), adapterId = 'qwen';
+    const sessionId = require('../main/agent-runtime/runner-adapter').runnerRefForDispatch('chat:' + ref + ':' + adapterId);
+    const save = () => segments.save(f.app, { version: 1, id: f.row.id, owner: f.row.workOwner, cwd: f.row.cwd,
+      originAdapter: 'pi', segments: [{ sessionId: f.row.id, adapterId: 'pi' }],
+      active: { adapterId, ref, sessionId, path: sessionId, started: false, usedHarnesses: [] } });
+    if (initialManifest) await save();
+    let admitted = false, admissionChecks = 0;
+    t.mock.method(require('../main/runner-runtime'), 'rpc', async (op, p) => {
+      assert.equal(p.ref, sessionId);
+      if (op === 'job.session') return { ok: true, data: { ok: false, ref: sessionId, items: [], code: 'NATIVE_HISTORY_MISSING' } };
+      assert.equal(op, 'job.has');
+      if (admitted) admissionChecks++;
+      return { ok: true, data: { has: admitted, persisted: admitted, inflight: false, localWorkPending: false,
+        admissionDurable: true, bootId: 'boot', admissionKey: p.admissionKey || '' } };
+    });
+    const native = require('../main/conversation/device-history-native.cjs'), read = native.read;
+    const sampled = Promise.withResolvers(), release = Promise.withResolvers();
+    t.mock.method(native, 'read', async args => {
+      const body = await read(args);
+      sampled.resolve(); await release.promise;
+      return body;
+    });
+    const background = f.history.backfill(f.row.id);
+    await sampled.promise;
+    if (!initialManifest) await save();
+    admitted = true;
+    const stored = f.store.deviceHistory;
+    t.mock.method(f.store, 'deviceHistory', (...args) => {
+      setImmediate(release.resolve);
+      return stored(...args);
+    });
+    try {
+      await Promise.all([
+        assert.rejects(f.history.prepareContinuation(f.row.id, { refresh: true }), { code: 'HISTORY_INCOMPLETE' }),
+        assert.rejects(f.history.exportPortable(f.row.id), /完整/),
+      ]);
+      assert.equal(admissionChecks, 2);
+    } finally { release.resolve(); await background; }
+  });
+
 test('retired Runner descriptors without a started flag need both dispatch absence and the full frozen prefix', async t => {
   const f = fixture(t), segments = require('../main/conversation/runtime-segments');
   const ref = 'chat-' + require('node:crypto').randomUUID(), dispatchId = 'chat:' + ref + ':codex';
