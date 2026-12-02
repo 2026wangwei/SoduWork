@@ -148,6 +148,34 @@ async function loadTaskAttachments(identity, route, selection, observeList) {
   }
   return attachments;
 }
+
+async function reworkFileRequirement(identity, route, task, receipt, requestId) {
+  if (typeof receipt.turn?.requiresReworkFiles === 'boolean') return receipt.turn.requiresReworkFiles;
+  if (!requestId) return false;
+  const pending = task.workRouting?.reworkPending;
+  const versionId = pending?.requestId === requestId ? pending.versionId : '';
+  const requiresFiles = (version, manifest) => version.kind === 'files' && !String(manifest?.url || version.url || '').trim() &&
+    Array.isArray(manifest?.primary) && manifest.primary.some(row => row?.name &&
+      !/(?:^|\/)\.soduwork\/evidence\/[^/.][^/]*\.(?:png|jpe?g|gif|webp)$/i.test(row.name));
+  // A current delivery projection is usable only when it identifies this rejected version.
+  for (const delivery of [receipt.task?.delivery, task.delivery]) {
+    if (versionId && delivery?.artifact?.id === versionId && delivery.manifest)
+      return requiresFiles(delivery.artifact, delivery.manifest);
+  }
+  // Older Hubs expose the immutable review target in the executor's task trace.
+  // A task attachment list can contain a different version, even in the same chat.
+  try {
+    const trace = await request(identity, route + '/trace');
+    const review = trace.approvals?.find(row => row.id === requestId && row.taskId === task.id &&
+      row.action === 'review' && row.status === 'rejected' && (!versionId || row.artifactVersionId === versionId));
+    if (!review?.artifactVersionId) return false;
+    if (trace.delivery?.artifact?.id === review.artifactVersionId && trace.delivery.manifest)
+      return requiresFiles(trace.delivery.artifact, trace.delivery.manifest);
+    const version = trace.artifacts?.find(row => row.id === review.artifactVersionId && row.taskId === task.id);
+    return Boolean(version && requiresFiles(version, version.manifest));
+  } catch { return false; }
+}
+
 async function prepare(identity, taskId, conversationId, turnId, instruction, requested = {}, runtime) {
   if (!identity || !identity.hub) throw new Error('请先连接 SoduWork 服务');
   const route = '/tasks/' + encodeURIComponent(taskId);
@@ -349,9 +377,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
       if (startReceipt && action === 'complete') await startReceipt.finish(nativeReceiptScope(),
         captureIssue('capture_pending'), {started:executionStarted && !startAcknowledged});
       const contract = (receipt.task?.workRouting || task.workRouting || {}).outputContract || {};
-      // A kind or prose requirement alone does not require local files. Only
-      // explicit file entries authorize treating an empty inventory as failure.
-      const requiresFiles = !['repository-change', 'production-release'].includes(contract.kind) &&
+      const requiresFiles = requiresReworkFiles || !['repository-change', 'production-release'].includes(contract.kind) &&
         !String(receipt.task?.artifactUrl || task.artifactUrl || '').trim() &&
         [contract.deliverables, contract.expectedArtifacts, contract.outputs].some(rows =>
           Array.isArray(rows) && rows.some(row => row && typeof row === 'object' &&
@@ -397,6 +423,8 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
     try { assertNativeChoice(receipt.task); }
     catch (error) { await transition('cancel').catch(() => {}); throw error; }
   }
+  const requiresReworkFiles = spec.mode === 'native' && await reworkFileRequirement(identity, route, task, receipt,
+    expectedReworkRequestId || (reworkSession && task.workRouting?.reworkPending?.requestId));
   return {
     text, attachments, task: receipt.task || task,
     executor: spec.mode,

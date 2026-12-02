@@ -523,6 +523,7 @@ async function _retryOpenChat() {
     delete options.taskSession;
     delete options.taskRef; delete options.taskTitle; delete options.requireTaskBinding;
     ctx._sessionOptions = options;
+    ctx._discardComposerRework?.();
     // Prevent a stale collaboration selection from turning the first follow-up
     // message into an unauthorized task execution after the archive is reopened.
     ctx._activeCollabTaskId = '';
@@ -598,33 +599,38 @@ async function _sendCore(textOverride, sendOptions) {
     const useComposer = textOverride == null || sendOptions?.useComposer === true;
     const homeDraft = sendOptions?.homeDraft;
     const acceptanceSession = ctx._sessionOptions?.acceptanceSession === true || ctx._sessionOptions?.acceptanceExecutionSession === true;
-    const savedRework = useComposer && ctx._conversationDrafts.get(ctx._sessionId)?.rework;
-    const draftRework = savedRework?.owner && savedRework.owner === sendOwnerScope ? savedRework : null;
-    const reworkTaskId = ctx._sessionOptions?.reworkTaskId || draftRework?.taskId || ctx._activeCollabTaskId;
-    const reworkHeader = ctx._sessionOptions?.reworkDraftHeader || draftRework?.header;
-    const reworkSession = Boolean(ctx._sessionOptions?.reworkSession || draftRework) && reworkTaskId === ctx._activeCollabTaskId &&
-      (useComposer || sendOptions?.taskId === reworkTaskId) && (!sendOptions?.taskId || sendOptions.taskId === reworkTaskId) && (!reworkHeader || input?.value.startsWith(reworkHeader));
-    const reworkRequestId = ctx._sessionOptions?.reworkSession ? ctx._sessionOptions.reworkRequestId : draftRework?.requestId;
+    const draftRework = ctx._composerRework(useComposer);
+    const reworkTaskId = draftRework?.taskId, reworkRequestId = draftRework?.requestId;
+    // The saved composer can be restored before the task rail. Only a scoped
+    // draft with a rejection that we can recheck may dispatch in that window.
+    const matchesReworkTask = () => ctx._activeCollabTaskId ? reworkTaskId === ctx._activeCollabTaskId
+      : Boolean(useComposer && draftRework?.owner && reworkRequestId);
+    if (useComposer && draftRework && !ctx._activeCollabTaskId && !matchesReworkTask()) {
+      global.petSay?.('暂时无法确认返修轮次，草稿已保留，请稍后重试。');
+      return false;
+    }
+    const reworkSession = Boolean(reworkTaskId && matchesReworkTask() &&
+      (useComposer || sendOptions?.taskId === reworkTaskId) && (!sendOptions?.taskId || sendOptions.taskId === reworkTaskId));
     if (reworkSession && reworkRequestId) {
       const submittedInput = input?.value, revision = input?.dataset?.editRevision;
       let task;
       try { task = await global.SoduWorkAPI?.getTask?.(reworkTaskId); } catch (_) { /* Keep the draft available for retry. */ }
       if (accessEpoch !== ctx._viewEpoch || sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope() ||
-          reworkTaskId !== ctx._activeCollabTaskId || input?.value !== submittedInput || input?.dataset?.editRevision !== revision) return false;
+          !matchesReworkTask() || input?.value !== submittedInput || input?.dataset?.editRevision !== revision) return false;
       if (!task || task.id !== reworkTaskId || task.workRouting?.reworkPending?.requestId !== reworkRequestId) {
         global.petSay?.(task ? '验收轮次已变化。草稿已保留，请从当前需求重新选择继续修正。' : '暂时无法确认返修轮次，草稿已保留，请稍后重试。');
         return false;
       }
     }
-    const taskEntry = acceptanceSession || reworkSession || Boolean(ctx._snap?.cloudHandoff);
-    const requestedTaskId = sendOptions?.taskId || (taskEntry ? ctx._activeCollabTaskId : '') || '';
+    const taskEntry = acceptanceSession || Boolean(ctx._snap?.cloudHandoff);
+    const requestedTaskId = sendOptions?.taskId || (reworkSession && reworkTaskId) || (taskEntry && ctx._activeCollabTaskId) || '';
     const pendingTask = requestedTaskId && ctx._collabTasks?.get(requestedTaskId);
     const pendingBrief = pendingTask && !pendingTask.queueRemoved && (!pendingTask.nativeTurn || pendingTask.queueState === 'failed') &&
       pendingTask.task?.status === 'todo' ? pendingTask.task.note || pendingTask.task.description || pendingTask.task.title : '';
     const composerInput = String(input?.value || ''), composerRevision = input?.dataset?.editRevision;
     const originalText = useComposer
       ? ctx._messageAttachments?.submissionText?.(composerInput) ?? composerInput : '';
-    let typed = String(useComposer ? originalText || textOverride || pendingBrief || '' : textOverride || '');
+    let typed = String(useComposer ? originalText || textOverride || (!reworkSession && pendingBrief) || '' : textOverride || '');
     const selectedSkills = useComposer ? ctx._skillPicker?.selected() || [] : sendOptions?.skills || [];
     const skillSubmission = global.ComposeSkills?.submission?.(typed, selectedSkills) || { text: typed, skills: selectedSkills };
     typed = skillSubmission.text;
@@ -636,7 +642,7 @@ async function _sendCore(textOverride, sendOptions) {
     const appAttachments = !useComposer && Array.isArray(sendOptions?.attachments) ? sendOptions.attachments : [];
     const attachmentNames = fromComposer ? ctx._messageAttachments.names() : appAttachments.length ? appAttachments.map(file => file.name) : ctx._pendingAttachmentNames.slice();
     if (!typed.trim() && !attachmentNames.length) return false;
-    if (fromComposer && !annotations.length && global.ChatWorkActions && typeof ChatWorkActions.route === 'function') {
+    if (fromComposer && !reworkSession && !annotations.length && global.ChatWorkActions && typeof ChatWorkActions.route === 'function') {
       const routed = await ChatWorkActions.route({
         text: typed, requestedAt:sendOptions?.requestedAt, attachmentNames, attachments: ctx._messageAttachments,
         input, mention: ctx._pluginMention,
@@ -686,6 +692,10 @@ async function _sendCore(textOverride, sendOptions) {
       if (resolveSeq === ctx._pluginResolveSeq) ctx._pluginResolveBusy = false;
     }
     if (sendEpoch !== ctx._viewEpoch || sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope()) return false;
+    if (reworkSession) {
+      const current = ctx._composerRework(useComposer);
+      if (current?.taskId !== reworkTaskId || current.requestId !== reworkRequestId || !matchesReworkTask()) return false;
+    }
     const text = typed.trim() ? typed : '请查看并处理我附上的文件。';
     const sentAt = Date.now();
     const draftText = annotations.length || composerText.trim() ? composerText : text;
@@ -850,8 +860,7 @@ async function _sendCore(textOverride, sendOptions) {
     if (input && useComposer) { input.value = ''; input.style.height = 'auto'; }
     if (useComposer) {
       // The submitted turn owns this intent. A new draft can be typed before its receipt arrives.
-      if (ctx._sessionOptions?.reworkSession) ctx._sessionOptions = { ...ctx._sessionOptions,
-        reworkSession: false, reworkTaskId: '', reworkRequestId: '', reworkDraftHeader: '' };
+      ctx._discardComposerRework();
       ctx._clearConversationDraft(undefined, { preserveRequirement: true });
     }
     // Once this draft has been consumed, a new composer message may queue

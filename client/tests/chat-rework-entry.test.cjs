@@ -240,7 +240,13 @@ test('only the rejected round in the executor chat offers a revision draft and p
   input.value = '';
   offer();
   assert.match(input.value, /Expand to 300 words/);
-  assert.equal(ctx._sessionOptions.reworkDraftHeader, input.value.split('\n')[0]);
+  assert.equal(ctx._sessionOptions.reworkSession, true);
   assert.equal(ctx._sessionOptions.reworkTaskId, task.id);
+  assert.equal(ctx._sessionOptions.reworkRequestId, 'rejected');
+  input.value = '';
+  ctx._composerRework = () => ({taskId:task.id, requestId:'rejected'});
+  task.workRouting.reworkPending.requestId = 'new-review';
+  controller._offerReworkDraft(task.id, 'new-review');
+  assert.equal(input.value, '');
   assert.equal(ctx._sessionOptions.reworkRequestId, 'rejected');
 });

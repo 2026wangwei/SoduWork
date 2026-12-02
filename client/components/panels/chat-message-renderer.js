@@ -514,6 +514,13 @@
   function _render() {
     const el = ctx._mount();
     if (!el) return;
+    const reworkMode = el.querySelector('[data-chat-rework]');
+    if (reworkMode) {
+      const intent = ctx._composerRework?.();
+      reworkMode.hidden = !intent || Boolean(ctx._activeCollabTaskId && intent.taskId !== ctx._activeCollabTaskId);
+      const title = reworkMode.querySelector('[data-chat-rework-title]');
+      if (title) title.textContent = intent ? ctx._collabTasks?.get(intent.taskId)?.task?.title || '' : '';
+    }
     const input = el.querySelector('#nchatInput');
     const viewOnly = ctx._snap?.localReplica === true && ctx._snap.execution?.canContinueOnDevice !== true;
     if (input && input.disabled !== viewOnly) {

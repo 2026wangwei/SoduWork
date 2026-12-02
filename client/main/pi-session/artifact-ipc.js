@@ -137,10 +137,10 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
     const originalRef = stagingRef(target);
     if (originalRef) {
       if (handle.localReplica) {
-        await handle.resolveInputDirectory(originalRef);
+        await handle.resolveInputDirectory(originalRef, path.basename(target));
       } else if (originalRef !== ref) {
         if (!recordedInput(handle, token)) return '';
-        if (document && !require('./paired-history-inputs.cjs').ownsStagingRef({ app, ref: originalRef,
+        if (document && !require('./paired-history-inputs.cjs').ownsStagingRef({ app, ref: originalRef, filename: path.basename(target),
           row: { ...handle.historyRow?.(), id: handle.sessionId, adapterId: handle.adapterId } })) return '';
       }
       const realTarget = await fs.promises.realpath(target);

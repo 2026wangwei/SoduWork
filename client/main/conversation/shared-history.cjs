@@ -588,11 +588,11 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     }
     view.ownsRunnerInputs = async run => require('./presented-input-attachments.cjs')
       .ownsRunnerInputs(app, await currentInputOwner(), run);
-    view.resolveInputDirectory = async stagingRef => {
+    view.resolveInputDirectory = async (stagingRef, filename) => {
       const latest = await currentInputOwner();
       if (stagingRef) {
         const owners = require('../pi-session/paired-history-inputs.cjs');
-        if (!owners.ownsStagingRef({ app, row: latest, ref: stagingRef }))
+        if (!owners.ownsStagingRef({ app, row: latest, ref: stagingRef, filename }))
           throw Error('无法确认此附件目录属于这条会话');
         return '';
       }

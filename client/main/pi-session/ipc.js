@@ -1515,9 +1515,12 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     // taskTurn supplies context without classifying ordinary analysis as execution.
     // Enable taskLifecycle callbacks only for actual requirement-execution turns.
     const taskLifecycle = Boolean(taskTurn && taskTurn.acceptanceOnly !== true);
-    const inputDir = path.join(workDir(app), 'temp', ref, '.soduwork-inputs');
-    const staged = await attachments.stage(s.cwd, rawAttachments, { stagingDir: inputDir });
-    if (staged.files.length) await require('./paired-history-inputs.cjs').remember(app, s.sessionId, ref);
+    const nativeRework = taskTurn?.executor === 'native' && (s.adapterId || 'pi') === 'pi' &&
+      rawOptions?.taskExecution?.reworkSession === true;
+    const staged = nativeRework
+      ? await require('./task-input-staging.cjs').stage({ app, workRoot: workDir(app), handle: s, ref, files: rawAttachments })
+      : await attachments.stage(s.cwd, rawAttachments, { stagingDir: path.join(workDir(app), 'temp', ref, '.soduwork-inputs') });
+    if (!nativeRework && staged.files.length) await require('./paired-history-inputs.cjs').remember(app, s.sessionId, ref);
     if (staged.warnings.length && (taskId || !staged.files.length)) {
       if (taskTurn?.afterTurn) await taskTurn.afterTurn('stopped').catch(() => {});
       return { ok: false, reason: staged.warnings[0] };
@@ -1550,6 +1553,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       ...(automationTurn ? { source: 'automation' } : {}),
       ...(taskTurn?.acceptanceOnly ? { beforeTurn: taskTurn.beforeTurn, afterTurn: taskTurn.afterTurn,
         promptText: taskTurn.text } : {}),
+      ...(nativeRework ? { promptText: staged.promptText } : {}),
       ...(taskLifecycle ? { taskId, taskTitle: taskTurn.task.title || '',
         beforeTurn: taskTurn.beforeTurn, afterTurn: taskTurn.afterTurn, beforeRetry: taskTurn.beforeRetry,
         ...(taskTurn.onStarted ? { onStarted: taskTurn.onStarted } : {}), retry: rawOptions.retry === true,
