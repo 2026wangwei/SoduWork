@@ -323,7 +323,8 @@ async def deliver_artifacts(session, task, *, conversation_id: str, turn_id: str
         task_events.record(session, task.id, "artifact.delivery_rejected",
                            {"ref": ref, "identifier": turn_id, "files": sorted(got), "reason": reason}, actor=who)
         await session.commit()
-        from . import task_access, tasks as tasks_svc
+        from . import task_access
+        from . import tasks as tasks_svc
         await task_access.publish_task(session, task, "task.updated", await tasks_svc.task_to_api_live(session, task))
         return {"ok": True, "files": got, "round": round_no, "invalid": invalid[-100:],
                 "submissionMode": submission_mode, "pendingSubmission": False,
@@ -471,6 +472,7 @@ async def _revises_files(session, task, request_id):
 
 async def _received_rework_file(session, task_id, conversation_id, turn_id):
     from sqlalchemy import select
+
     from ..models import Attachment
     return (await session.scalar(select(Attachment.id).where(
         Attachment.task_id == task_id, Attachment.role == "output",
