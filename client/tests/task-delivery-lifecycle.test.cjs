@@ -67,6 +67,42 @@ test('journal-authorized capture rejects replacement content even when size and 
   await assert.rejects(delivery.capture(f.handle, 'completed'), /变化|更新/);
 });
 
+test('preview and task capture retain distinct outcomes for a backdated receipt', async t => {
+  const journal = require('../main/conversation/file-change-journal');
+  const artifacts = require('../main/conversation/artifact-runtime');
+  for (const state of ['original', 'same metadata', 'new size', 'new mtime', 'retimed original', 'missing', 'unreadable']) {
+    await t.test(state, async t => {
+      const f = workspace(t), since = Date.now(), target = path.join(f.cwd, 'report.md');
+      const before = await journal.snapshot(f.cwd);
+      f.write('report.md', 'First', 1000);
+      const changes = journal.compare(before, await journal.snapshot(f.cwd), { turnId: 'turn' });
+      const pack = scan => ({ ...outputs.withJournal(scan, changes), fileChanges: changes });
+      f.handle.outputSnapshot = () => pack(outputs.scan(f.cwd, since, since, changes));
+      f.handle.outputSnapshotAsync = async () => pack(await outputs.scanAsync(f.cwd, since, since, changes));
+      if (state === 'same metadata') f.write('report.md', 'Other', 1000);
+      if (state === 'new size') f.write('report.md', 'Longer', 1000);
+      if (state === 'new mtime') f.write('report.md', 'Other', 2000);
+      if (state === 'retimed original') f.write('report.md', 'First', 2000);
+      if (state === 'missing') fs.unlinkSync(target);
+      if (state === 'unreadable') {
+        for (const [api, key] of [[fs, 'openSync'], [fs.promises, 'open']]) {
+          const open = api[key].bind(api);
+          t.mock.method(api, key, (file, ...args) => {
+            if (file === target) throw Object.assign(Error('EACCES'), { code: 'EACCES' });
+            return open(file, ...args);
+          });
+        }
+      }
+      const previews = [artifacts.snapshot(f.handle), await artifacts.snapshotAsync(f.handle)];
+      for (const preview of previews) assert.equal(preview.items.some(item => item.relative === 'report.md'), state === 'original');
+      const capture = delivery.capture(f.handle, 'completed');
+      if (state === 'original') assert.equal(Buffer.from((await capture).files[0].data, 'base64').toString(), 'First');
+      else if (['retimed original', 'missing'].includes(state)) assert.equal(await capture, null);
+      else await assert.rejects(capture, /变化|更新|EACCES/);
+    });
+  }
+});
+
 function workspace(t) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-task-delivery-'));
   t.after(() => fs.rmSync(cwd, {recursive:true, force:true}));

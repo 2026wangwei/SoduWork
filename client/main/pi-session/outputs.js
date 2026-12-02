@@ -145,6 +145,9 @@ function journalCandidates(cwd, journal, canonicalRoot) {
 
 function matchingChange(changed, file, stat) {
   const receipt = changed?.get(file);
+  // Keep the complete journal candidate for task capture, including when a
+  // replacement changed its size. Packaging decides eligibility for that turn.
+  if (taskCapture.getStore()) return receipt;
   return receipt && stat.size === receipt.size && Math.round(stat.mtimeMs) === Math.round(receipt.mtimeMs) ? receipt : null;
 }
 

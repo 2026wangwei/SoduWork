@@ -364,9 +364,9 @@ function fromReply(cwd, snapshot, scanned, references) {
     const targetPath = path.resolve(file.path), kind = replyKind(file.relative);
     const strongLink = linked.has(targetPath) && file.changedInTurn && Boolean(kindOf(file.relative));
     const fromLiteral = !strongLink && literal.has(targetPath);
-    if (!strongLink && !fromLiteral) continue;
+    if (!strongLink && !fromLiteral && !(file.journalConflict && candidates.has(targetPath))) continue;
     if (!kind || (!requestCaptures && previews.has(targetPath)) ||
-        (isProcess(file) && (fromLiteral || !requestCaptures || kind !== 'image'))) continue;
+        (isProcess(file) && (fromLiteral || file.journalConflict || !requestCaptures || kind !== 'image'))) continue;
     if (file.journalConflict) throw Error('本轮成果内容已经变化，请刷新后重新交付');
     try {
       portablePath(file.relative);
