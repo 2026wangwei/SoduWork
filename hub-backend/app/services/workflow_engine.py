@@ -43,7 +43,6 @@ from .workflow_runs import (
     RETRYABLE_GATE_TYPES,
     _event,
     _now,
-    execution_preferences,
     execution_route,
 )
 
@@ -96,6 +95,7 @@ def _node_event_kind(state: str) -> str:
 # Compatibility aliases for focused tests and older internal callers.
 _bind_single_project_repo = workflow_runs._bind_single_project_repo
 _ms = workflow_runs._ms
+execution_preferences = workflow_runs.execution_preferences
 list_runs = workflow_runs.list_runs
 node_api = workflow_runs.node_api
 redispatch_running_gate = workflow_runs.redispatch_running_gate
