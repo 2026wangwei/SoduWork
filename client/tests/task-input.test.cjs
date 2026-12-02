@@ -571,9 +571,10 @@ test('new rework session loads the latest delivery and later requirement uploads
  const identity={hub:'http://fixture',clientId:'d',session:
    Buffer.from(JSON.stringify({typ:'device',uid:'u',cid:'d',iat:1,exp:9e9})).toString('base64url')+'.'+'0'.repeat(64)};
  const input=await prepare(identity,'t','new-chat','rework-new','请继续修复',
-   {followUp:false, reworkSession:true, expectedReworkRequestId:'rejected-review'},
+   {followUp:false, reworkSession:true, expectedReworkRequestId:'rejected-review', retryOfTurnId:'cancelled-rework'},
    {handle:{sessionId:'new-chat'},app:{getPath:()=>require('node:os').tmpdir()}});
  assert.equal(transitions[0].expectedReworkRequestId,'rejected-review');
+ assert.equal(transitions[0].retryOfTurnId,'cancelled-rework');
  await input.beforeRetry();
  assert.equal(transitions[1].expectedReworkRequestId,'rejected-review');
  assert.equal(transitions[1].retryOfTurnId,'rework-new');

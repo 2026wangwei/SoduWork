@@ -1088,3 +1088,20 @@ test('failed revision recovery can retry the matching rejection despite its old 
   assert.equal(starts[0].options.taskExecution.reworkSession, true);
   assert.equal(starts[0].options.taskExecution.expectedReworkRequestId, 'first');
 });
+
+test('a local admission failure retries only its cancelled rework receipt after Hub consumed the rejection', async () => {
+  const f = fixture({send: async () => ({ok:false, reason:'queue admission failed'})});
+  const options = {taskId:'req-a', taskExecution:{reuseConversation:true, reworkSession:true, expectedReworkRequestId:'review-a'}};
+  assert.equal(await f.ctx._sendCore('Revise', options), false);
+  const submitted = f.requests[0][3].submissionId;
+  const receipt = {conversationId:'archive-a', executor:'native', state:'cancelled', reworkRequestId:'another', turnId:submitted};
+  const task = {id:'req-a', status:'doing', workRouting:{conversationTurn:receipt}};
+  const starts = requirementRecovery(f, {task});
+  assert.equal(await f.ctx._restoreRetryDraft(), false);
+  assert.equal(starts.length, 0);
+  receipt.reworkRequestId = 'review-a';
+  assert.equal(await f.ctx._restoreRetryDraft(), true);
+  assert.equal(starts[0].options.submissionId, '');
+  assert.equal(starts[0].options.taskExecution.expectedReworkRequestId, 'review-a');
+  assert.equal(starts[0].options.taskExecution.retryOfTurnId, submitted);
+});

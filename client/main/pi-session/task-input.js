@@ -308,7 +308,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   const transition = action => freshIdentity()
     .then(id => request(id, route + '/conversation-turn', { action, ...scope, executor: spec.mode,
       ...(capturedModel.source === 'device' ? { modelSource: 'device', agentId: capturedModel.agentId } : {}),
-      ...(action === 'prepare' && expectedReworkRequestId ? {expectedReworkRequestId} : {}),
+      ...(action === 'prepare' && expectedReworkRequestId ? {expectedReworkRequestId, retryOfTurnId: requested.retryOfTurnId} : {}),
       ...(action === 'prepare' && dispatchInstructions ? {dispatchInstructions} : {}),
       ...(action === 'prepare' && inferSubmission ? {submissionChoice: 'infer'} : {}),
       ...(spec.continuationRef ? { continuationRef: spec.continuationRef } : {}),

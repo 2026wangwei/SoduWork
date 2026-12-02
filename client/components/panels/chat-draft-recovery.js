@@ -472,7 +472,10 @@
       const requestId = task.workRouting?.reworkPending?.requestId;
       const expectedRequestId = saved.taskExecution?.expectedReworkRequestId;
       const pendingRework = expectedRequestId && expectedRequestId === requestId;
-      if (expectedRequestId && !pendingRework && (requestId || !sameReceipt))
+      const settledRework = expectedRequestId && !requestId && receipt.reworkRequestId === expectedRequestId &&
+        receipt.conversationId === conversationId && receipt.turnId && ['cancelled', 'failed'].includes(receipt.state) &&
+        (sameReceipt || receipt.turnId === saved.taskExecution.retryOfTurnId);
+      if (expectedRequestId && !pendingRework && !settledRework && (requestId || !sameReceipt || receipt.reworkRequestId !== expectedRequestId))
         throw new Error('这份草稿对应的返修轮次已结束，请查看当前需求');
       const accepted = queue.activeTaskId === saved.taskId ||
         (saved.submissionId && queue.activeSubmissionId === saved.submissionId) ||
@@ -489,7 +492,7 @@
         !runtimeActive && ['idle', 'aborted', 'unreachable'].includes(snapshot?.status);
       const completed = ['done', 'cancel'].includes(task.status) ||
         ['reviewing', 'delivered', 'closed'].includes(task.requirementStage) ||
-        !pendingRework && (receipt.state === 'completed' ||
+        !pendingRework && !settledRework && (receipt.state === 'completed' ||
           /^(done|completed|delivered|reviewing|pending_review)$/.test(String(task.ai?.executionState || task.ai?.state || '')));
       const discard = () => {
         if (ctx._retryDraft === draft) ctx._retryDraft = null;
@@ -516,6 +519,7 @@
       const entry = ctx._collabTasks?.get(saved.taskId);
       if (entry) { entry.task = task; entry.queueState = 'failed'; }
       const taskExecution = { ...(saved.taskExecution || {}) };
+      if (settledRework) taskExecution.retryOfTurnId = receipt.turnId;
       if (checkInterrupted) {
         taskExecution.reuseConversation = true;
         if (!taskExecution.reworkSession) taskExecution.followUp = true;
