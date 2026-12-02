@@ -194,6 +194,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   let spec = controlled.executionSpec(task, requested);
   const reuse = requested.reuseConversation === true;
   const reworkSession = requested.reworkSession === true;
+  const expectedReworkRequestId = reworkSession ? requested.expectedReworkRequestId : undefined;
   const explicitNative = requested.executionChoice === 'native';
   const submissionMode = ['auto', 'manual'].includes(String(requested.submissionMode || ''))
     ? String(requested.submissionMode) : '';
@@ -307,6 +308,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   const transition = action => freshIdentity()
     .then(id => request(id, route + '/conversation-turn', { action, ...scope, executor: spec.mode,
       ...(capturedModel.source === 'device' ? { modelSource: 'device', agentId: capturedModel.agentId } : {}),
+      ...(action === 'prepare' && expectedReworkRequestId ? {expectedReworkRequestId} : {}),
       ...(action === 'prepare' && dispatchInstructions ? {dispatchInstructions} : {}),
       ...(action === 'prepare' && inferSubmission ? {submissionChoice: 'infer'} : {}),
       ...(spec.continuationRef ? { continuationRef: spec.continuationRef } : {}),
@@ -377,6 +379,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   // A resumed rework may retain its first-send flag if the client lost the acknowledgement.
   const recoverable = (followUp || reuse && reworkSession && !explicitNative) && previous?.executor === 'native' &&
     previous.conversationId === conversationId && previous.turnId &&
+    (!expectedReworkRequestId || previous.reworkRequestId === expectedReworkRequestId && !task.workRouting?.reworkPending) &&
     ['queued', 'running', 'waiting'].includes(previous.state);
   const recoveryToken = recoverable ? await runtime?.handle?.claimInterruptedTask?.(taskId) : null;
   const releaseRecovery = typeof recoveryToken === 'string' && recoveryToken
@@ -436,6 +439,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
       const next = { conversationId: scope.conversationId, turnId: 'recovery-' + require('node:crypto').randomUUID() };
       const receipt = await request(await freshIdentity(), route + '/conversation-turn',
         { action: 'prepare', ...next, executor: spec.mode,
+          ...(expectedReworkRequestId ? { expectedReworkRequestId, retryOfTurnId: scope.turnId } : {}),
           ...(nextModel.source === 'device' ? { modelSource: 'device', agentId: nextModel.agentId } : {}),
           ...(dispatchInstructions ? {dispatchInstructions} : {}),
           ...(inferSubmission ? {submissionChoice: 'infer'} : {}),

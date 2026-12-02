@@ -544,9 +544,10 @@ test('unversioned rework attachments retain legacy inputs and outputs', () => {
 
 test('new rework session loads the latest delivery and later requirement uploads', async t => {
  const taskRow = {id:'t', title:'T', note:'原需求', ownerClientId:'d', workRouting:{reworkPending:{feedback:'只修正文，不要从头重做。',actor:'验收人'}}};
- const calls=[];
+ const calls=[], transitions=[];
  t.mock.method(global,'fetch',async(url,options)=>{
   const value=String(url); calls.push(value);
+  if(value.includes('/conversation-turn')) transitions.push(JSON.parse(options.body));
   if(value.endsWith('/tasks/t')) return Response.json(taskRow);
   if(value.endsWith('/attachments')) return Response.json([
     {id:'brief',filename:'需求素材.md',size:3,url:'/api/v1/attachments/brief?ticket=brief',role:'input',createdAt:50},
@@ -570,8 +571,12 @@ test('new rework session loads the latest delivery and later requirement uploads
  const identity={hub:'http://fixture',clientId:'d',session:
    Buffer.from(JSON.stringify({typ:'device',uid:'u',cid:'d',iat:1,exp:9e9})).toString('base64url')+'.'+'0'.repeat(64)};
  const input=await prepare(identity,'t','new-chat','rework-new','请继续修复',
-   {followUp:false, reworkSession:true},
+   {followUp:false, reworkSession:true, expectedReworkRequestId:'rejected-review'},
    {handle:{sessionId:'new-chat'},app:{getPath:()=>require('node:os').tmpdir()}});
+ assert.equal(transitions[0].expectedReworkRequestId,'rejected-review');
+ await input.beforeRetry();
+ assert.equal(transitions[1].expectedReworkRequestId,'rejected-review');
+ assert.equal(transitions[1].retryOfTurnId,'rework-new');
  assert.match(input.text,/只修正文，不要从头重做。/);
  assert.deepEqual(input.attachments.map(file=>file.attachmentId),['brief','new-v2','new-proof','added-brief']);
  assert.deepEqual(input.attachments.map(file=>file.data.toString()),['brief','new-v2','new-proof','added-brief']);

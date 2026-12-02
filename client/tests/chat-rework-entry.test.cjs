@@ -242,4 +242,5 @@ test('only the rejected round in the executor chat offers a revision draft and p
   assert.match(input.value, /Expand to 300 words/);
   assert.equal(ctx._sessionOptions.reworkDraftHeader, input.value.split('\n')[0]);
   assert.equal(ctx._sessionOptions.reworkTaskId, task.id);
+  assert.equal(ctx._sessionOptions.reworkRequestId, 'rejected');
 });

@@ -179,7 +179,7 @@
     const owner = _draftOwnerScope();
     const existing = ctx._conversationDrafts.get(resolvedKey)?.rework;
     const rework = resolvedKey === ctx._sessionId && opts.reworkSession && opts.reworkTaskId && owner
-      ? { taskId: opts.reworkTaskId, header: opts.reworkDraftHeader || '', owner }
+      ? { taskId: opts.reworkTaskId, requestId: opts.reworkRequestId || '', header: opts.reworkDraftHeader || '', owner }
       : existing?.owner === owner ? existing : null;
     if (text.trim() || skills.length || firstSendRetry && (attachmentDrafts.get(resolvedKey)?.length ||
         keepsEmptyFirstSend(resolvedKey, firstSendRetry)))
@@ -469,6 +469,11 @@
       const execution = snapshot?.execution || {}, queue = execution.turnQueue || {};
       const receipt = task.workRouting?.conversationTurn || {};
       const sameReceipt = receipt.conversationId === conversationId && receipt.turnId === saved.submissionId;
+      const requestId = task.workRouting?.reworkPending?.requestId;
+      const expectedRequestId = saved.taskExecution?.expectedReworkRequestId;
+      const pendingRework = expectedRequestId && expectedRequestId === requestId;
+      if (expectedRequestId && !pendingRework && (requestId || !sameReceipt))
+        throw new Error('这份草稿对应的返修轮次已结束，请查看当前需求');
       const accepted = queue.activeTaskId === saved.taskId ||
         (saved.submissionId && queue.activeSubmissionId === saved.submissionId) ||
         (execution.queue || []).some(row => row.taskId === saved.taskId ||
@@ -483,8 +488,9 @@
       const checkInterrupted = sameConversation && receipt.executor === 'native' && activeReceipt &&
         !runtimeActive && ['idle', 'aborted', 'unreachable'].includes(snapshot?.status);
       const completed = ['done', 'cancel'].includes(task.status) ||
-        ['reviewing', 'delivered', 'closed'].includes(task.requirementStage) || receipt.state === 'completed' ||
-        /^(done|completed|delivered|reviewing|pending_review)$/.test(String(task.ai?.executionState || task.ai?.state || ''));
+        ['reviewing', 'delivered', 'closed'].includes(task.requirementStage) ||
+        !pendingRework && (receipt.state === 'completed' ||
+          /^(done|completed|delivered|reviewing|pending_review)$/.test(String(task.ai?.executionState || task.ai?.state || '')));
       const discard = () => {
         if (ctx._retryDraft === draft) ctx._retryDraft = null;
         if (ctx._failedConversationDrafts.get(key)?.draft === draft) ctx._failedConversationDrafts.delete(key);

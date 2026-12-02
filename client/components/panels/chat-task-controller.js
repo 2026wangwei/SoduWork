@@ -354,7 +354,7 @@
     // A suggested draft can be replaced with an unrelated question. The visible heading
     // identifies this draft only after the user has rejected this specific submission.
     ctx._sessionOptions = { ...ctx._sessionOptions, reworkSession: true, reworkTaskId: task.id,
-      reworkDraftHeader: suggested ? draft.split('\n')[0] : '',
+      reworkRequestId: task.workRouting?.reworkPending?.requestId || '', reworkDraftHeader: suggested ? draft.split('\n')[0] : '',
       acceptanceSession: false, acceptanceExecutionSession: false, approvalId: '', acceptanceAttachmentIds: [] };
     if (!input.value.trim()) input.value = draft;
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -364,7 +364,7 @@
     const task = ctx._collabTasks.get(taskId)?.task;
     const pending = task?.workRouting?.reworkPending;
     const input = ctx._mount()?.querySelector('#nchatInput');
-    if (ctx._activeCollabTaskId !== taskId || ctx._sessionOptions?.acceptanceSession || !input || input.value.trim() ||
+    if (!approvalId || ctx._activeCollabTaskId !== taskId || ctx._sessionOptions?.acceptanceSession || !input || input.value.trim() ||
         ctx._runtimeBusy?.() || task?.canContinueExecution !== true || !pending ||
         pending.requestId !== approvalId || task.workRouting.conversationTurn?.conversationId !== ctx._sessionId) return;
     _prepareReworkDraft(task, true);

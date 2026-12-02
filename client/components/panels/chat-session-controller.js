@@ -586,6 +586,18 @@ async function _sendCore(textOverride, sendOptions) {
     const reworkHeader = ctx._sessionOptions?.reworkDraftHeader || draftRework?.header;
     const reworkSession = Boolean(ctx._sessionOptions?.reworkSession || draftRework) && reworkTaskId === ctx._activeCollabTaskId &&
       (useComposer || sendOptions?.taskId === reworkTaskId) && (!sendOptions?.taskId || sendOptions.taskId === reworkTaskId) && (!reworkHeader || input?.value.startsWith(reworkHeader));
+    const reworkRequestId = ctx._sessionOptions?.reworkSession ? ctx._sessionOptions.reworkRequestId : draftRework?.requestId;
+    if (reworkSession && reworkRequestId) {
+      const submittedInput = input?.value, revision = input?.dataset?.editRevision;
+      let task;
+      try { task = await global.SoduWorkAPI?.getTask?.(reworkTaskId); } catch (_) { /* Keep the draft available for retry. */ }
+      if (accessEpoch !== ctx._viewEpoch || sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope() ||
+          reworkTaskId !== ctx._activeCollabTaskId || input?.value !== submittedInput || input?.dataset?.editRevision !== revision) return false;
+      if (!task || task.id !== reworkTaskId || task.workRouting?.reworkPending?.requestId !== reworkRequestId) {
+        global.petSay?.(task ? '验收轮次已变化。草稿已保留，请从当前需求重新选择继续修正。' : '暂时无法确认返修轮次，草稿已保留，请稍后重试。');
+        return false;
+      }
+    }
     const taskEntry = acceptanceSession || reworkSession || Boolean(ctx._snap?.cloudHandoff);
     const requestedTaskId = sendOptions?.taskId || (taskEntry ? ctx._activeCollabTaskId : '') || '';
     const pendingTask = requestedTaskId && ctx._collabTasks?.get(requestedTaskId);
@@ -638,7 +650,7 @@ async function _sendCore(textOverride, sendOptions) {
         ...(ctx._sessionOptions?.acceptanceExecutionSession === true ? {acceptanceExecutionSession: true} : {}),
         ...(ctx._sessionOptions.acceptanceAttachmentIds ? {acceptanceAttachmentIds: ctx._sessionOptions.acceptanceAttachmentIds.slice()} : {}) } :
         sendTaskId ? { reuseConversation: true, followUp: !pendingBrief && !reworkSession,
-          ...(reworkSession ? { reworkSession: true } : {}) } : undefined);
+          ...(reworkSession ? { reworkSession: true, ...(reworkRequestId ? { expectedReworkRequestId: reworkRequestId } : {}) } : {}) } : undefined);
     const selectedPlugins = fromComposer && ctx._pluginMention ? ctx._pluginMention.selected() : []; let resolvedPlugins = Array.isArray(sendOptions && sendOptions.plugins) ? sendOptions.plugins.slice() : [];
     try {
       if (!resolvedPlugins.length && selectedPlugins.length) {
@@ -818,7 +830,12 @@ async function _sendCore(textOverride, sendOptions) {
     }
     if (fromComposer) ctx._messageAttachments.clear();
     if (input && useComposer) { input.value = ''; input.style.height = 'auto'; }
-    if (useComposer) ctx._clearConversationDraft(undefined, { preserveRequirement: true });
+    if (useComposer) {
+      // The submitted turn owns this intent. A new draft can be typed before its receipt arrives.
+      if (ctx._sessionOptions?.reworkSession) ctx._sessionOptions = { ...ctx._sessionOptions,
+        reworkSession: false, reworkTaskId: '', reworkRequestId: '', reworkDraftHeader: '' };
+      ctx._clearConversationDraft(undefined, { preserveRequirement: true });
+    }
     // Once this draft has been consumed, a new composer message may queue
     // while attachments or the previous send acknowledgement are pending.
     releasePreflight();
@@ -923,10 +940,6 @@ async function _sendCore(textOverride, sendOptions) {
       const cloudEchoPending = submissionSnapshot?.cloudHandoff?.phase === 'committed' && !r?.workflowRun;
       if ((sendTaskId || r?.workflowRun) && r && r.ok && !cloudEchoPending) {
         ctx._pending = ''; ctx._pendingAttachmentNames = []; ctx._pendingPlugins = []; ctx._pendingBaseline = null;
-        if (reworkSession && ctx._sessionOptions?.reworkSession && (!ctx._sessionOptions.reworkTaskId || ctx._sessionOptions.reworkTaskId === sendTaskId)) {
-          // The next ordinary message does not resubmit this revision.
-          ctx._sessionOptions = { ...ctx._sessionOptions, reworkSession: false, reworkTaskId: '', reworkDraftHeader: '' };
-        }
       }
       if (!r || !r.ok) {
         retainFailure(r && r.reason || '发送未能确认，请重试');

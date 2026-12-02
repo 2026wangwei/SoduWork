@@ -413,19 +413,21 @@ test('opening analysis leaves a receipt without disabling the resulting analysis
   assert.match(helper.html('【验收分析结果】\nChecked','1:0'),/data-acceptance-result-action="approve"/);
 });
 
-for (const decision of ['approve','reject']) test(`analysis ${decision} becomes immutable even if task refresh fails`, async () => {
-  const f=fixture(); let listener, resolveDecision, calls=0;
-  f.ctx._sessionOptions={taskRef:'t',approvalId:'r',acceptanceExecutionSession:true};
+for (const [decision, approval] of [['approve','r'],['reject','r'],['reject','direct:t']]) test(`analysis ${decision} of ${approval} becomes immutable even if task refresh fails`, async () => {
+  const f=fixture(); let listener, resolveDecision, offered, calls=0;
+  f.ctx._sessionOptions={taskRef:'t',approvalId:approval,acceptanceExecutionSession:true};
   f.ctx._snap.messages=[{role:'user'},{role:'assistant'}];
   f.ctx._collaborationTask={id:'t',status:'doing',canReview:true};
-  f.ctx._collaborationTrace={approvals:[{id:'r',action:'review',status:'pending'}]};
+  f.ctx._collaborationTrace={approvals:[{id:approval,action:'review',status:'pending'}]};
   f.ctx._loadCollabTask=async()=>{throw Error('offline');};
-  f.window.SoduWorkAPI={decideApproval:()=>{calls++;return new Promise(resolve=>{resolveDecision=resolve;});}};
+  const submit=()=>{calls++;return new Promise(resolve=>{resolveDecision=resolve;});};
+  f.window.SoduWorkAPI={decideApproval:submit,rejectArtifact:submit};
+  f.ctx._offerReworkDraft=(...args)=>{offered=args;};
   const helper=f.create(), text='【验收分析结果】\nVerified content';
   assert.match(helper.html(text,'42:0',1),/data-acceptance-result-action/);
   const controls=[{disabled:false}];
-  const attributes={'data-acceptance-result-task':'t','data-acceptance-result-approval':'r',
-    'data-acceptance-result-key':'t:r:analysis:42:0','data-acceptance-message-key':'42:0'};
+  const attributes={'data-acceptance-result-task':'t','data-acceptance-result-approval':approval,
+    'data-acceptance-result-key':`t:${approval}:analysis:42:0`,'data-acceptance-message-key':'42:0'};
   const card={getAttribute:name=>attributes[name],setAttribute(){},removeAttribute(){},
     querySelector:s=>s==='[data-acceptance-result-note]'?{value:'Review note'}:null,
     querySelectorAll:()=>controls,replaceChildren(...nodes){this.children=nodes;}};
@@ -433,8 +435,9 @@ for (const decision of ['approve','reject']) test(`analysis ${decision} becomes 
   helper.bind({dataset:{},addEventListener(type,fn){if(type==='click')listener=fn;}});
   const click=()=>listener({target:{closest:()=>button},preventDefault(){}});
   click(); click(); assert.equal(calls,1,'in-flight operations cannot submit twice');
-  resolveDecision({ok:true,request:{status:decision==='approve'?'approved':'rejected'}});
+  resolveDecision({ok:true,task:{workRouting:{reworkPending:{requestId:'persisted-review'}}},request:{status:decision==='approve'?'approved':'rejected'}});
   await new Promise(resolve=>setImmediate(resolve));
+  if (decision==='reject') assert.deepEqual(offered,['t',approval==='direct:t'?'persisted-review':approval]);
   const html=helper.html(text,'42:0',1);
   assert.match(html,/Verified content/); assert.match(html,/Review note/); assert.match(html,/操作结果/);
   assert.doesNotMatch(html,/<details|<button|<textarea|<input/);

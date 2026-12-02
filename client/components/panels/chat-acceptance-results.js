@@ -607,7 +607,8 @@
         // A failed refresh cannot turn an accepted decision into a retryable form.
         try { await ctx._loadCollabTask?.(taskId); } catch (_) { /* Hub accepted the decision. */ }
         if (currentEpoch === epoch && initialScope === historyKey()) {
-          if (decision === 'reject') ctx._offerReworkDraft?.(taskId, approvalId);
+          if (decision === 'reject') ctx._offerReworkDraft?.(taskId,
+            approvalId.startsWith('direct:') ? result.task?.workRouting?.reworkPending?.requestId : approvalId);
           invalidate();
         }
       } catch (error) {
@@ -717,7 +718,7 @@
           const approvalId = block.getAttribute('data-tfd-approval-id');
           if (!entry.trace?.approvals?.some(approval => approval.id === approvalId && approval.action === 'review')) return false;
           const key = acceptanceKey(id, approvalId);
-          if (outcome.decision === 'reject') rejectedId = approvalId;
+          if (outcome.decision === 'reject') rejectedId = approvalId.startsWith('direct:') ? outcome.reworkRequestId : approvalId;
           acceptanceHandoffs.set(key, outcome.decision);
           approvalResults.set(key, { ...outcome, taskId: id, approvalId });
           invalidate();
