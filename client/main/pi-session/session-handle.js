@@ -30,11 +30,12 @@ function create(ctx) {
   function completedJournal() {
     const journal = ctx.completedOutputJournal;
     return journal && journal.startedAt === ctx.run.startedAt && journal.changes === ctx.handle.fileChanges
-      ? journal.changes : null;
+      ? journal : null;
   }
   function completedOutputs(scanned) {
     const journal = completedJournal();
-    return journal ? require('./outputs').withJournal(scanned, journal) : scanned;
+    if (!journal) return scanned;
+    return { ...require('./outputs').withJournal(scanned, journal.changes), turnManifestRevision: journal.manifestRevision };
   }
   return {
 ref: ctx.ref,
@@ -63,13 +64,13 @@ outputs() {
     },
 outputSnapshot() {
       const since = outputsSince();
-      return { ...completedOutputs(require('./outputs').scan(ctx.effectiveCwd, since, ctx.run.startedAt || 0, completedJournal())),
+      return { ...completedOutputs(require('./outputs').scan(ctx.effectiveCwd, since, ctx.run.startedAt || 0, completedJournal()?.changes)),
         pluginSince: ctx.pluginOutputSince, pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges: ctx.handle.fileChanges || null };
     },
 async outputSnapshotAsync() {
       const since = outputsSince();
       const turnSince = ctx.run.startedAt || 0, fileChanges = ctx.handle.fileChanges || null;
-      const scanned = await require('./outputs').scanAsync(ctx.effectiveCwd, since, turnSince, completedJournal());
+      const scanned = await require('./outputs').scanAsync(ctx.effectiveCwd, since, turnSince, completedJournal()?.changes);
       if ((ctx.run.startedAt || 0) !== turnSince || (ctx.handle.fileChanges || null) !== fileChanges)
         throw Error('当前轮次的成果已变化，请刷新后重试');
       return { ...completedOutputs(scanned), pluginSince: ctx.pluginOutputSince, pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges };

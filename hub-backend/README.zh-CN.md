@@ -17,6 +17,10 @@ FastAPI + SQLAlchemy(async) + PostgreSQL（本地开发可回退 SQLite）。
 
 通过 tasks API 新建或编辑任务时，允许标题 200 字符、请求人姓名 64 字符、联系方式 200 字符、请求人 ID 36 字符。字段超限时返回 HTTP 422 并指出字段名。如果已有任务超过这些限制，回执和通知用省略号标明缩短的标题或姓名，超长联系方式和 ID 会省略，以免将回复发给错误的收件人。可选的 `fieldWarnings` 对象会为受影响字段标记 `truncated` 或 `omitted`。办结响应在 `receiptFieldWarnings` 中返回相同提示，并保留任务原值。
 
+## 个人 Git 凭据
+
+「我的 Git」连接测试仅向当前账号在 Hub 中可见的已登记 HTTPS 仓库主机和端口提供令牌。可手填同一站点的其他仓库，测试时请使用最终 HTTPS 地址。任务按绑定仓库使用凭据，SSH 沿用独立的私钥。远程执行时请同步更新 Hub 和 Runner。
+
 ## 登记客户端安装包
 
 拥有 `client.update` 权限的管理员向 `POST /api/v1/admin/client-releases/upload`
@@ -371,6 +375,10 @@ AI 代理的图片和视频生成接口按媒体类型接收创作参数，例�
 在 `/api/v1` 下，`admin/users`、`admin/orgs`、`admin/roles`、`admin/domains`、`tasks` 和 `schedules` 在省略分页参数时保留原有数组。传入 `limit`（1–200）或 `offset`（从 0 开始）即可获取 `{items, total}`。只传偏移量时每页默认 50 条。总数按当前身份可见的记录计算，偏移量超过末尾会返回空页。
 
 `GET /api/v1/admin/ai-schedules/{sid}/runs` 默认返回最近 20 条运行记录。整数参数 `limit` 可取 1 至 200，越界返回 HTTP 422。
+
+手动运行需要支持恢复时，为每次主动发起的执行生成新的 `submissionId`。编号可包含 1 至 128 个 ASCII 字母、数字、点、下划线或短横线，不能单独使用 `.` 或 `..`。通过已登录设备发送 `POST /api/v1/schedules/{sid}/manual-submissions/{submissionId}`。如果响应丢失，用同一设备和账号向同一地址发送 `GET`。已有记录会返回原运行编号。支持此接口的 Hub 返回 `absent` 时，可以向同一地址重新提交。收到 `pending` 可稍后再查询，查询不会触发执行。收到 `accepted` 或 `failed` 可在执行记录中查看该次运行。如果一直显示待确认，可以先在桌面的执行记录中核对原运行编号，再明确允许独立运行。下次点击才会使用新编号。原运行仍可能执行，其回执可以继续查询。
+
+不带提交编号的 `POST /api/v1/schedules/{sid}/run` 仍会创建独立运行。旧版 Hub 缺少查询接口，用户应先检查执行记录，再决定是否重新运行。可选的 `instanceId` 用于标识会话执行端，与提交编号分别管理。
 
 需要固定响应结构时，使用 `GET /api/v1/admin/client-inventory`。每次响应都包含 `items`、`total`、`counts`、`page`、`pageSize` 和 `offset`。可使用 `page` 和 `pageSize`（1–100，默认 25），或使用 `offset` 和 `limit`。旧的 `admin/clients` 调用仍可获取原有数组，也可通过 `paged=1` 获取对象。
 

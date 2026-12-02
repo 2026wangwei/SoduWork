@@ -93,8 +93,10 @@ Some older records identify an account but lack verifiable information about the
 - Use the same launcher next time to keep your data and model settings. Select **Remember account** to prefill your account on this device the next time you sign in to the same Hub.
 - Select **Sign in automatically on this device** to resume your session after a normal restart using the device’s encrypted credentials. Your password and verification codes are never saved. After you explicitly sign out, you need to sign in again.
 - Both options start off on a new setup. Devices with credentials saved before the update keep their previous restart behavior until you choose a preference.
-- Closing the workspace window leaves the desktop app running. Click its tray icon or run the same launcher again with `--desktop` and the same data directory to reopen the workspace. To end the local session, choose **Quit SoduWork** from the tray or press **Ctrl+C** in the original startup terminal.
-- For a web-only session, copy the management URL from the original terminal to reopen it in your browser.
+- If you started the Hub in browser-only mode, keep its terminal open. To add the desktop on Windows, open a second terminal in the source directory and run `.\start.cmd --desktop` with the same data directory. If you used `--data-dir` the first time, pass the same path again. The desktop connects to the running Hub. You can reopen the browser management page using the URL in the original terminal.
+- The original Hub launcher prepares and starts the desktop. On Linux, if you plan to add the desktop later, start the Hub from a terminal in your graphical login session.
+- Closing the workspace window leaves the desktop app running. Click its tray icon or rerun the launcher with `--desktop` and the same data directory to reopen the workspace.
+- **Quit SoduWork** in the tray exits the desktop app. If you added the desktop to a browser-only Hub, that Hub keeps running until you press **Ctrl+C** in its original terminal. If you started the Hub and desktop together with `--desktop`, quitting the app or pressing **Ctrl+C** in the original terminal ends the whole session.
 - Before updating source, stop the service and back up the entire data directory and any separate desktop profile. Then update the source and run the same launcher. Do not edit the managed application copy inside the data directory.
 
 ## Troubleshooting
@@ -115,7 +117,7 @@ To check prerequisites without installing anything:
 .\start.cmd --check --desktop
 ```
 
-`--check` is read-only: it reports prerequisites and path risks without creating test files. Passing it does not guarantee that every installation step will succeed. Then run `.\start.cmd --desktop` in PowerShell or `start.cmd --desktop` in Command Prompt (CMD). Both terminals are supported; there is no need to avoid CMD.
+`--check` reports dependencies and path risks, then briefly binds the requested `--host` and `--port`. It releases the port immediately. If the port is busy, choose a free port with `--port` and use the same setting at startup. Passing it does not guarantee that every installation step will succeed. Then run `.\start.cmd --desktop` in PowerShell or `start.cmd --desktop` in Command Prompt (CMD). Both terminals are supported; there is no need to avoid CMD.
 
 Path diagnostics use Chinese and English. Redirected output keeps its current encoding; characters it cannot represent are escaped so they do not interrupt startup, while the English guidance remains readable.
 

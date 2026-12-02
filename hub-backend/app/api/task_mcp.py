@@ -99,7 +99,7 @@ _TOOLS: list[dict] = [
                 "assigneeKind": {"type": "string", "enum": ["me", "ai"],
                                  "description": "me＝我自己办（只建不派）；ai＝交给 AI"},
                 "agentId": {"type": "string", "description": "assigneeKind=ai 时指定哪台执行机，取自 task_options"},
-                "flow": {"type": "string", "description": "走哪个流程（插件 bindingId），取自 task_options；空＝不走流程"},
+                "flow": {"type": "string", "description": "流程绑定 ID，使用 task_options 返回的 flows[].key；空＝不走流程"},
                 "repoId": {"type": "string", "description": "在哪个工程上干，取自 task_options"},
             },
         },
@@ -179,7 +179,7 @@ async def _options(session: AsyncSession, client: Client) -> dict:
         log.warning("MCP task_options 取 AI 清单失败：%s", type(e).__name__)
     return {
         "agents": agents[:20],
-        "flows": await svc._flow_choices(session),
+        "flows": await svc._flow_choices(session, client, use_binding_ids=True),
         "repos": await svc._repo_choices(session, client),
         "priorities": [{"key": "low", "name": "低"}, {"key": "normal", "name": "普通"},
                        {"key": "high", "name": "高"}, {"key": "critical", "name": "最高"}],
@@ -218,9 +218,10 @@ async def _call_tool(name: str, args: dict, session: AsyncSession, client: Clien
         title = str(args.get("title") or "").strip()
         if not title:
             raise ValueError("title 不能为空")
+        note = _note_with(str(args.get("note") or ""), args.get("checklist"))
         data = {
             "title": title[:80],
-            "note": _note_with(str(args.get("note") or ""), args.get("checklist")),
+            "note": note,
             "source": "对话",
             "status": "todo",
             "priority": str(args.get("priority") or "normal"),
@@ -237,25 +238,25 @@ async def _call_tool(name: str, args: dict, session: AsyncSession, client: Clien
             return out
 
         # Start a workflow when selected; otherwise dispatch directly, matching the confirmation card.
-        brief = data["note"] or title
+        brief = note or title
         flow = str(args.get("flow") or "").strip()
         try:
             if flow:
-                from .plugins import client_start_run
-                body = {"bindingId": flow, "instruction": brief}
+                from .plugin_client_runs import client_start_run
+                workflow_body: dict[str, str | dict[str, str]] = {"bindingId": flow, "instruction": brief}
                 if args.get("repoId"):
-                    body["repoId"] = str(args["repoId"])
+                    workflow_body["repoId"] = str(args["repoId"])
                 if args.get("agentId"):
-                    body["execution"] = {"agentId": str(args["agentId"])}
-                await client_start_run(task_id=tid, body=body, client=client, session=session)
+                    workflow_body["execution"] = {"agentId": str(args["agentId"])}
+                await client_start_run(task_id=tid, body=workflow_body, client=client, session=session)
                 out["flowStarted"] = True
             else:
                 from .tasks import ai_dispatch_task
-                body = {"brief": brief[:2000]}
+                dispatch_body = {"brief": brief[:2000]}
                 if args.get("agentId"):
-                    body["assigneeId"] = str(args["agentId"])
-                    body["assigneeType"] = "agent"
-                await ai_dispatch_task(tid=tid, body=body, client=client, session=session)
+                    dispatch_body["assigneeId"] = str(args["agentId"])
+                    dispatch_body["assigneeType"] = "agent"
+                await ai_dispatch_task(tid=tid, body=dispatch_body, client=client, session=session)
                 out["dispatched"] = True
         except Exception as e:  # noqa: BLE001
             # Report dispatch failure separately from successful task creation.

@@ -14,6 +14,10 @@ A completion with a requester produces one stored receipt. Retrying that complet
 
 Creating or editing a task through the tasks API accepts up to 200 characters for the title, 64 for the requester name, 200 for contact details and 36 for the requester ID. An over-limit field returns HTTP 422 with its name. When an existing task exceeds these limits, the receipt and notice show shortened titles and names with an ellipsis. They omit over-limit contacts and IDs to avoid directing a reply to the wrong recipient. The optional `fieldWarnings` object identifies each affected field with `truncated` or `omitted`. The completion response exposes the same warnings under `receiptFieldWarnings` and retains the original task values.
 
+## Personal Git credentials
+
+The personal Git connection test sends an HTTPS token only to a host and port from an HTTPS repository visible to the current account in the Hub. A manually entered repository on that origin is supported. Use the final HTTPS URL for the test. Tasks use their assigned repository and SSH uses its separate key. Update both Hub and Runner to apply the credential-helper change on remote runs.
+
 ## Register client installers
 
 With `client.update`, send one `installer` multipart file to
@@ -470,6 +474,10 @@ See [OAuth deployment and validation](CONNECTOR_OAUTH.en.md) for connector crede
 Under `/api/v1`, `admin/users`, `admin/orgs`, `admin/roles`, `admin/domains`, `tasks` and `schedules` return their existing arrays when called without pagination. Supply `limit` (1–200) or `offset` (zero-based) to receive `{items, total}`. With only an offset, the page size defaults to 50. The total counts visible records before pagination. An offset past the end returns an empty page.
 
 `GET /api/v1/admin/ai-schedules/{sid}/runs` returns up to 20 recent runs by default. Pass an integer `limit` from 1 to 200. Values outside this range return HTTP 422.
+
+For a recoverable manual run, generate a new `submissionId` for each deliberate execution. Use 1–128 ASCII letters, digits, dots, underscores or hyphens. The complete ID cannot be `.` or `..`. Send `POST /api/v1/schedules/{sid}/manual-submissions/{submissionId}` from the authenticated device. If the reply is lost, use `GET` on the same URL with the same device and account. The lookup returns the original run ID when one exists. An `absent` response from a supporting Hub permits resubmitting to that same URL. A `pending` receipt can be checked again without starting execution. An `accepted` or `failed` receipt can be inspected in run history. If a pending run stays unresolved, the desktop lets the user review its run ID in history and explicitly allow a separate execution. The next click uses a new ID. The original receipt remains available because the earlier run may still execute.
+
+`POST /api/v1/schedules/{sid}/run` without a submission ID continues to create independent runs. On older Hubs that lack the lookup endpoint, check run history before deliberately starting another execution. The optional `instanceId` identifies a conversation worker and is separate from the submission ID.
 
 Use `GET /api/v1/admin/client-inventory` for an object containing `items`, `total`, `counts`, `page`, `pageSize` and `offset` on every call. Choose `page` and `pageSize` (1–100, default 25), or `offset` and `limit`. Existing callers of `admin/clients` can still request the legacy array or use `paged=1` for an object.
 
