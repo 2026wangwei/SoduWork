@@ -108,6 +108,12 @@ test('all desktop Runner archives open a bounded owner-only window without readi
         assert.notEqual(snapshot.historyRecovery?.reasonCode, 'HISTORY_TOO_LARGE');
         assert.deepEqual(snapshot.messages, []); await waiting.close();
       }
+      // Old Runner archives persisted only conversationMode for goal runs.
+      fs.writeFileSync(metaFile, JSON.stringify({ ...meta, conversationMode: 'goal' }));
+      view = await open();
+      assert.deepEqual(view.snapshot().messages.map(({ role, text }) => [role, text]),
+        tail.filter(event => event.kind === 'user').map(event => ['user', event.text]));
+      await view.close();
       fs.writeFileSync(metaFile, JSON.stringify({ ...meta, eventDestination: 'local' }));
       await history.register([{ ...row, taskRef: 'protected-task' }]);
       await assert.rejects(open(), error => error.code !== 'HISTORY_TOO_LARGE');

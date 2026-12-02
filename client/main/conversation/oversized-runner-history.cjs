@@ -60,7 +60,8 @@ function source(app, ref, cli) {
   const busy = !terminal.has(meta.state) || meta.detached || meta.goalUserPending || unfinishedGoal || meta.failureKind === 'history_storage';
   if (busy)
     throw Object.assign(Error('本机执行记录尚未稳定，请稍后重新打开会话'), { code: 'RUNNER_HISTORY_BUSY' });
-  return { ...archive, revision: receipt.revision, seq: meta.seq, goal: Boolean(meta.goalContract || meta.goalState) };
+  const goal = meta.conversationMode === 'goal' || Boolean(meta.goalContract || meta.goalState);
+  return { ...archive, revision: receipt.revision, seq: meta.seq, goal };
 }
 
 async function assertFits(app, ref, cli, guard = () => {}) {
