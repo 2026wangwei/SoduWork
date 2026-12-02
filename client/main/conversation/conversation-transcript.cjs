@@ -12,7 +12,7 @@ function conversationTranscriptEntries(messages, { includeMessageId = false } = 
     if (message.role === 'user' && message.runnerPreparing === true) continue;
     // Legacy ACP plan notifications originally appeared as tool activity. They
     // are visible in native replay but were never independent dialogue entries.
-    if (message.role === 'assistant' && message.legacyAcpPlan === true) continue;
+    if (message.role === 'assistant' && (message.legacyAcpPlan === true || message.nativeStatusOnly === true)) continue;
     // The renderer reads the user's full text; Pi may truncate its display
     // blocks for large pastes. Assistant text comes from the public blocks.
     let text = message.text;

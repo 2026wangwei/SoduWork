@@ -40,7 +40,7 @@ async function read(source, profile, expected) {
       await fs.promises.mkdir(path.dirname(target), { recursive: true });
       await fs.promises.rename(path.join(folder, String(result[name].part)), target);
     }
-    if (profile) media.collect(body, folder, folder, profile);
+    if (profile) media.collect(body, folder, folder, profile, undefined, { verifyContents: Boolean(expected) });
     return { kind: 'draft', name: path.basename(source), body };
   } finally { await fs.promises.rm(folder, { recursive: true, force: true }); }
 }

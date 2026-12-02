@@ -1,0 +1,145 @@
+"""Real ACP turn settlement with controlled model answers and filesystem writes."""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from app.services import acp_bridge
+from app.services import dialogue_delivery as delivery
+
+
+class DialogueDeliveryTests(unittest.TestCase):
+    claim = ("小狗已经画好了！这是一只棕色的卡通小狗，有大耳朵、圆眼睛、吐着粉红舌头，"
+             "脖子上戴着红色项圈和金色铃铛，尾巴翘翘的。图片已生成，你可以点击打开查看。")
+
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.root = Path(workspace.name).resolve()
+        self.key = "12345678-1234-4321-8765-012345678901"
+
+    def kind(self, text):
+        return delivery.requested({"conversationMode": "adaptive", "turnStartSeq": 3,
+                                   "lines": [{"kind": "user", "text": text, "seq": 3},
+                                             {"kind": "user", "text": "queued, unrelated message", "seq": 4}]})
+
+    def test_only_explicit_local_deliveries_activate_verification(self):
+        for text, expected in [("画一个小狗", "image"), ("请帮我画一幅画，保存为 PNG", "png"),
+                               ("Create a PDF report", "pdf"), ("请生成Excel文件", "excel"),
+                               ("导出 csv 文件", "csv"), ("给我讲一个故事", ""),
+                               ("如何画一只小狗？", ""), ("用ASCII画一只小狗", ""),
+                               ("Generate a prompt for a dog image", ""), ("生成面向客户的在线文档", ""),
+                               ("创建一个 PDF 阅读器", ""), ("生成 SVG 代码", ""),
+                               ("创建交付文件 report.md", "md"), ("创建 Word（docx）文档", "docx"),
+                               ("生成图片，保存为 SVG", "svg"), ("生成PDF和CSV文件", ""),
+                               ("根据PDF生成一段故事", ""), ("Create a story from a PDF", "")]:
+            with self.subTest(text=text):
+                self.assertEqual(self.kind(text), expected)
+
+    def run_turn(self, replies, text="画一个小狗", allow=True, read_only=False):
+        with patch.dict(os.environ, {"SODUWORK_APPROVAL_CHANNEL": "", "SODUWORK_RUNNER_INPUT_IMAGES": ""}):
+            bridge = acp_bridge.AcpBridge([], str(self.root), "dsh", "readonly" if read_only else "workspace")
+        bridge.expected_chat_file = self.kind(text)
+        bridge.delivery_workspace_key = self.key
+        bridge.access.channel = {"token": "fixture-only"}
+        self.prompts, self.events = [], []
+
+        def call(method, params):
+            if method == "initialize":
+                return {"protocolVersion": 1}
+            if method == "session/new":
+                return {"sessionId": "native-dsh"}
+            self.assertEqual(method, "session/prompt")
+            self.assertEqual(params["sessionId"], "native-dsh")
+            self.prompts.append(params["prompt"][0]["text"])
+            step = replies[len(self.prompts) - 1]
+            answer = step(bridge) if callable(step) else step
+            bridge._update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": answer}})
+            bridge._update({"sessionUpdate": "plan", "entries": [{"content": "Done", "status": "completed"}]})
+            return {"stopReason": "end_turn"}
+
+        def control(_path, message):
+            return {"continue": allow} if message["stage"] == "answer-continuation" else {}
+
+        with patch.object(bridge, "start"), patch.object(bridge.access, "apply"), \
+                patch.object(bridge, "request", side_effect=call), patch.object(bridge.access, "call", side_effect=control), \
+                patch.object(bridge.access, "path", side_effect=lambda _root, path, **_args: path), \
+                patch.object(acp_bridge, "_emit", side_effect=self.events.append):
+            return bridge.run(text)
+
+    def test_screenshot_claim_is_recovered_once_and_real_writes_receive_links(self):
+        draft = self.root / ".soduwork-drafts" / self.key
+        draft.mkdir(parents=True)
+        sibling = draft.with_name("aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb")
+        sibling.mkdir()
+        (sibling / "prior.svg").write_text("<svg/>")
+        (draft / "old.svg").write_text("<svg/>")
+
+        def draw(bridge):
+            for name in ("小狗.svg", "puppy (2).svg"):
+                bridge._write_text_file({"sessionId": "native-dsh", "path": str(draft / name),
+                                         "content": '<svg xmlns="http://www.w3.org/2000/svg"><circle r="20"/></svg>'})
+            (draft / "unrelated.svg").write_text("<svg/>")
+            return self.claim
+
+        self.assertEqual(self.run_turn([self.claim, draw]), 0)
+        self.assertEqual(self.prompts, ["画一个小狗", delivery.CORRECTION])
+        text = self.events[-1]["part"]["text"]
+        self.assertIn("%E5%B0%8F%E7%8B%97.svg", text)
+        self.assertIn("puppy%20%282%29.svg", text)
+        self.assertNotRegex(text, "old|prior|unrelated")
+
+    def test_repeated_false_claims_or_empty_repair_are_terminal_errors(self):
+        for second in (self.claim, "", "[打开图片](missing.png)"):
+            with self.subTest(second=second), self.assertRaisesRegex(acp_bridge.BridgeError, "未能.*核实"):
+                self.run_turn([self.claim, second])
+            self.assertEqual(len(self.prompts), 2)
+
+    def test_clarification_unavailable_tools_and_unrelated_chat(self):
+        for answer in ("希望画成什么风格？", "当前工具无法生成图片。"):
+            self.assertEqual(self.run_turn([answer]), 0)
+            self.assertEqual(len(self.prompts), 1)
+        self.assertEqual(self.run_turn([self.claim], text="解释这句话"), 0)
+        self.assertEqual(self.run_turn([self.claim, "当前工具无法生成图片。"]), 0)
+        with self.assertRaisesRegex(acp_bridge.BridgeError, "未能.*核实"):
+            self.run_turn([self.claim], read_only=True)
+        self.assertEqual(len(self.prompts), 1)
+        with self.assertRaisesRegex(acp_bridge.BridgeError, "未能.*核实"):
+            self.run_turn([self.claim], allow=False)
+        self.assertEqual(len(self.prompts), 1)
+
+    def test_named_file_must_be_fresh_and_in_the_requested_format_and_namespace(self):
+        draft = self.root / ".soduwork-drafts" / self.key
+        draft.mkdir(parents=True)
+        (draft / "brief.pdf").write_bytes(b"%PDF-1.4")
+        before = delivery.inventory(self.root, self.key, "pdf")
+        (draft / "brief.svg").write_text("<svg/>")
+        (self.root / "brief.pdf").write_bytes(b"%PDF-1.4")
+        answer = "I created the PDF report: [brief](.soduwork-drafts/%s/brief.pdf)" % self.key
+        self.assertEqual(delivery.assess(self.root, self.key, "pdf", before, answer, set()), ([], delivery.CORRECTION))
+        (draft / "brief.pdf").write_bytes(b"%PDF-1.5 updated")
+        self.assertEqual(delivery.assess(self.root, self.key, "pdf", before, answer, set()), ([], ""))
+        self.assertEqual(delivery.assess(self.root, self.key, "pdf", before,
+                         "报告已生成，但无法在线预览。[下载](./brief.pdf)", set()), ([], ""))
+        bad_link = "报告已生成。[brief.pdf](https://example.test/missing.pdf)"
+        self.assertEqual(delivery.assess(self.root, self.key, "pdf", before, bad_link, set()),
+                         ([], delivery.LINK_REQUEST))
+        self.assertEqual(delivery.assess(self.root, self.key, "pdf", before, bad_link, {draft / "brief.pdf"}),
+                         (["[brief.pdf](brief.pdf)"], ""))
+
+    def test_incomplete_inventory_never_replays_a_request(self):
+        with patch.object(delivery, "_LIMIT", 0):
+            draft = self.root / ".soduwork-drafts" / self.key
+            draft.mkdir(parents=True)
+            (draft / "prior.svg").write_text("<svg/>")
+            self.assertEqual(self.run_turn([self.claim]), 0)
+        self.assertEqual(len(self.prompts), 1)
+
+    def test_text_written_with_an_image_extension_does_not_become_a_preview(self):
+        before = delivery.inventory(self.root, "", "png")
+        target = self.root / "puppy.png"
+        target.write_text("<svg/>")
+        links, issue = delivery.assess(self.root, "", "png", before, self.claim, {target})
+        self.assertEqual(links, [])
+        self.assertEqual(issue, delivery.LINK_REQUEST)

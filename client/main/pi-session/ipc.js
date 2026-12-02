@@ -596,6 +596,12 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       let nativeLocal = false;
       let knownAccountProjection = false;
       if (local) {
+        const reattachView = live => {
+          historyAccess.assertCurrent(app, requestActor);
+          _attach(live, require('../conversation/app-surfaces.cjs').forSender(BrowserWindow, event.sender));
+          _wire(BrowserWindow, live);
+          return _openReply(live, { resumed: true, attached: true });
+        };
         let executable = true;
         try { (desktopContinuation ? historyAccess.assertDeviceReadable : historyAccess.assertOwner)(
           app, opts.chatId, historyAccess.actor(app), local); }
@@ -609,10 +615,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
             historyAccess.assertOwner(app, local.id, requestActor, local, { readOnly: true });
             // This runtime is already authenticated and may still be streaming. Browsing
             // reattaches the renderer without starting a turn or refreshing the task.
-            historyAccess.assertCurrent(app, requestActor);
-            _attach(live, require('../conversation/app-surfaces.cjs').forSender(BrowserWindow, event.sender));
-            _wire(BrowserWindow, live);
-            return _openReply(live, { resumed: true, attached: true });
+            return reattachView(live);
           }
           // A Runner can still own a turn after the desktop process restarted.
           // Reconnect through its native path when no in-memory handle survived.
@@ -623,6 +626,25 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         }
         if (deviceHistoryIntent === 'view') {
           const live = session.findBySessionId(local.id);
+          // Restoring the same desktop view between turns must preserve its execution handle.
+          // A sidebar click or a stale reference keeps the normal archive behavior.
+          const owner = live?.usageIdentity;
+          if (opts.restoreRef && live?.ref === opts.restoreRef && !live.localReplica && !local.deleted &&
+              executable && !blocked && requestActor.authenticated && owner?.accountScope === requestActor.owner &&
+              owner.hub === requestActor.identity?.hub && owner.clientId === requestActor.identity?.clientId &&
+              (!live.attachedWindow || live.attachedWindow.webContents === event.sender) &&
+              !_cloudHandoff.guard?.(live)) {
+            if (live.workspaceBinding) {
+              try { require('./resume-cwd').check(live.workspaceBinding, live.cwd); }
+              catch (error) {
+                if (error.code === 'WORKSPACE_RELOCATION_REQUIRED') return await openLocalHistory(true, true, error.message);
+                throw error;
+              }
+            }
+            if (!deviceContinuation.guard(live, requestActor.identity, opts))
+              historyAccess.assertOwner(app, local.id, requestActor, local);
+            return reattachView(live);
+          }
           const switching = require('../agent-runtime/switchable-conversation');
           if (!live || live.localReplica || blocked ||
               (!switching.busy(live) && !switching.goalSwitchBlocked(live.snapshot())))

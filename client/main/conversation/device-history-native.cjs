@@ -216,6 +216,11 @@ function matchesLegacyRunner(id, adapterId, snapshot, messages, tools, candidate
           const { plugins, ...legacy } = item;
           return !sameProjection(legacy, old);
         }
+        // Old cursor-only snapshots recorded a native Plan step as ordinary reply text.
+        if (item.nativeStatusOnly && !Object.hasOwn(old, 'nativeStatusOnly')) {
+          const { nativeStatusOnly, ...legacy } = item;
+          return !sameProjection({ ...legacy, blocks: [{ kind: 'text', text: item.blocks[0].text }] }, old);
+        }
         return !sameProjection(item, old);
       })) return false;
   const offset = oldMessages.length ? snapshot.messages.indexOf(oldMessages[0]) : oldTools[0]?.after || 0;
@@ -330,7 +335,9 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
         messages.push({ id: id + ':' + item.seq, role: 'user', text, ...(badges.length ? { plugins: badges } : {}),
           sentAt: item.sentAt || item.at, attachments: item.attachments || [], submissionId: item.submissionId || '' });
       } else if (archivedPlan || item.kind === 'step' && item.tool === 'Plan') {
-        if (text) messages.push({ id: id + ':' + item.seq, role: 'assistant', blocks: [{ kind: 'text', text }], done: true });
+        const status = item.kind === 'step';
+        if (text) messages.push({ id: id + ':' + item.seq, role: 'assistant', ...(status ? { nativeStatusOnly: true } : {}),
+          blocks: [{ kind: status ? 'status' : 'text', text }], done: true });
       } else if (['say', 'text', 'thinking'].includes(item.kind)) {
         const key = runnerMessages.streamKey(item);
         let message = streams.get(key);
@@ -369,7 +376,6 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
         const message = messages.at(-1);
         // Keep supplemental fields off the cursor-only legacy evidence used above.
         const facts = { nativeSequence: item.seq, role: message.role, blocks: [] };
-        if (item.kind === 'step' && item.tool === 'Plan') facts.nativeStatusOnly = true;
         sequences.set(message.id, facts);
         usageState.messages.push(facts);
       } else if (requirement && item.kind === 'usage') usage.apply(item, '');
@@ -418,9 +424,8 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
       const facts = sequences.get(message.id);
       if (facts) {
         message.nativeSequence = facts.nativeSequence;
-        if (facts.nativeStatusOnly) message.nativeStatusOnly = true;
         if (message.role === 'user') { message.plugins ||= []; message.sentAt = timing(message.sentAt); }
-        if (message.role === 'assistant' && !facts.nativeStatusOnly && streams.has(message.id.slice(id.length + 1))) {
+        if (message.role === 'assistant' && streams.has(message.id.slice(id.length + 1))) {
           message.completedAt = timing(message.completedAt);
           for (const block of message.blocks) block.done = message.done;
         }
@@ -430,16 +435,19 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
     for (const tool of projected.tools) Object.assign(tool, toolPresentation.get(tool.id));
   }
   return { snapshot: require('./native-agent-source.cjs').snapshot(projected, adapterId),
-    source: { id, adapterId, revision: String(after), journalDigest: evidence.digest('hex'), userBadgesVersion: 1 },
+    source: { id, adapterId, revision: String(after), journalDigest: evidence.digest('hex'), userBadgesVersion: 1, planStatusVersion: 1 },
     localToolReceipts, localWorkspace, busy, terminal };
 }
 // Older switches omitted "started" on the retired descriptor. An empty
 // usage badge alone cannot distinguish an unused selection from a lost turn.
 function matchesRetiredPrefix(prefix, snapshot) {
-  if (!Array.isArray(prefix?.messages) || !prefix.messages.length || !Array.isArray(prefix.tools) ||
-      prefix.messages.length !== snapshot.messages.length || prefix.tools.length !== snapshot.tools.length) return false;
-  return prefix.messages.every((old, index) => {
-    const current = snapshot.messages[index];
+  if (!Array.isArray(prefix?.messages) || !Array.isArray(prefix.tools) || prefix.tools.length !== snapshot.tools.length) return false;
+  // A live segment snapshot has no message row for native status updates.
+  const oldMessages = prefix.messages.filter(message => !message.nativeStatusOnly);
+  const messages = snapshot.messages.filter(message => !message.nativeStatusOnly);
+  if (!oldMessages.length || oldMessages.length !== messages.length) return false;
+  return oldMessages.every((old, index) => {
+    const current = messages[index];
     if (old.role !== current.role) return false;
     if (old.role === 'user') {
       // Old Runner journals kept the selected plugin IDs but omitted badge artwork.

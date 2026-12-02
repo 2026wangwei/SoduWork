@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib
 import json
 import math
 import os
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import threading
 import uuid
+from pathlib import Path
 from typing import Any
 
 try:
@@ -43,6 +45,11 @@ except ImportError:  # direct script entry used by source Runner
     import opencode_model_selection
     import codex_acp_outcome
     import codex_generated_image
+
+if __package__:
+    from . import dialogue_delivery
+else:
+    dialogue_delivery = importlib.import_module("dialogue_delivery")
 
 _PROTOCOL = 1
 _MAX_FILE_BYTES = 4 * 1024 * 1024
@@ -262,6 +269,9 @@ class AcpBridge:
         self.codex_tool_output = codex_acp_outcome.ToolOutput(agent_name)
         self.native_image_calls = set()
         self.delivery_workspace_key = ""
+        self.expected_chat_file = ""
+        self.delivery_answer_parts: list[str] = []
+        self.chat_file_writes: set[Path] = set()
         self.terminals: dict[str, _Terminal] = {}
         self.stderr_head: list[str] = []
         self.stderr_tail: list[str] = []
@@ -447,6 +457,9 @@ class AcpBridge:
                 handle.write(content)
         except OSError as exc:
             raise BridgeError("File write failed: %s" % type(exc).__name__) from exc
+        if (self.expected_chat_file and self.prompt_active and params.get("sessionId") == self.session_id
+                and len(self.chat_file_writes) < 256):
+            self.chat_file_writes.add(Path(path))
         return {}
 
     def _terminal_create(self, params: dict) -> dict:
@@ -699,6 +712,9 @@ class AcpBridge:
                 self.message_count += 1
                 self.message_id = "acp:message:%s" % self.message_count
             self.message_parts.append(content)
+            if self.expected_chat_file and self.prompt_active and same_session:
+                # The last root message can be flushed by a trailing plan or usage update.
+                self.delivery_answer_parts = self.message_parts
             self.message_stream_emitted = True
             _emit({"type": "text", "part": {
                 "streamId": self.message_id, "text": content, "delta": content, "done": False,
@@ -754,6 +770,8 @@ class AcpBridge:
                 try:
                     image = codex_generated_image.collect(update, self.cwd, os.environ.get("CODEX_HOME"),
                                                           self.session_id, tool_id, self.delivery_workspace_key)
+                    if self.expected_chat_file:
+                        self.chat_file_writes.add(image)
                     receipt["result"] = "Generated image: " + str(image.relative_to(self.cwd))
                 except (OSError, ValueError) as exc:
                     detail = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
@@ -807,6 +825,7 @@ class AcpBridge:
 
     def _prompt(self, content) -> dict:
         self.prompt_active = True
+        self.delivery_answer_parts = []
         self.prompt_thought = self.prompt_activity = False
         self.answered_question = ""
         self.initial_tool_receipts.clear()
@@ -889,6 +908,9 @@ class AcpBridge:
         continued_output = False
         compacted_output = False
         requested_answer = False
+        correcting_delivery = False
+        delivery_before = (dialogue_delivery.inventory(self.cwd, self.delivery_workspace_key, self.expected_chat_file)
+                           if self.expected_chat_file else None)
         while True:
             if self.outcome:
                 self.outcome.begin(self.session_id)
@@ -933,6 +955,27 @@ class AcpBridge:
                         content = [{"type": "text", "text": _ANSWER_CONTINUATION}]
                         _emit({"type": "step_start"})
                         continue
+                if (reason == "end_turn" and self.expected_chat_file
+                        and not self.transition.requested and not self.transition.cancel_sent and not self.transition.busy()):
+                    links, issue = dialogue_delivery.assess(
+                        self.cwd, self.delivery_workspace_key, self.expected_chat_file, delivery_before,
+                        "".join(self.delivery_answer_parts), self.chat_file_writes, correcting_delivery)
+                    if links:
+                        _emit({"type": "text", "part": {"text": "\n".join(links)}})
+                    if issue:
+                        # Share the existing durable, policy-fenced recovery budget.
+                        if (self.access.enabled and self.permission != "readonly"
+                                and not requested_answer and not continued_output and not self.task_output_recovery_owned
+                                and self.access.call("/control", {"stage": "answer-continuation",
+                                                     "sessionId": self.session_id}).get("continue") is True):
+                            requested_answer = True
+                            correcting_delivery = True
+                            # If a native tool already ran, request verification only.
+                            prompt = dialogue_delivery.LINK_REQUEST if self.tools else issue
+                            content = [{"type": "text", "text": prompt}]
+                            _emit({"type": "step_start"})
+                            continue
+                        raise BridgeError(dialogue_delivery.MISSING)
                 if (self.agent_name == "dsh" and result.get("stopReason") == "max_tokens"
                         and not requested_answer and not self.task_output_recovery_owned
                         and not self.transition.requested
@@ -999,6 +1042,7 @@ def _parse() -> argparse.Namespace:
     parser.add_argument("--session", default="")
     parser.add_argument("--terminal", action="store_true")
     parser.add_argument("--delivery-workspace-key", default="")
+    parser.add_argument("--expected-chat-file", choices=tuple(dialogue_delivery.FORMATS), default="")
     parser.add_argument("agent", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.agent and args.agent[0] == "--":
@@ -1038,6 +1082,7 @@ def main() -> int:
         args.agent, args.cwd, args.agent_name, args.permission,
         args.session, allow_terminal=args.terminal)
     bridge.delivery_workspace_key = getattr(args, "delivery_workspace_key", "")
+    bridge.expected_chat_file = getattr(args, "expected_chat_file", "")
     try:
         code = bridge.run(prompt)
     except (BridgeError, AccessError, opencode_turn_outcome.OutcomeError) as exc:

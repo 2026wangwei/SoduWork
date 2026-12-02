@@ -5,6 +5,19 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
 const picker = require('../main/plugin-package-picker'), personal = require('../main/personal-plugins');
 const media = require('../main/personal-plugin-shared-media.cjs'), contract = require('../core/plugin-shared-media.cjs');
 const name = 'shared-media/课件/第一段.mp4';
+function holdReportedTimes(t) {
+  // Some volumes report the same file times for consecutive equal-length writes.
+  const held = new Map(), lstat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (file, options) => {
+    const stat = lstat(file, options), previous = held.get(file);
+    if (previous && options?.bigint) {
+      stat.mtimeNs = previous.mtimeNs;
+      stat.ctimeNs = previous.ctimeNs;
+    }
+    return stat;
+  });
+  return file => held.set(file, lstat(file, { bigint:true }));
+}
 function fixture(t, size) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'personal-shared-media-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -176,13 +189,68 @@ test('archived draft installation stages only media with matching conversation r
   const [card] = await history.inspect(dir, [{ relative, stamp:receipts.get(relative) }], receipts);
   assert.equal(card.pluginValidation.state, 'ready', JSON.stringify(card));
   assert.ok(card.dependencies.includes(name));
+  const digest = t.mock.method(require('../main/conversation/metadata-snapshot.cjs'), 'digest');
+  await history.inspect(dir, [{ relative, stamp:receipts.get(relative) }], receipts);
+  assert.equal(digest.mock.calls.some(call => call.arguments[1] === source), false);
   const profile = app('history');
   const result = await history.load(dir, relative, receipts, undefined, profile.getPath());
+  assert.equal(digest.mock.calls.some(call => call.arguments[1] === source), false,
+    'the initial install verifies source bytes as it copies them');
   assert.deepEqual(result.body.sharedMedia, body.sharedMedia);
   assert.equal(result.revision, card.pluginRevision);
+  const hold = holdReportedTimes(t);
+  hold(source);
+  const load = () => history.load(dir, relative, receipts, undefined, profile.getPath());
+  fs.writeFileSync(source, Buffer.alloc(16, 1));
+  await assert.rejects(load(), /摘要/);
+  await assert.rejects(history.load(dir, relative, receipts, undefined, app('clean-profile').getPath()), /变化|摘要/);
+  fs.writeFileSync(source, Buffer.alloc(16));
+  assert.equal((await load()).revision, card.pluginRevision);
+  const staged = media.files(profile, result.body)[name];
+  hold(staged);
+  fs.writeFileSync(staged, Buffer.alloc(16, 1));
+  await load();
+  assert.deepEqual(fs.readFileSync(staged), Buffer.alloc(16));
   personal.create(profile, result.body);
-  fs.writeFileSync(source,Buffer.alloc(16,1));
-  await assert.rejects(history.load(dir, relative, receipts, undefined, profile.getPath()));
+  fs.writeFileSync(source, Buffer.alloc(16, 1));
+  await assert.rejects(load(), /摘要/);
+  fs.unlinkSync(source);
+  await assert.rejects(load(), { code:'ENOENT' });
+});
+
+test('archived media ZIPs and installation receipts recheck retained file contents', async t => {
+  const { app, dir, file, choose } = fixture(t, 16);
+  const author = app('author'), recipient = app('recipient');
+  const draft = (await choose(file, author)).body;
+  const installed = personal.create(author, draft).plugin;
+  const archive = path.join(dir, 'lesson.soduwork-plugin');
+  const exported = await personal.exportToFile(author, { showSaveDialog: async () => ({ filePath:archive }) }, installed.pluginId);
+  assert.equal(exported.ok, true);
+  const relative = path.basename(archive);
+  const stamp = require('../main/conversation/runtime-artifacts.cjs').stamp(fs.statSync(archive, { bigint:true }));
+  const history = require('../main/conversation/device-history-plugins.cjs');
+  const load = () => history.load(dir, relative, new Map([[relative, stamp]]), undefined, recipient.getPath());
+  const result = await load();
+  const hold = holdReportedTimes(t);
+  const staged = media.files(recipient, result.body)[name];
+  hold(staged);
+  fs.writeFileSync(staged, Buffer.alloc(16, 1));
+  assert.throws(() => media.receipts(recipient, result.body, true), /摘要/);
+  await load();
+  assert.deepEqual(fs.readFileSync(staged), Buffer.alloc(16));
+  const handlers = new Map();
+  personal.install({ app:recipient, ipcMain:{ handle:(channel, handler) => handlers.set(channel, handler) } });
+  const confirm = () => handlers.get('personal-plugin-create')({}, result.body);
+  const worker = t.mock.method(require('../main/app-resource-cache.cjs'), 'request');
+  assert.equal((await confirm()).ok, true);
+  assert.ok(worker.mock.calls.some(call => call.arguments[0].action === 'prime-local-media' && call.arguments[0].fresh));
+  const stored = media.files(recipient, result.body)[name];
+  hold(stored);
+  fs.writeFileSync(stored, Buffer.alloc(16, 1));
+  await assert.rejects(load(), /摘要/);
+  assert.throws(() => media.receipts(recipient, result.body, true), /摘要/);
+  await assert.rejects(confirm(), /摘要/);
+  assert.deepEqual(fs.readFileSync(stored), Buffer.alloc(16, 1), 'a rejected install does not replace an installed file');
 });
 
 test('small media ZIPs from a streaming encoder use the native offline importer', async t => {

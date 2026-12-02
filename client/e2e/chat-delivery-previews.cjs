@@ -101,8 +101,8 @@ if (typeof electron === 'string') {
       render(base,[titledSite,shot]);ChatDeliveries.hydrate(messages,{api:titleApi,ref:currentRef,snapshot:{status:'idle'}});void 0;`);
     await js('new Promise(resolve=>setTimeout(resolve,0))');
     assert.equal(await js('messages.querySelector("[data-delivery-title]").textContent'), '四季花园.zip', 'a website package retains its title and archive suffix after dependency inspection');
-    assert.equal(await js('!!ChatComposerBindings.outputPreviewButton(messages.querySelector(".ndelivery-icon"))'),false,
-      'the website becomes a package after inspecting its dependencies');
+    assert.equal(await js('ChatComposerBindings.outputPreviewButton(messages.querySelector(".ndelivery-icon"))?.dataset.openApp'), 'titled-site',
+      'the inspected website icon still opens its page when the ZIP gains supporting files');
     await js('ChatDeliveries.handle(messages.querySelector("[data-delivery-retry]"),titleApi)');
     assert.equal(await js('messages.querySelector("[data-delivery-title]").textContent'), '四季花园.zip', 'a website package retains its title and archive suffix after saving');
     assert.equal(await js('titleCalls.every(row=>row[1].length===1&&row[1][0]==="titled-site")'), true);

@@ -95,6 +95,17 @@ test('only the same authorized archive, owner, Agent and model reuse a confirmed
   assert.equal(remember('a', make('other')), 'other');
 });
 
+test('reentering a live DeepSeek conversation while attachment settles preserves its execution handle', async () => {
+  const { ctx, opened, reset } = fixture('dsh');
+  assert.equal(await ctx.enter('', 'active-chat'), true);
+  ctx._busy = true;
+  const snapshot = ctx._snap;
+  assert.equal(await ctx.enter('', 'active-chat', { passiveHistory: true }), true);
+  assert.equal(ctx._snap, snapshot);
+  assert.deepEqual(reset, []);
+  assert.equal(opened.length, 1);
+});
+
 test('handled or denied application navigation preserves the current renderer session', async () => {
   for (const response of [{ ok: true, handled: true }, { ok: false, reason: 'Application unavailable' }, Error('Navigation disconnected')]) {
     const { ctx, opened, reset, api, applicationChecks } = fixture();

@@ -169,6 +169,9 @@ if (typeof electron === 'string') {
     assert.equal(await archived().webContents.executeJavaScript('document.querySelector("h1").textContent'), 'Second round');
     await click('[data-wb-close]');
     assert.equal(await js('ChatWorkbench.state().open'), false);
+    await click('[data-chat-node="message:3"] .ntext [data-open-app]');
+    await until(() => archived()?.getVisible(), 'the retained inline link opens its own frozen file after a workspace edit');
+    await click('[data-wb-close]');
     await click(card + ' .ndelivery-icon');
     await until(() => js('ChatWorkbench.state().open'), 'saved card icon reopens preview');
     assert.equal(await js('document.querySelector("[data-wb-tab][aria-selected=true]").textContent.trim()'), 'Second round');
@@ -224,8 +227,8 @@ if (typeof electron === 'string') {
     const bytes = await runtime.action(handle, 'preview-fixture', shot.artifactId, 'image-full', {});
     assert.deepEqual(Buffer.from(bytes.data, 'base64'), png);
     await screenshot('right-screenshot'); report.cases.push('A referenced screenshot shows a bounded inline thumbnail and full original pixels in the right panel');
-    await click('.ndelivery-heading [data-open-app="' + web.artifactId + '"]');
-    await until(() => views.some(view => !view.webContents.isDestroyed() && view.webContents.getTitle() === 'Screenshot regression garden'), 'website preview');
+    await click('.ndelivery-icon');
+    await until(() => views.some(view => !view.webContents.isDestroyed() && view.webContents.getTitle() === 'Screenshot regression garden'), 'open the inspected website with its CSS by clicking the package icon');
     const address = await js('document.querySelector(".ncw-address input")?.value || document.querySelector("[data-wb-address]")?.value');
     assert.equal(address?.replaceAll('\\','/'), path.join(cwd,'index.html').replaceAll('\\','/'));
     await screenshot('website-address');

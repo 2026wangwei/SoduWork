@@ -28,7 +28,8 @@ function fixture() {
     input.readOnly = /\sreadonly(?:\s|>)/.test(tag);
   } });
   const slot = { ...node(), getBoundingClientRect: () => ({ left: 0, top: 0, width: 600, height: 400 }) };
-  const nodes = { '.ncw': node(), '.ncw-tabs': node(), '.ncw-body': body,
+  const errorNotice = node();
+  const nodes = { '.ncw': node(), '.ncw-tabs': node(), '.ncw-body': body, '.ncw-browser-error': errorNotice,
     '[data-wb-address]': input, '[data-wb-native]': slot };
   const root = { ...node(), offsetParent: {}, querySelector: selector => nodes[selector] || null,
     addEventListener(name, handler) { events.set(name, handler); } };
@@ -55,7 +56,7 @@ function fixture() {
       closest: selector => selector === '.ncw-markdown a' ? null : button };
     emit('click', { target: button });
   };
-  return { window, wb, root, body, input, requests, copied, commands, tabs: nodes['.ncw-tabs'], info: window.ChatWorkspaceInfo,
+  return { window, wb, root, body, input, errorNotice, requests, copied, commands, tabs: nodes['.ncw-tabs'], info: window.ChatWorkspaceInfo,
     state: value => onState({ tabId: requests.at(-1).tabId, ...value }),
     copy: () => click('data-wb-copy-location'), external: () => click('data-wb-nav', { wbNav: 'external' }),
     escape: () => emit('keydown', { target: input, key: 'Escape' }),
@@ -63,6 +64,32 @@ function fixture() {
     async flush() { for (const fn of [...frames.values()]) { frames.clear(); await fn(); } },
   };
 }
+
+test('equivalent paints share a pending native preview and a failed open can be retried', async () => {
+  const f = fixture(), file = { artifactId: 'site', name: 'index.html', kind: 'website', at: 1 };
+  const snapshot = { localReplica: true, messages: [], tools: [] };
+  f.wb.render(f.root, snapshot, [file]);
+  let rejectOpen, calls = 0;
+  f.window.soduWorkAPI.workPreview.show = () => { calls++; return new Promise((_, reject) => { rejectOpen = reject; }); };
+  f.wb.openOutput(file.artifactId);
+  const opening = f.flush();
+  f.wb.render(f.root, snapshot, [file]);
+  const repaint = f.flush();
+  assert.equal(calls, 1, 'the second layout must not supersede the same selected artifact');
+  rejectOpen(Error('Native preview temporarily unavailable'));
+  await Promise.all([opening, repaint]);
+  assert.equal(f.errorNotice.hidden, false);
+  assert.match(f.errorNotice.textContent, /Native preview temporarily unavailable/);
+  f.wb.openOutput(file.artifactId);
+  f.window.soduWorkAPI.workPreview.show = async payload => { calls++; f.requests.push(payload); return { ok: true }; };
+  await f.flush();
+  assert.equal(calls, 2);
+  assert.equal(f.requests.at(-1).artifactId, file.artifactId);
+  f.state({ error: 'A navigation failed' });
+  f.wb.openOutput(file.artifactId);
+  await f.flush();
+  assert.equal(f.requests.at(-1).reload, true, 'clicking a failed page must navigate again');
+});
 
 test('passive history opens a PDF using its scoped artifact id', async () => {
   const f = fixture();

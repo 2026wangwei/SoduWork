@@ -110,10 +110,14 @@ def restore(path, run, limit, checkpoint):
             raise ValueError("Missing committed journal")
         return [], 0
     with open(path, "rb") as archive:
-        if _stamp(os.fstat(archive.fileno())) != original:
+        opened = _stamp(os.fstat(archive.fileno()))
+        # On Windows, lstat and fstat can expose different meanings of ctime.
+        # Compare their shared identity here and retain both complete stamps
+        # to detect modifications through either view while reading.
+        if opened[:4] != original[:4] or (os.name != "nt" and opened != original):
             raise ValueError("Native event journal changed")
         if not active:
-            seek_tail(archive, os.fstat(archive.fileno()).st_size, limit)
+            seek_tail(archive, opened[2], limit)
         last = None if archive.tell() else 0
         for item, offset, size, digest, fields in records(archive):
             seq = item.get("seq") if isinstance(item, dict) else None
@@ -133,7 +137,7 @@ def restore(path, run, limit, checkpoint):
                 previous = warm.popleft()
                 resident -= previous.size
                 previous.resident = None
-        if _stamp(os.fstat(archive.fileno())) != original or _stamp(os.lstat(path)) != original:
+        if _stamp(os.fstat(archive.fileno())) != opened or _stamp(os.lstat(path)) != original:
             raise ValueError("Native event journal changed")
     if saved > (last or 0):
         raise ValueError("Cannot verify the journal's final sequence")

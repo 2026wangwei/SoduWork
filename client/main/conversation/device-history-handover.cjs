@@ -36,7 +36,8 @@ function attachmentLines(attachments, cwd) {
   return excerpt(lines.join('\n') || 'No verified current attachment locations.', 1536);
 }
 function brief(snapshot = {}, { row = {}, cwd = '', attachments = [] } = {}) {
-  const messages = (snapshot.messages || []).filter(message => ['user', 'assistant'].includes(message.role));
+  const messages = (snapshot.messages || []).filter(message =>
+    ['user', 'assistant'].includes(message.role) && !message.nativeStatusOnly && !message.legacyAcpPlan);
   const text = message => String(message?.text || (message?.blocks || []).filter(block => block.kind === 'text').map(block => block.text || '').join('\n'));
   const original = messages.find(message => message.role === 'user');
   const recent = messages.filter(message => message !== original).slice(-12);

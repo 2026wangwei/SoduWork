@@ -51,7 +51,7 @@ async function load(root, relative, receipts, skillRuntimeEntry, profile, mediaO
     const file = recordedFile(relative);
     const size = fs.statSync(file).size;
     if (size > require('../../core/plugin-shared-media.cjs').MAX_BYTES) throw Error('插件包超过 512 MiB');
-    manifest.revision = media.digest(file, size);
+    if (!manifest.revision) manifest.revision = media.digest(file, size);
     body = (await require('../personal-media-archive.cjs').read(file, profile, manifest.revision)).body;
     recordedFile(relative);
   } else {
@@ -86,7 +86,7 @@ async function load(root, relative, receipts, skillRuntimeEntry, profile, mediaO
       const origin = mediaOrigins?.get(member);
       if (origin) origins.set(name, { root:origin.root, file:disk.join(origin.root, member) });
     }
-    media.collect(body, root, disk.dirname(disk.join(root, relative)), profile, origins);
+    media.collect(body, root, disk.dirname(disk.join(root, relative)), profile, origins, { verifyContents: Boolean(profile) });
     for (const [name, row] of Object.entries(index)) {
       recordedFile(path.join(path.dirname(relative), name));
       signatures.push([name, row.sha256]);
