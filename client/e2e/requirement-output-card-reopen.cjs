@@ -42,7 +42,8 @@ if (typeof electron === 'string') {
 
     const fixture = path.join(root, 'requirement-preview.html');
     const scripts = ['chat-output-links', 'chat-deliveries', 'chat-dom-patch', 'panels-chat-tools', 'chat-workspace-info',
-      'chat-workspace-split', 'chat-workspace-controls', 'panels-chat-workspace', 'library-transfer', 'chat-composer-bindings', 'chat-reading-position', 'chat-turn-summary'];
+      'chat-workspace-split', 'chat-workspace-controls', 'panels-chat-workspace', 'library-transfer', 'chat-composer-bindings', 'chat-reading-position', 'chat-turn-summary',
+      'chat-context-meter', 'chat-scroll-follow', 'chat-markdown', 'chat-acceptance-results', 'chat-message-renderer'];
     fs.writeFileSync(fixture, `<!doctype html><meta charset="utf-8"><base href="${pathToFileURL(client + path.sep).href}">
       <link rel="stylesheet" href="theme/variables.css"><link rel="stylesheet" href="components/panels/panels-chat.css">
       <link rel="stylesheet" href="components/panels/library-transfer.css">
@@ -50,7 +51,7 @@ if (typeof electron === 'string') {
       <main class="nchat" id="chat"><div class="nchat-stage"><section class="nchat-main">
       <div id="nchatScroll"><div data-history-status></div><div id="nchatList"><div class="nmsg user">制作网页</div><div class="nmsg ai" data-output-task="task"><div class="nmd">index.html</div></div></div></div>
       <div hidden><textarea id="nchatInput"></textarea><button id="nchatSend"></button><div id="nchatQueue"></div><div id="nchatTaskSuggest"></div></div>
-      </section></div></main>${scripts.map(name => '<script src="components/panels/' + name + '.js"></script>').join('')}`);
+      </section></div></main><script src="core/named-deliverables.js"></script>${scripts.map(name => '<script src="components/panels/' + name + '.js"></script>').join('')}`);
     const win = new BrowserWindow({ show: false, width: 1100, height: 700, webPreferences: {
       preload: path.join(client, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     const js = code => win.webContents.executeJavaScript(code, true);
@@ -155,8 +156,8 @@ if (typeof electron === 'string') {
           outputs: async () => ({ok:true, files:[]}) };
         SoduWorkAPI.listAttachments = async () => { listings++; return [older]; };
         const ctx = { _mount: () => root, _api: () => api, _ref: ref, _snap: tail, _outs: [],
-          rich: text => text, _messageFooter: () => '',
-          _finalReplyIndexes: messages => new Set(messages.flatMap((m,i) => m.role === 'assistant' ? [i] : [])) };
+          esc: ChatTools.esc, _collabEntries: () => [], _sessionOptions: {} };
+        Object.assign(ctx, ChatMessageRenderer.create(ctx));
         const reading = ChatReadingPosition.create(ctx);
         reading.bind(ref, 'isolated-owner');
         await reading.openEarlier(80, () => true);
@@ -166,7 +167,7 @@ if (typeof electron === 'string') {
         ChatWorkbench.render(root, tail, ctx._outs);
         reading.alignEarlier(tail, 80);
         reading.alignEarlier(tail, 80);
-        const owners = [...root.querySelectorAll('.nchat-archive .noutput-library-row')].map(row => row.closest('.nmsg').dataset.historyIndex);
+        const owners = [...root.querySelectorAll('.nchat-archive .noutput-library-row')].map(row => row.closest('[data-history-index]').dataset.historyIndex);
         return {empty, owners, listings, requests, archiveRows: root.querySelectorAll('.nchat-history-page .nmsg').length};
       })()`);
       assert.deepEqual(paged, { empty: 0, owners: ['77'], listings: 1, requests: [[ref, 80]], archiveRows: 80 });

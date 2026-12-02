@@ -191,11 +191,52 @@
     }
     return files;
   }
+  function recoverNamedDeliveries(root, files) {
+    // Older archives kept named results as secondary files. A link resolved
+    // to that immutable version in its own final answer can recover the card.
+    const policy = global.ChatNamedDeliverables;
+    if (!policy) return files;
+    const siteTurns = new Set(files.filter(file => file.versionId && file.kind === 'website' &&
+      !file.deleted && !file.processEvidence).map(file => file.turnId));
+    const candidates = new Map(files.filter(file => file.versionId && file.artifactId && file.turnId &&
+      file.primary === false && !file.deleted && !file.processEvidence &&
+      !file.previewOf && !file.requirementScreenshot && !file.pluginDraft && !file.taskId && !file.cloudTaskId &&
+      (!file.role || file.role === 'output') && policy.generic(file.relative)).map(file => [key(file), file]));
+    if (!candidates.size) return files;
+    const named = new Set();
+    for (const link of root.querySelectorAll('.nmsg.ai[data-delivery-final="true"] .ntext button.noutput-inline[data-open-app]')) {
+      const file = candidates.get(link.dataset.openApp);
+      if (!file) continue;
+      const reply = link.closest('.nmsg.ai');
+      if (reply?.dataset.deliveryTurn !== file.turnId || link.closest('pre,blockquote,del,.ntool,.nthink,.nacceptance-result')) continue;
+      const afterTool = reply.querySelector('.nmessage-footer [data-copy-after-block]')?.dataset.copyAfterBlock;
+      if (afterTool !== undefined && Number(link.closest('.ntext').dataset.block) <= Number(afterTool)) continue;
+      // Prose linkification also recognizes a basename inside a longer path.
+      // Only a whole filename or an exact Markdown destination is a nomination.
+      if (link.dataset.exactDestination === 'false') continue;
+      if (link.dataset.exactDestination !== 'true') {
+        if (siteTurns.has(file.turnId) && policy.siteAsset(file.relative)) continue;
+        const relative = file.relative.replace(/\\/g, '/');
+        const code = link.closest('code');
+        if (code) {
+          if (code.textContent.trim().replace(/\\/g, '/').replace(/^\.\//, '') !== relative) continue;
+        } else {
+          const before = (link.previousSibling?.textContent || '').slice(-3);
+          const after = (link.nextSibling?.textContent || '').slice(0, 2);
+          const prose = (before + link.textContent + after).replace(/\\/g, '/');
+          if (!policy.namesFile(prose, relative) && !policy.namesFile(prose, './' + relative)) continue;
+        }
+      }
+      named.add(file);
+    }
+    return named.size ? files.map(file => named.has(file) ? { ...file, primary: true } : file) : files;
+  }
   function decorate(root, files, ref, snapshot = {}) {
     if (!root || !ref || !isSettled(snapshot)) return;
     files = filesOutsideInstallCards(root, files, ref, snapshot);
     const summaryOnly = snapshot.delivery?.presentation === 'summary' || snapshot.deliveryPresentation === 'summary' ||
       snapshot.deliveryMode === 'git' || snapshot.cloudHandoff?.deliveryMode === 'git';
+    if (!summaryOnly && !snapshot.cloudHandoff?.taskId) files = recoverNamedDeliveries(root, files);
     if (snapshot.localReplica === true && !snapshot.cloudHandoff?.taskId) {
       if (!summaryOnly) decorateHistoryFiles(root, files, ref, snapshot);
       return;

@@ -244,7 +244,20 @@ async function capture(cwd, turnId, fn, rawOptions) {
   return { value, changes };
 }
 
+function matchesRoot(root, cwd) {
+  if (cwd === root) return true;
+  if (typeof cwd !== 'string' || !path.isAbsolute(cwd) || cwd.split(/[\\/]/).includes('..')) return false;
+  try {
+    // Older Windows receipts can use an 8.3 spelling for the same directory.
+    // Check the original path before resolving it so a junction cannot bind a receipt.
+    const supplied = path.resolve(cwd);
+    require('../plugin-resources').assertNoLinks(path.parse(supplied).root, supplied);
+    return (fs.realpathSync.native || fs.realpathSync)(supplied) === root;
+  } catch (_) { return false; }
+}
+
 module.exports = {
+  matchesRoot,
   SCHEMA_VERSION,
   DEFAULTS,
   snapshot,
