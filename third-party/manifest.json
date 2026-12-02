@@ -1356,7 +1356,8 @@
   ],
   "locks": [
     "client/package-lock.json",
-    "hub-frontend/package-lock.json"
+    "hub-frontend/package-lock.json",
+    "tools/js-quality/package-lock.json"
   ],
   "reviewedLicenses": [
     "MIT",

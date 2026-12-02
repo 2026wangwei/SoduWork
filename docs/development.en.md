@@ -19,6 +19,17 @@ Follow the [startup guide](getting-started.en.md) and run `sh start.sh --desktop
 
 Backend `app/` paths and `runner_main.py` in the table are relative to `hub-backend/`. Each application installs its own dependencies; there is no root npm workspace.
 
+## JavaScript lint
+
+Run these commands from the repository root to check the desktop client and administration UI:
+
+```sh
+npm --prefix tools/js-quality ci --ignore-scripts
+npm --prefix tools/js-quality run lint
+```
+
+For a focused check, run `npm --prefix tools/js-quality run lint:files -- client/main.js hub-frontend/src/main.jsx`. CI applies the same rules to both applications.
+
 ## Management UI
 
 Run `sh start.sh` from the root in one terminal, then start Vite in another. The source launcher uses port **18989**, while Vite defaults to a backend on **9080**. Set the proxy target explicitly.
@@ -60,9 +71,14 @@ Run backend checks in its dedicated environment:
 ```sh
 cd hub-backend
 python3 -m pip install -r requirements-test.txt
+python3 scripts/check_changed_lint.py origin/release/1.13.x
+python3 -m mypy app
+python3 -m scripts.check_changed_types origin/release/1.13.x
 python3 quality_gate.py --list
 python3 quality_gate.py --profile release --scope backend
 ```
+
+Use the target branch or base commit available in your Git checkout for the comparisons. CI blocks new lint and mypy findings in pull requests. The full mypy report lists existing type errors.
 
 The full offline gate takes time. Start with the registered checks relevant to your change. `live` checks connect to real services or models and require your own isolated environment; they are outside default offline validation.
 
