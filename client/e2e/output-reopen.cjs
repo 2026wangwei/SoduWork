@@ -40,7 +40,9 @@ if (typeof electron === 'string') {
           const e = ${expression};
           if (!e) return null;
           e.scrollIntoView({block:'center', behavior:'instant'});
-          const r = e.getBoundingClientRect(), x = Math.round(r.x+r.width/2), y = Math.round(r.y+r.height/2);
+          const r = e.getBoundingClientRect();
+          const x = Math.max(Math.ceil(r.left), Math.floor(r.left + r.width / 2));
+          const y = Math.max(Math.ceil(r.top), Math.floor(r.top + r.height / 2));
           const hit = document.elementFromPoint(x,y);
           return {x,y,visible:e.contains(hit), hit:hit?.className};
         })()`);
@@ -50,7 +52,24 @@ if (typeof electron === 'string') {
         return point;
       });
     } catch { throw Error('Click did not settle: ' + expression + ' ' + JSON.stringify(geometry)); }
-    for (const type of ['mouseDown','mouseUp']) win.webContents.sendInputEvent({type,...point,button:'left',clickCount:1});
+    // sendInputEvent requires a focused BrowserWindow. Direct Chromium input
+    // to this test's WebContents even when other Electron jobs own the desktop.
+    await js(`(() => {
+      window.fixtureClick = [];
+      for (const type of ['pointerdown','pointerup','click']) document.addEventListener(type, event => {
+        const target = ${expression};
+        window.fixtureClick.push({ type, trusted: event.isTrusted, hit: Boolean(target?.contains(event.target)),
+          target: event.target.tagName + '.' + event.target.className, x: event.clientX, y: event.clientY });
+      }, { once: true, capture: true });
+    })()`);
+    const input = win.webContents.debugger;
+    if (!input.isAttached()) input.attach('1.3');
+    for (const type of ['mousePressed','mouseReleased']) {
+      await input.sendCommand('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+    }
+    const events = await js('window.fixtureClick');
+    assert.ok(events.length === 3 && events.every(event => event.trusted && event.hit),
+      'Chromium did not deliver one click to ' + expression + ': ' + JSON.stringify(events));
   }
   function makeFiles(work, runtime) {
     fs.mkdirSync(work, { recursive: true });
@@ -65,7 +84,7 @@ if (typeof electron === 'string') {
       fs.utimesSync(input, new Date(old - 86400000), new Date(old - 86400000));
     }
     for (const [file, data] of [[name, '<!doctype html><meta charset="utf-8"><h1>可重新打开的历史成果</h1>'], [md, '# 历史成果说明'],
-      ['示例.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==', 'base64')]]) {
+      ['示例.png', drawingFixture.png(96)]]) {
       fs.writeFileSync(path.join(work, file), data); fs.utimesSync(path.join(work, file), new Date(old + 1000), new Date(old + 1000));
     }
     fs.writeFileSync(path.join(work, 'index.html'), '<h1>Current result</h1>');
@@ -159,7 +178,8 @@ if (typeof electron === 'string') {
     });
     scripts.unshift(...['chat-media', 'chat-plugin-mention-model', 'chat-plugin-mention'].map(file =>
       fs.readFileSync(path.join(client, 'components/panels', file + '.js'), 'utf8')));
-    const page = html.replace('<meta charset="utf-8">', '<meta charset="utf-8"><base href="' + pathToFileURL(path.dirname(source) + path.sep).href + '">');
+    const page = html.replace('<meta charset="utf-8">', '<meta charset="utf-8"><base href="' +
+      pathToFileURL(path.dirname(source) + path.sep).href + '"><link rel="stylesheet" href="../../components/panels/chat-media.css">');
     win = new BrowserWindow({ show: false, width: 1280, height: 860, webPreferences: { preload: path.join(client, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     win.webContents.on('console-message', event => { if (event.level === 'error') report.console = [...(report.console || []), event.message]; });
     const origin = pathToFileURL(path.join(client, 'desk.html')).href;
@@ -194,7 +214,7 @@ if (typeof electron === 'string') {
         await click('Array.from(document.querySelectorAll(".nmsg.ai [data-open-app]")).find(e=>e.textContent==="成果说明")');
         await until(() => js('document.querySelector(".ncw-markdown h1")?.textContent==="历史成果说明"'));
         await click('document.querySelector(".noutput-image")');
-        await until(() => js('document.querySelector(".ncw-image img")?.naturalWidth===1'));
+        await until(() => js('document.querySelector(".ncw-image img")?.naturalWidth===96'));
         assert.deepEqual(await js('window.errors'), []);
         if (spec.id === 'opencode' && attempt) fs.writeFileSync(path.join(out, 'reopened.png'), (await win.webContents.capturePage()).toPNG());
         await js('NativeChat.reset();void 0;');
@@ -205,19 +225,19 @@ if (typeof electron === 'string') {
       for (const module of ['chat-decorate-carry', 'chat-deliveries']) {
         await js(fs.readFileSync(path.join(client, 'components/panels', module + '.js'), 'utf8'));
       }
-      const width = 13 + catalog.runtimes().findIndex(item => item.id === spec.id);
+      const originalWidth = 104, otherWidth = 156 + catalog.runtimes().findIndex(item => item.id === spec.id);
       const originalChat = 'drawing-a-' + spec.id, otherChat = 'drawing-b-' + spec.id;
-      drawings.set(originalChat, await drawingFixture.create(root, originalChat, 1));
-      drawings.set(otherChat, await drawingFixture.create(root, otherChat, width));
+      drawings.set(originalChat, await drawingFixture.create(root, originalChat, originalWidth));
+      drawings.set(otherChat, await drawingFixture.create(root, otherChat, otherWidth));
       const visitImage = (id, size) => drawingFixture.visit({ js, until, click }, spec.id, id, size);
       streamingChat = originalChat;
-      await visitImage(originalChat, 1);
+      await visitImage(originalChat, originalWidth);
       await until(() => js('document.querySelector("#nchatScroll").textContent.includes("Rendering another landscape.")'));
-      await visitImage(otherChat, width);
-      await visitImage(originalChat, 1);
+      await visitImage(otherChat, otherWidth);
+      await visitImage(originalChat, originalWidth);
       streamingChat = null;
-      await visitImage(otherChat, width);
-      await visitImage(originalChat, 1);
+      await visitImage(otherChat, otherWidth);
+      await visitImage(originalChat, originalWidth);
       await js('NativeChat.reset();void 0;');
       report.cases.push(spec.id + ': switch away and back during a later turn and after completion; '
         + 'inline and clicked previews decode the correct same-named image in each chat');
@@ -247,7 +267,7 @@ if (typeof electron === 'string') {
     await js(fs.readFileSync(path.join(client, 'components/panels/chat-deliveries.js'), 'utf8'));
     win.showInactive();
     await js('SoduWorkI18n.setLocale("zh-CN");void 0;');
-    async function website(heading) {
+    async function website(heading, action = '') {
       let visibleWebsite;
       const check = async () => {
         const slot = await js(`(() => {
@@ -271,8 +291,9 @@ if (typeof electron === 'string') {
       catch {
         const headings = await Promise.all(win.contentView.children.filter(view => view.getVisible() && !view.webContents.isDestroyed())
           .map(view => view.webContents.executeJavaScript('document.body?.innerText.slice(0, 200)')));
-        const panel = await js('({open:ChatWorkbench.state().open, text:document.querySelector("[data-wb-native]")?.innerText, notices:window.notices.slice(-2)})');
-        throw Error('Expected visible website ' + heading + ', observed ' + JSON.stringify({ headings, panel }));
+        const panel = await js(`({ state: ChatWorkbench.state(), selected: document.querySelector('[role="tab"][aria-selected="true"]')?.innerText,
+          body: document.querySelector(".ncw-body")?.innerText.slice(0, 200), notices: window.notices.slice(-2) })`);
+        throw Error('Expected visible website ' + heading + ', observed ' + JSON.stringify({ action, headings, panel }));
       }
       assert.equal(await js('ChatWorkbench.state().open'), true);
       return visibleWebsite;
@@ -415,7 +436,7 @@ if (typeof electron === 'string') {
         assert.equal(await js(selected), earlyTab);
         assert.equal(win.contentView.children.some(view => view.getVisible()), false);
       } else if (!switchAway) {
-        await website(legacyHistory.oldHeading);
+        await website(legacyHistory.oldHeading, action);
         assert.equal(await js(selected), earlyTab);
       } else {
         await until(() => lateRef && !sessions.has(lateRef));

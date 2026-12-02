@@ -8,13 +8,18 @@ const history = require('../../main/conversation/device-history-artifacts.cjs');
 const storage = require('../../main/conversation/device-artifact-archive.cjs');
 const versions = require('../../main/conversation/artifact-versions.cjs');
 
+function png(width) {
+  const height = 72;
+  const pixels = Buffer.alloc(width * height * 4, Buffer.from([width, 90, 160, 255]));
+  return nativeImage.createFromBitmap(pixels, { width, height }).toPNG();
+}
+
 async function create(profile, id, width) {
   const cwd = path.join(profile, id);
   fs.mkdirSync(cwd);
   const relative = 'gallery/林间航线.png', file = path.join(cwd, relative);
   const before = await journal.snapshot(cwd), turnId = 'turn:' + id;
-  const pixels = Buffer.alloc(width * 2 * 4, width * 8);
-  const bytes = nativeImage.createFromBitmap(pixels, { width, height: 2 }).toPNG();
+  const bytes = png(width);
   fs.mkdirSync(path.dirname(file));
   fs.writeFileSync(file, bytes);
   const changes = journal.compare(before, await journal.snapshot(cwd), { turnId });
@@ -36,7 +41,7 @@ async function create(profile, id, width) {
 async function visit({ js, until, click }, adapter, id, width) {
   await js('NativeChat.enter("",' + JSON.stringify(id) + ',{adapterId:' + JSON.stringify(adapter) + '});void 0;');
   try {
-    await until(() => js('document.querySelector(".nmsg.ai .noutput-image img")?.naturalWidth===' + width));
+    await until(() => js('document.querySelector(\'.nmsg.ai .noutput-image [data-media-state="ready"] img\')?.naturalWidth===' + width));
     await click('document.querySelector(".nmsg.ai .noutput-image")');
     await until(() => js('document.querySelector(".ncw-image img")?.naturalWidth===' + width));
   } catch (error) {
@@ -45,4 +50,4 @@ async function visit({ js, until, click }, adapter, id, width) {
   }
 }
 
-module.exports = { create, visit };
+module.exports = { create, visit, png };
