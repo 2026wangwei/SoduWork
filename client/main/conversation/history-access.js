@@ -458,8 +458,21 @@ function assertClassifiedReadable(app, id, captured, row, classified, desktop = 
   }
   if (!captured.readScope || recordHubs.size && !recordHubs.has(hub)) throw Error('这条会话属于另一个账号或服务，请切回原账号');
   if (creatorOwner && creatorOwner !== captured.owner) throw Error('这条会话属于另一个账号或服务，请切回原账号');
-  if (owners.some(owner => !owner || owner !== captured.owner && !runtime.scopeMatches(owner, captured.identity, captured.candidates)))
+  const unmatched = owners.filter(owner => !owner || owner !== captured.owner &&
+    !runtime.scopeMatches(owner, captured.identity, captured.candidates));
+  if (unmatched.length) {
+    // Reconstructed enrollments can prove ordinary desktop history. Keep the
+    // original execution permissions and private memory behind their own checks.
+    if (deviceChat && creatorOwner === captured.owner && recordHubs.size === 1 && recordHubs.has(hub)) {
+      const retired = require('./legacy-history-devices.cjs').owners(app, captured);
+      if (retired?.size && unmatched.every(value => retired.has(value))) {
+        const sameHub = captured.candidates.filter(candidate => origin(candidate.hub) === hub);
+        if (owners.every(value => retired.has(value) || runtime.scopeMatches(value, captured.identity, sameHub)))
+          return { sharedOnDevice: true, originalOwner: creatorOwner };
+      }
+    }
     throw Error('这条会话属于另一个账号或服务，请切回原账号');
+  }
   // Older environment fingerprints can prove their original Hub without
   // rewriting the archive. A newer account-only fingerprint cannot do so.
   if (!proven) for (const candidate of captured.candidates || []) {

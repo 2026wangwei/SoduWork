@@ -12,7 +12,7 @@ const { needsBackup } = require('./device-artifact-archive.cjs');
 
 const METHODS = ['register', 'join', 'importChunk', 'importPlan', 'importPage', 'sealImport', 'discardImport', 'get', 'sourceCopies', 'nativeRows', 'list', 'catalog', 'page', 'directory', 'lifecycleRows', 'remoteLifecycleRows', 'lifecycle', 'cache', 'messages', 'changes', 'ack', 'workspace', 'close'];
 const REMOTE_LIFECYCLE = "deleted=0 AND revision>0 AND json_extract(data,'$.cached')=1 AND coalesce(json_extract(data,'$.taskId'),'')<>''";
-METHODS.push('archiveUpgradePage', 'markArchiveReviewed', 'saveDeviceHistory', 'deviceHistory', 'deviceHistoryVersion', 'requirementHistoryWindow', 'requirementToolDetail', 'requirementOutputReceipts', 'requirementArtifactHistory', 'previewGeneration', 'deviceHistoryAnchor', 'saveConversationTranscript', 'conversationTranscript', 'conversationTranscriptDigest');
+METHODS.push('legacyHistoryDevices', 'archiveUpgradePage', 'markArchiveReviewed', 'saveDeviceHistory', 'deviceHistory', 'deviceHistoryVersion', 'requirementHistoryWindow', 'requirementToolDetail', 'requirementOutputReceipts', 'requirementArtifactHistory', 'previewGeneration', 'deviceHistoryAnchor', 'saveConversationTranscript', 'conversationTranscript', 'conversationTranscriptDigest');
 function key(value) {
   if (typeof value !== 'string' || !value.trim() || value.length > 512 || /[\x00-\x1f]/.test(value))
     throw Error('Invalid local conversation identity');
@@ -198,6 +198,7 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
   const { saveConversationTranscript, conversationTranscript, conversationTranscriptDigest, reconcileNativeTail } =
     require('./conversation-transcript.cjs').create(db, exact, transaction);
   return {
+    legacyHistoryDevices: require('./legacy-history-devices.cjs').readDevices,
     register,
     importPlan,
     importPage(id, manifest, page, index) {
@@ -398,7 +399,7 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
           automaticAccountCache: automaticAccountCache({ ...data, id: row.id }),
           creator: data.creator, source: data.source, sourceSessionId: data.sourceSessionId,
           sourceClientId: data.sourceClientId, sourceLocalId: data.sourceLocalId,
-          at: row.updated, workOwner: data.workOwner, adapterId: data.adapterId,
+          at: row.updated, workOnly: data.workOnly, workOwner: data.workOwner, adapterId: data.adapterId,
           historyNativeOwners: data.historyNativeOwners,
           deviceTransferId: data.deviceTransferId, importedHistory: data.importedHistory,
           importDigest: data.importDigest, location: data.location, locationMode: data.locationMode,
