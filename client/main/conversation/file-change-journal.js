@@ -244,7 +244,26 @@ async function capture(cwd, turnId, fn, rawOptions) {
   return { value, changes };
 }
 
+function matchesRoot(root, cwd) {
+  const absolute = value => typeof value === 'string' && path.isAbsolute(value) && !value.split(/[\\/]/).includes('..');
+  if (!absolute(root) || !absolute(cwd)) return false;
+  if (cwd === root) return true;
+  try {
+    // A Windows workspace and its journal can use different 8.3 spellings
+    // in either order. Reject junctions before comparing native identities.
+    const { assertNoLinks } = require('../plugin-resources');
+    const realpath = fs.realpathSync.native || fs.realpathSync;
+    const canonical = value => {
+      const supplied = path.resolve(value), volume = path.parse(supplied).root;
+      if (supplied !== volume) assertNoLinks(volume, supplied);
+      return realpath(supplied);
+    };
+    return canonical(root) === canonical(cwd);
+  } catch (_) { return false; }
+}
+
 module.exports = {
+  matchesRoot,
   SCHEMA_VERSION,
   DEFAULTS,
   snapshot,

@@ -98,7 +98,7 @@ function select(cwd, delivery, snapshot) {
     // A conversion selects its new format. Explicit requests for both formats
     // bypass this rule, and source files remain available in the inventory.
     items = converted;
-  } else if (delivery.source !== 'manifest') {
+  } else if (delivery.source !== 'manifest' && delivery.source !== 'conversation') {
     const linked = items.filter(item => item.changedInTurn && mentioned(answer, cwd, item));
     if (linked.length) items = linked;
   }

@@ -5,73 +5,15 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const artifactTitle = require('./artifact-title');
+const namedFiles = require('../../core/named-deliverables');
 
 const SCHEMA_VERSION = 1;
 const MAX_ITEMS = 500;
 const MANIFEST_RELATIVE = '.soduwork/delivery.json';
-const KINDS = Object.freeze({
-  '.docx': 'document',
-  '.doc': 'document',
-  '.odt': 'document',
-  '.pptx': 'presentation',
-  '.ppt': 'presentation',
-  '.odp': 'presentation',
-  '.xlsx': 'spreadsheet',
-  '.xls': 'spreadsheet',
-  '.ods': 'spreadsheet',
-  '.csv': 'spreadsheet',
-  '.pdf': 'pdf',
-  '.html': 'website',
-  '.htm': 'website',
-  '.png': 'image',
-  '.jpg': 'image',
-  '.jpeg': 'image',
-  '.webp': 'image',
-  '.gif': 'image',
-  '.svg': 'image',
-  '.mp4': 'video',
-  '.webm': 'video',
-  '.mov': 'video',
-  '.m4v': 'video',
-  '.ogv': 'video',
-  '.zip': 'archive',
-  '.skill': 'archive',
-  '.7z': 'archive',
-  '.tar': 'archive',
-  '.gz': 'archive',
-  '.md': 'document',
-  '.markdown': 'document',
-  '.txt': 'document',
-  '.json': 'file',
-});
+const { kindOf, isProcess, namesFile } = namedFiles;
 const DIRECT = new Set([
   'document', 'presentation', 'spreadsheet', 'pdf', 'video', 'archive',
 ]);
-const PROCESS_DIRS = new Set([
-  'src', 'source', 'test', 'tests', 'spec', 'specs', 'coverage',
-  'node_modules', '.git', '.pi', '.soduwork', 'log', 'logs', 'tmp', 'temp',
-]);
-const PROCESS_FILES = new Set([
-  'package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock',
-  'bun.lockb', 'pyproject.toml', 'requirements.txt', 'code-review.json',
-  'delivery-review.json', 'workflow-decision.json',
-  'readme.md', 'readme.txt', 'changelog.md', 'license.txt', 'agents.md', 'contributing.md',
-]);
-const PROCESS_PREFIXES = [
-  'tsconfig', 'vite.config', 'webpack.config', 'eslint.config',
-  'test-result', 'coverage',
-];
-const PROCESS_WORDS = [
-  'test', 'spec', 'fixture', 'mock', 'cache', 'debug', 'trace', 'log',
-  'screenshot', 'screen-shot', 'command-output', 'terminal-output',
-  'browser-output', 'tool-output', '\u4e34\u65f6', '\u8349\u7a3f',
-  '\u622a\u56fe',
-];
-// A deliverable title can legitimately name a test plan or a testing tool.
-// Treat Chinese testing terms as process evidence only when
-// it names a report/result, matching the server-side delivery classifier.
-const PROCESS_PHRASES = ['\u6d4b\u8bd5\u62a5\u544a', '\u6d4b\u8bd5\u7ed3\u679c',
-  '\u6d4b\u8bd5\u8bc1\u636e', '\u9a8c\u6536\u62a5\u544a', '\u9a8c\u6536\u8bc1\u636e'];
 const FINAL_WORDS = [
   'final', 'result', 'report', 'summary', 'deliverable', 'output',
   'proposal', 'presentation', 'prototype', '\u6210\u679c', '\u7ed3\u679c',
@@ -83,8 +25,6 @@ const clean = (value, limit) =>
   String(value == null ? '' : value).trim().slice(0, limit);
 const relative = (value) =>
   String(value || '').replace(/\\/g, '/').replace(/^\/+/, '');
-const kindOf = (value) =>
-  KINDS[path.extname(String(value || '')).toLowerCase()] || '';
 const previewOf = (kind) =>
   ['website', 'pdf', 'image', 'video'].includes(kind);
 
@@ -108,20 +48,6 @@ function inside(root, target) {
 function hasWord(value, words) {
   const text = String(value || '').toLowerCase();
   return words.some((word) => text.includes(word));
-}
-
-function isProcessName(value) {
-  const text = String(value || '').toLowerCase();
-  if (PROCESS_PHRASES.some((phrase) => text.includes(phrase))) return true;
-  return PROCESS_WORDS.some((word) => {
-    // Keep short ASCII markers boundary-aware so names like “latest.md” do
-    // not become process evidence merely because they contain “test”.
-    if (/^[a-z0-9-]+$/.test(word)) {
-      const escaped = word.replace(/[.*+?^${}()|[\\]\\]/g, '\\$&');
-      return new RegExp('(^|[^a-z0-9])' + escaped + '([^a-z0-9]|$)', 'i').test(text);
-    }
-    return text.includes(word);
-  });
 }
 
 function publicFile(file, spec, cwd) {
@@ -228,32 +154,6 @@ function fromManifest(cwd, files, manifest) {
   };
 }
 
-function isProcess(file) {
-  const rel = relative(file.relative || file.name);
-  const name = path.basename(rel).toLowerCase();
-  const stem = name.replace(/\.[^.]+$/, '');
-  const inProcessDir = rel
-    .toLowerCase()
-    .split('/')
-    .slice(0, -1)
-    .some((part) => PROCESS_DIRS.has(part));
-  const configured = PROCESS_FILES.has(name) ||
-    PROCESS_PREFIXES.some((prefix) => {
-      return stem === prefix || stem.startsWith(prefix + '.');
-    });
-  // Browser verification commonly uses numbered shots. Classify them here,
-  // once, so the artifact index and every runtime's UI receive the same flag.
-  // A delivery manifest can still explicitly declare a requested screenshot.
-  const verificationShot = kindOf(name) === 'image' &&
-    /^(?:verify|verification)[-_.](?:(?:shot|frame)(?:[-_.]?\d+)?|top|bottom|desktop|mobile|after[-_]click)$/i.test(stem);
-  const jsonProcess = path.extname(name) === '.json' && (
-    name.startsWith('.') || name === 'npm-shrinkwrap.json' ||
-    /(?:^|[-_.])(?:config|settings|lock|credentials?|secrets?|auth|tokens?|service[-_]account)(?:[-_.]|$)/i.test(stem) ||
-    rel.split('/').slice(0, -1).some(part => part.startsWith('.') || /^(?:cache|config|configs|settings)$/i.test(part))
-  );
-  return inProcessDir || configured || verificationShot || jsonProcess || isProcessName(stem);
-}
-
 function websiteRank(file) {
   const rel = relative(file.relative);
   const entry = /(?:^|\/)index\.html?$/i.test(rel) ? 2 : 0;
@@ -349,20 +249,80 @@ function classify(cwd, files) {
   return result;
 }
 
-function replyReferences(cwd, answer) {
-  const linked = new Set(), previews = new Set();
-  if (!cwd || !answer || answer.length > 256 * 1024) return { linked, previews };
+const replyKind = name => kindOf(name) || (namedFiles.generic(name) ? 'file' : '');
+
+function replyReferences(cwd, answer, files = []) {
+  const linked = new Set(), previews = new Set(), named = new Set();
+  if (!cwd || !answer || answer.length > 256 * 1024) return { linked, previews, named };
   const markdown = require('../../core/markdown');
+  const hidden = new WeakSet(), prose = [];
   markdown.walkTokens(markdown.lexer(answer), token => {
-    if (!['image', 'link'].includes(token.type) || !token.href || /^(?:[a-z][a-z0-9+.-]*:|[/]{2}|#)/i.test(token.href)) return;
-    try {
-      const target = path.resolve(cwd, decodeURIComponent(token.href));
-      if (!kindOf(target) || !inside(cwd, target)) return;
-      if (token.type === 'link') linked.add(target);
-      if (/\.(?:png|jpe?g|webp|gif)$/i.test(target) && /截图|screen[ -]?(?:shot|capture)/i.test(token.text || '')) previews.add(target);
-    } catch (_) { /* Invalid URL encoding is not a file reference. */ }
+    if (hidden.has(token)) return;
+    if (['image', 'link', 'blockquote', 'del'].includes(token.type) && token.tokens)
+      markdown.walkTokens(token.tokens, child => hidden.add(child));
+    if (token.type === 'text' && !token.tokens && !token.inRawBlock) prose.push(token.text);
+    if (token.type === 'codespan') {
+      const name = token.text;
+      if (!/[\r\n]/.test(name) && !/^(?:[a-z][a-z0-9+.-]*:\/\/|[/\\]{2})/i.test(name) &&
+          !name.split(/[\\/]/).includes('..')) {
+        const target = path.resolve(cwd, name);
+        if (inside(cwd, target) && replyKind(path.relative(cwd, target))) named.add(target);
+      }
+      return;
+    }
+    if (!['image', 'link'].includes(token.type) || !token.href) return;
+    let href = token.href;
+    try { href = decodeURIComponent(href); }
+    catch (_) {
+      // A literal malformed percent sequence can still name an observed local file.
+      const literal = path.resolve(cwd, href);
+      if (!files.some(file => file.path === literal)) return;
+    }
+    if (/^(?:[a-z][a-z0-9+.-]*:|[/\\]{2}|#)/i.test(href) || href.split(/[/\\]/).includes('..')) return;
+    const target = path.resolve(cwd, href);
+    if (!inside(cwd, target) || !replyKind(path.relative(cwd, target))) return;
+    if (token.type === 'link') linked.add(target);
+    if (/\.(?:png|jpe?g|webp|gif)$/i.test(target) && /截图|screen[ -]?(?:shot|capture)/i.test(token.text || '')) previews.add(target);
   });
-  return { linked, previews };
+  const visible = prose.join('\n');
+  for (const file of files) {
+    if (file.path && file.relative && replyKind(file.relative) && (namesFile(visible, file.relative) ||
+        namesFile(visible, './' + file.relative) || namesFile(visible, file.path))) named.add(path.resolve(file.path));
+  }
+  return { linked, previews, named };
+}
+
+function journalReceipts(cwd, snapshot, scanned, candidates) {
+  const matches = new Map(), journal = scanned.fileChanges;
+  if (!candidates?.size || !journal?.turnId || journal.truncated || !Array.isArray(journal.files) ||
+      !require('./file-change-journal').matchesRoot(cwd, journal.cwd)) return matches;
+  const userIndex = snapshot?.messages?.findLastIndex(row => row.role === 'user');
+  const user = snapshot?.messages?.[userIndex];
+  if (!user) return matches;
+  const index = snapshot.history?.messageIndices?.[userIndex] ?? (snapshot.history?.messageStart || 0) + userIndex;
+  if (Number.isSafeInteger(journal.userMessageIndex) && journal.userMessageIndex !== index) return matches;
+  const start = Math.max(scanned.turnSince || 0, require('./message-time').epoch(user.sentAt));
+  if ((user.submissionId ? user.submissionId !== journal.turnId : !start && journal.userMessageIndex !== index) ||
+      !Number.isFinite(journal.capturedAt) || journal.capturedAt < start) return matches;
+  const receipts = new Map(journal.files.filter(row =>
+    ['created', 'modified', 'renamed'].includes(row.action) && row.after?.exists &&
+    row.path === row.after.path && /^[a-f0-9]{64}$/.test(row.after.hash)).map(row => [row.path, row.after]));
+  const hasPage = scanned.files.some(file => receipts.has(file.relative) && kindOf(file.relative) === 'website');
+  for (const file of scanned.files) {
+    if (hasPage && namedFiles.siteAsset(file.relative)) continue;
+    const after = receipts.get(file.relative);
+    if (after && file.path && candidates.has(path.resolve(file.path)) && after.size === file.size &&
+        Math.round(after.mtimeMs) === file.at) matches.set(path.resolve(file.path), after.hash);
+  }
+  return matches;
+}
+
+// Only a simple list from an earlier turn can yield to a newly verified output.
+function simpleManifest(manifest) {
+  return Boolean(manifest && !manifest.invalid && manifest.presentation !== 'summary' &&
+    !manifest.runtime && !manifest.processFiles?.length && Array.isArray(manifest.deliverables) &&
+    manifest.deliverables.every(item => item && !item.files?.length && !item.replaces?.length &&
+      item.primary !== false && !item.role));
 }
 
 // A final reply can nominate an output already observed during this turn.
@@ -376,8 +336,14 @@ function fromReply(cwd, snapshot, scanned, references) {
   const { request, answer } = selection.turn(snapshot || {});
   if (!answer) return scanned;
   if (answer.length > 256 * 1024) return scanned;
-  const { linked, previews } = references || replyReferences(cwd, answer);
-  if (!linked.size) return scanned;
+  const { linked, previews, named } = references || replyReferences(cwd, answer, scanned.files);
+  // Prose and code can name an output alongside links. A complete journal
+  // ties these weaker declarations to the bytes produced in this exact turn.
+  const candidates = new Set(named);
+  for (const file of scanned.files) if (!kindOf(file.relative) && file.path && linked.has(path.resolve(file.path)))
+    candidates.add(path.resolve(file.path));
+  const literal = journalReceipts(cwd, snapshot, scanned, candidates);
+  if (!linked.size && !literal.size) return scanned;
   if (existing) {
     // An explicitly updated manifest and policies for grouped, withdrawn or
     // networked outputs remain authoritative. A stale simple list from an
@@ -386,33 +352,55 @@ function fromReply(cwd, snapshot, scanned, references) {
       const file = path.join(cwd, MANIFEST_RELATIVE);
       require('../plugin-resources').assertNoLinks(cwd, file);
       if (fs.statSync(file).mtimeMs >= scanned.turnSince) return scanned;
-      const manifest = readManifest(cwd);
-      if (!manifest || manifest.invalid || manifest.runtime || manifest.processFiles?.length ||
-          manifest.deliverables.some(item => item?.files?.length || item?.replaces?.length || item?.primary === false || item?.role))
-        return scanned;
-      if ([...linked].every(target => scanned.delivery.items.some(item => path.resolve(item.path) === target))) return scanned;
+      if (!simpleManifest(readManifest(cwd))) return scanned;
     } catch (_) { return scanned; }
   }
   const { portablePath, excludedName } = require('./portable-workspace');
   const { assertNoLinks } = require('../plugin-resources');
   const items = [], requestCaptures = selection.requestsCaptures(request);
+  let acceptedName = false;
   for (const file of scanned.files) {
-    if (!file.changedInTurn || !file.path || !file.relative || file.processEvidence ||
-        isProcess(file) && !(requestCaptures && kindOf(file.relative) === 'image') || !kindOf(file.relative) ||
-        !linked.has(path.resolve(file.path)) || !requestCaptures && previews.has(path.resolve(file.path))) continue;
+    if (!file.path || !file.relative || file.processEvidence || file.role === 'supporting' || selection.processRoles.has(file.role)) continue;
+    const targetPath = path.resolve(file.path), kind = replyKind(file.relative);
+    const strongLink = linked.has(targetPath) && file.changedInTurn && Boolean(kindOf(file.relative));
+    const fromLiteral = !strongLink && literal.has(targetPath);
+    if (!strongLink && !fromLiteral) continue;
+    if (!kind || (!requestCaptures && previews.has(targetPath)) ||
+        (isProcess(file) && (fromLiteral || !requestCaptures || kind !== 'image'))) continue;
     try {
       portablePath(file.relative);
       if (file.relative.split('/').some(part => part.startsWith('.') || excludedName(part))) continue;
-      const root = fs.realpathSync(cwd), target = path.join(root, file.relative);
+      const realpath = fs.realpathSync.native || fs.realpathSync;
+      const root = realpath(cwd), target = path.join(root, file.relative);
       assertNoLinks(root, target);
       const stat = fs.lstatSync(target);
-      if (!stat.isFile() || stat.nlink !== 1 || fs.realpathSync(file.path) !== target ||
+      if (!stat.isFile() || stat.nlink !== 1 || realpath(file.path) !== target ||
           stat.size !== file.size || Math.round(stat.mtimeMs) !== file.at) continue;
-      items.push(publicFile(file, { primary: true }, cwd));
-      linked.delete(path.resolve(file.path));
+      if (fromLiteral) {
+        const bound = require('./file-change-journal').DEFAULTS.maxHashBytes;
+        const receipt = require('./metadata-snapshot.cjs').digest(root, target, bound);
+        if (receipt.revision !== literal.get(targetPath) || receipt.stat.nlink !== 1n) continue;
+        acceptedName = true;
+      }
+      items.push(publicFile(fromLiteral ? { ...file, changedInTurn: true } : file, { primary: true }, cwd));
+      linked.delete(targetPath);
     } catch (_) { /* A stale or non-portable link is not an output receipt. */ }
   }
   if (!items.length) return scanned;
+  if (existing) {
+    const declared = new Set(scanned.delivery.items.map(file => file.relative));
+    if (items.every(file => declared.has(file.relative))) return scanned;
+  }
+  // A bare filename can add to independently inferred primaries. A list of
+  // explicit delivery links retains its existing shortlist semantics.
+  if (acceptedName) {
+    const selected = new Set(items.map(file => file.relative));
+    const changed = new Set(scanned.fileChanges.files.filter(row => row.after?.exists).map(row => row.path));
+    for (const file of scanned.delivery?.items || []) {
+      if (changed.has(file.relative) && file.primary !== false && !file.processEvidence && !isProcess(file) &&
+          !selected.has(file.relative)) items.push(file);
+    }
+  }
   return { ...scanned, delivery: { schemaVersion: 1, source: 'conversation', presentation: 'artifacts',
     items, warnings: linked.size ? ['部分交付链接未匹配本轮工作区文件，请核对后重新交付'] : [],
     workspaceFileCount: scanned.files.length, omittedCount: scanned.files.length - items.length } };
@@ -434,6 +422,7 @@ module.exports = {
   classify,
   infer,
   readManifest,
+  simpleManifest,
   instructions,
   fromReply,
   replyReferences,

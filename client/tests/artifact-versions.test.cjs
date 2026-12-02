@@ -412,3 +412,50 @@ test('a later turn freezes differently spelled dependencies only when the source
     assert.deepEqual(receipts.find(row => row.relative === 'site/Images/Logo.PNG').aliases, ['site/images/logo.png']);
   }
 });
+
+test('output IPC preserves manifest exclusions on live versions and after reopening the archive', async t => {
+  const f = fixture(t), turnId = 'manifest-turn', startedAt = Date.now() - 2000;
+  const runtime = require('../main/conversation/artifact-runtime');
+  const outputs = require('../main/pi-session/outputs');
+  const before = await journal.snapshot(f.cwd);
+  const names = ['final.pdf', 'explicit.pdf', 'unlisted.pdf', 'custom.pdf', 'verification.png'];
+  for (const name of names) fs.writeFileSync(path.join(f.cwd, name), 'sample ' + name);
+  fs.mkdirSync(path.join(f.cwd, '.soduwork'), { recursive: true });
+  const manifest = path.join(f.cwd, '.soduwork', 'delivery.json');
+  fs.writeFileSync(manifest, JSON.stringify({ schemaVersion: 1, deliverables: [
+    { path: 'final.pdf', role: 'output' }, { path: 'explicit.pdf', primary: false },
+    { path: 'custom.pdf', primary: false, role: 'private-custom-role' },
+    { path: 'verification.png', role: 'verification' },
+  ] }));
+  const manifestAt = new Date(startedAt + 500);
+  fs.utimesSync(manifest, manifestAt, manifestAt);
+  const proof = { ...journal.compare(before, await journal.snapshot(f.cwd), { turnId }), startedAt };
+  const snapshot = { startedAt, messages: [{ role: 'user', submissionId: turnId, text: 'Create a report' },
+    { role: 'assistant', done: true, text: names.map(name => '`' + name + '`').join(', ') }] };
+  const captured = await history.capture({ row: { id: f.id, cwd: f.cwd, adapterId: 'pi' }, journal: proof, snapshot, verifiedTurn: true });
+  const persisted = await storage.preserve(f.profile, f.id, captured, undefined, f.guard);
+  const saved = JSON.parse(JSON.stringify(persisted));
+  const sessions = new Map(), handlers = new Map();
+  require('../main/pi-session/artifact-ipc').install({ app: { getPath: () => f.profile },
+    BrowserWindow: {}, ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, session: sessions, workDir: () => f.root });
+  async function list(ref, handle) {
+    sessions.set(ref, handle);
+    runtime.bindTurnArchives(handle, () => versions.readers(f.profile, f.id, saved.archive, f.guard));
+    const result = await handlers.get('pi-session-outputs')({}, ref);
+    assert.equal(result.ok, true, result.reason);
+    const frozen = result.artifacts.filter(row => row.versionId && row.turnId === turnId);
+    assert.equal(frozen.length, names.length);
+    assert.deepEqual(frozen.filter(row => row.primary).map(row => row.relative), ['final.pdf']);
+    assert.deepEqual(Object.fromEntries(frozen.map(row => [row.relative, row.role])), {
+      'final.pdf': 'output', 'explicit.pdf': 'supporting', 'unlisted.pdf': 'supporting',
+      'custom.pdf': 'supporting', 'verification.png': 'verification',
+    });
+    return Object.fromEntries(frozen.map(row => [row.relative, row.artifactId]));
+  }
+  const live = await list('live-manifest', { cwd: f.cwd, sessionId: f.id, snapshot: () => snapshot,
+    outputSnapshotAsync: async () => ({ ...await outputs.scanAsync(f.cwd, 0, startedAt, proof), fileChanges: proof }) });
+  fs.rmSync(f.cwd, { recursive: true });
+  const reopened = await list('reopened-manifest', { cwd: f.cwd, sessionId: f.id, localReplica: true,
+    historyArtifacts: history.archivedView(f.profile, f.id, f.cwd, saved, f.guard, f.guard) });
+  assert.deepEqual(reopened, live);
+});

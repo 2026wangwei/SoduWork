@@ -337,12 +337,12 @@ test('streaming conversation keeps tool rows stable instead of replacing the who
 test('conversation workspace provides native video elements for inline and side previews', () => {
   const links = read('components', 'panels', 'chat-output-links.js');
   const workspace = read('components', 'panels', 'panels-chat-workspace.js');
-  const contract = read('main', 'conversation', 'delivery-contract.js');
+  const contract = require('../main/conversation/delivery-contract');
   assert.match(links, /function hydrateVideos/);
   assert.match(links, /className = 'noutput-video'/);
   assert.match(workspace, /class="ncw-video"/);
   assert.match(workspace, /controls preload="metadata" playsinline/);
-  assert.match(contract, /'\.mp4': 'video'/);
+  assert.equal(contract._kindOf('finished.mp4'), 'video');
 });
 
 test('web preview exposes an isolated element picker for quick chat edits', () => {

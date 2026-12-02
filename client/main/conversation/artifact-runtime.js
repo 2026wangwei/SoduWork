@@ -15,6 +15,7 @@ const versions = require('./runtime-artifacts.cjs');
 const screenshotEvidence = require('./screenshot-evidence');
 const artifactTitle = require('./artifact-title');
 const selection = require('./delivery-selection');
+const publicRoles = new Set(['primary', 'output', 'supporting', ...selection.processRoles]);
 
 const { root: deliveryRoot } = require('./delivery-workspace.cjs');
 // The bridge registers only its actual facade. Cloud/projected objects may
@@ -196,7 +197,7 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
     ? session.outputSnapshot() : { files: typeof session.outputs === 'function' ? session.outputs() : [] };
   const state = session.snapshot?.() || {};
   const { request, answer } = selection.turn(state);
-  const references = deliveryContract.replyReferences(cwd, answer);
+  const references = deliveryContract.replyReferences(cwd, answer, scanned.files);
   // Tool paths are relative to the execution workspace. A conversation's
   // private delivery folder can be nested under that workspace.
   const requirement = Boolean(session.taskId || session.taskIds?.length || state.taskId || state.taskIds?.length);
@@ -232,7 +233,10 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
   // Preview-only links cannot replace a valid inferred delivery, even if the
   // assistant linked only the screenshot and left the website itself unlinked.
   for (const file of scanned.files || []) {
-    if (file.path && evidenceSource(file, allowCaptures)) references.linked.delete(path.resolve(file.path));
+    if (file.path && evidenceSource(file, allowCaptures)) {
+      references.linked.delete(path.resolve(file.path));
+      references.named.delete(path.resolve(file.path));
+    }
   }
   scanned = deliveryContract.fromReply(cwd, state, scanned, references);
   const got = { ...scanned, files: savedReports.currentFiles(cwd, scanned?.files, recovered).filter(currentFile).map(file => metadata(file)) };
@@ -390,6 +394,9 @@ function publicArtifact(ref, item, link) {
   const id = String(item && item.artifactId || '');
   const record = RECORDS.get(keyOf(ref, id));
   const sameVersion = Boolean(record && Number(record.itemAt) === Number(item && item.at || 0));
+  // Preserve a declared secondary role on the wire without publishing free-form
+  // manifest metadata. Older archives may contain a custom non-output role.
+  const role = publicRoles.has(item?.role) ? item.role : item?.role && item.primary === false ? 'supporting' : '';
   return {
     artifactId: id,
     kind: safeText(item && item.kind || 'file', 32),
@@ -402,6 +409,7 @@ function publicArtifact(ref, item, link) {
     at: Number(item && item.at || 0),
     preview: Boolean(item && item.preview),
     primary: item ? item.primary !== false : true,
+    ...(role ? { role } : {}),
     ...(archiveReaders.has(item) ? { archivedReadOnly: true } : {}),
     ...(archiveReaders.has(item) && item.versionId && item.previewOf ? { previewOf: item.previewOf } : {}),
     ...(item?.versionId && item.turnId && archiveReaders.has(item) ?

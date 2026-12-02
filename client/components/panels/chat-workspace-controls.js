@@ -61,7 +61,7 @@ function matchesInput(file, input) {
   }
 
 function fileChangeFor(file) {
-    if (file?.archivedReadOnly) return null;
+    if (file?.archivedReadOnly || file?.versionId) return null;
     if (!file || file.readSnapshot) return null;
     if (file.change && typeof file.change === 'object') return file.change;
     const changes = ctx.WB.fileChanges && Array.isArray(ctx.WB.fileChanges.files) ? ctx.WB.fileChanges.files : [];
@@ -231,34 +231,6 @@ function diffTexts(file) {
     const after = change.after && typeof change.after.text === 'string' ? change.after.text : editorSource(file);
     if (change.before && change.before.textTruncated || change.after && change.after.textTruncated) return { unavailable: true };
     return { before, after, action: change.action || 'modified' };
-  }
-
-function mergeFileChanges(files, changeSet) {
-    const current = Array.isArray(files) ? files.map(file => ({ ...file })) : [];
-    const changes = Array.isArray(changeSet?.files) ? changeSet.files : [];
-    const byPath = (value) => normalizedPath(value);
-    changes.forEach(change => {
-      const target = byPath(change.path);
-      let file = ctx.links.workspaceFileTarget(change.path, current, changeSet.cwd);
-      if (!file && change.action !== 'deleted' && target) {
-        const name = target.split('/').pop() || target;
-        const after = change.after || {};
-        const root = String(changeSet.cwd || '').replace(/\\/g, '/').replace(/\/$/, '');
-        const absolute = /^(?:[A-Za-z]:[\\/]|\/)/.test(change.path) ? change.path : root ? root + '/' + target : target;
-        file = { name, relative: target, path: absolute, size: Number(after.size) || 0,
-          at: Number(after.mtimeMs) || Date.now(), kind: 'file', changedInTurn: true,
-          primary: true, change };
-        current.push(file);
-      }
-      if (!file && change.action === 'deleted' && target) {
-        const name = target.split('/').pop() || target;
-        file = { name, relative: target, path: '', size: 0, at: Number(change.after?.mtimeMs || change.before?.mtimeMs || 0),
-          kind: 'file', deleted: true, change };
-        current.push(file);
-      }
-      if (file) { file.change = change; file.syntheticChange = false; file.changedInTurn = true; }
-    });
-    return current;
   }
 
 function codeModeToolbar(tab, libraryButton) {
@@ -689,7 +661,7 @@ function bindWorkbench(root, getContext) {
     if (media.tagName === 'IMG' && media.complete) { if (media.naturalWidth) ready(); else failed(); }
     if (media.tagName === 'VIDEO' && media.readyState >= 2) ready();
   }
-  return { loadText, normalizedPath, inputPath, matchesInput, fileChangeFor, fileKey, fileLocation, promoteFileTab, restoreFileView, canEditFile, isCodeFile, isEditorFile, codeMode, destroyEditor, editorSource, mountEditor, diffTexts, mergeFileChanges, codeModeToolbar, codeEditorBody, diffBody, tabBody, copyText, closeTab, cycleTab, focusAddress, bindWorkbench, hydrateRemoteMedia };
+  return { loadText, normalizedPath, inputPath, matchesInput, fileChangeFor, fileKey, fileLocation, promoteFileTab, restoreFileView, canEditFile, isCodeFile, isEditorFile, codeMode, destroyEditor, editorSource, mountEditor, diffTexts, codeModeToolbar, codeEditorBody, diffBody, tabBody, copyText, closeTab, cycleTab, focusAddress, bindWorkbench, hydrateRemoteMedia };
   }
   global.ChatWorkspaceControls = { create };
   if (typeof module !== 'undefined' && module.exports) module.exports = { create };

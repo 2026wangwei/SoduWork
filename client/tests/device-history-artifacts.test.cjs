@@ -1185,3 +1185,96 @@ test('a requirement terminal receipt archives owner-only files and a later trans
   current=false;
   await assert.rejects(capture);
 });
+
+test('Pi and Runner bind mixed final file references to current bytes in live and immutable history', async t => {
+  const journal = require('../main/conversation/file-change-journal');
+  const outputs = require('../main/pi-session/outputs');
+  const archive = require('../main/conversation/device-artifact-archive.cjs');
+  for (const adapterId of ['pi', 'opencode']) {
+    const f = fixture(t), row = { ...f.row, adapterId };
+    const image = '小女孩.png', pdf = 'report.pdf', sheet = '表 格.xlsx', media = 'voice.wav';
+    const custom = 'model.stl', unchanged = 'earlier.png', helper = 'paint.py', shot = 'browser.png';
+    const excludes = ['assets/portrait.png', 'intermediate.png', 'other.png', 'suffix.png', 'quoted.png', 'example.png', shot];
+    const since = Date.now() - 2000;
+    f.write(unchanged, 'prior');
+    const before = await journal.snapshot(f.cwd);
+    const files = [image, pdf, sheet, media, custom, helper, ...excludes, 'slides.pptx'];
+    for (const name of files) f.write(name, name);
+    f.write('index.html', '<img src="assets/portrait.png">');
+    const proof = journal.compare(before, await journal.snapshot(f.cwd), { turnId: 'current-turn' });
+    const state = { startedAt: since, messages: [
+      { role: 'user', text: 'Generate the files', submissionId: proof.turnId },
+      { role: 'assistant', stopReason: 'toolUse', blocks: [{ kind: 'text', text: 'See `intermediate.png`.' }, { kind: 'toolcall' }] },
+      { role: 'assistant', done: true, blocks: [{ kind: 'text', text: [
+        '已生成图片，保存为 `小女孩.png`（PNG 格式）。 [Report](report.pdf)',
+        '另有：表 格.xlsx、voice.wav 和 `model.stl`。',
+        'See `paint.py`, `earlier.png`, `assets/portrait.png`, `browser.png`, wrong/other.png and my-suffix.png.',
+        '', '> `quoted.png`', '', '```', 'example.png', '```',
+      ].join('\n') }] },
+    ], tools: [{ name: 'browser_screenshot', state: 'done', after: 1, args: { filename: shot } }] };
+    const scan = await outputs.scanAsync(f.cwd, 0, since, proof);
+    const live = await runtime.viewSnapshotAsync({ cwd: f.cwd, sessionId: row.id, adapterId,
+      snapshot: () => state, outputSnapshotAsync: () => ({ ...scan, fileChanges: proof }) });
+    const wanted = [image, pdf, sheet, media, custom, 'slides.pptx', 'index.html'].sort();
+    assert.deepEqual(live.delivery.items.map(file => file.relative).sort(), wanted, adapterId);
+    const captured = await project.capture({ row, journal: proof, verifiedTurn: true, snapshot: state });
+    assert.deepEqual(captured.items.filter(file => file.metadata.primary).map(file => file.metadata.relative).sort(), wanted, adapterId);
+    assert.equal(captured.items.some(file => file.metadata.relative === helper), false);
+    assert.ok(captured.items.filter(file => file.metadata.primary).every(file => file.source.turnId === proof.turnId));
+    const saved = await archive.preserve(f.workRoot, row.id, captured, undefined, () => {});
+    const first = saved.archive.versions.find(file => file.relative === image && file.turnId === proof.turnId);
+    assert.equal(first.metadata.primary, true);
+    assert.equal(first.sha256, crypto.createHash('sha256').update(image).digest('hex'));
+    const customRow = saved.archive.versions.find(file => file.relative === custom && file.turnId === proof.turnId);
+    assert.equal(customRow.metadata.kind, 'file');
+    const next = await journal.snapshot(f.cwd);
+    f.write(image, 'a new illustration');
+    const updated = journal.compare(next, await journal.snapshot(f.cwd), { turnId: 'new-turn' });
+    state.messages.push({ role: 'user', text: 'Draw again', submissionId: updated.turnId },
+      { role: 'assistant', done: true, text: '已生成：小女孩.png。' });
+    const current = await project.capture({ row, previous: saved, journal: updated, verifiedTurn: true, snapshot: state });
+    const latest = await archive.preserve(f.workRoot, row.id, current, saved, () => {});
+    const twins = latest.archive.versions.filter(file => file.relative === image);
+    assert.equal(twins.length, 2);
+    assert.deepEqual(twins.map(file => file.turnId).sort(), ['current-turn', 'new-turn']);
+    assert.equal(new Set(twins.map(file => file.versionId)).size, 2);
+  }
+});
+
+test('a named output can supersede only a stale simple manifest in both live and archived turns', async t => {
+  const journals = require('../main/conversation/file-change-journal');
+  const outputs = require('../main/pi-session/outputs');
+  const name = '插画.png', old = 'previous.txt', turnId = 'second-turn';
+  const simple = { schemaVersion: 1, deliverables: [{ path: old }] };
+  for (const [scenario, spec, stale, acceptsNew] of [
+    ['previous list', simple, true, true],
+    ['current list', simple, false, false],
+    ['previous summary', { ...simple, presentation: 'summary' }, true, false],
+    ['previous package', { ...simple, deliverables: [{ path: old, files: ['asset.txt'] }] }, true, false],
+    ['previous exclusion', { ...simple, processFiles: [name] }, true, false],
+  ]) {
+    const f = fixture(t);
+    const manifest = f.write('.soduwork/delivery.json', JSON.stringify(spec));
+    f.write(old, 'first turn');
+    f.write('asset.txt', 'package member');
+    const since = Date.now() - 5000;
+    const manifestDate = new Date(stale ? 42000 : since + 1000);
+    fs.utimesSync(manifest, manifestDate, manifestDate);
+    const before = await journals.snapshot(f.cwd);
+    f.write(name, 'second turn');
+    const proof = { ...journals.compare(before, await journals.snapshot(f.cwd), { turnId }), startedAt: since };
+    const state = { startedAt: since, messages: [
+      { role: 'user', text: 'Create an illustration', submissionId: turnId, sentAt: since },
+      { role: 'assistant', done: true, text: '已生成图片，保存为 `插画.png`。' },
+    ] };
+    const live = await runtime.viewSnapshotAsync({ cwd: f.cwd, sessionId: f.row.id, snapshot: () => state,
+      outputSnapshotAsync: () => outputs.scanAsync(f.cwd, 0, since, proof).then(scan => ({ ...scan, fileChanges: proof })) });
+    assert.deepEqual(live.delivery.items.map(file => file.relative),
+      acceptsNew ? [name] : spec.presentation === 'summary' ? [] : [old], scenario);
+    const history = await project.capture({ row: f.row, journal: proof, verifiedTurn: true, snapshot: state });
+    const file = history.items.find(entry => entry.metadata.relative === name);
+    assert.equal(file.source.turnId, turnId);
+    assert.equal(file.metadata.primary, acceptsNew, scenario);
+    assert.deepEqual(JSON.parse(fs.readFileSync(manifest)), spec);
+  }
+});

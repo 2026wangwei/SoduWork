@@ -9,7 +9,7 @@ const localeScripts = require('../../client/core/locales/manifest.json')
   .map(file => 'core/locales/' + file);
 const scripts = [
   ...localeScripts,
-  'core/i18n.js', 'core/model-choice.js', 'core/plugin-icon.js',
+  'core/i18n.js', 'core/model-choice.js', 'core/plugin-icon.js', 'core/named-deliverables.js',
   'components/panels/agent-brand.js',
   'vendor/markdown/marked.umd.js', 'vendor/markdown/highlight.min.js',
   'vendor/markdown/hljs-theme.js', 'vendor/markdown/diff.min.js',

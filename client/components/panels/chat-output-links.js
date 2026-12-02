@@ -7,11 +7,12 @@
   const key = file => String(file && (file.artifactId || file.path) || '');
   const draftPlacement = global.ChatPluginDraftPlacement || (typeof require === 'function' ? require('./chat-plugin-draft-placement') : null);
   const asFiles = value => Array.isArray(value) ? value : [];
+  const literalPath = value => String(value || '').trim().replace(/\\/g, '/')
+    .replace(/^(?:file:\/+|sandbox:\/)/i, '').replace(/^\.\//, '').replace(/^\/+/, '');
   const normalize = value => {
     let text = String(value || '').trim();
     try { text = decodeURIComponent(text); } catch (_) { /* incomplete URI */ }
-    return text.replace(/\\/g, '/').replace(/^(?:file:\/+|sandbox:\/)/i, '')
-      .replace(/^\.\//, '').replace(/^\/+/, '');
+    return literalPath(text);
   };
   const basename = value => normalize(value).split('/').pop();
   const explicitWeb = value => /^(?:https?:)?\/\//i.test(String(value || ''));
@@ -119,17 +120,17 @@
     });
     return matches.length === 1 ? matches[0] : null;
   }
-  function fileTarget(value, files) {
+  function fileTarget(value, files, pathOf = normalize) {
     files = asFiles(files);
     const raw = String(value || '').trim();
     if (!raw || raw[0] === '#' || explicitWeb(raw) ||
         (/^[a-z][\w+.-]*:/i.test(raw) && !/^(?:file:|sandbox:|[a-z]:[\\/])/i.test(raw))) return null;
-    const target = normalize(raw);
+    const target = pathOf(raw);
     const exact = (files || []).filter(file => [file.relative, file.name, file.path]
-      .filter(Boolean).some(label => normalize(label) === target));
+      .filter(Boolean).some(label => pathOf(label) === target));
     if (!exact.length && target.split('/').includes('.soduwork-drafts')) {
       let href = raw;
-      try { href = decodeURIComponent(raw); } catch (_) { /* literal percent */ }
+      if (pathOf === normalize) try { href = decodeURIComponent(raw); } catch (_) { /* literal percent */ }
       return stagedTarget(href, files);
     }
     // A missing historical screenshot must not open an unrelated same-name
@@ -137,10 +138,38 @@
     const evidence = /(?:^|\/)(\.soduwork\/evidence\/.*)$/.exec(target)?.[1];
     const matches = exact.length ? exact : (files || []).filter(file => evidence
       ? [file.relative, file.path].filter(Boolean).some(label => {
-        const value = normalize(label); return value === evidence || value.endsWith('/' + evidence);
-      }) : basename(file.relative || file.name || file.path) === basename(target));
+        const value = pathOf(label); return value === evidence || value.endsWith('/' + evidence);
+      }) : pathOf(file.relative || file.name || file.path).split('/').pop() === target.split('/').pop());
     const unique = new Map(matches.map(file => [key(file), file]));
     return unique.size === 1 ? [...unique.values()][0] : null;
+  }
+  // Markdown destinations use URI syntax. A space is %20 and a literal %20
+  // is %2520. Leave file URLs intact for the exact matcher's own decoding.
+  function markdownPath(value) {
+    const raw = String(value || '').trim();
+    const unsafe = target => /^(?:[/\\]{2}|#)/.test(target) || /(?:^|[/\\])\.\.(?:[/\\]|$)/.test(target) ||
+      /^file:\/\/(?!\/|localhost\/)/i.test(target) ||
+      /^[a-z][\w+.-]*:/i.test(target) && !/^(?:file:|sandbox:|[a-z]:[\\/])/i.test(target);
+    if (!raw || unsafe(raw)) return '';
+    let decoded = raw;
+    try { decoded = decodeURIComponent(raw); } catch (_) { /* Literal percent signs are valid filenames. */ }
+    const absolute = /^(?:[a-z][\w+.-]*:|[/\\])/i;
+    if (unsafe(decoded) || absolute.test(decoded) && !absolute.test(raw)) return '';
+    return /^file:/i.test(raw) ? raw : decoded;
+  }
+  function markdownLink(value, files, strictPaths) {
+    const target = markdownPath(value);
+    if (!target) return null;
+    const exact = workspaceFileTarget(target, files);
+    if (exact) return { file: exact, exact: true };
+    if (strictPaths) return null;
+    if (value.includes('%')) {
+      if (/[/\\:]/.test(target)) return null;
+      const matches = files.filter(item => (item.name || String(item.relative || '').split(/[\\/]/).pop()) === target);
+      return matches.length === 1 ? { file: matches[0], exact: false } : null;
+    }
+    const file = fileTarget(target, files);
+    return file ? { file, exact: false } : null;
   }
   // Workspace changes live in the conversation snapshot rather than the
   // persisted output index. Promote them to file entries so filenames in an
@@ -168,25 +197,34 @@
   function mergeFileChanges(files, changeSet) {
     const current = asFiles(files).map(file => ({ ...file }));
     const changes = Array.isArray(changeSet?.files) ? changeSet.files : [];
+    if (!changes.length) return current;
+    const workspace = current.filter(file => !file.versionId);
+    const frozen = changeSet.turnId ? current.filter(file => file.versionId && file.turnId === changeSet.turnId)
+      .map(({ artifactId, relative, deliveryRelativePath }) => ({ artifactId, relative, deliveryRelativePath })) : [];
     changes.forEach(change => {
       const raw = String(change && change.path || '');
       const target = normalize(raw);
       if (!target) return;
-      let file = workspaceFileTarget(raw, current, changeSet.cwd);
+      // The journal describes working files. Several immutable versions can
+      // have the very same path. They must never receive a later edit or delete.
+      let file = workspaceFileTarget(raw, workspace, changeSet.cwd);
       if (!file) {
+        if (workspaceFileTarget(raw, frozen, changeSet.cwd)) return;
         const name = raw.split('/').pop() || raw;
         const after = change.after || {};
         const root = String(changeSet.cwd || '').replace(/\\/g, '/').replace(/\/$/, '');
         const absolute = /^(?:[A-Za-z]:[\\/]|\/)/.test(raw) ? raw : root ? root + '/' + raw : raw;
         file = {
           name, relative: raw, path: absolute, kind: 'file',
-          size: Number(after.size) || 0, at: Number(after.mtimeMs) || Date.now(),
+          size: Number(after.size) || 0, at: Number(after.mtimeMs || change.before?.mtimeMs || changeSet.capturedAt) || 0,
           changedInTurn: true, primary: false, change,
           processEvidence: looksLikeProcessEvidence(target),
         };
         current.push(file);
+        workspace.push(file);
       } else {
         file.change = change;
+        if (file.syntheticChange) file.syntheticChange = false;
         file.changedInTurn = true;
       }
       if (change.action === 'deleted') file.deleted = true;
@@ -200,13 +238,13 @@
   function tokensFor(files) {
     files = asFiles(files);
     const labels = new Set();
-    files.forEach(file => [file.relative, file.name, file.path, basename(file.relative || file.name || file.path)]
+    files.forEach(file => [file.relative, file.name, file.path, literalPath(file.relative || file.name || file.path).split('/').pop()]
       .filter(Boolean).forEach(label => {
-        if (String(label).length >= 3 && /\.[^./\\\s]{1,12}$/.test(label)) labels.add(normalize(label));
+        if (String(label).length >= 3 && /\.[^./\\\s]{1,12}$/.test(label)) labels.add(literalPath(label));
       }));
     const tokens = [];
     [...labels].sort((a,b) => b.length-a.length).forEach(label => {
-      const file = fileTarget(label, files);
+      const file = fileTarget(label, files, literalPath);
       if (!file) return;
       tokens.push({ label, token: label.toLocaleLowerCase(), file });
     });
@@ -261,7 +299,7 @@
     const captured = new Set(archived.filter(file => file.turnId === turn).map(file => file.originalArtifactId));
     const recorded = new Set(archived.map(file => file.originalArtifactId));
     return files.filter(file => file.versionId ? file.turnId === turn :
-      !captured.has(key(file)) && (current || !recorded.has(key(file))));
+      !captured.has(key(file)) && (current || !recorded.has(key(file)) && (file.artifactId || !file.change)));
   }
   function deliveryTurns(snapshot, files) {
     const recorded = new Map();
@@ -396,10 +434,12 @@
     const own = files.filter(file => (file.taskId || file.cloudTaskId) === taskId);
     return own.length ? own : files.filter(file => !file.taskId && !file.cloudTaskId);
   }
-  function button(doc, file, text) {
+  function button(doc, file, text, exactDestination) {
     const node = doc.createElement('button');
     node.type = 'button'; node.className = 'noutput-inline';
     node.dataset.openApp = key(file);
+    if (file.versionId && file.primary === false && exactDestination !== undefined)
+      node.dataset.exactDestination = String(exactDestination);
     node.title = '打开成果：' + String(file.name || text); node.textContent = text;
     return node;
   }
@@ -430,17 +470,15 @@
       const file = stagedTarget(reference.dataset.stagedOutput, localFiles(reference));
       const owner = reference.closest('.nmsg.ai');
       if (file && (file.versionId || !snapshot?.localReplica && owner?.dataset.deliveryCurrent !== 'false')) {
-        reference.replaceWith(button(doc, file, reference.textContent)); count++;
+        reference.replaceWith(button(doc, file, reference.textContent, true)); count++;
       }
     }
     root.querySelectorAll('.ntext a,.nmd a').forEach(anchor => {
       if (anchor.closest('.user,.ntool,.nthink,pre')) return;
       const href = anchor.getAttribute('data-output-href') || anchor.getAttribute('href') || '';
-      if (explicitWeb(href)) return;
-      const file = strictPaths ? workspaceFileTarget(href || anchor.textContent, localFiles(anchor)) :
-        fileTarget(href || anchor.textContent, localFiles(anchor));
-      if (!file) return;
-      anchor.replaceWith(button(doc,file,anchor.textContent)); count++;
+      const destination = markdownLink(href || anchor.textContent, localFiles(anchor), strictPaths);
+      if (!destination) return;
+      anchor.replaceWith(button(doc,destination.file,anchor.textContent, destination.exact)); count++;
     });
     const index = LEGACY || versioned ? null : buildLinkIndex(files);
     const turnIndexes = new Map();
@@ -824,7 +862,7 @@
         });
       }
       message.querySelectorAll('[data-output-image-ref]').forEach(node => {
-        const file = historyMedia ? workspaceFileTarget(node.dataset.outputImageRef,available) : fileTarget(node.dataset.outputImageRef,available);
+        const file = markdownLink(node.dataset.outputImageRef, available, historyMedia)?.file;
         if (file && !file.deleted && isImage(file)) {
           candidates.set(key(file),file);
           if (file.processEvidence || !target) node.replaceWith(button(doc,file,node.textContent || file.name));
@@ -1372,6 +1410,12 @@
     // receipt as a first-class refresh signal so cards and automatic preview
     // see the final materialized files without relying on a later snapshot.
     if(['settled','task-message','plugin-debug','delivery-sync'].includes(event.kind)) return true;
+    // Pi publishes its completed filesystem journal after freezing this turn's files.
+    // A previous idle snapshot may have indexed the workspace before that publication.
+    if (event.kind === 'file-changes') {
+      const journal = after.fileChanges || execution.fileChanges;
+      if (journal?.files?.length || journal?.stats?.total || journal?.truncated) return true;
+    }
     if(['streaming','running','queued'].includes(before?.status) &&
         !['streaming','running','queued'].includes(after.status))return true;
     if(previous.running && !execution.running)return true;
@@ -1388,7 +1432,7 @@
     screenshotObserver?.disconnect();
     waitingScreenshots.clear();
   }
-  const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,mergeFileChanges,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,
+  const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,markdownPath,mergeFileChanges,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,
     isImage,isVideo,readPreview,imageUrl,videoUrl,hydrateImages,hydrateVideos,
     isPluginDraft,pluginDrafts,_supersededDraftCard:supersededDraftCard,_claimInlineMedia:claimInlineMedia,
     _buildLinkIndex:buildLinkIndex,_decorateStateSignature:decorateStateSignature,resetDecorateCache};
