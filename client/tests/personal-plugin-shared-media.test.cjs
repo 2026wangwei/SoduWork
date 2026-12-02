@@ -119,7 +119,7 @@ test('review submission uploads the signed archive from the selected local versi
 });
 
 test('enterprise edit copies verify the authorized version and keep source media isolated', async t => {
-  const { app, body } = fixture(t, 16), owner = app('enterprise'), source = 'source-app';
+  const { app, dir, body } = fixture(t, 16), owner = app('enterprise'), source = 'source-app';
   const identity = { hub:'https://fixture.invalid', clientId:'device', session:'fixture' };
   const remote = { ...body, sourcePluginId:source };
   const draft = { pluginId:source, versionId:'v1', draft:remote };
@@ -144,6 +144,19 @@ test('enterprise edit copies verify the authorized version and keep source media
   await assert.rejects(require('../main/enterprise-edit-media.cjs').hydrate(deps, source, 'v2'), /版本/);
   assert.deepEqual((await hydrate()).draft, remote);
   assert.throws(() => media.files(owner, body), 'a personal draft cannot claim the inherited media');
+  const settings = require('../main/app-settings-store.cjs');
+  settings.configure({app:owner,ownerOf:() => 'editor-user'});
+  t.after(() => settings.configure(undefined));
+  const workspace = path.join(dir,'editor');
+  const sourceCopy = await require('../main/jiyong-edit-source.cjs').prepare({ ...deps, pluginId:source, cwd:workspace });
+  assert.deepEqual(fs.readFileSync(path.join(path.dirname(sourceCopy.draft),name)), Buffer.alloc(16));
+  const edited = JSON.parse(fs.readFileSync(sourceCopy.draft));
+  assert.equal(edited.version,'1.0.1');
+  const collected = require('../main/plugin-resources').collect(edited, sourceCopy.draft, workspace);
+  const inheritedDraft = require('../main/jiyong-edit-source.cjs').reconcile({
+    app:owner, cwd:workspace, file:sourceCopy.draft, body:collected,
+  });
+  assert.equal(inheritedDraft.sourcePluginId,source);
   const item = personal.create(owner, remote).plugin;
   const inherited = personal.exportDraft(owner,item.pluginId);
   assert.equal(inherited.sourcePluginId, source);

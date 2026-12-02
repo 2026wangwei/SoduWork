@@ -96,6 +96,11 @@ async function prepare(deps, raw) {
           if ((definition.versionId || definition.checksum) !== page.mediaVersion) return new Response(null, { status: 409 });
           const binding = { pluginId: page.pluginId, origin: target.origin, key: definition.key, sourcePluginId:definition.sourcePluginId, sharedMedia: definition.sharedMedia };
           if (page.pluginId.startsWith('local:')) {
+            if (binding.sourcePluginId && !deps.offlinePackagePreflight) {
+              await require('./plugin-source-access').check({ app:deps.app, identityOf:deps.authenticatedIdentityOf || deps.identityOf,
+                fetchImpl:deps.fetchImpl, sourceIds:[binding.sourcePluginId], action:'use' });
+              page.assertActive();
+            }
             return await require('./personal-plugin-shared-media.cjs').response(deps.app, binding, request, pathname, page.assertActive);
           }
           return await require('./plugin-shared-media.cjs').response(deps, binding, definition.versionId, request, pathname, page.assertActive);

@@ -109,8 +109,10 @@ async function prime(app, body) {
   }
 }
 function receipts(app, body) {
-  return Object.entries(files(app, body)).map(([name, file]) =>
-    ({ file, signature:verified.get(file).stamp, sha256:body.sharedMedia[name].sha256 }));
+  return Object.entries(files(app, body)).map(([name, file]) => {
+    verify(file, body.sharedMedia[name]);
+    return { file, signature:verified.get(file).stamp, sha256:body.sharedMedia[name].sha256 };
+  });
 }
 function copyToProfile(app, body, profile) {
   fs.mkdirSync(profile, { recursive:true, mode:0o700 });
