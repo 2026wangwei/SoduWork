@@ -255,6 +255,28 @@ test('a mandatory thinking model keeps its valid low level and a smaller configu
   assert.equal(f.handle.snapshot().thinking.level, 'medium');
 });
 
+test('a GLM drawing follow-up retains the configured budget when it must keep thinking', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t, { id: 'glm-5.3', thinkingFormat: 'zai', maxOutputTokens: 8192 });
+  const drawing = name => ({ tool: 'write', args: { path: name,
+    content: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/></svg>' } });
+  f.reply((_body, count) => count === 1 ? drawing('小猫.svg') : { text: '[小猫.svg](小猫.svg)' });
+  assert.equal(resultState(await f.handle.submit('画一只小猫').completion), 'completed');
+  const prior = fs.readFileSync(path.join(f.cwd, '小猫.svg'));
+  f.reply((body, count) => {
+    if (count === 3 || (body.max_tokens ?? body.max_completion_tokens) < 4096) return { respond: reasoningLength };
+    return count === 4 ? drawing('小狗.svg') : { text: '[小狗.svg](小狗.svg)' };
+  });
+  const next = await f.handle.submit('画一只小狗').completion;
+  assert.equal(resultState(next), 'completed', next.reason);
+  assert.equal(f.requests.length, 5);
+  const recovery = f.requests[3];
+  assert.equal(recovery.max_tokens ?? recovery.max_completion_tokens, 8192);
+  assert.equal(recovery.thinking.type, 'enabled');
+  assert.equal(recovery.reasoning_effort, 'low');
+  assert.deepEqual(fs.readFileSync(path.join(f.cwd, '小猫.svg')), prior);
+  assert.ok(fs.existsSync(path.join(f.cwd, '小狗.svg')));
+});
+
 test('Pi scopes the literal starter to the plan and restores its clarification chain across reopen', { timeout: 30000 }, async t => {
   const f = await nativeFixture(t);
   const sample = '<style>main{display:grid;';
