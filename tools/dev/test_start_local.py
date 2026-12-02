@@ -1399,12 +1399,44 @@ class LocalStartupTests(unittest.TestCase):
         client.mkdir(parents=True)
         lock = client / 'package-lock.json'
         lock.write_text('{}')
-        binary = build.electron_binary(client)
-        binary.parent.mkdir(parents=True)
-        binary.write_text('electron fixture')
+        self.install_electron_fixture(client)
         (self.state / 'desktop-dependencies.sha256').write_text(
             build.hashlib.sha256(lock.read_bytes()).hexdigest())
         return client
+
+    def install_electron_fixture(self, client):
+        package = client / 'node_modules/electron'
+        dist = package / 'dist'
+        binary = build.electron_binary(client)
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        binary.write_text('electron fixture')
+        (package / 'install.js').touch()
+        (package / 'package.json').write_text('{"version":"44.9.3"}')
+        (dist / 'version').write_text('v44.9.3')
+        (package / 'path.txt').write_text(binary.relative_to(dist).as_posix())
+
+    def test_cached_desktop_repairs_missing_path_and_stale_electron_version(self):
+        client = self.cached_desktop()
+        package = client / 'node_modules/electron'
+        installer = str(client / 'scripts/install-electron.cjs')
+
+        def run(command, **_kwargs):
+            if command[-1] == installer:
+                self.install_electron_fixture(client)
+
+        for marker, content in ((package / 'path.txt', None), (package / 'dist/version', 'v43.0.0')):
+            with self.subTest(marker=marker.name):
+                if content is None:
+                    marker.unlink()
+                else:
+                    marker.write_text(content)
+                with patch.object(build, 'check_dependencies', return_value=('node', 'npm')), \
+                        patch.object(build, 'check_desktop_session'), patch.object(build, 'run', side_effect=run) as calls:
+                    for _ in range(2):
+                        self.assertEqual(build.prepare_desktop(self.state, self.state / 'startup.log'), client)
+                commands = [call.args[0] for call in calls.call_args_list]
+                self.assertEqual(commands.count(['node', installer]), 1)
+                self.assertFalse(any(command[0] == 'npm' for command in commands))
 
     def test_cached_windows_desktop_verifies_shell_on_each_start(self):
         with patch.object(sys, 'platform', 'win32'):
@@ -1678,9 +1710,7 @@ class LocalStartupTests(unittest.TestCase):
         def run(command, **kwargs):
             calls.append((command, kwargs))
             if command[-1] == str(client / 'scripts/install-electron.cjs'):
-                binary = build.electron_binary(client)
-                binary.parent.mkdir(parents=True)
-                binary.write_text('electron fixture')
+                self.install_electron_fixture(client)
 
         with patch.object(build, 'check_dependencies', return_value=('node', 'npm')), \
                 patch.object(build, 'run', side_effect=run), \
