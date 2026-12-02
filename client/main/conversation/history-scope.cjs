@@ -68,13 +68,13 @@ async function ownerEvidence(app, entries) {
   }
   return id => records.get(crypto.createHash('sha256').update(String(id)).digest('hex')) || { records: [], legacy: null };
 }
-function create({ app, store, identityOf }) {
+function create({ app, store, identityOf, actorOf = () => access.actor(app, identityOf()) }) {
   let selected, epoch = 0, cached, flight, publishedRevision = -1;
   let deviceSelection, deviceEpoch = 0;
   const sameDevice = (left, right) => left && left.connectionEpoch === right.connectionEpoch && left.readScope === right.readScope &&
     left.identity?.hub === right.identity?.hub && left.identity?.clientId === right.identity?.clientId;
   function actor() {
-    const captured = access.actor(app, identityOf());
+    const captured = actorOf();
     if (!sameDevice(deviceSelection, captured)) { deviceSelection = captured; deviceEpoch++; }
     const key = JSON.stringify([captured.readScope, captured.epoch]);
     if (key !== selected) { selected = key; epoch++; cached = null; flight = null; }
@@ -163,7 +163,8 @@ function create({ app, store, identityOf }) {
     if (options.catalogRevision !== undefined && (!Number.isSafeInteger(options.catalogRevision) || options.catalogRevision < 0))
       throw Error('Invalid catalog revision');
     const view = await catalog(captured, options.refresh === true);
-    if (options.workspace !== undefined && options.workspace !== view.workspace) throw Error('Local history workspace changed');
+    if (options.workspace !== undefined && options.workspace !== view.workspace)
+      throw Object.assign(Error('Local history workspace changed'), { code: 'LOCAL_HISTORY_WORKSPACE_CHANGED' });
     const chats = []; let after = options.after, more = false;
     do {
       const batch = await store.list({ after, limit: Math.min(200, limit + 1 - chats.length), archived: options.archived === true });

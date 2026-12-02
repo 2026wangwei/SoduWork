@@ -102,9 +102,9 @@
     const device = String(auth?.clientId || fallback?.device || '');
     const key = accountPrefix + encodeURIComponent(JSON.stringify([hub, user]));
     if (!hub || !user || user === 'unbound') return {
-      key, writable: false, storage: { getItem: () => null }, deviceStorage: storage,
+      key, viewer: { hub, user: '' }, writable: false, storage: { getItem: () => null }, deviceStorage: storage,
     };
-    return { storage, key, deviceStorage: storage, migrate() {
+    return { storage, key, viewer: { hub, user }, deviceStorage: storage, migrate() {
       const candidates = [];
       for (let index = 0; index < storage.length; index++) {
         const oldKey = storage.key(index);

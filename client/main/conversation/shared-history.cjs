@@ -30,7 +30,11 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
   const artifactArchive = require('./device-artifact-archive.cjs');
   void artifactArchive.reclaim(app.getPath('userData')).catch(() => {});
   let closed = false, closing;
-  const scoped = require('./history-scope.cjs').create({ app, store, identityOf });
+  const historyScope = require('./history-scope.cjs');
+  const scoped = historyScope.create({ app, store, identityOf });
+  // Anonymous windows have a separate catalog and in-flight pages, even when
+  // another window has already restored its authenticated or offline owner.
+  const signedOut = historyScope.create({ app, store, actorOf: () => access.signedOutActor });
   const ordinaryDeviceChat = row => !row.cached && !row.historyProtection && access.usesDeviceChatContext(app, { chatId: row.id }, row);
   const deviceHistory = require('./device-history.cjs').create({ app, session, store, resolve, identityOf, register, workRoot,
     onToolsSettled: id => receipts.emit(id),
@@ -1114,8 +1118,11 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     },
     list: options => scoped.list(options),
     async page(options) {
-      const captured = scoped.actor(), result = await scoped.page(options, captured);
-      scoped.guard(captured);
+      const current = scoped.actor();
+      const view = !current.readScope || options?.viewer?.user === '' ? signedOut : scoped;
+      const captured = view === signedOut ? signedOut.actor() : current;
+      const result = await view.page(options, captured);
+      scoped.guard(current);
       upgradeStoredReceipts(captured);
       return { ...result, chats: result.chats.map(row => {
         const { displayCloudSourceId: ignored, ...entry } = row;

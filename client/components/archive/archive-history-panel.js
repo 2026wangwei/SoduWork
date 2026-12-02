@@ -299,7 +299,7 @@
     }));
     item.append(main, actions); target.appendChild(item);
   }
-  async function render() {
+  async function render(recovering = false) {
     const panel = document.getElementById('archivePanel');
     if (!panel || !document.getElementById('archiveHistoryList') || !document.getElementById('archiveProjectsList')) return;
     bindTabs(panel);
@@ -308,6 +308,7 @@
     selectTab(activeTab);
     projectStore();
     const epoch = ++renderEpoch, scope = stateKey;
+    const viewer = global.WorkspaceSidebarState?.accountOptions?.({ api: global.SoduWorkAPI }).viewer;
     const sessionApi = api();
     const current = () => { projectStore(); return epoch === renderEpoch && scope === stateKey; };
     const removed = new Set();
@@ -342,13 +343,18 @@
       let rows = [];
       const cursors = new Set();
       while (true) {
-        const got = await sessionApi.history({ source: 'local', archived: true, limit: 200, after,
+        const got = await sessionApi.history({ source: 'local', viewer, archived: true, limit: 200, after,
           ...(catalog ? { workspace: catalog.workspace, catalogRevision: catalog.revision } : {}),
           refresh: refresh && !after });
         if (!current()) return;
+        if (catalog && got?.ok === false && got.code === 'LOCAL_HISTORY_WORKSPACE_CHANGED') {
+          global.dispatchEvent(new CustomEvent('soduwork-history-workspace-changed', { detail: { retry: !recovering } }));
+          return;
+        }
         if (got?.localCatalog && global.WorkspaceSidebarState?.localHistoryRevision?.(got.localCatalog.workspace) > got.localCatalog.revision)
           return;
-        if (!got?.ok || !global.WorkspaceSidebarState?.setLocalHistory(got.localCatalog, got.chats || []))
+        if (!got?.ok || catalog && got.localCatalog?.workspace !== catalog.workspace ||
+            !global.WorkspaceSidebarState?.setLocalHistory(got.localCatalog, got.chats || []))
           throw Error(got?.reason || '读取归档历史失败');
         // A later page may include a newer inventory with records before the
         // cursor. Restart that traversal instead of claiming it is complete.
@@ -382,7 +388,7 @@
     }
     // Local archives render independently of account requests or expired credentials.
     const local = sessionApi?.localHistorySupported === true
-      ? readLocal(false).then(() => current() && readLocal(true)).catch(error => {
+      ? readLocal(recovering).then(() => !recovering && current() && readLocal(true)).catch(error => {
         if (current()) message(error.message || '读取归档历史失败', true);
       }) : Promise.resolve();
     async function readAccount() {
@@ -391,7 +397,7 @@
       const rows = [], cursors = new Set();
       do {
         const got = separate
-          ? await sessionApi.history({ source: 'account', archived: true, limit: 200, after })
+          ? await sessionApi.history({ source: 'account', viewer, archived: true, limit: 200, after })
           : await sessionApi?.archivedHistory?.();
         if (!current()) return;
         if (got && !got.ok) throw Error(got.reason || '读取归档历史失败');
@@ -423,20 +429,24 @@
   global.addEventListener('soduwork-locale-change', () => {
     if (document.getElementById('archivePanel')?.classList.contains('show')) renderFiltered();
   });
-  const refreshAccount = () => {
+  const refreshAccount = event => {
     const before = stateKey;
     projectStore();
-    if (stateKey === before) return;
+    const workspaceChanged = event?.type === 'soduwork-history-workspace-changed';
+    if (stateKey === before && !workspaceChanged) return;
+    if (workspaceChanged) global.WorkspaceSidebarState?.clearLocalHistory?.();
     renderEpoch++;
     activeRead = null;
     archiveChats = []; archiveProjects = [];
     if (document.getElementById('archivePanel')?.classList.contains('show')) {
       renderFiltered();
-      void render();
+      if (workspaceChanged && event.detail?.retry === false) message('读取归档历史失败', true);
+      else void render(workspaceChanged);
     }
   };
   global.addEventListener('soduwork-device-auth', refreshAccount);
   global.addEventListener('soduwork-data-scope-changed', refreshAccount);
+  global.addEventListener('soduwork-history-workspace-changed', refreshAccount);
   global.openArchiveHistory = openArchiveHistory;
   global.closeArchiveHistory = closeArchiveHistory;
 })(window);

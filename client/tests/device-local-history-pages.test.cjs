@@ -22,7 +22,7 @@ async function fixture(t, count = 123) {
   const app = { getPath: () => root };
   const counters = { native: 0, external: 0 };
   let account = 'a', workspace;
-  const actor = () => account === 'a' ? identity() : identity('two');
+  const actor = () => account && identity(account === 'a' ? 'one' : 'two');
   let discover = async () => ({ ok: true, chats: [] }), discoverArchived = discover;
   const bridge = createPiSessionBridge({ app, runnerAdapters: [], sessionModule: {
     open: async () => assert.fail('Listing local history cannot start a runtime'),
@@ -299,6 +299,7 @@ test('trusted signed-out desktop can browse native rows and stale discovery cann
   require('../main/pi-session/environment-ipc').install({ app: f.app, session: f.bridge,
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) } });
   const read = options => handlers.get('pi-session-history')(desktopEvent(), options);
+  f.switch(null);
   const anonymous = await read({ source: 'local' });
   assert.equal(anonymous.ok, true);
   assert.equal(anonymous.chats.length, 42);
@@ -307,6 +308,46 @@ test('trusted signed-out desktop can browse native rows and stale discovery cann
   const initial = identity();
   auth.identity = () => initial; auth.session = () => initial.session;
   auth.localOwner = () => require('../main/platform-connections/runtime.cjs').scope(initial);
+  f.switch('a');
+  const viewer = { hub: initial.hub, user: 'one' };
+  const expired = await read({ source: 'local', viewer, workspace: anonymous.localCatalog.workspace,
+    catalogRevision: anonymous.localCatalog.revision, refresh: true });
+  assert.equal(expired.ok, false); assert.equal(expired.code, 'LOCAL_HISTORY_WORKSPACE_CHANGED');
+  assert.deepEqual(expired.chats, []); assert.equal(expired.localCatalog, undefined);
+  const restored = await read({ source: 'local', viewer });
+  assert.equal(restored.ok, true, restored.reason);
+  assert.notEqual(restored.localCatalog.workspace, anonymous.localCatalog.workspace);
+  assert.equal(restored.chats.length, 42);
+  for (const mismatch of [{ ...viewer, user: 'two' }, { ...viewer, hub: 'https://other.invalid' }]) {
+    for (const source of ['local', 'account']) {
+      const denied = await read({ source, viewer: mismatch });
+      assert.equal(denied.ok, false); assert.equal(denied.code, undefined);
+      assert.deepEqual(denied.chats, []); assert.equal(denied.localCatalog, undefined);
+    }
+  }
+  await f.store.register([{ id: 'account-private', historyAliasIds: ['private-alias'], historyProtection: 'account',
+    workOwner: auth.localOwner(), adapterId: 'pi', creator: { hub: viewer.hub, account: viewer.user }, at: 100 }]);
+  assert.ok((await read({ source: 'local', viewer })).localCatalog.items.some(item => item.id === 'account-private'));
+  for (const retainedOffline of [false, true]) {
+    if (retainedOffline) {
+      auth.identity = () => ({ hub: initial.hub, clientId: initial.clientId }); auth.session = () => ''; f.switch(null);
+      assert.equal(require('../main/conversation/history-access').actor(f.app).authenticated, false);
+      assert.ok(require('../main/conversation/history-access').actor(f.app).readScope);
+    }
+    const guest = { hub: viewer.hub, user: '' };
+    const page = await read({ source: 'local', viewer: guest, limit: 2 });
+    assert.equal(page.ok, true, page.reason);
+    assert.equal(page.localCatalog.workspace, anonymous.localCatalog.workspace);
+    assert.equal(page.localCatalog.items.length, 42);
+    assert.ok(page.localCatalog.items.every(item => item.id.startsWith('local-') && !item.historyAliasIds.includes('private-alias')));
+    assert.equal(page.chats.length, 2); assert.ok(page.chats.every(item => item.id.startsWith('local-')));
+    const more = await read({ source: 'local', viewer: guest, after: page.next, limit: 2,
+      workspace: page.localCatalog.workspace, catalogRevision: page.localCatalog.revision });
+    assert.ok(more.ok && more.chats.every(item => item.id.startsWith('local-')));
+    assert.equal(more.localCatalog.items, undefined);
+    assert.equal((await read({ source: 'account', viewer: guest })).ok, false);
+  }
+  auth.identity = () => initial; auth.session = () => initial.session; f.switch('a');
   f.discover(() => new Promise(resolve => { release = resolve; }));
   const pending = read({ source: 'local', refresh: true });
   while (!release) await new Promise(resolve => setImmediate(resolve));

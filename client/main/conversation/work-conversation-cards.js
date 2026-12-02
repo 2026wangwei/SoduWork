@@ -172,8 +172,8 @@ function restoredRequirementCard(card, captured) {
     return ownerScope === state.ownerScope ? card : { ...card, state: { ...state, ownerScope } };
   } catch (_) { return card; }
 }
-function visibleHistory(app, rows, identity, desktop = false) {
-  return require('./history-access').visible(app, rows, identity, desktop).map(row => {
+function visibleHistory(app, rows, identity, desktop = false, captured) {
+  return require('./history-access').visible(app, rows, identity, desktop, captured).map(row => {
     // Draft selection is separate from the Pi archive format and execution
     // provenance. Read only the bounded header, never card attachments.
     let selected = '';
