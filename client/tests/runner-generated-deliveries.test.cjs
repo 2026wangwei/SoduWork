@@ -21,18 +21,17 @@ test('Runner settlement keeps mixed final file references together in the chat a
       fs.writeFileSync(path.join(cwd, 'previous.pdf'), 'An earlier document');
       fs.utimesSync(path.join(cwd, 'previous.pdf'), new Date(0), new Date(0));
       const files = { 'meeting.md': '# Meeting\n', '报名表.csv': 'name,status\nGuest,confirmed\n' };
+      const earlyTimestamp = new Date('2020-01-01T00:00:00Z');
       const app = { getPath: () => root };
       let duringFollowUp;
       const runnerRuntime = { async rpc(op, payload) {
         if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: false, nativeDefaultAvailable: true, models: [] } };
         if (op === 'job.dispatch') {
-          // Restoring a timestamp during export also reproduces a filesystem clock
-          // behind the session clock. The completed journal still proves the writes.
-          const earlier = new Date(Date.now() - 60_000);
           for (const [name, text] of Object.entries(files)) {
-            const file = path.join(cwd, name);
-            fs.writeFileSync(file, text);
-            fs.utimesSync(file, earlier, earlier);
+            const target = path.join(cwd, name);
+            fs.writeFileSync(target, text);
+            // Reproduce a filesystem clock behind the session clock without a timing race.
+            fs.utimesSync(target, earlyTimestamp, earlyTimestamp);
           }
           fs.writeFileSync(path.join(cwd, 'format.js'), '// Format the exports.\n');
           return { ok: true, data: { ok: true, ref: runnerRefForDispatch(payload.dispatchId) } };
@@ -67,6 +66,16 @@ test('Runner settlement keeps mixed final file references together in the chat a
           const opened = await artifacts.resolveAsync(handle, item.artifactId);
           assert.equal(fs.readFileSync(opened.path, 'utf8'), files[item.relative]);
         }
+        const replaced = '报名表.csv';
+        const target = path.join(cwd, replaced);
+        fs.writeFileSync(target, files[replaced].replace('Guest', 'Other'));
+        fs.utimesSync(target, earlyTimestamp, earlyTimestamp);
+        for (const scan of [handle.outputSnapshot(), await handle.outputSnapshotAsync()]) {
+          assert.ok(scan.files.some(item => item.relative === 'meeting.md'));
+          assert.ok(!scan.files.some(item => item.relative === replaced));
+        }
+        fs.writeFileSync(target, files[replaced]);
+        fs.utimesSync(target, earlyTimestamp, earlyTimestamp);
         assert.equal((await session.send('谢谢').completion).ok, true);
         for (const scan of duringFollowUp) {
           assert.ok(!scan.files.some(file => Object.hasOwn(files, file.relative)),
