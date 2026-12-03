@@ -174,7 +174,7 @@ jobs:
         working-directory: hub-backend
       - run: npm ci
         working-directory: client
-      - name: Verify switched conversation previews and cloud website continuation
+      - name: Verify conversation switching, active-turn steering and delivery previews
         shell: bash
         working-directory: client
         run: |
@@ -183,6 +183,8 @@ jobs:
           "${launcher[@]}" node e2e/output-reopen.cjs
           "${launcher[@]}" node e2e/legacy-runner-plugin-history.cjs
           "${launcher[@]}" node e2e/cloud-delivery-preview.cjs
+          "${launcher[@]}" node e2e/new-chat-consent.cjs ../outputs/new-chat-consent --disable-gpu
+          "${launcher[@]}" node e2e/queue-send-now.cjs
       - run: xvfb-run -a npm test
         if: runner.os == 'Linux'
         working-directory: client
