@@ -5,7 +5,7 @@ const path = require('node:path');
 const net = require('node:net');
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
-const { installedRole, installedPages, waitForRenderer } = require('./installed-client-inspection.cjs');
+const { installedRole, installedPages, waitForRenderer, captureInstalledWindow } = require('./installed-client-inspection.cjs');
 const { acceptanceTiming } = require('./installed-client-timing.cjs');
 const { connect } = require('./installed-client-cdp.cjs');
 const { secureStorageProbe } = require('./installed-client-secure-storage.cjs');
@@ -89,8 +89,8 @@ async function main() {
     phase('main-inspector-discovery');
     const targets = await discover(inspectorPort, list => list.filter(item => item.webSocketDebuggerUrl), 'the main inspector');
     const mainSocket = await connect(targets[0].webSocketDebuggerUrl, { timeoutMs: timing.commandMs, trace: trace('main') }); sockets.push(mainSocket);
-    const evaluateMain = async expression => {
-      const value = await mainSocket.call('Runtime.evaluate', { expression, returnByValue: true });
+    const evaluateMain = async (expression, remainingMs) => {
+      const value = await mainSocket.call('Runtime.evaluate', { expression, returnByValue: true }, remainingMs);
       assert.equal(value.exceptionDetails, undefined, 'Main process inspection failed');
       return value.result.value;
     };
@@ -113,23 +113,24 @@ async function main() {
     phase('renderer-discovery');
     const appPath = report.runtimeStart.appPath;
     const pages = await discover(port, list => installedPages(list, appPath), 'the installed workspace and overlay');
-    for (const page of pages) {
-      phase('renderer-connect-' + report.pages.length);
-      const socket = await connect(page.webSocketDebuggerUrl, { timeoutMs: timing.commandMs, trace: trace('renderer-' + report.pages.length) }); sockets.push(socket);
+    for (const [index, page] of pages.entries()) {
+      phase('renderer-connect-' + index);
+      const socket = await connect(page.webSocketDebuggerUrl, { timeoutMs: timing.commandMs, trace: trace('renderer-' + index) }); sockets.push(socket);
       const call = socket.call;
-      phase('renderer-ready-' + report.pages.length);
+      phase('renderer-ready-' + index);
       const role = installedRole(page.url, appPath);
-      const dom = await waitForRenderer(call, { appPath, role, pageUrl: page.url, timeoutMs: timing.rendererMs });
+      const deadline = Date.now() + timing.rendererMs;
+      const dom = await waitForRenderer(call, { appPath, role, pageUrl: page.url, timeoutMs: timing.rendererMs, deadline });
+      const observed = { ...dom, role, localStoragePreserved: false };
+      report.pages.push(observed);
       const key = 'soduwork-install-acceptance-marker-' + role;
-      phase('renderer-data-' + report.pages.length);
+      phase('renderer-data-' + index);
       if (markerMode === 'write') await call('Runtime.evaluate', { expression: `localStorage.setItem('${key}','preserved')` });
       const stored = await call('Runtime.evaluate', { returnByValue: true, expression: `localStorage.getItem('${key}')` });
       assert.equal(stored.result.value, 'preserved', 'Renderer user data was not preserved');
-      phase('renderer-screenshot-' + report.pages.length);
-      const shot = await call('Page.captureScreenshot', { format: 'png' });
-      const screenshot = output + '.page-' + report.pages.length + '.png';
-      fs.writeFileSync(screenshot, Buffer.from(shot.data, 'base64'));
-      report.pages.push({ ...dom, role, screenshot, localStoragePreserved: true });
+      observed.localStoragePreserved = true;
+      phase('renderer-screenshot-' + index);
+      await captureInstalledWindow(observed, page.id, output + '.page-' + index + '.png', evaluateMain, call, { deadline });
       if (page === pages.at(-1)) {
         phase('graceful-exit');
         // Ask Electron to exit normally through its local main-process inspector.

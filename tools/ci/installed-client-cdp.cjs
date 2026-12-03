@@ -30,13 +30,16 @@ async function connect(url, { timeoutMs = 10000, Socket = WebSocket, trace = () 
     socket.addEventListener('open', onOpen); socket.addEventListener('error', onError); socket.addEventListener('close', onError);
   });
   trace({ command: 'connect', ok: true, elapsedMs: Date.now() - opened });
-  async function call(method, params = {}) {
+  async function call(method, params = {}, remainingMs = timeoutMs) {
     const started = Date.now();
     try {
       if (closed) throw Error('Inspector connection is closed');
       const result = await new Promise((resolve, reject) => {
         const requestId = ++id;
-        const timer = setTimeout(() => { pending.delete(requestId); reject(Error(method + ' timed out')); }, timeoutMs);
+        const timer = setTimeout(() => {
+          pending.delete(requestId);
+          reject(Object.assign(Error(method + ' timed out'), { code: 'CDP_COMMAND_TIMEOUT', method }));
+        }, Math.min(timeoutMs, remainingMs));
         pending.set(requestId, { timer, resolve, reject, method });
         try { socket.send(JSON.stringify({ id: requestId, method, params })); }
         catch { clearTimeout(timer); pending.delete(requestId); reject(Error('Inspector send failed')); }
