@@ -404,6 +404,68 @@ test('a multi-file export interrupted before publication can retry on a volume w
   assert.deepEqual((await versions.exportTurn(options)).map(row => row.path), rebuilt.map(row => row.path));
 });
 
+test('Windows working copy publication rechecks authority and staged files on sharing violations', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const locked = code => Object.assign(Error('Windows sharing violation'), { code });
+  async function arrange(t, beforeRename) {
+    const f = fixture(t), turnId = 'locked';
+    const archive = await f.deliver(turnId, { 'report.md': 'verified' });
+    const rename = fs.renameSync;
+    let attempts = 0;
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      if (path.basename(from).startsWith('.soduwork-copy-')) beforeRename(++attempts, from);
+      return rename(from, to);
+    });
+    return { run: (guard = f.guard) => versions.exportTurn({ ...f, archive, turnId, guard }),
+      attempts: () => attempts, published: () => fs.readdirSync(path.join(f.workspace, '会话成果', f.workspaceKey)) };
+  }
+  await t.test('brief locks on a file and its directory are retried', async t => {
+    const copy = await arrange(t, attempt => {
+      if (attempt === 1) throw locked('EPERM');
+      if (attempt === 2) throw locked('EBUSY');
+    });
+    const [row] = await copy.run();
+    assert.equal(fs.readFileSync(row.path, 'utf8'), 'verified');
+    assert.equal(copy.attempts(), 3);
+    assert.deepEqual(copy.published(), [path.basename(path.dirname(row.path))]);
+  });
+  await t.test('revoked access prevents another rename', async t => {
+    const copy = await arrange(t, () => { throw locked('EBUSY'); });
+    await assert.rejects(copy.run(() => { if (copy.attempts()) throw Error('Revoked'); }), /Revoked/);
+    assert.equal(copy.attempts(), 1);
+    assert.deepEqual(copy.published(), []);
+  });
+  await t.test('altered staged bytes cannot be published on retry', async t => {
+    const copy = await arrange(t, (_attempt, directory) => {
+      fs.writeFileSync(path.join(directory, 'report.md'), 'unverified');
+      throw locked('EPERM');
+    });
+    await assert.rejects(copy.run(), /工作副本内容已变化/);
+    assert.equal(copy.attempts(), 1);
+    assert.deepEqual(copy.published(), []);
+  });
+  await t.test('persistent failures stop without publishing a partial directory', async t => {
+    const copy = await arrange(t, () => { throw locked('EPERM'); });
+    await assert.rejects(copy.run(), { code: 'EPERM' });
+    assert.equal(copy.attempts(), 5);
+    assert.deepEqual(copy.published(), []);
+  });
+  await t.test('a concurrent publisher finishes while the first waits', async t => {
+    let winner;
+    const copy = await arrange(t, attempt => {
+      if (attempt === 1) { winner = copy.run(); throw locked('EPERM'); }
+    });
+    const [reused] = await copy.run(() => winner);
+    const [original] = await winner;
+    assert.equal(reused.path, original.path);
+    assert.equal(reused.unchanged, true);
+    assert.equal(original.unchanged, false);
+    assert.equal(copy.attempts(), 2);
+    assert.deepEqual(copy.published(), [path.basename(path.dirname(original.path))]);
+  });
+});
+
 
 test('a relocated ancestor cannot redirect working copies into a different project', async t => {
   const f = fixture(t), archive = await f.deliver('guarded', { 'report.md': 'verified' });

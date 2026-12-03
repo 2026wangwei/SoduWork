@@ -472,31 +472,35 @@ async function exportTurn({ profile, id, archive, turnId, workspace, workspaceKe
       for (let dir = path.dirname(target); !directories.has(dir); dir = path.dirname(dir)) directories.add(dir);
     }
     await storage().syncDirectories(workspace, directories);
-    await authorize();
-    checkStaging();
-    assertNoLinks(workspace, destination);
-    for (const directory of directories) {
-      assertNoLinks(workspace, directory);
-      for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-        const child = path.join(directory, entry.name);
-        if (entry.isDirectory() && directories.has(child)) continue;
-        if (!entry.isFile() || !staged.has(child)) throw Error('工作副本目录已变化');
+    for (let attempt = 0; ; attempt++) {
+      await authorize();
+      checkStaging();
+      assertNoLinks(workspace, destination);
+      for (const directory of directories) {
+        assertNoLinks(workspace, directory);
+        for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+          const child = path.join(directory, entry.name);
+          if (entry.isDirectory() && directories.has(child)) continue;
+          if (!entry.isFile() || !staged.has(child)) throw Error('工作副本目录已变化');
+        }
       }
-    }
-    for (const [target, expected] of staged) {
-      const current = fs.lstatSync(target, { bigint: true });
-      if (current.nlink !== 1n || !same(expected, stamp(current))) throw Error('工作副本内容已变化');
-    }
-    // Publish a complete sibling directory on the same volume. This works on
-    // removable filesystems without hard links and never replaces existing files.
-    try {
+      for (const [target, expected] of staged) {
+        const current = fs.lstatSync(target, { bigint: true });
+        if (current.nlink !== 1n || !same(expected, stamp(current))) throw Error('工作副本内容已变化');
+      }
+      // Publish the complete directory atomically and keep a concurrent publisher's copy.
       if (fs.existsSync(destination)) return await existingCopies(workspace, destination, versions, authorize);
-      fs.renameSync(staging, destination);
-      published = true;
-    } catch (error) {
-      const raced = await existingCopies(workspace, destination, versions, authorize);
-      if (!raced) throw error;
-      return raced;
+      try {
+        fs.renameSync(staging, destination);
+        published = true;
+        break;
+      } catch (error) {
+        const raced = await existingCopies(workspace, destination, versions, authorize);
+        if (raced) return raced;
+        // A Windows reader can briefly deny renaming the directory or one of its files.
+        if (process.platform !== 'win32' || !['EPERM', 'EBUSY'].includes(error.code) || attempt === 4) throw error;
+        await new Promise(resolve => setTimeout(resolve, 25 * 2 ** attempt));
+      }
     }
     await storage().syncDirectories(workspace, new Set([workspace, path.dirname(base), base]));
     return versions.map(version => copyRow(workspace, destination, version, false, false));
