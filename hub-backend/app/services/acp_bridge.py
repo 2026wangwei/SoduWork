@@ -278,6 +278,7 @@ class AcpBridge:
         self.scratch_images: dialogue_delivery.OpenCodeScratchImages | None = None
         self.delivery_answer_parts: list[str] = []
         self.chat_file_writes: set[Path] = set()
+        self.chat_image_digests: dict[Path, bytes] = {}
         self.terminals: dict[str, _Terminal] = {}
         self.stderr_head: list[str] = []
         self.stderr_tail: list[str] = []
@@ -776,10 +777,12 @@ class AcpBridge:
             if (same_session and tool_id in self.native_image_calls and self.prompt_active and update.get("status") == "completed"
                     and self.permission == "workspace" and self.access.mode != "readonly"):
                 try:
-                    image = codex_generated_image.collect(update, self.cwd, os.environ.get("CODEX_HOME"),
-                                                          self.session_id, tool_id, self.delivery_workspace_key)
+                    image, digest = codex_generated_image.collect_with_digest(
+                        update, self.cwd, os.environ.get("CODEX_HOME"),
+                        self.session_id, tool_id, self.delivery_workspace_key)
                     if self.expected_chat_file:
                         self.chat_file_writes.add(image)
+                        self.chat_image_digests[image] = digest
                     receipt["result"] = "Generated image: " + str(image.relative_to(self.cwd))
                 except (OSError, ValueError) as exc:
                     detail = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
@@ -980,7 +983,7 @@ class AcpBridge:
                                                 if self.scratch_images and self.access.mode != "readonly" else ([], False))
                     links, issue = dialogue_delivery.assess(
                         self.cwd, self.delivery_workspace_key, self.expected_chat_file, delivery_before,
-                        answer, self.chat_file_writes, correcting_delivery)
+                        answer, self.chat_file_writes, correcting_delivery, image_digests=self.chat_image_digests)
                     if published:
                         links, issue = list(dict.fromkeys([*links, *scratch_links])), ""
                     if links:

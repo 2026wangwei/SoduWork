@@ -606,14 +606,15 @@ async function _sendCore(textOverride, sendOptions) {
     const reworkTaskId = draftRework?.taskId, reworkRequestId = draftRework?.requestId;
     // The saved composer can be restored before the task rail. Only a scoped
     // draft with a rejection that we can recheck may dispatch in that window.
-    const matchesReworkTask = () => ctx._activeCollabTaskId ? reworkTaskId === ctx._activeCollabTaskId
-      : Boolean(useComposer && draftRework?.owner && reworkRequestId);
-    if (useComposer && draftRework && !ctx._activeCollabTaskId && !matchesReworkTask()) {
-      global.petSay?.('暂时无法确认返修轮次，草稿已保留，请稍后重试。');
+    const matchesReworkTask = () => (!sendOptions?.taskId || sendOptions.taskId === reworkTaskId) &&
+      (ctx._activeCollabTaskId ? reworkTaskId === ctx._activeCollabTaskId
+        : Boolean(useComposer && draftRework?.owner && reworkRequestId));
+    if (useComposer && draftRework && !matchesReworkTask()) {
+      global.petSay?.('暂时无法确认返修需求或验收轮次。草稿已保留，请选择原需求重试，或返回普通对话。');
       return false;
     }
     const reworkSession = Boolean(reworkTaskId && matchesReworkTask() &&
-      (useComposer || sendOptions?.taskId === reworkTaskId) && (!sendOptions?.taskId || sendOptions.taskId === reworkTaskId));
+      (useComposer || sendOptions?.taskId === reworkTaskId));
     if (reworkSession && reworkRequestId) {
       const submittedInput = input?.value, revision = input?.dataset?.editRevision;
       let task;

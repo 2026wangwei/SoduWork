@@ -66,6 +66,22 @@ test('an unfenced Pi image declaration keeps JSON delimiters out of its clickabl
   }
 });
 
+test('a multiline Pi media declaration is resolved as one object between paragraphs', () => {
+  const marked = require('../core/markdown.js');
+  const image = { type: 'image', items: [{ url: 'https://example.test/photo?fit=crop&v=2', title: 'Curly { braces } and "quotes"' }] };
+  const payload = JSON.stringify(image, null, 2);
+  const tokens = marked.lexer('Artwork:\n' + payload + '\n[Details](guide.md)');
+  assert.deepEqual(tokens.map(token => token.type), ['paragraph', 'compatibleMediaLine', 'paragraph']);
+  assert.equal(tokens[1].text, payload);
+  assert.equal(tokens[1].presentation, 'reference');
+  assert.match(marked.parser(tokens), /<p data-media-candidate="reference">/);
+
+  const example = '```json\n' + payload + '\n```';
+  assert.doesNotMatch(marked.parse(example), /data-media-candidate/);
+  assert.doesNotMatch(marked.parse(payload + ' trailing prose'), /data-media-candidate/);
+  assert.doesNotMatch(marked.parse(payload.replace('"type"', '"other"')), /data-media-candidate/);
+});
+
 test('local media lines keep path punctuation literal between rich Markdown paragraphs', () => {
   const marked = require('../core/markdown.js');
   const payload = JSON.stringify({ type: 'gallery', items: [
