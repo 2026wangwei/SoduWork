@@ -113,7 +113,7 @@ def activate(data_root: str, *, connected: bool = False) -> None:
         _PROBE_GENERATION = uuid.uuid4()
 
 
-def model_catalog_home(data_root: str, ref: str) -> str:
+def model_catalog_home(data_root: str, ref: str, *, require_binding: bool = False) -> str:
     """Resolve the runtime's account binding without creating a home or importing login data."""
     with _LOCK:
         if ref:
@@ -124,6 +124,8 @@ def model_catalog_home(data_root: str, ref: str) -> str:
                 if mode:
                     return (account_home if mode == _MODE else connected_home)(data_root)
                 return "" if os.path.lexists(binding + ".wal") else conversation
+        if require_binding:
+            return ""
         return selected_home(data_root) or connected_home(data_root)
 
 

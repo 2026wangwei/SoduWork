@@ -95,6 +95,19 @@ class LocalRpcTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(forwarded["_localParent"])
             self.assertEqual(forwarded["calls"], request["calls"])
 
+    async def test_background_command_lookup_uses_only_the_local_query_lane(self):
+        server = self.create(self.runner()._local_rpc_dispatch)
+        request = {"op": "runtime.history.codexBackgroundCommands", "ref": "chat", "adapterId": "codex-harness",
+                   "revision": 5, "callIds": ["exec"]}
+        with patch("app.services.local_base._STORE", "/trusted/local-runs"), \
+                patch("app.services.codex_background_history.lookup", return_value={"callIds": ["exec"]}) as lookup:
+            await server.submit("background", request)
+            self.assertEqual((await self.reply("background"))["result"]["data"], {"callIds": ["exec"]})
+            root, forwarded = lookup.call_args.args
+            self.assertEqual(root, "/trusted/local-runs")
+            self.assertTrue(forwarded["_localParent"])
+            self.assertEqual(forwarded["callIds"], ["exec"])
+
     async def test_account_models_follow_the_native_binding_and_executing_cli(self):
         from app.services import codex_account_home as account, codex_runtime_home
         dispatch = self.runner()._local_rpc_dispatch

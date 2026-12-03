@@ -767,6 +767,10 @@ class Runner:
             from app.services import codex_image_history, local_base
             receipts = await runner_local_rpc.to_thread(codex_image_history.lookup, local_base._STORE, message)
             return {"ok": True, "data": receipts}
+        if op == "runtime.history.codexBackgroundCommands":
+            from app.services import codex_background_history, local_base
+            receipts = await runner_local_rpc.to_thread(codex_background_history.lookup, local_base._STORE, message)
+            return {"ok": True, "data": receipts}
         if op == "runtime.history.qwenCancelledWrites":
             from app.services import local_base, qwen_tool_history
             receipts = await runner_local_rpc.to_thread(qwen_tool_history.lookup, local_base._STORE, message)
