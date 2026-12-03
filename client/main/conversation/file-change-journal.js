@@ -176,7 +176,8 @@ async function snapshot(cwd, rawOptions) {
   }
   if (!stat.isDirectory()) return { schemaVersion: SCHEMA_VERSION, cwd: root, files: {}, truncated: false, capturedAt: Date.now() };
   const walked = await walk(root, opts);
-  if (opts.includeEvidence) {
+  if (opts.includeEvidence || opts.scratchWorkRoot &&
+      require('./workspace-binding.cjs').ownsScratch(opts.workspaceBinding, opts.scratchWorkRoot, cwd, root)) {
     const { stamp } = require('./runtime-artifacts.cjs');
     const { readVersion } = require('./device-artifact-archive.cjs');
     // Only the reserved raster evidence directory can add hidden files to a

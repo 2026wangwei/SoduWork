@@ -60,8 +60,10 @@ function createConfiguration(getApp) {
       if (!stat.isDirectory()) throw new Error('所选工作位置不是文件夹');
       return dir;
     }
-    const dir = path.join(workDir(app), 'temp', ref);
-    fs.mkdirSync(dir, { recursive: true });
+    const base = workDir(app), parent = path.join(base, 'temp'), dir = path.join(parent, ref);
+    fs.mkdirSync(parent, { recursive: true });
+    if (fs.lstatSync(parent).isSymbolicLink()) throw Error('临时会话目录不能是链接');
+    fs.mkdirSync(dir, { mode: 0o700 });
     return dir;
   }
   return { _conf, _saveConf, workDir, _defaultCwd, _newSessionCwd };

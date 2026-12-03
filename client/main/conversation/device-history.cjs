@@ -142,7 +142,11 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
           ? path.basename(row.cwd) : ref;
         if (!workRoot || row.deliveryWorkspaceKey) return;
         root = await fs.realpath(row.cwd).catch(() => '');
-        if (!artifacts.isScratchDirectory(workRoot(), row.cwd, root, directory)) return;
+        const base = workRoot();
+        const bindings = require('./workspace-binding.cjs');
+        const binding = !requirement && !row.deviceTransferId && !priorBody?.imported && bindings.read(app, row.id);
+        if (binding?.scratchRef ? !bindings.ownsScratch(binding, base, row.cwd, root)
+          : !artifacts.isScratchDirectory(base, row.cwd, root, directory)) return;
       }
       if (!journal.turnId || !journal.files?.length || journal.truncated || !artifacts.matchesJournalRoot(root, journal.cwd)) return;
       const prior = !priorBody?.imported || locallyReceivedArtifacts(row, priorBody) ? priorBody?.localArtifactHistory : undefined;
@@ -418,6 +422,14 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       await register([{ ...current, deviceHistory: true, historyContentState: 'available',
         ...replayedUsage(data.snapshot, current),
         ...(data.historyProtection ? { historyProtection: data.historyProtection } : {}) }], { expectedRevision: current.revision }); check();
+      if (workspace?.firstTurnAt && !row.deliveryWorkspaceKey && !row.deviceTransferId && !data.imported &&
+          !data.historyProtection && !manifest?.deviceShared && !data.nativeConflict && data.coverage.complete) {
+        try {
+          const evidence = check.evidence(), origin = data.coverage.sources.find(source => source.id === row.id);
+          if (allowsArtifacts(evidence) && !requiresNativeEvidence(evidence))
+            require('./workspace-binding.cjs').recoverScratch(app, row, workRoot?.(), workspace, origin?.adapterId);
+        } catch { /* A missing or contended legacy binding does not prevent reading the conversation. */ }
+      }
       if (hasUnresolvedTools(previous) && !hasUnresolvedTools(data)) onToolsSettled(row.id);
       return data;
     })().finally(() => {

@@ -1137,6 +1137,11 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         (Boolean(local?.deliveryWorkspaceKey) || !scratchCwd) : Boolean(opts.cwd);
       const deliveryWorkspace = localChat && explicitProject
         ? deliveryWorkspaces.allocate(cwd, local?.deliveryWorkspaceKey ?? undefined) : null;
+      // Keep the original desktop allocation across new runtime handles on resume.
+      // Explicitly selected folders never receive another chat's scratch ownership.
+      const scratchWorkRoot = localChat && !explicitProject ? workDir(app) : undefined;
+      if (scratchWorkRoot && !resume && workspaces.ownsScratch({ ...workspaceBinding, scratchRef: ref }, scratchWorkRoot, cwd))
+        workspaceBinding.scratchRef = ref;
       let openingTimedOut = false;
       const openingPromise = Promise.resolve().then(async () => {
         await assertHistoryCurrent();
@@ -1147,7 +1152,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         accessConsent?.assertValid();
         workspaces.check(workspaceBinding, cwd);
         return session.open({
-        workspaceBinding, accessConversationId: opts.chatId,
+        workspaceBinding, scratchWorkRoot, accessConversationId: opts.chatId,
         app, identity, cwd: spec.cwd, ref, deliveryWorkspace, runtimeConversationId: resume?.runtimeConversationId,
         deviceHistoryRecovery, deviceContinuationGrant: continuationGrant, startDeviceSegment,
         workConversation: work.bootstrap,

@@ -563,6 +563,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       ? row.grantDigest : '';
   }
   const deliveryWorkspace = opts.deliveryWorkspace || null;
+  const journalOptions = { scratchWorkRoot: opts.scratchWorkRoot, workspaceBinding: opts.workspaceBinding };
   const outputRoot = () => deliveryWorkspaces.root(cwd, deliveryWorkspace);
   const outputChanges = () => (deliveryWorkspace ? state.deliveryFileChanges : state.fileChanges) || null;
   let accessControl = { schema: 'soduwork.access-policy/v1', supported: false, modes: [], canChangeDuringSession: false };
@@ -756,7 +757,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     state.artifactCaptureWarning = '';
     if (deliveryWorkspace) state.deliveryFileChanges = null;
     [journal.before, journal.draftBefore] = await Promise.all([
-      fileChangeJournal.snapshot(cwd).catch(() => null),
+      fileChangeJournal.snapshot(cwd, journalOptions).catch(() => null),
       deliveryWorkspaces.deliverySnapshot(cwd, deliveryWorkspace, fileChangeJournal.snapshot),
     ]);
   }
@@ -765,7 +766,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     if (!journal) return;
     if (!generationGateActive) activeFileJournal = null;
     try {
-      const after = await fileChangeJournal.snapshot(cwd);
+      const after = await fileChangeJournal.snapshot(cwd, journalOptions);
       state.fileChanges = journal.before
         ? fileChangeJournal.compare(journal.before, after, { turnId: journal.turnId })
         : { schemaVersion: fileChangeJournal.SCHEMA_VERSION, turnId: journal.turnId,

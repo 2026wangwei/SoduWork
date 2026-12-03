@@ -61,13 +61,13 @@ function collect(cwd, options = {}) {
         // Revalidate the directory and canonical file before reading any bytes.
         if (directory(root) !== folder) continue;
         const candidate = path.join(folder, entry.name), stat = fs.lstatSync(candidate);
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || stat.size > MAX_BYTES) continue;
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size <= 0 || stat.size > MAX_BYTES) continue;
         const target = realpath(candidate);
         if (path.relative(folder, target) !== entry.name) continue;
         fd = fs.openSync(target, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
         const current = fs.fstatSync(fd), at = Math.round(current.mtimeMs);
-        if (!current.isFile() || current.ino !== stat.ino || current.dev !== stat.dev ||
-            options.until && (current.nlink !== 1 || current.ctimeMs < since || current.ctimeMs > latest) ||
+        if (!current.isFile() || current.nlink !== 1 || current.ino !== stat.ino || current.dev !== stat.dev ||
+            options.until && (current.ctimeMs < since || current.ctimeMs > latest) ||
             current.size <= 0 || current.size > MAX_BYTES || at < since || at > latest) continue;
         const bytes = Buffer.alloc(32), length = fs.readSync(fd, bytes, 0, bytes.length, 0);
         if (!raster(bytes.subarray(0, length), extension)) continue;

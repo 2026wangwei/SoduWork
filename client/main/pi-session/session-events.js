@@ -28,6 +28,7 @@ function snapshotWithTimeout(fileChangeJournal, cwd, timeoutMs, options) {
 // State remains owned by the session; accessors keep async transitions live.
 function create(ctx) {
   const pendingMedia = new Set();
+  const journalOptions = { scratchWorkRoot: ctx.opts?.scratchWorkRoot, workspaceBinding: ctx.opts?.workspaceBinding };
   const stampUsage = require('./usage-attribution').create(() => ctx.prep);
   const {
     SCOPE_ENTRY_TYPE, fileChangeJournal, goalLoop, goalQuality, goalToolStages,
@@ -273,7 +274,7 @@ async function beginTurnJournal(turn) {
     if (workspace) ctx.handle.deliveryFileChanges = null;
     const snapshot = (dir, options) => snapshotWithTimeout(fileChangeJournal, dir, ctx.journalSnapshotTimeoutMs, options);
     const [before, draftBefore] = await Promise.all([
-      snapshot(cwd).catch(() => null),
+      snapshot(cwd, journalOptions).catch(() => null),
       deliveryWorkspaces.deliverySnapshot(cwd, workspace, snapshot),
     ]);
     ctx.activeTurnJournal = { turnId, startedAt, cwd, before, draftBefore };
@@ -287,7 +288,7 @@ async function finishTurnJournal(result, verifyDelivery) {
       await Promise.allSettled([...pendingMedia]);
     }
     try {
-      const after = await snapshotWithTimeout(fileChangeJournal, journal.cwd, ctx.journalSnapshotTimeoutMs);
+      const after = await snapshotWithTimeout(fileChangeJournal, journal.cwd, ctx.journalSnapshotTimeoutMs, journalOptions);
       ctx.handle.fileChanges = journal.before
         ? fileChangeJournal.compare(journal.before, after, { turnId: journal.turnId })
         : {
