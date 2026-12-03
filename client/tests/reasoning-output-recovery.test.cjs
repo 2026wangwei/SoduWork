@@ -314,6 +314,32 @@ test('a GLM follow-up continues after a new tool result without repeating the to
   assert.equal(f.requests.at(-1).reasoning_effort, f.requests[0].reasoning_effort);
 });
 
+for (const changed of [false, true]) {
+  test('GLM recovery after rereading the same file requires a changed result: ' + changed, { timeout: 30000 }, async t => {
+    const f = await nativeFixture(t, { id: 'glm-5.3', thinkingFormat: 'zai', maxOutputTokens: 8192 });
+    const filename = path.join(f.cwd, 'source.md');
+    fs.writeFileSync(filename, 'First verified source.');
+    f.reply((_body, count) => {
+      if (count === 1 || count === 3) {
+        if (changed && count === 3) fs.writeFileSync(filename, 'Updated verified source.');
+        return { tool: 'read', args: { path: 'source.md' } };
+      }
+      if (count === 2 || count === 4) return { respond: reasoningLength };
+      return { text: 'Finished using the updated source.' };
+    });
+    const result = await f.handle.submit('Read source.md and summarize it.').completion;
+    assert.equal(f.requests.length, changed ? 5 : 4);
+    const reads = f.handle.snapshot().tools.filter(tool => tool.name === 'read');
+    assert.equal(reads.length, 2);
+    assert.notEqual(reads[0].id, reads[1].id);
+    if (changed) assert.equal(resultState(result), 'completed');
+    else {
+      assert.equal(result.failureKind, 'output-incomplete');
+      assert.equal(f.handle.snapshot().completion.incompleteReason, 'reasoning-limit');
+    }
+  });
+}
+
 test('Pi scopes the literal starter to the plan and restores its clarification chain across reopen', { timeout: 30000 }, async t => {
   const f = await nativeFixture(t);
   const sample = '<style>main{display:grid;';

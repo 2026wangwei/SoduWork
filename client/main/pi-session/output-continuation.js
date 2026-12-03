@@ -6,6 +6,7 @@ const contextRecovery = require('./context-recovery');
 const MARKER = '<soduwork-internal-output-continue>';
 const protocolGuard = require('../agent-runtime/protocol-guard');
 const handoff = require('./action-handoff');
+const { receipts } = require('./tool-progress');
 const MAX_CONTINUATIONS = 2;
 
 /*
@@ -152,19 +153,22 @@ async function complete(session, accumulator, initialPrompt, initialOptions, hoo
     return '';
   };
   await contextRecovery.prompt(session, accumulator, initialPrompt, initialOptions, cfg);
-  let continuations = 0, lastRecoveryTools = null;
+  let continuations = 0, previousReceipts = null;
   const recoveryPrompts = [];
   let why = reason();
   let loopDetected = looksLikeOutputLoop(accumulator, messageFrom, toolFrom, '');
   const reasoningOnly = value => value === 'reasoning-limit' || value === 'missing-answer';
-  // Another reasoning recovery needs a successful tool receipt since the last
-  // one. Repeated thinking cannot spend the remaining continuation budget.
+  // The SDK can assign a fresh call ID to the same action. Reuse the native
+  // tool guard's digest of the name, arguments and returned content.
   const reasoningReady = () => {
     if (!reasoningOnly(why)) return true;
     const tools = accumulator.state.tools || [];
     return !tools.some(tool => tool.state === 'running') &&
       !tools.slice(toolFrom).some(tool => tool.state === 'cancelled' || denied(tool)) &&
-      (lastRecoveryTools === null || tools.slice(lastRecoveryTools).some(tool => tool.state === 'done' && !tool.isError));
+      (previousReceipts === null || tools.slice(toolFrom).some(tool => {
+        const receipt = receipts.get(tool);
+        return tool.state === 'done' && receipt && !previousReceipts.has(receipt);
+      }));
   };
   while (!stopped() && why && why !== 'context-full' && !loopDetected && continuations < max && reasoningReady()) {
     continuations += 1;
@@ -177,7 +181,7 @@ async function complete(session, accumulator, initialPrompt, initialOptions, hoo
     const nextPrompt = continuationPrompt(continuations, why, cfg.workflowOutputFiles);
     const run = () => contextRecovery.prompt(session, accumulator, nextPrompt, { images: [] }, cfg);
     if (reasoningOnly(why)) {
-      lastRecoveryTools = turnToolFrom;
+      previousReceipts = new Set((accumulator.state.tools || []).slice(toolFrom).map(tool => receipts.get(tool)));
       recoveryPrompts.push(nextPrompt);
       await withReasoningRecovery(session, recoveryPrompts, run);
     } else await run();

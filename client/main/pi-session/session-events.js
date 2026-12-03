@@ -219,10 +219,11 @@ const onPiEvent = (ev) => {
         ' 次失败、返回空结果或重复相同操作与结果。已停止本轮以避免无效循环，已有进度和文件都已保留。');
       return;
     }
-    runControl.observeEvent(ctx.run, ev, toolGuard.executionPolicy);
+    const receipt = runControl.observeEvent(ctx.run, ev, toolGuard.executionPolicy);
     let touched;
     try {
       touched = ctx.acc.push(ev);
+      if (receipt && touched?.tool) toolProgress.receipts.set(touched.tool, receipt);
     } catch (e) { return; }
     if (touched && touched.kind === 'protocol-leak') {
       _stopProtocolIssue(touched.issue);
