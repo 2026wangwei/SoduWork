@@ -876,10 +876,8 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     const prefix = native.publicSnapshot(data.snapshot);
     // A continued handle will append to the original dialogue checksum chain. Restore
     // its verified user spelling in the public prefix, keeping the native archive intact.
-    if (recoveredInputs.size && !data.pendingUserTail) {
-      for (const message of prefix.messages) {
-        if (message.role === 'user' && recoveredInputs.has(message.id)) message.text = recoveredInputs.get(message.id);
-      }
+    if (data.coverage?.complete && !data.pendingUserTail) {
+      for (const [index, text] of recoveredInputs) prefix.messages[index].text = text;
     }
     return require('./unstarted-pi-recovery.cjs').carry(data.nativeReadError, { row: verified, prefix,
       ...(data.localArtifactHistory && !data.historyProtection && (locallyReceivedArtifacts(row, data) || !data.imported && allowsArtifacts(verified))

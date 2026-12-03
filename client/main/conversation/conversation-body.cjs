@@ -34,7 +34,7 @@ function withTranscript(data, dialogue, recoveredInputs) {
     // Keep both the original turn order and exact comparisons for untrimmed journals.
     if (item.role === 'user' && !item.userTextUntrimmed && wanted.text.length > item.text.length &&
         runnerIds.has(item.id?.match(/^(.+):\d+$/)?.[1]) && legacyRunnerText(wanted.text) === item.text) {
-      recoveredInputs?.set(item.id, wanted.text);
+      recoveredInputs?.set(item.sourceIndex, wanted.text);
       matched++; index++; continue;
     }
     if (index >= comparedUntil && consumed === 0 && item.role === 'assistant' && item.text !== wanted.text &&

@@ -1346,11 +1346,13 @@ test('legacy Runner boundary whitespace matches only the user at the same native
   const data = { snapshot: { messages }, coverage: { complete: true,
     sources: [{ id: 'segment:a', adapterId: 'codex' }, { id: 'segment-b', adapterId: 'qwen' }] } };
   const dialogue = messages.map((m, i) => ({ role: m.role, text: i % 2 ? (m.text || 'one') : 'first  ' }));
-  assert.equal(withTranscript(data, dialogue), data);
-  for (const recorded of [' first', 'first\n', 'first\t ', 'first\u00a0 ', '\u001d\r\nfirst\u0085\u3000']) {
+  const recovered = new Map();
+  assert.equal(withTranscript(data, dialogue, recovered), data);
+  assert.deepEqual([...recovered], [[0, 'first  '], [2, 'first  ']]);
+  for (const recorded of [' first', 'first\n', 'first\r\n', '\tfirst\t ', '\u3000first\u00a0 ', '\x1cfirst\x85', '\u001d\r\nfirst\u0085\u3000']) {
     assert.equal(withTranscript(data, [{ role: 'user', text: recorded }, ...dialogue.slice(1)]), data);
   }
-  for (const changed of ['\uFEFFfirst', 'fi\nrst', 'first\nother', 'other']) {
+  for (const changed of ['\uFEFFfirst', 'fi\nrst', 'fir st', 'first\nother', 'first\ufeff', 'first\u200b ', 'other']) {
     const result = withTranscript(data, [{ role: 'user', text: changed }, ...dialogue.slice(1)]);
     assert.equal(result.coverage.complete, false);
     assert.equal(result.snapshot.messages[messages.length].historyTranscriptBoundary, true);
@@ -1422,6 +1424,34 @@ test('a reopened Kimi plugin turn aligns the legacy stripped journal without inv
   assert.equal(reopened.prefix.messages.some(message => message.historyTranscriptBoundary), false);
   followup.push({ kind: 'do', tool: 'Run', callId: 'unconfirmed' });
   await assert.rejects(f.history.prepareContinuation(row.id, { refresh: true }), { code: 'HISTORY_UNRESOLVED_TOOLS' });
+});
+
+test('reopening a continued Runner chat keeps the original input after its source is frozen', async t => {
+  const f = fixture(t), row = { ...f.row, path: '', adapterId: 'dsh' };
+  const segments = require('../main/conversation/runtime-segments');
+  const dialogue = [{ role: 'user', text: 'Create a harp\n' }, { role: 'assistant', text: 'Created' }];
+  const followUp = [{ role: 'user', text: 'Change the color' }, { role: 'assistant', text: 'Updated' }];
+  t.mock.method(require('../main/runner-runtime'), 'rpc', async (method, { ref, since }) => {
+    assert.equal(method, 'job.session');
+    const events = (ref === row.id ? dialogue : followUp).map(({ role, text }, i) => ({
+      seq: i + 1, kind: role === 'user' ? 'user' : 'say', text: text.trim(), done: true,
+    }));
+    return { ok: true, data: { ok: true, ref, seq: events.length, items: events.slice(since) } };
+  });
+  const [registered] = await f.history.register([row]);
+  const checkpoint = (entry, messages) => f.store.saveConversationTranscript(row.id, messages, {
+    expectedRevision: entry.replicaRevision, expectedCatalogRevision: entry.revision, expectedTransferId: '' });
+  assert.equal(checkpoint(registered, dialogue).ok, true);
+  const first = await f.history.prepareContinuation(row.id, { refresh: true });
+  await segments.save(f.app, { version: 1, id: row.id, owner: segments.scope(f.identity()), cwd: row.cwd,
+    originAdapter: 'dsh', prefix: first.prefix, historyRecovery: first.historyRecovery, deviceHistoryComplete: true,
+    segments: [], active: { sessionId: 'next-segment', adapterId: 'dsh', started: true } });
+  const second = await f.history.prepareContinuation(row.id, { refresh: true });
+  assert.deepEqual(require('../main/conversation/conversation-transcript.cjs').conversationTranscriptMessages(second.prefix.messages),
+    [...dialogue, ...followUp]);
+  const current = f.store.get(row.id);
+  assert.equal(checkpoint(current, second.prefix.messages).ok, true);
+  assert.deepEqual(f.store.conversationTranscript(row.id), [...dialogue, ...followUp]);
 });
 
 test('assistant blocks joined in the displayed conversation match split native messages', () => {

@@ -5,7 +5,7 @@ const { mergeNativeEvidence } = require('./history-evidence.cjs');
 
 function conversationTranscriptEntries(messages, { includeNativeSource = false } = {}) {
   const visible = [];
-  for (const message of messages || []) {
+  for (const [index, message] of (messages || []).entries()) {
     if (!message || !['user', 'assistant'].includes(message.role)) continue;
     // Runner displays the user's input during local preparation. Until
     // native submission begins it can still be cancelled without a journal.
@@ -24,6 +24,7 @@ function conversationTranscriptEntries(messages, { includeNativeSource = false }
     const entry = { role: message.role, text };
     if (includeNativeSource && typeof message.id === 'string') {
       entry.id = message.id;
+      entry.sourceIndex = index;
       if (message.userTextUntrimmed === true) entry.userTextUntrimmed = true;
     }
     if (message.role === 'assistant' && typeof message.done === 'boolean') entry.done = message.done;

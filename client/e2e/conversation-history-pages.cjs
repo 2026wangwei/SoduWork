@@ -392,10 +392,10 @@ app.whenReady().then(async () => {
   const dsh = { id: 'dsh-plan-history', adapterId: 'dsh', title: 'DSH follow-up', cwd: profile, workOwner: owner,
     creator: { account: 'one', hub: actor.hub } };
   const progress = 'Check the outline', dialogue = [
-    { role: 'user', text: 'Outline' }, { role: 'assistant', text: 'First answer' },
+    { role: 'user', text: 'Outline\n' }, { role: 'assistant', text: 'First answer' },
     { role: 'user', text: 'Revise' }, { role: 'assistant', text: 'Second answer' },
   ];
-  const events = dialogue.flatMap((message, i) => message.role === 'user' ? [{ kind: 'user', text: message.text }] : [
+  const events = dialogue.flatMap((message, i) => message.role === 'user' ? [{ kind: 'user', text: message.text.trim() }] : [
     { kind: 'step', tool: 'Plan', text: progress }, { kind: 'say', streamId: 'answer-' + i, text: message.text, done: true },
   ]).map((event, index) => ({ seq: index + 1, ...event }));
   require('../main/runner-runtime').rpc = async (method, { ref, since }) => {
@@ -406,12 +406,19 @@ app.whenReady().then(async () => {
   assert.equal(store.saveConversationTranscript(dsh.id, dialogue, { expectedRevision: registered.replicaRevision,
     expectedCatalogRevision: registered.revision, expectedTransferId: '' }).ok, true);
   assert.equal(await enter(dsh.id), true);
+  assert.equal(await enter(rows[0].id), true);
+  assert.equal(await enter(dsh.id), true);
   await until(contains(list, 'Second answer'), 'The verified DSH conversation opens');
+  assert.deepEqual(await js("[...document.querySelectorAll('#nchatList .nmsg.user .nbubble')].map(p => p.textContent.trim())"),
+    ['Outline', 'Revise']);
   assert.deepEqual(await js("[...document.querySelectorAll('#nchatList .nruntime-notice p')].map(p => p.textContent)"),
     [progress, progress]);
   assert.deepEqual(await js("[...document.querySelectorAll('#nchatList .nmsg.ai .ntext')].map(p => p.textContent.trim())"),
     ['First answer', 'Second answer']);
   assert.equal(await js("document.querySelector('#nchatInput').disabled"), false);
+  await js("document.querySelector('#nchatInput').focus()");
+  await win.webContents.insertText('Continue the outline');
+  assert.equal(await js("document.querySelector('#nchatInput').value"), 'Continue the outline');
   assert.deepEqual(await js('errors'), []);
   console.log('PASS historical paging, elapsed time, reasoning, cancelled tools, retry, account switch, late snapshots and DSH Plan progress.');
 }).catch(error => { console.error(error); process.exitCode = 1; })
