@@ -240,13 +240,22 @@ app.whenReady().then(async () => {
       assert.equal((await store.saveDeviceHistory(chatId, { snapshot, coverage: { complete: false } },
         { expectedHistoryDigest: digest, expectedRevision: row.replicaRevision })).ok, true);
       await js('openComposePanel({chatId:' + JSON.stringify(chatId) + '});void 0;');
-      await until('document.querySelector("#nchatList")?.textContent.includes("Fixture complete.") && !NativeChat.isBusy()', 'directory preview');
+      await until(async () => {
+        const ref = await js('NativeChat.sessionInfo()?.ref');
+        const selected = sessions.get(ref);
+        return selected?.localReplica && selected.sessionId === chatId &&
+          await js('document.querySelector("#nchatList")?.textContent.includes("Fixture complete.") && !NativeChat.isBusy()');
+      }, 'directory preview attached');
+      assert.equal(await js('document.querySelector("#nchatModeName").textContent'), '完全访问');
       await click('#nchatInput');
       await win.webContents.insertText('Follow up from the directory');
       piRecovery.model.reply(() => ({ text: 'Directory follow-up received.' }));
       await click('#nchatSend');
       await until('document.querySelector("#nchatList")?.textContent.includes("Directory follow-up received.")', 'continued Pi reply');
       assert.equal(piRecovery.model.requests.length, 2);
+      assert.equal(sends.at(-1).ref, handle.ref);
+      assert.equal(handle.snapshot().accessPolicy.mode, 'full');
+      assert.equal(dialogs, beforeDialogs + 2);
       const context = piRecovery.model.requests.at(-1).messages;
       for (const text of ['Consent fixture pi', 'Follow up from the directory']) {
         assert.equal(context.filter(message => message.role === 'user' && JSON.stringify(message.content).includes(text)).length, 1);
@@ -260,8 +269,10 @@ app.whenReady().then(async () => {
   await until('document.querySelector("#cpPermissionName").textContent==="完全访问"'); const count = dialogs;
   await adapter('qwen'); const sentBefore = sends.length; await click('#cpGo'); await until(() => sends.length === sentBefore + 1);
   assert.equal(dialogs, count); assert.equal(calls.at(-1).adapterId, 'qwen'); assert.equal(calls.at(-1).accessPolicy.mode, 'full');
-  await draft('Fresh draft'); assert.equal(await js('document.querySelector("#cpPermissionName").textContent'), '完全访问');
-  report.cases.push('Same draft may switch supported adapter after consent; a fresh draft remembers the last explicitly selected access mode.');
+  await draft('Fresh draft');
+  assert.equal((await js('soduWorkAPI.accessPreferences.get()')).mode, 'standard');
+  assert.equal(await js('document.querySelector("#cpPermissionName").textContent'), '默认权限');
+  report.cases.push('The confirmed draft can switch supported adapters. A fresh draft inherits the device default.');
   await pick('full'); child = await dialog(); await click('#consentAcknowledged', child); await click('#consentAllow', child);
   await until('document.querySelector("#cpPermissionName").textContent==="完全访问"'); failNextOpen = true;
   const beforeFailure = calls.length, beforeDialog = dialogs; await click('#cpGo'); await until(() => calls.length === beforeFailure + 1);
