@@ -39,7 +39,7 @@ test('new and active conversations share one composer without a blue focus frame
   assert.match(desk, /work-composer\.js[\s\S]*panels-chat\.js[\s\S]*panels-compose\.js/);
   assert.match(compose, /WorkComposer\.replace/);
   assert.match(compose, /cwd: (?:ctx\.)?_workspace\.direct/);
-  assert.match(compose, /accessMode: global\.ComposeRuntime\?\.accessSupported\?\.\(\) \? (?:ctx\.)?_mode/);
+  assert.match(compose, /accessMode: selectedAccess/);
   assert.match(compose, /revision === (?:ctx\.)?_setupRevision/);
   assert.match(chat, /WorkComposer\.upgradeChat/);
   assert.match(composer, /wc-tools[\s\S]*o\.context[\s\S]*wc-actions/);
