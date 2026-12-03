@@ -355,6 +355,7 @@ test('ordinary images have a readable index without being promoted to primary de
       const full = await runtime.action(session, 'image-index', item.artifactId, 'image-full', {});
       assert.equal(full.ok, true);
       assert.deepEqual(Buffer.from(full.data, 'base64'), bytes);
+      assert.equal(full.contentSha256, require('node:crypto').createHash('sha256').update(bytes).digest('hex'));
     }
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

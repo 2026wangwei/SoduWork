@@ -428,7 +428,8 @@ function publicArtifact(ref, item, link) {
     ...(archiveReaders.has(item) && item.versionId && item.previewOf ? { previewOf: item.previewOf } : {}),
     ...(item?.versionId && item.turnId && archiveReaders.has(item) ?
       { versionId: item.versionId, turnId: item.turnId, userMessageIndex: item.userMessageIndex, originalArtifactId: item.originalArtifactId,
-        ...(/^(?:legacy|pi)-archive:/.test(item.turnId) ? { versionHash: item.versionHash } : {}) } : {}),
+        ...(/^(?:legacy|pi)-archive:/.test(item.turnId) || /^image\//.test(MIME[path.extname(item.name || '').toLowerCase()] || '') &&
+          /^[a-f0-9]{64}$/.test(item.versionHash || '') ? { versionHash: item.versionHash } : {}) } : {}),
     processEvidence: Boolean(item && item.processEvidence),
     changedInTurn: Boolean(item && item.changedInTurn),
     ...(item && item.pluginDraft ? { pluginDraft: true, pluginPackage: Boolean(item.pluginPackage), skillPackage: Boolean(item.skillPackage),
@@ -853,6 +854,8 @@ async function action(session, ref, artifactId, rawAction, deps) {
       } finally { fs.closeSync(fd); }
     } else data = fs.readFileSync(found.path);
     if (data.length > 20 * 1024 * 1024) return { ok: false, reason: '图片超过 20 MB' };
+    // Compare original authorized bytes; a thumbnail may discard metadata or resize different originals to the same pixels.
+    const contentSha256 = crypto.createHash('sha256').update(data).digest('hex');
     if (actionName === 'image' && deps.nativeImage) {
       const image = deps.nativeImage.createFromBuffer(data);
       if (!image.isEmpty()) {
@@ -860,10 +863,10 @@ async function action(session, ref, artifactId, rawAction, deps) {
         if (dims.width * dims.height > 40000000) return { ok: false, reason: '图片像素过大，请在原生应用中打开' };
         const thumb = dims.width > 960 || dims.height > 640
           ? image.resize({ width: Math.max(1, Math.round(dims.width * Math.min(960 / dims.width, 640 / dims.height))), quality: 'good' }) : image;
-        return { ok: true, path: found.path, mimeType: 'image/png', data: thumb.toPNG().toString('base64') };
+        return { ok: true, path: found.path, contentSha256, mimeType: 'image/png', data: thumb.toPNG().toString('base64') };
       }
     }
-    return { ok: true, path: found.path, mimeType, data: data.toString('base64') };
+    return { ok: true, path: found.path, contentSha256, mimeType, data: data.toString('base64') };
   }
   return { ok: false, reason: '不支持这个成果动作' };
 }

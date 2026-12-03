@@ -23,6 +23,9 @@
 .noutput-image.nmedia-local{min-width:0}
 .noutput-gallery .noutput-image{margin:0}
 .noutput-gallery.nmedia-grid .noutput-image{width:100%}
+.noutput-image[data-image-alias]{align-self:center;min-width:0;width:fit-content;height:auto;padding:3px 0;color:var(--accent);border:0;background:transparent;box-shadow:none;text-align:start;overflow-wrap:anywhere}
+.noutput-image[data-image-alias]>*{display:none}
+.noutput-image[data-image-alias]::after{content:attr(data-image-alias)}
 .noutput-image-missing{align-self:center;color:var(--ink-3);font-size:13px;overflow-wrap:anywhere}
 .noutput-video.nmedia-local{width:fit-content;max-width:min(360px,100%)}
 .ncw-remote-media{position:relative}
