@@ -14,6 +14,7 @@ RELEASE_SMOKES = tuple(sorted((
     "test_plugin_import_rollback.py",
     "test_repository_deployment_target_integrity.py",
     "test_deployment_status_receipts.py",
+    "test_runner_deploy_process.py",
     "test_org_memory_automatic.py",
     "test_org_sort_validation.py",
     "test_template_catalog_revision.py",
