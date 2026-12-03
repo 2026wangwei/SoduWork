@@ -12,6 +12,7 @@ import threading
 import time
 
 from . import http_assertions
+from .acp_process import OwnedProcessGroup, kill_process_tree
 
 _LOCK = threading.RLock()
 _ACTIVE: set[str] = set()
@@ -134,13 +135,30 @@ def _deploy_dir(work_root: str, spec: dict) -> str:
 def _run(argv: list[str], cwd: str, env: dict, timeout: int, run_id: str, label: str) -> tuple[int, str]:
     _append(run_id, f"\n[{label}] $ " + " ".join(argv))
     try:
-        proc = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                              shell=False)
-        out = proc.stdout or ""
+        if os.name == "nt":
+            completed = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                       text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                                       shell=False)
+            out, returncode = completed.stdout or "", completed.returncode
+        else:
+            proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, encoding="utf-8", errors="replace",
+                                    shell=False, start_new_session=True)
+            group = OwnedProcessGroup(proc.pid)
+            try:
+                out, _ = proc.communicate(timeout=timeout)
+                returncode = proc.returncode
+            except BaseException:
+                # A timed-out build must not keep writing while rollback starts.
+                kill_process_tree(proc, group)
+                raise
+            finally:
+                if proc.stdout is not None:
+                    proc.stdout.close()
         _append(run_id, out)
-        return proc.returncode, _redact(run_id, out[-4000:])
+        return returncode, _redact(run_id, out[-4000:])
     except subprocess.TimeoutExpired as e:
         out = str(e.stdout or "")
         _append(run_id, out + f"\n{label}超时（>{timeout}s）")
