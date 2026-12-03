@@ -101,10 +101,11 @@
     const hub = hubIdentity(api?.hubBase?.() || fallback?.hub);
     const device = String(auth?.clientId || fallback?.device || '');
     const key = accountPrefix + encodeURIComponent(JSON.stringify([hub, user]));
+    const viewer = { hub, user };
     if (!hub || !user || user === 'unbound') return {
-      key, writable: false, storage: { getItem: () => null }, deviceStorage: storage,
+      key, viewer, writable: false, storage: { getItem: () => null }, deviceStorage: storage,
     };
-    return { storage, key, deviceStorage: storage, migrate() {
+    return { storage, key, viewer, deviceStorage: storage, migrate() {
       const candidates = [];
       for (let index = 0; index < storage.length; index++) {
         const oldKey = storage.key(index);

@@ -64,7 +64,7 @@ function protectionSnapshot(app, file) {
     return { revision, summary: cacheProtection(file, revision, protectionSummary(record)) };
   } catch (error) {
     protectionCache.delete(file);
-    if (error.code === 'ENOENT') return { revision: 'missing', summary: null };
+    if (error.code === 'ENOENT' && revision === 'invalid') return { revision: 'missing', summary: null };
     return { revision, summary: { invalid: true } };
   }
 }
