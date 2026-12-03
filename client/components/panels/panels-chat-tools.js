@@ -234,6 +234,22 @@
   function cancellationTitle(item) {
     return item.cancelReason === 'output-limit' ? '输出截断，未执行' : '权限已调整，未执行';
   }
+  function commandDetail(item) {
+    const facts = item.commandReceipt;
+    if (!facts || !isCommandTool(item) || item.state === 'running' || item.state === 'cancelled') return '';
+    const translate = (source, value) => global.SoduWorkI18n?.t(source, source, { value }) ||
+      source.replace('{value}', String(value));
+    const details = [];
+    if (Number.isInteger(facts.exitCode) && facts.exitCode >= -(2 ** 31) && facts.exitCode < 2 ** 32 && facts.exitCode !== 0)
+      details.push(translate('退出码 {value}', facts.exitCode));
+    if (typeof facts.signal === 'string' && /^SIG[A-Z0-9]{1,10}$/.test(facts.signal))
+      details.push(translate('信号 {value}', facts.signal));
+    if (facts.outputTruncated === true) details.push(translate('输出已截断'));
+    const probes = { 'file-absent': '可选文件不存在', 'no-match': '未找到匹配项', 'env-unset': '可选配置未设置' };
+    if (item.state === 'done' && item.isError === false && !details.length && Object.hasOwn(probes, facts.probeOutcome))
+      details.push(translate(probes[facts.probeOutcome]));
+    return details.join(' · ');
+  }
   function batchSummary(input) {
     const items = Array.isArray(input) ? input.filter(Boolean) : [];
     const running = items.filter(item => String(item.state || '').toLowerCase() === 'running');
@@ -244,6 +260,8 @@
     const current = running[running.length - 1] || items[items.length - 1] || null;
     const state = running.length ? 'running' : errors.length ? 'error' : cancelled.length === items.length && items.length ? 'cancelled' : 'done';
     const commandsOnly = items.length > 0 && items.every(item => isCommandTool(item) && render(item)?.commandOnly);
+    const errorCount = errors.length && (global.SoduWorkI18n?.t('{value1} 项异常', '{value1} 项异常', { value1: errors.length }) ||
+      errors.length + ' 项异常');
     return {
       total: items.length,
       complete,
@@ -253,12 +271,13 @@
       title: running.length
         ? (commandsOnly ? '正在运行命令' : '正在执行操作')
         : errors.length
-          ? (commandsOnly ? '命令执行有异常' : '执行有异常')
+          ? (commandsOnly ? '命令步骤失败' : '执行有异常')
           : cancelled.length === items.length && items.length
             ? (reasons.size === 1 ? cancellationTitle(cancelled[0]) : '操作未执行')
           : (commandsOnly ? '运行了命令' : '完成了操作'),
       detail: running.length ? conciseTool(current)
-        : (errors.length ? errors.length + ' 项异常' : cancelled.length && cancelled.length < items.length ? '部分操作未执行' : ''),
+        : (errors.length ? [errorCount, errors.length === 1 && commandDetail(errors[0])].filter(Boolean).join(' · ')
+          : cancelled.length && cancelled.length < items.length ? '部分操作未执行' : items.length === 1 ? commandDetail(current) : ''),
     };
   }
   function batchHtml(input, key, open, itemHtml) {
@@ -272,8 +291,7 @@
         '<div class="ntool-batch-head ntool-summary">' + icon(items[0]) +
           '<span class="ntool-batch-title">' + esc(summary.title) + '</span>' +
           (summary.total > 1 ? '<span class="ntool-batch-count">' + summary.total + ' 项</span>' : '') +
-          (summary.errors ? '<span class="ntool-batch-detail">' + summary.errors + ' 项异常</span>' :
-            summary.detail && summary.state !== 'running' ? '<span class="ntool-batch-detail">' + esc(summary.detail) + '</span>' : '') +
+          (summary.detail && summary.state !== 'running' ? '<span class="ntool-batch-detail">' + esc(summary.detail) + '</span>' : '') +
         '</div></div>';
     }
     const rows = typeof itemHtml === 'function' ? items.map(itemHtml).join('') : '';
@@ -403,8 +421,8 @@
       const mcp = mcpView(t, '', done);
       if (mcp) return { ...mcp, summaryOnly: true, body: '', tip: '' };
       return {
-        title: done ? (t.isError || /^(?:error|failed|cancelled)$/i.test(t.state) ? '命令执行异常' : '运行了命令') : '正在运行命令',
-        sub: '', commandOnly: true, summaryOnly: true, body: '', tip: '',
+        title: done ? (t.isError || /^(?:error|failed|cancelled)$/i.test(t.state) ? '命令步骤失败' : '运行了命令') : '正在运行命令',
+        sub: commandDetail(t), commandOnly: true, summaryOnly: true, body: '', tip: '',
       };
     }
     if (t.name === 'generate_image') return {

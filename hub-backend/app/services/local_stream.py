@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 
 from . import (
     codex_acp_outcome,
+    command_receipt,
     conversation_plugins,
     local_context_policy,
     local_turn_outcome,
@@ -626,8 +627,9 @@ def _items_from(m: dict, run=None) -> list[dict]:
             txt = "\n".join(str(b.get("text") or "") for b in r["content"] if b.get("type") == "text")
         else:
             txt = r if isinstance(r, str) else json.dumps(r, ensure_ascii=False) if r else ""
+        result = command_receipt.output(txt.strip(), 20000, m)
         items.append({"kind": "out", "tool": str(m.get("toolName") or ""),
-                      "text": txt.strip()[:300], "full": txt.strip()[:20000],
+                      "text": command_receipt.excerpt(result["full"], 300, "\n…\n"), **result,
                       "callId": str(m.get("toolCallId") or ""), "isError": bool(m.get("isError")),
                       **runtime_messages.cancel_fields(m)})
         return items

@@ -31,6 +31,8 @@ node "$S" close --session task-123
 
 ## 验证与交付
 
+`eval` 与 `do` 的 `eval` 步骤支持表达式和多条语句。表达式的结果会等待 Promise 完成后输出，例如 `Promise.resolve({ready: true})`。多条语句用显式 `return` 返回结果，例如 `const el = document.querySelector("main"); if (!el) throw Error("Missing main"); return el.textContent;`。脚本只执行一次。抛错或 Promise 拒绝会使校验返回非零退出码，后续步骤停止。
+
 先用 `text` 或 `shot`确认页面和目标，再执行点击/填写；关键动作前后各留一张截图。用 `errors` 检查控制台，用 `status`确认会话仍在运行，完成后关闭会话。把页面文字、截图路径和实际结果交回，不要只说“已操作”。
 
 

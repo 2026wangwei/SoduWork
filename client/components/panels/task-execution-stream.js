@@ -78,7 +78,9 @@ function _executionStreamIsProtocolStep(item) {
   return /^\u7b2c\s*\d+\s*\u6b65(?:\s*[\u00b7\u30fb.\u3001:\uFF1A-]\s*)?.+$/i.test(raw.trim());
 }
 
-function _executionStreamToolModel(item, result, running) {
+function _executionStreamToolModel(item, result, running, receipt) {
+  const cancelled = receipt?.state === 'cancelled' && receipt.isError === false &&
+    ['access-change', 'output-limit'].includes(receipt.cancelReason);
   return {
     id: 'task-tool-' + Number(item.seq || 0),
     name: String(item.tool || 'tool'),
@@ -87,7 +89,9 @@ function _executionStreamToolModel(item, result, running) {
     args: window.ExecutionToolArgs.normalize(item),
     result: String(result || ''),
     partial: running ? String(result || '') : '',
-    state: running ? 'running' : 'done',
+    state: running ? 'running' : cancelled ? 'cancelled' : receipt?.isError ? 'error' : 'done',
+    ...(receipt ? { isError: receipt.isError, commandReceipt: window.ExecutionToolArgs.commandReceipt(receipt) } : {}),
+    ...(cancelled ? { cancelReason: receipt.cancelReason } : {}),
   };
 }
 
@@ -156,13 +160,14 @@ function _executionStreamRows(items, status) {
   const thoughts = new Map();
   const replies = new Map();
   const preparations = new Map();
+  const calls = new Map();
   let preparationRound, preparationSegment;
-  const callKey = item => [item.round || item._round || 1, item.seg || 1, item.callId || ''].join(':');
+  const callKey = item => JSON.stringify([item.round || item._round || 1, item.seg || 1, item.admissionKey || '', item.callId || '']);
   let pending = null;
   let diagnostics = null;
   const flushTool = () => {
     if (!pending) return;
-    pending.model = _executionStreamToolModel(pending.item, pending.result, false);
+    pending.model = _executionStreamToolModel(pending.item, pending.result, false, pending.receipt);
     const narrative = window.ChatTools && typeof ChatTools.phaseNarrative === 'function'
       ? ChatTools.phaseNarrative(pending.model, seenTools) : '';
     if (narrative) rows.push({ type: 'process', key: 'process-' + pending.item.seq,
@@ -182,6 +187,7 @@ function _executionStreamRows(items, status) {
     if (kind === 'user' || (preparationRound != null && round !== preparationRound) ||
         (preparationSegment != null && segment !== preparationSegment)) {
       preparations.forEach(row => { row.discarded = true; }); preparations.clear();
+      calls.clear();
     }
     preparationRound = round; preparationSegment = segment;
     // Native reasoning is a replaceable stream; usage is metadata. Neither is
@@ -258,10 +264,20 @@ function _executionStreamRows(items, status) {
     if (kind === 'do') {
       flushTool(); flushDiagnostics();
       pending = { type: 'tool', key: preparations.get(callKey(item))?.key || 'tool-' + Number(item.seq || rows.length), item, result: '' };
+      if (item.callId) calls.set(callKey(item), pending);
       preparations.delete(callKey(item));
       return;
     }
-    if (pending) {
+    if (kind === 'out' && item.callId && typeof item.isError === 'boolean') {
+      const call = calls.get(callKey(item));
+      if (call) {
+        call.receipt = item;
+        call.result = _executionStreamText(item) || call.result;
+        if (call.model) call.model = _executionStreamToolModel(call.item, call.result, false, item);
+        return;
+      }
+    }
+    if (pending && (!item.callId || !pending.item.callId || callKey(item) === callKey(pending.item))) {
       const sameTool = !item.tool || !pending.item.tool ||
         String(item.tool).toLowerCase() === String(pending.item.tool).toLowerCase();
       const processNoise = /stderr|提示|错误|warn|error/i.test(String(item.tool || ''));

@@ -5,9 +5,16 @@ sessionFailure extension carries the authoritative current-turn failure in
 the prompt result; prose and asynchronous session notices are not evidence.
 """
 from __future__ import annotations
-from collections import OrderedDict
+
+import importlib
 import json
 import re
+from collections import OrderedDict
+
+if __package__:
+    from . import command_receipt
+else:
+    command_receipt = importlib.import_module("command_receipt")
 
 _AGENTS = {"codex", "codex-harness"}
 _VERSION = 1
@@ -46,6 +53,16 @@ def capabilities(agent_name: str) -> dict:
     return {"_meta": {"terminal_output_delta": True, "jetbrains": {"air": {
         "version": _VERSION, "capabilities": ["sessionFailure"],
     }}}}
+
+
+def terminal_fields(agent_name: str, update: dict) -> dict:
+    if agent_name not in _AGENTS:
+        return {}
+    meta = update.get("_meta")
+    terminal = meta.get("terminal_exit") if isinstance(meta, dict) else None
+    if not isinstance(terminal, dict) or terminal.get("terminal_id") != update.get("toolCallId"):
+        return {}
+    return command_receipt.fields({"exitCode": terminal.get("exit_code"), "signal": terminal.get("signal")})
 
 
 def failure(agent_name: str, result: dict) -> str:
@@ -107,14 +124,14 @@ class ToolOutput:
             self.pending[tool_id] = ""
         raw_output = update.get("rawOutput")
         if isinstance(raw_output, str):
-            self.pending[tool_id] = raw_output[:self.MAX_TEXT]
+            self.pending[tool_id] = command_receipt.excerpt(raw_output, self.MAX_TEXT)
         else:
             meta = update.get("_meta")
             delta = meta.get("terminal_output_delta") if isinstance(meta, dict) else None
             if (isinstance(delta, dict) and delta.get("terminal_id") == tool_id
                     and isinstance(delta.get("data"), str)):
-                remaining = self.MAX_TEXT - len(self.pending[tool_id])
-                self.pending[tool_id] += delta["data"][:remaining]
+                chunk = command_receipt.excerpt(delta["data"], self.MAX_TEXT)
+                self.pending[tool_id] = command_receipt.excerpt(self.pending[tool_id] + chunk, self.MAX_TEXT)
         while len(self.pending) > self.MAX_TOOLS:
             self.pending.popitem(last=False)
 
