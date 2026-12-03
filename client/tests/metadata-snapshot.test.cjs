@@ -11,7 +11,7 @@ const versions = require('../main/conversation/runtime-artifacts.cjs');
 // Model a filesystem filter by changing only the reported stats. Reads,
 // descriptors, streams, hashes and the recorded file version use real files.
 function fixture(t, pathView, handleView = () => ({})) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sodu-metadata-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-metadata-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = path.join(root, 'owner.json');
   const bytes = Buffer.from('{"owner":"synthetic"}');
