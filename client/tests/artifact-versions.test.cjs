@@ -162,6 +162,39 @@ test('native document viewers receive an independent copy of the clicked turn', 
     for (const file of reader.snapshot().items) assert.equal(reader.verify(file.path), true);
 });
 
+test('archived skill packages and delimited data remain downloadable without a system file handoff', async t => {
+  const f = fixture(t), runtime = require('../main/conversation/artifact-runtime');
+  const names = ['custom.skill', 'table.csv', 'table.tsv'];
+  const archive = await f.deliver('first', Object.fromEntries(names.map(name => [name, 'original ' + name])));
+  let allowed = true;
+  const guard = () => { if (!allowed) throw Error('access revoked'); };
+  const legacy = { historyArtifacts: (await versions.readers(f.profile, f.id, archive, guard))[0].reader };
+  const view = { sessionId: f.id, localReplica: true };
+  runtime.bindTurnArchives(view, () => versions.readers(f.profile, f.id, archive, guard));
+  const records = versions.list(archive);
+  assert.equal(records.length, names.length);
+  for (const [ref, session, rows] of [
+    ['versions', view, records.map(row => [row.relative, 'version:' + row.versionId])],
+    ['legacy', legacy, legacy.historyArtifacts.snapshot().items.map(row => [row.relative, row.artifactId])],
+  ]) {
+    t.after(() => runtime.closeRef(ref));
+    for (const [name, id] of rows) {
+      let url;
+      const result = await runtime.action(session, ref, id, 'open', { shell: { openExternal: async value => { url = value; } } });
+      assert.equal(result.ok, true, result.reason);
+      assert.equal(new URL(url).hostname, '127.0.0.1');
+      const response = await fetch(url);
+      assert.equal(response.headers.get('content-disposition'), 'attachment');
+      assert.equal(await response.text(), 'original ' + name);
+      const other = names.find(file => file !== name);
+      assert.equal((await fetch(new URL(other, url))).status, 404);
+      allowed = false;
+      try { assert.equal((await fetch(url)).status, 404); }
+      finally { allowed = true; }
+    }
+  }
+});
+
 test('a single document in a legacy directory history retains its original bytes and library revision', async t => {
   const f = fixture(t), runtime = require('../main/conversation/artifact-runtime');
   const packages = require('../main/conversation/delivery-package-worker');

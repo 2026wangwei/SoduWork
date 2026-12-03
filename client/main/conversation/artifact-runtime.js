@@ -505,6 +505,7 @@ function candidate(record, rawPath) {
     clean = clean.startsWith(record.mount) ? clean.slice(record.mount.length) : path.posix.join(record.siteRoot, clean);
   }
   let target = clean ? path.resolve(record.root, clean) : record.entry;
+  if (record.download && target !== record.entry) return null;
   if (!within(record.root, target, true)) return null;
   let root = record.root;
   try {
@@ -596,6 +597,7 @@ async function serve(record, request, response) {
     'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer', 'Cross-Origin-Opener-Policy': 'same-origin',
   };
+  if (record.download) headers['Content-Disposition'] = 'attachment';
   if (status === 206) headers['Content-Range'] = 'bytes ' + start + '-' + end + '/' + found.stat.size;
   let fd;
   const reader = record.historyArtifacts || record.packagePage;
@@ -637,11 +639,18 @@ function probe(url) {
   });
 }
 
+function needsArchiveDownload(found) {
+  if (!found.historyArtifacts || MIME[path.extname(found.path).toLowerCase()]) return false;
+  const name = path.basename(found.path);
+  return !require('../attachment-files').canOpenWithSystem(name) && require('../../core/named-deliverables').kindOf(name) !== 'audio';
+}
+
 async function startPreview(session, ref, artifactId, current) {
   const found = await resolveView(session, artifactId);
   if (!current()) return { ok: false, reason: '这条会话的预览已经关闭' };
   if (!found.ok) return found;
-  if (!['website', 'video'].includes(found.item.kind) && !(found.historyArtifacts && found.item.kind === 'pdf') && !archiveReaders.has(found.item)) return { ok: false, reason: '这份成果不支持流式预览' };
+  if (!['website', 'video'].includes(found.item.kind) && !(found.historyArtifacts && found.item.kind === 'pdf')
+    && !archiveReaders.has(found.item) && !needsArchiveDownload(found)) return { ok: false, reason: '这份成果不支持流式预览' };
   return startResolvedPreview(found, ref, artifactId);
 }
 
@@ -663,6 +672,7 @@ async function startResolvedPreview(found, ref, artifactId) {
   const versionFiles = entries && require('./frozen-file-index.cjs').index(entries);
   const mount = versionFiles && found.item.kind === 'website' ? '.soduwork-preview-' + crypto.randomBytes(12).toString('hex') + '/' : '';
   const record = {
+    download: needsArchiveDownload(found),
     packagePage, frozenAppFiles: found.item.frozenAppFiles, versionFiles, mount, siteRoot: mount && (found.item.pluginPageEntry
       ? found.item.relative.slice(0, -found.item.pluginRelativePath.length) : path.posix.dirname(found.item.relative)), key, ref: String(ref || ''), artifactId: String(artifactId || ''),
     itemAt: Number(found.item.at || 0), version, root, entry, sourceReader: found.historyArtifacts, historyArtifacts,
@@ -754,14 +764,18 @@ async function action(session, ref, artifactId, rawAction, deps) {
   const found = await resolveView(session, artifactId);
   if (!found.ok) return found;
   if (actionName === 'open' && found.historyArtifacts && !MIME[path.extname(found.path).toLowerCase()]) {
-    const documents = require('../attachment-files');
-    const filename = path.basename(found.path);
-    if (!documents.canOpenWithSystem(filename) && require('../../core/named-deliverables').kindOf(filename) !== 'audio')
-      return { ok: false, reason: '当前附件格式不支持直接打开' };
+    if (needsArchiveDownload(found)) {
+      const opened = await preview(session, ref, artifactId);
+      if (opened.ok) {
+        await found.historyArtifacts.authorize();
+        await deps.shell.openExternal(opened.url);
+      }
+      return opened;
+    }
     const fd = openVerified(found);
     try {
       // Native viewers can edit files. Hand off only a copy of the selected revision.
-      return await documents.openDocumentCopy(filename, found.stat.size,
+      return await require('../attachment-files').openDocumentCopy(path.basename(found.path), found.stat.size,
         () => fs.createReadStream(found.path, { fd, autoClose: false, start: 0, end: found.stat.size }),
         async () => {
           await found.historyArtifacts.authorize();
