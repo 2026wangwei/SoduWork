@@ -7,7 +7,7 @@ import uuid
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from contextlib import closing
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -464,38 +464,37 @@ class AcceptanceReviewTests(unittest.IsolatedAsyncioTestCase):
 
 
 class DeliveryCategoryApiTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.client = models.Client(id='category-client')
+        self.task = models.Task(id='category-task', owner_client_id=self.client.id)
+        self.session = MagicMock()
+        self.session.bind.dialect.name = 'postgresql'
+        self.session.scalar = AsyncMock(side_effect=[self.task.id, self.task])
+
     async def test_windows_paths_keep_explicit_delivery_categories(self):
         import io
         from fastapi import UploadFile
-        from unittest.mock import MagicMock
 
-        session = MagicMock()
-        session.execute = AsyncMock(return_value=MagicMock())
-        task = models.Task(id='category-task', owner_client_id='category-client')
-        session.execute.return_value.scalar_one_or_none.return_value = task
         with patch('app.services.conversation_turns.deliver_artifacts', new_callable=AsyncMock) as ingest:
             await api.conversation_task_delivery(
-                task.id, files=[UploadFile(io.BytesIO(b'final report'), filename='test-report.txt')],
+                self.task.id, files=[UploadFile(io.BytesIO(b'final report'), filename='test-report.txt')],
                 conversation_id='conversation', turn_id='turn', paths=['assets\\test-report.txt'],
                 categories=['primary'], model='test', outcome='completed',
-                client=models.Client(id='category-client'), session=session)
+                client=self.client, session=self.session)
+        self.assertIs(ingest.await_args.args[1], self.task)
         self.assertEqual(ingest.await_args.kwargs['categories'], {'assets/test-report.txt': 'primary'})
         self.assertEqual(ingest.await_args.kwargs['files'][0][0], 'assets/test-report.txt')
 
     async def test_invalid_category_cannot_reach_ingestion(self):
         import io
         from fastapi import UploadFile
-        from unittest.mock import MagicMock
 
-        session = MagicMock()
-        session.execute = AsyncMock(return_value=MagicMock())
-        session.execute.return_value.scalar_one_or_none.return_value = models.Task(id='category-task')
         with patch('app.services.conversation_turns.deliver_artifacts', new_callable=AsyncMock) as ingest:
             with self.assertRaises(HTTPException) as caught:
                 await api.conversation_task_delivery(
-                    'category-task', files=[UploadFile(io.BytesIO(b'final'), filename='result.txt')],
+                    self.task.id, files=[UploadFile(io.BytesIO(b'final'), filename='result.txt')],
                     conversation_id='conversation', turn_id='turn', paths=['result.txt'],
                     categories=['unknown'], model='test', outcome='completed',
-                    client=models.Client(id='category-client'), session=session)
+                    client=self.client, session=self.session)
         self.assertEqual(caught.exception.status_code, 422)
         ingest.assert_not_awaited()
