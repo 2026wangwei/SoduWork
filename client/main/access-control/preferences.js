@@ -62,9 +62,9 @@ function forNewChat(app, options, interactive) {
   const support = require('../agent-runtime/runtime-catalog').runtime(opts.adapterId || 'pi')?.accessControl;
   if (!support?.supported) return opts;
   let mode = !opts.useDeviceAccess && opts.mode === 'readonly' ? 'readonly' : snapshot(app).mode;
-  if (opts.useDeviceAccess && opts.deviceAccessLimit) {
-    if (!['standard', 'full'].includes(opts.deviceAccessLimit)) mode = 'readonly';
-    else if (opts.deviceAccessLimit === 'standard' && mode === 'full') mode = 'standard';
+  if (opts.useDeviceAccess && opts.accessMode) {
+    if (!['standard', 'full'].includes(opts.accessMode)) mode = 'readonly';
+    else if (opts.accessMode === 'standard' && mode === 'full') mode = 'standard';
   }
   if (!support.modes.includes(mode)) {
     if (opts.useDeviceAccess) throw Error('当前底座暂不支持新权限模式，请选择兼容权限或其他底座');

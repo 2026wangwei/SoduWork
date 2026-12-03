@@ -141,10 +141,9 @@ function create({ root, actor, assertCurrent, open, send, received, notify }) {
       prepared(attachmentWarnings);
       await assertCurrent(context);
       const freshOptions = { ...row.options, attachments: row.files, ...select(request.open, ['accessDraftId', 'accessConsentId']) };
-      // A recovered editor verified the device preference before retrying. A concurrent
-      // increase must not grant more than that visible selection.
+      // A recovered draft without a verified selection may only request read access.
       if (row.attemptId && !row.sessionId && freshOptions.useDeviceAccess)
-        freshOptions.deviceAccessLimit = freshOptions.accessMode || 'readonly';
+        freshOptions.accessMode ||= 'readonly';
       const opened = request.ref ? { ok: true, ref: request.ref, sessionId: row.sessionId }
         : await open(context, row.sessionId ? { chatId: row.sessionId } : freshOptions);
       if (!opened?.ok || !opened.ref || !opened.sessionId) throw Error(opened?.reason || '会话尚未打开');

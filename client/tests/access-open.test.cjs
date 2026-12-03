@@ -1190,7 +1190,7 @@ test('an unreadable device grant refuses new opens before dispatch and retries w
   for (const mode of ['full', 'readonly']) {
     fs.writeFileSync(destination, JSON.stringify({ schema: 2, revision: 7, mode, fullConsentVersion: 1 }));
     for (const adapterId of ['pi', 'codex', 'opencode', 'qwen']) {
-      const draft = { adapterId, useDeviceAccess: true, accessMode: 'standard', mode: 'full' };
+      const draft = { adapterId, useDeviceAccess: true, accessMode: '', mode: 'full' };
       unavailable = true;
       const before = f.calls.length;
       assert.equal((await f.open(draft)).code, 'ACCESS_PREFERENCE_UNAVAILABLE');
@@ -1201,6 +1201,11 @@ test('an unreadable device grant refuses new opens before dispatch and retries w
       assert.equal(f.calls.at(-1).accessPolicy.mode, mode);
       assert.equal(f.calls.at(-1).readOnly, mode === 'readonly');
     }
+  }
+  fs.writeFileSync(destination, JSON.stringify({ schema: 2, mode: 'full', revision: 8, fullConsentVersion: 1 }));
+  for (const shown of ['readonly', 'standard']) {
+    assert.equal((await f.open({ useDeviceAccess: true, accessMode: shown })).ok, true);
+    assert.equal(f.calls.at(-1).accessPolicy.mode, shown);
   }
   assert.equal(f.dialogs.length, 0);
 });
