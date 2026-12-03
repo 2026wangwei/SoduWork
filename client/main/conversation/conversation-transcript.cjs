@@ -3,9 +3,9 @@
 const crypto = require('node:crypto');
 const { mergeNativeEvidence } = require('./history-evidence.cjs');
 
-function conversationTranscriptEntries(messages, { includeMessageId = false } = {}) {
+function conversationTranscriptEntries(messages, { includeMessageId = false, includeSourceIndex = false } = {}) {
   const visible = [];
-  for (const message of messages || []) {
+  for (const [index, message] of (messages || []).entries()) {
     if (!message || !['user', 'assistant'].includes(message.role)) continue;
     // Runner displays the user's input during local preparation. Until
     // native submission begins it can still be cancelled without a journal.
@@ -23,6 +23,7 @@ function conversationTranscriptEntries(messages, { includeMessageId = false } = 
     if (typeof text !== 'string' || !text.length) continue;
     const entry = { role: message.role, text };
     if (includeMessageId && typeof message.id === 'string') entry.id = message.id;
+    if (includeSourceIndex) entry.sourceIndex = index;
     if (message.role === 'assistant' && typeof message.done === 'boolean') entry.done = message.done;
     visible.push(entry);
   }

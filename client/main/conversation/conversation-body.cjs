@@ -9,11 +9,21 @@ function assistantRun(messages, start) {
   return { end, text: parts.join('') };
 }
 
+// The Runner writes first and subsequent user events with Python str.strip().
+// Python includes four ASCII separators in addition to Unicode White_Space.
+function runnerJournalInput(text) {
+  const whitespace = /[\p{White_Space}\u001c-\u001f]/u;
+  let start = 0, end = text.length;
+  while (start < end && whitespace.test(text[start])) start++;
+  while (end > start && whitespace.test(text[end - 1])) end--;
+  return text.slice(start, end);
+}
+
 // Native archives and the UI can split the same answer at different stream boundaries.
-function withTranscript(data, dialogue) {
+function withTranscript(data, dialogue, originalRunnerInputs) {
   if (!dialogue.length) return data;
   const native = data?.snapshot?.messages || [];
-  const visible = conversationTranscriptEntries(native, { includeMessageId: true });
+  const visible = conversationTranscriptEntries(native, { includeMessageId: true, includeSourceIndex: Boolean(originalRunnerInputs) });
   const runnerIds = new Set((data?.coverage?.sources || []).filter(source =>
     typeof source?.id === 'string' && source.adapterId && source.adapterId !== 'pi')
     .map(source => source.id));
@@ -21,11 +31,10 @@ function withTranscript(data, dialogue) {
   while (index < visible.length && matched < dialogue.length) {
     const item = visible[index], wanted = dialogue[matched];
     if (item.role !== wanted.role) break;
-    // Runner journals can omit trailing input spaces retained by the composer.
-    // Match only a user event from a recorded Runner segment, in its original turn.
+    // Only apply the journal writer's normalization at the corresponding Runner user event.
     if (item.role === 'user' && wanted.text.length > item.text.length &&
-        runnerIds.has(item.id?.match(/^(.+):\d+$/)?.[1]) && !item.text.endsWith(' ') &&
-        wanted.text.startsWith(item.text) && /^ +$/.test(wanted.text.slice(item.text.length))) {
+        runnerIds.has(item.id?.match(/^(.+):\d+$/)?.[1]) && runnerJournalInput(wanted.text) === item.text) {
+      originalRunnerInputs?.set(item.sourceIndex, wanted.text);
       matched++; index++; continue;
     }
     if (index >= comparedUntil && consumed === 0 && item.role === 'assistant' && item.text !== wanted.text &&

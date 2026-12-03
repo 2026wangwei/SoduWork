@@ -958,7 +958,8 @@ test('rapidly captured chats on different Runners reopen once and retain their o
       assert.equal(foreign.ok, false, 'A recorded path cannot authorize a different run');
       assert.equal(foreign.data, undefined);
       const resumed = await f.history.prepareContinuation(row.id, { refresh: true });
-      assert.deepEqual(conversationTranscriptMessages(resumed.prefix.messages), expected, row.id);
+      assert.deepEqual(conversationTranscriptMessages(resumed.prefix.messages),
+        [{ role: 'user', text: 'Hello ' }, expected[1]], row.id);
     } finally { await view.close(); }
   }
 });

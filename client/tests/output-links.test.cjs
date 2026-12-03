@@ -118,6 +118,15 @@ test('settled and controlled completion refresh without a streaming transition',
   const snapshot={execution:{taskExecutions:[{taskId:'t',runId:'r',status:'completed'}]}};
   assert(!links.shouldRefresh({kind:'task-execution',snapshot},snapshot));
 });
+test('an idle catch-up refreshes a newly completed reply once', () => {
+  const user = { role: 'user', submissionId: 'instrument' };
+  const reply = { role: 'assistant', done: true, blocks: [{ kind: 'text', text: 'Ready in harp.html' }] };
+  const snapshot = { status: 'idle', messages: [user, reply] };
+  const refresh = before => links.shouldRefresh({ kind: 'snapshot', snapshot }, before);
+  assert.equal(refresh({ status: 'idle', messages: [user] }), true);
+  assert.equal(refresh({ status: 'idle', messages: [user, { ...reply, done: false }] }), true);
+  assert.equal(refresh(structuredClone(snapshot)), false);
+});
 test('a late file journal refreshes the open reply after an earlier idle scan', () => {
   const idle = { status: 'idle' };
   const journal = { files: [{ relative: '小女孩.png', status: 'created' }] };
