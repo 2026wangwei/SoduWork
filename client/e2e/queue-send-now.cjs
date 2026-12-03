@@ -220,9 +220,17 @@ async function runNativeSequence({ fixture, handle, win, js, until, click, enter
   await until(`Boolean(document.querySelector(${JSON.stringify(selector)}))&&!document.querySelector(${JSON.stringify(selector)}).disabled`, 'send-now enabled');
   await click('.nqueue-copy[data-queue-id="' + queued.id + '"]');
   const edited = 'QUEUE_NOW: summarize only the dates in the attached note.';
-  await js('document.querySelector("#nqueueEditText").select()');
+  const save = '[data-queue-action="save-edit"][data-queue-id="' + queued.id + '"]';
+  await until(`(() => {
+    const input = document.querySelector('#nqueueEditText');
+    if (!input || input !== document.activeElement || input.value !== ${JSON.stringify(fixture.text.now)} ||
+        !input.closest('.nqueue-editor')?.querySelector(${JSON.stringify(save)})) return false;
+    input.select();
+    return true;
+  })()`, 'the selected queue row opens a focused editor with its original text');
   await win.webContents.insertText(edited);
-  await click('[data-queue-action="save-edit"]');
+  await until(`document.querySelector('#nqueueEditText')?.value === ${JSON.stringify(edited)}`, 'native text insertion updates the queue editor');
+  await click(save);
   await until(() => handle.snapshot().execution.queue.find(item => item.id === queued.id)?.text === edited, 'edited queue entry saved');
   fs.writeFileSync(path.join(out, 'real-pi-before.png'), (await win.webContents.capturePage()).toPNG());
   await click(selector);
