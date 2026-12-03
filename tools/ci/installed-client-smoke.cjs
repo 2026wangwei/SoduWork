@@ -89,8 +89,8 @@ async function main() {
     phase('main-inspector-discovery');
     const targets = await discover(inspectorPort, list => list.filter(item => item.webSocketDebuggerUrl), 'the main inspector');
     const mainSocket = await connect(targets[0].webSocketDebuggerUrl, { timeoutMs: timing.commandMs, trace: trace('main') }); sockets.push(mainSocket);
-    const evaluateMain = async expression => {
-      const value = await mainSocket.call('Runtime.evaluate', { expression, returnByValue: true });
+    const evaluateMain = async (expression, remainingMs) => {
+      const value = await mainSocket.call('Runtime.evaluate', { expression, returnByValue: true }, remainingMs);
       assert.equal(value.exceptionDetails, undefined, 'Main process inspection failed');
       return value.result.value;
     };
@@ -119,7 +119,8 @@ async function main() {
       const call = socket.call;
       phase('renderer-ready-' + index);
       const role = installedRole(page.url, appPath);
-      const dom = await waitForRenderer(call, { appPath, role, pageUrl: page.url, timeoutMs: timing.rendererMs });
+      const deadline = Date.now() + timing.rendererMs;
+      const dom = await waitForRenderer(call, { appPath, role, pageUrl: page.url, deadline });
       const observed = { ...dom, role, localStoragePreserved: false };
       report.pages.push(observed);
       const key = 'soduwork-install-acceptance-marker-' + role;
@@ -129,7 +130,7 @@ async function main() {
       assert.equal(stored.result.value, 'preserved', 'Renderer user data was not preserved');
       observed.localStoragePreserved = true;
       phase('renderer-screenshot-' + index);
-      await captureInstalledWindow(observed, page.id, output + '.page-' + index + '.png', evaluateMain, call);
+      await captureInstalledWindow(observed, page.id, output + '.page-' + index + '.png', evaluateMain, call, { deadline });
       if (page === pages.at(-1)) {
         phase('graceful-exit');
         // Ask Electron to exit normally through its local main-process inspector.

@@ -30,3 +30,14 @@ test('CDP connection establishment has a deadline even if neither open nor error
   class Silent extends EventTarget { close() {} }
   await assert.rejects(connect('ws://fixture', { Socket: Silent, timeoutMs: 10 }), /connection timed out/);
 });
+
+test('a command deadline identifies only the timed-out method and removes its late response', async () => {
+  const client = await connect('ws://fixture', { Socket, timeoutMs: 1000 });
+  const call = client.call('Page.captureScreenshot', {}, 10), id = Socket.active.sent.id;
+  await assert.rejects(call, { code: 'CDP_COMMAND_TIMEOUT', method: 'Page.captureScreenshot' });
+  const next = client.call('Runtime.evaluate'), nextId = Socket.active.sent.id;
+  Socket.active.reply({ id, result: { data: 'late' } });
+  Socket.active.reply({ id: nextId, result: { value: 'still alive' } });
+  assert.deepEqual(await next, { value: 'still alive' });
+  client.close();
+});

@@ -141,7 +141,7 @@ function captureFixture(t, role, visible) {
     return { data: screenshotPng };
   };
   return { observed, owner, contents, electron, calls, file,
-    run: (call = capture, id = targetId) => captureInstalledWindow(observed, id, file, main, call) };
+    run: (call = capture, id = targetId, options) => captureInstalledWindow(observed, id, file, main, call, options) };
 }
 
 test('only a verified hidden overlay omits the screenshot and retains its readiness evidence', async t => {
@@ -198,5 +198,63 @@ test('a visible workspace or overlay must produce an actual decodable PNG', asyn
     undecodable.electron.nativeImage.createFromPath = () => ({ getSize: () => ({ width: 0, height: 0 }) });
     await assert.rejects(undecodable.run(), /could not be decoded/);
     assert.equal(undecodable.observed.screenshotStatus, undefined);
+  }
+});
+
+test('a workspace can map after DOM readiness within the same deadline', async t => {
+  const f = captureFixture(t, 'workspace', false);
+  let reads = 0;
+  f.owner.isVisible = () => ++reads >= 3;
+  await f.run(undefined, undefined, { deadline: Date.now() + 1000, pollMs: 1 });
+  assert.equal(reads, 3);
+  assert.equal(f.observed.screenshotStatus, 'captured');
+  const stale = captureFixture(t, 'workspace', false);
+  await assert.rejects(stale.run(undefined, undefined, { deadline: Date.now() - 1 }), /Required installed window is hidden/);
+  assert.deepEqual(stale.calls, []);
+  const replaced = captureFixture(t, 'workspace', false);
+  let queried = false;
+  replaced.owner.isVisible = () => { if (queried) replaced.owner.id++; queried = true; return false; };
+  await assert.rejects(replaced.run(undefined, undefined, { deadline: Date.now() + 1000, pollMs: 1 }), /window changed/);
+});
+
+test('only the same healthy overlay going hidden during a CDP capture timeout can omit its screenshot', async t => {
+  for (const reason of ['dismissed', 'still-visible', 'changed-url', 'changed-window', 'closed', 'emergency',
+    'lost-marker', 'lost-target', 'reopened', 'untyped-error', 'wrong-command', 'invalid-png']) {
+    const f = captureFixture(t, 'overlay', true);
+    const methods = [];
+    const request = async (method, params) => {
+      methods.push(method);
+      if (method === 'Page.captureScreenshot') {
+        f.owner.isVisible = () => reason === 'still-visible';
+        if (reason === 'changed-url') f.contents.getURL = () => desk;
+        if (reason === 'changed-window') f.owner.id++;
+        if (reason === 'closed') f.contents.isDestroyed = () => true;
+        if (reason === 'lost-target') f.electron.webContents.fromDevToolsTargetId = () => undefined;
+        if (reason === 'invalid-png') return { data: 'dHJ1bmNhdGVk' };
+        const error = Error('Page.captureScreenshot timed out');
+        if (reason !== 'untyped-error') Object.assign(error, { code: 'CDP_COMMAND_TIMEOUT',
+          method: reason === 'wrong-command' ? 'Runtime.evaluate' : method });
+        throw error;
+      }
+      assert.equal(method, 'Runtime.evaluate');
+      if (reason === 'reopened') f.owner.isVisible = () => true;
+      const globals = { location: { href: overlay }, _initialPaintDone: true, render() {},
+        document: { readyState: 'complete', scripts: [{}], body: { innerText: '' }, querySelector: () => ({}) },
+        window: { soduWorkAPI: { getOverlayShape: async () => ({ supported: true, reported: true, bounds: { width: 10, height: 10 } }),
+          isEmergency: async () => reason === 'emergency' } }, localStorage: {
+          getItem: key => key === 'soduwork-install-acceptance-marker-overlay' && reason !== 'lost-marker' ? 'preserved' : null,
+        } };
+      return { result: { value: await vm.runInNewContext(params.expression, globals) } };
+    };
+    if (reason === 'dismissed') {
+      await f.run(request);
+      assert.equal(f.observed.screenshotStatus, 'hidden-overlay');
+      assert.equal(f.observed.screenshotReason, 'hidden-during-capture');
+      assert.equal(f.observed.screenshot, null);
+      assert.deepEqual(methods, ['Page.captureScreenshot', 'Runtime.evaluate']);
+    } else {
+      await assert.rejects(f.run(request), /timed out|target changed|window changed|revalidated|Incomplete screenshot PNG/, reason);
+      assert.equal(f.observed.screenshotStatus, undefined, reason);
+    }
   }
 });
