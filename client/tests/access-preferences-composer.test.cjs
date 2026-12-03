@@ -3,9 +3,9 @@ const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../components/panels/panels-compose.js'), 'utf8');
 
-function fixture({ ready, supported = true, confirm, enter, route, goalSupported = () => true, runtimeReady, runtimeId, execution, modelReady } = {}) {
+function fixture({ ready, preferenceApi, supported = true, confirm, enter, route, goalSupported = () => true, runtimeReady, runtimeId, execution, modelReady } = {}) {
   const opened = [], taskOpened = [], drafts = [], confirmations = [], revoked = [], notices = [], handlers = new Map();
-  let onPreference;
+  let onPreference, snapshot;
   const element = id => ({ addEventListener: (event, fn) => handlers.set(id + ':' + event, fn),
     getBoundingClientRect: () => ({ left: 12, top: 24, width: 100, height: 32 }) });
   const panel = { dataset: {}, querySelector: element, querySelectorAll: () => [] };
@@ -21,7 +21,7 @@ function fixture({ ready, supported = true, confirm, enter, route, goalSupported
     ...(execution ? { ComposeExecution: { bind() {}, ...execution } } : {}),
     ...(modelReady ? { ComposeModelPicker: { ready: modelReady, value: () => ({ modelName: 'test-model' }), refresh() {} } } : {}),
     AccessPreferences: { ready: ready || (async () => ({ mode: 'full', revision: 1 })),
-      subscribe: fn => { onPreference = fn; } },
+      snapshot: () => snapshot, subscribe: fn => { onPreference = fn; } },
     petSay: message => notices.push(message),
     soduWorkAPI: { conversationSession: {
       confirmNewChatAccess: async options => { confirmations.push(options); return confirm ? confirm(options) : { ok: true, consentId: 'native-receipt' }; },
@@ -32,6 +32,10 @@ function fixture({ ready, supported = true, confirm, enter, route, goalSupported
   };
   ctx.window = ctx;
   vm.createContext(ctx);
+  if (preferenceApi) {
+    ctx.soduWorkAPI.accessPreferences = preferenceApi;
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/settings/access-preferences.js'), 'utf8'), ctx);
+  }
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels/panels-compose-skills.js'), 'utf8'), ctx);
   const surfaceStub = ctx.ComposeSurface;
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels/compose-surface.js'), 'utf8'), ctx);
@@ -43,7 +47,7 @@ function fixture({ ready, supported = true, confirm, enter, route, goalSupported
   ctx.testEntry.bind(panel);
   return { opened, taskOpened, drafts, confirmations, revoked, notices, reset: ctx.testEntry.reset, enter: ctx.testEntry.enter,
     bridge: ctx.testEntry.bridge, submitTask: ctx.testEntry.submitTask, pickSkills: ctx.testEntry.pickSkills,
-    publish: value => onPreference(value),
+    publish: value => { snapshot = { ...value, loaded: true }; onPreference(value); },
     choose: mode => handlers.get('#cpPermissionPop:click')({ target: { closest: () => ({ dataset: { mode } }) } }) };
 }
 
@@ -152,6 +156,44 @@ test('quick send waits for the device default before opening the model session',
   assert.equal(await sending, true);
   assert.equal(f.opened[0][2].accessMode, 'readonly');
   assert.equal(f.opened[0][2].mode, 'readonly');
+});
+
+test('new chats inherit the receiving device preference after a failed settings read', async t => {
+  const preferences = require('../main/access-control/preferences');
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'compose-access-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const mode of ['full', 'readonly']) {
+    const profile = path.join(root, mode), app = { getPath: () => profile };
+    fs.mkdirSync(profile);
+    fs.writeFileSync(path.join(profile, 'access-preferences.json'), JSON.stringify({
+      schema: 2, revision: 1, mode, fullConsentVersion: mode === 'full' ? 1 : 0,
+    }));
+    for (const adapterId of ['codex', 'opencode', 'pi']) {
+      const f = fixture({ runtimeId: () => adapterId, preferenceApi: { get: async () => ({ ok: false }) } });
+      await f.enter('Create a plugin', '');
+      const opened = f.opened[0][2];
+      assert.equal(preferences.forNewChat(app, opened, true).accessMode, mode);
+      await f.choose('standard');
+      await f.enter('Use my explicit selection', '');
+      assert.equal(preferences.forNewChat(app, f.opened[1][2], true).accessMode, 'standard');
+    }
+  }
+});
+
+test('a new send refreshes a stale settings snapshot without changing an explicit choice', async () => {
+  let mode = 'standard', reads = 0;
+  const f = fixture({ preferenceApi: { get: async () => ({ ok: true, mode, revision: ++reads }) } });
+  await new Promise(resolve => setImmediate(resolve));
+  mode = 'full';
+  await f.enter('Use the current device setting', '');
+  assert.equal(f.opened[0][2].accessMode, 'full');
+  assert.equal(reads, 2);
+  await f.submitTask();
+  assert.equal(reads, 2);
+  await f.choose('readonly');
+  await f.enter('Use my restricted session', '');
+  assert.equal(f.opened[1][2].accessMode, 'readonly');
+  assert.equal(reads, 2);
 });
 
 test('changing execution location while local preparation waits never starts the old local request', async () => {

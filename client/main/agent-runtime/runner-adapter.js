@@ -459,6 +459,12 @@ function _eventKind(touched, state) {
   return 'state.changed';
 }
 
+function detectAccessControl(runtime, adapterId) {
+  return require('./runner-dispatch-absence.cjs').readQuery(runtime, 'runtime.detect',
+    { key: adapterId, accessControlOnly: true }, 15000,
+    reply => new RuntimeContractError(reply.code, reply.error || '执行底座检测没有成功'));
+}
+
 async function createRunnerHandle(request, defaults, initialSession) {
   const opts = _legacyOptions(request);
   const runtime = defaults.runnerRuntime || runnerRuntime;
@@ -561,9 +567,12 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const outputChanges = () => (deliveryWorkspace ? state.deliveryFileChanges : state.fileChanges) || null;
   let accessControl = { schema: 'soduwork.access-policy/v1', supported: false, modes: [], canChangeDuringSession: false };
   if (opts.accessPolicy) {
-    const probe = await runtime.rpc('runtime.detect', { key: adapterId }, 15000);
+    const probe = await detectAccessControl(runtime, adapterId);
+    if (!probe?.ok)
+      throw new RuntimeContractError(probe?.code || 'RUNNER_DETECT_FAILED', String(probe?.error || probe?.reason || '执行底座检测没有成功'));
     const capability = probe?.data?.accessControl;
-    if (!probe?.ok || !capability?.supported || capability.schema !== 'soduwork.access-policy/v1' || !capability.modes?.includes(opts.accessPolicy.mode)) {
+    if (capability?.supported !== true || capability.schema !== 'soduwork.access-policy/v1' ||
+        !Array.isArray(capability.modes) || !capability.modes.includes(opts.accessPolicy.mode)) {
       throw new RuntimeContractError('ACCESS_POLICY_UNSUPPORTED', '执行机尚未支持此权限模式，请更新执行机或选择兼容底座');
     }
     accessControl = capability;
@@ -2516,7 +2525,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
   }
   // Old sessions remain usable while capability discovery runs. An old Runner
   // never gets a versioned change unless it explicitly advertises this protocol.
-  if (!opts.accessPolicy) Promise.resolve().then(() => runtime.rpc('runtime.detect', { key: adapterId }, 15000))
+  if (!opts.accessPolicy) Promise.resolve().then(() => detectAccessControl(runtime, adapterId))
     .then(reply => { if (!state.disposed && reply?.ok && reply.data?.accessControl?.schema === 'soduwork.access-policy/v1') {
       state.accessControl = reply.data.accessControl; emit('access-capability');
     } }).catch(() => {});

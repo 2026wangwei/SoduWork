@@ -73,6 +73,11 @@
   global.AccessPreferences?.subscribe?.(value => {
     if (!_accessExplicit && !_accessConsent?.busy()) { _mode = value.mode; _paintSetup(); }
   });
+  function draftAccessMode() {
+    if (_accessExplicit) return _mode;
+    const preference = global.AccessPreferences?.snapshot?.();
+    return preference?.loaded ? preference.mode : undefined;
+  }
   let _setupRevision = 0;
   let _intent = null;
   let _pluginMention = null;  // The starter supports slash work actions and published enterprise plugins on the first turn.
@@ -520,7 +525,7 @@
       if (typeof petSay === 'function') petSay('当前 Agent 暂不支持目标模式，请选择其他 Agent 或取消目标后发送');
       return false;
     }
-    const accessPreference = await global.AccessPreferences?.ready?.();
+    const accessPreference = _accessExplicit ? null : await (global.AccessPreferences?.refresh?.() ?? global.AccessPreferences?.ready?.());
     if (!current()) return false;
     if (!_accessExplicit && accessPreference) _mode = accessPreference.mode;
     if (_pluginSelectError) return false;
@@ -572,6 +577,9 @@
     }
     if (homeDraft && !homeDraft.isCurrent()) return false;
     p.dataset.stage = 'chat';
+    // An unread device preference belongs to the main process; the paint fallback is not a user choice.
+    const accessSupported = global.ComposeRuntime?.accessSupported?.();
+    const selectedAccess = accessSupported && (_accessExplicit || accessPreference) ? _mode : '';
     const modelSelection = global.ComposeModelPicker
       ? ComposeModelPicker.value() : { modelName: _pickedModel, reasoningEffort: '', thinkingLevel: '' };
     const directoryPreference = global.ComposeDirectoryPreferences?.capture();
@@ -584,9 +592,9 @@
       skills: selectedSkills,
       cwd: _workspace.direct ? _workspace.dir : '',
       workspaceLabel: _workspace.direct ? _workspace.name : '默认工作区',
-      mode: global.ComposeRuntime?.accessSupported?.() ? (_mode === 'readonly' ? 'readonly' : 'full') : _legacyMode,
-      accessMode: global.ComposeRuntime?.accessSupported?.() ? _mode : '',
-      ...(global.ComposeRuntime?.accessSupported?.() && _mode === 'full' ? _accessConsent?.options() : {}),
+      mode: accessSupported ? (selectedAccess === 'readonly' ? 'readonly' : 'full') : _legacyMode,
+      accessMode: selectedAccess,
+      ...(selectedAccess === 'full' ? _accessConsent?.options() : {}),
       attachments: attachmentRefs,
       libraryItemIds,
       initialPlugins,
@@ -642,6 +650,7 @@
       const selection = () => {
         const model = global.ComposeModelPicker?.value?.() || { modelName: _pickedModel };
         const accessSupported = global.ComposeRuntime?.accessSupported?.();
+        const selectedAccess = accessSupported ? draftAccessMode() || '' : '';
         return {
           adapterId: global.ComposeRuntime?.value?.() || 'pi', ...model,
           modelLabel: global.ComposeModelPicker?.label?.() || model.modelName || '',
@@ -649,9 +658,9 @@
           projectId: _workspace.projectId || '', repoId: _workspace.repoId || '',
           sidebarProjectId: _workspace.sidebarProjectId || '', sidebarProjectName: _workspace.sidebarProjectName || '',
           capabilities: [..._pickedCapabilities], pluginEditId: _entryPluginEditId, contextPrompts: _entryContextPrompts.slice(),
-          mode: accessSupported ? (_mode === 'readonly' ? 'readonly' : 'full') : _legacyMode,
-          accessMode: accessSupported ? _mode : '',
-          ...(accessSupported && _mode === 'full' ? _accessConsent?.options() : {}),
+          mode: accessSupported ? (selectedAccess === 'readonly' ? 'readonly' : 'full') : _legacyMode,
+          accessMode: selectedAccess,
+          ...(selectedAccess === 'full' ? _accessConsent?.options() : {}),
           ...(global.SessionMemoryEntry?.options?.() || {}),
         };
       };
@@ -716,7 +725,6 @@
       if (accepted) { _clearComposeDraft(); if (input) { input.value = ''; input.style.height = ''; } }
       return;
     }
-    const submittedBridge = draftBridge(global.ComposeRuntime?.accessSupported?.() ? _mode : undefined);
     const submitViewSeq = _composeViewSeq;
     const submitOwner = global.SoduWorkAPI?.taskStorageKey?.('ops') || '';
     const submitAdapter = global.ComposeRuntime?.value?.() || 'pi';
@@ -727,6 +735,7 @@
       submitOwner === (global.SoduWorkAPI?.taskStorageKey?.('ops') || '') &&
       submitAdapter === (global.ComposeRuntime?.value?.() || 'pi') &&
       submitExecution === global.ComposeExecution?.revision?.() && global.ComposeExecution?.value?.() !== 'cloud';
+    const submittedBridge = draftBridge(global.ComposeRuntime?.accessSupported?.() ? draftAccessMode() : undefined);
     const routed = await ComposeWorkActions.route({
       text, hasAttachments, attachments: _attachments, pluginMention: _pluginMention,
       bindingContext: { repoId: _workspace.repoId, projectId: _workspace.projectId,
