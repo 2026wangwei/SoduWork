@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 from functools import lru_cache
+import json
 import math
 import os
 from pathlib import Path
@@ -499,6 +500,22 @@ def electron_binary(client: Path) -> Path:
     return client / 'node_modules/electron/dist' / relative
 
 
+def electron_runtime_ready(client: Path) -> bool:
+    package = client / 'node_modules/electron'
+    dist = package / 'dist'
+    binary = electron_binary(client)
+    if not binary.is_file():
+        return False
+    try:
+        # Electron writes path.txt after extraction. A surviving binary alone
+        # does not prove that extraction finished or matches the npm package.
+        version = json.loads((package / 'package.json').read_text(encoding='utf-8'))['version']
+        return (bool(version) and (dist / 'version').read_text(encoding='utf-8').removeprefix('v') == version
+                and (package / 'path.txt').read_text(encoding='utf-8') == binary.relative_to(dist).as_posix())
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
 def electron_install_environment(environment: dict | None = None) -> dict[str, str]:
     """Enable the locked downloader's proxy only in its installation process."""
     env = dict(os.environ if environment is None else environment)
@@ -523,38 +540,46 @@ def prepare_desktop(state: Path, log: Path) -> Path:
     cache_env = prepare_environment(state)
     client = state / 'application/client'
     stamp = state / 'desktop-dependencies.sha256'
+    npm_stamp = state / 'desktop-npm.sha256'
     wanted = hashlib.sha256((client / 'package-lock.json').read_bytes()).hexdigest()
-    if read_stamp(stamp) != wanted or not electron_binary(client).is_file():
+    # Earlier launchers recorded npm and Electron readiness together.
+    dependencies_current = wanted in (read_stamp(npm_stamp), read_stamp(stamp))
+    if not dependencies_current or not (client / 'node_modules/electron/install.js').is_file():
+        npm_stamp.unlink(missing_ok=True)
+        stamp.unlink(missing_ok=True)
         run([npm, 'ci', '--include=dev', '--no-audit', '--no-fund', '--ignore-scripts'], cwd=client, log=log,
             env=cache_env,
             label='[Desktop] 安装桌面端 / Installing the desktop application (first run needs internet)')
-        # npm versions differ in install-script policy. Download the locked Electron
-        # runtime explicitly without enabling unrelated dependencies' lifecycle scripts.
-        if not electron_binary(client).is_file():
-            print(f"桌面运行环境下载最多等待 {electron_download_timeout():.0f} 秒 / Electron download allows up to {electron_download_timeout():.0f} seconds. "
-                  "If GitHub is unreachable, configure ELECTRON_MIRROR or your proxy and retry.", flush=True)
-            try:
-                run([node, str(client / 'scripts/install-electron.cjs')], cwd=client, log=log,
-                    label='[Desktop] 下载桌面运行环境 / Downloading the Electron runtime',
-                    env=electron_install_environment(cache_env),
-                    timeout=electron_download_timeout())
-            except DiskFullError:
-                raise
-            except StartupError as exc:
-                raise StartupError(
-                    f"{exc}\nElectron 准备失败；先查看日志中的具体原因。仅网络连接失败时检查代理或 ELECTRON_MIRROR。\n"
-                    "If the log reports a download connection failure, check your proxy or set "
-                    "ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ in your shell "
-                    "if that mirror is reachable, then run the same launcher again.\n"
-                    "若下载超时且已有 Electron 下载缓存，可将 electron_config_cache 指向缓存根目录，再运行原启动命令。"
-                    "保留缓存子目录，使用与缓存相同的版本、平台、架构和下载源。\n"
-                    "To retry offline with a populated Electron cache, point electron_config_cache at its root "
-                    "and rerun the launcher. Keep its subdirectories and use the same version, platform, "
-                    "architecture and download source. "
-                    "See docs/getting-started.md for shell-specific commands."
-                ) from exc
-        if not electron_binary(client).is_file():
-            raise StartupError(f"Electron was not downloaded. Check npm install-script policy and {log}; then retry.")
+    if read_stamp(npm_stamp) != wanted:
+        npm_stamp.write_text(wanted, encoding='utf-8')
+    # Download the locked runtime explicitly without enabling unrelated npm scripts.
+    if not electron_runtime_ready(client):
+        stamp.unlink(missing_ok=True)
+        print(f"桌面运行环境下载最多等待 {electron_download_timeout():.0f} 秒 / Electron download allows up to {electron_download_timeout():.0f} seconds. "
+              "If GitHub is unreachable, configure ELECTRON_MIRROR or your proxy and retry.", flush=True)
+        try:
+            run([node, str(client / 'scripts/install-electron.cjs')], cwd=client, log=log,
+                label='[Desktop] 下载桌面运行环境 / Downloading the Electron runtime',
+                env=electron_install_environment(cache_env),
+                timeout=electron_download_timeout())
+        except DiskFullError:
+            raise
+        except StartupError as exc:
+            raise StartupError(
+                f"{exc}\nElectron 准备失败；先查看日志中的具体原因。仅网络连接失败时检查代理或 ELECTRON_MIRROR。\n"
+                "If the log reports a download connection failure, check your proxy or set "
+                "ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ in your shell "
+                "if that mirror is reachable, then run the same launcher again.\n"
+                "若下载超时且已有 Electron 下载缓存，可将 electron_config_cache 指向缓存根目录，再运行原启动命令。"
+                "保留缓存子目录，使用与缓存相同的版本、平台、架构和下载源。\n"
+                "To retry offline with a populated Electron cache, point electron_config_cache at its root "
+                "and rerun the launcher. Keep its subdirectories and use the same version, platform, "
+                "architecture and download source. "
+                "See docs/getting-started.md for shell-specific commands."
+            ) from exc
+        if not electron_runtime_ready(client):
+            raise StartupError(f"Electron was not downloaded or its installation is incomplete. See {log}; then retry.")
+    if read_stamp(stamp) != wanted:
         stamp.write_text(wanted, encoding='utf-8')
     if sys.platform == 'win32':
         # Electron's dependency stamp does not cover the Shell payload. The
