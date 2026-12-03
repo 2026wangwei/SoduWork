@@ -1183,6 +1183,7 @@ class LocalStartupTests(unittest.TestCase):
                     legacy.mkdir(parents=True, exist_ok=True)
                     (legacy / 'auth.json').write_text('{}', encoding='utf-8')
                 with patch.object(sys, 'platform', 'win32'), patch.object(Path, 'home', return_value=user_home), \
+                        patch.object(start, 'isolated_paths', return_value={'documents': str(self.state / 'documents')}), \
                         patch.dict(os.environ, {'CODEX_HOME': override}), patch('shutil.which', return_value='node'), \
                         patch.object(start.subprocess, 'Popen') as popen:
                     service = start.runtime_environment(self.state, {'adminUser': 'test', 'authSecret': 'fixture'},
@@ -1191,8 +1192,57 @@ class LocalStartupTests(unittest.TestCase):
                                          'http://127.0.0.1:18989', io.BytesIO())
                 env = popen.call_args.kwargs['env']
                 self.assertEqual(env.get('CODEX_HOME'), str(expected))
-                self.assertEqual(env['USERPROFILE'], service['USERPROFILE'])
+                self.assertEqual(env['USERPROFILE'], str(user_home))
+                self.assertEqual(service['USERPROFILE'], str(self.state / 'home'))
                 self.assertNotIn('CODEX_HOME', service)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows shell Known Folder integration')
+    def test_windows_desktop_uses_login_known_folders_and_retains_source_workspace(self):
+        from tools.dev.windows_known_folders import isolated_paths
+
+        profile = self.state / 'desktop-profile'
+        profile.mkdir(parents=True)
+        existing = '{"legacyPreference":true}'
+        (profile / 'chat-config.json').write_text(existing, encoding='utf-8')
+        redirection = str(self.state / 'synthetic-cloud-root')
+        with patch.dict(os.environ, {'OneDriveCommercial': redirection, 'OPENAI_API_KEY': 'fixture-only'}):
+            service = start.runtime_environment(self.state, {'adminUser': 'test', 'authSecret': 'synthetic-secret'},
+                                                'synthetic-password', '127.0.0.1', 18990)
+            with patch.object(start.subprocess, 'Popen') as popen:
+                start.launch_desktop(self.state, self.state / 'application/client', service,
+                                     'http://127.0.0.1:18990', io.BytesIO())
+            gui = popen.call_args.kwargs['env']
+            shell = isolated_paths(gui)
+            self.assertTrue(shell['desktop'])
+            self.assertEqual(shell, isolated_paths(dict(os.environ)))
+            self.assertEqual(json.loads(gui['SODUWORK_SOURCE_WINDOWS_PATHS']), isolated_paths(service))
+        self.assertEqual(gui['OneDriveCommercial'], redirection)
+        self.assertEqual(gui['HOME'], service['HOME'])
+        self.assertEqual(service['USERPROFILE'], str(self.state / 'home'))
+        self.assertEqual((profile / 'chat-config.json').read_text(encoding='utf-8'), existing)
+        for key in ('OPENAI_API_KEY', 'ADMIN_PASS', 'AUTH_SECRET', 'DATABASE_URL'):
+            self.assertNotIn(key, gui)
+        for key in ('SODUWORK_SOURCE_WINDOWS_PATHS', 'OneDriveCommercial', 'CODEX_HOME', 'OPENAI_API_KEY'):
+            self.assertNotIn(key, service)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows shell probe timeouts')
+    def test_stalled_windows_shell_probe_leaves_the_existing_source_profile_intact(self):
+        from tools.dev import windows_known_folders
+
+        env = start.runtime_environment(self.state, {'adminUser': 'test', 'authSecret': 'fixture'},
+                                        'fixture', '127.0.0.1', 18989)
+        with patch.object(windows_known_folders, 'Popen') as probe, patch.object(start.subprocess, 'Popen') as launch, \
+                redirect_stderr(io.StringIO()) as errors:
+            child = probe.return_value.__enter__.return_value
+            child.communicate.side_effect = [subprocess.TimeoutExpired('fixture', 5), (b'', b'')]
+            start.launch_desktop(self.state, self.state / 'application/client', env, 'http://127.0.0.1:18989', io.BytesIO())
+            child.kill.assert_called_once()
+            self.assertEqual(child.communicate.call_args_list[0].kwargs, {'timeout': 5})
+        self.assertIn('isolated desktop profile', errors.getvalue())
+        desktop = launch.call_args.kwargs['env']
+        self.assertNotIn('SODUWORK_SOURCE_WINDOWS_PATHS', desktop)
+        for key in ('USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA'):
+            self.assertEqual(desktop[key], env[key])
 
     def test_macos_desktop_preserves_native_home_without_inheriting_service_secrets(self):
         native_home = Path(self.temp.name) / 'native-home'

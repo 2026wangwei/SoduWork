@@ -7,17 +7,19 @@ const { createHostAuth } = require('./process-auth');
 const { createProcessHandle } = require('./process-handle');
 const { createProcessTreeGuard } = require('./process-tree');
 const { REDACTIONS } = require('./process-grants');
+const sourceProfile = require('../source-windows-profile.cjs');
 
 const PATHS = ['userData', 'appData', 'sessionData', 'temp', 'home', 'exe', 'documents', 'downloads', 'desktop', 'logs'];
 function appData(app) {
   const paths = {};
   for (const key of PATHS) { try { paths[key] = app.getPath(key); } catch (_) {} }
+  Object.assign(paths, sourceProfile.applicationPaths(app));
   return { paths, isPackaged: Boolean(app.isPackaged), resourcesPath: process.resourcesPath || '',
     appPath: app.getAppPath?.() || path.resolve(__dirname, '../..'),
     version: app.getVersion?.() || require('../../package.json').version,
     locale: require('../native-locale.cjs').getLocale() };
 }
-function environment() {
+function environment(app) {
   const result = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (/^(?:PATH|PATHEXT|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES(?:\(X86\))?|SYSTEMROOT|WINDIR|COMSPEC|SHELL|TMP|TEMP|TMPDIR|LANG|LC_.*|TZ|USER|USERNAME|LOGNAME|XDG_.*|DISPLAY|WAYLAND_DISPLAY|DBUS_SESSION_BUS_ADDRESS|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|SODUWORK_DESKTOP_CONTROL_ENDPOINT|SODUWORK_OPEN_TIMING)$/i.test(key)) result[key] = value;
@@ -28,7 +30,7 @@ function environment() {
       if (process.env[key]) result[key] = process.env[key];
     }
   }
-  return result;
+  return sourceProfile.childEnvironment(app, process.env, result);
 }
 function toFormBody(body) {
   if (!body || body.kind !== 'soduwork.multipart') return body;
@@ -238,14 +240,14 @@ function createProcessHost(app, options = {}) {
     const assertLive = () => { if (dead || stopping) throw fail('执行服务已退出，请重新打开会话'); };
     ready = (async () => {
       const entry = path.join(__dirname, 'process-worker.js');
-      if (options.spawn) child = await options.spawn(entry, { env: environment() });
+      if (options.spawn) child = await options.spawn(entry, { env: environment(app) });
       else if (process.versions.electron) {
         const { app: electronApp, utilityProcess } = require('electron');
         await electronApp.whenReady();
         assertLive();
-        child = utilityProcess.fork(entry, [], { env: environment(), stdio: 'pipe', serviceName: 'SoduWork Agent Runtime' });
+        child = utilityProcess.fork(entry, [], { env: environment(app), stdio: 'pipe', serviceName: 'SoduWork Agent Runtime' });
       } else {
-        child = require('node:child_process').fork(entry, [], { env: environment(), serialization: 'advanced', execArgv: [],
+        child = require('node:child_process').fork(entry, [], { env: environment(app), serialization: 'advanced', execArgv: [],
           stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
       }
       child.stdout?.on('data', () => {}); child.stderr?.on('data', () => {});

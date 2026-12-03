@@ -79,6 +79,30 @@ function accountTransitionFixture(t) {
     session: token => response({ session: token, expiresIn: 300, user: { id: 'fixture-owner' } }) };
 }
 
+test('a Windows source device with no saved library root retains its isolated home', { skip: process.platform !== 'win32' }, async t => {
+  const f = accountTransitionFixture(t);
+  const home = path.join(f.root, 'home'), profile = path.join(f.root, 'desktop-profile');
+  fs.mkdirSync(profile);
+  Object.assign(f.app, { isPackaged: false, getPath: () => profile,
+    getAppPath: () => path.join(f.root, 'application/client') });
+  const before = process.env;
+  t.after(() => { process.env = before; });
+  process.env = { ...before, HOME: home, SODUWORK_SOURCE_SESSION: '1', SODUWORK_USER_DATA: profile,
+    SODUWORK_SOURCE_WINDOWS_PATHS: '{}',
+    SODUWORK_SOURCE_RUNNER_PYTHON: path.join(f.root, 'venv/Scripts/python.exe') };
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url.endsWith('/clients/enroll')) return f.enrolled();
+    assert.ok(url.endsWith('/client-auth/login'));
+    const now = Math.floor(Date.now() / 1000);
+    const token = Buffer.from(JSON.stringify({ typ: 'device', cid: JSON.parse(options.body).device,
+      uid: 'fixture-owner', iat: now, exp: now + 300 })).toString('base64url') + '.' + 'a'.repeat(64);
+    return f.session(token);
+  });
+  assert.ok((await f.login()).ok);
+  assert.equal(f.deviceAuth.libraryWorkRoot(f.app),
+    path.join(home, require('../main/distribution.cjs').current().workspaceName));
+});
+
 test('late session clears cannot cancel a newer login or remove its token', async t => {
   const f = accountTransitionFixture(t);
   let finishLogin, beginLogin;

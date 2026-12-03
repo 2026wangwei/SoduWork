@@ -469,7 +469,7 @@ function libraryWorkRoot(app) {
   if (!id || !localOwner(app)) throw new Error('请先登录这台电脑');
   const profile = _readDoc(app).profiles[_slot(id.hub)];
   return String(profile?.workRoot || '').trim() || require('node:path').join(
-    require('node:os').homedir(), require('./distribution.cjs').current().workspaceName);
+    require('./source-windows-profile.cjs').home(app), require('./distribution.cjs').current().workspaceName);
 }
 
 function _sessionResult(id, row) {

@@ -14,8 +14,10 @@ const inside = (root, file) => file === root || file.startsWith(root + path.sep)
 async function inventory(app, cwd) {
   if (!cwd || !path.isAbsolute(cwd)) throw Error('缺少原会话工作目录');
   const root = await fs.realpath(cwd), home = await fs.realpath(os.homedir());
+  const sourceHome = require('../source-windows-profile.cjs').applicationPaths(app)?.home;
   const userData = await fs.realpath(app.getPath('userData'));
   if (root === path.parse(root).root || inside(root,home) || inside(root,userData) ||
+      (sourceHome && inside(root, await fs.realpath(sourceHome))) ||
       root.split(path.sep).some(name => portable.excludedName(name) || name.toLowerCase() === 'soduworklibrary') ||
       (inside(userData, root) && !inside(path.join(userData,'device-transfers','workspaces'),root)))
     throw Error('请在独立的会话工作目录中迁移文件');
