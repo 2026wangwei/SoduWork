@@ -147,7 +147,14 @@ chk("目录权限拒绝被识别为可恢复的工作区阻断",
 
 resumed = []
 _real_resume = local_stream._resume
-local_stream._resume = lambda ref, text, cfg=None: resumed.append(text) or {"ok": True}
+
+
+def record_resume(ref, text, cfg=None, *, same_turn_retry=False):
+    resumed.append({"text": text, "same_turn_retry": same_turn_retry})
+    return {"ok": True}
+
+
+local_stream._resume = record_resume
 try:
     def _run_once(last_say, **extra):
         ref = str(uuid.uuid4())
@@ -164,8 +171,8 @@ try:
 
     resumed.clear()
     r = _run_once("方案 A 和方案 B 都可以，您希望用哪个？")
-    chk("★★反问收尾 → 真的自动续了一轮", len(resumed) == 1, resumed)
-    chk("★续的那句就是「你自己定」那段", resumed and "自己拿主意" in resumed[0])
+    chk("★★反问收尾 → 真的自动续了一轮", len(resumed) == 1 and resumed[0]["same_turn_retry"] is True, resumed)
+    chk("★续的那句就是「你自己定」那段", resumed and "自己拿主意" in resumed[0]["text"])
     chk("★打了标记，不会再推第二次", r.get("autoAnswered") is True, r.get("autoAnswered"))
     chk("自动续跑交接期间不提前暴露 done，防止下游越过当前节点", r.get("state") == "recovering", r.get("state"))
     chk("★实况里留了痕（人得看得出这轮是 SoduWork 替他答的）",
@@ -186,15 +193,15 @@ try:
 
     resumed.clear()
     r = _run_once("要不要我继续？", queue=["人自己排的话"])
-    chk("★人自己排的话优先，别插队", resumed == ["人自己排的话"], resumed)
+    chk("★人自己排的话优先，别插队", resumed == [{"text": "人自己排的话", "same_turn_retry": False}], resumed)
 
     resumed.clear()
     r = _run_once(
         "还在执行最后一步。", timedOut="静默 15 分钟没动静", cliSid="ses-smoke",
         cfg={"llm": {"base": "http://model.invalid", "key": "test-key", "model": "test-model"}})
-    chk("★★静默超时会自动续跑同一会话一次", len(resumed) == 1, resumed)
+    chk("★★静默超时会自动续跑同一会话一次", len(resumed) == 1 and resumed[0]["same_turn_retry"] is True, resumed)
     chk("自动恢复要求检查现状，不能重复已经完成的工作",
-        resumed and "不要重复已经完成的工作" in resumed[0], resumed)
+        resumed and "不要重复已经完成的工作" in resumed[0]["text"], resumed)
     chk("自动恢复有严格次数上限", r.get("stallRetries") == 1, r.get("stallRetries"))
 
     resumed.clear()
@@ -217,9 +224,9 @@ try:
     resumed.clear()
     r = _run_once("I", ws=repo, lines=broken_lines, codeTask=True, artifactMode="git",
                   cfg={"llm": {"key": "secret-model-key"}})
-    chk("★★Pi 工具参数异常且代码未提交时自动续跑同一会话", len(resumed) == 1, resumed)
+    chk("★★Pi 工具参数异常且代码未提交时自动续跑同一会话", len(resumed) == 1 and resumed[0]["same_turn_retry"] is True, resumed)
     chk("自动恢复明确要求保留进度、测试、提交并推送",
-        resumed and all(word in resumed[0] for word in ("保留", "测试", "提交", "推送")), resumed)
+        resumed and all(word in resumed[0]["text"] for word in ("保留", "测试", "提交", "推送")), resumed)
     chk("未完成恢复有严格一次上限", r.get("completionRetries") == 1, r)
     chk("自动恢复在人可见实况中留下简短说明",
         any("SoduWork 自动恢复" in str(x.get("text", "")) for x in (r.get("lines") or [])), r)
