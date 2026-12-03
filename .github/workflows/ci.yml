@@ -174,6 +174,14 @@ jobs:
         working-directory: hub-backend
       - run: npm ci
         working-directory: client
+      - name: Verify switched conversation previews and cloud website continuation
+        shell: bash
+        working-directory: client
+        run: |
+          launcher=()
+          if [ "$RUNNER_OS" = "Linux" ]; then launcher=(xvfb-run -a); fi
+          "${launcher[@]}" node e2e/output-reopen.cjs
+          "${launcher[@]}" node e2e/cloud-delivery-preview.cjs
       - run: xvfb-run -a npm test
         if: runner.os == 'Linux'
         working-directory: client
@@ -187,7 +195,6 @@ jobs:
           node --test tests/pi-drawing-delivery.test.cjs tests/chat-image-generation.test.cjs tests/reasoning-output-recovery.test.cjs
           node e2e/delivery-finalization.cjs
           node e2e/website-delivery-preview.cjs
-          node e2e/output-reopen.cjs
 
   runner-compatibility:
     name: Runner TLS and process cleanup (${{ matrix.os }})
