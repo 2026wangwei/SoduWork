@@ -1054,6 +1054,28 @@ class LocalStartupTests(unittest.TestCase):
         self.assertNotIn('Disk full', str(failure.exception))
         self.assertNotIn('network/proxy', str(failure.exception))
 
+    def test_electron_download_reports_only_the_current_requests_error_code(self):
+        log = Path(self.temp.name) / 'startup.log'
+        log.write_bytes(b'[SoduWork Electron] Download request failed (ENOTFOUND).\n')
+        offset = log.stat().st_size
+        scripts = log.parent / 'scripts'
+        scripts.mkdir()
+        source = 'console.error("[SoduWork Electron] Download request failed (ECONNRESET). private diagnostic"); process.exit(1);'
+        def run_fixture(file):
+            file.write_text(source, encoding='utf-8')
+            with self.assertRaises(build.StartupError) as failure:
+                build.run(['node', str(file)], cwd=log.parent, log=log, label='Download fixture')
+            return str(failure.exception)
+
+        message = run_fixture(scripts / 'install-electron.cjs')
+        self.assertIn('ECONNRESET', message)
+        self.assertNotIn('ENOTFOUND', message)
+        self.assertNotIn('private diagnostic', message)
+        self.assertNotIn('ECONNRESET', run_fixture(scripts / 'other.cjs'))
+        with log.open('ab') as output:
+            output.write(b'ENOSPC\n')
+        self.assertIsInstance(build.command_failure('Failed', log, offset, electron_download=True), build.DiskFullError)
+
     def test_busy_port_is_left_running(self):
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))

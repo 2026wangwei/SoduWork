@@ -74,10 +74,11 @@ def electron_download_timeout() -> float:
     return value
 
 
-def command_failure(message: str, log: Path, offset: int) -> StartupError:
+def command_failure(message: str, log: Path, offset: int, *, electron_download: bool = False) -> StartupError:
     """Classify only this attempt, without echoing potentially private output."""
     prefix = f"{message}. See {log}. "
     portable_git_download_failed = False
+    electron_error_code = None
     try:
         with log.open('rb') as output:
             output.seek(offset)
@@ -91,9 +92,16 @@ def command_failure(message: str, log: Path, offset: int) -> StartupError:
                                          'and retry; completed steps are reused.')
                 if PORTABLE_GIT_NETWORK_FAILURE.search(text):
                     portable_git_download_failed = True
+                if electron_download:
+                    match = re.search(rb'^\[SoduWork Electron\] Download request failed \(([A-Z][A-Z0-9_]{1,63})\)\.',
+                                      text, re.M)
+                    if match:
+                        electron_error_code = match[1].decode('ascii')
                 tail = text[-128:]
     except OSError:
         pass  # Preserve the command failure even if its log cannot be read.
+    if electron_error_code:
+        return StartupError(prefix + f'Electron 下载失败 / Electron download failed ({electron_error_code}).')
     if portable_git_download_failed:
         return StartupError(prefix + 'PortableGit 下载失败。检查代理 HTTP_PROXY / HTTPS_PROXY，'
                             '或设置镜像 SODUWORK_PORTABLE_GIT_MIRROR。已有离线包时，用 '
@@ -169,7 +177,9 @@ def run(command: list[str], *, cwd: Path, log: Path, label: str,
                 stop_child(child)
                 raise
     if code:
-        raise command_failure(f"{label} failed (exit {code})", log, offset)
+        electron_download = (len(command) == 2 and Path(command[0]).stem.lower() == 'node'
+                             and Path(command[1]) == cwd / 'scripts/install-electron.cjs')
+        raise command_failure(f"{label} failed (exit {code})", log, offset, electron_download=electron_download)
     print(f"  完成 / Done ({time.monotonic() - started:.1f}s)", flush=True)
 
 
