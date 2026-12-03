@@ -459,10 +459,10 @@ function _eventKind(touched, state) {
   return 'state.changed';
 }
 
-function detectAccessControl(runtime, adapterId) {
+function detectAccessControl(runtime, adapterId, waitForDiscovery) {
   return require('./runner-dispatch-absence.cjs').readQuery(runtime, 'runtime.detect',
     { key: adapterId, accessControlOnly: true }, 15000,
-    reply => new RuntimeContractError(reply.code, reply.error || '执行底座检测没有成功'));
+    reply => new RuntimeContractError(reply.code, reply.error || '执行底座检测没有成功'), waitForDiscovery);
 }
 
 async function createRunnerHandle(request, defaults, initialSession) {
@@ -567,7 +567,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const outputChanges = () => (deliveryWorkspace ? state.deliveryFileChanges : state.fileChanges) || null;
   let accessControl = { schema: 'soduwork.access-policy/v1', supported: false, modes: [], canChangeDuringSession: false };
   if (opts.accessPolicy) {
-    const probe = await detectAccessControl(runtime, adapterId);
+    const probe = await detectAccessControl(runtime, adapterId, defaults.waitForDiscovery);
     if (!probe?.ok)
       throw new RuntimeContractError(probe?.code || 'RUNNER_DETECT_FAILED', String(probe?.error || probe?.reason || '执行底座检测没有成功'));
     const capability = probe?.data?.accessControl;
@@ -2525,7 +2525,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
   }
   // Old sessions remain usable while capability discovery runs. An old Runner
   // never gets a versioned change unless it explicitly advertises this protocol.
-  if (!opts.accessPolicy) Promise.resolve().then(() => detectAccessControl(runtime, adapterId))
+  if (!opts.accessPolicy) Promise.resolve().then(() => detectAccessControl(runtime, adapterId, defaults.waitForDiscovery))
     .then(reply => { if (!state.disposed && reply?.ok && reply.data?.accessControl?.schema === 'soduwork.access-policy/v1') {
       state.accessControl = reply.data.accessControl; emit('access-capability');
     } }).catch(() => {});
@@ -2628,8 +2628,15 @@ function createRunnerRuntimeAdapter(options) {
   }
   const adapterId = String(runtimeSpec.id);
   const displayName = String(runtimeSpec.displayName);
-  const defaults = { ...opts, runtimeSpec };
-  async function detectRuntime() {
+  let discovery;
+  const defaults = { ...opts, runtimeSpec, waitForDiscovery: () => discovery?.catch(() => {}) };
+  function detectRuntime() {
+    // Older Runners share a query slot between installation discovery and access checks.
+    // Share only discovery work. Each admission must still read a fresh permission contract.
+    if (!discovery) discovery = readRuntime().finally(() => { discovery = null; });
+    return discovery;
+  }
+  async function readRuntime() {
     const reply = await runtime.rpc('runtime.detect', { key: adapterId }, 15000);
     if (adapterId === 'codex' && (!reply?.data || reply.ok === false)) {
       throw Error(reply?.reason || '执行底座检测没有成功');
