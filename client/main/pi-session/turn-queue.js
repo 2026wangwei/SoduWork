@@ -215,7 +215,8 @@ function createTurnQueue(now, onCompleted) {
     const item = items.find(x => x.id === id);
     const edited = String(text || '').trim();
     if (!item || !edited) return false;
-    if (edited !== item.text.trim()) {
+    // A textarea normalizes line endings even when the user saves without typing.
+    if (edited.replace(/\r\n?/g, '\n') !== item.text.trim().replace(/\r\n?/g, '\n')) {
       item.text = edited;
       // Pi and Runner use the current message when no separate composer wording applies.
       delete item.options.inputPreparation;
