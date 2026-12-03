@@ -9,16 +9,18 @@ const { assertNoLinks } = require('../plugin-resources');
 const MAX_BYTES = 2 * 1024 * 1024;
 const identity = stat => [stat.dev, stat.ino, stat.size].join(':');
 const stamp = stat => [identity(stat), stat.mtimeNs, stat.ctimeNs].join(':');
+const changed = () => Object.assign(Error('Conversation metadata changed'), { code: 'CONVERSATION_METADATA_CHANGED' });
 
 function read(root, file, { maxBytes = MAX_BYTES, prefix = false, maxFileBytes = maxBytes } = {}) {
   assertNoLinks(root, file);
   const before = fs.lstatSync(file, { bigint: true });
   if (!before.isFile() || before.isSymbolicLink() || before.size > BigInt(maxFileBytes))
     throw Error('Invalid conversation metadata');
-  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  let fd;
   try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
     const opened = fs.fstatSync(fd, { bigint: true });
-    if (!opened.isFile() || identity(opened) !== identity(before)) throw Error('Conversation metadata changed');
+    if (!opened.isFile() || identity(opened) !== identity(before)) throw changed();
     const capacity = prefix ? Math.min(maxBytes, Number(opened.size)) : Number(opened.size) + 1;
     const buffer = Buffer.alloc(capacity); let size = 0;
     while (size < capacity) {
@@ -31,10 +33,15 @@ function read(root, file, { maxBytes = MAX_BYTES, prefix = false, maxFileBytes =
     const expected = prefix ? capacity : Number(opened.size);
     if (size !== expected || !after.isFile() || after.isSymbolicLink() ||
         identity(after) !== identity(opened) || stamp(closed) !== stamp(opened))
-      throw Error('Conversation metadata changed');
+      throw changed();
     const bytes = buffer.subarray(0, size);
     return { bytes, stat: after, revision: crypto.createHash('sha256').update(bytes).digest('hex') };
-  } finally { fs.closeSync(fd); }
+  } catch (error) {
+    // A file already observed by lstat cannot become a legacy missing record
+    // halfway through the same read.
+    if (error.code === 'ENOENT') throw changed();
+    throw error;
+  } finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 function readRecorded(root, relative, expected, maxBytes) {
   require('./portable-workspace').portablePath(relative);

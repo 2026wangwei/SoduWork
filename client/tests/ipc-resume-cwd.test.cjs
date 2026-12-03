@@ -10,6 +10,46 @@ function fixture(t) {
   fs.mkdirSync(original);
   return { app, root, original };
 }
+test('a stable workspace record survives an atomic rewrite without treating a disappearing record as absent', t => {
+  const { app, root, original } = fixture(t), prior = workspaces.write(app, 'chat', workspaces.capture(original), null);
+  const dir = path.join(root, 'conversation-workspaces'), file = path.join(dir, fs.readdirSync(dir)[0]);
+  const open = fs.openSync;
+  let mutation = null;
+  t.mock.method(fs, 'openSync', (target, ...args) => {
+    if (target === file && mutation) { const change = mutation; mutation = null; change(); }
+    return open(target, ...args);
+  });
+  fs.copyFileSync(file, file + '.new');
+  mutation = () => fs.renameSync(file + '.new', file);
+  assert.deepEqual(workspaces.read(app, 'chat'), prior);
+  mutation = () => fs.renameSync(file, file + '.moved');
+  assert.throws(() => workspaces.read(app, 'chat'), { code: 'WORKSPACE_RECORD_UNAVAILABLE' });
+  assert.equal(workspaces.read(app, 'new'), null);
+});
+test('invalid, linked and unreadable bindings give distinct local diagnostics and never adopt the archive path', async t => {
+  const { app, root, original } = fixture(t);
+  workspaces.write(app, 'chat', workspaces.capture(original), null);
+  const dir = path.join(root, 'conversation-workspaces'), file = path.join(dir, fs.readdirSync(dir)[0]);
+  const refuse = async reason => assert.rejects(workspaces.resolve(app, 'chat', original, {
+    fallback: assert.fail, choose: assert.fail, confirmReplacement: assert.fail }), e =>
+    e.code === 'WORKSPACE_RECORD_UNAVAILABLE' && reason.test(e.message) && !e.message.includes(root));
+  const originalBytes = fs.readFileSync(file);
+  for (const damaged of [Buffer.from('{'), Buffer.from('{}'), Buffer.from([0xff, 0xfe, 0x7b])]) {
+    fs.writeFileSync(file, damaged); await refuse(/格式无效/);
+    assert.deepEqual(fs.readFileSync(file), damaged);
+  }
+  fs.writeFileSync(file, originalBytes);
+  const safeDir = path.join(root, 'untouched');
+  fs.renameSync(dir, safeDir); fs.symlinkSync(safeDir, dir, 'junction');
+  await refuse(/安全读取/);
+  fs.unlinkSync(dir); fs.renameSync(safeDir, dir);
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (target, ...args) => {
+    if (target === file) throw Object.assign(Error('Access denied: ' + target), { code: 'EACCES' });
+    return open(target, ...args);
+  });
+  await refuse(/读取权限/);
+});
 test('same-parent rename finds the original when a replacement occupies the old path', async t => {
   const { app, root, original } = fixture(t), moved = path.join(root, 'moved');
   const active = workspaces.write(app, 'chat', workspaces.capture(original), null);

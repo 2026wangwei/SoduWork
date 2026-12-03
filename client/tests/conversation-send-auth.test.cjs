@@ -1078,6 +1078,52 @@ test('later trusted sends still require the original background command proof', 
   assert.equal(f.turns.length, 1);
 });
 
+for (const [adapter, encoding] of [['pi', 'utf8'], ['qwen', 'utf16le']]) {
+  test(adapter + ': reopen and switch after restoring a Windows-encoded workspace record', async t => {
+    const f = await fixture(t, catalog.runtime(adapter)), first = await f.open(), id = first.sessionId;
+    assert.equal((await f.send(first, 'First question')).accepted, true);
+    await first.close();
+    const name = require('node:crypto').createHash('sha256').update(id).digest('hex') + '.json';
+    const file = path.join(f.root, 'conversation-workspaces', name), json = fs.readFileSync(file, 'utf8');
+    if (adapter === 'pi') {
+      const actor = await f.identity(), archive = path.join(f.root, 'pi-agent', 'sessions', 'fixture', id + '.jsonl');
+      fs.mkdirSync(path.dirname(archive), { recursive: true });
+      fs.writeFileSync(archive, [{ type: 'session', id, cwd: first.cwd },
+        { type: 'message', id: 'one', message: { role: 'user', content: 'First question' } },
+        { type: 'message', id: 'two', message: { role: 'assistant', content: 'Fixture reply: First question' } }]
+        .map(item => JSON.stringify(item)).join('\n') + '\n');
+      await f.installed.deviceHistory.register([{ id, adapterId: adapter, cwd: first.cwd, path: archive, count: 2,
+        workOwner: scope(actor), creator: { account: 'fixture-account-a', hub: actor.hub } }]);
+      t.mock.method(f.engine, 'historyEntry', async (_app, ref) => ref === id
+        ? { ok: true, entry: { id, path: archive, cwd: first.cwd, adapterId: adapter } } : { ok: false, notFound: true });
+      const evidence = await f.installed.deviceHistory.backfill(id);
+      assert.equal(evidence.coverage?.complete, true, JSON.stringify(evidence.nativeReadError || evidence.coverage));
+      const preview = await f.openInstalled({ chatId: id, historyIntent: 'view' });
+      assert.equal(preview.ok, true, preview.reason);
+      assert.ok(preview.snapshot.messages.some(message => message.text === 'Fixture reply: First question'));
+      await f.handlers.get('pi-session-release')(f.event, preview.ref);
+    }
+    const reopen = () => adapter === 'pi'
+      ? f.openInstalled({ adapterId: adapter, chatId: id, historyIntent: 'continue', modelName: 'fixture-model' })
+      : f.installed.open({ adapterId: adapter, chatId: id, capabilities: [] });
+    fs.writeFileSync(file, '{');
+    const refused = await reopen();
+    assert.equal(refused.code, 'WORKSPACE_RECORD_UNAVAILABLE', refused.reason);
+    assert.match(refused.reason, /格式无效/);
+    assert.equal(f.turns.length, 1);
+    fs.writeFileSync(file, '\uFEFF' + json, encoding);
+    const opened = await reopen();
+    assert.equal(opened.ok, true, opened.reason);
+    const resumed = f.bridge.get(opened.ref);
+    assert.equal(resumed.sessionId, id);
+    assert.equal((await f.send(resumed, 'Continue the earlier conversation')).accepted, true);
+    const switched = await resumed.selectAgent(adapter === 'pi' ? 'qwen' : 'pi', { identity: await f.identity() });
+    assert.equal(switched.ok, true, switched.reason);
+    assert.equal((await f.send(resumed, 'Continue with the new agent')).accepted, true);
+    assert.equal(f.turns.length, 3);
+  });
+}
+
 for (const spec of catalog.runtimes()) {
   test(spec.id + ': cached authenticated IPC first-send, expired renewal, history resume and uid isolation', async t => {
     const f = await fixture(t, spec);
