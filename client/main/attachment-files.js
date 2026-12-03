@@ -39,6 +39,8 @@ const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 
 let DEPS = null;
 let TEMP_ROOT = '';
+const TEMP_COPIES = new Map();
+const CLEANUP_RECEIPT = '.retry-preview-cleanup.json';
 const PREVIEWS = new Map();
 const LOCAL_PREVIEWS = new WeakMap();
 
@@ -359,10 +361,62 @@ async function showInline(event, filename, result, parent, assertActive, { owner
 
 function ensureTempRoot() {
   if (TEMP_ROOT) return TEMP_ROOT;
-  const base = path.join(DEPS.app.getPath('temp'), 'SoduWork', 'attachment-preview');
-  fs.mkdirSync(base, { recursive: true });
+  let base = fs.realpathSync.native(DEPS.app.getPath('temp'));
+  for (const name of ['SoduWork', 'attachment-preview']) {
+    base = path.join(base, name);
+    fs.mkdirSync(base, { recursive: true, mode: 0o700 });
+    if (!fs.lstatSync(base).isDirectory()) throw Error('附件临时目录不可用');
+  }
+  retryPreviewCleanup(base);
   TEMP_ROOT = fs.mkdtempSync(path.join(base, 'session-'));
   return TEMP_ROOT;
+}
+
+function fileStamp(stat) {
+  return [stat.dev, stat.ino, stat.birthtimeNs, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+}
+
+function rememberCopy(target, stat) {
+  const dir = path.dirname(target);
+  TEMP_COPIES.set(target, { session: path.basename(path.dirname(dir)), dir: path.basename(dir),
+    name: path.basename(target), stamp: fileStamp(stat) });
+}
+
+// Return true only when a subsequent application session should retry this file.
+function retireCopy(root, row) {
+  if (row?.session !== path.basename(root) || typeof row.dir !== 'string' || !/^[A-Za-z0-9-]{8,64}$/.test(row.dir)
+      || !row.name || safeFilename(row.name) !== row.name) return false;
+  const dir = path.join(root, row.dir);
+  try {
+    if (!fs.lstatSync(dir).isDirectory() || path.relative(dir, fs.realpathSync.native(dir))) return false;
+    const target = path.join(dir, row.name);
+    const stat = fs.lstatSync(target, { bigint: true });
+    if (!stat.isFile() || fileStamp(stat) !== row.stamp) return false;
+    fs.unlinkSync(target);
+    try { fs.rmdirSync(dir); } catch (_) {} // The viewer may have saved other files here.
+    return false;
+  } catch (error) { return error.code !== 'ENOENT'; }
+}
+
+function retryPreviewCleanup(base) {
+  let entries;
+  try { entries = fs.readdirSync(base, { withFileTypes: true }); } catch (_) { return; }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !/^session-[A-Za-z0-9]{6}$/.test(entry.name)) continue;
+    const root = path.join(base, entry.name), receipt = path.join(root, CLEANUP_RECEIPT);
+    try {
+      if (path.relative(root, fs.realpathSync.native(root))) continue;
+      const stat = fs.lstatSync(receipt);
+      if (!stat.isFile() || stat.size > 4 * 1024 * 1024) continue;
+      const rows = JSON.parse(fs.readFileSync(receipt, 'utf8'));
+      if (!Array.isArray(rows)) continue;
+      const pending = rows.filter(row => retireCopy(root, row));
+      if (!pending.length) {
+        fs.unlinkSync(receipt);
+        fs.rmdirSync(root);
+      }
+    } catch (_) {} // Active sessions have no receipt. A locked copy can be retried later.
+  }
 }
 
 async function openWithSystem(event, parsed, filename, downloaded, found) {
@@ -373,6 +427,7 @@ async function openWithSystem(event, parsed, filename, downloaded, found) {
   fs.mkdirSync(dir, { recursive: true });
   const target = path.join(dir, safeFilename(filename, parsed.id));
   fs.writeFileSync(target, result.data, { mode: 0o600 });
+  rememberCopy(target, fs.lstatSync(target, { bigint: true }));
   const error = await DEPS.shell.openPath(target);
   if (error) throw new Error('\u7cfb\u7edf\u6ca1\u6709\u53ef\u6253\u5f00\u8fd9\u4e2a\u6587\u4ef6\u7684\u5e94\u7528\uff1a' + error);
   return { ok: true, external: true };
@@ -404,13 +459,22 @@ async function openDocumentCopy(filename, size, createStream, verifySource) {
   const copy = path.join(dir, safeFilename(filename, 'attachment'));
   try {
     await require('node:stream/promises').pipeline(createStream(), fs.createWriteStream(copy, { flags: 'wx', mode: 0o600 }));
-    if ((await fs.promises.stat(copy)).size !== size) throw Error('附件已变化，请重新打开');
+    const stat = await fs.promises.lstat(copy, { bigint: true });
+    if (!stat.isFile() || stat.size !== BigInt(size)) throw Error('附件已变化，请重新打开');
+    rememberCopy(copy, stat);
     await verifySource();
     const error = await DEPS.shell.openPath(copy);
     if (error) throw Error('系统无法打开这份附件：' + error);
     return { ok: true, external: true };
   } catch (error) {
-    await fs.promises.rm(dir, { recursive: true, force: true });
+    const row = TEMP_COPIES.get(copy);
+    if (row) {
+      if (!retireCopy(path.dirname(dir), row)) TEMP_COPIES.delete(copy);
+    } else {
+      // The copy was never handed to a viewer.
+      await fs.promises.unlink(copy).catch(() => {});
+      await fs.promises.rmdir(dir).catch(() => {});
+    }
     throw error;
   }
 }
@@ -488,7 +552,17 @@ async function readBinary(event, raw) {
 function cleanup() {
   PREVIEWS.forEach((_win, key) => closePreview(key));
   if (!TEMP_ROOT) return;
-  try { fs.rmSync(TEMP_ROOT, { recursive: true, force: true }); } catch (_) {}
+  try {
+    if (fs.lstatSync(TEMP_ROOT).isDirectory() && !path.relative(TEMP_ROOT, fs.realpathSync.native(TEMP_ROOT))) {
+      const pending = [...TEMP_COPIES.values()].filter(row => retireCopy(TEMP_ROOT, row));
+      if (pending.length) {
+        fs.writeFileSync(path.join(TEMP_ROOT, CLEANUP_RECEIPT), JSON.stringify(pending), { flag: 'wx', mode: 0o600 });
+      } else {
+        fs.rmdirSync(TEMP_ROOT);
+      }
+    }
+  } catch (_) {} // Edited viewer copies and any unrelated entries belong to the user.
+  TEMP_COPIES.clear();
   TEMP_ROOT = '';
 }
 

@@ -48,6 +48,54 @@ test('HTML and Office documents download once to a contained Unicode path before
   assert.equal(h.state.fetched.length,4);
 });
 
+test('a new session retries only unchanged copies that were locked at quit', async t => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-viewer-cleanup-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  function start() {
+    const id = require.resolve('../main/attachment-files');
+    delete require.cache[id];
+    const files = require(id), app = new EventEmitter();
+    app.getPath = () => root;
+    let lastCopy;
+    files.install({ app, ipcMain: { handle() {} }, shell: { openPath: async target => { lastCopy = target; return ''; } } });
+    return { quit: () => app.emit('before-quit'), async copy(name) {
+      const result = await files.openDocumentCopy(name, 5, () => require('node:stream').Readable.from(['first']), () => {});
+      assert.equal(result.external, true);
+      return lastCopy;
+    } };
+  }
+
+  const prior = start(), concurrent = start();
+  const unchanged = await prior.copy('unchanged.xlsx'), edited = await prior.copy('edited.docx');
+  const redirected = await prior.copy('redirected.pptx');
+  const sibling = path.join(path.dirname(unchanged), 'new document.docx');
+  fs.writeFileSync(sibling, 'saved separately');
+  const activeCopy = await concurrent.copy('active.xlsx');
+  const locked = new Set([unchanged, edited, redirected]);
+  const unlink = fs.unlinkSync;
+  t.mock.method(fs, 'unlinkSync', target => {
+    if (locked.has(target)) throw Object.assign(Error('viewer holds file'), { code: 'EBUSY' });
+    return unlink(target);
+  });
+  prior.quit();
+  assert.equal(fs.existsSync(unchanged), true);
+  locked.clear();
+  fs.writeFileSync(edited, 'saved');
+  const external = path.join(root, 'moved');
+  fs.renameSync(path.dirname(redirected), external);
+  fs.symlinkSync(external, path.dirname(redirected), process.platform === 'win32' ? 'junction' : 'dir');
+
+  const reopened = start();
+  await reopened.copy('next.xlsx');
+  assert.equal(fs.existsSync(unchanged), false);
+  for (const [target, bytes] of [[edited, 'saved'], [sibling, 'saved separately'],
+    [path.join(external, 'redirected.pptx'), 'first'], [activeCopy, 'first']]) {
+    assert.equal(fs.readFileSync(target, 'utf8'), bytes);
+  }
+  concurrent.quit();
+  reopened.quit();
+});
+
 test('long attachment names preserve their file type for system and Markdown previews', async t=>{
   const h=harness(t);
   const stem='a'.repeat(180);
@@ -526,10 +574,11 @@ test('signing back into the same account never revives pending input reads or OS
     await reauthenticate();
     return image;
   });
-  const realStat = fs.promises.stat;
-  t.mock.method(fs.promises, 'stat', async (file, ...options) => {
+  const realStat = fs.promises.lstat;
+  const previewRoot = path.join(fs.realpathSync.native(h.root), 'SoduWork', 'attachment-preview') + path.sep;
+  t.mock.method(fs.promises, 'lstat', async (file, ...options) => {
     const result = await realStat(file, ...options);
-    if (duringCopy && path.basename(file) === 'input.docx' && path.basename(path.dirname(file)).startsWith('input-'))
+    if (duringCopy && file.startsWith(previewRoot) && path.basename(file) === 'input.docx')
       await reauthenticate();
     return result;
   });
