@@ -903,3 +903,24 @@ for (const state of ['accepted', 'delivered', 'read']) {
     assert.equal(f.alerts.length, 1);
   });
 }
+
+test('a review round has independent durable inbox and workspace presentation claims', async () => {
+  const f = fixture();
+  const review = { type: 'notice', kind: 'delivery_review', taskId: 'task', text: 'Ready', noticeEventId: 'review:one' };
+  const receipt = await f.sync.recordTaskNotice(review);
+  assert.equal(f.unread(), 1);
+  assert.deepEqual(f.bubbles, []);
+  assert.equal(await f.sync.recordTaskNotice(review), null);
+  await f.sync.presentTaskNotice(receipt);
+  await f.sync.presentTaskNotice(receipt);
+  assert.deepEqual(f.bubbles, ['Ready']);
+  const later = await f.sync.recordTaskNotice({ ...review, noticeEventId: 'review:two' });
+  const restored = fixture({ values: f.values });
+  await restored.sync.presentTaskNotice(receipt);
+  await restored.sync.presentTaskNotice(later);
+  assert.deepEqual(restored.bubbles, ['Ready']);
+  assert.equal(restored.unread(), 2);
+  await restored.clear();
+  assert.equal(await restored.sync.recordTaskNotice(review), null);
+  assert.equal(restored.unread(), 0);
+});

@@ -368,9 +368,9 @@ async def _pull_artifacts(session: AsyncSession, tid: str, ctx: dict, s: dict, r
                         session, t, source_ref=ref, who="SoduWork", automatic_round=round_no)
                     # Retry a missing approval after a prior candidate-only commit.
                     # Workflow nodes keep their own gates and never reach this path.
-                    await _release.ensure_request(session, t, artifact, "review")
+                    request = await _release.ensure_request(session, t, artifact, "review")
                     await session.commit()
-                    candidate_ready = True
+                    candidate_ready = request.status == "pending"
                     if created:
                         from . import task_access, tasks as tasks_svc
                         await task_access.publish_task(session, t, "task.updated",
@@ -383,7 +383,8 @@ async def _pull_artifacts(session: AsyncSession, tid: str, ctx: dict, s: dict, r
                     log.warning("Output review unavailable for %s: %s", tid, error)
                 if candidate_ready:
                     await code_delivery.notify_reviewer(
-                        session, t, url or "?".join(sorted(deliverables)) or "??")
+                        session, t, url or "?".join(sorted(deliverables)) or "??",
+                        event_id=f"output-review:{request.id}")
             else:
                 submission_error = ("交付文件校验未通过：" + str(invalid[0].get("name") or "") + "（" +
                                     str(invalid[0].get("reason") or "文件校验失败") + "）" if invalid else

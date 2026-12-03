@@ -2,6 +2,7 @@
    receipt markers; localStorage remains the small transient-notice cache. */
 (function (global) {
   'use strict';
+  const durableRow = row => Boolean(row?.serverMessageId || row?.taskNotice === true);
   function create() {
     if (!global.indexedDB || !global.navigator?.locks) return null;
     let opening, cached;
@@ -42,7 +43,7 @@
       const rowsRequest = tx.objectStore('rows').index('scope').getAll(global.IDBKeyRange.only(scope));
       const [meta, records] = await Promise.all([request(metaRequest), request(rowsRequest), complete]);
       if ((meta && (!meta.value || typeof meta.value !== 'object' || Array.isArray(meta.value) || !Number.isSafeInteger(meta.version))) ||
-          records.some(row => !row.value || row.value.id !== row.id || !row.value.serverMessageId))
+          records.some(row => !row.value || row.value.id !== row.id || !durableRow(row.value)))
         throw Error('Invalid durable notice records');
       return { scope, version: meta?.version || 0, meta: meta?.value || {}, rows: records.map(row => row.value) };
     }
@@ -53,7 +54,7 @@
         const [head] = await Promise.all([request(tx.objectStore('meta').get(scope)), complete]);
         if (!cached || cached.scope !== scope || cached.version !== (head?.version || 0)) cached = await snapshot(db, scope);
         const original = cached, input = legacy(), byId = new Map(original.rows.map(row => [row.id, row]));
-        for (const row of input.rows) if (row?.serverMessageId && row.id && !byId.has(row.id)) byId.set(row.id, row);
+        for (const row of input.rows) if (durableRow(row) && row.id && !byId.has(row.id)) byId.set(row.id, row);
         const meta = structuredClone(original.meta);
         for (const field of ['ids', 'readIds', 'presentedIds']) {
           if (Array.isArray(input.meta[field])) meta[field] = [...new Set([...(meta[field] || []), ...input.meta[field]])];
@@ -64,7 +65,7 @@
         const previous = new Map(original.rows.map(row => [row.id, row]));
         const writes = [];
         for (const row of state.rows) {
-          if (!row?.serverMessageId || !row.id) continue;
+          if (!durableRow(row) || !row.id) continue;
           const old = previous.get(row.id); previous.delete(row.id);
           if (old !== row && JSON.stringify(old) !== JSON.stringify(row)) writes.push({ scope, id: row.id, value: row });
         }
@@ -82,7 +83,7 @@
           }
           await finished;
         }
-        cached = { scope, version, rows: state.rows.filter(row => row?.serverMessageId), meta: state.meta };
+        cached = { scope, version, rows: state.rows.filter(durableRow), meta: state.meta };
         // Delete a legacy snapshot only after its replacement is committed and
         // only if another window has not changed that exact source meanwhile.
         input.retire();
@@ -91,5 +92,5 @@
     }
     return { update, reset() { cached = null; } };
   }
-  global.SoduWorkNoticePersistence = { create };
+  global.SoduWorkNoticePersistence = { create, durableRow };
 })(window);

@@ -196,6 +196,9 @@
     catch (e) { pullTasks(); }
   }
   const HANDLERS = { cfg: pullCfg, notices: pullNotices, teamcap: pullTeamCap,
+                     'task-notice': receipt => {
+                       if (global.__deskPanel === 'workspace') return global.MateNoticeSync?.presentTaskNotice(receipt).catch(() => {});
+                     },
                      tasks: pullTasks, 'task-event': pullTaskEvent, models: pullModels, hubenv: pullHubEnvironment,
                      'ag-drawer': agDrawerAvoid, 'agent-runtimes-changed': () => { try { global.dispatchEvent(new Event('agent-runtimes-changed')); } catch (_) {} } };
 

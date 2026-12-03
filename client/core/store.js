@@ -536,6 +536,19 @@ const Store={
         }).catch(()=>{});
         return;
       }
+      // Only the historical review producer used this complete untyped envelope.
+      // Other task notices retain their own presentation and attachment handling.
+      const legacyReview=!ev.kind && !ev.messageId && !ev.noticeEventId && !ev.attachments &&
+        typeof ev.text==='string' && ev.text.startsWith('AI 完成了「') && ev.text.includes('」：') && ev.text.endsWith('（可在需求详情里审核）');
+      if(ev.taskId && ev.text && (ev.kind==='delivery_review' || legacyReview) && window.MateNoticeSync?.recordTaskNotice){
+        void MateNoticeSync.recordTaskNotice(ev).then(receipt=>{
+          if(!receipt?.isCurrent())return;
+          const message={scope:receipt.scope,id:receipt.id};
+          if(window.soduWorkAPI?.broadcast)window.soduWorkAPI.broadcast('task-notice',message);
+          else if(!window.__deskPanel||window.__deskPanel==='workspace')return MateNoticeSync.presentTaskNotice(message);
+        }).catch(()=>{});
+        return;
+      }
       if(ev.text&&typeof logNotice==='function'&&logNotice(ev.text,ev.taskId,ev.kind||'notice',ev)){
         if(typeof petSay==='function')petSay(ev.text,5000,{taskId:ev.taskId});
         this._alertIncoming();
@@ -844,7 +857,7 @@ let notices=_readNotices();
  * notification lists stay synchronized across windows.
  */
 function _saveNotices(){try{
-    const key=LS_NOTICES(),rows=window.MateNoticeSync?.ready?.(key)?notices.filter(row=>!row.serverMessageId):notices;
+    const key=LS_NOTICES(),rows=window.MateNoticeSync?.ready?.(key)?notices.filter(row=>!row.serverMessageId&&!row.taskNotice):notices;
     localStorage.setItem(key,JSON.stringify(rows));
   }catch(e){return false;}
   if(window.WinSync)WinSync.pushNotices();return true;}
@@ -867,7 +880,7 @@ function logNotice(text,taskId,kind,extra){
       ? {legalUpdate:{kind:extra.legalUpdate.kind,revisionId:String(extra.legalUpdate.revisionId),action:extra.legalUpdate.action==='accept'?'accept':'notice'}} : {}),
     at,text:String(text),taskId:taskId||null,kind:kind||'notice',read:false});
   // Remote rows are durable inbox/outbox records; trim only local transient notices.
-  let localCount=0;const kept=notices.filter(n=>n.serverMessageId||++localCount<=100);
+  let localCount=0;const kept=notices.filter(n=>n.serverMessageId||n.taskNotice||++localCount<=100);
   notices.length=0;for(const row of kept)notices.push(row);
   if(_saveNotices()===false)return false;
   if(typeof updateNoticeBadge==='function')updateNoticeBadge();
@@ -894,7 +907,7 @@ function markNoticeRead(ref){
   const key=String(ref==null?'':ref);
   const n=notices.find((x,i)=>String(x.id||x.at||i)===key);
   if(!n||n.read)return false;
-  if(n.kind==='mate_receipt'&&window.MateNoticeSync)return MateNoticeSync.markLocalRead(n.id);
+  if((n.kind==='mate_receipt'||n.taskNotice)&&window.MateNoticeSync)return MateNoticeSync.markLocalRead(n.id);
   n.read=true;_saveNotices();
   if(typeof updateNoticeBadge==='function')updateNoticeBadge();
   return true;

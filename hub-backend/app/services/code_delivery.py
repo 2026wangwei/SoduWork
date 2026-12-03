@@ -339,7 +339,8 @@ async def _check_locked(session: AsyncSession, t, repo, state: dict, who: str,
     if created:
         await notify_reviewer(
             session, t,
-            f"代码已提交到 {br}，候选版本 v{artifact.seq} 正等你审阅；尚未合并")
+            f"代码已提交到 {br}，候选版本 v{artifact.seq} 正等你审阅；尚未合并",
+            event_id=f"code-review:{artifact.id}")
     return {**state, "stage": "committed", "delivered": False,
             "artifactVersionId": artifact.id, "release": release}
 
@@ -482,7 +483,7 @@ async def settle_delivered(session: AsyncSession, t, state: dict, who: str = "So
     await notify_owner(session, t, what)
 
 
-async def notify_reviewer(session: AsyncSession, t, what: str, *, publish=None) -> None:
+async def notify_reviewer(session: AsyncSession, t, what: str, *, event_id: str, publish=None) -> None:
     """Notify the task creator to review new outputs or a new code candidate."""
     from ..realtime import hub
     cid = getattr(t, "created_by", None)
@@ -491,7 +492,8 @@ async def notify_reviewer(session: AsyncSession, t, what: str, *, publish=None) 
     box = (await session.execute(
         select(models.Client.id).where(models.Client.user_ref == cid).limit(1))).scalar()
     if box:
-        await (publish or hub.publish)(box, {"type": "notice",
+        await (publish or hub.publish)(box, {"type": "notice", "kind": "delivery_review",
+                                "noticeEventId": event_id,
                                 "text": f"AI 完成了「{t.title}」：{what}（可在需求详情里审核）",
                                 "taskId": t.id}, user_id=cid)
 

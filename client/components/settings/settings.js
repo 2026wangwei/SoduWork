@@ -84,6 +84,7 @@ function applyPetVisible() {
   /* Visibility follows the persisted preference; no temporary override is applied. */
   const on = cfg.petVisible === true;
   p.style.display = on ? '' : 'none';
+  if (!on && typeof hidePetBubble === 'function') hidePetBubble();
   if (typeof SoduWorkPetSkin !== 'undefined') SoduWorkPetSkin.sync();
   if (typeof _syncSidebar === 'function') _syncSidebar();
 }

@@ -93,4 +93,15 @@ function create({ ownerOf = () => '' } = {}) {
   return { get, set, valid, context, resolve, reset, install };
 }
 
-module.exports = { WORKSPACE_VIEWS, create };
+function routeTaskNotice(event, payload, BrowserWindow, workWindows, overlay) {
+  const workspace = workWindows.get('workspace');
+  const sender = BrowserWindow.fromWebContents(event.sender);
+  if (!sender || event.senderFrame !== event.sender.mainFrame ||
+      (sender !== overlay && ![...workWindows.values()].includes(sender))) return;
+  // A background review still appears in the inbox; never reveal or create a window for it.
+  if (workspace && !workspace.isDestroyed() && workspace.isVisible() && !workspace.isMinimized() &&
+      typeof payload?.scope === 'string' && typeof payload?.id === 'string')
+    workspace.webContents.send('soduwork-work-broadcast', 'task-notice', { scope: payload.scope, id: payload.id });
+}
+
+module.exports = { WORKSPACE_VIEWS, create, routeTaskNotice };

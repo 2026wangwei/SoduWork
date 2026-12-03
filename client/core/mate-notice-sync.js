@@ -9,6 +9,7 @@
   const api = () => global.SoduWorkAPI || {};
   const scope = () => api().taskStorageKey?.('notices') || 'soduwork_work_notices_v1';
   const persistence = global.SoduWorkNoticePersistence?.create();
+  const durableRow = global.SoduWorkNoticePersistence?.durableRow || (row => Boolean(row?.serverMessageId || row?.taskNotice));
   let durable = null, working = null;
   const capture = () => ({ key: scope(), epoch });
   const current = token => token.key === scope() && token.epoch === epoch;
@@ -29,8 +30,8 @@
     if (typeof meta !== 'object' || Array.isArray(meta) || rows.some(row => !row || typeof row !== 'object' || (row.serverMessageId && !row.id)))
       throw Error('Invalid legacy notice records');
     return { rows, meta, retire() {
-      if (rows.some(row => row?.serverMessageId) && localStorage.getItem(key) === raw)
-        localStorage.setItem(key, JSON.stringify(rows.filter(row => !row?.serverMessageId)));
+      if (rows.some(durableRow) && localStorage.getItem(key) === raw)
+        localStorage.setItem(key, JSON.stringify(rows.filter(row => !durableRow(row))));
       if (metaRaw !== null && localStorage.getItem(key + ':sync') === metaRaw) localStorage.removeItem(key + ':sync');
     } };
   }
@@ -45,14 +46,14 @@
     let beforeLocal = [], afterLocal = [];
     return persistence.update(token.key, () => legacy(token.key), state => {
       if (!current(token)) return { stale: true };
-      const local = legacy(token.key).rows.filter(row => !row?.serverMessageId);
+      const local = legacy(token.key).rows.filter(row => !durableRow(row));
       working = { rows: [...state.rows, ...local], meta: state.meta };
       beforeLocal = local;
       try {
         const result = change();
         state.rows = working.rows;
         state.meta = working.meta;
-        afterLocal = working.rows.filter(row => !row.serverMessageId);
+        afterLocal = working.rows.filter(row => !durableRow(row));
         return result;
       } finally { working = null; }
     }).then(value => {
@@ -66,7 +67,7 @@
       if (edits.size) {
         const local = legacy(token.key).rows.flatMap(row => {
           const edit = edits.get(row.id);
-          if (row.serverMessageId || !edit || JSON.stringify(row) !== JSON.stringify(edit.before)) return [row];
+          if (durableRow(row) || !edit || JSON.stringify(row) !== JSON.stringify(edit.before)) return [row];
           localWritten = true; return edit.after ? [edit.after] : [];
         });
         if (localWritten) localStorage.setItem(token.key, JSON.stringify(local));
@@ -75,8 +76,8 @@
       const changed = durable?.version !== value.version || durable?.scope !== token.key;
       durable = value;
       const next = cachedRows(token.key, legacy(token.key).rows);
-      const localChanged = JSON.stringify(notices.filter(row => !row.serverMessageId)) !==
-        JSON.stringify(next.filter(row => !row.serverMessageId));
+      const localChanged = JSON.stringify(notices.filter(row => !durableRow(row))) !==
+        JSON.stringify(next.filter(row => !durableRow(row)));
       notices.length = 0;
       for (const row of next) notices.push(row);
       if (changed || value.changed || localChanged) repaint();
@@ -497,6 +498,40 @@
       return { text, taskId: row.taskId || null, isCurrent: () => current(token) };
     });
   }
+  async function recordTaskNotice(event) {
+    const token = capture(), taskId = String(event.taskId || ''), text = String(event.text || '');
+    if (!taskId || !text) return null;
+    const id = event.noticeEventId ? 'task_notice:' + event.noticeEventId : '';
+    return modify(token, () => {
+      const list = readRows(), meta = metadata(), at = Date.now();
+      if (id && (hasMarker(meta.ids, id) || list.some(row => row.id === id))) return null;
+      if (!id) {
+        // Older Hubs cannot identify review rounds. Coalesce only the transport burst
+        // for the same task and exact text; a later identical submission is actionable.
+        const recent = (meta.recentTaskNotices || []).filter(row => Math.abs(at - row.at) < 5000);
+        if (recent.some(row => row.taskId === taskId && row.text === text)) return null;
+        saveMetadata({ ...meta, recentTaskNotices: [...recent.slice(-63), { taskId, text, at }] });
+      }
+      const rowId = id || 'task_notice:' + (global.crypto?.randomUUID?.() || at.toString(36) + '_' + Math.random().toString(36).slice(2));
+      const row = { id: rowId, kind: event.kind || 'notice',
+        taskNotice: true, taskId, text, at, read: false, attachments: [] };
+      if (!commit([row, ...list], token)) return null;
+      return { scope: token.key, id: row.id, isCurrent: () => current(token) };
+    });
+  }
+  async function presentTaskNotice(receipt) {
+    const token = capture();
+    if (receipt?.scope !== token.key) return;
+    const row = await modify(token, () => {
+      const meta = metadata();
+      if (hasMarker(meta.presentedIds, receipt.id) || hasMarker(meta.ids, receipt.id)) return null;
+      const saved = readRows().find(item => item.taskNotice && !item.read && item.id === receipt.id);
+      if (!saved) return null;
+      saveMetadata({ ...meta, presentedIds: [...(meta.presentedIds || []), receipt.id] });
+      return saved;
+    });
+    if (row && current(token) && typeof petSay === 'function') petSay(row.text, 5000, { taskId: row.taskId });
+  }
   async function handle(event) {
     if (event?.type === 'notice') {
       const token = capture();
@@ -528,7 +563,7 @@
     return refresh(folder, true);
   }
   global.MateNoticeSync = { rows, refresh, markRead, markLocalRead, clear, tick, handle, canPresent, present,
-    restore, cachedRows, ready, confirmedRead, persistent: Boolean(persistence), dismissedId: id => hasMarker(metadata().ids, id) };
+    recordTaskNotice, presentTaskNotice, restore, cachedRows, ready, confirmedRead, persistent: Boolean(persistence), dismissedId: id => hasMarker(metadata().ids, id) };
   global.addEventListener?.('soduwork-work-task-change', repaint);
   global.addEventListener?.('soduwork-task-source', repaint);
   global.addEventListener?.('soduwork-device-auth', repaint);
