@@ -47,6 +47,7 @@ if (typeof electron === 'string') {
         link.href = ${JSON.stringify(pathToFileURL(path.join(client, file)).href)};
         link.onload = resolve; link.onerror = () => reject(Error('Stylesheet failed')); document.head.append(link); })`);
     }
+    await run(fs.readFileSync(path.join(client, 'core/media-declaration.js'), 'utf8') + '\nvoid 0;');
     for (const file of ['chat-media.js', 'chat-output-links.js', 'chat-dom-patch.js']) {
       await run(fs.readFileSync(path.join(client, 'components/panels', file), 'utf8') + '\nvoid 0;');
     }
@@ -170,22 +171,46 @@ if (typeof electron === 'string') {
     assert.deepEqual(await run(`[...list.querySelectorAll(':scope > .ndelivery [data-open-app]')].map(n => n.dataset.openApp)`), ['unmentioned']);
     assert.equal(await run('list.querySelectorAll("[data-delivery-retry],[data-delivery-reveal],[data-delivery-archive]").length'), 0);
     assert.deepEqual(await run(`[...list.querySelectorAll('.nmd [role="status"]')].map(n => n.textContent).filter(Boolean)`),
-      ['图片暂时无法预览 · shots/lost.png', '图片暂时无法预览 · old/ko.png']);
+      ['当前会话的成果索引中未找到此媒体 · shots/lost.png', '当前会话的成果索引中未找到此媒体 · old/ko.png']);
     await run(`paintHistory([], ['shots/lost.png'], true); void 0;`);
     assert.equal(await run('list.querySelector(".nmd [role=status]").textContent'), '正在读取图片… · shots/lost.png');
     const loadingMedia = await run('list.querySelector("[data-chat-media]").dataset.chatMedia');
     await run(`paintHistory([], ['shots/lost.png']); void 0;`);
     assert.notEqual(await run('list.querySelector("[data-chat-media]").dataset.chatMedia'), loadingMedia);
-    assert.equal(await run('list.querySelector(".nmd [role=status]").textContent'), '图片暂时无法预览 · shots/lost.png');
+    assert.equal(await run('list.querySelector(".nmd [role=status]").textContent'), '当前会话的成果索引中未找到此媒体 · shots/lost.png');
     assert.equal(await run('list.querySelectorAll("button,img,a").length'), 0);
     await run(`paintHistory(historyFiles, ['index.html', 'absent/index.html']); void 0;`);
     assert.equal(await run('list.querySelectorAll(".noutput-gallery [data-open-app]").length'), 0, 'a live same-name page cannot stand in for historical bytes');
     await run(`paintHistory([{ ...historyFiles[0], versionId: 'frozen', turnId: 'source', userMessageIndex: 0 }],
       ['index.html', 'absent/index.html'], false, [{ role: 'user', submissionId: 'source' }, { role: 'assistant' }]); void 0;`);
     assert.deepEqual(await run(`Array.from(list.querySelectorAll('.noutput-gallery [data-open-app]'), node => node.dataset.openApp)`), ['final']);
-    assert.equal(await run('list.querySelector(".noutput-gallery [role=status]").textContent'), '图片暂时无法预览 · absent/index.html');
+    assert.equal(await run('list.querySelector(".noutput-gallery [role=status]").textContent'), '当前会话的成果索引中未找到此媒体 · absent/index.html');
     await run(`paintHistory(historyFiles, ['shots/menu.png', '../shots/fight.png']); void 0;`);
     assert.equal(await run('!list.textContent.includes("../shots") && !list.querySelector("img")'), true);
+    assert.equal(await run('list.querySelector("[data-media-diagnostic=invalid]").textContent'), '媒体声明格式无效');
+    const mediaOwnership = await run(`(() => {
+      const paths = ['report-a.png', 'C:/sample/report-b.png'];
+      const declaration = '<div class="nmd"><pre><code class="language-soduwork-media">' +
+        JSON.stringify({type:'image',items:paths.map(url=>({url}))}) + '</code></pre></div>';
+      const files = paths.map((path,i)=>({artifactId:'live-'+i,name:path.split('/').pop(),relative:path.split('/').pop(),path,primary:false}));
+      const messages = [{role:'user',submissionId:'T1'},{role:'assistant'},{role:'user',submissionId:'T2'},{role:'assistant'}];
+      const render = (ref,rows,inventory,history={},flag) => {
+        const html = rows.map((row,i)=>row.role==='user'?'<article class="nmsg user"></article>':
+          '<article class="nmsg ai" data-chat-node="message:'+i+'" data-delivery-final="true" data-output-task="" '+
+          (flag===undefined?'':'data-delivery-current="'+flag+'"')+'>'+ChatMedia.prepare(declaration,ref)+'</article>').join('');
+        list.innerHTML = ChatOutputLinks.decorate(html,inventory,ref,{localReplica:true,status:'idle',messages:rows,history});
+        return [...list.querySelectorAll('.nmsg.ai')].map(message=>
+          [...message.querySelectorAll('.noutput-gallery [data-output-image]')].map(node=>node.dataset.outputImage));
+      };
+      return [
+        render('chat-a',messages,files.map(file=>({...file,turnId:'T2'}))),
+        render('chat-b',messages,files),
+        render('chat-a',messages,files.map(file=>({...file,turnId:'unrelated'}))),
+        render('legacy',[{role:'assistant'}],files),
+        render('page',[{role:'assistant'}],files,{messageStart:20,messageEnd:21,totalMessages:24,truncated:true},true),
+      ];
+    })()`);
+    assert.deepEqual(mediaOwnership, [[[], ['live-0', 'live-1']], [[], ['live-0', 'live-1']], [[], []], [['live-0', 'live-1']], [[]]]);
     report.cases.push({ historyGallery: 'two decoded screenshots, two unavailable entries, one message output and one session output' });
     async function deliveryGroups(messages, files, history = {}, historyRecovery) {
       return run(`(() => {

@@ -16,13 +16,13 @@ description: Use when a real web page must be opened, inspected, interacted with
 
 ## 快速参考
 
-从本轮技能目录实际读取的 `SKILL.md` 定位同目录下的 `scripts/browser.mjs`，将该脚本的绝对路径设为 `S`。在会话工作目录中运行命令，截图会保存到当前目录。
+从本轮技能目录实际读取的 `SKILL.md` 定位同目录下的 `scripts/browser.mjs`，将该脚本的绝对路径设为 `S`。在本次成果目录中运行示例。需要在回复中展示的验证截图直接写入 `.soduwork/evidence/`，确认截图成功后引用实际相对路径。用户指定的图片成品按其要求保存。
 
 ```bash
-node "$S" shot https://example.com out.png --session task-123
+node "$S" shot https://example.com .soduwork/evidence/page.png --session task-123
 node "$S" text current --session task-123
 node "$S" errors current --session task-123
-node "$S" do current '[{"click":"#open"},{"wait":300},{"shot":"after.png"},{"text":true}]' --session task-123
+node "$S" do current '[{"click":"#open"},{"wait":300},{"shot":".soduwork/evidence/after.png"},{"text":true}]' --session task-123
 node "$S" status --session task-123
 node "$S" close --session task-123
 ```

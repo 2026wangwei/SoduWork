@@ -206,7 +206,8 @@ if (typeof electron === 'string') {
     const html = fs.readFileSync(source, 'utf8').replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (_, attrs, body) => {
       const src = attrs.match(/src=["']([^"']+)/); scripts.push(src ? fs.readFileSync(path.resolve(path.dirname(source), src[1]), 'utf8') : body); return '';
     });
-    scripts.unshift(...['chat-media', 'chat-plugin-mention-model', 'chat-plugin-mention'].map(file =>
+    scripts.unshift(fs.readFileSync(path.join(client, 'core/media-declaration.js'), 'utf8'),
+      ...['chat-media', 'chat-plugin-mention-model', 'chat-plugin-mention'].map(file =>
       fs.readFileSync(path.join(client, 'components/panels', file + '.js'), 'utf8')));
     const page = html.replace('<meta charset="utf-8">', '<meta charset="utf-8"><base href="' +
       pathToFileURL(path.dirname(source) + path.sep).href + '"><link rel="stylesheet" href="../../components/panels/chat-media.css">');

@@ -112,6 +112,19 @@ test('examples, malformed wrappers and unsafe paths stay ordinary Markdown', () 
   }
 });
 
+test('multi-image declarations keep their explicit, local and reference-only presentations', () => {
+  const marked = require('../core/markdown.js');
+  for (const remote of [true, false]) {
+    const items = Array.from({ length: 4 }, (_, i) => ({ url: (remote ? 'https://media.test/' : '图库/') + i + '.jpg' }));
+    const payload = JSON.stringify({ type: 'image', items });
+    assert.equal(marked.lexer(payload)[0].presentation, remote ? 'reference' : 'local');
+    assert.equal(marked.lexer('{soduwork-media} ' + payload + ' {/soduwork-media}')[0].presentation, remote ? 'remote' : 'local');
+    const split = marked.lexer(['soduwork-media', '```json', payload, '```'].join('\n'))[0];
+    assert.equal(split.lang, 'soduwork-media');
+    assert.equal(split.text, payload);
+  }
+});
+
 test('quoted HTTP autolinks preserve encoded delimiters, signed punctuation and adjacent JSON fields', () => {
   const marked = require('../core/markdown.js');
   const urls = ['https://example.test/image?sig=%22%7D%5D%7D+a%2Fb!', 'http://example.test/(album)/photo'];

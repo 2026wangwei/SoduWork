@@ -1,6 +1,6 @@
 'use strict';
 
-// Run with Node. An optional evidence directory receives screenshots of the isolated chat.
+// Run with Node. Pass --scenario to select a case or a directory to collect screenshots.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,13 +10,18 @@ const { pathToFileURL } = require('node:url');
 const electron = require('electron');
 
 if (typeof electron === 'string') {
+  const { values, positionals } = require('node:util').parseArgs({
+    options: { scenario: { type: 'string' } }, allowPositionals: true,
+  });
+  const scenarios = ['image', 'documents', 'media-declarations'];
+  if (values.scenario !== undefined) assert.ok(scenarios.includes(values.scenario), 'Unknown scenario: ' + values.scenario);
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-chat-delivery-')));
-  const evidence = process.argv[2] && path.resolve(process.argv[2]);
+  const evidence = positionals[0] && path.resolve(positionals[0]);
   const env = { ...process.env };
   for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'ELECTRON_NO_ATTACH_CONSOLE', 'CHROME_CRASHPAD_PIPE_NAME', 'CHROME_CRASHPAD_PIPE_HANDLE']) delete env[key];
   try {
     if (evidence) fs.mkdirSync(evidence, { recursive: true });
-    for (const scenario of ['image', 'documents']) {
+    for (const scenario of values.scenario ? [values.scenario] : scenarios) {
       const directory = path.join(root, scenario);
       fs.mkdirSync(directory);
       for (const phase of ['live', 'restart']) {
@@ -65,7 +70,7 @@ if (typeof electron === 'string') {
     // Use the desktop origin so production delivery IPC performs its real trust checks.
     const fixture = fs.readFileSync(path.join(__dirname, 'fixtures/workbench-annotations.html'), 'utf8')
       .replace('<meta charset="utf-8">', '<meta charset="utf-8"><base href="' + pathToFileURL(path.join(__dirname, 'fixtures') + path.sep).href + '">')
-      .replace('<script src="../../components/panels/chat-output-links.js">', '<script src="../../core/named-deliverables.js"></script><script src="../../components/panels/chat-output-links.js">')
+      .replace('<script src="../../components/panels/chat-output-links.js">', '<script src="../../core/markdown.js"></script><script src="../../core/media-declaration.js"></script><script src="../../core/named-deliverables.js"></script><script src="../../components/panels/chat-output-links.js">')
       .replace('<script src="../../components/panels/chat-message-renderer.js">', ['library-file-icons', 'chat-decorate-carry', 'chat-media', 'chat-deliveries',
         'chat-turn-summary', 'chat-plugin-mention-model', 'chat-plugin-mention'].map(name =>
         '<script src="../../components/panels/' + name + '.js"></script>').join('') + '<script src="../../components/panels/chat-message-renderer.js">')
@@ -178,6 +183,10 @@ if (typeof electron === 'string') {
       sessions.delete(ref); return { ok: true };
     });
     ipcMain.handle('pi-session-snapshot', (_event, ref) => ({ ok: true, snapshot: sessions.get(ref)?.snapshot() }));
+    if (scenario === 'media-declarations') {
+      await startPage();
+      return require('./fixtures/archived-media-declarations.cjs').run({ ipcMain, sessions, root, phase, win, js, until, screenshot });
+    }
     ipcMain.handle('pi-session-open', async (_event, { chatId }) => {
       let handle;
       if (chatId !== id) handle = { sessionId: chatId, ref: 'other-' + ++serial, cwd: path.join(root, 'other'),

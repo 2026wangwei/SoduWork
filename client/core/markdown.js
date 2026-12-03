@@ -37,9 +37,10 @@
     let data;
     try { data = JSON.parse(declaration.json); } catch { return; }
     if (!['image', 'gallery', 'video'].includes(data?.type) || !Array.isArray(data.items) ||
-        !data.items.length || data.items.length > 100 || data.type !== 'gallery' && data.items.length !== 1 ||
+        !data.items.length || data.items.length > 100 || data.type === 'video' && data.items.length !== 1 ||
         Object.keys(data).some(key => !['type', 'items'].includes(key))) return;
-    if (!data.items.every(item => typeof item?.url === 'string' && Object.keys(item).every(key => ['url', 'title'].includes(key)))) return;
+    if (!data.items.every(item => typeof item?.url === 'string' && item.url.trim() &&
+        (item.title === undefined || typeof item.title === 'string') && Object.keys(item).every(key => ['url', 'title'].includes(key)))) return;
     const remote = data.items.every(item => /^https?:\/\//i.test(item.url));
     if (!remote && data.items.some(({ url }) => /[:\\?#\u0000-\u001f]/.test(url) ||
         url.replace(/^\.\//, '').split('/').some(part => !part || part === '.' || part === '..'))) return;
@@ -76,7 +77,7 @@
         let data;
         try { data = JSON.parse(match[1]); } catch (_) { return; }
         if (!['image', 'video', 'gallery'].includes(data.type) || !Array.isArray(data.items) ||
-            !data.items.length || data.items.length > 100 || (data.type !== 'gallery' && data.items.length !== 1) ||
+            !data.items.length || data.items.length > 100 || (data.type === 'video' && data.items.length !== 1) ||
             !data.items.every(item => typeof item?.url === 'string' && item.url.trim())) return;
         return { type: 'code', raw: match[0], lang: 'soduwork-media', text: match[1] };
       },

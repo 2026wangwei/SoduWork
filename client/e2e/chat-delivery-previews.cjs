@@ -225,6 +225,8 @@ if (typeof electron === 'string') {
     assert.equal(await js('(()=>{const node=messages.querySelector("[data-native-file-icon=zip]"),svg=node?.querySelector(".library-file-fallback svg");return !!svg&&svg.checkVisibility()&&node.textContent===""&&svg.getBoundingClientRect().width<=18})()'), true,
       'a delivery becoming a ZIP must retain a bounded SVG when native lookup fails');
     report.cases.push('Late ZIP package metadata retains the shared SVG fallback without extension text');
+    await js(fs.readFileSync(path.resolve(__dirname, '../core/media-declaration.js'), 'utf8'));
+    assert.equal(await js('typeof ChatMedia'), 'undefined', 'shared conversation rendering resolves local declarations without the desktop media player');
     await js(`window.qwenMedia = '<div class="nmd"><pre><code class="language-soduwork-media">{"type":"image","items":[{"url":"pentagon.png"}]}</code></pre></div>';
       window.qwenHtml = [0,1,2,3].map(i => i % 2 === 0 ? '<article class="nmsg user">User</article>' :
         '<article data-chat-node="message:'+i+'" data-output-task="" data-delivery-final="true" class="nmsg ai">'+qwenMedia+'</article>').join('');
@@ -235,6 +237,13 @@ if (typeof electron === 'string') {
     assert.equal(await js('messages.querySelector("[data-chat-node=\\"message:1\\"] [data-output-image]")'), null);
     assert.equal(await js('messages.querySelector("[data-chat-node=\\"message:3\\"] [data-output-image]").dataset.outputImage'), 'version:preview');
     assert.match(await js('messages.textContent'), /执行时预览/);
+    await js(`const gallery = {type:'image',items:[{url:'album/first.jpg'},{url:'album/second.jpg'}]};
+      const html = '<article class="nmsg ai" data-delivery-final="true"><div class="nmd"><pre><code class="language-soduwork-media">'+
+        JSON.stringify(gallery)+'</code></pre></div></article>';
+      const files = gallery.items.map(({url},i) => ({relative:url,name:url.split('/').pop(),artifactId:'mobile-'+i}));
+      render(html, files, {localReplica:true,messages:[{role:'user'},{role:'assistant'}]}); void 0;`);
+    assert.deepEqual(await js('[...messages.querySelectorAll("[data-output-image]")].map(node=>node.dataset.outputImage)'), ['mobile-0','mobile-1']);
+    assert.equal(await js('messages.querySelectorAll(".nmedia-item,img[src]").length'), 0);
     await js(`render(qwenHtml,[qwenPreview,{...qwenPreview,previewOf:undefined,relative:'pentagon.png',
       name:'pentagon.png',versionId:'original',artifactId:'version:original',originalArtifactId:'png'}],qwenSnapshot);void 0`);
     assert.equal(await js('messages.querySelector("[data-chat-node=\\"message:3\\"] [data-output-image]").dataset.outputImage'), 'version:original');

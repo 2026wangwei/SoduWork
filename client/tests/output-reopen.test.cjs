@@ -185,6 +185,9 @@ for (const adapterId of ['opencode', 'qwen', 'codex']) test(adapterId + ': a fai
   const spaces = require('../main/conversation/delivery-workspace.cjs');
   const workspaceScope = scratch ? null : spaces.allocate(cwd);
   const draft = scratch ? cwd : spaces.ensure(cwd, workspaceScope);
+  const shot = '.soduwork/evidence/preview.png', tmp = '.soduwork/tmp/preview.png';
+  for (const name of [shot, tmp]) fs.mkdirSync(path.dirname(path.join(draft, name)), { recursive: true });
+  const workspaceBinding = scratch && { ...require('../main/conversation/workspace-binding.cjs').capture(cwd), scratchRef: ref };
   const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/askAAAAASUVORK5CYII=', 'base64');
   put(draft, 'existing.png', image, Date.now() - 86400000);
   const prompt = 'Draw a dragonfly', ended = 'The model stopped after writing the image.';
@@ -196,6 +199,8 @@ for (const adapterId of ['opencode', 'qwen', 'codex']) test(adapterId + ': a fai
       if (op === 'job.dispatch') {
         started = Date.now();
         put(draft, 'dragonfly.png', image, started - 10000);
+        put(draft, shot, image, started);
+        put(draft, tmp, image, started);
         put(scratch ? path.dirname(cwd) : cwd, 'unrelated.png', image, started);
         return { ok: true, data: { ref: handle.sessionId } };
       }
@@ -207,7 +212,8 @@ for (const adapterId of ['opencode', 'qwen', 'codex']) test(adapterId + ': a fai
       return { ok: true, data: {} };
     } },
   });
-  const session = await adapter.createSession({ native: { runner: { openOptions: { ref, cwd, deliveryWorkspace: workspaceScope } } } });
+  const session = await adapter.createSession({ native: { runner: { openOptions: { ref, cwd, deliveryWorkspace: workspaceScope,
+    ...(scratch ? { scratchWorkRoot: workRoot, workspaceBinding } : {}) } } } });
   handle = getRunnerSessionDetails(session).handle;
   const id = handle.sessionId;
   const account = require('./helpers/platform-session-fixture.cjs').identity();
@@ -228,13 +234,16 @@ for (const adapterId of ['opencode', 'qwen', 'codex']) test(adapterId + ': a fai
   assert.equal(handle.snapshot().status, 'unreachable');
   assert.equal(handle.snapshot().completion.reason, 'error');
   const archived = (await history.store.deviceHistory(id))?.localArtifactHistory?.archive;
-  assert.deepEqual(archived?.files.map(file => file.relative), ['dragonfly.png']);
+  assert.deepEqual(archived?.files.map(file => file.relative).sort(), [shot, 'dragonfly.png']);
   assert.equal((await handle.outputSnapshotAsync()).files.find(file => file.name === 'dragonfly.png')?.changedInTurn, true);
   await history.close();
   fs.rmSync(cwd, { recursive: true });
   history = openHistory();
   const view = await history.open(id, { historyPreview: true });
   const listed = await artifacts.viewSnapshotAsync(view);
+  const evidence = listed.items.find(item => item.relative === shot);
+  assert.equal(evidence?.processEvidence, true);
+  assert.equal((await artifacts.action(view, view.ref, evidence.artifactId, 'image-full', {})).data, image.toString('base64'));
   const file = listed.items.find(item => item.relative === 'dragonfly.png');
   assert.ok(file);
   const preview = await artifacts.action(view, view.ref, file.artifactId, 'image-full', {});
