@@ -391,15 +391,24 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       return true;
     }
     if (!readable(row)) return null;
-    const guard = () => {
+    const checkAccess = candidate => {
       current();
-      access.assertDeviceReadable(app, row.id, currentActor(captured), row);
-      if (!readable(row)) throw Error('会话归属已变化，请重新打开成果');
+      access.assertDeviceReadable(app, row.id, currentActor(captured), candidate);
+      if (!readable(candidate)) throw Error('会话归属已变化，请重新打开成果');
     };
+    const guard = () => checkAccess(row);
     const currentArtifacts = async () => {
       const latest = await resolve(row.id, captured);
       if (!latest || latest.deleted || latest.cwd !== row.cwd || !readable(latest))
         throw Error('会话归属已变化，请重新打开成果');
+      let evidence = latest;
+      if (!received && row.adapterId === 'pi') {
+        await require('./device-history-native.cjs').probe({ app, session, row: latest, guard: native => {
+          current(); currentActor(captured);
+          if (native?.workOnly) throw Error('会话归属已变化，请重新打开成果');
+          if (native) evidence = mergeNativeEvidence(evidence, native);
+        } });
+      }
       const version = await store.deviceHistoryVersion(row.id);
       if (!version || version !== verified.digest) {
         const saved = await store.deviceHistory(row.id);
@@ -409,13 +418,13 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
           throw Error('会话归属或成果版本已变化，请重新打开成果');
         verified = { digest: version, localArtifactHistory: saved.localArtifactHistory, imported: saved.imported };
       }
-      if (!received && row.adapterId === 'pi') await require('./device-history-native.cjs').probe({ app, session, row: latest,
-        guard: evidence => {
-          guard();
-          if (!ordinaryDeviceChat(mergeNativeEvidence(latest, evidence))) throw Error('会话归属已变化，请重新打开成果');
-        } });
-      guard();
-      if (!readable(latest)) throw Error('会话归属已变化，请重新打开成果');
+      if (!received && row.adapterId === 'pi') {
+        const fresh = await resolve(row.id, captured);
+        if (!fresh || fresh.deleted || fresh.workOnly || fresh.cwd !== row.cwd) throw Error('会话归属已变化，请重新打开成果');
+        // Each segment can add restrictions. Check them together against current ownership.
+        evidence = mergeNativeEvidence(fresh, evidence);
+      }
+      checkAccess(evidence);
       return verified;
     };
     const authorize = async () => {

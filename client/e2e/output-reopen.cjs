@@ -36,6 +36,21 @@ if (typeof electron === 'string') {
     let point, previous, geometry;
     const input = win.webContents.debugger;
     if (!input.isAttached()) input.attach('1.3');
+    const scrollPoint = await js(`(() => {
+      const scroll = (${expression})?.closest('#nchatScroll');
+      if (!scroll || scroll.scrollHeight <= scroll.clientHeight) return null;
+      const r = scroll.getBoundingClientRect();
+      const x = Math.floor(r.left + r.width / 2), y = Math.floor(r.top + r.height / 2);
+      if (!scroll.contains(document.elementFromPoint(x, y))) return null;
+      window.fixtureWheel = false;
+      scroll.addEventListener('wheel', () => { window.fixtureWheel = true; }, { once: true, passive: true });
+      return {x, y};
+    })()`);
+    if (scrollPoint) {
+      // Scrolling up suspends follow-to-bottom while the reader selects an older message.
+      await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseWheel', ...scrollPoint, deltaX: 0, deltaY: -20 });
+      await until(() => js('window.fixtureWheel'));
+    }
     await js(`(${expression})?.scrollIntoView({block:'center', behavior:'instant'})`);
     try {
       await until(async () => {
@@ -46,7 +61,7 @@ if (typeof electron === 'string') {
           const x = Math.max(Math.ceil(r.left), Math.floor(r.left + r.width / 2));
           const y = Math.max(Math.ceil(r.top), Math.floor(r.top + r.height / 2));
           const hit = document.elementFromPoint(x,y);
-          if (!e.contains(hit) && (y < 0 || y >= innerHeight)) e.scrollIntoView({block:'center', behavior:'instant'});
+          if (!e.contains(hit)) e.scrollIntoView({block:'center', behavior:'instant'});
           return {x,y,visible:e.contains(hit), hit:hit?.className};
         })()`);
         if (geometry?.visible && previous?.visible && geometry.x === previous.x && geometry.y === previous.y)

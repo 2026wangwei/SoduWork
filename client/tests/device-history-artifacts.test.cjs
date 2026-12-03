@@ -287,9 +287,13 @@ test('first open migrates a legacy Pi write from the native archive and previews
   fs.writeFileSync(archive, entries.map(e => JSON.stringify(e)).join('\n'));
   const row = { id, cwd: f.cwd, adapterId: 'pi', path: archive, count: entries.length - 1,
     workOwner: require('../main/platform-connections/runtime.cjs').scope(identity), creator: { account: 'one', hub: identity.hub } };
-  const session = { historyEntry: async () => ({ ok: true, entry: row }), archivedConversation: async () => null, findBySessionId: () => null };
+  let currentIdentity = identity, duringNativeRead;
+  const session = { historyEntry: async () => {
+    await duringNativeRead?.();
+    return { ok: true, entry: row };
+  }, archivedConversation: async () => null, findBySessionId: () => null };
   const store = require('../main/conversation/replica-store.cjs').create(path.join(f.workRoot, 'history.sqlite'));
-  history = require('../main/conversation/shared-history.cjs').create({ app, session, store, identityOf: () => identity, workRoot: () => f.workRoot });
+  history = require('../main/conversation/shared-history.cjs').create({ app, session, store, identityOf: () => currentIdentity, workRoot: () => f.workRoot });
   const [registered] = await history.register([row]);
   const { snapshot, coverage, localJournal } = await native.read({ app, session, row, guard() {} });
   assert.deepEqual(localJournal.files.find(change => change.path === 'index.html').piTurn,
@@ -309,6 +313,27 @@ test('first open migrates a legacy Pi write from the native archive and previews
     assert.equal(await (await fetch(opened.url)).text(), html);
     assert.equal(await (await fetch(new URL('site.css', opened.url))).text(), css);
     assert.equal((await fetch(new URL('other.md', opened.url))).status, 404);
+    await t.test('rechecks catalog ownership changed during a native lookup before serving bytes', async () => {
+      duringNativeRead = async () => {
+        duringNativeRead = null;
+        await history.register([{ ...row, historyProtection: 'account' }]);
+      };
+      const denied = await fetch(opened.url);
+      assert.equal(denied.status, 404);
+      assert.equal((await denied.text()).includes(html), false);
+      assert.equal((await fetch(opened.url)).status, 404);
+      await history.register([{ ...row, historyProtection: null }]);
+      assert.equal(await (await fetch(opened.url)).text(), html);
+    });
+    await t.test('switching accounts during a native lookup invalidates the original preview', async () => {
+      duringNativeRead = () => {
+        duringNativeRead = null;
+        currentIdentity = require('./helpers/platform-session-fixture.cjs').identity('two');
+      };
+      assert.equal((await fetch(opened.url)).status, 404);
+      currentIdentity = identity;
+      assert.equal((await fetch(opened.url)).status, 404);
+    });
   } finally { runtime.closeRef(view.ref); await view.close(); }
 });
 
