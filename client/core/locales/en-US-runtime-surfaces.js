@@ -402,6 +402,8 @@
   "仅作为返修参考，不会计入交付产物": "For revision reference only; excluded from deliverables.",
   "在会话中分析": "Analyze in a conversation",
   "开始自动验收": "Start automatic review",
+  "打开自动验收草稿": "Open automatic review draft",
+  "打开验收会话并填入草稿。核对验收要求后，点击「发送」开始验收。固定版本的每项标准均可证实且报告完整时才会自动提交。失败或未通过时保留待验收状态与逐项证据。原交付物不重新执行或修改。": "Opens the review conversation and fills in a draft. Check the review requirements, then select Send to start. SoduWork submits the report automatically when it is complete and every criterion for the fixed delivery version can be verified. If the review fails or does not pass, the delivery stays pending and the evidence for each criterion remains available. The original delivery is neither rerun nor changed.",
   "手动验收": "Manual review",
   "自动验收": "Automatic review",
   "返修资料": "Revision materials",
