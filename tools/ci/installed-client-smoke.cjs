@@ -120,7 +120,7 @@ async function main() {
       phase('renderer-ready-' + index);
       const role = installedRole(page.url, appPath);
       const deadline = Date.now() + timing.rendererMs;
-      const dom = await waitForRenderer(call, { appPath, role, pageUrl: page.url, deadline });
+      const dom = await waitForRenderer(call, { appPath, role, pageUrl: page.url, timeoutMs: timing.rendererMs, deadline });
       const observed = { ...dom, role, localStoragePreserved: false };
       report.pages.push(observed);
       const key = 'soduwork-install-acceptance-marker-' + role;
