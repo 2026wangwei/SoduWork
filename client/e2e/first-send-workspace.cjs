@@ -58,6 +58,7 @@ function configure(data) {
     start() {
       runtimes.push({ id: 'pi', displayName: 'Pi', modelMode: 'managed', accessControl: support });
       api.startFirstSend = async request => {
+        if (!this.row) await new Promise(resolve => { this.allowFirstWrite = resolve; });
         const row = { intentId: request.intentId, attemptId: request.intentId, sessionId: '',
           title: request.text, text: request.text, adapterId: request.open.adapterId || 'pi', at: Date.now(), status: 'opening',
           sidebarProjectId: request.sidebarProjectId || '' };
@@ -154,6 +155,9 @@ async function projectFirstSend() {
     void 0;`);
   await click(group(project) + ' .ws-project-create');
   await click('#cpInput'); await win.webContents.insertText(title); await click('#cpGo');
+  await until('projectJournal.allowFirstWrite && document.querySelector("#nchatScroll .nmsg.user")?.textContent.includes(' + JSON.stringify(title) + ')');
+  assert.equal(await js('Boolean(projectJournal.row)'), false);
+  await js('projectJournal.allowFirstWrite();void 0;');
   await until('projectJournal.row');
   assert.equal(await js('projectJournal.row.sidebarProjectId'), project);
   await until(placement(project, '[data-first-send]:not([data-first-send=""])'));

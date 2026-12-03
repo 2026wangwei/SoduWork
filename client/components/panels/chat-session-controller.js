@@ -515,6 +515,8 @@ async function _retryOpenChat() {
     if (ctx._snap?.sessionOpenCode === 'WORK_CARDS_BLOCKED') {
       return Boolean(await ctx.enter('', chatId, { ...previous }));
     }
+    if (ctx._snap?.sessionOpenCode === 'WORKSPACE_RECORD_UNAVAILABLE')
+      return Boolean(await _ensure(chatId));
     if (ctx._snap?.sessionOpenCode === 'WORKSPACE_RELOCATION_REQUIRED') {
       // Keep the original task binding and unsent draft while opening the
       // authenticated native session through its workspace resolver.
@@ -751,6 +753,12 @@ async function _sendCore(textOverride, sendOptions) {
       // Edits for the next turn may already be waiting under the intent ID.
       if (retrySource && sendDraftKey === recoveryKey) ctx._restoreConversationDraft(intentId);
       else ctx._rememberConversationDraft();
+      // Paint the submitted turn while the main process stages its durable receipt.
+      ctx._pending = text; ctx._pendingSentAt = sentAt;
+      ctx._pendingAttachmentNames = attachmentNames; ctx._pendingPlugins = resolvedPlugins;
+      ctx._pendingBaseline = { messageCount: 0, submissionId: attemptId };
+      if (!ctx._snap) ctx._snap = { status: 'idle', messages: [], tools: [] };
+      ctx._render();
       try {
         const files = await attachmentRefsPromise;
         if (!currentSendScope()) return false;
@@ -764,11 +772,8 @@ async function _sendCore(textOverride, sendOptions) {
         if (currentSendView()) {
           if (admission.attachmentWarnings?.length) global.petSay?.(admission.attachmentWarnings[0]);
           releaseStarterDraft();
-          ctx._pending = text; ctx._pendingSentAt = sentAt;
-          ctx._pendingAttachmentNames = admission.attachmentWarnings?.length ? admission.row.attachmentNames : attachmentNames;
-          ctx._pendingPlugins = resolvedPlugins; ctx._pendingBaseline = { messageCount: 0, submissionId: attemptId };
+          if (admission.attachmentWarnings?.length) ctx._pendingAttachmentNames = admission.row.attachmentNames;
           ctx._rememberSubmission(attemptId, failedDraft);
-          if (!ctx._snap) ctx._snap = { status: 'idle', messages: [], tools: [] };
           global.ChatChrome?.resume?.(admission.row.title); ctx._render();
         }
         const result = await api.waitFirstSend(intentId);
@@ -819,7 +824,7 @@ async function _sendCore(textOverride, sendOptions) {
             ctx._moveConversationDraft(intentId, sendDraftKey);
             ctx._draftKey = sendDraftKey;
           }
-          if (saved) { ctx._pending = ''; ctx._pendingBaseline = null; }
+          ctx._pending = ''; ctx._pendingBaseline = null;
           // Unconfirmed delivery stays with its own sidebar record.
           const keepNewInput = retained && ctx._draftKey !== recoveryKey;
           ctx._fail(saved && !refusedBeforeOpen ? '请在侧栏查看这条首发请求' : '这一轮没发出去',
