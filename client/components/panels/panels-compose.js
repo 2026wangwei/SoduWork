@@ -655,9 +655,9 @@
       if (_accessConsent && !await _accessConsent.ready()) return;
       if (!ready()) return;
       _closeSetupPops(); _rememberComposeDraft();
-      const selection = () => {
+      const supportsAccess = () => Boolean(global.ComposeRuntime?.accessSupported?.());
+      const selection = accessSupported => {
         const model = global.ComposeModelPicker?.value?.() || { modelName: _pickedModel };
-        const accessSupported = global.ComposeRuntime?.accessSupported?.();
         const selectedAccess = accessSupported ? draftAccessMode() || '' : '';
         return {
           adapterId: global.ComposeRuntime?.value?.() || 'pi', ...model,
@@ -672,14 +672,15 @@
           ...(global.SessionMemoryEntry?.options?.() || {}),
         };
       };
-      const sessionOptions = selection(), selectionKey = JSON.stringify(sessionOptions);
+      const accessSupported = supportsAccess();
+      const sessionOptions = selection(accessSupported), selectionKey = JSON.stringify(sessionOptions);
       // Reuse the task picker above the untouched starter; mount the chat only after explicit confirmation.
       _closeRequirementPicker();
       const surface = ComposeSurface.requirementPickerHost(p, button);
       const remove = () => { surface.destroy(); _closeRequirementPicker = () => {}; };
       _closeRequirementPicker = () => { NativeChat.closeTaskPicker(surface.host); remove(); };
       const canConfirm = isCurrent => {
-        if (!isCurrent() || !ready() || JSON.stringify(selection()) !== selectionKey) {
+        if (!isCurrent() || !ready() || supportsAccess() !== accessSupported || JSON.stringify(selection(accessSupported)) !== selectionKey) {
           _closeRequirementPicker();
           if (current()) global.petSay?.('执行设置已变化，请重新添加需求');
           return false;
