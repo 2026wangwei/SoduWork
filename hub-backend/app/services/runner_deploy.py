@@ -270,6 +270,7 @@ def _worker(spec: dict, work_root: str, secret_values: list[str]) -> None:
     env["GIT_TERMINAL_PROMPT"] = "0"
     env.update({str(k): str(v) for k, v in dict(spec.get("env") or {}).items()})
     git = dict(spec.get("git") or {})
+    key_prepared = False
     try:
         # Keep HTTPS credentials in this RPC's memory; SSH keys use temporary Runner-data files.
         # Delete keys in finally and enable log redaction before cloning.
@@ -289,6 +290,7 @@ def _worker(spec: dict, work_root: str, secret_values: list[str]) -> None:
         if git:
             from . import code_creds
             code_creds.env_for(env, git, ref=run_id, url=str(spec.get("gitUrl") or ""))
+            key_prepared = code_creds.uses_ssh_key(git, url=str(spec.get("gitUrl") or ""))
         cwd = _prepare(spec, work_root, env, run_id)
         argv = _argv(spec.get("argv"), "部署命令", spec)
         state["stage"] = "deploy"
@@ -346,7 +348,7 @@ def _worker(spec: dict, work_root: str, secret_values: list[str]) -> None:
         with _LOCK:
             _ACTIVE.discard(run_id)
             _REDACT.pop(run_id, None)
-        if git.get("key"):
+        if key_prepared:
             try:
                 from . import code_creds
                 code_creds.forget_key(run_id)
