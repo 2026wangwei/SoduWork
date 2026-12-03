@@ -133,7 +133,10 @@
         if (original?.versionId) {
           const save = doc.createElement('button');
           save.type = 'button'; save.dataset.deliveryExportVersion = key(original);
-          save.textContent = tx('导出'); save.setAttribute('aria-label', save.textContent + ' · ' + name.textContent);
+          save.className = 'ndelivery-action ndelivery-file-export';
+          save.title = tx('导出') + ' · ' + name.textContent;
+          save.setAttribute('aria-label', save.title);
+          save.innerHTML = exportIcon;
           li.appendChild(save);
         }
         ul.appendChild(li);
@@ -542,11 +545,24 @@
     details.hidden = count === 1;
     if (rows?.length > 1) {
       card.querySelector('[data-delivery-count]').textContent = rows.length + ' ' + text.files + ' · ' + text.structure;
-      const expanded = details.querySelector('.ndelivery-more')?.open;
-      details.querySelector('[data-delivery-file-list]').replaceWith(fileList(card.ownerDocument, rows,
-        row => group.files.find(f => (f.relative || f.name) === row.path)));
-      const more = details.querySelector('.ndelivery-more');
-      if (expanded && more) more.open = true;
+      const previous = details.querySelector('[data-delivery-file-list]');
+      const next = fileList(card.ownerDocument, rows, row => group.files.find(f => (f.relative || f.name) === row.path));
+      if (previous.querySelector('.ndelivery-more')?.open) next.querySelector('.ndelivery-more')?.setAttribute('open', '');
+      if (previous.isEqualNode(next)) return;
+      const focused = card.ownerDocument.activeElement;
+      let target;
+      if (previous.contains(focused)) {
+        if (focused.matches('summary')) target = next.querySelector('.ndelivery-more > summary');
+        else {
+          const action = focused.hasAttribute('data-delivery-export-version') ? 'data-delivery-export-version' : 'data-open-app';
+          const id = focused.getAttribute(action);
+          if (id) target = next.querySelector('[' + action + '="' + CSS.escape(id) + '"]');
+        }
+      }
+      previous.replaceWith(next);
+      if (target?.checkVisibility({ checkVisibilityCSS: true }) && card.ownerDocument.activeElement === card.ownerDocument.body) {
+        target.focus({ preventScroll: true });
+      }
     }
   }
   function repaint(group) {

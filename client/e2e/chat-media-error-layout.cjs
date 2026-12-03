@@ -331,11 +331,31 @@ if (typeof electron === 'string') {
     await clickDelivery('[data-delivery-retry]');
     await until('deliveryFixture.calls.some(item => item[0] === "save")');
     assert.equal((await run('deliveryFixture.describe()'))[0].list, false, 'inspection or saving may not reintroduce a single-file list');
-    const [multiple] = await run('deliveryFixture.render("multiple")');
+    await run('deliveryFixture.render("away")');
+    const bundles = await run('deliveryFixture.render("multiple")');
+    assert.equal(bundles.length, 1, 'a reopened multi-file turn has one package card');
+    const [multiple] = bundles;
     assert.equal(multiple.title, '成果包.zip');
     assert.ok(multiple.actions.includes('打开压缩包'));
     assert.equal(multiple.list, true);
     assert.deepEqual(multiple.exports.sort(), ['version:frozen', 'version:notes']);
+    for (const width of [560, 260]) {
+      await run(`list.style.width = '${width}px'`);
+      const rows = await run(`[...list.querySelectorAll('.ndelivery-files li')].map(row => {
+        const file = row.querySelector('[data-open-app]');
+        const save = row.querySelector('[data-delivery-export-version]');
+        const name = file.querySelector('[data-user-content]').textContent;
+        const f = file.getBoundingClientRect(), s = save.getBoundingClientRect();
+        return {
+          inline: s.left >= f.right && s.top < f.bottom && f.top < s.bottom,
+          fits: s.right <= row.getBoundingClientRect().right + 1,
+          named: save.getAttribute('aria-label') === '导出 · ' + name && save.title === save.getAttribute('aria-label'),
+        };
+      })`);
+      assert.equal(rows.length, 2);
+      for (const row of rows) assert.deepEqual(row, { inline: true, fits: true, named: true }, 'file export at width ' + width);
+    }
+    await run("list.style.width = '560px'");
     await clickDelivery('.ndelivery-actions [data-delivery-archive]');
     await until('deliveryFixture.calls.some(item => item[0] === "archive")');
     for (const [i, id] of multiple.exports.entries()) {
@@ -369,6 +389,62 @@ if (typeof electron === 'string') {
     await until('deliveryFixture.calls.length > ' + beforeExport);
     assert.deepEqual(await run('deliveryFixture.calls.at(-1)'), ['export','pi-history-card',['version:other']]);
     report.cases.push({ switchedChatDelivery: 'single-file cards stay compact when live, reopened, and continued; title, folder and library buttons work; multi-file versions export individually' });
+    await run(`window.keyboardBundle = suffix => {
+      const ref = 'pi-history-card', turn = 'keyboard-' + suffix;
+      const files = ['draft/readme.md', 'summary.txt', 'notes.txt', 'final/readme.md'].map((relative, i) => ({
+        artifactId: 'version:' + turn + i, name: relative.split('/').pop(), relative, primary: true,
+        versionId: turn + i, userMessageIndex: 0, turnId: turn, size: 17,
+      }));
+      const snapshot = { status: 'idle', messages: [{ role: 'user', submissionId: turn }, { role: 'assistant', done: true }] };
+      const manifest = { files: files.map(f => ({ path: f.relative, size: f.size })) };
+      manifest.files.unshift({ path: 'support.css', size: 1 });
+      list.innerHTML = ChatOutputLinks.decorate('<div class="nmsg user" data-chat-node="message:0"></div>' +
+        '<div class="nmsg ai" data-chat-node="message:1" data-delivery-final="true" data-output-task=""></div>', files, ref, snapshot);
+      const api = { inspectDelivery: () => new Promise(resolve => window.finishInspection = () => resolve({ ok: true, manifest })) };
+      window.finishInspection = null;
+      window.hydrateBundle = () => ChatDeliveries.hydrate(list, { api, ref, snapshot });
+      hydrateBundle();
+      return files.at(-1).artifactId;
+    }; void 0;`);
+    const exact = await run('keyboardBundle("export")');
+    await until('typeof finishInspection === "function"');
+    const debuggerClient = win.webContents.debugger;
+    debuggerClient.attach();
+    await debuggerClient.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+    async function enter() {
+      const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
+      await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...key, type: 'keyDown', text: '\r' });
+      await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...key, type: 'keyUp' });
+    }
+    await run('list.querySelector(".ndelivery-more summary").focus()');
+    await enter();
+    await until('list.querySelector(".ndelivery-more").open');
+    await run(`list.querySelector('[data-delivery-export-version="' + ${JSON.stringify(exact)} + '"]').focus(); finishInspection(); void 0;`);
+    await until('list.querySelectorAll(".ndelivery-files li").length === 5');
+    assert.equal(await run('document.activeElement.dataset.deliveryExportVersion'), exact, 'updated manifest preserves the focused version');
+    assert.equal(await run('(() => { const button = document.activeElement; hydrateBundle(); return button === document.activeElement; })()'),
+      true, 'an identical manifest preserves the actual button');
+    await enter();
+    await until('deliveryFixture.calls.at(-1)[0] === "export" && deliveryFixture.calls.at(-1)[2][0] === ' + JSON.stringify(exact));
+    await run(`keyboardBundle('closed'); list.querySelector('[data-open-app="version:keyboard-closed2"]').focus(); void 0;`);
+    await until('typeof finishInspection === "function"');
+    await run('finishInspection(); void 0;');
+    await until('list.querySelectorAll(".ndelivery-files li").length === 5');
+    assert.equal(await run('!list.querySelector(".ndelivery-more").open && document.activeElement === document.body'),
+      true, 'a file moved under a collapsed disclosure must not take focus or expand it');
+    await run(`keyboardBundle('summary'); list.querySelector('.ndelivery-more summary').focus(); void 0;`);
+    await until('typeof finishInspection === "function"');
+    await run('finishInspection(); void 0;');
+    await until('list.querySelectorAll(".ndelivery-files li").length === 5');
+    assert.equal(await run('document.activeElement === list.querySelector(".ndelivery-more summary")'), true);
+    await run('keyboardBundle("switch"); void 0;');
+    await until('typeof finishInspection === "function"');
+    await run(`list.querySelector('.ndelivery-more summary').focus();
+      deliveryFixture.render('away'); list.tabIndex = -1; list.focus(); finishInspection(); void 0;`);
+    await run('new Promise(resolve => requestAnimationFrame(resolve))');
+    assert.equal(await run('document.activeElement === list && !list.querySelector(".ndelivery")'), true, 'late history cannot take focus');
+    debuggerClient.detach();
+    report.cases.push({ packageKeyboard: 'keyboard expansion, focus and exact nested file export survive inspection; leaving the conversation cancels restoration' });
     const recovered = await run(`(() => {
       const ordinary = { artifactId: 'current-index', name: 'index.html', relative: 'index.html', size: 99,
         kind: 'website', title: 'New website', primary: true };
