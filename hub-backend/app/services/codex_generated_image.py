@@ -163,6 +163,11 @@ def _publish(workspace, data, call_id, ext, *, filename_stem=None):
 
 def collect(update, cwd, home, session_id, call_id, draft_key=""):
     """Return a verified workspace path. Never inspect paths from ordinary text."""
+    return collect_with_digest(update, cwd, home, session_id, call_id, draft_key)[0]
+
+
+def collect_with_digest(update, cwd, home, session_id, call_id, draft_key="") -> tuple[Path, bytes]:
+    """Bind the published path to the bytes from the completed native tool call."""
     workspace = Path(cwd)
     if _resolved(workspace) != workspace:
         raise ValueError("Generated image workspace was redirected")
@@ -197,10 +202,11 @@ def collect(update, cwd, home, session_id, call_id, draft_key=""):
             or not (codex_image_pixels.gif(data) if ext == ".gif" else codex_image_pixels.png(data))):
         raise ValueError("Invalid generated image content")
     destination = _destination(workspace, draft_key)
+    digest = hashlib.sha256(data).digest()
     if source and source.is_relative_to(destination) and source.suffix == ext:
         try:
             if _read_package_file(source) == data:
-                return source
+                return source, digest
         except (ValueError, OSError):
             pass
-    return _publish(destination, data, call_id, ext)
+    return _publish(destination, data, call_id, ext), digest

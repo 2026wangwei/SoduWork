@@ -93,14 +93,17 @@ if (typeof electron === 'string') {
       win.webContents.session.webRequest.onBeforeRequest({ urls: ['https://images.unsplash.com/*'] }, (request, done) => {
         requests.push(request.url); done({ cancel: true });
       });
-      const payload = JSON.stringify({ type: 'image', items: [{ url }] });
-      await show('我来为你绘制一只可爱的小猫插画。\n\n' + payload);
-      await run('list.innerHTML=ChatOutputLinks.decorate(list.innerHTML, [], ctx._ref);ChatMedia.hydrate(list);void 0;');
-      assert.deepEqual(await run('[...list.querySelectorAll("a[href]")].map(a=>a.href)'), [url]);
-      assert.equal(await run('list.textContent.includes(' + JSON.stringify(payload) + ')'), false);
-      assert.equal(await run('list.querySelector("a[data-media-reference]").textContent'), new URL(url).host);
-      assert.equal(await run('list.querySelectorAll("img,video,.nmedia-group,.noutput-image").length'), 0);
+      const media = { type: 'image', items: [{ url }] };
+      for (const payload of [JSON.stringify(media), JSON.stringify(media, null, 2)]) {
+        await show('我来为你绘制一只可爱的小猫插画。\n\n' + payload);
+        await run('list.innerHTML=ChatOutputLinks.decorate(list.innerHTML, [], ctx._ref);ChatMedia.hydrate(list);void 0;');
+        assert.deepEqual(await run('[...list.querySelectorAll("a[href]")].map(a=>a.href)'), [url]);
+        assert.equal(await run('list.textContent.includes(' + JSON.stringify(payload) + ')'), false);
+        assert.equal(await run('list.querySelector("a[data-media-reference]").textContent'), new URL(url).host);
+        assert.equal(await run('list.querySelectorAll("img,video,.nmedia-group,.noutput-image").length'), 0);
+      }
       assert.deepEqual(requests, []);
+      const payload = JSON.stringify(media, null, 2);
       await show(payload);
       await run('list.innerHTML=ChatOutputLinks.decorate(\'<div class="nmsg user">Explain this JSON example</div>\'+list.innerHTML, [], ctx._ref);void 0;');
       assert.ok(await run('list.textContent.includes(' + JSON.stringify(payload) + ')'));

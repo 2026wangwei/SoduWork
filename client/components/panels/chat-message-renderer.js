@@ -517,7 +517,7 @@
     const reworkMode = el.querySelector('[data-chat-rework]');
     if (reworkMode) {
       const intent = ctx._composerRework?.();
-      reworkMode.hidden = !intent || Boolean(ctx._activeCollabTaskId && intent.taskId !== ctx._activeCollabTaskId);
+      reworkMode.hidden = !intent;
       const title = reworkMode.querySelector('[data-chat-rework-title]');
       if (title) title.textContent = intent ? ctx._collabTasks?.get(intent.taskId)?.task?.title || '' : '';
     }

@@ -1021,12 +1021,38 @@ test('a rework draft in the execution chat submits one task turn even from a rem
   assert.equal(f.requests[1][3].taskId, '');
 });
 
-test('selecting a different task never transfers the first task’s rework draft intent', async () => {
+test('restoring another active task does not silently send a saved revision as ordinary chat', async () => {
+  const f = fixture();
+  const task = {id:'revision', workRouting:{reworkPending:{requestId:'approval-a'}}};
+  f.ctx.global.SoduWorkAPI = {taskStorageKey: () => 'owner', getTask: async () => task};
+  f.ctx.global.petSay = message => f.notices.push(message);
+  const text = 'Publish the current essay as HTML';
+  f.ctx._activeCollabTaskId = task.id;
+  f.ctx._sessionOptions = {reworkSession:true, reworkTaskId:task.id, reworkRequestId:'approval-a'};
+  f.input.value = text;
+  f.ctx._rememberConversationDraft();
+  f.switchTo('b'); f.switchTo('a');
+  f.ctx._restoreConversationDraft();
+  f.ctx._activeCollabTaskId = 'different';
+  assert.equal(await f.ctx._sendCore(), false);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.input.value, text);
+  assert.match(f.notices[0], /草稿已保留/);
+  assert.equal(f.ctx._composerRework().taskId, task.id);
+  f.ctx._activeCollabTaskId = task.id;
+  assert.equal(await f.ctx._sendCore(), true);
+  assert.equal(f.requests[0][3].taskId, task.id);
+  assert.equal(f.requests[0][3].taskExecution.expectedReworkRequestId, 'approval-a');
+});
+
+test('explicitly exiting a conflicting restored rework keeps the text for ordinary chat', async () => {
   const f = fixture();
   f.ctx._activeCollabTaskId = 'different';
-  f.ctx._sessionOptions = { reworkSession:true, reworkTaskId:'revision' };
-  f.input.value = 'An ordinary question';
+  f.ctx._sessionOptions = {reworkSession:true, reworkTaskId:'revision'};
+  f.input.value = 'Publish the current essay as HTML';
+  f.ctx._discardComposerRework();
   assert.equal(await f.ctx._sendCore(), true);
+  assert.equal(f.requests[0][1], 'Publish the current essay as HTML');
   assert.equal(f.requests[0][3].taskId, '');
   assert.equal(f.requests[0][3].taskExecution, undefined);
 });

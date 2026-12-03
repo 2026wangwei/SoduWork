@@ -311,7 +311,7 @@
     const target = links.markdownPath(value).replace(/^sandbox:\/mnt\/data\//i, '');
     const recorded = scoped.find(file => fileKey(file) === value) || links.workspaceFileTarget(target, scoped) ||
       links.workspaceFileTarget(target, WB.files.filter(file => file.journalOrigin));
-    const currentReply = reply.dataset.deliveryCurrent === 'true' && !reply.dataset.deliveryRestored;
+    const currentReply = !WB.historyPreview && reply.dataset.deliveryCurrent === 'true' && !reply.dataset.deliveryRestored;
     if (ctx.ref && recorded && (!recorded.journalOrigin || currentReply)) return false;
     const version = source.dataset?.openApp === value && value.startsWith('version:') ? value : '';
     const path = recorded?.artifactId === value ? recorded.relative : target;
