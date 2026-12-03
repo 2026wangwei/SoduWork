@@ -741,6 +741,38 @@ test('a cold Codex picker retries on entering the model list and selects the fir
   assert.equal(f.picker.value().modelName, 'discovered-model');
 });
 
+test('a submitted local Codex draft rechecks only an unresolved transient catalog and shares the lookup', async () => {
+  const f = fixture(); f.agent('codex'); f.start();
+  const missing = { ok: true, catalogAvailable: false, retryable: true, models: [] };
+  f.picker.retryUnavailableNativeCatalog();
+  assert.equal(f.requests.length, 1, 'a cold lookup is already running');
+  f.requests[0].resolve(missing);
+  assert.equal(await f.picker.ready(), false);
+  assert.equal(f.requests.length, 1, 'a passive readiness check keeps the settled result');
+  f.picker.retryUnavailableNativeCatalog();
+  f.picker.retryUnavailableNativeCatalog();
+  assert.equal(f.requests.length, 2);
+  f.reply(1, 'restored');
+  assert.equal(await f.picker.ready(), true);
+  assert.equal(f.picker.value().modelName, 'restored');
+  f.picker.retryUnavailableNativeCatalog();
+  assert.equal(f.requests.length, 2, 'a usable model needs no submission-time lookup');
+
+  const empty = fixture(); empty.agent('codex'); empty.start();
+  empty.requests[0].resolve({ ok: true, catalogAvailable: true, retryable: true, models: [] });
+  assert.equal(await empty.picker.ready(), false);
+  empty.picker.retryUnavailableNativeCatalog();
+  assert.equal(empty.requests.length, 1, 'an authoritative empty account catalog still blocks Send');
+
+  const pinned = fixture(); pinned.agent('codex'); pinned.start();
+  pinned.reply(0, 'original-model'); await pinned.picker.ready(); pinned.choose('original-model', true);
+  const changed = pinned.picker.refresh(true); pinned.reply(1, 'other-model'); await changed;
+  assert.equal(await pinned.picker.ready(), false);
+  pinned.picker.retryUnavailableNativeCatalog();
+  assert.equal(pinned.requests.length, 2, 'a completed directory rejection requires another model choice');
+  assert.equal(pinned.picker.value().modelName, 'original-model');
+});
+
 test('a switched Codex draft rechecks its account default and a reopened directory resolves the saved selection', async () => {
   const f = fixture();
   f.start(); f.reply(0, 'hub-model'); await f.picker.ready(); f.choose('hub-model');

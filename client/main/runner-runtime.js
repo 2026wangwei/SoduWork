@@ -98,7 +98,7 @@ function _skillRoots(app, resourceRoot = process.resourcesPath) {
 }
 
 function _runnerEnv(base, deviceSecret, app, resourceRoot) {
-  const env = { ...(base || {}) };
+  const env = require('./source-windows-profile.cjs').childEnvironment(app, base, { ...(base || {}) });
   const denied = new Set([...RUNNER_ENV_DENY, ...RUNNER_INSTANCE_ENV_DENY]);
   Object.keys(env).forEach(key => { if (denied.has(key.toUpperCase())) delete env[key]; });
   env.SODUWORK_DEVICE_SECRET = String(deviceSecret || '');

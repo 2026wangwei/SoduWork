@@ -12,6 +12,7 @@ const crypto = require('node:crypto');
 const learning = require('./personal-learning');
 const { contextContent } = require('./memory-runtime-policy.cjs');
 const { redact } = require('./import-redaction');
+const { documents } = require('../source-windows-profile.cjs');
 
 const MAX_BYTES = 256 * 1024;
 // A consolidated personal document can contain several legacy documents.
@@ -35,9 +36,9 @@ function configuredWorkdir(app) {
   try {
     const file = path.join(app.getPath('userData'), 'chat-config.json');
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return String(data && data.workDir || '').trim() || path.join(app.getPath('documents'), 'SoduWork');
+    return String(data && data.workDir || '').trim() || path.join(documents(app), 'SoduWork');
   } catch (_) {
-    try { return path.join(app.getPath('documents'), 'SoduWork'); } catch (_) { return ''; }
+    try { return path.join(documents(app), 'SoduWork'); } catch (_) { return ''; }
   }
 }
 

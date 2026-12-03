@@ -1,6 +1,9 @@
 /* System-authored capability and requirement copy, shared by renderer and main process. */
 (function (global) {
   const rows = {
+    '使用设备设置': ['Use device settings', 'デバイスの設定を使用', '기기 설정 사용'],
+    '权限：使用设备设置': ['Access: Use device settings', '権限：デバイスの設定を使用', '권한: 기기 설정 사용'],
+    '本次会话权限：使用设备设置': ['Access for this chat: Use device settings', 'このチャットの権限：デバイスの設定を使用', '이 채팅의 권한: 기기 설정 사용'],
     '快捷访问': ['Quick access', 'クイックアクセス', '바로 가기'],
     '浏览其他位置': ['Browse other locations', '他の場所を参照', '다른 위치 찾아보기'],
     '桌面': ['Desktop', 'デスクトップ', '바탕 화면'],

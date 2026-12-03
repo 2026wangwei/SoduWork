@@ -4,6 +4,7 @@ const fs = require('fs');
 const { shell } = require('electron');
 const capabilities = require('../conversation/capabilities');
 const conversationTitles = require('../conversation/titles');
+const { documents } = require('../source-windows-profile.cjs');
 
 const CAPABILITY_TIMEOUT_MS = 12000;
 const CAPABILITY_WARMUP_TIMEOUT_MS = 8000;
@@ -47,7 +48,7 @@ function createConfiguration(getApp) {
   }
   function workDir(app) {
     const saved = String(_conf().workDir || '');
-    const dir = saved || path.join(app.getPath('documents'), 'SoduWork');
+    const dir = saved || path.join(documents(app), 'SoduWork');
     try { fs.mkdirSync(dir, { recursive: true }); } catch (e) { /* Let the caller report directory-creation failure. */ }
     return dir;
   }

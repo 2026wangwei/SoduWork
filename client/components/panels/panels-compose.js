@@ -25,7 +25,7 @@
     get _renderCapabilities() { return _renderCapabilities; },
     get _plugins() { return _plugins; },
     get _workspace() { return _workspace; },
-    get _mode() { return _mode; },
+    get _mode() { return draftAccessMode(); },
     get _capLoading() { return _capLoading; },
     get _accessConsent() { return _accessConsent; },
     get _bind() { return _bind; },
@@ -760,6 +760,7 @@
       submitAdapter === (global.ComposeRuntime?.value?.() || 'pi') &&
       submitExecution === global.ComposeExecution?.revision?.() && global.ComposeExecution?.value?.() !== 'cloud';
     const submittedBridge = draftBridge(global.ComposeRuntime?.accessSupported?.() ? draftAccessMode() : undefined);
+    global.ComposeModelPicker?.retryUnavailableNativeCatalog?.();
     const routed = await ComposeWorkActions.route({
       text, hasAttachments, attachments: _attachments, pluginMention: _pluginMention,
       bindingContext: { repoId: _workspace.repoId, projectId: _workspace.projectId,
@@ -957,6 +958,7 @@
       p.dataset.stage = 'chat'; setTab();
       const accessMode = global.AccessPreferences?.snapshot?.().mode === 'readonly' ? 'readonly' : 'standard';
       return NativeChat.enter('', '', {
+        source: 'file-open',
         cwd: q.fileOpen.cwd || '', workspaceLabel: q.fileOpen.workspaceLabel || (q.fileOpen.cwd ? '文件所在位置' : '临时工作区'),
         adapterId: global.ComposeRuntime?.value?.() || 'pi',
         mode: accessMode === 'readonly' ? 'readonly' : 'full', accessMode,
