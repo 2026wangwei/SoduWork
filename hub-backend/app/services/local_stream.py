@@ -390,11 +390,11 @@ def comment_sync(cfg: dict, ref: str, text: str) -> dict:
 def record_user_sync(ref: str, text: str, attachments: list[dict] | None = None,
                      plugins: list[dict] | None = None, sent_at=None, *, submission_id=None) -> dict:
     """Persist a user turn in the same ordered stream as agent output."""
-    value = str(text or "").strip()
-    if not value:
+    value = str(text or "")
+    if not value.strip():
         return {"ok": False, "error": "empty user turn"}
     from .local_base import rehydrate
-    from .runtime_messages import epoch_ms, input_attachments
+    from .runtime_messages import epoch_ms, input_attachments, user_event_text
     from .turn_correlation import submission_fields
     with _LOCK:
         missing = ref not in _RUNS
@@ -402,7 +402,7 @@ def record_user_sync(ref: str, text: str, attachments: list[dict] | None = None,
         rehydrate(ref)
     try:
         item = _record_event(ref, {
-            "kind": "user", "tool": "", "text": value[:20000], "full": value[:50000],
+            "kind": "user", "tool": "", **user_event_text(value),
             "plugins": conversation_plugins.badges(plugins),
             **submission_fields(submission_id),
             "sentAt": epoch_ms(sent_at) or int(time.time() * 1000),

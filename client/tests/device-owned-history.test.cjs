@@ -1335,7 +1335,7 @@ test('only a confirmed first-page Runner archive absence can continue a preserve
   await assert.rejects(f.history.prepareContinuation(row.id, { refresh: true }), { code: 'NATIVE_HISTORY_UNAVAILABLE' });
 });
 
-test('Runner journal input without trailing spaces matches the recorded conversation in turn order', () => {
+test('legacy Runner boundary whitespace matches only the user at the same native position', () => {
   const { withTranscript } = require('../main/conversation/conversation-body.cjs');
   const messages = [
     { role: 'user', text: 'first', id: 'segment:a:1' },
@@ -1347,7 +1347,10 @@ test('Runner journal input without trailing spaces matches the recorded conversa
     sources: [{ id: 'segment:a', adapterId: 'codex' }, { id: 'segment-b', adapterId: 'qwen' }] } };
   const dialogue = messages.map((m, i) => ({ role: m.role, text: i % 2 ? (m.text || 'one') : 'first  ' }));
   assert.equal(withTranscript(data, dialogue), data);
-  for (const changed of [' first', 'first\n', 'first\t ', 'first\u00a0 ', 'other']) {
+  for (const recorded of [' first', 'first\n', 'first\t ', 'first\u00a0 ', '\u001d\r\nfirst\u0085\u3000']) {
+    assert.equal(withTranscript(data, [{ role: 'user', text: recorded }, ...dialogue.slice(1)]), data);
+  }
+  for (const changed of ['\uFEFFfirst', 'fi\nrst', 'first\nother', 'other']) {
     const result = withTranscript(data, [{ role: 'user', text: changed }, ...dialogue.slice(1)]);
     assert.equal(result.coverage.complete, false);
     assert.equal(result.snapshot.messages[messages.length].historyTranscriptBoundary, true);
@@ -1356,6 +1359,49 @@ test('Runner journal input without trailing spaces matches the recorded conversa
   assert.equal(differentReply.coverage.complete, false);
   const pi = { ...data, coverage: { complete: true, sources: [{ id: 'segment:a', adapterId: 'pi' }] } };
   assert.equal(withTranscript(pi, dialogue).coverage.complete, false);
+  const current = { ...data, snapshot: { messages: [{ ...messages[0], userTextUntrimmed: true }, ...messages.slice(1)] } };
+  assert.equal(withTranscript(current, dialogue).coverage.complete, false);
+  assert.equal(withTranscript(current, [{ role: 'user', text: 'first' }, ...dialogue.slice(1)]), current);
+});
+
+test('a reopened Kimi plugin turn aligns the legacy stripped journal without inventing tool receipts', async t => {
+  const f = fixture(t), row = { ...f.row, path: '', adapterId: 'kimi' };
+  f.session.archivedConversation = async () => row;
+  const input = '请使用「诗集助手」完成下面的工作：\n为山间的早班车写两行诗\n';
+  const poem = '山川与灯火，同在一首诗里。';
+  const events = [
+    { kind: 'user', text: input.trim(), round: 1, submissionId: 'first-poem',
+      plugins: [{ pluginId: 'poet', name: '诗集助手' }] },
+    { kind: 'thinking', text: 'Choose a form' },
+    { kind: 'do', tool: 'Read', callId: 'references' },
+    { kind: 'out', callId: 'references', text: 'Read complete' },
+    { kind: 'say', text: poem, done: true }, { kind: 'turn-end', turnState: 'done', round: 1 },
+  ];
+  t.mock.method(require('../main/runner-runtime'), 'rpc', async (_method, { ref, since }) => ({
+    ok: true, data: { ok: true, ref, status: 'done', seq: events.length,
+      items: events.map((event, i) => ({ seq: i + 1, ...event })).slice(since) },
+  }));
+  await f.history.register([row]);
+  await f.history.backfill(row.id);
+  const stored = f.store.get(row.id);
+  const dialogue = [{ role: 'user', text: input }, { role: 'assistant', text: poem }];
+  assert.equal(f.store.saveConversationTranscript(row.id, dialogue, { expectedRevision: stored.replicaRevision,
+    expectedCatalogRevision: stored.revision, expectedTransferId: '' }).ok, true);
+  await f.restart();
+  const view = await f.history.open(row.id, { historyPreview: true, allowContinuation: true });
+  try {
+    const snapshot = view.snapshot();
+    assert.equal(snapshot.execution.canContinueOnDevice, true);
+    assert.equal(snapshot.messages.filter(message => message.role === 'user').length, 1);
+    assert.equal(snapshot.messages.some(message => message.historyTranscriptBoundary), false);
+  } finally { await view.close(); }
+  const recovery = await f.history.prepareContinuation(row.id, { refresh: true });
+  const users = recovery.prefix.messages.filter(message => message.role === 'user');
+  assert.deepEqual(users.map(user => user.submissionId), ['first-poem']);
+  assert.equal(users[0].plugins[0].pluginId, 'poet');
+  assert.deepEqual(f.store.conversationTranscript(row.id), dialogue);
+  events.push({ kind: 'do', tool: 'Run', callId: 'unconfirmed' });
+  await assert.rejects(f.history.prepareContinuation(row.id, { refresh: true }), { code: 'HISTORY_UNRESOLVED_TOOLS' });
 });
 
 test('assistant blocks joined in the displayed conversation match split native messages', () => {

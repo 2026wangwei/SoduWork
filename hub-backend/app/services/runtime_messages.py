@@ -4,6 +4,11 @@ import json
 import math
 
 
+def user_event_text(text):
+    """Keep the composer's spelling within the existing journal field limits."""
+    return {"text": text[:20000], "full": text[:50000], "userTextUntrimmed": True}
+
+
 def input_attachments(staged):
     """Keep local archive references and display metadata, never transport bytes."""
     return [{"name": str(item.get("name") or ""), "path": str(item.get("path") or ""),

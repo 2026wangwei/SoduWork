@@ -333,6 +333,7 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
         pendingCalls.clear();
         const badges = require('./plugin-badges').publicBadges(item.plugins);
         messages.push({ id: id + ':' + item.seq, role: 'user', text, ...(badges.length ? { plugins: badges } : {}),
+          ...(item.userTextUntrimmed === true ? { userTextUntrimmed: true } : {}),
           sentAt: item.sentAt || item.at, attachments: item.attachments || [], submissionId: item.submissionId || '' });
       } else if (archivedPlan || item.kind === 'step' && item.tool === 'Plan') {
         const status = item.kind === 'step';

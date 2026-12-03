@@ -9,11 +9,20 @@ function assistantRun(messages, start) {
   return { end, text: parts.join('') };
 }
 
+// Python str.strip() also removes the four information separators and preserves a BOM.
+const runnerWhitespace = /[\p{White_Space}\u001c-\u001f]/u;
+function legacyRunnerText(value) {
+  let start = 0, end = value.length;
+  while (start < end && runnerWhitespace.test(value[start])) start++;
+  while (end > start && runnerWhitespace.test(value[end - 1])) end--;
+  return value.slice(start, end);
+}
+
 // Native archives and the UI can split the same answer at different stream boundaries.
 function withTranscript(data, dialogue) {
   if (!dialogue.length) return data;
   const native = data?.snapshot?.messages || [];
-  const visible = conversationTranscriptEntries(native, { includeMessageId: true });
+  const visible = conversationTranscriptEntries(native, { includeNativeSource: true });
   const runnerIds = new Set((data?.coverage?.sources || []).filter(source =>
     typeof source?.id === 'string' && source.adapterId && source.adapterId !== 'pi')
     .map(source => source.id));
@@ -21,11 +30,10 @@ function withTranscript(data, dialogue) {
   while (index < visible.length && matched < dialogue.length) {
     const item = visible[index], wanted = dialogue[matched];
     if (item.role !== wanted.role) break;
-    // Runner journals can omit trailing input spaces retained by the composer.
-    // Match only a user event from a recorded Runner segment, in its original turn.
-    if (item.role === 'user' && wanted.text.length > item.text.length &&
-        runnerIds.has(item.id?.match(/^(.+):\d+$/)?.[1]) && !item.text.endsWith(' ') &&
-        wanted.text.startsWith(item.text) && /^ +$/.test(wanted.text.slice(item.text.length))) {
+    // Older Runners trimmed the journal copy of the user input before recording it.
+    // Keep both the original turn order and exact comparisons for untrimmed journals.
+    if (item.role === 'user' && !item.userTextUntrimmed && wanted.text.length > item.text.length &&
+        runnerIds.has(item.id?.match(/^(.+):\d+$/)?.[1]) && legacyRunnerText(wanted.text) === item.text) {
       matched++; index++; continue;
     }
     if (index >= comparedUntil && consumed === 0 && item.role === 'assistant' && item.text !== wanted.text &&

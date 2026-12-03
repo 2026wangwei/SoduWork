@@ -794,13 +794,12 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
                               goalTurnOwned=True, conversationMode="goal")
             prompt = local_task_goal.work_prompt(_RUNS[sid], prompt)
     from . import turn_correlation
-    from .runtime_messages import epoch_ms, input_attachments
-    conversation_text = str(ctx.get("conversationUserText") or "").strip()
-    if conversation_text:
+    from .runtime_messages import epoch_ms, input_attachments, user_event_text
+    conversation_text = str(ctx.get("conversationUserText") or "")
+    if conversation_text.strip():
         try:
             recorded = _record_event(sid, {
-                "kind": "user", "tool": "", "text": conversation_text[:20000],
-                "full": conversation_text[:50000],
+                "kind": "user", "tool": "", **user_event_text(conversation_text),
                 "sentAt": epoch_ms(ctx.get("conversationSentAt")) or int(time.time() * 1000),
                 **turn_correlation.desktop_submission(cfg, ctx),
                 "plugins": conversation_plugins.badges(ctx.get("conversationPlugins")),

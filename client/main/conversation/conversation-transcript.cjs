@@ -3,7 +3,7 @@
 const crypto = require('node:crypto');
 const { mergeNativeEvidence } = require('./history-evidence.cjs');
 
-function conversationTranscriptEntries(messages, { includeMessageId = false } = {}) {
+function conversationTranscriptEntries(messages, { includeNativeSource = false } = {}) {
   const visible = [];
   for (const message of messages || []) {
     if (!message || !['user', 'assistant'].includes(message.role)) continue;
@@ -22,7 +22,10 @@ function conversationTranscriptEntries(messages, { includeMessageId = false } = 
     }
     if (typeof text !== 'string' || !text.length) continue;
     const entry = { role: message.role, text };
-    if (includeMessageId && typeof message.id === 'string') entry.id = message.id;
+    if (includeNativeSource && typeof message.id === 'string') {
+      entry.id = message.id;
+      if (message.userTextUntrimmed === true) entry.userTextUntrimmed = true;
+    }
     if (message.role === 'assistant' && typeof message.done === 'boolean') entry.done = message.done;
     visible.push(entry);
   }
