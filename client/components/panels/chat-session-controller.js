@@ -746,7 +746,7 @@ async function _sendCore(textOverride, sendOptions) {
       const intentId = retrySource?.intentId || attemptId;
       const open = { ...ctx._sessionOptions };
       delete open.attachments;
-      const turn = { inputPreparation: sendOptions?.inputPreparation || (!retrySource && open.inputPreparation) || {
+      const turn = { inputPreparation: sendOptions?.inputPreparation || {
         userText: composerText, ...(!composerText.trim() && attachmentNames.length ? { fallback: true } : {}) },
         plugins: resolvedPlugins, skills: skillSubmission.skills, sentAt, requestedAt: sendOptions?.requestedAt, projectId: sendProjectId };
       const token = ctx._beginSendState?.();
@@ -946,7 +946,7 @@ async function _sendCore(textOverride, sendOptions) {
         plugins: resolvedPlugins,
         sentAt,
         projectId: sendProjectId,
-        inputPreparation: sendOptions?.inputPreparation || (!retrySource && ctx._sessionOptions?.inputPreparation) || {
+        inputPreparation: sendOptions?.inputPreparation || {
           userText: composerText,
           ...( !composerText.trim() && attachmentRefs.length ? { fallback: true } : {}),
         },

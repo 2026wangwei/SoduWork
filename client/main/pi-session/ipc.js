@@ -1583,6 +1583,10 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       pluginInputs,
       ...(clearPluginSelection ? { clearPluginSelection: true } : {}),
       skills: selectedSkills,
+      ...(typeof rawOptions?.inputPreparation?.userText === 'string' && rawOptions.inputPreparation.userText.length <= 50000 ? {
+        inputPreparation: { userText: rawOptions.inputPreparation.userText,
+          fallback: rawOptions.inputPreparation.fallback === true },
+      } : {}),
       sentAt: Number.isFinite(rawOptions?.sentAt) && rawOptions.sentAt > 0 ? Math.min(rawOptions.sentAt, Date.now()) : Date.now(),
       projectId: String(taskTurn ? taskTurn.task.projectId || '' : rawOptions && rawOptions.projectId || '').slice(0, 36),
       repoId: String(taskTurn ? taskTurn.task.repoId || '' : rawOptions && rawOptions.repoId || '').slice(0, 36),

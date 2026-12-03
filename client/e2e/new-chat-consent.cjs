@@ -106,7 +106,7 @@ function openReply(handle) {
     cwd: profile, mode: 'full', model: { id: 'isolated', label: 'Isolated test model' },
     accessControl: catalog.runtime(handle.adapterId).accessControl, snapshot: handle.snapshot() };
 }
-async function sendConversation(ref, text, _files, options, _observe, _request, guard) {
+async function sendConversation(ref, text, _files, options, observe, _request, guard) {
   await guard?.();
   const handle = sessions.get(ref);
   assert.ok(handle);
@@ -114,11 +114,19 @@ async function sendConversation(ref, text, _files, options, _observe, _request, 
   if (failNextSend) { failNextSend = false; return { ok: false, reason: 'Isolated send failure', accepted: false }; }
   guard?.beforeDispatch();
   if (piRecovery && handle === piRecovery.model.handle) {
-    const result = await handle.submit(text, [], options).completion;
-    assert.ok(result.ok, result.reason);
-    await piRecovery.history.capture(handle, identity);
-    await piRecovery.history.backfill(handle.sessionId);
-    win.webContents.send('pi-session-event', { kind: 'settled', ref, sessionId: handle.sessionId, snapshot: handle.snapshot() });
+    const submitted = await handle.submit(text, [], options);
+    if (!submitted.accepted) return submitted.result;
+    const history = piRecovery.history;
+    observe?.(submitted.completion);
+    // The desktop acknowledges admission while the model is still streaming.
+    submitted.completion.then(async result => {
+      assert.ok(result.ok, result.reason);
+      await history.capture(handle, identity);
+      await history.backfill(handle.sessionId);
+      win.webContents.send('pi-session-event', { kind: 'settled', ref, sessionId: handle.sessionId,
+        submissionId: options.submissionId, snapshot: handle.snapshot() });
+    }).catch(error => report.errors.push(String(error)));
+    return { ok: true, accepted: true, queued: submitted.queued, queueId: submitted.queueId, snapshot: handle.snapshot() };
   }
   return { ok: true, snapshot: handle.snapshot() };
 }
@@ -187,6 +195,14 @@ app.whenReady().then(async () => {
       piRecovery = { model, history: require('../main/conversation/shared-history.cjs').create({
         app, session, identityOf: () => identity, workRoot: () => dir }) };
     }
+    let releaseFirstReply;
+    if (id === 'pi') {
+      const gate = new Promise(resolve => { releaseFirstReply = resolve; });
+      piRecovery.model.reply(async (_body, count) => {
+        if (count === 1) await gate;
+        return { text: count === 1 ? 'Fixture complete.' : 'Supplement received ' + count };
+      });
+    }
     const lang = index % 2 ? 'en-US' : 'zh-CN';
     await js(`SoduWorkI18n.setLocale(${JSON.stringify(lang)});document.documentElement.dataset.theme=${JSON.stringify(index % 2 ? 'ruby' : 'azure')};soduWorkAPI.reportTheme({theme:document.documentElement.dataset.theme,tokens:{'--accent':getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()}});void 0;`);
     await draft('Consent fixture ' + id); await adapter(id);
@@ -221,9 +237,29 @@ app.whenReady().then(async () => {
     assert.equal(calls.at(-1).accessPolicy.mode, 'full'); assert.equal(dialogs, beforeDialogs + 1);
     report.cases.push(id + ': real checkbox/mouse consent before send; full policy reaches runtime open once; first message sends without another native window.');
     if (id === 'pi') {
+      const handle = piRecovery.model.handle, chatId = handle.sessionId;
+      const supplements = ['Add the weekend schedule.', 'Include the accessible entrance.'];
+      try {
+        await until(() => piRecovery.model.requests.length === 1, 'first model request started');
+        await until(`NativeChat.sessionInfo()?.ref === ${JSON.stringify(handle.ref)} && NativeChat.isBusy()`, 'first turn attached and running');
+        for (const text of supplements) {
+          await click('#nchatInput'); await win.webContents.insertText(text);
+          for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Return' });
+          await until(() => handle.snapshot().execution.queue.some(row => row.text === text), 'active-turn supplement queued');
+        }
+        assert.deepEqual(handle.snapshot().execution.queue.map(row => row.text), supplements);
+        assert.equal(piRecovery.model.requests.length, 1);
+        await until('document.querySelectorAll(\'[data-queue-action="send-now"]\').length === 2', 'both supplements have steering controls');
+      } finally { releaseFirstReply(); }
+      await until('document.querySelector("#nchatList")?.textContent.includes("Supplement received 3")', 'both supplements delivered');
+      const firstChatRequests = piRecovery.model.requests.length;
+      assert.equal(firstChatRequests, 3);
+      const userMessages = piRecovery.model.requests.at(-1).messages.filter(message => message.role === 'user');
+      for (const text of ['Consent fixture pi', ...supplements])
+        assert.equal(userMessages.filter(row => JSON.stringify(row.content).includes(text)).length, 1, text);
+      report.cases.push('The home composer admits its first turn once. While its model response is held open, two distinct Enter submissions queue with steering controls and each reaches that same Pi conversation once.');
       report.stage = 'return to the original Pi conversation';
       await until('document.querySelector("#nchatList")?.textContent.includes("Fixture complete.")', 'first Pi reply');
-      const handle = piRecovery.model.handle, chatId = handle.sessionId;
       await draft('Another conversation'); await adapter('opencode'); await pick('standard');
       await click('#cpGo');
       await until(() => sends.at(-1).text === 'Another conversation', 'second conversation sent');
@@ -254,7 +290,7 @@ app.whenReady().then(async () => {
       await click('#consentAcknowledged', child); await click('#consentAllow', child);
       await until('document.querySelector("#nchatModeName")?.textContent === "完全访问"', 'confirmed session upgrade');
       assert.equal(handle.snapshot().accessPolicy.mode, 'full');
-      assert.equal(dialogs, beforeDialogs + 2); assert.equal(piRecovery.model.requests.length, 1);
+      assert.equal(dialogs, beforeDialogs + 2); assert.equal(piRecovery.model.requests.length, firstChatRequests);
       report.cases.push('After sending in another conversation, a completed Pi SDK turn reopens in the account’s passive history with Full access selected and enabled. Switching to Standard reattaches the original runtime; switching back to Full requires fresh native modal confirmation.');
       // Older clients can commit the display transcript, then fail to finish
       // copying the native history before the user switches away or exits.
@@ -284,7 +320,7 @@ app.whenReady().then(async () => {
           await until(() => opens > 0, 'history continuation requested');
           await until(`document.querySelector(${JSON.stringify(preflightRow)})?.textContent.includes("Follow up from the directory")`, 'follow-up visible while reopening');
           assert.equal(await js('document.querySelector("#nchatInput").value'), 'Follow up from the directory');
-          assert.equal(piRecovery.model.requests.length, 1);
+          assert.equal(piRecovery.model.requests.length, firstChatRequests);
           assert.equal(sends.some(row => row.text === 'Follow up from the directory'), false);
         } finally {
           delete piRecovery.beforeContinue;
@@ -299,7 +335,7 @@ app.whenReady().then(async () => {
       }
       await until('document.querySelector("#nchatList")?.textContent.includes("Directory follow-up received.")', 'continued Pi reply');
       assert.equal(await js('[...document.querySelectorAll("#nchatList .nmsg.user")].filter(row => row.textContent.includes("Follow up from the directory")).length'), 1);
-      assert.equal(piRecovery.model.requests.length, 2);
+      assert.equal(piRecovery.model.requests.length, firstChatRequests + 1);
       assert.equal(sends.at(-1).ref, handle.ref);
       assert.equal(handle.snapshot().accessPolicy.mode, 'full');
       assert.equal(dialogs, beforeDialogs + 2);
