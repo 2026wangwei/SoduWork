@@ -40,10 +40,10 @@ function sourcesFor(record, data) {
   return result;
 }
 
-async function idle(app, runtime, session, record, sources, guard, expectedRecord = record) {
+async function idle(app, runtime, executionsIdle, record, sources, guard, expectedRecord = record) {
   if (!Array.isArray(sources) || !sources.length || !path.isAbsolute(record.cwd || '')) return false;
   const ids = [record.id, ...record.segments.map(part => part.sessionId), record.active.sessionId];
-  if (!session.historyExecutionsIdle?.(ids)) return false;
+  if (!executionsIdle(ids)) return false;
   const cwd = await fs.realpath(record.cwd).catch(() => '');
   if (!cwd || !(await fs.stat(cwd).catch(() => null))?.isDirectory()) return false;
   runtime ||= require('../runner-runtime');
@@ -92,7 +92,7 @@ async function idle(app, runtime, session, record, sources, guard, expectedRecor
     boot = queue.bootId;
   }
   guard();
-  return segments.read(app, record.id) === expectedRecord && session.historyExecutionsIdle(ids) && verified;
+  return segments.read(app, record.id) === expectedRecord && executionsIdle(ids) && verified;
 }
 
 module.exports = { sourcesFor, idle };

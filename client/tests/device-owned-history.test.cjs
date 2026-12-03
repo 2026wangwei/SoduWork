@@ -960,6 +960,8 @@ for (const adapter of ['codex-harness', 'codex']) test(adapter + ' can start a f
     { seq: 3, kind: 'do', toolKind: 'read', callId: 'inspect', tool: 'Read', arguments: { path: 'index.html' } },
     { seq: 4, kind: 'out', callId: 'inspect', text: 'File exists' },
     { seq: 5, kind: 'say', done: true, text: 'The help site is available.' }];
+  const followUp = [{ seq: 1, kind: 'user', text: 'Follow-up' },
+    { seq: 2, kind: 'say', done: true, text: 'Follow-up delivered.' }];
   let binding = 'a'.repeat(64), receipt = true, pending = false, quiescent = true, activeStatus = 'done';
   const queried = [];
   f.session.archivedConversation = async (_app, request) => request === id ? row : null;
@@ -969,11 +971,11 @@ for (const adapter of ['codex-harness', 'codex']) test(adapter + ' can start a f
       localWorkPending: false, localAdmissionsPending: pending, admissionDurable: true } };
     if (op === 'runtime.history.codexBackgroundCommands') {
       queried.push(p);
-      return { ok: true, data: { ref: id, revision: calls.length, binding, callIds: receipt ? ['server'] : [] } };
+      return { ok: true, data: { ref: p.ref, revision: p.ref === id ? calls.length : followUp.length,
+        binding: p.ref === id ? binding : 'c'.repeat(64), callIds: receipt ? [p.ref === id ? 'server' : 'build'] : [] } };
     }
     if (op !== 'job.session') return { ok: false };
-    const items = p.ref === id ? calls : [{ seq: 1, kind: 'user', text: 'Follow-up' },
-      { seq: 2, kind: 'say', done: true, text: 'Follow-up delivered.' }];
+    const items = p.ref === id ? calls : followUp;
     return { ok: true, data: { ok: true, ref: p.ref, cli: adapter, workDir: f.root,
       status: activeStatus, ended: 10, deviceTransfer: { schemaVersion: 1, quiescent },
       seq: items.length, items: items.filter(x => x.seq > p.since) } };
@@ -1010,6 +1012,13 @@ for (const adapter of ['codex-harness', 'codex']) test(adapter + ' can start a f
   const resumed = await f.history.prepareContinuation(id, options);
   assert.deepEqual(resumed.historyRecovery.retiredRunnerSources[0], sources[0]);
   assert.equal(resumed.prefix.tools.find(tool => tool.callId === 'server').state, 'running');
+  followUp.push({ seq: 3, kind: 'user', text: 'Build the docs' },
+    { seq: 4, kind: 'do', toolKind: 'execute', tool: 'Shell', callId: 'build', arguments: { command: 'build-docs' } },
+    { seq: 5, kind: 'say', done: true, text: 'The build was started.' });
+  await assert.rejects(f.history.checkpointRetiringRunner(id, next.sessionId, () => false));
+  const checkpoint = await f.history.checkpointRetiringRunner(id, next.sessionId, () => true);
+  assert.deepEqual(checkpoint.map(source => source.backgroundCommands), [sources[0].backgroundCommands,
+    { binding: 'c'.repeat(64), callIds: ['build'] }]);
   binding = 'b'.repeat(64);
   assert.equal((await preview()).execution.canContinueOnDevice, false);
   await assert.rejects(f.history.verifyRetiredToolSend(id, next.sessionId, sources), { code: 'HISTORY_UNRESOLVED_TOOLS' });

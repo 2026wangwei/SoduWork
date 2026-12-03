@@ -709,9 +709,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       };
       function bindRecoverySend(handle, verified) {
         const marker = verified?.historyRecovery?.transcriptTail;
-        const retired = verified?.historyRecovery?.retiredRunnerSources;
+        let retired = verified?.historyRecovery?.retiredRunnerSources;
         if ((!marker && !retired) || handle.verifyRecoverySend) return;
-        handle.verifyRecoverySend = async () => {
+        const verify = async () => {
           const nativeId = handle.nativeSessionId;
           if (retired) await _sharedHistory.verifyRetiredToolSend(local.id, nativeId,
             handle.verifyRecoverySend.accepted ? retired.filter(source => source.id !== nativeId) : retired);
@@ -720,7 +720,17 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           if (session.get(handle.ref) !== handle || handle.nativeSessionId !== nativeId)
             throw Object.assign(Error('最后一条消息的发送状态已变化，请重新打开会话后确认。'), { code: 'HISTORY_PENDING_USER_TAIL_CHANGED' });
         };
+        handle.verifyRecoverySend = verify;
         handle.verifyRecoverySend.keepBackgroundProof = retired?.some(source => source.backgroundCommands) === true;
+        if (retired) handle.bindSwitchedBackgroundProof = historyRecovery => {
+          const sources = historyRecovery?.retiredRunnerSources;
+          if (!sources?.some(source => source.backgroundCommands)) return;
+          // A switch freezes the outgoing journal at its latest revision. A
+          // newly authenticated command can also outlive the one-time guard.
+          retired = sources;
+          if (!handle.verifyRecoverySend) handle.verifyRecoverySend = verify;
+          handle.verifyRecoverySend.keepBackgroundProof = true;
+        };
       }
       if (automationContext) automationAccess.assertCurrent(automationContext, identity);
       if (expectedIdentity && (!openingConnection || openingConnection !== connectionOf(expectedIdentity))) {

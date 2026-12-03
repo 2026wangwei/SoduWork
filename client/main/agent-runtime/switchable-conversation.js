@@ -266,7 +266,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
       let recovery = record?.historyRecovery;
       if (recovery?.retiredRunnerSources?.length && raw.adapterId !== 'pi') {
         await segments.flush(options.app, publicId);
-        const sources = await checkpointRetiringRunner?.(publicId, raw.sessionId);
+        const sources = await checkpointRetiringRunner?.(publicId, raw);
         if (!sources?.length) throw Error('无法核验当前执行段的原始记录，请稍后再切换 Agent');
         recovery = { ...recovery, retiredRunnerSources: sources };
       }
@@ -359,6 +359,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
         throw Error('会话已关闭，本次切换已取消');
       }
       record = nextRecord; prefix = record.prefix; raw = next;
+      overlays.bindSwitchedBackgroundProof?.(record.historyRecovery);
       pagedInputs.clear();
       changed(candidate); subscribe(); candidate = null;
       // Old native close must not unsubscribe the conversation's memory observer.

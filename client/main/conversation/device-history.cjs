@@ -777,6 +777,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     if (!result.ok) throw Error('目标历史状态已变化');
     return { ok: true, id: row.id, revision: row.revision };
   }
+  const executionsIdle = ids => session.historyExecutionsIdle?.(ids);
   async function retiredRunnerSources(row, data) {
     if (!data?.coverage?.complete || !data.coverage.unresolvedTools?.length || data.nativeReadError || data.nativeConflict ||
         data.historyProtection || data.imported || row.deviceTransferId || row.cached || row.deleted ||
@@ -796,7 +797,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     const retired = require('./retired-tool-continuation.cjs');
     const scope = record || { id: row.id, cwd: row.cwd, segments: [], active: { sessionId: row.id, adapterId: row.adapterId } };
     const sources = retired.sourcesFor(scope, data);
-    return await retired.idle(app, runtime, session, scope, sources, check, record) || null;
+    return await retired.idle(app, runtime, executionsIdle, scope, sources, check, record) || null;
   }
   async function verifyRetiredToolSend(id, nativeId, sources) {
     const row = await resolve(id), record = require('./runtime-segments').read(app, id);
@@ -811,11 +812,11 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       const known = new Set(sources.map(source => source.id));
       const retired = [...sources, ...(record.historyRecovery?.retiredRunnerSources || []).filter(source => !known.has(source.id))];
       if (!retired.some(source => source.backgroundCommands && (source.id === nativeId || !source.backgroundCommands.binding)) &&
-          await require('./retired-tool-continuation.cjs').idle(app, runtime, session, record, retired, guard(row))) return;
+          await require('./retired-tool-continuation.cjs').idle(app, runtime, executionsIdle, record, retired, guard(row))) return;
     }
     throw Object.assign(Error('无法确认原执行段已空闲，请重新打开历史后再发送。'), { code: 'HISTORY_UNRESOLVED_TOOLS' });
   }
-  async function checkpointRetiringRunner(id, nativeId) {
+  async function checkpointRetiringRunner(id, nativeId, checkpointIdle = executionsIdle) {
     const manifests = require('./runtime-segments');
     const record = manifests.read(app, id);
     const changed = () => Error('无法核验当前执行段的原始记录，请稍后再切换 Agent');
@@ -837,7 +838,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     const sources = retired.sourcesFor(record, data);
     if (!sources) throw changed();
     if (sources.some(source => source.backgroundCommands && !source.backgroundCommands.binding)) {
-      const verified = await retired.idle(app, runtime, session, record, sources, guard(await resolve(id)));
+      const verified = await retired.idle(app, runtime, checkpointIdle, record, sources, guard(await resolve(id)));
       if (!verified) throw changed();
       return verified;
     }

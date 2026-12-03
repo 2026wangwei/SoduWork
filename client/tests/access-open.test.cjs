@@ -399,6 +399,27 @@ test('explicit continuation reuses the same idle runtime only after verifying it
   const changedSelection = await f.open({ ...options, modelName: 'different', expectedPendingUserDigest: 'older-preview' });
   assert.equal(changedSelection.code, 'HISTORY_PENDING_USER_TAIL_CHANGED');
   assert.equal(checks, 4); assert.equal(f.calls.length, 0);
+  const switched = { ...live, nativeSessionId: 'current' };
+  const generic = { id: 'old', adapterId: 'qwen', revision: '4' };
+  const switchedSources = [generic, { id: 'retired-codex', adapterId: 'codex', revision: '6',
+    backgroundCommands: { binding: 'a'.repeat(64), callIds: ['preview'] } }];
+  let guarded;
+  const rebind = fixture({ identity: a, live: switched, sharedHistory: { resolve: async () => row,
+    prepareContinuation: async () => ({ row, historyRecovery: { retiredRunnerSources: [generic] } }),
+    verifyRetiredToolSend: async (...args) => { guarded = args; } } });
+  assert.equal((await rebind.open(options)).ok, true);
+  assert.equal(switched.verifyRecoverySend.keepBackgroundProof, false);
+  switched.verifyRecoverySend = null; // The first generic recovery turn was accepted.
+  switched.bindSwitchedBackgroundProof({ retiredRunnerSources: [generic] });
+  assert.equal(switched.verifyRecoverySend, null);
+  switched.bindSwitchedBackgroundProof({ retiredRunnerSources: switchedSources });
+  assert.equal(switched.verifyRecoverySend.keepBackgroundProof, true);
+  await switched.verifyRecoverySend();
+  assert.deepEqual(guarded, [row.id, switched.nativeSessionId, switchedSources]);
+  const nextCheckpoint = [...switchedSources, { id: 'later-runner', adapterId: 'qwen', revision: '10' }];
+  switched.bindSwitchedBackgroundProof({ retiredRunnerSources: nextCheckpoint });
+  await switched.verifyRecoverySend();
+  assert.deepEqual(guarded, [row.id, switched.nativeSessionId, nextCheckpoint]);
   let retired = 0;
   const outdated = { ...live, verifyRecoverySend() {}, close: async () => { retired++; return true; } };
   const recovered = fixture({ identity: a, live: outdated, sharedHistory: { resolve: async () => row,
