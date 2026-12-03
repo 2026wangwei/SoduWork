@@ -753,14 +753,25 @@ async function action(session, ref, artifactId, rawAction, deps) {
   }
   const found = await resolveView(session, artifactId);
   if (!found.ok) return found;
+  if (actionName === 'open' && found.historyArtifacts && !MIME[path.extname(found.path).toLowerCase()]) {
+    const documents = require('../attachment-files');
+    const filename = path.basename(found.path);
+    if (!documents.canOpenWithSystem(filename) && require('../../core/named-deliverables').kindOf(filename) !== 'audio')
+      return { ok: false, reason: '当前附件格式不支持直接打开' };
+    const fd = openVerified(found);
+    try {
+      // Native viewers can edit files. Hand off only a copy of the selected revision.
+      return await documents.openDocumentCopy(filename, found.stat.size,
+        () => fs.createReadStream(found.path, { fd, autoClose: false, start: 0, end: found.stat.size }),
+        async () => {
+          await found.historyArtifacts.authorize();
+          if (!found.historyArtifacts.verify(found.path, fs.fstatSync(fd, { bigint: true })))
+            throw Error('成果文件已改变或无法读取');
+        });
+    } finally { fs.closeSync(fd); }
+  }
   if (archiveReaders.has(found.item)) {
-    if (actionName === 'open') {
-      // The operating system may edit files it opens. Expose this verified
-      // revision through the same read-only loopback preview used for websites.
-      const opened = await preview(session, ref, artifactId);
-      if (opened.ok && !MIME[path.extname(found.path).toLowerCase()]) await deps.shell.openExternal(opened.url);
-      return opened;
-    }
+    if (actionName === 'open') return preview(session, ref, artifactId);
     if (!['read', 'image', 'image-full'].includes(actionName))
       return { ok: false, reason: '历史成果仅支持查看已核验的文件' };
   }

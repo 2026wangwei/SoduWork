@@ -135,6 +135,10 @@ if (typeof electron === 'string') {
     return { ok: true, ref: handle.ref, cwd, sessionId: handle.sessionId, adapterId: id, displayName: handle.displayName, snapshot: handle.snapshot() };
   }
   app.whenReady().then(async () => {
+    const openedDocuments = [];
+    require('../main/attachment-files').install({ app, ipcMain, shell: {
+      openPath: async target => { openedDocuments.push({ name: path.basename(target), bytes: fs.readFileSync(target, 'utf8') }); return ''; },
+    } });
     const bridge = require('../main/agent-runtime/pi-session-bridge'); bridge.get = ref => sessions.get(ref);
     let restoredJournal, delayedIndex, selectedCwd;
     let streamingChat, delayedOpen, lateRef;
@@ -263,6 +267,24 @@ if (typeof electron === 'string') {
       await js('NativeChat.reset();void 0;');
       report.cases.push(spec.id + ': switch away and back during a later turn and after completion; '
         + 'inline and clicked previews decode the correct same-named image in each chat');
+      const officeId = 'office-' + spec.id;
+      const extension = ['docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp'][catalog.runtimes().findIndex(item => item.id === spec.id) % 6] || 'docx';
+      const filename = '季度 汇总.' + extension;
+      drawings.set(officeId, await drawingFixture.createArtifact(root, officeId, 'documents/' + filename,
+        Buffer.from(officeId), 'Export the quarterly report.'));
+      for (const selector of ['.nmsg.ai .ntext [data-open-app]', '.ndelivery [data-open-app]']) {
+        const count = openedDocuments.length;
+        await js('NativeChat.enter("",' + JSON.stringify(officeId) + ',{adapterId:' + JSON.stringify(spec.id) + '});void 0;');
+        const button = 'document.querySelector(' + JSON.stringify(selector) + ')';
+        await until(() => js('Boolean(' + button + ') && ChatWorkbench.state().count > 0'));
+        assert.equal(openedDocuments.length, count);
+        assert.equal(await js('ChatWorkbench.state().open'), false);
+        await click(button);
+        await until(() => openedDocuments.length > count);
+        assert.deepEqual(openedDocuments.slice(count), [{ name: filename, bytes: officeId }]);
+        await visitImage(otherChat, otherWidth);
+      }
+      report.cases.push(spec.id + ': explicitly open the archived .' + extension + ' by link and by card after switching chats');
       mode = 'markdown';
       const work = path.join(root, 'work-' + spec.id);
       fs.unlinkSync(path.join(work, 'index.html'));

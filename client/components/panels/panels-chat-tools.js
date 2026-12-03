@@ -726,6 +726,7 @@
     const declared = String(item.kind || '').trim().toLowerCase();
     const mime = String(item.contentType || item.mimeType || item.type || '').split(';', 1)[0].trim().toLowerCase();
     const suffix = ext(item.name || item.relative || item.path);
+    if (suffix === 'csv' || suffix === 'tsv') return 'text';
     // Office and other explicitly packaged outputs stay out of the workbench.
     // They are handed to the OS so Excel/PowerPoint/Word (or the user's
     // configured equivalent) can render the original bytes faithfully.

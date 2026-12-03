@@ -15,11 +15,15 @@ function png(width) {
 }
 
 async function create(profile, id, width) {
+  const relative = 'gallery/林间航线.png';
+  return createArtifact(profile, id, relative, png(width), 'Draw a flight map.');
+}
+
+async function createArtifact(profile, id, relative, bytes, prompt) {
   const cwd = path.join(profile, id);
   fs.mkdirSync(cwd);
-  const relative = 'gallery/林间航线.png', file = path.join(cwd, relative);
+  const file = path.join(cwd, relative);
   const before = await journal.snapshot(cwd), turnId = 'turn:' + id;
-  const bytes = png(width);
   fs.mkdirSync(path.dirname(file));
   fs.writeFileSync(file, bytes);
   const changes = journal.compare(before, await journal.snapshot(cwd), { turnId });
@@ -31,8 +35,8 @@ async function create(profile, id, width) {
   assert.equal(versionsForTurn.length, 1);
   assert.equal(versionsForTurn[0].turnId, turnId);
   assert.equal(versionsForTurn[0].userMessageIndex, 0);
-  const entries = [{ seq: 1, kind: 'user', text: 'Draw a flight map.', at: new Date().toISOString() },
-    { seq: 2, kind: 'say', text: '已生成航线图。\n\n[林间航线.png](' + encodeURI(relative) + ')' }];
+  const entries = [{ seq: 1, kind: 'user', text: prompt, at: new Date().toISOString() },
+    { seq: 2, kind: 'say', text: '[' + path.basename(relative) + '](' + encodeURI(relative) + ')' }];
   // The working copy can disappear between visits. Only the producing turn's bytes may reopen.
   fs.unlinkSync(file);
   return { cwd, entries, readers: () => versions.readers(profile, id, saved.archive, () => {}) };
@@ -50,4 +54,4 @@ async function visit({ js, until, click }, adapter, id, width) {
   }
 }
 
-module.exports = { create, visit, png };
+module.exports = { create, createArtifact, visit, png };

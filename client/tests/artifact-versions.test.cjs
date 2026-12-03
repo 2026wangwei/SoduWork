@@ -135,6 +135,33 @@ test('reopened cards reveal and package their own turn after the workspace is re
   assert.equal(calls.length, 2);
 });
 
+test('native document viewers receive an independent copy of the clicked turn', async t => {
+  const f = fixture(t), runtime = require('../main/conversation/artifact-runtime');
+  const names = ['财务汇总.xlsx', 'proposal.docx', 'slides.pptx', 'prior.xls', 'brief.doc', 'deck.ppt',
+    'review.odt', 'quarter.ods', 'demo.odp', 'author.pages', 'budget.numbers', 'letter.rtf', 'note.mp3'];
+  await f.deliver('first', Object.fromEntries(names.map(name => [name, 'first ' + name])));
+  const archive = await f.deliver('second', Object.fromEntries(names.map(name => [name, 'second ' + name])));
+  fs.rmSync(f.cwd, { recursive: true });
+  const view = { sessionId: f.id, localReplica: true };
+  runtime.bindTurnArchives(view, () => versions.readers(f.profile, f.id, archive, f.guard));
+  const opened = [];
+  require('../main/attachment-files').install({
+    app: { getPath: () => f.root, once: (_event, cleanup) => t.after(cleanup) }, ipcMain: { handle() {} },
+    shell: { openPath: async target => { opened.push(target); return ''; } },
+  });
+  for (const row of versions.list(archive)) {
+    const result = await runtime.action(view, 'restored', 'version:' + row.versionId, 'open', {});
+    assert.equal(result.external, true, row.relative);
+    const copy = opened.at(-1);
+    assert.equal(path.basename(copy), row.relative);
+    assert.equal(fs.readFileSync(copy, 'utf8'), row.turnId + ' ' + row.relative);
+    fs.writeFileSync(copy, 'saved by the viewer');
+  }
+  assert.equal(new Set(opened).size, names.length * 2);
+  for (const { reader } of await versions.readers(f.profile, f.id, archive, f.guard))
+    for (const file of reader.snapshot().items) assert.equal(reader.verify(file.path), true);
+});
+
 test('a single document in a legacy directory history retains its original bytes and library revision', async t => {
   const f = fixture(t), runtime = require('../main/conversation/artifact-runtime');
   const packages = require('../main/conversation/delivery-package-worker');

@@ -44,6 +44,18 @@ for (const source of ['local', 'task', 'cloud']) test(source + ': non-preview fi
     assert.ok(f.calls.length > 0, name + ' remains manually accessible');
   }
 });
+test('delimited spreadsheets open in the text pane', async () => {
+  for (const name of ['budget.csv', 'inventory.tsv']) {
+    const f = fixture(), file = artifact(name, { kind: 'spreadsheet', path: '/project/' + name });
+    f.render([file]);
+    assert.equal(f.wb.openOutput(file.artifactId), true);
+    await tick();
+    assert.equal(f.wb.state().open, true);
+    assert.ok(f.calls.some(call => call.at(-1) === 'read'));
+    assert.ok(!f.calls.some(call => call.at(-1) === 'open'));
+  }
+});
+
 test('a retained task link opens its own frozen revision ahead of a mutable file with the same ID or path', async () => {
   const key = 'task-report';
   const live = artifact('report.md', { artifactId: key, path: '/project/report.md', cloudTaskId: 'task', primary: false, changedInTurn: false });

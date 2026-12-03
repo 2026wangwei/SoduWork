@@ -385,8 +385,9 @@ async function previewLocalDocument(event, filename, file, stat, assertActive, {
   if (!require('../core/input-attachment-types.js').isDocument(filename) || (!type && !canOpenWithSystem(filename)))
     throw Error('当前附件格式不支持直接打开');
   assertActive();
-  const stream = file.createReadStream({ start: 0, end: stat.size });
+  const createStream = () => file.createReadStream({ start: 0, end: stat.size });
   if (type && stat.size <= MAX_ATTACHMENT_BYTES) {
+    const stream = createStream();
     const data = await require('node:stream/consumers').buffer(stream);
     await verifySource();
     if (data.length !== stat.size) throw Error('附件已变化，请重新打开');
@@ -395,13 +396,16 @@ async function previewLocalDocument(event, filename, file, stat, assertActive, {
     return { ok: true, native: true };
   }
   // Stream large documents and Office files to an independent copy for the system viewer.
-  const dir = await fs.promises.mkdtemp(path.join(ensureTempRoot(), 'input-'));
+  return openDocumentCopy(filename, stat.size, createStream, async () => { await verifySource(); assertActive(); });
+}
+
+async function openDocumentCopy(filename, size, createStream, verifySource) {
+  const dir = await fs.promises.mkdtemp(path.join(ensureTempRoot(), 'document-'));
   const copy = path.join(dir, safeFilename(filename, 'attachment'));
   try {
-    await require('node:stream/promises').pipeline(stream, fs.createWriteStream(copy, { flags: 'wx', mode: 0o600 }));
+    await require('node:stream/promises').pipeline(createStream(), fs.createWriteStream(copy, { flags: 'wx', mode: 0o600 }));
+    if ((await fs.promises.stat(copy)).size !== size) throw Error('附件已变化，请重新打开');
     await verifySource();
-    if ((await fs.promises.stat(copy)).size !== stat.size) throw Error('附件已变化，请重新打开');
-    assertActive();
     const error = await DEPS.shell.openPath(copy);
     if (error) throw Error('系统无法打开这份附件：' + error);
     return { ok: true, external: true };
@@ -502,6 +506,6 @@ module.exports = {
   isInlinePreview,
   safeFilename,
   parseAttachmentUrl,
-  MAX_ATTACHMENT_BYTES, canOpenWithSystem, previewLocalDocument, closeLocalPreview,
+  MAX_ATTACHMENT_BYTES, canOpenWithSystem, openDocumentCopy, previewLocalDocument, closeLocalPreview,
   isMarkdownFilename, renderMarkdownPreview,
 };
