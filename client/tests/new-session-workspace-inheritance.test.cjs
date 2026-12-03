@@ -57,12 +57,8 @@ test('two ordinary new chats create distinct directories without previous output
   const os = require('node:os');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-new-chat-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const module = { exports: {} };
-  vm.runInNewContext(read('main/pi-session/environment-ipc.js'), {
-    module, require: name => name === 'fs' ? fs : name === 'path' ? path : {},
-  });
   const app = { getPath: () => directory };
-  const configuration = module.exports.createConfiguration(() => app);
+  const configuration = require('../main/pi-session/environment-ipc').createConfiguration(() => app);
   const { shell } = bootShell();
   const first = configuration._newSessionCwd(app, 'chat-one', shell.newSessionPayload());
   fs.writeFileSync(path.join(first, 'previous.md'), 'Old Qwen output');
