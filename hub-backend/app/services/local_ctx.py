@@ -243,7 +243,8 @@ def _relay(ref: str, prompt: str) -> bool:
     return True
 
 
-def prepare_resume(ref: str, text: str, cfg: dict | None, *, recovery: bool = False) -> dict:
+def prepare_resume(ref: str, text: str, cfg: dict | None, *, recovery: bool = False,
+                   same_turn_retry: bool = False) -> dict:
     """Shared turn boundary for native CLIs and ACP agents."""
     from .local_stream import _merge_runtime_cfg, _spawn, _window_for
     if not recovery and (cfg or {}).get("_executionSelection") is not None:
@@ -309,34 +310,48 @@ def prepare_resume(ref: str, text: str, cfg: dict | None, *, recovery: bool = Fa
             cfg = fresh
         old_policy = run.get("accessPolicy")
         from . import codex_account_acp
-        if issue := codex_account_acp.legacy_policy_issue(run, fresh.get("accessPolicy", old_policy)):
-            return {"ok": False, "code": "ACCESS_TRANSPORT_MIGRATION_REQUIRED", "error": issue}
         fresh.pop(codex_account_acp.TRANSPORT_KEY, None)
         fresh.update(codex_account_acp.retained_config(run))
         if run.get("accessReauthorizationRequired") and not fresh.get("accessPolicy"):
             return {"ok": False, "code": "ACCESS_REAUTHORIZATION_REQUIRED",
                     "error": "Please confirm the access policy before resuming this session"}
+        pending_policy = run.get("nextAccessPolicy")
+        new_submission = not recovery and not same_turn_retry
+        requested = old_policy if same_turn_retry else fresh.get("accessPolicy")
+        if requested is None:
+            requested = (pending_policy if new_submission else None) or old_policy
+        if issue := codex_account_acp.legacy_policy_issue(run, requested):
+            return {"ok": False, "code": "ACCESS_TRANSPORT_MIGRATION_REQUIRED", "error": issue}
         try:
-            policy = access_policy.prepare(run["cli"], fresh.get("accessPolicy", old_policy), run["ws"])
+            policy = access_policy.prepare(run["cli"], requested, run["ws"])
         except access_policy.PolicyError as exc:
             return {"ok": False, "code": exc.code, "error": str(exc)}
         if policy:
-            pending_policy = run.get("nextAccessPolicy")
-            if (pending_policy and policy["revision"] == pending_policy["revision"]
-                    and policy["policyHash"] != pending_policy["policyHash"]):
-                return {"ok": False, "error": "Access policy does not match the confirmed change"}
+            if (pending_policy and policy["policyHash"] != pending_policy["policyHash"]
+                    and (new_submission or policy["revision"] == pending_policy["revision"])):
+                return {"ok": False, "code": "ACCESS_POLICY_INVALID",
+                        "error": "Access policy does not match the confirmed change"}
             if old_policy and policy["revision"] < old_policy["revision"]:
                 return {"ok": False, "error": "Stale access policy revision"}
-            if old_policy and policy["policyHash"] != old_policy["policyHash"]:
-                if policy["revision"] <= old_policy["revision"]:
-                    return {"ok": False, "error": "Access changes require a new policy revision"}
+            changed = not old_policy or policy["policyHash"] != old_policy.get("policyHash")
+            if old_policy and changed and policy["revision"] <= old_policy["revision"]:
+                return {"ok": False, "error": "Access changes require a new policy revision"}
+            consume_pending = pending_policy and policy["revision"] >= pending_policy["revision"]
+            mode = "plan" if policy["mode"] == "readonly" else "work"
+            if new_submission and changed:
+                # A follow-up can carry a new desktop revision or consume a queued choice.
+                # Commit its exact policy before granting native tools to this turn.
+                fields = {"accessPolicy": policy, "mode": mode, "appliedAccessPolicy": {},
+                          "nextAccessPolicy": None if consume_pending else pending_policy}
+                if not _save_meta(ref, access_update=fields):
+                    return access_policy.persistence_failure()
+            if old_policy and changed:
                 run.pop("_accessSessionGrants", None)
                 run.pop("_accessSessionDenials", None)
             run["accessPolicy"] = policy
-            pending_policy = run.get("nextAccessPolicy")
-            if pending_policy and policy["revision"] >= pending_policy["revision"]:
+            if consume_pending:
                 run.pop("nextAccessPolicy", None)
-            run["mode"] = "plan" if policy["mode"] == "readonly" else "work"
+            run["mode"] = mode
             run["appliedAccessPolicy"] = {}
             run.pop("accessReauthorizationRequired", None)
             fresh["accessPolicy"] = policy

@@ -413,9 +413,9 @@ def record_user_sync(ref: str, text: str, attachments: list[dict] | None = None,
         return {"ok": False, "error": str(exc)}
     return {"ok": bool(item), "item": item}
 
-def _resume(ref: str, text: str, cfg: dict | None = None) -> dict:
+def _resume(ref: str, text: str, cfg: dict | None = None, *, same_turn_retry: bool = False) -> dict:
     from .local_ctx import prepare_resume
-    return prepare_resume(ref, text, cfg)
+    return prepare_resume(ref, text, cfg, same_turn_retry=same_turn_retry)
 
 
 # Stream one execution turn.
@@ -1303,7 +1303,7 @@ def _finish(ref: str, code: int, term: dict, hard_err: str) -> None:
             from .local_ctx import prepare_resume
             resumed = prepare_resume(ref, _STALL_RECOVERY_PROMPT, cfg, recovery=True)
         else:
-            resumed = _resume(ref, _STALL_RECOVERY_PROMPT, cfg)
+            resumed = _resume(ref, _STALL_RECOVERY_PROMPT, cfg, same_turn_retry=True)
         if resumed.get("ok"):
             log.warning("本地会话 %s 静默超时，已自动续跑（第 %s 次）", ref[:8],
                         (_RUNS.get(ref) or {}).get("stallRetries"))
@@ -1348,7 +1348,13 @@ def _finish(ref: str, code: int, term: dict, hard_err: str) -> None:
             with _LOCK:
                 run.pop("_accessSessionDenials", None)
         log.info("本地会话 %s：接着说排队的那句", ref[:8])
-        resumed = _resume(ref, nxt, cfg)
+        if auto_answered or completion_retried:
+            resumed = _resume(ref, nxt, cfg, same_turn_retry=True)
+        else:
+            # The queue contains user text only. Its inherited launch config belongs
+            # to the preceding turn; resolve permissions again under the session lock.
+            queued_config = {key: value for key, value in cfg.items() if key != "accessPolicy"}
+            resumed = _resume(ref, nxt, queued_config)
         if not resumed.get("ok"):
             _scrub_runtime_config(ref)
             if nxt:

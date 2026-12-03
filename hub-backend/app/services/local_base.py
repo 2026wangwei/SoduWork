@@ -892,7 +892,7 @@ def _reclaim_missing() -> dict:
             from . import access_policy
             run["nextAccessPolicy"] = access_policy.normalize({**pending_policy,
                 "mode": "standard", "revision": pending_policy["revision"] + 1}, run["ws"])
-        if run.get("accessPolicy"):
+        if run.get("accessPolicy") or pending_policy:
             run["permissionWaiting"] = False
             run["pendingPermissions"] = []
             run["accessReauthorizationRequired"] = True
