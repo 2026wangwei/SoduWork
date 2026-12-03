@@ -913,6 +913,7 @@ test('rapidly captured chats on different Runners reopen once and retain their o
   const { conversationTranscriptMessages } = require('../main/conversation/conversation-transcript.cjs');
   const rows = require('../main/agent-runtime/runtime-catalog').runnerRuntimes().map(({ id: adapterId }) =>
     ({ ...f.row, id: 'chat-' + adapterId, adapterId, path: '' }));
+  const original = id => [{ role: 'user', text: 'Hello ' }, { role: 'assistant', text: 'Reply from ' + id }];
   const entries = new Map(rows.map(row => [row.id, row]));
   const image = ref => path.join(f.root, 'runner', 'data', 'local-runs', ref, 'inputs', 'diagram.png');
   const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6ZioAAAAASUVORK5CYII=', 'base64');
@@ -932,7 +933,7 @@ test('rapidly captured chats on different Runners reopen once and retain their o
     ].filter(item => item.seq > since) },
   }));
   await Promise.all(rows.map(async row => {
-    const messages = [{ role: 'user', text: 'Hello ' }, { role: 'assistant', text: 'Reply from ' + row.id }];
+    const messages = original(row.id);
     await f.history.capture({ historyRow: () => row, snapshot: () => ({ messages }) }, f.identityOf());
     await f.history.backfill(row.id);
   }));
@@ -958,7 +959,7 @@ test('rapidly captured chats on different Runners reopen once and retain their o
       assert.equal(foreign.ok, false, 'A recorded path cannot authorize a different run');
       assert.equal(foreign.data, undefined);
       const resumed = await f.history.prepareContinuation(row.id, { refresh: true });
-      assert.deepEqual(conversationTranscriptMessages(resumed.prefix.messages), expected, row.id);
+      assert.deepEqual(conversationTranscriptMessages(resumed.prefix.messages), original(row.id), row.id);
     } finally { await view.close(); }
   }
 });
