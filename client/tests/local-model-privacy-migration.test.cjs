@@ -196,6 +196,34 @@ test('malformed local session tails cannot publish a partial migration', t => {
   assert.deepEqual(fs.readFileSync(file), before);
 });
 
+test('a damaged local archive only blocks resuming that archive during session preparation', async t => {
+  const f = fixture(t), damaged = f.archive([selection(legacy), assistant()]);
+  fs.appendFileSync(damaged, '{"type":"message",');
+  const original = fs.readFileSync(damaged);
+  const healthy = f.archive([selection(legacy), assistant()], 'pi-agent/sessions/work/healthy.jsonl');
+
+  const readFileSync = fs.readFileSync;
+  const reads = t.mock.method(fs, 'readFileSync', (...args) => readFileSync(...args));
+  const damagedReads = () => reads.mock.calls.filter(call => call.arguments[0] === damaged).length;
+
+  await privacy.prepare(f.app);
+  await privacy.prepare(f.app, healthy);
+  assert.match(rows(healthy)[0].data.name, OPAQUE);
+  await assert.rejects(privacy.prepare(f.app, damaged), { code: 'LOCAL_MODEL_ARCHIVE_DAMAGED' });
+  assert.throws(() => privacy.ensure(f.app), /本地模型记录迁移未完成/);
+  assert.equal(damagedReads(), 1, 'the same damaged archive must not be reread for each launch');
+  assert.deepEqual(readFileSync(damaged), original);
+
+  fs.appendFileSync(damaged, '"changed":');
+  await privacy.prepare(f.app);
+  await assert.rejects(privacy.prepare(f.app, damaged), { code: 'LOCAL_MODEL_ARCHIVE_DAMAGED' });
+  assert.equal(damagedReads(), 2, 'changed files must be inspected again');
+
+  f.archive([selection(legacy), assistant()]);
+  await privacy.prepare(f.app, damaged);
+  assert.match(rows(damaged)[0].data.name, OPAQUE);
+});
+
 test('linked metadata directories and files never access or rewrite external targets', t => {
   const f = fixture(t, { seed: false }), outside = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-private-outside-'));
   t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
