@@ -78,4 +78,42 @@ async function waitForRenderer(call, { appPath, role, pageUrl, timeoutMs = 30000
   throw Error('Installed renderer did not finish loading within ' + timeoutMs + 'ms; last state: ' + lastState);
 }
 
-module.exports = { installedRole, installedPages, waitForRenderer };
+// Executed in the installed Electron main process. Guest frames and sibling windows cannot attest visibility.
+function nativeWindowState(targetId, url, electron) {
+  if (typeof targetId !== 'string' || !targetId) throw Error('Missing renderer target ID');
+  const contents = electron.webContents.fromDevToolsTargetId(targetId);
+  if (!contents || contents.isDestroyed() || contents.getURL() !== url) throw Error('Installed renderer target changed');
+  const owner = electron.BrowserWindow.fromWebContents(contents);
+  if (!owner || owner.isDestroyed() || owner.webContents !== contents) throw Error('Installed renderer has no owning window');
+  const visible = owner.isVisible();
+  if (typeof visible !== 'boolean') throw Error('Installed window visibility is unavailable');
+  return { windowId: owner.id, webContentsId: contents.id, visible };
+}
+
+async function captureInstalledWindow(observed, targetId, destination, evaluateMain, call) {
+  const native = await evaluateMain('(' + nativeWindowState.toString() + ')(' + JSON.stringify(targetId) + ',' +
+    JSON.stringify(observed.url) + ',process.mainModule.require("electron"))');
+  assert.equal(typeof native?.visible, 'boolean', 'Installed window visibility is unavailable');
+  observed.nativeWindow = native;
+  if (!native.visible) {
+    assert.ok(observed.role === 'overlay' && observed.initialized === true &&
+      observed.overlayHealthy === true && observed.localStoragePreserved === true, 'Required installed window is hidden');
+    // An intentionally unmapped transparent window has no visible surface to capture on X11.
+    observed.screenshotStatus = 'hidden-overlay';
+    observed.screenshot = null;
+    return;
+  }
+  const shot = await call('Page.captureScreenshot', { format: 'png' });
+  const png = Buffer.from(shot.data, 'base64');
+  assert.ok(png.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) &&
+    png.subarray(-12).equals(Buffer.from('0000000049454e44ae426082', 'hex')), 'Incomplete screenshot PNG');
+  fs.writeFileSync(destination, png);
+  const size = await evaluateMain('process.mainModule.require("electron").nativeImage.createFromPath(' +
+    JSON.stringify(destination) + ').getSize()');
+  assert.ok(size?.width > 0 && size?.height > 0, 'Installed screenshot could not be decoded');
+  observed.screenshot = destination;
+  observed.screenshotSize = size;
+  observed.screenshotStatus = 'captured';
+}
+
+module.exports = { installedRole, installedPages, waitForRenderer, captureInstalledWindow };

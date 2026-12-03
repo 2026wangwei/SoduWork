@@ -2,7 +2,7 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os');
 const path = require('node:path'), { pathToFileURL } = require('node:url'), vm = require('node:vm');
-const { installedPages, installedRole, waitForRenderer } = require('../../tools/ci/installed-client-inspection.cjs');
+const { installedPages, installedRole, waitForRenderer, captureInstalledWindow } = require('../../tools/ci/installed-client-inspection.cjs');
 
 const appPath = path.resolve('test install', 'resources', 'app.asar');
 const url = name => pathToFileURL(path.join(appPath, name)).href;
@@ -113,5 +113,90 @@ test('signed-out workspace requires the actual visible sign-in controls', async 
     }), options);
     if (accepts) assert.equal((await result).workspaceView, 'sign-in');
     else await assert.rejects(result, /did not finish loading/);
+  }
+});
+
+const screenshotPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQaHD4DwADhAHgG0PjMwAAAABJRU5ErkJggg==';
+function captureFixture(t, role, visible) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'installed-window-capture-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'page.png'), targetId = 'fixture-page', pageUrl = role === 'workspace' ? desk : overlay;
+  const observed = { url: pageUrl, role, initialized: true, overlayHealthy: role === 'overlay', localStoragePreserved: true };
+  const contents = { id: 42, isDestroyed: () => false, getURL: () => pageUrl };
+  const owner = { id: 3, webContents: contents, isDestroyed: () => false, isVisible: () => visible };
+  const electron = {
+    webContents: { fromDevToolsTargetId: id => id === targetId ? contents : undefined },
+    BrowserWindow: { fromWebContents: wc => wc === contents ? owner : null },
+    nativeImage: { createFromPath: name => {
+      assert.equal(name, file); assert.deepEqual(fs.readFileSync(name), Buffer.from(screenshotPng, 'base64'));
+      return { getSize: () => ({ width: 1, height: 1 }) };
+    } },
+  };
+  const main = expression => vm.runInNewContext(expression, { process: {
+    mainModule: { require: name => { assert.equal(name, 'electron'); return electron; } },
+  } });
+  const calls = [];
+  const capture = async (method, params) => {
+    calls.push(method); assert.equal(method, 'Page.captureScreenshot'); assert.equal(params.format, 'png');
+    return { data: screenshotPng };
+  };
+  return { observed, owner, contents, electron, calls, file,
+    run: (call = capture, id = targetId) => captureInstalledWindow(observed, id, file, main, call) };
+}
+
+test('only a verified hidden overlay omits the screenshot and retains its readiness evidence', async t => {
+  const f = captureFixture(t, 'overlay', false);
+  await f.run();
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.observed.screenshotStatus, 'hidden-overlay');
+  assert.equal(f.observed.screenshot, null);
+  assert.equal(f.observed.nativeWindow.visible, false);
+  assert.equal(f.observed.localStoragePreserved, true);
+  assert.equal(fs.existsSync(f.file), false);
+  for (const field of ['overlayHealthy', 'initialized', 'localStoragePreserved']) {
+    const broken = captureFixture(t, 'overlay', false);
+    broken.observed[field] = false;
+    await assert.rejects(broken.run(), /Required installed window is hidden/);
+  }
+  await assert.rejects(captureFixture(t, 'workspace', false).run(), /Required installed window is hidden/);
+});
+
+test('visibility must come from the exact live target, URL and owning window', async t => {
+  const f = captureFixture(t, 'overlay', false);
+  await assert.rejects(f.run(undefined, 'wrong-target'), /target changed/);
+  f.contents.getURL = () => desk;
+  await assert.rejects(f.run(), /target changed/);
+  f.contents.getURL = () => overlay; f.owner.webContents = {};
+  await assert.rejects(f.run(), /owning window/);
+  f.owner.webContents = f.contents; f.owner.isDestroyed = () => true;
+  await assert.rejects(f.run(), /owning window/);
+  f.owner.isDestroyed = () => false; f.owner.isVisible = () => undefined;
+  await assert.rejects(f.run(), /visibility is unavailable/);
+  f.owner.isVisible = () => { throw Error('native query failed'); };
+  await assert.rejects(f.run(), /native query failed/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('a visible workspace or overlay must produce an actual decodable PNG', async t => {
+  for (const role of ['workspace', 'overlay']) {
+    const f = captureFixture(t, role, true);
+    await f.run();
+    assert.deepEqual(f.calls, ['Page.captureScreenshot']);
+    assert.equal(f.observed.screenshotStatus, 'captured');
+    assert.equal(f.observed.screenshot, f.file);
+    assert.equal(f.observed.screenshotSize.width, 1);
+    for (const failure of [
+      () => { throw Error('Page.captureScreenshot timed out'); },
+      () => ({ data: Buffer.from('not a PNG').toString('base64') }),
+    ]) {
+      const broken = captureFixture(t, role, true);
+      await assert.rejects(broken.run(failure), /timed out|Incomplete screenshot PNG/);
+      assert.equal(broken.observed.screenshotStatus, undefined);
+      assert.equal(broken.observed.nativeWindow.visible, true);
+    }
+    const undecodable = captureFixture(t, role, true);
+    undecodable.electron.nativeImage.createFromPath = () => ({ getSize: () => ({ width: 0, height: 0 }) });
+    await assert.rejects(undecodable.run(), /could not be decoded/);
+    assert.equal(undecodable.observed.screenshotStatus, undefined);
   }
 });
