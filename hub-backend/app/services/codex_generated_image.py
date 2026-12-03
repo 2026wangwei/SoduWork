@@ -5,10 +5,10 @@ import errno
 import hashlib
 import importlib
 import os
-from pathlib import Path
 import re
 import stat
 import tempfile
+from pathlib import Path
 
 if __package__:
     from . import codex_image_pixels, delivery_manifest

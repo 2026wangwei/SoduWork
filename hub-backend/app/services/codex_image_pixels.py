@@ -3,7 +3,6 @@ import binascii
 import struct
 import zlib
 
-
 _MAX_PIXELS = 32 * 1024 * 1024
 _MAX_RAW = 128 * 1024 * 1024
 _ADAM7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
