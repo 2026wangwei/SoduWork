@@ -38,9 +38,10 @@ test('legacy history upgrades at its next switch, later switches write only the 
     const before = performance.now();
     await segments.save(f.app, next, current.prefix);
     millis += performance.now() - before;
-    const {prefixParts} = f.stored();
+    const manifest = fs.readFileSync(f.file);
+    const {prefixParts} = JSON.parse(manifest.toString('utf8'));
     const latest = path.join(f.parts, prefixParts.at(-1) + '.part');
-    bytes += fs.statSync(latest).size + fs.statSync(f.file).size;
+    bytes += fs.readFileSync(latest).byteLength + manifest.byteLength;
     assert.equal(prefixParts.length, index + 2);
     current = next;
   }

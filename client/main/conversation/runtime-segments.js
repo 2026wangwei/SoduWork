@@ -34,17 +34,16 @@ function snapshot(app, file, metadataOnly = false) {
       throw Error('Invalid runtime manifest path');
     // Prefix history can be large. A warm authority check hashes it in bounded
     // chunks and reuses the parsed manifest only when its bytes still match.
-    const { revision, stat } = metadataSnapshot.digest(root(app), file);
+    const { revision, byteLength } = metadataSnapshot.digest(root(app), file);
     exists = true;
     if (cache.has(file) && cacheStamps.get(file) === revision) {
       const record = cache.get(file);
       if (!metadataOnly) archivedPrefix.check(file, record.prefix);
       return { revision, record };
     }
-    const observedSize = Number(stat.size);
-    if (!Number.isSafeInteger(observedSize)) throw Error('Invalid runtime manifest size');
+    if (!Number.isSafeInteger(byteLength)) throw Error('Invalid runtime manifest size');
     const value = metadataSnapshot.read(root(app), file,
-      { maxBytes: observedSize, maxFileBytes: observedSize });
+      { maxBytes: byteLength, maxFileBytes: byteLength });
     if (value.revision !== revision) throw Error('Runtime manifest changed');
     const bytes = value.bytes;
     const row = JSON.parse(bytes.toString('utf8'));

@@ -59,7 +59,7 @@ function protectionSnapshot(app, file) {
         return { revision, summary: cacheProtection(file, revision, privateCard ? { ...summary, hasPrivateCards: true } : summary) };
       }
     }
-    if (snapshot.stat.size > BigInt(2 * 1024 * 1024)) return { revision, summary: { unknown: true, owner: legacyOwner } };
+    if (snapshot.byteLength > metadataSnapshot.MAX_BYTES) return { revision, summary: { unknown: true, owner: legacyOwner } };
     const full = metadataSnapshot.read(app.getPath('userData'), file);
     revision = 'full:' + full.revision;
     const cached = protectionCache.get(file);
@@ -70,7 +70,7 @@ function protectionSnapshot(app, file) {
     return { revision, summary: cacheProtection(file, revision, protectionSummary(record)) };
   } catch (error) {
     protectionCache.delete(file);
-    if (error.code === 'ENOENT') return { revision: 'missing', summary: null };
+    if (error.code === 'ENOENT' && revision === 'invalid') return { revision: 'missing', summary: null };
     return { revision, summary: { invalid: true } };
   }
 }
@@ -195,11 +195,22 @@ function visibleHistory(app, rows, identity, desktop = false, captured) {
     return { ...row, draftAdapterId: selected };
   });
 }
+async function storedText(app, file) {
+  const stat = await fsp.lstat(file);
+  if (!stat.isFile()) return null;
+  try {
+    return await metadataSnapshot.readText(app.getPath('userData'), file, MAX_STORE_BYTES);
+  } catch (error) {
+    if (error.code === 'CONVERSATION_METADATA_TOO_LARGE') return null;
+    if (error.code === 'ENOENT') throw Error('工作表单存档已变化，请重新打开会话');
+    throw error;
+  }
+}
 async function diskRecord(app, id) {
   try {
-    const file = location(app, id), stat = await fsp.lstat(file);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_STORE_BYTES) throw Error('工作表单存档大小或路径无效');
-    const row = JSON.parse(await fsp.readFile(file, 'utf8'));
+    const text = await storedText(app, location(app, id));
+    if (text === null) throw Error('工作表单存档大小或路径无效');
+    const row = JSON.parse(text);
     if (row.version !== 1 || row.sessionId !== id || typeof row.owner !== 'string' || !Array.isArray(row.cards)) throw Error('工作表单存档格式无效');
     if (Object.hasOwn(row, 'draftSelection')) {
       row.draftSelection = normalizeDraftSelection(row.draftSelection);
@@ -620,9 +631,9 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
       catch (error) { if (error.code !== 'ENOENT') throw error; files = []; }
       for (const file of files) {
         if (!file.isFile() || !/^[a-f0-9]{64}\.json$/.test(file.name)) continue;
-        const target = path.join(directory(app), file.name), stat = await fsp.lstat(target);
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_STORE_BYTES) continue;
-        const row = JSON.parse(await fsp.readFile(target, 'utf8'));
+        const target = path.join(directory(app), file.name), text = await storedText(app, target);
+        if (text === null) continue;
+        const row = JSON.parse(text);
         if (row.version !== 1 || typeof row.sessionId !== 'string' ||
             location(app, row.sessionId) !== target || !Array.isArray(row.cards) ||
             !scopeMatches(row.owner, captured.identity, accountCandidates(app))) continue;

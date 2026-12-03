@@ -6,8 +6,10 @@ const crypto = require('node:crypto');
 const access = require('./history-access');
 const runtime = require('../platform-connections/runtime.cjs');
 const { assertNoLinks } = require('../plugin-resources');
+const snapshots = require('./metadata-snapshot.cjs');
 
 const prefix = 'rq-ordinary-';
+const MAX_BYTES = 4096;
 const directories = new Map();
 function catalog(app) {
   const root = app.getPath('userData'), directory = path.join(root, 'requirement-chat-partitions');
@@ -25,9 +27,7 @@ function catalog(app) {
 }
 function hash(id) { return crypto.createHash('sha256').update(id).digest('hex'); }
 function location(app, key) {
-  const root = app.getPath('userData'), file = path.join(root, 'requirement-chat-partitions', key + '.json');
-  assertNoLinks(root, file);
-  return file;
+  return path.join(app.getPath('userData'), 'requirement-chat-partitions', key + '.json');
 }
 function parse(bytes, key) {
   const row = JSON.parse(bytes);
@@ -41,8 +41,7 @@ function read(app, id) {
   const key = match ? match[1] : hash(id);
   try {
     const file = location(app, key);
-    if (fs.statSync(file).size > 4096) throw Error();
-    return parse(fs.readFileSync(file), key);
+    return parse(snapshots.read(app.getPath('userData'), file, { maxBytes: MAX_BYTES }).bytes, key);
   } catch (error) {
     if (error.code === 'ENOENT') return null;
     throw Error('需求会话分段记录无法读取，请检查本地存储。');
@@ -50,6 +49,7 @@ function read(app, id) {
 }
 function persist(app, row) {
   const file = location(app, hash(row.logicalId)), temp = file + '.' + crypto.randomUUID() + '.tmp';
+  assertNoLinks(app.getPath('userData'), file);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   try {
     fs.writeFileSync(temp, JSON.stringify(row), { mode: 0o600, flag: 'wx' });
@@ -102,4 +102,4 @@ async function ensure({ app, handle, identity, assertCurrent }) {
   await assertCurrent();
   persist(app, { version: 1, logicalId: id, ordinaryId: prefix + hash(id), owner: runtime.scope(identity), hub: identity.hub });
 }
-module.exports = { read, ensure, assertVisible, filter, visibleRows };
+module.exports = { read, ensure, assertVisible, filter, visibleRows, MAX_BYTES };
