@@ -190,6 +190,11 @@ app.whenReady().then(async () => {
     mark('Replacing the entire suggested rework and reopening the execution chat preserves the exact task and review');
     await setup('hub', { task: true });
     await offerRevision();
+    await js("fixtureContext._activeCollabTaskId='another-task';fixtureContext._render();void 0;");
+    assert.equal(await js("document.querySelector('[data-chat-rework]').hidden"), false);
+    await click('#nchatSend');
+    await until("toasts.some(message=>message.includes('暂时无法确认返修需求'))");
+    assert.equal(await js("calls.filter(call=>call.kind==='send').length"), 0);
     await click('[data-chat-rework-exit]');
     await until("document.querySelector('[data-chat-rework]').hidden");
     await click('#nchatInput'); await js("document.querySelector('#nchatInput').select()");
@@ -198,7 +203,7 @@ app.whenReady().then(async () => {
     assert.equal(independent.text, 'An independent question');
     assert.equal(independent.options.taskId, '');
     assert.equal(independent.options.taskExecution, undefined);
-    mark('The explicit composer exit sends the edited text as an ordinary message');
+    mark('A conflicting active task keeps the rework visible and the explicit exit permits ordinary chat');
     await setup('hub', { task: true });
     await offerRevision();
     await click('#nchatInput'); await js("document.querySelector('#nchatInput').select()");

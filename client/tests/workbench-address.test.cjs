@@ -91,6 +91,40 @@ test('equivalent paints share a pending native preview and a failed open can be 
   assert.equal(f.requests.at(-1).reload, true, 'clicking a failed page must navigate again');
 });
 
+test('an attached history reply still waits for its archived HTML while the index is loading', async () => {
+  const f = fixture();
+  let outputsReady = false;
+  f.wb.bind(f.root, () => ({ ref: 'attached-ref', sessionId: 'restored-chat', cwd: 'C:/new-work', outputsReady }));
+  const replySelector = '.nmsg.ai[data-message-owner]';
+  const reply = { dataset: { messageOwner: '1', outputTask: '', deliveryTurn: 'turn:original', deliveryCurrent: 'true' },
+    closest(selector) { return selector === '[data-output-task]' ? this : null; } };
+  const query = f.root.querySelector;
+  f.root.querySelector = selector => selector === '.nmsg.ai[data-message-owner="1"]' ? reply : query(selector);
+  const link = { closest: selector => selector === replySelector || selector === '[data-output-task]' ? reply : null };
+  const snapshot = { localReplica: true, status: 'idle', messages: [], tools: [],
+    fileChanges: { cwd: 'C:/retired-work', turnId: 'turn:original', capturedAt: 2, files: [
+      { path: 'index.html', action: 'created', after: { exists: true, size: 14, text: '<h1>First</h1>' } },
+    ] } };
+
+  f.wb.render(f.root, snapshot, []);
+  assert.equal(f.wb.openLink('index.html', { source: link }), true);
+  await f.flush();
+  assert.match(f.body.innerHTML, /正在准备预览/);
+  assert.equal(f.requests.length, 0);
+
+  outputsReady = true;
+  const archived = { kind: 'website', name: 'index.html', relative: 'index.html', size: 14, at: 2,
+    archivedReadOnly: true, originalArtifactId: 'site' };
+  f.wb.render(f.root, snapshot, [
+    { ...archived, versionId: 'other', artifactId: 'version:other', turnId: 'turn:other' },
+    { ...archived, versionId: 'original', artifactId: 'version:original', turnId: 'turn:original' },
+  ]);
+  await f.flush();
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0]?.kind, 'artifact');
+  assert.equal(f.requests[0]?.artifactId, 'version:original');
+});
+
 test('passive history opens a PDF using its scoped artifact id', async () => {
   const f = fixture();
   const file = { artifactId: 'history-pdf', name: 'notes.pdf', relative: 'outputs/notes.pdf', kind: 'pdf', primary: true };
