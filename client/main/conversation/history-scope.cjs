@@ -36,7 +36,8 @@ async function ownerStamp(app) {
         entries.push({ name, file, value: segments.manifestIdentity(snapshot.record) });
       } else {
         let snapshot;
-        try { snapshot = snapshots.read(app.getPath('userData'), full); }
+        const maxBytes = name === 'requirement-chat-partitions' ? partitions.MAX_BYTES : snapshots.MAX_BYTES;
+        try { snapshot = snapshots.read(app.getPath('userData'), full, { maxBytes }); }
         catch (_) {
           // These filenames identify a single session. Keep an unparseable entry
           // so that session and its aliases fail closed until its metadata recovers.

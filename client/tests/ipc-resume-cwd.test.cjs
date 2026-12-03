@@ -64,6 +64,27 @@ test('same-parent rename finds the original when a replacement occupies the old 
   assert.deepEqual(workspaces.rebasePolicy(policy, next), { ...policy, workspaceRoot: moved, revision: 2 });
   assert.equal((await workspaces.resolve(app, 'chat', original)).cwd, moved);
 });
+test('resuming with a managed workspace record still requires the original directory identity', async t => {
+  const { app, root, original } = fixture(t);
+  const binding = await workspaces.resolve(app, 'chat', original);
+  const records = path.join(root, 'conversation-workspaces');
+  const lstat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (file, options) => {
+    const stat = lstat(file, options);
+    if (path.dirname(file) === records && stat.isFile()) stat.size += options?.bigint ? 4096n : 4096;
+    return stat;
+  });
+  const resumed = await workspaces.resolve(app, 'chat', original);
+  assert.deepEqual(resumed, binding);
+  workspaces.check(resumed, original);
+
+  const elsewhere = path.join(root, 'elsewhere');
+  fs.mkdirSync(elsewhere);
+  fs.renameSync(original, path.join(elsewhere, 'project'));
+  fs.mkdirSync(original);
+  assert.throws(() => workspaces.check(resumed, original), { code: 'WORKSPACE_RELOCATION_REQUIRED' });
+  await assert.rejects(workspaces.resolve(app, 'chat', original), { code: 'WORKSPACE_RELOCATION_REQUIRED' });
+});
 test('manual relocation verifies the selected directory and awaiting it cannot bypass the account guard', async t => {
   const { app, root, original } = fixture(t), container = path.join(root, 'elsewhere'), moved = path.join(container, 'project');
   fs.mkdirSync(container);

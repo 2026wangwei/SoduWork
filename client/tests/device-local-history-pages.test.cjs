@@ -82,6 +82,47 @@ test('one unreadable binding only excludes its conversation until the binding re
   assert.equal(recovered.localCatalog.items.length, 12);
 });
 
+test('managed ownership files remain readable only to their account after refresh and restart', async t => {
+  const f = await fixture(t, 3), privateId = 'local-00000', cardId = 'local-00001', ordinaryId = 'local-00002';
+  const { scope } = require('../main/platform-connections/runtime.cjs');
+  const access = require('../main/conversation/history-access');
+  const row = await f.store.get(privateId);
+  const name = require('node:crypto').createHash('sha256').update(privateId).digest('hex') + '.json';
+  const file = path.join(f.app.getPath('userData'), 'session-memory-bindings', name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const binding = JSON.stringify({ historyProtection: 'account', ids: [], owner: scope(identity()), hub: identity().hub });
+  // The logical JSON fits the existing limit; the managed filesystem adds an envelope to path stats.
+  fs.writeFileSync(file, binding.padEnd(2 * 1024 * 1024));
+  const cards = require('../main/conversation/work-conversation-cards'), cardFile = cards.location(f.app, cardId);
+  fs.mkdirSync(path.dirname(cardFile), { recursive: true });
+  const card = { version: 1, owner: scope(identity()), sessionId: cardId, cards: [{ actionId: 'work.requirement.create' }] };
+  fs.writeFileSync(cardFile, JSON.stringify(card).padEnd(2 * 1024 * 1024));
+  const lstat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (target, options) => {
+    const stat = lstat(target, options);
+    if (target === file || target === cardFile) stat.size += options?.bigint ? 4096n : 4096;
+    return stat;
+  });
+  async function check(account, refresh) {
+    f.switch(account);
+    const viewer = identity(account === 'a' ? 'one' : 'two');
+    const expected = account === 'a' ? [privateId, cardId, ordinaryId] : [ordinaryId];
+    const reply = await f.read({ refresh });
+    assert.equal(reply.ok, true, reply.reason);
+    assert.deepEqual(reply.chats.map(chat => chat.id).sort(), expected);
+    assert.deepEqual(reply.localCatalog.items.map(item => item.id).sort(), expected);
+    const direct = () => access.assertDeviceReadable(f.app, privateId, access.actor(f.app, viewer), row);
+    if (account === 'a') assert.doesNotThrow(direct);
+    else assert.throws(direct);
+  }
+  await check('a', false);
+  assert.equal(cards.protection(f.app, cardId).hasRequirement, true);
+  await check('a', true);
+  await f.restart();
+  await check('b', false);
+  await check('a', false);
+});
+
 test('history pages and direct reads retain the Hub from the native segment manifest', async t => {
   const f = await fixture(t, 0), segments = require('../main/conversation/runtime-segments');
   const actor = identity(), owner = segments.scope(actor);
@@ -106,6 +147,38 @@ test('history pages and direct reads retain the Hub from the native segment mani
   const changed = await f.read({ catalogRevision: page.localCatalog.revision });
   assert.deepEqual(changed.localCatalog.items, []);
   assert.deepEqual(changed.chats, []);
+});
+
+test('managed requirement partitions enforce their logical byte limit in the catalog and on direct reads', async t => {
+  const f = await fixture(t, 1), partitions = require('../main/conversation/requirement-partitions.cjs');
+  const id = 'local-00000', key = require('node:crypto').createHash('sha256').update(id).digest('hex');
+  const root = f.app.getPath('userData'), file = path.join(root, 'requirement-chat-partitions', key + '.json');
+  const actor = identity(), owner = require('../main/platform-connections/runtime.cjs').scope(actor);
+  const part = { version: 1, logicalId: id, ordinaryId: 'rq-ordinary-' + key, owner, hub: actor.hub };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(part).padEnd(4096));
+  for (const method of ['statSync', 'lstatSync']) {
+    const stat = fs[method];
+    t.mock.method(fs, method, (target, options) => {
+      const result = stat(target, options);
+      if (target === file) result.size += options?.bigint ? 4096n : 4096;
+      return result;
+    });
+  }
+  async function page(expected) {
+    const reply = await f.read({ refresh: true });
+    assert.equal(reply.ok, true, reply.reason);
+    assert.deepEqual(reply.chats.map(row => row.id), expected);
+    assert.deepEqual(reply.localCatalog.items.map(row => row.id), expected);
+  }
+  assert.deepEqual(partitions.read(f.app, id), part);
+  await page([id]);
+  f.switch('b');
+  await page([]);
+  f.switch('a');
+  fs.appendFileSync(file, ' ');
+  assert.throws(() => partitions.read(f.app, id));
+  await page([]);
 });
 
 test('unreadable metadata directories and unknown native segment relationships fail the page closed', async t => {

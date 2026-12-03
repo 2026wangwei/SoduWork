@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const runtime = require('../platform-connections/runtime.cjs');
+const metadataSnapshot = require('./metadata-snapshot.cjs');
 const { assertNoLinks } = require('../plugin-resources');
 const LEGACY_OWNER_DIRECTORY = 'conversation-history-owners';
 function metadataReader(app, batch = false) {
@@ -24,11 +25,10 @@ function metadataReader(app, batch = false) {
     ['session-memory-bindings', LEGACY_OWNER_DIRECTORY].includes(directory) || names(directory).has(name);
   const load = file => {
     if (values.has(file)) return values.get(file);
-    let stat;
-    try { stat = fs.lstatSync(file); } catch (error) { if (error.code === 'ENOENT') { values.set(file, null); return null; } throw error; }
-    assertNoLinks(root, file);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 2 * 1024 * 1024) throw Error('Invalid conversation metadata');
-    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    // Most sessions have no sidecars. Only establish a snapshot for existing files.
+    try { fs.lstatSync(file); }
+    catch (error) { if (error.code === 'ENOENT') { values.set(file, null); return null; } throw error; }
+    const value = JSON.parse(metadataSnapshot.read(root, file).bytes.toString('utf8'));
     if (!value || typeof value !== 'object') throw Error('Invalid conversation metadata');
     values.set(file, value);
     return value;
