@@ -46,13 +46,14 @@ function hasUnansweredThinking(accumulator, messageFrom) {
   return false;
 }
 
+const denied = tool => tool.isError && /^Access denied by user or policy\./.test(String(tool.result || ''));
+
 function looksSemanticallyIncomplete(accumulator, messageFrom, toolFrom, userPrompt) {
   const state = accumulator && accumulator.state;
   if (!state || state.lastStopReason !== 'stop') return false;
   if (handoff.consultation(userPrompt)) return false;
   const tools = Array.isArray(state.tools) ? state.tools : [];
-  if (tools.slice(Math.max(0, Number(toolFrom) || 0)).some(tool =>
-    tool.isError && /^Access denied by user or policy\./.test(String(tool.result || '')))) return false;
+  if (tools.slice(Math.max(0, Number(toolFrom) || 0)).some(denied)) return false;
   const hasNewTools = tools.length > Math.max(0, Number(toolFrom) || 0);
   const text = lastAssistantText(accumulator, messageFrom);
   if (!text || !handoff.safeProse(text)) return false;
@@ -97,7 +98,7 @@ function looksLikeOutputLoop(accumulator, messageFrom, toolFrom, previousText) {
   const tools = Array.isArray(state.tools) ? state.tools : [];
   if (tools.length > Math.max(0, Number(toolFrom) || 0)) return false;
   // A first reasoning-only length stop is not evidence of a repeated output
-  // loop. complete() owns its separate, single-use recovery allowance.
+  // loop. complete() checks terminal tool receipts before continuing again.
   const text = lastAssistantText(accumulator, messageFrom);
   if (!text) return false;
   const inspected = protocolGuard.inspect(text, { final: true });
@@ -105,7 +106,7 @@ function looksLikeOutputLoop(accumulator, messageFrom, toolFrom, previousText) {
   return Boolean(previousText && text.length > 20 &&
     _normalizedText(previousText) === _normalizedText(text));
 }
-function continuationPrompt(attempt, reason) {
+function continuationPrompt(attempt, reason, workflowOutputFiles) {
   const semantic = reason === 'semantic';
   return [
     MARKER,
@@ -116,6 +117,10 @@ function continuationPrompt(attempt, reason) {
       : semantic
       ? '上一条回复在声明下一步动作后提前结束。请立即执行刚才承诺的动作，不要再次复述计划，也不要等待用户发送“继续”。'
       : '上一条回复因为单轮输出长度上限被截断。请从中断处自然接着完成，不要重复已经说过的内容。',
+    ...(reason === 'reasoning-limit' && workflowOutputFiles?.length ? [
+      '当前节点约定的文件路径：' + JSON.stringify(workflowOutputFiles) + '。只补全本节点未完成的内容。',
+    ] : []),
+    ...(reason === 'reasoning-limit' ? ['使用上下文中已有的读取结果。长文档可按原约定路径分段写入：先完成一个可验证的小节，已有内容只补充缺失部分；全部要求满足后再报告完成。'] : []),
     '继续完成原请求；保持原有语言、结构和精度。不要解释这条内部指令，也不要说“继续”。完成动作后给出真实结果。',
     '只执行原请求和当前权限允许的操作，不重做已经完成的操作。若工具不可用、操作被拒绝或缺少必要信息，请明确说明阻碍并停止，不要再次许诺立即执行。',
     '这是第 ' + Math.max(1, Number(attempt) || 1) + ' 次自动续写。',
@@ -147,15 +152,20 @@ async function complete(session, accumulator, initialPrompt, initialOptions, hoo
     return '';
   };
   await contextRecovery.prompt(session, accumulator, initialPrompt, initialOptions, cfg);
-  let continuations = 0, reasoningContinuations = 0;
+  let continuations = 0, lastRecoveryTools = null;
+  const recoveryPrompts = [];
   let why = reason();
   let loopDetected = looksLikeOutputLoop(accumulator, messageFrom, toolFrom, '');
   const reasoningOnly = value => value === 'reasoning-limit' || value === 'missing-answer';
-  // Keep the same archive, selected model, permissions and completed tool results.
-  // One reasoning recovery consumes the ordinary continuation budget; progress
-  // or a later text truncation must not reset this allowance.
-  const reasoningReady = () => !reasoningOnly(why) || reasoningContinuations === 0 &&
-    !(accumulator.state.tools || []).some(tool => tool.state === 'running');
+  // Another reasoning recovery needs a successful tool receipt since the last
+  // one. Repeated thinking cannot spend the remaining continuation budget.
+  const reasoningReady = () => {
+    if (!reasoningOnly(why)) return true;
+    const tools = accumulator.state.tools || [];
+    return !tools.some(tool => tool.state === 'running') &&
+      !tools.slice(toolFrom).some(tool => tool.state === 'cancelled' || denied(tool)) &&
+      (lastRecoveryTools === null || tools.slice(lastRecoveryTools).some(tool => tool.state === 'done' && !tool.isError));
+  };
   while (!stopped() && why && why !== 'context-full' && !loopDetected && continuations < max && reasoningReady()) {
     continuations += 1;
     if (typeof cfg.onContinue === 'function') cfg.onContinue(continuations, max);
@@ -164,11 +174,12 @@ async function complete(session, accumulator, initialPrompt, initialOptions, hoo
     const previousText = lastAssistantText(accumulator, messageFrom);
     const previousWhy = why;
     if (stopped() || !reasoningReady()) break;
-    const nextPrompt = continuationPrompt(continuations, why);
+    const nextPrompt = continuationPrompt(continuations, why, cfg.workflowOutputFiles);
     const run = () => contextRecovery.prompt(session, accumulator, nextPrompt, { images: [] }, cfg);
     if (reasoningOnly(why)) {
-      reasoningContinuations += 1;
-      await withReasoningRecovery(session, nextPrompt, run);
+      lastRecoveryTools = turnToolFrom;
+      recoveryPrompts.push(nextPrompt);
+      await withReasoningRecovery(session, recoveryPrompts, run);
     } else await run();
     loopDetected = looksLikeOutputLoop(accumulator, messageFrom, turnToolFrom, previousText);
     why = reason();
@@ -194,6 +205,7 @@ function bind(session, accumulator, shouldStop, emit) {
   return (prompt, options) => complete(session, accumulator, prompt, options, {
     shouldStop,
     drawingRequest: options?.drawingRequest,
+    workflowOutputFiles: options?.workflowOutputFiles,
     ...(options?.drawingCorrection ? { maxContinuations: 0 } : {}),
     onContext: () => { if (typeof emit === 'function') emit({ kind: 'compaction' }); },
     onContinue: (attempt, max) => {
