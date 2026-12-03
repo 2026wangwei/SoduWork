@@ -573,19 +573,27 @@ async def ai_dispatch_preview(
                         "brief": bool(extra["brief"].strip())}}
 
 
+async def _owned_conversation_task(session, tid, client):
+    from sqlalchemy import select
+
+    from ..services.artifact_version_guard import lock_task
+
+    owned = _task_access.owner_clause(client)
+    try:
+        await lock_task(session, tid, owned)
+    except ValueError as error:
+        raise HTTPException(404, "需求不存在或不属于当前设备") from error
+    return await session.scalar(select(Task).where(Task.id == tid, owned).execution_options(populate_existing=True))
+
+
 @router.post("/tasks/{tid}/conversation-turn")
 async def conversation_task_turn(
     tid: str, body: dict = Body(default_factory=dict),
     client: Client = Depends(authenticated_client),
     session: AsyncSession = Depends(get_session),
 ):
-    from sqlalchemy import select
     from ..services import conversation_turns, task_access
-    task = (await session.execute(select(Task).where(
-        Task.id == tid, _task_access.owner_clause(client)
-    ).with_for_update())).scalar_one_or_none()
-    if task is None:
-        raise HTTPException(404, "需求不存在或不属于当前设备")
+    task = await _owned_conversation_task(session, tid, client)
     if str(body.get("action") or "prepare") not in {"complete", "fail", "wait", "cancel"}:
         if conversation_turns.receipt_model_source(task, body) == "device":
             # This endpoint records an authenticated native queue receipt. It
@@ -623,17 +631,12 @@ async def conversation_task_delivery(
     """Import completed conversation-turn artifacts under the delivery contract, record
     ai.artifacts evidence, freeze candidate versions, and notify the creator for review.
     """
-    from sqlalchemy import select
     from ..services import conversation_turns
     # Only completed turns may freeze candidate versions and create review requests.
     # Failed, waiting, stopped, or unknown turn states retain evidence without requesting acceptance.
     # Treat unknown states as incomplete to avoid submitting unfinished outputs.
     normalized_outcome = "completed" if str(outcome or "").strip() == "completed" else "incomplete"
-    task = (await session.execute(select(Task).where(
-        Task.id == tid, _task_access.owner_clause(client)
-    ).with_for_update())).scalar_one_or_none()
-    if task is None:
-        raise HTTPException(404, "需求不存在或不属于当前设备")
+    task = await _owned_conversation_task(session, tid, client)
     if len(paths) != len(files):
         raise HTTPException(422, "产出文件名与文件数量不一致")
     if not isinstance(categories, list):

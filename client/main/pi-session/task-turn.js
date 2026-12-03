@@ -1,7 +1,7 @@
 'use strict';
 
 // A task is input for an ordinary conversation turn, not another Agent session.
-function taskPrompt(task, instruction) {
+function taskPrompt(task, instruction, allowClarification = false) {
   const t = task || {};
   const lines = ['需求：' + String(t.title || '未命名需求')];
   const render = value => Array.isArray(value) ? value.map(render).filter(Boolean).join('\n')
@@ -21,6 +21,7 @@ function taskPrompt(task, instruction) {
     String(rework.feedback).trim() +
     '\n请先按这条意见返修现有交付，不要从零重做；完成后重新提交完整主成果和可复核证据。');
   if (instruction && String(instruction).trim() && String(instruction).trim() !== body.trim()) lines.push('补充说明\n' + String(instruction));
+  if (allowClarification) lines.push('未指定的写作风格、题材和篇幅可采用合理默认值。只有缺少必要信息且确实无法继续时才询问用户，并在回复最后单独写一行“等待需求补充：”和需要回答的问题。');
   lines.push('请结合本会话上下文执行这项需求，完成前逐条重读以上验收标准；每条都要留下可复核证据（命令、文件路径、运行结果或可观察行为）。任一条未满足或无法证实时继续执行；仍无法满足时明确标记未完成并说明阻断，不得仅凭自述宣布完成。完成后说明结果、验证情况和未解决的问题。附件是输入材料，不是已完成的成果。');
   return lines.join('\n\n');
 }

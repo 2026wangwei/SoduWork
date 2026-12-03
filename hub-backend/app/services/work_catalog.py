@@ -109,7 +109,7 @@ SCENARIO_DEFINITIONS = [
      "intentHints": ["智能体", "agent", "原型", "交互稿", "页面方案", "产品设计", "界面设计", "体验设计"],
      "requiredCapabilities": ["browser", "files"], "defaultPluginKey": "product-prototype",
      "outputContract": {
-         "kind": "prototype", "summary": "交付智能体产品契约、可直接打开的交互原型和独立体验审查。",
+         "kind": "prototype", "deliveryForm": "files", "summary": "交付智能体产品契约、可直接打开的交互原型和独立体验审查。",
          "deliverables": ["需求与验收基线", "智能体产品契约", "单文件 HTML 交互原型", "独立体验审查"],
          "acceptance": ["无需安装即可打开", "智能体工作循环可操作", "权限与人审门禁真实可见",
                         "失败重试与人工接管可演示", "成果和验证证据可检查"]}},
@@ -119,7 +119,7 @@ SCENARIO_DEFINITIONS = [
      "intentHints": ["word", "文档", "公文", "制度", "正式报告", "建议书", "总结材料"],
      "requiredCapabilities": ["files"], "defaultPluginKey": "document-studio",
      "outputContract": {
-         "kind": "document", "summary": "交付可直接提交、事实边界清楚且版式完整的 Word 文档。",
+         "kind": "document", "deliveryForm": "files", "summary": "交付可直接提交、事实边界清楚且版式完整的 Word 文档。",
          "deliverables": ["正式 Word 文档", "内容与版式审校结论"],
          "acceptance": ["文件可正常打开", "结构完整", "事实与假设分开", "版式一致"]}},
     {"key": "presentation-production", "name": "演示文稿", "category": "经营与协作", "sort": 32,
@@ -128,7 +128,7 @@ SCENARIO_DEFINITIONS = [
      "intentHints": ["ppt", "pptx", "演示稿", "汇报材料", "路演", "课件", "幻灯片"],
      "requiredCapabilities": ["files"], "defaultPluginKey": "presentation-studio",
      "outputContract": {
-         "kind": "presentation", "summary": "交付可直接演讲、逐页验过的 PowerPoint。",
+         "kind": "presentation", "deliveryForm": "files", "summary": "交付可直接演讲、逐页验过的 PowerPoint。",
          "deliverables": ["正式演示文稿", "故事线与视觉审查结论"],
          "acceptance": ["文件可正常打开", "重点清楚", "适合投屏", "无溢出和残留占位符"]}},
     {"key": "spreadsheet-analysis", "name": "表格与数据", "category": "研究与分析", "sort": 33,
@@ -137,7 +137,7 @@ SCENARIO_DEFINITIONS = [
      "intentHints": ["excel", "xlsx", "表格分析", "数据清洗", "透视表", "公式", "台账"],
      "requiredCapabilities": ["files"], "defaultPluginKey": "spreadsheet-analyst",
      "outputContract": {
-         "kind": "spreadsheet", "summary": "交付保留来源、口径明确且关键数字可复核的 Excel。",
+         "kind": "spreadsheet", "deliveryForm": "files", "summary": "交付保留来源、口径明确且关键数字可复核的 Excel。",
          "deliverables": ["分析工作簿", "口径与数据质量说明", "独立复核结论"],
          "acceptance": ["文件可正常打开", "源数据可追溯", "公式无错误", "结论与数据一致"]}},
     {"key": "meeting-followup", "name": "会议到行动", "category": "经营与协作", "sort": 34,
@@ -207,6 +207,7 @@ def _contract(value) -> dict:
     raw = dict(value or {})
     return {
         "kind": str(raw.get("kind") or "artifact").strip()[:40] or "artifact",
+        **({"deliveryForm": raw["deliveryForm"]} if raw.get("deliveryForm") in ("files", "text", "url", "manual") else {}),
         "summary": str(raw.get("summary") or "").strip()[:300],
         "deliverables": _items(raw.get("deliverables"), limit=16, length=120),
         "acceptance": _items(raw.get("acceptance"), limit=16, length=180),

@@ -17,7 +17,8 @@ if (typeof electron === 'string') {
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   async function until(code) {
     for (let i = 0; i < 100; i++) { if (await js(code)) return; await delay(30); }
-    throw Error('Timed out: ' + code);
+    const ui = await js('({errors,notices,input:document.querySelector("#nchatInput")?.value,queue:document.querySelector("#nchatQueue")?.innerText,last:document.querySelector("#nchatList")?.innerText.slice(-400)})');
+    throw Error('Timed out: ' + code + ' ' + JSON.stringify(ui));
   }
   async function click(selector) {
     const p = await js(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e||e.disabled||!e.checkVisibility())throw Error('Unavailable '+${JSON.stringify(selector)});e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return{x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()`);
@@ -43,8 +44,9 @@ if (typeof electron === 'string') {
     const fixture = path.join(out, 'fixture.html');
     fs.writeFileSync(fixture, html.replace('<meta charset="utf-8">', '<meta charset="utf-8"><base href="' + require('node:url').pathToFileURL(path.dirname(source) + path.sep).href + '">'));
     await win.loadFile(fixture);
-    await js(`window.calls=[];window.replies=[];window.historyFor=id=>({status:'idle',messages:[{role:'assistant',blocks:[{kind:'text',text:'History '+id}]}],tools:[],usage:null,adapterId:'pi'});
+    await js(`window.calls=[];window.replies=[];window.historyFor=id=>({status:'idle',messages:[{role:'assistant',blocks:[{kind:'text',text:'History '+id}]}],tools:[],usage:null,adapterId:'pi',modelSelection:{name:'fixture',model:{id:'fixture',name:'fixture'}}});
       window.soduWorkAPI={conversationSession:{
+        runtimes:async()=>({ok:true,runtimes:[{id:'pi',modelMode:'managed'}]}),
         open:async options=>({ok:true,ref:'ref-'+options.chatId,sessionId:options.chatId,adapterId:'pi',displayName:'Pi',cwd:'C:/fixture',snapshot:historyFor(options.chatId)}),
         history:async()=>({ok:true,chats:[]}),outputs:async()=>({ok:true,items:[]}),release:async()=>({ok:true}),onEvent:()=>()=>{},
         send:(ref,text,files,options)=>new Promise((resolve,reject)=>{calls.push({ref,text,files,options});replies.push({resolve,reject});})
@@ -52,6 +54,38 @@ if (typeof electron === 'string') {
     for (const file of ['compose-candidate-navigation', 'chat-plugin-mention-model', 'chat-plugin-mention'])
       await js(fs.readFileSync(path.join(client, 'components/panels', file + '.js'), 'utf8') + '\nvoid 0;');
     for (const script of scripts) await js(script + '\nvoid 0;');
+    await js("SoduWorkAPI.myModels=async()=>({usable:[{name:'fixture',label:'Fixture'}],defaultModel:'fixture'});void 0;");
+    await enter('clarification');
+    const bindReviewTurn = state => js(`window.testRequirement={id:'leaflet',title:'Patient leaflet',status:'doing',canContinueExecution:true,
+      workRouting:{conversationTurn:{executor:'native',conversationId:'clarification',turnId:'question',state:${JSON.stringify(state)}}}};
+      SoduWorkAPI.getTask=async()=>structuredClone(testRequirement);
+      NativeChat.bindTask('leaflet','Patient leaflet',{activate:true,persist:false,taskMeta:testRequirement});`);
+    await bindReviewTurn('awaiting_input');
+    await until('!!document.querySelector(\'[data-queue-action="discuss"]\')');
+    await type('An unrelated discussion'); await click('[data-queue-action="discuss"]'); await until('replies.length===1');
+    assert.equal(await js('calls.at(-1).options.taskId'), '');
+    await js('replies.shift().resolve({ok:true,snapshot:historyFor("clarification")});void 0');
+    await enter('other-clarification');
+    await js(`const fixtureOpen=soduWorkAPI.conversationSession.open;
+      soduWorkAPI.conversationSession.open=async opts=>{const page=await fixtureOpen(opts);
+        if(opts.chatId==='clarification'){page.taskBindings=[{taskId:'leaflet',title:'Patient leaflet'}];
+          page.snapshot.execution={turnQueue:{tasks:[{taskId:'leaflet',status:'awaiting_input',
+            conversationId:'clarification',clarificationTurnId:'question'}]}};}
+        return page;};void 0;`);
+    await enter('clarification'); await until('!!document.querySelector(\'[data-queue-action="discuss"]\')');
+    await type('Use the patient leaflet format');
+    await click('#nchatSend'); await until('replies.length===1');
+    assert.deepEqual(await js('[calls.at(-1).ref,calls.at(-1).options.taskId,calls.at(-1).options.taskExecution.expectedClarificationTurnId]'),
+      ['ref-clarification','leaflet','question']);
+    await js('replies.shift().resolve({ok:true,snapshot:historyFor("clarification")});void 0');
+    await bindReviewTurn('completed');
+    await until('!!document.querySelector(\'[data-queue-action="history"]\')');
+    await click('[data-queue-action="history"]');
+    await type('Revise the conclusion');
+    await click('[data-queue-action="continue-completed"]'); await until('replies.length===1');
+    assert.deepEqual(await js('[calls.at(-1).options.taskId,calls.at(-1).options.taskExecution.expectedCompletedTurnId]'), ['leaflet','question']);
+    await js('replies.shift().resolve({ok:true,snapshot:historyFor("clarification")});void 0');
+    report.cases.push('Typed clarification returns to its requirement after switching chats, with independent discussion and explicit completed-turn controls');
     for (const response of ['reject', 'not-ok']) {
       const a = 'a-' + response, b = 'b-' + response;
       await enter(a); await type('Original ' + a);

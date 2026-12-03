@@ -302,3 +302,42 @@ test('a lost terminal response retries only that terminal after its start was ac
   const restarted = create(f.options); t.after(() => restarted.dispose()); await restarted.flush();
   assert.deepEqual(received, ['started', 'complete', 'complete']); assert.equal(f.files().length, 0);
 });
+
+test('a frozen clarification survives lost acknowledgement and replays only its completion after restart', async t => {
+  let online = false;
+  const attempts = [];
+  const f = fixture(t, async (_identity, _route, body) => {
+    attempts.push({...body});
+    if (!online && body.action === 'complete') throw Error('reply lost');
+    return {turn: {...scope, executor: 'native', state: 'awaiting_input'}};
+  });
+  const finish = f.service.forTask(identity(), 'issue').finish;
+  const paused = await finish(scope, {action:'complete', awaitingClarification:true}, {started:true});
+  assert.deepEqual(paused, {pending:true, awaitingClarification:true});
+  assert.deepEqual(await finish(scope, {action:'complete'}), paused);
+  const row = JSON.parse(fs.readFileSync(path.join(f.root, 'task-start-receipts', f.files()[0]), 'utf8'));
+  assert.deepEqual(row.steps, [{action:'complete', awaitingClarification:true}]);
+  f.service.dispose(); online = true;
+  const restarted = create(f.options); t.after(() => restarted.dispose()); await restarted.flush();
+  assert.deepEqual(attempts.map(x => [x.action, x.awaitingClarification]),
+    [['started', undefined], ['complete', true], ['complete', true], ['complete', true]]);
+  assert.equal(f.files().length, 0);
+});
+
+test('only an exact Hub acknowledgement confirms an online clarification and only complete carries it', async t => {
+  const attempts = [];
+  let turn = {...scope, executor:'native', state:'awaiting_input'};
+  const f = fixture(t, async (_identity, _route, body) => { attempts.push(body); return {turn}; });
+  const finish = f.service.forTask(identity(), 'issue').finish;
+  for (const action of ['wait', 'fail', 'cancel']) {
+    assert.deepEqual(await finish(scope, {action, awaitingClarification:true}), {pending:false});
+    assert.equal(Object.hasOwn(attempts.at(-1), 'awaitingClarification'), false);
+  }
+  assert.deepEqual(await finish(scope, {action:'complete', awaitingClarification:true}), {pending:false, awaitingClarification:true});
+  for (const changes of [{state:'completed'}, {conversationId:'other'}, {turnId:'old'}, {executor:'workflow'}]) {
+    turn = {...scope, state:'awaiting_input', executor:'native', ...changes};
+    assert.deepEqual(await finish(scope, {action:'complete', awaitingClarification:true}), {pending:false});
+  }
+  assert.deepEqual(await finish(scope, {action:'complete', awaitingClarification:'yes'}), {pending:false});
+  assert.equal(Object.hasOwn(attempts.at(-1), 'awaitingClarification'), false);
+});

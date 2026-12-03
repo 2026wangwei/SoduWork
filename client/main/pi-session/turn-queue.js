@@ -138,9 +138,9 @@ function createTurnQueue(now, onCompleted) {
     active = item;
     const startingPauseRevision = pauseRevision;
     const taskId = item.options.taskId;
-    const record = (status, reason = '') => {
+    const record = (status, reason = '', scope) => {
       if (taskId) taskTurns.set(taskId, { taskId, title: item.options.taskTitle || '',
-        queueId: item.id, status, reason, executor: item.options.executor || 'native', at: clock() });
+        queueId: item.id, status, reason, executor: item.options.executor || 'native', at: clock(), ...scope });
       while (taskTurns.size > 100) taskTurns.delete(taskTurns.keys().next().value);
     };
     let result, enteredSend = false;
@@ -161,7 +161,7 @@ function createTurnQueue(now, onCompleted) {
         result = { ...(result || {}), ok: true, cancelled: true, manualStop: true };
         delete result.reason;
       }
-      record(status);
+      if (status !== 'completed') record(status);
       // A late stop receipt must not erase a newer explicit pause (for
       // example, guidance timed out while this tool was still finishing).
       if (status === 'stopped') {
@@ -183,7 +183,14 @@ function createTurnQueue(now, onCompleted) {
         }
       }
       if (item.executionStarted) await markStarted(item);
-      if (typeof item.options.afterTurn === 'function') await item.options.afterTurn(status, result);
+      const receipt = typeof item.options.afterTurn === 'function' ? await item.options.afterTurn(status, result) : null;
+      if (status === 'completed') {
+        if (taskId && !item.options.controlled && (item.options.executor || 'native') === 'native' &&
+            typeof receipt?.clarificationTurnId === 'string' && receipt.clarificationTurnId &&
+            typeof receipt.conversationId === 'string' && receipt.conversationId) {
+          record('awaiting_input', '', {clarificationTurnId: receipt.clarificationTurnId, conversationId: receipt.conversationId});
+        } else record(status);
+      }
       // Freeze final files before the next queued instruction can overwrite
       // them. Storage/network work runs separately and cannot pause the queue.
       if (status === 'completed' && typeof onCompleted === 'function') {

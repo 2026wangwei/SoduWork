@@ -85,15 +85,15 @@ async def require_rework_execution(session, task, source_ref, round_no):
         raise OutputAwaitingRework("交付已退回，等待执行人继续修改后重新提交")
 
 
-async def lock_task(session, task_id):
+async def lock_task(session, task_id, *scope):
     # Hold through the caller's commit, not just through candidate construction.
     # SQLite ignores FOR UPDATE; a no-op write acquires its transaction writer lock.
     if session.bind.dialect.name == 'sqlite':
-        result = await session.execute(update(models.Task).where(models.Task.id == task_id)
+        result = await session.execute(update(models.Task).where(models.Task.id == task_id, *scope)
             .values(updated_at=models.Task.updated_at).execution_options(synchronize_session=False))
         exists = result.rowcount
     else:
-        exists = await session.scalar(select(models.Task.id).where(models.Task.id == task_id).with_for_update())
+        exists = await session.scalar(select(models.Task.id).where(models.Task.id == task_id, *scope).with_for_update())
     if not exists:
         raise ValueError('Task does not exist')
 

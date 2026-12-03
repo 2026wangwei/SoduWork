@@ -1,6 +1,14 @@
 /* System-authored capability and requirement copy, shared by renderer and main process. */
 (function (global) {
   const rows = {
+    '等待补充说明': ['Awaiting clarification', '補足の回答待ち', '추가 설명 대기 중'],
+    '作为需求补充发送': ['Send as a requirement follow-up', '要件への補足として送信', '요구사항에 대한 추가 답변으로 보내기'],
+    '作为普通讨论发送': ['Send as a chat message', '通常のメッセージとして送信', '일반 대화로 보내기'],
+    '本轮执行已结束': ['This execution turn has ended', 'この実行ターンは終了しました', '이번 실행이 종료되었습니다'],
+    '请先在输入框填写消息或添加附件。': ['Enter a message or add an attachment first.', '先にメッセージを入力するか、添付ファイルを追加してください。', '먼저 메시지를 입력하거나 첨부 파일을 추가하세요.'],
+    '需求或执行轮次已变化，请在原会话中重新确认。': ['The requirement or execution turn has changed. Check it in the original chat.', '要件または実行ターンが変わりました。元の会話で再度確認してください。', '요구사항 또는 실행 차례가 변경되었습니다. 원래 대화에서 다시 확인하세요.'],
+    '补充信息已有执行回执，请先在原会话中核实状态。': ['The follow-up already has an execution receipt. Check its status in the original chat.', '補足にはすでに実行記録があります。元の会話で状態を確認してください。', '추가 답변에 이미 실행 기록이 있습니다. 원래 대화에서 상태를 확인하세요.'],
+    '补充消息的附件未能完整读取，草稿已保留。': ['Some follow-up attachments could not be read. Your draft has been kept.', '補足メッセージの添付ファイルをすべて読み取れなかったため、下書きを保持しました。', '추가 메시지의 첨부 파일을 모두 읽을 수 없어 초안을 보관했습니다.'],
     '使用设备设置': ['Use device settings', 'デバイスの設定を使用', '기기 설정 사용'],
     '权限：使用设备设置': ['Access: Use device settings', '権限：デバイスの設定を使用', '권한: 기기 설정 사용'],
     '本次会话权限：使用设备设置': ['Access for this chat: Use device settings', 'このチャットの権限：デバイスの設定を使用', '이 채팅의 권한: 기기 설정 사용'],
