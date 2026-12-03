@@ -139,6 +139,7 @@
         if (!accepted || !matches(requested)) return false;
         if (oldDraft) void api()?.revokeNewChatAccess?.({draftId:oldDraft});
         delete ctx._sessionOptions.accessDraftId; delete ctx._sessionOptions.accessConsentId;
+        delete ctx._sessionOptions.useDeviceAccess;
         Object.assign(ctx._sessionOptions, consent.options()); paint(); return true;
       },
       async ready() {

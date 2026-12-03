@@ -3,6 +3,7 @@
   'use strict';
   let state = { mode: 'standard', revision: 0 }, loaded = false, saving = false, serial = 0, pending;
   const listeners = new Set();
+  let unavailable = false;
   const api = () => global.soduWorkAPI?.accessPreferences;
   const t = text => global.SoduWorkI18n?.getLocale?.() === 'zh-CN' ? text : global.SoduWorkI18n?.t?.(text) || text;
   function paint(message = '', error = false) {
@@ -10,14 +11,16 @@
     if (!host) return;
     host.setAttribute('aria-busy', String(saving || !loaded));
     host.querySelectorAll('[data-default-access]').forEach(button => {
-      const selected = button.dataset.defaultAccess === state.mode;
+      const selected = loaded && button.dataset.defaultAccess === state.mode;
       button.classList.toggle('active', selected);
       button.setAttribute('aria-checked', String(selected));
       button.disabled = saving || !loaded;
     });
+    const retry = document.getElementById('defaultAccessRetry');
+    if (retry) retry.hidden = !unavailable;
     const note = document.getElementById('defaultAccessStatus');
     if (note) {
-      note.textContent = t(message || (saving ? '正在保存…' : state.needsDefaultConfirmation
+      note.textContent = t(message || (unavailable ? '无法读取默认授权模式，请重试' : saving ? '正在保存…' : state.needsDefaultConfirmation
         ? '旧版完全访问的授权范围不明确。新对话暂用标准权限，请在此确认新的默认模式。' : state.mode === 'full'
         ? '新建对话将默认完全访问，请仅执行可信任的任务。' : '此设备的新对话使用此模式。已开始的对话保留各自的权限。'));
       note.classList.toggle('is-error', error);
@@ -26,6 +29,7 @@
   }
   function accept(value) {
     if (!['standard', 'readonly', 'full'].includes(value?.mode) || !Number.isSafeInteger(value.revision)) return;
+    unavailable = false;
     state = { mode: value.mode, revision: value.revision, needsDefaultConfirmation: value.needsDefaultConfirmation === true }; loaded = true;
     paint(); listeners.forEach(listener => listener({ ...state }));
   }
@@ -33,10 +37,15 @@
     if (pending) return pending;
     const seq = ++serial;
     pending = Promise.resolve().then(() => api()?.get()).then(reply => {
-      if (!reply?.ok) throw Error(reply?.reason || '无法读取默认授权模式，请重试');
+      if (!reply?.ok) throw Object.assign(Error(reply?.reason || '无法读取默认授权模式，请重试'), { code: reply?.code });
       if (seq === serial) accept(reply);
       return loaded ? { ...state } : null;
-    }).catch(error => { paint(error.message, true); return null; }).finally(() => { pending = null; });
+    }).catch(error => {
+      if (seq === serial) {
+        loaded = false; unavailable = error.code === 'ACCESS_PREFERENCE_UNAVAILABLE'; paint(error.message, true);
+      }
+      return null;
+    }).finally(() => { pending = null; });
     return pending;
   }
   async function choose(mode, button) {
@@ -49,12 +58,14 @@
       });
       if (reply?.ok) accept(reply);
       else if (!reply?.cancelled) {
-        if (reply?.mode) accept(reply);
+        if (reply?.code === 'ACCESS_PREFERENCE_UNAVAILABLE') { loaded = false; unavailable = true; }
+        else if (reply?.mode) accept(reply);
         throw Error(reply?.reason || '默认授权模式未保存，请重试');
       }
       saving = false; paint();
     } catch (error) { saving = false; paint(error.message, true); }
   }
+  document.getElementById('defaultAccessRetry')?.addEventListener('click', () => { void refresh(); });
   const host = document.getElementById('defaultAccessModes');
   host?.addEventListener('click', event => {
     const button = event.target.closest('[data-default-access]');
@@ -64,7 +75,7 @@
   global.addEventListener?.('soduwork-locale-change', () => paint());
   global.AccessPreferences = Object.freeze({ refresh,
     ready: () => loaded ? Promise.resolve({ ...state }) : refresh(),
-    snapshot: () => ({ ...state, loaded }),
+    snapshot: () => ({ ...state, loaded, unavailable }),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
   });
   void refresh();

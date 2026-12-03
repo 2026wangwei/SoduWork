@@ -535,6 +535,10 @@
     }
     const accessPreference = _accessExplicit ? null : await (global.AccessPreferences?.refresh?.() ?? global.AccessPreferences?.ready?.());
     if (!current()) return false;
+    if (!_accessExplicit && !accessPreference && global.ComposeRuntime?.accessSupported?.() && global.AccessPreferences?.snapshot?.()?.unavailable) {
+      global.petSay?.('无法读取默认授权模式，请重试');
+      return false;
+    }
     if (!_accessExplicit && accessPreference) _mode = accessPreference.mode;
     if (_pluginSelectError) return false;
     const selectedPlugins = _pluginMention ? _pluginMention.selected() : [];
@@ -602,6 +606,7 @@
       workspaceLabel: _workspace.direct ? _workspace.name : '默认工作区',
       mode: accessSupported ? (selectedAccess === 'readonly' ? 'readonly' : 'full') : _legacyMode,
       accessMode: selectedAccess,
+      ...(accessSupported && !_accessExplicit ? { useDeviceAccess: true } : {}),
       ...(selectedAccess === 'full' ? _accessConsent?.options() : {}),
       attachments: attachmentRefs,
       libraryItemIds,

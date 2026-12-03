@@ -7,7 +7,7 @@ const attachments = require('../pi-session/attachments');
 
 const idPattern = /^first-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const allowedOpen = ['adapterId', 'modelName', 'thinkingLevel', 'reasoningEffort', 'capabilities', 'cwd',
-  'workspaceLabel', 'mode', 'accessMode', 'projectId', 'repoId', 'memoryIds', 'contextPrompts',
+  'workspaceLabel', 'mode', 'accessMode', 'useDeviceAccess', 'projectId', 'repoId', 'memoryIds', 'contextPrompts',
   'pluginEditId', 'intent', 'goal', 'acceptance', 'budgetMinutes', 'maxSteps', 'sessionTitle'];
 const select = (object, keys) => Object.fromEntries(keys.filter(key => Object.hasOwn(object || {}, key)).map(key => [key, object[key]]));
 const interrupted = '客户端在发送前已关闭，可恢复这条消息。';
@@ -65,7 +65,7 @@ function create({ root, actor, assertCurrent, open, send, received, notify }) {
     // Before allocation there is no history to supply these choices. Return only
     // ordinary editor settings; a one-use grant or special launch must be reselected.
     const accessMode = row.options?.accessMode;
-    const recoverAccess = accessMode === 'readonly' || accessMode === 'standard' && row.options.mode !== 'readonly' ||
+    const recoverAccess = row.options?.useDeviceAccess === true || accessMode === 'readonly' || accessMode === 'standard' && row.options.mode !== 'readonly' ||
       !accessMode && row.options?.mode === 'readonly';
     const starter = row.status === 'failed' && !row.sessionId && recoverAccess &&
       !row.options.pluginEditId && !row.options.contextPrompts?.length &&
@@ -74,7 +74,7 @@ function create({ root, actor, assertCurrent, open, send, received, notify }) {
       'modelName', 'acceptedAt', 'attachmentNames', 'confirmed', 'sidebarProjectId']), ...(preparation?.userText ?
         { text: preparation.userText } : {}), canAttachFailed,
       ...(starter ? { draftOptions: { ...select(row.options, ['adapterId', 'modelName', 'thinkingLevel', 'reasoningEffort',
-        'capabilities', 'cwd', 'workspaceLabel', 'mode', 'accessMode', 'projectId', 'repoId', 'memoryIds']),
+        'capabilities', 'cwd', 'workspaceLabel', 'mode', 'accessMode', 'useDeviceAccess', 'projectId', 'repoId', 'memoryIds']),
         sidebarProjectId: row.sidebarProjectId || '' } } : {}),
       canRestoreText: Boolean(canAttachFailed || starter) && Boolean(row.text?.trim()) && !row.attachmentNames?.length &&
         !row.turn?.plugins?.length && !row.turn?.skills?.length && !row.options?.pluginEditId && !row.needsSelection &&

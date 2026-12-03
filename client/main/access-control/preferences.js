@@ -15,7 +15,8 @@ function isTrusted(event) {
   } catch { return false; }
 }
 
-function snapshot(app, unreadableMode = 'standard') {
+const unreadableReason = '无法读取默认授权模式，请重试';
+function snapshot(app) {
   try {
     const value = JSON.parse(fs.readFileSync(file(app), 'utf8'));
     if (![1, 2].includes(value.schema) || !MODES.has(value.mode) || !Number.isSafeInteger(value.revision) || value.revision < 0) throw Error('invalid');
@@ -24,15 +25,16 @@ function snapshot(app, unreadableMode = 'standard') {
       return { mode: 'standard', revision: value.revision, needsDefaultConfirmation: true };
     return { mode: value.mode === 'full' && value.fullConsentVersion !== 1 ? 'standard' : value.mode, revision: value.revision };
   } catch (error) {
-    return { mode: error.code === 'ENOENT' ? 'standard' : unreadableMode, revision: 0 };
+    if (error.code === 'ENOENT') return { mode: 'standard', revision: 0 };
+    throw Object.assign(new Error(unreadableReason), { code: 'ACCESS_PREFERENCE_UNAVAILABLE' });
   }
 }
 function save(app, mode, current) {
   const value = { schema: 2, mode, revision: current.revision + 1, fullConsentVersion: mode === 'full' ? 1 : 0 };
-  const destination = file(app), temporary = destination + '.' + randomUUID() + '.tmp';
+  const destination = file(app), temporary = path.join(path.dirname(destination), '.access-' + randomUUID() + '.json');
   try {
     fs.mkdirSync(path.dirname(destination), { recursive: true });
-    fs.writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 });
+    fs.writeFileSync(temporary, JSON.stringify(value), { mode: 0o600, flag: 'wx', flush: true });
     fs.renameSync(temporary, destination);
   } finally { try { fs.unlinkSync(temporary); } catch {} }
   return { mode: value.mode, revision: value.revision };
@@ -49,14 +51,23 @@ function forNewChat(app, options, interactive) {
   if (!interactive || opts.chatId || opts.automationId) return opts;
   if (opts.source === 'file-open') {
     // A file can reach the renderer before it loads the device preference.
-    const readOnly = opts.mode === 'readonly' || opts.accessMode === 'readonly' || snapshot(app, 'readonly').mode === 'readonly';
+    let readOnly = true;
+    if (opts.mode !== 'readonly' && opts.accessMode !== 'readonly') {
+      try { readOnly = snapshot(app).mode === 'readonly'; }
+      catch { /* An unconfirmed file-open grant is limited to viewing. */ }
+    }
     return { ...opts, mode: readOnly ? 'readonly' : 'full', accessMode: readOnly ? 'readonly' : 'standard' };
   }
-  if (opts.accessMode) return opts;
+  if (opts.accessMode && !opts.useDeviceAccess) return opts;
   const support = require('../agent-runtime/runtime-catalog').runtime(opts.adapterId || 'pi')?.accessControl;
   if (!support?.supported) return opts;
-  const mode = opts.mode === 'readonly' ? 'readonly' : snapshot(app).mode;
-  return support.modes.includes(mode) ? { ...opts, accessMode: mode } : opts;
+  const mode = !opts.useDeviceAccess && opts.mode === 'readonly' ? 'readonly' : snapshot(app).mode;
+  if (!support.modes.includes(mode)) {
+    if (opts.useDeviceAccess) throw Error('当前底座暂不支持新权限模式，请选择兼容权限或其他底座');
+    return opts;
+  }
+  // The renderer may have displayed a previous revision before this send was admitted.
+  return { ...opts, accessMode: mode, ...(opts.useDeviceAccess ? { mode: mode === 'readonly' ? 'readonly' : 'full' } : {}) };
 }
 function hasFullConsent(app, options) {
   // Validate trusted desktop origin before calling; backend dispatch cannot obtain full access through this path.
@@ -64,8 +75,11 @@ function hasFullConsent(app, options) {
 }
 function install({ app, ipcMain, BrowserWindow, confirmFullAccess = require('./full-access-consent').confirm }) {
   let changing = false;
-  ipcMain.handle('access-preferences-get', event => isTrusted(event)
-    ? { ok: true, ...snapshot(app) } : { ok: false, reason: '请在设置页面修改默认授权模式' });
+  ipcMain.handle('access-preferences-get', event => {
+    if (!isTrusted(event)) return { ok: false, reason: '请在设置页面修改默认授权模式' };
+    try { return { ok: true, ...snapshot(app) }; }
+    catch (error) { return { ok: false, code: error.code, reason: error.message }; }
+  });
   ipcMain.handle('access-preferences-set', async (event, input) => {
     if (!isTrusted(event)) return { ok: false, reason: '请在设置页面修改默认授权模式' };
     if (changing) return { ok: false, reason: '正在确认权限，请稍候' };
@@ -83,7 +97,10 @@ function install({ app, ipcMain, BrowserWindow, confirmFullAccess = require('./f
       const result = { ok: true, ...save(app, input.mode, before) };
       broadcast(BrowserWindow, result);
       return result;
-    } catch { return { ok: false, reason: '默认授权模式未保存，请重试' }; }
+    } catch (error) {
+      if (error.code === 'ACCESS_PREFERENCE_UNAVAILABLE') return { ok: false, code: error.code, reason: error.message };
+      return { ok: false, reason: '默认授权模式未保存，请重试' };
+    }
     finally { changing = false; }
   });
 }

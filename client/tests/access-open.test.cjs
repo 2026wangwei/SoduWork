@@ -1177,6 +1177,34 @@ test('account changes during preparation reject the manual choice before creatin
   assert.equal(f.calls.length, 0);
 });
 
+test('an unreadable device grant refuses new opens before dispatch and retries with the saved policy', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-unread-grant-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const destination = path.join(root, 'access-preferences.json'), f = fixture({ app: { getPath: () => root } });
+  const read = fs.readFileSync;
+  let unavailable = true;
+  t.mock.method(fs, 'readFileSync', function(file, ...args) {
+    if (file === destination && unavailable) throw Object.assign(new Error('Sharing violation'), { code: 'EBUSY' });
+    return read.call(this, file, ...args);
+  });
+  for (const mode of ['full', 'readonly']) {
+    fs.writeFileSync(destination, JSON.stringify({ schema: 2, revision: 7, mode, fullConsentVersion: 1 }));
+    for (const adapterId of ['pi', 'codex', 'opencode', 'qwen']) {
+      const draft = { adapterId, useDeviceAccess: true, accessMode: 'standard', mode: 'full' };
+      unavailable = true;
+      const before = f.calls.length;
+      assert.equal((await f.open(draft)).code, 'ACCESS_PREFERENCE_UNAVAILABLE');
+      assert.equal(f.calls.length, before);
+      unavailable = false;
+      const opened = await f.open(draft);
+      assert.equal(opened.ok, true, opened.reason);
+      assert.equal(f.calls.at(-1).accessPolicy.mode, mode);
+      assert.equal(f.calls.at(-1).readOnly, mode === 'readonly');
+    }
+  }
+  assert.equal(f.dialogs.length, 0);
+});
+
 test('saved defaults reach real opening policy; explicit choices win and untrusted sources cannot inherit full', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-open-default-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

@@ -117,6 +117,16 @@ if (typeof electron === 'string') {
       assert.deepEqual(preferences.forNewChat(app, opts, true), { ...opts, accessMode: 'full' });
     }
     report.cases.push('Checked native consent persists through reload; all supported new chats and new local tasks inherit it, while existing chats, automation and explicit session modes retain their grants.');
+    const preferenceFile = path.join(app.getPath('userData'), 'access-preferences.json');
+    const savedPreference = fs.readFileSync(preferenceFile);
+    fs.writeFileSync(preferenceFile, '{');
+    assert.equal(await js(peer, 'AccessPreferences.refresh()'), null);
+    assert.equal(await js(peer, 'document.querySelectorAll("[data-default-access][aria-checked=true]").length'), 0);
+    assert.equal(await js(peer, 'document.getElementById("defaultAccessRetry").hidden'), false);
+    fs.writeFileSync(preferenceFile, savedPreference);
+    await click(peer, '#defaultAccessRetry'); await selected(peer, 'full');
+    assert.equal(await js(peer, 'document.getElementById("defaultAccessRetry").hidden'), true);
+    report.cases.push('An unreadable setting clears the stale selection and retry restores the original grant in the same window.');
     for (const [width, lang, theme] of [[1120, 'zh-CN', 'azure'], [360, 'en-US', 'cnbm'], [360, 'zh-CN', 'azure'], [1120, 'en-US', 'cnbm']]) await layout(width, lang, theme);
     await click(owner, '[data-default-access=standard]'); await selected(owner, 'standard'); await selected(peer, 'standard');
     assert.equal(preferences.hasFullConsent(app, {}), false);

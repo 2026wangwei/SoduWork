@@ -102,7 +102,7 @@ test('concurrent changes and owner navigation during full consent cannot save a 
   assert.equal((await saving).ok, false);
   assert.equal(preferences.snapshot(f.app).mode, 'standard');
 });
-test('corrupt or old unconfirmed full defaults fall back to standard; saved choices survive reload', async t => {
+test('legacy unconfirmed full defaults require consent and corrupt settings cannot authorize or overwrite a draft', async t => {
   const f = fixture(t, () => true), destination = path.join(f.root, 'access-preferences.json');
   fs.writeFileSync(destination, JSON.stringify({ schema: 1, mode: 'full', revision: 2 }));
   assert.deepEqual(preferences.snapshot(f.app), { mode: 'standard', revision: 2 });
@@ -110,5 +110,8 @@ test('corrupt or old unconfirmed full defaults fall back to standard; saved choi
   delete require.cache[require.resolve('../main/access-control/preferences')];
   assert.equal(require('../main/access-control/preferences').snapshot(f.app).mode, 'full');
   fs.writeFileSync(destination, '{invalid');
-  assert.equal(preferences.snapshot(f.app).mode, 'standard');
+  assert.equal(f.get().code, 'ACCESS_PREFERENCE_UNAVAILABLE');
+  assert.throws(() => f.apply({ adapterId: 'pi' }), { code: 'ACCESS_PREFERENCE_UNAVAILABLE' });
+  assert.equal((await f.set('standard', 0)).ok, false);
+  assert.equal(fs.readFileSync(destination, 'utf8'), '{invalid');
 });
