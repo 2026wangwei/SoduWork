@@ -25,7 +25,7 @@
     get _renderCapabilities() { return _renderCapabilities; },
     get _plugins() { return _plugins; },
     get _workspace() { return _workspace; },
-    get _mode() { return _mode; },
+    get _mode() { return draftAccessMode(); },
     get _capLoading() { return _capLoading; },
     get _accessConsent() { return _accessConsent; },
     get _bind() { return _bind; },

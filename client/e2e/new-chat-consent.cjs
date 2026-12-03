@@ -153,9 +153,13 @@ app.whenReady().then(async () => {
   require('../main/conversation/first-send-ipc.cjs').install({ app, ipcMain, BrowserWindow, session: sessions,
     identityOf, openConversation, sendConversation, detach() {}, attach: (_event, id) => openReply(session.findBySessionId(id)) });
   const initialPreferences = Promise.withResolvers();
+  let firstPreferenceRead = true;
   const preferenceIpc = { handle(channel, handler) {
     ipcMain.handle(channel, channel === 'access-preferences-get'
-      ? async (...args) => { await initialPreferences.promise; return handler(...args); } : handler);
+      ? async (...args) => {
+        if (firstPreferenceRead) { firstPreferenceRead = false; throw Error('Isolated preference read failure'); }
+        await initialPreferences.promise; return handler(...args);
+      } : handler);
   } };
   require('../main/access-control/preferences').install({ app, ipcMain: preferenceIpc, BrowserWindow, confirmFullAccess });
   ipcMain.on('client-locale', (_event, value) => locale.setLocale(value));
@@ -192,13 +196,26 @@ app.whenReady().then(async () => {
   const fileRequest = { newSession: true, tab: 'chat', source: 'file-open',
     fileOpen: { cwd: profile, file: { name: 'report.txt', path: input } } };
   const openFile = () => js('openComposePanel(' + JSON.stringify(fileRequest) + ').then(() => null)');
+  await draft('Preference recovery');
   assert.equal(await js('AccessPreferences.snapshot().loaded'), false);
+  const permissionName = 'document.querySelector("#cpPermissionName").textContent';
+  assert.equal(await js(permissionName), '使用设备设置');
+  assert.equal(await js('document.querySelector("#cpPermissionPop .on")===null'), true);
+  await js('SoduWorkI18n.setLocale("en-US");void 0;');
+  await until(permissionName + '==="Use device settings"');
+  assert.equal(await js('document.querySelector("#cpPermission").getAttribute("aria-label")'), 'Access for this chat: Use device settings');
+  await js('SoduWorkI18n.setLocale("zh-CN");void 0;');
+  await pick('readonly');
+  assert.equal(await js(permissionName), '只读');
+  report.cases.push('A failed preference read shows the device-setting label and no selected permission until the user makes a choice.');
   await openFile();
   assert.equal(calls.length, 1); assert.equal(calls.at(-1).accessPolicy.mode, 'readonly');
   report.cases.push('Opening an OS file while the preload preference read is pending honors the device read-only policy.');
   fs.writeFileSync(record, JSON.stringify({ schema: 2, mode: 'full', revision: 2, fullConsentVersion: 1 }));
   initialPreferences.resolve();
   assert.equal(await js('AccessPreferences.ready().then(value => value.mode)'), 'full');
+  await draft('Recovered device preference');
+  assert.equal(await js(permissionName), '完全访问');
   await openFile();
   assert.equal(calls.length, 2); assert.equal(calls.at(-1).accessPolicy.mode, 'standard');
   assert.equal(dialogs, 0); assert.equal(sends.length, 0);
