@@ -295,6 +295,31 @@ test('legacy work-card protection hashes bounded contents beyond the header desp
   } finally { fs.lstatSync = original; }
 });
 
+test('a legacy work card that disappears after the header read still restricts device history', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-work-cards-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = { getPath: () => root }, cards = require('../main/conversation/work-conversation-cards');
+  const metadata = require('../main/conversation/metadata-snapshot.cjs');
+  const access = require('../main/conversation/history-access');
+  const id = 'legacy-card', file = cards.location(app, id), viewer = identity('account-b');
+  const row = { id, nativeHistory: true, creator: { account: 'account-a', hub: viewer.hub } };
+  const visible = () => access.visibleOnDevice(app, [row], viewer);
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, JSON.stringify({ version: 1, sessionId: id, owner: scope(identity()),
+    cards: [{ actionId: 'work.requirement.create' }] }));
+  assert.deepEqual(visible(), []);
+
+  const read = metadata.read;
+  t.mock.method(metadata, 'read', (root, target, options) => {
+    const result = read(root, target, options);
+    if (target === file && options?.prefix) fs.renameSync(file, file + '.moved');
+    return result;
+  });
+  assert.deepEqual(visible(), [], 'an incomplete protection read cannot expose the conversation');
+  assert.equal(fs.existsSync(file + '.moved'), true);
+  assert.deepEqual(visible(), [row], 'a later lookup can establish that the native chat has no card');
+});
+
 test('work-card protection snapshots reject mismatched filenames and outside paths', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-work-cards-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

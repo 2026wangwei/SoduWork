@@ -208,11 +208,11 @@ test('repeated 1200-row directories use bounded metadata batches and never read 
   fs.readdirSync = function (...args) { directoryReads++; return originals.readdirSync.apply(this, args); };
   fs.readFileSync = function (file, ...args) {
     assert.ok(!String(file).endsWith('.jsonl'), 'Authorization must not scan transcript bodies');
-    if (String(file).includes('requirement-session-context')) contentReads++;
     return originals.readFileSync.call(this, file, ...args);
   };
   fs.openSync = function (file, ...args) {
     assert.ok(!String(file).endsWith('.jsonl'), 'Bounded metadata reads must not open transcript bodies');
+    if (String(file).includes('requirement-session-context')) contentReads++;
     return originals.openSync.call(this, file, ...args);
   };
   JSON.parse = function (...args) {
@@ -225,7 +225,7 @@ test('repeated 1200-row directories use bounded metadata batches and never read 
   try {
     for (let run = 0; run < 3; run++) assert.equal(access.visible(f.app, rows, f.a).length, 1188);
     assert.equal(directoryReads, 18, 'Each of six fixed metadata directories is read once per batch');
-    assert.equal(contentReads, 36, 'Only the twelve existing metadata files are parsed per batch');
+    assert.equal(contentReads, 36, 'Only the twelve existing requirement context files are opened per batch');
     assert.equal(manifestParses, 120, 'Content validation reuses each unchanged manifest parse, never parsing per conversation');
   } finally { Object.assign(fs, originals); JSON.parse = parse; }
   assert.ok(performance.now() - started < 5000, 'A 3600-row directory check must remain bounded');
