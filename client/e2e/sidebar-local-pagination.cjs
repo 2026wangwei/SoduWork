@@ -110,6 +110,37 @@ if (typeof electron === 'string') {
     assert.equal(await js(count), 1);
     assert.deepEqual(await js('errors'), []);
     report.cases.push('Reload recovers the signed-in workspace in one fresh request and replaces previously displayed rows');
+
+    const chatA = { id: 'new-chat-a', title: 'New chat A', at: 10, adapterId: 'pi' };
+    for (const view of ['create', 'history', 'apps']) {
+      rows.splice(0, rows.length, chatA);
+      revision++;
+      await js('WorkspaceShell.refreshConversationHistory()');
+      await until('row("new-chat-a") && !row("new-chat-b")');
+      if (view === 'create') rows.unshift({ id: 'new-chat-b', title: 'New chat B', at: 20, adapterId: 'pi' });
+      const previousWorkspace = workspace;
+      workspace = 'signed-in-' + view;
+      revision = 1;
+      const before = calls.length;
+      if (view === 'apps') await js('document.querySelector("[data-rail-view=apps]").click()');
+      else await js(`document.querySelector('.ws-nav-item[data-view="${view}"]').click()`);
+      const navigation = await js('opens.at(-1)');
+      assert.equal(navigation.key, view);
+      if (view === 'create') assert.equal(navigation.options.newSession, true);
+      await js('WorkspaceShell.refreshConversationHistory()');
+      const expectedB = view === 'create' ? 'row("new-chat-b")' : '!row("new-chat-b")';
+      await until('row("new-chat-a") && ' + expectedB + ' && document.querySelector("#wsLocalHistoryActions").hidden');
+      assert.equal(calls.length, before + 2);
+      assert.equal(calls[before].workspace, previousWorkspace);
+      assert.equal(calls[before + 1].workspace, undefined);
+      await js('row("new-chat-a").querySelector(".ws-chat").click()');
+      const reopened = await js('opens.at(-1)');
+      assert.equal(reopened.key, 'create');
+      assert.equal(reopened.options.chatId, chatA.id);
+      assert.equal(reopened.options.chatTitle, chatA.title);
+      report.cases.push('A remains in history and sends its original ID to the chat host after navigating to ' + view);
+    }
+    assert.deepEqual(await js('errors'), []);
     report.ok = true;
   }).catch(async error => {
     report.error = error.stack; console.error(error.stack);

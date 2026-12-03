@@ -100,7 +100,7 @@
       { "from": "../hub-backend/app/services/plugin_shared_media.py", "to": "plugin-media/plugin_shared_media.py" },
       { "from": "node_modules/openai", "to": "node_modules/openai" },
       { "from": "runtime-manifest.json", "to": "runtime-manifest.json" },
-      { "from": ".runtime/node", "to": "node" },
+      { "from": ".runtime/node", "to": "node", "filter": ["**/*", "!.soduwork-node-runtime.json"] },
       { "from": ".runtime/python", "to": "python", "filter": ["**/*", "!Lib/idlelib/help.html", "!**/__pycache__/**", "!**/*.pyc"] },
       {
         "from": "../LICENSE",

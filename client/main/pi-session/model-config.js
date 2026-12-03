@@ -483,8 +483,11 @@ async function fetchSelection(identity, name = '', timeoutMs = 8000, fetchImpl =
 }
 
 async function prepare(app, identity, modelName = '', options = {}) {
-  try { await require('../local-model-privacy.cjs').prepare(app); }
-  catch (_) { return { ok: false, reason: '本地模型隐私保护初始化失败，请检查本机安全存储后重试' }; }
+  try { await require('../local-model-privacy.cjs').prepare(app, options.resumePath); }
+  catch (error) {
+    if (error.code === 'LOCAL_MODEL_ARCHIVE_DAMAGED') return { ok: false, code: error.code, reason: error.message };
+    return { ok: false, reason: '本地模型隐私保护初始化失败，请检查本机安全存储后重试' };
+  }
   const got = await fetchSelection(identity, modelName, 8000, global.fetch, false, 'pi', { ...options, app });
   if (!got.ok) return got;
   const dir = agentDir(app);
