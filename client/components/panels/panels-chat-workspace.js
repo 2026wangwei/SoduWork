@@ -66,7 +66,7 @@
     autoPreviewed: false, autoPreviewKey: '', settledTurn: '', pendingPreviews: new Map(),
     active: '', files: [], summaryFiles: [], changes: [], services: [], tabs: [], states: Object.create(null),
     signature: '', seq: 0, epoch: 0, previewKey: '', previewText: '', previewError: '', previewLoading: false,
-    fileChanges: null, editor: null, editorDrafts: Object.create(null), editorDirty: false,
+    linkJournal: null, editor: null, editorDrafts: Object.create(null), editorDirty: false,
     observer: null, visibilityObserver: null, unlisten: null, unlistenElement: null, nativeShown: '', nativePending: false, frame: 0, nativeRequest: 0,
   };
   let autoTurns = info.previewTurns();
@@ -387,10 +387,10 @@
         ((owner?.deliveryTurn && item.turnId === owner.deliveryTurn) || archiveIds.has(item.artifactId)));
       if (versions.length) file = versions.length === 1 ? versions[0] : null;
     }
-    if (!file && !remoteId && WB.fileChanges?.files?.length) {
+    if (!file && !remoteId && WB.linkJournal?.files?.length) {
       // A control painted before the archive index arrived can still carry its
       // journal path. Resolve it against that journal and the reply's receipts.
-      const journal = WB.fileChanges;
+      const journal = WB.linkJournal;
       const recorded = links.workspaceFileTarget(value, journal.files.map(change =>
         ({ relative: change.path, change, journalOrigin: journal })), journal.cwd);
       if (recorded) file = links.archivedJournalWebsite(recorded, files);
@@ -912,8 +912,11 @@
     WB.historyPreview = snapshot?.localReplica === true;
     const turnTools = currentTurnTools(snapshot || {});
     const nextChanges = changes(turnTools);
-    WB.fileChanges = info.currentWorkJournal(snapshot);
-    const nextFiles = links.mergeFileChanges(files, WB.fileChanges);
+    // A retained link can name an old workspace after a follow-up. Its journal
+    // can identify an archived website even when it no longer describes current work.
+    WB.linkJournal = snapshot?.fileChanges || snapshot?.execution?.fileChanges || null;
+    const currentJournal = info.currentWorkJournal(snapshot);
+    const nextFiles = links.mergeFileChanges(files, currentJournal);
     // Text and HTML can open through their workspace path before the artifact
     // index arrives. Binary previews need the indexed file's read action.
     for (const file of nextFiles) {
@@ -949,7 +952,7 @@
       nextSummaryFiles.map(item => artifactKey(item) + ':' + Boolean(item.changedInTurn)).join('|') + '::' +
       selection.images.map(item => artifactKey(item) + ':' + Boolean(item.changedInTurn)).join('|') + '::' +
       nextChanges.map((item) => item.id + ':' + item.state).join('|') + '::' +
-      (WB.fileChanges?.capturedAt || 0) + '::' +
+      (currentJournal?.capturedAt || 0) + '::' +
       nextServices.map((item) => item.id + ':' + item.state + ':' + item.url).join('|');
     if (signature === WB.signature) {
       let restored = false;
@@ -961,8 +964,8 @@
     WB.signature = signature;
     WB.files = nextFiles; WB.summaryFiles = nextSummaryFiles; WB.changes = [
       ...nextChanges,
-      ...(Array.isArray(WB.fileChanges?.files) ? WB.fileChanges.files.filter(item =>
-        links.workspaceFileTarget(item.path, WB.summaryFiles, WB.fileChanges.cwd)).map(item => ({
+      ...(Array.isArray(currentJournal?.files) ? currentJournal.files.filter(item =>
+        links.workspaceFileTarget(item.path, WB.summaryFiles, currentJournal.cwd)).map(item => ({
         id: 'file:' + item.path, action: item.action === 'created' ? '新增' : item.action === 'deleted' ? '删除' : item.action === 'renamed' ? '重命名' : '修改',
         name: baseName(item.path), path: item.path, state: '已完成', fileChange: item,
       })) : []),
@@ -1075,7 +1078,7 @@
       active: '', files: [], summaryFiles: [], changes: [], services: [],
       tabs: [], states: Object.create(null), signature: '', previewKey: '', previewText: '', previewError: '',
       previewRequest: null, cloudOpenRequest: null, openingTaskFiles: new Set(),
-      previewLoading: false, fileChanges: null, editor: null, editorDrafts: Object.create(null), editorDirty: false,
+      previewLoading: false, linkJournal: null, editor: null, editorDrafts: Object.create(null), editorDirty: false,
       nativeShown: '', nativePending: false, frame: 0, ...keep,
     });
     if (previousRoot) {
