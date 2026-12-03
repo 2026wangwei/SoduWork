@@ -477,6 +477,10 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
               if (ctx._snap?.taskGoal) _syncRunnerTaskGoal();
               ctx._rememberConversationSnapshot(ctx._sessionId, ctx._snap);
               ctx._render();
+              // The turn can settle between opening the handle and subscribing.
+              // The opening scan may already have returned an empty workspace.
+              if (global.ChatOutputLinks?.shouldRefresh?.({ kind: 'snapshot', snapshot: ctx._snap }, initialSnapshot))
+                void ctx._pullOuts();
             }
           } catch (e) { /* Live events continue; a failed refresh must not hide history. */ }
         })();

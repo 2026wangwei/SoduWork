@@ -436,7 +436,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
   }
   async function saved(id, { refresh: update = false, verify, preferRecorded = false, onlyUpgrade = false,
     continuationPreview = false, freshNativeRead = false, allowUndispatchedTail = continuationPreview,
-    onStoredBody, allowOversizedPrefix = false } = {}) {
+    onStoredBody, allowOversizedPrefix = false, originalRunnerInputs } = {}) {
     const row = await resolve(id);
     if (!row || row.deleted || row.cached) return null;
     const check = readGuard(row, verify); check();
@@ -600,7 +600,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     if (data && transcriptError) return { ...data, coverage: { ...data.coverage, complete: false },
       nativeReadError: { code: transcriptError.code, reason: '设备对话记录校验失败，已显示可读取的执行记录' } };
     if (!dialogue.length || !usesDeviceDialogue(check.evidence()) || localDisplay && recorded?.coverage?.complete) return data;
-    const combined = withTranscript(data, dialogue);
+    const combined = withTranscript(data, dialogue, originalRunnerInputs);
     if (!combined?.unconfirmedUserTail || !refreshed || !checkTail || !data?.coverage?.complete ||
         data.nativeReadError || data.historyProtection || data.imported || hasUnresolvedTools(data) || manifest.active?.started !== false ||
         require('./runtime-segments').read(app, row.id) !== manifest) return combined;
@@ -852,7 +852,8 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     // finding a missing Pi archive. A cached prefix cannot certify that allocation.
     const manifest = refresh ? null : require('./runtime-segments').read(app, row.id, true);
     const recheck = refresh || require('./unstarted-pi-recovery.cjs').applies(manifest);
-    const check = guard(row), data = await saved(row.id, { refresh: recheck, freshNativeRead: true,
+    const originalRunnerInputs = new Map();
+    const check = guard(row), data = await saved(row.id, { refresh: recheck, freshNativeRead: true, originalRunnerInputs,
       allowUndispatchedTail: refresh && allowUndispatchedTail }); check();
     // Desktop sends bind to the state shown when the user chose to continue.
     // An admission that arrived since preview must not trigger a second dispatch.
@@ -872,7 +873,13 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     authorizeContinuation(verified);
     const nativeArchiveMissing = !refresh || data.nativeReadError?.code === 'NATIVE_HISTORY_MISSING' ||
       Boolean(data.imported && data.historyRecovery?.nativeArchiveMissing);
-    return require('./unstarted-pi-recovery.cjs').carry(data.nativeReadError, { row: verified, prefix: native.publicSnapshot(data.snapshot),
+    const prefix = native.publicSnapshot(data.snapshot);
+    // A frozen prefix outlives its original Runner source. Preserve the proven
+    // composer text so later checkpoints can append to the independent dialogue.
+    if (data.coverage?.complete) {
+      for (const [index, text] of originalRunnerInputs) prefix.messages[index].text = text;
+    }
+    return require('./unstarted-pi-recovery.cjs').carry(data.nativeReadError, { row: verified, prefix,
       ...(data.localArtifactHistory && !data.historyProtection && (locallyReceivedArtifacts(row, data) || !data.imported && allowsArtifacts(verified))
         ? { artifactHistory: data.localArtifactHistory } : {}), historyRecovery: { mode: 'device-history',
       ...(data.pendingUserTail ? { transcriptTail: data.pendingUserTail.marker } : {}),

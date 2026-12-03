@@ -1623,6 +1623,17 @@
     if(['streaming','running','queued'].includes(before?.status) &&
         !['streaming','running','queued'].includes(after.status))return true;
     if(previous.running && !execution.running)return true;
+    // Attaching can miss every live frame of a turn. An idle catch-up read
+    // can therefore contain a completed reply absent from the opening index.
+    if (event.kind === 'snapshot' && after.status === 'idle') {
+      const reply = after.messages?.at(-1), old = before?.messages?.at(-1);
+      if (reply?.role === 'assistant' && reply.done !== false) {
+        const text = message => message?.blocks?.findLast(block => block.kind === 'text')?.text || message?.text || '';
+        if (old?.role !== 'assistant' || old.done === false || reply.completedAt !== old.completedAt ||
+            (after.history?.messageEnd ?? after.messages.length) !== (before.history?.messageEnd ?? before.messages.length) ||
+            text(reply) !== text(old)) return true;
+      }
+    }
     const changed=(execution.taskExecutions||[]).some(row=>
       ['completed','failed','stopped','waiting'].includes(row.status) &&
       !(previous.taskExecutions||[]).some(old=>old.taskId===row.taskId && old.runId===row.runId && old.status===row.status));

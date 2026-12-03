@@ -1335,7 +1335,7 @@ test('only a confirmed first-page Runner archive absence can continue a preserve
   await assert.rejects(f.history.prepareContinuation(row.id, { refresh: true }), { code: 'NATIVE_HISTORY_UNAVAILABLE' });
 });
 
-test('Runner journal input without trailing spaces matches the recorded conversation in turn order', () => {
+test('Runner journal input matches Python whitespace stripping only for the corresponding user event', () => {
   const { withTranscript } = require('../main/conversation/conversation-body.cjs');
   const messages = [
     { role: 'user', text: 'first', id: 'segment:a:1' },
@@ -1347,7 +1347,10 @@ test('Runner journal input without trailing spaces matches the recorded conversa
     sources: [{ id: 'segment:a', adapterId: 'codex' }, { id: 'segment-b', adapterId: 'qwen' }] } };
   const dialogue = messages.map((m, i) => ({ role: m.role, text: i % 2 ? (m.text || 'one') : 'first  ' }));
   assert.equal(withTranscript(data, dialogue), data);
-  for (const changed of [' first', 'first\n', 'first\t ', 'first\u00a0 ', 'other']) {
+  for (const original of ['first\n', 'first\r\n', '\tfirst\t ', '\u3000first\u00a0 ', '\x1cfirst\x85']) {
+    assert.equal(withTranscript(data, [{ role: 'user', text: original }, ...dialogue.slice(1)]), data);
+  }
+  for (const changed of ['fir st', 'first\nbody', 'first\ufeff', 'first\u200b ', 'other']) {
     const result = withTranscript(data, [{ role: 'user', text: changed }, ...dialogue.slice(1)]);
     assert.equal(result.coverage.complete, false);
     assert.equal(result.snapshot.messages[messages.length].historyTranscriptBoundary, true);
@@ -1356,6 +1359,34 @@ test('Runner journal input without trailing spaces matches the recorded conversa
   assert.equal(differentReply.coverage.complete, false);
   const pi = { ...data, coverage: { complete: true, sources: [{ id: 'segment:a', adapterId: 'pi' }] } };
   assert.equal(withTranscript(pi, dialogue).coverage.complete, false);
+});
+
+test('reopening a continued Runner chat keeps the original input after its source is frozen', async t => {
+  const f = fixture(t), row = { ...f.row, path: '', adapterId: 'dsh' };
+  const segments = require('../main/conversation/runtime-segments');
+  const dialogue = [{ role: 'user', text: 'Create a harp\n' }, { role: 'assistant', text: 'Created' }];
+  const followUp = [{ role: 'user', text: 'Change the color' }, { role: 'assistant', text: 'Updated' }];
+  t.mock.method(require('../main/runner-runtime'), 'rpc', async (method, { ref, since }) => {
+    assert.equal(method, 'job.session');
+    const events = (ref === row.id ? dialogue : followUp).map(({ role, text }, i) => ({
+      seq: i + 1, kind: role === 'user' ? 'user' : 'say', text: text.trim(), done: true,
+    }));
+    return { ok: true, data: { ok: true, ref, seq: events.length, items: events.slice(since) } };
+  });
+  const [registered] = await f.history.register([row]);
+  const checkpoint = (entry, messages) => f.store.saveConversationTranscript(row.id, messages, {
+    expectedRevision: entry.replicaRevision, expectedCatalogRevision: entry.revision, expectedTransferId: '' });
+  assert.equal(checkpoint(registered, dialogue).ok, true);
+  const first = await f.history.prepareContinuation(row.id, { refresh: true });
+  await segments.save(f.app, { version: 1, id: row.id, owner: segments.scope(f.identity()), cwd: row.cwd,
+    originAdapter: 'dsh', prefix: first.prefix, historyRecovery: first.historyRecovery, deviceHistoryComplete: true,
+    segments: [], active: { sessionId: 'next-segment', adapterId: 'dsh', started: true } });
+  const second = await f.history.prepareContinuation(row.id, { refresh: true });
+  assert.deepEqual(require('../main/conversation/conversation-transcript.cjs').conversationTranscriptMessages(second.prefix.messages),
+    [...dialogue, ...followUp]);
+  const current = f.store.get(row.id);
+  assert.equal(checkpoint(current, second.prefix.messages).ok, true);
+  assert.deepEqual(f.store.conversationTranscript(row.id), [...dialogue, ...followUp]);
 });
 
 test('assistant blocks joined in the displayed conversation match split native messages', () => {
