@@ -152,7 +152,12 @@ app.whenReady().then(async () => {
   const { openConversation, session } = installOpening(confirmFullAccess, newChatAccess);
   require('../main/conversation/first-send-ipc.cjs').install({ app, ipcMain, BrowserWindow, session: sessions,
     identityOf, openConversation, sendConversation, detach() {}, attach: (_event, id) => openReply(session.findBySessionId(id)) });
-  require('../main/access-control/preferences').install({ app, ipcMain, BrowserWindow, confirmFullAccess });
+  const initialPreferences = Promise.withResolvers();
+  const preferenceIpc = { handle(channel, handler) {
+    ipcMain.handle(channel, channel === 'access-preferences-get'
+      ? async (...args) => { await initialPreferences.promise; return handler(...args); } : handler);
+  } };
+  require('../main/access-control/preferences').install({ app, ipcMain: preferenceIpc, BrowserWindow, confirmFullAccess });
   ipcMain.on('client-locale', (_event, value) => locale.setLocale(value));
   ipcMain.handle('pi-session-probe', (_event, id) => ({ ok: true, accessControl: catalog.runtime(id || 'pi').accessControl }));
   const runtimes = catalog.runtimes().filter(item => item.accessControl.supported);
@@ -180,13 +185,34 @@ app.whenReady().then(async () => {
   // Reuse the established production NativeChat dependency order, not its fake shell.
   for (const match of read('e2e/fixtures/workbench-annotations.html').matchAll(/<script src="\.\.\/\.\.\/([^"]+)"/g)) await load(match[1]);
   await js('SoduWorkI18n.setLocale("zh-CN");void 0;');
+  const input = path.join(profile, 'report.txt');
+  fs.writeFileSync(input, 'Isolated file-open fixture');
+  const record = path.join(app.getPath('userData'), 'access-preferences.json');
+  fs.writeFileSync(record, JSON.stringify({ schema: 2, mode: 'readonly', revision: 1 }));
+  const fileRequest = { newSession: true, tab: 'chat', source: 'file-open',
+    fileOpen: { cwd: profile, file: { name: 'report.txt', path: input } } };
+  const openFile = () => js('openComposePanel(' + JSON.stringify(fileRequest) + ').then(() => null)');
+  assert.equal(await js('AccessPreferences.snapshot().loaded'), false);
+  await openFile();
+  assert.equal(calls.length, 1); assert.equal(calls.at(-1).accessPolicy.mode, 'readonly');
+  report.cases.push('Opening an OS file while the preload preference read is pending honors the device read-only policy.');
+  fs.writeFileSync(record, JSON.stringify({ schema: 2, mode: 'full', revision: 2, fullConsentVersion: 1 }));
+  initialPreferences.resolve();
+  assert.equal(await js('AccessPreferences.ready().then(value => value.mode)'), 'full');
+  await openFile();
+  assert.equal(calls.length, 2); assert.equal(calls.at(-1).accessPolicy.mode, 'standard');
+  assert.equal(dialogs, 0); assert.equal(sends.length, 0);
+  report.cases.push('Opening another OS file with a confirmed device Full Access default creates a standard session without prompting or sending.');
+  assert.equal(await js("soduWorkAPI.accessPreferences.set('standard', 2).then(reply => reply.ok)"), true);
+  await until("AccessPreferences.snapshot().mode==='standard'");
+  const fileOpens = calls.length;
   await draft('保留这段未发送的内容'); await pick('readonly'); await pick('full');
-  let child = await dialog(); assert.equal(calls.length, 0); assert.equal(sends.length, 0);
+  let child = await dialog(); assert.equal(calls.length, fileOpens); assert.equal(sends.length, 0);
   assert.equal(await child.webContents.executeJavaScript('document.querySelector("#consentAllow").disabled'), true);
   await shot('select-full-zh', child); await click('#consentCancel', child);
   await until('document.querySelector("#cpPermissionName").textContent==="只读"');
   assert.equal(await js('document.querySelector("#cpInput").value'), '保留这段未发送的内容');
-  assert.equal(calls.length, 0); report.cases.push('Selecting full opens the actual native dialog immediately; cancellation preserves readonly and the unsent draft without creating a session.');
+  assert.equal(calls.length, fileOpens); report.cases.push('Selecting full opens the actual native dialog immediately; cancellation preserves readonly and the unsent draft without creating a session.');
   for (const [index, id] of ['pi', 'opencode', 'qwen', 'codex-harness'].entries()) {
     report.stage = 'prepare ' + id;
     if (id === 'pi') {

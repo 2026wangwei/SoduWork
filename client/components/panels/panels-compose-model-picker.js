@@ -856,6 +856,13 @@
     return loadPromise;
   }
 
+  function retryUnavailableNativeCatalog() {
+    if (runtime().id !== 'codex' || cloud() || activeScope !== loadContext().key || loading ||
+        !nativeRetryable || nativeCatalogAvailable || nativeDefaultAvailable) return;
+    const selected = state('codex');
+    if (!selected.modelName || selected.unavailable) return refresh(true);
+  }
+
   async function ready() {
     if (!loadPromise || activeScope !== loadContext().key) refresh();
     let pending;
@@ -928,7 +935,7 @@
     for (const selected of states.values()) delete selected.directoryPreference;
   }
 
-  global.ComposeModelPicker = { bind, close, refresh, ready, value, prepareRuntimeSwitch, resetNewDraft, resetDirectory, restoreSelection, releasePreference,
+  global.ComposeModelPicker = { bind, close, refresh, ready, retryUnavailableNativeCatalog, value, prepareRuntimeSwitch, resetNewDraft, resetDirectory, restoreSelection, releasePreference,
     unavailableReason: () => runtime().id === 'codex' && !cloud() ? nativeReason : '',
     hasManualChoice: () => state(runtime().id).modelChosen,
     usesSwitchDefault: () => state(runtime().id).useSwitchDefault === true,

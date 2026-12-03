@@ -15,7 +15,7 @@ function isTrusted(event) {
   } catch { return false; }
 }
 
-function snapshot(app) {
+function snapshot(app, unreadableMode = 'standard') {
   try {
     const value = JSON.parse(fs.readFileSync(file(app), 'utf8'));
     if (![1, 2].includes(value.schema) || !MODES.has(value.mode) || !Number.isSafeInteger(value.revision) || value.revision < 0) throw Error('invalid');
@@ -24,9 +24,7 @@ function snapshot(app) {
       return { mode: 'standard', revision: value.revision, needsDefaultConfirmation: true };
     return { mode: value.mode === 'full' && value.fullConsentVersion !== 1 ? 'standard' : value.mode, revision: value.revision };
   } catch (error) {
-    // A fresh profile uses the conservative product default. Invalid/unreadable
-    // saved preferences retain the same recovery behavior.
-    return { mode: 'standard', revision: 0 };
+    return { mode: error.code === 'ENOENT' ? 'standard' : unreadableMode, revision: 0 };
   }
 }
 function save(app, mode, current) {
@@ -48,7 +46,13 @@ function broadcast(BrowserWindow, value) {
 function forNewChat(app, options, interactive) {
   const opts = options || {};
   // Locally created requirements start new sessions and use system defaults; existing sessions and automation retain their original grants.
-  if (!interactive || opts.chatId || opts.automationId || opts.accessMode) return opts;
+  if (!interactive || opts.chatId || opts.automationId) return opts;
+  if (opts.source === 'file-open') {
+    // A file can reach the renderer before it loads the device preference.
+    const readOnly = opts.mode === 'readonly' || opts.accessMode === 'readonly' || snapshot(app, 'readonly').mode === 'readonly';
+    return { ...opts, mode: readOnly ? 'readonly' : 'full', accessMode: readOnly ? 'readonly' : 'standard' };
+  }
+  if (opts.accessMode) return opts;
   const support = require('../agent-runtime/runtime-catalog').runtime(opts.adapterId || 'pi')?.accessControl;
   if (!support?.supported) return opts;
   const mode = opts.mode === 'readonly' ? 'readonly' : snapshot(app).mode;
