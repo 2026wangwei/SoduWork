@@ -16,7 +16,7 @@ if (typeof electron === 'string') {
   const catalog = require('../main/agent-runtime/runtime-catalog');
   const { createRunnerRuntimeAdapter, getRunnerSessionDetails } = require('../main/agent-runtime/runner-adapter');
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-  let win, serial = 0, mode = 'mixed';
+  let win, serial = 0, mode = 'mixed', slowOutputIndex;
   const js = code => win.webContents.executeJavaScript(code, true).catch(error => { throw Error(code.slice(0, 180) + '\n' + error.message); });
   async function until(check) { for (let i = 0; i < 200; i++) { if (await check()) return; await delay(25); } throw Error('Timed out: ' + check); }
   const name = '示例企业官网.html', md = '成果说明.md';
@@ -66,6 +66,13 @@ if (typeof electron === 'string') {
         outputSnapshot: () => require('../main/pi-session/outputs').scan(cwd, 0, recent),
         snapshot: () => ({ status: 'idle', tools: [], messages: (mode === 'markdown' ? documentArchive : archive).map(item => item.kind === 'user'
           ? { role: 'user', text: item.text } : { role: 'assistant', done: true, blocks: [{ kind: 'text', text: item.text }] }) }) };
+      if (slowOutputIndex) {
+        const pending = slowOutputIndex;
+        handle.outputSnapshotAsync = async () => {
+          await pending;
+          return handle.outputSnapshot();
+        };
+      }
     } else {
       const adapter = createRunnerRuntimeAdapter({ runtimeSpec: catalog.runtime(id),
         modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture', key: 'fixture' } }) },
@@ -81,17 +88,31 @@ if (typeof electron === 'string') {
   }
   app.whenReady().then(async () => {
     const bridge = require('../main/agent-runtime/pi-session-bridge'); bridge.get = ref => sessions.get(ref);
-    require('../main/pi-session/ipc').install({ app, ipcMain, BrowserWindow, identityOf: () => null, capabilityGrantsOf: () => [] });
+    // The fixture registers only its own synthetic handles. Keep production
+    // artifact indexing, reads and native preview IPC active.
+    require('../main/pi-session/artifact-ipc').install({ app, ipcMain, BrowserWindow,
+      session: { get: ref => sessions.get(ref) }, workDir: () => root });
     require('../main/work-preview').install({ app, ipcMain, BrowserWindow, WebContentsView, shell: { openExternal: async () => { throw Error('No external navigation in fixture'); } } });
-    for (const channel of ['pi-session-open', 'pi-session-history', 'pi-session-release', 'pi-session-runtime-models']) ipcMain.removeHandler(channel);
     ipcMain.handle('pi-session-open', (_event, options) => restore(options.adapterId || 'pi'));
+    // The fixture page is not the app host. There are no plugin-owned chats
+    // here, so the synthetic native archive is the only entry.
+    ipcMain.handle('pi-session-open-application', () => ({ ok: true, handled: false }));
     ipcMain.handle('pi-session-history', () => ({ ok: true, chats: [] }));
+    ipcMain.handle('pi-session-runtimes', () => ({ ok: true, runtimes: catalog.runtimes() }));
     ipcMain.handle('pi-session-runtime-models', () => ({ ok: true, items: [] }));
+    ipcMain.handle('pi-session-snapshot', (_event, ref) => {
+      const handle = sessions.get(ref);
+      return handle ? { ok: true, snapshot: handle.snapshot() } : { ok: false };
+    });
+    ipcMain.handle('access-preferences-get', () => ({ ok: true, mode: 'standard' }));
     ipcMain.handle('pi-session-release', (_event, ref) => { artifacts.closeRef(ref); sessions.delete(ref); return { ok: true }; });
     const source = path.join(__dirname, 'fixtures/workbench-annotations.html'), scripts = [];
     const html = fs.readFileSync(source, 'utf8').replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (_, attrs, body) => {
       const src = attrs.match(/src=["']([^"']+)/); scripts.push(src ? fs.readFileSync(path.resolve(path.dirname(source), src[1]), 'utf8') : body); return '';
     });
+    for (const file of ['compose-candidate-navigation.js', 'chat-plugin-mention-model.js', 'chat-plugin-mention.js'].reverse()) {
+      scripts.unshift(fs.readFileSync(path.join(client, 'components/panels', file), 'utf8'));
+    }
     const fixture = path.join(out, 'native-chat.html');
     fs.writeFileSync(fixture, html.replace('<meta charset="utf-8">', '<meta charset="utf-8"><base href="' + pathToFileURL(path.dirname(source) + path.sep).href + '">'));
     win = new BrowserWindow({ show: false, width: 1280, height: 860, webPreferences: { preload: path.join(client, 'preload.js'), contextIsolation: true, nodeIntegration: false, offscreen: true, backgroundThrottling: false } });
@@ -102,16 +123,32 @@ if (typeof electron === 'string') {
       makeFiles(path.join(root, 'work-' + spec.id), spec.id);
       let firstId;
       for (let attempt = 0; attempt < 2; attempt++) {
+        let releaseIndex;
+        if (spec.id === 'pi' && !attempt) slowOutputIndex = new Promise(resolve => { releaseIndex = resolve; });
         await win.loadFile(fixture);
         for (const file of JSON.parse(fs.readFileSync(path.join(client, 'core/locales/manifest.json')))) await js(fs.readFileSync(path.join(client, 'core/locales', file), 'utf8'));
         for (const file of ['core/i18n-dom.js', 'core/i18n.js']) await js(fs.readFileSync(path.join(client, file), 'utf8') + '\nvoid 0;');
         for (const script of scripts) await js(script + '\nvoid 0;');
         await js('SoduWorkI18n.setLocale(' + JSON.stringify(attempt ? 'en-US' : 'zh-CN') + ');NativeChat.enter("","archive-' + spec.id + '",{adapterId:' + JSON.stringify(spec.id) + '});void 0;');
         const selector = 'Array.from(document.querySelectorAll(".nmsg.ai [data-open-app]")).find(e=>e.textContent===' + JSON.stringify(name) + ')';
+        if (releaseIndex) {
+          const early = 'Array.from(document.querySelectorAll(".nmsg.ai .nmd code")).find(e=>e.textContent===' + JSON.stringify(name) + '&&!e.closest("[data-open-app]"))';
+          try {
+            await until(() => js('Boolean(' + early + ')'));
+            await click(early);
+            assert.equal(win.contentView.children.length, 0, 'the unresolved historical path cannot open native preview');
+          } catch (error) {
+            report.earlyPreview = await js('({lines: Array.from(document.querySelectorAll(".nmsg")).map(e => e.innerText), notices: window.notices, errors: window.errors})');
+            throw error;
+          } finally {
+            releaseIndex();
+            slowOutputIndex = null;
+          }
+        }
         await until(() => js('Boolean(' + selector + ')'));
         const id = await js(selector + '.dataset.openApp');
         if (!attempt) firstId = id; else assert.equal(id, firstId, 'artifact identity survives a new handle/ref');
-        await click(selector);
+        if (!releaseIndex) await click(selector);
         await until(async () => {
           for (const view of win.contentView.children) {
             if (view.webContents && !view.webContents.isDestroyed() && decodeURIComponent(view.webContents.getURL()).endsWith(name)) {
@@ -120,6 +157,7 @@ if (typeof electron === 'string') {
           }
           return false;
         });
+        if (releaseIndex) report.cases.push('Pi history: one click before the output index opens verified HTML after attachment.');
         assert.equal(await js('ChatWorkbench.state().open'), true);
         await click('Array.from(document.querySelectorAll(".nmsg.ai [data-open-app]")).find(e=>e.textContent==="成果说明")');
         await until(() => js('document.querySelector(".ncw-markdown h1")?.textContent==="历史成果说明"'));
@@ -155,6 +193,7 @@ if (typeof electron === 'string') {
       await js('NativeChat.reset();void 0;');
       report.cases.push(spec.id + ': nested Markdown auto-opens; filename is marked clickable; actual mouse closes and reopens the right preview');
     }
+    assert.deepEqual(report.console || [], []);
     report.ok = true;
   }).catch(error => { report.error = error.stack || String(error); })
     .finally(async () => {

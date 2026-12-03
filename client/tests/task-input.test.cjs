@@ -576,6 +576,40 @@ test('new rework session loads the latest delivery and later requirement uploads
  assert.doesNotMatch(prompt,/old-rework/);
 });
 
+test('a retry keeps the rejected review instructions and required HTML after the pending marker is consumed', async t => {
+ const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+ const root = fs.mkdtempSync(path.join(os.tmpdir(),'soduwork-rework-format-retry-'));
+ t.after(() => fs.rmSync(root,{recursive:true,force:true}));
+ const prior = {state:'failed', executor:'native', conversationId:'chat', turnId:'first-rework',
+   reworkRequestId:'review-a', reworkContext:{feedback:'改为 HTML 格式', actor:'Reviewer'}};
+ let task = {id:'t', status:'doing', ownerClientId:'d', workRouting:{conversationTurn:prior}};
+ const calls = [], captures = [];
+ t.mock.method(require('../main/pi-session/task-delivery.cjs'),'capture',async (_handle,_outcome,_scope,options) => {
+   captures.push(options); return null;
+ });
+ t.mock.method(global,'fetch',async (url,options) => {
+   if(url.endsWith('/tasks/t')) return Response.json(task);
+   if(url.endsWith('/attachments')) return Response.json([]);
+   const body = JSON.parse(options.body);
+   calls.push(body);
+   const turn = {...prior, turnId:body.turnId, state:body.action==='prepare' ? 'queued' : 'running'};
+   if(body.action==='prepare') task = {...task, workRouting:{conversationTurn:turn}};
+   return Response.json({turn,task});
+ });
+ const identity = {hub:'http://fixture',clientId:'d',session:
+   Buffer.from(JSON.stringify({typ:'device',uid:'u',cid:'d',iat:1,exp:9e9})).toString('base64url')+'.'+'0'.repeat(64)};
+ const runtime = {handle:{sessionId:'chat',cwd:root,adapterId:'pi',taskIds:['t']},app:{getPath:()=>root}};
+ const prepared = await prepare(identity,'t','chat','second-rework','Please continue',
+   {reuseConversation:true,reworkSession:true,expectedReworkRequestId:'review-a',retryOfTurnId:'first-rework'},runtime);
+ assert.match(prepared.text,/Reviewer/);
+ assert.match(prepared.text,/改为 HTML 格式/);
+ assert.equal(calls[0].expectedReworkRequestId,'review-a');
+ assert.equal(calls[0].retryOfTurnId,'first-rework');
+ await prepared.beforeTurn();
+ await prepared.afterTurn('completed');
+ assert.equal(captures[0].requestedFormat,'.html');
+});
+
 test('reopened native task continues the original running receipt without preparing a duplicate', async t => {
  const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'soduwork-original-recovery-'));

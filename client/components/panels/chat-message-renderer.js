@@ -416,6 +416,20 @@
   function _render() {
     const el = ctx._mount();
     if (!el) return;
+    const draft = ctx._composerRework?.();
+    let reworkMode = el.querySelector('[data-chat-rework]');
+    if (draft && !reworkMode) {
+      el.querySelector('.nbox')?.insertAdjacentHTML('afterbegin',
+        '<div class="nchat-rework-mode" data-chat-rework hidden>' +
+        '<span>返修草稿</span><span data-chat-rework-title></span>' +
+        '<button type="button" data-close-chat-rework>退出返修</button></div>');
+      reworkMode = el.querySelector('[data-chat-rework]');
+    }
+    if (reworkMode) {
+      reworkMode.hidden = !draft;
+      const title = reworkMode.querySelector('[data-chat-rework-title]');
+      if (title) title.textContent = draft ? ctx._collabTasks?.get(draft.taskId)?.task?.title || '' : '';
+    }
     global.ChatCloudHandoff?.sync(el, ctx._snap);
     global.AccessControls?.sync(el, ctx._ref, ctx._snap, ctx.esc, button =>
       ctx._answerUi('permission', button.dataset.uiValue, button));
