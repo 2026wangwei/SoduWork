@@ -135,6 +135,66 @@ test('reopened cards reveal and package their own turn after the workspace is re
   assert.equal(calls.length, 2);
 });
 
+test('native document viewers receive an independent copy of the clicked turn', async t => {
+  const f = fixture(t), runtime = require('../main/conversation/artifact-runtime');
+  const names = ['财务汇总.xlsx', 'proposal.docx', 'slides.pptx', 'prior.xls', 'brief.doc', 'deck.ppt',
+    'review.odt', 'quarter.ods', 'demo.odp', 'author.pages', 'budget.numbers', 'letter.rtf', 'note.mp3'];
+  await f.deliver('first', Object.fromEntries(names.map(name => [name, 'first ' + name])));
+  const archive = await f.deliver('second', Object.fromEntries(names.map(name => [name, 'second ' + name])));
+  fs.rmSync(f.cwd, { recursive: true });
+  const view = { sessionId: f.id, localReplica: true };
+  runtime.bindTurnArchives(view, () => versions.readers(f.profile, f.id, archive, f.guard));
+  const opened = [];
+  require('../main/attachment-files').install({
+    app: { getPath: () => f.root, once: (_event, cleanup) => t.after(cleanup) }, ipcMain: { handle() {} },
+    shell: { openPath: async target => { opened.push(target); return ''; } },
+  });
+  for (const row of versions.list(archive)) {
+    const result = await runtime.action(view, 'restored', 'version:' + row.versionId, 'open', {});
+    assert.equal(result.external, true, row.relative);
+    const copy = opened.at(-1);
+    assert.equal(path.basename(copy), row.relative);
+    assert.equal(fs.readFileSync(copy, 'utf8'), row.turnId + ' ' + row.relative);
+    fs.writeFileSync(copy, 'saved by the viewer');
+  }
+  assert.equal(new Set(opened).size, names.length * 2);
+  for (const { reader } of await versions.readers(f.profile, f.id, archive, f.guard))
+    for (const file of reader.snapshot().items) assert.equal(reader.verify(file.path), true);
+});
+
+test('archived skill packages and delimited data remain downloadable without a system file handoff', async t => {
+  const f = fixture(t), runtime = require('../main/conversation/artifact-runtime');
+  const names = ['custom.skill', 'table.csv', 'table.tsv'];
+  const archive = await f.deliver('first', Object.fromEntries(names.map(name => [name, 'original ' + name])));
+  let allowed = true;
+  const guard = () => { if (!allowed) throw Error('access revoked'); };
+  const legacy = { historyArtifacts: (await versions.readers(f.profile, f.id, archive, guard))[0].reader };
+  const view = { sessionId: f.id, localReplica: true };
+  runtime.bindTurnArchives(view, () => versions.readers(f.profile, f.id, archive, guard));
+  const records = versions.list(archive);
+  assert.equal(records.length, names.length);
+  for (const [ref, session, rows] of [
+    ['versions', view, records.map(row => [row.relative, 'version:' + row.versionId])],
+    ['legacy', legacy, legacy.historyArtifacts.snapshot().items.map(row => [row.relative, row.artifactId])],
+  ]) {
+    t.after(() => runtime.closeRef(ref));
+    for (const [name, id] of rows) {
+      let url;
+      const result = await runtime.action(session, ref, id, 'open', { shell: { openExternal: async value => { url = value; } } });
+      assert.equal(result.ok, true, result.reason);
+      assert.equal(new URL(url).hostname, '127.0.0.1');
+      const response = await fetch(url);
+      assert.equal(response.headers.get('content-disposition'), 'attachment');
+      assert.equal(await response.text(), 'original ' + name);
+      const other = names.find(file => file !== name);
+      assert.equal((await fetch(new URL(other, url))).status, 404);
+      allowed = false;
+      try { assert.equal((await fetch(url)).status, 404); }
+      finally { allowed = true; }
+    }
+  }
+});
+
 test('a single document in a legacy directory history retains its original bytes and library revision', async t => {
   const f = fixture(t), runtime = require('../main/conversation/artifact-runtime');
   const packages = require('../main/conversation/delivery-package-worker');
@@ -342,6 +402,68 @@ test('a multi-file export interrupted before publication can retry on a volume w
   assert.equal(fs.readFileSync(copies[0][1].path, 'utf8'), 'manual');
   assert.deepEqual(rebuilt.map(row => fs.readFileSync(row.path, 'utf8')), ['one', 'two']);
   assert.deepEqual((await versions.exportTurn(options)).map(row => row.path), rebuilt.map(row => row.path));
+});
+
+test('Windows working copy publication rechecks authority and staged files on sharing violations', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const locked = code => Object.assign(Error('Windows sharing violation'), { code });
+  async function arrange(t, beforeRename) {
+    const f = fixture(t), turnId = 'locked';
+    const archive = await f.deliver(turnId, { 'report.md': 'verified' });
+    const rename = fs.renameSync;
+    let attempts = 0;
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      if (path.basename(from).startsWith('.soduwork-copy-')) beforeRename(++attempts, from);
+      return rename(from, to);
+    });
+    return { run: (guard = f.guard) => versions.exportTurn({ ...f, archive, turnId, guard }),
+      attempts: () => attempts, published: () => fs.readdirSync(path.join(f.workspace, '会话成果', f.workspaceKey)) };
+  }
+  await t.test('brief locks on a file and its directory are retried', async t => {
+    const copy = await arrange(t, attempt => {
+      if (attempt === 1) throw locked('EPERM');
+      if (attempt === 2) throw locked('EBUSY');
+    });
+    const [row] = await copy.run();
+    assert.equal(fs.readFileSync(row.path, 'utf8'), 'verified');
+    assert.equal(copy.attempts(), 3);
+    assert.deepEqual(copy.published(), [path.basename(path.dirname(row.path))]);
+  });
+  await t.test('revoked access prevents another rename', async t => {
+    const copy = await arrange(t, () => { throw locked('EBUSY'); });
+    await assert.rejects(copy.run(() => { if (copy.attempts()) throw Error('Revoked'); }), /Revoked/);
+    assert.equal(copy.attempts(), 1);
+    assert.deepEqual(copy.published(), []);
+  });
+  await t.test('altered staged bytes cannot be published on retry', async t => {
+    const copy = await arrange(t, (_attempt, directory) => {
+      fs.writeFileSync(path.join(directory, 'report.md'), 'unverified');
+      throw locked('EPERM');
+    });
+    await assert.rejects(copy.run(), /工作副本内容已变化/);
+    assert.equal(copy.attempts(), 1);
+    assert.deepEqual(copy.published(), []);
+  });
+  await t.test('persistent failures stop without publishing a partial directory', async t => {
+    const copy = await arrange(t, () => { throw locked('EPERM'); });
+    await assert.rejects(copy.run(), { code: 'EPERM' });
+    assert.equal(copy.attempts(), 5);
+    assert.deepEqual(copy.published(), []);
+  });
+  await t.test('a concurrent publisher finishes while the first waits', async t => {
+    let winner;
+    const copy = await arrange(t, attempt => {
+      if (attempt === 1) { winner = copy.run(); throw locked('EPERM'); }
+    });
+    const [reused] = await copy.run(() => winner);
+    const [original] = await winner;
+    assert.equal(reused.path, original.path);
+    assert.equal(reused.unchanged, true);
+    assert.equal(original.unchanged, false);
+    assert.equal(copy.attempts(), 2);
+    assert.deepEqual(copy.published(), [path.basename(path.dirname(original.path))]);
+  });
 });
 
 

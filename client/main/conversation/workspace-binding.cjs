@@ -8,6 +8,7 @@ const { assertNoLinks } = require('../plugin-resources');
 const metadata = require('./metadata-snapshot.cjs');
 
 const changed = reason => Object.assign(Error(reason), { code: 'WORKSPACE_RELOCATION_REQUIRED' });
+const unavailableRecord = reason => Object.assign(Error(reason), { code: 'WORKSPACE_RECORD_UNAVAILABLE' });
 const samePath = (left, right) => Boolean(left && right && !path.relative(left, right));
 function observe(cwd) {
   if (!path.isAbsolute(cwd || '')) throw changed('会话工作目录无效');
@@ -24,20 +25,37 @@ function fileFor(app, id) {
   return path.join(app.getPath('userData'), 'conversation-workspaces',
     crypto.createHash('sha256').update(id).digest('hex') + '.json');
 }
-function read(app, id) {
+function read(app, id, observed) {
   const file = fileFor(app, id);
+  let bytes, stat;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try { ({ bytes, stat } = metadata.read(path.dirname(file), file, { maxBytes: 256 * 1024 })); break; }
+    catch (error) {
+      if (!attempt && error.code === 'ENOENT') return null;
+      if (!attempt && error.code === 'CONVERSATION_METADATA_CHANGED') continue;
+      if (['EACCES', 'EPERM'].includes(error.code))
+        throw unavailableRecord('无法读取会话工作目录记录，请检查本机账号的文件读取权限后重试');
+      if (['CONVERSATION_METADATA_CHANGED', 'EBUSY', 'ENOENT'].includes(error.code))
+        throw unavailableRecord('会话工作目录记录在读取时变化或被占用，请重新打开会话');
+      throw unavailableRecord('无法安全读取会话工作目录记录，请检查本地存储和记录文件是否为普通文件');
+    }
+  }
   try {
-    const { bytes } = metadata.read(path.dirname(file), file, { maxBytes: 256 * 1024 });
-    const value = JSON.parse(bytes);
+    // Windows backup and text tools can preserve JSON with a Unicode BOM.
+    let encoding = 'utf-8';
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) encoding = 'utf-16le';
+    else if (bytes[0] === 0xfe && bytes[1] === 0xff) encoding = 'utf-16be';
+    const value = JSON.parse(new TextDecoder(encoding, { fatal: true }).decode(bytes));
     if (value.version !== 1 || !path.isAbsolute(value.cwd) || typeof value.identity !== 'string' ||
+        (value.scratchRef !== undefined && typeof value.scratchRef !== 'string') ||
         (value.replaced !== undefined && typeof value.replaced !== 'boolean') ||
         !Array.isArray(value.aliases) || !Array.isArray(value.unverifiedAliases) ||
         ![...value.aliases, ...value.unverifiedAliases].every(p => typeof p === 'string' && path.isAbsolute(p)))
       throw Error();
+    observed?.(stat);
     return value;
-  } catch (error) {
-    if (error.code === 'ENOENT') return null;
-    throw changed('本地会话的工作目录记录无法读取，请检查本地存储后重试');
+  } catch {
+    throw unavailableRecord('会话工作目录记录的格式无效，请从可信的本机备份恢复该记录后重试');
   }
 }
 function check(binding, executionCwd = binding.cwd) {
@@ -148,6 +166,28 @@ function at(binding, cwd) {
   const actual = available(cwd);
   return Boolean(actual && actual.identity === binding.identity && samePath(actual.cwd, binding.cwd));
 }
+function ownsScratch(binding, workRoot, cwd, root = binding?.cwd) {
+  if (!binding?.scratchRef || !workRoot || !samePath(root, binding.cwd) || !at(binding, cwd)) return false;
+  try {
+    return require('./device-history-artifacts.cjs').isScratchDirectory(workRoot, cwd, binding.cwd, binding.scratchRef);
+  } catch { return false; }
+}
+function recoverScratch(app, row, workRoot, receipt, originAdapter) {
+  if (!workRoot || !receipt?.firstTurnAt || !originAdapter) return;
+  let recorded;
+  const binding = read(app, row.id, stat => { recorded = stat; });
+  if (!binding || binding.scratchRef || binding.replaced || binding.unverifiedAliases.length || recorded.nlink !== 1n) return;
+  const artifacts = require('./device-history-artifacts.cjs');
+  const window = artifacts.allocation(row, workRoot, receipt), firstTurn = artifacts.epoch(receipt.firstTurnAt);
+  // Runner timestamps its user event to the second. It can precede a fractional dispatch start.
+  if (!window || !firstTurn || firstTurn > window.end) return;
+  // A binding first observed after the original run could describe a replacement at the same path.
+  if (Number(recorded.ctimeNs) / 1e6 > firstTurn || Number(recorded.mtimeNs) / 1e6 > firstTurn) return;
+  if (originAdapter !== 'pi' && require('../agent-runtime/runner-adapter')
+    .runnerRefForDispatch('chat:' + receipt.taskId + ':' + originAdapter) !== row.id) return;
+  const owned = { ...binding, scratchRef: receipt.taskId };
+  if (ownsScratch(owned, workRoot, row.cwd)) write(app, row.id, owned, binding);
+}
 async function runnerPolicy(app, resume, binding, rpc = require('../runner-runtime').rpc) {
   const segments = require('./runtime-segments');
   const record = segments.read(app, resume.id);
@@ -183,4 +223,4 @@ async function confirmReplacement(window, old, selected) {
   return answer.response === 1;
 }
 module.exports = { forget, capture, check, write, read, resolve, matches, rebasePolicy, pick, confirmReplacement,
-  samePath, at, runnerPolicy };
+  samePath, at, ownsScratch, recoverScratch, runnerPolicy };

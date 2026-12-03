@@ -23,6 +23,7 @@ class DispatchChoiceTests(unittest.TestCase):
             self.assertIn("Markdown（.md）", prompt)
             self.assertIn("普通静态图片用 PNG", prompt)
             self.assertIn("用户指定的模板、格式或多个版本优先", prompt)
+            self.assertIn(".soduwork/evidence/", prompt)
         for criterion in task.acceptance_criteria:
             self.assertIn(criterion, local_prompt)
 

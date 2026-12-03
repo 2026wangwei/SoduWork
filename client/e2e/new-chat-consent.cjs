@@ -90,7 +90,13 @@ function installOpening(confirmFullAccess, newChatAccess) {
     require: name => name.startsWith('node:') ? require(name) : require(path.resolve(client, 'main/pi-session', name)),
   });
   vm.runInContext(code, context);
-  ipcMain.handle('pi-session-open', (event, options) => context.openConversation(event, options));
+  ipcMain.handle('pi-session-open', async (event, options) => {
+    if (options?.historyIntent === 'continue' && piRecovery?.beforeContinue) {
+      const refusal = await piRecovery.beforeContinue();
+      if (refusal) return refusal;
+    }
+    return context.openConversation(event, options);
+  });
   return { openConversation: context.openConversation, session };
 }
 function openReply(handle) {
@@ -100,7 +106,7 @@ function openReply(handle) {
     cwd: profile, mode: 'full', model: { id: 'isolated', label: 'Isolated test model' },
     accessControl: catalog.runtime(handle.adapterId).accessControl, snapshot: handle.snapshot() };
 }
-async function sendConversation(ref, text, _files, options, _observe, _request, guard) {
+async function sendConversation(ref, text, _files, options, observe, _request, guard) {
   await guard?.();
   const handle = sessions.get(ref);
   assert.ok(handle);
@@ -108,11 +114,19 @@ async function sendConversation(ref, text, _files, options, _observe, _request, 
   if (failNextSend) { failNextSend = false; return { ok: false, reason: 'Isolated send failure', accepted: false }; }
   guard?.beforeDispatch();
   if (piRecovery && handle === piRecovery.model.handle) {
-    const result = await handle.submit(text, [], options).completion;
-    assert.ok(result.ok, result.reason);
-    await piRecovery.history.capture(handle, identity);
-    await piRecovery.history.backfill(handle.sessionId);
-    win.webContents.send('pi-session-event', { kind: 'settled', ref, sessionId: handle.sessionId, snapshot: handle.snapshot() });
+    const submitted = await handle.submit(text, [], options);
+    if (!submitted.accepted) return submitted.result;
+    const history = piRecovery.history;
+    observe?.(submitted.completion);
+    // The desktop acknowledges admission while the model is still streaming.
+    submitted.completion.then(async result => {
+      assert.ok(result.ok, result.reason);
+      await history.capture(handle, identity);
+      await history.backfill(handle.sessionId);
+      win.webContents.send('pi-session-event', { kind: 'settled', ref, sessionId: handle.sessionId,
+        submissionId: options.submissionId, snapshot: handle.snapshot() });
+    }).catch(error => report.errors.push(String(error)));
+    return { ok: true, accepted: true, queued: submitted.queued, queueId: submitted.queueId, snapshot: handle.snapshot() };
   }
   return { ok: true, snapshot: handle.snapshot() };
 }
@@ -181,6 +195,14 @@ app.whenReady().then(async () => {
       piRecovery = { model, history: require('../main/conversation/shared-history.cjs').create({
         app, session, identityOf: () => identity, workRoot: () => dir }) };
     }
+    let releaseFirstReply;
+    if (id === 'pi') {
+      const gate = new Promise(resolve => { releaseFirstReply = resolve; });
+      piRecovery.model.reply(async (_body, count) => {
+        if (count === 1) await gate;
+        return { text: count === 1 ? 'Fixture complete.' : 'Supplement received ' + count };
+      });
+    }
     const lang = index % 2 ? 'en-US' : 'zh-CN';
     await js(`SoduWorkI18n.setLocale(${JSON.stringify(lang)});document.documentElement.dataset.theme=${JSON.stringify(index % 2 ? 'ruby' : 'azure')};soduWorkAPI.reportTheme({theme:document.documentElement.dataset.theme,tokens:{'--accent':getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()}});void 0;`);
     await draft('Consent fixture ' + id); await adapter(id);
@@ -192,14 +214,52 @@ app.whenReady().then(async () => {
     report.stage = 'confirm ' + id; await click('#consentAcknowledged', child); await click('#consentAllow', child);
     await until(`document.querySelector('#cpPermissionName').textContent===${JSON.stringify(lang === 'zh-CN' ? '完全访问' : 'Full access')}`);
     assert.equal(calls.length, before); await shot('confirmed-' + id);
-    await click('#cpGo'); await until(() => sends.length === beforeSends + 1, 'first send ' + id);
+    if (id === 'pi') {
+      await js(`{
+        const ready = ComposeRuntime.ready;
+        ComposeRuntime.ready = async () => {
+          ComposeRuntime.ready = ready;
+          await new Promise(resolve => { window.releaseFirstSelection = resolve; });
+          return ready();
+        };
+      } void 0;`);
+    }
+    await click('#cpGo');
+    if (id === 'pi') {
+      await until('typeof releaseFirstSelection === "function"');
+      assert.equal(await js('document.querySelector("#cpGo").getAttribute("aria-busy")'), 'true');
+      await click('#cpInput');
+      for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Return' });
+      await js('releaseFirstSelection(); void 0');
+    }
+    await until(() => sends.length === beforeSends + 1, 'first send ' + id);
     assert.equal(calls.length, before + 1); assert.equal(calls.at(-1).adapterId, id);
     assert.equal(calls.at(-1).accessPolicy.mode, 'full'); assert.equal(dialogs, beforeDialogs + 1);
     report.cases.push(id + ': real checkbox/mouse consent before send; full policy reaches runtime open once; first message sends without another native window.');
     if (id === 'pi') {
+      const handle = piRecovery.model.handle, chatId = handle.sessionId;
+      const supplements = ['Add the weekend schedule.', 'Include the accessible entrance.'];
+      try {
+        await until(() => piRecovery.model.requests.length === 1, 'first model request started');
+        await until(`NativeChat.sessionInfo()?.ref === ${JSON.stringify(handle.ref)} && NativeChat.isBusy()`, 'first turn attached and running');
+        for (const text of supplements) {
+          await click('#nchatInput'); await win.webContents.insertText(text);
+          for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Return' });
+          await until(() => handle.snapshot().execution.queue.some(row => row.text === text), 'active-turn supplement queued');
+        }
+        assert.deepEqual(handle.snapshot().execution.queue.map(row => row.text), supplements);
+        assert.equal(piRecovery.model.requests.length, 1);
+        await until('document.querySelectorAll(\'[data-queue-action="send-now"]\').length === 2', 'both supplements have steering controls');
+      } finally { releaseFirstReply(); }
+      await until('document.querySelector("#nchatList")?.textContent.includes("Supplement received 3")', 'both supplements delivered');
+      const firstChatRequests = piRecovery.model.requests.length;
+      assert.equal(firstChatRequests, 3);
+      const userMessages = piRecovery.model.requests.at(-1).messages.filter(message => message.role === 'user');
+      for (const text of ['Consent fixture pi', ...supplements])
+        assert.equal(userMessages.filter(row => JSON.stringify(row.content).includes(text)).length, 1, text);
+      report.cases.push('The home composer admits its first turn once. While its model response is held open, two distinct Enter submissions queue with steering controls and each reaches that same Pi conversation once.');
       report.stage = 'return to the original Pi conversation';
       await until('document.querySelector("#nchatList")?.textContent.includes("Fixture complete.")', 'first Pi reply');
-      const handle = piRecovery.model.handle, chatId = handle.sessionId;
       await draft('Another conversation'); await adapter('opencode'); await pick('standard');
       await click('#cpGo');
       await until(() => sends.at(-1).text === 'Another conversation', 'second conversation sent');
@@ -230,7 +290,7 @@ app.whenReady().then(async () => {
       await click('#consentAcknowledged', child); await click('#consentAllow', child);
       await until('document.querySelector("#nchatModeName")?.textContent === "完全访问"', 'confirmed session upgrade');
       assert.equal(handle.snapshot().accessPolicy.mode, 'full');
-      assert.equal(dialogs, beforeDialogs + 2); assert.equal(piRecovery.model.requests.length, 1);
+      assert.equal(dialogs, beforeDialogs + 2); assert.equal(piRecovery.model.requests.length, firstChatRequests);
       report.cases.push('After sending in another conversation, a completed Pi SDK turn reopens in the account’s passive history with Full access selected and enabled. Switching to Standard reattaches the original runtime; switching back to Full requires fresh native modal confirmation.');
       // Older clients can commit the display transcript, then fail to finish
       // copying the native history before the user switches away or exits.
@@ -240,13 +300,45 @@ app.whenReady().then(async () => {
       assert.equal((await store.saveDeviceHistory(chatId, { snapshot, coverage: { complete: false } },
         { expectedHistoryDigest: digest, expectedRevision: row.replicaRevision })).ok, true);
       await js('openComposePanel({chatId:' + JSON.stringify(chatId) + '});void 0;');
-      await until('document.querySelector("#nchatList")?.textContent.includes("Fixture complete.") && !NativeChat.isBusy()', 'directory preview');
+      await until(async () => {
+        const ref = await js('NativeChat.sessionInfo()?.ref');
+        const selected = sessions.get(ref);
+        return selected?.localReplica && selected.sessionId === chatId &&
+          await js('document.querySelector("#nchatList")?.textContent.includes("Fixture complete.") && !NativeChat.isBusy()');
+      }, 'directory preview attached');
+      assert.equal(await js('document.querySelector("#nchatModeName").textContent'), '完全访问');
       await click('#nchatInput');
       await win.webContents.insertText('Follow up from the directory');
       piRecovery.model.reply(() => ({ text: 'Directory follow-up received.' }));
-      await click('#nchatSend');
+      const preflightRow = '#nchatList [data-chat-node="message:preflight"]';
+      for (const refuse of [true, false]) {
+        let opens = 0, release;
+        const gate = new Promise(resolve => { release = resolve; });
+        piRecovery.beforeContinue = () => { opens++; return gate; };
+        try {
+          await click('#nchatSend');
+          await until(() => opens > 0, 'history continuation requested');
+          await until(`document.querySelector(${JSON.stringify(preflightRow)})?.textContent.includes("Follow up from the directory")`, 'follow-up visible while reopening');
+          assert.equal(await js('document.querySelector("#nchatInput").value'), 'Follow up from the directory');
+          assert.equal(piRecovery.model.requests.length, firstChatRequests);
+          assert.equal(sends.some(row => row.text === 'Follow up from the directory'), false);
+        } finally {
+          delete piRecovery.beforeContinue;
+          release(refuse ? { ok: false, reason: 'Isolated history reattachment refusal' } : null);
+        }
+        if (refuse) {
+          await until(`!document.querySelector(${JSON.stringify(preflightRow)}) && document.querySelector(".nbad-copy")?.textContent.includes("Isolated history reattachment refusal")`, 'refused follow-up removed');
+          assert.equal(await js('document.querySelector("#nchatInput").value'), 'Follow up from the directory');
+          assert.equal(sends.some(row => row.text === 'Follow up from the directory'), false);
+        }
+        assert.equal(opens, 1);
+      }
       await until('document.querySelector("#nchatList")?.textContent.includes("Directory follow-up received.")', 'continued Pi reply');
-      assert.equal(piRecovery.model.requests.length, 2);
+      assert.equal(await js('[...document.querySelectorAll("#nchatList .nmsg.user")].filter(row => row.textContent.includes("Follow up from the directory")).length'), 1);
+      assert.equal(piRecovery.model.requests.length, firstChatRequests + 1);
+      assert.equal(sends.at(-1).ref, handle.ref);
+      assert.equal(handle.snapshot().accessPolicy.mode, 'full');
+      assert.equal(dialogs, beforeDialogs + 2);
       const context = piRecovery.model.requests.at(-1).messages;
       for (const text of ['Consent fixture pi', 'Follow up from the directory']) {
         assert.equal(context.filter(message => message.role === 'user' && JSON.stringify(message.content).includes(text)).length, 1);
@@ -260,8 +352,10 @@ app.whenReady().then(async () => {
   await until('document.querySelector("#cpPermissionName").textContent==="完全访问"'); const count = dialogs;
   await adapter('qwen'); const sentBefore = sends.length; await click('#cpGo'); await until(() => sends.length === sentBefore + 1);
   assert.equal(dialogs, count); assert.equal(calls.at(-1).adapterId, 'qwen'); assert.equal(calls.at(-1).accessPolicy.mode, 'full');
-  await draft('Fresh draft'); assert.equal(await js('document.querySelector("#cpPermissionName").textContent'), '完全访问');
-  report.cases.push('Same draft may switch supported adapter after consent; a fresh draft remembers the last explicitly selected access mode.');
+  await draft('Fresh draft');
+  assert.equal((await js('soduWorkAPI.accessPreferences.get()')).mode, 'standard');
+  assert.equal(await js('document.querySelector("#cpPermissionName").textContent'), '默认权限');
+  report.cases.push('The confirmed draft can switch supported adapters. A fresh draft inherits the device default.');
   await pick('full'); child = await dialog(); await click('#consentAcknowledged', child); await click('#consentAllow', child);
   await until('document.querySelector("#cpPermissionName").textContent==="完全访问"'); failNextOpen = true;
   const beforeFailure = calls.length, beforeDialog = dialogs; await click('#cpGo'); await until(() => calls.length === beforeFailure + 1);

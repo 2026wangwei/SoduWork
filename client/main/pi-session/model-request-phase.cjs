@@ -1,23 +1,22 @@
 'use strict';
 
-// A single foreground recovery may request one inexpensive next step. Keep its
-// wire policy outside the SDK session settings and the durable conversation.
+// Scope recovery settings to this foreground prompt and its tool-result requests.
 const recoveries = new WeakMap();
 const RECOVERY_TOKENS = 2048;
 
-async function withReasoningRecovery(session, prompt, run) {
+async function withReasoningRecovery(session, prompts, run) {
   const owner = session.sessionManager || session;
-  recoveries.set(owner, prompt);
+  recoveries.set(owner, prompts);
   try { return await run(); }
   finally { recoveries.delete(owner); }
 }
 
-function recoveryOptions(session, model, options) {
+function recoveryOptions(session, model, options, firstRequest) {
   const levels = session.getAvailableThinkingLevels?.() || [];
   const mandatory = model.reasoning && levels.length > 0 && !levels.includes('off');
   // Mandatory reasoning and the answer share a single output budget. A
   // smaller retry can exhaust it again before the model emits its first tool.
-  const limit = Math.min(options?.maxTokens ?? Infinity, model.maxTokens ?? Infinity, mandatory ? Infinity : RECOVERY_TOKENS);
+  const limit = Math.min(options?.maxTokens ?? Infinity, model.maxTokens ?? Infinity, mandatory || !firstRequest ? Infinity : RECOVERY_TOKENS);
   const result = { ...options };
   if (Number.isFinite(limit)) result.maxTokens = limit;
   if (!model.reasoning || !options?.reasoning) return result;
@@ -42,18 +41,23 @@ function subscribe(session, listener) {
     const recovery = recoveries.get(session.sessionManager || session);
     if (recovery) {
       const index = context.messages.findLastIndex(message => message.role === 'user');
-      const content = context.messages[index]?.content;
-      if (content === recovery || Array.isArray(content) && content.some(block => block.type === 'text' && block.text === recovery)) {
-        if (index === context.messages.length - 1) options = recoveryOptions(session, model, options);
-        // Keep the failed attempt in the archive. Its empty answer also stays
-        // out of subsequent tool requests within this recovery, while earlier
-        // messages and every tool call and result keep their original order.
-        const previous = context.messages[index - 1];
-        if (previous?.role === 'assistant' && ['length', 'stop'].includes(previous.stopReason) &&
-            Array.isArray(previous.content) && previous.content.every(block => block.type === 'thinking' ||
-              block.type === 'text' && !block.text?.trim())) {
-          context = { ...context, messages: [...context.messages.slice(0, index - 1), ...context.messages.slice(index)] };
+      const matches = (row, prompt) => row?.role === 'user' && (row.content === prompt ||
+        Array.isArray(row.content) && row.content.some(block => block.type === 'text' && block.text === prompt));
+      if (matches(context.messages[index], recovery.at(-1))) {
+        options = recoveryOptions(session, model, options, index === context.messages.length - 1);
+        // Preserve the archive and every tool exchange. Only drop a thinking-only
+        // response directly superseded by a recovery issued for this submission.
+        const omitted = new Set();
+        let attempt = recovery.length - 1;
+        for (let i = index; i > 0 && attempt >= 0; i--) {
+          if (context.messages[i].role !== 'user') continue;
+          if (!matches(context.messages[i], recovery[attempt--])) break;
+          const previous = context.messages[i - 1];
+          if (previous.role === 'assistant' && ['length', 'stop'].includes(previous.stopReason) &&
+              Array.isArray(previous.content) && previous.content.every(block => block.type === 'thinking' ||
+                block.type === 'text' && !block.text?.trim())) omitted.add(i - 1);
         }
+        if (omitted.size) context = { ...context, messages: context.messages.filter((_, i) => !omitted.has(i)) };
       }
     }
     request = null;
@@ -97,7 +101,7 @@ function subscribe(session, listener) {
 }
 
 function isReasoningRecovery(manager, prompt) {
-  return typeof prompt === 'string' && recoveries.get(manager) === prompt;
+  return typeof prompt === 'string' && recoveries.get(manager)?.at(-1) === prompt;
 }
 
 module.exports = { subscribe, withReasoningRecovery, isReasoningRecovery };

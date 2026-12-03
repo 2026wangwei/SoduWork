@@ -519,6 +519,8 @@ async function _retryOpenChat() {
     if (ctx._snap?.sessionOpenCode === 'WORK_CARDS_BLOCKED') {
       return Boolean(await ctx.enter('', chatId, { ...previous }));
     }
+    if (ctx._snap?.sessionOpenCode === 'WORKSPACE_RECORD_UNAVAILABLE')
+      return Boolean(await _ensure(chatId));
     if (ctx._snap?.sessionOpenCode === 'WORKSPACE_RELOCATION_REQUIRED') {
       // Keep the original task binding and unsent draft while opening the
       // authenticated native session through its workspace resolver.
@@ -577,7 +579,13 @@ async function _sendCore(textOverride, sendOptions) {
         previousPreflight.scope === sendScopeEpoch && previousPreflight.owner === sendOwnerScope) return false;
     if (composerPreflight) ctx._sendPreflight = composerPreflight;
     const releasePreflight = () => {
-      if (composerPreflight && ctx._sendPreflight === composerPreflight) ctx._sendPreflight = null;
+      if (!composerPreflight || ctx._sendPreflight !== composerPreflight) return;
+      ctx._sendPreflight = null;
+      if (composerPreflight.historyMessage) {
+        ctx._finishSendState?.(composerPreflight.token);
+        if (!ctx._pending && accessEpoch === ctx._viewEpoch && sendScopeEpoch === ctx._draftScopeEpoch &&
+            sendOwnerScope === ctx._draftOwnerScope()) ctx._render();
+      }
     };
     try {
     if (ctx._composerControls?.waitForAccess) {
@@ -662,9 +670,25 @@ async function _sendCore(textOverride, sendOptions) {
     if (accessEpoch !== ctx._viewEpoch || sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope() || ctx._pluginResolveBusy) return false;
     if (ctx._snap?.execution?.canContinueOnDevice === true) {
       const previewRef = ctx._ref;
-      if (!previewRef || !ctx._sessionId || !await _ensure(ctx._sessionId, previewRef) || ctx._ref === previewRef ||
+      if (!previewRef || !ctx._sessionId) return false;
+      const fileIdentity = global.ConversationAttachments?.fileIdentity || (file => file);
+      const selectedFiles = fromComposer ? ctx._messageAttachments.files().map(fileIdentity) : [];
+      if (composerPreflight && !wasRunning) {
+        // Reopening verifies the archived turn and its permissions. Keep the
+        // new message in the view only until the writable session is ready.
+        composerPreflight.historyMessage = { text: typed.trim() ? typed : '请查看并处理我附上的文件。',
+          attachments: attachmentNames, plugins: ctx._pluginMention?.selected?.() || [], sentAt: Date.now() };
+        composerPreflight.token = ctx._beginSendState?.();
+        ctx._render();
+      }
+      if (!await _ensure(ctx._sessionId, previewRef) || ctx._ref === previewRef ||
           ctx._snap?.localReplica || accessEpoch !== ctx._viewEpoch ||
           sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope()) return false;
+      if (fromComposer) {
+        const files = ctx._messageAttachments.files();
+        if (String(input?.value || '') !== composerInput ||
+            files.length !== selectedFiles.length || files.some((file, i) => fileIdentity(file) !== selectedFiles[i])) return false;
+      }
       retainedRef = ctx._ref;
       retainedApi = ctx._api();
     }
@@ -726,7 +750,7 @@ async function _sendCore(textOverride, sendOptions) {
       const intentId = retrySource?.intentId || attemptId;
       const open = { ...ctx._sessionOptions };
       delete open.attachments;
-      const turn = { inputPreparation: sendOptions?.inputPreparation || (!retrySource && open.inputPreparation) || {
+      const turn = { inputPreparation: sendOptions?.inputPreparation || {
         userText: composerText, ...(!composerText.trim() && attachmentNames.length ? { fallback: true } : {}) },
         plugins: resolvedPlugins, skills: skillSubmission.skills, sentAt, requestedAt: sendOptions?.requestedAt, projectId: sendProjectId };
       const token = ctx._beginSendState?.();
@@ -756,6 +780,12 @@ async function _sendCore(textOverride, sendOptions) {
       // Edits for the next turn may already be waiting under the intent ID.
       if (retrySource && sendDraftKey === recoveryKey) ctx._restoreConversationDraft(intentId);
       else ctx._rememberConversationDraft();
+      // Paint the submitted turn while the main process stages its durable receipt.
+      ctx._pending = text; ctx._pendingSentAt = sentAt;
+      ctx._pendingAttachmentNames = attachmentNames; ctx._pendingPlugins = resolvedPlugins;
+      ctx._pendingBaseline = { messageCount: 0, submissionId: attemptId };
+      if (!ctx._snap) ctx._snap = { status: 'idle', messages: [], tools: [] };
+      ctx._render();
       try {
         const files = await attachmentRefsPromise;
         if (!currentSendScope()) return false;
@@ -769,11 +799,8 @@ async function _sendCore(textOverride, sendOptions) {
         if (currentSendView()) {
           if (admission.attachmentWarnings?.length) global.petSay?.(admission.attachmentWarnings[0]);
           releaseStarterDraft();
-          ctx._pending = text; ctx._pendingSentAt = sentAt;
-          ctx._pendingAttachmentNames = admission.attachmentWarnings?.length ? admission.row.attachmentNames : attachmentNames;
-          ctx._pendingPlugins = resolvedPlugins; ctx._pendingBaseline = { messageCount: 0, submissionId: attemptId };
+          if (admission.attachmentWarnings?.length) ctx._pendingAttachmentNames = admission.row.attachmentNames;
           ctx._rememberSubmission(attemptId, failedDraft);
-          if (!ctx._snap) ctx._snap = { status: 'idle', messages: [], tools: [] };
           global.ChatChrome?.resume?.(admission.row.title); ctx._render();
         }
         const result = await api.waitFirstSend(intentId);
@@ -824,7 +851,7 @@ async function _sendCore(textOverride, sendOptions) {
             ctx._moveConversationDraft(intentId, sendDraftKey);
             ctx._draftKey = sendDraftKey;
           }
-          if (saved) { ctx._pending = ''; ctx._pendingBaseline = null; }
+          ctx._pending = ''; ctx._pendingBaseline = null;
           // Unconfirmed delivery stays with its own sidebar record.
           const keepNewInput = retained && ctx._draftKey !== recoveryKey;
           ctx._fail(saved && !refusedBeforeOpen ? '请在侧栏查看这条首发请求' : '这一轮没发出去',
@@ -923,7 +950,7 @@ async function _sendCore(textOverride, sendOptions) {
         plugins: resolvedPlugins,
         sentAt,
         projectId: sendProjectId,
-        inputPreparation: sendOptions?.inputPreparation || (!retrySource && ctx._sessionOptions?.inputPreparation) || {
+        inputPreparation: sendOptions?.inputPreparation || {
           userText: composerText,
           ...( !composerText.trim() && attachmentRefs.length ? { fallback: true } : {}),
         },

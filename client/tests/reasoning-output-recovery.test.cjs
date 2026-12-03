@@ -15,7 +15,8 @@ function fixture(replies) {
       const reply = replies[Math.min(calls.length - 1, replies.length - 1)];
       if (reply.tool) {
         acc.push({ type: 'tool_execution_start', toolCallId: 'completed-tool', toolName: 'write', args: { path: 'result.txt' } });
-        acc.push({ type: 'tool_execution_end', toolCallId: 'completed-tool', toolName: 'write', result: { content: [{ type: 'text', text: 'saved' }] } });
+        acc.push({ type: 'tool_execution_end', toolCallId: 'completed-tool', toolName: 'write',
+          isError: Boolean(reply.error), result: { content: [{ type: 'text', text: reply.error || 'saved' }] } });
       }
       acc.push({ type: 'message_start', message: { role: 'assistant' } });
       acc.push({ type: 'message_end', message: { role: 'assistant', stopReason: reply.stop || 'length',
@@ -38,7 +39,7 @@ test('one reasoning-only length stop gets a bounded same-session continuation', 
   assert.equal(f.acc.snapshot().messages.filter(row => row.role === 'user').length, 1);
 });
 
-test('reasoning recovery remains single-use after tools and later text truncation', async () => {
+test('thinking without new tool progress cannot earn another reasoning recovery', async () => {
   for (const replies of [
     [{ tool: true }, { text: 'Partial answer' }, {}],
     [{ text: 'Partial answer' }, {}, {}],
@@ -54,6 +55,17 @@ test('reasoning recovery remains single-use after tools and later text truncatio
   assert.equal(result.continuations, 1);
   assert.equal(result.incompleteReason, 'reasoning-limit');
   assert.equal(repeated.calls.length, 2);
+});
+
+test('failed or denied tools cannot admit a further reasoning recovery', async () => {
+  for (const error of ['Write failed.', 'Access denied by user or policy.']) {
+    const f = fixture([{}, { tool: true, error }, { text: 'Should not run', stop: 'stop' }]);
+    const result = await continuation.complete(f.session, f.acc, 'Write a report', {});
+    assert.deepEqual(result, { continuations: 1, incomplete: true, incompleteReason: 'reasoning-limit' });
+    assert.equal(f.calls.length, 2);
+  }
+  const f = fixture([{ tool: true, error: 'Access denied by user or policy.' }]);
+  assert.equal((await continuation.complete(f.session, f.acc, 'Write a report', {})).continuations, 0);
 });
 
 test('reasoning recovery respects the total continuation cap and unsettled controls', async () => {
@@ -281,6 +293,52 @@ test('a GLM drawing follow-up retains the configured budget when it must keep th
   assert.deepEqual(fs.readFileSync(path.join(f.cwd, '小猫.svg')), prior);
   assert.ok(fs.existsSync(path.join(f.cwd, '小狗.svg')));
 });
+
+test('a GLM follow-up continues after a new tool result without repeating the tool or increasing its budget', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t, { id: 'glm-5.3', thinkingFormat: 'zai', maxOutputTokens: 8192 });
+  f.reply((body, count) => {
+    if (count === 1 || count === 3) return { respond: reasoningLength };
+    if (count === 2) return { tool: 'web_search', args: { query: 'use this result once' } };
+    return { text: 'The requested summary is complete.' };
+  });
+  const result = await f.handle.submit('Research the example and summarize the result.').completion;
+  assert.equal(resultState(result), 'completed', result.reason);
+  assert.equal(f.requests.length, 4);
+  assert.deepEqual(f.requests.slice(1).map(body => [body.reasoning_effort, body.max_tokens ?? body.max_completion_tokens]),
+    [['low', 8192], ['low', 8192], ['low', 8192]]);
+  const final = f.requests.at(-1).messages;
+  assert.equal(final.filter(message => message.role === 'tool').length, 1);
+  assert.doesNotMatch(JSON.stringify(final), /Preserved reasoning checkpoint/);
+  assert.equal(fs.readFileSync(f.executed, 'utf8'), 'use this result once\n');
+  assert.equal(resultState(await f.handle.submit('Next ordinary turn.').completion), 'completed');
+  assert.equal(f.requests.at(-1).reasoning_effort, f.requests[0].reasoning_effort);
+});
+
+for (const changed of [false, true]) {
+  test('GLM recovery after rereading the same file requires a changed result: ' + changed, { timeout: 30000 }, async t => {
+    const f = await nativeFixture(t, { id: 'glm-5.3', thinkingFormat: 'zai', maxOutputTokens: 8192 });
+    const filename = path.join(f.cwd, 'source.md');
+    fs.writeFileSync(filename, 'First verified source.');
+    f.reply((_body, count) => {
+      if (count === 1 || count === 3) {
+        if (changed && count === 3) fs.writeFileSync(filename, 'Updated verified source.');
+        return { tool: 'read', args: { path: 'source.md' } };
+      }
+      if (count === 2 || count === 4) return { respond: reasoningLength };
+      return { text: 'Finished using the updated source.' };
+    });
+    const result = await f.handle.submit('Read source.md and summarize it.').completion;
+    assert.equal(f.requests.length, changed ? 5 : 4);
+    const reads = f.handle.snapshot().tools.filter(tool => tool.name === 'read');
+    assert.equal(reads.length, 2);
+    assert.notEqual(reads[0].id, reads[1].id);
+    if (changed) assert.equal(resultState(result), 'completed');
+    else {
+      assert.equal(result.failureKind, 'output-incomplete');
+      assert.equal(f.handle.snapshot().completion.incompleteReason, 'reasoning-limit');
+    }
+  });
+}
 
 test('Pi scopes the literal starter to the plan and restores its clarification chain across reopen', { timeout: 30000 }, async t => {
   const f = await nativeFixture(t);

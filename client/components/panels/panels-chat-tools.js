@@ -721,16 +721,20 @@
   const ARCHIVE_MIME = /^application\/(?:zip|x-zip-compressed|x-rar-compressed|vnd\.rar|x-7z-compressed|x-tar|gzip|x-gzip|x-bzip2|x-xz)$/;
   const OFFICE_MIME = /^(?:application\/(?:msword|rtf|vnd\.ms-[\w.+-]+|vnd\.openxmlformats-officedocument\.[\w.+-]+|vnd\.oasis\.opendocument\.[\w.+-]+)|text\/rtf)$/;
   const TEXT_MIME = /^(?:text\/.+|application\/(?:json|xml|yaml|x-yaml|javascript|typescript|sql))$/;
+  function hasExternalFileExtension(name) {
+    const suffix = ext(name);
+    return OFFICE_EXTENSIONS.test(suffix) || ARCHIVE_EXTENSIONS.test(suffix);
+  }
   function previewKind(file) {
     const item = file || {};
     const declared = String(item.kind || '').trim().toLowerCase();
     const mime = String(item.contentType || item.mimeType || item.type || '').split(';', 1)[0].trim().toLowerCase();
     const suffix = ext(item.name || item.relative || item.path);
+    if (suffix === 'csv' || suffix === 'tsv') return 'text';
     // Office and other explicitly packaged outputs stay out of the workbench.
     // They are handed to the OS so Excel/PowerPoint/Word (or the user's
     // configured equivalent) can render the original bytes faithfully.
-    if (OFFICE_EXTENSIONS.test(suffix) || OFFICE_MIME.test(mime) ||
-        ARCHIVE_EXTENSIONS.test(suffix) || ARCHIVE_MIME.test(mime) ||
+    if (hasExternalFileExtension(item.name || item.relative || item.path) || OFFICE_MIME.test(mime) || ARCHIVE_MIME.test(mime) ||
         ['presentation', 'spreadsheet', 'archive', 'binary'].includes(declared)) return 'external';
     const mapped = { website: 'web', pdf: 'pdf', image: 'image', video: 'video' }[declared];
     if (mapped) return mapped;
@@ -840,6 +844,6 @@
     isCommandTool, groupConsecutiveCommands, openSide, closeSide,
     phaseNarrative, batchSummary, batchHtml, composerHasPayload, paintSendButton, toggleGroup,
     appendTimeline, appendGoalProgress, goalProgressRows, goalPhaseHtml, artifactKey,
-    artifactRequest, previewKind, fileUrl, normalizeAddress, currentTurnTools, latestTurnWebFile };
+    artifactRequest, previewKind, hasExternalFileExtension, fileUrl, normalizeAddress, currentTurnTools, latestTurnWebFile };
   if (typeof module !== 'undefined' && module.exports) module.exports = global.ChatTools;
 })(window);

@@ -9,21 +9,20 @@ function assistantRun(messages, start) {
   return { end, text: parts.join('') };
 }
 
-// The Runner writes first and subsequent user events with Python str.strip().
-// Python includes four ASCII separators in addition to Unicode White_Space.
-function runnerJournalInput(text) {
-  const whitespace = /[\p{White_Space}\u001c-\u001f]/u;
-  let start = 0, end = text.length;
-  while (start < end && whitespace.test(text[start])) start++;
-  while (end > start && whitespace.test(text[end - 1])) end--;
-  return text.slice(start, end);
+// Python str.strip() also removes the four information separators and preserves a BOM.
+const runnerWhitespace = /[\p{White_Space}\u001c-\u001f]/u;
+function legacyRunnerText(value) {
+  let start = 0, end = value.length;
+  while (start < end && runnerWhitespace.test(value[start])) start++;
+  while (end > start && runnerWhitespace.test(value[end - 1])) end--;
+  return value.slice(start, end);
 }
 
 // Native archives and the UI can split the same answer at different stream boundaries.
-function withTranscript(data, dialogue, originalRunnerInputs) {
+function withTranscript(data, dialogue, recoveredInputs) {
   if (!dialogue.length) return data;
   const native = data?.snapshot?.messages || [];
-  const visible = conversationTranscriptEntries(native, { includeMessageId: true, includeSourceIndex: Boolean(originalRunnerInputs) });
+  const visible = conversationTranscriptEntries(native, { includeNativeSource: true });
   const runnerIds = new Set((data?.coverage?.sources || []).filter(source =>
     typeof source?.id === 'string' && source.adapterId && source.adapterId !== 'pi')
     .map(source => source.id));
@@ -31,10 +30,11 @@ function withTranscript(data, dialogue, originalRunnerInputs) {
   while (index < visible.length && matched < dialogue.length) {
     const item = visible[index], wanted = dialogue[matched];
     if (item.role !== wanted.role) break;
-    // Only apply the journal writer's normalization at the corresponding Runner user event.
-    if (item.role === 'user' && wanted.text.length > item.text.length &&
-        runnerIds.has(item.id?.match(/^(.+):\d+$/)?.[1]) && runnerJournalInput(wanted.text) === item.text) {
-      originalRunnerInputs?.set(item.sourceIndex, wanted.text);
+    // Older Runners trimmed the journal copy of the user input before recording it.
+    // Keep both the original turn order and exact comparisons for untrimmed journals.
+    if (item.role === 'user' && !item.userTextUntrimmed && wanted.text.length > item.text.length &&
+        runnerIds.has(item.id?.match(/^(.+):\d+$/)?.[1]) && legacyRunnerText(wanted.text) === item.text) {
+      recoveredInputs?.set(item.sourceIndex, wanted.text);
       matched++; index++; continue;
     }
     if (index >= comparedUntil && consumed === 0 && item.role === 'assistant' && item.text !== wanted.text &&

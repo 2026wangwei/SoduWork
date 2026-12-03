@@ -43,8 +43,8 @@ function fixture(options = {}) {
         calls.push(value); return options.openResult || { ok: true, session: { sessionId: 'fixture', cwd,
         close: async () => {} } }; }, ...options.session },
     capabilities: { resolve: options.resolve || (async () => ({ catalog: {}, selectedSkills: [], capabilityIds: [] })) },
-    capabilityGrantsOf: null, _skillDirs: () => [], _newSessionCwd: () => cwd, _defaultCwd: () => cwd,
-    workDir: () => cwd, attachments: { stage: async () => ({ files: [], warnings: [] }) },
+    capabilityGrantsOf: null, _skillDirs: () => [], _newSessionCwd: options.newCwd || (() => cwd), _defaultCwd: () => cwd,
+    workDir: options.workDir || (() => cwd), attachments: { stage: async () => ({ files: [], warnings: [] }) },
     sessionSpec: require('../main/conversation/session-spec'), _conf: () => ({}),
     BrowserWindow: { fromWebContents: () => ({ fixture: true }) },
     confirmFullAccess: async parent => {
@@ -468,6 +468,43 @@ test('only a confirmed model or adapter failure can fall back to the owner’s p
     assert.equal(result.ok, code !== 'TASK_BINDING_MISMATCH');
     assert.equal(reads, result.ok ? 1 : 0);
   }
+});
+
+test('only a newly allocated desktop scratch directory keeps its capture authority on reopen', async t => {
+  const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'sw-scratch-binding-')));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const app = { getPath: () => profile };
+  const config = require('../main/pi-session/environment-ipc').createConfiguration(() => app);
+  const bindings = require('../main/conversation/workspace-binding.cjs');
+  const options = { app, newCwd: config._newSessionCwd, workDir: config.workDir,
+    openResult: { ok: true, session: { sessionId: 'local', close: async () => true } } };
+  const fresh = fixture(options);
+  const first = await fresh.open({});
+  assert.equal(first.ok, true, first.reason);
+  const { cwd, ref, scratchWorkRoot } = fresh.calls[0];
+  assert.ok(bindings.ownsScratch(bindings.read(app, 'local'), scratchWorkRoot, cwd));
+  assert.throws(() => config._newSessionCwd(app, ref, {}), { code: 'EEXIST' });
+
+  const identity = automationIdentity();
+  const row = { id: 'local', cwd, adapterId: 'pi', localReplica: true, count: 2, creator: { account: 'owner', hub: identity.hub },
+    workOwner: require('../main/platform-connections/runtime.cjs').scope(identity) };
+  const reopened = fixture({ ...options, identity, archive: row, sharedHistory: { resolve: async () => row } });
+  const next = await reopened.open({ chatId: row.id });
+  assert.equal(next.ok, true, next.reason);
+  assert.notEqual(reopened.calls[0].ref, ref);
+  assert.equal(reopened.calls[0].workspaceBinding.scratchRef, ref);
+
+  const other = fixture({ ...options, openResult: { ok: true, session: { sessionId: 'other', close: async () => true } } });
+  const selected = await other.open({ cwd, scratchWorkRoot, workspaceBinding: { scratchRef: ref } });
+  assert.equal(selected.ok, true, selected.reason);
+  assert.ok(other.calls[0].deliveryWorkspace);
+  assert.equal(bindings.read(app, 'other').scratchRef, undefined);
+  const collision = fixture({ ...options, newCwd(app, ref, request) {
+    config._newSessionCwd(app, ref, request);
+    return config._newSessionCwd(app, ref, request);
+  } });
+  assert.equal((await collision.open({})).ok, false);
+  assert.equal(collision.calls.length, 0);
 });
 
 test('ordinary desktop chat skips automatic private memory on creation and reopen while explicit private chats retain it', async t => {

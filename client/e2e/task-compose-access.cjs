@@ -64,12 +64,15 @@ if (typeof electron === 'string') {
     const confirmFullAccess = parent => { confirmations++; return nativeConfirm(parent); };
     const newChatAccess = require('../main/access-control/new-chat-consent').create({ BrowserWindow, confirmFullAccess });
     fixture = await require('./fixtures/resumed-pi.cjs').create(path.join(root, 'runtime'));
+    const identity = require('../tests/helpers/platform-session-fixture.cjs').identity();
+    require('../main/conversation/requirement-context').cachedIdentity = () => identity;
     const source = read('main/pi-session/ipc.js');
     const handler = source.slice(source.indexOf('  async function openConversation('), source.indexOf("  ipcMain.handle('pi-session-open',"));
     context = vm.createContext({
       app, path, BrowserWindow, confirmFullAccess, newChatAccess,
       _cloudHandoff: { observe() {} }, skillTurn: require('../main/pi-session/skill-turn'), sendIdentityOf: null,
-      identityOf: async () => ({ hub: 'http://127.0.0.1', clientId: 'fixture' }),
+      identityOf: async () => identity, _sharedHistory: null, _sessionOwners: null,
+      prepareRequirementPartition: async () => {},
       memories: { context: async () => ({}), attach: async () => {} }, updateWorkloads: { guard: () => ({ ok: true }) },
       session: { open: async value => { opens++; const session = await fixture.open({ resumePath: '',
         ref: value.ref, taskRef: value.taskRef, accessPolicy: value.accessPolicy, readOnly: value.readOnly }); return { ok: true, session }; } },
@@ -78,7 +81,7 @@ if (typeof electron === 'string') {
       attachments: { stage: async () => ({ files: [], warnings: [] }) }, sessionSpec: require('../main/conversation/session-spec'),
       _conf: () => ({}), _entryContextPrompts: () => [], _awaitBounded: value => value, OPEN_TIMEOUT_MS: 45000,
       _bindUsage() {}, _attach() {}, _detach() {}, _wire() {}, _openReply: session => ({ ok: true, ref: session.ref, snapshot: session.snapshot() }),
-      require: name => require(path.join(client, 'main/pi-session', name)),
+      require: name => require(name.startsWith('node:') ? name : path.join(client, 'main/pi-session', name)),
     });
     vm.runInContext(handler, context);
     ipcMain.handle('pi-session-open', (event, options) => context.openConversation(event, options));

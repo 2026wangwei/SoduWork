@@ -43,10 +43,150 @@ test('HTML and Office documents download once to a contained Unicode path before
   const h=harness(t);
   for(const filename of ['05_指标模块验证报告.html','资料.docx','表格.xlsx','演示.pptx']){
     assert.equal((await h.open(filename)).external,true);
-    const target=h.state.opened.at(-1);assert.equal(path.basename(target),filename);assert.equal(path.basename(path.dirname(target)),'12345678');assert.deepEqual(fs.readFileSync(target),h.state.data);
+    const target=h.state.opened.at(-1);assert.equal(path.basename(target),filename);
+    assert.match(path.relative(fs.realpathSync.native(h.root), target).split(path.sep).join('/'),
+      /^SoduWork\/attachment-preview\/session-[a-z\d]+\/document-[a-z\d]+\//i);
+    assert.deepEqual(fs.readFileSync(target),h.state.data);
   }
   assert.equal(h.state.fetched.length,4);
 });
+
+test('reopening the same remote Office attachment preserves edits to its first copy', async t => {
+  const h = harness(t), filename = '复核记录.docx';
+  h.state.type = 'application/octet-stream';
+  h.state.data = Buffer.from('first');
+  assert.equal((await h.open(filename)).external, true);
+  const first = h.state.opened.at(-1);
+  fs.writeFileSync(first, 'saved');
+
+  assert.equal((await h.open(filename)).external, true);
+  const reopened = h.state.opened.at(-1);
+  assert.equal(path.basename(reopened), filename);
+  assert.notEqual(reopened, first);
+  assert.equal(fs.readFileSync(first, 'utf8'), 'saved');
+  assert.deepEqual(fs.readFileSync(reopened), h.state.data);
+});
+
+function viewerCleanup(t) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-viewer-cleanup-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  function start() {
+    const id = require.resolve('../main/attachment-files');
+    delete require.cache[id];
+    const files = require(id), app = new EventEmitter();
+    app.getPath = () => root;
+    let lastCopy;
+    files.install({ app, ipcMain: { handle() {} }, shell: { openPath: async target => { lastCopy = target; return ''; } } });
+    return { quit: () => app.emit('before-quit'), async copy(name, bytes = Buffer.from('first')) {
+      const result = await files.openDocumentCopy(name, bytes.length, () => require('node:stream').Readable.from([bytes]), () => {});
+      assert.equal(result.external, true);
+      return lastCopy;
+    } };
+  }
+  return { root, start };
+}
+
+test('a new session retries only unchanged copies that were locked at quit', async t => {
+  const { root, start } = viewerCleanup(t);
+  const prior = start(), concurrent = start();
+  const unchanged = await prior.copy('unchanged.xlsx'), edited = await prior.copy('edited.docx');
+  const redirected = await prior.copy('redirected.pptx'), legacy = await prior.copy('legacy.docx');
+  const sibling = path.join(path.dirname(unchanged), 'new document.docx');
+  fs.writeFileSync(sibling, 'saved separately');
+  const activeCopy = await concurrent.copy('active.xlsx');
+  const locked = new Set([unchanged, edited, redirected, legacy]);
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (target, dest) => {
+    if (locked.has(target)) throw Object.assign(Error('viewer holds file'), { code: 'EBUSY' });
+    return rename(target, dest);
+  });
+  prior.quit();
+  assert.equal(fs.existsSync(unchanged), true);
+  locked.clear();
+  const receipt = path.join(path.dirname(path.dirname(edited)), '.retry-preview-cleanup.json');
+  const rows = JSON.parse(fs.readFileSync(receipt, 'utf8'));
+  delete rows.find(row => row.name === 'legacy.docx').sha256;
+  fs.writeFileSync(receipt, JSON.stringify(rows));
+  const original = fs.lstatSync(edited, { bigint: true });
+  fs.writeFileSync(edited, 'saved');
+  for (const op of ['fstatSync', 'lstatSync']) {
+    const stat = fs[op];
+    t.mock.method(fs, op, (...args) => {
+      const current = stat(...args);
+      if (current.ino === original.ino && current.dev === original.dev) {
+        current.mtimeNs = original.mtimeNs; current.ctimeNs = original.ctimeNs;
+      }
+      return current;
+    });
+  }
+  const external = path.join(root, 'moved');
+  fs.renameSync(path.dirname(redirected), external);
+  fs.symlinkSync(external, path.dirname(redirected), process.platform === 'win32' ? 'junction' : 'dir');
+
+  const reopened = start();
+  await reopened.copy('next.xlsx');
+  await t.waitFor(() => assert.equal(fs.existsSync(receipt), false), { timeout: 5000 });
+  assert.equal(fs.existsSync(unchanged), false);
+  for (const [target, bytes] of [[edited, 'saved'], [legacy, 'first'], [sibling, 'saved separately'],
+    [path.join(external, 'redirected.pptx'), 'first'], [activeCopy, 'first']]) {
+    assert.equal(fs.readFileSync(target, 'utf8'), bytes);
+  }
+  concurrent.quit();
+  reopened.quit();
+});
+
+test('a save replacing a viewer copy during retirement survives alongside a newer save', async t => {
+  const { start } = viewerCleanup(t), prior = start(), target = await prior.copy('report.docx');
+  const rename = fs.renameSync, dir = path.dirname(target);
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (from !== target) return rename(from, to);
+    const replacement = path.join(dir, 'replacement.docx');
+    fs.writeFileSync(replacement, 'editor save');
+    rename(replacement, target);
+    rename(target, to);
+    fs.writeFileSync(target, 'a newer save');
+  });
+  prior.quit();
+  assert.equal(fs.readFileSync(target, 'utf8'), 'a newer save');
+  const copies = fs.readdirSync(dir).filter(name => name !== 'report.docx');
+  assert.equal(copies.length, 1);
+  assert.match(copies[0], /report\.docx$/);
+  assert.equal(fs.readFileSync(path.join(dir, copies[0]), 'utf8'), 'editor save');
+});
+
+test('large viewer copies are verified on a later open without a synchronous full-file read', async t => {
+  const { start } = viewerCleanup(t), prior = start();
+  const target = await prior.copy('large.docx', Buffer.alloc(5 * 1024 * 1024, 83));
+  const receipt = path.join(path.dirname(path.dirname(target)), '.retry-preview-cleanup.json');
+  prior.quit();
+  assert.equal(fs.existsSync(target), true);
+  assert.equal(fs.existsSync(receipt), true);
+  const reopened = start();
+  await reopened.copy('next.docx');
+  await t.waitFor(() => assert.equal(fs.existsSync(receipt), false), { timeout: 5000 });
+  assert.equal(fs.existsSync(target), false);
+  reopened.quit();
+});
+
+test('a Windows viewer that shares renames can save through its open handle after quit',
+  { skip: process.platform !== 'win32' }, async t => {
+    const { start } = viewerCleanup(t), prior = start();
+    const editing = await prior.copy('editing.docx'), plain = await prior.copy('unchanged.docx');
+    const editor = fs.openSync(editing, 'r+'), reader = fs.openSync(plain, 'r');
+    try {
+      prior.quit();
+      assert.equal(fs.existsSync(editing), true);
+      assert.equal(fs.existsSync(plain), true);
+      fs.writeSync(editor, Buffer.from('saved'), 0, 5, 0);
+    } finally { fs.closeSync(editor); fs.closeSync(reader); }
+    const receipt = path.join(path.dirname(path.dirname(editing)), '.retry-preview-cleanup.json');
+    const reopened = start();
+    await reopened.copy('next.docx');
+    await t.waitFor(() => assert.equal(fs.existsSync(receipt), false), { timeout: 5000 });
+    assert.equal(fs.existsSync(plain), false);
+    assert.equal(fs.readFileSync(editing, 'utf8'), 'saved');
+    reopened.quit();
+  });
 
 test('long attachment names preserve their file type for system and Markdown previews', async t=>{
   const h=harness(t);
@@ -526,10 +666,11 @@ test('signing back into the same account never revives pending input reads or OS
     await reauthenticate();
     return image;
   });
-  const realStat = fs.promises.stat;
-  t.mock.method(fs.promises, 'stat', async (file, ...options) => {
+  const realStat = fs.promises.lstat;
+  const previewRoot = path.join(fs.realpathSync.native(h.root), 'SoduWork', 'attachment-preview') + path.sep;
+  t.mock.method(fs.promises, 'lstat', async (file, ...options) => {
     const result = await realStat(file, ...options);
-    if (duringCopy && path.basename(file) === 'input.docx' && path.basename(path.dirname(file)).startsWith('input-'))
+    if (duringCopy && file.startsWith(previewRoot) && path.basename(file) === 'input.docx')
       await reauthenticate();
     return result;
   });

@@ -8,13 +8,19 @@ function missingArchive(reply, ref) {
 // The Runner keeps a query slot until its reply drains. A subsequent page or
 // a simultaneous sidebar read can hit that slot even after the caller got its
 // reply. Only retry an explicit pre-admission refusal of these read-only RPCs.
-async function readQuery(runtime, op, payload, timeoutMs) {
+async function readQuery(runtime, op, payload, timeoutMs, busyError, onFirstBusy) {
+  let reply;
   for (const delay of [0, 25, 75, 200, 400]) {
     if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-    const reply = await runtime.rpc(op, payload, timeoutMs);
+    reply = await runtime.rpc(op, payload, timeoutMs);
     if (!(reply?.ok === false && reply.code === 'RUNNER_RPC_BUSY' &&
         reply.retryable === true && reply.uncertain === false)) return reply;
+    if (onFirstBusy) {
+      await onFirstBusy();
+      onFirstBusy = null;
+    }
   }
+  if (busyError) throw busyError(reply);
   throw Object.assign(Error('本机执行机暂忙，未能核验历史。请稍后重新打开会话'), { code: 'RUNNER_HISTORY_BUSY' });
 }
 function historyPage(runtime, params, timeoutMs) {

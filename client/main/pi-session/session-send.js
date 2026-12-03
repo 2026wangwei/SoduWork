@@ -345,7 +345,8 @@ async send(text, turnAttachments, sendOptions) {
         let completion, verifyDrawing = false;
         const drawingRequest = ordinaryChat && drawingDelivery.requested(inputPrepText);
         try {
-          completion = await ctx._promptComplete(modelPrompt, { images: nativeImages ? visualInputs : [], drawingRequest });
+          completion = await ctx._promptComplete(modelPrompt, { images: nativeImages ? visualInputs : [], drawingRequest,
+              workflowOutputFiles: ctx.opts.workflowOutputFiles });
           verifyDrawing = !completion?.incomplete && drawingRequest &&
             !stopped() && ctx.acc.status() === 'idle' && drawingDelivery.needsFile(ctx.acc.state, initialFromMessage);
           if (verifyDrawing && repairAllowed() && drawingDelivery.canCorrect(ctx, ctx.acc.state.tools.slice(toolFrom))) {

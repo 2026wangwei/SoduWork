@@ -142,7 +142,11 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
           ? path.basename(row.cwd) : ref;
         if (!workRoot || row.deliveryWorkspaceKey) return;
         root = await fs.realpath(row.cwd).catch(() => '');
-        if (!artifacts.isScratchDirectory(workRoot(), row.cwd, root, directory)) return;
+        const base = workRoot();
+        const bindings = require('./workspace-binding.cjs');
+        const binding = !requirement && !row.deviceTransferId && !priorBody?.imported && bindings.read(app, row.id);
+        if (binding?.scratchRef ? !bindings.ownsScratch(binding, base, row.cwd, root)
+          : !artifacts.isScratchDirectory(base, row.cwd, root, directory)) return;
       }
       if (!journal.turnId || !journal.files?.length || journal.truncated || !artifacts.matchesJournalRoot(root, journal.cwd)) return;
       const prior = !priorBody?.imported || locallyReceivedArtifacts(row, priorBody) ? priorBody?.localArtifactHistory : undefined;
@@ -418,6 +422,14 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       await register([{ ...current, deviceHistory: true, historyContentState: 'available',
         ...replayedUsage(data.snapshot, current),
         ...(data.historyProtection ? { historyProtection: data.historyProtection } : {}) }], { expectedRevision: current.revision }); check();
+      if (workspace?.firstTurnAt && !row.deliveryWorkspaceKey && !row.deviceTransferId && !data.imported &&
+          !data.historyProtection && !manifest?.deviceShared && !data.nativeConflict && data.coverage.complete) {
+        try {
+          const evidence = check.evidence(), origin = data.coverage.sources.find(source => source.id === row.id);
+          if (allowsArtifacts(evidence) && !requiresNativeEvidence(evidence))
+            require('./workspace-binding.cjs').recoverScratch(app, row, workRoot?.(), workspace, origin?.adapterId);
+        } catch { /* A missing or contended legacy binding does not prevent reading the conversation. */ }
+      }
       if (hasUnresolvedTools(previous) && !hasUnresolvedTools(data)) onToolsSettled(row.id);
       return data;
     })().finally(() => {
@@ -436,7 +448,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
   }
   async function saved(id, { refresh: update = false, verify, preferRecorded = false, onlyUpgrade = false,
     continuationPreview = false, freshNativeRead = false, allowUndispatchedTail = continuationPreview,
-    onStoredBody, allowOversizedPrefix = false, originalRunnerInputs } = {}) {
+    onStoredBody, allowOversizedPrefix = false, recoveredInputs } = {}) {
     const row = await resolve(id);
     if (!row || row.deleted || row.cached) return null;
     const check = readGuard(row, verify); check();
@@ -600,7 +612,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     if (data && transcriptError) return { ...data, coverage: { ...data.coverage, complete: false },
       nativeReadError: { code: transcriptError.code, reason: '设备对话记录校验失败，已显示可读取的执行记录' } };
     if (!dialogue.length || !usesDeviceDialogue(check.evidence()) || localDisplay && recorded?.coverage?.complete) return data;
-    const combined = withTranscript(data, dialogue, originalRunnerInputs);
+    const combined = withTranscript(data, dialogue, recoveredInputs);
     if (!combined?.unconfirmedUserTail || !refreshed || !checkTail || !data?.coverage?.complete ||
         data.nativeReadError || data.historyProtection || data.imported || hasUnresolvedTools(data) || manifest.active?.started !== false ||
         require('./runtime-segments').read(app, row.id) !== manifest) return combined;
@@ -852,9 +864,9 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     // finding a missing Pi archive. A cached prefix cannot certify that allocation.
     const manifest = refresh ? null : require('./runtime-segments').read(app, row.id, true);
     const recheck = refresh || require('./unstarted-pi-recovery.cjs').applies(manifest);
-    const originalRunnerInputs = new Map();
-    const check = guard(row), data = await saved(row.id, { refresh: recheck, freshNativeRead: true, originalRunnerInputs,
-      allowUndispatchedTail: refresh && allowUndispatchedTail }); check();
+    const recoveredInputs = new Map();
+    const check = guard(row), data = await saved(row.id, { refresh: recheck, freshNativeRead: true,
+      allowUndispatchedTail: refresh && allowUndispatchedTail, recoveredInputs }); check();
     // Desktop sends bind to the state shown when the user chose to continue.
     // An admission that arrived since preview must not trigger a second dispatch.
     if (expectedPendingUserDigest !== undefined && expectedPendingUserDigest !== (data?.pendingUserTail?.marker.digest ?? null))
@@ -874,10 +886,10 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     const nativeArchiveMissing = !refresh || data.nativeReadError?.code === 'NATIVE_HISTORY_MISSING' ||
       Boolean(data.imported && data.historyRecovery?.nativeArchiveMissing);
     const prefix = native.publicSnapshot(data.snapshot);
-    // A frozen prefix outlives its original Runner source. Preserve the proven
-    // composer text so later checkpoints can append to the independent dialogue.
-    if (data.coverage?.complete) {
-      for (const [index, text] of originalRunnerInputs) prefix.messages[index].text = text;
+    // A continued handle will append to the original dialogue checksum chain. Restore
+    // its verified user spelling in the public prefix, keeping the native archive intact.
+    if (data.coverage?.complete && !data.pendingUserTail) {
+      for (const [index, text] of recoveredInputs) prefix.messages[index].text = text;
     }
     return require('./unstarted-pi-recovery.cjs').carry(data.nativeReadError, { row: verified, prefix,
       ...(data.localArtifactHistory && !data.historyProtection && (locallyReceivedArtifacts(row, data) || !data.imported && allowsArtifacts(verified))

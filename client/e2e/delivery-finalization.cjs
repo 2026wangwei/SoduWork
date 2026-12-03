@@ -229,7 +229,7 @@ if (typeof electron === 'string') {
     assert.equal(await js('nchatList.querySelector(".nmsg.ai")?.dataset.installOnly'), 'true');
     assert.equal(await js('count()'), 0);
     report.cases.push('An assistant-only page recognizes its installation turn with a verified draft or an omitted authoring user');
-    for (const module of ['vendor/markdown/purify.min.js', 'vendor/markdown/marked.umd.js', 'core/markdown.js', 'components/panels/chat-media.js']) {
+    for (const module of ['vendor/markdown/purify.min.js', 'vendor/markdown/marked.umd.js', 'core/markdown.js', 'core/media-declaration.js', 'components/panels/chat-media.js']) {
       await js(fs.readFileSync(path.join(client, module), 'utf8') + '\nvoid 0;');
     }
     const cat = electron.nativeImage.createFromBitmap(Buffer.alloc(1024 * 1024 * 4, 255),

@@ -505,6 +505,7 @@ function candidate(record, rawPath) {
     clean = clean.startsWith(record.mount) ? clean.slice(record.mount.length) : path.posix.join(record.siteRoot, clean);
   }
   let target = clean ? path.resolve(record.root, clean) : record.entry;
+  if (record.download && target !== record.entry) return null;
   if (!within(record.root, target, true)) return null;
   let root = record.root;
   try {
@@ -596,6 +597,7 @@ async function serve(record, request, response) {
     'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer', 'Cross-Origin-Opener-Policy': 'same-origin',
   };
+  if (record.download) headers['Content-Disposition'] = 'attachment';
   if (status === 206) headers['Content-Range'] = 'bytes ' + start + '-' + end + '/' + found.stat.size;
   let fd;
   const reader = record.historyArtifacts || record.packagePage;
@@ -637,11 +639,18 @@ function probe(url) {
   });
 }
 
+function needsArchiveDownload(found) {
+  if (!found.historyArtifacts || MIME[path.extname(found.path).toLowerCase()]) return false;
+  const name = path.basename(found.path);
+  return !require('../attachment-files').canOpenWithSystem(name) && require('../../core/named-deliverables').kindOf(name) !== 'audio';
+}
+
 async function startPreview(session, ref, artifactId, current) {
   const found = await resolveView(session, artifactId);
   if (!current()) return { ok: false, reason: '这条会话的预览已经关闭' };
   if (!found.ok) return found;
-  if (!['website', 'video'].includes(found.item.kind) && !(found.historyArtifacts && found.item.kind === 'pdf') && !archiveReaders.has(found.item)) return { ok: false, reason: '这份成果不支持流式预览' };
+  if (!['website', 'video'].includes(found.item.kind) && !(found.historyArtifacts && found.item.kind === 'pdf')
+    && !archiveReaders.has(found.item) && !needsArchiveDownload(found)) return { ok: false, reason: '这份成果不支持流式预览' };
   return startResolvedPreview(found, ref, artifactId);
 }
 
@@ -663,6 +672,7 @@ async function startResolvedPreview(found, ref, artifactId) {
   const versionFiles = entries && require('./frozen-file-index.cjs').index(entries);
   const mount = versionFiles && found.item.kind === 'website' ? '.soduwork-preview-' + crypto.randomBytes(12).toString('hex') + '/' : '';
   const record = {
+    download: needsArchiveDownload(found),
     packagePage, frozenAppFiles: found.item.frozenAppFiles, versionFiles, mount, siteRoot: mount && (found.item.pluginPageEntry
       ? found.item.relative.slice(0, -found.item.pluginRelativePath.length) : path.posix.dirname(found.item.relative)), key, ref: String(ref || ''), artifactId: String(artifactId || ''),
     itemAt: Number(found.item.at || 0), version, root, entry, sourceReader: found.historyArtifacts, historyArtifacts,
@@ -753,14 +763,29 @@ async function action(session, ref, artifactId, rawAction, deps) {
   }
   const found = await resolveView(session, artifactId);
   if (!found.ok) return found;
-  if (archiveReaders.has(found.item)) {
-    if (actionName === 'open') {
-      // The operating system may edit files it opens. Expose this verified
-      // revision through the same read-only loopback preview used for websites.
+  if (actionName === 'open' && found.historyArtifacts && !MIME[path.extname(found.path).toLowerCase()]) {
+    if (needsArchiveDownload(found)) {
       const opened = await preview(session, ref, artifactId);
-      if (opened.ok && !MIME[path.extname(found.path).toLowerCase()]) await deps.shell.openExternal(opened.url);
+      if (opened.ok) {
+        await found.historyArtifacts.authorize();
+        await deps.shell.openExternal(opened.url);
+      }
       return opened;
     }
+    const fd = openVerified(found);
+    try {
+      // Native viewers can edit files. Hand off only a copy of the selected revision.
+      return await require('../attachment-files').openDocumentCopy(path.basename(found.path), found.stat.size,
+        () => fs.createReadStream(found.path, { fd, autoClose: false, start: 0, end: found.stat.size }),
+        async () => {
+          await found.historyArtifacts.authorize();
+          if (!found.historyArtifacts.verify(found.path, fs.fstatSync(fd, { bigint: true })))
+            throw Error('成果文件已改变或无法读取');
+        });
+    } finally { fs.closeSync(fd); }
+  }
+  if (archiveReaders.has(found.item)) {
+    if (actionName === 'open') return preview(session, ref, artifactId);
     if (!['read', 'image', 'image-full'].includes(actionName))
       return { ok: false, reason: '历史成果仅支持查看已核验的文件' };
   }

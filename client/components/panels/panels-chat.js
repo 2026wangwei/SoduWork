@@ -813,7 +813,6 @@
     delete launchOptions.skills; // A picker selection belongs to the first turn, not the session defaults.
     delete launchOptions.initialPlugins;
     delete launchOptions.inputPreparation;
-    if (initialInputPreparation) launchOptions.inputPreparation = initialInputPreparation;
     const libraryItemIds = Array.isArray(launchOptions.libraryItemIds)
       ? launchOptions.libraryItemIds.filter(id => typeof id === 'string' && id.trim()).map(id => id.trim()) : [];
     delete launchOptions.libraryItemIds;
@@ -877,6 +876,7 @@
       // runtime (Qwen/DeepSeek/Codex) before sending.
       const accepted = await _send(first, {
         requestedAt, homeDraft,
+        inputPreparation: initialInputPreparation,
         plugins: initialPlugins,
         skills: initialSkills,
         attachments: Array.isArray(_sessionOptions.attachments) ? _sessionOptions.attachments : [],

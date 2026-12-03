@@ -47,6 +47,7 @@ if (typeof electron === 'string') {
         link.href = ${JSON.stringify(pathToFileURL(path.join(client, file)).href)};
         link.onload = resolve; link.onerror = () => reject(Error('Stylesheet failed')); document.head.append(link); })`);
     }
+    await run(fs.readFileSync(path.join(client, 'core/media-declaration.js'), 'utf8') + '\nvoid 0;');
     for (const file of ['chat-media.js', 'chat-output-links.js', 'chat-dom-patch.js']) {
       await run(fs.readFileSync(path.join(client, 'components/panels', file), 'utf8') + '\nvoid 0;');
     }
@@ -170,22 +171,46 @@ if (typeof electron === 'string') {
     assert.deepEqual(await run(`[...list.querySelectorAll(':scope > .ndelivery [data-open-app]')].map(n => n.dataset.openApp)`), ['unmentioned']);
     assert.equal(await run('list.querySelectorAll("[data-delivery-retry],[data-delivery-reveal],[data-delivery-archive]").length'), 0);
     assert.deepEqual(await run(`[...list.querySelectorAll('.nmd [role="status"]')].map(n => n.textContent).filter(Boolean)`),
-      ['图片暂时无法预览 · shots/lost.png', '图片暂时无法预览 · old/ko.png']);
+      ['当前会话的成果索引中未找到此媒体 · shots/lost.png', '当前会话的成果索引中未找到此媒体 · old/ko.png']);
     await run(`paintHistory([], ['shots/lost.png'], true); void 0;`);
     assert.equal(await run('list.querySelector(".nmd [role=status]").textContent'), '正在读取图片… · shots/lost.png');
     const loadingMedia = await run('list.querySelector("[data-chat-media]").dataset.chatMedia');
     await run(`paintHistory([], ['shots/lost.png']); void 0;`);
     assert.notEqual(await run('list.querySelector("[data-chat-media]").dataset.chatMedia'), loadingMedia);
-    assert.equal(await run('list.querySelector(".nmd [role=status]").textContent'), '图片暂时无法预览 · shots/lost.png');
+    assert.equal(await run('list.querySelector(".nmd [role=status]").textContent'), '当前会话的成果索引中未找到此媒体 · shots/lost.png');
     assert.equal(await run('list.querySelectorAll("button,img,a").length'), 0);
     await run(`paintHistory(historyFiles, ['index.html', 'absent/index.html']); void 0;`);
     assert.equal(await run('list.querySelectorAll(".noutput-gallery [data-open-app]").length'), 0, 'a live same-name page cannot stand in for historical bytes');
     await run(`paintHistory([{ ...historyFiles[0], versionId: 'frozen', turnId: 'source', userMessageIndex: 0 }],
       ['index.html', 'absent/index.html'], false, [{ role: 'user', submissionId: 'source' }, { role: 'assistant' }]); void 0;`);
     assert.deepEqual(await run(`Array.from(list.querySelectorAll('.noutput-gallery [data-open-app]'), node => node.dataset.openApp)`), ['final']);
-    assert.equal(await run('list.querySelector(".noutput-gallery [role=status]").textContent'), '图片暂时无法预览 · absent/index.html');
+    assert.equal(await run('list.querySelector(".noutput-gallery [role=status]").textContent'), '当前会话的成果索引中未找到此媒体 · absent/index.html');
     await run(`paintHistory(historyFiles, ['shots/menu.png', '../shots/fight.png']); void 0;`);
     assert.equal(await run('!list.textContent.includes("../shots") && !list.querySelector("img")'), true);
+    assert.equal(await run('list.querySelector("[data-media-diagnostic=invalid]").textContent'), '媒体声明格式无效');
+    const mediaOwnership = await run(`(() => {
+      const paths = ['report-a.png', 'C:/sample/report-b.png'];
+      const declaration = '<div class="nmd"><pre><code class="language-soduwork-media">' +
+        JSON.stringify({type:'image',items:paths.map(url=>({url}))}) + '</code></pre></div>';
+      const files = paths.map((path,i)=>({artifactId:'live-'+i,name:path.split('/').pop(),relative:path.split('/').pop(),path,primary:false}));
+      const messages = [{role:'user',submissionId:'T1'},{role:'assistant'},{role:'user',submissionId:'T2'},{role:'assistant'}];
+      const render = (ref,rows,inventory,history={},flag) => {
+        const html = rows.map((row,i)=>row.role==='user'?'<article class="nmsg user"></article>':
+          '<article class="nmsg ai" data-chat-node="message:'+i+'" data-delivery-final="true" data-output-task="" '+
+          (flag===undefined?'':'data-delivery-current="'+flag+'"')+'>'+ChatMedia.prepare(declaration,ref)+'</article>').join('');
+        list.innerHTML = ChatOutputLinks.decorate(html,inventory,ref,{localReplica:true,status:'idle',messages:rows,history});
+        return [...list.querySelectorAll('.nmsg.ai')].map(message=>
+          [...message.querySelectorAll('.noutput-gallery [data-output-image]')].map(node=>node.dataset.outputImage));
+      };
+      return [
+        render('chat-a',messages,files.map(file=>({...file,turnId:'T2'}))),
+        render('chat-b',messages,files),
+        render('chat-a',messages,files.map(file=>({...file,turnId:'unrelated'}))),
+        render('legacy',[{role:'assistant'}],files),
+        render('page',[{role:'assistant'}],files,{messageStart:20,messageEnd:21,totalMessages:24,truncated:true},true),
+      ];
+    })()`);
+    assert.deepEqual(mediaOwnership, [[[], ['live-0', 'live-1']], [[], ['live-0', 'live-1']], [[], []], [['live-0', 'live-1']], [[]]]);
     report.cases.push({ historyGallery: 'two decoded screenshots, two unavailable entries, one message output and one session output' });
     async function deliveryGroups(messages, files, history = {}, historyRecovery) {
       return run(`(() => {
@@ -331,11 +356,31 @@ if (typeof electron === 'string') {
     await clickDelivery('[data-delivery-retry]');
     await until('deliveryFixture.calls.some(item => item[0] === "save")');
     assert.equal((await run('deliveryFixture.describe()'))[0].list, false, 'inspection or saving may not reintroduce a single-file list');
-    const [multiple] = await run('deliveryFixture.render("multiple")');
+    await run('deliveryFixture.render("away")');
+    const bundles = await run('deliveryFixture.render("multiple")');
+    assert.equal(bundles.length, 1, 'a reopened multi-file turn has one package card');
+    const [multiple] = bundles;
     assert.equal(multiple.title, '成果包.zip');
     assert.ok(multiple.actions.includes('打开压缩包'));
     assert.equal(multiple.list, true);
     assert.deepEqual(multiple.exports.sort(), ['version:frozen', 'version:notes']);
+    for (const width of [560, 260]) {
+      await run(`list.style.width = '${width}px'`);
+      const rows = await run(`[...list.querySelectorAll('.ndelivery-files li')].map(row => {
+        const file = row.querySelector('[data-open-app]');
+        const save = row.querySelector('[data-delivery-export-version]');
+        const name = file.querySelector('[data-user-content]').textContent;
+        const f = file.getBoundingClientRect(), s = save.getBoundingClientRect();
+        return {
+          inline: s.left >= f.right && s.top < f.bottom && f.top < s.bottom,
+          fits: s.right <= row.getBoundingClientRect().right + 1,
+          named: save.getAttribute('aria-label') === '导出 · ' + name && save.title === save.getAttribute('aria-label'),
+        };
+      })`);
+      assert.equal(rows.length, 2);
+      for (const row of rows) assert.deepEqual(row, { inline: true, fits: true, named: true }, 'file export at width ' + width);
+    }
+    await run("list.style.width = '560px'");
     await clickDelivery('.ndelivery-actions [data-delivery-archive]');
     await until('deliveryFixture.calls.some(item => item[0] === "archive")');
     for (const [i, id] of multiple.exports.entries()) {
@@ -369,6 +414,62 @@ if (typeof electron === 'string') {
     await until('deliveryFixture.calls.length > ' + beforeExport);
     assert.deepEqual(await run('deliveryFixture.calls.at(-1)'), ['export','pi-history-card',['version:other']]);
     report.cases.push({ switchedChatDelivery: 'single-file cards stay compact when live, reopened, and continued; title, folder and library buttons work; multi-file versions export individually' });
+    await run(`window.keyboardBundle = suffix => {
+      const ref = 'pi-history-card', turn = 'keyboard-' + suffix;
+      const files = ['draft/readme.md', 'summary.txt', 'notes.txt', 'final/readme.md'].map((relative, i) => ({
+        artifactId: 'version:' + turn + i, name: relative.split('/').pop(), relative, primary: true,
+        versionId: turn + i, userMessageIndex: 0, turnId: turn, size: 17,
+      }));
+      const snapshot = { status: 'idle', messages: [{ role: 'user', submissionId: turn }, { role: 'assistant', done: true }] };
+      const manifest = { files: files.map(f => ({ path: f.relative, size: f.size })) };
+      manifest.files.unshift({ path: 'support.css', size: 1 });
+      list.innerHTML = ChatOutputLinks.decorate('<div class="nmsg user" data-chat-node="message:0"></div>' +
+        '<div class="nmsg ai" data-chat-node="message:1" data-delivery-final="true" data-output-task=""></div>', files, ref, snapshot);
+      const api = { inspectDelivery: () => new Promise(resolve => window.finishInspection = () => resolve({ ok: true, manifest })) };
+      window.finishInspection = null;
+      window.hydrateBundle = () => ChatDeliveries.hydrate(list, { api, ref, snapshot });
+      hydrateBundle();
+      return files.at(-1).artifactId;
+    }; void 0;`);
+    const exact = await run('keyboardBundle("export")');
+    await until('typeof finishInspection === "function"');
+    const debuggerClient = win.webContents.debugger;
+    debuggerClient.attach();
+    await debuggerClient.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+    async function enter() {
+      const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
+      await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...key, type: 'keyDown', text: '\r' });
+      await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...key, type: 'keyUp' });
+    }
+    await run('list.querySelector(".ndelivery-more summary").focus()');
+    await enter();
+    await until('list.querySelector(".ndelivery-more").open');
+    await run(`list.querySelector('[data-delivery-export-version="' + ${JSON.stringify(exact)} + '"]').focus(); finishInspection(); void 0;`);
+    await until('list.querySelectorAll(".ndelivery-files li").length === 5');
+    assert.equal(await run('document.activeElement.dataset.deliveryExportVersion'), exact, 'updated manifest preserves the focused version');
+    assert.equal(await run('(() => { const button = document.activeElement; hydrateBundle(); return button === document.activeElement; })()'),
+      true, 'an identical manifest preserves the actual button');
+    await enter();
+    await until('deliveryFixture.calls.at(-1)[0] === "export" && deliveryFixture.calls.at(-1)[2][0] === ' + JSON.stringify(exact));
+    await run(`keyboardBundle('closed'); list.querySelector('[data-open-app="version:keyboard-closed2"]').focus(); void 0;`);
+    await until('typeof finishInspection === "function"');
+    await run('finishInspection(); void 0;');
+    await until('list.querySelectorAll(".ndelivery-files li").length === 5');
+    assert.equal(await run('!list.querySelector(".ndelivery-more").open && document.activeElement === document.body'),
+      true, 'a file moved under a collapsed disclosure must not take focus or expand it');
+    await run(`keyboardBundle('summary'); list.querySelector('.ndelivery-more summary').focus(); void 0;`);
+    await until('typeof finishInspection === "function"');
+    await run('finishInspection(); void 0;');
+    await until('list.querySelectorAll(".ndelivery-files li").length === 5');
+    assert.equal(await run('document.activeElement === list.querySelector(".ndelivery-more summary")'), true);
+    await run('keyboardBundle("switch"); void 0;');
+    await until('typeof finishInspection === "function"');
+    await run(`list.querySelector('.ndelivery-more summary').focus();
+      deliveryFixture.render('away'); list.tabIndex = -1; list.focus(); finishInspection(); void 0;`);
+    await run('new Promise(resolve => requestAnimationFrame(resolve))');
+    assert.equal(await run('document.activeElement === list && !list.querySelector(".ndelivery")'), true, 'late history cannot take focus');
+    debuggerClient.detach();
+    report.cases.push({ packageKeyboard: 'keyboard expansion, focus and exact nested file export survive inspection; leaving the conversation cancels restoration' });
     const recovered = await run(`(() => {
       const ordinary = { artifactId: 'current-index', name: 'index.html', relative: 'index.html', size: 99,
         kind: 'website', title: 'New website', primary: true };

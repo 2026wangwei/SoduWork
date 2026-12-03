@@ -116,14 +116,20 @@ test('production IPC captures only valid names and publishes a recoverable skill
   vm.createContext(context);
   vm.runInContext(source.slice(source.indexOf('  async function sendConversation('), source.indexOf("  ipcMain.handle('pi-session-send'")) + '\nglobalThis.send = sendConversation;', context);
   const input = ['alpha'];
-  assert.equal((await context.send('ref', '#alpha', [], { skills: input, skillDirs: ['C:/malicious'], context: 'untrusted', submissionId: 'one' })).ok, true);
+  assert.equal((await context.send('ref', '#alpha', [], { skills: input, skillDirs: ['C:/malicious'], context: 'untrusted',
+    inputPreparation: { userText: 'Use the selected guide', instructions: 'untrusted' }, submissionId: 'one' })).ok, true);
   input[0] = 'beta'; await delay(0);
   assert.deepEqual(Array.from(sent[0].options.skills), ['alpha']);
+  assert.deepEqual({ ...sent[0].options.inputPreparation }, { userText: 'Use the selected guide', fallback: false });
   assert.equal(sent[0].options.skillDirs, undefined); assert.equal(sent[0].options.context, undefined);
   assert.equal(events[0].event.failureKind, 'skill-selection'); assert.equal(events[0].event.retrySafe, true);
   assert.equal(events[0].event.submissionId, 'one'); assert.equal(events[0].current, snapshot);
   assert.equal((await context.send('ref', '#bad', [], { skills: [{ name: 'alpha', path: '/bad' }] })).failureKind, 'skill-selection');
   assert.equal(sent.length, 1);
+  assert.equal((await context.send('ref', 'Process the attached note', [], { inputPreparation: { userText: '', fallback: true } })).ok, true);
+  assert.deepEqual({ ...sent[1].options.inputPreparation }, { userText: '', fallback: true });
+  assert.equal((await context.send('ref', 'A separate follow-up', [], {})).ok, true);
+  assert.equal(sent[2].options.inputPreparation, undefined);
 });
 
 test('real Pi turn loads new skills without altering base skills, tool policy, model or subsequent turns', { timeout: 30000 }, async t => {

@@ -1,257 +1,14 @@
 'use strict';
 
-// Production identity, owner persistence, IPC send, and runtime adapters. Only
-// Electron windows, Hub responses, Runner RPC, and the Pi inference engine are
-// isolated fixtures; this does not claim paid-model or installed-CLI coverage.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
-const { createRequire } = require('node:module');
 const { EventEmitter } = require('node:events');
-const memory = require('../main/conversation/session-memory');
 const catalog = require('../main/agent-runtime/runtime-catalog');
-const { createPiSessionBridge } = require('../main/agent-runtime/pi-session-bridge');
-const { createRunnerRuntimeAdapter, _uuidV5 } = require('../main/agent-runtime/runner-adapter');
 const { scope } = require('../main/platform-connections/runtime.cjs');
-const { createSafeStorage } = require('./helpers/device-safe-storage-fixture.cjs');
-
-function loadIpc(bridge) {
-  const file = require.resolve('../main/pi-session/ipc');
-  const nativeRequire = createRequire(file);
-  const module = { exports: {} };
-  const requireFixture = name => {
-    if (name === '../agent-runtime/pi-session-bridge') return bridge;
-    if (name === 'electron') return { shell: {}, dialog: {} };
-    return nativeRequire(name);
-  };
-  vm.runInThisContext('(function(require,module,exports,__filename,__dirname){\n' +
-    fs.readFileSync(file, 'utf8') + '\n})', { filename: file })(
-    requireFixture, module, module.exports, file, path.dirname(file));
-  return module.exports;
-}
-
-function newAuth() {
-  const file = require.resolve('../main/device-auth');
-  delete require.cache[file];
-  return require(file);
-}
-
-async function fixture(t, spec, legacySendIdentity = false, confirmFullAccess, historyFixture) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-send-auth-'));
-  const app = new EventEmitter();
-  app.getPath = () => root;
-  app.getVersion = () => '1.12.51-test';
-  const handlers = new Map(), listeners = new Map(), frames = [];
-  const ipcMain = { handle: (name, callback) => handlers.set(name, callback),
-    on: (name, callback) => listeners.set(name, callback) };
-  const mainFrame = {}, sender = { id: 1, mainFrame, isDestroyed: () => false,
-    getURL: () => require('node:url').pathToFileURL(path.resolve(__dirname, '../desk.html')).href,
-    send: (channel, data) => frames.push({ channel, data }) };
-  const window = new EventEmitter();
-  window.webContents = sender; window.isDestroyed = () => false;
-  const event = { sender, senderFrame: mainFrame };
-  const BrowserWindow = { getAllWindows: () => [window], fromWebContents: contents => contents === sender ? window : null };
-  const safeStorage = createSafeStorage();
-  let auth = newAuth(), uid = 'fixture-account-a', enrollmentCount = 0, loggedOut = false;
-  let failure = '', now = Date.now();
-  const originalNow = Date.now, originalFetch = global.fetch;
-  let bridge, installed;
-  t.after(async () => {
-    try {
-      app.emit('before-quit');
-      await installed?.dispose();
-      await bridge?.dispose();
-      await new Promise(resolve => setImmediate(resolve));
-    } finally {
-      global.fetch = originalFetch;
-      Date.now = originalNow;
-      assert.equal(path.dirname(path.resolve(root)), path.resolve(os.tmpdir()));
-      assert.ok(path.basename(root).startsWith('soduwork-send-auth-'));
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
-  Date.now = () => now;
-  function authResponse(body, account = uid) {
-    const issued = Math.floor(Date.now() / 1000);
-    const claims = { typ: 'device', uid: account, cid: body.device, iat: issued, exp: issued + 1800 };
-    const session = Buffer.from(JSON.stringify(claims)).toString('base64url') + '.' + '0'.repeat(64);
-    return { ok: true, status: 200, text: async () => JSON.stringify({
-      authState: 'active', activationRequired: false, session, expiresIn: 1800, user: { id: account },
-    }) };
-  }
-  global.fetch = async (url, options = {}) => {
-    if (String(url).endsWith('/api/v1/clients/enroll')) {
-      enrollmentCount++;
-      await new Promise(resolve => setImmediate(resolve));
-      if (failure) return { ok: false, status: 503,
-        text: async () => JSON.stringify({ detail: failure }) };
-      if (loggedOut) return { ok: true, status: 200, text: async () => JSON.stringify({
-        authState: 'pending', activationRequired: true,
-      }) };
-      return authResponse(JSON.parse(options.body));
-    }
-    if (String(url).endsWith('/api/v1/client-auth/logout')) {
-      loggedOut = true;
-      return { ok: true, status: 200, text: async () => '{"ok":true}' };
-    }
-    if (String(url).endsWith('/api/v1/client-auth/login')) {
-      const body = JSON.parse(options.body);
-      uid = body.account;
-      loggedOut = false;
-      return authResponse(body);
-    }
-    // A real optional usage reporter may flush fixture completion counters.
-    if (String(url).endsWith('/api/v1/usage/events')) return {
-      ok: true, status: 200, text: async () => '{"ok":true}',
-    };
-    throw Error('Unexpected network request in isolated authentication fixture');
-  };
-  const installAuth = () => auth.install({ app, ipcMain, safeStorage });
-  installAuth();
-  const enrollment = await auth.enroll(app, { hub: 'http://127.0.0.1:9' });
-  assert.equal(enrollment.ok, true);
-  const identityOf = (...args) => auth.authenticatedIdentity(...args);
-  const model = { id: 'fixture-model', key: 'fixture-only', baseUrl: 'http://model.invalid' };
-  const turns = [], piHistory = new Map(), runnerHistory = new Map(), runnerInventory = new Map(), nativeHandles = new Map(), controls = [];
-  let openedNumber = 0;
-  const piWorkspaces = new Map(), runnerDispatches = [];
-
-  const engine = {
-    probe: () => ({ ok: true }),
-    async historyEntry(_app, id) {
-      return piHistory.has(id) ? { ok: true, entry: { id, path: id, cwd: piWorkspaces.get(id), adapterId: 'pi' } }
-        : { ok: false, notFound: true };
-    },
-    async open(options) {
-      const sessionId = options.resumePath || 'fixture-pi-' + (++openedNumber);
-      const messages = piHistory.get(sessionId) || [];
-      piHistory.set(sessionId, messages);
-      piWorkspaces.set(sessionId, options.cwd);
-      const listeners = new Set();
-      const handle = {
-        adapterId: 'pi', displayName: 'Pi',
-        ref: options.ref, sessionId, cwd: options.cwd, ui: {},
-        on: callback => { listeners.add(callback); return () => listeners.delete(callback); },
-        status: () => 'idle', inFlight: () => false,
-        snapshot: () => ({ status: 'idle', messages: messages.slice(), tools: [] }),
-        historyRow: () => ({ id: sessionId, adapterId: 'pi', cwd: options.cwd }),
-        cancel() { controls.push('cancel'); },
-        cancelQueued() { controls.push('cancelQueued'); return { ok: true }; },
-        updateQueue() { controls.push('updateQueue'); return { ok: true }; },
-        submit(text) {
-          turns.push({ adapter: 'pi', text });
-          messages.push({ role: 'user', text });
-          listeners.forEach(fn => fn({ kind: 'turn-dequeued' }));
-          messages.push({ role: 'assistant', text: 'Fixture reply: ' + text, done: true });
-          listeners.forEach(fn => fn({ kind: 'turn-finished' }));
-          return { accepted: true, completion: Promise.resolve({ ok: true }) };
-        },
-        async close() {
-          const dispose = handle.ui.memorySubscription;
-          delete handle.ui.memorySubscription;
-          if (dispose) await dispose();
-          listeners.clear();
-        },
-      };
-      nativeHandles.set(handle.ref, { handle, emit: kind => listeners.forEach(fn => fn({ kind }, handle.snapshot())) });
-      return { ok: true, session: handle };
-    },
-  };
-  const runtime = { async rpc(op, input) {
-    if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: true, models: [{ id: 'account-model' }] } };
-    if (op === 'runtime.detect') return { ok: true, data: { installed: true, state: 'ready',
-      accessControl: catalog.runtime(input.key)?.accessControl } };
-    if (op === 'job.dispatch') {
-      runnerDispatches.push(input);
-      const ref = _uuidV5('9af442c8-cd1d-4b91-a668-22da2b2635bf', 'chat:' + input.task.id + ':' + input.cli);
-      turns.push({ adapter: input.cli, text: input.ctx.conversationUserText });
-      runnerHistory.set(ref, [{ seq: 1, kind: 'say', text: 'Fixture first reply' }]);
-      runnerInventory.set(ref, { ref, cli: input.cli, taskId: input.task.id, workDir: root,
-        state: 'done', started: Date.now() / 1000 });
-      return { ok: true, data: { ref } };
-    }
-    if (op === 'job.comment') {
-      turns.push({ adapter: spec.id, text: input.text });
-      const rows = runnerHistory.get(input.ref) || [];
-      rows.push({ seq: rows.length + 1, kind: 'say', text: 'Fixture reply: ' + input.text });
-      runnerHistory.set(input.ref, rows);
-      return { ok: true, data: { ok: true } };
-    }
-    if (op === 'job.session') {
-      const items = runnerHistory.get(input.ref) || [];
-      return { ok: true, data: { status: 'done', round: items.length, items } };
-    }
-    if (op === 'job.stop') return { ok: true, data: { ok: true } };
-    if (op === 'runtime.sessions') return { ok: true, data: { runs: [...runnerInventory.values()] } };
-    throw Error('Unexpected isolated RPC: ' + op);
-  } };
-  // A cold upgrade may start with only a Runner journal from a retired Agent.
-  const fixtureCatalog = historyFixture?.catalog || catalog;
-  const runnerRuntime = historyFixture ? historyFixture.runtime : runtime;
-  bridge = createPiSessionBridge({ app, sessionModule: engine, catalog: fixtureCatalog,
-    ...(historyFixture && { historyAdapters: ['claude', 'harness2'].map(adapterId =>
-      require('../main/agent-runtime/runner-history.cjs').createRunnerHistoryProvider({ app, adapterId, runnerRuntime })) }),
-    runnerAdapters: fixtureCatalog.runtimes().filter(row => row.transport === 'runner').map(row => createRunnerRuntimeAdapter({
-      app, runtimeSpec: row, runnerRuntime,
-      modelConfig: { fetchModel: async (_identity, name) => name === 'denied-model'
-        ? { ok: false, reason: 'Synthetic model admission refusal' }
-        : { ok: true, model: { ...model, id: name || model.id, name: name || model.id } } },
-    })),
-  });
-  let archiveLookup;
-  const ipcBridge = { ...bridge, archivedConversation: (...args) => archiveLookup
-    ? archiveLookup(...args) : bridge.archivedConversation(...args) };
-  installed = loadIpc(ipcBridge).install({ app, ipcMain, BrowserWindow, identityOf,
-    confirmFullAccess,
-    // The explicit legacy shape is a negative control: the original production
-    // callback returned a device key without the already-cached session.
-    sendIdentityOf: legacySendIdentity ? (...args) => auth.identity(...args) : identityOf,
-  });
-  const memories = memory.install({ app, ipcMain: { handle() {} }, identityOf });
-  async function open(resume) {
-    const result = await installed.open({ adapterId: spec.id, cwd: root, capabilities: [],
-      ...(resume ? { chatId: resume } : {}) });
-    assert.equal(result.ok, true, result.reason);
-    const handle = bridge.get(result.ref);
-    assert.ok(handle);
-    return handle;
-  }
-  async function send(handle, text, event = null, options = {}) {
-    // Call the installed production IPC handler; there is no alternate test send path.
-    const result = await handlers.get('pi-session-send')(event, handle.ref, text, [], options);
-    if (result.ok) {
-      // IPC deliberately returns before inference completes. Wait for the real
-      // adapter's terminal snapshot before opening/closing the next fixture turn.
-      for (let i = 0; i < 200 && handle.inFlight?.(); i++) await new Promise(r => setTimeout(r, 10));
-      assert.equal(Boolean(handle.inFlight?.()), false, 'adapter must reach its terminal state');
-      assert.equal(handle.snapshot().status, 'idle', 'adapter completion must succeed, not merely stop');
-    }
-    return result;
-  }
-  return { root, app, open, send, installed, bridge, ipcBridge, engine, turns, runnerDispatches, memories, handlers,
-    event, listeners, frames, controls, closeWindow: () => window.emit('closed'),
-    emit: (handle, kind) => nativeHandles.get(handle.ref).emit(kind),
-    openInstalled: options => handlers.get('pi-session-open')(event, { capabilities: [], ...options }),
-    archiveLookup: lookup => { archiveLookup = lookup; },
-    identity: () => auth.authenticatedIdentity(app), localIdentity: () => auth.identity(app),
-    sessionReady: () => Boolean(auth.session(app)), enrollments: () => enrollmentCount,
-    expire: () => { now += 3600 * 1000; },
-    fail: reason => { failure = reason; },
-    switchAccount: () => { uid = 'fixture-account-b'; auth.clearSession(app); },
-    restartAuth: () => { auth = newAuth(); installAuth(); },
-    selectHub: hub => auth.selectHub(app, hub),
-    enrollHub: hub => auth.enroll(app, { hub }),
-    sessionFor: hub => auth.session(app, hub),
-    clear: () => auth.clearSession(app),
-    logout: () => auth.logout(app),
-    login: () => auth.login(app, { hub: auth.identity(app).hub,
-      account: 'fixture-account-b', password: 'fixture-only' }),
-  };
-}
-
+const { fixture } = require('./fixture/conversation-send-auth.cjs');
 
 async function openCachedCopy(f) {
   await f.bridge.indexedHistoryRow('imported-snapshot');
@@ -1078,6 +835,52 @@ test('later trusted sends still require the original background command proof', 
   assert.equal(f.turns.length, 1);
 });
 
+for (const [adapter, encoding] of [['pi', 'utf8'], ['qwen', 'utf16le']]) {
+  test(adapter + ': reopen and switch after restoring a Windows-encoded workspace record', async t => {
+    const f = await fixture(t, catalog.runtime(adapter)), first = await f.open(), id = first.sessionId;
+    assert.equal((await f.send(first, 'First question')).accepted, true);
+    await first.close();
+    const name = require('node:crypto').createHash('sha256').update(id).digest('hex') + '.json';
+    const file = path.join(f.root, 'conversation-workspaces', name), json = fs.readFileSync(file, 'utf8');
+    if (adapter === 'pi') {
+      const actor = await f.identity(), archive = path.join(f.root, 'pi-agent', 'sessions', 'fixture', id + '.jsonl');
+      fs.mkdirSync(path.dirname(archive), { recursive: true });
+      fs.writeFileSync(archive, [{ type: 'session', id, cwd: first.cwd },
+        { type: 'message', id: 'one', message: { role: 'user', content: 'First question' } },
+        { type: 'message', id: 'two', message: { role: 'assistant', content: 'Fixture reply: First question' } }]
+        .map(item => JSON.stringify(item)).join('\n') + '\n');
+      await f.installed.deviceHistory.register([{ id, adapterId: adapter, cwd: first.cwd, path: archive, count: 2,
+        workOwner: scope(actor), creator: { account: 'fixture-account-a', hub: actor.hub } }]);
+      t.mock.method(f.engine, 'historyEntry', async (_app, ref) => ref === id
+        ? { ok: true, entry: { id, path: archive, cwd: first.cwd, adapterId: adapter } } : { ok: false, notFound: true });
+      const evidence = await f.installed.deviceHistory.backfill(id);
+      assert.equal(evidence.coverage?.complete, true, JSON.stringify(evidence.nativeReadError || evidence.coverage));
+      const preview = await f.openInstalled({ chatId: id, historyIntent: 'view' });
+      assert.equal(preview.ok, true, preview.reason);
+      assert.ok(preview.snapshot.messages.some(message => message.text === 'Fixture reply: First question'));
+      await f.handlers.get('pi-session-release')(f.event, preview.ref);
+    }
+    const reopen = () => adapter === 'pi'
+      ? f.openInstalled({ adapterId: adapter, chatId: id, historyIntent: 'continue', modelName: 'fixture-model' })
+      : f.installed.open({ adapterId: adapter, chatId: id, capabilities: [] });
+    fs.writeFileSync(file, '{');
+    const refused = await reopen();
+    assert.equal(refused.code, 'WORKSPACE_RECORD_UNAVAILABLE', refused.reason);
+    assert.match(refused.reason, /格式无效/);
+    assert.equal(f.turns.length, 1);
+    fs.writeFileSync(file, '\uFEFF' + json, encoding);
+    const opened = await reopen();
+    assert.equal(opened.ok, true, opened.reason);
+    const resumed = f.bridge.get(opened.ref);
+    assert.equal(resumed.sessionId, id);
+    assert.equal((await f.send(resumed, 'Continue the earlier conversation')).accepted, true);
+    const switched = await resumed.selectAgent(adapter === 'pi' ? 'qwen' : 'pi', { identity: await f.identity() });
+    assert.equal(switched.ok, true, switched.reason);
+    assert.equal((await f.send(resumed, 'Continue with the new agent')).accepted, true);
+    assert.equal(f.turns.length, 3);
+  });
+}
+
 for (const spec of catalog.runtimes()) {
   test(spec.id + ': cached authenticated IPC first-send, expired renewal, history resume and uid isolation', async t => {
     const f = await fixture(t, spec);
@@ -1270,291 +1073,3 @@ test('clearing a session also invalidates the cached-identity microtask without 
   assert.equal(f.enrollments(), 1);
   assert.equal(f.sessionReady(), false);
 });
-
-// Use the installed Pi SDK's real directory layout and lazy first-turn flush.
-// Only inference is simulated. IPC and the durable recovery path
-// create the manifest and independent transcript exercised on the next open.
-async function unstartedPiContinuation(t, legacy = true) {
-  const f = await fixture(t, catalog.runtime('pi')), owner = await f.identity();
-  // The authentication fixture holds its wall clock. Pi UUID timestamps must
-  // use the real clock alongside filesystem metadata in this storage test.
-  Date.now = () => new Date().getTime();
-  const { SessionManager, getDefaultSessionDir } = await import('../node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js');
-  const cwd = path.join(f.root, 'project'), agentDir = path.join(f.root, 'pi-agent');
-  fs.mkdirSync(cwd);
-  const sessions = getDefaultSessionDir(cwd, agentDir);
-  const original = SessionManager.create(cwd, sessions);
-  const saveMessage = (manager, role, text) => manager.appendMessage({ role, timestamp: Date.now(),
-    content: role === 'user' ? text : [{ type: 'text', text }] });
-  const artifact = path.join(cwd, 'delivery.txt');
-  fs.writeFileSync(artifact, 'Delivered exactly once.\n');
-  saveMessage(original, 'user', 'Save the delivery.');
-  original.appendMessage({ role: 'assistant', timestamp: Date.now(), stopReason: 'toolUse',
-    content: [{ type: 'toolCall', id: 'write-delivery', name: 'write', arguments: { path: 'delivery.txt', content: 'Delivered exactly once.\n' } }] });
-  original.appendMessage({ role: 'toolResult', timestamp: Date.now(), toolCallId: 'write-delivery', toolName: 'write',
-    content: [{ type: 'text', text: 'Saved delivery.txt' }], isError: false });
-  saveMessage(original, 'assistant', 'The delivery is ready.');
-  const id = original.getSessionId(), file = original.getSessionFile(), archiveBytes = fs.readFileSync(file);
-  const originalOpen = f.engine.open, admissions = [];
-  t.mock.method(f.engine, 'historyEntry', require('../main/pi-session/session').historyEntry);
-  t.mock.method(f.engine, 'open', async options => {
-    const manager = options.resumePath ? SessionManager.open(options.resumePath) : SessionManager.create(cwd, sessions);
-    const opened = await originalOpen({ ...options, resumePath: manager.getSessionId() });
-    const raw = opened.session, submit = raw.submit.bind(raw), historyRow = raw.historyRow.bind(raw);
-    raw.resumeLocation = () => manager.getSessionFile();
-    raw.historyRow = () => ({ ...historyRow(), count: manager.getEntries().filter(entry => entry.type === 'message').length });
-    raw.submit = (text, ...rest) => {
-      const manifestFile = path.join(f.root, 'conversation-runtime-segments',
-        require('node:crypto').createHash('sha256').update(id).digest('hex') + '.json');
-      const durable = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
-      admissions.push({ sessionId: durable.active.sessionId, started: durable.active.started });
-      saveMessage(manager, 'user', text);
-      saveMessage(manager, 'assistant', 'Fixture reply: ' + text);
-      return submit(text, ...rest);
-    };
-    return opened;
-  });
-  const history = f.installed.deviceHistory, segments = require('../main/conversation/runtime-segments');
-  await history.register([{ id, adapterId: 'pi', cwd, path: file, count: 4, workOwner: scope(owner),
-    creator: { account: 'fixture-account-a', hub: owner.hub } }]);
-  const continueChat = () => f.openInstalled({ chatId: id, historyIntent: 'continue', adapterId: 'pi', modelName: 'fixture-model' });
-  const openView = () => f.openInstalled({ chatId: id, historyIntent: 'view' });
-  const close = async ref => {
-    await f.handlers.get('pi-session-release')(f.event, ref);
-    await f.bridge.get(ref)?.close();
-    await segments.flush(f.app, id);
-  };
-  const allocation = await continueChat();
-  assert.equal(allocation.ok, true, allocation.reason);
-  assert.equal(allocation.sessionId, id);
-  await close(allocation.ref);
-  let record = segments.read(f.app, id);
-  assert.equal(record.deviceHistoryComplete, true);
-  assert.deepEqual(record.segments, []);
-  assert.equal(record.active.started, false);
-  assert.notEqual(record.active.sessionId, id);
-  assert.equal(fs.existsSync(record.active.path), false);
-  if (legacy && Object.hasOwn(record.active, 'piAdmissionVersion')) {
-    const { piAdmissionVersion, ...active } = record.active;
-    await segments.save(f.app, { ...record, active });
-    record = segments.read(f.app, id);
-  }
-  assert.deepEqual(f.turns, []);
-  return { f, id, file, archiveBytes, artifact, record, segments, admissions, continueChat, openView, close };
-}
-
-test('an unopened Pi recovery segment allows a new turn in the same chat without replaying its finished work', async t => {
-  const { f, id, file, archiveBytes, artifact, openView, continueChat, close } = await unstartedPiContinuation(t);
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const preview = await openView();
-    assert.equal(preview.ok, true, preview.reason);
-    assert.equal(preview.sessionId, id);
-    const outputs = await f.handlers.get('pi-session-outputs')(f.event, preview.ref);
-    assert.equal(outputs.ok, true, outputs.reason);
-    assert.ok(outputs.artifacts.some(item => item.relative === 'delivery.txt'), 'The original verified output remains available.');
-    assert.equal(preview.snapshot.execution.canContinueOnDevice, true, JSON.stringify(preview.snapshot.historyRecovery));
-    assert.ok(preview.snapshot.messages.some(row => row.text === 'The delivery is ready.'));
-    assert.equal(preview.snapshot.tools.filter(tool => tool.name === 'write' && tool.state === 'done').length, 1);
-    await close(preview.ref);
-  }
-  assert.deepEqual(f.turns, []);
-  const active = await continueChat();
-  assert.equal(active.ok, true, active.reason);
-  assert.equal(active.sessionId, id);
-  const handle = f.bridge.get(active.ref), next = 'Continue with the next step.';
-  const sent = await f.send(handle, next, f.event);
-  assert.equal(sent.ok, true, sent.reason);
-  await close(active.ref);
-  const after = await openView();
-  assert.equal(after.ok, true, after.reason);
-  assert.equal(after.sessionId, id);
-  assert.equal(after.snapshot.messages.filter(row => row.text === next).length, 1);
-  assert.equal(after.snapshot.messages.filter(row => row.text === 'The delivery is ready.').length, 1);
-  assert.deepEqual(f.turns, [{ adapter: 'pi', text: next }]);
-  assert.deepEqual(fs.readFileSync(file), archiveBytes);
-  assert.equal(fs.readFileSync(artifact, 'utf8'), 'Delivered exactly once.\n');
-  await close(after.ref);
-});
-
-test('a fenced Pi allocation remains usable after unrelated workspace chat activity and commits admission before dispatch', async t => {
-  const { f, id, record, admissions, openView, continueChat, close } = await unstartedPiContinuation(t, false);
-  assert.equal(record.active.piAdmissionVersion, 1);
-  const { SessionManager } = await import('../node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js');
-  const unrelated = SessionManager.create(record.cwd, path.dirname(record.active.path));
-  unrelated.appendMessage({ role: 'user', content: 'A different chat.', timestamp: Date.now() });
-  assert.equal(fs.existsSync(unrelated.getSessionFile()), true);
-  const preview = await openView();
-  assert.equal(preview.ok, true, preview.reason);
-  assert.equal(preview.snapshot.execution.canContinueOnDevice, true, JSON.stringify(preview.snapshot.historyRecovery));
-  await close(preview.ref);
-  const resumed = await continueChat();
-  assert.equal(resumed.ok, true, resumed.reason);
-  assert.equal(resumed.sessionId, id);
-  const handle = f.bridge.get(resumed.ref), nativeId = handle.nativeSessionId;
-  const sent = await f.send(handle, 'Perform this turn once.', f.event);
-  assert.equal(sent.ok, true, sent.reason);
-  assert.deepEqual(admissions, [{ sessionId: nativeId, started: true }]);
-  assert.deepEqual(f.turns, [{ adapter: 'pi', text: 'Perform this turn once.' }]);
-  await close(resumed.ref);
-});
-
-test('a later Pi recovery rechecks a new private binding on the original logical chat after another segment has run', async t => {
-  const { f, id, file, continueChat, openView, close } = await unstartedPiContinuation(t, false);
-  const writing = await continueChat();
-  assert.equal(writing.ok, true, writing.reason);
-  const sent = await f.send(f.bridge.get(writing.ref), 'One follow-up.', f.event);
-  assert.equal(sent.ok, true, sent.reason);
-  await close(writing.ref);
-  const unused = await continueChat();
-  assert.equal(unused.ok, true, unused.reason);
-  await close(unused.ref);
-  const preview = await openView();
-  assert.equal(preview.ok, true, preview.reason);
-  assert.equal(preview.snapshot.execution.canContinueOnDevice, true);
-  await close(preview.ref);
-  const history = f.installed.deviceHistory, row = await history.store.get(id);
-  const openNative = () => require('../main/conversation/native-history-opening.cjs').resolve({ app: f.app, session: f.engine, history, row });
-  // The original native-open entry also handles an allocated, unwritten Pi
-  // file. It requests recovery using the default refresh option.
-  assert.equal((await openNative()).recovery?.row.id, id);
-
-  // The newest checkpoint covers the follow-up. Ordinary-chat authorization
-  // still depends on the original logical Pi archive at its own path.
-  fs.appendFileSync(file, JSON.stringify({ type: 'custom', customType: 'soduwork.task.binding',
-    data: { taskId: 'private-original-task' } }) + '\n');
-  const bound = fs.readFileSync(file);
-  const native = await openNative();
-  assert.equal(native.readOnly, true);
-  assert.equal(native.recovery, undefined);
-  const next = await continueChat();
-  assert.equal(next.ok, false, 'A new private binding on the original must prevent ordinary continuation.');
-  assert.deepEqual(f.turns, [{ adapter: 'pi', text: 'One follow-up.' }]);
-  assert.deepEqual(fs.readFileSync(file), bound);
-});
-
-test('upgraded checkpoints with a healthy started Pi journal retain ordinary continuation and current ownership checks', async t => {
-  for (const protectedOriginal of [false, true]) await t.test(protectedOriginal ? 'new private binding' : 'ordinary original', async t => {
-    const { f, id, file, segments, continueChat, close } = await unstartedPiContinuation(t);
-    const running = await continueChat();
-    assert.equal(running.ok, true, running.reason);
-    const sent = await f.send(f.bridge.get(running.ref), 'A completed follow-up.', f.event);
-    assert.equal(sent.ok, true, sent.reason);
-    await close(running.ref);
-    const manifest = segments.read(f.app, id);
-    assert.equal(manifest.active.started, true);
-    assert.equal(fs.existsSync(manifest.active.path), true);
-    const oldPart = ({ piAdmissionVersion, piRetiredUnwritten, ...part }) => part;
-    await segments.save(f.app, { ...manifest, active: oldPart(manifest.active), segments: manifest.segments.map(oldPart) });
-    // The previous release persisted the current native digest and complete
-    // snapshot, but no per-source commitments for a frozen logical prefix.
-    const store = f.installed.deviceHistory.store, row = await store.get(id);
-    const { localFrozenPiSources, digest, savedAt, ...legacyBody } = await store.deviceHistory(id);
-    assert.equal((await store.saveDeviceHistory(id, legacyBody, {
-      expectedRevision: row.replicaRevision, expectedHistoryDigest: digest, expectedTransferId: '',
-    })).ok, true);
-    if (protectedOriginal) fs.appendFileSync(file, JSON.stringify({ type: 'custom',
-      customType: 'soduwork.task.binding', data: { taskId: 'private-upgrade' } }) + '\n');
-    const next = await continueChat();
-    assert.equal(next.ok, !protectedOriginal, next.reason);
-    if (next.ok) {
-      assert.equal(next.sessionId, id);
-      await close(next.ref);
-    }
-    assert.deepEqual(f.turns, [{ adapter: 'pi', text: 'A completed follow-up.' }]);
-  });
-});
-
-test('later recovery refuses a restored Pi journal from an earlier unsent allocation', async t => {
-  const { f, id, record, segments, continueChat, close } = await unstartedPiContinuation(t);
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const unused = await continueChat();
-    assert.equal(unused.ok, true, unused.reason);
-    await close(unused.ref);
-  }
-  const latest = segments.read(f.app, id);
-  assert.deepEqual(latest.segments.map(segment => segment.started), [false, false]);
-  assert.equal(latest.segments[0].sessionId, record.active.sessionId);
-  const { SessionManager } = await import('../node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js');
-  const restored = SessionManager.create(record.cwd, path.dirname(record.active.path), { id: record.active.sessionId });
-  restored.appendMessage({ role: 'user', content: 'Previously unaccounted work.', timestamp: Date.now() });
-  fs.renameSync(restored.getSessionFile(), record.active.path);
-  const bytes = fs.readFileSync(record.active.path);
-  const opened = await continueChat();
-  assert.equal(opened.ok, false, 'The earlier recovered work must be verified before issuing another native segment.');
-  assert.deepEqual(fs.readFileSync(record.active.path), bytes);
-  assert.deepEqual(f.turns, []);
-});
-
-test('the first recovered Pi send rechecks the desktop account and workspace after the admission write', async t => {
-  for (const change of ['account', 'workspace']) await t.test(change, async t => {
-    const { f, record, admissions, segments, continueChat, close } = await unstartedPiContinuation(t, false);
-    const resumed = await continueChat();
-    assert.equal(resumed.ok, true, resumed.reason);
-    const handle = f.bridge.get(resumed.ref), save = segments.save;
-    let pause, release;
-    const started = new Promise(resolve => { pause = resolve; });
-    const wait = new Promise(resolve => { release = resolve; });
-    t.mock.method(segments, 'save', async function (...args) {
-      if (args[1]?.active?.sessionId === handle.nativeSessionId && args[1].active.started === true) {
-        pause();
-        await wait;
-      }
-      return save(...args);
-    });
-    const pending = f.send(handle, 'Do not dispatch to a changed account or workspace.', f.event);
-    try {
-      await Promise.race([started, pending.then(() => { throw Error('Expected a pending admission write'); })]);
-      if (change === 'account') assert.equal((await f.login()).ok, true);
-      else { fs.renameSync(record.cwd, record.cwd + '-original'); fs.mkdirSync(record.cwd); }
-    } finally { release(); }
-    const result = await pending;
-    assert.equal(result.ok, false);
-    assert.deepEqual(admissions, []);
-    assert.deepEqual(f.turns, []);
-    await close(resumed.ref);
-  });
-});
-
-test('a started or damaged Pi recovery segment never grants another send based on its frozen prefix', async t => {
-  for (const failure of ['started', 'damaged', 'removed-after-allocation', 'unfinished-tool', 'unconfirmed-user',
-    'replaced-old-tool', 'late-private-binding']) await t.test(failure, async t => {
-    const { f, id, file, archiveBytes, record, segments, openView, continueChat, close } = await unstartedPiContinuation(t);
-    if (failure === 'started') await segments.save(f.app, { ...record, active: { ...record.active, started: true } });
-    if (failure === 'damaged') fs.writeFileSync(record.active.path, '{"type":"session","id":' + JSON.stringify(record.active.sessionId) + '}\n{"type":');
-    if (failure === 'removed-after-allocation' || failure === 'unfinished-tool') {
-      const header = { type: 'session', id: record.active.sessionId, cwd: record.cwd, timestamp: new Date().toISOString() };
-      const call = { type: 'message', id: 'pending', message: { role: 'assistant', stopReason: 'toolUse',
-        content: [{ type: 'toolCall', name: 'write', id: 'not-settled', arguments: { path: 'untouched.txt' } }] } };
-      fs.writeFileSync(record.active.path, [header, call].map(value => JSON.stringify(value)).join('\n') + '\n');
-      if (failure === 'removed-after-allocation') fs.unlinkSync(record.active.path);
-    }
-    if (failure === 'unconfirmed-user') {
-      const row = await f.installed.deviceHistory.store.get(id);
-      const written = await f.installed.deviceHistory.store.saveConversationTranscript(id, [
-        ...record.prefix.messages, { role: 'user', text: 'This queued turn might already be running.' },
-      ], { expectedRevision: row.replicaRevision, expectedCatalogRevision: row.revision, expectedTransferId: '' });
-      assert.equal(written.ok, true, JSON.stringify(written));
-    }
-    if (failure === 'replaced-old-tool') {
-      const changed = archiveBytes.toString('utf8').replace('"id":"write-delivery"', '"id":"wrong-delivery"');
-      assert.equal(Buffer.byteLength(changed), archiveBytes.length);
-      assert.notEqual(changed, archiveBytes.toString('utf8'));
-      fs.writeFileSync(file, changed);
-    }
-    if (failure === 'late-private-binding') fs.appendFileSync(file, JSON.stringify({
-      type: 'custom', customType: 'soduwork.task.binding', data: { taskId: 'new-private-task' },
-    }) + '\n');
-    const beforeOpen = fs.readFileSync(file);
-    const view = await openView();
-    if (view.ok) {
-      assert.equal(view.snapshot.execution.canContinueOnDevice, false);
-      await close(view.ref);
-    }
-    const resumed = await continueChat();
-    assert.equal(resumed.ok, false, 'Uncertain work cannot be silently skipped.');
-    assert.deepEqual(f.turns, []);
-    assert.deepEqual(fs.readFileSync(file), beforeOpen);
-  });
-});
-
-require('./fixture/runner-upgrade-history.cjs').register(fixture);

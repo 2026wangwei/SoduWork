@@ -749,12 +749,13 @@ class Runner:
         if op == "runtime.ping":
             return {"ok": True, "data": {"version": RUNNER_VERSION, "pid": os.getpid()}}
         if op == "runtime.detect":
-            from app.services import agent_setup
+            from app.services import access_policy, agent_setup
             key = str(message.get("key") or "")
             if key not in agent_setup._SPECS:
                 return {"ok": False, "error": "\u4e0d\u8ba4\u8bc6\u7684\u6267\u884c\u5e95\u5ea7\uff1a" + key}
+            if message.get("accessControlOnly") is True:
+                return {"ok": True, "data": {"accessControl": access_policy.capability(key)}}
             item = await runner_local_rpc.to_thread(agent_setup.detect, key, has_model=True)
-            from app.services import access_policy
             item["accessControl"] = access_policy.capability(key)
             return {"ok": True, "data": item}
         if op == "runtime.models" and message.get("key") == "codex":

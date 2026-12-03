@@ -189,9 +189,13 @@ async function pi(app, session, id, guard, previous, row, { retired = false, kno
   const workspace = retired ? { id: row.id, cwd: found.entry.cwd } : row;
   const source = { id, adapterId: 'pi', revision, byteLength: bytes.length, artifactEvidenceVersion: 2 };
   if (before.nlink === 1n) verifiedPiStamps.set(source, stamp(before));
-  return { snapshot, source,
-    ...(retired || id === row.id && !row.deliveryWorkspaceKey
-      ? require('./pi-history-artifacts.cjs').evidence(entries, workspace, revision, turns) : {}) };
+  const artifacts = retired || id === row.id && !row.deliveryWorkspaceKey
+    ? require('./pi-history-artifacts.cjs').evidence(entries, workspace, revision, turns) : {};
+  if (artifacts.localWorkspace && before.nlink === 1n) {
+    const firstUser = entries.find(entry => entry.type === 'message' && entry.message?.role === 'user');
+    artifacts.localWorkspace.firstTurnAt = require('./message-time').epoch(firstUser?.timestamp);
+  }
+  return { snapshot, source, ...artifacts };
 }
 function canonicalJson(value) {
   return JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
@@ -253,7 +257,7 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
     prefixMatches = previousSource.journalDigest ? evidence.copy().digest('hex') === previousSource.journalDigest
       : previousSnapshot && matchesLegacyRunner(id, adapterId, previousSnapshot, messages, tools, candidates);
   }
-  let after = 0, size = 0, target, localWorkspace, busy = false, terminal = false;
+  let after = 0, size = 0, target, localWorkspace, firstUserAt, busy = false, terminal = false;
   while (true) {
     let reply;
     const limit = pageLimit(after);
@@ -330,9 +334,19 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
       }
       const previousCount = messages.length;
       if (item.kind === 'user') {
+        if (firstUserAt === undefined) {
+          firstUserAt = timing(item.at);
+          // Runner stamps the event to the second, after starting the dispatch.
+          // Older metadata can substitute the current start for a missing first start.
+          const firstStart = require('./device-history-artifacts.cjs').epoch(data.firstStarted);
+          if (typeof item.at === 'string' && /:\d{2}Z$/.test(item.at) && Number.isFinite(data.started) && data.started > 0 &&
+              data.firstStarted !== data.started && firstStart >= firstUserAt && firstStart < firstUserAt + 1000)
+            firstUserAt = firstStart;
+        }
         pendingCalls.clear();
         const badges = require('./plugin-badges').publicBadges(item.plugins);
         messages.push({ id: id + ':' + item.seq, role: 'user', text, ...(badges.length ? { plugins: badges } : {}),
+          ...(item.userTextUntrimmed === true ? { userTextUntrimmed: true } : {}),
           sentAt: item.sentAt || item.at, attachments: item.attachments || [], submissionId: item.submissionId || '' });
       } else if (archivedPlan || item.kind === 'step' && item.tool === 'Plan') {
         const status = item.kind === 'step';
@@ -436,7 +450,7 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
   }
   return { snapshot: require('./native-agent-source.cjs').snapshot(projected, adapterId),
     source: { id, adapterId, revision: String(after), journalDigest: evidence.digest('hex'), userBadgesVersion: 1, planStatusVersion: 1 },
-    localToolReceipts, localWorkspace, busy, terminal };
+    localToolReceipts, localWorkspace: localWorkspace && { ...localWorkspace, firstTurnAt: firstUserAt }, busy, terminal };
 }
 // Older switches omitted "started" on the retired descriptor. An empty
 // usage badge alone cannot distinguish an unused selection from a lost turn.

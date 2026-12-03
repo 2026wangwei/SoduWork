@@ -35,8 +35,8 @@
     pending = Promise.resolve().then(() => api()?.get()).then(reply => {
       if (!reply?.ok) throw Error(reply?.reason || '无法读取默认授权模式，请重试');
       if (seq === serial) accept(reply);
-      return { ...state };
-    }).catch(error => { paint(error.message, true); return { ...state }; }).finally(() => { pending = null; });
+      return loaded ? { ...state } : null;
+    }).catch(error => { paint(error.message, true); return null; }).finally(() => { pending = null; });
     return pending;
   }
   async function choose(mode, button) {
@@ -64,7 +64,7 @@
   global.addEventListener?.('soduwork-locale-change', () => paint());
   global.AccessPreferences = Object.freeze({ refresh,
     ready: () => loaded ? Promise.resolve({ ...state }) : refresh(),
-    snapshot: () => ({ ...state }),
+    snapshot: () => ({ ...state, loaded }),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
   });
   void refresh();

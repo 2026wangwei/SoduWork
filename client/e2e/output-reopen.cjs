@@ -33,7 +33,7 @@ if (typeof electron === 'string') {
     { seq: 2, kind: 'say', text: '报告已落盘（`2026-09-30-soduwork-2026-09-30.md`）。' },
   ];
   async function click(expression) {
-    let point, previous, geometry;
+    let point, previous, geometry, stillFrames = 0;
     const input = win.webContents.debugger;
     if (!input.isAttached()) input.attach('1.3');
     const scrollPoint = await js(`(() => {
@@ -62,10 +62,14 @@ if (typeof electron === 'string') {
           const y = Math.max(Math.ceil(r.top), Math.floor(r.top + r.height / 2));
           const hit = document.elementFromPoint(x,y);
           if (!e.contains(hit)) e.scrollIntoView({block:'center', behavior:'instant'});
-          return {x,y,visible:e.contains(hit), hit:hit?.className};
+          const moving = e.closest('.nchat-main')?.getAnimations().some(animation =>
+            animation.pending || animation.playState === 'running');
+          return {x, y, visible: e.contains(hit) && !moving, hit: hit?.className};
         })()`);
-        if (geometry?.visible && previous?.visible && geometry.x === previous.x && geometry.y === previous.y)
-          point = { x: geometry.x, y: geometry.y };
+        // A cached message can reflow as the pane closes and the transcript is hydrated.
+        const stable = geometry?.visible && previous?.visible && geometry.x === previous.x && geometry.y === previous.y;
+        stillFrames = stable ? stillFrames + 1 : 0;
+        if (stillFrames >= 3) point = { x: geometry.x, y: geometry.y };
         previous = geometry;
         return point;
       });
@@ -135,6 +139,10 @@ if (typeof electron === 'string') {
     return { ok: true, ref: handle.ref, cwd, sessionId: handle.sessionId, adapterId: id, displayName: handle.displayName, snapshot: handle.snapshot() };
   }
   app.whenReady().then(async () => {
+    const openedDocuments = [];
+    require('../main/attachment-files').install({ app, ipcMain, shell: {
+      openPath: async target => { openedDocuments.push({ name: path.basename(target), bytes: fs.readFileSync(target, 'utf8') }); return ''; },
+    } });
     const bridge = require('../main/agent-runtime/pi-session-bridge'); bridge.get = ref => sessions.get(ref);
     let restoredJournal, delayedIndex, selectedCwd;
     let streamingChat, delayedOpen, lateRef;
@@ -198,7 +206,8 @@ if (typeof electron === 'string') {
     const html = fs.readFileSync(source, 'utf8').replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (_, attrs, body) => {
       const src = attrs.match(/src=["']([^"']+)/); scripts.push(src ? fs.readFileSync(path.resolve(path.dirname(source), src[1]), 'utf8') : body); return '';
     });
-    scripts.unshift(...['chat-media', 'chat-plugin-mention-model', 'chat-plugin-mention'].map(file =>
+    scripts.unshift(fs.readFileSync(path.join(client, 'core/media-declaration.js'), 'utf8'),
+      ...['chat-media', 'chat-plugin-mention-model', 'chat-plugin-mention'].map(file =>
       fs.readFileSync(path.join(client, 'components/panels', file + '.js'), 'utf8')));
     const page = html.replace('<meta charset="utf-8">', '<meta charset="utf-8"><base href="' +
       pathToFileURL(path.dirname(source) + path.sep).href + '"><link rel="stylesheet" href="../../components/panels/chat-media.css">');
@@ -235,7 +244,10 @@ if (typeof electron === 'string') {
         assert.equal(await js('ChatWorkbench.state().open'), true);
         await click('Array.from(document.querySelectorAll(".nmsg.ai [data-open-app]")).find(e=>e.textContent==="成果说明")');
         await until(() => js('document.querySelector(".ncw-markdown h1")?.textContent==="历史成果说明"'));
-        await click('document.querySelector(".noutput-image")');
+        assert.equal(await js('document.querySelector(".nmsg.ai .noutput-image") === null'), true,
+          'the legacy workspace index has no turn receipt for this image');
+        await click('document.querySelector("[data-wb-files]")');
+        await click('Array.from(document.querySelectorAll(".ncw-files [data-wb-file]")).find(e=>e.querySelector("b")?.textContent==="示例.png")');
         await until(() => js('document.querySelector(".ncw-image img")?.naturalWidth===96'));
         assert.deepEqual(await js('window.errors'), []);
         if (spec.id === 'opencode' && attempt) fs.writeFileSync(path.join(out, 'reopened.png'), (await win.webContents.capturePage()).toPNG());
@@ -255,6 +267,8 @@ if (typeof electron === 'string') {
       streamingChat = originalChat;
       await visitImage(originalChat, originalWidth);
       await until(() => js('document.querySelector("#nchatScroll").textContent.includes("Rendering another landscape.")'));
+      assert.equal(await js('document.querySelector(\'.nmsg.ai[data-delivery-current="false"] [data-output-image] img\')?.naturalWidth'), originalWidth,
+        'the earlier turn retains its clickable archived image while a new turn runs');
       await visitImage(otherChat, otherWidth);
       await visitImage(originalChat, originalWidth);
       streamingChat = null;
@@ -263,6 +277,48 @@ if (typeof electron === 'string') {
       await js('NativeChat.reset();void 0;');
       report.cases.push(spec.id + ': switch away and back during a later turn and after completion; '
         + 'inline and clicked previews decode the correct same-named image in each chat');
+      const officeId = 'office-' + spec.id;
+      const extension = ['docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp'][catalog.runtimes().findIndex(item => item.id === spec.id) % 6] || 'docx';
+      const filename = '季度 汇总.' + extension;
+      drawings.set(officeId, await drawingFixture.createArtifact(root, officeId, 'documents/' + filename,
+        Buffer.from(officeId), 'Export the quarterly report.'));
+      const visit = id => js('NativeChat.enter("",' + JSON.stringify(id) + ',{adapterId:' + JSON.stringify(spec.id) + '});void 0;');
+      for (const selector of ['.nmsg.ai .ntext [data-open-app]', '.ndelivery [data-open-app]']) {
+        const count = openedDocuments.length;
+        await visit(officeId);
+        const button = 'document.querySelector(' + JSON.stringify(selector) + ')';
+        await until(() => js('Boolean(' + button + ') && ChatWorkbench.state().count > 0'));
+        assert.equal(openedDocuments.length, count);
+        assert.equal(await js('ChatWorkbench.state().open'), false);
+        await click(button);
+        await until(() => openedDocuments.length > count);
+        assert.deepEqual(openedDocuments.slice(count), [{ name: filename, bytes: officeId }]);
+        await visitImage(otherChat, otherWidth);
+      }
+      for (const switchAway of [true, false]) {
+        const count = openedDocuments.length;
+        delayedIndex = { chatId: officeId, ...Promise.withResolvers() };
+        await visit(officeId);
+        await until(() => delayedIndex.requested);
+        const link = 'document.querySelector(".nmsg.ai .ntext a, .nmsg.ai .ntext [data-open-app]")';
+        await until(() => js('Boolean(' + link + ')'));
+        await click(link);
+        await until(() => js('Boolean(document.querySelector(".ncw-loading[role=status]"))'));
+        if (switchAway) {
+          await visit(otherChat);
+          await until(() => js('document.querySelector(".noutput-image img")?.naturalWidth === ' + otherWidth));
+        }
+        delayedIndex.resolve(); delayedIndex = null;
+        if (switchAway) {
+          assert.equal(openedDocuments.length, count);
+        } else {
+          await until(() => openedDocuments.length > count);
+          assert.deepEqual(openedDocuments.slice(count), [{ name: filename, bytes: officeId }]);
+          assert.equal(await js('ChatWorkbench.state().open'), false);
+        }
+      }
+      report.cases.push(spec.id + ': explicitly open the archived .' + extension + ' by link and by card after switching chats; '
+        + 'an early click opens one authenticated document or is cancelled by navigation');
       mode = 'markdown';
       const work = path.join(root, 'work-' + spec.id);
       fs.unlinkSync(path.join(work, 'index.html'));
@@ -273,7 +329,6 @@ if (typeof electron === 'string') {
       fs.writeFileSync(reportPath, '# Markdown 交付验收\n\n子目录报告可以直接查看。');
       fs.utimesSync(reportPath,new Date(recent+2000),new Date(recent+2000));
       const historicalLink = 'Array.from(document.querySelectorAll(".nmsg.ai [data-open-app]")).find(e=>e.textContent===' + JSON.stringify(reportName) + ')';
-      const visit = id => js('NativeChat.enter("",' + JSON.stringify(id) + ',{adapterId:' + JSON.stringify(spec.id) + '});void 0;');
       const documentId = 'report-' + spec.id;
       await js('SoduWorkAPI.myModels = async () => ({usable:[{id:"fixture",name:"fixture",label:"Fixture model"}]});void 0;');
       await visit(documentId);
@@ -477,6 +532,7 @@ if (typeof electron === 'string') {
       await reset();
     }
     report.cases.push('Cached HTML links wait for attachment and the originating version. Relative, current and retired absolute locations reopen, a foreign same-name path is refused, and closing or switching cancels the late result');
+    assert.equal(openedDocuments.length, catalog.runtimes().length * 3, 'only explicit clicks in the active chat open a document');
     report.ok = true;
   }).catch(error => { report.error = error.stack || String(error); })
     .finally(async () => {

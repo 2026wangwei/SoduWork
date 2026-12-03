@@ -226,7 +226,7 @@ function stopProtocolIssue(state, issue, ctx) {
 }
 
 function observeEvent(state, ev, executionPolicy) {
-  toolProgress.observe(state.toolProgress, ev);
+  const receipt = toolProgress.observe(state.toolProgress, ev);
   state.lastActivityAt = Date.now();
   if (ev?.type === 'auto_retry_start') state.retryWaitUntil = state.lastActivityAt + Math.max(0, Number(ev.delayMs) || 0);
   else if (['auto_retry_end', 'message_start', 'agent_settled'].includes(ev?.type)) state.retryWaitUntil = 0;
@@ -252,6 +252,7 @@ function observeEvent(state, ev, executionPolicy) {
   } else if (ev && ev.type === 'tool_execution_end') {
     state.activeTools.delete(String(ev.toolCallId || ''));
   }
+  return receipt;
 }
 
 async function promptComplete(state, rawPrompt, prompt, options) {

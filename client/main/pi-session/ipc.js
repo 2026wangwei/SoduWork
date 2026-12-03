@@ -1137,6 +1137,11 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         (Boolean(local?.deliveryWorkspaceKey) || !scratchCwd) : Boolean(opts.cwd);
       const deliveryWorkspace = localChat && explicitProject
         ? deliveryWorkspaces.allocate(cwd, local?.deliveryWorkspaceKey ?? undefined) : null;
+      // Keep the original desktop allocation across new runtime handles on resume.
+      // Explicitly selected folders never receive another chat's scratch ownership.
+      const scratchWorkRoot = localChat && !explicitProject ? workDir(app) : undefined;
+      if (scratchWorkRoot && !resume && workspaces.ownsScratch({ ...workspaceBinding, scratchRef: ref }, scratchWorkRoot, cwd))
+        workspaceBinding.scratchRef = ref;
       let openingTimedOut = false;
       const openingPromise = Promise.resolve().then(async () => {
         await assertHistoryCurrent();
@@ -1147,7 +1152,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         accessConsent?.assertValid();
         workspaces.check(workspaceBinding, cwd);
         return session.open({
-        workspaceBinding, accessConversationId: opts.chatId,
+        workspaceBinding, scratchWorkRoot, accessConversationId: opts.chatId,
         app, identity, cwd: spec.cwd, ref, deliveryWorkspace, runtimeConversationId: resume?.runtimeConversationId,
         deviceHistoryRecovery, deviceContinuationGrant: continuationGrant, startDeviceSegment,
         workConversation: work.bootstrap,
@@ -1315,7 +1320,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         throw error;
       }
     } catch (e) {
-      if (['HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED', 'HISTORY_TOO_LARGE'].includes(e?.code)) return { ok: false, code: e.code, reason: e.message };
+      if (['HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED', 'WORKSPACE_RECORD_UNAVAILABLE', 'HISTORY_TOO_LARGE'].includes(e?.code)) return { ok: false, code: e.code, reason: e.message };
       return { ok: false, reason: '起会话失败：' + String((e && e.message) || e) };
     } finally {
       accessConsent?.finish();
@@ -1583,6 +1588,10 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       pluginInputs,
       ...(clearPluginSelection ? { clearPluginSelection: true } : {}),
       skills: selectedSkills,
+      ...(typeof rawOptions?.inputPreparation?.userText === 'string' && rawOptions.inputPreparation.userText.length <= 50000 ? {
+        inputPreparation: { userText: rawOptions.inputPreparation.userText,
+          fallback: rawOptions.inputPreparation.fallback === true },
+      } : {}),
       sentAt: Number.isFinite(rawOptions?.sentAt) && rawOptions.sentAt > 0 ? Math.min(rawOptions.sentAt, Date.now()) : Date.now(),
       projectId: String(taskTurn ? taskTurn.task.projectId || '' : rawOptions && rawOptions.projectId || '').slice(0, 36),
       repoId: String(taskTurn ? taskTurn.task.repoId || '' : rawOptions && rawOptions.repoId || '').slice(0, 36),

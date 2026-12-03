@@ -519,4 +519,4 @@ function raster(root, name, stat) {
   } catch { return false; }
   finally { if (fd !== undefined) fs.closeSync(fd); }
 }
-module.exports = { capture, view, archivedView, eligible, stable, during, epoch, raster, isScratchDirectory, matchesJournalRoot };
+module.exports = { capture, view, archivedView, eligible, stable, during, epoch, raster, isScratchDirectory, allocation, matchesJournalRoot };

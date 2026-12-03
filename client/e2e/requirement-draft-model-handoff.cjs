@@ -136,7 +136,10 @@ function fixture() {
         : { title: '制作网页需求', note: text, checklist: ['可以打开网页', '交互按钮可以使用', '手机尺寸可以正常浏览'] }); });
     }
   };
-  window.soduWorkAPI = { accessPreferences: { get: async () => ({ mode: 'standard' }), onChange: () => () => {} },
+  window.soduWorkAPI = { accessPreferences: { get: async () => {
+    const reply = { ok: true, mode: 'standard', revision: 1 };
+    return sessionStorage.getItem('delayAccessRead') ? new Promise(resolve => { window.finishAccessRead = () => resolve(reply); }) : reply;
+  }, onChange: () => () => {} },
     workPreview: { hide: async () => ({ ok: true }), destroy: async () => ({ ok: true }) },
     conversationSession: {
       runtimes: async () => ({ ok: true, runtimes: runtimeRows, availableRuntimes: runtimeRows }), probe: async () => ({ ok: true }),
@@ -222,6 +225,7 @@ function buildPage() {
   const required = new Set([...original.matchAll(/<script\b[^>]*src=["']([^"']+)["']/g)]
     .map(match => path.relative(client, path.resolve(__dirname, 'fixtures', match[1])).replace(/\\/g, '/')));
   for (const file of ['core/model-choice.js', 'core/plugin-icon.js', 'core/requirements.js', 'core/requirement-session-context.js',
+    'components/settings/access-preferences.js',
     'components/panels/chat-collaboration.js', 'components/panels/chat-task-session.js', 'components/panels/agent-brand.js',
     'components/panels/panels-compose-runtime.js', 'components/panels/compose-execution.js', 'components/panels/panels-compose-model-picker.js',
     'components/panels/compose-directory-preferences.js',
@@ -458,7 +462,12 @@ app.whenReady().then(async () => {
     assert.equal(await js('calls.opens.length+calls.reserve.length+calls.sends.length'), 0);
     const plus = '.cp-requirement-dock [data-queue-action="add"]';
     for (const changed of ['thinkingLevel', 'accessMode', 'cancel']) {
+      if (changed === 'accessMode') await js("sessionStorage.setItem('delayAccessRead','1')");
       await setup({ defaults: true });
+      if (changed === 'accessMode') {
+        await js("sessionStorage.removeItem('delayAccessRead')");
+        assert.equal(await js("typeof finishAccessRead === 'function' && !AccessPreferences.snapshot().loaded"), true);
+      }
       await js("tasks.push({id:'guarded-task',title:'Guarded requirement',status:'todo',triageStage:'ready'});window.originalGetTask=SoduWorkAPI.getTask;SoduWorkAPI.getTask=id=>new Promise(resolve=>window.finishTaskLookup=()=>resolve(tasks.find(task=>task.id===id)));void 0;");
       await click(plus); await click('[data-collab-task-select="guarded-task"]');
       await click('[data-collab-picker-submit]');
@@ -468,6 +477,9 @@ app.whenReady().then(async () => {
       else await click('[data-collab-picker-close]');
       await js('finishTaskLookup();void 0;');
       await until('!document.querySelector(".ncollab-picker")', 'stale execution settings close the picker');
+      if (changed === 'accessMode') {
+        await js('finishAccessRead();void 0;'); await until('AccessPreferences.snapshot().loaded');
+      }
       assert.equal(await js('document.querySelector("#composePanel").dataset.stage'), 'compose');
       assert.equal(await js('document.querySelector("#cpChat").childElementCount'), 0);
       assert.equal(await js('calls.opens.length+calls.reserve.length+calls.sends.length'), 0);

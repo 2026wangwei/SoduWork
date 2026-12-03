@@ -229,8 +229,11 @@ class Server:
         if self.failed:
             raise ConnectionError("Runner reply pipe is unavailable")
         op, key = str(message.get("op") or ""), request_key(message)
-        lane = ("control" if op in _CONTROLS else "probe" if op == "runtime.detect"
-                else "query" if op in _QUERIES else "work")
+        if op == "runtime.detect":
+            # The installed Runner declares its permission contract without probing the CLI.
+            lane = "query" if message.get("accessControlOnly") is True else "probe"
+        else:
+            lane = "control" if op in _CONTROLS else "query" if op in _QUERIES else "work"
         bucket = (lane, key, op) if lane == "query" else (lane, key)
         # Bound retained request bodies without allowing slow work to consume
         # the control reserve. Repeated polls of one stuck session get no queue.

@@ -157,6 +157,61 @@ test('current-turn receipts distinguish a preview from a replacement illustratio
   assert.equal(linked.primary, true, 'the verified replacement remains a delivery without a fresh manifest');
 });
 
+test('Pi scratch screenshots keep both verified revisions across runtime handles and reject hidden or relinked files', async t => {
+  let store;
+  const f = fixture(t, () => store?.close()), app = { getPath: () => f.workRoot };
+  const bindings = require('../main/conversation/workspace-binding.cjs');
+  const journal = require('../main/conversation/file-change-journal');
+  const archive = require('../main/conversation/device-artifact-archive.cjs');
+  const opts = { scratchWorkRoot: f.workRoot, workspaceBinding: { ...bindings.capture(f.cwd), scratchRef: f.taskId } };
+  store = require('../main/conversation/replica-store.cjs').create(path.join(f.workRoot, 'history.sqlite'));
+  const [row] = store.register([{ ...f.row, adapterId: 'pi' }]);
+  bindings.write(app, row.id, opts.workspaceBinding, null);
+  const history = require('../main/conversation/device-history.cjs').create({ app, store, session: {},
+    resolve: id => store.get(id), workRoot: () => f.workRoot, allowsArtifacts: () => true, guard: () => () => {} });
+  const shot = '.soduwork/evidence/桌面.png', tmp = '.soduwork/tmp/桌面.png';
+  const output = [
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4kMIAAAOcAVU8rex0AAAAAElFTkSuQmCC',
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgSPkAAAG8AVWgOB44AAAAAElFTkSuQmCC',
+  ].map(value => Buffer.from(value, 'base64'));
+  const messages = [];
+  for (const [index, bytes] of output.entries()) {
+    const turnId = 'shot-' + index, ref = index ? 'chat-reopened-4321' : f.taskId;
+    messages.push({ role: 'user', text: 'Show the page', submissionId: turnId });
+    const handle = { captureArtifactTurn: receipt => history.captureTurn(row.id, { ref, journal: receipt,
+      snapshot: { messages, tools: [] } }) };
+    const events = require('../main/pi-session/session-events').create({ opts, shared: { fileChangeJournal: journal },
+      run: { startedAt: Date.now() - 1000 }, handle, acc: { state: { messages } }, effectiveCwd: f.cwd, _emit() {} });
+    await events.beginTurnJournal({ submissionId: turnId });
+    f.write(shot, bytes);
+    const privateFile = f.write(tmp, bytes);
+    if (!index) {
+      fs.linkSync(privateFile, path.join(f.cwd, '.soduwork/evidence/hard.png'));
+      try { fs.symlinkSync(privateFile, path.join(f.cwd, '.soduwork/evidence/linked.png')); }
+      catch (error) { if (process.platform !== 'win32' || error.code !== 'EPERM') throw error; }
+    }
+    messages.push({ role: 'assistant', done: true, text: `[Preview](${shot}) [Private](${tmp})` });
+    await events.finishTurnJournal({ ok: true });
+    assert.deepEqual(handle.fileChanges.files.map(file => file.path), [shot]);
+    const saved = store.deviceHistory(row.id)?.localArtifactHistory?.archive;
+    assert.equal(saved?.versions.length, index + 1, handle.artifactCaptureWarning);
+    for (const [i, version] of saved.versions.entries()) {
+      assert.equal(version.relative, shot);
+      assert.equal(version.turnId, 'shot-' + i);
+      assert.equal(version.metadata.processEvidence, true);
+      assert.equal(version.metadata.primary, false);
+      const dir = archive.location(f.workRoot, row.id, { version: 1, generation: version.generation });
+      assert.deepEqual(fs.readFileSync(path.join(dir, shot)), output[i]);
+    }
+  }
+  fs.renameSync(f.cwd, f.cwd + '-original');
+  f.write(shot, output[0]);
+  assert.equal(bindings.ownsScratch(opts.workspaceBinding, f.workRoot, f.cwd), false);
+  assert.deepEqual(Object.keys((await journal.snapshot(f.cwd, opts)).files), []);
+  const unstamped = { scratchWorkRoot: f.workRoot, workspaceBinding: bindings.capture(f.cwd) };
+  assert.deepEqual(Object.keys((await journal.snapshot(f.cwd, unstamped)).files), []);
+});
+
 test('Pi archives an explicitly delivered image only with a manifest from its verified turn', async t => {
   const fileChangeJournal = require('../main/conversation/file-change-journal');
   const { create } = require('../main/pi-session/session-events');
@@ -257,6 +312,74 @@ test('old Pi scratch allocations recover shell-generated files only with the ori
   entries.push({ type: 'message', message: { role: 'user', content: 'continue' } });
   fs.writeFileSync(archive, entries.map(e => JSON.stringify(e)).join('\n'));
   assert.equal(await recover(row), null);
+});
+
+for (const adapterId of ['pi', 'opencode']) test(adapterId + ': a verified legacy allocation archives new evidence without adopting old temporary images', async t => {
+  let store;
+  const f = fixture(t, () => store?.close()), app = { getPath: () => f.workRoot };
+  const bindings = require('../main/conversation/workspace-binding.cjs'), journal = require('../main/conversation/file-change-journal');
+  const id = adapterId === 'pi' ? 'legacy-pi' : require('../main/agent-runtime/runner-adapter').runnerRefForDispatch('chat:' + f.taskId + ':' + adapterId);
+  const row = { id, adapterId, cwd: f.cwd, ref: f.taskId };
+  store = require('../main/conversation/replica-store.cjs').create(path.join(f.workRoot, 'history.sqlite'));
+  store.register([row]);
+  bindings.write(app, id, bindings.capture(f.cwd), null);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4kMIAAAOcAVU8rex0AAAAAElFTkSuQmCC', 'base64');
+  f.write('index.html', '<title>Legacy page</title>');
+  f.write('.soduwork/tmp/screen.png', png);
+  const start = Date.now() - 2000, end = start + 4000;
+  const userAt = end - 500;
+  t.mock.method(Date, 'now', () => end + 1000);
+  const archive = path.join(f.workRoot, 'pi-agent', 'sessions', 'legacy.jsonl');
+  fs.mkdirSync(path.dirname(archive), { recursive: true });
+  fs.writeFileSync(archive, [
+      { type: 'session', id, cwd: f.cwd, timestamp: new Date(start) },
+      { type: 'message', message: { role: 'user', content: 'Build a page' }, timestamp: new Date(userAt) },
+      { type: 'message', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Ready' }] }, timestamp: new Date(end) },
+  ].map(line => JSON.stringify(line)).join('\n'));
+  const session = { historyEntry: async () => ({ ok: true, entry: { ...row, path: archive } }) };
+  const runtime = { rpc: async () => ({ ok: true, data: { ref: id, taskId: f.taskId, workDir: f.cwd, seq: 2,
+    status: 'done', firstStarted: start / 1000, ended: end / 1000, items: [
+      { seq: 1, kind: 'user', text: 'Build a page', at: new Date(userAt).toISOString() }, { seq: 2, kind: 'say', text: 'Ready' }] } }) };
+  const history = require('../main/conversation/device-history.cjs').create({ app, session, store, runtime, workRoot: () => f.workRoot,
+    resolve: async () => ({ ...store.get(id), ref: f.taskId }), register: rows => store.register(rows),
+    guard: () => () => {}, allowsArtifacts: () => true });
+  const original = await native.read({ app, row, session, runtime, guard() {} });
+  assert.ok(original.localWorkspace.firstTurnAt);
+  if (adapterId === 'opencode') {
+    const second = Math.floor(userAt / 1000) * 1000;
+    for (const [first, latest, expected] of [
+      [second + 400, second + 500, second + 400],
+      [second + 400, second + 400, second],
+      [second - 50, second + 500, second],
+    ]) {
+      const rounded = { rpc: async () => {
+        const reply = await runtime.rpc();
+        Object.assign(reply.data, { firstStarted: first / 1000, started: latest / 1000 });
+        reply.data.items[0].at = new Date(second).toISOString().replace('.000Z', 'Z');
+        return reply;
+      } };
+      const result = await native.read({ app, row, session, runtime: rounded, guard() {} });
+      assert.equal(result.localWorkspace.firstTurnAt, expected);
+    }
+  }
+  bindings.recoverScratch(app, row, f.workRoot, { ...original.localWorkspace, firstTurnAt: start }, adapterId);
+  assert.equal(bindings.read(app, id).scratchRef, undefined, 'A binding observed after the first turn cannot attest to the allocation');
+  const foreign = { ...row, id: id + '-other' };
+  bindings.write(app, foreign.id, bindings.capture(f.cwd), null);
+  bindings.recoverScratch(app, foreign, f.workRoot, original.localWorkspace, adapterId);
+  if (adapterId === 'opencode') bindings.recoverScratch(app, foreign, f.workRoot, { ...original.localWorkspace, id: foreign.id }, adapterId);
+  assert.equal(bindings.read(app, foreign.id).scratchRef, undefined);
+  await history.refresh(id);
+  const opts = { scratchWorkRoot: f.workRoot, workspaceBinding: bindings.read(app, id) };
+  assert.equal(opts.workspaceBinding.scratchRef, f.taskId);
+  const before = await journal.snapshot(f.cwd, opts), shot = '.soduwork/evidence/screen.png';
+  f.write(shot, png);
+  const proof = journal.compare(before, await journal.snapshot(f.cwd, opts), { turnId: 'new-turn' });
+  await history.captureTurn(id, { ref: 'chat-resumed-4321', journal: proof,
+    snapshot: { messages: [{ role: 'user', text: 'Show a new screenshot', submissionId: proof.turnId }] } });
+  const saved = store.deviceHistory(id).localArtifactHistory.archive;
+  assert.deepEqual(saved.files.map(file => file.relative).sort(), [shot, 'index.html']);
+  assert.equal(saved.versions.find(file => file.relative === shot)?.turnId, proof.turnId);
 });
 
 test('first open migrates a legacy Pi write from the native archive and previews its verified bytes', async t => {

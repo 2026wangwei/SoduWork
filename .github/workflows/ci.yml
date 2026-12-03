@@ -174,14 +174,18 @@ jobs:
         working-directory: hub-backend
       - run: npm ci
         working-directory: client
-      - name: Verify switched conversation previews and cloud website continuation
+      - name: Verify conversation switching, active-turn steering and delivery previews
         shell: bash
         working-directory: client
         run: |
           launcher=()
           if [ "$RUNNER_OS" = "Linux" ]; then launcher=(xvfb-run -a); fi
           "${launcher[@]}" node e2e/output-reopen.cjs
+          "${launcher[@]}" node e2e/chat-generated-files-lifecycle.cjs --scenario media-declarations
+          "${launcher[@]}" node e2e/legacy-runner-plugin-history.cjs
           "${launcher[@]}" node e2e/cloud-delivery-preview.cjs
+          "${launcher[@]}" node e2e/new-chat-consent.cjs ../outputs/new-chat-consent --disable-gpu
+          "${launcher[@]}" node e2e/queue-send-now.cjs
       - run: xvfb-run -a npm test
         if: runner.os == 'Linux'
         working-directory: client
@@ -195,6 +199,7 @@ jobs:
           node --test tests/pi-drawing-delivery.test.cjs tests/chat-image-generation.test.cjs tests/reasoning-output-recovery.test.cjs
           node e2e/delivery-finalization.cjs
           node e2e/website-delivery-preview.cjs
+          node e2e/first-send-workspace.cjs
 
   runner-compatibility:
     name: Runner TLS and process cleanup (${{ matrix.os }})

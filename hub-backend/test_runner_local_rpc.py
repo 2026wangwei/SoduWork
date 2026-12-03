@@ -95,6 +95,25 @@ class LocalRpcTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(forwarded["_localParent"])
             self.assertEqual(forwarded["calls"], request["calls"])
 
+    async def test_session_permission_contract_remains_available_during_cli_discovery(self):
+        from app.services import access_policy
+        server = self.create(self.runner()._local_rpc_dispatch)
+        gate = server.semaphores["probe"] = asyncio.Semaphore(0)
+        for agent in ("codex", "codex-harness", "opencode", "qwen", "kimi", "dsh"):
+            with self.subTest(agent=agent), patch.object(agent_setup, "detect", return_value={"installed": True}) as detect:
+                request = {"op": "runtime.detect", "key": agent}
+                await server.submit(agent + "-discovery", request)
+                try:
+                    await server.submit(agent + "-access", {**request, "accessControlOnly": True})
+                    reply = (await self.reply(agent + "-access"))["result"]
+                    self.assertEqual(reply, {"ok": True, "data": {"accessControl": access_policy.capability(agent)}})
+                    detect.assert_not_called()
+                finally:
+                    gate.release()
+                    await self.reply(agent + "-discovery")
+                    await gate.acquire()
+                detect.assert_called_once_with(agent, has_model=True)
+
     async def test_background_command_lookup_uses_only_the_local_query_lane(self):
         server = self.create(self.runner()._local_rpc_dispatch)
         request = {"op": "runtime.history.codexBackgroundCommands", "ref": "chat", "adapterId": "codex-harness",
@@ -547,6 +566,10 @@ asyncio.run(machine._local_rpc_loop())
                 try:
                     send("detect", "runtime.detect", key="codex")
                     receive("detector-entered")
+                    send("access", "runtime.detect", key="codex", accessControlOnly=True)
+                    contract = receive("access")["result"]
+                    self.assertTrue(contract["ok"], contract)
+                    self.assertIn("full", contract["data"]["accessControl"]["modes"])
                     send("dispatch", "job.dispatch", cli="opencode", dispatchId="chat:pipe-isolation",
                          task={"id": "pipe-fixture"}, ctx={"conversationMode": "chat"})
                     admitted = receive("dispatch")["result"]

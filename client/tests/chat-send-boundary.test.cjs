@@ -107,6 +107,9 @@ test('activating a desktop preview keeps the draft until a writable handle exist
   const sending = f.ctx._sendCore();
   await flush();
   assert.equal(await f.ctx._sendCore(), false);
+  assert.equal(f.ctx._sendPreflight.historyMessage.text, 'Only this new message');
+  assert.deepEqual([...f.ctx._sendPreflight.historyMessage.attachments], ['only-a.txt']);
+  assert.equal(f.ctx._snap.messages.length, 1);
   assert.equal(f.input.value, 'Only this new message');
   assert.equal(f.requests.length, 0);
   activating.resolve();
@@ -115,7 +118,34 @@ test('activating a desktop preview keeps the draft until a writable handle exist
   assert.equal(f.requests.length, 1);
   assert.equal(f.requests[0][0], 'new-runtime');
   assert.equal(f.requests[0][1], 'Only this new message');
+  assert.equal(f.ctx._sendPreflight, null);
 });
+
+for (const action of ['refused', 'navigate', 'edit', 'replace-file', 'account']) {
+  test('a pending history follow-up stays out of the transcript on ' + action, async () => {
+    const files = [{ name: 'original.txt' }], f = fixture({ files });
+    const checking = deferred();
+    f.ctx._snap = { localReplica: true, messages: [], execution: { canContinueOnDevice: true } };
+    const archived = f.ctx._snap;
+    f.ctx._ensure = async () => {
+      if (!await checking.promise) return false;
+      f.ctx._ref = 'authorized-ref'; f.ctx._snap = { messages: [] }; return true;
+    };
+    f.input.value = 'Retain the original draft';
+    const pending = f.ctx._sendCore(); await flush();
+    assert.equal(f.ctx._sendPreflight.historyMessage.text, f.input.value);
+    if (action === 'navigate') f.switchTo('b', 'Other draft');
+    if (action === 'account') f.ctx._draftScopeEpoch++;
+    if (action === 'edit') f.input.value = 'Revised draft';
+    if (action === 'replace-file') files.splice(0, 1, { name: 'original.txt' });
+    checking.resolve(action === 'edit' || action === 'replace-file');
+    assert.equal(await pending, false);
+    assert.equal(f.ctx._sendPreflight, null);
+    assert.equal(f.requests.length, 0);
+    assert.equal(archived.messages.length, 0);
+    assert.equal(f.input.value, action === 'navigate' ? 'Other draft' : action === 'edit' ? 'Revised draft' : 'Retain the original draft');
+  });
+}
 
 test('model preflight shows pending state, preserves an acceptance draft on failure, and allows retry', async () => {
   const f = fixture(), check = deferred(), states = [];

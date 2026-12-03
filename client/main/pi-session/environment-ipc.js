@@ -60,8 +60,10 @@ function createConfiguration(getApp) {
       if (!stat.isDirectory()) throw new Error('所选工作位置不是文件夹');
       return dir;
     }
-    const dir = path.join(workDir(app), 'temp', ref);
-    fs.mkdirSync(dir, { recursive: true });
+    const base = workDir(app), parent = path.join(base, 'temp'), dir = path.join(parent, ref);
+    fs.mkdirSync(parent, { recursive: true });
+    if (fs.lstatSync(parent).isSymbolicLink()) throw Error('临时会话目录不能是链接');
+    fs.mkdirSync(dir, { mode: 0o700 });
     return dir;
   }
   return { _conf, _saveConf, workDir, _defaultCwd, _newSessionCwd };
@@ -80,26 +82,12 @@ function install({ app, ipcMain, session, isRemote, identityOf, capabilityGrants
       // Capability refreshes also arrive during logout, before the renderer reloads.
       // Validate the account before starting any account-dependent runtime warmup.
       require('../platform-connections/runtime.cjs').scope(identity);
-      // Retain every warmup promise so the first send cannot race preparation.
-      const warmups = [];
-      if (localPi && typeof session.loadSdk === 'function') {
-        warmups.push(Promise.resolve(session.loadSdk(app)).catch(() => null));
-      }
-      // Package/extension discovery is independent of account identity. Keep
-      // it in the same retained fence as the SDK/model warmup so the first
-      // Send cannot enter a cold session and then sit in resource activation.
-      if (localPi && typeof session.prewarmResources === 'function') {
-        warmups.push(Promise.resolve(session.prewarmResources(app, { cwd: workDir(app) }))
-          .catch(() => null));
-      }
-      // Capability catalogs are shared by every Agent and the settings page.
-      // Only an explicitly selected local Pi composer should load the Pi SDK.
-      // `prewarm` prepares model config as well as the SDK, and is awaited
-      // together with capability discovery so the renderer can fence Send on
-      // one authoritative readiness promise.
-      if (localPi && typeof session.prewarm === 'function') {
-        warmups.push(Promise.resolve(session.prewarm(app, identity, String(options.modelName || '')))
-          .catch(() => null));
+      // Session open validates its own SDK, resources and model. Start warming them
+      // now, but let the composer journal its message as soon as policy is known.
+      if (localPi) {
+        if (session.prewarm) void Promise.resolve(session.prewarm(app, identity, String(options.modelName || ''))).catch(() => {});
+        else if (session.loadSdk) void Promise.resolve(session.loadSdk(app)).catch(() => {});
+        if (session.prewarmResources) void Promise.resolve(session.prewarmResources(app, { cwd: workDir(app) })).catch(() => {});
       }
       const skillDirs = typeof _skillDirs === 'function' ? _skillDirs(app) : [];
       const viewPromise = capabilities.inspect({
@@ -107,11 +95,7 @@ function install({ app, ipcMain, session, isRemote, identityOf, capabilityGrants
         deviceGrants: capabilityGrantsOf ? capabilityGrantsOf(app) : [],
         forcePolicy: Boolean(options && options.force),
       });
-      const [view] = await Promise.all([
-        _withTimeout(viewPromise, CAPABILITY_TIMEOUT_MS, 'capability discovery timed out'),
-        Promise.all(warmups.map((warmup) => _withTimeout(
-          warmup, CAPABILITY_WARMUP_TIMEOUT_MS, 'Pi warmup timed out').catch(() => null))),
-      ]);
+      const view = await _withTimeout(viewPromise, CAPABILITY_TIMEOUT_MS, 'capability discovery timed out');
       return {
         ok: true, policyOk: view.policyOk, policyReason: view.policyReason,
         items: view.items, skills: view.skillCatalog || view.businessSkills || [],
