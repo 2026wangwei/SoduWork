@@ -765,6 +765,9 @@
     const latestUser = allMessages.findLastIndex(message => message.role === 'user');
     const atHistoryEnd = !(history.messageEnd < history.totalMessages);
     const pendingHistoryText = atHistoryEnd ? pendingUserText(ctx._snap) : '';
+    const preflight = ctx._sendPreflight;
+    const historyMessage = preflight?.historyMessage && preflight.view === ctx._viewEpoch &&
+      preflight.scope === ctx._draftScopeEpoch && preflight.owner === ctx._draftOwnerScope() ? preflight.historyMessage : null;
     const unconfirmedTailInMessages = atHistoryEnd && ctx._snap.localReplica === true &&
       ctx._snap.historyRecovery?.reasonCode === 'HISTORY_UNCONFIRMED_USER_TAIL';
     const turnMetrics = () => ctx._turnMetricsHtml?.(busy) || '';
@@ -900,7 +903,7 @@
     });
     // An unsent historical tail belongs in the transcript UI only. The native
     // snapshot remains authoritative for summaries, tools and the next send.
-    if (pendingHistoryText && pendingHistoryText !== ctx._pending) {
+    if (pendingHistoryText && pendingHistoryText !== ctx._pending && pendingHistoryText !== historyMessage?.text) {
       parts.push(userHtml({ text: pendingHistoryText }, 'history-unconfirmed-user', undefined, true));
     }
     const runtimeNotices = (Array.isArray(ctx._snap.notices) ? ctx._snap.notices : [])
@@ -924,6 +927,8 @@
     }
     if (ctx._pending && !pendingRendered) {
       appendPending();
+    } else if (!ctx._pending && historyMessage) {
+      parts.push(userHtml(historyMessage, 'message:preflight'));
     } else if (latestUser < 0 && allMessages.length && !summaryTurns.has(allMessages.length - 1)) parts.splice(parts[0]?.includes('nchat-agent-source') ? 1 : 0, 0, turnMetrics());
 
     if (global.WorkIntent) WorkIntent.showGoal(el, ctx._sessionOptions, 'nchat', {

@@ -2,7 +2,7 @@
   'use strict';
   const context = {
     get _rememberComposeDraft() { return _rememberComposeDraft; },
-    get makeDraft() { return makeDraft; },
+    get makeDraft() { return submitStarter; },
     get _openRequirementPicker() { return _openRequirementPicker; },
     get _attachments() { return _attachments; }, set _attachments(value) { _attachments = value; },
     get _loadCapabilities() { return _loadCapabilities; },
@@ -86,6 +86,7 @@
   let _pluginSelectSeq = 0;
   let _menuSelectionSeq = 0;
   let _composeViewSeq = 0;
+  let _submittingView = null;
   let _closeRequirementPicker = () => {};
   // Every navigation from the history list gets its own ticket.  A user can
   // click A and then B before the first IPC open has returned; the native
@@ -446,11 +447,18 @@
       if (input) input.focus();
     }, 40);
   }
+  function advanceStarterView() {
+    _composeViewSeq++;
+    if (_submittingView !== null) {
+      _submittingView = null;
+      document.getElementById('cpGo')?.setAttribute('aria-busy', 'false');
+    }
+  }
   function _leaveStarterForHistory() {
     global.ComposeDirectoryPreferences?.stop();
     _accessConsent?.reset();
     if (global.SessionMemoryEntry) SessionMemoryEntry.clear();
-    _composeViewSeq += 1;
+    advanceStarterView();
     _pluginResolveSeq += 1;
     _pluginSelectSeq += 1;
     _pluginResolveBusy = false;
@@ -694,6 +702,21 @@
       }
     } finally { if (button) button.disabled = false; }
   }
+  async function submitStarter() {
+    const view = _composeViewSeq;
+    if (_submittingView === view) return;
+    _submittingView = view;
+    const button = document.getElementById('cpGo');
+    button?.setAttribute('aria-busy', 'true');
+    try {
+      return await makeDraft();
+    } finally {
+      if (_submittingView === view) {
+        _submittingView = null;
+        button?.setAttribute('aria-busy', 'false');
+      }
+    }
+  }
   async function makeDraft() {
     const requestedAt = Date.now();
     const input = document.getElementById('cpInput');
@@ -878,7 +901,7 @@
        */
       const sessionOptions = { ...q };
       if (global.SessionMemoryEntry) SessionMemoryEntry.set(q);
-      _composeViewSeq += 1;
+      advanceStarterView();
       _pluginResolveSeq += 1;
       _pluginSelectSeq += 1;
       _pluginResolveBusy = false;
@@ -1051,7 +1074,7 @@
     _closeRequirementPicker();
     if (_accessConsent?.busy()) { _accessConsent.reset(); _paintSetup(); }
     _rememberComposeDraft();
-    _composeViewSeq += 1;
+    advanceStarterView();
     _chatOpenSeq += 1;
     _pluginResolveSeq += 1;
     _pluginSelectSeq += 1;
@@ -1074,7 +1097,7 @@
     if (_skillPicker) void _loadCapabilities(true);
     _closeRequirementPicker();
     _pluginsRequest++; _plugins = [];
-    _composeViewSeq += 1; _pluginResolveSeq += 1; _pluginSelectSeq += 1;
+    advanceStarterView(); _pluginResolveSeq += 1; _pluginSelectSeq += 1;
     _pluginResolveBusy = false; _pluginSelectError = ''; _pluginSelectTask = Promise.resolve();
     _entryContextPrompts = []; _entryPluginEditId = "";
     _restoreComposeDraft();

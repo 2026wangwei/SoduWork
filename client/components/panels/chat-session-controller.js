@@ -575,7 +575,13 @@ async function _sendCore(textOverride, sendOptions) {
         previousPreflight.scope === sendScopeEpoch && previousPreflight.owner === sendOwnerScope) return false;
     if (composerPreflight) ctx._sendPreflight = composerPreflight;
     const releasePreflight = () => {
-      if (composerPreflight && ctx._sendPreflight === composerPreflight) ctx._sendPreflight = null;
+      if (!composerPreflight || ctx._sendPreflight !== composerPreflight) return;
+      ctx._sendPreflight = null;
+      if (composerPreflight.historyMessage) {
+        ctx._finishSendState?.(composerPreflight.token);
+        if (!ctx._pending && accessEpoch === ctx._viewEpoch && sendScopeEpoch === ctx._draftScopeEpoch &&
+            sendOwnerScope === ctx._draftOwnerScope()) ctx._render();
+      }
     };
     try {
     if (ctx._composerControls?.waitForAccess) {
@@ -660,9 +666,25 @@ async function _sendCore(textOverride, sendOptions) {
     if (accessEpoch !== ctx._viewEpoch || sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope() || ctx._pluginResolveBusy) return false;
     if (ctx._snap?.execution?.canContinueOnDevice === true) {
       const previewRef = ctx._ref;
-      if (!previewRef || !ctx._sessionId || !await _ensure(ctx._sessionId, previewRef) || ctx._ref === previewRef ||
+      if (!previewRef || !ctx._sessionId) return false;
+      const fileIdentity = global.ConversationAttachments?.fileIdentity || (file => file);
+      const selectedFiles = fromComposer ? ctx._messageAttachments.files().map(fileIdentity) : [];
+      if (composerPreflight && !wasRunning) {
+        // Reopening verifies the archived turn and its permissions. Keep the
+        // new message in the view only until the writable session is ready.
+        composerPreflight.historyMessage = { text: typed.trim() ? typed : '请查看并处理我附上的文件。',
+          attachments: attachmentNames, plugins: ctx._pluginMention?.selected?.() || [], sentAt: Date.now() };
+        composerPreflight.token = ctx._beginSendState?.();
+        ctx._render();
+      }
+      if (!await _ensure(ctx._sessionId, previewRef) || ctx._ref === previewRef ||
           ctx._snap?.localReplica || accessEpoch !== ctx._viewEpoch ||
           sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope()) return false;
+      if (fromComposer) {
+        const files = ctx._messageAttachments.files();
+        if (String(input?.value || '') !== composerInput ||
+            files.length !== selectedFiles.length || files.some((file, i) => fileIdentity(file) !== selectedFiles[i])) return false;
+      }
       retainedRef = ctx._ref;
       retainedApi = ctx._api();
     }

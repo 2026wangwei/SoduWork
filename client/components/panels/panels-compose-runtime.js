@@ -373,6 +373,12 @@
     return job;
   }
 
+  function catalogForSelection(options, adapterId, force = false) {
+    const inventory = loadCatalog(options, force);
+    // Resident local Pi can be probed directly while the picker discovers other adapters.
+    return location === 'local' && adapterId === 'pi' ? Promise.resolve() : inventory;
+  }
+
   function demoteUnavailableLocal(adapterId, result, root) {
     if (location !== 'local' || adapterId === 'pi') return;
     const failed = catalog.find((row) => row.id === adapterId);
@@ -510,7 +516,7 @@
       probeGeneration++; locationGeneration++; pendingProbes.clear(); cloudSelectionPromise = null;
       for (const key of Object.keys(probes)) delete probes[key];
       changed();
-      accessProbePromise = loadCatalog(opts).then(() => refreshAccess()).then(() => opts.refresh());
+      accessProbePromise = catalogForSelection(opts, current).then(() => refreshAccess()).then(() => opts.refresh());
     }) || null;
     const button = root.querySelector('#cpRuntime');
     const popup = root.querySelector('#cpRuntimePop');
@@ -574,17 +580,18 @@
       return job;
     });
     paint(root);
-    accessProbePromise = loadCatalog(opts).then(() => probe(current, opts, false)).then(() => opts.refresh());
+    accessProbePromise = catalogForSelection(opts, current).then(() => probe(current, opts, false)).then(() => opts.refresh());
   }
 
   async function ready() {
     if (syncOwner() && boundOptions) refreshAccess();
-    let key;
+    let key, selectionChange;
     do {
       key = probeKey(current);
-      await Promise.race([pendingProbes.get(key) || accessProbePromise || Promise.resolve(), probeChanged]);
+      selectionChange = probeChanged;
+      await Promise.race([pendingProbes.get(key) || accessProbePromise || Promise.resolve(), selectionChange]);
       if (syncOwner() && boundOptions) refreshAccess();
-    } while (key !== probeKey(current) || pendingProbes.has(key));
+    } while (key !== probeKey(current) || selectionChange !== probeChanged || pendingProbes.has(key));
     // Sending must be fenced by the same probe result that powers the picker.
     // A stale local selection can survive an install removal or a Runner
     // restart; treating every local adapter as ready would open a chat that
@@ -596,7 +603,7 @@
     if (!boundOptions) return false;
     const owner = ownerScope(), selectedLocation = location, selection = ++selectionGeneration;
     const valid = () => isCurrent() && owner === ownerScope() && selectedLocation === location && selection === selectionGeneration;
-    await loadCatalog(boundOptions);
+    await catalogForSelection(boundOptions, adapterId);
     if (!valid() || !catalog.some(row => row.id === adapterId)) return false;
     const available = await probe(adapterId, boundOptions, false);
     if (!valid() || !available) return false;
@@ -611,7 +618,7 @@
     selectedByLocation[location] = 'pi'; selectCurrent('pi'); changed();
     if (!boundOptions) return Promise.resolve(false);
     boundOptions.refresh();
-    return loadCatalog(boundOptions).then(() => selection === selectionGeneration ? refreshAccess() : false);
+    return catalogForSelection(boundOptions, 'pi').then(() => selection === selectionGeneration ? refreshAccess() : false);
   }
 
   function accessState() {
@@ -666,7 +673,10 @@
     catalog: () => catalog.map((row) => ({ ...row })),
   };
   const ownerChanged = () => {
-    if (syncOwner() && boundOptions) { void loadCatalog(boundOptions, true).then(() => refreshAccess()); boundOptions.refresh(); }
+    if (syncOwner() && boundOptions) {
+      accessProbePromise = catalogForSelection(boundOptions, current, true).then(() => refreshAccess());
+      boundOptions.refresh();
+    }
   };
   global.addEventListener?.('soduwork-data-scope-changed', ownerChanged);
   global.addEventListener?.('soduwork-device-auth', ownerChanged);

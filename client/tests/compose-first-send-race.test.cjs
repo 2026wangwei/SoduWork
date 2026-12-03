@@ -201,6 +201,45 @@ test('a normal accepted first send consumes only its original draft and plugin s
   assert.equal(f.input.value, ''); assert.equal(f.draft(), ''); assert.deepEqual(f.plugins(), []);
 });
 
+test('click and Enter during starter checks share one submission', async t => {
+  const ready = deferred(), f = fixture(t, { modelReady: ready.promise });
+  const button = f.panel.appendChild(new El('button', 'cpGo'));
+  f.type('Generate one report');
+  const first = f.submit();
+  assert.equal(button.getAttribute('aria-busy'), 'true');
+  await f.submit();
+  await until(() => f.readyCalls());
+  assert.equal(f.opens.length, 0);
+  ready.resolve(true);
+  await first;
+  assert.equal(f.opens.length, 1);
+  assert.equal(f.calls.length, 1);
+  assert.equal(button.getAttribute('aria-busy'), 'false');
+});
+
+test('leaving a pending starter releases the new view without clearing its own send', async t => {
+  const old = deferred(), next = deferred(), f = fixture(t);
+  const button = f.panel.appendChild(new El('button', 'cpGo'));
+  let checks = 0;
+  f.g.ComposeModelPicker.ready = () => ++checks === 1 ? old.promise : next.promise;
+  f.type('Abandoned starter');
+  const first = f.submit();
+  await until(() => checks === 1);
+  f.newSession();
+  assert.equal(button.getAttribute('aria-busy'), 'false');
+  f.type('Send from this starter');
+  const second = f.submit();
+  await until(() => checks > 1);
+  old.resolve(true);
+  await first;
+  assert.equal(button.getAttribute('aria-busy'), 'true');
+  assert.equal(f.calls.length, 0);
+  next.resolve(true);
+  await second;
+  assert.deepEqual(f.calls.map(call => call[1]), ['Send from this starter']);
+  assert.equal(button.getAttribute('aria-busy'), 'false');
+});
+
 for (const accepted of [true, false]) test('navigation after actual send preserves the new draft when its late receipt is ' + accepted, async t => {
   const ack = deferred(), f = fixture(t, { send: () => ack.promise });
   f.type('already dispatched request', [oldPlugin]); const pending = f.submit();

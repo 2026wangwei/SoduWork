@@ -90,7 +90,13 @@ function installOpening(confirmFullAccess, newChatAccess) {
     require: name => name.startsWith('node:') ? require(name) : require(path.resolve(client, 'main/pi-session', name)),
   });
   vm.runInContext(code, context);
-  ipcMain.handle('pi-session-open', (event, options) => context.openConversation(event, options));
+  ipcMain.handle('pi-session-open', async (event, options) => {
+    if (options?.historyIntent === 'continue' && piRecovery?.beforeContinue) {
+      const refusal = await piRecovery.beforeContinue();
+      if (refusal) return refusal;
+    }
+    return context.openConversation(event, options);
+  });
   return { openConversation: context.openConversation, session };
 }
 function openReply(handle) {
@@ -192,7 +198,25 @@ app.whenReady().then(async () => {
     report.stage = 'confirm ' + id; await click('#consentAcknowledged', child); await click('#consentAllow', child);
     await until(`document.querySelector('#cpPermissionName').textContent===${JSON.stringify(lang === 'zh-CN' ? '完全访问' : 'Full access')}`);
     assert.equal(calls.length, before); await shot('confirmed-' + id);
-    await click('#cpGo'); await until(() => sends.length === beforeSends + 1, 'first send ' + id);
+    if (id === 'pi') {
+      await js(`{
+        const ready = ComposeRuntime.ready;
+        ComposeRuntime.ready = async () => {
+          ComposeRuntime.ready = ready;
+          await new Promise(resolve => { window.releaseFirstSelection = resolve; });
+          return ready();
+        };
+      } void 0;`);
+    }
+    await click('#cpGo');
+    if (id === 'pi') {
+      await until('typeof releaseFirstSelection === "function"');
+      assert.equal(await js('document.querySelector("#cpGo").getAttribute("aria-busy")'), 'true');
+      await click('#cpInput');
+      for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Return' });
+      await js('releaseFirstSelection(); void 0');
+    }
+    await until(() => sends.length === beforeSends + 1, 'first send ' + id);
     assert.equal(calls.length, before + 1); assert.equal(calls.at(-1).adapterId, id);
     assert.equal(calls.at(-1).accessPolicy.mode, 'full'); assert.equal(dialogs, beforeDialogs + 1);
     report.cases.push(id + ': real checkbox/mouse consent before send; full policy reaches runtime open once; first message sends without another native window.');
@@ -250,8 +274,31 @@ app.whenReady().then(async () => {
       await click('#nchatInput');
       await win.webContents.insertText('Follow up from the directory');
       piRecovery.model.reply(() => ({ text: 'Directory follow-up received.' }));
-      await click('#nchatSend');
+      const preflightRow = '#nchatList [data-chat-node="message:preflight"]';
+      for (const refuse of [true, false]) {
+        let opens = 0, release;
+        const gate = new Promise(resolve => { release = resolve; });
+        piRecovery.beforeContinue = () => { opens++; return gate; };
+        try {
+          await click('#nchatSend');
+          await until(() => opens > 0, 'history continuation requested');
+          await until(`document.querySelector(${JSON.stringify(preflightRow)})?.textContent.includes("Follow up from the directory")`, 'follow-up visible while reopening');
+          assert.equal(await js('document.querySelector("#nchatInput").value'), 'Follow up from the directory');
+          assert.equal(piRecovery.model.requests.length, 1);
+          assert.equal(sends.some(row => row.text === 'Follow up from the directory'), false);
+        } finally {
+          delete piRecovery.beforeContinue;
+          release(refuse ? { ok: false, reason: 'Isolated history reattachment refusal' } : null);
+        }
+        if (refuse) {
+          await until(`!document.querySelector(${JSON.stringify(preflightRow)}) && document.querySelector(".nbad-copy")?.textContent.includes("Isolated history reattachment refusal")`, 'refused follow-up removed');
+          assert.equal(await js('document.querySelector("#nchatInput").value'), 'Follow up from the directory');
+          assert.equal(sends.some(row => row.text === 'Follow up from the directory'), false);
+        }
+        assert.equal(opens, 1);
+      }
       await until('document.querySelector("#nchatList")?.textContent.includes("Directory follow-up received.")', 'continued Pi reply');
+      assert.equal(await js('[...document.querySelectorAll("#nchatList .nmsg.user")].filter(row => row.textContent.includes("Follow up from the directory")).length'), 1);
       assert.equal(piRecovery.model.requests.length, 2);
       assert.equal(sends.at(-1).ref, handle.ref);
       assert.equal(handle.snapshot().accessPolicy.mode, 'full');
