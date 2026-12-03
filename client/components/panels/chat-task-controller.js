@@ -64,7 +64,8 @@
   function reworkDraft(task, feedback) {
     const item = task || {};
     const title = String(item.title || item.name || '当前需求').trim();
-    const note = String(feedback || item.workRouting?.reworkPending?.feedback || '').trim();
+    const pending = item.workRouting?.reworkPending;
+    const checks = pending?.failedChecks;
     const rawFiles = item.attachments || item.materials || item.files || [];
     const fileRows = Array.isArray(rawFiles) ? rawFiles
       .filter(file => file && typeof file === 'object' && String(file.role || '') !== 'rework_input') : [];
@@ -99,15 +100,32 @@
           .filter(Boolean).join('，');
         return name + (identity ? '（' + identity + '）' : '');
       }).filter(Boolean);
-    const currentFiles = files;
-    return [
+    const context = [
       '请继续修复需求：' + title,
-      currentFiles.length ? '上一轮交付物（必须先读取并在其基础上修改，禁止从头重做）：\n' +
-        currentFiles.slice(0, 30).map(value => '- ' + value).join('\n') :
+      files.length ? '上一轮交付物（必须先读取并在其基础上修改，禁止从头重做）：\n' +
+        files.slice(0, 30).map(value => '- ' + value).join('\n') :
         '上一轮交付物：请先读取需求当前的最新交付和附件，再在其基础上修改，禁止从头重做。',
-      note ? '请按以下验收意见修改现有交付：\n' + note : '请继续修改当前交付并重新提交验收。',
-      '修改完成后请重新完整提交交付结果；修正版请沿用原文件语义并以新的交付轮次区分上一版。',
     ].join('\n\n');
+    const finish = '修改完成后请重新完整提交交付结果；修正版请沿用原文件语义并以新的交付轮次区分上一版。';
+    let note = String(feedback || pending?.feedback || '').trim();
+    if (Array.isArray(checks) && checks.length) {
+      const row = (index, label, evidence) => (index + 1) + '. ' + label + '\n' + evidence;
+      note = checks.map((check, index) => row(index, check.label, check.evidence)).join('\n\n');
+      // Leave room under the 50,000-character send limit for the original decision and task framing.
+      const budget = 48000 - context.length - finish.length;
+      if (note.length > budget) {
+        const notice = '以上为验收依据摘录。每项完整依据可在需求详情中查看。';
+        const perCheck = Math.max(24, Math.floor((budget - notice.length - 2) / checks.length) - 8);
+        const excerpt = (value, limit) => value.length <= limit ? value :
+          value.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
+        note = checks.map((check, index) => {
+          const label = excerpt(check.label, perCheck - Math.min(check.evidence.length, Math.ceil(perCheck / 2)));
+          return row(index, label, excerpt(check.evidence, perCheck - label.length));
+        }).concat(notice).join('\n\n');
+      }
+    }
+    const instruction = note ? '请按以下验收意见修改现有交付：\n' + note : '请继续修改当前交付并重新提交验收。';
+    return [context, instruction, finish].join('\n\n');
   }
 
   function acceptanceResolution(task, trace, approvalId = '') {

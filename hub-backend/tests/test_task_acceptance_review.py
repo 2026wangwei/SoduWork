@@ -238,6 +238,29 @@ class AcceptanceReviewTests(unittest.IsolatedAsyncioTestCase):
         result = await api.auto_review_task_artifact(self.task.id, body, self.client, self.session)
         self.assertEqual(result["verdict"], "approved")
 
+    async def test_pending_rework_projects_only_the_rejecting_reviewers_checks_for_this_delivery(self):
+        from app.services import tasks
+        body = self.body("reject")
+        body["report"]["summary"] = "The file opened and passed format verification. " * 20
+        body["report"]["checks"][1]["evidence"] = "The requested length is unknown. Please confirm the target word count."
+        other = {"artifactVersionId": self.artifact.id, "sourceApprovalId": self.request.id,
+                 "report": {"verdict": "reject", "checks": [{"label": "Unrelated", "result": "fail",
+                                                             "evidence": "A different reviewer's text."}]}}
+        self.request.context = {**self.request.context, "aiAcceptanceReports": {"another-reviewer": other}}
+        result = await api.auto_review_task_artifact(self.task.id, body, self.client, self.session)
+        pending = result["task"]["workRouting"]["reworkPending"]
+        self.assertNotIn("word count", pending["feedback"][:200])
+        self.assertEqual(pending["failedChecks"], [{"label": "字数达标", "evidence": body["report"]["checks"][1]["evidence"]}])
+        self.assertNotIn("failedChecks", self.task.work_routing["reworkPending"])
+        self.assertEqual(self.request.context["aiAcceptanceReports"][self.actor.id]["report"]["summary"],
+                         body["report"]["summary"].strip())
+        original_routing = self.task.work_routing
+        for changed in ({"requestId": "earlier-review"}, {"versionId": "another-version"}, {"feedback": "Manual note."}):
+            with self.subTest(changed=changed):
+                self.task.work_routing = {**original_routing, "reworkPending": {**original_routing["reworkPending"], **changed}}
+                projected = await tasks.task_to_api_live(self.session, self.task)
+                self.assertNotIn("failedChecks", projected["workRouting"]["reworkPending"])
+
     async def test_reject_records_evidence_and_waits_for_executor_rework(self):
         result = await api.auto_review_task_artifact(self.task.id, self.body("reject"), self.client, self.session)
         self.assertEqual(result["verdict"], "rejected")

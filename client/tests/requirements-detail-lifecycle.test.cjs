@@ -1101,17 +1101,63 @@ test('delivery badge distinguishes accepted-but-stalled from fully closed', asyn
 });
 
 test('pending rework feedback is rendered as a visible card', async () => {
+  const feedback = '请检查地图边界。'.repeat(40) + '最后请核对出口。';
   const f = fixture({getTask: async id => ({...task(id), status: 'doing', canContinueExecution: true,
-    workRouting: {reworkPending: {feedback: '驳回：地图边界穿帮', error: '这个本地会话已经不在了'}}})});
+    workRouting: {reworkPending: {feedback, error: '这个本地会话已经不在了'}}})});
   await f.api.open('rework');
   const html = f.content().innerHTML;
   assert.match(html, /返修待处理/);
-  assert.match(html, /地图边界穿帮/);
+  assert.ok(html.includes(feedback));
   assert.match(html, /这个本地会话已经不在了/);
   assert.match(html, /data-rq-rework>/);
   assert.match(html, /继续修正/);
   assert.doesNotMatch(html, /data-rq-rework-resume|data-rq-rework-new/);
   assert.doesNotMatch(f.active().querySelector('.rq-detail-footer').innerHTML, /data-rq-chat/);
+});
+
+test('rework detail and the editable draft show the same failed criteria in order', async () => {
+  const failedChecks = [
+    {label: 'Audience', evidence: 'Please confirm <readers> & publication channel.'},
+    {label: 'Scope', evidence: 'The release date is unknown.'},
+  ];
+  const feedback = 'Checksum and format passed. '.repeat(30);
+  const subject = {...task('rework'), status: 'doing', canContinueExecution: true,
+    workRouting: {reworkPending: {requestId: 'rejected', feedback, failedChecks}}};
+  const f = fixture({getTask: async () => subject});
+  await f.api.open(subject.id);
+  const card = f.content().innerHTML;
+  assert.match(card, /<ol[^>]*data-user-content[^>]*><li><strong>Audience<\/strong><p>Please confirm &lt;readers&gt; &amp; publication channel\.<\/p><\/li><li><strong>Scope<\/strong><p>The release date is unknown\./);
+  assert.doesNotMatch(card, /Checksum and format passed|<readers>/);
+  const window = {};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/chat-task-controller.js'), 'utf8'), {window});
+  const draft = window.ChatTaskController.reworkDraft(subject, feedback);
+  assert.ok(draft.includes('1. Audience\nPlease confirm <readers> & publication channel.\n\n2. Scope\nThe release date is unknown.'));
+  assert.doesNotMatch(draft, /Checksum and format passed/);
+});
+
+test('oversized rework evidence keeps every failure in the draft and its complete text in details', async () => {
+  const failedChecks = Array.from({length: 8}, (_, i) => ({
+    label: 'Criterion ' + i, evidence: 'Reason ' + i + ': ' + '🔎'.repeat(3900) + ' End of evidence ' + i,
+  }));
+  const feedback = 'Original receipt. '.repeat(50);
+  const subject = {...task('large-review'), status: 'doing', attachments: [{name: 'guide.md', id: 'delivery'}],
+    workRouting: {reworkPending: {requestId: 'rejected', feedback, failedChecks}}};
+  const f = fixture({getTask: async () => subject});
+  await f.api.open(subject.id);
+  const window = {};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/chat-task-controller.js'), 'utf8'), {window});
+  const draft = window.ChatTaskController.reworkDraft(subject);
+  assert.ok(draft.length + feedback.length + 200 < 50000);
+  assert.ok(draft.isWellFormed());
+  assert.match(draft, /完整依据可在需求详情中查看/);
+  assert.match(draft, /guide\.md/);
+  let previous = -1;
+  for (const [i, check] of failedChecks.entries()) {
+    assert.ok(f.content().innerHTML.includes(check.evidence));
+    const position = draft.indexOf((i + 1) + '. ' + check.label + '\nReason ' + i);
+    assert.ok(position > previous);
+    previous = position;
+  }
 });
 
 test('authorized executor can continue rework from a permitted device', async () => {
