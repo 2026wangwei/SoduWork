@@ -34,16 +34,19 @@ if (typeof electron === 'string') {
   ];
   async function click(expression) {
     let point, previous, geometry;
+    const input = win.webContents.debugger;
+    if (!input.isAttached()) input.attach('1.3');
+    await js(`(${expression})?.scrollIntoView({block:'center', behavior:'instant'})`);
     try {
       await until(async () => {
         geometry = await js(`(() => {
           const e = ${expression};
           if (!e) return null;
-          e.scrollIntoView({block:'center', behavior:'instant'});
           const r = e.getBoundingClientRect();
           const x = Math.max(Math.ceil(r.left), Math.floor(r.left + r.width / 2));
           const y = Math.max(Math.ceil(r.top), Math.floor(r.top + r.height / 2));
           const hit = document.elementFromPoint(x,y);
+          if (!e.contains(hit) && (y < 0 || y >= innerHeight)) e.scrollIntoView({block:'center', behavior:'instant'});
           return {x,y,visible:e.contains(hit), hit:hit?.className};
         })()`);
         if (geometry?.visible && previous?.visible && geometry.x === previous.x && geometry.y === previous.y)
@@ -62,11 +65,9 @@ if (typeof electron === 'string') {
           target: event.target.tagName + '.' + event.target.className, x: event.clientX, y: event.clientY });
       }, { once: true, capture: true });
     })()`);
-    const input = win.webContents.debugger;
-    if (!input.isAttached()) input.attach('1.3');
-    for (const type of ['mousePressed','mouseReleased']) {
-      await input.sendCommand('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
-    }
+    // Queue both ordered input events before waiting for their acknowledgements.
+    await Promise.all(['mousePressed','mouseReleased'].map(type =>
+      input.sendCommand('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 })));
     const events = await js('window.fixtureClick');
     assert.ok(events.length === 3 && events.every(event => event.trusted && event.hit),
       'Chromium did not deliver one click to ' + expression + ': ' + JSON.stringify(events));
@@ -122,9 +123,10 @@ if (typeof electron === 'string') {
     const bridge = require('../main/agent-runtime/pi-session-bridge'); bridge.get = ref => sessions.get(ref);
     let restoredJournal, delayedIndex, selectedCwd;
     let streamingChat, delayedOpen, lateRef;
+    const followUps = require('./fixtures/continued-output-preview.cjs').install(ipcMain, () => win.webContents);
     const snapshotOf = handle => {
       if (!handle) return undefined;
-      const snapshot = handle.snapshot();
+      const snapshot = followUps.snapshot(handle.ref) || handle.snapshot();
       if (restoredJournal) return { ...snapshot, fileChanges: restoredJournal };
       if (streamingChat !== handle.sessionId) return snapshot;
       return { ...snapshot, status: 'streaming', messages: [...snapshot.messages,
@@ -133,7 +135,8 @@ if (typeof electron === 'string') {
     };
     const artifactIpc = { handle(name, handler) {
       ipcMain.handle(name, async (...args) => {
-        if (name === 'pi-session-outputs' && delayedIndex) {
+        if (name === 'pi-session-outputs' && delayedIndex &&
+            (!delayedIndex.chatId || sessions.get(args[1])?.sessionId === delayedIndex.chatId)) {
           delayedIndex.requested = true;
           await delayedIndex.promise;
         }
@@ -154,7 +157,7 @@ if (typeof electron === 'string') {
       if (held) await delayedOpen.promise;
       if (![legacyId, legacyHistory.retiredId].includes(options.chatId)) {
         const view = await restore(options.adapterId || 'pi', options.chatId);
-        return { ...view, snapshot: snapshotOf(sessions.get(view.ref)) };
+        return { ...view, model: { id: 'fixture', label: 'Fixture model' }, snapshot: snapshotOf(sessions.get(view.ref)) };
       }
       const view = options.chatId === legacyId && continuation
         ? await legacyHistory.continued(continuation !== 'empty', continuation === 'original' ? legacyHistory.cwd : undefined) : await legacyHistory.preview(options.chatId);
@@ -165,7 +168,11 @@ if (typeof electron === 'string') {
         localReplica: Boolean(view.localReplica), snapshot: snapshotOf(view) };
     });
     ipcMain.handle('pi-session-history', () => ({ ok: true, chats: [] }));
-    ipcMain.handle('pi-session-runtime-models', () => ({ ok: true, items: [] }));
+    ipcMain.handle('pi-session-runtime-models', () => ({ ok: true, models: [{ id: 'fixture', label: 'Fixture model' }] }));
+    ipcMain.handle('pi-session-select-model', (_event, _ref, name) => {
+      assert.equal(name, 'fixture');
+      return { ok: true, selection: { name, model: { id: name, label: 'Fixture model' } } };
+    });
     ipcMain.handle('pi-session-release', async (_event, ref) => {
       artifacts.closeRef(ref);
       const handle = sessions.get(ref);
@@ -250,19 +257,25 @@ if (typeof electron === 'string') {
       const reportPath = path.join(work, 'deep-research', 'reports', reportName);
       fs.writeFileSync(reportPath, '# Markdown 交付验收\n\n子目录报告可以直接查看。');
       fs.utimesSync(reportPath,new Date(recent+2000),new Date(recent+2000));
-      await js('NativeChat.enter("","archive-' + spec.id + '",{adapterId:' + JSON.stringify(spec.id) + '});void 0;');
-      await until(() => js('document.querySelector(".ncw-markdown h1")?.textContent==="Markdown 交付验收"'));
-      assert.equal(await js('ChatWorkbench.state().open'), true, spec.id + ': newly generated Markdown opens automatically');
-      await click('document.querySelector("[data-wb-close]")');
-      await until(() => js('!ChatWorkbench.state().open'));
-      // The same output refresh must respect a user closing the side pane.
-      await js('document.querySelector("#nchatInput").dispatchEvent(new Event("input",{bubbles:true}));void 0;');
-      assert.equal(await js('ChatWorkbench.state().open'), false);
-      await click('Array.from(document.querySelectorAll(".nmsg.ai [data-open-app]")).find(e=>e.textContent===' + JSON.stringify(reportName) + ')');
-      await until(() => js('ChatWorkbench.state().open && document.querySelector(".ncw-markdown h1")?.textContent==="Markdown 交付验收"'));
+      const historicalLink = 'Array.from(document.querySelectorAll(".nmsg.ai [data-open-app]")).find(e=>e.textContent===' + JSON.stringify(reportName) + ')';
+      const visit = id => js('NativeChat.enter("",' + JSON.stringify(id) + ',{adapterId:' + JSON.stringify(spec.id) + '});void 0;');
+      const documentId = 'report-' + spec.id;
+      await js('SoduWorkAPI.myModels = async () => ({usable:[{id:"fixture",name:"fixture",label:"Fixture model"}]});void 0;');
+      await visit(documentId);
+      await until(() => js('Boolean(' + historicalLink + ') && ChatWorkbench.state().count > 0'));
+      assert.equal(await js('ChatWorkbench.state().open'), false, spec.id + ': an unclicked historical report opened automatically');
+      await visit(otherChat);
+      await until(() => js('document.querySelector(\'.nmsg.ai .noutput-image [data-media-state="ready"] img\')?.naturalWidth===' + otherWidth));
+      assert.equal(await js('ChatWorkbench.state().open'), false, spec.id + ': switching to a chat automatically opened its archived drawing');
+      delayedIndex = { chatId: documentId, ...Promise.withResolvers() };
+      await visit(documentId);
+      await until(() => delayedIndex.requested);
+      const currentRef = await js('NativeChat.sessionInfo().ref');
+      await followUps.verify({ js, click, until, handle: sessions.get(currentRef), historicalLink,
+        releaseIndex() { delayedIndex.resolve(); delayedIndex = null; } });
       fs.writeFileSync(path.join(out,spec.id+'-markdown.png'),(await win.webContents.capturePage()).toPNG());
       await js('NativeChat.reset();void 0;');
-      report.cases.push(spec.id + ': nested Markdown auto-opens; filename is marked clickable; actual mouse closes and reopens the right preview');
+      report.cases.push(spec.id + ': unclicked history stays closed across switches, text and attachment follow-ups; the new output auto-opens and the archived report opens on click');
     }
     await js(fs.readFileSync(path.join(client, 'components/panels/chat-deliveries.js'), 'utf8'));
     win.showInactive();
