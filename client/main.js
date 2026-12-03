@@ -806,6 +806,10 @@ ipcMain.on('close-desk-window', (event) => {
  * without writing it back, preventing feedback loops.
  */
 ipcMain.on('soduwork-work-broadcast', (event, kind, payload) => {
+  if (kind === 'task-notice') {
+    require('./main/workspace-state.cjs').routeTaskNotice(event, payload, BrowserWindow, _workWindows, _desktopOverlay.window);
+    return;
+  }
   if (kind === 'models' || kind === 'agent-runtimes-changed') {
     if (!_catalogChanges.receive(event, kind)) return;
     if (kind === 'agent-runtimes-changed') return;

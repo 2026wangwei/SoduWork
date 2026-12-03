@@ -46,7 +46,7 @@ class LocalRequirementDeliveryTests(unittest.IsolatedAsyncioTestCase):
             files={"files": ("report.md", b"Complete report with verification evidence", "text/markdown")})
         if result.status_code == 200:
             settled = await self.call("POST", "tasks/" + tid + "/conversation-turn", json={
-                "conversationId": "chat", "turnId": "turn", "executor": "native", "action": "complete"})
+                "conversationId": "chat", "turnId": fields.get("turnId", "turn"), "executor": "native", "action": "complete"})
             self.assertEqual(settled.status_code, 200, settled.text)
         return result
 
@@ -82,6 +82,30 @@ class LocalRequirementDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["evidenceMeta"]["submissionId"], "resumed-2")
         self.assertNotIn("url", row)
         self.assertNotIn("verification", row["evidenceMeta"])
+
+    async def test_clarified_requirement_submits_only_the_answering_turn_for_review(self):
+        tid = await self.create_running("auto")
+        async with self.sessions() as session, session.begin():
+            task = await session.get(models.Task, tid)
+            task.work_routing = {**task.work_routing, "outputContract": {"deliverables": ["report.md"]}}
+        async def transition(action, turn_id, **fields):
+            response = await self.call("POST", f"tasks/{tid}/conversation-turn", json={
+                "action": action, "turnId": turn_id, "conversationId": "chat", **fields})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()["turn"]
+        question = await transition("complete", "turn", awaitingClarification=True)
+        self.assertEqual(question["state"], "awaiting_input")
+        async with self.sessions() as session:
+            self.assertIsNone(await session.scalar(select(am.ApprovalRequest.id).where(am.ApprovalRequest.task_id == tid)))
+        await transition("prepare", "answer", expectedClarificationTurnId="turn")
+        await transition("start", "answer")
+        received = await self.deliver(tid, turnId="answer")
+        self.assertEqual(received.status_code, 200, received.text)
+        await self.assert_pending_creator_review(tid)
+        async with self.sessions() as session:
+            attachment, = (await session.scalars(select(models.Attachment).where(
+                models.Attachment.task_id == tid, models.Attachment.role == "output"))).all()
+            self.assertEqual(attachment.evidence_meta["identifier"], "answer")
 
     async def assert_pending_creator_review(self, tid):
         detail = await self.call("GET", "tasks/" + tid)

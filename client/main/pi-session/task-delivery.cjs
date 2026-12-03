@@ -13,18 +13,22 @@ function remoteModel(value) {
   return name.startsWith('local:') || image?.name.startsWith('local:') ? '' : name.slice(0, 80);
 }
 
-async function capture(handle, outcome, diagnosticScope = {}, {requiresFiles = false} = {}) {
+async function capture(handle, outcome, diagnosticScope = {}, {requiresFiles = false, clarification = false} = {}) {
   const note = captureReason => require('../requirement-diagnostics.cjs').record('native.capture',
     {...diagnosticScope,conversationId:diagnosticScope.conversationId || handle?.sessionId,outcome,captureReason});
-  if (!handle) { note('no-handle'); return null; }
+  if (!handle) {
+    note('no-handle');
+    if (outcome === 'completed' && (requiresFiles || clarification)) throw Error('本轮工作区无法确认，请重新打开原需求后检查交付文件');
+    return null;
+  }
   const snapshot = await require('./outputs').captureSnapshot(() => artifacts.snapshotAsync(handle));
   const required = outcome === 'completed' && requiresFiles;
-  if (required && snapshot?.delivery?.source !== 'manifest' &&
+  if ((required || clarification) && snapshot?.delivery?.source !== 'manifest' &&
       (snapshot?.got?.truncated || snapshot?.got?.fileChanges?.truncated))
     throw Error('本轮成果扫描不完整，尚未提交验收；请检查交付清单后重新交付');
   const empty = reason => {
     note(reason);
-    if (required) throw Error('本轮未采集到约定的交付文件，尚未提交验收；请检查交付文件及清单后重新交付');
+    if (required && !clarification) throw Error('本轮未采集到约定的交付文件，尚未提交验收；请检查交付文件及清单后重新交付');
     return null;
   };
   if (snapshot?.delivery?.presentation === 'summary') return empty('summary');

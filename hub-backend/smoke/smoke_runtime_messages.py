@@ -255,9 +255,12 @@ class MessageTests(unittest.TestCase):
                         self.assertNotIn("cancelReason", rm.public_fields(event))
 
     def test_context_occupancy_is_never_billed_and_partial_usage_only_once(self):
+        from app.services import local_base
+
         ref = "native-message-fixture"
         run = {"cli": "pi", "lines": [], "segment": 1, "state": "running", "metaAt": float("inf")}
-        with patch.dict(stream._RUNS, {ref: run}), patch.object(stream, "_append_raw"), patch.object(stream, "_append_events"), patch.object(stream, "_save_meta"):
+        with (patch.dict(stream._RUNS, {ref: run}), patch.object(stream, "_append_raw"),
+              patch.object(local_base, "_write_event_batch"), patch.object(stream, "_save_meta")):
             term = {}
             stream._on_line(ref, json.dumps({"type": "step_finish", "contextOnly": True, "part": {"tokens": {"input": 4096, "output": 0}}}), term)
             self.assertNotIn("usage", run)

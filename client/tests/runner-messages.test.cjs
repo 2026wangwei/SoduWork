@@ -219,7 +219,7 @@ for (const adapterId of ['opencode', 'codex-harness', 'qwen']) test(adapterId + 
         return { ok: true, data: { status: phase ? 'done' : 'running', firstStarted: (Date.now() - 86400000) / 1000,
           usage: { input: 99999, output: 1111 }, tokens: { input: 3000 }, items: [...base, ...(phase ? [
             { seq: 10, kind: 'thinking', streamId: 'r', delta: true, done: true, text: '' },
-            { seq: 11, kind: 'out', callId: 'b', text: 'workspace' },
+            { seq: 11, kind: 'out', callId: 'b', text: 'workspace', isError: false, exitCode: 0 },
             { seq: 12, kind: 'say', text: 'final' },
             { seq: 13, kind: 'usage', usageScope: 'turn', usage: { input: 20, output: 8, reasoning: 5 } }
           ] : [])] } };
@@ -250,6 +250,8 @@ for (const adapterId of ['opencode', 'codex-harness', 'qwen']) test(adapterId + 
   assert.equal(final.messages.at(-1).usage.totalTokens, 28);
   assert.equal(final.messages[1].usage.totalTokens, 550);
   assert.equal(final.tools[1].state, 'done');
+  assert.deepEqual(final.tools[1].commandReceipt, { exitCode: 0 });
+  assert.equal(final.tools[0].commandReceipt, undefined);
   const elapsed = final.execution.elapsedMs;
   await delay(25); assert.equal(handle.snapshot().execution.elapsedMs, elapsed);
   assert.ok(polls >= 2);

@@ -127,6 +127,37 @@ test('task receipt failure blocks advancement instead of claiming success', asyn
  assert.equal((await item.completion).ok,false);assert.equal(q.state().tasks[0].status,'failed');
  assert.equal(q.state().paused,true);
 });
+test('a completed native task exposes its question only after its scoped receipt is durable', async () => {
+  const q = createTurnQueue();
+  const scope = {clarificationTurnId:'native-turn', conversationId:'original-chat'};
+  let arrived, finish;
+  const settling = new Promise(resolve => { arrived = resolve; });
+  q.add({text:'requirement', options:{taskId:'issue', afterTurn:() => {
+    arrived(); return new Promise(resolve => { finish = resolve; });
+  }}});
+  const done = q.run(q.take(), async () => ({ok:true}));
+  await settling;
+  assert.equal(q.state().tasks[0].status, 'running');
+  finish({...scope, privateRuntimeDetails:'unused'});
+  await done;
+  const row = q.state().tasks[0];
+  assert.equal(row.status, 'awaiting_input');
+  assert.equal(row.clarificationTurnId, scope.clarificationTurnId);
+  assert.equal(row.conversationId, scope.conversationId);
+  assert.equal(Object.hasOwn(row, 'privateRuntimeDetails'), false);
+  assert.equal(q.state().paused, false);
+  q.add({text:'continue', options:{taskId:'issue'}});
+  await q.run(q.take(), async () => ({ok:true, ...scope}));
+  assert.equal(q.state().tasks[0].status, 'completed');
+  assert.equal(Object.hasOwn(q.state().tasks[0], 'clarificationTurnId'), false);
+  for (const [result, executor, expected] of [[{ok:false}, 'native', 'failed'], [{ok:true}, 'workflow', 'completed']]) {
+    q.resume();
+    q.add({text:'next', options:{taskId:'issue', executor, afterTurn:() => scope}});
+    await q.run(q.take(), async () => result);
+    assert.equal(q.state().tasks[0].status, expected);
+    assert.equal(Object.hasOwn(q.state().tasks[0], 'clarificationTurnId'), false);
+  }
+});
 test('edit and reorder affect only unsent messages, cancellation preserves neighbours', async () => {
  const q=createTurnQueue();const a=q.add({text:'A'}),b=q.add({text:'B',attachments:[{name:'diagram.png'}],options:{taskId:'b'}});
  assert.equal(q.move(b.id,-1),true);assert.equal(q.edit(b.id,'B updated'),true);

@@ -18,7 +18,9 @@ CONTINUATION = (
 
 def active(run):
     change = run.get("_accessTransition") or {}
-    return bool(change and change.get("phase") in {"waiting", "cancelling", "ready", "in-process-applying"}
+    if change.get("phase") in {"applying", "in-process-applying"}:
+        return True  # The bridge may already have the new mode while cancellation/cleanup is pending.
+    return bool(change.get("phase") in {"waiting", "cancelling", "ready"}
                 and not change.get("error") and not change.get("cancelled"))
 
 
@@ -48,7 +50,7 @@ def control(ref, policy, payload):
                          if change.get("phase") == "in-process-applying" else change.get("oldHash"))
         if not change or change.get("phase") == "committed" or expected_hash != policy.get("policyHash"):
             return {"requested": False}
-        if change.get("cancelled") or run.get("stopping"):
+        if change.get("cancelled") or change.get("persistFailed") or run.get("stopping"):
             return {"requested": False, "cancelled": True}
         stage = payload.get("stage")
         if stage != "query" and payload.get("id") != change["id"]:
@@ -70,8 +72,7 @@ def control(ref, policy, payload):
             if (not change.get("inProcess") or applied.get("state") != "applied"
                     or applied.get("policyHash") != expected_hash):
                 return {"requested": False}
-            change["phase"] = "committed"
-            return {"requested": True, "id": change["id"]}
+            return {"requested": commit_native(ref, run, change), "id": change["id"]}
         elif stage == "ready":
             change.update(phase="ready", nativeId=str(payload.get("sessionId") or ""),
                           completed=bool(payload.get("completed")))
@@ -86,6 +87,9 @@ def finish(ref, code, hard_error):
     with _LOCK:
         run = _RUNS.get(ref) or {}
         change = run.get("_accessTransition") or {}
+        if change.get("persistFailed") and not run.get("stopping"):
+            # The change owner stops this host; do not start queued work in its provisional mode.
+            return True
         if not change or change.get("phase") in {"applying", "in-process-applying", "committed"} or change.get("cancelled"):
             return False
         if run.get("stopping"):
@@ -112,6 +116,19 @@ def cancel(run):
     return False
 
 
+def _metadata(run):
+    return {key: run.get(key) for key in ("mode", "accessPolicy", "nextAccessPolicy", "appliedAccessPolicy")}
+
+
+def commit_native(ref, run, change):
+    """Caller holds the session lock. Gate the bridge continuation on the confirmed archive."""
+    if not _save_meta(ref, access_update=_metadata(run)):
+        change.update(persistFailed=True, error=access_policy.persistence_failure()["error"])
+        return False
+    change["phase"] = "committed"
+    return True
+
+
 def _install(run, policy):
     run["accessPolicy"] = policy
     run.pop("nextAccessPolicy", None)
@@ -122,6 +139,15 @@ def _install(run, policy):
     from . import codex_account_acp
     run["cfg"] = {**(run.get("cfg") or {}), **codex_account_acp.retained_config(run), "accessPolicy": policy,
                   "_soduwork_agent_mode": run["mode"]}
+
+
+def _restore_policy(run, old):
+    for key, prior in old.items():
+        if prior is None:
+            run.pop(key, None)
+        else:
+            run[key] = prior
+    run["appliedAccessPolicy"] = {}
 
 
 def _restore_failed(ref, run, old):
@@ -136,11 +162,7 @@ def _restore_failed(ref, run, old):
     _kill_tree(ref)
     access_broker.close(ref)
     with _LOCK:
-        for key, prior in old.items():
-            if prior is None:
-                run.pop(key, None)
-            else:
-                run[key] = prior
+        _restore_policy(run, old)
         if run.get('_hostCleanup'):
             # The completion joiner still owns a live or unconfirmed host.
             # Restoring policy must not discard its PID and permit a new turn.
@@ -148,6 +170,10 @@ def _restore_failed(ref, run, old):
             return {"ok": False, "error": run['error']}
         run.update(state="interrupted", proc=None, pid=0, appliedAccessPolicy={},
                    error="The Agent did not confirm the new permissions; the saved session is preserved")
+        if change and change.get("persistFailed"):
+            failure = access_policy.persistence_failure()
+            run["error"] = failure["error"]
+            return failure
     return {"ok": False, "error": run["error"]}
 
 
@@ -171,15 +197,19 @@ def apply(ref, value, expected_revision, *, timeout=40):
         except access_policy.PolicyError as exc:
             return {"ok": False, "code": exc.code, "error": str(exc)}
         if run.get("state") not in {"running", "recovering", "access-changing"}:
+            staged = dict(run)
+            _install(staged, policy)
+            if not _save_meta(ref, access_update=_metadata(staged)):
+                return access_policy.persistence_failure()
             _install(run, policy)
-            _save_meta(ref)
             return {"ok": True, "effective": "current-turn", **access_policy.snapshot(run)}
         if not run.get("accessPolicy") or run.get("detached") or run.get("state") != "running":
             return {"ok": False, "error": "This running session cannot safely change permissions; stop it first"}
         old = {key: run.get(key) for key in ("accessPolicy", "nextAccessPolicy", "cfg", "mode", "appliedAccessPolicy")}
         change = {"id": uuid.uuid4().hex, "phase": "waiting",
                   "oldHash": run["accessPolicy"]["policyHash"],
-                  "previousPolicy": run["accessPolicy"], "targetPolicy": policy}
+                  "previousPolicy": run["accessPolicy"], "targetPolicy": policy,
+                  "previousMetadata": _metadata(run)}
         # Standard/full share the initialize-time fs/terminal capability set.
         # These verified native modes can be changed between turns without
         # restarting the CLI or reloading its saved session. Read-only changes
@@ -225,12 +255,15 @@ def apply(ref, value, expected_revision, *, timeout=40):
             change["phase"] = "applying"
             if change.get("completed"):
                 _install(run, policy)
-                # The old turn completed naturally; preserve normal settlement/queue handling.
-                run["state"] = "running"
-                run.pop("_accessTransition", None)
-                from .local_stream import _finish
-                _finish(ref, 0, {"completed": True}, "")
-                return {"ok": True, "effective": "current-turn", **access_policy.snapshot(run)}
+                if commit_native(ref, run, change):
+                    # The old turn completed naturally; preserve normal settlement/queue handling.
+                    run["state"] = "running"
+                    run.pop("_accessTransition", None)
+                    from .local_stream import _finish
+                    _finish(ref, 0, {"completed": True}, "")
+                    return {"ok": True, "effective": "current-turn", **access_policy.snapshot(run)}
+        if change.get("persistFailed"):
+            return _restore_failed(ref, run, old)
         from .local_ctx import prepare_resume
         launched = prepare_resume(ref, CONTINUATION, {"accessPolicy": policy}, recovery=True)
         if not launched.get("ok"):
@@ -241,12 +274,17 @@ def apply(ref, value, expected_revision, *, timeout=40):
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             with _LOCK:
+                if change["phase"] == "committed":
+                    return {"ok": True, "effective": "current-turn", **access_policy.snapshot(run)}
                 applied = run.get("appliedAccessPolicy") or {}
                 if change.get("cancelled") or run.get("stopping"):
                     return {"ok": False, "error": "Permission change cancelled"}
+                if change.get("persistFailed"):
+                    break
                 if applied.get("policyHash") == policy["policyHash"] and applied.get("state") == "applied":
-                    change["phase"] = "committed"
-                    return {"ok": True, "effective": "current-turn", **access_policy.snapshot(run)}
+                    if commit_native(ref, run, change):
+                        return {"ok": True, "effective": "current-turn", **access_policy.snapshot(run)}
+                    break
                 if run.get("state") != "running":
                     break
             time.sleep(.025)
@@ -255,5 +293,12 @@ def apply(ref, value, expected_revision, *, timeout=40):
     finally:
         with _LOCK:
             if run.get("_accessTransition") is change:
+                if change.get("cancelled") and change["phase"] == "applying" and run.get("accessPolicy") == policy:
+                    # Stop owns the new host's lifetime. Its unacknowledged launch config must not outlive the transition.
+                    _restore_policy(run, old)
                 run.pop("_accessTransition", None)
-        _save_meta(ref)
+            if change.get("persistFailed"):
+                # Preserve the prior confirmed archive if recording interruption also fails.
+                _save_meta(ref, access_update=_metadata(run))
+            elif change.get("phase") != "committed":
+                _save_meta(ref)

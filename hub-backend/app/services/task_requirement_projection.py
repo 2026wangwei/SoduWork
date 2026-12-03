@@ -63,6 +63,39 @@ async def _legacy_rework_contexts(session, pairs, rejected_rows):
     return {task_id: context for task_id, context in contexts.items() if task_id not in settled}
 
 
+async def _decorate_rework_feedback(session, pairs, rejected_rows):
+    """Show the rejecting reviewer's original checks for this pending delivery."""
+    pending_reviews = {}
+    for task, api in pairs:
+        row = rejected_rows.get(task.id)
+        pending = (api.get("workRouting") or {}).get("reworkPending") or {}
+        if (row and isinstance(pending, dict) and pending.get("requestId") == row["request_id"]
+                and pending.get("versionId") == row["artifact_id"]):
+            pending_reviews[row["request_id"]] = (task, api, pending)
+    if not pending_reviews:
+        return
+    request, decision = am.ApprovalRequest, am.ApprovalDecision
+    rows = await session.execute(select(request.id, request.context, decision.user_id, decision.note)
+        .join(decision, decision.request_id == request.id)
+        .where(request.id.in_(pending_reviews), decision.decision == "reject"))
+    for request_id, context, user_id, note in rows:
+        task, api, pending = pending_reviews[request_id]
+        reports = context.get("aiAcceptanceReports") if isinstance(context, dict) else None
+        saved = reports.get(user_id) if isinstance(reports, dict) else None
+        if (not isinstance(saved, dict) or saved.get("artifactVersionId") != pending["versionId"]
+                or saved.get("sourceApprovalId") not in (request_id, "direct:" + task.id)
+                or pending.get("feedback") != (note or "")[:1000]):
+            continue
+        report = saved.get("report")
+        if not isinstance(report, dict) or report.get("verdict") != "reject" or not isinstance(report.get("checks"), list):
+            continue
+        failures = [check for check in report["checks"] if isinstance(check, dict) and check.get("result") == "fail"]
+        if failures and all(isinstance(check.get(key), str) and check[key].strip()
+                            for check in failures for key in ("label", "evidence")):
+            checks = [{"label": check["label"], "evidence": check["evidence"]} for check in failures]
+            api["workRouting"] = {**api["workRouting"], "reworkPending": {**pending, "failedChecks": checks}}
+
+
 async def decorate_many(session, tasks, apis):
     from .task_requirements import stage
     from . import requirement_edit_policy, task_maintenance
@@ -141,4 +174,5 @@ async def decorate_many(session, tasks, apis):
                                   "reworkPending": rework_contexts[task.id]}
         if task.id in timestamps:
             api["updatedAt"] = _ms(timestamps[task.id])
+    await _decorate_rework_feedback(session, pairs, rejected_rows)
     return apis

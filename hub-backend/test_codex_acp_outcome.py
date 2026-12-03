@@ -464,6 +464,61 @@ class CodexAcpOutcomeTests(unittest.TestCase):
         self.assertFalse(acp.transition.busy())
 
 
+    def test_command_evidence_survives_bridge_journal_and_public_projection(self):
+        from app.services import local_stream, runtime_messages
+
+        acp = bridge.AcpBridge([], self.temp.name, "codex", "readonly")
+        events = []
+        with patch.object(bridge, "_emit", side_effect=events.append):
+            for key, status, code, text in (
+                ("probe", "completed", 0, "SODUWORK_PROBE_NO_MATCH"),
+                ("error", "failed", 1, "SODUWORK_PROBE_NO_MATCH"),
+                ("bad-exit", "completed", 2, "cannot read"),
+                ("stderr", "failed", 1, "first" + "x" * 25000 + "last"),
+            ):
+                acp._update(tool_update(key, sessionUpdate="tool_call", title="Run command", kind="execute"))
+                acp._update(delta(key, text))
+                acp._update(tool_update(key, status=status, _meta={"terminal_exit": {
+                    "terminal_id": key, "exit_code": code, "signal": None, "cwd": "private-directory"}}))
+        rows = [local_stream._items_from(e)[0] for e in events if e["type"] == "tool_execution_end"]
+        probe, error, bad_exit, stderr = map(runtime_messages.public_fields, rows)
+        self.assertEqual((probe["isError"], probe["probeOutcome"], probe["exitCode"]), (False, "no-match", 0))
+        self.assertEqual((error["isError"], error["exitCode"]), (True, 1))
+        self.assertNotIn("probeOutcome", error)
+        self.assertTrue(bad_exit["isError"])
+        self.assertTrue(stderr["outputTruncated"])
+        self.assertTrue(rows[-1]["full"].startswith("first"))
+        self.assertTrue(rows[-1]["text"].endswith("last"))
+        self.assertNotIn("private-directory", str(rows))
+        self.assertEqual(outcome.terminal_fields("codex", tool_update("a", _meta={"terminal_exit": {
+            "terminal_id": "b", "exit_code": 1}})), {})
+
+    def test_native_command_receipts_distinguish_optional_misses_from_real_exits(self):
+        from app.services import runtime_messages
+
+        def native(text, code, status="completed", **extra):
+            return runtime_messages.native_tool_results({"cli": "codex"}, {"type": "item.completed", "item": {
+                "type": "command_execution", "id": "call", "status": status, "exit_code": code,
+                "aggregated_output": text, **extra}})[0]
+
+        for marker, expected in (("SODUWORK_PROBE_FILE_ABSENT", "file-absent"),
+                                 ("SODUWORK_PROBE_ENV_UNSET", "env-unset")):
+            self.assertEqual(native(marker, 0)["probeOutcome"], expected)
+            self.assertNotIn("probeOutcome", native(marker, 1))
+            self.assertNotIn("probeOutcome", native(marker, 0, "failed"))
+            self.assertNotIn("probeOutcome", native("partial result\n" + marker, 0))
+        self.assertEqual(native("error", 137).get("signal"), None)
+        self.assertTrue(native("interrupted", None, signal="SIGTERM")["isError"])
+        self.assertEqual(native("interrupted", 1, signal="SIGTERM")["signal"], "SIGTERM")
+        self.assertNotIn("signal", native("error", 1, signal="private-path"))
+        failed = runtime_messages.native_tool_results({"cli": "opencode"}, {"type": "tool_use", "part": {
+            "callID": "op", "tool": "bash", "state": {"status": "completed", "metadata": {"exit": 1},
+            "output": "SODUWORK_PROBE_NO_MATCH"}}})[0]
+        self.assertTrue(failed["isError"])
+        self.assertEqual(failed["exitCode"], 1)
+        self.assertNotIn("probeOutcome", failed)
+
+
 class CodexNativeHistoryTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="soduwork-native-history-")

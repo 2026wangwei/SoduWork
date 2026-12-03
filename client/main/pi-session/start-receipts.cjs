@@ -9,6 +9,10 @@ function destination(identity) {
   return connectionScope(identity) + '|' + String(identity.hub).replace(/\/+$/, '');
 }
 
+function waitsForClarification(step) {
+  return step?.action === 'complete' && step.awaitingClarification === true;
+}
+
 function create({ app, identityOf, request, intervalMs = 15000 }) {
   const root = path.join(app.getPath('userData'), 'task-start-receipts');
   let flushing = null;
@@ -51,15 +55,17 @@ function create({ app, identityOf, request, intervalMs = 15000 }) {
         const current = await identityOf(app);
         if (destination(current) !== row.destination) throw Error('连接或账号已切换，执行收据保留待同步');
         const step = row.steps[0];
+        let acknowledged;
         require('../requirement-diagnostics.cjs').record('receipt.send', {...row,action:step.action});
         try {
           if (step.action === 'deliver') await require('./task-delivery.cjs').send(current,
             '/tasks/' + encodeURIComponent(row.taskId), {conversationId: row.conversationId, turnId: row.turnId}, step.payload, app);
-          else await request(current, '/tasks/' + encodeURIComponent(row.taskId) + '/conversation-turn', {
+          else acknowledged = await request(current, '/tasks/' + encodeURIComponent(row.taskId) + '/conversation-turn', {
             action: step.action, executor: 'native', conversationId: row.conversationId, turnId: row.turnId,
             ...(row.modelSource === 'device' ? { modelSource: 'device', agentId: row.modelAgentId } : {}),
             ...(['auto', 'manual'].includes(step.submissionMode) ? {submissionMode: step.submissionMode} : {}),
             ...(step.deliveryIssue ? {deliveryIssue: step.deliveryIssue} : {}),
+            ...(waitsForClarification(step) ? {awaitingClarification: true} : {}),
           });
           require('../requirement-diagnostics.cjs').record('receipt.result', {...row,action:step.action,ok:true});
         } catch (error) {
@@ -78,10 +84,24 @@ function create({ app, identityOf, request, intervalMs = 15000 }) {
         if (JSON.stringify(latest.steps[0]) !== JSON.stringify(step)) continue;
         latest.steps.shift();
         if (latest.steps.length) save(id, latest);
-        else remove(id);
+        else {
+          remove(id);
+          const turn = acknowledged?.turn;
+          if (waitsForClarification(step) && turn?.state === 'awaiting_input' && turn.executor === 'native' &&
+              turn.turnId === row.turnId && turn.conversationId === row.conversationId) {
+            return {pending: false, awaitingClarification: true};
+          }
+          return {pending: false};
+        }
       }
     })().finally(() => inflight.delete(id));
     inflight.set(id, pending); return pending;
+  }
+  async function sendSaved(id, row) {
+    try { return await send(id); }
+    catch (_) {
+      return {pending: true, ...(row.steps.some(waitsForClarification) ? {awaitingClarification: true} : {})};
+    }
   }
   async function enqueue(target, taskId, scope, terminal, started = true, delivery) {
     const base = {destination: target, taskId: String(taskId),
@@ -95,8 +115,7 @@ function create({ app, identityOf, request, intervalMs = 15000 }) {
     // lost acknowledgement must not resurrect acknowledged start/upload steps
     // or replace the captured bytes with a later workspace snapshot.
     if (row.steps.some(step => ['complete', 'fail', 'cancel'].includes(step.action))) {
-      try { return await send(id); }
-      catch (_) { return {pending: true}; }
+      return sendSaved(id, row);
     }
     if (started && !row.steps.some(step => step.action === 'started')) row.steps.unshift({action: 'started'});
     if (delivery && !row.steps.some(step => step.action === 'deliver' && step.payload?.outcome === delivery.outcome)) {
@@ -113,8 +132,7 @@ function create({ app, identityOf, request, intervalMs = 15000 }) {
     save(id, row);
     // Durable acceptance succeeds even offline; the timer/app restart replays it.
     // Filesystem failures above still surface instead of promising nonexistent retry.
-    try { return await send(id); }
-    catch (_) { return {pending: true}; }
+    return sendSaved(id, row);
   }
   function flush() {
     if (flushing) return flushing;
@@ -144,6 +162,7 @@ function create({ app, identityOf, request, intervalMs = 15000 }) {
       record.finish = (scope, body, {started = false, delivery} = {}) => {
         if (!['complete', 'fail', 'wait', 'cancel'].includes(body?.action)) throw Error('Invalid terminal receipt');
         const terminal = {action: body.action,
+          ...(waitsForClarification(body) ? {awaitingClarification: true} : {}),
           ...(['wait', 'fail'].includes(body.action) &&
             ['capture_pending', 'capture_failed', 'sync_pending'].includes(body.deliveryIssue?.code)
             ? {deliveryIssue: {code: body.deliveryIssue.code, reason: String(body.deliveryIssue.reason || '').slice(0, 500)}} : {}),

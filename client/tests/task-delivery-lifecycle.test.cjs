@@ -181,6 +181,96 @@ function workspace(t) {
   return {cwd, handle, write, since:value=>{turnSince=value;}};
 }
 
+test('a native clarification keeps the original requirement and delivers the answer from its workspace', async t => {
+  const f = workspace(t), calls = [], prepare = require('../main/pi-session/task-input').prepare;
+  const identity = {hub:'http://fixture', clientId:'d', session:
+    Buffer.from(JSON.stringify({typ:'device', uid:'u', cid:'d', iat:1, exp:9e9})).toString('base64url') + '.' + '0'.repeat(64)};
+  const task = {id:'t', status:'doing', workRouting:{outputContract:{deliverables:['文章.md']}}};
+  const runtime = {handle:f.handle, app:{getPath:()=>f.cwd}};
+  let messages = [], oldHub = false;
+  f.handle.snapshot = () => ({status:'idle', messages});
+  const reply = (id, input, text) => {
+    messages = [...messages, {role:'user', submissionId:id, text:input},
+      {role:'assistant', blocks:[{kind:'text', text}]}];
+    return {ok:true, snapshot:f.handle.snapshot()};
+  };
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url.endsWith('/tasks/t')) return Response.json(task);
+    if (url.endsWith('/attachments')) return Response.json([]);
+    if (url.endsWith('/conversation-delivery')) {
+      calls.push([options.body.get('turnId'), 'upload', await options.body.get('files').text()]);
+      return Response.json({ok:true});
+    }
+    const {action, conversationId, turnId, executor, awaitingClarification, expectedClarificationTurnId} = JSON.parse(options.body);
+    calls.push([turnId, action, awaitingClarification || expectedClarificationTurnId || '']);
+    const state = {prepare:'queued', start:'running', complete:awaitingClarification ? 'awaiting_input' : 'completed', cancel:'cancelled'}[action];
+    const turn = {state, conversationId, turnId, executor};
+    if (expectedClarificationTurnId && !oldHub) turn.clarificationOf = expectedClarificationTurnId;
+    task.workRouting.conversationTurn = turn;
+    return Response.json({turn, task});
+  });
+  const initial = await prepare(identity,'t','chat','first','Write an article',{},runtime);
+  assert.match(initial.text, /等待需求补充/);
+  await initial.beforeTurn();
+  const question = reply('first', initial.text, '等待需求补充：文章须引用哪份授权采访？');
+  assert.equal((await initial.afterTurn('completed',question)).clarificationTurnId,'first');
+  await initial.afterTurn('completed', question);
+  assert.deepEqual(calls.map(c => c.slice(1)), [['prepare',''], ['start',''], ['complete',true]]);
+  const options = {reuseConversation:true, followUp:true, expectedClarificationTurnId:'first'};
+  await assert.rejects(prepare(identity,'t','chat','wrong','Hello',{...options, expectedClarificationTurnId:'other'},runtime), /状态已变化/);
+  for (const executionContext of [{strategy:'workflow', workflowBindingId:'remote-workflow'}, {runner:{mode:'remote'}}]) {
+    task.workRouting.executionContext = executionContext;
+    await assert.rejects(prepare(identity,'t','chat','foreign','Answer',options,runtime), /状态已变化/);
+  }
+  delete task.workRouting.executionContext;
+  const answer = await prepare(identity,'t','chat','answer','Use the public interview transcript.',options,runtime);
+  assert.equal(answer.text, 'Use the public interview transcript.');
+  await answer.beforeTurn();
+  f.write('文章.md','# Draft based on the authorized interview');
+  await answer.afterTurn('completed', reply('answer', answer.text, '文章已完成。'));
+  assert.deepEqual(calls.slice(3), [['answer','prepare','first'], ['answer','start',''],
+    ['answer','upload','# Draft based on the authorized interview'], ['answer','complete','']]);
+  task.status = 'done';
+  await assert.rejects(prepare(identity,'t','chat','late','Thanks',options,runtime),
+    error => /需求已经结束/.test(error.message) && error.code !== 'TASK_FINISHED');
+  oldHub = true;
+  task.status = 'doing';
+  task.workRouting.conversationTurn = {state:'awaiting_input', executor:'native', turnId:'first', conversationId:'chat'};
+  await assert.rejects(prepare(identity,'t','chat','unbound','Answer',options,runtime), /状态已变化/);
+  assert.deepEqual(calls.slice(-2), [['unbound','prepare','first'], ['unbound','cancel','']]);
+});
+
+test('legacy named deliveries use supported file types and portable relative path boundaries', () => {
+  const {requiresFiles} = require('../main/pi-session/task-clarification.cjs');
+  const named = value => requiresFiles({}, {outputs:[value]});
+  for (const name of ['result.gif', 'report.MARKDOWN', 'outline.odt', 'slides.odp', 'planning.ods',
+    'bundle.7z', 'bundle.tar.gz', 'audio.mp3', 'recording.wav', 'video.MP4', 'export.mov',
+    '\uFEFF交付/草稿-2.pdf\u3000', 'cafe\u0301.md', '-first-draft.docx', 'docs\\Final report.pdf',
+    '图/𠮷-2.svg', ('𠮷'.repeat(100) + '/').repeat(2) + '𠮷'.repeat(100) + '.md']) assert.equal(named(name), true, name);
+  for (const value of ['Discuss the changes in article.md', 'Discuss the changes in docs/article.md',
+    '.hidden/draft.md', 'draft/.md', '../outside.gif', 'https://host/draft.pdf', 'report.zİp',
+    'foo\tbar.md', 'internal.log', 'a'.repeat(598) + '.md', {path:'\uFEFF\u3000'}])
+    assert.equal(named(value), false, JSON.stringify(value));
+  assert.equal(named({entry:'Q4 Financial Report.pdf'}), true);
+});
+
+test('a new primary file wins over an incidental question and an incomplete scan cannot claim a clarification', async t => {
+  const f = workspace(t), contract = require('../main/pi-session/task-clarification.cjs');
+  assert.ok(contract.requiresFiles({}, {deliveryForm:'files', deliverables:['Article']}));
+  assert.ok(contract.requiresFiles({}, {expectedArtifacts:['报告/文章.md']}));
+  assert.ok(!contract.requiresFiles({}, {deliverables:['Discuss the report.pdf in the chat']}));
+  assert.ok(!contract.requiresFiles({}, {deliverables:['../outside.md']}));
+  assert.ok(!contract.requiresFiles({}, {deliveryForm:'text', outputs:['draft.docx']}));
+  assert.ok(!contract.requiresFiles({artifactUrl:'https://example.test/draft'}, {deliveryForm:'files'}));
+  assert.equal(await delivery.capture(f.handle,'completed',{}, {requiresFiles:true,clarification:true}),null);
+  f.write('essay.md','# Final essay');
+  const found = await delivery.capture(f.handle,'completed',{}, {requiresFiles:true,clarification:true});
+  assert.deepEqual(found.files.map(file=>file.name),['essay.md']);
+  const snapshot = f.handle.outputSnapshotAsync;
+  f.handle.outputSnapshotAsync = async () => ({...await snapshot(), truncated:true});
+  await assert.rejects(delivery.capture(f.handle,'completed',{}, {clarification:true}), /扫描.*不完整/);
+});
+
 test('a completed turn captures the standalone JSON result after an unsuccessful bash attempt', async t => {
   const f = workspace(t), bytes = JSON.stringify({ title: 'Spring', paragraphs: ['Synthetic prose'] });
   f.write('spring-parallel-prose.json', bytes);

@@ -1,5 +1,6 @@
 'use strict';
 const { taskPrompt } = require('./task-turn');
+const clarification = require('./task-clarification.cjs');
 const { MAX_BYTES, MAX_FILES } = require('./attachments');
 const { fetchWithDeviceAuthRetry } = require('../device-auth-request');
 
@@ -199,6 +200,9 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   }
   // Review analysis reads requirement context and attachments without execution or plugin-run receipts.
   // Allow reviewer follow-ups without accidentally starting the requirement.
+  const scopedReply = ['expectedClarificationTurnId', 'expectedCompletedTurnId'].some(key => Object.hasOwn(requested, key));
+  if (scopedReply && (requested.acceptanceOnly || requested.reworkSession || requested.executionChoice))
+    throw Error('需求执行状态已变化，请重新打开需求后继续');
   if (requested.acceptanceOnly === true) {
     const acceptance = await require('./acceptance-turn').prepare({ identity, taskId, turnId, instruction,
       requested, runtime, request });
@@ -217,7 +221,9 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   }
   const controlled = require('./controlled-task-turn');
   if (requested.followUp === true && ['done', 'cancel'].includes(task.status)) {
-    const error = new Error('需求已经结束'); error.code = 'TASK_FINISHED'; throw error;
+    const error = new Error('需求已经结束');
+    if (!scopedReply) error.code = 'TASK_FINISHED';
+    throw error;
   }
   let spec = controlled.executionSpec(task, requested);
   const reuse = requested.reuseConversation === true;
@@ -257,6 +263,9 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   const runnerContinuation = reuse && !explicitNative && (followUp || reworkSession) &&
     spec.mode === 'dispatch' && (/^runner:/.test(spec.agentId) ||
       task.workRouting?.conversationTurn?.executor === 'dispatch');
+  const link = clarification.binding(requested, task, conversationId, turnId,
+    followUp && !runnerContinuation && spec.mode !== 'workflow' && spec.context?.runner?.mode !== 'remote' &&
+    !spec.context?.runner?.remote && spec.context?.location?.mode !== 'remote');
   const assertNativeChoice = current => {
     const routing = current?.workRouting || {}, context = routing.executionContext || {};
     if (routing.selectedStrategy !== 'direct' || routing.workflowBindingId || routing.selectedWorkflowBindingId ||
@@ -305,7 +314,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   const text = (followUp || reworkSession) ? (String(instruction || '') + (reworkFeedback ?
     ('\n\n【验收打回意见 · ' + (String(rework.actor || '').trim() || '验收人') + '】' + reworkFeedback +
      '\n（验收人已退回上一版交付，本轮请按此意见返修现有交付并重新完整提交，不要从零重做。）') : '')) :
-    taskPrompt(task, instruction);
+    taskPrompt(task, instruction, spec.mode === 'native' && !task.workRouting?.reworkPending);
   if (!followUp && text.length > 50000) throw new Error('需求文字超过 50000 字符，请把长材料作为附件后重试；内容没有被截断或执行');
   let attachments = followUp || runnerContinuation ? [] : await loadTaskAttachments(identity, route,
     requested.inputManifest ? {inputManifest: requested.inputManifest} : reworkSession ? {latestDelivery: true} : undefined, observeList);
@@ -333,10 +342,11 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
     }
     return identity;
   };
-  const transition = action => freshIdentity()
-    .then(id => request(id, route + '/conversation-turn', { action, ...scope, executor: spec.mode,
+  const transition = (action, details = {}) => freshIdentity()
+    .then(id => request(id, route + '/conversation-turn', { action, ...scope, ...details, executor: spec.mode,
       ...(capturedModel.source === 'device' ? { modelSource: 'device', agentId: capturedModel.agentId } : {}),
       ...(action === 'prepare' && expectedReworkRequestId ? {expectedReworkRequestId, retryOfTurnId: requested.retryOfTurnId} : {}),
+      ...(action === 'prepare' && link ? link.prepare : {}),
       ...(action === 'prepare' && dispatchInstructions ? {dispatchInstructions} : {}),
       ...(action === 'prepare' && inferSubmission ? {submissionChoice: 'infer'} : {}),
       ...(spec.continuationRef ? { continuationRef: spec.continuationRef } : {}),
@@ -345,7 +355,8 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
         agentId: spec.agentId, model: capturedModel.source === 'device' ? '' : spec.model } : {}) }));
   // Freeze bytes before the terminal receipt. The existing durable transport
   // queue retries uploads without re-executing the model or rereading files.
-  let settlementFailed = false, capturedSettlement = null, settledResult = null;
+  let settlementFailed = false, capturedSettlement = null, settledResult = null, previousUser;
+  const localQuestion = result => ({...result, conversationId, clarificationTurnId:scope.turnId});
   const captureIssue = code => ({action: code === 'capture_failed' ? 'fail' : 'wait', deliveryIssue: {code,
     reason: code === 'capture_pending' ? '执行已结束，正在收集交付文件；如收集中断，请检查工作区和交付清单后重新交付。' : '交付文件收集失败，尚未提交验收；请检查工作区文件和交付清单，修复后重新交付。'}});
   const persistCaptured = async () => {
@@ -355,10 +366,11 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
     // Waiting is resumable. Once its receipt is durably accepted, a later
     // completion must collect the resumed output instead of replaying wait.
     if (capturedSettlement.body.action === 'wait') capturedSettlement = null;
-    else settledResult = result;
-    return result;
+    else settledResult = capturedSettlement.body.awaitingClarification && result?.awaitingClarification === true
+      ? localQuestion(result) : result;
+    return settledResult || result;
   };
-  const deliverThen = async (action, outcome) => {
+  const deliverThen = async (action, outcome, result) => {
     // Controlled executors publish their own artifacts. Scanning this handle's
     // unrelated local cwd can neither collect nor replace those remote results.
     if (spec.mode !== 'native') return transition(action);
@@ -377,12 +389,12 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
       if (startReceipt && action === 'complete') await startReceipt.finish(nativeReceiptScope(),
         captureIssue('capture_pending'), {started:executionStarted && !startAcknowledged});
       const contract = (receipt.task?.workRouting || task.workRouting || {}).outputContract || {};
-      const requiresFiles = requiresReworkFiles || !['repository-change', 'production-release'].includes(contract.kind) &&
-        !String(receipt.task?.artifactUrl || task.artifactUrl || '').trim() &&
-        [contract.deliverables, contract.expectedArtifacts, contract.outputs].some(rows =>
-          Array.isArray(rows) && rows.some(row => row && typeof row === 'object' &&
-            (typeof row.path === 'string' && row.path.trim() || typeof row.entry === 'string' && row.entry.trim())));
-      const delivery = await require('./task-delivery.cjs').capture(runtime?.handle, outcome, {taskId,...scope}, {requiresFiles});
+      const requiresFiles = requiresReworkFiles || clarification.requiresFiles(
+        {artifactUrl: receipt.task?.artifactUrl || task.artifactUrl}, contract);
+      const asks = action === 'complete' && !reworkSession && !requiresReworkFiles && !previous?.reworkRequestId &&
+        !routing.reworkPending && result?.ok !== false && clarification.asksForInput(result, turnId, previousUser);
+      const delivery = await require('./task-delivery.cjs').capture(runtime?.handle, outcome, {taskId,...scope},
+        {requiresFiles, clarification:asks});
       require('../requirement-diagnostics.cjs').record('native.capture', {taskId,...scope,outcome,
         fileCount:delivery?.files?.length || 0});
       // Recovery can reuse a business receipt or mint a new one for the same
@@ -390,11 +402,15 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
       if (delivery && turnId !== scope.turnId && /^[A-Za-z0-9_-]{1,64}$/.test(turnId)) {
         delivery.submissionId = turnId;
       }
-      capturedSettlement = {body: {action, ...(submissionMode ? {submissionMode} : {})}, delivery};
-      return startReceipt
-        ? await persistCaptured()
-        : (delivery && await require('./task-delivery.cjs').send(await freshIdentity(), route, scope, delivery, runtime?.app),
-          await transition(action));
+      const waiting = !delivery && asks ? {awaitingClarification:true} : {};
+      capturedSettlement = {body: {action, ...waiting, ...(submissionMode ? {submissionMode} : {})}, delivery};
+      if (startReceipt) return await persistCaptured();
+      if (delivery) await require('./task-delivery.cjs').send(await freshIdentity(), route, scope, delivery, runtime?.app);
+      const reply = await transition(action, waiting);
+      settledResult = waiting.awaitingClarification && reply.turn?.state === 'awaiting_input' &&
+        reply.turn.executor === 'native' && reply.turn.conversationId === conversationId &&
+        reply.turn.turnId === scope.turnId ? localQuestion(reply) : reply;
+      return settledResult;
     } catch (error) {
       settlementFailed = true;
       require('../requirement-diagnostics.cjs').record('native.capture', {taskId,...scope,ok:false,errorKey:String(error.message || error)});
@@ -403,7 +419,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   };
   const previous = task.workRouting?.conversationTurn;
   // A resumed rework may retain its first-send flag if the client lost the acknowledgement.
-  const recoverable = (followUp || reuse && reworkSession && !explicitNative) && previous?.executor === 'native' &&
+  const recoverable = !link && (followUp || reuse && reworkSession && !explicitNative) && previous?.executor === 'native' &&
     previous.conversationId === conversationId && previous.turnId &&
     (!expectedReworkRequestId || previous.reworkRequestId === expectedReworkRequestId && !task.workRouting?.reworkPending) &&
     ['queued', 'running', 'waiting'].includes(previous.state);
@@ -413,6 +429,18 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   if (releaseRecovery) scope.turnId = previous.turnId;
   const receipt = releaseRecovery ? { turn: previous, task } : await transition('prepare');
   if (!releaseRecovery && receipt.turn.state !== 'queued') throw new Error('这项需求已经执行，请刷新后查看结果');
+  const verifyReply = async (response, attempt, retryOfTurnId) => {
+    if (!link) return;
+    const turn = response.turn || {};
+    if (turn.turnId === attempt.turnId && turn.conversationId === conversationId && turn.executor === 'native') {
+      if (turn[link.receiptKey] === link.id && turn.retryOfTurnId === retryOfTurnId) return;
+      // An older Hub can queue the attempt without understanding the predecessor check.
+      await request(await freshIdentity(), route + '/conversation-turn',
+        {action:'cancel', ...attempt, executor:'native'}).catch(() => {});
+    }
+    throw Error('需求执行状态已变化，请重新打开需求后继续');
+  };
+  await verifyReply(receipt, scope, requested.retryOfTurnId);
   const requireSubmissionAck = inferSubmission &&
     (Object.hasOwn(requested, 'submissionMode') || dispatchInstructions?.submissionMode === 'default');
   if (!releaseRecovery && requireSubmissionAck && receipt.task?.workRouting?.executionSubmissionChoice !== 'infer') {
@@ -441,6 +469,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
     beforeTurn: async () => {
       // Queued work must not execute with stale account/project/repository data.
       try {
+        if (spec.mode === 'native') previousUser = clarification.lastUser(runtime?.handle?.snapshot?.()?.messages);
         if (!releaseRecovery && (reuse || explicitNative)) await verifyReuse(true, followUp || runnerContinuation);
         if (releaseRecovery) {
           const current = await request(await freshIdentity(), route);
@@ -468,12 +497,14 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
       const receipt = await request(await freshIdentity(), route + '/conversation-turn',
         { action: 'prepare', ...next, executor: spec.mode,
           ...(expectedReworkRequestId ? { expectedReworkRequestId, retryOfTurnId: scope.turnId } : {}),
+          ...(link ? {...link.prepare, retryOfTurnId:scope.turnId} : {}),
           ...(nextModel.source === 'device' ? { modelSource: 'device', agentId: nextModel.agentId } : {}),
           ...(dispatchInstructions ? {dispatchInstructions} : {}),
           ...(inferSubmission ? {submissionChoice: 'infer'} : {}),
           ...(spec.continuationRef ? { continuationRef: spec.continuationRef } : {}),
           ...(submissionMode ? { submissionMode } : {}) });
       if (receipt.turn.state !== 'queued') throw new Error('需求状态已变化，请刷新后查看结果');
+      await verifyReply(receipt, next, scope.turnId);
       scope.turnId = next.turnId;
       capturedModel = nextModel;
       settlementFailed = false;
@@ -482,10 +513,10 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
       executionStarted = false;
       startAcknowledged = false;
     },
-    afterTurn: status => {
+    afterTurn: (status, result) => {
       require('../requirement-diagnostics.cjs').record('native.terminal', {taskId,...scope,outcome:status});
       const action = { completed: 'complete', failed: 'fail', waiting: 'wait', stopped: 'cancel' }[status] || 'fail';
-      return deliverThen(action, status === 'completed' ? 'completed' : 'incomplete');
+      return deliverThen(action, status === 'completed' ? 'completed' : 'incomplete', result);
     },
   };
 }

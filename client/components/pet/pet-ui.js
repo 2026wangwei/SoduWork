@@ -19,24 +19,29 @@ function _humanErr(e, fallback) {
 
 /* Speech bubbles. */
 let bubbleTimer = null;
-function petSay(msg, dur = 2800, opts) {
+function hidePetBubble() {
   const bubble = document.getElementById('petBubble');
+  if (bubbleTimer) { clearTimeout(bubbleTimer); bubbleTimer = null; }
   if (!bubble) return;
-  /* Remove stale undo and open handlers before showing a new message. */
-  if (bubble._undoHandler) { bubble.removeEventListener('click', bubble._undoHandler); bubble._undoHandler = null; }
-  if (bubble._openHandler) { bubble.removeEventListener('click', bubble._openHandler); bubble._openHandler = null; }
-  bubble.classList.remove('undoable');
-
-
+  for (const name of ['_undoHandler', '_openHandler']) {
+    if (bubble[name]) { bubble.removeEventListener('click', bubble[name]); bubble[name] = null; }
+  }
+  const wasVisible = bubble.classList.contains('show');
+  bubble.classList.remove('show', 'undoable');
+  if (wasVisible && typeof requestOverlayShapeSync === 'function') requestOverlayShapeSync(0, true);
+}
+function petSay(msg, dur = 2800, opts) {
+  hidePetBubble();
+  const bubble = document.getElementById('petBubble');
+  if (!bubble || typeof cfg === 'undefined' || cfg.petVisible !== true) return false;
+  const pr = document.getElementById('pet')?.getBoundingClientRect();
+  if (!pr?.width || !pr.height) return false;
   const openTask = opts && opts.taskId && typeof openDetailEntry === 'function'
     ? String(opts.taskId) : '';
   if (openTask) {
     const handler = (e) => {
       e.stopPropagation();
-      bubble.removeEventListener('click', handler);
-      bubble._openHandler = null;
-      bubble.classList.remove('undoable', 'show');
-      if (bubbleTimer) { clearTimeout(bubbleTimer); bubbleTimer = null; }
+      hidePetBubble();
       openDetailEntry(openTask);
     };
     bubble._openHandler = handler;
@@ -51,7 +56,6 @@ function petSay(msg, dur = 2800, opts) {
   bubble.style.left = '-9999px';
   bubble.style.top = '0px';
   bubble.classList.add('show');
-  const pr = pet.getBoundingClientRect();
   const bw = bubble.offsetWidth, bh = bubble.offsetHeight;
   const M = 8;                                              // Viewport margin.
   let left = pr.left + pr.width / 2 - bw / 2;               // Center horizontally over the pet.
@@ -60,11 +64,8 @@ function petSay(msg, dur = 2800, opts) {
   if (top < M) top = pr.bottom + 12;                       // Place below when there is insufficient room above.
   bubble.style.left = left + 'px';
   bubble.style.top = top + 'px';
-  if (bubbleTimer) clearTimeout(bubbleTimer);
-  bubbleTimer = setTimeout(() => {
-    bubble.classList.remove('show');
-    bubbleTimer = null;
-  }, dur);
+  bubbleTimer = setTimeout(hidePetBubble, dur);
+  return true;
 }
 
 /*
@@ -72,29 +73,12 @@ function petSay(msg, dur = 2800, opts) {
  * hit-testing; undoable also enables DOM pointer events.
  */
 function petSayUndo(msg, onUndo, dur = 6000) {
-  petSay(msg, dur);
+  if (!petSay(msg, dur)) return;
   const bubble = document.getElementById('petBubble');
-  if (!bubble) return;
-  if (bubble._openHandler) { bubble.removeEventListener('click', bubble._openHandler); bubble._openHandler = null; }
-  bubble.classList.add('undoable');
-  const handler = (e) => {
-    e.stopPropagation();
-    bubble.removeEventListener('click', handler);
-    bubble._undoHandler = null;
-    bubble.classList.remove('undoable', 'show');
-    if (bubbleTimer) { clearTimeout(bubbleTimer); bubbleTimer = null; }
-    onUndo();
-  };
+  const handler = event => { event.stopPropagation(); hidePetBubble(); onUndo(); };
   bubble._undoHandler = handler;
+  bubble.classList.add('undoable');
   bubble.addEventListener('click', handler);
-  /* On expiry, remove this handler and clickable styling; petSay owns the hide timer. */
-  setTimeout(() => {
-    if (bubble._undoHandler === handler) {
-      bubble.removeEventListener('click', handler);
-      bubble._undoHandler = null;
-    }
-    bubble.classList.remove('undoable');
-  }, dur + 60);
 }
 
 /* Reaction animation. */

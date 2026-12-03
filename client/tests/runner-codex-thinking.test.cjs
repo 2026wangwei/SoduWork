@@ -32,8 +32,10 @@ async function fixture(t, options = {}) {
       }
       if (op === 'job.comment') {
         turn++; accepted = input.executionSelection || accepted;
+        if (options.comment) return options.comment(input);
         return { ok: true, data: { ok: true, acceptedSelection: accepted } };
       }
+      if (op === 'job.session' && options.read) return options.read(ref, turn);
       if (op === 'job.session') return { ok: true, data: { status: hold ? 'running' : 'done', round: turn, ...failure,
         activeExecutionSelection: accepted, items: turn ? [{ seq: turn, kind: 'say', text: 'Reply ' + turn }] : [] } };
       throw Error('Unexpected fixture operation: ' + op);
@@ -75,6 +77,40 @@ test('Codex reasoning preferences survive model selection and reopening without 
   const legacy = preference(f.app, 'legacy-only-name'); legacy.write('balanced');
   assert.equal(legacy.read(), 'balanced');
   assert.equal((await f.open(false, { ref: 'legacy', reasoningEffort: 'ultra' })).session.snapshot().thinking.level, 'medium');
+});
+
+test('a naturally completed Codex session admits the next explicit message once on the same Runner', async t => {
+  const f = await fixture(t);
+  assert.equal((await f.session.send({ text: 'First instruction' }).completion).ok, true);
+  assert.equal(f.session.snapshot().status, 'idle');
+  assert.equal((await f.session.send({ text: 'Second instruction' }).completion).ok, true);
+  const [first, second] = f.requests();
+  assert.deepEqual(f.requests().map(row => row.op), ['job.dispatch', 'job.comment']);
+  assert.equal(second.input.ref, f.ref);
+  assert.ok(first.input.dispatchId);
+  assert.ok(second.input.turnId);
+  assert.notEqual(second.input.turnId, first.input.dispatchId);
+  assert.equal(f.session.snapshot().status, 'idle');
+});
+
+test('a lost Codex follow-up receipt never replays a comment or accepts the previous terminal round', async t => {
+  let proof = '';
+  const f = await fixture(t, {
+    comment: async () => { throw Error('Synthetic lost receipt'); },
+    read: async (ref, turn) => ({ ok: true, data: { ok: true, ref, status: 'done',
+      round: proof ? turn : 1, admissionKey: proof || 'dispatch:previous-turn',
+      items: [{ seq: 1, kind: 'say', text: 'First reply' }] } }),
+  });
+  assert.equal((await f.session.send({ text: 'First instruction' }).completion).ok, true);
+  assert.equal((await f.session.send({ text: 'Second instruction' }).completion).ok, false);
+  assert.equal(f.handle.snapshot().execution.recoveryRequired, true);
+  f.handle.updateQueue('', 'resume');
+  await new Promise(setImmediate);
+  assert.equal(f.handle.snapshot().execution.recoveryRequired, true);
+  proof = 'comment:' + f.requests()[1].input.turnId;
+  f.handle.updateQueue('', 'resume');
+  await wait(() => !f.handle.snapshot().execution.recoveryRequired);
+  assert.deepEqual(f.requests().map(row => row.op), ['job.dispatch', 'job.comment']);
 });
 
 test('each Codex queue item captures its effort and a same-model change sends executionSelection', async t => {

@@ -34,6 +34,21 @@ test('persistent dedicated browser retains login across close/reopen and support
     const actions=JSON.stringify([{upload:{sel:'#upload',files:[file]}},{eval:'document.querySelector("#upload").files[0].name'},{click:'#publish'},{text:true}]);
     const result=await run('do','current',actions,'--tab',target);assert.match(result.stdout,/fixture.txt/);assert.match(result.stdout,/Published fixture/);
     const same=JSON.parse((await run('status')).stdout);assert.equal(same.pid,initial.pid);assert.equal(same.port,initial.port);
+    const evaluate = code => run('eval', 'current', code, '--tab', target);
+    assert.deepEqual(JSON.parse((await evaluate('{width: 390}')).stdout), {width: 390});
+    assert.deepEqual(JSON.parse((await evaluate('await Promise.resolve({ready: true})')).stdout), {ready: true});
+    assert.equal((await evaluate('const value = await Promise.resolve(7); return value;')).stdout.trim(), '7');
+    const failing = JSON.stringify([
+      {eval: 'globalThis.checks = 0'},
+      {eval: '(++globalThis.checks, Promise.reject(Error("fixture assertion")))'},
+      {eval: 'globalThis.checks = 99'},
+    ]);
+    await assert.rejects(run('do', 'current', failing, '--tab', target),
+      error => error.code === 1 && /步骤 2 \(eval\).*fixture assertion/u.test(error.stderr));
+    assert.equal((await evaluate('globalThis.checks')).stdout.trim(), '1');
+    await assert.rejects(evaluate('if (true) throw Error("missing fixture")'), /missing fixture/);
+    await assert.rejects(evaluate('Promise.reject("plain fixture rejection")'), /plain fixture rejection/);
+    await assert.rejects(evaluate('const = ;'), /SyntaxError/);
     await run('close');assert.equal(JSON.parse((await run('status')).stdout).running,false);
     assert.match((await run('text',origin+'/publish')).stdout,/Signed in/,'cookie must survive browser restart');
     assert.equal(JSON.parse((await run('status')).stdout).port,fixedPort,'configured port survives browser restart');

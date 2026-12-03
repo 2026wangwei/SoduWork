@@ -1,5 +1,6 @@
 'use strict';
 const pluginGeneration = require('../pi-session/plugin-generation-gate.cjs');
+const { commandReceipt } = require('../../components/shared/execution-tool-args');
 
 const crypto = require('crypto');
 const fs = require('fs');
@@ -962,20 +963,24 @@ async function createRunnerHandle(request, defaults, initialSession) {
       const isError = !cancelled && (typeof item.isError === 'boolean' ? item.isError
         : /error|stderr|\u9519\u8bef/i.test(String(item.tool || '')));
       const resultState = cancelled ? 'cancelled' : isError ? 'error' : 'done';
+      const facts = !cancelled && commandReceipt(item);
       const result = isError ? require('../access-control/errors').message(text) : text;
       if (current) {
         if (current.state === 'cancelled' && !cancelled) return;
         if (result || !current.result) current.result = result;
         current.isError = isError;
+        if (facts) current.commandReceipt = facts;
+        else if (current.state !== resultState) delete current.commandReceipt;
         current.state = resultState;
         if (cancelled) current.cancelReason = item.cancelReason;
         current.lastProgressAt = eventAt;
         current.endedAt = eventAt;
-      } else if (text) {
+      } else if (text || facts) {
         state.tools.push({ ...agentSource.fields({ agentId: adapterId }),
           id: 'runner-' + String(item.seq || state.seq + 1),
           name: String(item.tool || (isError ? 'error' : 'output')),
           args: {}, partial: '', result, isError,
+          ...(facts ? { commandReceipt: facts } : {}),
           state: resultState, ...(cancelled ? { cancelReason: item.cancelReason } : {}),
           after: Math.max(0, state.messages.length - 1),
           startedAt: eventAt, lastProgressAt: eventAt, endedAt: eventAt,

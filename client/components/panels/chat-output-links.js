@@ -1328,21 +1328,64 @@
     waitingScreenshots.set(node, load);
     screenshotObserver.observe(node);
   }
+  const imageReceipts = new WeakMap();
+  function updateImageAliases(message) {
+    if (!message) return;
+    const hashes = new Set();
+    for (const card of message.querySelectorAll('[data-output-image]')) {
+      if (card.closest('.nmsg.ai,[data-task-stream]') !== message) continue;
+      const proof = imageReceipts.get(card);
+      const alias = proof && hashes.has(proof.identity);
+      if (proof) hashes.add(proof.identity);
+      if (alias && card.dataset.imageAlias !== proof.path) {
+        card.dataset.imageAlias = proof.path;
+        card.setAttribute('aria-label', proof.path);
+      } else if (!alias && card.dataset.imageAlias !== undefined) {
+        delete card.dataset.imageAlias;
+        card.setAttribute('aria-label', '在右侧查看图片：' + (proof?.name || card.querySelector('img')?.alt || ''));
+      }
+    }
+  }
+  function rememberImage(card, file, hash) {
+    if (!/^[a-f0-9]{64}$/.test(hash || '')) return false;
+    const owner = card.closest('.nmsg.ai,[data-task-stream]')?.dataset || {};
+    imageReceipts.set(card, {
+      identity: JSON.stringify([card.dataset.outputScope, file.taskId || file.cloudTaskId || owner.outputTask || owner.taskStream || '',
+        file.turnId || owner.deliveryTurn || '', hash]),
+      path: file.relative || file.name, name: file.name,
+    });
+    return true;
+  }
   function hydrateImages(root, files, options = {}) {
+    const indexed = new Map();
+    for (const file of asFiles(files)) if (!indexed.has(key(file))) indexed.set(key(file), file);
+    const owners = new Set();
+    for (const card of root.querySelectorAll('[data-output-image]')) {
+      const file = indexed.get(card.dataset.outputImage);
+      if (!file || card.dataset.outputScope !== options.ref) continue;
+      if (file.archivedReadOnly && file.versionId) rememberImage(card, file, file.versionHash);
+      const message = card.closest('.nmsg.ai,[data-task-stream]');
+      if (message && (imageReceipts.has(card) || card.dataset.imageAlias !== undefined)) owners.add(message);
+    }
+    for (const message of owners) updateImageAliases(message);
     for (const node of waitingScreenshots.keys()) {
       if (!node.isConnected) { waitingScreenshots.delete(node); screenshotObserver?.unobserve(node); }
     }
     if (global.ChatMedia) {
       root.querySelectorAll('[data-output-image] .nmedia-item').forEach(node => {
-        const file = asFiles(files).find(item => key(item) === node.closest('[data-output-image]').dataset.outputImage);
+        const file = indexed.get(node.closest('[data-output-image]').dataset.outputImage);
         if (file) {
           const owner = node.closest('[data-output-image]');
           if (owner.dataset.outputScope !== options.ref) return;
           const current = mediaOwnerCurrent(owner, options);
           owner.onkeydown = event => { if (event.target === owner && ['Enter', ' '].includes(event.key)) { event.preventDefault(); owner.click(); } };
+          if (owner.dataset.imageAlias !== undefined) return;
           loadScreenshot(node, () => global.ChatMedia.load(node, async () => {
             const reply = await readPreview(file, options.api, options.ref, 'image-full', current);
-            return current() ? imageUrl(reply) : '';
+            if (!current()) return '';
+            const src = imageUrl(reply);
+            if (src && rememberImage(owner, file, reply.contentSha256)) updateImageAliases(owner.closest('.nmsg.ai,[data-task-stream]'));
+            return src;
           }));
         }
       });
@@ -1352,8 +1395,8 @@
     root.querySelectorAll('[data-output-image]').forEach(async node => {
       if (loadingImages.has(node) || node.dataset.imageState === 'error' ||
           (node.dataset.imageState === 'ready' && node.querySelector('img'))) return;
-      const file = asFiles(files).find(item => key(item) === node.dataset.outputImage);
-      if (!file || !isImage(file) || node.dataset.outputScope !== options.ref) return;
+      const file = indexed.get(node.dataset.outputImage);
+      if (!file || !isImage(file) || node.dataset.outputScope !== options.ref || node.dataset.imageAlias !== undefined) return;
       const version = node.dataset.outputVersion;
       const valid = () => node.isConnected && node.dataset.outputScope === options.ref &&
         node.dataset.outputVersion === version && scope === global.SoduWorkAPI?.taskStorageKey?.('ops');
@@ -1366,6 +1409,7 @@
         const src = imageUrl(reply);
         if (!src) throw Error(reply?.reason || '图片暂时无法预览');
         if (!valid()) return;
+        if (rememberImage(node, file, reply.contentSha256)) updateImageAliases(node.closest('.nmsg.ai,[data-task-stream]'));
         const image = node.ownerDocument.createElement('img');
         image.alt = file.name || '验证截图'; image.src = src; image.decoding = 'async';
         node.insertBefore(image, node.firstChild);

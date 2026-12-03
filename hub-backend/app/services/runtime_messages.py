@@ -1,7 +1,10 @@
 """Normalize only explicitly exposed native thought/text and settled token data."""
 from __future__ import annotations
+
 import json
 import math
+
+from . import command_receipt
 
 
 def user_event_text(text):
@@ -210,11 +213,13 @@ def native_tool_results(run: dict, event: object) -> list[dict]:
         if kind != "web_search" and status not in {"completed", "failed"}:
             return []
         if kind == "command_execution":
-            if status == "completed" and type(item.get("exit_code")) is not int:
+            facts = command_receipt.fields({"exitCode": item.get("exit_code"), "signal": item.get("signal")})
+            if status == "completed" and not facts:
                 return []
-            success = status == "completed" and item.get("exit_code") == 0
-            result.append({"kind": "out", "tool": kind, "callId": item["id"],
-                           "isError": not success, "full": str(item.get("aggregated_output") or "")[:20000]})
+            failed = status != "completed" or facts.get("exitCode") != 0 or bool(facts.get("signal"))
+            result.append({"kind": "out", "tool": kind, "callId": item["id"], "isError": failed,
+                           **command_receipt.output(str(item.get("aggregated_output") or ""), 20000,
+                                                    {**facts, "isError": failed})})
         elif kind == "file_change":
             changes = [{key: entry[key] for key in ("path", "kind") if isinstance(entry.get(key), str)}
                        for entry in item.get("changes") or [] if isinstance(entry, dict)]
@@ -231,15 +236,19 @@ def native_tool_results(run: dict, event: object) -> list[dict]:
             result.append({"kind": "out", "tool": kind, "callId": item["id"]})
     elif cli == "opencode" and event.get("type") == "tool_use":
         part = event.get("part")
-        state = part.get("state") if isinstance(part, dict) else None
-        identity = (part.get("callID") or part.get("callId") or part.get("id")) if isinstance(part, dict) else None
+        if not isinstance(part, dict):
+            return []
+        state = part.get("state")
+        identity = part.get("callID") or part.get("callId") or part.get("id")
         if isinstance(identity, str) and identity and isinstance(state, dict) and state.get("status") in {"completed", "error"}:
-            result.append({"kind": "out", "tool": part.get("tool"),
-                           "callId": identity,
-                           "isError": state["status"] != "completed" or bool(state.get("error")),
-                           "full": str(state.get("output") or "")[:20000]})
+            metadata = state.get("metadata")
+            facts = (command_receipt.fields({"exitCode": metadata.get("exit")})
+                     if part.get("tool") == "bash" and isinstance(metadata, dict) else {})
+            failed = state["status"] != "completed" or bool(state.get("error")) or bool(facts.get("exitCode"))
+            result.append({"kind": "out", "tool": part.get("tool"), "callId": identity, "isError": failed,
+                           **command_receipt.output(str(state.get("output") or ""), 20000, {**facts, "isError": failed})})
     for row in result:
-        row["text"] = row.get("full", "")[:300]
+        row["text"] = command_receipt.excerpt(row.get("full", ""), 300, "\n…\n")
     return result
 
 
@@ -256,6 +265,8 @@ def cancel_fields(item):
 def public_fields(item):
     """Small, explicit metadata shared by live, heartbeat and archived replay."""
     result = cancel_fields(item)
+    if item.get("kind") == "out":
+        result.update(command_receipt.fields(item))
     from . import turn_correlation
     result.update(turn_correlation.public(item))
     if item.get("textTruncated") is True:

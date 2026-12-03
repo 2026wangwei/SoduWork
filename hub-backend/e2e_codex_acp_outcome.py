@@ -47,7 +47,7 @@ def tool_item(scenario, available, outside):
     key = "cmd" if name == "exec_command" else "command"
     if scenario.startswith("command"):
         code = ("from pathlib import Path; print(" + repr(COMMAND_OUTPUT) + "); "
-                "Path(" + repr(str(outside)) + ").write_text('approved', encoding='utf-8')")
+                "Path(" + repr(outside.as_posix()) + ").write_text('approved', encoding='utf-8')")
         command = ("& " if os.name == "nt" else "") + shell_quote(sys.executable) + " -c " + shell_quote(code)
         arguments = {key: command, "sandbox_permissions": "require_escalated",
                      "justification": "Fixture: approve writing this disposable file outside the workspace."}
@@ -57,8 +57,8 @@ def tool_item(scenario, available, outside):
         if tools.get("apply_patch", {}).get("type") == "custom":
             return {"id": "ct_fixture", "type": "custom_tool_call", "call_id": "fixture-patch",
                     "name": "apply_patch", "input": patch_text, "status": "completed"}
-        command = ("apply_patch @'\n" + patch_text + "\n'@" if os.name == "nt" else
-                   "apply_patch <<'SODUWORK_FIXTURE_PATCH'\n" + patch_text + "\nSODUWORK_FIXTURE_PATCH")
+        # Codex intercepts this literal patch form before launching the platform shell.
+        command = "apply_patch <<'SODUWORK_FIXTURE_PATCH'\n" + patch_text + "\nSODUWORK_FIXTURE_PATCH"
         arguments, call_id = {key: command}, "fixture-patch"
     return {"id": "fc_fixture", "type": "function_call", "call_id": call_id,
             "name": name, "arguments": json.dumps(arguments), "status": "completed"}
@@ -69,6 +69,24 @@ class Fixture:
         self.scenario, self.outside = scenario, outside
         self.calls, self.approvals, self.failures = [], [], []
         self.blocked_connections = []
+        self.auxiliary = []
+
+    @staticmethod
+    def auxiliary_request(payload):
+        # Newer Codex clients use separate turns to title a chat or suggest a follow-up.
+        items = payload.get("input")
+        last = items[-1] if isinstance(items, list) and items else {}
+        if not isinstance(last, dict) or last.get("role") != "user":
+            return ""
+        content = last.get("content")
+        if not isinstance(content, list) or len(content) != 1 or content[0].get("type") != "input_text":
+            return ""
+        text = content[0].get("text", "")
+        if text.startswith("This is an app-generated request for a suggested next user message."):
+            return "suggestion"
+        if text.startswith("Your task is to generate a very short title for a conversation based on the user's first message."):
+            return "title"
+        return ""
 
     def handler(self):
         fixture = self
@@ -115,21 +133,26 @@ class Fixture:
                         self.reply(200, result)
                         return
                     require(self.path == "/v1/responses", "Unexpected model/proxy endpoint: " + self.path)
-                    fixture.calls.append({"path": self.path, "model": payload.get("model")})
-                    maximum = 2 if fixture.scenario.endswith("once") else 1
-                    require(len(fixture.calls) <= maximum, "Unexpected replay/retry of the original model work")
-                    require(payload.get("model") == MODEL, "Unexpected model")
-                    if fixture.scenario == "provider-error":
+                    aux = fixture.auxiliary_request(payload)
+                    if aux:
+                        require(aux not in fixture.auxiliary, "Repeated auxiliary request: " + aux)
+                        fixture.auxiliary.append(aux)
+                    else:
+                        fixture.calls.append({"path": self.path, "model": payload.get("model")})
+                        maximum = 2 if fixture.scenario.endswith("once") else 1
+                        require(len(fixture.calls) <= maximum, "Unexpected replay/retry of the original model work")
+                        require(payload.get("model") == MODEL, "Unexpected model")
+                    if not aux and fixture.scenario == "provider-error":
                         self.reply(400, {"error": {"message": "Synthetic provider bad request",
                             "type": "invalid_request_error", "code": "bad_request"}})
                         return
-                    if len(fixture.calls) == 1 and fixture.scenario not in ("provider-error", "success-stop"):
+                    if not aux and len(fixture.calls) == 1 and fixture.scenario not in ("provider-error", "success-stop"):
                         item = tool_item(fixture.scenario, payload.get("tools", []), fixture.outside)
                     else:
                         item = {"id": "msg_fixture", "type": "message", "role": "assistant", "status": "completed",
                                 "content": [{"type": "output_text", "text": "SYNTHETIC_FINAL", "annotations": []}]}
-                    response = {"id": "resp_fixture_" + str(len(fixture.calls)), "object": "response",
-                        "created_at": 1, "model": MODEL, "status": "completed", "output": [item],
+                    response = {"id": "resp_fixture_" + (aux or str(len(fixture.calls))), "object": "response",
+                        "created_at": 1, "model": payload["model"], "status": "completed", "output": [item],
                         "usage": {"input_tokens": 5, "output_tokens": 3, "total_tokens": 8}}
                     events = [
                         {"type": "response.created", "response": {**response, "status": "in_progress", "output": []}},
@@ -233,7 +256,7 @@ def verify(report, outside):
     is_command = scenario.startswith("command")
     require(approval["kind"] == ("execute" if is_command else "edit"), "AIR approval lost its live tool kind")
     if is_command:
-        require(str(outside) in approval["arguments"].get("command", ""), "Approval lost the executable command")
+        require(outside.as_posix() in approval["arguments"].get("command", ""), "Approval lost the executable command")
     else:
         changes = approval["arguments"].get("changes", [])
         require(len(changes) == 1 and changes[0].get("path") == str(outside), "Approval lost the file target")
@@ -245,6 +268,7 @@ def verify(report, outside):
         require(len(ends) == 1 and ends[0].get("isError") is False, "Approved tool did not finish successfully")
         if is_command:
             require(COMMAND_OUTPUT in ends[0].get("result", ""), "AIR stdout was lost before the UI event")
+            require(ends[0].get("exitCode") == 0, "AIR command lost its correlated exit code")
     else:
         require(not any(event.get("isError") is False for event in ends), "Denied tool was shown as successful")
 
@@ -326,7 +350,7 @@ def run_case(args, scenario, root):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
-        report.update({"requests": fixture.calls, "approvals": fixture.approvals,
+        report.update({"requests": fixture.calls, "approvals": fixture.approvals, "auxiliaryRequests": fixture.auxiliary,
                        "fixtureFailures": fixture.failures, "seconds": round(time.monotonic() - started, 3),
                        "fileExists": outside.exists(), "blockedConnections": fixture.blocked_connections})
         if fixture.failures:

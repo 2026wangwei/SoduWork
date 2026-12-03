@@ -476,16 +476,13 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     const preferences = require('../access-control/preferences');
     const automationAccess = require('../access-control/automation-access');
     if (event && !preferences.isTrusted(event)) return { ok: false, reason: '请在 SoduWork 工作区中打开对话' };
-    const opts = automationAccess.apply(require('./task-access').withTaskAccessDefault(
-      preferences.forNewChat(app, { ...(raw || {}) }, preferences.isTrusted(event))), automationContext);
-    if (opts.chatId?.startsWith?.('rq-ordinary-') && require('../conversation/history-access').requestsAccountContext(opts))
-      return {ok: false, reason: '请从需求入口打开账号的执行段'};
-    // Automation model selection is explicit in the schedule envelope. An
-    // empty value deliberately follows the selected runtime's normal model
-    // resolution; never inherit the last model from the ordinary composer.
-    delete opts.appRequestId;
     let accessConsent = null;
     try {
+      const opts = automationAccess.apply(require('./task-access').withTaskAccessDefault(
+        preferences.forNewChat(app, { ...(raw || {}) }, preferences.isTrusted(event))), automationContext);
+      if (opts.chatId?.startsWith?.('rq-ordinary-') && require('../conversation/history-access').requestsAccountContext(opts))
+        return {ok: false, reason: '请从需求入口打开账号的执行段'};
+      delete opts.appRequestId;
       const historyAccess = require('../conversation/history-access');
       const requestActor = historyAccess.actor(app);
       const connectionOf = value => {
@@ -1320,7 +1317,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         throw error;
       }
     } catch (e) {
-      if (['HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED', 'WORKSPACE_RECORD_UNAVAILABLE', 'HISTORY_TOO_LARGE'].includes(e?.code)) return { ok: false, code: e.code, reason: e.message };
+      if (['ACCESS_PREFERENCE_UNAVAILABLE', 'HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED', 'WORKSPACE_RECORD_UNAVAILABLE', 'HISTORY_TOO_LARGE'].includes(e?.code)) return { ok: false, code: e.code, reason: e.message };
       return { ok: false, reason: '起会话失败：' + String((e && e.message) || e) };
     } finally {
       accessConsent?.finish();

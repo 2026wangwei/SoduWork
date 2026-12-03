@@ -738,11 +738,15 @@
       : phase === 'closed' ? 'is-idle' : delivery ? delivery.className : awaitingReview ? 'is-ready' : preparing ? 'is-idle' : 'is-active';
     // Show persisted rework failures with their feedback and a retry action.
     const reworkPending = task.workRouting && task.workRouting.reworkPending || null;
+    const failedChecks = reworkPending?.failedChecks;
     const reworkCard = reworkPending ?
-      '<div class="rq-rework-pending" role="status"><b>返修待处理</b><p><span data-user-content>' +
-      esc(String(reworkPending.feedback || '').slice(0, 200)) + '</span>' +
+      '<div class="rq-rework-pending" role="status"><b>返修待处理</b>' +
+      (Array.isArray(failedChecks) && failedChecks.length
+        ? '<ol class="rq-rework-checks" data-user-content>' + failedChecks.map(check =>
+            '<li><strong>' + esc(check.label) + '</strong><p>' + esc(check.evidence) + '</p></li>').join('') + '</ol>'
+        : '<p data-user-content class="rq-rework-note">' + esc(reworkPending.feedback || '') + '</p>') +
       (task.canContinueExecution === true && reworkPending.error ? '<small>自动返修未启动：' + esc(String(reworkPending.error).slice(0, 80)) + '</small>' : '') +
-      '</p><p class="rq-rework-route">' + (task.canContinueExecution === true
+      '<p class="rq-rework-route">' + (task.canContinueExecution === true
         ? '系统会优先续接原执行会话；原会话不可用时自动新开修正会话，上一轮交付会作为输入保留。'
         : '等待执行人根据返修意见继续修正。') + '</p>' +
       (task.canContinueExecution === true ? '<div class="rq-rework-actions"><button type="button" class="rq-primary" data-rq-rework>继续修正</button></div>' : '') +

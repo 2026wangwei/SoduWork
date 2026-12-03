@@ -82,6 +82,8 @@ if (typeof electron === 'string') {
     const block = (type, items) => '```soduwork-media\n' + JSON.stringify({ type, items }) + '\n```';
     const image = (name, title = name) => ({ url: origin + '/' + name, title });
     const show = source => run('paint(' + JSON.stringify(source) + ');void 0;');
+    await check('same-content image paths retain distinct click and export actions through streaming, settlement and history', () =>
+      require('./fixtures/identical-image-previews.cjs')({ client, scratch, ipcMain, run, until, small, tall }));
     await check('ordinary links, Markdown tracking images and raw video stay inert', async () => {
       await show(`[ordinary](${origin}/wide)\n\n![tracking](${origin}/tracking)\n\n<video autoplay src="${origin}/video"></video>`);
       assert.equal(await run('list.querySelectorAll("img[src],video[src]").length'), 0);

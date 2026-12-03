@@ -521,6 +521,9 @@ html[data-window-menu] .rq-detail{max-height:100%;}
 .rq-rework-pending{margin:12px 0;padding:12px 14px;border:1px solid color-mix(in srgb,var(--warn,#d97706) 32%,var(--line));border-radius:12px;background:color-mix(in srgb,var(--warn,#d97706) 6%,var(--bg-0));color:var(--ink-2);font-size:max(var(--font-min-readable,14.5px),13px);line-height:1.55}
 .rq-rework-pending>b{display:block;color:var(--warn,#b45309);font-size:max(var(--font-min-readable,14.5px),13px);margin-bottom:4px}
 .rq-rework-pending p{margin:0;overflow-wrap:anywhere}
+.rq-rework-checks{margin:4px 0;padding-inline-start:1.6em}
+.rq-rework-checks li+li{margin-top:6px}
+.rq-rework-checks li,.rq-rework-note{overflow-wrap:anywhere;white-space:pre-wrap}
 .rq-rework-pending .rq-rework-route{margin-top:6px;color:var(--ink-3);font-size:max(var(--font-min-readable,14px),12px)}
 .rq-rework-pending small{display:block;margin-top:6px;color:var(--ink-3);font-size:max(var(--font-min-readable,14px),12px)}
 .rq-rework-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}

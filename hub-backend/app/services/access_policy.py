@@ -128,6 +128,11 @@ def snapshot(run: dict) -> dict:
             "pendingPermissions": [dict(row) for row in run.get("pendingPermissions", [])]}
 
 
+def persistence_failure() -> dict:
+    return {"ok": False, "code": "ACCESS_POLICY_PERSIST_FAILED",
+            "error": "权限变更未能保存到执行机，请检查存储空间和目录写入权限后重试"}
+
+
 def schedule(ref: str, value, expected_revision) -> dict:
     """Trusted desktop choice, persisted without changing a running turn."""
     from .local_base import _LOCK, _RUNS, _save_meta
@@ -148,7 +153,9 @@ def schedule(ref: str, value, expected_revision) -> dict:
                 raise PolicyError("Access changes require the next policy revision")
         except PolicyError as exc:
             return {"ok": False, "code": exc.code, "error": str(exc)}
+        if run.get("_accessTransition") or run.get("stopping") or run.get("_hostCleanup"):
+            return {"ok": False, "error": "The session is already changing or stopping"}
+        if not _save_meta(ref, access_update={"nextAccessPolicy": policy}):
+            return persistence_failure()
         run["nextAccessPolicy"] = policy
-        result = {"ok": True, "effective": "next-turn", **snapshot(run)}
-    _save_meta(ref)
-    return result
+        return {"ok": True, "effective": "next-turn", **snapshot(run)}

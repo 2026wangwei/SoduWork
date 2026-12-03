@@ -94,6 +94,49 @@ test('storage failure keeps the unsent row visible and reports a retryable error
   assert.equal(a.notices.length, 1);
 });
 
+test('clarification and completed receipts expose scoped composer actions separately from review', async () => {
+  const f = fixture(), id = 'one'; f.bind(id);
+  const entry = f.ctx._collabTasks.get(id), input = {value:'Please use a single page'};
+  const receipt = {executor:'native', conversationId:'chat-a', turnId:'first', state:'awaiting_input'};
+  Object.assign(entry.task, {status:'doing',canContinueExecution:true,workRouting:{conversationTurn:receipt}});
+  f.ctx._mount = () => ({querySelector: selector => selector === '#nchatInput' ? input : f.host});
+  f.ctx._queueHistoryOpen = true;
+  f.ctx._render();
+  assert.match(f.host.innerHTML, /等待补充说明/);
+  assert.match(f.host.innerHTML, /作为普通讨论发送/);
+  await f.ctx._queueAction('discuss', 'first', id);
+  assert.deepEqual({...f.sends[0].options.ordinaryDiscussion}, {taskId:id, turnId:'first', state:'awaiting_input'});
+  receipt.state = 'completed'; entry.queueState = 'completed'; f.ctx._render();
+  assert.match(f.host.innerHTML, /本轮执行已结束/);
+  assert.doesNotMatch(f.host.innerHTML, /待需求验收|作为普通讨论发送/);
+  assert.match(f.host.innerHTML, /data-queue-action="continue-completed"/);
+  await f.ctx._queueAction('follow-up', 'first', id);
+  assert.equal(f.sends.length, 1, 'stale clarification control cannot authorize a completed turn');
+  await f.ctx._queueAction('continue-completed', 'first', id);
+  assert.deepEqual({...f.sends[1].options.requirementFollowUp}, {taskId:id, turnId:'first', state:'completed'});
+  const delivery = {category:'primary', evidenceMeta:{conversationId:'chat-a', identifier:'older'}};
+  f.ctx._snap.requirementDeliveryReceipts = {tasks:{[id]:[delivery]}};
+  f.ctx._render(); assert.match(f.host.innerHTML, /data-queue-action="continue-completed"/);
+  delivery.evidenceMeta.identifier = 'first';
+  f.ctx._render(); assert.doesNotMatch(f.host.innerHTML, /data-queue-action="continue-completed"/);
+  entry.task.requirementStage = 'reviewing'; f.ctx._render();
+  assert.match(f.host.innerHTML, /待需求验收/);
+  assert.doesNotMatch(f.host.innerHTML, /data-queue-action="continue-completed"/);
+  await f.ctx._queueAction('continue-completed', 'first', id);
+  assert.equal(f.sends.length, 2);
+});
+
+test('clarification controls and recovery notices are translated in each supported locale', () => {
+  const packs = require('../core/locales/builtin-ui.js');
+  for (const key of ['等待补充说明', '作为需求补充发送', '作为普通讨论发送', '本轮执行已结束',
+    '请先在输入框填写消息或添加附件。', '需求或执行轮次已变化，请在原会话中重新确认。', '补充信息已有执行回执，请先在原会话中核实状态。']) {
+    assert.equal(packs['zh-CN'][key], key);
+    for (const language of ['en-US','ja-JP','ko-KR']) {
+      assert.ok(packs[language][key]); assert.notEqual(packs[language][key], key);
+    }
+  }
+});
+
 test('释放需求后不会再从任务或项目索引自动找回旧会话', async () => {
   const a = fixture(); a.bind('one'); await a.remove('one');
   assert.equal(a.store.findByTask('one'), null);

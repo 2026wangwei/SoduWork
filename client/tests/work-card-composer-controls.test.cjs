@@ -137,6 +137,30 @@ test('系统默认权限超出 Agent 能力时不显示未实际生效的权限'
   assert.equal(f.controls.state().accessPolicy,null);
 });
 
+test('a restored inherited draft displays only a verified preference and honors an explicit replacement', async () => {
+  const f = fixture();
+  f.ctx._sessionId = ''; f.ctx._snap = null;
+  f.ctx._sessionOptions = { adapterId: 'pi', mode: 'readonly', accessMode: 'readonly', useDeviceAccess: true };
+  f.g.soduWorkAPI.accessPreferences.get = async () => ({ ok: false, code: 'ACCESS_PREFERENCE_UNAVAILABLE' });
+  assert.equal(f.controls.state().draftDeviceAccessUnknown, true);
+  await f.controls.runtimes();
+  assert.equal(f.controls.state().accessPolicy, null);
+  assert.equal(f.controls.state().draftDeviceAccessUnknown, true);
+  assert.equal(await f.controls.ready(), false);
+  f.g.soduWorkAPI.accessPreferences.get = async () => ({ ok: true, mode: 'full' });
+  await f.controls.runtimes(true);
+  assert.equal(f.controls.state().accessPolicy.mode, 'full');
+  f.change({mode: 'readonly'});
+  assert.equal(f.controls.state().accessPolicy.mode, 'readonly');
+  assert.equal(await f.controls.ready(), true);
+  assert.equal(f.ctx._sessionOptions.accessMode, 'readonly');
+  assert.equal(await f.controls.chooseAccess('standard', 'pi', {}), true);
+  f.change({mode: 'full'});
+  assert.equal(f.controls.state().accessPolicy.mode, 'standard');
+  assert.equal(f.ctx._sessionOptions.useDeviceAccess, undefined);
+  assert.equal(f.ctx._sessionOptions.mode, 'full');
+});
+
 test('迟到偏好读取不能覆盖更新，显式权限始终优先', async()=>{
   const f=fixture();let done;f.g.soduWorkAPI.accessPreferences.get=()=>new Promise(resolve=>{done=resolve;});
   f.controls.state();await tick();f.change({mode:'full'});done({ok:true,mode:'readonly'});await tick();

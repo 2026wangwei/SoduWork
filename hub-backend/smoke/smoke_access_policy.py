@@ -461,6 +461,9 @@ console.log('guard verified');"""
         collision = local_ctx.prepare_resume(self.ref, "cannot replace confirmed choice",
             {"accessPolicy": {**readonly, "mode": "full"}})
         self.assertFalse(collision["ok"])
+        unconfirmed = local_ctx.prepare_resume(self.ref, "cannot skip past confirmed choice",
+            {"accessPolicy": {**readonly, "mode": "full", "revision": 3}})
+        self.assertEqual(unconfirmed.get("code"), "ACCESS_POLICY_INVALID", unconfirmed)
         self.assertEqual(run["accessPolicy"]["mode"], "standard")
         store = str(self.root.parent / "isolated-archive")
         with patch.object(local_base, "_STORE", store):
@@ -483,6 +486,66 @@ console.log('guard verified');"""
         self.assertNotIn("accessPolicy", run)
         self.assertEqual(run["nextAccessPolicy"]["revision"], 1)
         self.assertTrue(access_policy.snapshot(run)["accessControl"]["canChangeDuringSession"])
+        run["state"] = "done"
+        self.assertTrue(local_base._save_meta(self.ref))
+        local_base._RUNS.pop(self.ref)
+        restored = local_base.rehydrate(self.ref)
+        self.assertTrue(restored["accessReauthorizationRequired"])
+        from app.services import local_stream
+        with patch.object(local_stream, "_spawn") as spawn:
+            result = local_stream.comment_sync({}, self.ref, "resume after Runner restart")
+            self.assertEqual(result.get("code"), "ACCESS_REAUTHORIZATION_REQUIRED", result)
+            spawn.assert_not_called()
+
+    def test_followup_requires_durable_policy_before_launch_and_reauthorization_after_restart(self):
+        from app.services import local_stream
+        run = local_base._RUNS[self.ref]
+        run.update(state="done", cliSid="isolated-session", _accessSessionGrants={"previous"})
+        pending = access_policy.normalize({**self.policy, "mode": "full", "revision": 2})
+        self.assertTrue(access_policy.schedule(self.ref, pending, 1)["ok"])
+        archive = Path(local_base._STORE) / self.ref / "meta.json"
+        original = archive.read_bytes()
+        with patch.object(os, "replace", side_effect=OSError("fixture: disk full")), \
+                patch.object(local_stream, "_spawn") as spawn:
+            for cfg in ({}, {"accessPolicy": pending}):
+                result = local_stream.comment_sync(cfg, self.ref, "new human turn")
+                self.assertEqual(result.get("code"), "ACCESS_POLICY_PERSIST_FAILED", result)
+            spawn.assert_not_called()
+        self.assertEqual(archive.read_bytes(), original)
+        self.assertEqual(run["accessPolicy"], self.policy)
+        self.assertEqual(run["nextAccessPolicy"], pending)
+        self.assertEqual(run["_accessSessionGrants"], {"previous"})
+        local_base._RUNS.pop(self.ref)
+        restored = local_base.rehydrate(self.ref)
+        self.assertEqual(restored["nextAccessPolicy"]["mode"], "standard")
+        with patch.object(local_stream, "_spawn") as spawn:
+            self.assertEqual(local_stream.comment_sync({}, self.ref, "resume").get("code"), "ACCESS_REAUTHORIZATION_REQUIRED")
+            self.assertEqual(local_stream.comment_sync({"accessPolicy": pending}, self.ref, "old choice").get("code"),
+                             "ACCESS_POLICY_INVALID")
+            local_base._RUNS.pop(self.ref)
+            archive.unlink()
+            missing = local_stream.comment_sync({"accessPolicy": pending}, self.ref, "missing archive")
+            self.assertFalse(missing.get("ok"), missing)
+            spawn.assert_not_called()
+
+    def test_actual_queued_user_turn_consumes_the_pending_choice_but_same_turn_retry_does_not(self):
+        from app.services import local_stream
+        run = local_base._RUNS[self.ref]
+        run.update(cliSid="isolated-session", cfg={"accessPolicy": self.policy}, conversationMode="adaptive")
+        pending = access_policy.normalize({**self.policy, "mode": "readonly", "revision": 2})
+        self.assertTrue(access_policy.schedule(self.ref, pending, 1)["ok"])
+        with patch.dict(local_base._PROFILES["qwen"], {"bin": lambda: sys.executable}), \
+                patch.object(local_stream, "_spawn") as spawn:
+            retried = local_stream._resume(self.ref, "same turn", run["cfg"], same_turn_retry=True)
+            self.assertTrue(retried["ok"], retried)
+            self.assertEqual(spawn.call_args.args[5]["accessPolicy"], self.policy)
+            self.assertEqual(run["nextAccessPolicy"], pending)
+            self.assertTrue(local_stream.comment_sync({"accessPolicy": self.policy}, self.ref, "queued follow-up")["queued"])
+            local_stream._finish(self.ref, 0, {"completed": True}, "")
+            self.assertEqual(spawn.call_count, 2, run.get("error"))
+            self.assertEqual(spawn.call_args.args[2], "queued follow-up")
+            self.assertEqual(spawn.call_args.args[5]["accessPolicy"], pending)
+            self.assertFalse(run.get("nextAccessPolicy"))
 
     def test_real_subprocess_approve_once(self):
         self.roundtrip("standard", "once")
@@ -536,15 +599,15 @@ console.log('guard verified');"""
                 wait_for(lambda: local_base._RUNS[ref]["state"] != "running", 12)
                 self.assertEqual(local_base._RUNS[ref]["state"], "done", local_base._RUNS[ref].get("error"))
                 self.assertTrue((self.root.parent / (self.root.name + "-result.txt")).exists())
-                # A new turn reapplies the policy and retains exact session grants.
-                resumed = local_stream.comment_sync({"accessPolicy": self.policy}, ref, "verify again")
-                self.assertTrue(resumed["ok"], resumed)
-                wait_for(lambda: local_base._RUNS[ref]["state"] != "running", 12)
-                self.assertEqual(local_base._RUNS[ref]["state"], "done", local_base._RUNS[ref].get("error"))
-                self.assertFalse(local_base._RUNS[ref].get("pendingPermissions"))
                 marker = self.root.parent / (self.root.name + "-result.txt")
                 marker.unlink()
-                resumed = local_stream.comment_sync({"accessPolicy": readonly}, ref, "read-only verification")
+                # An old request cannot spend a prior session grant after the scheduled downgrade.
+                stale = local_stream.comment_sync({"accessPolicy": self.policy}, ref, "verify again")
+                self.assertEqual(stale.get("code"), "ACCESS_POLICY_INVALID", stale)
+                self.assertEqual(local_base._RUNS[ref]["state"], "done")
+                self.assertFalse(marker.exists())
+                # A caller without cached permissions takes the Runner's confirmed next-turn choice.
+                resumed = local_stream.comment_sync({}, ref, "read-only verification")
                 self.assertTrue(resumed["ok"], resumed)
                 wait_for(lambda: local_base._RUNS[ref]["state"] != "running", 12)
                 self.assertEqual(local_base._RUNS[ref]["state"], "done", local_base._RUNS[ref].get("error"))

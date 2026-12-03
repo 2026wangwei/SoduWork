@@ -25,6 +25,39 @@ function unreadableOutput(tool) {
   return tool;
 }
 
+test('step diagnostics expose only verified fields and keep optional misses distinct from errors', () => {
+  const { tools } = harness();
+  const command = unreadableOutput({ id: 'optional', name: 'bash', toolKind: 'execute', state: 'done', isError: false, args: {},
+    commandReceipt: { probeOutcome: 'file-absent' } });
+  assert.match(tools.batchHtml([command], 'probe', false), /可选文件不存在/);
+  const failed = unreadableOutput({ id: 'failed', name: 'bash', toolKind: 'execute', state: 'error', isError: true, args: {},
+    commandReceipt: { exitCode: 1, signal: 'raw private path', outputTruncated: true, probeOutcome: 'no-match' } });
+  const batch = tools.batchHtml([failed, command], 'mixed', false);
+  assert.match(batch, /命令步骤失败/);
+  assert.match(batch, /退出码 1/);
+  assert.match(batch, /输出已截断/);
+  assert.doesNotMatch(batch, /未找到匹配项|raw private path/);
+  assert.match(tools.render({ name: 'exec_command', state: 'error', commandReceipt: { signal: 'SIGTERM' } }).sub, /SIGTERM/);
+});
+
+test('completed task history retains individual command failures by call and round', () => {
+  const { sandbox } = harness();
+  const events = [
+    { seq: 1, kind: 'do', round: 1, callId: 'one', tool: 'bash', toolKind: 'execute', text: 'query' },
+    { seq: 2, kind: 'do', round: 1, callId: 'two', tool: 'bash', toolKind: 'execute', text: 'check' },
+    { seq: 3, kind: 'out', round: 1, callId: 'one', tool: 'bash', exitCode: 2, isError: true, text: 'invalid argument' },
+    { seq: 4, kind: 'out', round: 1, callId: 'two', tool: 'bash', exitCode: 0, isError: false, probeOutcome: 'no-match' },
+    { seq: 5, kind: 'say', round: 1, text: 'Partial check failed, remaining work complete' },
+    { seq: 6, kind: 'do', round: 2, callId: 'one', tool: 'bash', toolKind: 'execute', text: 'next check' },
+    { seq: 7, kind: 'out', round: 2, callId: 'one', tool: 'bash', exitCode: 0, isError: false, text: 'ok' },
+  ];
+  const steps = sandbox.TaskExecutionStream.rows(events, 'done').filter(row => row.type === 'tool');
+  assert.deepEqual(Array.from(steps, row => row.model.state), ['error', 'done', 'done']);
+  assert.equal(steps[0].model.commandReceipt.exitCode, 2);
+  assert.equal(steps[1].model.commandReceipt.probeOutcome, 'no-match');
+  assert.equal(steps[2].model.commandReceipt.exitCode, 0);
+});
+
 test('commands retain only their status in both transcripts even after a remembered expansion', () => {
   const { tools, renderer, sandbox, ctx } = harness();
   for (const state of ['running', 'done']) {
@@ -56,8 +89,8 @@ test('command failures and permission changes retain visible status without comm
     { state: 'failed' }, { state: 'cancelled', cancelReason: 'access-change' }]) {
     const command = unreadableOutput({ id: 'important-command', name: 'exec_command',
       args: { command: 'npm test' }, ...extra });
-    assert.match(renderer._toolHtml(command), /命令执行异常|权限已调整，未执行/);
-    assert.match(sandbox._executionStreamToolHtml({ key: command.id, model: command }), /命令执行异常|权限已调整，未执行/);
+    assert.match(renderer._toolHtml(command), /命令步骤失败|权限已调整，未执行/);
+    assert.match(sandbox._executionStreamToolHtml({ key: command.id, model: command }), /命令步骤失败|权限已调整，未执行/);
     assert.equal(tools.render(command).summaryOnly, true);
     assert.doesNotMatch(renderer._toolHtml(command), /npm test|ntool-body|ntool-caret|<button/);
   }
@@ -124,7 +157,7 @@ test('command aliases retain status without details or reading output', () => {
     ctx._openTool.add(tool.id);
     const html = renderer._toolHtml(tool);
     assert.equal(html, folded, 'a remembered expansion cannot restore command details');
-    assert.match(html, state === 'error' ? /命令执行异常/ : state === 'running' ? /正在运行命令/ : /运行了命令/);
+    assert.match(html, state === 'error' ? /命令步骤失败/ : state === 'running' ? /正在运行命令/ : /运行了命令/);
   }
 });
 
@@ -159,7 +192,7 @@ test('consecutive command groups retain a status line without a remembered expan
   assert.match(html, /正在运行命令/); assert.match(html, />2 项</);
   assert.doesNotMatch(html, /npm test|data-tool-group|aria-expanded|ntool-batch-caret|ntool-batch-body| open/);
   commands[1].state = 'error';
-  assert.match(tools.batchHtml(commands, 'commands', false), /命令执行有异常/);
+  assert.match(tools.batchHtml(commands, 'commands', false), /命令步骤失败/);
   const boundary = { id: 'read', name: 'read', args: { path: 'report.md' }, state: 'done', after: 2 };
   assert.deepEqual(Array.from(tools.groupConsecutiveCommands([commands[0], boundary, commands[1]], messages),
     tool => tool.after), [1, 2, 2], 'file operations break consecutive command groups');

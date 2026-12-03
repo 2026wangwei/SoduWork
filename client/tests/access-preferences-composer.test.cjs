@@ -186,6 +186,24 @@ test('new chats inherit the receiving device preference after a failed settings 
   }
 });
 
+test('an authoritative read error keeps the first send editable until the device recovers', async () => {
+  let available = true;
+  const f = fixture({ preferenceApi: { get: async () => available ? { ok: true, mode: 'full', revision: 7 } :
+    { ok: false, code: 'ACCESS_PREFERENCE_UNAVAILABLE', reason: '无法读取默认授权模式，请重试' } } });
+  const text = 'Keep this plugin request';
+  await new Promise(resolve => setImmediate(resolve));
+  available = false;
+  assert.equal(await f.enter(text), false);
+  assert.equal(f.opened.length, 0);
+  assert.equal(f.paintAccess(), '使用设备设置');
+  assert.deepEqual(f.notices, ['无法读取默认授权模式，请重试']);
+  available = true;
+  assert.equal(await f.enter(text), true);
+  assert.equal(f.opened[0][0], text);
+  assert.equal(f.opened[0][2].useDeviceAccess, true);
+  assert.equal(f.opened[0][2].accessMode, 'full');
+});
+
 test('persistent preference read failures leave only supported, unselected access unresolved', async () => {
   const preferenceApi = { get: async () => { throw Error('Settings IPC unavailable'); } };
   const supported = fixture({ preferenceApi });

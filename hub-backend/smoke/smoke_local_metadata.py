@@ -97,6 +97,53 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual(writes, sorted(writes))
         self.assertEqual(self.saved()["accessPolicy"]["revision"], 121)
 
+    def test_idle_and_scheduled_permissions_fail_atomically_then_retry_and_survive_restart(self):
+        candidate = {**self.policy, "mode": "readonly", "revision": 2}
+        self.run.update(_accessSessionGrants={"existing"}, cfg={"keep": True})
+        self.assertTrue(local_base._save_meta(self.ref))
+        original = self.saved()
+        for setter in (access_transition.apply, access_policy.schedule):
+            with self.subTest(setter=setter.__name__), patch.object(os, "replace", side_effect=PermissionError("locked")):
+                result = setter(self.ref, candidate, 1)
+                self.assertEqual(result["code"], "ACCESS_POLICY_PERSIST_FAILED")
+                self.assertFalse(result["ok"])
+                self.assertEqual(self.run["accessPolicy"], self.policy)
+                self.assertNotIn("nextAccessPolicy", self.run)
+                self.assertEqual(self.run["_accessSessionGrants"], {"existing"})
+                self.assertEqual(self.run["cfg"], {"keep": True})
+                self.assertEqual(self.saved(), original)
+        # The compatibility fallback still records ordinary runtime activity on such volumes.
+        self.run["seq"] += 1
+        with patch.object(os, "replace", side_effect=PermissionError("locked")):
+            self.assertTrue(local_base._save_meta(self.ref))
+        self.assertEqual(self.saved()["seq"], self.run["seq"])
+        replace = os.replace
+        def same_extension_only(source, destination):
+            if Path(source).suffix != Path(destination).suffix:
+                raise OSError("File filter refuses renaming across extensions")
+            return replace(source, destination)
+        with patch.object(os, "replace", side_effect=same_extension_only):
+            self.assertTrue(access_policy.schedule(self.ref, candidate, 1)["ok"])
+        self.assertEqual(self.saved()["nextAccessPolicy"]["mode"], "readonly")
+        for setter in (access_transition.apply, access_policy.schedule):
+            for wrong, expected in ((candidate, 1), (candidate, 2), ({**candidate, "mode": "full"}, 2)):
+                self.assertFalse(setter(self.ref, wrong, expected)["ok"])
+        local_base._RUNS.pop(self.ref)
+        local_base.rehydrate(self.ref)
+        self.assertEqual(local_base._RUNS[self.ref]["nextAccessPolicy"]["revision"], 2)
+        self.assertEqual(local_base._RUNS[self.ref]["accessPolicy"], self.policy)
+        self.assertTrue(local_base._RUNS[self.ref]["accessReauthorizationRequired"])
+
+    def test_fsync_failure_keeps_the_last_committed_file_and_memory(self):
+        self.assertTrue(local_base._save_meta(self.ref))
+        original = self.saved()
+        with patch.object(os, "fsync", side_effect=OSError("disk full")):
+            result = access_transition.apply(self.ref, {**self.policy, "mode": "full", "revision": 2}, 1)
+        self.assertEqual(result["code"], "ACCESS_POLICY_PERSIST_FAILED")
+        self.assertEqual(self.saved(), original)
+        self.assertEqual(self.run["accessPolicy"], self.policy)
+        self.assertEqual(list((Path(self.temp.name) / self.ref).glob(".soduwork-access-*.json")), [])
+
     def test_a_slow_old_snapshot_cannot_overwrite_the_newer_policy(self):
         entered, release, newer_saved = threading.Event(), threading.Event(), threading.Event()
         real_open = builtins.open

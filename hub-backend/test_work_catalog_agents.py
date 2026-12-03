@@ -18,6 +18,19 @@ def scenario(capabilities):
 
 
 class ScenarioAgentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_explicit_file_scenarios_require_files_and_custom_forms_survive_validation(self):
+        contracts = {s["outputContract"]["kind"]: work_catalog._contract(s["outputContract"])
+                     for s in work_catalog.SCENARIO_DEFINITIONS}
+        self.assertEqual({kind for kind, row in contracts.items() if row.get("deliveryForm") == "files"},
+                         {"prototype", "document", "presentation", "spreadsheet"})
+        self.assertNotIn("deliveryForm", contracts["office-artifact"])
+        with patch.object(work_catalog, "validate_profession_ids", new=AsyncMock(return_value=[])):
+            for form in ("text", "files", "manual", "url"):
+                custom = scenario(["files"])
+                custom["outputContract"]["deliveryForm"] = form
+                validated = await work_catalog.validate_scenario(None, custom, None)
+                self.assertEqual(validated["output_contract"]["deliveryForm"], form)
+
     async def test_each_declared_agent_and_legacy_alias_is_rejected_as_a_capability(self):
         with patch.object(work_catalog, "validate_profession_ids", new=AsyncMock(return_value=[])):
             for agent_id in [*AGENTS, "claude", "claude-code", "claudecode", "claude_code",

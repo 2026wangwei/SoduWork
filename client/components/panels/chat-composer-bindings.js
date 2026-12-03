@@ -20,7 +20,7 @@
   const nextMessageWindowSize = current => Math.min(2000, Math.max(80, Number(current) || 80) + 80);
   // Empty and form-only conversations use new-session options; selecting an option does not initialize an Agent.
   function createDraftControls(ctx) {
-    let destroyed = false, loaded = false, loading = null, loadGeneration = 0, catalog = [], missing = [], defaultMode = 'standard', error = '';
+    let destroyed = false, loaded = false, loading = null, loadGeneration = 0, catalog = [], missing = [], defaultMode = '', error = '';
     let choiceScope = null, preferenceVersion = 0;
     const devicePreview = () => Boolean(ctx._ref && ctx._snap?.execution?.canContinueOnDevice);
     const continuationAccess = () => {
@@ -59,7 +59,8 @@
         if (declaredPi && !catalog.some(item => item && item.id === 'pi')) catalog = [declaredPi, ...catalog];
         missing = Array.isArray(runtimes.missing) ? runtimes.missing : [];
         loaded = true; error = '';
-        if (preferenceAt === preferenceVersion && ['standard', 'readonly', 'full'].includes(preference?.mode)) defaultMode = preference.mode;
+        if (preferenceAt === preferenceVersion)
+          defaultMode = preference?.ok && ['standard', 'readonly', 'full'].includes(preference.mode) ? preference.mode : '';
       }).catch(reason => { if (generation === loadGeneration && matches(requested)) { error = String(reason.message || reason); loaded = true; } })
         .finally(() => { if (loading === job) loading = null; paint(); });
       loading = job;
@@ -80,8 +81,8 @@
         ctx._snap = { ...ctx._snap, modelSelection: null };
       }
       const adapterId = previewAdapter || ctx._sessionOptions.adapterId || 'pi', runtime = catalog.find(item => item.id === adapterId);
-      const mode = ctx._sessionOptions.accessMode || (ctx._sessionOptions.mode === 'readonly' ? 'readonly' :
-        devicePreview() ? previewMode() : defaultMode);
+      const mode = ctx._sessionOptions.useDeviceAccess ? defaultMode : ctx._sessionOptions.accessMode ||
+        (ctx._sessionOptions.mode === 'readonly' ? 'readonly' : devicePreview() ? previewMode() : defaultMode);
       const selection = ctx._snap?.modelSelection;
       const access = runtime?.accessControl;
       const accessControl = devicePreview() && !continuationAccess() && Array.isArray(access?.modes)
@@ -91,6 +92,7 @@
         displayName:runtime?.displayName || (previewAdapter && ctx._snap.displayName) || ctx._sessionOptions.displayName,
         accessPolicy:accessControl?.supported && accessControl.modes?.includes(mode) ? {mode} : null,
         nextAccessPolicy:null, accessControl:accessControl || null,
+        draftDeviceAccessUnknown: Boolean(!mode && (ctx._sessionOptions.useDeviceAccess || access?.supported)),
         draftAccessHint:ctx._workCards?.draftSelectionError?.() || error || (!loaded ? '正在读取执行选项…' : ''),
         selection:(selection && (!devicePreview() || selection.name || selection.model?.unavailable) ? selection : null) || {name:ctx._sessionOptions.modelName || '',
           model:ctx._sessionOptions.modelName ? {id:ctx._sessionOptions.modelName,
@@ -102,7 +104,7 @@
       selectRuntime(id) {
         const runtime = catalog.find(item => item.id === id);
         if (!active() || !runtime) return {ok:false, reason:'请选择当前可用的 Agent'};
-        const mode = ctx._sessionOptions.accessMode;
+        const mode = ctx._sessionOptions.useDeviceAccess ? defaultMode : ctx._sessionOptions.accessMode;
         if (mode && !runtime.accessControl?.modes?.includes(mode)) return {ok:false, reason:'该 Agent 不支持所选权限，请先调整权限'};
         return {ok:true, adapterId:id, displayName:runtime.displayName, snapshot:{...ctx._snap, adapterId:id,
           displayName:runtime.displayName, modelSelection:null, accessControl:runtime.accessControl}};
@@ -139,6 +141,8 @@
         if (!accepted || !matches(requested)) return false;
         if (oldDraft) void api()?.revokeNewChatAccess?.({draftId:oldDraft});
         delete ctx._sessionOptions.accessDraftId; delete ctx._sessionOptions.accessConsentId;
+        if (ctx._sessionOptions.useDeviceAccess) ctx._sessionOptions.mode = mode === 'readonly' ? 'readonly' : 'full';
+        delete ctx._sessionOptions.useDeviceAccess;
         Object.assign(ctx._sessionOptions, consent.options()); paint(); return true;
       },
       async ready() {
@@ -152,6 +156,14 @@
           if (continuationAccess() || !ctx._snap?.execution?.requirementPreview)
             ctx._sessionOptions.accessMode ||= previewMode();
           return true;
+        }
+        if (ctx._sessionOptions.useDeviceAccess && !defaultMode) {
+          await load();
+          if (!matches(requested)) return false;
+        }
+        if (ctx._sessionOptions.useDeviceAccess) {
+          if (!defaultMode) { say('无法读取默认授权模式，请重试'); return false; }
+          ctx._sessionOptions.accessMode = defaultMode;
         }
         const saved = await (ctx._workCards?.ensureDraftSelectionSaved?.() ?? true);
         return saved && matches(requested);

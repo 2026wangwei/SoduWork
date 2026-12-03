@@ -566,7 +566,8 @@ async function preview(event, raw) {
   if (payload.inlineImage === true && isInlinePreview(result.contentType) &&
       result.contentType.startsWith('image/')) {
     if (result.data.length > 20 * 1024 * 1024) return { ok: false, reason: '图片超过 20 MB，请下载后查看' };
-    return { ok: true, mimeType: result.contentType, data: result.data.toString('base64') };
+    return { ok: true, mimeType: result.contentType, contentSha256: createHash('sha256').update(result.data).digest('hex'),
+      data: result.data.toString('base64') };
   }
   if (payload.inlineImage === true) return { ok: false, reason: '这份附件不是支持内嵌预览的图片' };
   if (!isInlinePreview(result.contentType) && !isMarkdownFilename(filename)) {

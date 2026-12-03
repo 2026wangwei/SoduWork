@@ -137,14 +137,14 @@ class RequirementReviewTests(AttachmentOriginTests):
                                   "outputContract": {"kind": "office-artifact"}}
         await self.session.commit()
 
-    async def pull(self, *, name="output/result.txt", settle=True, done=True, **status):
+    async def pull(self, *, name="output/result.txt", settle=True, done=True, notify=None, **status):
         remote = SimpleNamespace(PREFIX=artifact_ingest.REMOTE_PREFIX,
                                  fetch_attachment_for_sync=Mock(return_value=b"verified result"))
         with patch.object(artifact_ingest, "last_dispatch_event", AsyncMock(return_value=None)), \
              patch.object(artifact_ingest, "_by_ref_async", AsyncMock(return_value=remote)), \
              patch.object(artifact_ingest, "_cfg_of", return_value={}), \
              patch.object(storage, "put", return_value="local"), \
-             patch("app.services.code_delivery.notify_reviewer", new_callable=AsyncMock), \
+             patch("app.services.code_delivery.notify_reviewer", notify or AsyncMock()), \
              patch("app.services.task_access.publish_task", new_callable=AsyncMock), \
              patch("app.services.tasks.task_to_api_live", new_callable=AsyncMock, return_value={}):
             return await artifact_ingest.pull_artifacts(self.session, "task", {}, {
@@ -156,9 +156,21 @@ class RequirementReviewTests(AttachmentOriginTests):
         return list((await self.session.scalars(select(automation_models.ApprovalRequest))).all())
 
     async def test_completed_nested_document_opens_one_review_and_keeps_human_acceptance(self):
-        await self.pull()
-        await self.pull()
+        from app.services import code_delivery
+        self.session.add(models.Client(id="review-device", user_ref="reviewer"))
+        await self.session.commit()
+        publish = AsyncMock()
+        notify = code_delivery.notify_reviewer
+        with patch("app.realtime.hub.publish", publish):
+            await self.pull(notify=notify)
+            await self.pull(notify=notify)
         reviews = await self.reviews()
+        self.assertEqual(publish.await_count, 2)
+        for call in publish.await_args_list:
+            device, event = call.args
+            self.assertEqual((device, call.kwargs["user_id"]), ("review-device", "reviewer"))
+            self.assertEqual((event["type"], event["kind"], event["noticeEventId"]),
+                             ("notice", "delivery_review", f"output-review:{reviews[0].id}"))
         self.assertEqual(len(reviews), 1)
         self.assertEqual(reviews[0].status, "pending")
         self.assertEqual(reviews[0].action, "review")

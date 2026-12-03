@@ -15,6 +15,7 @@ import math
 import os
 import queue
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -47,8 +48,9 @@ except ImportError:  # direct script entry used by source Runner
     import codex_generated_image
 
 if __package__:
-    from . import dialogue_delivery
+    from . import command_receipt, dialogue_delivery
 else:
+    command_receipt = importlib.import_module("command_receipt")
     dialogue_delivery = importlib.import_module("dialogue_delivery")
 
 _PROTOCOL = 1
@@ -228,12 +230,21 @@ class _Terminal:
 
     def status(self) -> dict | None:
         code = self.proc.poll()
-        return None if code is None else {"exitCode": int(code), "signal": None}
+        return None if code is None else self.exit_status(code)
+
+    @staticmethod
+    def exit_status(code: int) -> dict:
+        if os.name == "posix" and code < 0:
+            try:
+                return {"exitCode": None, "signal": signal.Signals(-code).name}
+            except ValueError:
+                pass
+        return {"exitCode": code, "signal": None}
 
     def wait(self) -> dict:
         code = self.proc.wait()
         self.reader.join(timeout=1)
-        return {"exitCode": int(code), "signal": None}
+        return self.exit_status(code)
 
     def kill(self) -> None:
         _close_process(self.proc, [self.reader], self.process_group)
@@ -773,7 +784,14 @@ class AcpBridge:
                 return
             text = self.codex_tool_output.finish(update, _text(update.get("content")))
             receipt = {"type": "tool_execution_end", "toolName": self.tools.get(tool_id, "Tool"),
-                       "toolCallId": tool_id, **self.transition.result_fields(update), "result": text[:2000]}
+                       "toolCallId": tool_id, **self.transition.result_fields(update)}
+            if receipt.get("state") != "cancelled":
+                receipt.update(codex_acp_outcome.terminal_fields(self.agent_name, update))
+                if receipt.get("exitCode") or receipt.get("signal"):
+                    receipt["isError"] = True
+            bounded_output = command_receipt.output(text, 2000, receipt)
+            receipt["result"] = bounded_output.pop("full")
+            receipt.update(bounded_output)
             if (same_session and tool_id in self.native_image_calls and self.prompt_active and update.get("status") == "completed"
                     and self.permission == "workspace" and self.access.mode != "readonly"):
                 try:

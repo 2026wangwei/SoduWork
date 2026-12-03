@@ -75,6 +75,143 @@ function fixture({ fresh = false, attachments, send, files: initialFiles } = {})
   return { ctx, input, bridge, requests, notices, added, plugins, switchTo, paints: () => paints };
 }
 
+function clarificationFixture(options) {
+  const f = fixture(options);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels/chat-send-queue.js'), 'utf8'), f.ctx);
+  const receipt = {state:'awaiting_input', executor:'native', conversationId:'archive-a', turnId:'clarify-1'};
+  const task = {id:'requirement-a', status:'doing', canContinueExecution:true, workRouting:{conversationTurn:receipt}};
+  const entry = {taskId:task.id,task};
+  f.ctx._collabTasks = new Map([[task.id, entry]]);
+  f.ctx._runtimeBusy = () => Boolean(f.ctx._pending || f.ctx._snap.execution?.running);
+  if (!options?.attachments) f.ctx._messageAttachments.refs = async () => [{name:'only-a.txt',path:'fixture-a.txt'}];
+  f.ctx._activeCollabTaskId = task.id;
+  f.input.value = 'Use the patient leaflet format';
+  return {...f, receipt, task, entry};
+}
+
+for (const source of ['Hub', 'local', 'both']) test('the original composer answers the exact '+source+' clarification', async () => {
+  const f = clarificationFixture(), {receipt, task} = f;
+  if (source !== 'Hub') f.ctx._snap.execution = {turnQueue:{tasks:[
+    {taskId:task.id, conversationId:'archive-a', status:'awaiting_input', clarificationTurnId:receipt.turnId},
+  ]}};
+  if (source === 'local') receipt.state = 'running';
+  f.ctx.global.ChatWorkActions = {route: () => { throw Error('A clarification must keep its task'); }};
+  assert.equal(await f.ctx._sendCore(), true);
+  assert.equal(f.requests.length, 1);
+  const [ref, text, , turn] = f.requests[0];
+  assert.equal(ref, 'ref-a'); assert.equal(text, 'Use the patient leaflet format');
+  assert.equal(turn.taskId, task.id);
+  assert.deepEqual({...turn.taskExecution}, {reuseConversation:true, followUp:true, expectedClarificationTurnId:'clarify-1'});
+});
+
+test('ordinary discussion and unrelated, removed or conflicting receipts never claim a new message', async () => {
+  for (const scenario of ['ordinary','completed','removed','inactive','other chat','two tasks','conflicting turns','reviewing','cloud','paused','other executor']) {
+    const f = clarificationFixture(), {ctx, receipt, task, entry} = f;
+    const explicit = {taskId:task.id, turnId:receipt.turnId, state:receipt.state};
+    if (scenario === 'completed') receipt.state = 'completed';
+    if (scenario === 'removed') entry.queueRemoved = true;
+    if (scenario === 'inactive') ctx._activeCollabTaskId = 'other';
+    if (scenario === 'other chat') receipt.conversationId = 'archive-b';
+    if (scenario === 'two tasks') ctx._collabTasks.set('other', {taskId:'other', task:{...task, id:'other'}});
+    if (scenario === 'conflicting turns') ctx._snap.execution = {turnQueue:{tasks:[{taskId:task.id,conversationId:'archive-a',
+      status:'awaiting_input',clarificationTurnId:'different'}]}};
+    if (scenario === 'reviewing') task.requirementStage = 'reviewing';
+    if (scenario === 'cloud') ctx._snap.execution = {mode:'cloud'};
+    if (scenario === 'paused') ctx._snap.execution = {turnQueue:{paused:true}};
+    if (scenario === 'other executor') receipt.executor = 'dispatch';
+    assert.equal(await ctx._sendCore(undefined, scenario === 'ordinary' ? {ordinaryDiscussion:explicit} : {}), true, scenario);
+    assert.equal(f.requests[0][3].taskId, '', scenario);
+  }
+});
+
+test('a completed native turn requires an explicit action for that same turn', async () => {
+  const f = clarificationFixture(), {receipt, task} = f;
+  receipt.state = 'completed';
+  const requirementFollowUp = {taskId:task.id, state:receipt.state, turnId:'older'};
+  assert.equal(await f.ctx._sendCore(undefined, {requirementFollowUp}), false);
+  assert.equal(f.requests.length, 0);
+  requirementFollowUp.turnId = receipt.turnId;
+  assert.equal(await f.ctx._sendCore(undefined, {requirementFollowUp}), true);
+  assert.deepEqual({...f.requests[0][3].taskExecution}, {reuseConversation:true, followUp:true, expectedCompletedTurnId:receipt.turnId});
+});
+
+test('an empty clarification never resubmits a cached original brief', async () => {
+  const f = clarificationFixture(); f.input.value = '';
+  Object.assign(f.task, {status:'todo', note:'Cached original brief'});
+  f.ctx._messageAttachments.names = () => [];
+  assert.equal(await f.ctx._sendCore(), false);
+  assert.equal(f.requests.length, 0);
+});
+
+test('scoped clarification retries keep original files, plugin text, skill and display input across two failed admissions', async () => {
+  let admitted = false;
+  const files = [new File(['original bytes'], 'source.txt'), {nativeReference:true, name:'input.pdf', path:'C:/fixture/input.pdf', size:20}];
+  const names = ['Selected source.txt','input.pdf'];
+  const initial = [{name:names[0],data:new Uint8Array(await files[0].arrayBuffer())},{name:names[1],path:files[1].path}];
+  const f = clarificationFixture({files, attachments:Promise.resolve(initial), send:async()=>({ok:admitted,reason:'not sent'})});
+  Object.assign(f.ctx, {File, Blob, _send:f.ctx._sendCore, _startTask:()=>assert.fail('Recovery must retain the enriched submission')});
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels/conversation-attachments.js'), 'utf8'), f.ctx);
+  f.ctx._messageAttachments.names = () => names;
+  f.ctx._skillPicker = {selected:()=>['format-guide'],consume(){}};
+  const plugin = {pluginId:'formatter',name:'Formatter',version:'1',arguments:{layout:'short'}};
+  f.ctx._pluginMention = {selected:()=>[plugin], resolve:async()=>({items:[plugin],text:'Prepared plugin input\n'+f.input.value}),consume(){}};
+  f.ctx.global.SoduWorkAPI = {taskStorageKey:()=>'',getTask:async()=>f.task};
+  f.bridge.snapshot = async () => ({ok:true,snapshot:{status:'idle',messages:[]}});
+  assert.equal(await f.ctx._sendCore(), false);
+  f.input.value = 'Independent unsent chat';
+  assert.equal(await f.ctx._restoreRetryDraft(), false);
+  admitted = true;
+  assert.equal(await f.ctx._restoreRetryDraft(), true);
+  assert.equal(f.requests.length, 3);
+  for (const [ref,text,rows,turn] of f.requests) {
+    assert.equal(ref,'ref-a'); assert.equal(text,'Prepared plugin input\nUse the patient leaflet format');
+    assert.deepEqual(Array.from(rows, r=>r.name), names);
+    assert.equal(Buffer.from(rows[0].data).toString(),'original bytes'); assert.equal(rows[1].path, files[1].path);
+    assert.deepEqual(Array.from(turn.skills), ['format-guide']); assert.deepEqual(Array.from(turn.plugins), [plugin]);
+    assert.equal(turn.inputPreparation.userText, 'Use the patient leaflet format');
+    assert.equal(turn.taskExecution.expectedClarificationTurnId, 'clarify-1');
+  }
+  assert.equal(f.input.value, 'Independent unsent chat');
+});
+
+test('unreadable files and navigation during attachment recovery cannot send an incomplete or cross-chat answer', async () => {
+  for (const change of ['unreadable','switch','removed']) {
+    const reading = deferred(), bytes = deferred();
+    const file = new File(['fixture'], 'details.txt');
+    file.arrayBuffer = () => {reading.resolve();return bytes.promise;};
+    const f = clarificationFixture({files:[file], attachments:Promise.resolve([{name:'details.txt',data:[1]}]), send:async()=>({ok:false})});
+    Object.assign(f.ctx,{File,Blob,_send:f.ctx._sendCore,_startTask:()=>assert.fail()});
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels/conversation-attachments.js'), 'utf8'),f.ctx);
+    f.ctx._messageAttachments.names = () => ['details.txt'];
+    f.ctx.global.SoduWorkAPI = {taskStorageKey:()=>'',getTask:async()=>f.task};
+    f.bridge.snapshot = async () => ({ok:true,snapshot:{status:'idle',messages:[]}});
+    assert.equal(await f.ctx._sendCore(), false);
+    const recovering = f.ctx._restoreRetryDraft(); await reading.promise;
+    if (change === 'switch') f.switchTo('b','Keep draft B');
+    if (change === 'removed') f.entry.queueRemoved = true;
+    if (change === 'unreadable') bytes.reject(Error('missing fixture file')); else bytes.resolve(new ArrayBuffer(1));
+    assert.equal(await recovering,false); assert.equal(f.requests.length,1);
+    assert.ok(f.ctx._failedConversationDrafts.get('archive-a')?.draft.requirement);
+    if (change === 'switch') assert.equal(f.input.value,'Keep draft B');
+  }
+});
+
+test('switching or removing the task during clarification upload keeps the failed draft bound to the original turn', async () => {
+  for (const change of ['switch','remove','new turn']) {
+    const upload = deferred(), f = clarificationFixture({attachments:upload.promise});
+    const sending = f.ctx._sendCore(); await flush();
+    if (change === 'switch') f.switchTo('b', 'Independent draft');
+    else if (change === 'remove') f.entry.queueRemoved = true;
+    else f.receipt.turnId = 'clarify-2';
+    upload.resolve([]);
+    assert.equal(await sending, false, change);
+    assert.equal(f.requests.length, 0, change);
+    const saved = f.ctx._failedConversationDrafts.get('archive-a')?.draft.requirement;
+    assert.equal(saved?.taskExecution.expectedClarificationTurnId, 'clarify-1', change);
+    if (change === 'switch') assert.equal(f.input.value, 'Independent draft');
+  }
+});
+
 test('automation timing uses the send click before asynchronous access checks', async () => {
   const f = fixture(), check = deferred(); let clock = Date.parse('2099-11-16T12:13:00Z'), routed;
   f.ctx.Date = class extends Date { static now() { return clock; } };
@@ -1143,6 +1280,44 @@ test('a saved revision can only be sent for its original rejection', async () =>
   assert.equal(f.requests.length, 0);
   assert.equal(f.input.value, 'Private first-round edits');
   assert.equal(f.ctx._conversationDrafts.get('archive-a').rework.requestId, 'first');
+});
+
+for (const state of ['completed', 'awaiting_input']) test('recovery distinguishes the original '+state+' turn from its accepted reply', async () => {
+  const f = fixture({send: async () => ({ok:false, reason:'not sent'})});
+  const key = state === 'awaiting_input' ? 'expectedClarificationTurnId' : 'expectedCompletedTurnId';
+  const link = state === 'awaiting_input' ? 'clarificationOf' : 'continuationOf';
+  const options = {taskId:'req-a', taskExecution:{reuseConversation:true, followUp:true, [key]:'prior'}};
+  f.ctx._activeCollabTaskId = options.taskId;
+  assert.equal(await f.ctx._sendCore('Use the corrected names.', options), false);
+  const submitted = f.requests[0][3].submissionId;
+  const receipt = {executor:'native', conversationId:'archive-a', turnId:'stale', state};
+  const task = {id:'req-a', status:'doing', ai:{state:'completed'}, workRouting:{conversationTurn:receipt}};
+  const starts = requirementRecovery(f, {task});
+  assert.equal(await f.ctx._restoreRetryDraft(), false);
+  assert.equal(f.ctx._retryDraft.requirement.taskExecution[key], 'prior');
+  receipt.turnId = 'prior';
+  f.ctx._collabTasks.get('req-a').queueRemoved = true;
+  assert.equal(await f.ctx._restoreRetryDraft(), false);
+  f.ctx._collabTasks.get('req-a').queueRemoved = false;
+  assert.equal(await f.ctx._restoreRetryDraft(), true);
+  assert.equal(starts.length, 1); assert.equal(starts[0].options.taskExecution[key], 'prior');
+  assert.equal(await f.ctx._sendCore('Use the corrected names.', options), false);
+  const secondAttempt = f.requests[1][3].submissionId;
+  Object.assign(receipt, {state:'awaiting_input', turnId:secondAttempt, [link]:'different-question'});
+  assert.equal(await f.ctx._restoreRetryDraft(), false);
+  assert.notEqual(secondAttempt, submitted);
+  receipt[link] = 'prior';
+  assert.equal(await f.ctx._restoreRetryDraft(), true);
+  assert.equal(starts.length, 1, 'an answer that already returned another question must not run again');
+  assert.equal(await f.ctx._sendCore('The corrected names.', options), false);
+  const refused = f.requests[2][3].submissionId;
+  Object.assign(receipt, {state:'running',turnId:refused});
+  assert.equal(await f.ctx._restoreRetryDraft(), false, 'an active Hub child without a local runtime acknowledgement must not be replayed');
+  assert.equal(starts.length, 1);
+  receipt.state = 'cancelled';
+  assert.equal(await f.ctx._restoreRetryDraft(), true);
+  assert.equal(starts[1].options.taskExecution[key], 'prior');
+  assert.equal(starts[1].options.taskExecution.retryOfTurnId, refused);
 });
 
 test('failed revision recovery can retry the matching rejection despite its old completed receipt', async () => {

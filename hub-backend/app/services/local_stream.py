@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 
 from . import (
     codex_acp_outcome,
+    command_receipt,
     conversation_plugins,
     local_context_policy,
     local_turn_outcome,
@@ -412,9 +413,9 @@ def record_user_sync(ref: str, text: str, attachments: list[dict] | None = None,
         return {"ok": False, "error": str(exc)}
     return {"ok": bool(item), "item": item}
 
-def _resume(ref: str, text: str, cfg: dict | None = None) -> dict:
+def _resume(ref: str, text: str, cfg: dict | None = None, *, same_turn_retry: bool = False) -> dict:
     from .local_ctx import prepare_resume
-    return prepare_resume(ref, text, cfg)
+    return prepare_resume(ref, text, cfg, same_turn_retry=same_turn_retry)
 
 
 # Stream one execution turn.
@@ -626,8 +627,9 @@ def _items_from(m: dict, run=None) -> list[dict]:
             txt = "\n".join(str(b.get("text") or "") for b in r["content"] if b.get("type") == "text")
         else:
             txt = r if isinstance(r, str) else json.dumps(r, ensure_ascii=False) if r else ""
+        result = command_receipt.output(txt.strip(), 20000, m)
         items.append({"kind": "out", "tool": str(m.get("toolName") or ""),
-                      "text": txt.strip()[:300], "full": txt.strip()[:20000],
+                      "text": command_receipt.excerpt(result["full"], 300, "\n…\n"), **result,
                       "callId": str(m.get("toolCallId") or ""), "isError": bool(m.get("isError")),
                       **runtime_messages.cancel_fields(m)})
         return items
@@ -1301,7 +1303,7 @@ def _finish(ref: str, code: int, term: dict, hard_err: str) -> None:
             from .local_ctx import prepare_resume
             resumed = prepare_resume(ref, _STALL_RECOVERY_PROMPT, cfg, recovery=True)
         else:
-            resumed = _resume(ref, _STALL_RECOVERY_PROMPT, cfg)
+            resumed = _resume(ref, _STALL_RECOVERY_PROMPT, cfg, same_turn_retry=True)
         if resumed.get("ok"):
             log.warning("本地会话 %s 静默超时，已自动续跑（第 %s 次）", ref[:8],
                         (_RUNS.get(ref) or {}).get("stallRetries"))
@@ -1346,7 +1348,13 @@ def _finish(ref: str, code: int, term: dict, hard_err: str) -> None:
             with _LOCK:
                 run.pop("_accessSessionDenials", None)
         log.info("本地会话 %s：接着说排队的那句", ref[:8])
-        resumed = _resume(ref, nxt, cfg)
+        if auto_answered or completion_retried:
+            resumed = _resume(ref, nxt, cfg, same_turn_retry=True)
+        else:
+            # The queue contains user text only. Its inherited launch config belongs
+            # to the preceding turn; resolve permissions again under the session lock.
+            queued_config = {key: value for key, value in cfg.items() if key != "accessPolicy"}
+            resumed = _resume(ref, nxt, queued_config)
         if not resumed.get("ok"):
             _scrub_runtime_config(ref)
             if nxt:

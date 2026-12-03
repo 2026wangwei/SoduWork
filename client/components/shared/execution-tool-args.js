@@ -32,7 +32,16 @@
     if (type === 'search') return { query: text };
     return text ? { detail: text } : {};
   }
-  const api = { normalize, kind };
+  function commandReceipt(item) {
+    const facts = {};
+    if (Number.isInteger(item.exitCode) && item.exitCode >= -(2 ** 31) && item.exitCode < 2 ** 32) facts.exitCode = item.exitCode;
+    if (typeof item.signal === 'string' && /^SIG[A-Z0-9]{1,10}$/.test(item.signal)) facts.signal = item.signal;
+    if (item.outputTruncated === true) facts.outputTruncated = true;
+    if (item.isError === false && item.state !== 'cancelled' && !facts.exitCode && !facts.signal && !facts.outputTruncated &&
+        ['no-match', 'file-absent', 'env-unset'].includes(item.probeOutcome)) facts.probeOutcome = item.probeOutcome;
+    return Object.keys(facts).length ? facts : undefined;
+  }
+  const api = { normalize, kind, commandReceipt };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else global.ExecutionToolArgs = api;
 })(typeof window === 'undefined' ? globalThis : window);

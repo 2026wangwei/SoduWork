@@ -143,9 +143,9 @@ function normalizeUrl(value) {
   return parsed.href;
 }
 
-async function evalRaw(expression) {
+async function evalRaw(expression, limit = MAX_EXPRESSION_LENGTH) {
   if (typeof expression !== 'string' || !expression.trim()) throw new Error('eval 表达式不能为空');
-  if (expression.length > MAX_EXPRESSION_LENGTH) throw new Error('eval 表达式过长');
+  if (expression.length > limit) throw new Error('eval 表达式过长');
   const result = await send('Runtime.evaluate', {
     expression,
     returnByValue: true,
@@ -153,14 +153,23 @@ async function evalRaw(expression) {
     userGesture: true,
   });
   if (result?.exceptionDetails) {
-    throw new Error(result.exceptionDetails.text || result.exceptionDetails.exception?.description || '页面脚本执行失败');
+    const detail = result.exceptionDetails;
+    const thrown = detail.exception?.value;
+    const message = detail.exception?.description || (typeof thrown === 'string' && thrown) || detail.text;
+    throw new Error((message || '页面脚本执行失败').slice(0, 1500));
   }
   return result?.result?.value;
 }
 
 async function evalJs(expression) {
-  const value = await evalRaw(`(()=>{try{return JSON.stringify(${expression || 'undefined'})}catch(e){return 'ERR: '+e.message}})()`);
-  if (typeof value === 'string' && value.startsWith('ERR: ')) throw new Error(value.slice(5));
+  if (expression.length > MAX_EXPRESSION_LENGTH) throw new Error('eval 表达式过长');
+  // Compile without running. An exception from user code must never cause a second execution.
+  const asExpression = `(async()=> (\n${expression}\n))()`;
+  const parsed = await send('Runtime.compileScript', {
+    expression: asExpression, sourceURL: 'soduwork-browser-eval', persistScript: false,
+  });
+  const program = parsed.exceptionDetails ? `(async()=>{\n${expression}\n})()` : asExpression;
+  const value = await evalRaw(`(async()=>JSON.stringify(await ${program}))()`, MAX_EXPRESSION_LENGTH + 128);
   return value === undefined ? 'undefined' : value;
 }
 
@@ -282,7 +291,7 @@ function parseSteps(raw) {
       throw new Error(`第 ${index + 1} 项 fill 需要 sel 和 value`);
     }
     if (key === 'fill' && (!step.fill.sel.trim() || step.fill.value.length > 100_000)) throw new Error(`第 ${index + 1} 项 fill 内容无效或过长`);
-    return step;
+    return { [key]: step[key] };
   });
 }
 
@@ -320,15 +329,19 @@ try {
       console.log(consoleErrors.length ? consoleErrors.join('\n') : '（没有控制台报错）');
     } else if (cmd === 'do') {
       let totalWait = 0;
-      for (const step of parsedSteps) {
-        if (step.goto) { await goto(step.goto); console.log('→ ' + step.goto); }
-        else if (step.click) console.log('click ' + step.click + ' → ' + await click(step.click));
-        else if (step.upload) console.log('upload ' + step.upload.sel + ' → ' + await upload(step.upload));
-        else if (step.fill) console.log('fill ' + step.fill.sel + ' → ' + await fill(step.fill.sel, step.fill.value));
-        else if (step.wait !== undefined) { totalWait += Number(step.wait); if (totalWait > MAX_TOTAL_WAIT_MS) throw new Error('动作总等待时间超过 2 分钟'); await sleep(Number(step.wait)); }
-        else if (step.eval) console.log('eval → ' + await evalJs(step.eval));
-        else if (step.shot) console.log('已截图：' + await shot(step.shot));
-        else if (step.text) console.log('--- 页面文字 ---\n' + await pageText());
+      for (const [index, step] of parsedSteps.entries()) {
+        try {
+          if (step.goto) { await goto(step.goto); console.log('→ ' + step.goto); }
+          else if (step.click) console.log('click ' + step.click + ' → ' + await click(step.click));
+          else if (step.upload) console.log('upload ' + step.upload.sel + ' → ' + await upload(step.upload));
+          else if (step.fill) console.log('fill ' + step.fill.sel + ' → ' + await fill(step.fill.sel, step.fill.value));
+          else if (step.wait !== undefined) { totalWait += Number(step.wait); if (totalWait > MAX_TOTAL_WAIT_MS) throw new Error('动作总等待时间超过 2 分钟'); await sleep(Number(step.wait)); }
+          else if (step.eval) console.log('eval → ' + await evalJs(step.eval));
+          else if (step.shot) console.log('已截图：' + await shot(step.shot));
+          else if (step.text) console.log('--- 页面文字 ---\n' + await pageText());
+        } catch (error) {
+          throw new Error(`步骤 ${index + 1} (${Object.keys(step)[0]}): ${error.message}`);
+        }
       }
     } else {
       throw new Error('不认识的命令：' + cmd);

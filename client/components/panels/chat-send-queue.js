@@ -8,6 +8,49 @@
       '<button type="button" data-queue-action="add" aria-label="添加需求" title="添加需求">' +
       '<span class="nqueue-add-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span></button></div>';
   }
+  function nativeTaskTurn(ctx, entry) {
+    const id = entry?.taskId, conversationId = ctx._sessionId, snapshot = ctx._snap;
+    if (!id || !conversationId || entry.queueRemoved || entry.unavailable || entry.executionElsewhere || !snapshot) return null;
+    const task = (typeof Store !== 'undefined' && Store.confirmedTask?.(id)) || entry.task;
+    if (!task || task.id !== id || task.readOnly || task.canContinueExecution === false || task.canViewExecution === false ||
+        task.reviewRejected || task.workRouting?.reworkPending || task.reviewedAt || task.archivedAt ||
+        ['done', 'cancel'].includes(task.status) || ['reviewing', 'delivered', 'closed'].includes(task.requirementStage)) return null;
+    const stored = task.workRouting?.conversationTurn;
+    const local = (snapshot.execution?.turnQueue?.tasks || []).filter(row => row.taskId === id &&
+      row.conversationId === conversationId && row.status === 'awaiting_input' && row.clarificationTurnId);
+    if (stored && (stored.executor !== 'native' || stored.conversationId !== conversationId || stored.reworkRequestId ||
+        stored.deliveryIssue?.code && stored.deliveryIssue.code !== 'capture_pending')) return null;
+    const waiting = new Set(local.map(row => row.clarificationTurnId));
+    if (stored?.state === 'awaiting_input' && stored.turnId) waiting.add(stored.turnId);
+    const hasDelivery = turnId => snapshot.requirementDeliveryReceipts?.tasks?.[id]?.some(row =>
+      row.category === 'primary' && row.evidenceMeta?.conversationId === conversationId &&
+      [row.evidenceMeta.identifier, row.evidenceMeta.submissionId].includes(turnId));
+    if (waiting.size) {
+      const [turnId] = waiting;
+      if (waiting.size !== 1 || hasDelivery(turnId) || stored?.turnId && (stored.turnId !== turnId ||
+          !['queued', 'running', 'waiting', 'awaiting_input'].includes(stored.state))) return null;
+      return {taskId:id, turnId, state:'awaiting_input'};
+    }
+    if (task.canContinueExecution === true && stored?.state === 'completed' && stored.turnId && !hasDelivery(stored.turnId))
+      return {taskId:id, turnId:stored.turnId, state:'completed'};
+    return null;
+  }
+  function composerTaskTurn(ctx, explicit) {
+    const snapshot = ctx._snap, queue = snapshot?.execution?.turnQueue;
+    if (!ctx._activeCollabTaskId || ctx._sessionOptions?.acceptanceSession || ctx._sessionOptions?.acceptanceExecutionSession ||
+        ctx._sessionOptions?.reworkSession || snapshot?.cloudHandoff || snapshot?.snapshot?.cloudHandoff ||
+        [snapshot?.execution, snapshot?.snapshot?.execution].some(value => value?.cloud || value?.mode === 'cloud') ||
+        queue?.paused || queue?.activeTaskId || queue?.activeQueueId || snapshot?.execution?.running ||
+        snapshot?.execution?.recoveryRequired || ['streaming', 'queued'].includes(snapshot?.status)) return null;
+    const entry = ctx._collabTasks?.get(ctx._activeCollabTaskId), turn = nativeTaskTurn(ctx, entry);
+    if (!turn) return null;
+    if (explicit) return turn.taskId === explicit.taskId && turn.turnId === explicit.turnId && turn.state === explicit.state ? turn : null;
+    if (turn.state !== 'awaiting_input') return null;
+    // Only an unambiguous outstanding question owns the normal send button.
+    for (const other of ctx._collabTasks.values())
+      if (other !== entry && nativeTaskTurn(ctx, other)?.state === 'awaiting_input') return null;
+    return turn;
+  }
   function create(ctx) {
   let sendingNow = null, verifying = null;
   const currentSend = () => sendingNow && sendingNow.ref === ctx._ref && sendingNow.epoch === ctx._viewEpoch;
@@ -39,6 +82,7 @@
     // A newly submitted turn owns its pending position even when an older attempt has a receipt.
     if (pending) return 'queued';
     if (ctx._collabStarts && ctx._collabStarts.has(id)) return 'starting';
+    if (nativeTaskTurn(ctx, entry)?.state === 'awaiting_input') return 'awaiting_input';
     const business = normalize(businessTask.status);
     if (business === 'completed' || business === 'cancelled') return business;
     if (terminal(receipt && receipt.status)) return normalize(receipt.status);
@@ -116,6 +160,7 @@
     // area. They do not enter the local requirement acceptance queue/history.
     const entries = ctx._collabEntries();
     const states = new Map(entries.map(entry => [entry.taskId, taskState(entry)]));
+    const automatic = composerTaskTurn(ctx);
     const completed = entries.filter(entry => !cloudConversation &&
       /^(completed|awaiting-review)$/.test(states.get(entry.taskId)));
     /*
@@ -138,7 +183,7 @@
       if (/^(running|starting|waiting-user)$/.test(status)) rows.unshift(row);
       else rows.push(row);
     });
-    const labels = { running: '执行中', waiting: '等待确认', 'awaiting-review': '待验收',
+    const labels = { running: '执行中', waiting: '等待确认', 'awaiting-review': '待验收', awaiting_input:'等待补充说明',
       'waiting-user': '等待输入', transferred: '已转交 · 查看进展', failed: '执行失败', stopped: '已停止', todo: '待发送', starting: '准备中' };
     const action = (name, label, row) => '<button type="button" data-queue-action="' + name + '" data-queue-id="' +
       ctx.esc(row && row.id || '') + '" data-task-id="' + ctx.esc(row && row.taskId || '') + '"' +
@@ -159,6 +204,7 @@
       '</div>' + addDock() + '</div>' +
       '<div class="nqueue-goal-slot"></div><div class="nqueue-items" aria-label="待发送队列">' + rows.map((row, index) => {
       const entry = ctx._collabTasks.get(row.taskId);
+      const clarification = activeComposerTurn(entry);
       const transferred = Boolean(entry && entry.task && entry.task.readOnly);
       const nativeId = !row.id.startsWith('task:');
       const status = nativeId ? (row.taskId ? taskState(entry || {taskId:row.taskId}, row) : 'queued') : states.get(row.taskId);
@@ -193,6 +239,8 @@
           (recovery && recovery.taskId === row.taskId ? action('retry-model', recovery.requiresModelChange ? '切换模型后恢复' : '恢复这一轮', { id: recovery.id }) : action('retry', '重试需求', row)) : '') +
         (!transferred && !nativeId && status === 'todo' && !row.native ?
           action('arrange', '执行方式', row) + action('start', '发送需求', row) : '') +
+        (status === 'awaiting_input' && clarification ? (automatic ? '' : action('follow-up', '作为需求补充发送', {id:clarification.turnId,taskId:row.taskId})) +
+          action('discuss', '作为普通讨论发送', {id:clarification.turnId,taskId:row.taskId}) : '') +
         (!active ? action('remove', '<span class="nqueue-sr">移除</span>' + icon('remove'), row) : '') +
         (movable ? '<details class="nqueue-more"><summary aria-label="更多队列操作" title="更多操作">' + icon('more') +
           '</summary><div>' + (showImmediate ? action('edit', '调整内容', row) : '') + action('up', '向上移动', row) + action('down', '向下移动', row) + '</div></details>' : '') + '</div>';
@@ -202,7 +250,7 @@
         '</span>' + (recoveryRequired ? action('resume', checking ? '核实中…' : '核实执行状态') :
           recovery ? action('retry-model', recovery.requiresModelChange ? '切换模型后恢复' : '恢复这一轮', { id: recovery.id }) : action('resume', '继续队列')) + '</div>' : '') +
       (ctx._queueHistoryOpen && completed.length ? '<div class="nqueue-history">' + completed.map(entry => {
-        const rt = entry && entry.task || {};
+        const rt = (typeof Store !== 'undefined' && Store.confirmedTask?.(entry.taskId)) || entry.task || {};
         // Derive receipt wording from current state so rejected approvals do not remain labeled pending acceptance.
         // Awaiting merge after project acceptance is a valid intermediate state, distinct from blocked completion.
         const rtEng = Boolean(rt.projectId || rt.repoId)
@@ -211,12 +259,16 @@
           ? '已验收 · 已办结'
           : rt.reviewedAt ? (rtEng ? '已验收 · 等待合并' : '已验收 · 办结中')
           : rt.reviewRejected ? '已打回 · 等待返修'
-          : '已返回结果 · 待需求验收';
+          : rt.requirementStage === 'reviewing' || /^(reviewing|review|pending_review|waiting_review)$/.test(rt.ai?.executionState || rt.ai?.state || '')
+            ? '已返回结果 · 待需求验收' : '本轮执行已结束';
+        const previous = activeComposerTurn(entry);
         const reworkAction = rt.reviewRejected && rt.canContinueExecution === true
           ? '<button type="button" class="nqueue-rework-action" data-task-rework="' + ctx.esc(entry.taskId) + '">继续修正</button>'
           : '';
         return '<div class="nqueue-receipt"><span aria-hidden="true">✓</span><span>' + ctx.esc(entry.task.title || '需求') +
-          '</span><small>' + ctx.esc(receipt) + '</small>' + reworkAction + '<button type="button" data-task-receipt="' + ctx.esc(entry.taskId) +
+          '</span><small>' + ctx.esc(receipt) + '</small>' + reworkAction +
+          (previous?.state === 'completed' ? action('continue-completed', '作为需求补充发送', {id:previous.turnId,taskId:entry.taskId}) : '') +
+          '<button type="button" data-task-receipt="' + ctx.esc(entry.taskId) +
           '">查看详情</button></div>';
       }).join('') + '</div>' : '') +
       (ctx._queueEdit ? '<div class="nqueue-editor"><label for="nqueueEditText">调整尚未发送的内容</label>' +
@@ -239,12 +291,29 @@
       if (restoreGoalFocus) focused.focus({ preventScroll: true });
     }
   }
+  function activeComposerTurn(entry) {
+    if (!entry || entry.taskId !== ctx._activeCollabTaskId || ctx._runtimeBusy?.()) return null;
+    const turn = nativeTaskTurn(ctx, entry);
+    return turn && composerTaskTurn(ctx, turn);
+  }
 
   async function _queueAction(action, id, taskId) {
     if (currentSend() && sendingNow.id === id) return;
     if (action === 'history') { ctx._queueHistoryOpen = !ctx._queueHistoryOpen; _renderQueue(ctx._mount()); return; }
     if (action === 'add') { ctx._openTaskPicker(); return; }
     const entry = ctx._collabTasks.get(taskId);
+    if (action === 'follow-up' || action === 'continue-completed' || action === 'discuss') {
+      const turn = activeComposerTurn(entry);
+      if (!turn || turn.turnId !== id || turn.state !== (action === 'continue-completed' ? 'completed' : 'awaiting_input')) return;
+      const input = ctx._mount()?.querySelector('#nchatInput');
+      if (!input?.value?.trim() && !ctx._messageAttachments?.has?.()) {
+        input?.focus?.();
+        global.petSay?.('请先在输入框填写消息或添加附件。');
+        return;
+      }
+      await ctx._send(undefined, action === 'discuss' ? {ordinaryDiscussion:turn} : {requirementFollowUp:turn});
+      return;
+    }
     if ((action === 'start' || action === 'arrange') &&
         (!entry || entry.queueRemoved || entry.nativeTurn || taskState(entry) !== 'todo')) return;
     if (action === 'arrange') { await global.RequirementAssignment?.open(taskId, 'ai'); return; }
@@ -375,5 +444,5 @@
   }
     return { _queueRows, _renderQueue, _queueAction, _updateQueueOrder, _cancelQueued };
   }
-  global.ChatSendQueue = { create, addDock };
+  global.ChatSendQueue = { create, addDock, composerTaskTurn };
 })(window);

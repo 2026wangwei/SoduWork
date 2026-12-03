@@ -103,11 +103,18 @@ class Channel:
             run = _RUNS.get(self.ref)
             if not run or self.closed or (run.get("accessPolicy") or {}).get("policyHash") != self.policy.get("policyHash"):
                 return {"ok": False}
+            change = run.get("_accessTransition") or {}
+            if change.get("cancelled") or change.get("persistFailed") or run.get("stopping"):
+                return {"ok": False}
             run["appliedAccessPolicy"] = {
                 **self.policy, "agent": self.agent,
                 "enforcement": "native-permissions-and-host-tools", "sandbox": False,
                 "nativeMode": str(value.get("nativeMode") or ""),
                 "state": "applied", "appliedAt": time.time()}
+            if change.get("phase") == "applying" and self.policy["policyHash"] == change["targetPolicy"]["policyHash"]:
+                # A reinitialized bridge can send the next prompt as soon as this ACK returns.
+                from . import access_transition
+                return {"ok": access_transition.commit_native(self.ref, run, change)}
         _save_meta(self.ref)
         return {"ok": True}
 
@@ -186,7 +193,9 @@ class Channel:
         with self.condition:
             from . import access_transition
             from .local_base import _RUNS
-            if access_transition.active(_RUNS.get(self.ref) or {}):
+            run = _RUNS.get(self.ref) or {}
+            if (access_transition.active(run) or run.get("stopping") or
+                    (run.get("accessPolicy") or {}).get("policyHash") != self.policy.get("policyHash")):
                 return {"decision": "deny"} if question else "deny"
             if self.closed and question:
                 return {"decision": "deny"}
