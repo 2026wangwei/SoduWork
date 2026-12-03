@@ -4,6 +4,10 @@
 @import url("./chat-opening.css");
 @import url("./chat-workbench-toolbar.css");
 
+.nchat-rework-mode:not([hidden]){display:flex;align-items:center;gap:8px;padding:4px 10px;color:var(--ink-3);font-size:var(--font-min-readable,14px)}
+.nchat-rework-mode [data-chat-rework-title]{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nchat-rework-mode button{flex:none;background:none;border:0;color:var(--accent);font:inherit;cursor:pointer}
+
 /*
  * Native conversation view shares the starter's width, radii, and theme. Keep hover hit
  * boxes stable, reserve pointer cursors for visible controls, and animate status only
