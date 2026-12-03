@@ -13,7 +13,7 @@ import unittest
 from uuid import uuid4
 from unittest.mock import patch
 
-from app.services import acp_bridge as bridge, codex_acp_outcome as outcome, codex_image_history, runner_sources
+from app.services import acp_bridge as bridge, codex_acp_outcome as outcome, codex_background_history, codex_image_history, runner_sources
 
 
 _PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgMvoAAAF2AS0I82MqAAAAAElFTkSuQmCC"
@@ -425,9 +425,9 @@ class CodexAcpOutcomeTests(unittest.TestCase):
         self.assertFalse(acp.transition.busy())
 
 
-class CodexImageHistoryTests(unittest.TestCase):
+class CodexNativeHistoryTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix="soduwork-image-history-")
+        temp = tempfile.TemporaryDirectory(prefix="soduwork-native-history-")
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.store = self.root / "local-runs"
@@ -458,7 +458,7 @@ class CodexImageHistoryTests(unittest.TestCase):
         self.receipt.unlink()
         missing = codex_image_history.lookup(str(self.store), self.request)
         self.assertEqual(missing, {**result, "binding": binding, "archiveMissing": True, "callIds": []})
-        with patch.object(codex_image_history.os, "scandir", side_effect=PermissionError()):
+        with patch.object(codex_image_history.codex_rollout.os, "scandir", side_effect=PermissionError()):
             self.assertEqual(codex_image_history.lookup(str(self.store), self.request), {})
         for rows in ([self.call], [self.output], [self.output, self.call], [self.call, self.call, self.output],
                      [self.call, self.output, self.output], [self.call, self.header, self.output],
@@ -475,6 +475,60 @@ class CodexImageHistoryTests(unittest.TestCase):
         for delta in ({"ref": "../run-1"}, {"calls": self.request["calls"] * 2}, {"calls": [None]},
                       {"calls": self.request["calls"] * 1025}):
             self.assertFalse(self.read(self.header, self.call, self.output, request={**self.request, **delta}))
+
+    def test_yielded_command_requires_a_unique_correlated_native_envelope(self):
+        meta = {**self.metadata, "state": "done"}
+        (self.archive / "meta.json").write_text(json.dumps(meta))
+        event = {"kind": "do", "toolKind": "execute", "callId": "web", "arguments": {"command": "serve site"}}
+        journal = [{"kind": "user"}, event, {"kind": "say"}, {"kind": "say"}, {"kind": "turn-end"}]
+        events_file = self.archive / "events.jsonl"
+
+        def write_events(rows):
+            events_file.write_text("\n".join(json.dumps({**row, "seq": index}) for index, row in enumerate(rows, 1)))
+
+        write_events(journal)
+        request = {"ref": "run-1", "revision": 5, "adapterId": "codex-harness", "callIds": ["web"]}
+        native = {"type": "function_call", "name": "exec_command", "call_id": "web",
+                  "arguments": json.dumps({"cmd": "serve site", "workdir": meta["ws"]})}
+        returned = {"type": "function_call_output", "call_id": "web", "output":
+                    "Chunk ID: a527bd\r\nWall time: 10.0114 seconds\r\nProcess running with session ID 187\r\nOutput:\nServing"}
+
+        def check(*items):
+            self.receipt.write_text("\n".join(map(json.dumps, [self.header, *[
+                {"type": "response_item", "payload": item} for item in items]])))
+            return codex_background_history.lookup(self.store, request).get("callIds", [])
+
+        self.assertEqual(check(native, returned), ["web"])
+        same_folder = Path(meta["ws"]).as_posix() + "/"
+        self.assertEqual(check({**native, "arguments": json.dumps({"cmd": "serve site", "workdir": same_folder})},
+                               returned), ["web"])
+        self.assertEqual(check({**native, "arguments": json.dumps({"cmd": "serve site", "workdir": same_folder + "../work"})},
+                               returned), [])
+        for records in ([native], [returned, native], [native, returned, returned],
+                        [native, native, returned], [{**native, "name": "write_stdin"}, returned],
+                        [{**native, "arguments": '{"cmd":"different command"}'}, returned],
+                        [{**native, "arguments": '{"cmd":"serve site","workdir":"/elsewhere"}'}, returned],
+                        [native, {**returned, "output": "Process exited with code 0\nOutput:\n" + returned["output"]}]):
+            self.assertEqual(check(*records), [])
+        for rows in (journal[:-1], [journal[0], event, event, *journal[3:]],
+                     [*journal[:3], {"kind": "out", "callId": "web"}, journal[-1]]):
+            write_events(rows)
+            self.assertEqual(check(native, returned), [])
+        write_events(journal)
+        self.assertEqual(check(native, returned), ["web"])
+
+        # A personal Codex session must use the native home bound to this Runner ref.
+        from app.services import codex_account_home
+        request["adapterId"] = meta["cli"] = "codex"
+        (self.archive / "meta.json").write_text(json.dumps(meta))
+        self.assertEqual(check(native, returned), [])
+        home = Path(codex_account_home.conversation_dir(str(self.root), "run-1"))
+        private_file = home / "sessions" / "1970/01/01" / self.receipt.name
+        private_file.parent.mkdir(parents=True)
+        private_file.write_bytes(self.receipt.read_bytes())
+        self.assertEqual(codex_background_history.lookup(self.store, request)["callIds"], ["web"])
+        (self.archive / "meta.json").write_text(json.dumps({**meta, "eventDestination": "hub"}))
+        self.assertEqual(codex_background_history.lookup(self.store, request), {})
 
     def test_windows_handle_change_time_preserves_evidence_checks_for_historical_image_reads(self):
         # Windows can return creation time from lstat and change time from

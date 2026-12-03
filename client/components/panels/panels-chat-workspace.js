@@ -66,9 +66,11 @@
     autoPreviewed: false, autoPreviewKey: '', settledTurn: '', pendingPreviews: new Map(),
     active: '', files: [], summaryFiles: [], changes: [], services: [], tabs: [], states: Object.create(null),
     signature: '', seq: 0, epoch: 0, previewKey: '', previewText: '', previewError: '', previewLoading: false,
-    fileChanges: null, editor: null, editorDrafts: Object.create(null), editorDirty: false,
+    linkJournal: null, editor: null, editorDrafts: Object.create(null), editorDirty: false,
     observer: null, visibilityObserver: null, unlisten: null, unlistenElement: null, nativeShown: '', nativePending: false, frame: 0, nativeRequest: 0,
   };
+  let autoTurns = info.previewTurns();
+  let allowAutoPreview = true;
   const READ_IMAGE_CACHE_BYTES = 64 * 1024 * 1024, READ_IMAGE_CACHE_TABS = 4;
   let readImageRevision = 0, readImageUse = 0;
   function sessionApi() {
@@ -202,7 +204,7 @@
   function canAutoPreview(file) {
     // Automatic output handling stays inside the right pane. Other results
     // remain conversation cards until the user chooses an explicit file action.
-    return !WB.historyPreview && (!file.archivedReadOnly || currentTurnOriginal(file) || file.pluginPageEntry && file.turnId === WB.settledTurn && WB.settledTurn) && !requiresExternalOpen(file, previewKind(file));
+    return allowAutoPreview && autoTurns.allows(file) && !WB.historyPreview && (!file.archivedReadOnly || currentTurnOriginal(file) || file.pluginPageEntry && file.turnId === WB.settledTurn && WB.settledTurn) && !requiresExternalOpen(file, previewKind(file));
   }
   function requiresExternalOpen(file, kind) {
     return kind === 'external' || (kind === 'pdf' && !((WB.historyPreview || file.archivedReadOnly) ? file.artifactId : file.path));
@@ -217,7 +219,7 @@
   function materializePreview(file, materialize, activate, automatic) {
     const id = fileKey(file), pending = WB.pendingPreviews;
     const existing = pending.get(id);
-    const request = existing || { automatic };
+    const request = existing || { automatic, user: autoTurns.user };
     // Reuse the bytes in flight, but let an explicit click after closing or
     // changing tabs take focus again. A later manual close still wins.
     if (activate && (!existing || !automatic)) {
@@ -230,7 +232,8 @@
     pending.set(id, request);
     const current = previewOwner();
     materialize(file, sessionApi(), context().ref, { previewOnly: automatic }).then(local => {
-      if (!current()) return;
+      if (!current() || request.automatic && (request.user !== autoTurns.user || context().pending ||
+          WB.manualClosed || !canAutoPreview(file))) return;
       WB.files = WB.files.map(item => fileKey(item) === id ? local : item);
       const focus = WB.cloudOpenRequest === request && WB.active === request.active && !WB.manualClosed;
       const tab = openFile(local, focus, request.automatic);
@@ -384,10 +387,10 @@
         ((owner?.deliveryTurn && item.turnId === owner.deliveryTurn) || archiveIds.has(item.artifactId)));
       if (versions.length) file = versions.length === 1 ? versions[0] : null;
     }
-    if (!file && !remoteId && WB.fileChanges?.files?.length) {
+    if (!file && !remoteId && WB.linkJournal?.files?.length) {
       // A control painted before the archive index arrived can still carry its
       // journal path. Resolve it against that journal and the reply's receipts.
-      const journal = WB.fileChanges;
+      const journal = WB.linkJournal;
       const recorded = links.workspaceFileTarget(value, journal.files.map(change =>
         ({ relative: change.path, change, journalOrigin: journal })), journal.cwd);
       if (recorded) file = links.archivedJournalWebsite(recorded, files);
@@ -909,8 +912,11 @@
     WB.historyPreview = snapshot?.localReplica === true;
     const turnTools = currentTurnTools(snapshot || {});
     const nextChanges = changes(turnTools);
-    WB.fileChanges = info.currentWorkJournal(snapshot);
-    const nextFiles = links.mergeFileChanges(files, WB.fileChanges);
+    // A retained link can name an old workspace after a follow-up. Its journal
+    // can identify an archived website even when it no longer describes current work.
+    WB.linkJournal = snapshot?.fileChanges || snapshot?.execution?.fileChanges || null;
+    const currentJournal = info.currentWorkJournal(snapshot);
+    const nextFiles = links.mergeFileChanges(files, currentJournal);
     // Text and HTML can open through their workspace path before the artifact
     // index arrives. Binary previews need the indexed file's read action.
     for (const file of nextFiles) {
@@ -939,13 +945,14 @@
     const nextServices = services(turnTools, { cloud: remote, cloudHost })
       .map((item) => ({ ...item, titleSource: item.title, stateSource: item.state,
         title: tr(item.title), state: tr(item.state) }));
+    allowAutoPreview = autoTurns.update(snapshot, nextFiles, nextServices, WB, context());
     const scope = workScope();
     const signature = scope + '::' + nextFiles.map((item) => artifactKey(item) + ':' + item.at + ':' + item.size + ':' + (item.title || '') + ':' + (item.change?.action || '')).join('|') + '::' +
-      [WB.historyPreview, context().outputsReady, settled, turn, deliveryFiles.map(artifactKey).join('|')].join(':') + '::' +
+      [WB.historyPreview, allowAutoPreview, autoTurns.user, context().outputsReady, settled, turn, deliveryFiles.map(artifactKey).join('|')].join(':') + '::' +
       nextSummaryFiles.map(item => artifactKey(item) + ':' + Boolean(item.changedInTurn)).join('|') + '::' +
       selection.images.map(item => artifactKey(item) + ':' + Boolean(item.changedInTurn)).join('|') + '::' +
       nextChanges.map((item) => item.id + ':' + item.state).join('|') + '::' +
-      (WB.fileChanges?.capturedAt || 0) + '::' +
+      (currentJournal?.capturedAt || 0) + '::' +
       nextServices.map((item) => item.id + ':' + item.state + ':' + item.url).join('|');
     if (signature === WB.signature) {
       let restored = false;
@@ -957,8 +964,8 @@
     WB.signature = signature;
     WB.files = nextFiles; WB.summaryFiles = nextSummaryFiles; WB.changes = [
       ...nextChanges,
-      ...(Array.isArray(WB.fileChanges?.files) ? WB.fileChanges.files.filter(item =>
-        links.workspaceFileTarget(item.path, WB.summaryFiles, WB.fileChanges.cwd)).map(item => ({
+      ...(Array.isArray(currentJournal?.files) ? currentJournal.files.filter(item =>
+        links.workspaceFileTarget(item.path, WB.summaryFiles, currentJournal.cwd)).map(item => ({
         id: 'file:' + item.path, action: item.action === 'created' ? '新增' : item.action === 'deleted' ? '删除' : item.action === 'renamed' ? '重命名' : '修改',
         name: baseName(item.path), path: item.path, state: '已完成', fileChange: item,
       })) : []),
@@ -1019,11 +1026,10 @@
       .filter(file => canAutoPreview(file) && deliveryRank(file) < 99)
       .sort((left, right) => deliveryRank(left) - deliveryRank(right) ||
         Number(right.at || 0) - Number(left.at || 0))[0];
-    const live = (!WB.historyPreview || snapshot?.cloudHandoff?.taskId) && WB.services.find((item) => item.url && !/失败|停止|failed|stopped/i.test(item.stateSource || item.state || ''));
+    const live = (!WB.historyPreview || snapshot?.cloudHandoff?.taskId) && WB.services.find((item) => item.url && autoTurns.allowsService(item) && !/失败|停止|failed|stopped/i.test(item.stateSource || item.state || ''));
     // An explicitly presented new screenshot may replace an automatic page,
     // while the existing manual-focus/close guards below remain authoritative.
-    const attaching = context().sessionId && !context().ref;
-    const candidate = attaching ? null : explicitImage ? { kind: 'file', item: explicitImage,
+    const candidate = !allowAutoPreview ? null : explicitImage ? { kind: 'file', item: explicitImage,
       key: scope + ':artifact:' + artifactKey(explicitImage) }
       : live ? { kind: 'service', item: live,
       key: scope + ':service:' + live.id + ':' + live.url }
@@ -1048,6 +1054,7 @@
   function resetWorkbench() {
     const previousRoot = WB.root;
     WB.historyPreview = false;
+    autoTurns = info.previewTurns(); allowAutoPreview = true;
     WB.tabs.forEach(tab => tab.dispose?.());
     if (WB.frame) (global.cancelAnimationFrame || clearTimeout)(WB.frame);
     WB.nativeRequest++;
@@ -1071,7 +1078,7 @@
       active: '', files: [], summaryFiles: [], changes: [], services: [],
       tabs: [], states: Object.create(null), signature: '', previewKey: '', previewText: '', previewError: '',
       previewRequest: null, cloudOpenRequest: null, openingTaskFiles: new Set(),
-      previewLoading: false, fileChanges: null, editor: null, editorDrafts: Object.create(null), editorDirty: false,
+      previewLoading: false, linkJournal: null, editor: null, editorDrafts: Object.create(null), editorDirty: false,
       nativeShown: '', nativePending: false, frame: 0, ...keep,
     });
     if (previousRoot) {
@@ -1121,6 +1128,7 @@
     return true;
   }
   global.ChatWorkbench = { bind: bindWorkbench, render: renderWorkbench, reset: resetWorkbench,
+                           restoreConversation: (snapshot, continuingHistory) => autoTurns.restore(snapshot, continuingHistory),
                            toggle: toggleWorkbench, maximize: maximizeWorkbench,
                            openOutput, openInput, openLink, openPath, openSavedDelivery, state: workbenchState, syncAnnotations };
   global.addEventListener?.('soduwork-data-scope-changed', resetWorkbench);

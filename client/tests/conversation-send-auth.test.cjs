@@ -1056,6 +1056,28 @@ test('the first actual send after a tail recovery checks late admission and pres
   assert.equal(checks, 2); assert.equal(f.turns.length, 2);
 });
 
+test('later trusted sends still require the original background command proof', async t => {
+  const f = await fixture(t, catalog.runtime('pi'));
+  const opened = await f.openInstalled({ adapterId: 'pi', cwd: f.root });
+  assert.equal(opened.ok, true, opened.reason);
+  const handle = f.bridge.get(opened.ref);
+  let available = true, checks = 0;
+  const verify = async () => {
+    checks++;
+    if (!available) throw Object.assign(Error('Original Runner is busy'), { code: 'HISTORY_UNRESOLVED_TOOLS' });
+  };
+  handle.verifyRecoverySend = verify;
+  handle.verifyRecoverySend.keepBackgroundProof = true;
+  assert.equal((await f.send(handle, 'New message', f.event)).accepted, true);
+  available = false;
+  const blocked = await f.send(handle, 'Another new message', f.event);
+  assert.equal(blocked.code, 'HISTORY_UNRESOLVED_TOOLS');
+  assert.equal(blocked.notSent, true);
+  assert.equal((await f.installed.send(handle.ref, 'background relay', [], {})).code, 'HISTORY_RECOVERY_DESKTOP_ONLY');
+  assert.equal(checks, 2);
+  assert.equal(f.turns.length, 1);
+});
+
 for (const spec of catalog.runtimes()) {
   test(spec.id + ': cached authenticated IPC first-send, expired renewal, history resume and uid isolation', async t => {
     const f = await fixture(t, spec);

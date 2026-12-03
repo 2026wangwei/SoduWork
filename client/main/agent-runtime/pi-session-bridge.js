@@ -372,6 +372,12 @@ function createPiSessionBridge(options) {
           const bound = await raw.bindTask?.(binding.taskId, binding.title || binding.taskTitle || '');
           if (bound?.ok === false) throw Error(bound.reason || '无法恢复需求关联');
         }
+        const legacySegments = [];
+        if (deviceContinuation || historyRecovery.historyRecovery?.retiredRunnerSources?.some(
+          source => source.id === row.id && source.backgroundCommands)) {
+          legacySegments.push({ sessionId: row.id, adapterId: row.adapterId || adapterId, path: row.path || row.id,
+            ...(deviceContinuation ? { executionOwner: deviceContinuation.original } : { started: true }) });
+        }
         restored = { version: 1, id: row.id, owner: deviceContinuation?.original || runtimeSegments.scope(legacyOptions.identity),
           ...(deviceContinuation ? { deviceShared: true, executionOwner: deviceContinuation.executionOwner } : {}),
           title: row.title || '', cwd: legacyOptions.cwd, originAdapter: previous?.originAdapter || row.adapterId || adapterId,
@@ -379,9 +385,8 @@ function createPiSessionBridge(options) {
           artifactHistory: require('../conversation/runtime-artifacts.cjs').forContinuation(
             require('../conversation/delivery-workspace.cjs').root(legacyOptions.cwd, legacyOptions.deliveryWorkspace),
             row.deviceTransferId ? undefined : historyRecovery.artifactHistory, previous?.artifactHistory),
-          segments: await require('../conversation/unstarted-pi-recovery.cjs').retire(previous, historyRecovery, deviceContinuation ?
-            [{ sessionId: row.id, adapterId: row.adapterId || adapterId, path: row.path || row.id,
-              executionOwner: deviceContinuation.original }] : []), deviceHistoryComplete: true,
+          segments: await require('../conversation/unstarted-pi-recovery.cjs').retire(previous, historyRecovery, legacySegments),
+          deviceHistoryComplete: true,
           deviceTransferId: row.deviceTransferId || '',
           deviceHistoryContext: require('../conversation/device-history-handover.cjs').context(row, historyRecovery.historyRecovery?.attachments || []),
           historyRecovery: historyRecovery.historyRecovery, readOnly: legacyOptions.readOnly,
@@ -422,7 +427,9 @@ function createPiSessionBridge(options) {
       };
       entry.raw = raw = switchable.create({ raw, options: legacyOptions, restored, openNative,
         verifyRecoveredTurn: id => replicaHistory?.prepareContinuation(id, { refresh: true }),
-        checkpointRetiringRunner: (id, nativeId) => replicaHistory?.checkpointRetiringRunner(id, nativeId),
+        checkpointRetiringRunner: (id, retiring) => replicaHistory?.checkpointRetiringRunner(id, retiring.sessionId,
+          ids => bySessionId.get(id) === entry && !entry.closed && entry.raw.nativeSessionId === retiring.sessionId &&
+            historyExecutionsIdle(ids, entry, retiring)),
         disposeNative: part => registry.disposeSession(part.adapterId, part.sessionId), probe, catalog: runtimeCatalog,
         changed(next) {
           entry.supervisor?.dispose(); entry.supervisor = null; entry.record = next.record;
@@ -1119,6 +1126,17 @@ function createPiSessionBridge(options) {
     const entry = byRef.get(String(ref || ''));
     return entry ? entry.runtimeView : null;
   }
+  function historyExecutionsIdle(ids, switchingEntry, retiring) {
+    return ids.every(id => {
+      if (openingHistoryIds.has(id) || workOpenings.has(id)) return false;
+      const entry = bySessionId.get(id);
+      // The switch owns the wrapper lock. Its checkpoint must still inspect
+      // the underlying execution, every other handle, and the Runner queues.
+      const handle = entry && entry === switchingEntry ? retiring : entry?.raw;
+      return [handle, sessionModule.findBySessionId?.(id)].every(candidate => !candidate || candidate.localReplica ||
+        (typeof candidate.snapshot === 'function' && !switchable.busy(candidate) && !switchable.goalSwitchBlocked(candidate.snapshot())));
+    });
+  }
 
   function goalCheckpoint(ref) {
     const key = String(ref || '');
@@ -1188,14 +1206,7 @@ function createPiSessionBridge(options) {
     get,
     list,
     findBySessionId,
-    historyExecutionsIdle(ids) {
-      return ids.every(id => {
-        if (openingHistoryIds.has(id) || workOpenings.has(id)) return false;
-        const handles = [bySessionId.get(id)?.raw, sessionModule.findBySessionId?.(id)];
-        return handles.every(handle => !handle || handle.localReplica || (typeof handle.snapshot === 'function' &&
-          !switchable.busy(handle) && !switchable.goalSwitchBlocked(handle.snapshot())));
-      });
-    },
+    historyExecutionsIdle: ids => historyExecutionsIdle(ids),
     findRunnerRow,
     probeMissingHistory,
     removeMissingHistory,

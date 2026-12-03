@@ -127,7 +127,10 @@ function install({ app, ipcMain, session, shell,
       await guard();
       if (action === 'continue-local') {
         if (!cloudCache) throw fail('DELIVERY_INVALID_SELECTION', '请在当前本地会话继续操作');
-        return await require('./cloud-result-local').create({ app, directory, owner, items: indexed, ids, guard });
+        // The visible cards omit supporting scripts and styles. Copy the files
+        // verified by the private cloud cache for this conversation.
+        const { files } = await handle.outputSnapshotAsync();
+        return await require('./cloud-result-local').create({ app, directory, owner, items: files, ids, guard });
       }
       if (action === 'open-archive' || options.bundle === true) {
         return await openPackage({ app, shell, handle, ids, options, action, owner, guard });

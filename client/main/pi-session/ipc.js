@@ -709,15 +709,27 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       };
       function bindRecoverySend(handle, verified) {
         const marker = verified?.historyRecovery?.transcriptTail;
-        const retired = verified?.historyRecovery?.retiredRunnerSources;
+        let retired = verified?.historyRecovery?.retiredRunnerSources;
         if ((!marker && !retired) || handle.verifyRecoverySend) return;
-        handle.verifyRecoverySend = async () => {
+        const verify = async () => {
           const nativeId = handle.nativeSessionId;
-          if (retired) await _sharedHistory.verifyRetiredToolSend(local.id, nativeId, retired);
+          if (retired) await _sharedHistory.verifyRetiredToolSend(local.id, nativeId,
+            handle.verifyRecoverySend.accepted ? retired.filter(source => source.id !== nativeId) : retired);
           else await _sharedHistory.verifyRecoverySend(local.id, nativeId, marker);
           await assertHistoryCurrent();
           if (session.get(handle.ref) !== handle || handle.nativeSessionId !== nativeId)
             throw Object.assign(Error('最后一条消息的发送状态已变化，请重新打开会话后确认。'), { code: 'HISTORY_PENDING_USER_TAIL_CHANGED' });
+        };
+        handle.verifyRecoverySend = verify;
+        handle.verifyRecoverySend.keepBackgroundProof = retired?.some(source => source.backgroundCommands) === true;
+        if (retired) handle.bindSwitchedBackgroundProof = historyRecovery => {
+          const sources = historyRecovery?.retiredRunnerSources;
+          if (!sources?.some(source => source.backgroundCommands)) return;
+          // A switch freezes the outgoing journal at its latest revision. A
+          // newly authenticated command can also outlive the one-time guard.
+          retired = sources;
+          if (!handle.verifyRecoverySend) handle.verifyRecoverySend = verify;
+          handle.verifyRecoverySend.keepBackgroundProof = true;
         };
       }
       if (automationContext) automationAccess.assertCurrent(automationContext, identity);
@@ -827,8 +839,13 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
             if (reusable && verified.historyRecovery?.transcriptTail) {
               reusable = live.snapshot().historyRecovery?.transcriptTail?.digest === verified.historyRecovery.transcriptTail.digest;
               if (reusable) bindRecoverySend(live, verified);
-            } else if (reusable && verified.historyRecovery?.retiredRunnerSources) bindRecoverySend(live, verified);
-            else if (live.verifyRecoverySend) reusable = false;
+            } else if (reusable && verified.historyRecovery?.retiredRunnerSources) {
+              // A yielded native command has no exit status. Keep its history
+              // in the prefix and send new input only to a fresh execution.
+              reusable = !verified.historyRecovery.retiredRunnerSources.some(source =>
+                source.backgroundCommands && source.id === live.nativeSessionId);
+              if (reusable) bindRecoverySend(live, verified);
+            } else if (live.verifyRecoverySend) reusable = false;
           }
           if (!reusable) {
             if (!await closeFailedOpen(live)) throw Error('原会话尚未完成关闭，请稍后重试');
@@ -1398,7 +1415,10 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     if (recovery) recovery.busy = true;
     try {
       const result = await submitConversation(ref, text, rawAttachments, rawOptions, observe, appRequest, guardFirstSend, verifyRecovery);
-      if (recovery && result?.accepted && handle.verifyRecoverySend === recovery) handle.verifyRecoverySend = null;
+      if (recovery && result?.accepted && handle.verifyRecoverySend === recovery) {
+        if (recovery.keepBackgroundProof) recovery.accepted = true;
+        else handle.verifyRecoverySend = null;
+      }
       return result;
     } finally { if (recovery) recovery.busy = false; release?.(); }
   }
@@ -1618,7 +1638,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     }
     catch (error) {
       if (taskTurn) await taskTurn.afterTurn('stopped').catch(() => {});
-      if (['HISTORY_PENDING_USER_TAIL_CHANGED', 'HISTORY_RECOVERY_DESKTOP_ONLY'].includes(error.code)) return { ok: false, accepted: false, notSent: true,
+      if (['HISTORY_PENDING_USER_TAIL_CHANGED', 'HISTORY_RECOVERY_DESKTOP_ONLY', 'HISTORY_UNRESOLVED_TOOLS', 'RUNNER_HISTORY_BUSY'].includes(error.code)) return { ok: false, accepted: false, notSent: true,
         code: error.code, reason: error.message };
       return { ok: false, reason: String(error.message || error) };
     }

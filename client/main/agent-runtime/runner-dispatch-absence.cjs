@@ -45,4 +45,4 @@ async function confirmedAbsent(runtime, ref, sameDispatchConnection, { reportBus
   }
 }
 
-module.exports = { confirmedAbsent, missingArchive, historyPage, admissionStatus };
+module.exports = { confirmedAbsent, missingArchive, historyPage, admissionStatus, readQuery };

@@ -260,6 +260,61 @@ test('retiring a Runner in a recovered chat carries its checked cursor through a
   assert.deepEqual(segments.read(f.app, handle.sessionId).historyRecovery.retiredRunnerSources, [...prior, check]);
 });
 
+test('a switch can seal a second yielded Codex command while other executions and admissions stay fenced', async t => {
+  const f = fixture(t), id = 'initial-codex', binding = 'a'.repeat(64);
+  const previous = { id, adapterId: 'codex', revision: '4', backgroundCommands: { callIds: ['first'], binding } };
+  const opened = await f.bridge.open({ ...options(f), deviceHistoryRecovery: {
+    row: { id, adapterId: 'codex' }, prefix: { messages: [], tools: [] },
+    historyRecovery: { mode: 'device-history', retiredRunnerSources: [previous] },
+  } });
+  assert.ok(opened.ok, opened.reason);
+  const handle = opened.session, retiredPi = handle.nativeSessionId;
+  assert.ok((await handle.selectAgent('codex-harness')).ok);
+  await send(handle, 'Generate the next page');
+  const current = { id: handle.nativeSessionId, adapterId: 'codex-harness', revision: '4',
+    backgroundCommands: { callIds: ['second'] } };
+  let otherBusy = true, pending = '', checkpointIdle, promoted;
+  handle.bindSwitchedBackgroundProof = recovery => { promoted = recovery.retiredRunnerSources; };
+  f.bridge.attachView({ ref: 'other-view', sessionId: retiredPi, snapshot: () => ({ status: otherBusy ? 'streaming' : 'idle' }), close() {} });
+  const runtime = { async rpc(op, request) {
+    const source = request.ref === id ? previous : current;
+    assert.equal(request.ref, source.id);
+    if (op === 'job.session') return { ok: true, data: { ok: true, ref: source.id, cli: source.adapterId, status: 'done',
+      seq: 4, items: [], ended: 10, workDir: f.root, deviceTransfer: { schemaVersion: 1, quiescent: true } } };
+    if (op === 'job.has') return { ok: true, data: { inflight: false, localWorkPending: false,
+      localAdmissionsPending: pending === source.id, admissionDurable: true, bootId: 'runner' } };
+    assert.equal(op, 'runtime.history.codexBackgroundCommands');
+    assert.deepEqual(request.callIds, source.backgroundCommands.callIds);
+    return { ok: true, data: { ref: source.id, revision: 4, callIds: request.callIds, binding } };
+  } };
+  f.bridge.setReplicaHistory({ async checkpointRetiringRunner(publicId, nativeId, executionsIdle) {
+    assert.equal(publicId, id);
+    assert.equal(nativeId, current.id);
+    assert.equal(f.bridge.historyExecutionsIdle([publicId]), false, 'external callers still see the active switch');
+    checkpointIdle = executionsIdle;
+    const record = segments.read(f.app, id);
+    const result = await require('../main/conversation/retired-tool-continuation.cjs').idle(
+      f.app, runtime, executionsIdle, record, [previous, current], () => {});
+    if (!result) throw Error('A background execution is still busy');
+    return result;
+  } });
+  assert.equal((await handle.selectAgent('pi')).ok, false, 'a busy handle on an earlier segment still owns its execution');
+  otherBusy = false;
+  for (const blocked of [id, current.id]) {
+    pending = blocked;
+    assert.equal((await handle.selectAgent('pi')).ok, false, 'pending admission for ' + blocked);
+    assert.equal(handle.nativeSessionId, current.id);
+  }
+  assert.equal(promoted, undefined, 'a refused switch cannot promote a send guard');
+  pending = '';
+  const changed = await handle.selectAgent('pi');
+  assert.ok(changed.ok, changed.reason);
+  assert.equal(checkpointIdle([id]), false, 'the previous switch cannot authorize a different active segment');
+  const expected = [previous, { ...current, backgroundCommands: { ...current.backgroundCommands, binding } }];
+  assert.deepEqual(segments.read(f.app, id).historyRecovery.retiredRunnerSources, expected);
+  assert.deepEqual(promoted, expected);
+});
+
 test('successful execution stays completed after switching away from and back to a retained failed Pi conversation', async t => {
   const f = fixture(t, { nativeHistory: true }), actor = identity('owner');
   const opened = await f.bridge.open({ ...options(f), identity: actor,

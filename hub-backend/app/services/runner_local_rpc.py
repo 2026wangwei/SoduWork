@@ -17,7 +17,7 @@ _CURRENT = contextvars.ContextVar("runner_local_request", default=None)
 _LIMITS = {"work": 8, "query": 8, "probe": 2, "control": 4}
 _QUERIES = {"job.has", "job.status", "job.info", "job.session", "agent.job",
             "runtime.sessions", "runtime.models", "runtime.history.imageReceipts", "runtime.history.qwenCancelledWrites",
-            "runtime.history.acpPlans", "runtime.content.read"}
+            "runtime.history.acpPlans", "runtime.history.codexBackgroundCommands", "runtime.content.read"}
 _CONTROLS = {"job.stop", "job.permission", "job.grants", "runtime.ping", "runtime.shutdown",
              "desktop.capability.reply"}
 
