@@ -74,7 +74,7 @@ if (typeof electron === 'string') {
     for (const file of ['theme/variables.css', 'components/panels/panels-chat.css', 'components/panels/chat-media.css']) {
       await run(`new Promise(resolve=>{const link=document.createElement('link');link.rel='stylesheet';link.href=${JSON.stringify(pathToFileURL(path.join(client, file)).href)};link.onload=resolve;document.head.append(link)})`);
     }
-    for (const file of ['vendor/markdown/purify.min.js', 'vendor/markdown/marked.umd.js', 'core/markdown.js', 'core/media-declaration.js', 'components/panels/chat-media.js', 'components/panels/chat-output-links.js', 'components/panels/chat-markdown.js', 'components/panels/chat-dom-patch.js']) {
+    for (const file of ['vendor/markdown/purify.min.js', 'vendor/markdown/marked.umd.js', 'core/markdown.js', 'core/media-declaration.js', 'components/panels/chat-media.js', 'components/panels/chat-output-links.js', 'components/panels/chat-markdown.js', 'components/panels/chat-dom-patch.js', 'components/panels/chat-decorate-carry.js']) {
       await run(fs.readFileSync(path.join(client, file), 'utf8') + '\nvoid 0;');
     }
     await run(`window.ctx={_ref:'media-a',esc:s=>String(s),_liveTextKey:'1:0'};window.md=ChatMarkdown.create(ctx,()=>{});
@@ -168,6 +168,43 @@ if (typeof electron === 'string') {
         assert.deepEqual(bound[0], {images:0,links:0},source);
         assert.equal(bound[1].images,1,source);
       }
+    });
+    await check('streaming and settled history carry read only the previously displayed immutable revision', async () => {
+      const results = await run(`(async () => {
+        const ref = 'carry-fixture', result = [], rows = [{role:'user',submissionId:'T1'},{role:'assistant'},
+          {role:'user',submissionId:'T2'},{role:'assistant'}];
+        const markup = (name, next) => rows.slice(0,next ? 4 : 2).map((row,i) => row.role === 'user' ?
+          '<div class="nmsg user"></div>' : '<div class="nmsg ai" data-chat-node="message:'+i+'" data-output-task="" data-delivery-current="'+
+          (i===3||!next)+'" data-delivery-final="true"><div class="ntext"><p>'+(i===1?name:'Updated.')+'</p></div></div>').join('');
+        for (const name of ['cat.png','clip.webm']) for (const mode of ['overwritten','unchanged-stamp','frozen','replaced-version']) {
+          const file = {artifactId:'same-id',relative:name,name,at:1,changedInTurn:true,primary:false,turnId:'T1'};
+          if (mode==='frozen'||mode==='replaced-version') Object.assign(file,{versionId:'v1',userMessageIndex:0});
+          const later = mode==='frozen'?file:{...file,at:mode==='overwritten'?2:1,turnId:'T2',userMessageIndex:2,
+            ...(mode==='replaced-version'&&{versionId:'v2'})};
+          const old = document.createElement('div'), next = markup(name,true), snapshot={messages:rows};
+          old.innerHTML = ChatOutputLinks.decorate(markup(name,false),[file],ref,{messages:rows.slice(0,2)});
+          const selector = '[data-output-image],[data-output-video]';
+          if (old.querySelectorAll(selector).length!==1) throw Error('Expected first-turn preview: '+name+' '+mode);
+          const settled=document.createElement('div'), streaming=document.createElement('div');
+          settled.innerHTML=ChatOutputLinks.decorate(next,[later],ref,snapshot,old);
+          streaming.innerHTML=next;
+          ChatDecorateCarry.reconcile(streaming,[later],ChatDecorateCarry.capture(old),snapshot);
+          for (const owner of [settled,streaming]) {
+            document.body.append(owner);
+            const earlier=owner.querySelector('[data-chat-node="message:1"]'), reads=[];
+            const options={ref,api:{artifactAction:async (_ref,id,operation)=>{reads.push(id);return {ok:false}}}};
+            ChatOutputLinks.hydrateImages(earlier,[later],options);
+            ChatOutputLinks.hydrateVideos(earlier,[later],options);
+            await new Promise(resolve=>setTimeout(resolve,0));
+            result.push([mode,earlier.querySelectorAll(selector).length,reads.length]);owner.remove();
+          }
+        }
+        return result;
+      })()`);
+      for (const [mode, cards, reads] of results) {
+        assert.deepEqual([cards, reads], mode === 'frozen' ? [1, 1] : [0, 0], mode);
+      }
+      assert.equal(results.length, 16);
     });
     await check('single landscape and portrait images stay complete within 360x280px and have 6px corners', async () => {
       for (const name of ['wide', 'tall', 'small']) {

@@ -244,7 +244,10 @@ if (typeof electron === 'string') {
         assert.equal(await js('ChatWorkbench.state().open'), true);
         await click('Array.from(document.querySelectorAll(".nmsg.ai [data-open-app]")).find(e=>e.textContent==="成果说明")');
         await until(() => js('document.querySelector(".ncw-markdown h1")?.textContent==="历史成果说明"'));
-        await click('document.querySelector(".noutput-image")');
+        assert.equal(await js('document.querySelector(".nmsg.ai .noutput-image") === null'), true,
+          'the legacy workspace index has no turn receipt for this image');
+        await click('document.querySelector("[data-wb-files]")');
+        await click('Array.from(document.querySelectorAll(".ncw-files [data-wb-file]")).find(e=>e.querySelector("b")?.textContent==="示例.png")');
         await until(() => js('document.querySelector(".ncw-image img")?.naturalWidth===96'));
         assert.deepEqual(await js('window.errors'), []);
         if (spec.id === 'opencode' && attempt) fs.writeFileSync(path.join(out, 'reopened.png'), (await win.webContents.capturePage()).toPNG());
@@ -264,6 +267,8 @@ if (typeof electron === 'string') {
       streamingChat = originalChat;
       await visitImage(originalChat, originalWidth);
       await until(() => js('document.querySelector("#nchatScroll").textContent.includes("Rendering another landscape.")'));
+      assert.equal(await js('document.querySelector(\'.nmsg.ai[data-delivery-current="false"] [data-output-image] img\')?.naturalWidth'), originalWidth,
+        'the earlier turn retains its clickable archived image while a new turn runs');
       await visitImage(otherChat, otherWidth);
       await visitImage(originalChat, originalWidth);
       streamingChat = null;

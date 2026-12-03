@@ -626,7 +626,7 @@
       for (const file of entries) {
         if (shown.has(key(file))) continue;
         shown.add(key(file));
-        revisions.push([key(file), file.at, file.size]);
+        revisions.push([key(file), file.at, file.size, immutableMediaSource(file)]);
         group.append((spec.type === 'video' ? videoCard : imageCard)(node.ownerDocument, file, ref));
       }
       group.dataset.chatMedia = JSON.stringify([ref, global.SoduWorkAPI?.taskStorageKey?.('ops'), spec.type, revisions]);
@@ -778,6 +778,7 @@
     if (hasVersions || files.some(file => file.publishedTurnId || file.requirementScreenshot || file.turnId && (isImage(file) || isVideo(file))) ||
         snapshot.historyRecovery?.prefixMessageCount) assignDeliveryTurns(root, snapshot, files);
     if (carrySig) {
+      const canCarry = mediaCarryCheck(files, ref);
       const messageKey = node => node.dataset.messageOwner != null
         ? 'owner:' + node.dataset.messageOwner : node.dataset.chatNode;
       [...previousRoot.children].filter(node => node.dataset?.pluginDraftHistorical === 'true' && !supersededDraftCard(node, files))
@@ -791,7 +792,7 @@
           hasVersions && files.some(file => file.versionId && file.turnId === message.dataset.deliveryTurn);
         [...old.children].filter(node => node.matches('.ndelivery,.noutput-library,.noutput-image,.noutput-video,.nplugin-draft'))
           .filter(node => !node.dataset.publishedSubmission && (!frozen || node.classList.contains('nplugin-draft')) &&
-            !supersededDraftCard(node, files))
+            !supersededDraftCard(node, files) && canCarry(node))
           .filter(node => !node.classList.contains('nplugin-draft') || draftPlacement?.matchesOwner(node, message, snapshot) !== false)
           .forEach(node => message.appendChild(node.cloneNode(true)));
       });
@@ -946,12 +947,37 @@
     shown.add(id);
     return true;
   }
+  function immutableMediaSource(file) {
+    if (file?.versionId) return JSON.stringify(['version', file.versionId]);
+    if (file?.attachmentId && file.taskId) return JSON.stringify(['attachment', file.taskId, file.attachmentId]);
+    return '';
+  }
+  function mediaCarryCheck(files, ref) {
+    // A workspace ID survives overwrites. Only a frozen version or an immutable
+    // task attachment can continue serving an earlier reply after a new turn.
+    let sources;
+    return card => {
+      const id = card.dataset?.outputImage || card.dataset?.outputVideo;
+      if (!id) return true;
+      if (!card.dataset.outputSource || ref !== undefined && card.dataset.outputScope !== ref) return false;
+      if (!sources) {
+        sources = new Map();
+        for (const file of asFiles(files)) {
+          const id = key(file), source = file.deleted ? '' : immutableMediaSource(file);
+          sources.set(id, sources.has(id) && sources.get(id) !== source ? '' : source);
+        }
+      }
+      return sources.get(id) === card.dataset.outputSource;
+    };
+  }
   function imageCard(doc, file, ref) {
     const card = doc.createElement(global.ChatMedia ? 'div' : 'button');
     card.type = 'button'; card.className = 'noutput-image';
     card.dataset.outputImage = key(file);
     card.dataset.outputVersion = String(file.at || 0);
     card.dataset.outputScope = ref;
+    const source = immutableMediaSource(file);
+    if (source) card.dataset.outputSource = source;
     card.setAttribute('aria-label', '在右侧查看图片：' + file.name);
     card.title = '在右侧查看：' + file.name;
     if (global.ChatMedia) {
@@ -1067,7 +1093,7 @@
           const shown = messageMedia(seen, message);
           entries.forEach((file, i) => {
             if (file && shown.has(key(file))) return;
-            revisions.push([declaration.paths[i], file ? [key(file), file.at, file.size] : historyImagesLoading ? 'loading' : null]);
+            revisions.push([declaration.paths[i], file ? [key(file), file.at, file.size, immutableMediaSource(file)] : historyImagesLoading ? 'loading' : null]);
             if (file && !isImage(file) && !isVideo(file)) {
               group.append(button(doc, file, declaration.paths[i]));
               return;
@@ -1191,6 +1217,8 @@
     const card = doc.createElement('figure');
     card.className = 'noutput-video'; card.dataset.outputVideo = key(file);
     card.dataset.outputVersion = String(file.at || 0); card.dataset.outputScope = ref;
+    const source = immutableMediaSource(file);
+    if (source) card.dataset.outputSource = source;
     if (global.ChatMedia) {
       card.classList.add('nmedia-local');
       card.append(global.ChatMedia.card(doc, 'video', file.name));
@@ -1277,9 +1305,9 @@
   // replies must still belong to the mounted card, account and conversation.
   const loadingImages = new WeakSet();
   function mediaOwnerCurrent(owner, options) {
-    const scope = global.SoduWorkAPI?.taskStorageKey?.('ops'), version = owner.dataset.outputVersion;
+    const scope = global.SoduWorkAPI?.taskStorageKey?.('ops'), version = owner.dataset.outputVersion, source = owner.dataset.outputSource;
     return () => owner.isConnected && owner.dataset.outputScope === options.ref &&
-      owner.dataset.outputVersion === version && scope === global.SoduWorkAPI?.taskStorageKey?.('ops');
+      owner.dataset.outputVersion === version && owner.dataset.outputSource === source && scope === global.SoduWorkAPI?.taskStorageKey?.('ops');
   }
   // Verification galleries can contain many full-resolution captures. Keep the
   // lightweight cards mounted, and read image bytes as they approach the viewport.
@@ -1719,7 +1747,7 @@
   }
   const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,markdownPath,packageLink,mergeFileChanges,archivedJournalWebsite,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,liveFilesChanged,
     isImage,isVideo,readPreview,imageUrl,videoUrl,hydrateImages,hydrateVideos,recoverMediaLines,restorePreviousImages,
-    isPluginDraft,pluginDrafts,_supersededDraftCard:supersededDraftCard,_claimInlineMedia:claimInlineMedia,
+    isPluginDraft,pluginDrafts,mediaCarryCheck,_supersededDraftCard:supersededDraftCard,_claimInlineMedia:claimInlineMedia,
     _buildLinkIndex:buildLinkIndex,_decorateStateSignature:decorateStateSignature,resetDecorateCache};
   global.ChatOutputLinks=api;
   if(typeof module!=='undefined'&&module.exports)module.exports=api;

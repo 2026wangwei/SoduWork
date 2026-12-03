@@ -143,10 +143,12 @@
           wanted.classList.contains('ntext')) {
         patchContent(node, wanted);
       } else if (node.dataset.outputImage && node.dataset.outputImage === wanted.dataset.outputImage &&
-          node.dataset.outputVersion === wanted.dataset.outputVersion && node.dataset.outputScope === wanted.dataset.outputScope) {
+          node.dataset.outputVersion === wanted.dataset.outputVersion && node.dataset.outputScope === wanted.dataset.outputScope &&
+          node.dataset.outputSource === wanted.dataset.outputSource) {
         // Keep decoded image pixels and in-flight thumbnail requests during streaming.
       } else if (node.dataset.outputVideo && node.dataset.outputVideo === wanted.dataset.outputVideo &&
-          node.dataset.outputVersion === wanted.dataset.outputVersion && node.dataset.outputScope === wanted.dataset.outputScope) {
+          node.dataset.outputVersion === wanted.dataset.outputVersion && node.dataset.outputScope === wanted.dataset.outputScope &&
+          node.dataset.outputSource === wanted.dataset.outputSource) {
         // A text update must not restart an already playing video.
       } else if (node.outerHTML !== wanted.outerHTML) {
         node.replaceWith(wanted);
