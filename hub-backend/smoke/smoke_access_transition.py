@@ -239,6 +239,37 @@ class TransitionTests(unittest.TestCase):
                 wait_for(lambda: run["state"] != "running")
                 (self.ws / "trace.jsonl").unlink()
 
+    def test_failed_metadata_commit_after_native_mode_ack_never_sends_a_continuation(self):
+        for previous_mode in ("standard", "readonly"):
+            with self.subTest(previous_mode=previous_mode):
+                ref, run, policy = self.start(mode=previous_mode)
+                original = self.prompts()[-1]
+                archive = Path(local_base._STORE) / ref / "meta.json"
+                publish = os.replace
+                attempts = []
+                def deny_new_mode(source, destination):
+                    if Path(destination) == archive:
+                        metadata = json.loads(Path(source).read_text(encoding="utf-8"))
+                        if (metadata.get("accessPolicy") or {}).get("mode") == "full":
+                            attempts.append(metadata)
+                            raise PermissionError("fixture: denied metadata replacement")
+                    return publish(source, destination)
+                with patch.object(os, "replace", side_effect=deny_new_mode):
+                    result = self.change(ref, policy)
+                self.assertFalse(result["ok"], result)
+                self.assertEqual(result["code"], "ACCESS_POLICY_PERSIST_FAILED")
+                self.assertTrue(attempts)
+                self.assertEqual([row["appliedAccessPolicy"]["state"] for row in attempts], ["applied"])
+                self.assertEqual(self.prompts(), [original])
+                self.assertEqual(run["accessPolicy"], policy)
+                self.assertEqual(run["state"], "interrupted")
+                self.assertFalse(run.get("appliedAccessPolicy"))
+                saved = json.loads(archive.read_text(encoding="utf-8"))
+                self.assertEqual(saved["accessPolicy"], policy)
+                self.assertFalse(saved.get("nextAccessPolicy"))
+                self.assertFalse(saved.get("appliedAccessPolicy"))
+                (self.ws / "trace.jsonl").unlink()
+
     def test_waits_for_started_tool_without_repeating_side_effect(self):
         ref, run, policy = self.start("tool")
         changed = self.change(ref, policy)
@@ -460,18 +491,27 @@ class TransitionTests(unittest.TestCase):
         self.assertEqual(public["accessPolicy"]["mode"], "full")
         self.assertFalse(public["nextAccessPolicy"])
 
-    def test_user_stop_during_hot_mode_ack_never_sends_continuation(self):
-        ref, run, policy = self.start("slow-apply")
-        results = []
-        thread = threading.Thread(target=lambda: results.append(self.change(ref, policy)))
-        thread.start()
-        wait_for(lambda: (run.get("_accessTransition") or {}).get("phase") == "in-process-applying")
-        local_stream.stop_sync({}, ref)
-        thread.join(8)
-        self.assertFalse(thread.is_alive())
-        self.assertFalse(results[0]["ok"])
-        self.assertEqual(run["accessPolicy"], policy)
-        self.assertEqual(len(self.prompts()), 1)
+    def test_user_stop_during_native_mode_ack_never_sends_or_saves_the_provisional_policy(self):
+        for mode, phase in (("standard", "in-process-applying"), ("readonly", "applying")):
+            with self.subTest(mode=mode):
+                ref, run, policy = self.start("slow-apply", mode=mode)
+                results = []
+                thread = threading.Thread(target=lambda: results.append(self.change(ref, policy)))
+                thread.start()
+                wait_for(lambda: (run.get("_accessTransition") or {}).get("phase") == phase and
+                         (run.get("accessPolicy") or {}).get("mode") == "full")
+                # A normal PID/usage write while reconfiguring must preserve the confirmed revision on disk.
+                local_base._save_meta(ref)
+                meta = Path(local_base._STORE) / ref / "meta.json"
+                self.assertEqual(json.loads(meta.read_text(encoding="utf-8"))["accessPolicy"], policy)
+                local_stream.stop_sync({}, ref)
+                thread.join(8)
+                self.assertFalse(thread.is_alive())
+                self.assertFalse(results[0]["ok"])
+                self.assertEqual(run["accessPolicy"], policy)
+                self.assertEqual(json.loads(meta.read_text(encoding="utf-8"))["accessPolicy"], policy)
+                self.assertEqual(len(self.prompts()), 1)
+                (self.ws / "trace.jsonl").unlink()
 
     def test_hot_native_ack_timeout_is_failed_closed_without_late_continuation(self):
         ref, run, policy = self.start("slow-apply")

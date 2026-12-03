@@ -513,24 +513,24 @@ _PERSIST_KEYS += ("usageReceipts", "modelLocalOnly", "activeUsageOwner")
 _PERSIST_KEYS += ("eventDestination", "desktopDeliveryKey")
 
 
-def _save_meta(ref: str, *, settled_pid: int | None = None) -> None:
-    """Persist runtime metadata with atomic replacement to avoid partial JSON after a crash."""
+def _save_meta(ref: str, *, settled_pid: int | None = None, access_update: dict | None = None) -> bool:
+    """An explicit permission commit must atomically replace the archive before it is acknowledged."""
     with _LOCK:
         run = _RUNS.get(ref)
         if not run:
-            return
+            return False
         if run.get("_historyReclaimBlocked"):
-            if not settled_pid or run.get("pid") != settled_pid or run.get("state") == "running":
-                return
+            if access_update is not None or not settled_pid or run.get("pid") != settled_pid or run.get("state") == "running":
+                return False
             # A confirmed host exit survives a second restart. Leave the original
             # cursor, checkpoints and every other field untouched until repaired.
             try:
                 with open(os.path.join(_STORE, ref, "meta.json"), encoding="utf-8") as source:
                     data = json.load(source)
             except (OSError, ValueError):
-                return
+                return False
             if not isinstance(data, dict) or data.get("state") != "running" or data.get("pid") != settled_pid:
-                return
+                return False
             data.update(state=run["state"], ended=run["ended"], detached=False, pid=0)
             run.update(detached=False, pid=0)
         else:
@@ -542,22 +542,45 @@ def _save_meta(ref: str, *, settled_pid: int | None = None) -> None:
             except HistoryWriteError:
                 # Persist the storage failure instead of publishing a successful boundary.
                 pass
+            if access_update is not None and history_write_error(run):
+                return False
             if run.get("cli") == "codex":
                 run["codexTransport"] = (run.get("cfg") or {}).get(_account_acp.TRANSPORT_KEY, run.get("codexTransport") or "")
             data = {k: run.get(k) for k in _PERSIST_KEYS}
             if "eventDestination" not in run:
                 data.pop("eventDestination", None)
             data["ref"] = ref
+            change = run.get("_accessTransition") or {}
+            if access_update is not None:
+                data.update(access_update)
+            elif change.get("phase") != "committed":
+                # A worker can flush its PID or usage while a new native mode is still provisional.
+                data.update(change.get("previousMetadata") or {})
         try:
             d = _store_dir(ref)
             blob = json.dumps(data, ensure_ascii=False)
             dst = os.path.join(d, "meta.json")
-            tmp = dst + ".tmp"
+            protect_access = access_update is not None or bool(run.get("_accessTransition"))
+            # Some managed Windows volumes reject renaming across extensions. Stage
+            # access commits in a private sibling with the destination's extension.
+            tmp = os.path.join(d, ".soduwork-access-" + uuid.uuid4().hex + ".json") if protect_access else dst + ".tmp"
             try:
                 with open(tmp, "w", encoding="utf-8") as f:
-                    f.write(blob)
+                    written = f.write(blob)
+                    if access_update is not None:
+                        if written != len(blob):
+                            raise OSError("Incomplete access metadata write")
+                        f.flush()
+                        os.fsync(f.fileno())
                 os.replace(tmp, dst)              # Prefer atomic replacement.
             except OSError:
+                if protect_access:
+                    # Direct truncation could lose the last confirmed policy on a short write.
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass
+                    raise
                 # Fall back to a direct write when the filesystem blocks renaming.
                 # Readers tolerate malformed metadata because a direct write may be interrupted.
                 with open(dst, "w", encoding="utf-8") as f:
@@ -566,8 +589,10 @@ def _save_meta(ref: str, *, settled_pid: int | None = None) -> None:
                     os.remove(tmp)
                 except OSError:
                     pass
+            return True
         except Exception as e:  # noqa: BLE001 - Archive failures must not terminate execution.
             log.warning("本地 run 存档失败 %s: %s", ref[:8], type(e).__name__)
+            return False
 
 
 def _save_baseline(ref: str, seen: set) -> None:
