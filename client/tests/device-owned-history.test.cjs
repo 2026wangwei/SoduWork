@@ -948,6 +948,72 @@ test('a retired unknown Runner result can start a new local turn only after all 
   const other = await f.history.open(f.row.id, { historyPreview: true, allowContinuation: true });
   assert.notEqual(other?.snapshot().execution.canContinueOnDevice, true);
 });
+for (const adapter of ['codex-harness', 'codex']) test(adapter + ' can start a fresh local turn after a verified background command without inventing an exit', async t => {
+  const f = fixture(t), id = 'legacy-background', segments = require('../main/conversation/runtime-segments');
+  const row = { ...f.row, id, adapterId: adapter, workOwner: '', path: '', count: 5 };
+  const bindings = path.join(f.root, 'session-memory-bindings');
+  fs.mkdirSync(bindings, { recursive: true });
+  const ownerFile = require('node:crypto').createHash('sha256').update(id).digest('hex') + '.json';
+  fs.writeFileSync(path.join(bindings, ownerFile), JSON.stringify({ owner: f.row.workOwner, hub: row.creator.hub, ids: [] }));
+  const calls = [{ seq: 1, kind: 'user', text: 'Make a help site' },
+    { seq: 2, kind: 'do', toolKind: 'execute', callId: 'server', tool: 'Shell', arguments: { command: 'run-local-site' } },
+    { seq: 3, kind: 'do', toolKind: 'read', callId: 'inspect', tool: 'Read', arguments: { path: 'index.html' } },
+    { seq: 4, kind: 'out', callId: 'inspect', text: 'File exists' },
+    { seq: 5, kind: 'say', done: true, text: 'The help site is available.' }];
+  let binding = 'a'.repeat(64), receipt = true, pending = false, quiescent = true, activeStatus = 'done';
+  const queried = [];
+  f.session.archivedConversation = async (_app, request) => request === id ? row : null;
+  f.session.historyExecutionsIdle = () => true;
+  t.mock.method(require('../main/runner-runtime'), 'rpc', async (op, p) => {
+    if (op === 'job.has') return { ok: true, data: { bootId: 'one-runner', inflight: false,
+      localWorkPending: false, localAdmissionsPending: pending, admissionDurable: true } };
+    if (op === 'runtime.history.codexBackgroundCommands') {
+      queried.push(p);
+      return { ok: true, data: { ref: id, revision: calls.length, binding, callIds: receipt ? ['server'] : [] } };
+    }
+    if (op !== 'job.session') return { ok: false };
+    const items = p.ref === id ? calls : [{ seq: 1, kind: 'user', text: 'Follow-up' },
+      { seq: 2, kind: 'say', done: true, text: 'Follow-up delivered.' }];
+    return { ok: true, data: { ok: true, ref: p.ref, cli: adapter, workDir: f.root,
+      status: activeStatus, ended: 10, deviceTransfer: { schemaVersion: 1, quiescent },
+      seq: items.length, items: items.filter(x => x.seq > p.since) } };
+  });
+  await f.history.projectRows([row]);
+  const preview = async () => {
+    const view = await f.history.open(id, { historyPreview: true, allowContinuation: true });
+    try { return view.snapshot(); } finally { await view.close(); }
+  };
+  const options = { refresh: true, allowRetiredTools: true };
+  assert.equal(segments.read(f.app, id), null);
+  assert.equal((await preview()).execution.canContinueOnDevice, true);
+  assert.deepEqual(queried.at(-1), { ref: id, adapterId: adapter, revision: 5, callIds: ['server'] });
+  const recovery = await f.history.prepareContinuation(id, options);
+  assert.equal(recovery.prefix.tools.find(tool => tool.callId === 'server').state, 'running');
+  const sources = recovery.historyRecovery.retiredRunnerSources;
+  assert.deepEqual(sources[0].backgroundCommands, { binding, callIds: ['server'] });
+  await assert.rejects(f.history.exportPortable(id), { code: 'HISTORY_UNRESOLVED_TOOLS' });
+  await assert.rejects(f.history.prepareContinuation(id), { code: 'HISTORY_UNRESOLVED_TOOLS' });
+  for (const condition of ['no-proof', 'busy', 'queued', 'failed']) {
+    receipt = condition !== 'no-proof'; quiescent = condition !== 'busy'; pending = condition === 'queued';
+    activeStatus = condition === 'failed' ? 'failed' : 'done';
+    assert.equal((await preview()).execution.canContinueOnDevice, false, condition);
+  }
+  receipt = true; quiescent = true; pending = false; activeStatus = 'done';
+  const old = { sessionId: id, adapterId: adapter, started: true }, next = { sessionId: 'fresh-runner', adapterId: adapter, started: false };
+  await segments.save(f.app, { version: 1, id, owner: f.row.workOwner, cwd: f.root, segments: [], active: old });
+  await assert.rejects(f.history.verifyRetiredToolSend(id, id, sources), { code: 'HISTORY_UNRESOLVED_TOOLS' });
+  assert.equal((await preview()).execution.canContinueOnDevice, true);
+  await segments.save(f.app, { version: 1, id, owner: f.row.workOwner, cwd: f.root, originAdapter: adapter,
+    segments: [old], active: next, prefix: recovery.prefix, deviceHistoryComplete: true, historyRecovery: recovery.historyRecovery });
+  await f.history.verifyRetiredToolSend(id, next.sessionId, sources);
+  await f.restart();
+  const resumed = await f.history.prepareContinuation(id, options);
+  assert.deepEqual(resumed.historyRecovery.retiredRunnerSources[0], sources[0]);
+  assert.equal(resumed.prefix.tools.find(tool => tool.callId === 'server').state, 'running');
+  binding = 'b'.repeat(64);
+  assert.equal((await preview()).execution.canContinueOnDevice, false);
+  await assert.rejects(f.history.verifyRetiredToolSend(id, next.sessionId, sources), { code: 'HISTORY_UNRESOLVED_TOOLS' });
+});
 test('nonexecuted tool drafts and a recorded cancellation do not block history continuation', async t => {
   const f = fixture(t); f.write(2);
   const additions = ['error', 'aborted', 'length'].map(stopReason => ({ type: 'message', message: {

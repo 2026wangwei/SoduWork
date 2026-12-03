@@ -778,19 +778,25 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     return { ok: true, id: row.id, revision: row.revision };
   }
   async function retiredRunnerSources(row, data) {
-    if (!data?.coverage?.complete || !data.coverage.unresolvedTools?.length || data.nativeReadError ||
+    if (!data?.coverage?.complete || !data.coverage.unresolvedTools?.length || data.nativeReadError || data.nativeConflict ||
         data.historyProtection || data.imported || row.deviceTransferId || row.cached || row.deleted ||
         requiresNativeEvidence(row) || !usesDeviceDialogue(row)) return null;
     const check = guard(row), record = require('./runtime-segments').read(app, row.id);
-    if (!record || record.deviceShared || record.deviceTransferId || !record.cwd || !row.cwd ||
-        path.relative(record.cwd, row.cwd)) return null;
+    if (!row.cwd || record && (record.deviceShared || record.deviceTransferId || !record.cwd ||
+        path.relative(record.cwd, row.cwd))) return null;
+    // A single legacy Runner has no switch manifest. Only its own locally bound
+    // journal can establish a background command and an idle execution.
+    if (!record && (!['codex', 'codex-harness'].includes(row.adapterId) || data.coverage.sources.length !== 1 ||
+        data.coverage.sources[0].id !== row.id || data.coverage.sources[0].adapterId !== row.adapterId ||
+        data.coverage.sources[0].dormant)) return null;
     try {
       authorize(row);
       require('./runtime-segments').assertOwner(app, record, identityOf());
     } catch { check(); return null; }
     const retired = require('./retired-tool-continuation.cjs');
-    const sources = retired.sourcesFor(record, data);
-    return await retired.idle(app, runtime, session, record, sources, check) ? sources : null;
+    const scope = record || { id: row.id, cwd: row.cwd, segments: [], active: { sessionId: row.id, adapterId: row.adapterId } };
+    const sources = retired.sourcesFor(scope, data);
+    return await retired.idle(app, runtime, session, scope, sources, check, record) || null;
   }
   async function verifyRetiredToolSend(id, nativeId, sources) {
     const row = await resolve(id), record = require('./runtime-segments').read(app, id);
@@ -804,7 +810,8 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       // every source it verified and include any segments retired since.
       const known = new Set(sources.map(source => source.id));
       const retired = [...sources, ...(record.historyRecovery?.retiredRunnerSources || []).filter(source => !known.has(source.id))];
-      if (await require('./retired-tool-continuation.cjs').idle(app, runtime, session, record, retired, guard(row))) return;
+      if (!retired.some(source => source.backgroundCommands && (source.id === nativeId || !source.backgroundCommands.binding)) &&
+          await require('./retired-tool-continuation.cjs').idle(app, runtime, session, record, retired, guard(row))) return;
     }
     throw Object.assign(Error('无法确认原执行段已空闲，请重新打开历史后再发送。'), { code: 'HISTORY_UNRESOLVED_TOOLS' });
   }
@@ -826,8 +833,14 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     manifests.assertOwner(app, record, identityOf());
     // A restored manifest freezes its prefix. The next read can replay only
     // the new active segment, so carry this authenticated cursor into the switch.
-    const sources = require('./retired-tool-continuation.cjs').sourcesFor(record, data);
+    const retired = require('./retired-tool-continuation.cjs');
+    const sources = retired.sourcesFor(record, data);
     if (!sources) throw changed();
+    if (sources.some(source => source.backgroundCommands && !source.backgroundCommands.binding)) {
+      const verified = await retired.idle(app, runtime, session, record, sources, guard(await resolve(id)));
+      if (!verified) throw changed();
+      return verified;
+    }
     return sources;
   }
   async function prepareContinuation(id, { refresh = false, allowUndispatchedTail = false, allowRetiredTools = false, expectedPendingUserDigest } = {}) {

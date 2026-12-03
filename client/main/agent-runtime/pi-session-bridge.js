@@ -372,6 +372,12 @@ function createPiSessionBridge(options) {
           const bound = await raw.bindTask?.(binding.taskId, binding.title || binding.taskTitle || '');
           if (bound?.ok === false) throw Error(bound.reason || '无法恢复需求关联');
         }
+        const legacySegments = [];
+        if (deviceContinuation || historyRecovery.historyRecovery?.retiredRunnerSources?.some(
+          source => source.id === row.id && source.backgroundCommands)) {
+          legacySegments.push({ sessionId: row.id, adapterId: row.adapterId || adapterId, path: row.path || row.id,
+            ...(deviceContinuation ? { executionOwner: deviceContinuation.original } : { started: true }) });
+        }
         restored = { version: 1, id: row.id, owner: deviceContinuation?.original || runtimeSegments.scope(legacyOptions.identity),
           ...(deviceContinuation ? { deviceShared: true, executionOwner: deviceContinuation.executionOwner } : {}),
           title: row.title || '', cwd: legacyOptions.cwd, originAdapter: previous?.originAdapter || row.adapterId || adapterId,
@@ -379,9 +385,8 @@ function createPiSessionBridge(options) {
           artifactHistory: require('../conversation/runtime-artifacts.cjs').forContinuation(
             require('../conversation/delivery-workspace.cjs').root(legacyOptions.cwd, legacyOptions.deliveryWorkspace),
             row.deviceTransferId ? undefined : historyRecovery.artifactHistory, previous?.artifactHistory),
-          segments: await require('../conversation/unstarted-pi-recovery.cjs').retire(previous, historyRecovery, deviceContinuation ?
-            [{ sessionId: row.id, adapterId: row.adapterId || adapterId, path: row.path || row.id,
-              executionOwner: deviceContinuation.original }] : []), deviceHistoryComplete: true,
+          segments: await require('../conversation/unstarted-pi-recovery.cjs').retire(previous, historyRecovery, legacySegments),
+          deviceHistoryComplete: true,
           deviceTransferId: row.deviceTransferId || '',
           deviceHistoryContext: require('../conversation/device-history-handover.cjs').context(row, historyRecovery.historyRecovery?.attachments || []),
           historyRecovery: historyRecovery.historyRecovery, readOnly: legacyOptions.readOnly,
