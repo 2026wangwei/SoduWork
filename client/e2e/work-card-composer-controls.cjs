@@ -36,12 +36,22 @@ if (typeof electron === 'string') {
         _paintBar(){window.controls?.render();},_render(){window.controls?.render();}};void 0;`);
     for(const file of ['work-composer','compose-surface','chat-composer-bindings','chat-session-controls','chat-runtime-picker','chat-composer-controls'])
       await js(fs.readFileSync(path.join(client,'components/panels',file+'.js'),'utf8')+'\nvoid 0;');
-    await js(`window.draft=ChatComposerBindings.createDraftControls(ctx);window.controls=ChatComposerControls.create(document.querySelector('#host'),{
+    await js(`ctx._sessionOptions = { accessMode: 'full', mode: 'full', useDeviceAccess: true };
+      soduWorkAPI.accessPreferences.get = () => new Promise(resolve => window.readPreference = resolve);
+      window.draft=ChatComposerBindings.createDraftControls(ctx);window.controls=ChatComposerControls.create(document.querySelector('#host'),{
       draft,state:()=>({ref:ctx._ref,adapterId:ctx._snap.adapterId||ctx._sessionOptions.adapterId||'pi',selection:ctx._snap.modelSelection,
         accessPolicy:ctx._snap.accessPolicy,accessControl:ctx._snap.accessControl,...draft.state()}),say:petSay,renderQueue(){},updateQueue(){},
       runtimeSelected:r=>{ctx._snap=r.snapshot;ctx._sessionOptions.adapterId=r.adapterId;ctx._sessionOptions.modelName='';controls.render();},
       modelSelected:s=>{ctx._snap.modelSelection=s;ctx._sessionOptions.modelName=s.name;controls.render();},
       accessChanged:r=>{ctx._snap={...ctx._snap,...r};controls.render();}});controls.render();void 0;`);
+    assert.equal(await js('document.querySelector("#nchatModeName").textContent'), '使用设备设置');
+    assert.equal(await js('document.querySelectorAll("[data-access-mode][aria-pressed=true]").length'), 0);
+    await js(`readPreference({ok:true,mode:'readonly'});
+      soduWorkAPI.accessPreferences.get = async () => ({ok:true,mode:'readonly'}); void 0;`);
+    await until('document.querySelector("#nchatModeName").textContent === "只读"');
+    assert.equal(await js('document.querySelector("[data-access-mode=readonly]").getAttribute("aria-pressed")'), 'true');
+    report.cases.push('A restored draft shows its verified device mode after a delayed preference read');
+    await js('ctx._sessionOptions = {}; controls.render(); void 0;');
     assert.equal(await js('document.querySelector("#nchatRuntime").disabled'),false);
     await click('#nchatRuntime');await until('Boolean(document.querySelector("[data-session-agent=qwen]"))');await click('[data-session-agent=qwen]');
     await until('ctx._sessionOptions.adapterId==="qwen"');
@@ -66,7 +76,7 @@ if (typeof electron === 'string') {
     await click('#nchatMode');await click('[data-access-mode=readonly]');await until('ctx._sessionOptions.accessMode==="readonly"');
     assert.equal(await js('ctx._sessionOptions.accessConsentId'),undefined);
     report.cases.push('完全访问复用新会话原生确认；降级清除授权，不调用运行态权限接口');
-    await js(`window.catalogOriginal=soduWorkAPI.conversationSession.runtimes;soduWorkAPI.conversationSession.runtimes=()=>new Promise(resolve=>window.finishCatalog=resolve);void 0;`);
+    await js(`window.catalogOriginal=soduWorkAPI.conversationSession.runtimes;soduWorkAPI.conversationSession.runtimes=()=>new Promise(resolve=>window.finishCatalog=resolve);window.dispatchEvent(new Event('agent-runtimes-changed'));void 0;`);
     await click('#nchatRuntime');await until('typeof finishCatalog==="function"');
     await js(`ctx._viewEpoch++;ctx._sessionId='work-b';controls.render();finishCatalog({ok:true,runtimes});soduWorkAPI.conversationSession.runtimes=catalogOriginal;void 0;`);
     await delay(40);assert.equal(await js('document.querySelector(".nchat-runtime-pop").hidden'),true);

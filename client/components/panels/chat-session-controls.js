@@ -104,7 +104,7 @@
       }
       const mode = state.accessPolicy?.mode || (state.mode === 'readonly' ? 'readonly' : 'legacy');
       const selectedMode = state.nextAccessPolicy?.mode || mode;
-      const titleText = global.WorkComposer.permissionLabel(mode);
+      const titleText = state.draftDeviceAccessUnknown ? '使用设备设置' : global.WorkComposer.permissionLabel(mode);
       if (label.textContent !== titleText) label.textContent = titleText;
       button.title = '本次会话权限：' + titleText;
       button.setAttribute('aria-label', '本次会话权限：' + titleText);
@@ -133,7 +133,7 @@
       if (grantScope !== grantOwner || (grantDialog && !canManageGrants(state))) { closeGrants(); grantScope = grantOwner; }
       if (grantsButton) grantsButton.hidden = !canManageGrants(state);
       const current = pop.querySelector('[data-access-current]');
-      current.textContent = '当前权限：' + global.WorkComposer.permissionLabel(state.accessPolicy?.mode || (state.mode === 'readonly' ? 'readonly' : 'legacy'));
+      current.textContent = '当前权限：' + titleText;
       pop.querySelectorAll('[data-access-mode]').forEach(row => {
         row.disabled = saving || !supported(state) || !state.accessControl.modes?.includes(row.dataset.accessMode);
         row.setAttribute('aria-pressed', String(row.dataset.accessMode === selectedMode));

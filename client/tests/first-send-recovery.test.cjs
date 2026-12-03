@@ -83,6 +83,33 @@ test('unallocated plain text retains ordinary model and project settings across 
   assert.equal(f.sends.length, 0);
 });
 
+test('cold inherited drafts discard stale modes and a retried open cannot exceed the last reviewed device mode', async t => {
+  const f = fixture(t), app = { getPath: () => f.root };
+  const { forNewChat } = require('../main/access-control/preferences');
+  const file = path.join(f.root, 'access-preferences.json');
+  for (const [reviewed, current, expected] of [['readonly', 'full', 'readonly'], ['standard', 'full', 'standard'],
+    ['full', 'readonly', 'readonly'], ['full', 'full', 'full'], ['', 'full', 'readonly'], ['unknown', 'full', 'readonly']]) {
+    const req = { ...f.request('test message'), turn: {} };
+    req.open = { adapterId: 'pi', mode: 'full', accessMode: 'full', useDeviceAccess: true };
+    const stopped = create({ ...f.config, open: async () => ({ ok: false }) });
+    await stopped.start(null, req);
+    await stopped.act(null, req.intentId, 'wait');
+    let opened;
+    const cold = create({ ...f.config, async open(context, options) {
+      opened = forNewChat(app, options, true);
+      return f.config.open(context, opened);
+    } });
+    const row = (await cold.list(null)).rows.find(item => item.intentId === req.intentId);
+    assert.deepEqual(row.draftOptions, { adapterId: 'pi', useDeviceAccess: true, sidebarProjectId: '' });
+    fs.writeFileSync(file, JSON.stringify({ schema: 2, revision: 1, mode: current, fullConsentVersion: 1 }));
+    await sendEditedDraft(cold, { ...req, open: { ...row.draftOptions, accessMode: reviewed } });
+    const result = await cold.act(null, req.intentId, 'wait');
+    assert.equal(result.row.status, 'accepted');
+    assert.equal(opened.accessMode, expected);
+    assert.equal(opened.mode, expected === 'readonly' ? 'readonly' : 'full');
+  }
+});
+
 test('two edits to the same refused turn can dispatch only once and late settlement cannot change the winner', async t => {
   const f = fixture(t), request = f.request('original text'), attempts = [], completions = new Map();
   const service = create({ ...f.config, received: async () => false,

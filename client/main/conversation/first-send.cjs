@@ -74,7 +74,8 @@ function create({ root, actor, assertCurrent, open, send, received, notify }) {
       'modelName', 'acceptedAt', 'attachmentNames', 'confirmed', 'sidebarProjectId']), ...(preparation?.userText ?
         { text: preparation.userText } : {}), canAttachFailed,
       ...(starter ? { draftOptions: { ...select(row.options, ['adapterId', 'modelName', 'thinkingLevel', 'reasoningEffort',
-        'capabilities', 'cwd', 'workspaceLabel', 'mode', 'accessMode', 'useDeviceAccess', 'projectId', 'repoId', 'memoryIds']),
+        'capabilities', 'cwd', 'workspaceLabel', 'projectId', 'repoId', 'memoryIds']),
+        ...(row.options.useDeviceAccess === true ? { useDeviceAccess: true } : select(row.options, ['mode', 'accessMode'])),
         sidebarProjectId: row.sidebarProjectId || '' } } : {}),
       canRestoreText: Boolean(canAttachFailed || starter) && Boolean(row.text?.trim()) && !row.attachmentNames?.length &&
         !row.turn?.plugins?.length && !row.turn?.skills?.length && !row.options?.pluginEditId && !row.needsSelection &&
@@ -140,6 +141,10 @@ function create({ root, actor, assertCurrent, open, send, received, notify }) {
       prepared(attachmentWarnings);
       await assertCurrent(context);
       const freshOptions = { ...row.options, attachments: row.files, ...select(request.open, ['accessDraftId', 'accessConsentId']) };
+      // A recovered editor verified the device preference before retrying. A concurrent
+      // increase must not grant more than that visible selection.
+      if (row.attemptId && !row.sessionId && freshOptions.useDeviceAccess)
+        freshOptions.deviceAccessLimit = freshOptions.accessMode || 'readonly';
       const opened = request.ref ? { ok: true, ref: request.ref, sessionId: row.sessionId }
         : await open(context, row.sessionId ? { chatId: row.sessionId } : freshOptions);
       if (!opened?.ok || !opened.ref || !opened.sessionId) throw Error(opened?.reason || '会话尚未打开');
