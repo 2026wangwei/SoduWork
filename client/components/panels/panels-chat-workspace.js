@@ -69,6 +69,8 @@
     fileChanges: null, editor: null, editorDrafts: Object.create(null), editorDirty: false,
     observer: null, visibilityObserver: null, unlisten: null, unlistenElement: null, nativeShown: '', nativePending: false, frame: 0, nativeRequest: 0,
   };
+  let autoTurns = info.previewTurns();
+  let allowAutoPreview = true;
   const READ_IMAGE_CACHE_BYTES = 64 * 1024 * 1024, READ_IMAGE_CACHE_TABS = 4;
   let readImageRevision = 0, readImageUse = 0;
   function sessionApi() {
@@ -202,7 +204,7 @@
   function canAutoPreview(file) {
     // Automatic output handling stays inside the right pane. Other results
     // remain conversation cards until the user chooses an explicit file action.
-    return !WB.historyPreview && (!file.archivedReadOnly || currentTurnOriginal(file) || file.pluginPageEntry && file.turnId === WB.settledTurn && WB.settledTurn) && !requiresExternalOpen(file, previewKind(file));
+    return allowAutoPreview && autoTurns.allows(file) && !WB.historyPreview && (!file.archivedReadOnly || currentTurnOriginal(file) || file.pluginPageEntry && file.turnId === WB.settledTurn && WB.settledTurn) && !requiresExternalOpen(file, previewKind(file));
   }
   function requiresExternalOpen(file, kind) {
     return kind === 'external' || (kind === 'pdf' && !((WB.historyPreview || file.archivedReadOnly) ? file.artifactId : file.path));
@@ -217,7 +219,7 @@
   function materializePreview(file, materialize, activate, automatic) {
     const id = fileKey(file), pending = WB.pendingPreviews;
     const existing = pending.get(id);
-    const request = existing || { automatic };
+    const request = existing || { automatic, user: autoTurns.user };
     // Reuse the bytes in flight, but let an explicit click after closing or
     // changing tabs take focus again. A later manual close still wins.
     if (activate && (!existing || !automatic)) {
@@ -230,7 +232,8 @@
     pending.set(id, request);
     const current = previewOwner();
     materialize(file, sessionApi(), context().ref, { previewOnly: automatic }).then(local => {
-      if (!current()) return;
+      if (!current() || request.automatic && (request.user !== autoTurns.user || context().pending ||
+          WB.manualClosed || !canAutoPreview(file))) return;
       WB.files = WB.files.map(item => fileKey(item) === id ? local : item);
       const focus = WB.cloudOpenRequest === request && WB.active === request.active && !WB.manualClosed;
       const tab = openFile(local, focus, request.automatic);
@@ -939,9 +942,10 @@
     const nextServices = services(turnTools, { cloud: remote, cloudHost })
       .map((item) => ({ ...item, titleSource: item.title, stateSource: item.state,
         title: tr(item.title), state: tr(item.state) }));
+    allowAutoPreview = autoTurns.update(snapshot, nextFiles, nextServices, WB, context());
     const scope = workScope();
     const signature = scope + '::' + nextFiles.map((item) => artifactKey(item) + ':' + item.at + ':' + item.size + ':' + (item.title || '') + ':' + (item.change?.action || '')).join('|') + '::' +
-      [WB.historyPreview, context().outputsReady, settled, turn, deliveryFiles.map(artifactKey).join('|')].join(':') + '::' +
+      [WB.historyPreview, allowAutoPreview, autoTurns.user, context().outputsReady, settled, turn, deliveryFiles.map(artifactKey).join('|')].join(':') + '::' +
       nextSummaryFiles.map(item => artifactKey(item) + ':' + Boolean(item.changedInTurn)).join('|') + '::' +
       selection.images.map(item => artifactKey(item) + ':' + Boolean(item.changedInTurn)).join('|') + '::' +
       nextChanges.map((item) => item.id + ':' + item.state).join('|') + '::' +
@@ -1019,11 +1023,10 @@
       .filter(file => canAutoPreview(file) && deliveryRank(file) < 99)
       .sort((left, right) => deliveryRank(left) - deliveryRank(right) ||
         Number(right.at || 0) - Number(left.at || 0))[0];
-    const live = (!WB.historyPreview || snapshot?.cloudHandoff?.taskId) && WB.services.find((item) => item.url && !/失败|停止|failed|stopped/i.test(item.stateSource || item.state || ''));
+    const live = (!WB.historyPreview || snapshot?.cloudHandoff?.taskId) && WB.services.find((item) => item.url && autoTurns.allowsService(item) && !/失败|停止|failed|stopped/i.test(item.stateSource || item.state || ''));
     // An explicitly presented new screenshot may replace an automatic page,
     // while the existing manual-focus/close guards below remain authoritative.
-    const attaching = context().sessionId && !context().ref;
-    const candidate = attaching ? null : explicitImage ? { kind: 'file', item: explicitImage,
+    const candidate = !allowAutoPreview ? null : explicitImage ? { kind: 'file', item: explicitImage,
       key: scope + ':artifact:' + artifactKey(explicitImage) }
       : live ? { kind: 'service', item: live,
       key: scope + ':service:' + live.id + ':' + live.url }
@@ -1048,6 +1051,7 @@
   function resetWorkbench() {
     const previousRoot = WB.root;
     WB.historyPreview = false;
+    autoTurns = info.previewTurns(); allowAutoPreview = true;
     WB.tabs.forEach(tab => tab.dispose?.());
     if (WB.frame) (global.cancelAnimationFrame || clearTimeout)(WB.frame);
     WB.nativeRequest++;
@@ -1121,6 +1125,7 @@
     return true;
   }
   global.ChatWorkbench = { bind: bindWorkbench, render: renderWorkbench, reset: resetWorkbench,
+                           restoreConversation: (snapshot, continuingHistory) => autoTurns.restore(snapshot, continuingHistory),
                            toggle: toggleWorkbench, maximize: maximizeWorkbench,
                            openOutput, openInput, openLink, openPath, openSavedDelivery, state: workbenchState, syncAnnotations };
   global.addEventListener?.('soduwork-data-scope-changed', resetWorkbench);
