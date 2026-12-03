@@ -318,7 +318,8 @@
     const change = recorded?.change;
     const journal = change && recorded.journalOrigin && { journalOrigin: recorded.journalOrigin,
       change: { path: change.path, after: { exists: change.after?.exists, path: change.after?.path, hash: change.after?.hash } } };
-    if (!version && (!path || previewKind({ name: path }) === 'external' || linkTarget(value, [])?.kind === 'url')) return false;
+    if (!version && (!path || linkTarget(value, [])?.kind === 'url' ||
+        !recorded && previewKind({ name: path }) === 'external' && !tools.hasExternalFileExtension(path))) return false;
     const scope = global.SoduWorkAPI?.taskStorageKey?.('ops');
     const pending = { sessionId: ctx.sessionId, scope, message: reply.dataset.messageOwner, path, version, journal };
     WB.manualClosed = false;
@@ -346,7 +347,14 @@
         !versions.some(item => links.workspaceFileTarget(pending.path, [item], cwd))) {
       file = links.workspaceFileTarget(pending.path, scoped.filter(item => !item.versionId && item.changedInTurn), cwd);
     }
-    if (!file || requiresExternalOpen(file, previewKind(file))) return;
+    if (!file) return;
+    if (requiresExternalOpen(file, previewKind(file))) {
+      const selected = WB.open && !WB.manualClosed && WB.active === tab.id;
+      delete tab.pendingOutput;
+      closeTab(tab.id);
+      if (selected) void openExternalFile(file);
+      return true;
+    }
     // Reuse the tab selected by the initial click without stealing focus if
     // another tab was selected while the conversation was opening.
     const key = 'file:' + workScope() + ':' + fileKey(file);
@@ -427,6 +435,7 @@
     const remote = /^(?:https?:\/\/|\/\/)/i.test(raw) ||
       /^(?:localhost|127(?:\.\d{1,3}){3}|[\w.-]+\.[a-z]{2,})(?::\d+)?(?:\/|$)/i.test(raw);
     if (!remote) return null;
+    if (!raw.includes('/') && tools.hasExternalFileExtension(raw)) return null;
     // A bare code/document filename can look like a hostname (for example
     // hello.js). Only explicit URLs should open the browser for these names.
     if (!/^(?:https?:\/\/|\/\/)/i.test(raw) &&
@@ -464,7 +473,7 @@
     WB.manualClosed = false;
     if (target.kind === 'file' && !isTaskPreview(target.file) &&
         requiresExternalOpen(target.file, previewKind(target.file))) {
-      artifactRequest(sessionApi(), context().ref, target.file, 'open');
+      void openExternalFile(target.file);
       return true;
     }
     if (target.kind === 'file') { const tab = openFile(target.file, true); if (tab) tab.autoPreview = false; }

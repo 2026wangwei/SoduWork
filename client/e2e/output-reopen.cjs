@@ -272,9 +272,10 @@ if (typeof electron === 'string') {
       const filename = '季度 汇总.' + extension;
       drawings.set(officeId, await drawingFixture.createArtifact(root, officeId, 'documents/' + filename,
         Buffer.from(officeId), 'Export the quarterly report.'));
+      const visit = id => js('NativeChat.enter("",' + JSON.stringify(id) + ',{adapterId:' + JSON.stringify(spec.id) + '});void 0;');
       for (const selector of ['.nmsg.ai .ntext [data-open-app]', '.ndelivery [data-open-app]']) {
         const count = openedDocuments.length;
-        await js('NativeChat.enter("",' + JSON.stringify(officeId) + ',{adapterId:' + JSON.stringify(spec.id) + '});void 0;');
+        await visit(officeId);
         const button = 'document.querySelector(' + JSON.stringify(selector) + ')';
         await until(() => js('Boolean(' + button + ') && ChatWorkbench.state().count > 0'));
         assert.equal(openedDocuments.length, count);
@@ -284,7 +285,30 @@ if (typeof electron === 'string') {
         assert.deepEqual(openedDocuments.slice(count), [{ name: filename, bytes: officeId }]);
         await visitImage(otherChat, otherWidth);
       }
-      report.cases.push(spec.id + ': explicitly open the archived .' + extension + ' by link and by card after switching chats');
+      for (const switchAway of [true, false]) {
+        const count = openedDocuments.length;
+        delayedIndex = { chatId: officeId, ...Promise.withResolvers() };
+        await visit(officeId);
+        await until(() => delayedIndex.requested);
+        const link = 'document.querySelector(".nmsg.ai .ntext a, .nmsg.ai .ntext [data-open-app]")';
+        await until(() => js('Boolean(' + link + ')'));
+        await click(link);
+        await until(() => js('Boolean(document.querySelector(".ncw-loading[role=status]"))'));
+        if (switchAway) {
+          await visit(otherChat);
+          await until(() => js('document.querySelector(".noutput-image img")?.naturalWidth === ' + otherWidth));
+        }
+        delayedIndex.resolve(); delayedIndex = null;
+        if (switchAway) {
+          assert.equal(openedDocuments.length, count);
+        } else {
+          await until(() => openedDocuments.length > count);
+          assert.deepEqual(openedDocuments.slice(count), [{ name: filename, bytes: officeId }]);
+          assert.equal(await js('ChatWorkbench.state().open'), false);
+        }
+      }
+      report.cases.push(spec.id + ': explicitly open the archived .' + extension + ' by link and by card after switching chats; '
+        + 'an early click opens one authenticated document or is cancelled by navigation');
       mode = 'markdown';
       const work = path.join(root, 'work-' + spec.id);
       fs.unlinkSync(path.join(work, 'index.html'));
@@ -295,7 +319,6 @@ if (typeof electron === 'string') {
       fs.writeFileSync(reportPath, '# Markdown 交付验收\n\n子目录报告可以直接查看。');
       fs.utimesSync(reportPath,new Date(recent+2000),new Date(recent+2000));
       const historicalLink = 'Array.from(document.querySelectorAll(".nmsg.ai [data-open-app]")).find(e=>e.textContent===' + JSON.stringify(reportName) + ')';
-      const visit = id => js('NativeChat.enter("",' + JSON.stringify(id) + ',{adapterId:' + JSON.stringify(spec.id) + '});void 0;');
       const documentId = 'report-' + spec.id;
       await js('SoduWorkAPI.myModels = async () => ({usable:[{id:"fixture",name:"fixture",label:"Fixture model"}]});void 0;');
       await visit(documentId);
@@ -499,6 +522,7 @@ if (typeof electron === 'string') {
       await reset();
     }
     report.cases.push('Cached HTML links wait for attachment and the originating version. Relative, current and retired absolute locations reopen, a foreign same-name path is refused, and closing or switching cancels the late result');
+    assert.equal(openedDocuments.length, catalog.runtimes().length * 3, 'only explicit clicks in the active chat open a document');
     report.ok = true;
   }).catch(error => { report.error = error.stack || String(error); })
     .finally(async () => {

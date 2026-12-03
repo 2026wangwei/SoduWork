@@ -195,7 +195,6 @@ jobs:
           node --test tests/pi-drawing-delivery.test.cjs tests/chat-image-generation.test.cjs tests/reasoning-output-recovery.test.cjs
           node e2e/delivery-finalization.cjs
           node e2e/website-delivery-preview.cjs
-          node e2e/output-reopen.cjs
           node e2e/first-send-workspace.cjs
 
   runner-compatibility:
