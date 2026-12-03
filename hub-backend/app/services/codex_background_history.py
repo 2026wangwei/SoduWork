@@ -64,7 +64,7 @@ def lookup(store, request):
             if item.get("name") != "exec_command":
                 return False
             args = json.loads(item["arguments"])
-            return args.get("cmd") == commands[call] and args.get("workdir", meta["ws"]) == meta["ws"]
+            return args.get("cmd") == commands[call] and codex_rollout.same_workspace(args.get("workdir", meta["ws"]), meta["ws"])
 
         def yielded(output):
             return isinstance(output, str) and bool(_YIELDED.match(output[:256]))

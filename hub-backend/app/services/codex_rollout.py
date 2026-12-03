@@ -3,6 +3,7 @@
 import datetime
 import fnmatch
 import os
+from pathlib import Path
 import uuid
 
 from . import native_history_archive as archive
@@ -33,12 +34,21 @@ def find(home, session):
     return found[0] if found else None
 
 
+def same_workspace(value, expected):
+    if not isinstance(value, str) or not isinstance(expected, str):
+        return False
+    workspace = Path(expected)
+    # Accept native separator spelling without resolving links, parent paths,
+    # or case aliases in directories that may be case sensitive on Windows.
+    return workspace.is_absolute() and ".." not in workspace.parts and Path(value).parts == workspace.parts
+
+
 def confirmed_calls(root, file, limit, meta, call_ids, valid_call, valid_output):
     records = archive.records(root, file, limit)
     header = next(records, {})
     identity = header.get("payload") or {}
     if (header.get("type") != "session_meta" or identity.get("id") != meta["cliSid"]
-            or identity.get("cwd") != meta["ws"] or identity.get("forked_from_id")):
+            or not same_workspace(identity.get("cwd"), meta["ws"]) or identity.get("forked_from_id")):
         raise ValueError("Mismatched native session")
     declared, confirmed, ambiguous = set(), set(), set()
     for row in records:

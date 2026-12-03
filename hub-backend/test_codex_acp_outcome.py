@@ -499,6 +499,11 @@ class CodexNativeHistoryTests(unittest.TestCase):
             return codex_background_history.lookup(self.store, request).get("callIds", [])
 
         self.assertEqual(check(native, returned), ["web"])
+        same_folder = Path(meta["ws"]).as_posix() + "/"
+        self.assertEqual(check({**native, "arguments": json.dumps({"cmd": "serve site", "workdir": same_folder})},
+                               returned), ["web"])
+        self.assertEqual(check({**native, "arguments": json.dumps({"cmd": "serve site", "workdir": same_folder + "../work"})},
+                               returned), [])
         for records in ([native], [returned, native], [native, returned, returned],
                         [native, native, returned], [{**native, "name": "write_stdin"}, returned],
                         [{**native, "arguments": '{"cmd":"different command"}'}, returned],
