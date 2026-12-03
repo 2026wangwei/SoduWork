@@ -1,6 +1,7 @@
 """Check affirmative file-delivery claims in ordinary native chat turns."""
 from __future__ import annotations
 
+import hashlib
 import importlib
 import os
 import re
@@ -233,7 +234,7 @@ def _mentions(prose, name, relative):
     return bool(re.search(r"(?<![\w./-])(?:\./)?(?:" + choices + r")(?![\w/-]|\.[a-zA-Z0-9])", prose))
 
 
-def assess(cwd, key, kind, before, answer, writes, correcting=False):
+def assess(cwd, key, kind, before, answer, writes, correcting=False, *, image_digests=None):
     claimed = correcting or claims_delivery(answer)
     if not kind or (not claimed and not writes):
         return [], ""
@@ -267,6 +268,7 @@ def assess(cwd, key, kind, before, answer, writes, correcting=False):
     verified, links = False, []
     inconclusive = False
     budget = 16 * 1024 * 1024
+    image_digests = image_digests or {}
     for name, size in changed.items():
         relative = prefix + name
         target = Path(cwd, relative)
@@ -281,6 +283,9 @@ def assess(cwd, key, kind, before, answer, writes, correcting=False):
             data = codex_generated_image._read_package_file(target)
         except (ValueError, OSError):
             inconclusive = True
+            continue
+        digest = image_digests.get(target)
+        if digest is not None and hashlib.sha256(data).digest() != digest:
             continue
         if delivery_manifest.validate_bytes(name, data)["state"] != "passed":
             continue

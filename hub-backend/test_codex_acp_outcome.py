@@ -229,6 +229,45 @@ class CodexAcpOutcomeTests(unittest.TestCase):
             self.assertEqual(saved.read_bytes(), receipt.read_bytes())
             self.assertEqual(events[-1]["part"]["text"], f"[{saved.name}]({saved.name})")
 
+    def test_description_does_not_link_replaced_native_image(self):
+        work = Path(self.temp.name).resolve()
+        acp = bridge.AcpBridge([], str(work), "codex", "workspace")
+        acp.expected_chat_file = "image"
+        original = base64.b64decode(_PNG)
+        pixels = zlib.compress(b"\0\xff\x80\x40")
+        body = b"IDAT" + pixels
+        replacement = (original[:33] + struct.pack(">I", len(pixels)) + body
+                       + struct.pack(">I", zlib.crc32(body)) + original[-12:])
+        self.assertEqual(len(replacement), len(original))
+        self.assertTrue(bridge.codex_generated_image.codex_image_pixels.png(replacement))
+        self.assertNotEqual(replacement, original)
+        events, names = [], []
+
+        def request(method, _params):
+            if method == "initialize":
+                return {"protocolVersion": 1}
+            if method == "session/new":
+                return {"sessionId": "session"}
+            self.assertEqual(method, "session/prompt")
+            acp._update(tool_update("painting", sessionUpdate="tool_call", title="Image generation",
+                                   kind="other", status="completed", rawOutput={"result": _PNG}))
+            saved, = work.glob("*.png")
+            self.assertEqual(saved.read_bytes(), original)
+            names.append(saved.name)
+            stamp = saved.stat()
+            saved.write_bytes(replacement)
+            os.utime(saved, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            acp._update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Moonrise."}})
+            return {"stopReason": "end_turn"}
+
+        with patch.object(acp, "start"), patch.object(acp, "request", side_effect=request), \
+                patch.object(bridge, "_emit", events.append):
+            self.assertEqual(acp.run("Draw a moonrise"), 0)
+        name, = names
+        text = "\n".join(event["part"]["text"] for event in events if event.get("type") == "text")
+        self.assertIn("Moonrise.", text)
+        self.assertNotIn(name, text)
+
     def test_path_only_generation_must_belong_to_current_native_thread_and_call(self):
         home, work = Path(self.temp.name, "home"), Path(self.temp.name, "work")
         home.mkdir()
