@@ -1377,10 +1377,12 @@ test('a reopened Kimi plugin turn aligns the legacy stripped journal without inv
     { kind: 'out', callId: 'references', text: 'Read complete' },
     { kind: 'say', text: poem, done: true }, { kind: 'turn-end', turnState: 'done', round: 1 },
   ];
-  t.mock.method(require('../main/runner-runtime'), 'rpc', async (_method, { ref, since }) => ({
-    ok: true, data: { ok: true, ref, status: 'done', seq: events.length,
-      items: events.map((event, i) => ({ seq: i + 1, ...event })).slice(since) },
-  }));
+  const followup = [], next = 'continued-kimi';
+  t.mock.method(require('../main/runner-runtime'), 'rpc', async (_method, { ref, since }) => {
+    const items = ref === next ? followup : events;
+    return { ok: true, data: { ok: true, ref, status: 'done', seq: items.length,
+      items: items.map((event, i) => ({ seq: i + 1, ...event })).slice(since) } };
+  });
   await f.history.register([row]);
   await f.history.backfill(row.id);
   const stored = f.store.get(row.id);
@@ -1400,7 +1402,25 @@ test('a reopened Kimi plugin turn aligns the legacy stripped journal without inv
   assert.deepEqual(users.map(user => user.submissionId), ['first-poem']);
   assert.equal(users[0].plugins[0].pluginId, 'poet');
   assert.deepEqual(f.store.conversationTranscript(row.id), dialogue);
-  events.push({ kind: 'do', tool: 'Run', callId: 'unconfirmed' });
+  assert.equal(f.store.deviceHistory(row.id).snapshot.messages[0].text, input.trim());
+  await require('../main/conversation/runtime-segments').save(f.app, {
+    version: 1, id: row.id, owner: row.workOwner, cwd: f.root, originAdapter: 'kimi',
+    segments: [{ sessionId: row.id, adapterId: 'kimi', started: true }],
+    active: { sessionId: next, adapterId: 'kimi', started: true }, prefix: recovery.prefix,
+    deviceHistoryComplete: true, historyRecovery: recovery.historyRecovery,
+  });
+  const second = [{ role: 'user', text: '再写一句\n' }, { role: 'assistant', text: '江河漫长。' }];
+  followup.push({ kind: 'user', text: second[0].text, submissionId: 'second-poem', userTextUntrimmed: true },
+    { kind: 'say', text: second[1].text, done: true }, { kind: 'turn-end', turnState: 'done' });
+  await f.history.capture({ snapshot: () => ({ status: 'idle', messages: [...recovery.prefix.messages, ...second],
+    tools: recovery.prefix.tools }), historyRow: () => row }, f.identity());
+  assert.deepEqual(f.store.conversationTranscript(row.id), [...dialogue, ...second]);
+  await f.restart();
+  const reopened = await f.history.prepareContinuation(row.id, { refresh: true });
+  assert.deepEqual(reopened.prefix.messages.filter(message => message.role === 'user').map(message => message.text),
+    [input, second[0].text]);
+  assert.equal(reopened.prefix.messages.some(message => message.historyTranscriptBoundary), false);
+  followup.push({ kind: 'do', tool: 'Run', callId: 'unconfirmed' });
   await assert.rejects(f.history.prepareContinuation(row.id, { refresh: true }), { code: 'HISTORY_UNRESOLVED_TOOLS' });
 });
 

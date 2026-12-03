@@ -19,7 +19,7 @@ function legacyRunnerText(value) {
 }
 
 // Native archives and the UI can split the same answer at different stream boundaries.
-function withTranscript(data, dialogue) {
+function withTranscript(data, dialogue, recoveredInputs) {
   if (!dialogue.length) return data;
   const native = data?.snapshot?.messages || [];
   const visible = conversationTranscriptEntries(native, { includeNativeSource: true });
@@ -34,6 +34,7 @@ function withTranscript(data, dialogue) {
     // Keep both the original turn order and exact comparisons for untrimmed journals.
     if (item.role === 'user' && !item.userTextUntrimmed && wanted.text.length > item.text.length &&
         runnerIds.has(item.id?.match(/^(.+):\d+$/)?.[1]) && legacyRunnerText(wanted.text) === item.text) {
+      recoveredInputs?.set(item.id, wanted.text);
       matched++; index++; continue;
     }
     if (index >= comparedUntil && consumed === 0 && item.role === 'assistant' && item.text !== wanted.text &&
