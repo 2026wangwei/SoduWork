@@ -33,7 +33,7 @@ if (typeof electron === 'string') {
     { seq: 2, kind: 'say', text: '报告已落盘（`2026-09-30-soduwork-2026-09-30.md`）。' },
   ];
   async function click(expression) {
-    let point, previous, geometry;
+    let point, previous, geometry, stillFrames = 0;
     const input = win.webContents.debugger;
     if (!input.isAttached()) input.attach('1.3');
     const scrollPoint = await js(`(() => {
@@ -62,10 +62,14 @@ if (typeof electron === 'string') {
           const y = Math.max(Math.ceil(r.top), Math.floor(r.top + r.height / 2));
           const hit = document.elementFromPoint(x,y);
           if (!e.contains(hit)) e.scrollIntoView({block:'center', behavior:'instant'});
-          return {x,y,visible:e.contains(hit), hit:hit?.className};
+          const moving = e.closest('.nchat-main')?.getAnimations().some(animation =>
+            animation.pending || animation.playState === 'running');
+          return {x, y, visible: e.contains(hit) && !moving, hit: hit?.className};
         })()`);
-        if (geometry?.visible && previous?.visible && geometry.x === previous.x && geometry.y === previous.y)
-          point = { x: geometry.x, y: geometry.y };
+        // A cached message can reflow as the pane closes and the transcript is hydrated.
+        const stable = geometry?.visible && previous?.visible && geometry.x === previous.x && geometry.y === previous.y;
+        stillFrames = stable ? stillFrames + 1 : 0;
+        if (stillFrames >= 3) point = { x: geometry.x, y: geometry.y };
         previous = geometry;
         return point;
       });
