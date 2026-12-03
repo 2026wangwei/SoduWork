@@ -5,7 +5,7 @@ const path = require('node:path');
 const net = require('node:net');
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
-const { waitForRenderer } = require('./installed-client-inspection.cjs');
+const { installedRole, installedPages, waitForRenderer } = require('./installed-client-inspection.cjs');
 const { acceptanceTiming } = require('./installed-client-timing.cjs');
 const { connect } = require('./installed-client-cdp.cjs');
 const { secureStorageProbe } = require('./installed-client-secure-storage.cjs');
@@ -68,25 +68,26 @@ async function main() {
   const sockets = [];
   const timeout = setTimeout(() => child.kill(), timing.totalMs);
   try {
-    let pages = [];
-    phase('renderer-discovery');
-    const discoveryDeadline = Date.now() + timing.discoveryMs;
-    while (Date.now() < discoveryDeadline) {
-      if (launchError) throw launchError;
-      if (process.platform === 'darwin' && (child.exitCode !== null || child.signalCode !== null))
-        throw Error('Installed application exited before opening a renderer');
-      try {
-        const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1000) });
-        pages = (await response.json()).filter(row => row.type === 'page' && row.url.startsWith('file:'));
-        if (pages.length) break;
-      } catch (_) { /* Wait for the actual application to open its window. */ }
-      await delay(500);
+    async function discover(port, select, description) {
+      const deadline = Date.now() + timing.discoveryMs;
+      do {
+        if (launchError) throw launchError;
+        if (process.platform === 'darwin' && (child.exitCode !== null || child.signalCode !== null))
+          throw Error('Installed application exited during ' + description);
+        try {
+          const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1000) });
+          const targets = select(await response.json());
+          if (targets.length) return targets;
+        } catch { /* Wait for Chromium to advertise its actual windows. */ }
+        await delay(500);
+      } while (Date.now() < deadline);
+      throw Error('Timed out waiting for ' + description);
     }
-    assert.ok(pages.length, 'Installed application never opened a renderer');
+    // A main inspector can answer before Electron has initialized the app and its storage.
+    phase('renderer-startup');
+    await discover(port, list => list.filter(item => item.type === 'page' && item.url?.startsWith('file:')), 'renderer startup');
     phase('main-inspector-discovery');
-    const response = await fetch(`http://127.0.0.1:${inspectorPort}/json/list`, { signal: AbortSignal.timeout(timing.commandMs) });
-    const targets = await response.json();
-    assert.ok(targets[0]?.webSocketDebuggerUrl, 'Main inspector target is missing');
+    const targets = await discover(inspectorPort, list => list.filter(item => item.webSocketDebuggerUrl), 'the main inspector');
     const mainSocket = await connect(targets[0].webSocketDebuggerUrl, { timeoutMs: timing.commandMs, trace: trace('main') }); sockets.push(mainSocket);
     const evaluateMain = async expression => {
       const value = await mainSocket.call('Runtime.evaluate', { expression, returnByValue: true });
@@ -109,15 +110,17 @@ async function main() {
     report.secureStorage = await evaluateMain('(' + secureStorageProbe.toString() + ')(' +
       JSON.stringify(profile) + ',' + JSON.stringify(markerMode) + ')');
     assert.equal(report.secureStorage.roundTrip, true, 'Electron safeStorage round-trip failed');
+    phase('renderer-discovery');
+    const appPath = report.runtimeStart.appPath;
+    const pages = await discover(port, list => installedPages(list, appPath), 'the installed workspace and overlay');
     for (const page of pages) {
       phase('renderer-connect-' + report.pages.length);
       const socket = await connect(page.webSocketDebuggerUrl, { timeoutMs: timing.commandMs, trace: trace('renderer-' + report.pages.length) }); sockets.push(socket);
       const call = socket.call;
       phase('renderer-ready-' + report.pages.length);
-      const dom = await waitForRenderer(call, { timeoutMs: timing.rendererMs });
-      assert.equal(dom.ready, 'complete');
-      assert.ok(dom.scripts > 0 && dom.body.length > 0, 'Renderer is empty');
-      const key = 'soduwork-install-acceptance-marker';
+      const role = installedRole(page.url, appPath);
+      const dom = await waitForRenderer(call, { appPath, role, pageUrl: page.url, timeoutMs: timing.rendererMs });
+      const key = 'soduwork-install-acceptance-marker-' + role;
       phase('renderer-data-' + report.pages.length);
       if (markerMode === 'write') await call('Runtime.evaluate', { expression: `localStorage.setItem('${key}','preserved')` });
       const stored = await call('Runtime.evaluate', { returnByValue: true, expression: `localStorage.getItem('${key}')` });
@@ -126,7 +129,7 @@ async function main() {
       const shot = await call('Page.captureScreenshot', { format: 'png' });
       const screenshot = output + '.page-' + report.pages.length + '.png';
       fs.writeFileSync(screenshot, Buffer.from(shot.data, 'base64'));
-      report.pages.push({ ...dom, screenshot, localStoragePreserved: true });
+      report.pages.push({ ...dom, role, screenshot, localStoragePreserved: true });
       if (page === pages.at(-1)) {
         phase('graceful-exit');
         // Ask Electron to exit normally through its local main-process inspector.
