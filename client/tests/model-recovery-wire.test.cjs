@@ -9,12 +9,79 @@ async function until(check,timeout=12000){
   throw Error('Timed out waiting for native session state');
 }
 
-for (const source of ['hub-ticket', 'failed-renewal', 'transient-renewal', 'upstream-http', 'upstream-stream', 'binding', 'unknown']) {
-  test('resumed Pi classifies the real ' + source + ' 401 response', { timeout: 45000 }, async t => {
+test('a new managed Pi chat sends even with a damaged local model archive in the same profile', { timeout: 45000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-pi-unrelated-archive-'));
+  const fixture = await require('../e2e/fixtures/resumed-pi.cjs').create(root, { signal: t.signal });
+  t.after(async () => { await fixture.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const archiveDir = path.join(root, 'pi-agent', 'sessions');
+  const damaged = path.join(archiveDir, 'damaged.jsonl');
+  const original = '{"type":"model_change","modelId":"local:model-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}\n{"type":"message",';
+  fs.mkdirSync(archiveDir, { recursive: true });
+  fs.writeFileSync(damaged, original);
+
+  await assert.rejects(fixture.open({ resumePath: damaged }), /历史会话的本地模型记录无法读取/);
+  assert.equal(fixture.requests.length, 0);
+  const chat = await fixture.open({ resumePath: undefined });
+  const result = await chat.submit('Independent managed turn.', []).completion;
+  assert.equal(result.snapshot.completion.reason, 'stop');
+  assert.equal(fixture.requests.length, 1);
+  assert.equal(fs.readFileSync(damaged, 'utf8'), original);
+});
+
+test('Pi recovery sends with a selected replacement without renewing the rejected model', { timeout: 45000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-auth-replacement-'));
+  const fixture = await require('../e2e/fixtures/resumed-pi.cjs').create(root, { signal: t.signal,
+    modelOptions: { key: 'isolated-replacement-source-ticket' } });
+  t.after(async () => { await fixture.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const identity = require('./helpers/platform-session-fixture.cjs').identity('one');
+  const session = await fixture.open({ identity });
+  const replacement = { ...session.model, id: 'replacement-fixture', key: 'isolated-replacement-ticket' };
+  const lookups = [], requests = [];
+  t.mock.method(require('../main/device-auth'), 'ensureSession', async () => identity.session);
+  t.mock.method(config, 'fetchSelection', async (_identity, name, _timeout, _fetch, force) => {
+    lookups.push({ name, force });
+    return name === replacement.id ? { ok: true, model: replacement }
+      : { ok: false, status: 401, reason: 'Previous model cannot be renewed.' };
+  });
+  fixture.reply((body, attempt, headers) => {
+    requests.push({ model: body.model, authorization: headers.authorization });
+    if (attempt > 1) return { text: 'Finished on the replacement model.' };
+    return { respond(response) {
+      response.writeHead(401, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ detail: 'AI 对话凭证已失效，请重新打开对话' }));
+    } };
+  });
+
+  const original = 'Continue this archived task.';
+  const failed = await session.submit(original, []).completion;
+  assert.equal(failed.snapshot.completion.authExpired, true);
+  assert.equal(config.ticketRejected(identity, session.model), true);
+  const recovery = await until(() => session.snapshot().execution.modelRecovery);
+  assert.equal((await session.selectModel(replacement.id)).ok, true);
+  assert.equal(session.updateQueue(recovery.id, 'retry-model').ok, true);
+  await until(() => requests.length === 2 || lookups.some(row => row.force));
+  assert.deepEqual(lookups, [{ name: replacement.id, force: false }, { name: replacement.id, force: false }]);
+  await until(() => session.snapshot().completion.reason === 'stop');
+  assert.deepEqual(requests, [
+    { model: 'fixture-model', authorization: 'Bearer isolated-replacement-source-ticket' },
+    { model: replacement.id, authorization: 'Bearer isolated-replacement-ticket' },
+  ]);
+  const messages = fixture.requests[1].messages;
+  assert.equal(messages.filter(row => row.role === 'user' && JSON.stringify(row.content).includes(original)).length, 1);
+  assert.ok(messages.some(row => JSON.stringify(row.content).includes('Previous report is preserved.')));
+});
+
+const resumedSources = ['hub-ticket', 'failed-renewal', 'transient-renewal', 'upstream-http', 'upstream-stream', 'binding', 'unknown'];
+const authCases = [...resumedSources.map(source => ({ source, fresh: false })),
+  { source: 'hub-ticket', fresh: true }, { source: 'upstream-stream', fresh: true }];
+for (const { source, fresh } of authCases) {
+  test((fresh ? 'fresh Pi first send' : 'resumed Pi') + ' classifies the real ' + source + ' 401 response', { timeout: 45000 }, async t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-auth-wire-'));
     const fixture = await require('../e2e/fixtures/resumed-pi.cjs').create(root, { signal: t.signal });
     t.after(async () => { await fixture.close(); fs.rmSync(root, { recursive: true, force: true }); });
-    const session = await fixture.open();
+    const fixtureUser = source === 'hub-ticket' ? 'one' : 'two';
+    const identity = fresh ? require('./helpers/platform-session-fixture.cjs').identity(fixtureUser) : null;
+    const session = await fixture.open(fresh ? { resumePath: undefined, identity } : {});
     const ticket = source === 'hub-ticket' || source.endsWith('-renewal');
     const auth = require('../main/device-auth');
     const freshSession = t.mock.method(auth, 'ensureSession', async () => 'isolated-device-session');
@@ -53,18 +120,21 @@ for (const source of ['hub-ticket', 'failed-renewal', 'transient-renewal', 'upst
           ? 'AI 对话凭证已失效，请重新打开对话' : '设备归属已变更，请重新连接' }));
       } };
     });
-    const original = 'Continue the archived report.';
+    const original = fresh ? 'Start the new report.' : 'Continue the archived report.';
     const receipts = [];
     const task = source === 'transient-renewal' ? { taskId: 'auth-recovery-test', taskTitle: 'Report',
       beforeRetry: async () => receipts.push('prepare'), afterTurn: async status => receipts.push(status) } : {};
     const turn = await session.submit(original, [], task).completion;
     assert.equal(turn.snapshot.completion.reason, 'error');
+    const firstMessages = fixture.requests[0].messages;
+    assert.equal(firstMessages.some(row => JSON.stringify(row.content).includes('Previous report is preserved.')), !fresh);
     const failure = await until(() => {
       const state = session.snapshot();
       return !state.execution.running && !state.execution.turnQueue.activeTaskId && state;
     });
     assert.deepEqual(keys, ['Bearer isolated-local-fixture']);
     assert.equal(refresh.mock.callCount(), 0);
+    if (fresh) assert.equal(config.ticketRejected(identity, session.model), ticket);
     if (!ticket) {
       assert.equal(failure.completion.authExpired, false);
       assert.equal(failure.completion.retryable, false);
@@ -121,7 +191,7 @@ for (const source of ['hub-ticket', 'failed-renewal', 'transient-renewal', 'upst
     assert.deepEqual(keys, ['Bearer isolated-local-fixture', 'Bearer isolated-renewed-ticket']);
     const messages = fixture.requests[1].messages;
     assert.equal(messages.filter(row => row.role === 'user' && JSON.stringify(row.content).includes(original)).length, 1);
-    assert.ok(messages.some(row => JSON.stringify(row.content).includes('Previous report is preserved.')));
+    assert.equal(messages.some(row => JSON.stringify(row.content).includes('Previous report is preserved.')), !fresh);
     assert.ok(messages.some(row => JSON.stringify(row.content).includes('<soduwork-internal-output-continue>')));
   });
 }

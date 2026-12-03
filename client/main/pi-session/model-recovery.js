@@ -44,7 +44,7 @@ function create({ beforeRetry } = {}) {
       recoveryBeforeTurn: originalBeforeTurn,
       beforeTurn: async function (...args) {
         // Acquire the model ticket before opening a new requirement receipt.
-        await beforeRetry?.({ authExpired });
+        await beforeRetry?.({ authExpired, modelName: args[0]?.modelName });
         await item.options.beforeRetry?.(...args);
         await originalBeforeTurn?.apply(this, args);
       },

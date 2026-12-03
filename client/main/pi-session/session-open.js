@@ -102,8 +102,11 @@ async function open(opts) {
   const openStarted = performance.now();
   _openTiming('open-start', openStarted);
   const { app, identity, cwd } = opts || {};
-  try { await require('../local-model-privacy.cjs').prepare(app); }
-  catch (_) { return { ok: false, reason: '本地模型隐私保护初始化失败，请检查本机安全存储后重试' }; }
+  try { await require('../local-model-privacy.cjs').prepare(app, opts?.resumePath); }
+  catch (error) {
+    if (error.code === 'LOCAL_MODEL_ARCHIVE_DAMAGED') return { ok: false, code: error.code, reason: error.message };
+    return { ok: false, reason: '本地模型隐私保护初始化失败，请检查本机安全存储后重试' };
+  }
   const loaded = await loadSdk(app);
   _openTiming('sdk-loaded', openStarted);
   if (!loaded.ok) return { ok: false, reason: loaded.reason };
@@ -159,7 +162,7 @@ async function open(opts) {
     return { ok: false, reason: '直接生图请使用普通对话；目标和需求可通过图片插件生成图片' };
   }
   const allowHistoricalModel = !opts.startDeviceSegment && Boolean(opts.resumePath || opts.resumedConversation);
-  let prep = await modelConfig.prepare(app, identity, modelName, { allowHistorical: allowHistoricalModel });
+  let prep = await modelConfig.prepare(app, identity, modelName, { allowHistorical: allowHistoricalModel, resumePath: opts.resumePath });
   _openTiming('model-prepared', openStarted);
   // A conversation can outlive a personal model.  Its historical selection
   // must not make the whole conversation unopenable after that model is
@@ -183,7 +186,7 @@ async function open(opts) {
   // new chats keep the strict explicit/default selection behavior.
   if (canRecoverStaleModel && !localChoice(modelName) && (!prep.ok || returnedDifferentModel)) {
     const fallback = await modelConfig.prepare(app, identity, '', {
-      ignoreAgentPreference: true, allowHistorical: allowHistoricalModel,
+      ignoreAgentPreference: true, allowHistorical: allowHistoricalModel, resumePath: opts.resumePath,
     });
     if (fallback.ok) {
       modelName = '';
@@ -448,8 +451,10 @@ async function open(opts) {
   const materializedMedia = new Set();
   const turnQueue = createTurnQueue(undefined, () => handle.captureDelivery?.());
   const modelRecovery = require('./model-recovery').create({
-    beforeRetry: async ({ authExpired } = {}) => {
+    beforeRetry: async ({ authExpired, modelName } = {}) => {
       if (!authExpired) return;
+      // The queue applies a newly selected model before normal send preflight.
+      if (typeof modelName === 'string' && modelName !== modelSelection.view().activeName) return;
       const refreshed = await refreshModelTicketIfNeeded(true);
       if (!refreshed.ok) throw Object.assign(new Error(refreshed.reason || '模型会话凭据刷新失败'), {
         failureKind: 'model-ticket-renewal', retrySafe: refreshed.retryable === true,
