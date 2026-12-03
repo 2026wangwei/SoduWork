@@ -116,13 +116,14 @@ async function fixture(t, spec, { delayedDispatch = false, delayedPlugin = false
 
 for (const spec of catalog.runnerRuntimes()) {
   test(spec.id + ': stale stop timer cannot settle guidance while its admission reply is pending', async t => {
-    const f = await fixture(t, spec), { guide, later } = await f.beginSteering();
+    const f = await fixture(t, spec), { guide, later } = await f.beginSteering({ inputPreparation: { userText: 'old guidance' } });
     let settled = false; guide.completion.then(() => { settled = true; });
     await until(() => f.comments.length === 1); await delay(35);
     assert.equal(settled, false);
     assert.equal(f.handle.snapshot().status, 'streaming');
     assert.equal(f.comments[0].value.text, 'edited guidance');
     assert.match(f.comments[0].value.promptText, /edited guidance/);
+    assert.doesNotMatch(f.comments[0].value.promptText, /old guidance/);
     assert.equal(f.polls, 1, 'old timer is cleared before native admission');
     assert.deepEqual(f.handle.snapshot().execution.queue.map(row => row.id), [later.queueId]);
     f.admit(); f.complete();

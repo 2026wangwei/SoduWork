@@ -218,6 +218,12 @@ async function runNativeSequence({ fixture, handle, win, js, until, click, enter
   assert.ok(queued.attachments.includes('note.txt'));
   const selector = '[data-queue-action="send-now"][data-queue-id="' + queued.id + '"]';
   await until(`Boolean(document.querySelector(${JSON.stringify(selector)}))&&!document.querySelector(${JSON.stringify(selector)}).disabled`, 'send-now enabled');
+  await click('.nqueue-copy[data-queue-id="' + queued.id + '"]');
+  const edited = 'QUEUE_NOW: summarize only the dates in the attached note.';
+  await js('document.querySelector("#nqueueEditText").select()');
+  await win.webContents.insertText(edited);
+  await click('[data-queue-action="save-edit"]');
+  await until(() => handle.snapshot().execution.queue.find(item => item.id === queued.id)?.text === edited, 'edited queue entry saved');
   fs.writeFileSync(path.join(out, 'real-pi-before.png'), (await win.webContents.capturePage()).toPNG());
   await click(selector);
   await fixture.waitForHold('now'); await until(() => fixture.firstClosed(), 'original stream stopped');
@@ -226,7 +232,10 @@ async function runNativeSequence({ fixture, handle, win, js, until, click, enter
   assert.equal(fixture.received.filter(item => item.kind === 'now').length, 1);
   assert.equal(fixture.received.filter(item => item.kind === 'later').length, 0);
   const nowRequest = fixture.received.find(item => item.kind === 'now');
-  assert.ok(JSON.stringify(nowRequest.body.messages).includes('note.txt'));
+  const sent = JSON.stringify(nowRequest.body.messages.findLast(item => item.role === 'user').content);
+  assert.ok(sent.includes('note.txt'));
+  assert.ok(sent.includes(edited));
+  assert.equal(sent.includes(fixture.text.now), false, 'replaced queue wording must not be reintroduced into the model prompt');
   assert.equal(fs.statSync(fixture.output).mtimeMs, mtime, 'completed tool output must not run again');
   await until('!document.querySelector(' + JSON.stringify(selector) + ')', 'selected row consumed');
   assert.equal(await js('Array.from(document.querySelectorAll(".nqueue-row")).some(row=>row.textContent.includes("QUEUE_NOW"))'), false,

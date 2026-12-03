@@ -213,8 +213,13 @@ function createTurnQueue(now, onCompleted) {
 
   function edit(id, text) {
     const item = items.find(x => x.id === id);
-    if (!item || !String(text || '').trim()) return false;
-    item.text = String(text).trim();
+    const edited = String(text || '').trim();
+    if (!item || !edited) return false;
+    if (edited !== item.text.trim()) {
+      item.text = edited;
+      // Pi and Runner use the current message when no separate composer wording applies.
+      delete item.options.inputPreparation;
+    }
     return true;
   }
   function move(id, offset) {
