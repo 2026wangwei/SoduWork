@@ -445,6 +445,7 @@
     const button = o.button;
     const tray = o.tray;
     let rows = [], composing = false, expandedText = false, destroyed = false;
+    let missing = 0;
 
     const notify = (message) => {
       if (typeof o.say === 'function') o.say(message);
@@ -498,9 +499,20 @@
             '</span>' +
           removeButton +
         '</article>';
-      }).join('');
+      }).join('') + (missing ? '<article class="catt-item" data-catt-missing><span class="catt-copy"><b>' +
+        esc(missingLabel()) + '</b></span><button type="button" data-catt-discard-missing aria-label="' +
+        esc(removeLabel(missingLabel())) + '">×</button></article>' : '');
       syncHint();
-      tray.classList.toggle('show', rows.length > 0);
+      tray.classList.toggle('show', rows.length > 0 || missing > 0);
+    }
+    function missingLabel() {
+      const template = '请重新选择 {count} 个草稿附件，或移除此提示后发送。';
+      return global.SoduWorkI18n?.t?.('workspace.draft.missingAttachments', template, { count: missing }) ||
+        template.replace('{count}', missing);
+    }
+    function restoredSelection(row) {
+      if (!missing || inputTexts.has(row.file)) return;
+      missing--; row.replacesMissing = true;
     }
 
     function add(files, source, kinds) {
@@ -524,6 +536,7 @@
         const url = /^image\//i.test(type) ? global.URL.createObjectURL(file) : '';
         const row = { file, name, size: fileSize, type, key, url, kind };
         rows.push(row);
+        restoredSelection(row);
         // Folding a typed prompt is only a display change. Do not upload it to
         // the library or replace its trusted in-memory File during hydration.
         if (inputTexts.has(file)) { total += fileSize; continue; }
@@ -548,8 +561,9 @@
         if (rows.some(row => row.key === key)) continue;
         const reference = { ...file, nativeReference: true };
         fileOrigins.set(reference, fileIdentity(file));
-        rows.push({ file: reference, nativePath: file.path,
-          name: file.name, size: bytes, type: file.type || '', key, url: '', kind: 'file' });
+        const row = { file: reference, nativePath: file.path,
+          name: file.name, size: bytes, type: file.type || '', key, url: '', kind: 'file' };
+        rows.push(row); restoredSelection(row);
         total += bytes;
       }
       paint(); changed();
@@ -597,6 +611,7 @@
     function dropRow(row, message) {
       const index = rows.indexOf(row);
       if (index < 0) return;
+      if (row.replacesMissing) missing++;
       rows.splice(index, 1); release(row); paint(); changed();
       notify(message);
     }
@@ -663,11 +678,13 @@
       view.text(text.slice(0, 200000));
     }
 
-    async function refs(api, { unreadable } = {}) {
+    async function refs(api, { unreadable, readableFiles, requireReadable = false } = {}) {
       const out = [];
-      for (const row of rows.slice()) {
+      const selected = rows.slice();
+      for (const row of selected) {
         if (row.nativePath) {
           out.push({ name: row.name, size: row.size, type: row.type, path: row.nativePath });
+          readableFiles?.push(row.file);
           continue;
         }
         let localPath = '';
@@ -682,6 +699,7 @@
           }
           out.push({ name: row.name, size: row.size, type: row.type, path: localPath,
             ...(row.kind === 'dir' ? { kind: 'dir' } : {}) });
+          readableFiles?.push(row.file);
           continue;
         }
         if (row.kind === 'dir') {
@@ -704,6 +722,12 @@
           continue;
         }
         out.push({ name: row.name, size: data.byteLength, type: row.type, data });
+        readableFiles?.push(row.file);
+      }
+      if (requireReadable && selected.length && !out.length) {
+        const files = selected.map(row => row.name).join('、');
+        const template = '无法读取附件「{files}」，请重新选择。';
+        throw Error(global.SoduWorkI18n?.t?.('workspace.firstSend.checkFiles', template, { files }) || template.replace('{files}', () => files));
       }
       return out;
     }
@@ -780,7 +804,7 @@
     }
 
     function clear() {
-      rows.forEach(release); rows = []; expandedText = false; paint(); changed();
+      rows.forEach(release); rows = []; missing = 0; expandedText = false; paint(); changed();
     }
     function remove(index) {
       const row = rows.splice(index, 1)[0]; release(row); paint(); changed();
@@ -820,6 +844,7 @@
       });
     }
     if (tray) tray.addEventListener('click', (event) => {
+      if (event.target.closest('[data-catt-discard-missing]')) { missing = 0; paint(); changed(); return; }
       if (event.target.closest('[data-catt-restore]')) { event.preventDefault(); event.stopPropagation(); restoreText(); return; }
       const hit = event.target.closest('[data-catt-remove]');
       if (hit) { remove(Number(hit.dataset.cattRemove)); return; }
@@ -836,6 +861,9 @@
 
     return {
       add, addReferences, clear, destroy, refs, analysis, submissionText, foldInput, restoreText, consumeInputText,
+      missingCount: () => missing,
+      restoreMissing(count) { missing = Math.min(MAX_FILES, count); paint(); },
+      needsReselection() { if (missing) notify(missingLabel()); return missing > 0; },
       files: () => rows.map((row) => row.file),
       names: () => rows.map((row) => row.name),
       /* User-uploaded conversation attachments stay conversation-scoped until explicitly saved. */

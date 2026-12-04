@@ -20,8 +20,10 @@
   const nextMessageWindowSize = current => Math.min(2000, Math.max(80, Number(current) || 80) + 80);
   // Empty and form-only conversations use new-session options; selecting an option does not initialize an Agent.
   function createDraftControls(ctx) {
-    let destroyed = false, loaded = false, loading = null, loadGeneration = 0, catalog = [], missing = [], defaultMode = '', error = '';
-    let choiceScope = null, preferenceVersion = 0;
+    let destroyed = false, declared = null, catalog = [], catalogVersion = 0, error = '';
+    let preferenceOwner, preferenceRead, preferenceLoaded = false, defaultMode = '';
+    const catalogReads = new Map();
+    let choiceScope = null, choiceVersion = 0, preferenceVersion = 0;
     const devicePreview = () => Boolean(ctx._ref && ctx._snap?.execution?.canContinueOnDevice);
     const continuationAccess = () => {
       const saved = ctx._snap?.execution?.continuationAccess;
@@ -37,54 +39,89 @@
     const say = message => { if (active()) global.petSay?.(message); };
     const consent = global.ComposeSurface?.createAccessConsent({api, select: mode => { if (matches(choiceScope)) ctx._sessionOptions.accessMode = mode; }, paint, say});
     const discardStaleChoice = () => { if (choiceScope && !matches(choiceScope)) { consent?.reset(); choiceScope = null; } };
-    const off = global.soduWorkAPI?.accessPreferences?.onChange?.(value => {
-      if (['standard', 'readonly', 'full'].includes(value?.mode)) { preferenceVersion++; defaultMode = value.mode; paint(); }
-    });
-    async function load(force = false) {
-      if (loading && !force) return loading;
-      if (force) { loaded = false; error = ''; loadGeneration++; }
-      const generation = loadGeneration;
-      const requested = scope(), preferenceAt = preferenceVersion;
-      const job = Promise.all([api()?.runtimes?.(force ? { force: true } : undefined), global.soduWorkAPI?.accessPreferences?.get?.()]).then(([runtimes, preference]) => {
-        if (generation !== loadGeneration || !matches(requested)) return;
-        if (!runtimes?.ok) throw Error(runtimes?.reason || 'Agent 列表暂不可用，请重新打开选择器');
-        const declared = Array.isArray(runtimes.runtimes) ? runtimes.runtimes : [];
-        // New bridges expose an explicit availableRuntimes list. Older
-        // declaration-only responses cannot prove that a Runner is installed,
-        // so keep only the resident Pi fallback in the conversation picker.
-        catalog = Array.isArray(runtimes.availableRuntimes)
-          ? runtimes.availableRuntimes
-          : declared.filter(item => item && item.id === 'pi');
-        const declaredPi = declared.find(item => item && item.id === 'pi');
-        if (declaredPi && !catalog.some(item => item && item.id === 'pi')) catalog = [declaredPi, ...catalog];
-        missing = Array.isArray(runtimes.missing) ? runtimes.missing : [];
-        loaded = true; error = '';
-        if (preferenceAt === preferenceVersion)
-          defaultMode = preference?.ok && ['standard', 'readonly', 'full'].includes(preference.mode) ? preference.mode : '';
-      }).catch(reason => { if (generation === loadGeneration && matches(requested)) { error = String(reason.message || reason); loaded = true; } })
-        .finally(() => { if (loading === job) loading = null; paint(); });
-      loading = job;
-      return job;
+    function syncOwner() {
+      const current = owner();
+      if (preferenceOwner === current) return;
+      preferenceOwner = current;
+      preferenceRead?.supersede(); preferenceRead = null; preferenceLoaded = false; defaultMode = '';
+      declared = null; catalog = []; error = ''; catalogReads.clear(); catalogVersion++;
     }
-    const offRuntimes = api()?.onRuntimesChanged?.(() => { void load(true); });
+    const validMode = mode => ['standard', 'readonly', 'full'].includes(mode);
+    const off = global.soduWorkAPI?.accessPreferences?.onChange?.(value => {
+      if (validMode(value?.mode)) {
+        syncOwner(); preferenceVersion++; preferenceLoaded = true; defaultMode = value.mode;
+        preferenceRead?.supersede(); paint();
+      }
+    });
+    function readPreference() {
+      syncOwner();
+      if (preferenceRead && matches(preferenceRead.scope)) return preferenceRead.done;
+      preferenceRead?.supersede();
+      const requested = scope(), version = preferenceVersion;
+      const read = { scope: requested };
+      const changed = new Promise(resolve => { read.supersede = resolve; });
+      preferenceRead = read;
+      const query = Promise.resolve().then(() => global.soduWorkAPI?.accessPreferences?.get?.()).catch(() => null);
+      read.done = Promise.race([query, changed]).then(value => {
+        if (preferenceRead === read && matches(requested) && version === preferenceVersion) {
+          preferenceLoaded = true;
+          defaultMode = value?.ok && validMode(value.mode) ? value.mode : '';
+        }
+      }).finally(() => { if (preferenceRead === read) preferenceRead = null; if (matches(requested)) paint(); });
+      return read.done;
+    }
+    function readCatalog(availability, force = false) {
+      const pending = catalogReads.get(availability);
+      if (!force && pending && matches(pending.scope)) return pending.done;
+      const requested = scope(), read = { scope: requested };
+      catalogReads.set(availability, read);
+      const current = () => catalogReads.get(availability) === read && matches(requested);
+      read.done = Promise.resolve().then(() => api()?.runtimes?.(availability
+        ? (force ? { force: true } : undefined) : { catalogOnly: true })).then(result => {
+        if (!current()) return { ok: false };
+        if (!result?.ok) throw Error(result?.reason || 'Agent 列表暂不可用，请重新打开选择器');
+        const rows = Array.isArray(result.runtimes) ? result.runtimes : [];
+        declared = rows; error = '';
+        if (!availability) return result;
+        // A declaration grants access to the picker only for the resident Pi fallback.
+        catalog = Array.isArray(result.availableRuntimes) ? result.availableRuntimes : rows.filter(item => item?.id === 'pi');
+        const pi = rows.find(item => item?.id === 'pi');
+        if (pi && !catalog.some(item => item?.id === 'pi')) catalog = [pi, ...catalog];
+        return { ...result, runtimes: catalog, availableRuntimes: catalog };
+      }).catch(reason => {
+        const message = String(reason.message || reason);
+        if (current() && !availability && !declared) { declared = []; error = message; }
+        return { ok: false, reason: message, runtimes: [], availableRuntimes: [] };
+      }).finally(() => {
+        if (catalogReads.get(availability) === read) catalogReads.delete(availability);
+        if (matches(requested)) paint();
+      });
+      return read.done;
+    }
+    const offRuntimes = api()?.onRuntimesChanged?.(() => {
+      catalogVersion++; declared = null; catalog = []; error = ''; catalogReads.clear(); paint();
+    });
+    const selectedAdapter = () => (devicePreview() && ctx._snap.adapterId) || ctx._sessionOptions.adapterId || 'pi';
     function state() {
       discardStaleChoice();
       if (!active()) return {};
-      if (!loaded && !loading) void load();
+      syncOwner();
+      if (!preferenceLoaded) void readPreference();
+      if (!declared) void readCatalog(false);
       const previewAdapter = devicePreview() && ctx._snap.adapterId;
       // Discovery can temporarily return only Pi while the Runner starts.
       // A history snapshot or an explicit switch already identifies the selected runtime.
-      if (devicePreview() && !previewAdapter && loaded && !error && catalog.some(item => item.id === 'pi') &&
-          !catalog.some(item => item.id === ctx._sessionOptions.adapterId)) {
+      if (devicePreview() && !previewAdapter && declared?.some(item => item.id === 'pi') &&
+          !declared.some(item => item.id === ctx._sessionOptions.adapterId)) {
         ctx._sessionOptions.adapterId = 'pi'; ctx._sessionOptions.modelName = ''; ctx._sessionOptions.modelLabel = '';
         ctx._sessionOptions.reasoningEffort = ''; ctx._sessionOptions.thinkingLevel = '';
         ctx._snap = { ...ctx._snap, modelSelection: null };
       }
-      const adapterId = previewAdapter || ctx._sessionOptions.adapterId || 'pi', runtime = catalog.find(item => item.id === adapterId);
+      const adapterId = selectedAdapter(), runtime = declared?.find(item => item.id === adapterId);
       const mode = ctx._sessionOptions.useDeviceAccess ? defaultMode : ctx._sessionOptions.accessMode ||
         (ctx._sessionOptions.mode === 'readonly' ? 'readonly' : devicePreview() ? previewMode() : defaultMode);
       const selection = ctx._snap?.modelSelection;
-      const access = runtime?.accessControl;
+      const access = runtime?.accessControl || (ctx._snap?.adapterId === adapterId && ctx._snap.accessControl) || undefined;
       const accessControl = devicePreview() && !continuationAccess() && Array.isArray(access?.modes)
         ? { ...access, modes: access.modes.filter(value => value === 'readonly' || value === 'standard') } : access;
       return {draftOnly:true, devicePreview:devicePreview(), archivedModelName:ctx._sessionOptions.archivedModelName,
@@ -93,16 +130,19 @@
         accessPolicy:accessControl?.supported && accessControl.modes?.includes(mode) ? {mode} : null,
         nextAccessPolicy:null, accessControl:accessControl || null,
         draftDeviceAccessUnknown: Boolean(!mode && (ctx._sessionOptions.useDeviceAccess || access?.supported)),
-        draftAccessHint:ctx._workCards?.draftSelectionError?.() || error || (!loaded ? '正在读取执行选项…' : ''),
+        draftAccessHint:ctx._workCards?.draftSelectionError?.() || error || (!declared ? '正在读取执行选项…' : ''),
         selection:(selection && (!devicePreview() || selection.name || selection.model?.unavailable) ? selection : null) || {name:ctx._sessionOptions.modelName || '',
           model:ctx._sessionOptions.modelName ? {id:ctx._sessionOptions.modelName,
             label:ctx._sessionOptions.modelLabel || ctx._sessionOptions.modelName} : null},
         ...(adapterId === 'codex' ? {thinking:{level:ctx._sessionOptions.reasoningEffort || ''}} : {})};
     }
-    return {active, state, async runtimes(force = false) { await load(force === true); return {ok:!error, reason:error, runtimes:catalog,
-        availableRuntimes:catalog, missing}; },
+    return {active, state, runtimes(force = false) {
+        syncOwner();
+        if (!preferenceLoaded || force) void readPreference();
+        return readCatalog(true, force);
+      },
       selectRuntime(id) {
-        const runtime = catalog.find(item => item.id === id);
+        const runtime = catalog.find(item => item.id === id) || (id === 'pi' && declared?.find(item => item.id === id));
         if (!active() || !runtime) return {ok:false, reason:'请选择当前可用的 Agent'};
         const mode = ctx._sessionOptions.useDeviceAccess ? defaultMode : ctx._sessionOptions.accessMode;
         if (mode && !runtime.accessControl?.modes?.includes(mode)) return {ok:false, reason:'该 Agent 不支持所选权限，请先调整权限'};
@@ -115,6 +155,7 @@
         ? {ok:true,thinking:{level,enabled:true,supported:true}} : {ok:false,reason:'会话已变化，请重新选择推理强度'}; },
       async chooseAccess(mode, adapterId, anchor) {
         if (!active() || !consent) return false;
+        choiceVersion++;
         const original = continuationAccess();
         if (original) {
           // Bind the normal session permission dialog to the executable handle,
@@ -148,27 +189,45 @@
       async ready() {
         discardStaleChoice();
         if (!active()) return true;
-        const requested = scope();
-        if (!await (consent?.ready() || true) || !matches(requested)) return false;
+        syncOwner();
+        const requested = scope(), adapterId = selectedAdapter(), version = catalogVersion, choice = choiceVersion;
+        const current = () => matches(requested) && selectedAdapter() === adapterId && choice === choiceVersion &&
+          (adapterId === 'pi' || catalogVersion === version);
+        if (!await (consent?.ready() || true) || !current()) return false;
+        const inherited = () => devicePreview()
+          ? !continuationAccess() && !ctx._snap?.execution?.requirementPreview && !ctx._sessionOptions.accessMode
+          : ctx._sessionOptions.useDeviceAccess;
+        if (inherited() && !defaultMode) await readPreference();
+        if (!current()) return false;
+        // Existing executable handles revalidate their own admission. A new Runner
+        // must prove its availability without waiting for unrelated Agents.
+        if (adapterId !== 'pi' && !continuationAccess() && ctx._sessionOptions.executionLocation !== 'cloud' && !ctx._snap?.execution?.cloud) {
+          let health;
+          try {
+            if (api()?.probe) health = await api().probe(adapterId);
+            else {
+              const result = await readCatalog(true);
+              health = { ok: result.availableRuntimes?.some(row => row.id === adapterId), reason: result.reason };
+            }
+          } catch (reason) { health = { reason: String(reason.message || reason) }; }
+          if (!current()) return false;
+          if (!health?.ok) { say(health?.reason || '请选择当前可用的 Agent'); return false; }
+        }
+        if (inherited() && !defaultMode) { say('无法读取默认授权模式，请重试'); return false; }
         if (devicePreview()) {
-          if (!loaded) await load();
-          if (!matches(requested) || error) return false;
           if (continuationAccess() || !ctx._snap?.execution?.requirementPreview)
             ctx._sessionOptions.accessMode ||= previewMode();
           return true;
         }
-        if (ctx._sessionOptions.useDeviceAccess && !defaultMode) {
-          await load();
-          if (!matches(requested)) return false;
-        }
+        const saved = await (ctx._workCards?.ensureDraftSelectionSaved?.() ?? true);
+        if (!saved || !current()) return false;
         if (ctx._sessionOptions.useDeviceAccess) {
           if (!defaultMode) { say('无法读取默认授权模式，请重试'); return false; }
           ctx._sessionOptions.accessMode = defaultMode;
         }
-        const saved = await (ctx._workCards?.ensureDraftSelectionSaved?.() ?? true);
-        return saved && matches(requested);
+        return true;
       },
-      destroy() { destroyed = true; consent?.reset(); off?.(); offRuntimes?.(); },
+      destroy() { destroyed = true; preferenceRead?.supersede(); consent?.reset(); off?.(); offRuntimes?.(); },
     };
   }
   function create(ctx) {
