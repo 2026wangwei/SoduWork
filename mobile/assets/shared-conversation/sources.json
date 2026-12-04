@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "sourceHash": "244b596d588fe5555e3ba4710ea64f820954a61ce497735876f2b4f30be90f38",
-  "assetHash": "76e047bbdaa0246cf4cb4c73b4d873b7df29f7c0fd534800255521769dc0c5ed",
+  "sourceHash": "2dfd4391480712d2a60b773cdb8887baaf1c7b1b9e7e8755514f4b95ea9adb08",
+  "assetHash": "aef201a2a8095629348bf833ef5e5d0a3da3ed37f5f198cd2a9d885a18a1cc28",
   "runtimeCatalogSha256": "c5b22865efd96603d5eeb4e0cdad72d9261af1d60e873fab0c9168468d420013",
   "files": [
     {
@@ -396,8 +396,8 @@
     },
     {
       "path": "core/requirements.js",
-      "sha256": "185eb95a48001cfb8903583f7d705efc2361f11ced35b4a217dcc95f96e12a53",
-      "bytes": 28055
+      "sha256": "99f9a6ebb1d6ba957b3facc6044202f6d5890edb3ee467fd4f38aee26a206d77",
+      "bytes": 28333
     },
     {
       "path": "components/panels/task-priority.js",
