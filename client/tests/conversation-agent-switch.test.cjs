@@ -243,6 +243,9 @@ test('owner continuation keeps the exact recorded Runner input preview on its fr
     const result = await read(own);
     assert.equal(result.ok, true, result.reason);
     assert.deepEqual(Buffer.from(result.data, 'base64'), bytes);
+    fs.appendFileSync(own, 'content added after the native receipt');
+    assert.equal((await read(own)).ok, false, 'a changed-size original does not satisfy the recorded user attachment');
+    fs.writeFileSync(own, bytes);
     for (const target of [sibling, other]) assert.equal((await read(target)).ok, false);
     assert.equal(handle.snapshot().messages[0].attachments[0].previewRef, undefined, 'the native transcript remains unchanged');
   }

@@ -73,9 +73,9 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
 
   async function _attachmentTarget(handle, ref, token, document = false) {
     const source = attachmentContract.previewPath(token);
-    if (!source || !handle) return '';
-    const requireRecord = document || handle.localReplica || handle.requirementPreview;
-    if (requireRecord && !recordedInput(handle, token)) return '';
+    if (!source || !handle) return null;
+    const requiresRecord = document || handle.localReplica || handle.requirementPreview;
+    if (requiresRecord && !recordedInput(handle, token)) return null;
     const workspaceRoot = workDir(app), temp = path.join(workspaceRoot, 'temp');
     const canonicalRoot = await fs.promises.realpath(workspaceRoot).catch(() => '');
     const realTemp = canonicalRoot && path.join(canonicalRoot, 'temp');
@@ -88,16 +88,16 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
     };
     let cwd = handle.cwd;
     if (handle.localReplica) {
-      if (!handle.resolveInputDirectory) return '';
+      if (!handle.resolveInputDirectory) return null;
       // A relative input was encoded against the original cwd, never the reopened view's ref.
       if (!path.isAbsolute(source)) cwd = await handle.resolveInputDirectory('');
     } else if (!cwd && handle.requirementPreview?.cwd) {
       const workspaces = require('../conversation/workspace-binding.cjs');
       const binding = workspaces.read(app, handle.sessionId);
       if (binding && workspaces.at(binding, handle.requirementPreview.cwd)) cwd = handle.requirementPreview.cwd;
-    } else if (!cwd && !handle.requirementPreview) return '';
+    } else if (!cwd && !handle.requirementPreview) return null;
     const target = path.isAbsolute(source) ? path.resolve(source) : cwd && path.resolve(cwd, source);
-    if (!target) return '';
+    if (!target) return null;
     // Runner retains its own copy after dispatch. Never treat a path in a
     // message as permission to browse the Runner directory or another run.
     const profile = app.getPath?.('userData');
@@ -105,45 +105,44 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
     const recordedProfile = await runnerArchiveProfile(profile, physicalProfile, target);
     if (recordedProfile) {
       const parts = inputParts(recordedProfile, target);
-      if (!parts || !recordedInput(handle, token)) return '';
+      if (!parts || !recordedInput(handle, token)) return null;
       const owns = handle.localReplica ? await handle.ownsRunnerInputs?.(parts[0]) :
         inputAttachments.ownsRunnerInputs(app, handle.historyRow?.(), parts[0]);
-      if (!owns || !physicalProfile) return '';
+      if (!owns || !physicalProfile) return null;
       const { assertNoLinks } = require('../plugin-resources');
       assertNoLinks(profile, path.join(profile, runnerArchivePath, ...parts));
       assertNoLinks(recordedProfile, target);
       const realTarget = await fs.promises.realpath(target);
       const expected = path.join(physicalProfile, runnerArchivePath, ...parts);
-      return path.relative(expected, realTarget) ? '' : realTarget;
+      return path.relative(expected, realTarget) ? null : { path: realTarget, requiresRecord: true };
     }
     const originalRef = stagingRef(target);
     if (originalRef) {
       if (handle.localReplica) {
         await handle.resolveInputDirectory(originalRef, path.basename(target));
       } else if (originalRef !== ref) {
-        if (!recordedInput(handle, token)) return '';
+        if (!recordedInput(handle, token)) return null;
         if (document && !require('./paired-history-inputs.cjs').ownsStagingRef({ app, ref: originalRef, filename: path.basename(target),
-          row: { ...handle.historyRow?.(), id: handle.sessionId, adapterId: handle.adapterId } })) return '';
+          row: { ...handle.historyRow?.(), id: handle.sessionId, adapterId: handle.adapterId } })) return null;
       }
       const realTarget = await fs.promises.realpath(target);
       const expected = path.join(realTemp, originalRef, '.soduwork-inputs', path.basename(target));
-      return !path.relative(expected, realTarget) ? realTarget : '';
+      return !path.relative(expected, realTarget) ? { path: realTarget, requiresRecord } : null;
     }
     // Older live image callers also preview workspace images. A passive archive
     // or a document action only gets a grant for a staged, session-owned input.
-    if (document || handle.localReplica || !cwd || !attachments.inside(cwd, target)) return '';
+    if (document || handle.localReplica || !cwd || !attachments.inside(cwd, target)) return null;
     const [realRoot, realTarget] = await Promise.all([fs.promises.realpath(cwd), fs.promises.realpath(target)]);
-    if (physicalProfile && attachments.inside(path.join(physicalProfile, runnerArchivePath), realTarget)) return '';
-    return attachments.inside(realRoot, realTarget) ? realTarget : '';
+    if (physicalProfile && attachments.inside(path.join(physicalProfile, runnerArchivePath), realTarget)) return null;
+    return attachments.inside(realRoot, realTarget) ? { path: realTarget, requiresRecord } : null;
   }
 
   async function _attachmentImage({ handle, ref, assertActive }, token) {
     const target = await _attachmentTarget(handle, ref, token);
     if (!target) throw new Error('这张图片不属于当前会话');
-    const result = await attachments.readImage(target, size => !handle.localReplica && !handle.requirementPreview || recordedInput(handle, token, size));
-    if (handle.localReplica) {
-      if (await _attachmentTarget(handle, ref, token) !== target) throw Error('附件已变化，请重新打开');
-    }
+    const result = await attachments.readImage(target.path, size => !target.requiresRecord || recordedInput(handle, token, size));
+    if (target.requiresRecord && (await _attachmentTarget(handle, ref, token))?.path !== target.path)
+      throw Error('附件已变化，请重新打开');
     assertActive();
     return result;
   }
@@ -188,12 +187,12 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
         request.assertActive();
         if (handle.localReplica && !recordedInput(handle, token)) throw Error('会话已变化，请重新打开附件');
       };
-      const target = await _attachmentTarget(handle, ref, token, true);
+      const target = (await _attachmentTarget(handle, ref, token, true))?.path;
       if (!target) throw Error('这份附件不属于当前会话或已无法核验');
       const opened = await attachments.openInput(target, size => recordedInput(handle, token, size));
       file = opened.file;
       const verifySource = async () => {
-        if (handle.localReplica && await _attachmentTarget(handle, ref, token, true) !== target)
+        if (handle.localReplica && (await _attachmentTarget(handle, ref, token, true))?.path !== target)
           throw Error('附件已变化，请重新打开');
         await opened.verify();
         assertActive();

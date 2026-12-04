@@ -31,9 +31,9 @@ function fixture(t, profilePath = value => value) {
     session: {get: ref => current && ref === 'chat-reopened' ? handle : null}});
   return {root, bytes, write, handle, revealed,
     open: target => handlers.get('pi-session-open-input-attachment')(event, 'chat-reopened', contract.previewRef(target)),
-    record(target, role = 'user') {
+    record(target, role = 'user', size) {
       // Round trip through the same legacy message protocol used by history.
-      messages = [{role, attachments: contract.parse(contract.augment('旧图片', [{path: target, name: '旧图片.png'}])).files}];
+      messages = [{role, attachments: contract.parse(contract.augment('旧图片', [{path: target, name: '旧图片.png', size}])).files}];
     },
     close() { current = false; },
     read: target => handlers.get('pi-session-attachment-image')(event, 'chat-reopened', contract.previewRef(target), 'full'),
@@ -196,6 +196,19 @@ test('a canonical profile can reopen the original Runner attachment recorded thr
   const result = await f.read(file);
   assert.equal(result.ok, true, result.reason);
   assert.deepEqual(Buffer.from(result.data, 'base64'), f.bytes);
+});
+
+test('live workspace edits stay readable and old Runner receipts can have an unknown size', async t => {
+  const f = fixture(t);
+  f.handle.historyRow = () => ({ id: 'own-run', adapterId: 'codex' });
+  const workspace = f.write('project/drawing.png'), original = f.write('runner/data/local-runs/own-run/inputs/input.png');
+  for (const [target, recordedSize] of [[workspace, f.bytes.length], [original, 0]]) {
+    f.record(target, 'user', recordedSize);
+    fs.appendFileSync(target, 'additional bytes');
+    const reply = await f.read(target);
+    assert.equal(reply.ok, true, reply.reason);
+    assert.deepEqual(Buffer.from(reply.data, 'base64'), fs.readFileSync(target));
+  }
 });
 
 test('project directories that resemble Runner archives keep normal image previews', async t => {
