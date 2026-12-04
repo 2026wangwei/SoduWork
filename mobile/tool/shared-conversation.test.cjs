@@ -35,6 +35,48 @@ function fixture(call = async () => ({}), workflows = false, Clock = Date) {
 }
 const catalog = {targets: {targets: [{type: 'agent', remote: true, online: true, agentId: 'opencode', name: 'OpenCode', modelPick: true}]}, models: {usable: [{name: 'test-model', label: '测试模型'}]}};
 
+test('a stop requested during continuation uses only its accepted turn and coalesces repeat taps', async () => {
+  let accept, finishStop, active = false, stopCalls = 0, echoed = false;
+  const f = fixture(async (method, args) => {
+    if (method === 'say') return new Promise(resolve => { accept = resolve; });
+    if (method === 'stop') {
+      assert.equal(args.taskId, 'prior-task');
+      stopCalls++;
+      return new Promise(resolve => { finishStop = resolve; });
+    }
+    if (method === 'poll') return {ok:true, status:active ? 'running' : stopCalls ? 'stopped' : 'completed',
+      canStop:active, last:echoed ? 1 : 0, items:echoed ? [{seq:1,kind:'user',text:'new turn'}] : []};
+    return {ok:true};
+  });
+  const {ref} = await f.api.open({chatId:'prior-task'});
+  const rejected = f.api.send(ref, 'rejected', []);
+  await new Promise(resolve => setImmediate(resolve));
+  const stale = f.api.cancel(ref);
+  accept({ok:false,delivery:'rejected'});
+  assert.equal((await rejected).ok, false);
+  assert.equal((await stale).ok, false);
+  assert.equal(stopCalls, 0);
+
+  const accepted = f.api.send(ref, 'new turn', []);
+  await new Promise(resolve => setImmediate(resolve));
+  const first = f.api.cancel(ref), second = f.api.cancel(ref);
+  assert.equal(stopCalls, 0);
+  // Keep the stopped status from the previous turn out of the stop decision.
+  active = true; accept({ok:true});
+  await accepted;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stopCalls, 1);
+  active = false; finishStop({ok:true});
+  assert.equal((await first).snapshot.execution.stopped, true);
+  assert.equal((await second).ok, true);
+  const messages = () => f.api.snapshot(ref).then(row => Array.from(row.snapshot.messages, message => message.text));
+  assert.deepEqual(await messages(), ['new turn']);
+  echoed = true;
+  await f.api.reconnect(ref);
+  assert.deepEqual(await messages(), ['new turn']);
+  f.api.release(ref);
+});
+
 test('pending catalog plugin selection blocks premature new session creation', async () => {
   const calls = [];
   const f = fixture(async method => { calls.push(method); return catalog; });
@@ -42,6 +84,79 @@ test('pending catalog plugin selection blocks premature new session creation', a
   const result = await f.api.open({adapterId:'opencode'});
   assert.equal(result.ok, false);
   assert.equal(calls.length, 0);
+});
+
+test('a user event arriving before its continuation receipt is not duplicated by an early stop', async () => {
+  let accept, status = 'completed', items = [];
+  const f = fixture(async (method, args) => {
+    if (method === 'say') return new Promise(resolve => { accept = resolve; });
+    if (method === 'stop') { status = 'stopped'; return {ok:true}; }
+    if (method === 'poll') return {ok:true, status, canStop:status === 'running',
+      last:items.length, items:items.filter(item => item.seq > args.since)};
+    return {ok:true};
+  });
+  const {ref} = await f.api.open({chatId:'continuation'});
+  const sent = f.api.send(ref, 'same words', []);
+  await new Promise(resolve => setImmediate(resolve));
+  status = 'running';
+  items = [{seq:1,kind:'user',text:'same words',admissionKey:'turn-id'}];
+  await f.api.reconnect(ref);
+  const stop = f.api.cancel(ref);
+  accept({ok:true,admissionKey:'turn-id'});
+  await sent;
+  await stop;
+  const {snapshot} = await f.api.snapshot(ref);
+  assert.deepEqual(Array.from(snapshot.messages, item => item.text), ['same words']);
+  assert.equal(snapshot.execution.stopped, true);
+  f.api.release(ref);
+});
+
+test('stopping while a fresh request is saved never dispatches its text', async () => {
+  const calls = [];
+  let saved;
+  const f = fixture(async method => {
+    calls.push(method);
+    return method === 'catalog' ? catalog : {ok:true};
+  });
+  f.window.SoduWorkMobileSession.setDraftTarget({runnerId:'mine',runnerKind:'work-computer'});
+  f.window.SoduWorkMobileDrafts = {prepareSubmission:() => new Promise(resolve => { saved = resolve; })};
+  const {ref} = await f.api.open({adapterId:'opencode'});
+  const send = f.api.send(ref, 'wrong text', [], {submissionId:'voice-id'});
+  const receipt = await f.api.cancel(ref);
+  assert.equal(receipt.cancelledBeforeDispatch, 'voice-id');
+  assert.equal(receipt.snapshot.execution.waitingForStart, undefined);
+  saved();
+  assert.equal((await send).cancelled, true);
+  assert.equal(calls.some(method => ['send','say','stop'].includes(method)), false);
+  f.api.release(ref);
+});
+
+test('an early workflow stop targets its accepted run while a stale first poll is in flight', async () => {
+  let accept, read, requested = '';
+  const work = state => ({ok:true,workflow:true,phase:'started',requestId:'request',
+    runId:'work-run',taskId:'work-task',run:{id:'work-run',taskId:'work-task',state,nodes:[]}});
+  const f = fixture(async (method, args) => {
+    if (method === 'catalog') return catalog;
+    if (method === 'workflowStart') return new Promise(resolve => { accept = resolve; });
+    if (method === 'workflowPoll') return new Promise(resolve => { read = resolve; });
+    if (method === 'workflowCancel') {
+      assert.equal(args.taskId, 'work-task');
+      requested = args.runId;
+      return work('cancelled');
+    }
+    return {ok:true};
+  }, true);
+  const {ref} = await f.api.open({adapterId:'opencode'});
+  const sent = f.api.send(ref, 'run workflow', [], {plugins:[{pluginId:'report',name:'report'}]});
+  const stop = f.api.cancel(ref);
+  assert.equal(requested, '');
+  accept(work('running'));
+  assert.equal((await stop).snapshot.workflowState, 'cancelled');
+  assert.equal(requested, 'work-run');
+  read(work('running'));
+  const result = await sent;
+  assert.equal(result.snapshot.workflowState, 'cancelled');
+  f.api.release(ref);
 });
 
 test('unchanged idle polls keep the rendered snapshot while real history and access changes publish', async () => {

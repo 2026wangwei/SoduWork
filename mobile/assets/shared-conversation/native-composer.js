@@ -344,6 +344,13 @@
     let failure;
     try {
       if (message.action === 'edit') updateEditor(message);
+      else if (message.action === 'stop') {
+        // The shared primary button can already be a send button by the time
+        // a native tap reaches the WebView. Never give a stop tap send semantics.
+        const send = controls.get(message.id);
+        if (send && send === root.querySelector('#nchatSend') && send.classList.contains('stop') &&
+            !send.disabled && send.getAttribute('aria-disabled') !== 'true' && visible(send)) send.click();
+      }
       else if (message.action === 'send-voice') {
         if (sentVoiceEdit === edit) return;
         const send = root.querySelector('#nchatSend');

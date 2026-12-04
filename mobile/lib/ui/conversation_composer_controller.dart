@@ -217,10 +217,27 @@ class ConversationComposerController extends ChangeNotifier {
       _allowPageFocus = true;
     }
     final generation = _generation;
-    await flush();
-    if (_disposed || generation != _generation || view == null || _dirty) {
-      return;
+    // Opening a list only changes presentation. Edits keep their own delivery
+    // order; selecting a row or creating an item still waits for the draft.
+    final opensCatalog =
+        action == 'quick' &&
+        id != null &&
+        rows(view?['quickActions']).any(
+          (row) =>
+              row['id'] == id &&
+              row['slot'] == 'list' &&
+              row['disabled'] != true &&
+              const {
+                'plugin',
+                'requirement',
+                'automation',
+              }.contains(row['group']),
+        );
+    if (action != 'stop' && !opensCatalog) {
+      await flush();
+      if (_dirty) return;
     }
+    if (_disposed || generation != _generation || view == null) return;
     try {
       error = '';
       await send({

@@ -681,7 +681,7 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
     void activate() {
       _closeLocalPanels();
       widget.controller.act(
-        'click',
+        primary && row['stop'] == true ? 'stop' : 'click',
         id: row['id'].toString(),
         dismissEditor:
             (primary && row['stop'] != true) ||
@@ -767,7 +767,15 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
                     ? palette.primary
                     : palette.surfaceContainerHighest,
               ),
-              child: icon,
+              child: row['busy'] == true
+                  ? SizedBox.square(
+                      dimension: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: palette.onSurfaceVariant,
+                      ),
+                    )
+                  : icon,
             )
           : icon,
     );

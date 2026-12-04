@@ -30,11 +30,21 @@
     try { return icons?.normalize(icons.source(item)) || ''; }
     catch (_) { return ''; }
   }
-  // Keep only the last menu for this composer and target while a user is
-  // making consecutive selections. Reopening still checks the live catalog.
   const changeEvents = ['soduwork-data-scope-changed','soduwork:plugins-changed','soduwork-plugin-policy'];
+  const reuseWindow = 30000;
   let recent = new WeakMap();
-  for (const name of changeEvents) global.addEventListener(name, () => { recent = new WeakMap(); });
+  let pending = new WeakMap();
+  for (const name of changeEvents) global.addEventListener(name, () => {
+    recent = new WeakMap();
+    pending = new WeakMap();
+  });
+  function firstPage(root, key, read) {
+    if (!key) return read();
+    let requests = pending.get(root);
+    if (!requests) pending.set(root,requests = new Map());
+    if (!requests.has(key)) requests.set(key,read().finally(() => requests.delete(key)));
+    return requests.get(key);
+  }
   function mount(root, group, allowed, onClose, scope = '') {
     if (group === 'project') return global.SoduWorkComposerProjects.mount(root,group,allowed,onClose);
     if (!Object.hasOwn(copy,group)) return null;
@@ -70,13 +80,14 @@
       menus[group] = {key:cacheKey,data,time:Date.now()};
       recent.set(root,menus);
     }
-    let initialRead, searchTimer;
+    let activeRead, searchTimer, refreshTimer, snapshot, restored = false;
     let hostSearch = false;
     const valid = () => alive && section.isConnected && allowed();
     const close = () => {
       if (!alive) return;
       alive = false;
       clearTimeout(searchTimer);
+      clearTimeout(refreshTimer);
       section.remove();
       document.removeEventListener('pointerdown',outside,true);
       document.removeEventListener('keydown',escape,true);
@@ -179,15 +190,21 @@
       const start = Number(after) || 0;
       return {items:choices.slice(start,start + 30),next:start + 30 < choices.length ? String(start + 30) : ''};
     }
-    async function load(after = '') {
+    function load(after = '', fresh = false) {
+      clearTimeout(refreshTimer);
+      activeRead = readPage(after,fresh);
+      return activeRead;
+    }
+    async function readPage(after, fresh) {
       const request = ++sequence;
       busy = true; failure = '';
       render();
       try {
         let page;
+        const useSnapshot = !fresh && snapshot != null;
         if (multi) {
           if (!after) {
-            const data = await global.soduWorkAPI.pluginCatalog();
+            const data = await firstPage(root,cacheKey && group + cacheKey,() => global.soduWorkAPI.pluginCatalog());
             if (request !== sequence || !valid()) return;
             if (data?.ok === false || !Array.isArray(data?.items)) {
               throw Error(data?.message || words(['插件目录暂不可用','Plugin catalog unavailable']));
@@ -198,7 +215,10 @@
           page = pageOfChoices(after);
         } else {
           const query = hostSearch && search.value.trim();
-          page = await global.SoduWorkMobileBridge.call('composerCatalog',{group,...(after ? {after} : {}),...(query ? {query} : {})});
+          const read = () => global.SoduWorkMobileBridge.call('composerCatalog',{group,
+            ...(useSnapshot ? {snapshot} : {}),...(after ? {after} : {}),...(query ? {query} : {})});
+          page = !query && !after && !useSnapshot
+            ? await firstPage(root,cacheKey && group + cacheKey,read) : await read();
         }
         if (request !== sequence || !valid()) return;
         if (!Array.isArray(page?.items) || page.ok === false) throw Error(page?.message || words(['列表暂不可用','List unavailable']));
@@ -208,8 +228,12 @@
         }
         rows = [...unique.values()];
         next = page.next || '';
-        if (!multi) hostSearch = page.supportsSearch === true;
-        if (!multi && !after && !search.value.trim()) remember({items:rows,next});
+        if (!multi || !after) restored = false;
+        if (!multi) {
+          hostSearch = page.supportsSearch === true;
+          snapshot = page.snapshot;
+          if (!after && !search.value.trim() && !useSnapshot) remember({items:rows,next,snapshot,supportsSearch:hostSearch});
+        }
       } catch (error) {
         if (request === sequence && valid()) {
           if (!after) { recent.delete(root); choices = []; rows = []; next = ''; }
@@ -226,9 +250,11 @@
       opening = true; failure = ''; render();
       try {
         const api = global.SoduWorkMobileComposerActions;
-        if (slot === 'item' && busy) {
-          // A tap on a warm row must still pass the current permission and target check.
-          await initialRead;
+        if (slot === 'item' && (busy || restored)) {
+          // Browsing a recent menu is local. Selecting from it rechecks live
+          // availability against the current account, project and execution target.
+          if (restored && !busy) load('',true);
+          await activeRead;
           if (!valid()) return;
           const live = (multi ? choices : rows).find(choice => choice.id === item.id);
           if (!live || live.disabled) {
@@ -265,23 +291,29 @@
       }
     }
     search.oninput = () => {
+      clearTimeout(refreshTimer);
       if (!hostSearch) return render();
       clearTimeout(searchTimer);
       ++sequence;
       rows = []; next = ''; failure = ''; busy = true;
       render();
-      searchTimer = setTimeout(() => { initialRead = load(); },180);
+      searchTimer = setTimeout(() => { load(); },180);
     };
     // Native taps reference the projected DOM node. Keep permanent actions
     // mounted when a catalog request finishes between painting and tapping.
     footer.append(action('create',createTitle,null,() => void choose('create')));
     if (group === 'plugin') footer.append(action('manage',words(['管理插件','Manage plugins']),null,() => void choose('manage')));
-    if (previous && previous.key === cacheKey && Date.now() - previous.time < 30000) {
+    const remaining = previous && previous.key === cacheKey ? previous.time + reuseWindow - Date.now() : 0;
+    if (remaining > 0) {
       if (multi) choices = capabilities(previous.data);
       const page = multi ? pageOfChoices('') : previous.data;
       rows = page.items; next = page.next;
-    }
-    initialRead = load();
+      hostSearch = page.supportsSearch === true;
+      snapshot = page.snapshot;
+      restored = true;
+      render();
+      refreshTimer = setTimeout(() => { if (valid() && !opening) load('',true); },remaining);
+    } else load();
     return {close,valid,group};
   }
   global.SoduWorkComposerCatalog = {mount};

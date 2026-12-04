@@ -770,12 +770,18 @@ class MobileState extends ChangeNotifier {
     await loadAccountConversations();
   }
 
+  int _conversationListRequest = 0;
+  int _appliedConversationList = 0;
+
   Future<List<CloudConversation>> loadConversations() async {
     final scope = _scopeVersion;
+    final request = ++_conversationListRequest;
     final rows = (await api.cloudConversations())
         .map(CloudConversation.fromJson)
         .toList(growable: false);
     if (scope != _scopeVersion || _disposed) return const [];
+    if (request < _appliedConversationList) return rows;
+    _appliedConversationList = request;
     final others = tasks
         .where((item) => item.origin != 'cloud-conversation')
         .toList(growable: false);
@@ -855,18 +861,33 @@ class MobileState extends ChangeNotifier {
       throw const ApiFailure('云端正在确认接单，请用同一次请求重试核对。', isNetwork: true);
     }
     if (request != null) await forgetCloudRequest(request.id);
-    try {
-      await loadConversations();
-    } on ApiFailure catch (error) {
-      if (scope == _scopeVersion && !_disposed) {
-        refreshError = error.message;
-        notifyListeners();
-      }
-    }
     if (scope != _scopeVersion || _disposed) {
       throw const ApiFailure('服务地址已切换，请在原服务核对派发结果。');
     }
+    final refresh = _refreshSubmittedConversationList(scope);
+    if (request?.isAccountBranch == true) {
+      await refresh;
+      if (scope != _scopeVersion || _disposed) {
+        throw const ApiFailure('服务地址已切换，请在原服务核对派发结果。');
+      }
+    } else {
+      // The receipt already identifies the task the user can stop. Listing
+      // other conversations must not block delivery of that control.
+      unawaited(refresh);
+    }
     return receipt;
+  }
+
+  Future<void> _refreshSubmittedConversationList(int scope) async {
+    final request = _conversationListRequest + 1;
+    try {
+      await loadConversations();
+    } catch (error) {
+      if (scope == _scopeVersion && !_disposed && request >= _appliedConversationList) {
+        refreshError = error is ApiFailure ? error.message : '会话列表暂时未能刷新。';
+        notifyListeners();
+      }
+    }
   }
 
   final _conversationRunnerKinds = <String, (int, String)>{};

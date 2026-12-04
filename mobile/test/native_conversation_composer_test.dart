@@ -536,9 +536,11 @@ void main() {
     'read-only cannot send, stop still available while IME is composing',
     (tester) async {
       final sent = <Map<String, dynamic>>[];
+      final draftAck = Completer<void>();
       final c = ConversationComposerController(
         send: (v) async {
           sent.add(v);
+          if (v['action'] == 'edit') await draftAck.future;
         },
       );
       addTearDown(c.dispose);
@@ -567,10 +569,14 @@ void main() {
         composing: TextRange(start: 0, end: 1),
       );
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(sent.last['action'], 'edit');
       await tester.tap(find.byKey(const ValueKey('native-composer-send')));
       await tester.pump();
-      expect(sent.last['action'], 'click');
+      expect(sent.last['action'], 'stop');
       expect(c.editor.text, '拼');
+      draftAck.complete();
+      await tester.pump();
       await tester.pumpWidget(const SizedBox());
     },
   );
