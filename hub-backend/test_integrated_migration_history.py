@@ -30,10 +30,47 @@ from app.schema_migrations import (
 OLD_MERGE = "0067_merge_release_account_ownership"
 CANONICAL_MERGE = "0067_merge_account_ownership"
 NOTICE_PARENT = "0101_mcp_task_create_receipts"
-CURRENT_HEAD = "0102_account_work_notices"
+NOTICE_REVISION = "0102_account_work_notices"
+CURRENT_HEAD = "0103_project_sidebar_sync"
 
 
 class IntegratedMigrationHistoryTests(unittest.TestCase):
+
+    def test_shared_sidebar_upgrade_preserves_existing_membership_and_rolls_back(self):
+        config = _config()
+        script = ScriptDirectory.from_config(config)
+        migration = script.get_revision("0103_project_sidebar_sync")
+        self.assertEqual(migration.down_revision, NOTICE_REVISION)
+        with tempfile.TemporaryDirectory(prefix="sidebar-upgrade-") as folder:
+            database = Path(folder) / "hub.db"
+            url = "sqlite+aiosqlite:///" + database.as_posix()
+            with patch.dict(os.environ, {"DATABASE_URL": url}):
+                get_settings.cache_clear()
+                self.addCleanup(get_settings.cache_clear)
+                command.upgrade(config, migration.down_revision)
+                engine = create_engine("sqlite:///" + database.as_posix())
+                try:
+                    with engine.begin() as conn:
+                        conn.execute(text("INSERT INTO account_conversation_project "
+                            "(owner_user_id,id,name,revision,deleted,members) "
+                            "VALUES ('owner','project-old','Existing',3,0,'[]')"))
+                    command.upgrade(config, migration.revision)
+                    with engine.begin() as conn:
+                        self.assertEqual(conn.execute(text("SELECT name,revision,deleted,members,share_empty "
+                            "FROM account_conversation_project")).one(), ("Existing", 3, 0, "[]", 0))
+                        conn.execute(text("INSERT INTO account_conversation_project_order "
+                            "(owner_user_id,client_id,revision,project_ids) "
+                            "VALUES ('owner','desktop',1,'[]')"))
+                        self.assertEqual(inspect(conn).get_pk_constraint("account_conversation_project_order")
+                                         ["constrained_columns"], ["owner_user_id", "client_id"])
+                    command.downgrade(config, migration.down_revision)
+                    with engine.connect() as conn:
+                        self.assertFalse(inspect(conn).has_table("account_conversation_project_order"))
+                        self.assertEqual(conn.execute(text("SELECT name,revision,deleted,members "
+                            "FROM account_conversation_project")).one(), ("Existing", 3, 0, "[]"))
+                finally:
+                    engine.dispose()
+
     def test_upgrade_branch_runner_queue_survives_release_desktop_migration(self):
         with tempfile.TemporaryDirectory(prefix="smoke-runner-queue-merge-") as temporary:
             database = Path(temporary) / "test.db"
@@ -41,6 +78,7 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
                 connection.executescript("""
                     CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY);
                     INSERT INTO alembic_version VALUES ('0095_schedule_device_scope');
+                    CREATE TABLE account_conversation_project (id VARCHAR(120) PRIMARY KEY);
                     CREATE TABLE ai_schedule (id VARCHAR(36) PRIMARY KEY);
                     INSERT INTO ai_schedule VALUES ('fixture-schedule');
                     CREATE TABLE ai_schedule_run (id VARCHAR(36) PRIMARY KEY);
@@ -89,6 +127,7 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
                 connection.executescript("""
                     CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY);
                     INSERT INTO alembic_version VALUES ('0099_schedule_installation_reset');
+                    CREATE TABLE account_conversation_project (id VARCHAR(120) PRIMARY KEY);
                     CREATE TABLE automation_workflow_run (id VARCHAR(36) PRIMARY KEY, state TEXT);
                     INSERT INTO automation_workflow_run VALUES ('existing', 'running');
                 """)
@@ -324,7 +363,8 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
         script = ScriptDirectory.from_config(_config())
         self.assertEqual(script.get_heads(), [CURRENT_HEAD])
         expected = {
-            CURRENT_HEAD: NOTICE_PARENT,
+            CURRENT_HEAD: NOTICE_REVISION,
+            NOTICE_REVISION: NOTICE_PARENT,
             NOTICE_PARENT: "0100_workflow_poll_fairness",
             "0100_workflow_poll_fairness": "0099_schedule_installation_reset",
             "0099_schedule_installation_reset": "0098_merge_runner_notifications",

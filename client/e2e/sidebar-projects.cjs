@@ -46,6 +46,29 @@ async function run() {
   } });
   await win.loadFile(path.join(__dirname, 'fixtures/sidebar-projects.html'));
   await until('document.querySelectorAll(".ws-chat-row").length===50');
+  const reconciled = await js(`(() => {
+    const state = WorkspaceSidebarState.create(WorkspaceSidebarState.accountOptions({storage:localStorage,api:SoduWorkAPI}));
+    const ids = ['project-order-a', 'project-order-b', 'project-order-c'];
+    const render = () => WorkspaceShell.setChats(${JSON.stringify(rows)});
+    const list = document.querySelector('#wsProjectsList');
+    const sectionIds = () => Array.from(list.children, el => el.dataset.projectId);
+    for (const id of ids) state.applyRemoteProject({id,name:id,chatIds:[]});
+    try {
+      render();
+      const expected = sectionIds(), last = list.lastElementChild;
+      // Simulate a new middle project with both surrounding DOM nodes already mounted.
+      list.children[1].remove();
+      render();
+      return { expected, actual: sectionIds(), retained: list.lastElementChild === last };
+    } finally {
+      for (const id of ids) state.applyRemoteProject({id,name:id,chatIds:[],deleted:true});
+      render();
+    }
+  })()`);
+  assert.deepEqual(reconciled.expected, ['project-order-a', 'project-order-b', 'project-order-c']);
+  assert.deepEqual(reconciled.actual, reconciled.expected);
+  assert.equal(reconciled.retained, true);
+  report.cases.push('a new middle project occupies its published position and retains existing keyed nodes');
   assert.equal(await js('!!document.querySelector("#wsAccountChatsBox,#wsAccountChats")'), false,
     'All eligible history uses the existing project, pinned and recent organization');
   await js(`window.marqueeRow=row('chat-0');window.marqueeTitle=marqueeRow.querySelector('.ws-chat-title-text');window.originalTitle=marqueeTitle.textContent;
@@ -122,9 +145,15 @@ async function run() {
   assert.equal(await js('row("chat-0").parentElement.id'), 'wsPinnedChats');
   await js('document.querySelector(".ws-project-toggle").click();document.querySelector("#wsSideScroll").scrollTop=180');
   await shot('02-organized-sidebar');
+  // These grouped chats remain in the device catalog after leaving the current history page.
+  localRows = rows.filter(item => ['chat-1', 'chat-3'].includes(item.id))
+    .map(({accountProjection, ...native}) => native);
+  localRevision++;
+  await js('WorkspaceShell.refreshConversationHistory()');
   const newer = Array.from({ length: 50 }, (_, i) => ({ id: 'new-' + i, title: '新会话 ' + i, at: 3000 - i }));
   await js('WorkspaceShell.setChats(' + JSON.stringify(newer) + ')');
   assert.ok(await js('!!row("chat-1")&&!!row("chat-3")'));
+  assert.equal(await js('!!row("chat-0")'), false, 'a cached account-only pin does not become a native record');
   report.cases.push('project name, collapsed state, pin placement persist after reload; grouped old chats outlive latest-50 history window');
   await js('document.querySelector(".ws-project-edit").click()');
   assert.equal(await js('document.querySelector(".ws-project-folder span").textContent'), 'paperclip');
@@ -145,6 +174,8 @@ async function run() {
   assert.equal(await js('row("chat-1").parentElement.id'), 'wsChats');
   assert.equal(await js('row("chat-3").parentElement.id'), 'wsChats');
   report.cases.push('theme-aware editor fits short windows; confirmed removal only ungroups and preserves conversations');
+  localRows = []; localRevision++;
+  await js('WorkspaceShell.refreshConversationHistory()');
   // This imported account group remains private; new UI-created groups above
   // now belong to the device and intentionally survive account switches.
   await js(`window.archiveProjectId='project-account-archive-scope';WorkspaceSidebarState.create(WorkspaceSidebarState.accountOptions({storage:localStorage,api:SoduWorkAPI}))

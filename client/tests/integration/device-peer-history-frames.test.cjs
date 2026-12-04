@@ -143,14 +143,16 @@ test('unpaired and other-account TLS clients cannot reach history handlers or fr
 
 test('paired mobile directory follows the visible desktop manual order only in its account', async t => {
   const f = await productionHistory(t); await f.connect();
-  const order = { projects: [{ id: 'second', items: ['y', 'x'] }, { id: 'first', items: [] }], recent: ['b', 'a'] };
+  const order = { projects: [{ id: 'project-second', name: 'Paired local group', items: ['y', 'x'] },
+    { id: 'first', items: [] }], recent: ['b', 'a'] };
   const scope = { account: 'peer-owner', device: 'peer-source', hub: 'https://peer.invalid' };
   let active = true;
   assert.equal(await f.controller.publishSidebar({ ...scope, order }, () => active), true);
   const list = () => f.mobile.request({ peerId: 'peer-source', method: 'history.list', params: { limit: 1 } });
   const hash = id => crypto.createHash('sha256').update(id).digest('hex');
   assert.deepEqual((await list()).sidebarOrder, { projects: [
-    { id: hash('second'), items: [hash('y'), hash('x')] }, { id: hash('first'), items: [] }], recent: [hash('b'), hash('a')] });
+    { id: hash('project-second'), projectId: 'project-second', name: 'Paired local group',
+      items: [hash('y'), hash('x')] }, { id: hash('first'), items: [] }], recent: [hash('b'), hash('a')] });
   assert.equal(await f.controller.publishSidebar({ ...scope, account: 'unrelated', order }, () => true), false);
   active = false;
   assert.equal((await list()).sidebarOrder, undefined);

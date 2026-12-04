@@ -1267,8 +1267,17 @@ class SoduWorkApi {
     }
   }
 
-  Future<Map<String, dynamic>> conversationProjects() async =>
-      _asMap(await _authorized('GET', '/api/v1/conversation-projects'));
+  Future<Map<String, dynamic>> conversationProjects() async {
+    final source = _historyDesktopId;
+    final endpoint = Uri(
+      path: '/api/v1/conversation-projects',
+      queryParameters: {
+        'includeEmpty': 'true',
+        if (source.isNotEmpty) 'orderClientId': source,
+      },
+    );
+    return _asMap(await _authorized('GET', endpoint.toString()));
+  }
 
   /// Account metadata used only to translate project membership identities.
   Future<Map<String, dynamic>> projectConversationDirectory(int after) async =>

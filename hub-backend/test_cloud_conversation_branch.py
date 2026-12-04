@@ -2,8 +2,10 @@ import types
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from app.api.cloud_conversations import branch, directory
+from sqlalchemy.dialects.sqlite import dialect as SQLiteDialect
+
 from app.api.account_conversations import branch_account_conversation
+from app.api.cloud_conversations import branch, directory
 
 
 class Session:
@@ -48,9 +50,13 @@ class CloudBranchTests(unittest.IsolatedAsyncioTestCase):
             def all(self): return self.values
         class DirectorySession:
             def __init__(self): self.calls = 0
+            def get_bind(self):
+                return types.SimpleNamespace(dialect=SQLiteDialect())
             async def execute(self, _query):
                 self.calls += 1
-                return Result(task_rows if self.calls == 1 else list(rows.values()))
+                if self.calls == 1:
+                    return Result([(task, "1970-01-01 00:00:00.020000") for task in task_rows])
+                return Result(list(rows.values()))
             async def scalars(self, _query):
                 return Result([rows["task-mobile"]])
         async def decorate_many(_session, _tasks, apis, _client):
@@ -61,6 +67,7 @@ class CloudBranchTests(unittest.IsolatedAsyncioTestCase):
             result = await directory(types.SimpleNamespace(id="desktop-1", user_ref="user-1"), DirectorySession())
         self.assertEqual([row["id"] for row in result["chats"]], ["cloud-mobile"])
         self.assertEqual(result["chats"][0]["taskId"], "task-mobile")
+        self.assertEqual(result["chats"][0]["at"], 20)
         self.assertEqual(result["chats"][0]["ref"], "run-mobile")
         self.assertEqual(result["chats"][0]["location"], "work-computer")
         self.assertFalse(result["chats"][0]["readOnly"])

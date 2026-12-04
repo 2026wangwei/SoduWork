@@ -14,6 +14,27 @@ function fixture() {
 }
 const ids = rows => Array.from(rows, row => row.id);
 
+test('sharing the desktop project order includes only visible account groups and skips unchanged writes', async () => {
+  const f = fixture(), store = f.create(), remote = new Map();
+  const first = store.saveProject({name: 'First'}), second = store.saveProject({name: 'Second'});
+  const local = store.saveProject({name: 'Local history'});
+  store.move({id: 'native-only', title: 'Private'}, local, '', [{id: 'native-only', title: 'Private'}]);
+  const order = {ids: [], revision: 0}, writes = [];
+  const sync = f.api.projectSync({store, storage: f.storage, key: 'one', error(e) { throw e; }, api: {
+    conversationProjects: async () => ({supportsEmptyProjects: true, items: [...remote.values()], deviceProjectOrder: order}),
+    saveConversationProject: async (id, body) => {
+      const row = {...body, id, revision: body.revision + 1}; remote.set(id, row); return row;
+    },
+    saveConversationProjectOrder: async (ids, revision) => {
+      assert.equal(revision, order.revision);
+      order.ids = Array.from(ids); order.revision++; writes.push(order.ids);
+    },
+  }});
+  await sync.run(); await sync.run();
+  assert.deepEqual(writes, [[first, second]]);
+  assert.equal(remote.has(local), false);
+});
+
 test('a delayed first-send receipt respects manual organization and removed projects after restart', () => {
   const f = fixture(), initial = f.create();
   const original = initial.saveProject({ name: 'Original' }), moved = initial.saveProject({ name: 'Moved' });
@@ -130,6 +151,59 @@ test('account project sync imports groups, preserves PC folders and applies only
   remote.set('project-phone', {id: 'project-phone', name: '手机项目', chatIds: [], revision: 2, deleted: true});
   await sync.run(); assert.ok(!store.get().projects.some(p => p.id === 'project-phone'));
   assert.equal(errors.length, 0);
+});
+
+test('capable Hub synchronizes empty groups and only explicit project deletion writes a tombstone', async () => {
+  const f = fixture(), store = f.create(), remote = new Map(), writes = [];
+  const id = store.saveProject({name: 'Empty on desktop'});
+  const sync = f.api.projectSync({store, storage: f.storage, key: 'one', error: e => { throw e; }, api: {
+    conversationProjects: async () => ({supportsEmptyProjects: true, items: [...remote.values()]}),
+    saveConversationProject: async (id, body) => {
+      assert.equal(body.revision, remote.get(id)?.revision || 0);
+      const row = {...body, id, revision: body.revision + 1};
+      writes.push(row); remote.set(id, row); return row;
+    },
+  }});
+  await sync.run();
+  assert.equal(remote.get(id).name, 'Empty on desktop');
+  assert.equal(remote.get(id).keepEmpty, true);
+  remote.set(id, {...remote.get(id), name: 'Phone rename', revision: 2});
+  await sync.run(); assert.equal(store.get().projects[0].name, 'Phone rename');
+  store.fileChat('cloud-one', id, {id: 'cloud-one', cloud: true, taskId: 'one'});
+  await sync.run(); assert.deepEqual(Array.from(remote.get(id).chatIds), ['cloud-task:one']);
+  store.forgetMany(['cloud-one']); await sync.run();
+  assert.equal(remote.get(id).deleted, false); assert.deepEqual(Array.from(remote.get(id).chatIds), []);
+  // A local cache loss cannot issue a delete even with a surviving checkpoint.
+  f.storage.setItem('one', JSON.stringify({version: 1, projects: []}));
+  await sync.run(); assert.equal(store.get().projects[0].name, 'Phone rename');
+  store.removeProject(id); await sync.run(); assert.equal(remote.get(id).deleted, true);
+  await sync.run(); assert.equal(store.get().projects.length, 0);
+  assert.equal(writes.length, 4);
+});
+
+test('legacy auto-clear and explicit deletion tombstones are never blindly republished', async () => {
+  const f = fixture(), store = f.create();
+  const id = store.saveProject({name: 'Retained on desktop'});
+  const storageKey = 'one:sync';
+  f.storage.setItem(storageKey, JSON.stringify({[id]: {version: 2, revision: 2, name: '', hash: 'null'}}));
+  let row = {id, name: '', chatIds: [], deleted: true, revision: 2};
+  const writes = [];
+  const sync = f.api.projectSync({store, storage: f.storage, key: 'one', error: e => { throw e; }, api: {
+    conversationProjects: async () => ({supportsEmptyProjects: true, items: [row]}),
+    saveConversationProject: async (id, body) => {
+      assert.equal(body.revision, row.revision);
+      row = {...body, id, revision: row.revision + 1}; writes.push(row); return row;
+    },
+  }});
+  await sync.run(); await sync.run();
+  assert.equal(writes.length, 0);
+  assert.equal(store.get().projects[0].name, 'Retained on desktop');
+  store.saveProject({id, name: 'Explicitly restored on desktop'});
+  await sync.run(); assert.equal(row.deleted, false); assert.equal(row.revision, 3);
+  assert.equal(row.name, 'Explicitly restored on desktop');
+  row = {...row, revision: 4, name: '', deleted: true};
+  await sync.run(); await sync.run(); assert.equal(writes.length, 1);
+  assert.equal(store.get().projects.length, 0);
 });
 
 test('project sync preserves edits made in flight and does not publish application groups', async () => {
@@ -427,6 +501,18 @@ test('restoring or deleting a chat updates archived project references', () => {
   other.forget('a');
   assert.deepEqual(Array.from(other.get().archivedProjects[0].chatIds), []);
 });
+test('account chat timestamps correct legacy ranks and reorder only on real conversation activity', () => {
+  const store = fixture().create();
+  const old = {id:'cloud-old', title:'Old', at:900}, newer = {id:'cloud-new', title:'Newer', at:300};
+  assert.deepEqual(ids(store.view([old,newer]).recent), [old.id,newer.id]);
+  const account = (row, at) => ({ ...row, conversationActivityAt: at });
+  assert.deepEqual(ids(store.view([account(old,100),account(newer,300)]).recent), [newer.id,old.id]);
+  assert.deepEqual(ids(store.view([account({...old,at:1000},100),account(newer,300)]).recent), [newer.id,old.id]);
+  assert.deepEqual(ids(store.view([account(old,400),account(newer,300)]).recent), [old.id,newer.id]);
+  store.move(newer,'pinned','',[old,newer]);
+  assert.deepEqual(ids(store.view([account(old,700),account(newer,300)]).pinned), [newer.id]);
+});
+
 test('manual order survives history polling and newer conversations still appear', () => {
   const s = fixture().create(), p = s.saveProject({ name: '交付' });
   s.move(a, p, '', [a, b]); s.move(b, p, 'a', [a, b]);
