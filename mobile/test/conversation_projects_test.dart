@@ -33,6 +33,28 @@ void main() {
       expect((await open('alice').read()).any((row) => row.id == id), isFalse);
     },
   );
+  test('upgraded Hub publishes only explicit empty drafts and preserves newer tombstones', () async {
+    final api = _Api()..cloudOnly = true;
+    final store = ConversationProjects('https://hub.test', 'alice', api: api);
+    final local = await store.create('Created before upgrade');
+    final erased = await store.create('Removed on PC');
+    api.rows.add({'id': erased, 'name': '', 'chatIds': [], 'revision': 3, 'deleted': true});
+    api.cloudOnly = false;
+    api.supportsEmpty = true;
+    final rows = await store.read();
+    expect(rows.any((row) => row.id == erased), isFalse);
+    expect(rows.any((row) => row.id == local), isTrue);
+    expect(api.rows.singleWhere((row) => row['id'] == local)['name'], 'Created before upgrade');
+    final count = api.writes.length;
+    await store.read();
+    expect(api.writes, hasLength(count));
+    await store.save('Renamed on mobile', id: local);
+    await store.moveChat(local, 'cloud-task:two', {});
+    await store.moveChat(null, null, {'cloud-task:two'});
+    expect(api.rows.singleWhere((row) => row['id'] == local)['deleted'], isFalse);
+    await store.remove(local);
+    expect(api.rows.singleWhere((row) => row['id'] == local)['deleted'], isTrue);
+  });
   test(
     'single-chat moves preserve unseen members and remove all aliases',
     () async {
@@ -186,6 +208,7 @@ class _Api extends SoduWorkApi {
   final writes = <Map<String, dynamic>>[];
   bool conflict = false;
   bool cloudOnly = false;
+  bool supportsEmpty = false;
   _Api()
     : super(
         store: DeviceStore(),
@@ -197,6 +220,7 @@ class _Api extends SoduWorkApi {
   @override
   Future<Map<String, dynamic>> conversationProjects() async => {
     'items': rows.map((r) => Map<String, dynamic>.from(r)).toList(),
+    if (supportsEmpty) 'supportsEmptyProjects': true,
   };
   @override
   Future<Map<String, dynamic>> saveConversationProject(

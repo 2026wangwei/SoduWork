@@ -179,6 +179,8 @@ test('account project synchronization exports only the original account bindings
   const a = f.open('a'), b = f.open('b');
   assert.equal(a.getAccount().projects.some(p => p.id === 'project-a'), true);
   assert.equal(b.getAccount().projects.some(p => p.id === 'project-a'), false);
+  assert.equal(a.ownsVisibleProject('project-a'), true);
+  assert.equal(b.ownsVisibleProject('project-a'), false, 'A current peer cannot receive another account’s project header');
   const writes = [];
   await f.api.projectSync({ store: b, storage: f.storage, key: key('b'), api: {
     conversationProjects: async () => ({ items: [] }),

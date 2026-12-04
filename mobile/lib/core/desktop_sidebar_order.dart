@@ -6,7 +6,8 @@ class DesktopSidebarOrder {
   final Map<String, int> projects;
   final Map<String, Map<String, int>> members;
   final Map<String, int> recent;
-  DesktopSidebarOrder._(this.projects, this.members, this.recent);
+  final Map<String, String> names;
+  DesktopSidebarOrder._(this.projects, this.members, this.recent, this.names);
 
   static String key(String id) => sha256.convert(utf8.encode(id)).toString();
   static DesktopSidebarOrder? parse(Object? raw) {
@@ -20,13 +21,19 @@ class DesktopSidebarOrder {
       return result;
     }
     final projects = <String, int>{}, members = <String, Map<String, int>>{};
+    final names = <String, String>{};
     for (final project in (raw['projects'] as List).whereType<Map>()) {
       final id = project['id'], items = project['items'];
       if (id is! String || !valid.hasMatch(id) || items is! List) continue;
+      final projectId = project['projectId'], name = project['name'];
+      if (projectId is String && RegExp(r'^project-[\w-]{1,110}$').hasMatch(projectId) &&
+          key(projectId) == id && name is String && name.trim().isNotEmpty && name.length <= 120) {
+        names.putIfAbsent(projectId, () => name);
+      }
       projects.putIfAbsent(id, () => projects.length);
       if (items.isNotEmpty) members[id] = ranks(items);
     }
-    return DesktopSidebarOrder._(projects, members, ranks(raw['recent']));
+    return DesktopSidebarOrder._(projects, members, ranks(raw['recent']), names);
   }
 
   List<T> sorted<T>(List<T> rows, Map<String, int>? ranks, Iterable<String> Function(T) aliases,

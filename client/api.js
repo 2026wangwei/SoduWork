@@ -1287,7 +1287,21 @@
 
   var SoduWorkAPI = {
     get online() { return _online; },
-    conversationProjects: () => domainRead('conversation-projects', '/conversation-projects'),
+    conversationProjects: () => domainRead('conversation-projects', '/conversation-projects?includeEmpty=true'),
+    saveConversationProjectOrder: async (ids, revision) => {
+      var scope = domainScope();
+      var result;
+      try {
+        result = await jfetch('/conversation-projects/sidebar-order', {
+          method: 'POST', body: JSON.stringify({ids, revision}),
+        });
+      } catch (error) {
+        if (error.status === 409) await invalidateDomain('conversation-projects', scope);
+        throw error;
+      }
+      await invalidateDomain('conversation-projects', scope);
+      return result;
+    },
     saveConversationProject: async (id, body) => {
       var scope = domainScope();
       var result = await jfetch('/conversation-projects/' + encodeURIComponent(id), {method: 'PUT', body: JSON.stringify(body)});

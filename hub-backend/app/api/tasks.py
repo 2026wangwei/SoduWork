@@ -1623,6 +1623,18 @@ async def ai_say_task(
         error = str((r or {}).get("error") or
                     "\u6267\u884c\u5e95\u5ea7\u6ca1\u6709\u63a5\u53d7\u8fd9\u6761\u7559\u8a00")[:120]
         raise HTTPException(status_code=502, detail="\u6ca1\u53d1\u51fa\u53bb：" + error)
+    if handoff and t.origin == "cloud-conversation" and body.get("messageId") is None:
+        # Older clients send without a durable receipt. Preserve their accepted
+        # activity without letting slower acknowledgements move time backwards.
+        from sqlalchemy import func, update
+
+        from ..services import cloud_sync_notifications
+        updated_id = await session.scalar(update(Task).where(
+            Task.id == tid, func.coalesce(Task.updated_at, Task.created_at) < submitted_at,
+        ).values(updated_at=submitted_at).returning(Task.id).execution_options(synchronize_session=False))
+        if updated_id is not None:
+            cloud_sync_notifications.mark(session, tid)
+        await session.commit()
     await cloud_turn_selection.accepted(session, handoff, r)
     if ((t.work_routing or {}).get("reworkPending") or controlled_turn) and r.get("delivery") in (None, "accepted"):
         from ..services import task_rework

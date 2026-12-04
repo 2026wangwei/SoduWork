@@ -3,15 +3,28 @@ import json
 import re
 from datetime import datetime
 
-from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
-from sqlalchemy import and_, func, or_, select
+from fastapi import (
+    APIRouter,
+    Body,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    UploadFile,
+)
+from sqlalchemy import String, and_, cast, func, or_, select
 
-from ..conversation_handoff_models import ConversationHandoff
+from ..conversation_handoff_models import (
+    ConversationHandoff,
+    ConversationMessageReceipt,
+)
 from ..db import get_session
 from ..deps import current_ai_client
 from ..models import Task, TaskEvent
-from ..services import ai_exec, cloud_conversations as svc
-from ..services import conversation_handoffs, conversation_content, task_access
+from ..schemas import _ms
+from ..services import ai_exec, conversation_content, conversation_handoffs, task_access
+from ..services import cloud_conversations as svc
 from ..services import tasks as task_svc
 
 router = APIRouter(prefix="/api/v1/cloud-conversations", tags=["cloud-conversations"])
@@ -43,7 +56,19 @@ async def directory(
         cursor = ""
     if not client.user_ref:
         return {"ok": True, "chats": [], "hasMore": False, "nextCursor": ""}
-    sort_at = func.coalesce(Task.updated_at, Task.created_at)
+    task_at = func.coalesce(Task.updated_at, Task.created_at)
+    # Receipts outlive reconnects. Use the original submission time only for
+    # accepted turns, including messages sent before this directory was updated.
+    accepted = (select(func.max(ConversationMessageReceipt.created_at))
+                .where(ConversationMessageReceipt.task_id == Task.id,
+                       ConversationMessageReceipt.phase == "accepted",
+                       ConversationMessageReceipt.created_at > task_at)
+                .correlate(Task).scalar_subquery())
+    activity_at = func.coalesce(accepted, task_at)
+    # SQLite stores server timestamps without fractional seconds and ORM writes
+    # with six digits. Bind the exact stored sort key when resuming a page.
+    sqlite_clock = session.get_bind().dialect.name == "sqlite"
+    sort_at = cast(activity_at, String) if sqlite_clock else activity_at
     condition = and_(
         Task.origin == "cloud-conversation",
         Task.owner_user_id == client.user_ref,
@@ -53,7 +78,9 @@ async def directory(
         try:
             padded = cursor + "=" * (-len(cursor) % 4)
             decoded = json.loads(base64.urlsafe_b64decode(padded.encode()).decode())
-            cursor_at = datetime.fromisoformat(str(decoded["at"]))
+            text_at = str(decoded["at"])
+            parsed_at = datetime.fromisoformat(text_at)
+            cursor_at = text_at.replace("T", " ") if sqlite_clock else parsed_at
             cursor_id = str(decoded["id"])
         except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
             raise HTTPException(status_code=400, detail="invalid cloud conversation cursor") from exc
@@ -61,13 +88,16 @@ async def directory(
             sort_at < cursor_at,
             and_(sort_at == cursor_at, Task.id < cursor_id),
         ))
-    cloud_rows = list((await session.execute(
-        select(Task).where(condition)
+    page = (await session.execute(
+        select(Task, sort_at.label("activity_at")).where(condition)
         .order_by(sort_at.desc(), Task.id.desc())
         .limit(limit + 1)
-    )).scalars().all())
-    has_more = len(cloud_rows) > limit
-    cloud_rows = cloud_rows[:limit]
+    )).all()
+    has_more = len(page) > limit
+    page = page[:limit]
+    cloud_rows = [task for task, _ in page]
+    activity = {str(task.id): _ms(datetime.fromisoformat(stamp) if sqlite_clock else stamp)
+                for task, stamp in page}
     task_ids = [str(task.id) for task in cloud_rows]
     cloud_tasks = [task_svc.task_to_api(task) for task in cloud_rows]
     from ..services import conversation_review_projection
@@ -136,7 +166,7 @@ async def directory(
             "title": task["title"] if task.get("conversationReview") else conversation_content.display_title(target["runnerKind"]),
             "titleFromContent": not bool(task.get("conversationReview")),
             "conversationReview": task.get("conversationReview"),
-            "at": task.get("updatedAt") or task.get("created"),
+            "at": activity[str(task["id"])],
             "state": state,
             "remoteState": state,
             "phase": str(handoff.phase or "committed"),
@@ -159,11 +189,11 @@ async def directory(
             "location": target.get("runnerKind") or "cloud",
         })
     next_cursor = ""
-    if has_more and cloud_rows and (getattr(cloud_rows[-1], "updated_at", None)
-                                    or getattr(cloud_rows[-1], "created_at", None)):
+    if has_more and page:
         import base64
-        stamp = getattr(cloud_rows[-1], "updated_at", None) or getattr(cloud_rows[-1], "created_at", None)
-        payload = json.dumps({"at": stamp.isoformat(), "id": str(cloud_rows[-1].id)}, separators=(",", ":")).encode()
+        last, stamp = page[-1]
+        key = stamp if sqlite_clock else stamp.isoformat()
+        payload = json.dumps({"at": key, "id": str(last.id)}, separators=(",", ":")).encode()
         next_cursor = base64.urlsafe_b64encode(payload).decode().rstrip("=")
     return {"ok": True, "chats": rows, "hasMore": has_more, "nextCursor": next_cursor}
 
@@ -195,7 +225,7 @@ async def branch(task_id: str, body: dict = Body(default_factory=dict),
         raise HTTPException(status_code=404, detail="conversation not found")
     if task.origin != "cloud-conversation":
         raise HTTPException(status_code=409, detail="only cloud conversations can be moved")
-    from ..services import ai_exec, conversation_handoffs, execution_sessions
+    from ..services import execution_sessions
     handoff = await conversation_handoffs.dispatch_record(session, task_id)
     if (handoff is None or handoff.phase != "committed"
             or str(handoff.owner_user_id or "") != str(client.user_ref or "")):
