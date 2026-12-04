@@ -17,7 +17,7 @@ const scripts = [
   'components/panels/work-intent.js', 'components/panels/work-composer.js',
   'components/panels/conversation-attachments.js',
   'components/panels/library-file-icons.js',
-  'core/media-declaration.js',
+  'core/media-declaration.js', 'core/requirement-review-context.js',
   'components/panels/chat-output-links.js', 'components/panels/chat-deliveries.js',
   'components/panels/chat-thinking-collapse.js', 'components/panels/chat-dom-patch.js',
   'components/panels/chat-decorate-carry.js', 'components/panels/panels-chat-tools.js',

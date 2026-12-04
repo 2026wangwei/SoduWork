@@ -350,6 +350,7 @@
     const card = deliverySection(doc, '<header>' + deliveryHeading(available, count > 1 || /\.zip$/i.test(first.name || '')) +
       '<div class="ndelivery-actions">' + action('data-delivery-reveal', '打开所在位置', folderIcon) +
       action('data-delivery-archive', '打开压缩包', archiveIcon, count < 2 && !/\.zip$/i.test(first.name || '')) +
+      (count === 1 && first.versionId && !group.remote ? action('data-delivery-export-version="' + esc(key(first)) + '"', tx('导出'), exportIcon) : '') +
       action('data-delivery-retry', text.save, saveIcon) +
       action('data-delivery-local', '在本地继续', localIcon, !group.remote) +
       '</div></header>' +
@@ -505,6 +506,8 @@
     }
     const rows = result?.files || job?.manifest?.files || group.package?.files;
     const count = rows?.length || group.files.length;
+    const singleExport = card.querySelector('.ndelivery-actions [data-delivery-export-version]');
+    if (singleExport) singleExport.hidden = count !== 1;
     const archive = card.querySelector('.ndelivery-actions [data-delivery-archive]');
     if (archive) archive.hidden = count < 2 && !/\.zip$/i.test(group.files[0]?.name || '');
     const format = card.querySelector('[data-delivery-format]');

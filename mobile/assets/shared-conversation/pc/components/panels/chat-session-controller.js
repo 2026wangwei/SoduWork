@@ -305,6 +305,8 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
           adapterId: ctx._sessionOptions.adapterId,
           archivedModelName: openedSnapshot.modelSelection?.name || '',
           modelName: openedSnapshot.modelSelection?.name || '',
+          ...(ctx._sessionOptions.adapterId === 'codex' && openedSnapshot.thinking?.level
+            ? { reasoningEffort: openedSnapshot.thinking.level } : {}),
           modelLabel: openedSnapshot.modelSelection?.model?.label || '' };
       }
       if (resumeAsOrdinary) {
