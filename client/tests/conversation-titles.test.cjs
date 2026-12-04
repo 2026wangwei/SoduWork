@@ -71,10 +71,12 @@ function firstTurnFixture(t, options = {}) {
     applyGeneratedTitle: title => applied.push(title) };
   const service = require('../main/conversation/first-turn-title').create({ app,
     identityOf: async () => identity, authorizeAI: async () => {}, isCurrent: () => true,
+    now: () => Date.parse('2026-12-03T14:19:00Z'),
     resolveModel: async (_identity, name) => ({ ok: true, model: { id: name, baseUrl: identity.hub } }),
     fetchImpl: async (_url, request) => {
       calls.push(JSON.parse(request.body));
       await options.beforeReply?.();
+      if (options.httpStatus) return new Response(null, { status: options.httpStatus });
       return Response.json(options.completion?.(calls.at(-1)) ?? {
         choices: [{ message: {content: '整理用量记录'}, finish_reason: 'stop' }],
       });
@@ -92,19 +94,74 @@ test('one bounded title request uses the selected model and only visible first-t
   assert.equal(f.calls[0].model, 'selected-model');
   assert.equal(f.calls[0].messages[1].content, '😀'.repeat(512));
   assert.equal(f.calls[0].max_tokens, 512);
-  assert.deepEqual(f.applied, ['整理用量记录']);
-  assert.equal(titles.decorate(f.app, { id: 'fixture' }).title, '整理用量记录');
+  assert.deepEqual(f.applied, [`2026-12-03 22:19｜${'😀'.repeat(40)}`, '2026-12-03 22:19｜整理用量记录']);
+  assert.equal(titles.decorate(f.app, { id: 'fixture' }).title, '2026-12-03 22:19｜整理用量记录');
   titles.save(f.app, 'fixture', '个人名称');
   assert.equal(titles.decorate(f.app, { id: 'fixture' }).title, '个人名称');
 });
 
-test('short first messages and account-owned agents never start a title request on follow-up', async t => {
-  for (const [agent, text] of [['pi', '修复登录'], ['codex', 'x'.repeat(80)]]) {
-    const f = firstTurnFixture(t);
+test('short first messages and account-owned agents get a dated local title without model calls', async t => {
+  for (const [agent, text, description] of [['pi', '修复登录', '修复登录'], ['codex', '😀'.repeat(80), '😀'.repeat(40)]]) {
+    const f = firstTurnFixture(t, { now: () => Date.parse('2026-12-03T16:00:00Z') });
     f.handle.adapterId = agent;
     await f.send(text);
     await f.send('long follow-up '.repeat(20));
     assert.equal(f.calls.length, 0);
+    assert.deepEqual(f.applied, [`2026-12-04 00:00｜${description}`]);
+  }
+});
+
+test('Codex Harness uses the accepted turn time when the model echoes an invented date', async t => {
+  let clock = Date.parse('2026-12-03T15:59:00Z');
+  const f = firstTurnFixture(t, { now: () => clock,
+    beforeReply: () => { clock += 2 * 60_000; },
+    completion: () => ({ choices: [{ message: { content: '2024-05-21 08:30｜画一只小羊羔' }, finish_reason: 'stop' }] }),
+  });
+  f.handle.adapterId = 'codex-harness';
+  await f.send('请调用 clock__curr_time 获取当前 UTC 时间，转换为北京时间，按 YYYY-MM-DD HH:mm｜画一只小羊羔 生成标题。');
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.applied, ['2026-12-03 23:59｜画一只小羊羔']);
+  const originalModule = require.cache[modulePath];
+  t.after(() => { require.cache[modulePath] = originalModule; });
+  delete require.cache[modulePath];
+  const restored = require(modulePath).decorate(f.app, { id: 'fixture', title: '旧的预览' });
+  assert.equal(restored.title, '2026-12-03 23:59｜画一只小羊羔');
+});
+
+test('model titles discard date prefixes with dash separators and retain dates in the subject', async t => {
+  const cases = [
+    ['2024-05-21 08:30 — 画一只小羊羔', '画一只小羊羔'],
+    ['2024-05-21 08:30–画一只小羊羔', '画一只小羊羔'],
+    ['2024-05-21 08:30 - 画一只小羊羔', '画一只小羊羔'],
+    ['2024-05-21 08:30 会议议程', '2024-05-21 08:30 会议议程'],
+    ['回顾 2024-05-21 08:30 — 会议纪要', '回顾 2024-05-21 08:30 — 会议纪要'],
+    ['2024-05-21 08:30 — 会议纪要', '2024-05-21 08:30 — 会议纪要', '请为 2024-05-21 08:30 举办的项目会议整理纪要，包含完整议程、出席人员、决策和下一步行动。'],
+  ];
+  for (const [content, expected, input] of cases) {
+    let clock = Date.parse('2026-12-03T15:59:00Z');
+    const f = firstTurnFixture(t, { now: () => clock, beforeReply: () => { clock += 2 * 60_000; },
+      completion: () => ({ choices: [{ message: { content } }] }) });
+    await f.send(input || '这是用于验证会话标题提炼和日期保留的详细示例。'.repeat(3));
+    assert.equal(f.calls.length, 1);
+    assert.equal(titles.read(f.app, f.handle.sessionId).title, `2026-12-03 23:59｜${expected}`);
+  }
+});
+
+test('explicit title examples survive a 503 without using a format placeholder as the subject', async t => {
+  const cases = [
+    ['请调用 clock__curr_time 获取当前 UTC 时间，转换为北京时间，按 YYYY-MM-DD HH:mm｜画一只小羊羔 生成标题。', '画一只小羊羔'],
+    ['请调用 clock__curr_time 获取当前 UTC 时间，转换为北京时间，按「YYYY-MM-DD HH:mm｜画一只小羊羔」生成标题。', '画一只小羊羔'],
+    ['请按「YYYY-MM-DD HH:mm｜具体描述」生成标题，为这个项目整理一份周报。', null],
+    ['写一份详细的项目周报，包含本周进展、负责人和下一步计划。请按「YYYY-MM-DD HH:mm｜<描述>」生成标题。', null],
+  ];
+  for (const [input, expected] of cases) {
+    const f = firstTurnFixture(t, { httpStatus: 503 });
+    f.handle.adapterId = 'codex-harness';
+    await f.send(input);
+    assert.equal(f.calls.length, 1);
+    const fallback = expected || Array.from(input).slice(0, 40).join('').trimEnd();
+    assert.deepEqual(f.applied, [`2026-12-03 22:19｜${fallback}`]);
+    assert.equal(titles.read(f.app, f.handle.sessionId).title, f.applied[0]);
   }
 });
 
@@ -116,17 +173,18 @@ test('a provider can use the first 64 completion tokens for reasoning and still 
   } });
   await f.send('规划一次适合长辈的苏州双日游。'.repeat(4));
   assert.equal(f.calls.length, 1);
-  assert.deepEqual(f.applied, ['苏州周末慢游']);
+  assert.equal(f.applied.at(-1), '2026-12-03 22:19｜苏州周末慢游');
 });
 
-test('exhausting the entire reasoning budget keeps the preview without a second charge', async t => {
+test('exhausting the reasoning budget saves a dated preview without a second model call', async t => {
   const f = firstTurnFixture(t, { completion: () => ({
     choices: [{ message: { content: '', reasoning_content: 'internal' }, finish_reason: 'length' }],
   }) });
-  await f.send('规划一个周末的博物馆参观路线。'.repeat(4));
+  const text = '规划一个周末的博物馆参观路线。'.repeat(4);
+  await f.send(text);
   await f.send('换成室内活动。'.repeat(10));
   assert.equal(f.calls.length, 1);
-  assert.deepEqual(f.applied, []);
+  assert.deepEqual(f.applied, [`2026-12-03 22:19｜${text.slice(0, 40)}`]);
 });
 
 test('an unavailable selection cannot use another model to generate a title', async t => {
@@ -134,7 +192,7 @@ test('an unavailable selection cannot use another model to generate a title', as
     model: { id: 'account-default', baseUrl: 'http://127.0.0.1:9' } }) });
   await f.send('请求'.repeat(50));
   assert.equal(f.calls.length, 0);
-  assert.deepEqual(f.applied, []);
+  assert.deepEqual(f.applied, [`2026-12-03 22:19｜${'请求'.repeat(20)}`]);
 });
 
 test('an unreadable or already populated snapshot does not start a title request', async t => {
@@ -148,7 +206,7 @@ test('an unreadable or already populated snapshot does not start a title request
   }
 });
 
-test('a late generation cannot replace a manual name or recreate a closed session', async t => {
+test('the initial title survives closing while a late model result respects closing and manual renames', async t => {
   for (const action of ['rename', 'close']) {
     let current = true, release, started;
     const ready = new Promise(resolve => { started = resolve; });
@@ -156,11 +214,13 @@ test('a late generation cannot replace a manual name or recreate a closed sessio
       new Promise(resolve => { release = resolve; started(); }) });
     const pending = f.send('请求'.repeat(50));
     await ready;
+    const initial = `2026-12-03 22:19｜${'请求'.repeat(20)}`;
+    assert.equal(titles.decorate(f.app, { id: 'fixture' }).title, initial);
     if (action === 'rename') titles.save(f.app, 'fixture', '手动名称');
     else current = false;
     release();
     await pending;
-    assert.deepEqual(f.applied, []);
-    assert.equal(titles.decorate(f.app, { id: 'fixture' }).title, action === 'rename' ? '手动名称' : undefined);
+    assert.deepEqual(f.applied, [initial]);
+    assert.equal(titles.decorate(f.app, { id: 'fixture' }).title, action === 'rename' ? '手动名称' : initial);
   }
 });
