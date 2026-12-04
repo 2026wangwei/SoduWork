@@ -75,7 +75,7 @@ macOS / Linux:
 .venv/bin/python -m uvicorn app.main:app --reload --port 9080
 ```
 
-Direct development uses local configuration and data; keep it separate from real deployments. Configure bootstrap identity with `ADMIN_USER` / `ADMIN_PASS` in a private environment; no shared default password is supplied. The root launcher handles this interactively instead.
+Direct development uses local configuration and data; keep it separate from real deployments. Before starting with an empty database, configure `ADMIN_USER` and a strong random `ADMIN_PASS` in a private environment. The root launcher handles this interactively instead.
 
 API documentation: **http://127.0.0.1:9080/docs**. Health check: `GET /healthz`.
 

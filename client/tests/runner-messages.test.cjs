@@ -1,6 +1,6 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict');
-const os = require('node:os');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const messages = require('../main/agent-runtime/runner-messages');
 const catalog = require('../main/agent-runtime/runtime-catalog');
 const { createRunnerRuntimeAdapter, getRunnerSessionDetails } = require('../main/agent-runtime/runner-adapter');
@@ -256,6 +256,8 @@ for (const adapterId of ['opencode', 'codex-harness', 'qwen']) test(adapterId + 
 });
 
 test('restored timing uses the last user turn, freezes on stop and resets before continuation emits', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-runner-resume-clock-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const started = Date.now() - 7000;
   let status = 'running', followup = false, calls = 0;
   const adapter = createRunnerRuntimeAdapter({
@@ -270,7 +272,7 @@ test('restored timing uses the last user turn, freezes on stop and resets before
       return { ok: true, data: {} };
     } }
   });
-  const session = await adapter.resumeSession({ native: { runner: { openOptions: { cwd: os.tmpdir(), resumePath: 'timing-fixture' } } } });
+  const session = await adapter.resumeSession({ native: { runner: { openOptions: { cwd: root, resumePath: 'timing-fixture' } } } });
   t.after(() => session.dispose());
   const handle = getRunnerSessionDetails(session).handle;
   await until(() => handle.snapshot().messages.length === 2);

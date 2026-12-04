@@ -58,6 +58,8 @@ python3 -m venv .venv
 .venv/Scripts/python -m uvicorn app.main:app --reload --port 9080
 ```
 
+直接启动空数据库时，请在私有环境中配置 `ADMIN_USER` 和强随机 `ADMIN_PASS`。根目录启动器会交互式处理本地引导。
+
 打开 http://127.0.0.1:9080/docs 查看 API 文档，健康检查为 `GET /healthz`。
 
 ### 升级本地附件存储
