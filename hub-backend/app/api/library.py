@@ -1263,6 +1263,13 @@ async def _restore_library_item(item_id, client, session):
 
 @router.delete("/items/{item_id}/purge")
 async def purge_library_item(item_id: str, client: Client = Depends(current_client), session: AsyncSession = Depends(get_session)):
+    # Restore uses this namespace lock too. Keep the trash-state check and
+    # irreversible object deletion in the same serialized operation.
+    async with library_conversation_save.save_lock(session, _owner_key(client), library_names.LOCK_KEY):
+        return await _purge_library_item(item_id, client, session)
+
+
+async def _purge_library_item(item_id: str, client: Client, session: AsyncSession):
     row = await _owned_item(session, _owner_key(client), item_id, include_deleted=True)
     if row.deleted_at is None:
         raise HTTPException(409, "只能彻底删除回收站中的资料")
@@ -1279,6 +1286,11 @@ async def purge_library_item(item_id: str, client: Client = Depends(current_clie
 @router.delete("/trash")
 async def empty_library_trash(storage: str = Query(""), client: Client = Depends(current_client),
                               session: AsyncSession = Depends(get_session)):
+    async with library_conversation_save.save_lock(session, _owner_key(client), library_names.LOCK_KEY):
+        return await _empty_library_trash(storage, client, session)
+
+
+async def _empty_library_trash(storage: str, client: Client, session: AsyncSession):
     owner = _owner_key(client)
     selected_backend = _select_storage(storage)
     clauses = [LibraryItem.owner_key == owner, LibraryItem.deleted_at.is_not(None)]

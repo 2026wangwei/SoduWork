@@ -1,17 +1,25 @@
 """Library isolation and failure recovery; no live database or storage."""
+import asyncio
+from contextlib import asynccontextmanager
 from io import BytesIO
+from pathlib import Path
+import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+import httpx
+from fastapi import Request
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from tests.test_library import LibraryHttpTestCase
 from app.api import library
+from app.db import Base, get_session
 from app.deps import current_client
-from app.library_models import LibraryFolder
-from app.services import library_formats
+from app.library_models import LibraryFolder, LibraryItem
+from app.services import library_conversation_save, library_formats, library_storage
 
 
 class LibraryIntegrityTests(LibraryHttpTestCase):
@@ -341,6 +349,138 @@ class LibraryIntegrityTests(LibraryHttpTestCase):
         self.assertEqual(library._safe_name("../../safe\r\n.txt"), "safe.txt")
         invalid_mime = await self.request("POST", "/items", json={"kind": "file", "contentType": "x" * 161})
         self.assertEqual(invalid_mime.status_code, 400, invalid_mime.text)
+
+
+class LibraryTrashConcurrencyTests(LibraryHttpTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.storage_patch.stop()
+        await self.engine.dispose()
+        self.directory = tempfile.TemporaryDirectory(prefix="soduwork-library-trash-")
+        self.addCleanup(self.directory.cleanup)
+        root = Path(self.directory.name)
+        database = "sqlite+aiosqlite:///" + (root / "library.db").as_posix()
+        self.engine = create_async_engine(database)
+        self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
+        # Distinct engines cannot share save_lock's in-process lock. SQLite's
+        # writer transaction must serialize them, as with separate Hub workers.
+        self.peer_engine = create_async_engine(database)
+        self.addAsyncCleanup(self.peer_engine.dispose)
+        self.peer_sessions = async_sessionmaker(self.peer_engine, expire_on_commit=False)
+        async with self.engine.begin() as connection:
+            await connection.run_sync(lambda sync: Base.metadata.create_all(
+                sync, tables=[LibraryFolder.__table__, LibraryItem.__table__]))
+        self.object_root = root / "objects"
+        settings = library_storage.get_settings().model_copy(update={
+            "library_storage_backend": "local", "library_storage_dir": str(self.object_root),
+        })
+        settings_patch = patch.object(library_storage, "get_settings", return_value=settings)
+        settings_patch.start()
+        self.addCleanup(settings_patch.stop)
+
+        async def session_override(request: Request):
+            factory = self.peer_sessions if request.headers.get("X-Test-Worker") == "peer" else self.sessions
+            async with factory() as session:
+                yield session
+
+        self.app.dependency_overrides[get_session] = session_override
+        await self.http.aclose()
+        self.http = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app, raise_app_exceptions=False), base_url="http://test")
+
+    async def _overlap_restore_and_purge(self, *, bulk, restore_first):
+        item = await self.create_item(content="retained user bytes")
+        path = f"/items/{item['id']}"
+        self.assertEqual((await self.request("DELETE", path)).status_code, 200)
+        async with self.sessions() as session:
+            key = (await session.get(LibraryItem, item["id"])).storage_key
+        stored_file = self.object_root / key
+        self.assertEqual(stored_file.read_bytes(), b"retained user bytes")
+
+        loop = asyncio.get_running_loop()
+        entered, second_reached = loop.create_future(), loop.create_future()
+        resume_restore, resume_delete = asyncio.Event(), threading.Event()
+        real_commit, real_storage = AsyncSession.commit, library._storage_call
+        real_lock = library_conversation_save.save_lock
+        first = second = None
+        first_locked = False
+
+        def signal(future, stage):
+            if not future.done():
+                future.set_result(stage)
+
+        async def paused_commit(session):
+            if restore_first and asyncio.current_task() is first:
+                signal(entered, "restore has read the trashed row")
+                await resume_restore.wait()
+            return await real_commit(session)
+
+        def paused_storage(name, *args, backend=None):
+            if name == "delete" and not restore_first:
+                loop.call_soon_threadsafe(signal, entered, "purge has read the trashed row")
+                if not resume_delete.wait(10):
+                    raise RuntimeError("purge storage deletion was not released")
+            result = real_storage(name, *args, backend=backend)
+            if name == "delete" and restore_first:
+                loop.call_soon_threadsafe(signal, second_reached, "competing deletion reached storage")
+            return result
+
+        @asynccontextmanager
+        async def observed_lock(*args, **kwargs):
+            nonlocal first_locked
+            if asyncio.current_task() is first:
+                first_locked = True
+            if asyncio.current_task() is second and first_locked:
+                signal(second_reached, "competing operation reached the lock")
+            async with real_lock(*args, **kwargs):
+                yield
+
+        restore = ("POST", path + "/restore")
+        purge = ("DELETE", "/trash" if bulk else path + "/purge")
+        with patch.object(AsyncSession, "commit", paused_commit), \
+                patch.object(library, "_storage_call", paused_storage), \
+                patch.object(library_conversation_save, "save_lock", observed_lock):
+            first = asyncio.create_task(self.request(*(restore if restore_first else purge)))
+            try:
+                await asyncio.wait_for(entered, 5)
+                second = asyncio.create_task(self.request(
+                    *(purge if restore_first else restore), headers={"X-Test-Worker": "peer"}))
+                second.add_done_callback(lambda _: signal(second_reached, "competing operation completed"))
+                # Observe progress rather than sleeping: an unguarded operation
+                # reaches storage/completes; a guarded one waits for the first.
+                await asyncio.wait_for(second_reached, 5)
+            finally:
+                resume_restore.set()
+                resume_delete.set()
+                tasks = [first] + ([second] if second is not None else [])
+                responses = await asyncio.wait_for(asyncio.gather(*tasks), 5)
+
+        restored, purged = responses if restore_first else reversed(responses)
+        if restore_first:
+            self.assertEqual(restored.status_code, 200, restored.text)
+            self.assertEqual(purged.status_code, 200 if bulk else 409, purged.text)
+            if bulk:
+                self.assertEqual(purged.json()["purged"], 0)
+            downloaded = await self.request("GET", path + "/download")
+            self.assertEqual(downloaded.status_code, 200, downloaded.text)
+            self.assertEqual(downloaded.content, b"retained user bytes")
+            self.assertEqual(stored_file.read_bytes(), downloaded.content)
+        else:
+            self.assertEqual(purged.status_code, 200, purged.text)
+            self.assertEqual(restored.status_code, 404, restored.text)
+            self.assertFalse(stored_file.exists())
+
+    async def test_restore_before_single_purge_preserves_the_file(self):
+        await self._overlap_restore_and_purge(bulk=False, restore_first=True)
+
+    async def test_restore_before_empty_trash_preserves_the_file(self):
+        await self._overlap_restore_and_purge(bulk=True, restore_first=True)
+
+    async def test_single_purge_before_restore_returns_not_found(self):
+        await self._overlap_restore_and_purge(bulk=False, restore_first=False)
+
+    async def test_empty_trash_before_restore_returns_not_found(self):
+        await self._overlap_restore_and_purge(bulk=True, restore_first=False)
 
 
 if __name__ == "__main__":
