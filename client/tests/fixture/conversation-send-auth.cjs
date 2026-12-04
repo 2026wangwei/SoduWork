@@ -119,6 +119,7 @@ async function fixture(t, spec, legacySendIdentity = false, confirmFullAccess, h
 
   const engine = {
     probe: () => ({ ok: true }),
+    isArchived: require('../../main/pi-session/session').isArchived,
     async historyEntry(_app, id) {
       return piHistory.has(id) ? { ok: true, entry: { id, path: id, cwd: piWorkspaces.get(id), adapterId: 'pi' } }
         : { ok: false, notFound: true };

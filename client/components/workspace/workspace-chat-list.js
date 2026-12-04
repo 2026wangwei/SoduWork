@@ -500,7 +500,14 @@ function updateChatState(event) {
     const presence = rememberChatName(event && event.presence);
     let row = presence?.live ? { ...presence, workOnly: false, draftAdapterId: '' } : presence;
     const id = String(event && event.sessionId || row && row.id || '');
-    if (!id || !row) return;
+    if (!id) return;
+    if (!row) {
+      if (event.kind === 'renamed' && event.draftTitle) {
+        const saved = rememberChatName(event.draftTitle);
+        global.ChatChrome?.rename?.(id, saved.title);
+      }
+      return;
+    }
     const previous = ctx.chatItems.find(item => String(item.id || '') === id);
     if (!row.workOnly && Array.isArray(row.usedHarnesses) && Array.isArray(previous?.usedHarnesses))
       row = { ...row, usedHarnesses: mergeUsage(previous.usedHarnesses, row.usedHarnesses) };

@@ -147,3 +147,34 @@ test('pi-session IPC forwards only bounded plugin authorization metadata', () =>
       pluginAuthorization: { missing: ['browser'], grant: 'private' } }, {}, true);
   assert.deepEqual(sent.pluginAuthorization, { missing: ['browser'] });
 });
+
+test('pi-session IPC keeps empty history out of presence while publishing a saved draft title', () => {
+  const fs = require('node:fs');
+  const source = fs.readFileSync(require.resolve('../main/pi-session/ipc'), 'utf8');
+  const decoratedInputs = [];
+  const title = '2026-12-03 22:19｜First message';
+  const context = {
+    require: () => require('../core/token-quota'),
+    eventPublication: { fields, pluginAuthorization },
+    conversationTitles: { decorate: (_app, row) => {
+      decoratedInputs.push(row);
+      return row?.id ? { ...row, title, customTitle: title, titleUpdatedAt: 123 } : row;
+    } },
+    _contextSnapshot: (_handle, snapshot) => snapshot,
+    _app: {},
+  };
+  vm.runInNewContext(source.slice(source.indexOf('function _send('), source.indexOf('function _publish(')), context);
+  let sent;
+  const window = { isDestroyed: () => false, webContents: { send: (_channel, value) => { sent = value; } } };
+  const handle = { ref: 'chat-empty', sessionId: 'sess-empty', historyRow: () => null };
+  context._send(window, handle, { kind: 'thinking-level', batch: {} }, {}, true);
+  assert.equal(Object.keys(decoratedInputs.at(-1)).length, 0);
+  assert.equal(Object.keys(sent.presence).length, 0);
+  assert.equal(sent.draftTitle, undefined);
+
+  context._send(window, handle, { kind: 'settled', batch: [{ kind: 'renamed' }, { kind: 'settled' }] }, {}, false);
+  assert.equal(sent.presence, null);
+  assert.equal(sent.draftTitle.id, handle.sessionId);
+  assert.equal(sent.draftTitle.title, title);
+  assert.equal(sent.events[0].kind, 'renamed');
+});
