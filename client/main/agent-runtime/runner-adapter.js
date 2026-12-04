@@ -2301,7 +2301,9 @@ async function createRunnerHandle(request, defaults, initialSession) {
       const busy = state.cancelRequested || state.stopPending || state.pendingPermissions.length || state.status === 'streaming' || state.status === 'queued' || turnQueue.blocked() || turnQueue.size() > 0 ||
         (state.started && !state.dispatchReady);
       {
-        const taskModelOverride = options?.taskId && !options.controlled && typeof options.modelName === 'string';
+        // An empty Codex task model inherits this session's account selection.
+        const taskModelOverride = options?.taskId && !options.controlled && typeof options.modelName === 'string' &&
+          (adapterId !== 'codex' || options.modelName.trim() !== '');
         const modelName = taskModelOverride ? options.modelName : state.modelSelection.capture();
         if (adapterId === 'codex' && !modelName && !nativeDefaultAvailable && !options?.controlled) return { accepted: false, result: { ok: false,
           reason: initialCatalog?.reason || '请选择可用的 Codex 模型后再发送。' } };

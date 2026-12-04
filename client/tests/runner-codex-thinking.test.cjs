@@ -93,6 +93,34 @@ test('a naturally completed Codex session admits the next explicit message once 
   assert.equal(f.session.snapshot().status, 'idle');
 });
 
+test('native requirement dispatch inherits the selected Codex account model when the task model is empty', async t => {
+  const f = await fixture(t);
+  const {prepare} = require('../main/pi-session/task-input');
+  const task = {id:'existing-task',status:'todo'};
+  t.mock.method(global,'fetch', async (url, options) => {
+    if (url.endsWith('/tasks/' + task.id)) return Response.json(task);
+    if (url.endsWith('/attachments')) return Response.json([]);
+    assert.ok(url.endsWith('/tasks/' + task.id + '/conversation-turn'));
+    const {turnId,conversationId,action} = JSON.parse(options.body);
+    return Response.json({task,turn:{executor:'native',turnId,conversationId,state:{prepare:'queued',start:'running',complete:'completed'}[action]}});
+  });
+  async function send(turnId, model) {
+    const job = await prepare({hub:'http://fixture'}, task.id, f.ref, turnId, 'Write the report', {model},
+      {handle:f.handle,app:f.app});
+    const queued = f.session.send({text:job.text,options:{taskId:task.id,submissionId:turnId,
+      modelName:job.modelName,beforeTurn:job.beforeTurn,afterTurn:job.afterTurn}});
+    assert.equal(queued.accepted,true,queued.result?.reason);
+    assert.equal((await queued.completion).ok,true);
+  }
+  assert.equal((await f.handle.selectModel('limited')).ok,true);
+  await send('current-account','');
+  assert.equal(f.requests().length,1);
+  assert.equal(f.requests()[0].input.cfg.codex_model,'limited');
+  await send('explicit-model','single');
+  assert.deepEqual(f.requests().map(r => r.op),['job.dispatch','job.comment']);
+  assert.equal(f.requests()[1].input.executionSelection.modelName,'single');
+});
+
 test('a lost Codex follow-up receipt never replays a comment or accepts the previous terminal round', async t => {
   let proof = '';
   const f = await fixture(t, {
@@ -212,7 +240,16 @@ test('missing catalog evidence preserves a saved model and a verified empty cata
   assert.equal(removed.session.snapshot().modelSelection.name, '');
   assert.equal(preference(f.app, f.ref).read(), '');
   assert.equal(removed.session.send({ text: 'No models available' }).accepted, false);
+  const taskSend = {text:'Continue the existing requirement',options:{taskId:'existing',modelName:'',submissionId:'original-task-turn'}};
+  assert.equal(removed.session.send(taskSend).accepted,false);
   assert.equal(f.requests().length, 0);
+  t.mock.method(native, 'list', (_agent, _runtime, ref) => {
+    assert.equal(ref,f.ref);
+    return {ok:true,catalogAvailable:true,models:f.rows};
+  });
+  assert.equal((await removed.handle.selectModel('limited')).ok,true);
+  assert.equal((await removed.session.send(taskSend).completion).ok,true);
+  assert.equal(f.requests().length,1);
 });
 
 test('an authenticated native default is rechecked at dispatch and cannot replay a rejected default', async t => {
