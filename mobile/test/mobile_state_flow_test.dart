@@ -62,11 +62,18 @@ void main() {
     expect(await error('specific'), '执行机读取失败');
   });
   test(
-    'a saved receipt survives list refresh failure and clears its pending request',
+    'the accepted turn can stop before the list refresh finishes and a failed refresh keeps its receipt',
     () async {
       late CloudConversationRequest draft;
+      final listStarted = Completer<void>();
+      final listResponse = Completer<http.Response>();
+      final stopped = <String>[];
       final state = await _ready(
         MockClient((request) async {
+          if (request.url.path.endsWith('/ai-stop')) {
+            stopped.add(request.url.path);
+            return _json({'ok': true});
+          }
           if (request.method == 'POST') {
             return _json({
               'ok': true,
@@ -81,7 +88,8 @@ void main() {
               },
             });
           }
-          return _json({'detail': 'list unavailable'}, 503);
+          listStarted.complete();
+          return listResponse.future;
         }),
       );
       addTearDown(state.dispose);
@@ -90,12 +98,24 @@ void main() {
         agentId: 'pi',
       );
       state.pendingCloudRequest = draft;
-      final receipt = await state.startCloudConversation(
+      final sending = state.startCloudConversation(
         text: '整理清单',
         request: draft,
       );
+      await listStarted.future;
+      final receipt = await sending.timeout(const Duration(seconds: 2));
       expect(receipt['taskId'], 'saved-task');
       expect(state.pendingCloudRequest, isNull);
+      await state.stopConversation(receipt['taskId'] as String);
+      expect(stopped.single, endsWith('/saved-task/ai-stop'));
+      final refreshed = Completer<void>();
+      state.addListener(() {
+        if (state.refreshError.isNotEmpty && !refreshed.isCompleted) {
+          refreshed.complete();
+        }
+      });
+      listResponse.complete(_json({'detail': 'list unavailable'}, 503));
+      await refreshed.future;
       expect(state.refreshError, contains('list unavailable'));
     },
   );
@@ -123,6 +143,25 @@ void main() {
       expect(state.pendingCloudRequest, same(draft));
     },
   );
+
+  test('a late list refresh cannot replace an already refreshed sidebar', () async {
+    final firstStarted = Completer<void>();
+    final firstResult = Completer<http.Response>();
+    final state = await _ready(MockClient((_) async {
+      if (!firstStarted.isCompleted) {
+        firstStarted.complete();
+        return firstResult.future;
+      }
+      return _json([{'id':'second', 'origin':'cloud-conversation'}]);
+    }));
+    addTearDown(state.dispose);
+    final first = state.loadConversations();
+    await firstStarted.future;
+    await state.loadConversations();
+    firstResult.complete(_json([{'id':'first', 'origin':'cloud-conversation'}]));
+    await first;
+    expect(state.tasks.map((task) => task.id), ['second']);
+  });
 
   test(
     'an old refresh cannot restore tasks or pending drafts after switching Hubs',

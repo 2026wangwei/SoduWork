@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show Tristate;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -95,6 +96,43 @@ Future<void> mount(
 }
 
 void main() {
+  for (final group in groups.keys) {
+    testWidgets(
+      '$group drawer opens during a pending draft edit and selections keep its text',
+      (t) async {
+        final editAck = Completer<void>();
+        final sent = <Map<String, dynamic>>[];
+        final c = ConversationComposerController(
+          send: (command) async {
+            sent.add(command);
+            if (command['action'] == 'edit') await editAck.future;
+          },
+        );
+        await mount(t, c, width: 620);
+        c.editor.text = 'unfinished draft';
+        final edit = c.flush();
+        await t.tap(by('composer-quick-group-$group'));
+        await t.pump();
+        expect(sent.map((c) => c['action']), ['edit', 'quick']);
+        expect(sent.last['id'], 'open-$group');
+        await c.receive(
+          'composerView',
+          view(2, catalog(group, [row('item', 'one', 'First')])),
+        );
+        await t.pump();
+        expect(c.editor.text, 'unfinished draft');
+        await t.tap(by('composer-catalog-row-one'));
+        await t.pump();
+        expect(sent.where((c) => c['action'] == 'click'), isEmpty);
+        editAck.complete();
+        await edit;
+        await t.pump();
+        expect(sent.last['action'], 'click');
+        expect(sent.first['text'], 'unfinished draft');
+      },
+    );
+  }
+
   testWidgets('rebuilding an unchanged thumbnail preserves its image stream', (
     t,
   ) async {

@@ -9,6 +9,9 @@ class ComposerCatalog {
   final SoduWorkApi api;
   final void Function() check;
   bool _opening = false;
+  int _revision = 0;
+  final _pages =
+      <bool, ({int revision, Stopwatch age, List<Map<String, String>> rows})>{};
 
   static bool _requirement(Map<String, dynamic> args) =>
       switch (args['group']) {
@@ -24,12 +27,8 @@ class ComposerCatalog {
     );
   }
 
-  Future<Map<String, dynamic>> list(Map<String, dynamic> args) async {
-    final requirements = _requirement(args);
-    final after = args['after'] ?? '';
-    if (after is! String) throw const ApiFailure('列表页码无效，请刷新后重试。');
-    final query = (args['query'] as String? ?? '').trim().toLowerCase();
-    final items = requirements
+  Future<List<Map<String, String>>> _rows(bool requirements) async {
+    return requirements
         ? [
             for (final entry in await _requirements())
               {
@@ -70,8 +69,27 @@ class ComposerCatalog {
                     : '已暂停',
               },
           ];
+  }
+
+  Future<Map<String, dynamic>> list(Map<String, dynamic> args) async {
+    final requirements = _requirement(args);
+    final after = args['after'] ?? '';
+    if (after is! String) throw const ApiFailure('列表页码无效，请刷新后重试。');
+    final query = (args['query'] as String? ?? '').trim().toLowerCase();
+    var pageData = _pages[requirements];
+    if (pageData == null ||
+        pageData.revision != args['snapshot'] ||
+        pageData.age.elapsed >= const Duration(seconds: 30)) {
+      final revision = ++_revision;
+      final rows = await _rows(requirements);
+      check();
+      pageData = (revision: revision, age: Stopwatch()..start(), rows: rows);
+      if ((_pages[requirements]?.revision ?? 0) < revision) {
+        _pages[requirements] = pageData;
+      }
+    }
     check();
-    final filtered = items
+    final filtered = pageData.rows
         .where(
           (row) =>
               query.isEmpty ||
@@ -96,6 +114,7 @@ class ComposerCatalog {
     ];
     return {
       'items': page,
+      'snapshot': pageData.revision,
       'supportsSearch': true,
       if (start + page.length < filtered.length) 'next': page.last['id'],
     };

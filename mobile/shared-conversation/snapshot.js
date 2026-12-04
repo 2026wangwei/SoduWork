@@ -83,6 +83,14 @@
     }
     const failed = /^(failed|error)$/.test(handle.status || '');
     const stopped = /^(stopped|cancelled|canceled)$/.test(handle.status || '');
+    // A very early stop can settle before the Runner's user echo arrives.
+    // Keep the accepted input visible so the shared composer can retire its
+    // pending bubble. The regular history event replaces this receipt on arrival.
+    if (stopped && handle.acceptedSend) {
+      const {text, sentAt, submissionId, attachments, plugins} = handle.acceptedSend;
+      state.messages.push({role:'user', text, sentAt, submissionId, attachments, plugins,
+        done:true, blocks:[]});
+    }
     const offline = handle.error || (!settled ? handle.liveError : '') || '';
     const reason = failed ? (handle.runtimeError || '本轮执行失败，已有记录已保留。请检查执行环境后重试。')
       : stopped ? (handle.runtimeError || '本轮已停止，已有内容已保留。') : '';
@@ -100,6 +108,7 @@
       mobileAcceptance: handle.mobileAcceptance,
       mobileAccess: {canSend: handle.canSend, reason: handle.readOnlyReason || '', personal: handle.personal === true, localHistoryReadOnly: handle.localHistoryReadOnly === true, relay: handle.personalRelay},
       execution: {configured: false, visible: false, running: busy, stopped: failed || stopped, reason,
+        ...(handle.admission && !handle.preparing?.cancelled && !handle.personal ? {waitingForStart:true} : {}),
         elapsedMs, terminalAt: settled ? ended : 0, queue: []},
       // Do not advertise controls the remote transport cannot honour.
       accessControl: {supported: false},
@@ -112,7 +121,7 @@
     // changes should not sort and replay thousands of previous Runner events.
     // Legacy/test callers without revision tracking retain the full projection.
     if (handle.workflow || !Number.isSafeInteger(handle.eventsRevision)) return projectSnapshot(handle);
-    const key = JSON.stringify([handle.eventsRevision, handle.taskId, handle.adapterId,
+    const key = JSON.stringify([handle.eventsRevision, Boolean(handle.admission && !handle.preparing?.cancelled), handle.taskId, handle.adapterId,
       handle.displayName, handle.model, handle.pendingExecutionSelection, handle.status,
       handle.error, handle.liveError, handle.runtimeError, handle.restoring, handle.historyBuffering,
       handle.startedAt, handle.finishedAt, handle.mobileAcceptance, handle.canSend,

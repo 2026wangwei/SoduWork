@@ -87,6 +87,11 @@
       .map(row => ({id: row.agentId, displayName: global.AgentBrand?.LABELS[row.agentId] || row.name || row.agentId, modelMode: row.modelMode || (row.modelPick ? 'company' : 'account'),
         accessControl: {supported: false}, remote: true}));
   }
+  function matchesAcceptedInput(item, accepted) {
+    if (!accepted || item.kind !== 'user' || item.seq <= accepted.after) return false;
+    if (accepted.admissionKey && item.admissionKey) return item.admissionKey === accepted.admissionKey;
+    return String(item.full || item.text || '') === accepted.text;
+  }
   async function poll(handle, changed = false) {
     if (handle.closed || !handle.taskId || stopped) return;
     if (!visible()) {handle.refreshPending = true; return;}
@@ -155,8 +160,7 @@
           if (!replacement) handle.events.set(item.seq, item);
         }
         replacement?.set(item.seq, item);
-        if (handle.acceptedSend && item.seq > handle.acceptedSend.after && item.kind === 'user' &&
-            String(item.full || item.text || '') === handle.acceptedSend.text) {
+        if (matchesAcceptedInput(item, handle.acceptedSend)) {
           handle.localTimes.set(item.seq, handle.acceptedSend.sentAt); handle.acceptedSend = null;
           handle.eventsRevision++;
         }
@@ -243,6 +247,57 @@
       // re-submit work. Periodic polling remains the missed-event fallback.
       handle.timer = setTimeout(() => {void poll(handle);}, 100);
     }
+  }
+  function beginAdmission(handle) {
+    let resolve;
+    handle.admission = new Promise(done => { resolve = done; });
+    emit(handle);
+    return accepted => {
+      handle.admission = null;
+      resolve(accepted);
+      if (!handle.closed && !stopped) emit(handle);
+    };
+  }
+  async function stopTurn(handle) {
+    if (handle.preparing) {
+      handle.preparing.cancelled = true;
+      emit(handle);
+      return {ok:true, stopped:true, cancelledBeforeDispatch:handle.preparing.messageId, snapshot:projection.project(handle)};
+    }
+    if (handle.admission && !await handle.admission) return unavailable('发送尚未确认，请核对会话后重试');
+    if (handle.closed || stopped || !handle.taskId) return unavailable('此会话没有可停止的执行');
+    if (handle.restoring) return unavailable('正在核对执行状态，请稍后再停止');
+    if (!handle.workflow && (handle.canStop === false || handle.liveError || handle.error)) return unavailable('执行环境暂不可达，尚未确认停止；请恢复连接后重试');
+    try {
+      const receipt = handle.workflow ? await workflow.cancel(handle) : await bridge.call('stop', {taskId: handle.taskId});
+      if (receipt?.ok === false) return receipt;
+      if (handle.closed || stopped) return unavailable('对话已关闭，请在历史中核对执行状态');
+      if (handle.workflow && projection.terminal(handle.status)) emit(handle, 'settled');
+      clearTimeout(handle.timer);
+      // A stop acknowledgement still needs a terminal execution snapshot.
+      // Reuse the active poll, including events received while the request was in flight.
+      const terminal = await new Promise(resolve => {
+        let timer;
+        const finish = value => {clearTimeout(timer); observers.delete(observe); resolve(value);};
+        const observe = event => {
+          if (event.ref !== handle.ref || !projection.terminal(handle.status) || handle.error) return;
+          finish({ok:true,stopped:true,state:handle.status,snapshot:event.snapshot});
+        };
+        observers.add(observe);
+        timer = setTimeout(() => finish(unavailable('停止尚未确认，请核对执行状态后重试')), 6500);
+        if (projection.terminal(handle.status) && !handle.error) observe({ref:handle.ref,snapshot:projection.project(handle)});
+        else void poll(handle, true);
+      });
+      // Let the shared transcript paint the terminal frame and retire its
+      // optimistic bubble before the controller reconciles the stop receipt.
+      if (terminal.ok && global.requestAnimationFrame && visible()) {
+        await new Promise(resolve => {
+          const fallback = setTimeout(resolve, 120);
+          global.requestAnimationFrame(() => { clearTimeout(fallback); resolve(); });
+        });
+      }
+      return terminal;
+    } catch (error) {global.petSay?.(error.message);return unavailable(error.message);}
   }
   const stopRefreshEvents = bridge.listen?.(message => {
     if (message.event === 'refresh-history') refreshHistory();
@@ -356,6 +411,7 @@
     onEvent(fn) {observers.add(fn); return () => observers.delete(fn);},
     async send(ref, text, attachments, options = {}) {
       const handle = handleOf(ref);
+      if (handle.admission || handle.stopJob) return unavailable('正在确认上一轮操作，请稍后重试');
       const sidebarProject = global.SoduWorkComposerProjects?.selected()?.id;
       const notifyCreated = () => (global.SoduWorkComposerProjects
         ? global.SoduWorkComposerProjects.created(handle.taskId, sidebarProject)
@@ -369,11 +425,16 @@
       if (desktopPlugins.length && !handle.taskId && handle.targetRunnerKind !== 'work-computer') return unavailable('请先选择安装该插件的本人电脑；草稿已保留');
       if ((options.plugins || []).length && !desktopPlugins.length) {
         if (handle.targetRunnerId && handle.targetExplicit) return unavailable('此插件按已批准的工作流绑定执行，不能覆盖为所选电脑。请新建工作流对话；本机插件请从本人 PC 原会话继续。');
-        const result = await workflow.start(handle, text, options.plugins, {projectId:options.projectId, submissionId:options.submissionId, files:attachments});
-        if (result.ok !== true) return result;
-        // An explicitly selected workflow retains its approved execution binding.
-        handle.targetRunnerId = ''; handle.targetRunnerKind = ''; handle.targetRunnerName = '';
-        void notifyCreated();
+        const finishAdmission = beginAdmission(handle);
+        let accepted = false;
+        try {
+          const result = await workflow.start(handle, text, options.plugins, {projectId:options.projectId, submissionId:options.submissionId, files:attachments});
+          if (result.ok !== true) return result;
+          // An explicitly selected workflow retains its approved execution binding.
+          handle.targetRunnerId = ''; handle.targetRunnerKind = ''; handle.targetRunnerName = '';
+          accepted = true;
+          void notifyCreated();
+        } finally { finishAdmission(accepted); }
         clearTimeout(handle.timer); await poll(handle, true);
         emit(handle, projection.terminal(handle.status) ? 'settled' : 'snapshot');
         return {ok: true, workflowRun: {id: handle.workflow.runId, taskId: handle.taskId}, snapshot: projection.project(handle)};
@@ -402,6 +463,10 @@
       const requestedMessageId = String(options.submissionId || '').trim();
       const messageId = handle.pending?.messageId ||
         (/^[A-Za-z0-9._:-]{1,80}$/.test(requestedMessageId) ? requestedMessageId : crypto.randomUUID());
+      // A restored or uncertain submission may already be running remotely.
+      // Only a fresh request can be cancelled entirely before its first write.
+      const preparing = handle.pending ? null : {messageId, cancelled:false};
+      handle.preparing = preparing;
       handle.pending = {fingerprint, messageId};
       // Keep the selected helper's intent when the user replaces the composer prefill.
       // The owning PC still resolves the plugin, its permissions and its instructions.
@@ -414,11 +479,20 @@
       // The continuation API has a single message field. Its short authoring prefix
       // is part of the recorded request; the full internal contract is never shown.
       const userText = handle.taskId ? goal : text;
+      const priorCursor = handle.since;
+      const finishAdmission = beginAdmission(handle);
+      let accepted = false;
       try {
         try {
           await global.SoduWorkMobileDrafts?.prepareSubmission?.({...handle.pending, taskId: handle.taskId || ''});
         } catch (error) {
-          return unavailable('发送前未能保存重试回执，尚未发出请求；请保留本页重试：' + error.message);
+          if (!preparing?.cancelled) return unavailable('发送前未能保存重试回执，尚未发出请求；请保留本页重试：' + error.message);
+        }
+        handle.preparing = null;
+        if (preparing?.cancelled) {
+          global.SoduWorkMobileDrafts?.releaseSubmission?.(messageId);
+          handle.pending = null;
+          return {ok:true, cancelled:true, manualStop:true};
         }
         const starting = !handle.taskId;
         const senderScope = inputScope;
@@ -468,9 +542,24 @@
         handle.deliveryTurn = null; handle.delivery = null;
         handle.pending = null;
         handle.sentAt = options.sentAt || Date.now();
-        handle.acceptedSend = {text: userText, sentAt: handle.sentAt, after: handle.since};
+        handle.acceptedSend = {text:userText, sentAt:handle.sentAt, after:priorCursor,
+          admissionKey:result.admissionKey, submissionId:messageId,
+          attachments:files.map(({name}) => ({name})), plugins:desktopPlugins};
+        if (handle.since > priorCursor) {
+          for (const item of handle.events.values()) {
+            if (matchesAcceptedInput(item, handle.acceptedSend)) {
+              handle.localTimes.set(item.seq, handle.sentAt);
+              handle.acceptedSend = null;
+              handle.eventsRevision++;
+              break;
+            }
+          }
+        }
         handle.mutation = (handle.mutation || 0) + 1;
         handle.status = 'queued'; handle.error = ''; handle.runtimeError = ''; handle.finishedAt = '';
+        // Stop availability on a settled turn does not describe its accepted continuation.
+        if (!handle.personal) handle.canStop = true;
+        accepted = true;
         clearTimeout(handle.timer); void poll(handle, true);
         return {ok: true};
       } catch (error) {
@@ -486,32 +575,14 @@
           return unavailable(handle.readOnlyReason);
         }
         return unavailable(error.message);
+      } finally {
+        handle.preparing = null;
+        finishAdmission(accepted);
       }
     },
-    async cancel(ref) {
+    cancel(ref) {
       const handle = handleOf(ref);
-      if (handle.restoring) return unavailable('正在核对执行状态，请稍后再停止');
-      if (!handle.workflow && (handle.canStop === false || handle.liveError || handle.error)) return unavailable('执行环境暂不可达，尚未确认停止；请恢复连接后重试');
-      try {
-        const receipt = handle.workflow ? await workflow.cancel(handle) : await bridge.call('stop', {taskId: handle.taskId});
-        if (receipt?.ok === false) return receipt;
-        clearTimeout(handle.timer);
-        // The PC controller requires an acknowledged terminal snapshot to
-        // unlock its stop state. An HTTP receipt alone is not proof of a stop.
-        // Observe the existing polling stream; do not add a second poll loop.
-        return await new Promise(resolve => {
-          let timer;
-          const finish = value => {clearTimeout(timer);observers.delete(observe);resolve(value);};
-          const observe = event => {
-            if (event.ref !== ref || !projection.terminal(handle.status) || handle.error) return;
-            finish({ok:true,stopped:true,state:handle.status,snapshot:event.snapshot});
-          };
-          observers.add(observe);
-          timer = setTimeout(() => finish(unavailable('停止尚未确认，请核对执行状态后重试')), 6500);
-          if (projection.terminal(handle.status) && !handle.error) observe({ref,snapshot:projection.project(handle)});
-          else void poll(handle, true);
-        });
-      } catch (error) {global.petSay?.(error.message);return unavailable(error.message);}
+      return handle.stopJob ||= stopTurn(handle).finally(() => { handle.stopJob = null; });
     },
     async outputs(ref) {
       const handle = handleOf(ref);

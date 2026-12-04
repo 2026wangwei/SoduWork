@@ -124,9 +124,10 @@
     async function poll(handle) {
       current(handle); if (!handle.workflow) throw Error('当前不是工作流会话');
       const work = handle.workflow;
+      const mutation = handle.mutation;
       const result = await bridge.call('workflowPoll', {taskId: handle.taskId, runId: work.runId,
         requestId: work.requestId, since: Object.fromEntries([...work.sessions].map(([key, row]) => [key, row.since]))});
-      current(handle); return apply(handle, result);
+      current(handle); return mutation === handle.mutation ? apply(handle, result) : result;
     }
     async function restore(handle) {
       current(handle);
@@ -140,7 +141,9 @@
       const result = await bridge.call('workflowCancel', {taskId: handle.taskId, runId: handle.workflow.runId});
       current(handle);
       if (result?.ok !== true) throw Error(result?.reason || '工作流未能结束');
-      apply(handle, result); return result;
+      apply(handle, result);
+      handle.mutation = (handle.mutation || 0) + 1;
+      return result;
     }
     return {catalog, start, poll, restore, cancel, project};
   }

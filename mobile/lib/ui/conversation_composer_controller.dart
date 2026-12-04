@@ -26,6 +26,10 @@ class ConversationComposerController extends ChangeNotifier {
   Future<void>? _flight;
   bool _filesBusy = false;
   bool _allowPageFocus = true;
+  int _stopSequence = 0;
+  ({int sequence, String id})? _pendingStop;
+  Timer? _stopTimeout;
+  bool get stopPending => _pendingStop != null;
   int get generation => _generation;
   bool isCurrent(int value) => !_disposed && value == _generation;
 
@@ -65,6 +69,20 @@ class ConversationComposerController extends ChangeNotifier {
               view?['recentPhotoSet'] == value['recentPhotoSet']
           ? {...value, 'recentPhotos': view?['recentPhotos']}
           : value;
+      final pendingStop = _pendingStop;
+      if (pendingStop != null) {
+        final stillStoppable = rows(value['toolbar']).any(
+          (row) =>
+              row['slot'] == 'send' &&
+              row['id'] == pendingStop.id &&
+              row['stop'] == true &&
+              row['disabled'] != true &&
+              row['busy'] != true,
+        );
+        if (!stillStoppable || value['stopRequest'] == pendingStop.sequence) {
+          _clearPendingStop();
+        }
+      }
       if (_restorePending) {
         _restorePending = false;
         _edit = (value['edit'] as int? ?? 0) + 1;
@@ -217,20 +235,68 @@ class ConversationComposerController extends ChangeNotifier {
       _allowPageFocus = true;
     }
     final generation = _generation;
-    await flush();
-    if (_disposed || generation != _generation || view == null || _dirty) {
-      return;
+    // Opening a list only changes presentation. Edits keep their own delivery
+    // order; selecting a row or creating an item still waits for the draft.
+    final opensCatalog =
+        action == 'quick' &&
+        id != null &&
+        rows(view?['quickActions']).any(
+          (row) =>
+              row['id'] == id &&
+              row['slot'] == 'list' &&
+              row['disabled'] != true &&
+              const {
+                'plugin',
+                'requirement',
+                'automation',
+              }.contains(row['group']),
+        );
+    if (action != 'stop' && !opensCatalog) {
+      await flush();
+      if (_dirty) return;
+    }
+    if (_disposed || generation != _generation || view == null) return;
+    final isStop = action == 'stop';
+    int? stopRequest;
+    if (isStop) {
+      if (_pendingStop != null ||
+          id == null ||
+          !rows(view?['toolbar']).any(
+            (row) =>
+                row['slot'] == 'send' &&
+                row['id'] == id &&
+                row['stop'] == true &&
+                row['disabled'] != true &&
+                row['busy'] != true,
+          )) {
+        return;
+      }
+      stopRequest = ++_stopSequence;
+      _pendingStop = (sequence: stopRequest, id: id);
+      // Acknowledging command delivery does not confirm the button's state.
+      // If the WebView cannot publish again, let the user retry after its IPC timeout.
+      _stopTimeout = Timer(const Duration(seconds: 8), () {
+        _clearPendingStop();
+        error = '停止状态尚未确认，请核对后重试。';
+        notifyListeners();
+      });
+      notifyListeners();
     }
     try {
       error = '';
       await send({
         'event': 'composer-command',
         'action': action,
+        if (isStop) 'stopRequest': stopRequest,
         'id': ?id,
         'value': ?value,
       });
     } catch (_) {
       if (!_disposed && generation == _generation) {
+        if (isStop) {
+          if (_pendingStop?.sequence != stopRequest) return;
+          _clearPendingStop();
+        }
         error = '操作未完成，请重试。';
         notifyListeners();
       }
@@ -273,7 +339,14 @@ class ConversationComposerController extends ChangeNotifier {
     }
   }
 
+  void _clearPendingStop() {
+    _stopTimeout?.cancel();
+    _stopTimeout = null;
+    _pendingStop = null;
+  }
+
   void reset() {
+    _clearPendingStop();
     _restorePending =
         _restorePending || (view != null && (_dirty || _flight != null));
     _generation++;
@@ -292,6 +365,7 @@ class ConversationComposerController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _clearPendingStop();
     _disposed = true;
     _generation++;
     _timer?.cancel();
