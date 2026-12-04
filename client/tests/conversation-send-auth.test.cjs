@@ -124,6 +124,7 @@ async function fixture(t, spec, legacySendIdentity = false, cloudBoundary) {
 
   const engine = {
     probe: () => ({ ok: true }),
+    isArchived: require('../main/pi-session/session').isArchived,
     async historyEntry(_app, id) {
       return piHistory.has(id) ? { ok: true, entry: { id, path: id, cwd: root, adapterId: 'pi' } }
         : { ok: false, notFound: true };
@@ -561,6 +562,9 @@ for (const spec of catalog.runtimes()) {
     assert.equal((await f.send(handle, 'First message')).ok, true);
     assert.equal(f.turns.length, 1, 'the actual selected adapter received the turn');
     assert.equal(f.enrollments(), 1, 'valid cached identity adds no enrollment request');
+    const savedTitle = require('../main/conversation/titles').read(f.app, handle.sessionId)?.title;
+    assert.match(savedTitle, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}｜First message$/);
+    assert.equal(handle.historyRow().title, savedTitle);
     f.expire();
     assert.equal(f.sessionReady(), false);
     assert.equal((await f.send(handle, 'After expiry')).ok, true);
@@ -572,6 +576,7 @@ for (const spec of catalog.runtimes()) {
     assert.equal(f.bridge.get(handle.ref), null);
     const resumed = await f.open(sessionId);
     assert.equal(resumed.sessionId, sessionId);
+    assert.equal(resumed.historyRow().title, savedTitle);
     assert.equal((await f.send(resumed, 'Continue prior conversation')).ok, true);
     assert.equal(f.turns.length, 3);
     assert.equal(f.enrollments(), 2);
