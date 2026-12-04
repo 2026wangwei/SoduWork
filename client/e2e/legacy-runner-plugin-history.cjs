@@ -28,7 +28,7 @@ const catalog = require('../main/agent-runtime/runtime-catalog');
 const runtime = require('../main/runner-runtime');
 const plugin = { pluginId: 'local:catalog-fixture', name: 'Catalog fixture', version: '1.0.0' };
 const admissions = [], records = new Map(), followup = 'Use the next catalog entry.';
-let win, services;
+let win, services, offlineAdapter;
 const js = s => win.webContents.executeJavaScript(s, true);
 async function until(test, label) {
   const deadline = Date.now() + 10000;
@@ -58,7 +58,13 @@ function runTransport(method, args) {
     records.set(id, entries);
     return { ok: true, data: { ok: true, ref: id } };
   }
-  if (method === 'runtime.detect') return { ok: true, data: { ready: true, accessControl: catalog.runtime(args.key)?.accessControl } };
+  if (method === 'runtime.detect') {
+    const accessControl = catalog.runtime(args.key)?.accessControl;
+    if (args.accessControlOnly) return { ok: true, data: { accessControl } };
+    const installed = args.key !== offlineAdapter;
+    return { ok: true, data: { installed, state: installed ? 'ready' : 'missing', accessControl,
+      ...(installed ? {} : { why: 'Selected legacy Runner is not installed' }) } };
+  }
   if (method === 'job.runs') return { ok: true, data: { items: [] } };
   if (method === 'job.has') return { ok: true, data: { has: records.has(args.ref), persisted: records.has(args.ref),
     inflight: false, localWorkPending: false, admissionDurable: true, bootId: 'fixture-boot', admissionKey: args.admissionKey } };
@@ -133,6 +139,16 @@ async function main() {
     assert.equal(admissions.length, before, 'Browsing must not start a Runner turn');
     await js('document.querySelector("#nchatInput").focus()');
     await win.webContents.insertText(followup);
+    if (chat.adapterId === 'kimi') {
+      offlineAdapter = chat.adapterId;
+      try {
+        await js('document.querySelector("#nchatSend").click()');
+        await until(() => js('notices.includes("Selected legacy Runner is not installed")'), 'Uninstalled archive Runner');
+        await until(() => js('!NativeChat.isBusy() && !document.querySelector("#nchatSend").disabled'), 'Retry enabled');
+        assert.equal(admissions.length, before);
+        assert.equal(await js('document.querySelector("#nchatInput").value'), followup);
+      } finally { offlineAdapter = null; }
+    }
     await js('document.querySelector("#nchatSend").click()');
     await until(() => js('document.querySelector("#nchatList")?.innerText.includes("Verified next catalog entry.")'), 'New Runner answer');
     assert.equal(admissions.length, before + 1);
