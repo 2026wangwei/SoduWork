@@ -212,6 +212,13 @@ function fixture(t, { nativeHistory = false, nativeOutputs = false, modelConfig 
 
 test('owner continuation keeps the exact recorded Runner input preview on its frozen user message', async t => {
   const f = fixture(t), opts = options(f), row = { id: 'archived-codex', adapterId: 'codex' };
+  const store = require('../main/conversation/replica-store.cjs').createWorker(':memory:');
+  t.after(() => store.close());
+  await store.register([row]);
+  const history = { resolve: id => store.get(id),
+    verifyRecoveredInputScope: (id, owner) => store.verifyRecoveredInputScope(id, f.root, owner) };
+  const verify = () => history.verifyRecoveredInputScope(row.id, segments.scope(opts.identity));
+  f.bridge.setReplicaHistory(history);
   const { previewRef } = require('../main/pi-session/attachment-contract');
   const { recoveredRunnerRefs } = require('../main/conversation/presented-input-attachments.cjs');
   const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6ZioAAAAASUVORK5CYII=', 'base64');
@@ -248,18 +255,47 @@ test('owner continuation keeps the exact recorded Runner input preview on its fr
     fs.writeFileSync(own, bytes);
     for (const target of [sibling, other]) assert.equal((await read(target)).ok, false);
     assert.equal(handle.snapshot().messages[0].attachments[0].previewRef, undefined, 'the native transcript remains unchanged');
+    const receiptPath = (folder, id) => path.join(f.root, folder,
+      require('node:crypto').createHash('sha256').update(id).digest('hex') + '.json');
+    const parent = { version: 1, id: 'separate-root', owner: segments.scope(opts.identity),
+      segments: [], active: { sessionId: 'another-segment', adapterId: 'codex' } };
+    const parentFile = receiptPath('conversation-runtime-segments', parent.id);
+    const protection = receiptPath('requirement-session-context', parent.id);
+    const source = receiptPath('conversation-runtime-segments', row.id), previous = fs.readFileSync(source);
+    fs.writeFileSync(parentFile, JSON.stringify(parent));
+    const metadata = require('../main/conversation/metadata-snapshot.cjs'), digest = metadata.digest;
+    const checkThread = t.mock.method(metadata, 'digest', (...args) => {
+      assert.notEqual(args[1], parentFile, 'an image read cannot hash an unrelated manifest on the main thread');
+      return digest(...args);
+    });
+    try {
+      assert.equal((await read(own)).ok, true);
+      fs.writeFileSync(source, JSON.stringify({ ...JSON.parse(previous), owner: segments.scope(identity('bob')) }));
+      assert.equal((await read(own)).ok, false, 'an open handle cannot retain the previous owner');
+      fs.writeFileSync(source, previous);
+      parent.segments.push({ sessionId: row.id, adapterId: 'codex' });
+      fs.writeFileSync(parentFile, JSON.stringify(parent));
+      fs.mkdirSync(path.dirname(protection), { recursive: true });
+      fs.writeFileSync(protection, JSON.stringify({ version: 1, owner: parent.owner }));
+      assert.equal((await read(own)).ok, false, 'a newly protected parent revokes a previously displayed input');
+    } finally {
+      checkThread.mock.restore();
+      fs.writeFileSync(source, previous);
+      fs.rmSync(parentFile, { force: true });
+      fs.rmSync(protection, { force: true });
+    }
   }
   await check(opened.session);
   const record = segments.read(f.app, row.id);
   assert.equal(record.prefix.messages[0].attachments[0].previewRef, undefined);
   for (const fenced of [{ ...record, deviceShared: true }, { ...record, deviceTransferId: 'transfer' },
     { ...record, deviceHistoryContext: { taskId: 'restricted' } }])
-    assert.equal(await recoveredRunnerRefs(f.app, fenced, opts.identity, () => row), undefined);
-  assert.equal(await recoveredRunnerRefs(f.app, record, identity('bob'), () => row), undefined);
-  assert.equal(await recoveredRunnerRefs(f.app, record, opts.identity, () => ({ ...row, historyProtection: 'account' })), undefined);
-  assert.equal(await recoveredRunnerRefs(f.app, record, opts.identity, () => { throw Error('offline'); }), undefined);
+    assert.equal(await recoveredRunnerRefs(f.app, fenced, opts.identity, () => row, verify), undefined);
+  assert.equal(await recoveredRunnerRefs(f.app, record, identity('bob'), () => row, verify), undefined);
+  assert.equal(await recoveredRunnerRefs(f.app, record, opts.identity, () => ({ ...row, historyProtection: 'account' }), verify), undefined);
+  assert.equal(await recoveredRunnerRefs(f.app, record, opts.identity, () => { throw Error('offline'); }, verify), undefined);
   await f.restart();
-  f.bridge.setReplicaHistory({ resolve: async id => id === row.id ? row : null });
+  f.bridge.setReplicaHistory(history);
   const reopened = await f.bridge.open({ ...opts, runtimeConversationId: row.id });
   assert.equal(reopened.ok, true, reopened.reason);
   await check(reopened.session);

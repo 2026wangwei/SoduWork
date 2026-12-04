@@ -107,7 +107,7 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
       const parts = inputParts(recordedProfile, target);
       if (!parts || !recordedInput(handle, token)) return null;
       const owns = handle.localReplica ? await handle.ownsRunnerInputs?.(parts[0]) :
-        inputAttachments.ownsRunnerInputs(app, handle.historyRow?.(), parts[0]);
+        await (handle.verifyRecoveredRunnerInput?.(token, parts[0]) ?? inputAttachments.ownsRunnerInputs(app, handle.historyRow?.(), parts[0]));
       if (!owns || !physicalProfile) return null;
       const { assertNoLinks } = require('../plugin-resources');
       assertNoLinks(profile, path.join(profile, runnerArchivePath, ...parts));

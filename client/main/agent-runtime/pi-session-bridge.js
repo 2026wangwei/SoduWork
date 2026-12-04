@@ -426,10 +426,11 @@ function createPiSessionBridge(options) {
       const entry = {
         ref, sessionId, raw, record, supervisor, closed: false, view: null, runtimeView: null, switchable: true,
       };
+      const verifyRecoveredInputScope = () => replicaHistory?.verifyRecoveredInputScope?.(restored.id, restored.owner);
       const recoveredInputRefs = await require('../conversation/presented-input-attachments.cjs')
         .recoveredRunnerRefs(legacyOptions.app, restored, legacyOptions.identity,
-          () => historyRecovery?.row || replicaHistory?.resolve?.(restored.id));
-      entry.raw = raw = switchable.create({ raw, options: legacyOptions, restored, openNative, recoveredInputRefs,
+          () => historyRecovery?.row || replicaHistory?.resolve?.(restored.id), verifyRecoveredInputScope);
+      entry.raw = raw = switchable.create({ raw, options: legacyOptions, restored, openNative, recoveredInputRefs, verifyRecoveredInputScope,
         verifyRecoveredTurn: id => replicaHistory?.prepareContinuation(id, { refresh: true }),
         checkpointRetiringRunner: (id, retiring) => replicaHistory?.checkpointRetiringRunner(id, retiring.sessionId,
           ids => bySessionId.get(id) === entry && !entry.closed && entry.raw.nativeSessionId === retiring.sessionId &&

@@ -42,9 +42,10 @@ function create() {
     clear: () => refs.clear(),
   };
 }
-function ordinaryRecovery(app, row, record) {
+function ordinaryRecovery(app, row, record, owner) {
   return record?.deviceHistoryComplete && !record.deviceTransferId && !record.deviceShared &&
-    record.historyRecovery?.mode === 'device-history' &&
+    typeof owner === 'string' && owner === record.owner && record.historyRecovery?.mode === 'device-history' &&
+    require('./requirement-history-preview.cjs').localRow(row) &&
     require('./history-access').usesDeviceChatContext(app, { chatId: record.id },
       { ...row, id: record.id, nativeHistory: true }, record.deviceHistoryContext);
 }
@@ -53,35 +54,47 @@ function runnerIds(row, record, original) {
   if (!record || original) parts.push({ sessionId: row.id, adapterId: record?.originAdapter || row.adapterId });
   return new Set(parts.filter(part => part?.adapterId && part.adapterId !== 'pi').map(part => part.sessionId));
 }
-// A rebuilt execution can have no retired segment for its original public Runner ID.
+function recoveredInputRuns(app, row, owner, currentOwner) {
+  if (!row || (row.workOwner && row.workOwner !== owner && row.workOwner !== currentOwner)) return [];
+  const record = require('./runtime-segments').read(app, row.id, true);
+  return ordinaryRecovery(app, row, record, owner) ? [...runnerIds(row, record, true)] : [];
+}
 function ownsRunnerInputs(app, row, run) {
   if (!require('./requirement-history-preview.cjs').localRow(row)) return false;
   const record = require('./runtime-segments').read(app, row.id, true);
   if (record?.deviceTransferId || record?.deviceShared) return false;
-  return runnerIds(row, record, run === row.id && ordinaryRecovery(app, row, record)).has(run);
+  return runnerIds(row, record, false).has(run);
 }
 
 // Only project paths from the verified recovery inventory in this owner's Runner archive.
 // Keep the frozen transcript unchanged for replay, export and native checksum comparisons.
-async function recoveredRunnerRefs(app, record, identity, readRow) {
+async function recoveredRunnerRefs(app, record, identity, readRow, verifyScope) {
   const files = record?.historyRecovery?.attachments;
-  if (!Array.isArray(files) || !files.length || !identity?.session || !record.owner || record.deviceShared || record.deviceTransferId) return;
-  let row;
+  if (!Array.isArray(files) || !files.length || !identity?.session || !record.owner || record.deviceShared ||
+      record.deviceTransferId || !verifyScope || record.historyRecovery.mode !== 'device-history') return;
+  const runs = runnerIds({ id: record.id }, record, true);
+  const sources = new Set(files.map(file => file?.path).filter(source => typeof source === 'string' &&
+    path.isAbsolute(source) && path.basename(path.dirname(source)) === 'inputs' &&
+    runs.has(path.basename(path.dirname(path.dirname(source))))));
+  if (!sources.size) return;
+  let allowedRuns;
   try {
     require('./runtime-segments').assertOwner(app, record, identity);
-    row = await readRow();
-    if (row?.id !== record.id || !require('./requirement-history-preview.cjs').localRow(row) || !ordinaryRecovery(app, row, record)) return;
+    const row = await readRow();
+    if (row?.id !== record.id || !require('./requirement-history-preview.cjs').localRow(row) ||
+        require('./history-evidence.cjs').mergeNativeEvidence(row, record.deviceHistoryContext).historyProtection) return;
+    allowedRuns = await verifyScope();
+    if (!allowedRuns?.length) return;
   } catch { return; } // An unavailable ownership record must not prevent opening the dialogue.
-  const runs = runnerIds(row, record, true), refs = new Map();
+  const refs = new Map();
   const { runnerArchiveProfile, inputParts } = require('./runner-input-archive.cjs');
   const profile = app.getPath('userData');
   const physical = await fs.realpath(profile).catch(() => '');
-  for (const source of new Set(files.map(file => file?.path))) {
-    if (typeof source !== 'string' || !path.isAbsolute(source)) continue;
+  for (const source of sources) {
     const base = await runnerArchiveProfile(profile, physical, source);
     const parts = base && inputParts(base, source);
-    if (parts && runs.has(parts[0])) refs.set(source, previewRef(source));
+    if (parts && allowedRuns.includes(parts[0])) refs.set(source, previewRef(source));
   }
   return refs.size ? refs : undefined;
 }
-module.exports = { openable, contains, sameSize, create, ownsRunnerInputs, recoveredRunnerRefs };
+module.exports = { openable, contains, sameSize, create, ownsRunnerInputs, recoveredRunnerRefs, recoveredInputRuns };
