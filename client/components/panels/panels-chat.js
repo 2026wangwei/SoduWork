@@ -180,7 +180,7 @@
   const { reset: _resetMessageRenderer, _historyMessageHtml, _historyReviewCards, _messageFooter, _finalReplyIndexes, rich, _richPlain, CARET, _ensureHlCss, _inject, _blockHtml, _MCP_SAY, _friendlyTool, _toolHtml, _render, _ctxText, _tokenText, _ctxHtml, _uiHtml } = global.ChatMessageRenderer.create(context);
   const { _queueRows, _renderQueue, _queueAction, _updateQueueOrder, _cancelQueued } = global.ChatSendQueue.create(context);
   const { _chatDraftBridge, _workModel, _workConversationContext, _openPluginDebug, _openWorkAction, _pickProposal, _maybeProposal, _renderProposal, _dismissProposal, _proposalAction } = global.ChatWorkIntent.create(context);
-  const { firstSendEditState, restoreFirstSendForEdit, _hasConversationDraft, _composerRework, _discardComposerRework, _withConversationDraftRestore, _draftKeyForCurrentSession, _draftOwnerScope, _clearConversationDraftScope, _flushConversationDrafts, _rememberConversationText, _rememberConversationDraft, _conversationDraftText, _conversationDraftSkills, _clearConversationDraft, _moveConversationDraft, _restoreConversationDraft, _retainFailedConversationDraft, _restoreRetainedConversationFailure, _restoreRetryDraft, _openPluginAuthRecovery, _restoreFailedDraft } = global.ChatDraftRecovery.create(context);
+  const { firstSendEditState, restoreFirstSendForEdit, _hasConversationDraft, _composerRework, _discardComposerRework, _withConversationDraftRestore, _draftKeyForCurrentSession, _draftOwnerScope, _clearConversationDraftScope, _flushConversationDrafts, _rememberConversationText, _rememberConversationDraft, _conversationDraftText, _conversationDraftSkills, _clearConversationDraft, _moveConversationDraft, _restoreConversationDraft, _retainFailedConversationDraft, _restoreRetainedConversationFailure, _restoreRetryDraft, _openPluginAuthRecovery, _restoreFailedDraft, _applyComposerDraft } = global.ChatDraftRecovery.create(context);
   let _ref = '';            // Current conversation reference.
   let _sessionId = '';      // Persistent Pi session ID for resuming the same live session.
   let _off = null;          // Event unsubscribe function.
@@ -850,7 +850,9 @@
     if (first && !global.ChatSessionController?.ordinaryFirstSend?.(context)) _clearConversationDraft(_draftKey);
     const chatRoot = _mount();
     if (chatRoot?.dataset?.firstSendDraftId) delete chatRoot.dataset.firstSendDraftId;
-    if (!first) _restoreConversationDraft(_draftKey);
+    if (first && homeDraft) _applyComposerDraft(chatRoot.querySelector('#nchatInput'),
+      { text: homeDraft.text, files: homeDraft.files, plugins: initialPlugins, skills: initialSkills });
+    else if (!first) _restoreConversationDraft(_draftKey);
     if (inputFiles.length) _messageAttachments?.addReferences(inputFiles);
     if (global.WorkIntent) WorkIntent.showGoal(_mount(), _sessionOptions, 'nchat');
     _mount();
@@ -869,11 +871,8 @@
       }, 40);
     };
     if (first) {
-      // The first turn is sent after the new runtime is opened. Carry the
-      // compose-stage attachment references into that send explicitly; the
-      // chat composer has a different attachment controller and is empty on
-      // first mount, so relying on it drops files when switching to a Runner
-      // runtime (Qwen/DeepSeek/Codex) before sending.
+      // The first attempt uses the already checked references. The visible
+      // composer owns the editable originals even if preflight refuses it.
       const accepted = await _send(first, {
         requestedAt, homeDraft,
         inputPreparation: initialInputPreparation,

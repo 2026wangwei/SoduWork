@@ -358,6 +358,7 @@
     "workspace.history.more": "더 불러오기",
     "workspace.history.retry": "새로고침",
     "workspace.firstSend.checkFiles": "첨부 파일 ‘{files}’을(를) 읽을 수 없습니다. 다시 선택하세요.",
+    "workspace.draft.missingAttachments": "초안의 첨부 파일 {count}개를 다시 선택하거나 이 알림을 삭제한 후 보내세요.",
     "workspace.firstSend.skippedFiles": "읽을 수 없는 첨부 파일 ‘{files}’을(를) 건너뛰었습니다.",
     "workspace.firstSend.opening": "시작 중",
     "workspace.firstSend.sending": "전송 중",

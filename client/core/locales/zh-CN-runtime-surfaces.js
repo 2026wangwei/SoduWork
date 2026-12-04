@@ -33,6 +33,7 @@
     "workspace.history.more": "加载更多",
     "workspace.history.retry": "重新加载",
     "workspace.firstSend.checkFiles": "无法读取附件「{files}」，请重新选择。",
+    "workspace.draft.missingAttachments": "请重新选择 {count} 个草稿附件，或移除此提示后发送。",
     "workspace.firstSend.skippedFiles": "已跳过无法读取的附件「{files}」。",
     "workspace.firstSend.opening": "正在启动",
     "workspace.firstSend.sending": "正在发送",

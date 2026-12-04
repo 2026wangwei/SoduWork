@@ -276,6 +276,7 @@
     "workspace.history.more": "Load more",
     "workspace.history.retry": "Reload",
     "workspace.firstSend.checkFiles": "Could not read {files}. Select the files again.",
+    "workspace.draft.missingAttachments": "Select {count} draft attachment(s) again, or remove this notice to send without them.",
     "workspace.firstSend.skippedFiles": "Skipped {files} because the files could not be read.",
     "workspace.firstSend.opening": "Opening",
     "workspace.firstSend.sending": "Sending",

@@ -565,7 +565,8 @@
     if (resolveSeq !== _pluginResolveSeq) return false;
     if (!current()) return false;
     const unreadable = homeDraft?.files?.length && !intentOptions?.intent ? [] : undefined;
-    const attachmentRefs = _attachments ? await _attachments.refs(_setupApi(), { unreadable }) : [];
+    const readableFiles = unreadable ? [] : undefined;
+    const attachmentRefs = _attachments ? await _attachments.refs(_setupApi(), { unreadable, readableFiles }) : [];
     if (!current() || homeDraft && !homeDraft.isCurrent()) return false;
     if (unreadable?.length || unreadable && !attachmentRefs.length) {
       const files = (unreadable.length ? unreadable : homeDraft.files.map(file => file.name)).join('、');
@@ -573,6 +574,7 @@
       const template = attachmentRefs.length ? '已跳过无法读取的附件「{files}」。' : '无法读取附件「{files}」，请重新选择。';
       global.petSay?.(global.SoduWorkI18n?.t?.(key, template, { files }) || template.replace('{files}', () => files));
       if (!attachmentRefs.length) return false;
+      if (readableFiles.length === attachmentRefs.length) homeDraft = { ...homeDraft, files: readableFiles };
     }
     const libraryItemIds = _attachments ? _attachments.libraryItems() : [];
     await global.ComposeRuntime?.ready?.();
@@ -724,6 +726,7 @@
     }
   }
   async function makeDraft() {
+    if (_attachments?.needsReselection?.()) return;
     const requestedAt = Date.now();
     const input = document.getElementById('cpInput');
     const submittedInput = input?.value;

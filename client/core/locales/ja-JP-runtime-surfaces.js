@@ -358,6 +358,7 @@
     "workspace.history.more": "さらに読み込む",
     "workspace.history.retry": "再読み込み",
     "workspace.firstSend.checkFiles": "添付ファイル「{files}」を読み取れません。もう一度選択してください。",
+    "workspace.draft.missingAttachments": "下書きの添付ファイルを {count} 件選び直すか、この通知を削除して送信してください。",
     "workspace.firstSend.skippedFiles": "読み取れない添付ファイル「{files}」をスキップしました。",
     "workspace.firstSend.opening": "起動中",
     "workspace.firstSend.sending": "送信中",
