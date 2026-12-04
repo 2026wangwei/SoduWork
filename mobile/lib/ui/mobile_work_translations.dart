@@ -519,6 +519,8 @@ const mobileWorkEnglish = <String, String>{
   "聊天模型": "Chat model",
   "模型设置与连接": "Model settings",
   "停止生成": "Stop generating",
+  "停止中…": "Stopping…",
+  "停止状态尚未确认，请核对后重试。": "Stop status is unconfirmed. Check the conversation and retry.",
   "删除记忆": "Delete memory",
   "重新读取": "Retry",
   "标题": "Title",

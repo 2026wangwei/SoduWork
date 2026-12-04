@@ -533,6 +533,107 @@ void main() {
     }
   }
   testWidgets(
+    'stop shows feedback on the first frame until its own projected action arrives',
+    (tester) async {
+      final commands = <Map<String, dynamic>>[];
+      final delivery = Completer<void>();
+      final c = ConversationComposerController(
+        send: (message) async {
+          commands.add(message);
+          await delivery.future;
+        },
+      );
+      addTearDown(c.dispose);
+      await c.receive('composerView', state(stop: true));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ConversationComposerLayout(
+              controller: c,
+              child: const SizedBox(),
+            ),
+          ),
+        ),
+      );
+      final button = find.byKey(const ValueKey('native-composer-send'));
+      final spinner = find.descendant(
+        of: button,
+        matching: find.byType(CircularProgressIndicator),
+      );
+      await tester.tap(button);
+      await tester.pump();
+      expect(spinner, findsOneWidget);
+      expect(
+        tester.widget<CircularProgressIndicator>(spinner).semanticsLabel,
+        '停止中…',
+      );
+      expect(tester.widget<IconButton>(button).onPressed, isNull);
+      expect(tester.widget<IconButton>(button).tooltip, '停止中…');
+      await c.act('stop', id: 'send');
+      expect(commands, hasLength(1));
+      delivery.complete();
+      await tester.pump();
+      await c.receive('composerView', state(version: 2, stop: true));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(
+        spinner,
+        findsOneWidget,
+        reason:
+            'a transport acknowledgment or unrelated frame cannot undo the tap',
+      );
+      await c.receive('composerView', {
+        ...state(version: 3, stop: true),
+        'stopRequest': commands.single['stopRequest'],
+      });
+      await tester.pump();
+      expect(spinner, findsNothing);
+      expect(tester.widget<IconButton>(button).onPressed, isNotNull);
+    },
+  );
+  testWidgets(
+    'stop failure allows retry and a late failure cannot update a replacement conversation',
+    (tester) async {
+      final calls = <Completer<void>>[];
+      final c = ConversationComposerController(
+        send: (message) {
+          final call = Completer<void>();
+          calls.add(call);
+          return call.future;
+        },
+      );
+      addTearDown(c.dispose);
+      await c.receive('composerView', state(stop: true));
+      final failed = c.act('stop', id: 'send');
+      calls.first.completeError(StateError('unavailable'));
+      await failed;
+      expect(c.error, isNotEmpty);
+      final previous = c.act('stop', id: 'send');
+      expect(calls, hasLength(2));
+      c.reset();
+      await c.receive('composerView', state(stop: true));
+      final current = c.act('stop', id: 'send');
+      expect(calls, hasLength(3));
+      calls[1].completeError(StateError('old conversation'));
+      await previous;
+      expect(c.error, isEmpty);
+      await c.act('stop', id: 'send');
+      expect(calls, hasLength(3));
+      calls[2].complete();
+      await current;
+      await tester.pump(const Duration(seconds: 9));
+      expect(c.error, contains('尚未确认'));
+      final retry = c.act('stop', id: 'send');
+      expect(
+        calls,
+        hasLength(4),
+        reason: 'a missing projection cannot lock the button forever',
+      );
+      calls.last.complete();
+      await retry;
+      await c.receive('composerView', state(version: 2));
+    },
+  );
+  testWidgets(
     'read-only cannot send, stop still available while IME is composing',
     (tester) async {
       final sent = <Map<String, dynamic>>[];
@@ -576,6 +677,7 @@ void main() {
       expect(sent.last['action'], 'stop');
       expect(c.editor.text, '拼');
       draftAck.complete();
+      await c.receive('composerView', state(version: 3));
       await tester.pump();
       await tester.pumpWidget(const SizedBox());
     },

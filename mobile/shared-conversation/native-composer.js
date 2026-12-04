@@ -13,6 +13,7 @@
   let composing = false, suppress = false, picking = false;
   let lastPhotoSet, welcomeList, firstMessageObserver;
   let sentVoiceEdit = -1;
+  let stopRequest = 0;
   let visibilityCache = null;
   // Hydrating an attachment repaints its DOM. Bind native actions to the
   // original File, not a transient button or an index that moves on deletion.
@@ -280,7 +281,7 @@
       ...(actions ? {quickActions,inputChips:railOwnsChips ? chips.filter(chip => !chip.railChoice) : chips,attachmentActions:actions.attachments(),
         hasSendableSelection:!send?.disabled && (Number(catalog?.annotationCount) > 0 ||
           Number(catalog?.skillCount) > 0 || chips.some(chip => chip.kind === 'chip'))} : {}),
-      modelBlockReason, toolbar, chips, panels: panels.map(panel)};
+      ...(stopRequest ? {stopRequest} : {}), modelBlockReason, toolbar, chips, panels: panels.map(panel)};
     visibilityCache = null;
     return value;
   }
@@ -345,6 +346,9 @@
     try {
       if (message.action === 'edit') updateEditor(message);
       else if (message.action === 'stop') {
+        // Identify the first actual controls projected after this native tap,
+        // including a fast rejection that restores the same stop affordance.
+        if (Number.isSafeInteger(message.stopRequest)) stopRequest = message.stopRequest;
         // The shared primary button can already be a send button by the time
         // a native tap reaches the WebView. Never give a stop tap send semantics.
         const send = controls.get(message.id);
