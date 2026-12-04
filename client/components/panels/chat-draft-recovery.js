@@ -100,6 +100,30 @@
   function _draftOwnerScope() {
     try { return String(global.SoduWorkAPI?.taskStorageKey?.('ops') || ''); } catch (_) { return ''; }
   }
+  function _visibleDraft(key) {
+    const row = ctx._conversationDrafts.get(key);
+    return row?.rework && row.rework.owner !== _draftOwnerScope() ? undefined : row;
+  }
+  function _composerRework() {
+    _loadConversationDrafts();
+    return _visibleDraft(_draftKeyForCurrentSession())?.rework || null;
+  }
+  function _setComposerRework(task, requestId) {
+    _loadConversationDrafts();
+    const key = _draftKeyForCurrentSession(), row = _visibleDraft(key);
+    ctx._conversationDrafts.set(key, { ...row, updatedAt: Date.now(),
+      rework: { taskId: task.id, requestId, owner: _draftOwnerScope() } });
+    _scheduleDraftStorage();
+  }
+  function _discardComposerRework() {
+    const key = _draftKeyForCurrentSession(), row = _visibleDraft(key);
+    if (!row?.rework) return;
+    const ordinary = { ...row };
+    delete ordinary.rework;
+    if (ordinary.text?.trim() || ordinary.skills?.length) ctx._conversationDrafts.set(key, ordinary);
+    else ctx._conversationDrafts.delete(key);
+    _scheduleDraftStorage();
+  }
   function _clearConversationDraftScope() {
     ctx._draftScopeEpoch += 1;
     ctx._viewEpoch += 1;
@@ -135,7 +159,12 @@
         const text = String(row && row.text || '');
         const updatedAt = Number(row && row.updatedAt || 0);
         const skills = _skillDraftNames(row && row.skills);
-        if (key && (text.trim() || skills.length)) ctx._conversationDrafts.set(key, { text, skills, updatedAt: updatedAt || Date.now() });
+        const saved = row?.rework;
+        const rework = saved && typeof saved.owner === 'string' && saved.owner &&
+          typeof saved.taskId === 'string' && saved.taskId && typeof saved.requestId === 'string'
+          ? { owner: saved.owner, taskId: saved.taskId, requestId: saved.requestId } : null;
+        if (key && (rework || !saved && (text.trim() || skills.length)))
+          ctx._conversationDrafts.set(key, { text, skills, updatedAt: updatedAt || Date.now(), ...(rework ? { rework } : {}) });
       });
     } catch (_) { /* a corrupt browser draft must never block the chat */ }
   }
@@ -148,9 +177,11 @@
     if (!storage) return;
     try {
       const rows = [...ctx._conversationDrafts.entries()]
+        .filter(([, row]) => !row.rework || row.rework.owner)
         .sort((a, b) => a[1].updatedAt - b[1].updatedAt)
         .slice(-30)
-        .map(([key, row]) => ({ key, text: String(row.text || ''), skills: _skillDraftNames(row.skills), updatedAt: row.updatedAt }));
+        .map(([key, row]) => ({ key, text: String(row.text || ''), skills: _skillDraftNames(row.skills),
+          updatedAt: row.updatedAt, ...(row.rework ? { rework: row.rework } : {}) }));
       if (rows.length) storage.setItem(ctx._draftStorageKey, JSON.stringify(rows));
       else storage.removeItem(ctx._draftStorageKey);
     } catch (_) { /* memory storage remains the source of truth if quota is full */ }
@@ -164,8 +195,10 @@
     _loadConversationDrafts();
     const resolvedKey = draftKey(key || _draftKeyForCurrentSession());
     const text = String(value || '');
-    const skills = _skillDraftNames(selections === undefined ? ctx._conversationDrafts.get(resolvedKey)?.skills : selections);
-    if (text.trim() || skills.length) ctx._conversationDrafts.set(resolvedKey, { text, skills, updatedAt: Date.now() });
+    const row = _visibleDraft(resolvedKey);
+    const skills = _skillDraftNames(selections === undefined ? row?.skills : selections);
+    if (text.trim() || skills.length || row?.rework) ctx._conversationDrafts.set(resolvedKey,
+      { text, skills, updatedAt: Date.now(), ...(row?.rework ? { rework: row.rework } : {}) });
     else ctx._conversationDrafts.delete(resolvedKey);
     while (ctx._conversationDrafts.size > 30) {
       const oldest = [...ctx._conversationDrafts.entries()]
@@ -206,12 +239,11 @@
   function _conversationDraftText(key) {
     _loadConversationDrafts();
     const resolvedKey = draftKey(key || _draftKeyForCurrentSession());
-    const row = ctx._conversationDrafts.get(resolvedKey);
-    return row && row.text ? row.text : '';
+    return _visibleDraft(resolvedKey)?.text || '';
   }
   function _conversationDraftSkills(key) {
     _loadConversationDrafts();
-    return _skillDraftNames(ctx._conversationDrafts.get(draftKey(key || _draftKeyForCurrentSession()))?.skills);
+    return _skillDraftNames(_visibleDraft(draftKey(key || _draftKeyForCurrentSession()))?.skills);
   }
   function _clearConversationDraft(key, options) {
     _loadConversationDrafts();
@@ -228,7 +260,7 @@
     _loadConversationDrafts();
     const controls = composer || _draftComposer(), input = controls.input;
     const resolvedKey = draftKey(key || _draftKeyForCurrentSession());
-    const row = ctx._conversationDrafts.get(resolvedKey);
+    const row = _visibleDraft(resolvedKey);
     if (!input) return;
     const files = attachmentDrafts.get(resolvedKey)?.slice() || [];
     const plugins = _pluginDraftRows(pluginDrafts.get(resolvedKey));
@@ -364,6 +396,11 @@
       const execution = snapshot?.execution || {}, queue = execution.turnQueue || {};
       const receipt = task.workRouting?.conversationTurn || {};
       const sameReceipt = receipt.conversationId === conversationId && receipt.turnId === saved.submissionId;
+      const expectedRework = saved.taskExecution?.expectedReworkRequestId;
+      const pendingRework = task.workRouting?.reworkPending?.requestId;
+      const awaitingRework = Boolean(expectedRework && pendingRework === expectedRework);
+      if (expectedRework && !awaitingRework && (pendingRework || receipt.reworkRequestId !== expectedRework))
+        throw new Error('验收轮次已变化，请从当前需求重新选择继续修正。');
       const accepted = queue.activeTaskId === saved.taskId ||
         (saved.submissionId && queue.activeSubmissionId === saved.submissionId) ||
         (execution.queue || []).some(row => row.taskId === saved.taskId ||
@@ -377,9 +414,9 @@
       // process may claim it after checking that the original runtime stopped.
       const checkInterrupted = sameConversation && receipt.executor === 'native' && activeReceipt &&
         !runtimeActive && ['idle', 'aborted', 'unreachable'].includes(snapshot?.status);
-      const completed = ['done', 'cancel'].includes(task.status) ||
-        ['reviewing', 'delivered', 'closed'].includes(task.requirementStage) || receipt.state === 'completed' ||
-        /^(done|completed|delivered|reviewing|pending_review)$/.test(String(task.ai?.executionState || task.ai?.state || ''));
+      const completed = ['done', 'cancel'].includes(task.status) || !awaitingRework &&
+        (['reviewing', 'delivered', 'closed'].includes(task.requirementStage) || receipt.state === 'completed' ||
+        /^(done|completed|delivered|reviewing|pending_review)$/.test(String(task.ai?.executionState || task.ai?.state || '')));
       const discard = () => {
         if (ctx._retryDraft === draft) ctx._retryDraft = null;
         if (ctx._failedConversationDrafts.get(key)?.draft === draft) ctx._failedConversationDrafts.delete(key);
@@ -402,6 +439,7 @@
       if (uncertain && !settled && !saved.submissionId)
         throw new Error('发送回执尚未确认，请重新打开原会话查看执行状态');
       const taskExecution = { ...(saved.taskExecution || {}) };
+      if (expectedRework && settled && receipt.reworkRequestId === expectedRework) taskExecution.retryOfTurnId = receipt.turnId;
       const pluginId = taskExecution.assignmentPluginId;
       const assignmentPlugin = pluginId && draft.plugins?.find(item => item.pluginId === pluginId);
       if (pluginId && !assignmentPlugin?.inputValues)
@@ -431,7 +469,8 @@
       say(String(error?.message || error)); return false;
     } finally { recoveringRequirements.delete(draft); }
   }
-  return { _withConversationDraftRestore, _draftKeyForCurrentSession, _draftOwnerScope, _clearConversationDraftScope, _flushConversationDrafts, _rememberConversationText, _rememberConversationDraft, _conversationDraftText, _conversationDraftSkills, _clearConversationDraft, _restoreConversationDraft, _retainFailedConversationDraft, _restoreRetainedConversationFailure, _restoreRetryDraft, _openPluginAuthRecovery, _restoreFailedDraft };
+  return { _composerRework, _setComposerRework, _discardComposerRework,
+    _withConversationDraftRestore, _draftKeyForCurrentSession, _draftOwnerScope, _clearConversationDraftScope, _flushConversationDrafts, _rememberConversationText, _rememberConversationDraft, _conversationDraftText, _conversationDraftSkills, _clearConversationDraft, _restoreConversationDraft, _retainFailedConversationDraft, _restoreRetainedConversationFailure, _restoreRetryDraft, _openPluginAuthRecovery, _restoreFailedDraft };
   }
   global.ChatDraftRecovery = { create };
 })(window);

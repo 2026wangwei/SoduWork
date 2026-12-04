@@ -44,14 +44,15 @@
   "license": "MIT",
   "desktopName": "soduwork.desktop",
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.4.0",
+    "@earendil-works/pi-coding-agent": "1.7.0",
     "openai": "7.19.0",
     "ssh2": "1.17.0",
     "undici": "7.30.1"
   },
   "devDependencies": {
     "electron": "^44.9.1",
-    "electron-builder": "^26.15.3"
+    "electron-builder": "^26.15.3",
+    "typescript": "6.0.3"
   },
   "build": {
     "appId": "com.soduwork.app",
@@ -100,7 +101,7 @@
       { "from": "node_modules/undici", "to": "node_modules/undici" },
       { "from": "runtime-manifest.json", "to": "runtime-manifest.json" },
       { "from": "../hub-backend/app/services/generated_image.py", "to": "generated_image.py" },
-      { "from": ".runtime/node", "to": "node" },
+      { "from": ".runtime/node", "to": "node", "filter": ["**/*", "!.soduwork-node-runtime.json"] },
       { "from": ".runtime/python", "to": "python", "filter": ["**/*", "!Lib/idlelib/help.html", "!**/__pycache__/**", "!**/*.pyc"] },
       {
         "from": "../LICENSE",
@@ -316,8 +317,10 @@
   },
   "overrides": {
     "undici": "7.30.1",
-    "@earendil-works/pi-coding-agent@1.4.0": {
-      "undici": "8.12.2"
+    "cross-spawn": "7.1.2",
+    "@earendil-works/pi-coding-agent@1.7.0": {
+      "undici": "8.12.4",
+      "minimatch": "11.0.10"
     },
     "node-gyp": {
       "undici": "6.29.1"

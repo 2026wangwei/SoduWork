@@ -63,6 +63,25 @@ if (typeof electron === 'string') {
     }
     const original = fs.readFileSync(file);
     const saved = JSON.stringify(await store.messages('copy'));
+    const crypto = require('node:crypto'), hub = currentIdentity.hub, retiredDevice = 'retired-e2e-device';
+    const runtime = require('../main/platform-connections/runtime.cjs');
+    const userData = app.getPath('userData'), bindings = path.join(userData, 'session-memory-bindings');
+    fs.mkdirSync(bindings, { recursive: true });
+    const bind = path.join(bindings, crypto.createHash('sha256').update(row.id).digest('hex') + '.json');
+    const backup = path.join(userData, 'device-auth.json.bak');
+    fs.writeFileSync(bind, JSON.stringify({ owner: runtime.legacyScope(hub, retiredDevice, currentIdentity), ids: [] }));
+    fs.writeFileSync(backup, JSON.stringify({ v: 1, profiles: {
+      [crypto.createHash('sha256').update(hub).digest('hex').slice(0, 24)]: { hub, clientId: retiredDevice },
+    } }));
+    const openedRetired = await history.open(row.id);
+    assert.ok(openedRetired?.snapshot().messages.some(message => message.text.includes('Native saved answer')));
+    fs.unlinkSync(backup);
+    assert.throws(() => openedRetired.snapshot(), /账号|归属/);
+    assert.throws(() => openedRetired.uiSnapshot(), /账号|归属/);
+    assert.equal((await history.list()).items.some(item => item.id === row.id), false);
+    await openedRetired.close();
+    fs.unlinkSync(bind);
+    report.cases.push('Revoking retired registration proof closes access to a previously opened history view.');
     for (const next of [fixtureIdentity('two'), { ...fixtureIdentity(), hub: 'https://another-fixture.invalid' }, null]) {
       currentIdentity = next;
       const visible = (await history.list()).items;

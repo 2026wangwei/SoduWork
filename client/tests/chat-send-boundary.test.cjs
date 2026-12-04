@@ -811,6 +811,90 @@ for (const status of ['idle', 'aborted', 'unreachable']) {
   }
 }
 
+function reworkAccount(fixture, owner, storage, getTask) {
+  fixture.ctx.global.SoduWorkAPI = { taskStorageKey: () => owner, getTask };
+  fixture.ctx.global.localStorage = storage;
+  fixture.ctx.global.petSay = fixture.ctx.petSay;
+}
+
+test('a restored edited rework draft keeps its task and approval after reload and task selection', async () => {
+  let saved;
+  const storage = { getItem: () => saved, setItem: (_key, value) => { saved = value; } };
+  const task = { id: 'task-rejected', canContinueExecution: true,
+    workRouting: { reworkPending: { requestId: 'approval-new' } } };
+  const original = fixture();
+  reworkAccount(original, 'owner-a', storage);
+  original.ctx._setComposerRework(task, 'approval-new');
+  original.input.value = 'Make the corrected deliverable HTML';
+  original.ctx._rememberConversationDraft();
+  original.ctx._flushConversationDrafts();
+
+  const unrelated = fixture();
+  reworkAccount(unrelated, 'owner-b', storage);
+  unrelated.ctx._draftStorageLoaded = false;
+  unrelated.ctx._restoreConversationDraft();
+  assert.equal(unrelated.input.value, '');
+  assert.equal(unrelated.ctx._composerRework(), null);
+
+  const reopened = fixture();
+  let lookups = 0;
+  reworkAccount(reopened, 'owner-a', storage, async id => {
+    lookups++; assert.equal(id, task.id); return task;
+  });
+  reopened.ctx._draftStorageLoaded = false;
+  reopened.ctx._restoreConversationDraft();
+  reopened.ctx._activeCollabTaskId = 'different-task';
+  assert.equal(await reopened.ctx._sendCore(), false);
+  assert.equal(reopened.requests.length, 0);
+  assert.equal(lookups, 0);
+  assert.equal(reopened.input.value, original.input.value);
+
+  reopened.ctx._activeCollabTaskId = '';
+  assert.equal(await reopened.ctx._sendCore(), true);
+  assert.equal(reopened.requests.length, 1);
+  const [ref, text, , options] = reopened.requests[0];
+  assert.equal(ref, 'ref-a');
+  assert.equal(text, original.input.value);
+  assert.equal(options.taskId, task.id);
+  assert.equal(options.taskExecution.expectedReworkRequestId, 'approval-new');
+  assert.equal(options.taskExecution.reworkSession, true);
+  assert.equal(options.taskExecution.followUp, false);
+  assert.equal(reopened.ctx._composerRework(), null);
+});
+
+test('a changed round or a composer edit during confirmation retains the scoped rework draft', async () => {
+  for (const mode of ['round', 'edit']) {
+    const f = fixture(), result = deferred();
+    const task = { id: 'task-rejected', canContinueExecution: true,
+      workRouting: { reworkPending: { requestId: mode === 'round' ? 'different-round' : 'same-round' } } };
+    reworkAccount(f, 'owner-a', null, () => result.promise);
+    f.ctx._activeCollabTaskId = task.id;
+    f.ctx._setComposerRework(task, 'same-round');
+    f.input.value = 'Rewrite as HTML'; f.input.dataset = { editRevision: '1' };
+    const sent = f.ctx._sendCore();
+    await flush();
+    if (mode === 'edit') f.input.dataset.editRevision = '2';
+    result.resolve(task);
+    assert.equal(await sent, false);
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.input.value, 'Rewrite as HTML');
+    assert.equal(f.ctx._composerRework().requestId, 'same-round');
+  }
+});
+
+test('an external turn leaves the rework composer and its approval untouched', async () => {
+  const f = fixture();
+  reworkAccount(f, 'owner-a');
+  const task = { id: 'task-rejected' };
+  f.ctx._activeCollabTaskId = task.id;
+  f.ctx._setComposerRework(task, 'original-round');
+  f.input.value = 'Keep this rework draft';
+  assert.equal(await f.ctx._sendCore('Independent app turn', { taskId: task.id }), true);
+  assert.equal(f.requests[0][3].taskExecution.reworkSession, undefined);
+  assert.equal(f.input.value, 'Keep this rework draft');
+  assert.equal(f.ctx._composerRework().requestId, 'original-round');
+});
+
 test('restored rework recovery retains rework context and uses the saved receipt selection', async () => {
   const f = fixture({ send: async () => ({ ok: false, reason: 'duplicate active receipt' }) });
   await f.ctx._sendCore('finish the playable result', { ...requirementOptions(), taskExecution: {

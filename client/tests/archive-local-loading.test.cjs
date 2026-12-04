@@ -27,6 +27,7 @@ function fixture(count, accountRows, beforeLocalPage) {
   const storage = { get length() { return values.size; }, key: index => [...values.keys()][index],
     getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
   const window = { addEventListener: (name, fn) => { listeners[name] = fn; },
+    dispatchEvent: event => listeners[event.type]?.(event),
     SoduWorkAPI: { hubBase: () => 'https://archive-fixture.invalid', clientAuthSnapshot: () => ({ user: { id: user } }) },
     soduWorkAPI: { conversationSession: { localHistorySupported: true,
       async history(options) {
@@ -48,7 +49,7 @@ function fixture(count, accountRows, beforeLocalPage) {
       archivedHistory: () => { throw Error('The account archive must not use the legacy merged history'); },
     } },
   };
-  const context = vm.createContext({ window, document, localStorage: storage, URL, Intl });
+  const context = vm.createContext({ window, document, localStorage: storage, URL, Intl, CustomEvent });
   for (const file of ['workspace/workspace-sidebar-state.js', 'archive/archive-history-panel.js'])
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../components', file), 'utf8'), context);
   return { window, elements, calls, accountCalls, listeners, rows, created: () => createdRows,
@@ -142,4 +143,35 @@ test('late archive replies from a previous account cannot replace the current ar
   await new Promise(resolve => setImmediate(resolve));
   const titles = f.elements.get('archiveHistoryList').children.map(item => item.children[0].children[0].textContent);
   assert.deepEqual(titles, ['Saved 0', 'Saved 1', 'Saved 2']);
+});
+
+test('a revoked archive workspace drops old rows and cursors before its bounded recovery', async () => {
+  const f = fixture(0), local = [], account = [];
+  f.window.soduWorkAPI.conversationSession.history = options => new Promise(resolve => {
+    (options.source === 'local' ? local : account).push({ options, resolve });
+  });
+  const page = id => ({ ok: true, chats: [{ id, title: id, archived: true }],
+    localCatalog: { workspace: 'workspace-' + id, revision: 1, items: [{ id, archived: true }] },
+    next: { at: 1, id } });
+  const denied = { ok: false, code: 'LOCAL_HISTORY_WORKSPACE_CHANGED' };
+  const titles = () => f.elements.get('archiveHistoryList').children
+    .filter(item => item.className === 'archive-history-item').map(item => item.children[0].children[0].textContent);
+  f.window.openArchiveHistory(); local[0].resolve(page('old'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(titles(), ['old']);
+  assert.equal(local[1].options.workspace, 'workspace-old');
+  local[1].resolve(denied);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(titles(), []);
+  assert.equal(f.window.WorkspaceSidebarState.localHistoryId('old'), '');
+  assert.equal(local[2].options.workspace, undefined); assert.equal(local[2].options.after, null);
+  account[0].resolve({ ok: true, chats: [{ id: 'old-account', title: 'Old account archive' }] });
+  local[2].resolve(page('current'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(titles(), ['current']);
+  local[3].resolve(denied);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(local.length, 4, 'A second workspace change waits for a new user request');
+  assert.deepEqual(titles(), []);
+  assert.equal(f.window.WorkspaceSidebarState.localHistoryId('current'), '');
 });

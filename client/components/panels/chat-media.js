@@ -39,6 +39,17 @@
     frame.append(media, status, retry); figure.append(frame);
     return figure;
   }
+  function remoteGroup(doc, data, scope) {
+    const group = doc.createElement('div'); group.className = 'nmedia-group';
+    if (data.type === 'gallery' && data.items.length > 1) group.classList.add('nmedia-grid');
+    group.dataset.chatMedia = JSON.stringify([String(scope || ''), data]);
+    data.items.forEach(item => {
+      const figure = card(doc, data.type === 'video' ? 'video' : 'image', item.title);
+      figure.dataset.mediaUrl = item.url;
+      group.append(figure);
+    });
+    return group;
+  }
   function prepare(html, scope) {
     if (!html.includes('soduwork-media')) return html;
     // The Markdown owner has already sanitized this HTML. Parse it in an inert
@@ -52,14 +63,7 @@
       // JSON only: never execute markup, scripts or model-provided styles.
       const data = declaration(fenced ? code.textContent : inline[1]);
       if (!data) return;
-      const group = document.createElement('div'); group.className = 'nmedia-group';
-      if (data.type === 'gallery' && data.items.length > 1) group.classList.add('nmedia-grid');
-      group.dataset.chatMedia = JSON.stringify([String(scope || ''), data]);
-      data.items.forEach(item => {
-        const figure = card(document, data.type === 'video' ? 'video' : 'image', item.title);
-        figure.dataset.mediaUrl = item.url;
-        group.append(figure);
-      });
+      const group = remoteGroup(document, data, scope);
       if (fenced) code.parentElement.replaceWith(group);
       else if (code.parentElement.tagName === 'P') {
         // Keep block media outside the surrounding paragraph and preserve both
@@ -144,7 +148,15 @@
     const target = url(figure.dataset.mediaUrl);
     if (target) global.ChatWorkbench?.openLink(target, { mediaType: figure.querySelector('video') ? 'video' : 'image' });
   }
+  function openReference(event) {
+    const link = event.currentTarget;
+    const target = url(link.getAttribute('href'));
+    if (!target || !global.ChatWorkbench) return;
+    event.preventDefault(); event.stopPropagation();
+    global.ChatWorkbench.openLink(target, { mediaType: link.dataset.mediaReference === 'video' ? 'video' : 'image' });
+  }
   function hydrate(root) {
+    root.querySelectorAll('a[data-media-reference]').forEach(link => { link.onclick = openReference; });
     root.querySelectorAll('.nmedia-group .nmedia-item').forEach(figure => {
       const src = url(figure.dataset.mediaUrl); if (!src) return;
       load(figure, () => src);
@@ -160,7 +172,7 @@
   function same(current, next) {
     return current?.dataset?.chatMedia && current.dataset.chatMedia === next?.dataset?.chatMedia;
   }
-  const api = { url, spec, declaration, card, prepare, hydrate, load, same };
+  const api = { url, spec, declaration, card, remoteGroup, prepare, hydrate, load, same };
   global.ChatMedia = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
