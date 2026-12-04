@@ -73,6 +73,53 @@ function mockPluginAPI(w,items) {
   w.ChatPluginMention = {normalizeCatalog:value => value.items,availability:() => ({available:true})};
   w.ChatPluginMentionModel = {displayText:(row,key) => row[key]};
 }
+
+for (const group of ['plugin','requirement','automation']) {
+  test(group + ' drawer shares cold reads and reopens without a loading frame', async t => {
+    const dom = new JSDOM('<main></main>',{runScripts:'outside-only'});
+    t.after(() => dom.window.close());
+    const w = dom.window, root = w.document.querySelector('main');
+    const reads = [];
+    const read = () => new Promise(resolve => reads.push(resolve));
+    const data = group === 'plugin'
+      ? [{name:'First',pluginId:'first',installed:true}]
+      : {items:[{id:'first',title:'First'}]};
+    mockPluginAPI(w,read);
+    w.SoduWorkMobileBridge = {call:read};
+    w.SoduWorkMobileComposerActions = {chosenPlugins:() => [],selectionConflict:() => ''};
+    w.eval(fs.readFileSync(path.join(__dirname,'../shared-conversation/composer-catalog.js'),'utf8'));
+    const open = (scope = 'session-1:pc-A') => w.SoduWorkComposerCatalog.mount(root,group,() => true,() => {},scope);
+    const first = open();
+    assert.ok(root.querySelector('[role=dialog] [data-catalog-slot=create]'));
+    first.close();
+    const second = open();
+    assert.equal(reads.length,1,'a pending read is shared across reopen');
+    reads[0](data);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(root.querySelector('[data-catalog-id=first]'));
+    second.close();
+    const warm = open();
+    assert.ok(root.querySelector('[data-catalog-id=first]'));
+    assert.equal(root.querySelector('[role=dialog]').getAttribute('aria-busy'),'false');
+    assert.equal(reads.length,1);
+    warm.close();
+    w.dispatchEvent(new w.Event('soduwork-data-scope-changed'));
+    const changed = open();
+    assert.equal(root.querySelector('[data-catalog-id=first]'),null);
+    assert.equal(reads.length,2);
+    changed.close();
+    const next = open('session-2:pc-B');
+    assert.equal(reads.length,3);
+    reads[1](data);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(root.querySelector('[data-catalog-id=first]'),null,'late rows belong to the previous scope');
+    reads[2](group === 'plugin' ? [] : {items:[]});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(root.querySelector('[role=dialog]').getAttribute('aria-busy'),'false');
+    next.close();
+  });
+}
+
 test('plugin search finds unloaded pages by label or ID and uses a local fallback for unsupported artwork', async t => {
   const dom = new JSDOM('<main></main>',{runScripts:'outside-only'});
   t.after(() => dom.window.close());

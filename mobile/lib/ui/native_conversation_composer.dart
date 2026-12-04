@@ -672,7 +672,9 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
 
   Widget _button(Map<String, dynamic> row) {
     final primary = row['slot'] == 'send';
+    final localStop = primary && widget.controller.stopPending;
     final enabled =
+        !localStop &&
         row['disabled'] != true &&
         !(primary &&
             row['stop'] != true &&
@@ -681,7 +683,7 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
     void activate() {
       _closeLocalPanels();
       widget.controller.act(
-        'click',
+        primary && row['stop'] == true ? 'stop' : 'click',
         id: row['id'].toString(),
         dismissEditor:
             (primary && row['stop'] != true) ||
@@ -690,7 +692,9 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
     }
 
     final key = ValueKey('native-composer-${row['slot']}');
-    final tooltip = row['label']?.toString() ?? '';
+    final tooltip = localStop
+        ? mobileText(context, '停止中…')
+        : row['label']?.toString() ?? '';
     final palette = Theme.of(context).colorScheme;
     // The Material add and arrow glyphs have wider internal margins than the other toolbar icons.
     final icon = ConversationComposerIcon(
@@ -767,7 +771,19 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
                     ? palette.primary
                     : palette.surfaceContainerHighest,
               ),
-              child: icon,
+              child: localStop || row['busy'] == true
+                  ? SizedBox.square(
+                      dimension: 16,
+                      child: Semantics(
+                        liveRegion: true,
+                        child: CircularProgressIndicator(
+                          semanticsLabel: tooltip,
+                          strokeWidth: 2,
+                          color: palette.onSurfaceVariant,
+                        ),
+                      ),
+                    )
+                  : icon,
             )
           : icon,
     );
