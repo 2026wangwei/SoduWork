@@ -628,6 +628,10 @@ def _items_from(m: dict, run=None) -> list[dict]:
         else:
             txt = r if isinstance(r, str) else json.dumps(r, ensure_ascii=False) if r else ""
         result = command_receipt.output(txt.strip(), 20000, m)
+        digest = m.get("generatedImageSha256")
+        if (m.get("toolName") == "Image generation" and not m.get("isError")
+                and isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest)):
+            result["generatedImageSha256"] = digest
         items.append({"kind": "out", "tool": str(m.get("toolName") or ""),
                       "text": command_receipt.excerpt(result["full"], 300, "\n…\n"), **result,
                       "callId": str(m.get("toolCallId") or ""), "isError": bool(m.get("isError")),

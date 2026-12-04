@@ -967,8 +967,13 @@ async function createRunnerHandle(request, defaults, initialSession) {
       const result = isError ? require('../access-control/errors').message(text) : text;
       if (current) {
         if (current.state === 'cancelled' && !cancelled) return;
+        if (resultState !== 'done' || result && current.result !== result) delete current.generatedImageSha256;
         if (result || !current.result) current.result = result;
         current.isError = isError;
+        if (current.name === 'Image generation' && item.tool === current.name && current.callId && current.callId === item.callId &&
+            resultState === 'done' && /^[a-f0-9]{64}$/.test(item.generatedImageSha256)) {
+          current.generatedImageSha256 = item.generatedImageSha256;
+        }
         if (facts) current.commandReceipt = facts;
         else if (current.state !== resultState) delete current.commandReceipt;
         current.state = resultState;
@@ -1544,7 +1549,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     const { skills, automaticSkills } = turnSkills(next);
     const taskContext = taskJournal.context();
     const note = [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }, state.messages, state.messages.length - 1),
-      next.materialUnderstandingPrompt, agentContract.originalRequest(text, next.inputPreparation),
+      next.materialUnderstandingPrompt, next.deliveryPrompt, agentContract.originalRequest(text, next.inputPreparation),
       ...(opts.contextPrompts || []), taskContext, _goalBrief(state), _languageContract()].filter(Boolean).join('\n\n');
     const completion = waitForTurn();
     const dispatchedModelId = executionModelId(state.model);
@@ -1690,7 +1695,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       sentAt: messageTime.epoch(next.sentAt),
       plugins: publicPluginBadges(next.plugins),
       promptText: [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }, state.messages, state.messages.length - 1),
-        next.materialUnderstandingPrompt, agentContract.originalRequest(text, next.inputPreparation),
+        next.materialUnderstandingPrompt, next.deliveryPrompt, agentContract.originalRequest(text, next.inputPreparation),
         ...(opts.contextPrompts || []),
         taskContext, _languageContract()].filter(Boolean).join('\n\n'),
       cfg: { ...runnerConfig, skillSelection: skills, automaticSkills,
@@ -2301,7 +2306,9 @@ async function createRunnerHandle(request, defaults, initialSession) {
       const busy = state.cancelRequested || state.stopPending || state.pendingPermissions.length || state.status === 'streaming' || state.status === 'queued' || turnQueue.blocked() || turnQueue.size() > 0 ||
         (state.started && !state.dispatchReady);
       {
-        const taskModelOverride = options?.taskId && !options.controlled && typeof options.modelName === 'string';
+        // An empty Codex task model inherits this session's account selection.
+        const taskModelOverride = options?.taskId && !options.controlled && typeof options.modelName === 'string' &&
+          (adapterId !== 'codex' || options.modelName.trim() !== '');
         const modelName = taskModelOverride ? options.modelName : state.modelSelection.capture();
         if (adapterId === 'codex' && !modelName && !nativeDefaultAvailable && !options?.controlled) return { accepted: false, result: { ok: false,
           reason: initialCatalog?.reason || '请选择可用的 Codex 模型后再发送。' } };

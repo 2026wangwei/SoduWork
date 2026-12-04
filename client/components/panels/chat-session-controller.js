@@ -305,6 +305,8 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
           adapterId: ctx._sessionOptions.adapterId,
           archivedModelName: openedSnapshot.modelSelection?.name || '',
           modelName: openedSnapshot.modelSelection?.name || '',
+          ...(ctx._sessionOptions.adapterId === 'codex' && openedSnapshot.thinking?.level
+            ? { reasoningEffort: openedSnapshot.thinking.level } : {}),
           modelLabel: openedSnapshot.modelSelection?.model?.label || '' };
       }
       if (resumeAsOrdinary) {
@@ -572,6 +574,13 @@ async function _sendCore(textOverride, sendOptions) {
     const input = el.querySelector('#nchatInput');
     const entryInput = input?.value, entryRevision = input?.dataset?.editRevision;
     const useComposer = textOverride == null || sendOptions?.useComposer === true;
+    if (useComposer && ctx._messageAttachments?.needsReselection?.()) return false;
+    const homeDraft = sendOptions?.homeDraft;
+    const fileIdentity = global.ConversationAttachments?.fileIdentity || (file => file);
+    const homeFiles = homeDraft && (ctx._messageAttachments?.files?.() || []).map(fileIdentity);
+    const selections = () => JSON.stringify([ctx._pluginMention?.draft?.() || ctx._pluginMention?.selected?.() || [],
+      ctx._pluginMention?.action?.()?.actionId || '', ctx._skillPicker?.selected?.() || []]);
+    const homeSelections = homeDraft && selections();
     const followUpForInput = () => useComposer && !sendOptions?.ordinaryDiscussion && !sendOptions?.taskId &&
       !sendOptions?.taskExecution && !ctx._composerRework?.(true) &&
       global.ChatSendQueue?.composerTaskTurn?.(ctx, sendOptions?.requirementFollowUp);
@@ -623,7 +632,6 @@ async function _sendCore(textOverride, sendOptions) {
       ctx._fail('原本地模型已删除或不可用，请主动选择可用模型后继续发送');
       return false;
     }
-    const homeDraft = sendOptions?.homeDraft;
     const acceptanceSession = ctx._sessionOptions?.acceptanceSession === true || ctx._sessionOptions?.acceptanceExecutionSession === true;
     const draftRework = ctx._composerRework(useComposer);
     const reworkTaskId = draftRework?.taskId, reworkRequestId = draftRework?.requestId;
@@ -684,7 +692,6 @@ async function _sendCore(textOverride, sendOptions) {
     if (ctx._snap?.execution?.canContinueOnDevice === true) {
       const previewRef = ctx._ref;
       if (!previewRef || !ctx._sessionId) return false;
-      const fileIdentity = global.ConversationAttachments?.fileIdentity || (file => file);
       const selectedFiles = fromComposer ? ctx._messageAttachments.files().map(fileIdentity) : [];
       if (composerPreflight && !wasRunning) {
         // Reopening verifies the archived turn and its permissions. Keep the
@@ -744,13 +751,19 @@ async function _sendCore(textOverride, sendOptions) {
     }
     if (followUpTurn && !sameFollowUp() || sendOptions?.followUpStillCurrent && !sendOptions.followUpStillCurrent()) return false;
     const text = typed.trim() ? typed : '请查看并处理我附上的文件。';
+    if (homeDraft) {
+      const files = ctx._messageAttachments?.files?.() || [];
+      if (input?.value !== entryInput || input?.dataset?.editRevision !== entryRevision || selections() !== homeSelections ||
+          files.length !== homeFiles.length || files.some((file, index) => fileIdentity(file) !== homeFiles[index])) return false;
+    }
     const sentAt = Date.now();
     const draftText = annotations.length || composerText.trim() ? composerText : text;
     const retrySource = useComposer && !sendTaskId && ctx._conversationDrafts?.get(sendDraftKey)?.firstSendRetry;
-    const sentFiles = fromComposer ? ctx._messageAttachments.files() : [];
+    const sentFiles = fromComposer ? ctx._messageAttachments.files() : homeDraft?.files || [];
+    if (fromComposer && ctx._messageAttachments.needsReselection?.()) return false;
     const scopedReply = sendTaskExecution?.expectedClarificationTurnId || sendTaskExecution?.expectedCompletedTurnId;
     const unreadable = scopedReply && fromComposer ? [] : undefined;
-    const attachmentRefsPromise = fromComposer ? ctx._messageAttachments.refs(retainedApi || ctx._api(), {unreadable}) : Promise.resolve(appAttachments);
+    const attachmentRefsPromise = fromComposer ? ctx._messageAttachments.refs(retainedApi || ctx._api(), {unreadable, requireReadable: true}) : Promise.resolve(appAttachments);
     const pluginDraft = fromComposer ? (ctx._pluginMention?.draft?.() || selectedPlugins) : [];
     const failedDraft = { text: homeDraft?.text ?? draftText, files: (homeDraft?.files || sentFiles).slice(), skills: skillSubmission.skills.slice(), plugins: resolvedPlugins.map(item =>
       ({ ...item, ...pluginDraft.find(draft => draft.pluginId === item.pluginId) })) };
@@ -780,7 +793,7 @@ async function _sendCore(textOverride, sendOptions) {
         userText: composerText, ...(!composerText.trim() && attachmentNames.length ? { fallback: true } : {}) },
         plugins: resolvedPlugins, skills: skillSubmission.skills, sentAt, requestedAt: sendOptions?.requestedAt, projectId: sendProjectId };
       const token = ctx._beginSendState?.();
-      const submittedInput = useComposer ? composerInput : homeDraft?.text;
+      const submittedInput = useComposer ? composerInput : entryInput;
       const inputRevision = useComposer ? composerRevision : entryRevision;
       const recoveryKey = 'first-send-draft:' + intentId;
       let saved = false, refusedBeforeOpen = false;
@@ -795,12 +808,12 @@ async function _sendCore(textOverride, sendOptions) {
       composerPreflight.releaseStarterDraft = releaseStarterDraft;
       // The original draft stays in its starter slot until saved or the user explicitly
       // leaves. The visible controls now own the next turn, including edits made in flight.
-      if (input && (useComposer || entryInput === submittedInput) &&
+      if (input && (useComposer || homeDraft) &&
           input.value === submittedInput && input.dataset?.editRevision === inputRevision) {
         input.value = ''; input.style.height = 'auto';
       }
-      if (fromComposer) {
-        ctx._messageAttachments.clear();
+      if (fromComposer || homeDraft) {
+        ctx._messageAttachments?.clear();
         ctx._pluginMention?.consume?.(resolvedPlugins); ctx._skillPicker?.consume?.(selectedSkills);
       }
       // Edits for the next turn may already be waiting under the intent ID.
@@ -917,9 +930,9 @@ async function _sendCore(textOverride, sendOptions) {
         pluginId: item.pluginId, name: item.name, version: item.version, scopeLabel: item.scopeLabel,
       }));
     }
-    if (fromComposer) ctx._messageAttachments.clear();
-    if (input && useComposer) { input.value = ''; input.style.height = 'auto'; }
-    if (useComposer) {
+    if (fromComposer || homeDraft) ctx._messageAttachments?.clear();
+    if (input && (useComposer || homeDraft)) { input.value = ''; input.style.height = 'auto'; }
+    if (useComposer || homeDraft) {
       // The submitted turn owns this intent. A new draft can be typed before its receipt arrives.
       ctx._discardComposerRework();
       ctx._clearConversationDraft(undefined, { preserveRequirement: true });
@@ -929,8 +942,8 @@ async function _sendCore(textOverride, sendOptions) {
     releasePreflight();
     sendToken = typeof ctx._beginSendState === 'function' ? ctx._beginSendState() : null;
     // Consume the sent draft only; snapshots never refill it from runtime state.
-    if (fromComposer) ctx._pluginMention?.consume?.(resolvedPlugins);
-    if (fromComposer) ctx._skillPicker?.consume(selectedSkills);
+    if (fromComposer || homeDraft) ctx._pluginMention?.consume?.(resolvedPlugins);
+    if (fromComposer || homeDraft) ctx._skillPicker?.consume(selectedSkills);
     if (!ctx._snap) ctx._snap = { status: 'idle', statusText: '', messages: [], tools: [], usage: null, pendingUi: null };
     ctx._render();
       const attachmentRefs = await attachmentRefsPromise;

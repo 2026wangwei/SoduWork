@@ -42,7 +42,8 @@ if (typeof electron === 'string') {
   const names = imageCase ? ['小女孩.png'] : ['读书会.html', '报名 说明.txt'];
   const question = imageCase ? '输出一张可爱的小女孩的图片，PNG 格式。' : '做一个读书会介绍网页，另写一份 TXT 报名说明。';
   const answer = (imageCase ? '已生成图片，保存为 `小女孩.png`（PNG 格式）：一个戴红色蝴蝶结、穿粉色连衣裙的卡通小女孩。'
-    : '已生成网页 `读书会.html` 和报名说明 [报名 说明.txt](报名%20说明.txt)。') + '没有生成 `草稿.png`。';
+    : '已生成网页 `读书会.html` 和报名说明 [报名 说明.txt](报名%20说明.txt)。') + '没有生成 `草稿.png`。' +
+    (imageCase ? '\n\n```soduwork-media\n' + JSON.stringify({ type: 'image', url: names[0] }) + '\n```' : '');
   const identity = require('../tests/helpers/platform-session-fixture.cjs').identity();
   const sessions = new Map();
   const row = { id, cwd, ref: scratch, path: path.join(root, 'pi-agent', 'sessions', 'fixture', id + '.jsonl'),
@@ -121,6 +122,7 @@ if (typeof electron === 'string') {
     assert.deepEqual(observed.links.map(([name]) => name).sort(), expectedNames);
     assert.deepEqual(observed.images, imageCase ? [[width, height, observed.links[0][1]]] : []);
     assert.equal(observed.cards.length, 1);
+    assert.equal(await js(`document.querySelectorAll('[data-media-diagnostic="invalid"]').length`), 0);
     assert.equal(observed.cards[0][1], false);
     if (imageCase) assert.equal(observed.cards[0][0], names[0]);
     assert.equal(observed.separate, true);
@@ -185,7 +187,7 @@ if (typeof electron === 'string') {
     ipcMain.handle('pi-session-snapshot', (_event, ref) => ({ ok: true, snapshot: sessions.get(ref)?.snapshot() }));
     if (scenario === 'media-declarations') {
       await startPage();
-      return require('./fixtures/archived-media-declarations.cjs').run({ ipcMain, sessions, root, phase, win, js, until, screenshot });
+      return require('./fixtures/archived-media-declarations.cjs').run({ ipcMain, sessions, root, phase, win, js, until, screenshot, deviceHistory: history, identity });
     }
     ipcMain.handle('pi-session-open', async (_event, { chatId }) => {
       let handle;

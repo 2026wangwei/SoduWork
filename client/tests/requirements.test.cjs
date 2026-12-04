@@ -448,3 +448,13 @@ test('GitHub claim guidance names the current team while GitLab keeps repository
   }
   assert.match(R.nextStep({status: 'todo', canClaim: true, origin: 'github_issue'}).text, /当前团队成员可认领/);
 });
+test('a completed native text contract without a review shows a concrete way to submit the actual manuscript', () => {
+  const turn = {state:'completed',executor:'native'};
+  const routing = {conversationTurn:turn,outputContract:{deliveryForm:'text'},executionSubmissionMode:'auto'};
+  const progress = updates => R.deliveryProgress({status:'doing',workRouting:{...routing,...updates}});
+  assert.match(progress({}).guidance, /尚未提交正文验收.*原会话/);
+  assert.equal(progress({executionSubmissionMode:'manual'}).guidance, undefined);
+  assert.equal(progress({outputContract:{}}).guidance, undefined);
+  assert.equal(progress({conversationTurn:{...turn,executor:'dispatch'}}).guidance,undefined);
+  assert.equal(R.deliveryProgress({status:'done',workRouting:routing}),null);
+});

@@ -13,6 +13,7 @@ const { needsBackup } = require('./device-artifact-archive.cjs');
 const METHODS = ['register', 'join', 'importChunk', 'importPlan', 'importPage', 'sealImport', 'discardImport', 'get', 'sourceCopies', 'nativeRows', 'list', 'catalog', 'page', 'directory', 'lifecycleRows', 'remoteLifecycleRows', 'lifecycle', 'cache', 'messages', 'changes', 'ack', 'workspace', 'close'];
 const REMOTE_LIFECYCLE = "deleted=0 AND revision>0 AND json_extract(data,'$.cached')=1 AND coalesce(json_extract(data,'$.taskId'),'')<>''";
 METHODS.push('legacyHistoryDevices', 'archiveUpgradePage', 'markArchiveReviewed', 'saveDeviceHistory', 'deviceHistory', 'deviceHistoryVersion', 'requirementHistoryWindow', 'requirementToolDetail', 'requirementOutputReceipts', 'requirementArtifactHistory', 'previewGeneration', 'deviceHistoryAnchor', 'saveConversationTranscript', 'conversationTranscript', 'conversationTranscriptDigest');
+METHODS.push('verifyRecoveredInputScope');
 function key(value) {
   if (typeof value !== 'string' || !value.trim() || value.length > 512 || /[\x00-\x1f]/.test(value))
     throw Error('Invalid local conversation identity');
@@ -557,6 +558,10 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
         WHERE h.replica=? AND r.deleted=0`).get(key(id));
       if (version && refs?.length) version.taskJournals = require('./requirement-runner-history.cjs').generation(profile, refs);
       return version;
+    },
+    verifyRecoveredInputScope(id, profile, owner, currentOwner) {
+      return require('./presented-input-attachments.cjs').recoveredInputRuns(
+        { getPath: () => profile }, this.get(id), owner, currentOwner);
     },
     requirementHistoryWindow(id, limit, before, profile, journals, toolBefore) {
       const body = require('./requirement-runner-history.cjs').project(this.deviceHistory(id), profile, journals);

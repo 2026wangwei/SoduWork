@@ -336,10 +336,10 @@ if (typeof electron === 'string') {
       for (const type of ['mouseDown', 'mouseUp']) win.webContents.sendInputEvent({ type, ...point, button: 'left', clickCount: 1 });
     }
     const card = { owner: 'message:1', title: '我的简易网页', icon: true, preview: 'version:frozen',
-      actions: ['打开所在位置', '保存到资料库'], list: false, exports: [] };
+      actions: ['打开所在位置', '导出', '保存到资料库'], list: false, exports: ['version:frozen'] };
     for (const view of ['active', 'away', 'reopened', 'resumed', 'legacy']) {
       const cards = await run('deliveryFixture.render(' + JSON.stringify(view) + ')');
-      assert.deepEqual(cards, view === 'away' ? [] : [{ ...card, ...(view === 'legacy' ? { preview: 'original', actions: [] } : {}) }], view);
+      assert.deepEqual(cards, view === 'away' ? [] : [{ ...card, ...(view === 'legacy' ? { preview: 'original', actions: [], exports: [] } : {}) }], view);
       if (view === 'active' || view === 'reopened') {
         await until('!!list.querySelector(".ndelivery-icon img:not([hidden])")?.naturalWidth');
         const bounds = await run(`(() => { const r = list.querySelector('.ndelivery').getBoundingClientRect();
@@ -399,7 +399,8 @@ if (typeof electron === 'string') {
     for (const [view, owner, id] of [
       ['inferred', 'message:1', 'version:prior'], ['unassigned', 'session', 'version:prior'], ['unversioned', 'session', 'loose'],
     ]) {
-      const expected = { ...card, owner, preview: id, actions: view === 'unversioned' ? [] : card.actions };
+      const expected = { ...card, owner, preview: id, actions: view === 'unversioned' ? [] : card.actions,
+        exports: view === 'unversioned' ? [] : [id] };
       assert.deepEqual(await run('deliveryFixture.render(' + JSON.stringify(view) + ')'), [expected], view);
       await clickDelivery('.ndelivery-heading button');
       await until('deliveryFixture.calls.at(-1)[0] === "preview" && deliveryFixture.calls.at(-1)[1] === ' + JSON.stringify(id) +

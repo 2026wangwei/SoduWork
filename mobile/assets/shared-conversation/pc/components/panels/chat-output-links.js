@@ -1135,12 +1135,18 @@
         const file = available.find(item=>key(item)===node.dataset.openApp);
         if (file && isImage(file) && owns(message, file)) candidates.set(key(file),file);
       });
+      if (message.dataset.deliveryFinal === 'true') {
+        for (const file of available) {
+          if (file.generatedImage === true && file.versionId && file.turnId === message.dataset.deliveryTurn &&
+              file.primary === true && !file.processEvidence && isImage(file) && owns(message, file)) candidates.set(key(file), file);
+        }
+      }
       candidates.forEach(file => {
         if (!target || file.deleted) return;
         const shown = messageMedia(seen, target);
         if (shown.has(key(file))) return;
-        // This branch requires an explicit reference resolved in the trusted
-        // index. The implicit current-turn fallback below still rejects evidence.
+        // An indexed reference or a verified native generation receipt can
+        // identify an image independently of the model's media declaration.
         shown.add(key(file)); target.appendChild(imageCard(doc,file,ref));
       });
     });

@@ -1370,6 +1370,16 @@
       var task;
       try { task = await jfetch('/tasks/' + encodeURIComponent(taskId), request.signal ? { signal: request.signal } : undefined); }
       finally { request.dispose(); }
+      var turn = task?.workRouting?.conversationTurn;
+      var bridge = global.soduWorkAPI?.conversationSession || global.soduWorkAPI?.piSession;
+      if (task?.canViewExecution === true && turn?.executor === 'native' && bridge?.unconfirmedTextDelivery) {
+        var scope = taskStorageKey('ops'), epoch = _registrationEpoch;
+        var held = await bridge.unconfirmedTextDelivery(taskId, {executor:turn.executor, state:turn.state,
+          conversationId:turn.conversationId, turnId:turn.turnId, textDelivery:turn.textDelivery}).catch(() => false);
+        if (options?.signal?.aborted) throw options.signal.reason;
+        if (scope !== taskStorageKey('ops') || epoch !== _registrationEpoch) throw staleTaskScope();
+        if (held) Object.defineProperty(task, 'localTextDeliveryUnconfirmed', {value:true});
+      }
       if (requestHub !== base()) {
         var stale = new Error('后台环境已经切换，请重新打开需求');
         stale.code = 'STALE_HUB';
@@ -1695,8 +1705,16 @@
     async myModels(options) {
       var scope = domainScope();
       var historyChoice = isLocalModelChoice(options?.historyChoice) ? options.historyChoice : '';
-      var localCatalog = await localModelCatalog(historyChoice);
+      var confirmLocalChoice = isLocalModelChoice(options?.confirmLocalChoice) ? options.confirmLocalChoice : '';
+      var localCatalog = await localModelCatalog(historyChoice || confirmLocalChoice);
       if (!sameDomainScope(scope)) throw staleTaskScope();
+      // The device catalog resolves the exact choice and its availability in one revision.
+      // A missing choice still needs the full directory to find an eligible replacement.
+      const confirmedLocal = confirmLocalChoice && localCatalog?.historyChoiceName &&
+        (localCatalog.historyChoiceName === confirmLocalChoice || historyChoice === confirmLocalChoice);
+      if (confirmedLocal || (options?.preferFirstLocal && localCatalog?.usable?.length > 0)) {
+        return { ...projectLocalModelCatalog(localCatalog), localCatalogOnly: true, localRevision: localCatalog.revision };
+      }
       var localDefaults = options?.localDefaults === false ? null : await localAgentDefaults(scope);
       localCatalog = localCatalog || { providers: [], usable: [], myModels: [], mediaUsable: {} };
       var r, managedCatalogUnavailable = false;

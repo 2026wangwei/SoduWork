@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { REASONING_EFFORTS } = require('../agent-runtime/native-model-catalog');
 const access = require('./history-access');
 const { accountId } = require('../device-auth-request');
 const { conversationTranscriptEntries } = require('./conversation-transcript.cjs');
@@ -353,9 +354,15 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     const { historyModel } = require('../local-model-store.cjs');
     const live = session.findBySessionId?.(row.id);
     if (live && !live.localReplica && live.usageIdentity?.accountScope === actor.owner) {
-      const selection = live.snapshot().modelSelection;
+      const snapshot = live.snapshot(), selection = snapshot.modelSelection;
       if (selection?.name) {
+        const thinking = snapshot.thinking;
+        const sameCodex = live.adapterId === 'codex' && live.usageIdentity.hub === actor.identity?.hub &&
+          live.usageIdentity.clientId === actor.identity?.clientId && selection.activeName === selection.name && !selection.pending;
+        const levels = sameCodex && thinking?.supported && Array.isArray(thinking.levels)
+          ? thinking.levels.filter(level => REASONING_EFFORTS.has(level)) : [];
         return { adapterId: live.adapterId, name: selection.name, label: selection.model?.label || selection.name,
+          ...(levels.includes(thinking?.level) ? { thinking: { supported: true, enabled: true, level: thinking.level, levels } } : {}),
           ...(selection.model?.unavailable ? { unavailable: true } : historyModel(selection.name)) };
       }
     }
@@ -595,8 +602,15 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       authorize(latest);
       return latest;
     }
-    view.ownsRunnerInputs = async run => require('./presented-input-attachments.cjs')
-      .ownsRunnerInputs(app, await currentInputOwner(), run);
+    view.ownsRunnerInputs = async run => {
+      const latest = await currentInputOwner();
+      if (require('./presented-input-attachments.cjs').ownsRunnerInputs(app, latest, run)) return true;
+      if (run !== row.id) return false;
+      const record = require('./runtime-segments').read(app, row.id, true);
+      if (!record?.originAdapter || record.originAdapter === 'pi') return false;
+      require('./runtime-segments').assertOwner(app, record, currentActor(captured).identity);
+      return (await verifyRecoveredInputScope(row.id, record.owner)).includes(run);
+    };
     view.resolveInputDirectory = async (stagingRef, filename) => {
       const latest = await currentInputOwner();
       if (stagingRef) {
@@ -626,6 +640,14 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       throw unavailable();
     };
     return view;
+  }
+  async function verifyRecoveredInputScope(id, owner) {
+    const actor = scoped.actor();
+    if (!actor.owner || actor.owner !== owner && !require('../platform-connections/runtime.cjs')
+      .scopeMatches(owner, actor.identity, actor.candidates)) return [];
+    const allowed = await store.verifyRecoveredInputScope(id, app.getPath('userData'), owner, actor.owner);
+    scoped.guard(actor);
+    return allowed;
   }
   async function openRequirementPreview(row) {
     const captured = scoped.actor();
@@ -1163,7 +1185,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     },
     bindContinuationArtifacts, prepareContinuation: deviceHistory.prepareContinuation, verifyRecoverySend: deviceHistory.verifyRecoverySend,
     verifyRetiredToolSend: deviceHistory.verifyRetiredToolSend, checkpointRetiringRunner: deviceHistory.checkpointRetiringRunner,
-    backfill: deviceHistory.refresh,
+    backfill: deviceHistory.refresh, verifyRecoveredInputScope,
     captureScope: () => scoped.actor(), guardScope: captured => scoped.guard(captured),
     async indexedRow(id) {
       const captured = scoped.actor();

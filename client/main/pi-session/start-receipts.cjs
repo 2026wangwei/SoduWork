@@ -13,11 +13,15 @@ function waitsForClarification(step) {
   return step?.action === 'complete' && step.awaitingClarification === true;
 }
 
+function receiptId(base) {
+  return crypto.createHash('sha256').update(JSON.stringify(base)).digest('hex');
+}
+
 function create({ app, identityOf, request, intervalMs = 15000 }) {
   const root = path.join(app.getPath('userData'), 'task-start-receipts');
   let flushing = null;
   const inflight = new Map();
-  function file(id) { return path.join(root, id + '.json'); }
+  function file(id, held = false) { return path.join(root, id + (held ? '.unconfirmed' : '.json')); }
   function save(id, row) {
     assertNoLinks(app.getPath('userData'), root);
     fs.mkdirSync(root, {recursive: true, mode: 0o700});
@@ -30,8 +34,8 @@ function create({ app, identityOf, request, intervalMs = 15000 }) {
   function remove(id) {
     try { fs.unlinkSync(file(id)); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
-  function read(id) {
-    const target = file(id);
+  function read(id, held = false) {
+    const target = file(id, held);
     let row;
     try {
       assertNoLinks(app.getPath('userData'), root); assertNoLinks(root, target);
@@ -65,9 +69,9 @@ function create({ app, identityOf, request, intervalMs = 15000 }) {
             ...(row.modelSource === 'device' ? { modelSource: 'device', agentId: row.modelAgentId } : {}),
             ...(['auto', 'manual'].includes(step.submissionMode) ? {submissionMode: step.submissionMode} : {}),
             ...(step.deliveryIssue ? {deliveryIssue: step.deliveryIssue} : {}),
+            ...(step.action === 'complete' && step.deliveryText ? {deliveryText:step.deliveryText} : {}),
             ...(waitsForClarification(step) ? {awaitingClarification: true} : {}),
           });
-          require('../requirement-diagnostics.cjs').record('receipt.result', {...row,action:step.action,ok:true});
         } catch (error) {
           require('../requirement-diagnostics.cjs').record('receipt.error', {...row,action:step.action,
             httpStatus:Number(error.status)||0,errorKey:String(error.message || error),obsolete:[404,409].includes(error.status)});
@@ -82,6 +86,17 @@ function create({ app, identityOf, request, intervalMs = 15000 }) {
         if (latest.steps[0].action !== step.action) throw Error('Task receipt order changed');
         // An in-flight waiting notice may have been upgraded to capture_failed.
         if (JSON.stringify(latest.steps[0]) !== JSON.stringify(step)) continue;
+        if (step.deliveryText && !require('./task-text-delivery.cjs').acknowledged(acknowledged?.turn, row, step.deliveryText)) {
+          // An HTTP success can predate manuscript receipts. Keep the frozen
+          // step outside the replay queue until the owner checks this delivery.
+          const held = file(id, true);
+          assertNoLinks(root, held);
+          fs.renameSync(file(id), held);
+          require('../requirement-diagnostics.cjs').record('receipt.error', {taskId:row.taskId,
+            conversationId:row.conversationId, turnId:row.turnId, action:step.action, errorKey:'TEXT_DELIVERY_UNCONFIRMED'});
+          return {pending:false, textDeliveryUnconfirmed:true};
+        }
+        require('../requirement-diagnostics.cjs').record('receipt.result', {...row,action:step.action,ok:true});
         latest.steps.shift();
         if (latest.steps.length) save(id, latest);
         else {
@@ -106,7 +121,8 @@ function create({ app, identityOf, request, intervalMs = 15000 }) {
   async function enqueue(target, taskId, scope, terminal, started = true, delivery) {
     const base = {destination: target, taskId: String(taskId),
       conversationId: String(scope.conversationId), turnId: String(scope.turnId)};
-    const id = crypto.createHash('sha256').update(JSON.stringify(base)).digest('hex');
+    const id = receiptId(base);
+    if (read(id, true)) return {pending:false, textDeliveryUnconfirmed:true};
     const row = read(id) || {...base,
       ...(scope.modelSource === 'device' ? { modelSource: 'device', modelAgentId: String(scope.modelAgentId || '') } : {}), steps: []};
     if (scope.modelSource && (row.modelSource || 'managed') !== scope.modelSource)
@@ -153,6 +169,14 @@ function create({ app, identityOf, request, intervalMs = 15000 }) {
   timer?.unref?.();
   void flush().catch(() => {});
   return {
+    unconfirmedText(identity, taskId, turn) {
+      if (![taskId, turn?.conversationId, turn?.turnId].every(id => typeof id === 'string' && id && id.length <= 256)) return false;
+      const base = {destination:destination(identity), taskId, conversationId:turn.conversationId, turnId:turn.turnId};
+      const held = read(receiptId(base), true);
+      const text = held?.steps[0]?.deliveryText;
+      return Boolean(text && Object.keys(base).every(key => held[key] === base[key]) &&
+        !require('./task-text-delivery.cjs').acknowledged(turn, held, text));
+    },
     record: (identity, taskId, scope) => enqueue(destination(identity), taskId, scope),
     forTask(identity, taskId) {
       // Freeze ownership while the authenticated preparation token is valid;
@@ -162,6 +186,8 @@ function create({ app, identityOf, request, intervalMs = 15000 }) {
       record.finish = (scope, body, {started = false, delivery} = {}) => {
         if (!['complete', 'fail', 'wait', 'cancel'].includes(body?.action)) throw Error('Invalid terminal receipt');
         const terminal = {action: body.action,
+          ...(body.action === 'complete' && !delivery && !body.awaitingClarification && typeof body.deliveryText === 'string' &&
+            body.deliveryText.trim() ? {deliveryText:body.deliveryText.trim()} : {}),
           ...(waitsForClarification(body) ? {awaitingClarification: true} : {}),
           ...(['wait', 'fail'].includes(body.action) &&
             ['capture_pending', 'capture_failed', 'sync_pending'].includes(body.deliveryIssue?.code)

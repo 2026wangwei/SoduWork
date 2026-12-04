@@ -19,7 +19,8 @@ function fixture() {
   const bridge = { runtimeModels: () => request('native'), onModelsChanged: fn => { listeners.set('models-changed', fn); return () => listeners.delete('models-changed'); } };
   const context = vm.createContext({
     document: { getElementById: id => nodes[id] || null, querySelector: () => nodes.wrap },
-    SoduWorkAPI: { taskStorageKey: () => owner, myModels: options => request('managed', options) },
+    SoduWorkAPI: { taskStorageKey: () => owner, myModels: options => request('managed', options),
+      localModels: () => request('device') },
     SoduWorkModelChoice: require('../core/model-choice'),
     ComposeRuntime: { value: () => agent, location: () => location, catalog: () => [
       { id: 'pi', modelMode: 'managed' }, { id: 'qwen', modelMode: 'managed' },
@@ -802,4 +803,72 @@ test('a switched Codex draft rechecks its account default and a reopened directo
   reopened.requests.at(-1).resolve(verified); await retry;
   assert.equal(reopened.picker.value().modelName, 'first');
   assert.equal(await reopened.picker.ready(), false, 'a missing explicit selection cannot turn into a native default');
+});
+
+test('a new device draft can verify its first local chat model and still restore a saved Hub choice', async () => {
+  const f = fixture(), local = { name: 'local:device', providerId: 'device:private', localOnly: true };
+  f.start();
+  assert.equal(f.requests[0].options.preferFirstLocal, true);
+  f.requests[0].resolve({ usable: [local], localRevision: 2, localCatalogOnly: true });
+  assert.equal(await f.picker.ready(), true);
+  assert.equal(f.picker.value().modelName, local.name);
+  const restore = f.picker.restoreSelection({ adapterId: 'pi', modelName: 'managed' });
+  await tick();
+  assert.equal(f.requests[1].options.confirmLocalChoice, undefined);
+  assert.equal(f.requests[1].options.preferFirstLocal, undefined);
+  f.requests[1].resolve({ usable: [local, { name: 'managed', providerId: 'hub' }] });
+  assert.equal(await restore, true);
+  assert.equal(f.picker.value().modelName, 'managed');
+});
+
+test('sending from an open or dismissed model list verifies the device choice while the Hub is still loading', async () => {
+  const model = { name: 'local:writer', providerId: 'device:private', localOnly: true };
+  const picture = { name: 'local:painter', providerId: 'device:images', localOnly: true };
+  const catalog = { revision: 3, usable: [model], mediaUsable: { image: [picture] } };
+  for (const dismiss of [false, true]) {
+    const f = fixture(); f.start();
+    f.requests[0].resolve({ ...catalog, localCatalogOnly: true }); await f.picker.ready();
+    if (!dismiss) f.choose('image::device:images::local:painter');
+    const pop = f.nodes.cpModelPop, classes = new Set();
+    pop.classList = { add: v => classes.add(v), remove: v => classes.delete(v), contains: v => classes.has(v) };
+    f.nodes.cpModelBtn.click({ stopPropagation() {} });
+    assert.equal(classes.has('show'), true);
+    if (dismiss) f.picker.close();
+    assert.equal(classes.has('show'), !dismiss);
+    const sending = f.picker.ready();
+    assert.deepEqual(f.requests.map(request => request.kind), ['managed', 'managed', 'device']);
+    f.requests[2].resolve(catalog);
+    assert.equal(await sending, true);
+    const name = f.picker.value().modelName;
+    f.requests[1].resolve({ ...catalog, usable: [model, { name: 'hub-model' }] });
+    await tick();
+    assert.equal(f.picker.value().modelName, name);
+    assert.match(pop.innerHTML, /hub-model/);
+  }
+});
+
+test('a pending device verification rejects removals, changed choices and account switches', async () => {
+  const first = { name: 'local:first', providerId: 'device:private', localOnly: true };
+  const second = { name: 'local:second', providerId: 'device:private', localOnly: true };
+  const catalog = { usable: [first, second], revision: 12 };
+  for (const change of ['empty', 'disabled', 'wrong-provider', 'unreadable', 'model', 'account', 'cloud']) {
+    const f = fixture(); f.start();
+    f.requests[0].resolve({ ...catalog, localCatalogOnly: true }); await f.picker.ready(); f.choose(first.name);
+    f.nodes.cpModelBtn.click({ stopPropagation() {} });
+    const sending = f.picker.ready();
+    assert.equal(f.requests[2].kind, 'device');
+    if (change === 'model') f.choose(second.name);
+    if (change === 'account') f.owner('hub-b/device/user-b');
+    if (change === 'cloud') { f.location('cloud'); f.picker.refresh(); }
+    if (change === 'unreadable') f.requests[2].reject(Error('device store unavailable'));
+    else f.requests[2].resolve({ revision: 13, usable: change === 'empty' ? [] :
+      change === 'disabled' ? [{ ...first, unavailable: true }] :
+      change === 'wrong-provider' ? [{ ...first, providerId: 'device:other' }] : catalog.usable });
+    assert.equal(await sending, false, change);
+    f.requests[1].resolve({ ...catalog, usable: [first, second, { name: 'hub-A' }] });
+    if (f.requests[3]) f.requests[3].resolve({ usable: [{ name: 'hub-B' }] });
+    await tick();
+    if (change === 'model') assert.equal(f.picker.value().modelName, second.name);
+    if (change === 'account' || change === 'cloud') assert.equal(f.picker.value().modelName, 'hub-B');
+  }
 });

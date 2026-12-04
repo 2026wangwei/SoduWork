@@ -210,6 +210,97 @@ function fixture(t, { nativeHistory = false, nativeOutputs = false, modelConfig 
     set unavailable(v) { unavailable = v; }, set busy(v) { busy = v; }, set gate(v) { gate = v; } };
 }
 
+test('owner continuation keeps the exact recorded Runner input preview on its frozen user message', async t => {
+  const f = fixture(t), opts = options(f), row = { id: 'archived-codex', adapterId: 'codex' };
+  const store = require('../main/conversation/replica-store.cjs').createWorker(':memory:');
+  t.after(() => store.close());
+  await store.register([row]);
+  const history = { resolve: id => store.get(id),
+    verifyRecoveredInputScope: (id, owner) => store.verifyRecoveredInputScope(id, f.root, owner) };
+  const verify = () => history.verifyRecoveredInputScope(row.id, segments.scope(opts.identity));
+  f.bridge.setReplicaHistory(history);
+  const { previewRef } = require('../main/pi-session/attachment-contract');
+  const { recoveredRunnerRefs } = require('../main/conversation/presented-input-attachments.cjs');
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6ZioAAAAASUVORK5CYII=', 'base64');
+  const input = (run, name) => path.join(f.root, 'runner', 'data', 'local-runs', run, 'inputs', name);
+  const own = input(row.id, '输入图片.png'), sibling = input(row.id, 'sibling.png');
+  const other = input('other-run', '输入图片.png'), spoof = path.join(f.root, 'copies', path.relative(f.root, own));
+  const file = source => ({ name: path.basename(source), type: 'image/png', path: source, size: bytes.length });
+  const attachments = [own, other, spoof].map(file);
+  for (const source of [own, sibling, other, spoof]) {
+    fs.mkdirSync(path.dirname(source), { recursive: true });
+    fs.writeFileSync(source, bytes);
+  }
+  const prefix = { messages: [{ role: 'user', text: 'Selected inputs', attachments },
+    { role: 'assistant', text: 'Done' }], tools: [] };
+  const recovery = { row, prefix, historyRecovery: { mode: 'device-history', attachments } };
+  const opened = await f.bridge.open({ ...opts, deviceHistoryRecovery: recovery });
+  assert.equal(opened.ok, true, opened.reason);
+  async function check(handle) {
+    const items = handle.uiSnapshot().messages[0].attachments;
+    assert.deepEqual(items.map(item => item.previewRef), [previewRef(own), undefined, undefined]);
+    assert.equal(handle.hasPresentedInputAttachment(previewRef(sibling)), false);
+    const handlers = new Map(), sender = { mainFrame: {} };
+    handle.attachedWindow = { webContents: sender };
+    require('../main/pi-session/artifact-ipc').install({ app: f.app, BrowserWindow: {},
+      ipcMain: { handle: (key, fn) => handlers.set(key, fn) }, session: { get: () => handle },
+      workDir: () => path.join(f.root, 'work') });
+    const read = file => handlers.get('pi-session-attachment-image')({ sender, senderFrame: sender.mainFrame },
+      handle.ref, previewRef(file), 'full');
+    const result = await read(own);
+    assert.equal(result.ok, true, result.reason);
+    assert.deepEqual(Buffer.from(result.data, 'base64'), bytes);
+    fs.appendFileSync(own, 'content added after the native receipt');
+    assert.equal((await read(own)).ok, false, 'a changed-size original does not satisfy the recorded user attachment');
+    fs.writeFileSync(own, bytes);
+    for (const target of [sibling, other]) assert.equal((await read(target)).ok, false);
+    assert.equal(handle.snapshot().messages[0].attachments[0].previewRef, undefined, 'the native transcript remains unchanged');
+    const receiptPath = (folder, id) => path.join(f.root, folder,
+      require('node:crypto').createHash('sha256').update(id).digest('hex') + '.json');
+    const parent = { version: 1, id: 'separate-root', owner: segments.scope(opts.identity),
+      segments: [], active: { sessionId: 'another-segment', adapterId: 'codex' } };
+    const parentFile = receiptPath('conversation-runtime-segments', parent.id);
+    const protection = receiptPath('requirement-session-context', parent.id);
+    const source = receiptPath('conversation-runtime-segments', row.id), previous = fs.readFileSync(source);
+    fs.writeFileSync(parentFile, JSON.stringify(parent));
+    const metadata = require('../main/conversation/metadata-snapshot.cjs'), digest = metadata.digest;
+    const checkThread = t.mock.method(metadata, 'digest', (...args) => {
+      assert.notEqual(args[1], parentFile, 'an image read cannot hash an unrelated manifest on the main thread');
+      return digest(...args);
+    });
+    try {
+      assert.equal((await read(own)).ok, true);
+      fs.writeFileSync(source, JSON.stringify({ ...JSON.parse(previous), owner: segments.scope(identity('bob')) }));
+      assert.equal((await read(own)).ok, false, 'an open handle cannot retain the previous owner');
+      fs.writeFileSync(source, previous);
+      parent.segments.push({ sessionId: row.id, adapterId: 'codex' });
+      fs.writeFileSync(parentFile, JSON.stringify(parent));
+      fs.mkdirSync(path.dirname(protection), { recursive: true });
+      fs.writeFileSync(protection, JSON.stringify({ version: 1, owner: parent.owner }));
+      assert.equal((await read(own)).ok, false, 'a newly protected parent revokes a previously displayed input');
+    } finally {
+      checkThread.mock.restore();
+      fs.writeFileSync(source, previous);
+      fs.rmSync(parentFile, { force: true });
+      fs.rmSync(protection, { force: true });
+    }
+  }
+  await check(opened.session);
+  const record = segments.read(f.app, row.id);
+  assert.equal(record.prefix.messages[0].attachments[0].previewRef, undefined);
+  for (const fenced of [{ ...record, deviceShared: true }, { ...record, deviceTransferId: 'transfer' },
+    { ...record, deviceHistoryContext: { taskId: 'restricted' } }])
+    assert.equal(await recoveredRunnerRefs(f.app, fenced, opts.identity, () => row, verify), undefined);
+  assert.equal(await recoveredRunnerRefs(f.app, record, identity('bob'), () => row, verify), undefined);
+  assert.equal(await recoveredRunnerRefs(f.app, record, opts.identity, () => ({ ...row, historyProtection: 'account' }), verify), undefined);
+  assert.equal(await recoveredRunnerRefs(f.app, record, opts.identity, () => { throw Error('offline'); }, verify), undefined);
+  await f.restart();
+  f.bridge.setReplicaHistory(history);
+  const reopened = await f.bridge.open({ ...opts, runtimeConversationId: row.id });
+  assert.equal(reopened.ok, true, reopened.reason);
+  await check(reopened.session);
+});
+
 test('retiring a recovered segment waits for its actual user receipt before freezing the changed prompt', async t => {
   const f = fixture(t);
   const prefix = { messages: [{ role: 'user', text: 'earlier' }, { role: 'assistant', text: 'done' }], tools: [] };

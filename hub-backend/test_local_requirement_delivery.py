@@ -150,6 +150,32 @@ class LocalRequirementDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(response.json()["ok"])
                 await self.assert_pending_creator_review(tid)
 
+    async def test_only_current_native_owner_recovers_text_support_for_the_same_requirement_revision(self):
+        created = await self.call("POST", "tasks", json={
+            "title": "Write a short essay", "triageStage": "ready"})
+        self.assertEqual(created.status_code, 200, created.text)
+        tid = created.json()["id"]
+        path = "tasks/" + tid
+        ids = {"conversationId": "chat", "turnId": "essay", "executor": "native"}
+        prepared = await self.call("POST", path + "/conversation-turn", json={
+            **ids, "action": "prepare", "submissionChoice": "infer"})
+        self.assertEqual(prepared.status_code, 200, prepared.text)
+        receipt = prepared.json()["turn"]
+        self.assertTrue(receipt["supportsTextDelivery"])
+        started = await self.call("POST", path + "/conversation-turn", json={**ids, "action": "start"})
+        self.assertEqual(started.status_code, 200, started.text)
+        detail = await self.call("GET", path)
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertEqual(detail.json()["resumableTextDelivery"],
+                         {key: receipt[key] for key in ("turnId", "conversationId", "ownerScope", "requirementVersion")})
+        self.assertNotIn("supportsTextDelivery", detail.json()["workRouting"]["conversationTurn"])
+        self.assertNotIn("resumableTextDelivery", (await self.call("GET", path, "peer")).json())
+        async with self.sessions() as session, session.begin():
+            task = await session.get(models.Task, tid)
+            self.assertNotIn("resumableTextDelivery", task.work_routing)
+            task.requirement_version += 1
+        self.assertNotIn("resumableTextDelivery", (await self.call("GET", path)).json())
+
     async def test_new_default_html_requirement_without_declared_criteria_reaches_review(self):
         created = await self.call("POST", "tasks", json={"title": "HTML greeting",
             "note": "Create an HTML file displaying hello", "triageStage": "ready"})

@@ -24,6 +24,23 @@ function loadComponent(library) {
   return context.window.ConversationAttachments;
 }
 
+test('a cold draft requires each missing input to be selected again or explicitly removed', async () => {
+  const picker = createPicker(loadComponent());
+  picker.restoreMissing(2);
+  assert.equal(picker.needsReselection(), true);
+  assert.match(picker.tray.innerHTML, /data-catt-discard-missing/);
+  const broken = { name: 'gone.png', type: 'image/png', size: 10,
+    slice() { return { arrayBuffer: async () => { throw Error('source removed'); } }; } };
+  picker.add([broken]); await tick();
+  assert.equal(picker.missingCount(), 2);
+  picker.add([new File(['image'], 'one.png', { type: 'image/png' })]); await tick();
+  assert.equal(picker.missingCount(), 1);
+  assert.equal(picker.needsReselection(), true);
+  picker.addReferences([{ name: 'two.txt', path: '/selected/two.txt', size: 5 }]);
+  assert.equal(picker.needsReselection(), false);
+  assert.doesNotMatch(picker.tray.innerHTML, /data-catt-discard-missing/);
+});
+
 function fakeTray() {
   return {
     innerHTML: '',
@@ -74,8 +91,9 @@ test('starter checks large path-backed files without buffering them and keeps un
   assert.equal((await picker.refs(bridge, { unreadable: missing })).length, 0);
   assert.deepEqual(missing, ['original.txt']); assert.equal(picker.files()[0], large);
   picker.add([new File(['keep me'], 'valid.txt')]); await tick();
-  const partial = [], files = await picker.refs(bridge, { unreadable: partial });
+  const partial = [], readableFiles = [], files = await picker.refs(bridge, { unreadable: partial, readableFiles, requireReadable: true });
   assert.deepEqual(partial, ['original.txt']); assert.equal(files.length, 1);
+  assert.deepEqual(readableFiles.map(file => file.name), ['valid.txt']);
   assert.equal(files[0].name, 'valid.txt'); assert.equal(Buffer.from(files[0].data).toString(), 'keep me');
   assert.deepEqual(reads, [512, 1, 1, 1]);
   const virtual = [];

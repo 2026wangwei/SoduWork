@@ -498,3 +498,43 @@ test('an open Codex chat admits an empty selection only with current account def
   assert.equal(f.state.selection.name, 'denied');
   f.controls.destroy();
 });
+
+test('a local revision admits repeated sends while the full picker still lists Hub models', async () => {
+  const f = fixture();
+  f.state.model = { id: 'local:private', label: 'Private choice' };
+  const first = f.controls.waitForAccess();
+  await tick();
+  assert.equal(f.requests[0].options.confirmLocalChoice, 'local:private');
+  f.requests[0].resolve({ usable: [catalog.usable[1]], localRevision: 1, localCatalogOnly: true });
+  assert.equal(await first, true);
+  await f.controls.waitForAccess();
+  assert.equal(f.requests.length, 1);
+  const picker = f.open(); await tick();
+  assert.equal(f.requests[1].options.confirmLocalChoice, undefined);
+  f.requests[1].resolve({ ...catalog, localRevision: 1 }); await picker;
+  assert.match(f.field.innerHTML, /Managed choice/);
+  f.changed(); await tick();
+  f.requests[2].resolve({ usable: [{ name: 'managed' }], revision: 'hub-2', localRevision: 2 });
+  await tick();
+  assert.equal(f.state.selection.name, 'managed');
+  f.controls.destroy();
+});
+
+test('sending a local choice can overtake a slow full picker without hiding the Hub choices', async () => {
+  const f = fixture();
+  f.state.model = { id: 'local:private' };
+  const open = f.open(); await tick();
+  assert.equal(f.requests[0].options.confirmLocalChoice, undefined);
+  const admission = f.controls.waitForAccess(); await tick();
+  assert.equal(f.requests[1].options.confirmLocalChoice, 'local:private');
+  f.requests[1].resolve({ usable: [catalog.usable[1]], localRevision: 4, localCatalogOnly: true });
+  assert.equal(await admission, true);
+  await tick();
+  assert.equal(f.requests[2].options.confirmLocalChoice, undefined);
+  f.requests[2].resolve({ ...catalog, revision: 'current', localRevision: 4 });
+  f.requests[0].resolve({ usable: [], revision: 'stale' });
+  await open; await tick();
+  assert.match(f.field.innerHTML, /Managed choice/);
+  assert.equal(f.selections.length, 0);
+  f.controls.destroy();
+});

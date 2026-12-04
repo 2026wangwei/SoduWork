@@ -239,7 +239,6 @@ async def deliver_artifacts(session, task, *, conversation_id: str, turn_id: str
     # Skip files already received for this turn when the client retries after a lost completion response.
     # Increment the conversation's receipt round so rework files become new versions.
     received: set[str] = set()
-    round_no = 1
     ref = "conversation:" + conversation_id
     events = (await session.execute(select(TaskEvent).where(
         TaskEvent.task_id == task.id,
@@ -269,13 +268,8 @@ async def deliver_artifacts(session, task, *, conversation_id: str, turn_id: str
             Attachment.evidence_meta["identifier"].as_string() == turn_id
         ))).all()
         output_index.extend(previous)
-    for event in receipts:
-        if str((event.detail or {}).get("ref") or "") != ref:
-            continue
-        try:
-            round_no = max(round_no, 1 + int((event.detail or {}).get("round") or 0))
-        except (TypeError, ValueError):
-            pass
+    from .artifact_version_guard import next_artifact_round
+    round_no = next_artifact_round(receipts, ref)
 
     from . import delivery_manifest
     who = "agent:" + (provider or "conversation")
@@ -539,7 +533,20 @@ def _owner_scope(task):
     return hashlib.sha256(key.encode()).hexdigest()
 
 
-async def _check_reply_scope(session, task, current, *, retry=False):
+def resumable_text_delivery(task):
+    """Advertise this Hub's protocol for one interrupted native turn without storing it."""
+    routing = task.work_routing
+    turn = routing.get("conversationTurn") if isinstance(routing, dict) else None
+    if (not isinstance(turn, dict) or turn.get("executor") != "native"
+            or turn.get("state") not in {"queued", "running", "waiting"}
+            or not turn.get("turnId") or not turn.get("conversationId")
+            or task.archived_at or task.status in {"done", "cancel"} or turn.get("ownerScope") != _owner_scope(task)
+            or turn.get("requirementVersion") != int(task.requirement_version or 1)):
+        return None
+    return {key: turn[key] for key in ("conversationId", "turnId", "ownerScope", "requirementVersion")}
+
+
+async def _check_reply_scope(session, task, current, *, retry=False, text_delivery=False):
     from sqlalchemy import select
 
     from ..automation_models import ApprovalRequest, ArtifactVersion
@@ -553,7 +560,7 @@ async def _check_reply_scope(session, task, current, *, retry=False):
     if (current.get("executor") != "native" or task.status != "doing"
             or current.get("requirementVersion", 1) != int(getattr(task, "requirement_version", 1) or 1)
             or current.get("ownerScope", owner_scope) != owner_scope
-            or getattr(task, "reviewed_at", None) or current.get("reworkRequestId")
+            or getattr(task, "reviewed_at", None) or (current.get("reworkRequestId") and not text_delivery)
             or (task.work_routing or {}).get("reworkPending")
             or (current.get("deliveryIssue") or {}).get("code") not in (
                 {None, "capture_pending", "capture_failed"} if retry else {None, "capture_pending"})):
@@ -647,7 +654,13 @@ async def apply(session, task, body, actor=""):
                   or any(key in body for key in ("expectedReworkRequestId", "executionChoice"))
                   or continuation_ref):
         raise HTTPException(409, "继续执行的来源不一致，请刷新需求")
-    if (links or clarification) and (turn_id != body["turnId"] or conversation_id != body["conversationId"]):
+    delivery_text = None
+    if "deliveryText" in body:
+        from . import conversation_text_delivery
+        if action != "complete" or executor != "native" or clarification or body.get("deliveryIssue") is not None:
+            raise HTTPException(422, "正文只能随本机有效的完成回执提交")
+        delivery_text = conversation_text_delivery.normalize(body["deliveryText"], _CONTRACT_PADDING)
+    if (links or clarification or delivery_text is not None) and (turn_id != body["turnId"] or conversation_id != body["conversationId"]):
         raise HTTPException(422, "会话或发送标识无效")
     if same:
         await _restore_rework_obligation(session, task, routing, current)
@@ -810,6 +823,22 @@ async def apply(session, task, body, actor=""):
         if (action == "start" and current.get("state") == "queued"
                 and (current.get("clarificationOf") or current.get("continuationOf"))):
             await _check_reply_scope(session, task, current)
+        if delivery_text is not None:
+            if current.get("executor") != "native" or current.get("ownerScope") != _owner_scope(task):
+                raise HTTPException(409, "正文与原执行身份不一致")
+            if current.get("state") == "completed":
+                if (current.get("textDelivery") or {}).get("sha256") == delivery_text[1]:
+                    return current
+                raise HTTPException(409, "这一轮已经结束，交付正文不一致")
+            if (current.get("state") not in {"running", "waiting"} or task.archived_at or
+                    current.get("requiresReworkFiles") or _file_contract(task) or
+                    not current.get("requirementVersion")):
+                raise HTTPException(409, "本轮不能以正文代替约定的交付")
+            await _check_reply_scope(session, task, current, text_delivery=True)
+            current["textDelivery"] = await conversation_text_delivery.freeze(
+                session, task, current, delivery_text, actor, stored_submission_mode or default_submission_mode(task))
+            if routing.get("executionSubmissionChoice") == "infer":
+                routing["executionSubmissionMode"] = "auto"
         missing_primary = False
         if (action == "complete" and not clarification and issue is None
                 and current.get("executor") == "native" and (current.get("requiresReworkFiles") or _file_contract(task))):

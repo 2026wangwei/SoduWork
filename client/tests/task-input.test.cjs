@@ -500,12 +500,14 @@ test('rework turn carries the rejection feedback in the input, plain follow-up s
  const runtime={handle:{sessionId:'chat'},app:{getPath:()=>require('node:os').tmpdir()}};
  // Include original rejection feedback when rework is pending.
  taskRow.workRouting={reworkPending:{feedback:'AI味过于强烈，不够直白。',actor:'王振义',error:'这个本地会话已经不在了'}};
+ taskRow.workRouting.reworkPending.failedChecks=[{label:'Publication format',evidence:'Original comparison against the pinned file.'}];
  const rework=await prepare(identity,'t','chat','rework-turn','帮我修复',
   {reuseConversation:true, followUp:true}, runtime);
  assert.ok(rework.text.startsWith('帮我修复'),'用户原话在前');
  assert.match(rework.text,/AI味过于强烈，不够直白。/);
  assert.match(rework.text,/王振义/);
  assert.match(rework.text,/返修/);
+ assert.match(rework.text,/Original comparison against the pinned file/);
  // Preserve ordinary follow-up text without unrelated rework instructions.
  taskRow.workRouting={};
  const plain=await prepare(identity,'t','chat','follow-turn','再精炼一点',

@@ -18,7 +18,7 @@
     let historyReadScope = '';
     const savedChoice = state => Boolean(state.devicePreview && state.archivedModelName && state.selection?.name);
     const localChoice = state => {
-      const name = state.selection?.name || '';
+      const name = chosenName(state);
       return state.selection?.model?.localOnly || (global.SoduWorkModelChoice?.imageChoice(name)?.name || name).startsWith('local:');
     };
     const MODEL_WAIT_MS = 12000;
@@ -257,18 +257,19 @@
       pop.showPopover?.();
       renderThinking(current); positionModels();
       pop.querySelector('input').focus({ preventScroll: true });
-      if (reusableModel(current)) { list(); positionModels(); }
+      if (reusableModel(current) && !verifiedModel.localCatalogOnly) { list(); positionModels(); }
       else await loadModels();
     });
-    function loadModels(force = false) {
+    function loadModels(force = false, forSend = false) {
       const state = options.state();
       if (lifecycle.signal.aborted || state.readOnlyHistory || (!state.ref && !state.draftOnly)) return Promise.resolve(false);
       const scope = modelScope();
-      if (!force && catalogFlight?.scope === scope && !catalogFlight.done && !catalogFlight.invalidated)
-        return catalogFlight.promise;
+      const localCandidate = !state.cloudHandoff && (forSend || pop.hidden) && localChoice(state) ? chosenName(state) : '';
+      if (!force && catalogFlight?.scope === scope && !catalogFlight.done && !catalogFlight.invalidated &&
+          (catalogFlight.localCandidate === localCandidate || catalogFlight.stage === 'selection')) return catalogFlight.promise;
       verifiedModel = null;
       supersedeCatalog();
-      const flight = { scope, version: ++catalogVersion, deadline: Date.now() + MODEL_WAIT_MS,
+      const flight = { scope, localCandidate, version: ++catalogVersion, deadline: Date.now() + MODEL_WAIT_MS,
         stage: 'read', invalidated: false, done: false, stale: false, error: null };
       flight.superseded = new Promise(resolve => { flight.wake = resolve; });
       catalogFlight = flight;
@@ -298,7 +299,8 @@
         const native = runtime.modelMode === 'account';
         const response = native ? (current.cloudHandoff ? { models: [] } : await read(global.soduWorkAPI.conversationSession.runtimeModels(adapter, current.devicePreview ? undefined : current.ref, adapter === 'codex'))) :
           await read(global.SoduWorkAPI.myModels(historyChoice && !historyLocal ? { localDefaults: false, refreshManaged: true } :
-            { localDefaults: !current.cloudHandoff, ...(historyLocal ? { historyChoice: selectedAtStart } : {}) }));
+            { localDefaults: !current.cloudHandoff, ...(historyLocal ? { historyChoice: selectedAtStart } : {}),
+              ...(flight.localCandidate ? { confirmLocalChoice: flight.localCandidate } : {}) }));
         if (!valid()) return stale();
         if (native) {
           const localCodex = adapter === 'codex' && !current.cloudHandoff;
@@ -323,9 +325,9 @@
             (!current.cloudHandoff || !deviceLocal(row));
           rows = (response.usable || []).filter(allowed)
             .sort((a, b) => Number(deviceLocal(b)) - Number(deviceLocal(a)))
-            .map(row => ({ name: row.name, label: row.label || row.name, subtitle: subtitle(row) }));
+            .map(row => ({ name: row.name, label: row.label || row.name, subtitle: subtitle(row), localOnly: deviceLocal(row) }));
           if (adapter === 'pi' && global.SoduWorkModelChoice) rows.push(...(response.mediaUsable?.image || []).filter(allowed).map(row => ({
-            name: SoduWorkModelChoice.imageKey(row), label: '生成图片 · ' + (row.label || row.name), subtitle: subtitle(row),
+            name: SoduWorkModelChoice.imageKey(row), localOnly: deviceLocal(row), label: '生成图片 · ' + (row.label || row.name), subtitle: subtitle(row),
           })));
         }
         if (!native || adapter === 'codex' && !current.cloudHandoff && !selectedAtStart && rows.length) {
@@ -386,12 +388,13 @@
             if (!valid()) { render(); return stale(); }
           }
         }
+        flight.localCatalogOnly = response.localCatalogOnly === true;
         catalogScope = scope;
         const selected = chosenName(options.state());
         const known = rows.find(row => row.name === selected || row.historyAlias === selected);
-        if (catalog.cacheVerifiedModel !== false && !native && known && !managedChoiceBlocked && response.managedCatalogUnavailable !== true &&
-            (known.localOnly ? Number.isSafeInteger(response.localRevision) : Boolean(response.revision)))
-          verifiedModel = { scope, name: selected, expiresAt: Date.now() + 15000 };
+        if (catalog.cacheVerifiedModel !== false && !native && known && !managedChoiceBlocked &&
+            (known.localOnly ? Number.isSafeInteger(response.localRevision) : !response.managedCatalogUnavailable && Boolean(response.revision)))
+          verifiedModel = { scope, name: selected, expiresAt: Date.now() + 15000, localCatalogOnly: response.localCatalogOnly === true };
         render();
         if (pop.hidden) return !managedChoiceBlocked;
         if (nativeMode(options.state()) && nativeView === 'effort') {
@@ -644,7 +647,7 @@
       const scope = modelScope();
       // Recheck at send time and share an in-flight read. A model-change push
       // supersedes that read; follow the latest directory without releasing send admission.
-      let promise = loadModels(), flight = catalogFlight;
+      let promise = loadModels(false, true), flight = catalogFlight;
       while (!lifecycle.signal.aborted && scope === modelScope()) {
         const result = await bounded(Promise.race([promise, flight.superseded]), deadline, () => {
           if (modelRequest || flight.stage === 'selection') return selectionTimeout();
@@ -658,11 +661,13 @@
         if (result && !flight.invalidated) {
           if (nativeMode(options.state()) && !nativeSelection(options.state()).modelName && !nativeDefaultAvailable)
             throw modelError('MODEL_UNAVAILABLE', nativeReason || '请选择可用的 Codex 模型后再发送。');
+          // Admission can finish from the device while an open picker still needs its Hub choices.
+          if (flight.localCatalogOnly && !pop.hidden) void loadModels();
           return true;
         }
         if (!flight.stale && !flight.invalidated) throw catalogError();
         if (!await waitChoice(modelRequest)) throw modelError('MODEL_SELECTION_FAILED', '模型切换未能确认，请重新选择模型后重试；输入已保留。');
-        promise = loadModels(true); flight = catalogFlight;
+        promise = loadModels(true, true); flight = catalogFlight;
       }
       return false;
     }

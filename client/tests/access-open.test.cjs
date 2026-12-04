@@ -431,6 +431,99 @@ test('explicit continuation reuses the same idle runtime only after verifying it
     assert.equal(matches(live, { ...options, ...changed }, a, owner), false);
 });
 
+test('a Codex continuation preserves its native handle and never borrows an unconfirmed full policy', async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-codex-preview-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const app = { getPath: () => cwd }, identity = automationIdentity();
+  const owner = require('../main/platform-connections/runtime.cjs').scope(identity);
+  const row = { id: 'codex-history', adapterId: 'codex', cwd, workOwner: owner, localReplica: true,
+    creator: { account: 'owner', hub: identity.hub } };
+  const policy = require('../main/access-control/policy');
+  let confirmed = policy.create('full', cwd), pending;
+  const live = { sessionId: row.id, adapterId: 'codex', ref: 'same-native-ref',
+    usageIdentity: { accountScope: owner, hub: identity.hub, clientId: identity.clientId },
+    snapshot: () => ({ modelSelection: { name: 'account-model', activeName: 'account-model' },
+      thinking: { supported: true, level: 'medium', levels: ['low', 'medium', 'high'] },
+      accessPolicy: confirmed, nextAccessPolicy: pending }),
+    close: () => assert.fail('The only native source for the grant must survive a failed verification') };
+  const f = fixture({ app, live, identity, sharedHistory: { resolve: async () => row,
+    prepareContinuation: async () => ({ row }) } });
+  const options = { chatId: row.id, historyIntent: 'continue', adapterId: 'codex',
+    modelName: 'account-model', reasoningEffort: 'medium', accessMode: 'full' };
+  const reused = await f.open(options);
+  assert.equal(reused.ok, true, reused.reason);
+  assert.equal(f.calls.length, 0);
+  const changed = await f.open({ ...options, reasoningEffort: 'high' });
+  assert.equal(changed.ok, false);
+  assert.match(changed.reason, /完全访问权限已变化/);
+  await require('../main/conversation/runtime-segments').save(app, { version: 1, id: row.id, cwd,
+    owner, originAdapter: 'codex', segments: [], active: { sessionId: row.id, adapterId: 'codex' },
+    accessPolicy: confirmed });
+  confirmed = { ...confirmed, revision: confirmed.revision + 1 };
+  const obsolete = await f.open({ ...options, reasoningEffort: 'high' });
+  assert.equal(obsolete.ok, false);
+  assert.match(obsolete.reason, /完全访问权限已变化/);
+  confirmed = policy.create('standard', cwd);
+  pending = policy.next('full', cwd, confirmed, confirmed.revision);
+  const unconfirmed = await f.open(options);
+  assert.equal(unconfirmed.ok, false);
+  assert.match(unconfirmed.reason, /完全访问权限已变化/);
+  assert.equal(f.calls.length, 0);
+});
+
+test('the first command after Codex history continuation is admitted on the original run and policy revision', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-codex-history-command-'));
+  const app = { getPath: () => root }, identity = automationIdentity();
+  const owner = require('../main/platform-connections/runtime.cjs').scope(identity);
+  const policy = { ...require('../main/access-control/policy').create('full', root), revision: 7 };
+  const { createRunnerRuntimeAdapter, getRunnerSessionDetails, _uuidV5 } = require('../main/agent-runtime/runner-adapter');
+  const spec = require('../main/agent-runtime/runtime-catalog').runtime('codex'), admissions = [], items = [];
+  const model = { id: 'account-model', reasoningLevels: ['low', 'medium', 'high'] };
+  const runtime = { async rpc(op, input) {
+    if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: true, models: [model] } };
+    if (op === 'runtime.detect') return { ok: true, data: { accessControl: spec.accessControl } };
+    if (op === 'job.dispatch' || op === 'job.comment') {
+      const ref = input.ref || _uuidV5('9af442c8-cd1d-4b91-a668-22da2b2635bf', input.dispatchId);
+      admissions.push({ op, ref, policy: input.cfg.accessPolicy, effort: input.cfg.codex_reasoning_effort,
+        submission: input.conversationSubmissionId || input.ctx?.conversationSubmissionId });
+      const text = input.text || input.ctx.conversationUserText;
+      items.push({ seq: items.length + 1, kind: 'user', text });
+      if (op === 'job.comment') {
+        items.push({ seq: items.length + 1, kind: 'do', callId: 'check-directory', name: 'exec_command',
+          args: { cmd: 'Get-Location' } });
+        items.push({ seq: items.length + 1, kind: 'did', callId: 'check-directory', text: root });
+      }
+      items.push({ seq: items.length + 1, kind: 'say', text: 'Completed.' });
+      return { ok: true, data: { ok: true, ref, state: 'running' } };
+    }
+    if (op === 'job.session') return { ok: true, data: { ok: true, status: 'done', ended: Date.now() / 1000,
+      round: admissions.length, seq: items.length, items } };
+    return { ok: true, data: {} };
+  } };
+  const adapter = createRunnerRuntimeAdapter({ app, runtimeSpec: spec, runnerRuntime: runtime });
+  const session = await adapter.createSession({ identity, native: { runner: { openOptions: {
+    app, cwd: root, ref: 'medium-qa', modelName: model.id, reasoningEffort: 'medium', accessPolicy: policy,
+  } } } });
+  t.after(async () => { await session.dispose(); fs.rmSync(root, { recursive: true, force: true }); });
+  const live = getRunnerSessionDetails(session).handle;
+  live.usageIdentity = { accountScope: owner, hub: identity.hub, clientId: identity.clientId };
+  assert.equal((await live.submit('First ordinary turn', [], { submissionId: 'original' }).completion).ok, true);
+  const row = { id: live.sessionId, adapterId: 'codex', cwd: root, workOwner: owner, localReplica: true,
+    creator: { account: 'owner', hub: identity.hub } };
+  const f = fixture({ app, identity, live, sharedHistory: { resolve: async () => row,
+    prepareContinuation: async () => ({ row }) }, openReply: handle => ({ ok: true, handle }) });
+  const opened = await f.open({ chatId: row.id, historyIntent: 'continue', adapterId: 'codex',
+    modelName: model.id, reasoningEffort: 'medium', accessMode: 'full' });
+  assert.equal(opened.ok, true, opened.reason);
+  assert.equal(opened.handle, live);
+  const sent = await opened.handle.submit('Check the current directory', [], { submissionId: 'continued-command' }).completion;
+  assert.equal(sent.ok, true, sent.reason);
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(admissions.map(a => [a.op, a.ref, a.policy.mode, a.policy.revision, a.effort]), [
+    ['job.dispatch', live.sessionId, 'full', 7, 'medium'], ['job.comment', live.sessionId, 'full', 7, 'medium']]);
+  assert.equal(admissions[1].submission, 'continued-command');
+});
+
 test('a missing Runner directory entry needs a fresh authoritative receipt to recover through the legacy path', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-runner-missing-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

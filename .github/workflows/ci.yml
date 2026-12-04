@@ -187,6 +187,10 @@ jobs:
           "${launcher[@]}" node e2e/new-chat-consent.cjs ../outputs/new-chat-consent --disable-gpu
           "${launcher[@]}" node e2e/home-compose-single-model.cjs "$GITHUB_WORKSPACE/outputs/home-compose-single-model"
           "${launcher[@]}" node e2e/queue-send-now.cjs
+          "${launcher[@]}" ./node_modules/.bin/electron e2e/conversation-draft-switch.cjs --disable-gpu
+          if [ "$RUNNER_OS" = Windows ] || [ "$RUNNER_OS" = macOS ]; then
+            node e2e/local-model-catalog.cjs "$GITHUB_WORKSPACE/outputs/local-model-catalog"
+          fi
       - run: xvfb-run -a npm test
         if: runner.os == 'Linux'
         working-directory: client

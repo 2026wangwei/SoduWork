@@ -375,6 +375,11 @@
       const kind = String(item.kind || 'text');
       const title = item.title || item.label || '证据';
       const value = item.summary == null ? item.value : item.summary;
+      if (kind === 'text' && item.role === 'output' && node.artifactVersionId &&
+          item.source?.artifactVersionId === node.artifactVersionId &&
+          item.id === 'artifact:' + node.artifactVersionId + ':text' && typeof item.value === 'string') {
+        return '<li class="tfd-manuscript"><b>' + esc(title) + '</b><div data-user-content>' + esc(item.value) + '</div></li>';
+      }
       if (kind === 'file') {
         // Artifact fingerprints describe a bundle; they are not downloadable
         // attachment IDs. Do not offer a link that can only return a 404.
@@ -434,7 +439,7 @@
       (!ready && blockers.length ? '<div class="tfd-gate-blockers"><b>\u901a\u8fc7\u524d\u8fd8\u9700\u8981</b><span>' +
         esc(blockers.join(' \u00b7 ')) + '</span></div>' : '') +
       (evidence.length ? '<div class="tfd-gate-evidence"><h5>\u672c\u5173\u8bc1\u636e</h5>' +
-        evidenceHtml(evidence, { state: ready ? 'succeeded' : 'waiting_human', key: 'gate' }) + '</div>' : '') +
+        evidenceHtml(evidence, { state: ready ? 'succeeded' : 'waiting_human', key: 'gate', artifactVersionId:subject.artifactVersionId }) + '</div>' : '') +
       '</section>';
   }
 

@@ -1,6 +1,7 @@
 """Codex ACP failures must not become successful turns or replay user work."""
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import os
@@ -169,7 +170,7 @@ class CodexAcpOutcomeTests(unittest.TestCase):
         self.assertIn(Path(codex_image_history.__file__), sources)
 
     def test_native_generated_image_becomes_a_real_workspace_artifact_once(self):
-        from app.services import local_artifacts
+        from app.services import local_artifacts, local_stream
         for agent in ("codex", "codex-harness"):
             with self.subTest(agent=agent):
                 work = Path(self.temp.name, agent)
@@ -191,6 +192,11 @@ class CodexAcpOutcomeTests(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), base64.b64decode(_PNG))
                 self.assertFalse(events[-1]["isError"])
                 self.assertIn(path.name, events[-1]["result"])
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                self.assertEqual(events[-1]["generatedImageSha256"], digest)
+                self.assertEqual(local_stream._items_from(events[-1])[0]["generatedImageSha256"], digest)
+                for changed in ({"isError": True}, {"toolName": "read"}, {"generatedImageSha256": "invalid"}):
+                    self.assertNotIn("generatedImageSha256", local_stream._items_from({**events[-1], **changed})[0])
                 self.assertNotIn(_PNG, json.dumps(events))
                 self.assertIn(Path(bridge.codex_generated_image.__file__), runner_sources.build_inputs(
                     Path(__file__).resolve().parent, Path(__file__).resolve().parent.parent))

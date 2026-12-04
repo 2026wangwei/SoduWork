@@ -524,6 +524,7 @@ html[data-window-menu] .rq-detail{max-height:100%;}
 .rq-rework-checks{margin:4px 0;padding-inline-start:1.6em}
 .rq-rework-checks li+li{margin-top:6px}
 .rq-rework-checks li,.rq-rework-note{overflow-wrap:anywhere;white-space:pre-wrap}
+.rq-rework-checks summary{cursor:pointer;color:var(--ink-3)}
 .rq-rework-pending .rq-rework-route{margin-top:6px;color:var(--ink-3);font-size:max(var(--font-min-readable,14px),12px)}
 .rq-rework-pending small{display:block;margin-top:6px;color:var(--ink-3);font-size:max(var(--font-min-readable,14px),12px)}
 .rq-rework-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}

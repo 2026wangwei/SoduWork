@@ -1,6 +1,52 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const guard = require('../main/pi-session/tool-guard');
+const eventStream = require('../main/pi-session/event-stream');
+const history = require('../main/pi-session/history-seed');
+
+test('Pi command results preserve verified diagnostics in live, paged and reopened views', async () => {
+  const cases = [
+    { name: 'miss', native: { exit_code: 0, output: 'SODUWORK_PROBE_NO_MATCH\n' }, expected: { exitCode: 0, probeOutcome: 'no-match' } },
+    { name: 'failure', native: { exit_code: 2, output: 'SODUWORK_PROBE_NO_MATCH', truncated: true }, expected: { exitCode: 2, outputTruncated: true } },
+    { name: 'empty', native: { exit_code: 0, output: '' }, expected: { exitCode: 0 } },
+    { name: 'malformed', native: { exit_code: '0', output: 'SODUWORK_PROBE_NO_MATCH' }, expected: undefined },
+  ];
+  for (const { name, native, expected } of cases) {
+    const content = [{ type: 'text', text: native.output }];
+    const raw = { content, structuredContent: { ...native, full_output_path: '/private/diagnostic' }, details: { original: true } };
+    const sdk = { createBashTool: () => ({ execute: async () => raw }) };
+    const bash = guard.createGuardedBash(sdk, process.cwd(), {}, { resolvedShell: { shellPath: '/fixture/bash' } });
+    const result = await bash.execute(name, { command: 'printf fixture' });
+    assert.deepEqual(result.details.soduWorkCommandReceipt, expected);
+    assert.equal(result.details.original, true);
+    assert.equal(result.structuredContent, raw.structuredContent);
+    const live = eventStream.create();
+    live.push({ type: 'tool_execution_start', toolCallId: name, toolName: 'bash', args: { command: 'printf fixture' } });
+    live.push({ type: 'tool_execution_end', toolCallId: name, toolName: 'bash', result, isError: false });
+    const reopened = eventStream.create();
+    history.seed(reopened, { state: { messages: [{ role: 'toolResult', toolCallId: name, toolName: 'bash',
+      content, details: JSON.parse(JSON.stringify(result.details)), isError: false }] } });
+    for (const acc of [live, reopened]) {
+      const tool = acc.uiSnapshot().tools[0];
+      assert.deepEqual(tool.commandReceipt, expected, name);
+      assert.equal(tool.state, native.exit_code === 2 ? 'error' : 'done');
+    }
+  }
+});
+
+test('cancelled, legacy and non-shell events cannot acquire a Pi command receipt', () => {
+  const entries = [
+    { id: 'cancelled', name: 'bash', state: 'cancelled', cancelReason: 'access-change', result: { details: { exitCode: 0 } } },
+    { id: 'legacy', name: 'bash', result: { content: [{ type: 'text', text: 'Command exited with code 1' }] } },
+    { id: 'other', name: 'read', result: { details: { exitCode: 2 } } },
+    { id: 'explicit-error', name: 'bash', isError: true, result: { details: { soduWorkCommandReceipt: { exitCode: 0, probeOutcome: 'no-match' } } } },
+  ];
+  const acc = eventStream.create();
+  for (const item of entries) acc.push({ type: 'tool_execution_end', toolCallId: item.id, toolName: item.name, ...item });
+  assert.deepEqual(acc.snapshot().tools.map(t => [t.state, t.commandReceipt]), [
+    ['cancelled', undefined], ['done', undefined], ['done', undefined], ['error', { exitCode: 0 }],
+  ]);
+});
 
 test('blocks filesystem-root scans but allows bounded workspace searches', () => {
   assert.match(guard.unsafeReason('find / -iname "plugin*"'), /扫描整台电脑/);

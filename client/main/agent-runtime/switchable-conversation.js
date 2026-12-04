@@ -91,13 +91,14 @@ function resumeOptions(options) {
         cwd: row.cwd, attachments: row.deviceHistoryContext?.attachments || row.historyRecovery?.attachments || [] })
       : segments.brief(row.prefix)] } };
 }
-function create({ raw: initial, options, restored, openNative, disposeNative, probe, catalog, changed,
+function create({ raw: initial, options, restored, openNative, disposeNative, probe, catalog, changed, recoveredInputRefs, verifyRecoveredInputScope,
   verifyRecoveredTurn, checkpointRetiringRunner }) {
   let raw = initial, record = restored, switching = false, closed = false, unsub = null, switchingCompletion = null, pendingModel = null;
   let pendingPiAdmission = null, piAdmissionError = null;
   let prefix = restored?.prefix || { messages: [], tools: [] }, persistError = '';
   const listeners = new Set(), overlays = Object.create(null), methods = new Map();
   const pagedInputs = inputAttachments.create();
+  let pendingInputScope, lastInputCheck = Promise.resolve();
   const publicId = restored?.id || initial.sessionId, publicRef = options.ref || initial.ref;
   let generatedTitle = options.app?.getPath && titles.read(options.app, publicId)?.generatedTitle;
   // UI/service decorations live on the conversation, not the disposable native segment.
@@ -389,6 +390,18 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
   function recoveryPage(page) {
     if (!record.historyRecovery) return page;
     const prefixMessageCount = prefix.messages.length;
+    if (recoveredInputRefs) {
+      page.messages = page.messages.map((message, i) => {
+        if (page.history.messageIndices[i] >= prefixMessageCount || message.role !== 'user' || !message.attachments?.length)
+          return message;
+        const attachments = message.attachments.map(file => {
+          const token = !file?.previewRef && inputAttachments.openable(file) && recoveredInputRefs.get(file.path);
+          return token ? { ...file, previewRef: token } : file;
+        });
+        return { ...message, attachments };
+      });
+      pagedInputs.remember(page.messages);
+    }
     const first = page.history.messageIndices[0];
     // A page can begin at an old reply whose user message is on the preceding
     // page. Use its original turn when resolving archived delivery links.
@@ -460,6 +473,20 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
       const result = record ? combinedArchivePage(value, page) : { ...nativeSource.snapshot(page, owner.adapterId), runtimeSwitching: switching };
       pagedInputs.remember(result.messages);
       return result;
+    },
+    verifyRecoveredRunnerInput(token, run) {
+      if (!recoveredInputRefs?.has(require('../pi-session/attachment-contract').previewPath(token))) return;
+      if (closed || switching) return false;
+      // Gallery requests can share a queued check. A request arriving after dispatch,
+      // including a post-read check, must observe a fresh ownership decision.
+      if (!pendingInputScope) {
+        pendingInputScope = lastInputCheck.then(() => new Promise(resolve => setImmediate(resolve))).then(() => {
+          pendingInputScope = null;
+          return verifyRecoveredInputScope();
+        });
+        lastInputCheck = pendingInputScope.catch(() => {});
+      }
+      return pendingInputScope.then(runs => !closed && !switching && Array.isArray(runs) && runs.includes(run));
     },
     hasPresentedInputAttachment(token, size) {
       return !closed && !switching && (pagedInputs.has(token, size) || inputAttachments.contains(snapshot().messages, token, size));

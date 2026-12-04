@@ -5,7 +5,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { nativeImage } = require('electron');
+const { dialog, nativeImage } = require('electron');
 const journal = require('../../main/conversation/file-change-journal');
 const history = require('../../main/conversation/device-history-artifacts.cjs');
 const storage = require('../../main/conversation/device-artifact-archive.cjs');
@@ -23,6 +23,7 @@ const previews = ['harp-desktop-6.png', 'harp-mobile-500.png'];
 const temporary = previews.map(name => '.soduwork/tmp/' + name);
 const evidence = ['.soduwork/evidence/harp-desktop.png', '.soduwork/evidence/harp-mobile.png'];
 const pi = 'pi-museum', harp = 'opencode-harp';
+const codex = 'codex-generated-image';
 const delayed = 'opencode-late-images', laterFiles = ['later-a.png', 'later-b.png'];
 const initialWidths = [321, 112, 113, 114], revisedWidth = 219;
 function declare(paths) {
@@ -34,14 +35,14 @@ function picture(width, jpeg) {
   return jpeg ? image.toJPEG(85) : image.toPNG();
 }
 
-async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot }) {
+async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot, deviceHistory, identity }) {
   const fixtureFile = path.join(root, 'media-sessions.json');
   const records = phase === 'restart' ? JSON.parse(fs.readFileSync(fixtureFile, 'utf8')) : {};
   let serial = 0, current;
   const cwd = id => path.join(root, id);
   const snapshot = id => ({ adapterId: records[id].adapterId, messages: records[id].messages,
     ...(id === delayed ? { fileChanges: records[id].journal } : {}),
-    tools: [], status: 'idle', execution: { running: false } });
+    tools: records[id].tools || [], status: 'idle', execution: { running: false } });
   async function record(id, prompt, answer, files, submittedId) {
     const artifactRoot = cwd(id);
     fs.mkdirSync(artifactRoot, { recursive: true });
@@ -81,7 +82,28 @@ async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot 
     assert.ok(evidence.every(name => records[harp].saved.archive.versions.some(item => item.relative === name && item.metadata.processEvidence)));
     await record(harp, 'Show the remaining images.', ['\x60\x60\x60soduwork-media', '{ "type": "image", "items": [] }',
       '\x60\x60\x60', '', declare(['damaged.jpg'])].join('\n'), [['damaged.jpg', Buffer.from('Not a JPEG')]]);
+    const bytes = picture(148, false), callId = 'native-image-34';
+    const hash = require('node:crypto').createHash('sha256').update(callId).update('\0').update(bytes).digest('hex');
+    const original = 'generated-image-' + hash.slice(0, 16) + '.png';
+    records[codex] = { adapterId: 'codex', messages: [], tools: [
+      { callId, id: 'image-call', name: 'Image generation', state: 'done', after: 0, result: 'Generated image: ' + original },
+    ] };
+    await record(codex, 'Draw a jacaranda tree.', declare([]), [[original, bytes], ['Jacaranda.png', bytes]]);
+    await record(codex, 'Describe the weather.', declare([]), []);
+    // Reopen a legacy index that recorded both immutable files as secondary outputs.
+    for (const version of records[codex].saved.archive.versions) version.metadata.primary = false;
+    for (const item of records[codex].saved.items) item.metadata.primary = false;
     await record(delayed, 'Show the two proposed images.', declare([laterFiles[0], path.join(cwd(delayed), laterFiles[1])]), []);
+  }
+  if (phase === 'live') {
+    const [entry] = await deviceHistory.register([{ id: codex, cwd: cwd(codex), adapterId: 'codex', count: 4,
+      workOwner: require('../../main/platform-connections/runtime.cjs').scope(identity),
+      creator: { account: 'one', hub: identity.hub } }]);
+    const stored = await deviceHistory.store.saveDeviceHistory(codex, {
+      snapshot: snapshot(codex), localArtifactHistory: records[codex].saved,
+      coverage: { complete: true, sources: [{ id: codex, adapterId: 'codex', userBadgesVersion: 1, planStatusVersion: 1 }] },
+    }, { expectedRevision: entry.replicaRevision });
+    assert.equal(stored.ok, true);
   }
   const privateFiles = new Set(temporary.map(name => path.resolve(cwd(harp), name)));
   const privateReads = [], restore = [];
@@ -98,8 +120,17 @@ async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot 
     if (decodeURI(request.url).includes('/.soduwork/tmp/')) network.push(request.url);
     done({});
   });
-  ipcMain.handle('pi-session-open', (_event, options) => {
+  ipcMain.handle('pi-session-open', async (_event, options) => {
     const id = options.chatId, row = records[id]; assert.ok(row);
+    if (id === codex) {
+      const handle = await deviceHistory.open(id, { historyPreview: true });
+      assert.ok(handle, 'open the registered native history');
+      const saved = await deviceHistory.store.deviceHistory(id);
+      assert.equal(saved.localArtifactHistory.archive.versions.filter(file => file.metadata.generatedImage).length, 1);
+      sessions.set(handle.ref, handle); current = handle;
+      return { ok: true, ref: handle.ref, sessionId: id, cwd: handle.cwd, adapterId: 'codex',
+        localReplica: Boolean(handle.localReplica), snapshot: handle.snapshot() };
+    }
     const handle = { sessionId: id, ref: 'media-' + ++serial, adapterId: row.adapterId, cwd: cwd(id),
       snapshot: () => snapshot(id), outputSnapshot: () => scans.scan(cwd(id), 0, Date.now(), row.journal) };
     // A live index can reach the renderer before the per-turn backups are available.
@@ -129,7 +160,7 @@ async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot 
     await until(() => js('NativeChat.sessionInfo()?.sessionId===' + JSON.stringify(id)), 'opening ' + id);
   }
   function mediaState() {
-    return js('Array.from(document.querySelectorAll("#nchatList .nmsg.ai"), message => ({' +
+    return js('Array.from(document.querySelectorAll("#nchatList .nmsg.ai[data-message-owner]"), message => ({' +
       'text:message.querySelector(".ntext")?.innerText, cards:[...message.querySelectorAll("[data-output-image]")].map(n=>[n.querySelector("img")?.naturalWidth||0,n.dataset.outputImage]),' +
       'galleries:[...message.querySelectorAll(".noutput-gallery.nmedia-grid")].map(group=>[...group.querySelectorAll("[data-output-image] img")].map(img=>img.naturalWidth)),' +
       'statuses:[...message.querySelectorAll("[role=status]")].map(node=>node.innerText),' +
@@ -153,6 +184,41 @@ async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot 
     }
     await js('document.querySelector(".nmsg.ai .noutput-gallery [data-output-image]").click()');
     await until(() => js('document.querySelector(".ncw-image img")?.naturalWidth===321'), 'original scroll opens with its original bytes');
+  }
+  async function checkCodex() {
+    const saved = await deviceHistory.store.deviceHistory(codex);
+    const original = saved.localArtifactHistory.archive.versions.find(row => row.metadata.generatedImage);
+    const imageId = 'version:' + original.versionId;
+    let state;
+    try {
+      await until(async () => {
+        state = await mediaState();
+        return state.length === 2 && state.every(reply => reply.diagnostics.includes('invalid')) &&
+          state[0].cards.length === 1 && state[0].cards[0][0] === 148 &&
+          await js('document.querySelectorAll("#nchatList .ndelivery [data-delivery-title]").length === 1');
+      }, 'the native image retains one preview and one delivery card beside the invalid declaration');
+    } catch (error) { throw Error(error.message + ': ' + JSON.stringify(state)); }
+    assert.equal(state[0].cards[0][1], imageId);
+    assert.deepEqual(state[1].cards, [], 'an invalid declaration in a different turn cannot borrow the generated image');
+    const owner = '#nchatList [data-message-owner="1"]';
+    const click = async selector => {
+      const target = JSON.stringify(owner + ' ' + selector);
+      await until(() => js('!!document.querySelector(' + target + ')?.getClientRects().length'), selector);
+      await js('document.querySelector(' + target + ').click()');
+    };
+    await click('[data-output-image]');
+    await until(() => js('document.querySelector(".ncw-image img")?.naturalWidth===148'), 'the generated image opens in the workbench');
+    const exportFile = path.join(root, 'exported-native-image.png'), showSaveDialog = dialog.showSaveDialog;
+    fs.rmSync(exportFile, { force: true });
+    dialog.showSaveDialog = async (_parent, options) => {
+      assert.equal(options.defaultPath, original.relative);
+      return { canceled: false, filePath: exportFile };
+    };
+    try {
+      await click('[data-delivery-export-version="' + imageId + '"]');
+      await until(() => fs.existsSync(exportFile) && fs.statSync(exportFile).size === original.metadata.size, 'export of the frozen PNG');
+      assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(exportFile)).digest('hex'), original.sha256);
+    } finally { dialog.showSaveDialog = showSaveDialog; }
   }
   async function checkHarp() {
     let state;
@@ -208,7 +274,15 @@ async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot 
   try {
     await js('SoduWorkAPI.myModels=async()=>({usable:[{name:"fixture", label:"Fixture"}]});void 0');
     await enter(pi); await checkScrolls(phase === 'restart');
+    await enter(codex); await checkCodex();
+    await screenshot('native-drawing-' + phase);
     await enter(harp); await checkHarp();
+    const saved = await deviceHistory.store.deviceHistory(codex);
+    const original = saved.localArtifactHistory.archive.versions.find(row => row.metadata.generatedImage);
+    const foreign = await js('soduWorkAPI.conversationSession.artifactAction(NativeChat.sessionInfo().ref,' +
+      JSON.stringify('version:' + original.versionId) + ',"image")');
+    assert.equal(foreign.ok, false, 'switching conversations cannot carry the previous drawing or its reader');
+    assert.equal(foreign.data, undefined);
     await enter(pi); await checkScrolls(phase === 'restart');
     if (phase === 'live') {
       await send(revised);
@@ -217,7 +291,8 @@ async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot 
     }
     await enter(delayed); await checkDelayed(phase === 'restart');
     if (phase === 'live') { await send(createLater); await checkDelayed(true); }
-    await enter(harp); await checkHarp(); await enter(delayed); await checkDelayed(true);
+    await enter(harp); await checkHarp(); await enter(codex); await checkCodex();
+    await enter(delayed); await checkDelayed(true);
     await enter(pi); await checkScrolls(true);
     await screenshot(phase);
     if (phase === 'live') {
@@ -225,11 +300,12 @@ async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot 
       for (const name of scrolls) fs.unlinkSync(path.join(cwd(pi), name));
       for (const name of ['index.html', ...evidence, 'damaged.jpg']) fs.unlinkSync(path.join(cwd(harp), name));
       for (const name of laterFiles) fs.unlinkSync(path.join(cwd(delayed), name));
+      for (const row of records[codex].saved.archive.versions) fs.unlinkSync(path.join(cwd(codex), row.relative));
     }
     assert.deepEqual(privateReads, [], 'private screenshot bytes must not be opened by Electron main');
     assert.deepEqual(network, [], 'the renderer must not request a private screenshot URL');
     assert.deepEqual(await js('window.errors'), []);
-    console.log('Media declarations: ' + phase + ' passed for Pi and OpenCode.');
+    console.log('Media declarations: ' + phase + ' passed for Pi, OpenCode and Codex.');
   } finally {
     for (const undo of restore.reverse()) undo();
   }

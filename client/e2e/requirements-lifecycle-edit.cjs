@@ -293,9 +293,14 @@ app.whenReady().then(async () => {
 
     await js(`RequirementsDetail.close(true);setPhase('doing');Object.assign(tasks[0],{
       maintenanceBlocked:false,canContinueExecution:true,canSubmitReview:false,ai:{state:'done'},
-      workRouting:{conversationTurn:{state:'completed'},reworkPending:{state:'awaiting_executor',feedback:'补充结尾'}}
+      workRouting:{conversationTurn:{state:'completed'},reworkPending:{state:'awaiting_executor',feedback:'补充结尾',
+        failedChecks:[{label:'确认篇幅',evidence:'技术核验：正文采用 UTF-8，17,452 字节。请确认期望的篇幅。'}]}}
     });RequirementsBoard.render(true);RequirementsDetail.open('lifecycle')`);
     await until(`!!document.querySelector('[data-rq-rework]')`, 'executor rework entry');
+    assert.doesNotMatch(await js(`document.querySelector('.rq-rework-pending').innerText`), /17,452/);
+    assert.match(await js(`document.querySelector('.rq-rework-pending').innerText`), /确认篇幅/);
+    await click('.rq-rework-checks summary');
+    assert.match(await js(`document.querySelector('.rq-rework-checks details[open]').innerText`), /17,452/);
     assert.equal(await js(`Requirements.inScope(tasks[0],'actionable',{})`), true);
     for (let index = 0; index < 3; index++) await js(`notifyTaskChange()`);
     assert.equal(await js(`!!document.querySelector('[data-rq-rework]')`), true);

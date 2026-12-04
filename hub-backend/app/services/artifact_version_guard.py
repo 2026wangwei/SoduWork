@@ -18,6 +18,11 @@ def _round(value):
         return 0
 
 
+def next_artifact_round(receipts, source_ref):
+    return 1 + max((_round((row.detail or {}).get("round")) for row in receipts
+                    if (row.detail or {}).get("ref") == source_ref), default=0)
+
+
 async def require_rework_execution(session, task, source_ref, round_no):
     """Fence automatic collection by the accepted execution after the last rejection.
 

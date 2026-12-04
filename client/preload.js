@@ -127,6 +127,7 @@ const conversationSession = {
   writeOutput: (ref, p, text) => ipcRenderer.invoke('pi-session-write-output', ref, p, text),
   readOutputBinary: (ref, p) => ipcRenderer.invoke('pi-session-read-output-binary', ref, p),
   requirementDeliveryReceipts: (ref, taskId) => ipcRenderer.invoke('requirement-delivery-receipts', ref, taskId),
+  unconfirmedTextDelivery: (taskId, turn) => ipcRenderer.invoke('requirement-text-delivery-unconfirmed', taskId, turn),
   inspectDelivery: (ref, ids) => ipcRenderer.invoke('conversation-delivery-inspect', ref, ids),
   prepareDelivery: (ref, ids) => ipcRenderer.invoke('conversation-delivery-prepare', ref, ids),
   openDeliveryArchive: (ref, ids, options) => ipcRenderer.invoke('conversation-delivery-open-archive', ref, ids, options)

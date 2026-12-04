@@ -610,6 +610,9 @@ async def conversation_task_turn(
         await task_access.publish_task(session, task, "task.updated", task_api)
     except Exception as error:  # delivery is committed even if realtime is unavailable
         log.warning("推送会话任务变更失败：%s", type(error).__name__)
+    if ((body.get("action") or "prepare") == "prepare" and receipt.get("executor") == "native"
+            and receipt.get("ownerScope") and receipt.get("requirementVersion")):
+        receipt = {**receipt, "supportsTextDelivery": True}
     return {"ok": True, "turn": receipt, "task": task_to_api(task)}
 
 

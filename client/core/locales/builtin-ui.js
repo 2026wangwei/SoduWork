@@ -1,6 +1,10 @@
 /* System-authored capability and requirement copy, shared by renderer and main process. */
 (function (global) {
   const rows = {
+    '服务未确认本轮正文已送审。本机已保留正文，请打开原会话并核对验收记录，再决定是否重新提交。': ['The service has not confirmed that the manuscript was submitted for review. A copy is saved on this device. Open the original chat and check the review record before resubmitting.', '本文の検収依頼をサービスが確認できていません。本文はこの端末に保存されています。再提出する前に元の会話と検収記録を確認してください。', '서비스에서 본문의 검토 제출을 확인하지 못했습니다. 본문은 이 기기에 저장되어 있습니다. 다시 제출하기 전에 원래 대화와 검토 기록을 확인하세요.'],
+    '处理建议：': ['Suggested action: ', '対応案：', '조치 제안: '],
+    '查看完整验收依据': ['View full review evidence', '検収の根拠をすべて表示', '전체 검수 근거 보기'],
+    '每项完整验收依据可在需求详情中展开查看。': ['Expand each item in the requirement details to read the full review evidence.', '要件の詳細で各項目を展開すると、検収の根拠をすべて確認できます。', '요구사항 상세에서 각 항목을 펼쳐 전체 검수 근거를 확인할 수 있습니다.'],
     '等待补充说明': ['Awaiting clarification', '補足の回答待ち', '추가 설명 대기 중'],
     '作为需求补充发送': ['Send as a requirement follow-up', '要件への補足として送信', '요구사항에 대한 추가 답변으로 보내기'],
     '作为普通讨论发送': ['Send as a chat message', '通常のメッセージとして送信', '일반 대화로 보내기'],

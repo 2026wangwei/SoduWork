@@ -181,6 +181,44 @@ function workspace(t) {
   return {cwd, handle, write, since:value=>{turnSince=value;}};
 }
 
+test('automatic text review requires negotiated support, a current manuscript and the matching Hub acknowledgement', async t => {
+  const crypto = require('node:crypto');
+  const f = workspace(t), {prepare} = require('../main/pi-session/task-input');
+  const identity = {hub:'http://fixture',clientId:'d',session:
+    Buffer.from(JSON.stringify({typ:'device',uid:'u',cid:'d',iat:1,exp:9e9})).toString('base64url') + '.' + '0'.repeat(64)};
+  let supported = true, loseAck = false;
+  const complete = [];
+  const task = {id:'t',status:'doing',workRouting:{executionSubmissionMode:'auto'}};
+  t.mock.method(global,'fetch', async (url,options) => {
+    if (url.endsWith('/tasks/t')) return Response.json(task);
+    if (url.endsWith('/attachments')) return Response.json([]);
+    const body = JSON.parse(options.body);
+    const state = {prepare:'queued',start:'running',complete:'completed'}[body.action];
+    const turn = {turnId:body.turnId,conversationId:body.conversationId,executor:'native',state,supportsTextDelivery:supported};
+    if (state === 'completed') {
+      complete.push(body);
+      if (body.deliveryText && !loseAck) turn.textDelivery = {versionId:'version',requestId:'approval',
+        sha256:crypto.createHash('sha256').update(body.deliveryText).digest('hex')};
+    }
+    return Response.json({turn,task});
+  });
+  async function run(id, answer) {
+    const job = await prepare(identity,'t','chat',id,'写一篇散文',{submissionMode:'auto'},{handle:f.handle,app:{getPath:()=>f.cwd}});
+    assert.equal(job.deliveryPrompt.includes('<!-- soduwork-delivery-text:' + id), supported);
+    assert.doesNotMatch(job.text, /soduwork-delivery-text/);
+    await job.beforeTurn();
+    return job.afterTurn('completed',{ok:true,snapshot:{status:'idle',messages:[
+      {role:'user',submissionId:id},{role:'assistant',text:answer ?? '<!-- soduwork-delivery-text:' + id + ' -->\n雨后。\n<!-- /soduwork-delivery-text -->'},
+    ]}});
+  }
+  await run('first'); assert.equal(complete.at(-1).deliveryText,'雨后。');
+  await run('unmarked', '只是进度说明。'); assert.equal(complete.at(-1).deliveryText,undefined);
+  supported = false;
+  await run('legacy'); assert.equal(complete.at(-1).deliveryText,undefined);
+  supported = true; loseAck = true;
+  await assert.rejects(run('unconfirmed'),/未确认本轮正文/);
+});
+
 test('a native clarification keeps the original requirement and delivers the answer from its workspace', async t => {
   const f = workspace(t), calls = [], prepare = require('../main/pi-session/task-input').prepare;
   const identity = {hub:'http://fixture', clientId:'d', session:

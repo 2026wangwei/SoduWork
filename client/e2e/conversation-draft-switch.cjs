@@ -22,7 +22,7 @@ async function until(source) {
 }
 async function check(name, run) {
   try { await run(); report.cases.push({ name, ok: true }); }
-  catch (error) { report.cases.push({ name, ok: false, error: error.stack }); }
+  catch (error) { report.cases.push({ name, ok: false, error: error.stack, state: await js('({notices:notices.slice(-4),issue:document.querySelector(\'.nmsg.error,.nerror,.nchat-error,.nchat-error-card\')?.textContent,transcript:document.querySelector(\'#nchatList\')?.textContent?.slice(-500)})') }); }
 }
 async function type(selector, text) {
   await js(`(()=>{const input=document.querySelector(${JSON.stringify(selector)});input.value=${JSON.stringify(text)};
@@ -68,7 +68,7 @@ app.whenReady().then(async () => {
   await js(`window.fixtureErrors=[];window.notices=[];window.sent=[];window.failSend=false;
     addEventListener('error',e=>fixtureErrors.push(e.message));addEventListener('unhandledrejection',e=>fixtureErrors.push(String(e.reason)));
     window.petSay=value=>notices.push(value);window.owner='one';
-    window.snapshot={adapterId:'pi',status:'idle',messages:[],tools:[],execution:{queue:[],turnQueue:{}}};
+    window.snapshot={adapterId:'pi',status:'idle',messages:[],tools:[],modelSelection:{name:'fixture-model',model:{id:'fixture-model'}},execution:{queue:[],turnQueue:{}}};
     window.SoduWorkAPI={online:true,taskStorageKey:()=>owner,pluginCatalog:async()=>({items:[
       {pluginId:'method-a',name:'method-a',personal:true,installed:true,enabled:true},
       {pluginId:'method-b',name:'method-b',personal:true,installed:true,enabled:true}]}),
@@ -204,16 +204,20 @@ app.whenReady().then(async () => {
     try {
       await mirror.loadFile(html);
       const evaluate = value => mirror.webContents.executeJavaScript(value, true);
-      await evaluate(`document.body.innerHTML='<textarea id="nchatInput"></textarea>';void 0;`);
-      for (const file of ['conversation-attachments.js', 'chat-draft-recovery.js'])
+      await evaluate(`document.body.innerHTML='<textarea id="nchatInput"></textarea><section id="tray"></section>';void 0;`);
+      for (const file of ['conversation-attachments.js', 'chat-draft-recovery.js', 'chat-session-controller.js'])
         await evaluate(read('components/panels/' + file) + '\nvoid 0;');
-      const restored = await evaluate(`(()=>{const input=document.querySelector('#nchatInput');
-        const attachments=ConversationAttachments.create({input});
+      const restored = await evaluate(`(async()=>{const input=document.querySelector('#nchatInput');
+        const attachments=ConversationAttachments.create({input,tray:document.querySelector('#tray')});
         const context={_draftKey:'long-draft-a',_sessionId:'long-draft-a',_draftStorageKey:'soduwork.conversation-drafts.v1',
           _draftStorageLoaded:false,_conversationDrafts:new Map(),_messageAttachments:attachments};
         ChatDraftRecovery.create(context)._restoreConversationDraft();
-        return {text:attachments.submissionText(input.value),files:attachments.files().length,input:input.value};})()`);
-      assert.deepEqual(restored, { text: longBody + '\n续聊补充', files: 1, input: '' });
+        const missing=attachments.missingCount();context._mount=()=>document.body;
+        const blocked=(await ChatSessionController.create(context)._sendCore())===false;
+        document.querySelector('[data-catt-discard-missing]').click();
+        return {text:attachments.submissionText(input.value),files:attachments.files().length,input:input.value,
+          missing,blocked,cleared:!attachments.needsReselection()};})()`);
+      assert.deepEqual(restored, { text: longBody + '\n续聊补充', files: 1, input: '', missing:1, blocked:true, cleared:true });
     } finally { mirror.destroy(); }
   });
   await check('长正文发送失败恢复及重试均只包含一次原文，并保留普通图片', async () => {
@@ -241,6 +245,87 @@ app.whenReady().then(async () => {
     await js(`openComposePanel({chatId:'long-draft-a'})`);
     assert.equal((await state('nchat')).text, ''); assert.equal((await state('nchat')).files.length, 0);
   });
+  await check('a refused starter keeps its exact PNG and text through edits, repeated refusal and an ordinary retry', async () => {
+    await js(read('components/panels/panels-compose-work-actions.js') + '\nvoid 0');
+    await js(`window.admissions=[];window.preflightCount=0;window.holdPreflight=true;
+      const create=ChatComposerControls.create;
+      ChatComposerControls.create=(...args)=>{const controls=create(...args);const wait=controls.waitForAccess;
+        controls.waitForAccess=async()=>{preflightCount++;if(holdPreflight)throw Error('Execution options not confirmed');
+          if(window.gateNext){gateNext=false;await new Promise(resolve=>window.releaseGate=resolve);}return wait();};return controls;};
+      const api=soduWorkAPI.conversationSession;
+      api.startFirstSend=async req=>{admissions.push(req);return {ok:true,row:{title:req.text}};};
+      api.waitFirstSend=async id=>({ok:true,row:{status:'accepted',sessionId:'accepted-pencil',attemptId:id}});
+      api.attachFirstSend=async id=>({ok:true,ref:'pencil-ref',sessionId:'accepted-pencil',snapshot});
+      openComposePanel({newSession:true,prefill:'Describe the attached sketch'});void 0;`);
+    await paste('cp', '铅笔.png');
+    await js("document.querySelector('#cpGo').click()");
+    await until("preflightCount===1 && document.querySelector('#cpGo').getAttribute('aria-busy')==='false'");
+    const first=await state('nchat');
+    assert.equal(first.text,'Describe the attached sketch');
+    assert.deepEqual(first.files,['铅笔.png']);assert.equal(await js('admissions.length'),0);
+    await until("!!document.querySelector('#nchatAtts img')?.naturalWidth");
+    await type('#nchatInput','Use the revised caption');
+    assert.equal(await js('NativeChat.send()'),false);
+    assert.deepEqual((await state('nchat')).files,['铅笔.png']);
+    await js("openComposePanel({chatId:'other-attachment-chat'})");
+    assert.deepEqual((await state('nchat')).files,[]);
+    await js('openComposePanel({newSession:true})');
+    assert.equal((await state('cp')).text,'Use the revised caption');
+    assert.deepEqual((await state('cp')).files,['铅笔.png']);
+    await js("document.querySelector('#cpGo').click()");
+    await until("preflightCount===3 && document.querySelector('#cpGo').getAttribute('aria-busy')==='false'");
+    assert.deepEqual((await state('nchat')).files,['铅笔.png']);
+    await js('holdPreflight=false;void 0;');
+    assert.equal(await js('NativeChat.send()'),true);
+    const admitted=await js('admissions.map(r=>({text:r.text,files:r.attachments.map(f=>({name:f.name,bytes:Array.from(f.data)}))}))');
+    assert.equal(admitted.length,1);assert.equal(admitted[0].text,'Use the revised caption');
+    assert.deepEqual(admitted[0].files.map(f=>f.name),['铅笔.png']);
+    assert.deepEqual(Buffer.from(admitted[0].files[0].bytes), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jxqkAAAAASUVORK5CYII=','base64'));
+    assert.deepEqual((await state('nchat')).files,[]);
+    await type('#nchatInput','Continue with text alone');
+    assert.equal(await js('NativeChat.send()'),true);
+    assert.deepEqual(await js('sent.at(-1).slice(1,3)'),['Continue with text alone',[]]);
+  });
+  await check('editing a handed-off starter while its permission check is pending keeps the revised submission', async () => {
+    await js("openComposePanel({newSession:true,prefill:'Caption before editing'});window.gateNext=true;void 0;");
+    await paste('cp', 'before.png');
+    await js("document.querySelector('#cpGo').click()");
+    await until("typeof releaseGate==='function'");
+    assert.deepEqual((await state('nchat')).files, ['before.png']);
+    await js("document.querySelector('#nchatAtts [data-catt-remove]').click()");
+    await paste('nchat','after.png');
+    await type('#nchatInput', 'Edited while checking');
+    const count = await js('admissions.length');
+    await js("releaseGate();void 0;");
+    await until("document.querySelector('#cpGo').getAttribute('aria-busy')==='false'");
+    assert.equal(await js('admissions.length'), count);
+    assert.deepEqual((await state('nchat')).files, ['after.png']);
+    assert.equal(await js('NativeChat.send()'), true);
+    assert.deepEqual(await js('admissions.slice('+count+').map(r=>[r.text,r.attachments.map(f=>f.name)])'),
+      [['Edited while checking', ['after.png']]]);
+  });
+  for (const edit of ['remove image', 'replace image', 'remove plugin', 'remove skill']) {
+    await check('a pending starter respects a composer-only edit: ' + edit, async () => {
+      await js("openComposePanel({newSession:true,prefill:'Review the sketch'});window.releaseGate=null;window.gateNext=true;void 0;");
+      await paste('cp', 'original.png');
+      if (edit === 'remove plugin') await pick('cp', 'plugin', 'method-a');
+      if (edit === 'remove skill') await pick('cp', 'skill', 'report');
+      await js("document.querySelector('#cpGo').click()");
+      await until("typeof releaseGate==='function'");
+      if (edit.includes('image')) {
+        await js("document.querySelector('#nchatAtts [data-catt-remove]').click()");
+        if (edit === 'replace image') await paste('nchat', 'replacement.png');
+      } else {
+        const selector = edit === 'remove skill' ? '.nbox [data-remove-skill]' : '.nbox .nplugin-chip button';
+        await js('document.querySelector(' + JSON.stringify(selector) + ').click()');
+      }
+      const expected = await state('nchat'), count = await js('admissions.length');
+      await js("releaseGate();void 0;");
+      await until("document.querySelector('#cpGo').getAttribute('aria-busy')==='false'");
+      assert.equal(await js('admissions.length'), count);
+      assert.deepEqual(await state('nchat'), expected);
+    });
+  }
   report.errors.push(...await js('fixtureErrors'));
   report.ok = report.cases.every(row => row.ok) && !report.errors.length;
 }).catch(error => report.errors.push(error.stack)).finally(async () => {

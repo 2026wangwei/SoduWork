@@ -129,7 +129,7 @@ if (typeof electron === 'string') {
     fs.writeFileSync(preload, `const {contextBridge,ipcRenderer}=require('electron'); let closeDeskWindowCalls=0;
       contextBridge.exposeInMainWorld('soduWorkAPI',{
         getHubConnection:async()=>({hub:${JSON.stringify(hub)},internalTest:true}),
-        localModels:{get:()=>ipcRenderer.invoke('local-models-get'),save:async input=>{
+        localModels:{get:choice=>ipcRenderer.invoke('local-models-get',choice),save:async input=>{
           await ipcRenderer.invoke('fixture-before-local-save');return ipcRenderer.invoke('local-models-save',input)},
           test:(id,name)=>ipcRenderer.invoke('local-models-test',id,name)},
         closeDeskWindow:()=>{closeDeskWindowCalls++},
@@ -195,6 +195,14 @@ if (typeof electron === 'string') {
     const raw = fs.readFileSync(path.join(profile, 'local-models.secure.json'), 'utf8');
     assert.ok(JSON.parse(raw).cipher); assert.equal(raw.includes(key), false); assert.equal(raw.includes('shared-model'), false);
     record('Adding one local model saves one encrypted record and renders one editable row and count');
+    const beforeRead = requests.length;
+    const selectedId = store.get().usable[0].name;
+    const verified = await js('SoduWorkAPI.myModels({confirmLocalChoice:' + JSON.stringify(selectedId) + '})');
+    assert.equal(verified.localCatalogOnly, true);
+    assert.equal(verified.localRevision, store.get().revision);
+    assert.equal(verified.usable[0].name, selectedId);
+    assert.equal(requests.length, beforeRead, 'The selected device model must not depend on a Hub directory read');
+    record('The current encrypted device catalog admits the selected model without a Hub request');
 
     await win.loadURL(desk); await until('_mdLoadState==="ready"');
     await click('[data-mdselect="' + localId + '"]'); await assertLocalCount(1);

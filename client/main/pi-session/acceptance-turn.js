@@ -262,6 +262,7 @@ async function prepare({ identity, taskId, turnId = '', instruction = '', reques
       checks: criteria.map(c => ({ criterion: c.id, result: 'pass 或 fail', evidence: '文件名、位置、实际检查结果或缺失证据' })) };
     lines.push('本轮已授权自动验收。可使用已选插件协助分析；不得直接调用任务状态或审批接口。',
       '全部标准满足才选择 approve；任一不满足或无法证实选择 reject，并在 evidence 写明可复核依据。',
+      '每个 fail 的 evidence 分三行：“未通过原因：…”、“处理建议：…”、“核验依据：…”。前两行各用简短一句说明缺少什么、下一步如何处理，均须依据实际核验；技术记录放在第三行。',
       '完成后将下列结构的 UTF-8 JSON 写入 ' + JSON.stringify(reportPath) + '，每条标准恰好一项：\n' + render(example),
       '会话完成后 SoduWork 将重新校验权限与版本，并依报告提交验收。当前回复只能说明核验建议，不得声称验收已提交或需求已完成；最终状态以随后返回的验收确认卡为准。');
     result.reportPath = reportPath;

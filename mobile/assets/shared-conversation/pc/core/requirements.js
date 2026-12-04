@@ -87,6 +87,8 @@
     if (issue?.code === 'review_unassigned' && !restoredReview) return {text:'验收受阻', className:'is-stalled',
       guidance:deliveryGuidance.review_unassigned, reason:String(issue.reason || ''), blocked:true};
     if (phase === 'reviewing' || approval(task, context)?.action === 'review' || waitingOn(task, context).length) return null;
+    if (task.localTextDeliveryUnconfirmed === true) return {text:'交付待处理', className:'is-stalled', blocked:false,
+      guidance:'服务未确认本轮正文已送审。本机已保留正文，请打开原会话并核对验收记录，再决定是否重新提交。'};
     const pending = ['capture_pending', 'sync_pending'].includes(issue?.code);
     const interrupted = ['failed', 'cancelled'].includes(turn.state) && !gate && !routing.reworkPending &&
       (!turn.executor || turn.executor === 'native') && !executionActive(task);
@@ -98,6 +100,12 @@
       guidance:turn.state === 'cancelled' ? '本轮执行已停止，可在最近聊天中查看原会话。'
         : '本轮执行未完成，请在最近聊天中查看原会话了解详细原因。', blocked:true, interrupted:true};
     if (turn.state !== 'completed') return null;
+    if (turn.executor === 'native' && routing.outputContract?.deliveryForm === 'text' && !turn.textDelivery &&
+        (routing.executionSubmissionMode === 'auto' || routing.executionSubmissionChoice === 'infer') &&
+        routing.executionSubmissionChoice !== 'manual') {
+      return {text:'交付待处理', className:'is-idle', blocked:false,
+        guidance:'本轮尚未提交正文验收。请在原会话继续，要求 AI 提交完整正文供验收。'};
+    }
     return {text:routing.executionSubmissionMode === 'manual' ? '待提交验收' : '交付待处理',
       className:'is-idle', reason:'', blocked:false};
   }

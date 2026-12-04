@@ -388,7 +388,8 @@ function createPiSessionBridge(options) {
           segments: await require('../conversation/unstarted-pi-recovery.cjs').retire(previous, historyRecovery, legacySegments),
           deviceHistoryComplete: true,
           deviceTransferId: row.deviceTransferId || '',
-          deviceHistoryContext: require('../conversation/device-history-handover.cjs').context(row, historyRecovery.historyRecovery?.attachments || []),
+          deviceHistoryContext: { ...require('../conversation/device-history-handover.cjs').context(row, historyRecovery.historyRecovery?.attachments || []),
+            ...(row.historyProtection ? { historyProtection: row.historyProtection } : {}) },
           historyRecovery: historyRecovery.historyRecovery, readOnly: legacyOptions.readOnly,
           accessPolicy: legacyOptions.accessPolicy, activePluginIds: [],
           active: { sessionId: raw.sessionId, adapterId, ref: raw.ref,
@@ -425,7 +426,11 @@ function createPiSessionBridge(options) {
       const entry = {
         ref, sessionId, raw, record, supervisor, closed: false, view: null, runtimeView: null, switchable: true,
       };
-      entry.raw = raw = switchable.create({ raw, options: legacyOptions, restored, openNative,
+      const verifyRecoveredInputScope = () => replicaHistory?.verifyRecoveredInputScope?.(restored.id, restored.owner);
+      const recoveredInputRefs = await require('../conversation/presented-input-attachments.cjs')
+        .recoveredRunnerRefs(legacyOptions.app, restored, legacyOptions.identity,
+          () => historyRecovery?.row || replicaHistory?.resolve?.(restored.id), verifyRecoveredInputScope);
+      entry.raw = raw = switchable.create({ raw, options: legacyOptions, restored, openNative, recoveredInputRefs, verifyRecoveredInputScope,
         verifyRecoveredTurn: id => replicaHistory?.prepareContinuation(id, { refresh: true }),
         checkpointRetiringRunner: (id, retiring) => replicaHistory?.checkpointRetiringRunner(id, retiring.sessionId,
           ids => bySessionId.get(id) === entry && !entry.closed && entry.raw.nativeSessionId === retiring.sessionId &&

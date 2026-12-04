@@ -5,6 +5,7 @@ const vm = require('node:vm');
 const fs = require('./renderer-source.cjs');
 const path = require('node:path');
 const Requirements = require('../core/requirements.js');
+const RequirementReviewContext = require('../core/requirement-review-context.js');
 const TaskSync = require('../core/task-sync.js');
 const source = fs.readFileSync(path.join(__dirname, '../components/requirements/requirements-detail.js'), 'utf8');
 const deferred = () => { let resolve; const promise = new Promise(r => {resolve = r;}); return {promise, resolve}; };
@@ -59,6 +60,7 @@ function fixture(overrides = {}) {
     petSay: message => calls.push(['notice', message]), detailId: null,
   };
   context.window = context;
+  context.RequirementReviewContext = RequirementReviewContext;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/task-trace-view.js'), 'utf8'), context);
   Object.assign(context.TaskExecutionJourney, {mount: (node, options) => calls.push(['mount', options]), unmount: () => calls.push(['unmount'])});
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/requirements/requirement-fields.js'), 'utf8'), context);
@@ -1117,8 +1119,8 @@ test('pending rework feedback is rendered as a visible card', async () => {
 
 test('rework detail and the editable draft show the same failed criteria in order', async () => {
   const failedChecks = [
-    {label: 'Audience', evidence: 'Please confirm <readers> & publication channel.'},
-    {label: 'Scope', evidence: 'The release date is unknown.'},
+    {label: 'Audience', evidence: '未通过原因：Audience is unconfirmed.\n处理建议：Please confirm <readers> & publication channel.\n核验依据：No audience was recorded.'},
+    {label: 'Scope', evidence: '未通过原因：The release date is unknown.\n处理建议：Confirm the date.\n核验依据：The signed brief has no release date.'},
   ];
   const feedback = 'Checksum and format passed. '.repeat(30);
   const subject = {...task('rework'), status: 'doing', canContinueExecution: true,
@@ -1126,13 +1128,40 @@ test('rework detail and the editable draft show the same failed criteria in orde
   const f = fixture({getTask: async () => subject});
   await f.api.open(subject.id);
   const card = f.content().innerHTML;
-  assert.match(card, /<ol[^>]*data-user-content[^>]*><li><strong>Audience<\/strong><p>Please confirm &lt;readers&gt; &amp; publication channel\.<\/p><\/li><li><strong>Scope<\/strong><p>The release date is unknown\./);
+  assert.match(card, /<strong>Audience<\/strong><p>Audience is unconfirmed\.\n处理建议：Please confirm &lt;readers&gt; &amp; publication channel\./);
+  assert.match(card, /<strong>Scope<\/strong><p>The release date is unknown\./);
   assert.doesNotMatch(card, /Checksum and format passed|<readers>/);
-  const window = {};
+  const window = {RequirementReviewContext};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/chat-task-controller.js'), 'utf8'), {window});
   const draft = window.ChatTaskController.reworkDraft(subject, feedback);
-  assert.ok(draft.includes('1. Audience\nPlease confirm <readers> & publication channel.\n\n2. Scope\nThe release date is unknown.'));
+  assert.ok(draft.includes('1. Audience\nAudience is unconfirmed.\n处理建议：Please confirm <readers> & publication channel.\n\n2. Scope\nThe release date is unknown.'));
   assert.doesNotMatch(draft, /Checksum and format passed/);
+});
+
+test('mixed rejection evidence remains inspectable without displacing the reason or advice', async () => {
+  const noise = 'The UTF-8 file opens and measures 17,452 bytes. '.repeat(6);
+  const failedChecks = [
+    {label:'确认篇幅与体裁', evidence: noise + '没有需求方的确认。请确认是否采用千字随笔。'},
+    {label:'Scope', evidence: '未通过原因：缺少发布范围。\n处理建议：请补充发布范围。\n核验依据：' + noise},
+    {label:'确认读者与用途', evidence: noise + '请参阅附录。'},
+  ];
+  const taskRow = {...task('mixed'), status:'doing', workRouting:{reworkPending:{feedback:'Original decision', failedChecks}}};
+  const f = fixture({getTask: async () => taskRow});
+  await f.api.open(taskRow.id);
+  const html = f.content().innerHTML;
+  const visible = html.replace(/<details><summary>查看完整验收依据<\/summary>[\s\S]*?<\/details>/g, '');
+  const window = {RequirementReviewContext};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/chat-task-controller.js'), 'utf8'), {window});
+  const draft = window.ChatTaskController.reworkDraft(taskRow);
+  for (const body of [visible, draft]) {
+    assert.match(body, /确认篇幅与体裁/);
+    assert.match(body, /缺少发布范围。\s*处理建议：请补充发布范围。/);
+    assert.match(body, /确认读者与用途/);
+    assert.doesNotMatch(body, /17,452 bytes|请参阅附录/);
+  }
+  assert.equal((html.match(/<summary>查看完整验收依据<\/summary>/g) || []).length, 3);
+  for (const check of failedChecks) assert.ok(html.includes(check.evidence));
+  assert.deepEqual(RequirementReviewContext.failureDetails([{label:'Missing evidence'}]), []);
 });
 
 test('oversized rework evidence keeps every failure in the draft and its complete text in details', async () => {
@@ -1144,17 +1173,17 @@ test('oversized rework evidence keeps every failure in the draft and its complet
     workRouting: {reworkPending: {requestId: 'rejected', feedback, failedChecks}}};
   const f = fixture({getTask: async () => subject});
   await f.api.open(subject.id);
-  const window = {};
+  const window = {RequirementReviewContext};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/chat-task-controller.js'), 'utf8'), {window});
   const draft = window.ChatTaskController.reworkDraft(subject);
   assert.ok(draft.length + feedback.length + 200 < 50000);
   assert.ok(draft.isWellFormed());
-  assert.match(draft, /完整依据可在需求详情中查看/);
+  assert.match(draft, /完整验收依据可在需求详情中展开查看/);
   assert.match(draft, /guide\.md/);
   let previous = -1;
   for (const [i, check] of failedChecks.entries()) {
     assert.ok(f.content().innerHTML.includes(check.evidence));
-    const position = draft.indexOf((i + 1) + '. ' + check.label + '\nReason ' + i);
+    const position = draft.indexOf((i + 1) + '. ' + check.label + '\n');
     assert.ok(position > previous);
     previous = position;
   }

@@ -139,9 +139,12 @@
         const text = String(row && row.text || '');
         const updatedAt = Number(row && row.updatedAt || 0);
         const skills = _skillDraftNames(row && row.skills);
+        const attachmentCount = Number.isInteger(row?.attachmentCount) && row.attachmentCount > 0
+          ? Math.min(row.attachmentCount, global.ConversationAttachments?.MAX_FILES || 20) : 0;
         const keptEmpty = keepsEmptyFirstSend(key, row?.firstSendRetry);
-        if (key && (text.trim() || skills.length || keptEmpty || row?.rework?.taskId && row.rework.owner))
+        if (key && (text.trim() || skills.length || attachmentCount || keptEmpty || row?.rework?.taskId && row.rework.owner))
           ctx._conversationDrafts.set(key, { text, skills, updatedAt: updatedAt || Date.now(),
+            ...(attachmentCount ? { attachmentCount } : {}),
             ...(row.rework ? { rework: row.rework } : {}),
             ...(row.firstSendRetry ? { firstSendRetry: row.firstSendRetry } : {}) });
       });
@@ -159,6 +162,7 @@
         .sort((a, b) => a[1].updatedAt - b[1].updatedAt)
         .slice(-30)
         .map(([key, row]) => ({ key, text: String(row.text || ''), skills: _skillDraftNames(row.skills), updatedAt: row.updatedAt,
+          ...(row.attachmentCount ? { attachmentCount: row.attachmentCount } : {}),
           ...(row.rework ? { rework: row.rework } : {}),
           ...(row.firstSendRetry ? { firstSendRetry: row.firstSendRetry } : {}) }));
       if (rows.length) storage.setItem(ctx._draftStorageKey, JSON.stringify(rows));
@@ -188,20 +192,22 @@
       _scheduleDraftStorage();
     }
   }
-  function _rememberConversationText(key, value, selections) {
+  function _rememberConversationText(key, value, selections, count) {
     if (restoringDraft) return;
     _loadConversationDrafts();
     const resolvedKey = draftKey(key || _draftKeyForCurrentSession());
     const text = String(value || '');
     const skills = _skillDraftNames(selections === undefined ? ctx._conversationDrafts.get(resolvedKey)?.skills : selections);
     const firstSendRetry = ctx._conversationDrafts.get(resolvedKey)?.firstSendRetry;
+    const attachmentCount = count ?? ctx._conversationDrafts.get(resolvedKey)?.attachmentCount;
     const owner = _draftOwnerScope();
     const existing = ctx._conversationDrafts.get(resolvedKey)?.rework;
     const storedRework = existing?.owner === owner ? existing : null;
     const rework = resolvedKey === ctx._sessionId ? _composerRework() : storedRework;
-    if (text.trim() || skills.length || rework?.owner || firstSendRetry && (attachmentDrafts.get(resolvedKey)?.length ||
+    if (text.trim() || skills.length || attachmentCount || rework?.owner || firstSendRetry && (attachmentDrafts.get(resolvedKey)?.length ||
         keepsEmptyFirstSend(resolvedKey, firstSendRetry)))
       ctx._conversationDrafts.set(resolvedKey, { text, skills, updatedAt: Date.now(),
+        ...(attachmentCount ? { attachmentCount } : {}),
         ...(rework?.owner ? { rework } : {}), ...(firstSendRetry ? { firstSendRetry } : {}) });
     else ctx._conversationDrafts.delete(resolvedKey);
     while (ctx._conversationDrafts.size > 30) {
@@ -238,7 +244,8 @@
       sum + (file.nativeReference ? 0 : Number(file.size) || 0), 0);
     while (attachmentDrafts.size > 30 || retainedBytes() > 256 * 1024 * 1024)
       attachmentDrafts.delete(attachmentDrafts.keys().next().value);
-    _rememberConversationText(resolvedKey, _composerText(controls), controls.skills?.selected?.() || []);
+    _rememberConversationText(resolvedKey, _composerText(controls), controls.skills?.selected?.() || [],
+      files.length + (controls.attachments?.missingCount?.() || 0));
   }
   function _conversationDraftText(key) {
     _loadConversationDrafts();
@@ -291,6 +298,8 @@
       input.value = row?.text || '';
       controls.attachments?.clear?.();
       if (files.length) controls.attachments?.add?.(files, 'draft');
+      // Only the number is durable. File objects, bytes and paths belong to this login's live draft.
+      controls.attachments?.restoreMissing?.(Math.max(0, (row?.attachmentCount || 0) - files.length));
       controls.plugins?.clear?.();
       if (plugins.length) controls.plugins?.restore?.(plugins);
       if (action) controls.plugins?.restoreAction?.({ ...action });
@@ -390,7 +399,7 @@
       input.focus();
       return;
     }
-    _restoreFailedComposer(input, draft);
+    _applyComposerDraft(input, draft);
     ctx._retryDraft = null;
     if (ctx._snap && !ctx._runtimeBusy()) {
       ctx._snap = { ...ctx._snap, status: 'idle', statusText: '' };
@@ -435,10 +444,10 @@
       if (typeof petSay === 'function') petSay('输入框里已有新内容，失败的这一轮仍可从“恢复这一轮”取回');
       return;
     }
-    _restoreFailedComposer(input, draft);
+    _applyComposerDraft(input, draft);
     input.focus();
   }
-  function _restoreFailedComposer(input, draft) {
+  function _applyComposerDraft(input, draft) {
     const files = _ordinaryDraftFiles(draft.files);
     _withConversationDraftRestore(() => {
       input.value = String(draft.text || '');
@@ -602,7 +611,7 @@
       say(String(error?.message || error)); return false;
     } finally { recoveringRequirements.delete(draft); }
   }
-  return { firstSendEditState, restoreFirstSendForEdit, _hasConversationDraft, _composerRework, _discardComposerRework, _withConversationDraftRestore, _draftKeyForCurrentSession, _draftOwnerScope, _clearConversationDraftScope, _flushConversationDrafts, _rememberConversationText, _rememberConversationDraft, _conversationDraftText, _conversationDraftSkills, _clearConversationDraft, _moveConversationDraft, _restoreConversationDraft, _retainFailedConversationDraft, _restoreRetainedConversationFailure, _restoreRetryDraft, _openPluginAuthRecovery, _restoreFailedDraft };
+  return { firstSendEditState, restoreFirstSendForEdit, _hasConversationDraft, _composerRework, _discardComposerRework, _withConversationDraftRestore, _draftKeyForCurrentSession, _draftOwnerScope, _clearConversationDraftScope, _flushConversationDrafts, _rememberConversationText, _rememberConversationDraft, _conversationDraftText, _conversationDraftSkills, _clearConversationDraft, _moveConversationDraft, _restoreConversationDraft, _retainFailedConversationDraft, _restoreRetainedConversationFailure, _restoreRetryDraft, _openPluginAuthRecovery, _restoreFailedDraft, _applyComposerDraft };
   }
   global.ChatDraftRecovery = { create };
 })(window);

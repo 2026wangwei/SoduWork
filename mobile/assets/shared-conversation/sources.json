@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "sourceHash": "dea296b4e9dd4acd817a5dbf3b834a18be8c9c47e85a1857263fc6deb7f25e06",
-  "assetHash": "2402e8ed0b610dff3ac2f0d814d38652feb69ce23a2d081bb50ff8746322629d",
+  "sourceHash": "226da4d6811ad2873a92aa4a33b8eeee0089f3042d890a027d3d249986580719",
+  "assetHash": "d476ba722db8b3b40f55a0215178bdfc3f73b5e56fcc221baf946a1098c7161f",
   "runtimeCatalogSha256": "c5b22865efd96603d5eeb4e0cdad72d9261af1d60e873fab0c9168468d420013",
   "files": [
     {
@@ -121,8 +121,8 @@
     },
     {
       "path": "core/locales/en-US-runtime-surfaces.js",
-      "sha256": "e7d3edfaaffb5d495377c3557e49c31fbe0b24fd60c3a67b52b59daa8524e415",
-      "bytes": 51455
+      "sha256": "f2ee848ef7146ed663385f59119fdda3358cb2c844b708c6c94b0dbf79e6e4d5",
+      "bytes": 51586
     },
     {
       "path": "core/i18n.js",
@@ -186,8 +186,8 @@
     },
     {
       "path": "components/panels/conversation-attachments.js",
-      "sha256": "e151edc38ffbc8652a3cddcf3809c17d738d0567413236335aede6fa91824ee2",
-      "bytes": 42042
+      "sha256": "30c6cf92479f2f61a5d4ef05a4f6d7c2cd47fe682079a2bcc6ed3e05a7ca8dfb",
+      "bytes": 43787
     },
     {
       "path": "components/panels/library-file-icons.js",
@@ -196,18 +196,23 @@
     },
     {
       "path": "core/media-declaration.js",
-      "sha256": "24a540efd0ad5dbd2d8e34fdda4c938c157faa49418921957ed89b3679789d2c",
-      "bytes": 2927
+      "sha256": "6aeef2e74d16631dd657896ac648450ff17152814c48949a3b359689093c6436",
+      "bytes": 3168
+    },
+    {
+      "path": "core/requirement-review-context.js",
+      "sha256": "f31ebe4ef46a07dac6e2952b5b83df30908311e2d235cbe73a0591221870d1e9",
+      "bytes": 4310
     },
     {
       "path": "components/panels/chat-output-links.js",
-      "sha256": "f57aabf8cb52359a12a688a4d36549d31834ed86bb7d3eb790739d5dcb5dd819",
-      "bytes": 111881
+      "sha256": "bccaf26a0dd8a6a7ebb89bbb3388ac6910018ba94793324270bbb2971d768579",
+      "bytes": 112232
     },
     {
       "path": "components/panels/chat-deliveries.js",
-      "sha256": "321f123020de41d06b9b2d923d12e71a021c0fb0f5f24185c76e30e426c401a0",
-      "bytes": 54695
+      "sha256": "cbddbcc91a53689d0a4ae8a50f63c91fdb1f223841e86762344c4dd32cf25f63",
+      "bytes": 55006
     },
     {
       "path": "components/panels/chat-thinking-collapse.js",
@@ -296,8 +301,8 @@
     },
     {
       "path": "components/panels/chat-composer-controls.js",
-      "sha256": "e9d7276314b0a5ee984cf7233d44618677dada96729df40394f0404576f1b36d",
-      "bytes": 46248
+      "sha256": "aeec1e34f880afc94ee1c8ef7e7c203a112e1450a1a22a25d007f0b76059b218",
+      "bytes": 46983
     },
     {
       "path": "components/panels/chat-task-start.js",
@@ -311,8 +316,8 @@
     },
     {
       "path": "components/panels/chat-task-controller.js",
-      "sha256": "742bcdea56eb64b7035c6346350f60959e4d1166355ab5d40c79fd86825367be",
-      "bytes": 68923
+      "sha256": "cd7135ceef0b66390f21b730218de6006c0b4b4b7eb4ffdb9e72feddda47830c",
+      "bytes": 69091
     },
     {
       "path": "components/panels/chat-context-meter.js",
@@ -326,8 +331,8 @@
     },
     {
       "path": "components/panels/chat-markdown.js",
-      "sha256": "cf401944ef7829713021cb362d701054f8cd0ddc7bd655e4acdec8e24d046061",
-      "bytes": 7421
+      "sha256": "768930132941d841d94f05a1d778dc987452c7dcb49a58e7cd816f13880f7af6",
+      "bytes": 8257
     },
     {
       "path": "components/panels/chat-reading-position.js",
@@ -371,28 +376,28 @@
     },
     {
       "path": "components/panels/chat-draft-recovery.js",
-      "sha256": "f489accfe6cf6a5f4d01f3c62204c5f67b40431471edf9435c26f5e8bfae18c1",
-      "bytes": 35187
+      "sha256": "72d1dbb6bb90ce0622b686929252dbddd07ea1aa2f96e442caa08124a5f7ca14",
+      "bytes": 36009
     },
     {
       "path": "components/panels/chat-composer-bindings.js",
-      "sha256": "927d794782818ee99408e61740e089b7dd29ede0565e773f46cab45829450fe7",
-      "bytes": 61290
+      "sha256": "67c7f1532298ba736068092550bbaedf7328994654653e36d0455719a608e167",
+      "bytes": 64442
     },
     {
       "path": "components/panels/chat-session-controller.js",
-      "sha256": "27682e15c29a07aa985a3bfb99cbf66d818ca415b5ab297ca7a51b2f87f77ab9",
-      "bytes": 70585
+      "sha256": "8680c16e7bb4c49b849c6e1fc5beb8031314a3200031495d19b32832092b0f43",
+      "bytes": 71722
     },
     {
       "path": "components/panels/panels-chat.js",
-      "sha256": "49f5d0aacbae1583759ff6f3feffa1db5d22edba863246e58c4e021e56a8d853",
-      "bytes": 67182
+      "sha256": "080e725e179bb09f338e0322d9bdb12673d550d3711042428c2c6712e5dfec73",
+      "bytes": 67191
     },
     {
       "path": "core/requirements.js",
-      "sha256": "3b202e9bc2b39f4e7a6853b6701d4f78efa2f56eed3bd8c7d31276fd3e4b41e3",
-      "bytes": 27582
+      "sha256": "99f9a6ebb1d6ba957b3facc6044202f6d5890edb3ee467fd4f38aee26a206d77",
+      "bytes": 28333
     },
     {
       "path": "components/panels/task-priority.js",

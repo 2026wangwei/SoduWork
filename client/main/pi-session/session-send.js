@@ -309,7 +309,7 @@ async send(text, turnAttachments, sendOptions) {
           ctx.piSession.getActiveToolNames?.()?.includes('read')
           ? contract.skillReminder(ctx.resources?.resourceLoader?.getSkills?.()?.skills || []) : '';
         modelPrompt = require('./input-context.cjs').augment(modelPrompt,
-          [turn.promptText, contract.originalRequest(rawText, turn.inputPreparation),
+          [turn.promptText, turn.deliveryPrompt, contract.originalRequest(rawText, turn.inputPreparation),
             materialUnderstanding.eligible ? materialUnderstanding.prompt : ''].filter(Boolean).join('\n\n'));
         if (guide) releaseReminder = ctx.resources.remindForPrompt?.(modelPrompt, guide);
         await ctx.beginTurnJournal(turn);

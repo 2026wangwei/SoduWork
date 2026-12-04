@@ -35,6 +35,7 @@ RELEASE_SMOKES = tuple(sorted((
     "test_cloud_execution_sync.py",
     "test_cloud_message_recovery.py",
     "test_conversation_turn_plugins.py",
+    "test_conversation_text_delivery.py",
     "test_conversation_turn_skills.py",
     "test_runner_skill_catalog.py",
     "test_cloud_recovery.py",

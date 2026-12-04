@@ -1,6 +1,6 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
-<meta name="soduwork-conversation-source" content="dea296b4e9dd4acd817a5dbf3b834a18be8c9c47e85a1857263fc6deb7f25e06"><title>SoduWork · 对话</title>
+<meta name="soduwork-conversation-source" content="226da4d6811ad2873a92aa4a33b8eeee0089f3042d890a027d3d249986580719"><title>SoduWork · 对话</title>
 <link rel="stylesheet" href="pc/components/panels/plugin-ui-host.css?v=48c600a1bba1e07e5fe8dd5c30b083e7006aec0232da2a488e62ba51e1280d8a">
 <link rel="stylesheet" href="pc/components/panels/plugin-input-sheet.css?v=ea0f6566143541031cedaa7c97b3bbff60b7dfa20c7ed99389fac7f8aaf9470a">
 <link rel="stylesheet" href="pc/components/panels/chat-deliveries.css?v=eae71ea4e3fbeff2c9c6e3e7bd8415a3977686470f20166ba70cf6d5e8c38986">
@@ -49,7 +49,7 @@
 <script src="pc/core/locales/en-US-library.js?v=0d8f263d1acb6189fc53889dbc94febaf2df172747622a8cf0133fcd1a5a22ea"></script>
 <script src="pc/core/locales/en-US-gap-pages.js?v=9acf3567c4cdd570db27e26dcc60c219204c7add4c0d85a6df1df54b5788b62a"></script>
 <script src="pc/core/locales/en-US-agent-pages.js?v=8cd15781f0ecc1b5ccdb70b39e16cf39cea81366f6cce88ccd0a91e1b8a3c0bc"></script>
-<script src="pc/core/locales/en-US-runtime-surfaces.js?v=e7d3edfaaffb5d495377c3557e49c31fbe0b24fd60c3a67b52b59daa8524e415"></script>
+<script src="pc/core/locales/en-US-runtime-surfaces.js?v=f2ee848ef7146ed663385f59119fdda3358cb2c844b708c6c94b0dbf79e6e4d5"></script>
 <script src="pc/core/i18n.js?v=c0b7b706de2e5ccf244f84b9ad8ff828e123135e82a79e47d58e9d4a90fa3f43"></script>
 <script src="pc/core/model-choice.js?v=f1534bd04b09b0868ab2bd28299d9ac4d3b36a253ef8fd5d7654d2f7ca286dd1"></script>
 <script src="pc/core/plugin-icon.js?v=ff1096b0a0d6ea04e7cb9e673c02f0c38115c83b7a1749ebdcd729f7e6ce45b5"></script>
@@ -62,11 +62,12 @@
 <script src="pc/vendor/markdown/purify.min.js?v=9ab3d44d73c3e3947f9ab72e0f0bc15c7f1931d60b365ba261fc85fe59013c56"></script>
 <script src="pc/components/panels/work-intent.js?v=1bbce34e64e8c5fafcd86b483ec8aedeb7f58f10aa4fc0fc3373a158d28c13c3"></script>
 <script src="pc/components/panels/work-composer.js?v=146a04cbbcb715b9d9b595a824fbf8e720188beee55e551c6a8225405ade3c35"></script>
-<script src="pc/components/panels/conversation-attachments.js?v=e151edc38ffbc8652a3cddcf3809c17d738d0567413236335aede6fa91824ee2"></script>
+<script src="pc/components/panels/conversation-attachments.js?v=30c6cf92479f2f61a5d4ef05a4f6d7c2cd47fe682079a2bcc6ed3e05a7ca8dfb"></script>
 <script src="pc/components/panels/library-file-icons.js?v=0b838d64c943896b29d0b626cd2ee112d2c8b428be2d96d2e8f2759aa9317507"></script>
-<script src="pc/core/media-declaration.js?v=24a540efd0ad5dbd2d8e34fdda4c938c157faa49418921957ed89b3679789d2c"></script>
-<script src="pc/components/panels/chat-output-links.js?v=f57aabf8cb52359a12a688a4d36549d31834ed86bb7d3eb790739d5dcb5dd819"></script>
-<script src="pc/components/panels/chat-deliveries.js?v=321f123020de41d06b9b2d923d12e71a021c0fb0f5f24185c76e30e426c401a0"></script>
+<script src="pc/core/media-declaration.js?v=6aeef2e74d16631dd657896ac648450ff17152814c48949a3b359689093c6436"></script>
+<script src="pc/core/requirement-review-context.js?v=f31ebe4ef46a07dac6e2952b5b83df30908311e2d235cbe73a0591221870d1e9"></script>
+<script src="pc/components/panels/chat-output-links.js?v=bccaf26a0dd8a6a7ebb89bbb3388ac6910018ba94793324270bbb2971d768579"></script>
+<script src="pc/components/panels/chat-deliveries.js?v=cbddbcc91a53689d0a4ae8a50f63c91fdb1f223841e86762344c4dd32cf25f63"></script>
 <script src="pc/components/panels/chat-thinking-collapse.js?v=3c296b3426d8a98f0ae3e8748d60ebe209322026612b8ca1b9b6605874a18e1e"></script>
 <script src="pc/components/panels/chat-dom-patch.js?v=8b24100572611483db67b28ed3428123186f00ab08a426c8869107545e288f95"></script>
 <script src="pc/components/panels/chat-decorate-carry.js?v=978819761a5478cfd090eee0b1e8d935424f6c9cf33c7cdf544395725409f444"></script>
@@ -84,13 +85,13 @@
 <script src="pc/components/panels/chat-mate-mention.js?v=738c1070cebc84f390a6def3232ffeec427ceca6258a615266ac9b7297d56855"></script>
 <script src="pc/components/panels/chat-session-controls.js?v=9011527f4089c8d3ced7fface681e03f917176125b5515568d7d27c72ad3ad4f"></script>
 <script src="pc/components/panels/chat-runtime-picker.js?v=5ec14e14551ad7dcb0846570e834437547817750f0b53f3751ce5303206faf90"></script>
-<script src="pc/components/panels/chat-composer-controls.js?v=e9d7276314b0a5ee984cf7233d44618677dada96729df40394f0404576f1b36d"></script>
+<script src="pc/components/panels/chat-composer-controls.js?v=aeec1e34f880afc94ee1c8ef7e7c203a112e1450a1a22a25d007f0b76059b218"></script>
 <script src="pc/components/panels/chat-task-start.js?v=62e658ebf3c0645be75b4bfe3f9c51ad5b06f787bdfc40dce602a802b500ff1c"></script>
 <script src="pc/components/panels/chat-collaboration-store.js?v=7d67e14442d46b46bf4d9b89b6b3042cd8e0e46543993f207c967531100831a8"></script>
-<script src="pc/components/panels/chat-task-controller.js?v=742bcdea56eb64b7035c6346350f60959e4d1166355ab5d40c79fd86825367be"></script>
+<script src="pc/components/panels/chat-task-controller.js?v=cd7135ceef0b66390f21b730218de6006c0b4b4b7eb4ffdb9e72feddda47830c"></script>
 <script src="pc/components/panels/chat-context-meter.js?v=a60ad1d300ebb5d2206d04e453eb55c6678e0186b1dd80da4dcaa4041f26455d"></script>
 <script src="pc/components/panels/chat-scroll-follow.js?v=b3a24070994f1049a1c851c40ab4245e576e4af9ebecfdb526d251e684af8e9d"></script>
-<script src="pc/components/panels/chat-markdown.js?v=cf401944ef7829713021cb362d701054f8cd0ddc7bd655e4acdec8e24d046061"></script>
+<script src="pc/components/panels/chat-markdown.js?v=768930132941d841d94f05a1d778dc987452c7dcb49a58e7cd816f13880f7af6"></script>
 <script src="pc/components/panels/chat-reading-position.js?v=7ec55bfb62c4fb9101e773c8c14d227d2966740278012314022205568dcd94e3"></script>
 <script src="pc/components/panels/chat-read-aloud-core.js?v=a0c9a8e8fd35d20fce64c197091bef91352ca7d0e848775f7b18ba4abe7ee6c2"></script>
 <script src="pc/components/panels/chat-read-aloud.js?v=c430344e9af8a5d84f131c9c2995d4cbf27e53af08a9283785cf7f8159b6fef5"></script>
@@ -99,11 +100,11 @@
 <script src="pc/components/panels/chat-send-queue.js?v=2d4ea41cd5a059c91db4fd8b827eb54160f279f64bd5bd89d409ebe3e7a6c5ac"></script>
 <script src="pc/components/panels/chat-work-intent.js?v=3dd78bfdf134ec530055f6373274132f630fbbe5c5730d30b1ac01c3a6730808"></script>
 <script src="pc/components/panels/chat-work-cards.js?v=0543aa3ca6ff2af93c495cb0a6af0f408a989804d87496534f7b3191ff0d82ae"></script>
-<script src="pc/components/panels/chat-draft-recovery.js?v=f489accfe6cf6a5f4d01f3c62204c5f67b40431471edf9435c26f5e8bfae18c1"></script><script src="draft-store.js?v=5092b0c77841fc4534f9ecc2c7c870c90e74c5c1de427c9b93e6718e3c8f1122"></script><script src="draft-adapter.js?v=d9d0e654db33cc2a11fcf10d4be641cc2d284409f947098b3db11b69ba737c1e"></script>
-<script src="pc/components/panels/chat-composer-bindings.js?v=927d794782818ee99408e61740e089b7dd29ede0565e773f46cab45829450fe7"></script>
-<script src="pc/components/panels/chat-session-controller.js?v=27682e15c29a07aa985a3bfb99cbf66d818ca415b5ab297ca7a51b2f87f77ab9"></script><script src="access-adapter.js?v=f640491e56fe20179e32286555f931cf8d4fd20bf40f7d0a05b770ffc86ebb70"></script>
-<script src="pc/components/panels/panels-chat.js?v=49f5d0aacbae1583759ff6f3feffa1db5d22edba863246e58c4e021e56a8d853"></script>
-<script src="pc/core/requirements.js?v=3b202e9bc2b39f4e7a6853b6701d4f78efa2f56eed3bd8c7d31276fd3e4b41e3"></script>
+<script src="pc/components/panels/chat-draft-recovery.js?v=72d1dbb6bb90ce0622b686929252dbddd07ea1aa2f96e442caa08124a5f7ca14"></script><script src="draft-store.js?v=5092b0c77841fc4534f9ecc2c7c870c90e74c5c1de427c9b93e6718e3c8f1122"></script><script src="draft-adapter.js?v=d9d0e654db33cc2a11fcf10d4be641cc2d284409f947098b3db11b69ba737c1e"></script>
+<script src="pc/components/panels/chat-composer-bindings.js?v=67c7f1532298ba736068092550bbaedf7328994654653e36d0455719a608e167"></script>
+<script src="pc/components/panels/chat-session-controller.js?v=8680c16e7bb4c49b849c6e1fc5beb8031314a3200031495d19b32832092b0f43"></script><script src="access-adapter.js?v=f640491e56fe20179e32286555f931cf8d4fd20bf40f7d0a05b770ffc86ebb70"></script>
+<script src="pc/components/panels/panels-chat.js?v=080e725e179bb09f338e0322d9bdb12673d550d3711042428c2c6712e5dfec73"></script>
+<script src="pc/core/requirements.js?v=99f9a6ebb1d6ba957b3facc6044202f6d5890edb3ee467fd4f38aee26a206d77"></script>
 <script src="pc/components/panels/task-priority.js?v=bbea3dbee2a87ccb634e5d040e002b8807c64c3fdf1eaf222b6ae4bf40404ab7"></script>
 <script src="pc/components/requirements/requirement-fields.js?v=9bb9b687f523a288438527671e822d3fb05fe2728944c2d1fe6f625725a32aa6"></script>
 <script src="pc/components/panels/requirement-routing.js?v=bade877edd2f8da46d2a49dc30177c5a3697f2f5831e2f21768260cffc7859cb"></script>

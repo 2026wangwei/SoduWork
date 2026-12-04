@@ -16,6 +16,26 @@ test('invalid declarations cannot promote scripts, local paths or credential URL
     assert.equal(media.spec(declaration), null);
   }
 });
+test('single image and video shorthand use the same validators as canonical media', () => {
+  for (const type of ['image', 'video']) {
+    const local = type === 'image' ? 'little_boy.png' : 'clip.mp4';
+    const remote = 'https://media.example/asset?sig=one%2Btwo';
+    assert.deepEqual(media.localDeclaration(JSON.stringify({ type, url: local }), true), { type, paths: [local] });
+    assert.deepEqual(media.spec({ type, url: remote }), media.spec({ type, items: [{ url: remote }] }));
+  }
+  for (const value of [
+    { type: 'gallery', url: 'little_boy.png' },
+    { type: 'image', url: 'one.png', items: [{ url: 'two.png' }] },
+    { type: 'image', url: '../other.png' },
+    { type: 'image', url: 17 },
+    { type: 'image', url: 'one.png', unknown: true },
+    { type: 'video', url: 'file:///clip.mp4' },
+  ]) {
+    assert.equal(media.spec(value), null);
+    assert.equal(media.localDeclaration(JSON.stringify(value), true), null);
+  }
+});
+
 test('gallery preserves order and all images beyond nine; invalid members reject the whole declaration', () => {
   const items = Array.from({ length: 10 }, (_, i) => ({ url: 'https://example.com/' + i, title: String(i) }));
   assert.deepEqual(media.spec({ type: 'gallery', items }).items.map(item => item.title), items.map(item => item.title));
