@@ -98,9 +98,10 @@ test('work search resolves matches past the first page by note and drops stale r
   let delayed;
   const f = await createHarness(t,{respond(method,args) {
     if (method !== 'composerCatalog') return;
+    if (args.query) assert.equal(args.snapshot,17);
     if (args.query === 'first') return new Promise(resolve => {delayed = resolve;});
-    if (args.query === 'needle') return {supportsSearch:true,items:[{id:'31',title:'Record 31'}]};
-    return {supportsSearch:true,items:[{id:'1',title:'Record 1'}],next:'cursor'};
+    if (args.query === 'needle') return {supportsSearch:true,snapshot:17,items:[{id:'31',title:'Record 31'}]};
+    return {supportsSearch:true,snapshot:17,items:[{id:'1',title:'Record 1'}],next:'cursor'};
   }});
   await quick(f,'requirement','list');
   await f.until(() => row(f,'next'));

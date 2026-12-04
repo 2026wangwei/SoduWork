@@ -63,6 +63,52 @@ void main() {
   tearDown(() => state.dispose());
 
   test(
+    'search and pagination reuse one scoped read and opening still checks access',
+    () async {
+      for (final group in ['requirement', 'automation']) {
+        api.demands = List.generate(32, (i) => _task('item-$i'));
+        api.plans = List.generate(
+          32,
+          (i) => AutomationSchedule.fromJson({
+            'id': 'item-$i',
+            'title': 'item-$i',
+          }),
+        );
+        final before = api.reads;
+        final first =
+            await host.call('composerCatalog', {'group': group}) as Map;
+        final token = first['snapshot'];
+        expect(token, isNotNull);
+        final search =
+            await host.call('composerCatalog', {
+                  'group': group,
+                  'snapshot': token,
+                  'query': '31',
+                })
+                as Map;
+        expect((search['items'] as List).single['id'], 'item-31');
+        final page =
+            await host.call('composerCatalog', {
+                  'group': group,
+                  'snapshot': token,
+                  'after': first['next'],
+                })
+                as Map;
+        expect((page['items'] as List).length, 2);
+        expect(api.reads - before, 1);
+        api.demands = [];
+        api.plans = [];
+        await expectLater(
+          host.call('composerCatalogOpen', {'group': group, 'id': 'item-31'}),
+          throwsA(isA<ApiFailure>()),
+        );
+        expect(opened, isEmpty);
+        expect(api.reads - before, 2);
+      }
+    },
+  );
+
+  test(
     'unsupported desktop node debugging never returns a success receipt',
     () async {
       await expectLater(
