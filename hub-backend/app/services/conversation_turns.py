@@ -533,6 +533,19 @@ def _owner_scope(task):
     return hashlib.sha256(key.encode()).hexdigest()
 
 
+def resumable_text_delivery(task):
+    """Advertise this Hub's protocol for one interrupted native turn without storing it."""
+    routing = task.work_routing
+    turn = routing.get("conversationTurn") if isinstance(routing, dict) else None
+    if (not isinstance(turn, dict) or turn.get("executor") != "native"
+            or turn.get("state") not in {"queued", "running", "waiting"}
+            or not turn.get("turnId") or not turn.get("conversationId")
+            or task.archived_at or task.status in {"done", "cancel"} or turn.get("ownerScope") != _owner_scope(task)
+            or turn.get("requirementVersion") != int(task.requirement_version or 1)):
+        return None
+    return {key: turn[key] for key in ("conversationId", "turnId", "ownerScope", "requirementVersion")}
+
+
 async def _check_reply_scope(session, task, current, *, retry=False, text_delivery=False):
     from sqlalchemy import select
 

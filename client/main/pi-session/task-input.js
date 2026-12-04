@@ -421,7 +421,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
         delivery.submissionId = turnId;
       }
       const completedText = !delivery && !asks && action === 'complete' && canSubmitText &&
-        receipt.turn?.supportsTextDelivery === true ? textDelivery.extract(result, turnId) : '';
+        supportsTextDelivery ? textDelivery.extract(result, turnId) : '';
       const waiting = !delivery && asks ? {awaitingClarification:true} : completedText ? {deliveryText:completedText} : {};
       capturedSettlement = {body: {action, ...waiting, ...(submissionMode ? {submissionMode} : {})}, delivery};
       if (startReceipt) return await persistCaptured();
@@ -450,6 +450,8 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
     ? () => runtime.handle.releaseInterruptedTask(taskId, recoveryToken) : null;
   if (releaseRecovery) scope.turnId = previous.turnId;
   const receipt = releaseRecovery ? { turn: previous, task } : await transition('prepare');
+  let supportsTextDelivery = releaseRecovery
+    ? textDelivery.matchesResumeScope(previous, task.resumableTextDelivery) : receipt.turn?.supportsTextDelivery === true;
   if (!releaseRecovery && receipt.turn.state !== 'queued') throw new Error('这项需求已经执行，请刷新后查看结果');
   const verifyReply = async (response, attempt, retryOfTurnId) => {
     if (!link) return;
@@ -477,7 +479,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
     expectedReworkRequestId || (reworkSession && task.workRouting?.reworkPending?.requestId));
   const canSubmitText = spec.mode === 'native' && /^[A-Za-z0-9_-]{1,120}$/.test(turnId) &&
     textDelivery.eligible(receipt.task || task, receipt.turn, {mode:submissionMode,infer:inferSubmission,needsFiles:requiresReworkFiles});
-  const deliveryPrompt = canSubmitText ? (receipt.turn?.supportsTextDelivery === true ? textDelivery.prompt(turnId) :
+  const deliveryPrompt = canSubmitText ? (supportsTextDelivery ? textDelivery.prompt(turnId) :
     !followUp ? '当前服务不支持直接送审会话正文。若允许文件，请交付正文文件；若约定只交正文，请给出完整正文并提醒执行者更新 Hub 后重新交付。' : '') : '';
   return {
     text, attachments, task: receipt.task || task,
@@ -508,6 +510,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
           // while the client was offline or waiting to resume this requirement.
           await require('../conversation/requirement-context').validate({ ...runtime, identity }, current,
             requested, controlled.executionSpec(current, requested), route => request(identity, route));
+          supportsTextDelivery &&= textDelivery.matchesResumeScope(turn, current.resumableTextDelivery);
           if (turn.state !== 'queued') return { task: current, turn };
         }
         return await transition('start');
@@ -533,6 +536,9 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
       if (receipt.turn.state !== 'queued') throw new Error('需求状态已变化，请刷新后查看结果');
       await verifyReply(receipt, next, scope.turnId);
       scope.turnId = next.turnId;
+      // A model retry keeps the original prompt. It cannot acquire a text
+      // protocol that this visible submission was never instructed to use.
+      supportsTextDelivery &&= receipt.turn.supportsTextDelivery === true;
       capturedModel = nextModel;
       settlementFailed = false;
       capturedSettlement = null;

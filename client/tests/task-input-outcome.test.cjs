@@ -81,3 +81,43 @@ test('restored native receipt uploads completed files before completing the orig
  await input.beforeTurn();await input.afterTurn('completed');
  assert.deepEqual(events,['deliver','complete']);
 });
+
+test('an interrupted manuscript negotiates against the current Hub and settles the original turn exactly once', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-resumed-manuscript-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.mock.method(artifactRuntime, 'snapshotAsync', () => ({items: []}));
+  const original = {state: 'running', executor: 'native', conversationId: 'chat', turnId: 'old-turn',
+    ownerScope: 'owner', requirementVersion: 2};
+  const delivery = '雨后的老街静了下来。';
+  const sha256 = require('node:crypto').createHash('sha256').update(delivery).digest('hex');
+  let advertised, calls, stored;
+  t.mock.method(global, 'fetch', async (_url, options) => {
+    if (!options?.body) return Response.json({id: 't', status: 'doing', ownerClientId: 'd',
+      workRouting: {conversationTurn: stored, executionSubmissionMode: 'auto', outputContract: {deliveryForm: 'text'}},
+      resumableTextDelivery: advertised});
+    const body = JSON.parse(options.body);
+    calls.push(body);
+    return Response.json({turn: {...original, state: 'completed', textDelivery: {versionId: 'v1', requestId: 'r1', sha256}}});
+  });
+  const session = Buffer.from(JSON.stringify({typ: 'device', uid: 'u', cid: 'd', iat: 1, exp: 9e9})).toString('base64url') + '.' + '0'.repeat(64);
+  for (const [proof, expected, withdrawn] of [[original, true], [original, true, true], [undefined, false],
+    [{...original, turnId: 'other'}, false], [{...original, conversationId: 'other'}, false],
+    [{...original, ownerScope: 'other'}, false], [{...original, requirementVersion: 1}, false]]) {
+    calls = [];
+    advertised = proof;
+    stored = {...original, ...(proof ? {} : {supportsTextDelivery: true})};
+    const turn = await prepare({...identity, session}, 't', 'chat', 'visible-turn', '继续',
+      {reuseConversation: true, followUp: true}, {app: {getPath: () => dir}, handle: {
+        sessionId: 'chat', cwd: dir, adapterId: 'pi', taskIds: ['t'], claimInterruptedTask: () => 'claim',
+      }});
+    assert.equal(!!turn.deliveryPrompt?.includes('soduwork-delivery-text:visible-turn'), expected);
+    if (withdrawn) advertised = undefined;
+    await turn.beforeTurn();
+    await turn.afterTurn('completed', {ok: true, snapshot: {messages: [
+      {role: 'user', submissionId: 'visible-turn'}, {role: 'assistant', done: true,
+        text: '<!-- soduwork-delivery-text:visible-turn -->\n' + delivery + '\n<!-- /soduwork-delivery-text -->'},
+    ]}});
+    assert.deepEqual(calls.map(body => [body.action, body.turnId, body.deliveryText]),
+      [['complete', 'old-turn', expected && !withdrawn ? delivery : undefined]]);
+  }
+});

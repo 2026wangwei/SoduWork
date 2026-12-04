@@ -418,7 +418,11 @@ async def get_task(session: AsyncSession, owner_id: str, tid: str,
     # Dispatching and failed states must appear without waiting for a list refresh.
     api = await task_to_api_live(session, t)
     if include_related and client is not None:
-        from . import task_access
+        from . import conversation_turns
+        if task_access.is_owner(t, client):
+            scope = conversation_turns.resumable_text_delivery(t)
+            if scope:
+                api["resumableTextDelivery"] = scope
         decorated = (await task_access.decorate_many(session, [t], [api], client))[0]
         return await task_requirements.decorate(session, client, t, decorated)
     return api

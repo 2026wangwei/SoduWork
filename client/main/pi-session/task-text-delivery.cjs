@@ -49,4 +49,9 @@ function acknowledged(turn, scope, text) {
     saved.sha256 === crypto.createHash('sha256').update(text).digest('hex');
 }
 
-module.exports = {eligible, prompt, extract, acknowledged};
+function matchesResumeScope(turn, scope) {
+  return Boolean(scope?.ownerScope && Number.isSafeInteger(scope.requirementVersion) && scope.requirementVersion > 0 &&
+    ['conversationId', 'turnId', 'ownerScope', 'requirementVersion'].every(key => scope[key] === turn[key]));
+}
+
+module.exports = {eligible, prompt, extract, acknowledged, matchesResumeScope};
