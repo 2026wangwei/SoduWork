@@ -163,9 +163,16 @@ app.whenReady().then(async () => {
   } };
   require('../main/access-control/preferences').install({ app, ipcMain: preferenceIpc, BrowserWindow, confirmFullAccess });
   ipcMain.on('client-locale', (_event, value) => locale.setLocale(value));
-  ipcMain.handle('pi-session-probe', (_event, id) => ({ ok: true, accessControl: catalog.runtime(id || 'pi').accessControl }));
+  let discovery, offlineAdapter;
+  ipcMain.handle('pi-session-probe', (_event, id) => id === offlineAdapter
+    ? { ok: false, reason: 'Selected Runner is offline' }
+    : { ok: true, accessControl: catalog.runtime(id || 'pi').accessControl });
   const runtimes = catalog.runtimes().filter(item => item.accessControl.supported);
-  ipcMain.handle('pi-session-runtimes', () => ({ ok: true, runtimes, availableRuntimes: runtimes, missing: [] }));
+  ipcMain.handle('pi-session-runtimes', async (_event, options) => {
+    if (options?.catalogOnly) return { ok: true, runtimes };
+    if (discovery) { discovery.started.resolve(); await discovery.release.promise; }
+    return { ok: true, runtimes, availableRuntimes: runtimes, missing: [] };
+  });
   ipcMain.handle('pi-session-snapshot', (_event, ref) => ({ ok: true, snapshot: sessions.get(ref).snapshot() }));
   ipcMain.handle('pi-session-send', (_event, ...args) => sendConversation(...args));
   for (const [channel, value] of Object.entries({ 'pi-session-workdir': { ok: true, dir: profile }, 'conversation-capabilities': { ok: true, items: [] },
@@ -480,6 +487,32 @@ app.whenReady().then(async () => {
   assert.equal(calls.at(-1).accessPolicy.mode, 'readonly');
   assert.equal(calls.at(-1).adapterId, original.adapterId);
   report.cases.push('Mouse selection of a retained failed first send opens its editable draft directly. Returning to a new chat restores the independent draft without allocating a runtime or resending.');
+  report.stage = 'selected runtime admission during discovery';
+  await draft('Send Pi while another Agent is still being detected'); await adapter('pi');
+  const beforeDiscovery = sends.length;
+  discovery = { started: Promise.withResolvers(), release: Promise.withResolvers() };
+  try {
+    await js('void soduWorkAPI.conversationSession.runtimes({force:true})');
+    await discovery.started.promise;
+    await click('#cpGo');
+    await until(() => sends.length === beforeDiscovery + 1, 'Pi admitted while unrelated discovery is pending');
+    assert.equal(sends.at(-1).text, 'Send Pi while another Agent is still being detected');
+    assert.equal(calls.at(-1).adapterId, 'pi');
+    assert.equal(calls.at(-1).accessPolicy.mode, (await js('soduWorkAPI.accessPreferences.get()')).mode);
+  } finally { discovery.release.resolve(); discovery = null; }
+  await draft('Keep this draft when Qwen becomes unavailable'); await adapter('qwen');
+  const beforeOffline = [calls.length, sends.length];
+  offlineAdapter = 'qwen';
+  try {
+    await click('#cpGo');
+    await until('notices.includes("Selected Runner is offline")', 'selected Runner health refusal');
+    assert.deepEqual([calls.length, sends.length], beforeOffline);
+    assert.equal(await js('document.querySelector("#nchatInput").value'), 'Keep this draft when Qwen becomes unavailable');
+  } finally { offlineAdapter = null; }
+  await click('#nchatSend'); await until(() => sends.length === beforeOffline[1] + 1, 'explicit retry once Qwen is available');
+  assert.equal(calls.at(-1).adapterId, 'qwen');
+  assert.equal(sends.at(-1).text, 'Keep this draft when Qwen becomes unavailable');
+  report.cases.push('Pi admits the inherited device policy while unrelated discovery is still pending. A selected offline Qwen leaves its draft intact and sends once on an explicit retry.');
   assert.deepEqual(await js('errors'), []); assert.deepEqual(report.errors, []);
   report.runtimeOpens = calls; report.nativeDialogs = dialogs; report.sentMessages = sends.length; report.ok = true;
 }).catch(async error => {

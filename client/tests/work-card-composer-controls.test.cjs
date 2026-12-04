@@ -168,3 +168,111 @@ test('迟到偏好读取不能覆盖更新，显式权限始终优先', async()=
   await f.controls.chooseAccess('standard','pi',{});f.change({mode:'readonly'});
   assert.equal(f.controls.state().accessPolicy.mode,'standard');
 });
+
+test('an inherited Pi draft confirms the device policy while full Agent discovery is pending', async () => {
+  const f = fixture();
+  f.ctx._sessionId = '';
+  f.ctx._snap = null;
+  f.ctx._sessionOptions = { adapterId: 'pi', useDeviceAccess: true };
+  let finish;
+  const pi = { id: 'pi', accessControl: f.support };
+  f.api.runtimes = options => options?.catalogOnly ? { ok: true, runtimes: [pi] }
+    : new Promise(resolve => { finish = () => resolve({ ok: true, runtimes: [pi], availableRuntimes: [pi] }); });
+  f.api.probe = () => assert.fail('Pi is the resident runtime');
+  const picker = f.controls.runtimes(true);
+  f.controls.state();
+  await tick();
+  try {
+    assert.equal(await Promise.race([f.controls.ready(), tick().then(() => 'waiting')]), true);
+    assert.equal(f.ctx._sessionOptions.accessMode, 'readonly');
+    assert.equal(f.controls.state().accessPolicy.mode, 'readonly');
+  } finally { finish(); await picker; }
+});
+
+test('only the selected Runner is checked and a late probe cannot send another draft', async () => {
+  const f = fixture(), pending = [], probed = [];
+  const qwen = { id: 'qwen', accessControl: f.support };
+  f.api.runtimes = options => {
+    assert.equal(options?.catalogOnly, true, 'a closed picker must not start all runtime probes');
+    return { ok: true, runtimes: [qwen] };
+  };
+  f.api.probe = id => { probed.push(id); return new Promise(resolve => pending.push(resolve)); };
+  f.ctx._sessionId = ''; f.ctx._snap = null;
+  f.ctx._sessionOptions = { adapterId: 'qwen', useDeviceAccess: true };
+  f.controls.state();
+  const unavailable = f.controls.ready();
+  await tick();
+  assert.deepEqual(probed, ['qwen']);
+  pending.shift()({ ok: false, reason: 'Qwen unavailable' });
+  assert.equal(await unavailable, false);
+  assert.ok(f.calls.some(([kind, message]) => kind === 'say' && message.includes('Qwen unavailable')));
+  const changed = f.controls.ready(); await tick();
+  f.ctx._sessionOptions.adapterId = 'pi';
+  pending.shift()({ ok: true });
+  assert.equal(await changed, false);
+  f.ctx._sessionOptions.adapterId = 'qwen';
+  const usable = f.controls.ready(); await tick();
+  pending.shift()({ ok:true });
+  assert.equal(await usable, true);
+});
+
+test('a late device preference cannot overwrite a newer owner or revive an abandoned draft', async () => {
+  const f = fixture(), reads = [];
+  let owner = 'first';
+  f.ctx._draftOwnerScope = () => owner;
+  f.ctx._sessionId = ''; f.ctx._snap = null;
+  f.ctx._sessionOptions = { adapterId: 'pi', useDeviceAccess: true };
+  f.g.soduWorkAPI.accessPreferences.get = () => new Promise(resolve => reads.push(resolve));
+  const old = f.controls.ready(); await tick();
+  owner = 'second'; f.ctx._viewEpoch++;
+  f.ctx._sessionOptions = { adapterId: 'pi', useDeviceAccess: true };
+  const current = f.controls.ready(); await tick();
+  assert.equal(reads.length, 2);
+  reads[1]({ ok: true, mode: 'readonly' });
+  assert.equal(await current, true);
+  reads[0]({ ok: true, mode: 'full' });
+  assert.equal(await old, false);
+  assert.equal(f.ctx._sessionOptions.accessMode, 'readonly');
+});
+
+test('a verified readonly change releases a blocked preference read and the late full result is ignored', async () => {
+  const f = fixture();
+  let finishRead;
+  f.ctx._sessionOptions = { adapterId: 'pi', useDeviceAccess: true };
+  f.g.soduWorkAPI.accessPreferences.get = () => new Promise(resolve => { finishRead = resolve; });
+  const sending = f.controls.ready();
+  await tick();
+  f.change({ mode: 'readonly' });
+  try {
+    assert.equal(await Promise.race([sending, tick().then(() => 'waiting')]), true);
+    assert.equal(f.ctx._sessionOptions.accessMode, 'readonly');
+  } finally { finishRead({ ok: true, mode: 'full' }); }
+  await tick();
+  assert.equal(f.ctx._sessionOptions.accessMode, 'readonly');
+});
+
+test('a device restriction during work selection persistence applies to the pending send', async () => {
+  const f = fixture();
+  f.ctx._sessionOptions = { adapterId: 'pi', useDeviceAccess: true };
+  let finishSave;
+  f.ctx._workCards = { ensureDraftSelectionSaved: () => new Promise(resolve => { finishSave = resolve; }) };
+  f.change({ mode: 'full' });
+  const sending = f.controls.ready(); await tick();
+  f.change({ mode: 'readonly' }); finishSave(true);
+  assert.equal(await sending, true);
+  assert.equal(f.ctx._sessionOptions.accessMode, 'readonly');
+});
+
+test('an explicit policy change during a Runner check requires a fresh send with that choice', async () => {
+  const f = fixture();
+  f.ctx._sessionOptions = { adapterId: 'qwen', useDeviceAccess: true };
+  let finish;
+  f.api.probe = () => new Promise(resolve => { finish = resolve; });
+  const old = f.controls.ready(); await tick();
+  assert.equal(await f.controls.chooseAccess('readonly', 'qwen', {}), true);
+  finish({ ok: true });
+  assert.equal(await old, false);
+  f.api.probe = async () => ({ ok: true });
+  assert.equal(await f.controls.ready(), true);
+  assert.equal(f.ctx._sessionOptions.accessMode, 'readonly');
+});
