@@ -197,7 +197,7 @@ function _seed(acc, piSession, options) {
         acc.push({ type: 'tool_execution_start', toolCallId: m.toolCallId,
                    toolName: m.toolName || call.name, args: call.arguments || call.args || null, ...source });
         acc.push({ type: 'tool_execution_end', toolCallId: m.toolCallId, toolName: m.toolName,
-                   result: { content: m.content || [] }, ...source,
+                   result: { content: m.content || [], details: m.details }, ...source,
                    ...(m.details?.soduWorkAccessChange?.state === 'cancelled' &&
                      m.details.soduWorkAccessChange.cancelReason === 'access-change'
                      ? { state: 'cancelled', cancelReason: 'access-change', isError: false }

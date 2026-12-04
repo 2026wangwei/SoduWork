@@ -19,6 +19,7 @@ const OTHER_TOOL_LIMIT_MS = 10 * 60 * 1000;
 const HARD_TOOL_LIMIT_MS = 30 * 60 * 1000 + HARD_STOP_GRACE_MS;
 const LONG_WAIT_LIMIT_SECONDS = 20;
 const shellRuntime = require('./shell-runtime');
+const bashReceipt = require('./bash-receipt.cjs');
 
 const PROFILES = Object.freeze({
   routine: Object.freeze({ kind: 'routine', seconds: ROUTINE_TIMEOUT_SECONDS, minSeconds: 15, maxSeconds: 300 }),
@@ -145,8 +146,9 @@ function createGuardedBash(sdk, cwd, settingsManager, runtimeOptions) {
       }
       const bounded = timeoutSeconds(command, input.timeout);
       try {
-        return await base.execute(toolCallId, { ...input, command, timeout: bounded },
+        const result = await base.execute(toolCallId, { ...input, command, timeout: bounded },
           signal, onUpdate, context);
+        return bashReceipt.preserve(result);
       } catch (error) {
         const message = String((error && error.message) || error || '');
         if (/timed out|timeout:/i.test(message)) {
