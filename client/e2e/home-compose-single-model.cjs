@@ -139,6 +139,24 @@ app.whenReady().then(async () => {
     assert.equal(await js('homeSends.at(-1)[2].modelName'), name);
     mark(source + ' sole model replaces an inherited invalid default on a genuinely new homepage and reaches first send explicitly');
   }
+  assert.equal(await fresh(catalog(local, 'Private device model', true)), true);
+  await click('#cpInput');
+  await win.webContents.debugger.sendCommand('Input.insertText', { text: 'Send while the Hub directory is offline.' });
+  await js(`window.savedCatalogMethods={managed:SoduWorkAPI.myModels,device:SoduWorkAPI.localModels};
+    window.deviceConfirmations=0;window.releaseMenu=null;
+    SoduWorkAPI.localModels=async()=>{deviceConfirmations++;return {...structuredClone(homeCatalog),revision:7};};
+    SoduWorkAPI.myModels=opts=>(opts?.confirmLocalChoice||opts?.preferFirstLocal)?savedCatalogMethods.managed(opts):
+      new Promise(resolve=>{releaseMenu=resolve;});void 0;`);
+  await click('#cpModelBtn');
+  await until('typeof releaseMenu==="function" && document.querySelector("#cpModelPop").classList.contains("show")');
+  await click('#cpModelPop [data-model-close]');
+  const beforeOffline = await js('homeSends.length');
+  await click('#cpGo'); await until('homeSends.length===' + (beforeOffline + 1));
+  assert.equal(await js('homeSends.at(-1)[2].modelName'), local);
+  assert.ok(await js('deviceConfirmations > 0'));
+  await js(`releaseMenu(structuredClone(homeCatalog));SoduWorkAPI.myModels=savedCatalogMethods.managed;
+    SoduWorkAPI.localModels=savedCatalogMethods.device;void 0;`);
+  mark('Dismissing the model menu and clicking send uses the exact device model while the Hub directory is still pending');
   assert.equal(await fresh(catalog(local, '本机手动选择', true)), true);
   await click('#cpModelBtn'); await until('!!document.querySelector(' + JSON.stringify('[data-model="' + local + '"]') + ')');
   await click('[data-model="' + local + '"]');
