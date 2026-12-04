@@ -230,6 +230,8 @@ function matchesLegacyRunner(id, adapterId, snapshot, messages, tools, candidate
   const offset = oldMessages.length ? snapshot.messages.indexOf(oldMessages[0]) : oldTools[0]?.after || 0;
   for (const [index, item] of tools.entries()) {
     const old = { ...oldTools[index] }, current = { ...item, id: prefix + item.id, after: offset + item.after };
+    // Cursor-only replicas can predate the bridge's verified image digest.
+    if (!Object.hasOwn(old, 'generatedImageSha256')) delete current.generatedImageSha256;
     // Projection can supplement these exact pending tools with independent
     // image / cancelled-write receipts. The current read verifies those anew.
     if (item.state === 'running' && candidates.get(item.callId) &&
@@ -373,6 +375,8 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
         // Diagnostics have no call identity. Native IDs can restart in the next process or turn.
         let tool = pendingCalls.get(callKey);
         pendingCalls.delete(callKey);
+        if (tool?.name === 'Image generation' && item.tool === tool.name && !item.isError && item.state !== 'cancelled' &&
+            /^[a-f0-9]{64}$/.test(item.generatedImageSha256)) tool.generatedImageSha256 = item.generatedImageSha256;
         if (!tool) {
           tool = { id: id + ':' + item.seq, callId, name: item.tool || 'output', args: {}, after: Math.max(0, messages.length - 1) };
           messageCounts.push(messages.length); tools.push(tool);

@@ -967,8 +967,13 @@ async function createRunnerHandle(request, defaults, initialSession) {
       const result = isError ? require('../access-control/errors').message(text) : text;
       if (current) {
         if (current.state === 'cancelled' && !cancelled) return;
+        if (resultState !== 'done' || result && current.result !== result) delete current.generatedImageSha256;
         if (result || !current.result) current.result = result;
         current.isError = isError;
+        if (current.name === 'Image generation' && item.tool === current.name && current.callId && current.callId === item.callId &&
+            resultState === 'done' && /^[a-f0-9]{64}$/.test(item.generatedImageSha256)) {
+          current.generatedImageSha256 = item.generatedImageSha256;
+        }
         if (facts) current.commandReceipt = facts;
         else if (current.state !== resultState) delete current.commandReceipt;
         current.state = resultState;

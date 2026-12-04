@@ -64,10 +64,12 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       try { history = await require(reader).recover(app, row, data, history, check, created); }
       catch (error) { check(); if (error.historyAccessFailure) throw error; }
     }
+    if (data.coverage.sources.some(source => ['codex', 'codex-harness'].includes(source.adapterId)))
+      history = await require('./codex-history-images.cjs').recover(app.getPath('userData'), row.id, data.snapshot, history, check);
     return history;
   }
   async function restoreArchiveReceipts(row, data, check, upgradeImages = true) {
-    const images = upgradeImages && data?.coverage?.sources?.some(source => ['kimi', 'qwen'].includes(source.adapterId));
+    const images = upgradeImages && data?.coverage?.sources?.some(source => ['kimi', 'qwen', 'codex', 'codex-harness'].includes(source.adapterId));
     if ((!data?.localArtifactHistory?.archive && !images) || data?.historyProtection || check.evidence().historyProtection) return data;
     const received = locallyReceivedArtifacts(row, data);
     if (!received && (data.imported || !allowsArtifacts(check.evidence()))) return data;
@@ -156,7 +158,9 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       if (!collected) return;
       check();
       const profile = app.getPath('userData');
-      const history = await archive.preserve(profile, row.id, collected, prior, check, { pinLegacyDeliveries: !row.deviceTransferId });
+      let history = await archive.preserve(profile, row.id, collected, prior, check, { pinLegacyDeliveries: !row.deviceTransferId });
+      if (!requirement && !row.deviceTransferId && !priorBody?.imported && ['codex', 'codex-harness'].includes(row.adapterId))
+        history = await require('./codex-history-images.cjs').recover(profile, row.id, snapshot, history, check);
       if (row.deviceTransferId) history.transferId = row.deviceTransferId;
       const { digest: oldDigest, savedAt, ...body } = priorBody || {
         snapshot: native.publicSnapshot(snapshot), coverage: { complete: false, sources: [] },

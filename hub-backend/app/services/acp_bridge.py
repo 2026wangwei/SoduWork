@@ -802,6 +802,7 @@ class AcpBridge:
                         self.chat_file_writes.add(image)
                         self.chat_image_digests[image] = digest
                     receipt["result"] = "Generated image: " + str(image.relative_to(self.cwd))
+                    receipt["generatedImageSha256"] = digest.hex()
                 except (OSError, ValueError) as exc:
                     detail = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
                     receipt.update(isError=True, result="Generated image could not be delivered: " + detail)
