@@ -215,9 +215,12 @@ if (typeof electron === 'string') {
         return Promise.resolve(detectKimi(input));
       },
     }});
-    ipcMain.handle('pi-session-probe', (_event, adapterId) => {
+    let completedProbes = 0;
+    ipcMain.handle('pi-session-probe', async (_event, adapterId) => {
       assert.equal(adapterId, 'kimi', 'Only the selected runtime should be probed');
-      return kimiProbe.detect();
+      const result = await kimiProbe.detect();
+      completedProbes++;
+      return result;
     });
     ipcMain.handle('pi-session-history', () => ({ok:true, chats:[...scenarios.values()].map(s => s.handle.historyRow())}));
     for (const [channel, value] of Object.entries({
@@ -253,11 +256,13 @@ if (typeof electron === 'string') {
     const offline = scenario('offline-first');
     await prepare(); await click('#nchatInput'); await win.webContents.insertText('你好');
     assert.equal(offline.opens, 0);
+    const probesBeforeSend = completedProbes;
     await click('#nchatSend');
     await until('Boolean(document.querySelector(".nmsg.user[data-chat-node=\\"message:0\\"]"))&&document.querySelector("#nchatInput").value===""', 'local echo before failure');
     offline.releaseFailure();
     await until('document.querySelector("#nchatInput").value==="你好"&&!NativeChat.isBusy()', 'offline first-send recovery');
     assert.equal(offline.offlineErrorCode, 'RUNNER_NOT_RUNNING');
+    assert.ok(completedProbes > probesBeforeSend, 'The send must probe the selected Runner before dispatch');
     assert.equal(offline.dispatchAttempts, 1); assert.equal(offline.successfulDispatches, 0);
     assert.match(await js('document.querySelector(".nbad-copy").textContent'), /Runner is not running/);
     assert.equal(await js('Boolean(document.querySelector(".nqueue-paused"))'), false);
