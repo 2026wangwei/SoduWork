@@ -6,7 +6,19 @@ bodies and receipts remain available under their recovery authorization.
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, func
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    false,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base
@@ -125,5 +137,16 @@ class ConversationProject(Base):
     name: Mapped[str] = mapped_column(String(120))
     revision: Mapped[int] = mapped_column(Integer, default=1)
     deleted: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Explicit account groups remain visible when they have no cloud members.
+    share_empty: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # Store only conversation identities, never local folders or credentials.
     members: Mapped[str] = mapped_column(Text, default="[]")
+
+
+class ConversationProjectOrder(Base):
+    """One computer's presentation of its owner's already shared sidebar groups."""
+    __tablename__ = "account_conversation_project_order"
+    owner_user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    client_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    project_ids: Mapped[list] = mapped_column(JSON, nullable=False)

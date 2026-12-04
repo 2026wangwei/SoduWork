@@ -4,7 +4,7 @@ import unittest
 
 import test_conversation_handoffs as fixture
 from app import db, models
-from app.api import cloud_conversations
+from app.api import cloud_conversations, conversation_projects
 from app.services import device_auth, runner_hub
 
 
@@ -14,6 +14,7 @@ class CloudConversationE2ETests(unittest.IsolatedAsyncioTestCase):
         await self.fixture.asyncSetUp()
         self.http = self.fixture.http
         self.fixture.app.include_router(cloud_conversations.router)
+        self.fixture.app.include_router(conversation_projects.router)
 
     async def asyncTearDown(self):
         await self.fixture.asyncTearDown()
@@ -95,6 +96,82 @@ class CloudConversationE2ETests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item["text"] for item in users],
                          ["CLOUD_NEW_TEST: create the report on my work computer",
                           "Continue the report from desktop."], replay.text)
+
+        # Group membership may disappear while the execution and its transcript remain on their origin.
+        projects = "/api/v1/conversation-projects"
+        project = projects + "/project-cross-device"
+        member = "cloud-task:" + receipt["taskId"]
+        created = await self.http.put(project, json={"name": "Mobile group", "chatIds": [member],
+                                                     "keepEmpty": True, "revision": 0})
+        self.assertEqual(created.status_code, 200, created.text)
+        shown = await self.http.get(projects, params={"includeEmpty": "true"}, headers=desktop_headers)
+        self.assertIn(member, next(p for p in shown.json()["items"] if p["id"] == "project-cross-device")["chatIds"])
+        removed = await self.http.put(project, headers=desktop_headers,
+                                      json={"name": "Mobile group", "revision": created.json()["revision"],
+                                            "deleted": True, "chatIds": []})
+        self.assertEqual(removed.status_code, 200, removed.text)
+        phone_projects = (await self.http.get(projects, params={"includeEmpty": "true"})).json()["items"]
+        tombstone = next(p for p in phone_projects if p["id"] == "project-cross-device")
+        self.assertTrue(tombstone["deleted"])
+        self.assertEqual(tombstone["chatIds"], [])
+        after = await self.http.get("/api/v1/cloud-conversations")
+        self.assertEqual(after.status_code, 200, after.text)
+        restored = next(item for item in after.json()["chats"] if item["taskId"] == row["taskId"])
+        self.assertEqual((restored["sessionId"], restored["ref"], restored["target"]["runnerId"]),
+                         (row["sessionId"], receipt["ref"], runner.id))
+        phone_replay = await self.http.get(
+            f'/api/v1/tasks/{receipt["taskId"]}/ai-session?ref={restored["ref"]}')
+        self.assertEqual(phone_replay.status_code, 200, phone_replay.text)
+        self.assertEqual([i for i in phone_replay.json()["items"] if i.get("kind") == "user"], users)
+
+        async def activity():
+            found = await self.http.get("/api/v1/cloud-conversations", headers=desktop_headers)
+            self.assertEqual(found.status_code, 200, found.text)
+            return next(it["at"] for it in found.json()["chats"] if it["taskId"] == receipt["taskId"])
+
+        advanced = await activity()
+        self.assertGreater(advanced, row["at"])
+        repeated = await self.http.post(
+            f'/api/v1/tasks/{receipt["taskId"]}/ai-say', headers=desktop_headers,
+            json={"text": "Continue the report from desktop.", "messageId": "desktop-follow-up"},
+        )
+        self.assertTrue(repeated.json()["duplicate"], repeated.text)
+        self.assertEqual(await activity(), advanced)
+        await self.http.get(f'/api/v1/tasks/{receipt["taskId"]}/ai-session', headers=desktop_headers)
+        self.assertEqual(await activity(), advanced)
+        legacy = await self.http.post(f'/api/v1/tasks/{receipt["taskId"]}/ai-say',
+                                      headers=desktop_headers, json={"text": "Legacy client follow-up."})
+        self.assertEqual(legacy.status_code, 200, legacy.text)
+        self.assertGreater(await activity(), advanced)
+
+        # SQLite server defaults and ORM writes can encode the same second
+        # differently. An opaque cursor must advance past either representation.
+        from datetime import datetime
+        from sqlalchemy import func, update
+        original_time = datetime(2020, 1, 1)
+        for name in ("directory-second", "directory-third"):
+            sibling = await self.create(name, targetRunnerId=target["runnerId"],
+                                        targetRunnerKind="work-computer")
+            self.assertEqual(sibling.status_code, 200, sibling.text)
+            async with db.SessionLocal() as session:
+                await session.execute(update(models.Task).where(models.Task.id == sibling.json()["taskId"])
+                                      .values(updated_at=func.current_timestamp() if name.endswith("second")
+                                              else original_time))
+                await session.commit()
+        expected = (await self.http.get("/api/v1/cloud-conversations", headers=desktop_headers)).json()
+        observed = []
+        cursor = ""
+        for _ in expected["chats"]:
+            result = await self.http.get("/api/v1/cloud-conversations", headers=desktop_headers,
+                                         params={"limit": 1, "cursor": cursor})
+            self.assertEqual(result.status_code, 200, result.text)
+            page = result.json()
+            observed.extend(it["taskId"] for it in page["chats"])
+            cursor = page["nextCursor"]
+            if not page["hasMore"]:
+                break
+        self.assertFalse(cursor)
+        self.assertEqual(observed, [it["taskId"] for it in expected["chats"]])
 
         foreign_headers = {"Authorization": "Device " + self.fixture.other_token}
         foreign_directory = await self.http.get("/api/v1/cloud-conversations", headers=foreign_headers)

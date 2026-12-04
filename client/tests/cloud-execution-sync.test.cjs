@@ -115,6 +115,28 @@ async function fixture(t, rows = [remote()]) {
     intercept: value => { intercept = value; } };
 }
 
+test('reconciling completed executions keeps account activity times in history, presence and offline receipts', async t => {
+  const original = remote(), f = await fixture(t, [original]);
+  const activity = Date.parse('2026-10-30T00:13:00Z');
+  original.execution.updatedAt = '2026-11-05T00:00:00Z';
+  const cached = [];
+  let online = true;
+  f.intercept((_who, route) => {
+    if (route.startsWith('/cloud-conversations?')) {
+      if (!online) throw Error('offline');
+      return { chats: [{ sessionId: 'phone', taskId: original.receipt.taskId, title: 'Phone', at: activity }] };
+    }
+  });
+  const cloud = f.controller({ remoteDirectory: true });
+  cloud.onSynchronized(row => cached.push(row));
+  assert.equal((await cloud.synchronization.tick()).ok, true);
+  assert.equal(cached.at(-1).at, activity);
+  assert.equal((await cloud.history()).chats[0].at, activity);
+  online = false;
+  const reopened = f.controller({ remoteDirectory: true });
+  assert.equal((await reopened.history()).chats[0].at, activity, 'cache replay preserves the last account timestamp while offline');
+});
+
 test('a private title comes from the existing cloud page and survives later directory refreshes', async t => {
   const row = { ...remote(), title: '云端会话', titleFromContent: true };
   const f = await fixture(t, [row]), cloud = f.controller();

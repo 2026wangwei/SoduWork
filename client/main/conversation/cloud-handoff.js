@@ -295,7 +295,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     finally { if (remoteDirectoryPromise === load) remoteDirectoryPromise = null; }
   }
   function remoteHistoryRow(record) {
-    return { id: record.sessionId, title: record.title, at: record.at, cwd: '',
+    return { id: record.sessionId, title: record.title, at: record.at, conversationActivityAt: record.at, cwd: '',
       workspaceName: record.target?.runnerKind === 'work-computer' ? 'work computer' : 'cloud',
       workspaceLabel: record.target?.runnerName || record.target?.host || 'cloud',
       locationMode: 'remote', location: record.target?.runnerKind || 'cloud',
@@ -316,16 +316,18 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     // A persisted sync receipt has a device-local ID but represents the same
     // Hub task as the directory entry. Keep its replayable history entry.
     const tasks = new Set((local.chats || []).map(row => row.taskId).filter(Boolean));
-    const cached = (local.chats || []).map(row => ({ ...row,
+    const cached = (local.chats || []).map(row => {
+      const aliases = remote.filter(alias => alias.taskId && alias.taskId === row.taskId);
+      const dated = aliases.find(alias => alias.at > 0);
+      const owned = aliases.find(alias => alias.ownerClientId);
+      const review = aliases.find(alias => alias.conversationReview);
+      return { ...row, ...(dated ? { at: dated.at, conversationActivityAt: dated.at } : {}),
       // Only authenticated directory provenance can associate an account sync
       // row with a replay receipt; the receipt's local ID alone is not proof.
-      ...(remote.find(alias => alias.taskId === row.taskId && alias.ownerClientId)
-        ? { owner: remote.find(alias => alias.taskId === row.taskId && alias.ownerClientId).owner,
-          ownerClientId: remote.find(alias => alias.taskId === row.taskId && alias.ownerClientId).ownerClientId } : {}),
-      ...(remote.find(alias => alias.taskId === row.taskId && alias.conversationReview)
-        ? { title: remote.find(alias => alias.taskId === row.taskId && alias.conversationReview).title } : {}),
-      historyAliasIds: remote.filter(alias => alias.taskId && alias.taskId === row.taskId &&
-        alias.sessionId !== row.id).map(alias => alias.sessionId) }));
+        ...(owned ? { owner: owned.owner, ownerClientId: owned.ownerClientId } : {}),
+        ...(review ? { title: review.title } : {}),
+        historyAliasIds: aliases.filter(alias => alias.sessionId !== row.id).map(alias => alias.sessionId) };
+    });
     return { ok: true, chats: [...cached, ...remote.filter(row =>
       !hiddenTasks.has(row.taskId) && !seen.has(row.sessionId) && (includeAliases || !tasks.has(row.taskId))).map(remoteHistoryRow)] };
   }
@@ -871,7 +873,15 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
   const executionSelection = require('./cloud-execution-selection').create({ app, read, save, guard, identity, request, view, notify, busy });
   // Directory aliases can reopen remote views, but only durable receipts can own a sync checkpoint.
   const projection = require('./cloud-execution-projection').create({ app, root, read: readReceipt, save,
-    materialize: materializeOutputs, directory: outputCache.directory });
+    materialize: materializeOutputs, directory: outputCache.directory,
+    async activityAt(taskId, current) {
+      if (!remoteDirectory) return 0;
+      // A worker heartbeat can touch execution.updatedAt long after the final message.
+      try {
+        const owner = scope(current), rows = await refreshRemoteDirectory();
+        return rows.find(row => row.owner === owner && row.taskId === taskId)?.at || 0;
+      } catch { return 0; }
+    } });
   const synchronization = require('./cloud-execution-sync').create({ ...syncOptions, app, identityOf, request, open: projection.open, discovery,
     changed: presence => {
       for (const handle of pendingViews) {

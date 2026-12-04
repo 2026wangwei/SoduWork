@@ -197,9 +197,11 @@
     for (const p of [...projects, ...archivedProjects]) {
       if (p.appId && !p.chatIds.includes(p.lastChatId)) p.lastChatId = '';
     }
+    const activeProjects = new Set(projects.map(p => p.id));
     const activePins = pins.filter(id => !archivedChatIds.has(id));
     const activeRecent = unique(source.recent).filter(id => !allocated.has(id) && !archivedChatIds.has(id));
     return { version: 1, projects, archivedProjects, pins: activePins, recent: activeRecent,
+      removedProjectIds: unique(source.removedProjectIds).filter(id => /^project-[\w-]+$/.test(id) && !activeProjects.has(id)),
       rows: (Array.isArray(source.rows) ? source.rows : []).filter(row => row && typeof row.id === 'string').map(snapshot),
       manualOrder: normalizedManualOrder(source.manualOrder), collapsed: !!source.collapsed };
   }
@@ -395,7 +397,7 @@
     function write(next, account, { localProjectId = '', remoteProjectId = '' } = {}) {
       const sharedIds = new Set([...shared.projects, ...shared.archivedProjects].map(project => project.id));
       if (localProjectId) sharedIds.add(localProjectId);
-      const local = { ...next, pins: localIds(next.pins), recent: localIds(next.recent),
+      const local = { ...next, removedProjectIds: [], pins: localIds(next.pins), recent: localIds(next.recent),
         rows: next.rows.filter(row => canonical(row.id)).map(row => localSnapshot({ ...row, id: canonical(row.id) })),
         migratedIds: shared.migratedIds, projectOwners: copy(shared.projectOwners) };
       const privateState = { ...next, pins: unique(next.pins), recent: unique(next.recent),
@@ -449,7 +451,10 @@
       applyProjectUpdate(next.projects, project);
       return write(next, nextAccount, { remoteProjectId: project.id });
     }
-    return { enabled, read, write, accountState, applyRemote };
+    function ownsVisibleProject(id) {
+      return !enabled() || !shared?.projectOwners[id] || owns(id);
+    }
+    return { enabled, read, write, accountState, applyRemote, ownsVisibleProject };
   }
   function create({ storage, key, deviceStorage, legacyPins = [], writable = true, migrate, onChange }) {
     let raw = null, state = normalized({ pins: legacyPins }), initialized = false, readError = null;
@@ -485,6 +490,8 @@
     const observedTimes = new Map();
     function stableNewestFirst(rows) {
       const time = row => {
+        // Only account conversation activity may reorder an existing chat automatically.
+        if (row.conversationActivityAt > 0) return row.conversationActivityAt;
         const key = row._uiKey || row.id || row.localId;
         const value = createdAt(row);
         if (!observedTimes.has(key) && value > 0) observedTimes.set(key, value);
@@ -619,6 +626,7 @@
       },
       view, get: () => { refresh(); return copy(state); },
       getAccount: () => { refresh(); return copy(device.accountState(accountState)); },
+      ownsVisibleProject: device.ownsVisibleProject,
       cloudProjectMembers(ids, confirmed = []) {
         refresh();
         const known = new Map([...state.rows, ...visibleRows].map(row => [row.id, row]));
@@ -676,6 +684,7 @@
         const p = next.projects.find(item => item.id === id);
         if (!p) throw Error('项目已被归档或移除，请刷新后重试');
         next.projects = next.projects.filter(item => item.id !== id);
+        next.removedProjectIds = unique([...next.removedProjectIds, id]);
         next.archivedProjects = [...next.archivedProjects.filter(item => item.id !== id), {
           ...p, chatIds: [...p.chatIds], createdAt: Number(p.createdAt) || Date.now(), archivedAt: Date.now(),
         }];
@@ -683,6 +692,7 @@
       restoreProject(id) { commit(next => {
         const p = next.archivedProjects.find(item => item.id === id);
         if (!p) throw Error('归档项目不存在或已恢复');
+        next.removedProjectIds = next.removedProjectIds.filter(wanted => wanted !== id);
         next.archivedProjects = next.archivedProjects.filter(item => item.id !== id);
         next.projects.push({ id: p.id, name: p.name, ...applicationFields(p), businessProjectId: p.businessProjectId || '', folders: [...p.folders], collapsed: !!p.collapsed, chatIds: [...p.chatIds], createdAt: Number(p.createdAt) || 0 });
       }); },
@@ -696,6 +706,7 @@
         const p = next.projects.find(p => p.id === id);
         if (!p) return;
         next.recent = unique([...p.chatIds, ...next.recent]);
+        next.removedProjectIds = unique([...next.removedProjectIds, id]);
         next.projects = next.projects.filter(p => p.id !== id);
       }); },
       restoreChat(id) { commit(next => {
@@ -800,15 +811,16 @@
     let busy = false, pending = false, applying = false;
     let confirmed = [];
     // Only the authenticated cloud directory or a runtime cloud projection can
-    // establish a transferable member. Native IDs and group names stay local.
+    // establish a transferable member. Native IDs always stay on the device.
     const members = ids => store.cloudProjectMembers?.(unique(ids), confirmed) || [];
     const remoteShape = row => row && !row.deleted ? { ...row,
       chatIds: unique(row.chatIds).filter(id => /^cloud-task:[^\s]+$/.test(id)) } : null;
-    const shape = row => {
-      const chatIds = row && !row.deleted ? members(row.chatIds) : [];
-      return chatIds.length ? {name: row.name, chatIds, deleted: false} : null;
+    const shape = (row, includeEmpty = false) => {
+      if (!row || row.deleted) return null;
+      const chatIds = members(row.chatIds);
+      return chatIds.length || includeEmpty ? {name: row.name, chatIds, deleted: false} : null;
     };
-    const digest = row => JSON.stringify(shape(row));
+    const digest = (row, includeEmpty) => JSON.stringify(shape(row, includeEmpty));
     async function run() {
       if (applying || !current() || !api.conversationProjects) return;
       if (busy) { pending = true; return; }
@@ -819,9 +831,10 @@
         const checkpoints = JSON.parse(storage.getItem(checkpointKey) || '{}');
         const reply = await api.conversationProjects();
         if (!current()) return;
+        const emptySupported = reply.supportsEmptyProjects === true;
         const remote = new Map(reply.items.map(row => [row.id, row]));
         confirmed = unique([...reply.items.flatMap(row => remoteShape(row)?.chatIds || []),
-          ...Object.values(checkpoints).filter(value => value.version === 2)
+          ...Object.values(checkpoints).filter(value => value.version >= 2)
             .flatMap(value => JSON.parse(value.hash)?.chatIds || [])]);
         const getAccount = () => store.getAccount ? store.getAccount() : store.get();
         const local = new Map(getAccount().projects.filter(row => !row.appId).map(row => [row.id, row]));
@@ -830,33 +843,54 @@
           // A previous project's save may have awaited while this project was edited.
           const here = getAccount().projects.find(row => row.id === id && !row.appId);
           const there = remote.get(id), saved = checkpoints[id];
-          const hash = digest(here);
+          const knownShared = !!remoteShape(there) || !!(saved && saved.hash !== 'null');
+          // Old tombstones cannot distinguish an auto-cleared group from an
+          // explicit deletion. A stale local layout cannot republish either.
+          const restored = here && there?.deleted && saved?.revision === there.revision &&
+            (saved.ownRemoval || saved.retainedName && saved.retainedName !== here.name);
+          const includeEmpty = emptySupported && (knownShared || restored || (!there && !saved && !here?.chatIds.length));
+          const hash = digest(here, includeEmpty);
           // Older checkpoints include native membership. Compare their cloud
           // projection without erasing the recoverable local layout.
-          const savedHash = saved && saved.version !== 2 ? digest(JSON.parse(saved.hash)) : saved?.hash;
-          const dirty = saved ? hash !== savedHash : !!shape(here) && !there;
+          const savedHash = saved && !saved.version ? digest(JSON.parse(saved.hash)) : saved?.hash;
+          const removed = !here && getAccount().removedProjectIds?.includes(id);
+          const dirty = here ? (saved ? hash !== savedHash : hash !== 'null' && !there)
+            : removed && saved && savedHash !== 'null';
           if (dirty) {
-            const body = shape(here) || {name: saved.name, chatIds: [], deleted: true};
+            const body = shape(here, includeEmpty) || {name: saved.name, chatIds: [], deleted: true};
+            if (emptySupported) body.keepEmpty = true;
             const updated = await api.saveConversationProject(id, {...body, revision: saved?.revision || 0});
             if (!current()) return;
+            remote.set(id, updated);
             // Re-read: edits made while the request was in flight remain dirty.
-            checkpoints[id] = {version: 2, revision: updated.revision, hash, name: updated.name || body.name};
+            checkpoints[id] = {version: 2, revision: updated.revision, hash, name: updated.name || body.name,
+              ...(removed ? {ownRemoval: true} : {})};
           } else if (there) {
             const projected = remoteShape(there);
-            if (!saved && shape(here) && digest(here) !== digest(projected)) {
+            if (!saved && shape(here) && digest(here) !== digest(projected, emptySupported)) {
               throw Error('项目在另一台设备也有改动，原分组已保留，请在项目中确认后重试');
             }
             const localIds = (here?.chatIds || []).filter(id => !members([id]).length);
             const chatIds = unique([...localIds, ...(projected?.chatIds || [])]);
-            const retained = !projected?.chatIds.length && here && (!shape(here) || localIds.length);
+            const retained = !projected && here && (localIds.length || (!saved || saved.hash === 'null') && !shape(here));
             applying = true;
             try { store.applyRemoteProject({...there, ...(retained ? {name: here.name} : {}),
-              chatIds, deleted: !projected?.chatIds.length && !retained}); }
+              chatIds, deleted: !projected && !retained}); }
             finally { applying = false; }
-            checkpoints[id] = {version: 2, revision: there.revision, hash: digest(projected), name: there.name};
+            checkpoints[id] = {version: 2, revision: there.revision, hash: digest(projected, emptySupported), name: there.name,
+              ...(retained ? {retainedName: here.name} : {}),
+              ...(there.deleted && saved?.ownRemoval && saved.revision === there.revision ? {ownRemoval: true} : {})};
             changed();
           }
           storage.setItem(checkpointKey, JSON.stringify(checkpoints));
+        }
+        const order = reply.deviceProjectOrder;
+        if (current() && Number.isInteger(order?.revision) && Array.isArray(order.ids) && api.saveConversationProjectOrder) {
+          const visible = store.get().projects.filter(project => !project.appId && remoteShape(remote.get(project.id)) &&
+            (!store.ownsVisibleProject || store.ownsVisibleProject(project.id))).map(project => project.id);
+          if ((visible.length > 1 || order.ids.length) && JSON.stringify(visible) !== JSON.stringify(order.ids)) {
+            await api.saveConversationProjectOrder(visible, order.revision);
+          }
         }
         } while (pending && current());
       } catch (e) { if (current()) error(e); }

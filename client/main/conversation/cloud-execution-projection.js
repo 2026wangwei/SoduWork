@@ -22,7 +22,7 @@ function validCheckpoint(state) {
   return through === state.cursor;
 }
 
-function create({ app, root, read, save, materialize, directory }) {
+function create({ app, root, read, save, materialize, directory, activityAt }) {
   async function readJson(file) {
     try { return JSON.parse(await fs.readFile(file, 'utf8')); }
     catch (error) {
@@ -99,13 +99,16 @@ function create({ app, root, read, save, materialize, directory }) {
       await check();
     }
     const previous = record;
+    const conversationActivityAt = await activityAt(receipt.taskId, identity) || record?.conversationActivityAt || 0;
+    await check();
     record = { ...record, sessionId, transferId, cwd, entryKind: 'cloud',
       owner: record?.owner || connectionScope(identity), syncOwner: owner, syncId: row.id,
       taskId: receipt.taskId, ...directoryTitle(row, record), adapterId: receipt.source.adapterId || 'pi',
       phase: receipt.phase, ref, target: receipt.target,
       accepted: receipt.accepted === true, acceptedAt: receipt.acceptedAt || '', canAbort: receipt.canAbort === true,
       remoteState: row.execution?.status || receipt.status,
-      at: Date.parse(row.execution?.updatedAt || row.createdAt) || record?.at || Date.now(),
+      conversationActivityAt,
+      at: conversationActivityAt || Date.parse(row.execution?.updatedAt || row.createdAt) || record?.at || Date.now(),
       ...(receipt.deliveryMode === 'git' ? { codeDelivery: receipt.codeDelivery, deliveryPresentation: 'summary' } : {}),
       ...(row.artifactUrl ? { artifactUrl: row.artifactUrl } : {}),
       ...(!record || record.syncState?.ref !== ref ? { syncDetailSaved: false } : {}),
@@ -200,7 +203,7 @@ function create({ app, root, read, save, materialize, directory }) {
           syncState: { ...current.syncState, ref, cursor: through, pages: nextPages },
           ...(page?.activeExecutionSelection ? { activeExecutionSelection: page.activeExecutionSelection } : {}),
           ...(meta.artifactUrl ? { artifactUrl: meta.artifactUrl } : {}),
-          at: Date.parse(page?.updatedAt || meta.createdAt) || current.at });
+          at: current.conversationActivityAt || Date.parse(page?.updatedAt || meta.createdAt) || current.at });
         cursor = through;
         await check();
         // Attachment failure is retryable independently of the transcript cursor.
@@ -219,7 +222,7 @@ function create({ app, root, read, save, materialize, directory }) {
       },
       presence() { const current = read(sessionId); return { id: sessionId, title: current.title, cwd: '',
         workspaceName: '云端环境', workspaceLabel: '云端环境', location: 'cloud', locationMode: 'remote', cloud: true,
-        adapterId: current.adapterId, taskId: current.taskId, taskIds: [current.taskId], at: current.at,
+        adapterId: current.adapterId, taskId: current.taskId, taskIds: [current.taskId], at: current.at, conversationActivityAt: current.conversationActivityAt,
         state: current.cloudApprovals?.length || current.syncSnapshot?.historyGap || current.syncRecovery?.historyGap || current.syncArtifactsPending ? 'waiting' : current.remoteState,
         needsAttention: Boolean(current.cloudApprovals?.length || current.syncSnapshot?.historyGap || current.syncRecovery?.historyGap || current.syncArtifactsPending),
         outputPending: Boolean(current.syncArtifactsPending), outputError: current.syncArtifactError || '',

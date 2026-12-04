@@ -24,6 +24,7 @@ class ConversationProjects {
   final String storageKey;
   final SoduWorkApi? api;
   final bool Function()? isCurrent;
+  bool _supportsEmptyProjects = false;
   static final changes = ValueNotifier<int>(0);
   static final _writes = <String, Future<void>>{};
   ConversationProjects(String hub, String owner, {this.api, this.isCurrent})
@@ -45,8 +46,13 @@ class ConversationProjects {
     if (api != null) {
       final data = await api!.conversationProjects();
       _checkScope();
-      final items = (data['items'] as List).cast<Map<String, dynamic>>();
+      var items = (data['items'] as List).cast<Map<String, dynamic>>();
       final prefs = await SharedPreferences.getInstance();
+      _supportsEmptyProjects = data['supportsEmptyProjects'] == true;
+      // Only replay an explicitly saved empty draft, never an ordinary cache.
+      if (_supportsEmptyProjects && _emptyProjects(prefs).isNotEmpty) {
+        items = await _publishDrafts(prefs, items);
+      }
       // Server results are authoritative. Reading must never recreate deleted
       // projects or upload stale member references from an offline cache.
       _checkScope();
@@ -98,6 +104,44 @@ class ConversationProjects {
   Map<String, dynamic> _emptyProjects(SharedPreferences prefs) =>
       jsonDecode(prefs.getString('$storageKey:emptyProjects') ?? '{}')
           as Map<String, dynamic>;
+
+  Future<List<Map<String, dynamic>>> _publishDrafts(
+    SharedPreferences prefs,
+    List<Map<String, dynamic>> items,
+  ) async {
+    final drafts = _emptyProjects(prefs);
+    final directory = {for (final row in items) row['id'] as String: row};
+    for (final entry in drafts.entries.toList()) {
+      _checkScope();
+      final draft = entry.value;
+      final row = directory[entry.key];
+      if ((row == null && draft['revision'] == 0) ||
+          (row?['deleted'] == true && row?['revision'] == draft['revision'])) {
+        try {
+          directory[entry.key] = await api!.saveConversationProject(entry.key, {
+            'name': draft['name'],
+            'revision': draft['revision'],
+            'deleted': false,
+            'chatIds': <String>[],
+            'keepEmpty': true,
+          });
+        } on ApiFailure catch (error) {
+          if (error.status != 409) rethrow;
+          // Another device or reader won the race. Do not retry this write.
+          final fresh = await api!.conversationProjects();
+          _checkScope();
+          return (fresh['items'] as List).cast<Map<String, dynamic>>();
+        }
+      }
+      _checkScope();
+      final latest = _emptyProjects(prefs);
+      if (jsonEncode(latest[entry.key]) == jsonEncode(draft)) {
+        latest.remove(entry.key);
+        await prefs.setString('$storageKey:emptyProjects', jsonEncode(latest));
+      }
+    }
+    return directory.values.toList();
+  }
 
   Future<List<ConversationProject>> _readCache() async {
     if (storageKey.isEmpty) throw const FormatException('请先登录账号');
@@ -166,6 +210,7 @@ class ConversationProjects {
           final body = <String, dynamic>{
             'name': after?.name ?? previous!.name,
             'revision': revisions[id] ?? 0,
+            if (_supportsEmptyProjects) 'keepEmpty': true,
             'deleted': after == null,
           };
           if (after != null && !listEquals(previous?.chatIds, after.chatIds)) {
@@ -176,7 +221,9 @@ class ConversationProjects {
           final local = drafts[id];
           final localOnly =
               local != null && (revisions[id] ?? 0) == local['revision'];
-          if (localOnly && (after == null || after.chatIds.isEmpty)) {
+          if (!_supportsEmptyProjects &&
+              localOnly &&
+              (after == null || after.chatIds.isEmpty)) {
             if (after == null) {
               drafts.remove(id);
             } else {

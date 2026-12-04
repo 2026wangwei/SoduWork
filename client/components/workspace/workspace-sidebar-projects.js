@@ -51,8 +51,8 @@
       const direct = global.soduWorkAPI?.deviceDirect;
       if (!auth?.user?.id || !direct?.publishSidebarOrder) { lastOrder = ''; return; }
       const member = row => row.cloud && row.taskId ? 'cloud-task:' + row.taskId : row.id;
-      const order = { projects: view.projects.map(p => ({ id: p.id,
-        items: view.manualOrder.projects[p.id] ? p.items.map(member) : [] })),
+      const order = { projects: view.projects.filter(p => !p.appId && store.ownsVisibleProject(p.id)).map(p => ({
+        id: p.id, name: p.name, items: p.items.map(member) })),
         recent: view.manualOrder.recent ? view.recent.map(member) : [] };
       const packet = { hub: hubOrigin(api.hubBase()), device: auth.clientId, account: auth.user.id, order };
       const serialized = JSON.stringify(packet);
@@ -395,7 +395,7 @@
           if (!wanted.has(el.dataset.projectId)) { expandedProjects.delete(el.dataset.projectId); el.remove(); }
         });
         list.querySelector('.ws-project-empty')?.remove();
-        for (const p of data.projects) {
+        for (const [index, p] of data.projects.entries()) {
           let el = [...list.children].find(el => el.dataset.projectId === p.id);
           if (!el) {
             el = document.createElement('section'); el.className = 'ws-project'; el.dataset.projectId = p.id;
@@ -413,8 +413,9 @@
             };
             el.querySelector('.ws-project-heading').appendChild(create);
             el.querySelector('.ws-project-toggle').onclick = () => safe(() => { state().collapse(p.id); render(); });
-            list.appendChild(el);
           }
+          const atIndex = list.children[index];
+          if (atIndex !== el) list.insertBefore(el, atIndex || null);
           const head = el.querySelector('.ws-project-toggle'), body = el.querySelector('.ws-project-chats');
           const currentIcon = head.querySelector('svg,img');
           const { markup, key: iconKey } = groupIcon(p);

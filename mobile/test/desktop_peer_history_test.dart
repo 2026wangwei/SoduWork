@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:soduwork_mobile/ui/conversation_drawer.dart';
 import 'package:soduwork_mobile/screens/account_conversation_screen.dart';
 import 'package:soduwork_mobile/models/account_conversation.dart';
 import 'package:soduwork_mobile/core/desktop_sidebar_order.dart';
@@ -59,10 +61,11 @@ class _Peer extends DesktopPeer {
       return {
         'workspace': 'native',
         if (files) 'sidebarOrder': {'projects': [
-          {'id': DesktopSidebarOrder.key('p2'), 'items': ['c2','c1'].map(DesktopSidebarOrder.key).toList()},
+          {'id': DesktopSidebarOrder.key('project-p2'), 'projectId': 'project-p2', 'name': 'Direct group',
+            'items': ['c2','c1','only-pc'].map(DesktopSidebarOrder.key).toList()},
           {'id': DesktopSidebarOrder.key('p1'), 'items': []}], 'recent': ['b','a'].map(DesktopSidebarOrder.key).toList()},
         'items': [
-          {'id': 'only-pc', 'revision': 1, 'canContinue': true},
+          {'id': 'only-pc', 'title': 'Private local chat', 'revision': 1, 'canContinue': true},
         ],
         'cursor': 1,
         'hasMore': false,
@@ -112,6 +115,7 @@ void main() {
       desktopPeer: peer,
       client: MockClient((r) async {
         hub.add(r.url.path);
+        if (peer.files && r.url.path.endsWith('/conversation-projects')) return json({'items': []});
         expect(r.url.path, '/api/v1/client-auth/peer-identity');
         expect(r.headers['Authorization'], 'Device test-session');
         expect(r.headers['X-Device-Key'], 'test-device-key');
@@ -142,6 +146,36 @@ void main() {
     );
     expect(hub, hasLength(1));
   });
+  testWidgets('drawer opens a read-only native member under its paired PC project even without a cloud group', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    peer.files = true;
+    await api.pairHistoryDesktop('fixture', 'owner');
+    final state = await ready(MockClient((_) async => json({})));
+    state.api.client.close();
+    state.api = api;
+    addTearDown(state.dispose);
+    await state.loadAccountConversations();
+    String? opened;
+    await tester.pumpWidget(harness(state, Scaffold(body: ConversationDrawer(
+      state: state, dark: false, onNew: () {}, onTheme: () {},
+      onDestination: (_) {}, onEntry: (_) {}, onResource: (_) {},
+      onAccountEntry: (row) => opened = row.sourceSessionId,
+    ))));
+    await tester.pumpAndSettle();
+    final group = find.text('Direct group');
+    expect(group, findsOneWidget);
+    await tester.ensureVisible(group);
+    await tester.tap(group);
+    await tester.pumpAndSettle();
+    expect(find.text('Private local chat'), findsNothing);
+    await tester.tap(group);
+    await tester.pumpAndSettle();
+    final chat = find.text('Private local chat');
+    await tester.ensureVisible(chat);
+    await tester.tap(chat);
+    expect(opened, 'only-pc');
+    await tester.pumpWidget(const SizedBox());
+  });
   testWidgets('each original message opens its own same-named file contents', (tester) async {
     peer.files = true;
     await api.pairHistoryDesktop('fixture', 'owner');
@@ -167,8 +201,9 @@ void main() {
     await api.accountConversations(after: 0);
     final order = api.pairedSidebarOrder!;
     List<String> alias(String id) => [id];
-    expect(order.sorted(['p1','p2'], order.projects, alias), ['p2','p1']);
-    expect(order.sorted(['c1','c2'], order.members[DesktopSidebarOrder.key('p2')], alias), ['c2','c1']);
+    expect(order.names, {'project-p2': 'Direct group'});
+    expect(order.sorted(['p1','project-p2'], order.projects, alias), ['project-p2','p1']);
+    expect(order.sorted(['c1','c2'], order.members[DesktopSidebarOrder.key('project-p2')], alias), ['c2','c1']);
     expect(order.sorted(['a','new','b'], order.recent, alias, freshFirst:true), ['new','b','a']);
     expect(order.sorted(['fresh','old'], null, alias), ['fresh','old']);
     api.selectHistoryDesktop('second-pc');

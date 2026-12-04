@@ -39,7 +39,7 @@ test('project GET uses the shared host snapshot without changing its response sh
 });
 test('browser callers without the new bridge retain the original HTTP request', async () => {
   const f = await fixture(); await f.api.conversationProjects();
-  assert.ok(f.requests.at(-1).url.endsWith('/api/v1/conversation-projects'));
+  assert.ok(f.requests.at(-1).url.endsWith('/api/v1/conversation-projects?includeEmpty=true'));
 });
 
 test('execution history binds an encoded task and run while retaining legacy pagination', async () => {

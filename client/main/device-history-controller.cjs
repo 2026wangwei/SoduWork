@@ -27,7 +27,11 @@ function create({ app, identityOf, conversation, session, peer, transfer,
       return crypto.createHash('sha256').update(value).digest('hex');
     };
     sidebar = { scope: JSON.stringify(scope(identity)), current, order: {
-      projects: order.projects.map(project => ({ id: key(project.id), items: project.items.map(key) })),
+      projects: order.projects.map(project => ({
+        id: key(project.id), items: project.items.map(key),
+        ...(/^project-[\w-]{1,110}$/.test(project.id) && textId(project.name) && project.name.length <= 120
+          ? { projectId: project.id, name: project.name } : {}),
+      })),
       recent: order.recent.map(key),
     } };
     return true;

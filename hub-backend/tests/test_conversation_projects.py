@@ -7,13 +7,14 @@ import httpx
 from fastapi import FastAPI, Request
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 
-from app.account_conversation_models import AccountConversation, ConversationProject
+from app.account_conversation_models import AccountConversation, ConversationProject, ConversationProjectOrder
 from app.conversation_handoff_models import ConversationHandoff
 from app.api import conversation_projects
 from app.db import Base, get_session
 from app.deps import current_client
 from app.models import Client, Task
 from app.services import client_domain_events
+from app.services.auth_principals import DevicePrincipal
 
 
 class ConversationProjectsTests(unittest.IsolatedAsyncioTestCase):
@@ -23,9 +24,10 @@ class ConversationProjectsTests(unittest.IsolatedAsyncioTestCase):
         self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
         async with self.engine.begin() as connection:
             await connection.run_sync(lambda c: Base.metadata.create_all(c, tables=[
-                AccountConversation.__table__, ConversationProject.__table__, Client.__table__, Task.__table__, ConversationHandoff.__table__]))
+                AccountConversation.__table__, ConversationProject.__table__, ConversationProjectOrder.__table__,
+                Client.__table__, Task.__table__, ConversationHandoff.__table__]))
         async with self.sessions() as session:
-            session.add_all([Client(id="pc", user_ref="alice", auth_state="active"),
+            session.add_all([Client(id="pc", user_ref="alice", auth_state="active", platform="win32/x64"),
                              Client(id="phone", user_ref="alice", auth_state="active"),
                              Client(id="other", user_ref="bob", auth_state="active")])
             await session.flush()
@@ -42,8 +44,12 @@ class ConversationProjectsTests(unittest.IsolatedAsyncioTestCase):
                 yield value
 
         async def client(request: Request):
-            return Client(id=request.headers.get("device", "pc"),
-                          user_ref=request.headers.get("owner", "alice"))
+            device = request.headers.get("device", "pc")
+            owner = request.headers.get("owner", "alice")
+            if request.method == "GET":
+                return DevicePrincipal(id=device, user_ref=owner, auth_state="active", auth_version=1)
+            return Client(id=device, user_ref=owner,
+                          auth_state="active", platform="android" if device == "phone" else "win32/x64")
 
         app.dependency_overrides[get_session] = session
         app.dependency_overrides[current_client] = client
@@ -53,6 +59,38 @@ class ConversationProjectsTests(unittest.IsolatedAsyncioTestCase):
         await client_domain_events.stop()
         await self.http.aclose()
         await self.engine.dispose()
+
+    async def test_each_desktop_can_only_order_current_account_projects(self):
+        url = "/api/v1/conversation-projects"
+        a, b, c = ["project-" + x for x in "abc"]
+        for project in (a, b, c):
+            response = await self.http.put(url + "/" + project,
+                json={"name": project, "revision": 0, "keepEmpty": True})
+            self.assertEqual(response.status_code, 200, response.text)
+
+        async def write(ids, revision=0, **headers):
+            return await self.http.post(url + "/sidebar-order", json={"ids": ids, "revision": revision}, headers=headers)
+
+        async def read(source="", **headers):
+            response = await self.http.get(url, params={"includeEmpty": True, "orderClientId": source}, headers=headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            return [item["id"] for item in response.json()["items"] if not item["deleted"]]
+
+        self.assertEqual((await write([c, a])).status_code, 200)
+        self.assertEqual(await read(device="phone"), [c, a, b])
+        self.assertEqual((await write([a, b], device="phone")).status_code, 403)
+        self.assertEqual((await write([a, b], device="other", owner="bob")).status_code, 409)
+        self.assertEqual((await write([a, b], revision=0)).status_code, 409)
+        self.assertEqual(await read("pc", device="other", owner="bob"), [])
+        async with self.sessions() as session:
+            session.add(Client(id="second", user_ref="alice", auth_state="active", platform="linux"))
+            await session.commit()
+        self.assertEqual((await write([b, c, a], device="second")).status_code, 200)
+        self.assertEqual(await read(device="phone"), [a, b, c])
+        self.assertEqual(await read("second", device="phone"), [b, c, a])
+        self.assertEqual(await read("pc", device="phone"), [c, a, b])
+        await self.http.put(url + "/" + c, json={"name": c, "revision": 1, "deleted": True})
+        self.assertEqual(await read("pc", device="phone"), [a, b])
 
     async def test_committed_edits_wake_only_owner_devices_and_conflicts_do_not_publish(self):
         with patch("app.services.native_discovery.wake", new_callable=AsyncMock) as wake:
@@ -86,6 +124,29 @@ class ConversationProjectsTests(unittest.IsolatedAsyncioTestCase):
 
     async def directory(self, **headers):
         return (await self.http.get("/api/v1/conversation-projects", headers=headers)).json()["items"]
+
+    async def test_empty_project_survives_cross_device_member_changes_until_explicit_removal(self):
+        url = "/api/v1/conversation-projects?includeEmpty=true"
+        created = await self.save({"name": "Phone", "revision": 0, "chatIds": [], "keepEmpty": True}, device="phone")
+        self.assertEqual(created.status_code, 200, created.text)
+        desktop = (await self.http.get(url)).json()
+        self.assertTrue(desktop["supportsEmptyProjects"])
+        self.assertEqual(desktop["items"], [created.json()])
+        legacy = (await self.directory())[0]
+        self.assertTrue(legacy["deleted"])
+        self.assertEqual(legacy["name"], "")
+        self.assertEqual((await self.http.get(url, headers={"owner": "bob"})).json()["items"], [])
+        assigned = await self.save({"name": "Desktop", "revision": 1, "chatIds": ["task:one"], "keepEmpty": True})
+        self.assertEqual(assigned.json()["chatIds"], ["cloud-task:one"])
+        cleared = await self.save({"name": "Desktop", "revision": 2, "chatIds": [], "keepEmpty": True}, device="phone")
+        self.assertFalse(cleared.json()["deleted"])
+        self.assertEqual(cleared.json()["name"], "Desktop")
+        self.assertEqual((await self.http.get(url)).json()["items"], [cleared.json()])
+        stale = await self.save({"name": "Stale", "revision": 2, "deleted": True})
+        self.assertEqual(stale.status_code, 409)
+        removed = await self.save({"name": "Desktop", "revision": 3, "deleted": True})
+        self.assertTrue(removed.json()["deleted"])
+        self.assertEqual((await self.http.get(url)).json()["items"], [removed.json()])
 
     async def seed_legacy(self, members):
         async with self.sessions() as session:

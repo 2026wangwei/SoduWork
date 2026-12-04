@@ -522,9 +522,19 @@ class _ConversationDrawerState extends State<ConversationDrawer> {
     final order = !widget.preview && widget.state.canPairHistoryDesktop
         ? widget.state.api.pairedSidebarOrder
         : null;
-    final projects =
-        order?.sorted(_projects, order.projects, (project) => [project.id]) ??
-        _projects;
+    final accountIds = _projects.map((project) => project.id).toSet();
+    final projects = order == null
+        ? _projects
+        : order.sorted(
+            [
+              ..._projects,
+              for (final project in order.names.entries)
+                if (!accountIds.contains(project.key))
+                  ConversationProject(project.key, project.value, const []),
+            ],
+            order.projects,
+            (p) => [p.id],
+          );
     final pairedMembers = <String>{
       if (order != null)
         for (final project in projects)
