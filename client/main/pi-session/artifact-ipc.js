@@ -6,6 +6,7 @@ const attachments = require('./attachments');
 const cacheAccess = require('./task-attachment-access.cjs');
 const attachmentContract = require('./attachment-contract');
 const inputAttachments = require('../conversation/presented-input-attachments.cjs');
+const { runnerArchivePath, runnerArchiveProfile, inputParts } = require('../conversation/runner-input-archive.cjs');
 const artifactRuntime = require('../conversation/artifact-runtime');
 const { root: deliveryRoot } = require('../conversation/delivery-workspace.cjs');
 const shareArchive = require('../conversation/zip-archive');
@@ -28,24 +29,6 @@ function inputError(error) {
   if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return '本机附件文件已不存在，请重新添加原文件';
   if (error?.syscall) return '本机附件暂时无法读取，请检查文件权限';
   return String(error?.message || error);
-}
-
-const runnerArchivePath = path.join('runner', 'data', 'local-runs');
-async function runnerArchiveProfile(profile, physicalProfile, target) {
-  const known = [profile, physicalProfile].find(base => base && attachments.inside(path.join(base, runnerArchivePath), target));
-  if (known || !physicalProfile || process.platform !== 'win32') return known;
-  // A historical path can use DOS short names even if today's profile does not.
-  // Only examine a matching archive on the same volume with plausible alias components.
-  const root = path.parse(physicalProfile).root;
-  if (path.relative(root, path.parse(target).root)) return;
-  const actual = path.relative(root, physicalProfile).split(path.sep);
-  const parts = path.relative(root, target).split(path.sep);
-  if (!actual.every((name, i) => parts[i]?.toLowerCase() === name.toLowerCase() ||
-    /^[^~.\s]{1,6}~\d+(?:\.[^.\s]{1,3})?$/.test(parts[i] || ''))) return;
-  const candidate = path.join(root, ...parts.slice(0, actual.length));
-  if (!attachments.inside(path.join(candidate, runnerArchivePath), target)) return;
-  const resolved = await fs.promises.realpath(candidate).catch(() => '');
-  if (resolved && !path.relative(physicalProfile, resolved)) return candidate;
 }
 
 function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession = async handle => handle,
@@ -121,9 +104,8 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
     const physicalProfile = profile && await fs.promises.realpath(profile).catch(() => '');
     const recordedProfile = await runnerArchiveProfile(profile, physicalProfile, target);
     if (recordedProfile) {
-      const parts = path.relative(path.join(recordedProfile, runnerArchivePath), target).split(path.sep);
-      if (parts.length !== 3 || !/^[\w-]+$/.test(parts[0]) || parts[1] !== 'inputs' ||
-          !parts[2] || parts[2].includes(':') || !recordedInput(handle, token)) return '';
+      const parts = inputParts(recordedProfile, target);
+      if (!parts || !recordedInput(handle, token)) return '';
       const owns = handle.localReplica ? await handle.ownsRunnerInputs?.(parts[0]) :
         inputAttachments.ownsRunnerInputs(app, handle.historyRow?.(), parts[0]);
       if (!owns || !physicalProfile) return '';

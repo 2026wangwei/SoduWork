@@ -91,7 +91,7 @@ function resumeOptions(options) {
         cwd: row.cwd, attachments: row.deviceHistoryContext?.attachments || row.historyRecovery?.attachments || [] })
       : segments.brief(row.prefix)] } };
 }
-function create({ raw: initial, options, restored, openNative, disposeNative, probe, catalog, changed,
+function create({ raw: initial, options, restored, openNative, disposeNative, probe, catalog, changed, recoveredInputRefs,
   verifyRecoveredTurn, checkpointRetiringRunner }) {
   let raw = initial, record = restored, switching = false, closed = false, unsub = null, switchingCompletion = null, pendingModel = null;
   let pendingPiAdmission = null, piAdmissionError = null;
@@ -389,6 +389,18 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
   function recoveryPage(page) {
     if (!record.historyRecovery) return page;
     const prefixMessageCount = prefix.messages.length;
+    if (recoveredInputRefs) {
+      page.messages = page.messages.map((message, i) => {
+        if (page.history.messageIndices[i] >= prefixMessageCount || message.role !== 'user' || !message.attachments?.length)
+          return message;
+        const attachments = message.attachments.map(file => {
+          const token = !file?.previewRef && inputAttachments.openable(file) && recoveredInputRefs.get(file.path);
+          return token ? { ...file, previewRef: token } : file;
+        });
+        return { ...message, attachments };
+      });
+      pagedInputs.remember(page.messages);
+    }
     const first = page.history.messageIndices[0];
     // A page can begin at an old reply whose user message is on the preceding
     // page. Use its original turn when resolving archived delivery links.

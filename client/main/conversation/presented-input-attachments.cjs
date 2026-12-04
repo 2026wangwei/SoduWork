@@ -1,7 +1,9 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
-const { previewPath } = require('../pi-session/attachment-contract');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { previewPath, previewRef } = require('../pi-session/attachment-contract');
 
 function openable(file) {
   const name = file?.name || file?.filename || '';
@@ -40,12 +42,46 @@ function create() {
     clear: () => refs.clear(),
   };
 }
-// A journal can only identify a file directly inside its own native input archive.
+function ordinaryRecovery(app, row, record) {
+  return record?.deviceHistoryComplete && !record.deviceTransferId && !record.deviceShared &&
+    record.historyRecovery?.mode === 'device-history' &&
+    require('./history-access').usesDeviceChatContext(app, { chatId: record.id },
+      { ...row, id: record.id, nativeHistory: true }, record.deviceHistoryContext);
+}
+function runnerIds(row, record, original) {
+  const parts = record ? [...record.segments, record.active] : [];
+  if (!record || original) parts.push({ sessionId: row.id, adapterId: record?.originAdapter || row.adapterId });
+  return new Set(parts.filter(part => part?.adapterId && part.adapterId !== 'pi').map(part => part.sessionId));
+}
+// A rebuilt execution can have no retired segment for its original public Runner ID.
 function ownsRunnerInputs(app, row, run) {
   if (!require('./requirement-history-preview.cjs').localRow(row)) return false;
   const record = require('./runtime-segments').read(app, row.id, true);
   if (record?.deviceTransferId || record?.deviceShared) return false;
-  const parts = record ? [...record.segments, record.active] : [{ sessionId: row.id, adapterId: row.adapterId }];
-  return parts.some(part => part.sessionId === run && part.adapterId && part.adapterId !== 'pi');
+  return runnerIds(row, record, run === row.id && ordinaryRecovery(app, row, record)).has(run);
 }
-module.exports = { openable, contains, sameSize, create, ownsRunnerInputs };
+
+// Only project paths from the verified recovery inventory in this owner's Runner archive.
+// Keep the frozen transcript unchanged for replay, export and native checksum comparisons.
+async function recoveredRunnerRefs(app, record, identity, readRow) {
+  const files = record?.historyRecovery?.attachments;
+  if (!Array.isArray(files) || !files.length || !identity?.session || !record.owner || record.deviceShared || record.deviceTransferId) return;
+  let row;
+  try {
+    require('./runtime-segments').assertOwner(app, record, identity);
+    row = await readRow();
+    if (row?.id !== record.id || !require('./requirement-history-preview.cjs').localRow(row) || !ordinaryRecovery(app, row, record)) return;
+  } catch { return; } // An unavailable ownership record must not prevent opening the dialogue.
+  const runs = runnerIds(row, record, true), refs = new Map();
+  const { runnerArchiveProfile, inputParts } = require('./runner-input-archive.cjs');
+  const profile = app.getPath('userData');
+  const physical = await fs.realpath(profile).catch(() => '');
+  for (const source of new Set(files.map(file => file?.path))) {
+    if (typeof source !== 'string' || !path.isAbsolute(source)) continue;
+    const base = await runnerArchiveProfile(profile, physical, source);
+    const parts = base && inputParts(base, source);
+    if (parts && runs.has(parts[0])) refs.set(source, previewRef(source));
+  }
+  return refs.size ? refs : undefined;
+}
+module.exports = { openable, contains, sameSize, create, ownsRunnerInputs, recoveredRunnerRefs };
