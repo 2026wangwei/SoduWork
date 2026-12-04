@@ -35,7 +35,7 @@ function picture(width, jpeg) {
   return jpeg ? image.toJPEG(85) : image.toPNG();
 }
 
-async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot }) {
+async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot, deviceHistory, identity }) {
   const fixtureFile = path.join(root, 'media-sessions.json');
   const records = phase === 'restart' ? JSON.parse(fs.readFileSync(fixtureFile, 'utf8')) : {};
   let serial = 0, current;
@@ -95,9 +95,16 @@ async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot 
     for (const item of records[codex].saved.items) item.metadata.primary = false;
     await record(delayed, 'Show the two proposed images.', declare([laterFiles[0], path.join(cwd(delayed), laterFiles[1])]), []);
   }
-  const generated = await require('../../main/conversation/codex-history-images.cjs').recover(
-    root, codex, snapshot(codex), records[codex].saved, () => {});
-  assert.equal(generated.archive.versions.filter(row => row.metadata.primary).length, 1);
+  if (phase === 'live') {
+    const [entry] = await deviceHistory.register([{ id: codex, cwd: cwd(codex), adapterId: 'codex', count: 4,
+      workOwner: require('../../main/platform-connections/runtime.cjs').scope(identity),
+      creator: { account: 'one', hub: identity.hub } }]);
+    const stored = await deviceHistory.store.saveDeviceHistory(codex, {
+      snapshot: snapshot(codex), localArtifactHistory: records[codex].saved,
+      coverage: { complete: true, sources: [{ id: codex, adapterId: 'codex', userBadgesVersion: 1, planStatusVersion: 1 }] },
+    }, { expectedRevision: entry.replicaRevision });
+    assert.equal(stored.ok, true);
+  }
   const privateFiles = new Set(temporary.map(name => path.resolve(cwd(harp), name)));
   const privateReads = [], restore = [];
   for (const [api, method] of [[fs, 'open'], [fs, 'openSync'], [fs, 'readFile'], [fs, 'readFileSync'], [fs.promises, 'open'], [fs.promises, 'readFile']]) {
@@ -113,13 +120,22 @@ async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot 
     if (decodeURI(request.url).includes('/.soduwork/tmp/')) network.push(request.url);
     done({});
   });
-  ipcMain.handle('pi-session-open', (_event, options) => {
+  ipcMain.handle('pi-session-open', async (_event, options) => {
     const id = options.chatId, row = records[id]; assert.ok(row);
+    if (id === codex) {
+      const handle = await deviceHistory.open(id, { historyPreview: true });
+      assert.ok(handle, 'open the registered native history');
+      const saved = await deviceHistory.store.deviceHistory(id);
+      assert.equal(saved.localArtifactHistory.archive.versions.filter(file => file.metadata.generatedImage).length, 1);
+      sessions.set(handle.ref, handle); current = handle;
+      return { ok: true, ref: handle.ref, sessionId: id, cwd: handle.cwd, adapterId: 'codex',
+        localReplica: Boolean(handle.localReplica), snapshot: handle.snapshot() };
+    }
     const handle = { sessionId: id, ref: 'media-' + ++serial, adapterId: row.adapterId, cwd: cwd(id),
       snapshot: () => snapshot(id), outputSnapshot: () => scans.scan(cwd(id), 0, Date.now(), row.journal) };
     // A live index can reach the renderer before the per-turn backups are available.
     if (id !== delayed || phase === 'restart')
-      artifacts.bindTurnArchives(handle, () => versions.readers(root, id, (id === codex ? generated : row.saved)?.archive, () => {}));
+      artifacts.bindTurnArchives(handle, () => versions.readers(root, id, row.saved?.archive, () => {}));
     sessions.set(handle.ref, handle); current = handle;
     return { ok: true, ref: handle.ref, sessionId: id, adapterId: row.adapterId, cwd: cwd(id),
       model: { id: 'fixture', label: 'Fixture' }, snapshot: handle.snapshot() };
@@ -170,7 +186,8 @@ async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot 
     await until(() => js('document.querySelector(".ncw-image img")?.naturalWidth===321'), 'original scroll opens with its original bytes');
   }
   async function checkCodex() {
-    const original = generated.archive.versions.find(row => row.metadata.generatedImage);
+    const saved = await deviceHistory.store.deviceHistory(codex);
+    const original = saved.localArtifactHistory.archive.versions.find(row => row.metadata.generatedImage);
     const imageId = 'version:' + original.versionId;
     let state;
     try {
@@ -260,7 +277,8 @@ async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot 
     await enter(codex); await checkCodex();
     await screenshot('native-drawing-' + phase);
     await enter(harp); await checkHarp();
-    const original = generated.archive.versions.find(row => row.metadata.generatedImage);
+    const saved = await deviceHistory.store.deviceHistory(codex);
+    const original = saved.localArtifactHistory.archive.versions.find(row => row.metadata.generatedImage);
     const foreign = await js('soduWorkAPI.conversationSession.artifactAction(NativeChat.sessionInfo().ref,' +
       JSON.stringify('version:' + original.versionId) + ',"image")');
     assert.equal(foreign.ok, false, 'switching conversations cannot carry the previous drawing or its reader');

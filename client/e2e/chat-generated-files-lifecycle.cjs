@@ -187,7 +187,7 @@ if (typeof electron === 'string') {
     ipcMain.handle('pi-session-snapshot', (_event, ref) => ({ ok: true, snapshot: sessions.get(ref)?.snapshot() }));
     if (scenario === 'media-declarations') {
       await startPage();
-      return require('./fixtures/archived-media-declarations.cjs').run({ ipcMain, sessions, root, phase, win, js, until, screenshot });
+      return require('./fixtures/archived-media-declarations.cjs').run({ ipcMain, sessions, root, phase, win, js, until, screenshot, deviceHistory: history, identity });
     }
     ipcMain.handle('pi-session-open', async (_event, { chatId }) => {
       let handle;
