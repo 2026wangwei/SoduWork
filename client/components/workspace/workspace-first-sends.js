@@ -15,7 +15,10 @@
   function place(pending, { recent, pinned, projects, hasPlacement }, createdAt) {
     const sections = [recent, pinned, ...projects.values()];
     for (const item of pending) {
-      const { sessionId, sidebarProjectId, status } = item.firstSend;
+      const { sessionId, sidebarProjectId, status, sessionContinued } = item.firstSend;
+      // A different durable submission can advance the conversation while
+      // delivery of the original request is still uncertain.
+      const showHistory = status === 'accepted' || (status === 'uncertain' && sessionContinued === true);
       const target = projects.get(sidebarProjectId) || recent;
       let displayed = false, nativeRow;
       const assigned = sessionId && hasPlacement?.(sessionId);
@@ -26,12 +29,12 @@
         if (section === recent && target !== recent && !assigned && !hasPlacement?.(nativeRow.id)) {
           section.splice(index, 1);
         } else {
-          if (status !== 'accepted') section[index] = item;
+          if (!showHistory) section[index] = item;
           displayed = true;
         }
       }
       if (displayed || assigned) continue;
-      const row = status === 'accepted' && nativeRow ? nativeRow : item;
+      const row = showHistory && nativeRow ? nativeRow : item;
       const index = target.findIndex(existing => createdAt(existing) < createdAt(row));
       target.splice(index < 0 ? target.length : index, 0, row);
     }

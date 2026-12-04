@@ -33,7 +33,6 @@ if (typeof electron === 'string') {
     { seq: 2, kind: 'say', text: '报告已落盘（`2026-09-30-soduwork-2026-09-30.md`）。' },
   ];
   async function click(expression) {
-    let point, previous, geometry, stillFrames = 0;
     const input = win.webContents.debugger;
     if (!input.isAttached()) input.attach('1.3');
     const scrollPoint = await js(`(() => {
@@ -51,39 +50,46 @@ if (typeof electron === 'string') {
       await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseWheel', ...scrollPoint, deltaX: 0, deltaY: -20 });
       await until(() => js('window.fixtureWheel'));
     }
-    await js(`(${expression})?.scrollIntoView({block:'center', behavior:'instant'})`);
-    try {
-      await until(async () => {
-        geometry = await js(`(() => {
-          const e = ${expression};
-          if (!e) return null;
-          const r = e.getBoundingClientRect();
-          const x = Math.max(Math.ceil(r.left), Math.floor(r.left + r.width / 2));
-          const y = Math.max(Math.ceil(r.top), Math.floor(r.top + r.height / 2));
-          const hit = document.elementFromPoint(x,y);
-          if (!e.contains(hit)) e.scrollIntoView({block:'center', behavior:'instant'});
-          const moving = e.closest('.nchat-main')?.getAnimations().some(animation =>
-            animation.pending || animation.playState === 'running');
-          return {x, y, visible: e.contains(hit) && !moving, hit: hit?.className};
-        })()`);
-        // A cached message can reflow as the pane closes and the transcript is hydrated.
-        const stable = geometry?.visible && previous?.visible && geometry.x === previous.x && geometry.y === previous.y;
-        stillFrames = stable ? stillFrames + 1 : 0;
-        if (stillFrames >= 3) point = { x: geometry.x, y: geometry.y };
-        previous = geometry;
-        return point;
-      });
-    } catch { throw Error('Click did not settle: ' + expression + ' ' + JSON.stringify(geometry)); }
-    // sendInputEvent requires a focused BrowserWindow. Direct Chromium input
-    // to this test's WebContents even when other Electron jobs own the desktop.
-    await js(`(() => {
+    const point = await js(`new Promise((resolve, reject) => {
       window.fixtureClick = [];
       for (const type of ['pointerdown','pointerup','click']) document.addEventListener(type, event => {
         const target = ${expression};
         window.fixtureClick.push({ type, trusted: event.isTrusted, hit: Boolean(target?.contains(event.target)),
           target: event.target.tagName + '.' + event.target.className, x: event.clientX, y: event.clientY });
       }, { once: true, capture: true });
-    })()`);
+      (${expression})?.scrollIntoView({block:'center', behavior:'instant'});
+      // A hidden window can go several timer ticks without a layout frame.
+      // Measure on successive frames and dispatch as soon as the hit target settles.
+      let previous, stableFrames = 0, frame;
+      const timeout = setTimeout(() => {
+        cancelAnimationFrame(frame);
+        reject(Error('Click did not settle: ' + ${JSON.stringify(expression)}));
+      }, 10000);
+      function measure() {
+        const target = ${expression};
+        if (target) {
+          const rect = target.getBoundingClientRect();
+          const x = Math.floor(rect.left + rect.width / 2), y = Math.floor(rect.top + rect.height / 2);
+          const hit = target.contains(document.elementFromPoint(x, y));
+          const moving = target.closest('.nchat-main')?.getAnimations().some(animation =>
+            animation.pending || animation.playState === 'running');
+          if (hit && !moving) {
+            stableFrames = previous?.target === target && previous.x === x && previous.y === y ? stableFrames + 1 : 1;
+            previous = { target, x, y };
+            if (stableFrames >= 3) {
+              clearTimeout(timeout);
+              resolve({x, y});
+              return;
+            }
+          } else {
+            previous = null;
+            if (!hit) target.scrollIntoView({block:'center', behavior:'instant'});
+          }
+        } else previous = null;
+        frame = requestAnimationFrame(measure);
+      }
+      frame = requestAnimationFrame(measure);
+    })`);
     // Queue both ordered input events before waiting for their acknowledgements.
     await Promise.all(['mousePressed','mouseReleased'].map(type =>
       input.sendCommand('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 })));
