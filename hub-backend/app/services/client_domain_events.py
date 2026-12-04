@@ -2,7 +2,10 @@
 import asyncio
 import logging
 from collections import OrderedDict
-from sqlalchemy import or_, select
+
+from sqlalchemy import event, or_, select
+from sqlalchemy.orm import Session
+
 from ..db import SessionLocal
 from ..models import Client
 from . import native_discovery
@@ -23,6 +26,35 @@ _active = False
 async def account_changed(session, owner, topic):
     if owner:
         _queue(topic, str(owner), "")
+
+
+def after_commit_account_changed(session, owner, topic):
+    """Queue an account hint only if the transaction containing its write commits."""
+    sync = session.sync_session
+    transaction = sync.get_nested_transaction() or sync.get_transaction()
+    if transaction and owner and topic in TOPICS:
+        sync.info.setdefault("client_domain_hints", {}).setdefault(transaction, set()).add((topic, str(owner)))
+
+
+@event.listens_for(Session, "after_commit")
+def _committed(session):
+    transaction = session.get_nested_transaction() or session.get_transaction()
+    pending = session.info.get("client_domain_hints", {})
+    targets = pending.pop(transaction, ())
+    if targets and transaction.nested:
+        pending.setdefault(transaction.parent, set()).update(targets)
+    else:
+        for topic, owner in targets:
+            _queue(topic, owner, "")
+
+
+@event.listens_for(Session, "after_transaction_end")
+def _ended(session, transaction):
+    pending = session.info.get("client_domain_hints")
+    if pending is not None:
+        pending.pop(transaction, None)
+        if not pending:
+            session.info.pop("client_domain_hints", None)
 
 
 async def device_changed(client, topic):

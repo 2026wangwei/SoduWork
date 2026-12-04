@@ -69,6 +69,19 @@ function updated(task) {
   return { type: 'task.updated', task: Object.assign({ myRoles: ['creator'] }, task) };
 }
 
+test('personal conversation execution updates do not create work notifications', () => {
+  for (const origin of ['cloud-conversation', 'conversation-handoff']) {
+    const f = fixture({ online: true, connectWS: () => () => {} });
+    f.Store.tasks.push({ ...seedOne('todo', true), origin });
+    for (const status of ['doing', 'done']) {
+      f.Store.applyServerEvent(updated({ ...seedOne(status, true), origin }));
+    }
+    assert.deepEqual(f.petSays, []);
+    assert.deepEqual(savedNotices(f), []);
+    assert.equal(f.Store.tasks[0].status, 'done');
+  }
+});
+
 test('转出的需求被完成时，转交人收到通知与气泡提醒', () => {
   const f = fixture({ online: true, connectWS: () => () => {} }, {});
   f.Store.tasks.push(seedOne('doing', true));

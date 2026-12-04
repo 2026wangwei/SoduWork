@@ -5,8 +5,8 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import (
-    BigInteger,
     JSON,
+    BigInteger,
     Boolean,
     DateTime,
     ForeignKey,
@@ -15,14 +15,15 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
-    func,
-    false,
     event,
+    false,
+    func,
     inspect,
     select,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from .account_notice_models import AccountNotice  # noqa: F401
 from .db import Base
 from .task_notification_models import TaskNotificationOutbox  # noqa: F401
 

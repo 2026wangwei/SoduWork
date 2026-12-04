@@ -119,6 +119,7 @@ async def directory(
             key: str(target_snapshot.get(key) or "")
             for key in ("name", "runnerName", "agentId", "modelMode", "runnerId", "host", "runnerKind")
         }
+        target["runnerKind"] = target["runnerKind"] or str((handoff.options or {}).get("targetRunnerKind") or "")
         target.update({"id": str((handoff.options or {}).get("assigneeId") or ""),
                        "model": str((handoff.options or {}).get("model") or "")})
         session_id = str(source.get("sessionId") or cloud.get("sessionId") or
@@ -132,7 +133,7 @@ async def directory(
             "taskId": str(task["id"]),
             "transferId": str(handoff.transfer_id or ""),
             "ref": ref,
-            "title": task["title"] if task.get("conversationReview") else conversation_content.CLOUD_TITLE,
+            "title": task["title"] if task.get("conversationReview") else conversation_content.display_title(target["runnerKind"]),
             "titleFromContent": not bool(task.get("conversationReview")),
             "conversationReview": task.get("conversationReview"),
             "at": task.get("updatedAt") or task.get("created"),

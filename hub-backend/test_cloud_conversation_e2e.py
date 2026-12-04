@@ -58,6 +58,7 @@ class CloudConversationE2ETests(unittest.IsolatedAsyncioTestCase):
         receipt = mobile_request.json()
         self.assertEqual(receipt["target"]["runnerId"], runner.id, receipt)
         self.assertEqual(receipt["target"]["runnerKind"], "work-computer", receipt)
+        self.assertEqual(receipt["source"]["title"], "电脑会话", receipt)
 
         await self.fixture.complete(receipt["ref"])
 
@@ -69,6 +70,8 @@ class CloudConversationE2ETests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(row, directory.text)
         self.assertEqual(row["ref"], receipt["ref"], row)
         self.assertEqual(row["runnerKind"], "work-computer", row)
+        self.assertEqual(row["title"], "电脑会话", row)
+        self.assertTrue(row["titleFromContent"])
         self.assertTrue(row["remoteProjection"], row)
         self.assertFalse(row["readOnly"], row)
         self.assertTrue(row["canContinue"], row)
