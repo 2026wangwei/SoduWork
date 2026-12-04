@@ -73,7 +73,16 @@ test('a fresh window recreates folded input from the persistent logical text, ne
   restarted.attachments.add([Object.assign(new File([original], 'ordinary.txt'), { inputText: original, kind: 'text' })]);
   restarted.api._rememberConversationDraft(); restarted.api._flushConversationDrafts();
   assert.equal(restarted.api._conversationDraftText('a'), '');
-  assert.equal(restarted.storage.has('drafts'), false, 'untrusted TXT bytes never become persisted instructions');
+  const rows = JSON.parse(restarted.storage.get('drafts'));
+  assert.equal(rows.length, 1);
+  const { updatedAt, ...saved } = rows[0];
+  assert.ok(Number.isFinite(updatedAt));
+  assert.deepEqual(saved, { key: 'a', text: '', skills: [], attachmentCount: 1 },
+    'the missing-file count survives without storing a filename or promoting uploaded TXT bytes to instructions');
+  const reopened = fixture(restarted.storage);
+  reopened.api._restoreConversationDraft();
+  assert.equal(reopened.input.value, '');
+  assert.deepEqual(reopened.attachments.files(), []);
 });
 
 test('clearing account scope removes folded body, ordinary attachments, retry state and persistent text', () => {
