@@ -17,13 +17,24 @@ or `npm run build:mac`. For example, on Linux:
 SODUWORK_DEFAULT_HUB_URL=https://hub.example.com npm run build:linux
 ```
 
-An omitted or empty setting retains the normal default. The address is embedded
-before signing; runtime environment variables cannot change it. Existing saved
-service selections still take precedence. App name, version, installation identity,
-data directories, update trust and installer filenames stay the same.
+For a release build with `SODUWORK_RELEASE_HUB_URL`, the publication target also
+sets the default Hub. If you supply both URLs, they must resolve to the same
+origin. Leaving both unset or empty uses the AWS default. The installer carries the Hub
+address embedded before signing. Mirroring that installer on another site gives
+it the same default.
 
-The manual **On-demand client packages** Actions workflow accepts `default_hub_url`
-and an `artifact_label` such as `cn`. Select a protected branch with the intended
+A Hub selected under **Connection** on the sign-in screen is remembered across
+restarts and upgrades with the same bundled default. If the installed package
+has a different default, it opens with that address. Older clients saved the
+selection without recording the package default. After upgrading from one of
+those clients, reselect your custom Hub once if you still want to use it.
+
+In the manual **On-demand client packages** workflow, choose `aws`, `stage`,
+`internal`, or `custom`. AWS uses the public default. Stage and internal use the
+repository variables `SODUWORK_STAGE_HUB_URL` and `SODUWORK_INTERNAL_HUB_URL`,
+respectively. To supply `default_hub_url` yourself, use `custom` (the default
+workflow choice). Named targets appear in the Actions artifact label.
+Select a protected branch with the intended
 version and these build tools. That version must already have a stable Release;
 its verified release notes are reused in every package. It runs quality checks, signing and native installation
 acceptance, then keeps environment-labelled Actions artifacts for 30 days. It does

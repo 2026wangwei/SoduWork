@@ -17,11 +17,14 @@
 SODUWORK_DEFAULT_HUB_URL=https://hub.example.com npm run build:linux
 ```
 
-不设置或留空时保留原默认地址。地址在签名前写入安装包，运行时环境变量不能覆盖；
-用户已保存的服务选择仍优先。应用名称、版本、安装身份、数据目录、更新信任和安装包文件名保持一致。
+发布构建设置了 `SODUWORK_RELEASE_HUB_URL` 时，客户端默认使用该发布目标地址。如果同时设置两个地址，规范化后必须指向同一服务。两者都缺省或留空时使用 AWS 默认地址。服务地址在签名前写入安装包，同一份安装包放到其他下载站点后，默认地址仍然相同。
 
-手动运行 Actions 的 **On-demand client packages**，填写 `default_hub_url` 和
-`artifact_label`（如 `cn`），选择包含目标版本及这些构建工具的受保护分支。
+在登录页的“连接”中选择服务后，重启或升级到默认地址相同的安装包时会保留这项选择。换装默认地址不同的包时，客户端会使用新包自带的地址。旧版保存的选择没有记录当时的包内默认地址。升级后，如需继续使用原先的自定义服务，请在“连接”中重新选择一次。
+
+手动运行 Actions 的 **On-demand client packages** 时可选择 `aws`、`stage`、`internal` 或 `custom`。
+`aws` 使用公开默认地址，`stage` 和 `internal` 分别使用仓库变量 `SODUWORK_STAGE_HUB_URL` 和
+`SODUWORK_INTERNAL_HUB_URL`。需要手填 `default_hub_url` 时使用默认选项 `custom`。
+选择命名环境时，Actions 下载标签会带上环境名。请选择包含目标版本及这些构建工具的受保护分支。
 该版本必须已有正式 Release；每个平台的安装包复用经校验的正式发布说明。
 流程执行质量检查、签名和原生安装验收，产物按标签区分，在 Actions 保留 30 天；
 不创建 GitHub Release，也不部署 Hub。每份下载附有 `client-packages.json`，记录
