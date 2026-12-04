@@ -735,7 +735,7 @@
       const rank = { doing: 0, todo: 1, done: 2, cancel: 3 };
       return (rank[a.status] ?? 9) - (rank[b.status] ?? 9) || Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0);
     }).slice(0, 8);
-    recent.innerHTML = '';
+    recent.replaceChildren();
     root.querySelector('#wsRecentBox').classList.toggle('is-empty', !list.length);
     if (!list.length) { _empty(recent, '还没有需求'); return; }
     list.forEach((task) => {
