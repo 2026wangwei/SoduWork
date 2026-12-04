@@ -58,6 +58,7 @@ export default function UsageCenter() {
 
   const sourceOptions = data?.filters?.sources || []
   const total = numeric(data?.summary?.tokens)
+  const retryReport = () => setReload(value => value + 1)
 
   return <div className="usage-governance" aria-busy={loading}>
     <section className="ugc-filterbar admin-filterbar" aria-label={tx("用量筛选工具栏")}>
@@ -77,10 +78,11 @@ export default function UsageCenter() {
 
     {!data && loading && <UsageSkeleton />}
     {!data && error && <section className="ugc-error" role="alert"><Icon name="alert" /><div><b>{tx("用量账本没有加载成功")}</b><span>{error}</span></div>
-      <button type="button" onClick={() => setReload((value) => value + 1)}>{tx("重新加载")}</button></section>}
+      <button type="button" onClick={retryReport}>{tx("重新加载")}</button></section>}
     {data && <>
       {loading && <div className="ugc-updating" role="status">{tx("正在更新筛选结果，当前仍显示上一次数据。")}</div>}
-      {error && <div className="ugc-inline-error" role="alert"><Icon name="alert" />{tx("刷新失败，正在保留上一次数据：")}{error}</div>}
+      {error && <div className="ugc-inline-error" role="alert"><Icon name="alert" />{tx("刷新失败，正在保留上一次数据：")}{error}
+        <button className="ugc-refresh" type="button" onClick={retryReport}>{tx("重新加载")}</button></div>}
       <Pulse data={data} detail={detail} onDetail={(mode) => setDetail(detail === mode ? '' : mode)}
         excludeAnomalies={excludeAnomalies} onExclude={setExcludeAnomalies} />
       {detail && <UsageDiagnostics key={detail} mode={detail} filters={data.filtersUsed}

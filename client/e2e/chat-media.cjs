@@ -20,6 +20,7 @@ if (typeof electron === 'string') {
   let win, server, fail = true;
   const views = [];
   const downloads = [];
+  const requests = [];
   const run = source => win.webContents.executeJavaScript(source, true);
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   async function until(source) { for (let i = 0; i < 120; i++) { if (await run(source)) return; await delay(50); } throw Error('Timeout: ' + source); }
@@ -50,6 +51,7 @@ if (typeof electron === 'string') {
     };
     const wide = png(1200, 400), tall = png(400, 1200), small = png(48, 32);
     server = http.createServer((request, response) => {
+      requests.push(request.url);
       if (request.url === '/page') { response.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html><title>Ordinary browser</title><h1>Ordinary browser</h1>'); return; }
       if (request.url.startsWith('/broken') && fail) { response.writeHead(404, { 'Cache-Control': 'no-store' }).end(); return; }
       const bytes = request.url.startsWith('/video-portrait') ? portraitVideo : request.url.startsWith('/video') ? video : request.url.startsWith('/tall') ? tall : request.url.startsWith('/small') ? small : wide;
@@ -74,11 +76,14 @@ if (typeof electron === 'string') {
     for (const file of ['theme/variables.css', 'components/panels/panels-chat.css', 'components/panels/chat-media.css']) {
       await run(`new Promise(resolve=>{const link=document.createElement('link');link.rel='stylesheet';link.href=${JSON.stringify(pathToFileURL(path.join(client, file)).href)};link.onload=resolve;document.head.append(link)})`);
     }
-    for (const file of ['vendor/markdown/purify.min.js', 'vendor/markdown/marked.umd.js', 'components/panels/chat-media.js', 'components/panels/chat-output-links.js', 'components/panels/chat-markdown.js', 'components/panels/chat-dom-patch.js']) {
+    for (const file of ['vendor/markdown/purify.min.js', 'vendor/markdown/marked.umd.js', 'core/markdown.js', 'components/panels/chat-media.js', 'components/panels/chat-output-links.js', 'components/panels/chat-markdown.js', 'components/panels/chat-dom-patch.js']) {
       await run(fs.readFileSync(path.join(client, file), 'utf8') + '\nvoid 0;');
     }
     await run(`window.ctx={_ref:'media-a',esc:s=>String(s),_liveTextKey:'1:0'};window.md=ChatMarkdown.create(ctx,()=>{});
-      window.list=document.getElementById('list');window.paint=source=>{ChatDomPatch.patchList(list,'<div class="nmsg ai" data-chat-node="message:1" data-message-owner="1"><div class="ntext">'+md.rich(source)+'</div></div>');ChatMedia.hydrate(list)};void 0;`);
+      window.list=document.getElementById('list');window.paint=(source,files=[],current=true)=>{
+        const markup='<div class="nmsg ai" data-chat-node="message:1" data-message-owner="1" data-delivery-final="true" data-delivery-current="'+current+'"><div class="ntext">'+md.rich(source)+'</div></div>';
+        ChatDomPatch.patchList(list,ChatOutputLinks.decorate(markup,files,ctx._ref));ChatMedia.hydrate(list)
+      };void 0;`);
     const block = (type, items) => '```soduwork-media\n' + JSON.stringify({ type, items }) + '\n```';
     const image = (name, title = name) => ({ url: origin + '/' + name, title });
     const show = source => run('paint(' + JSON.stringify(source) + ');void 0;');
@@ -86,6 +91,35 @@ if (typeof electron === 'string') {
       await show(`[ordinary](${origin}/wide)\n\n![tracking](${origin}/tracking)\n\n<video autoplay src="${origin}/video"></video>`);
       assert.equal(await run('list.querySelectorAll("img[src],video[src]").length'), 0);
       assert.equal(await run('list.querySelectorAll("a[href]").length'), 1);
+    });
+    await check('bare and multiline image declarations expose the exact URL without requesting it before click', async () => {
+      const address = origin + '/wide?w=800&h=600&fit=crop';
+      await run('window.ChatWorkbench={openLink:(url,options)=>window.openedMedia=[url,options]};void 0;');
+      for (const indent of [undefined, 2]) {
+        const payload = JSON.stringify({ type: 'image', items: [{ url: address, title: 'Cat' }] }, null, indent);
+        await show('Here is the image:\n' + payload);
+        assert.equal(await run('list.querySelector("a[data-media-reference]")?.href'), address);
+        assert.equal(await run('list.textContent.includes(\'"items"\')'), false);
+        await delay(80);
+        assert.equal(requests.includes('/wide?w=800&h=600&fit=crop'), false);
+        await run('list.querySelector("a[data-media-reference]").click();void 0;');
+        assert.deepEqual(await run('window.openedMedia'), [address, { mediaType: 'image' }]);
+      }
+      await run('delete window.ChatWorkbench;void 0;');
+    });
+    await check('multiline media only creates local cards for indexed artifacts from the current turn', async () => {
+      const file = { artifactId: 'cat', relative: 'output/cat.png', name: 'cat.png', changedInTurn: true, at: 42 };
+      const payload = JSON.stringify({ type: 'image', items: [{ url: file.relative }] }, null, 2);
+      const paint = (files, current = true) => run('paint(' + JSON.stringify(payload) + ',' + JSON.stringify(files) + ',' + current + ');void 0;');
+      await paint([]);
+      assert.equal(await run('list.querySelectorAll("[data-output-image]").length'), 0);
+      assert.equal(await run('list.textContent.includes(\'"items"\')'), false);
+      await paint([file]);
+      assert.equal(await run('list.querySelector("[data-output-image]")?.dataset.outputImage'), file.artifactId);
+      await paint([{ ...file, changedInTurn: false }]);
+      assert.equal(await run('list.querySelectorAll("[data-output-image]").length'), 0);
+      await paint([file], false);
+      assert.equal(await run('list.querySelectorAll("[data-output-image]").length'), 0);
     });
     await check('single landscape and portrait images stay complete within 360x280px and have 6px corners', async () => {
       for (const name of ['wide', 'tall', 'small']) {

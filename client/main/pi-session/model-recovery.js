@@ -20,8 +20,11 @@ function create({ beforeRetry } = {}) {
       failed = { item, summaryReceipt: item.summaryReceipt, failedModelName: item.summaryReceipt.modelRef };
       return;
     }
-    if (!modelUnavailable && (completion.reason !== 'error' || !retryable)) return;
-    failed = { item, goalMode: Boolean(result.modelRecoveryGoal), authExpired, modelUnavailable,
+    const renewal = item.options.modelRecovery && !item.stopRequested && result?.notSent === true &&
+      result.failureKind === 'model-ticket-renewal' && result.retrySafe === true;
+    if (!renewal && !modelUnavailable && (completion.reason !== 'error' || !retryable)) return;
+    failed = { item, goalMode: Boolean(renewal ? item.options.goalMode : result.modelRecoveryGoal),
+      authExpired: authExpired || Boolean(renewal), modelUnavailable,
       failedModelName: String(result.failedModelName || item.options.modelName || '') };
   }
   function view() {
@@ -45,8 +48,9 @@ function create({ beforeRetry } = {}) {
       retry: true, modelRecovery: true, continuing: true, goalMode,
       recoveryBeforeTurn: originalBeforeTurn,
       beforeTurn: async function (...args) {
+        // Acquire the model ticket before opening a new requirement receipt.
+        await beforeRetry?.({ authExpired, modelName: args[0]?.modelName });
         await item.options.beforeRetry?.(...args);
-        await beforeRetry?.({ authExpired });
         await originalBeforeTurn?.apply(this, args);
       },
     } };

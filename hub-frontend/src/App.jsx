@@ -104,7 +104,7 @@ const canLeavePage = proceed => {
 export default function App() {
   const uiLocale = useLocale();
   const [authed, setAuthed] = useState(!!getToken())
-  const [showLogin, setShowLogin] = useState(!!SSO_ERROR)   // Explain SSO callback failures directly.
+  const [loginPrompt, setLoginPrompt] = useState(SSO_ERROR ? 'sso' : null)
   const [me, setMe] = useState(getUser())
   const [permissionsReady, setPermissionsReady] = useState(false)
   const [health, setHealth] = useState({ state: 'checking', version: '' })
@@ -165,10 +165,11 @@ export default function App() {
   }, [authed, closeHealth])
 
   useEffect(() => {
-    const h = () => { setAuthed(false); setMe(null); setPermissionsReady(false); setShowLogin(true) }
+    if (!authed) return
+    const h = () => { setAuthed(false); setMe(null); setPermissionsReady(false); setLoginPrompt('expired') }
     window.addEventListener('soduwork-hub-unauth', h)
     return () => window.removeEventListener('soduwork-hub-unauth', h)
-  }, [])
+  }, [authed])
 
   useEffect(() => {
     const h = (event) => setLocaleState((event.detail && event.detail.locale) || getLocale())
@@ -214,7 +215,7 @@ export default function App() {
     return () => { alive = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', check) }
   }, [authed])
 
-  const loginVisible = showLogin || adminHash(hash)
+  const loginVisible = !!loginPrompt || adminHash(hash)
   useEffect(() => {
     if (!authed) {
       // OIDC returns with its own fragment. Remember the requested page in this tab.
@@ -246,11 +247,12 @@ export default function App() {
   // Explain administrator configuration and employee client roles before authentication.
   // Show the login form as the next step to avoid confusing administration with daily work.
   if (!authed) {
+    const initialError = loginPrompt === 'expired' ? tx('登录已失效，请重新登录') : SSO_ERROR
     return (
       <>
         {loginVisible
-          ? <Login initialError={SSO_ERROR} onLogin={() => { SSO_ERROR = ''; setAuthed(true); setMe(getUser()); setShowLogin(false) }} onBack={() => { SSO_ERROR = ''; routes.replace(''); setShowLogin(false) }} />
-          : <Landing onLogin={() => setShowLogin(true)} />}
+          ? <Login initialError={initialError} onLogin={() => { SSO_ERROR = ''; setAuthed(true); setMe(getUser()); setLoginPrompt(null) }} onBack={() => { SSO_ERROR = ''; routes.replace(''); setLoginPrompt(null) }} />
+          : <Landing onLogin={() => setLoginPrompt('requested')} />}
         <LocaleSettings floating />
         <ToastHost />
       </>
@@ -277,7 +279,7 @@ export default function App() {
   const query = navQuery.trim().toLocaleLowerCase()
   const matchingItems = visible.filter(item => navLabel(item).toLocaleLowerCase().includes(query))
   const logout = () => {
-    const proceed = () => { setProfileOpen(false); setToken(''); setUser(null); setAuthed(false); setMe(null); setPermissionsReady(false); setShowLogin(false); routes.replace('') }
+    const proceed = () => { setProfileOpen(false); setToken(''); setUser(null); setAuthed(false); setMe(null); setPermissionsReady(false); setLoginPrompt(null); routes.replace('') }
     if (canLeavePage(proceed)) proceed()
   }
 

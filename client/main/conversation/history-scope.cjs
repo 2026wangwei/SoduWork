@@ -3,6 +3,8 @@
 // Account-filtered projections of the durable device index. The index retains
 // other accounts and unknown archives; none of their metadata leaves this view.
 const access = require('./history-access');
+const legacyDevices = require('./legacy-history-devices.cjs');
+const { assertNoLinks } = require('../plugin-resources');
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const snapshots = require('./metadata-snapshot.cjs');
 const OWNER_DIRECTORIES = new Set(['session-memory-bindings', 'requirement-session-context',
@@ -13,7 +15,10 @@ async function ownerStamp(app) {
     'conversation-tasks', 'conversation-work-cards']) {
     const folder = path.join(app.getPath('userData'), name);
     let files;
-    try { files = fs.readdirSync(folder).sort(); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+    try {
+      assertNoLinks(app.getPath('userData'), folder);
+      files = fs.readdirSync(folder).sort();
+    } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
     for (const file of files) {
       if (!/^[a-f0-9]{64}\.json$/.test(file)) continue;
       const full = path.join(folder, file);
@@ -28,7 +33,9 @@ async function ownerStamp(app) {
         entries.push({ name, file, value: { version, id, owner, hub,
           segments: segments.map(part => ({ sessionId: part.sessionId })), active: { sessionId: active.sessionId } } });
       } else {
-        const snapshot = snapshots.read(app.getPath('userData'), full);
+        let snapshot;
+        try { snapshot = snapshots.read(app.getPath('userData'), full); }
+        catch (_) { snapshot = { revision: 'unreadable', bytes: Buffer.alloc(0) }; }
         hash.update(name + '/' + file + ':' + snapshot.revision + '\n');
         // Parse ownership from exactly the bytes that produced the stamp.
         // Other metadata types invalidate the view but retain their own rules.
@@ -56,7 +63,7 @@ async function ownerEvidence(app, entries) {
   return id => records.get(crypto.createHash('sha256').update(String(id)).digest('hex')) || { records: [], legacy: null };
 }
 function create({ app, store, identityOf }) {
-  let selected, epoch = 0, cached, flight;
+  let selected, epoch = 0, cached, flight, publishedRevision = -1;
   function actor() {
     const captured = access.actor(app, identityOf());
     const key = JSON.stringify([captured.readScope, captured.epoch]);
@@ -72,18 +79,22 @@ function create({ app, store, identityOf }) {
     try { access.assertReadable(app, row.id, captured, row); return true; }
     catch (_) { return false; }
   }
+  const currentEnrollment = (captured, owners) => legacyDevices.owners(app, captured) === owners &&
+    (!owners?.size || legacyDevices.verified(app, captured, [...owners]));
   async function catalog(captured, refresh = false, retry = false) {
     guard(captured);
     if (flight && !refresh) return flight;
     const previous = cached;
     const job = (async () => {
+      const oldEnrollment = legacyDevices.owners(app, captured);
+      await legacyDevices.prepare(app, captured, store, refresh || !currentEnrollment(captured, oldEnrollment));
+      const enrollmentOwners = legacyDevices.owners(app, captured);
+      guard(captured);
       let source = await store.catalog(refresh ? undefined : previous?.sourceRevision, true);
       guard(captured);
       const { stamp, entries } = await ownerStamp(app); guard(captured);
-      if (!source.items && previous?.stamp === stamp) {
-        // Every caller rechecks this content stamp after its own awaited read.
-        return previous;
-      }
+      if (!source.items && cached?.sourceRevision >= source.revision && cached.stamp === stamp &&
+          cached.enrollmentOwners === enrollmentOwners) return cached;
       if (!source.items) source = await store.catalog(undefined, true);
       const checked = { ...captured, ownership: await ownerEvidence(app, entries) };
       const canRead = access.catalogChecker(app, checked, entries);
@@ -106,20 +117,22 @@ function create({ app, store, identityOf }) {
       }
       guard(captured);
       const latest = await ownerStamp(app); guard(captured);
-      if (latest.stamp !== stamp) {
+      if (latest.stamp !== stamp || !currentEnrollment(captured, enrollmentOwners) ||
+          cached?.sourceRevision > source.revision) {
         if (retry) throw Error('会话归属正在变化，请刷新后重试');
         return catalog(captured, true, true);
       }
+      publishedRevision = Math.max(source.revision, publishedRevision + 1);
       return cached = { workspace: source.workspace + ':' + (captured.readScope || 'signed-out'),
-        sourceRevision: source.revision, stamp,
-        revision: Math.max(source.revision, (previous?.revision ?? -1) + 1), items, allowed };
+        sourceRevision: source.revision, stamp, enrollmentOwners, revision: publishedRevision, items, allowed };
     })();
     flight = job;
     try { return await job; } finally { if (flight === job) flight = null; }
   }
   async function assertCatalogCurrent(captured, view) {
     const latest = await ownerStamp(app); guard(captured);
-    if (latest.stamp !== view.stamp) { cached = null; throw Error('会话归属已变化，请刷新后重试'); }
+    if (latest.stamp !== view.stamp || !currentEnrollment(captured, view.enrollmentOwners))
+      throw Error('会话归属已变化，请刷新后重试');
   }
   async function page(options = {}, captured = actor()) {
     const limit = options.limit ?? 50;
@@ -127,7 +140,8 @@ function create({ app, store, identityOf }) {
     if (options.catalogRevision !== undefined && (!Number.isSafeInteger(options.catalogRevision) || options.catalogRevision < 0))
       throw Error('Invalid catalog revision');
     const view = await catalog(captured, options.refresh === true);
-    if (options.workspace !== undefined && options.workspace !== view.workspace) throw Error('Local history workspace changed');
+    if (options.workspace !== undefined && options.workspace !== view.workspace)
+      throw Object.assign(Error('Local history workspace changed'), { code: 'LOCAL_HISTORY_WORKSPACE_CHANGED' });
     const chats = []; let after = options.after, more = false;
     do {
       const batch = await store.list({ after, limit: Math.min(200, limit + 1 - chats.length), archived: options.archived === true });

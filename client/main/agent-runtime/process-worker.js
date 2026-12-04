@@ -97,7 +97,7 @@ const peer = createRpcPeer({
           const id = identities.get(identity); if (!id) throw Error('执行请求没有可信的会话身份');
           return peer.call('localAgentModel', [id, String(agentId || '')]);
         },
-        prepareLocalModels: () => peer.call('prepareLocalModels', []),
+        prepareLocalModels: resumePath => peer.call('prepareLocalModels', [resumePath]),
         async authFetch(identity, url, options = {}) {
           const id = identities.get(identity); if (!id) throw Error('执行请求没有可信的会话身份');
           const { signal, headers, body, ...rest } = options;

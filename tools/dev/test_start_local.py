@@ -1054,6 +1054,28 @@ class LocalStartupTests(unittest.TestCase):
         self.assertNotIn('Disk full', str(failure.exception))
         self.assertNotIn('network/proxy', str(failure.exception))
 
+    def test_electron_download_reports_only_the_current_requests_error_code(self):
+        log = Path(self.temp.name) / 'startup.log'
+        log.write_bytes(b'[SoduWork Electron] Download request failed (ENOTFOUND).\n')
+        offset = log.stat().st_size
+        scripts = log.parent / 'scripts'
+        scripts.mkdir()
+        source = 'console.error("[SoduWork Electron] Download request failed (ECONNRESET). private diagnostic"); process.exit(1);'
+        def run_fixture(file):
+            file.write_text(source, encoding='utf-8')
+            with self.assertRaises(build.StartupError) as failure:
+                build.run(['node', str(file)], cwd=log.parent, log=log, label='Download fixture')
+            return str(failure.exception)
+
+        message = run_fixture(scripts / 'install-electron.cjs')
+        self.assertIn('ECONNRESET', message)
+        self.assertNotIn('ENOTFOUND', message)
+        self.assertNotIn('private diagnostic', message)
+        self.assertNotIn('ECONNRESET', run_fixture(scripts / 'other.cjs'))
+        with log.open('ab') as output:
+            output.write(b'ENOSPC\n')
+        self.assertIsInstance(build.command_failure('Failed', log, offset, electron_download=True), build.DiskFullError)
+
     def test_busy_port_is_left_running(self):
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -1394,17 +1416,77 @@ class LocalStartupTests(unittest.TestCase):
                 build.prepare_desktop(self.state, self.state / 'startup.log')
         self.assertFalse((self.state / 'desktop-dependencies.sha256').exists())
 
+    def test_first_electron_download_retry_reuses_successful_npm_install(self):
+        client = self.state / 'application/client'
+        client.mkdir(parents=True)
+        (client / 'package-lock.json').write_text('{}')
+        installer = client / 'node_modules/electron/install.js'
+        installer.parent.mkdir(parents=True)
+        downloads = 0
+
+        def run(command, **_kwargs):
+            nonlocal downloads
+            if command[:2] == ['npm', 'ci']:
+                installer.touch()
+            elif command[-1] == str(client / 'scripts/install-electron.cjs'):
+                downloads += 1
+                if downloads == 1:
+                    raise build.StartupError('fixture download interrupted')
+                self.install_electron_fixture(client)
+
+        with patch.object(build, 'check_dependencies', return_value=('node', 'npm')), \
+                patch.object(build, 'check_desktop_session'), patch.object(build, 'run', side_effect=run) as calls:
+            with self.assertRaisesRegex(build.StartupError, 'fixture download interrupted'):
+                build.prepare_desktop(self.state, self.state / 'startup.log')
+            self.assertFalse((self.state / 'desktop-dependencies.sha256').exists())
+            for _ in range(2):
+                self.assertEqual(build.prepare_desktop(self.state, self.state / 'startup.log'), client)
+        self.assertEqual(sum(call.args[0][:2] == ['npm', 'ci'] for call in calls.call_args_list), 1)
+        self.assertEqual(downloads, 2)
+
     def cached_desktop(self):
         client = self.state / 'application/client'
         client.mkdir(parents=True)
         lock = client / 'package-lock.json'
         lock.write_text('{}')
-        binary = build.electron_binary(client)
-        binary.parent.mkdir(parents=True)
-        binary.write_text('electron fixture')
+        self.install_electron_fixture(client)
         (self.state / 'desktop-dependencies.sha256').write_text(
             build.hashlib.sha256(lock.read_bytes()).hexdigest())
         return client
+
+    def install_electron_fixture(self, client):
+        package = client / 'node_modules/electron'
+        dist = package / 'dist'
+        binary = build.electron_binary(client)
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        binary.write_text('electron fixture')
+        (package / 'install.js').touch()
+        (package / 'package.json').write_text('{"version":"44.9.3"}')
+        (dist / 'version').write_text('v44.9.3')
+        (package / 'path.txt').write_text(binary.relative_to(dist).as_posix())
+
+    def test_cached_desktop_repairs_missing_path_and_stale_electron_version(self):
+        client = self.cached_desktop()
+        package = client / 'node_modules/electron'
+        installer = str(client / 'scripts/install-electron.cjs')
+
+        def run(command, **_kwargs):
+            if command[-1] == installer:
+                self.install_electron_fixture(client)
+
+        for marker, content in ((package / 'path.txt', None), (package / 'dist/version', 'v43.0.0')):
+            with self.subTest(marker=marker.name):
+                if content is None:
+                    marker.unlink()
+                else:
+                    marker.write_text(content)
+                with patch.object(build, 'check_dependencies', return_value=('node', 'npm')), \
+                        patch.object(build, 'check_desktop_session'), patch.object(build, 'run', side_effect=run) as calls:
+                    for _ in range(2):
+                        self.assertEqual(build.prepare_desktop(self.state, self.state / 'startup.log'), client)
+                commands = [call.args[0] for call in calls.call_args_list]
+                self.assertEqual(commands.count(['node', installer]), 1)
+                self.assertFalse(any(command[0] == 'npm' for command in commands))
 
     def test_cached_windows_desktop_verifies_shell_on_each_start(self):
         with patch.object(sys, 'platform', 'win32'):
@@ -1428,7 +1510,8 @@ class LocalStartupTests(unittest.TestCase):
                     patch.dict(os.environ, {'DISPLAY': ':fixture', **environment}), \
                     patch.object(build, 'check_dependencies', return_value=('node', 'npm')), \
                     patch.object(build, 'run') as run:
-                (self.state / 'desktop-dependencies.sha256').unlink(missing_ok=True)
+                for name in ('desktop-dependencies.sha256', 'desktop-npm.sha256'):
+                    (self.state / name).unlink(missing_ok=True)
                 self.assertEqual(build.prepare_desktop(self.state, self.state / 'startup.log'), client)
                 command = next(call.args[0] for call in run.call_args_list if call.args[0][:2] == ['npm', 'ci'])
                 self.assertIn('--include=dev', command)
@@ -1678,9 +1761,7 @@ class LocalStartupTests(unittest.TestCase):
         def run(command, **kwargs):
             calls.append((command, kwargs))
             if command[-1] == str(client / 'scripts/install-electron.cjs'):
-                binary = build.electron_binary(client)
-                binary.parent.mkdir(parents=True)
-                binary.write_text('electron fixture')
+                self.install_electron_fixture(client)
 
         with patch.object(build, 'check_dependencies', return_value=('node', 'npm')), \
                 patch.object(build, 'run', side_effect=run), \
