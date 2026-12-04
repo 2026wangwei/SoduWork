@@ -22,7 +22,7 @@
   let activeScope = '';
   let activeOwner = '';
   let loading = null;
-  let enterpriseLoaded = false;
+  let enterpriseLoaded = false, enterpriseLocalOnly = false;
   let nativeLoaded = '';
   let loadSeq = 0;
   let options = {};
@@ -474,7 +474,7 @@
     if (list) list.scrollTop = scroll;
   }
 
-  async function load(force, row, sequence, scope) {
+  async function load(force, row, sequence, scope, fullCatalog) {
     const current = () => sequence === loadSeq && scope === loadContext().key;
     const prepared = preparedCatalog?.scope === scope ? preparedCatalog.response : null;
     preparedCatalog = null;
@@ -482,7 +482,11 @@
     if (row.modelMode === 'managed') {
       if (enterpriseLoaded && !force) { render(); notify(); return; }
       try {
-        const response = prepared || await global.SoduWorkAPI?.myModels?.({ localDefaults: !cloud() });
+        const selected = state(row.id);
+        const deviceFirst = !cloud() && !fullCatalog && !document.getElementById('cpModelPop')?.classList.contains('show');
+        const response = prepared || await global.SoduWorkAPI?.myModels?.({ localDefaults: !cloud(),
+          ...(deviceFirst && selected.modelName ? { confirmLocalChoice: selected.modelName } : {}),
+          ...(deviceFirst && !selected.modelName && !selected.useSwitchDefault ? { preferFirstLocal: true } : {}) });
         if (!current()) return;
         if (!response || response.ok === false || !Array.isArray(response.usable)) throw Error('模型目录暂时不可用');
         // Device-owned connections can be paired with any local managed
@@ -495,6 +499,7 @@
         imageModels = Array.isArray(response?.mediaUsable?.image)
           ? response.mediaUsable.image.filter(usable) : [];
         clearStaleManagedSelection(row);
+        enterpriseLocalOnly = response.localCatalogOnly === true;
         enterpriseLoaded = true;
       } catch (error) {
         if (!current()) return;
@@ -699,7 +704,7 @@
     if (!opening) return;
     searchQuery = '';
     nativeView = 'effort';
-    const pending = runtime().id === 'codex' && loading?.scope === loadContext().key ? loading.promise : refresh(true);
+    const pending = runtime().id === 'codex' && loading?.scope === loadContext().key ? loading.promise : refresh(true, true);
     pop.classList.add('show');
     pop.showPopover?.();
     button.setAttribute('aria-expanded', 'true');
@@ -819,7 +824,7 @@
     refresh(needsNativeBridge || loading?.scope !== loadContext().key);
   }
 
-  function refresh(force) {
+  function refresh(force, fullCatalog = false) {
     const row = runtime();
     const context = loadContext(row);
     if (activeScope !== context.key) {
@@ -828,7 +833,7 @@
       activeOwner = context.owner;
       activeScope = context.key;
       enterpriseModels = [];
-      enterpriseDefaultErrors = {}; managedCatalogUnavailable = false; imageModels = []; enterpriseLoaded = false;
+      enterpriseDefaultErrors = {}; managedCatalogUnavailable = false; imageModels = []; enterpriseLoaded = false; enterpriseLocalOnly = false;
       global.clearTimeout?.(updateTimer);
       nativeLoading = false;
       nativeModels = []; nativeCatalogAvailable = false; nativeDefaultAvailable = false; nativeReason = ''; nativeRetryable = false; nativeLoaded = '';
@@ -847,7 +852,7 @@
     const changed = signalLoadChange;
     loadChanged = new Promise(resolve => { signalLoadChange = resolve; });
     const sequence = ++loadSeq;
-    const promise = load(Boolean(force), row, sequence, context.key).finally(() => {
+    const promise = load(Boolean(force), row, sequence, context.key, fullCatalog).finally(() => {
       if (loading?.promise === promise) loading = null;
     });
     loading = { scope: context.key, promise };
@@ -912,6 +917,12 @@
     if (row.id !== saved.adapterId || !isCurrent()) return false;
     await refresh();
     if (!isCurrent() || context !== loadContext().key) return false;
+    // The initial device choice does not prove that a saved Hub model disappeared.
+    const savedName = global.SoduWorkModelChoice?.imageChoice(saved.modelName)?.name || saved.modelName;
+    if (enterpriseLocalOnly && savedName && !deviceLocal({ name: savedName })) {
+      await refresh(true, true);
+      if (!isCurrent() || context !== loadContext().key) return false;
+    }
     const selected = state(row.id);
     selected.modelName = String(saved.modelName || (row.id === 'codex' && !cloud() && nativeModels[0]?.id) || '');
     selected.reasoningEffort = String(saved.reasoningEffort || '');

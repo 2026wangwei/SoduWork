@@ -1705,8 +1705,16 @@
     async myModels(options) {
       var scope = domainScope();
       var historyChoice = isLocalModelChoice(options?.historyChoice) ? options.historyChoice : '';
-      var localCatalog = await localModelCatalog(historyChoice);
+      var confirmLocalChoice = isLocalModelChoice(options?.confirmLocalChoice) ? options.confirmLocalChoice : '';
+      var localCatalog = await localModelCatalog(historyChoice || confirmLocalChoice);
       if (!sameDomainScope(scope)) throw staleTaskScope();
+      // The device catalog resolves the exact choice and its availability in one revision.
+      // A missing choice still needs the full directory to find an eligible replacement.
+      const confirmedLocal = confirmLocalChoice && localCatalog?.historyChoiceName &&
+        (localCatalog.historyChoiceName === confirmLocalChoice || historyChoice === confirmLocalChoice);
+      if (confirmedLocal || (options?.preferFirstLocal && localCatalog?.usable?.length > 0)) {
+        return { ...projectLocalModelCatalog(localCatalog), localCatalogOnly: true, localRevision: localCatalog.revision };
+      }
       var localDefaults = options?.localDefaults === false ? null : await localAgentDefaults(scope);
       localCatalog = localCatalog || { providers: [], usable: [], myModels: [], mediaUsable: {} };
       var r, managedCatalogUnavailable = false;

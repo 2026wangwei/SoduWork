@@ -803,3 +803,19 @@ test('a switched Codex draft rechecks its account default and a reopened directo
   assert.equal(reopened.picker.value().modelName, 'first');
   assert.equal(await reopened.picker.ready(), false, 'a missing explicit selection cannot turn into a native default');
 });
+
+test('a new device draft can verify its first local chat model and still restore a saved Hub choice', async () => {
+  const f = fixture(), local = { name: 'local:device', providerId: 'device:private', localOnly: true };
+  f.start();
+  assert.equal(f.requests[0].options.preferFirstLocal, true);
+  f.requests[0].resolve({ usable: [local], localRevision: 2, localCatalogOnly: true });
+  assert.equal(await f.picker.ready(), true);
+  assert.equal(f.picker.value().modelName, local.name);
+  const restore = f.picker.restoreSelection({ adapterId: 'pi', modelName: 'managed' });
+  await tick();
+  assert.equal(f.requests[1].options.confirmLocalChoice, undefined);
+  assert.equal(f.requests[1].options.preferFirstLocal, undefined);
+  f.requests[1].resolve({ usable: [local, { name: 'managed', providerId: 'hub' }] });
+  assert.equal(await restore, true);
+  assert.equal(f.picker.value().modelName, 'managed');
+});

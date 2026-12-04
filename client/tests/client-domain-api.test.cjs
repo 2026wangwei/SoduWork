@@ -224,3 +224,27 @@ test('quota domain wake-ups preserve renderer account boundaries and carry no qu
   assert.deepEqual(Object.keys(events[0].detail), ['domain']);
   assert.equal(events[0].detail.domain, 'quota');
 });
+
+test('an available device model is admitted without reading Hub or agent defaults', async () => {
+  const id = 'local:model-' + 'a'.repeat(32);
+  let hubReads = 0, defaultReads = 0;
+  const f = await fixture({
+    localModels: { get: async choice => ({
+      providers: [{ id: 'example' }], usable: [{ name: id, providerId: 'example' }],
+      historyChoiceName: choice === id ? id : '', revision: 3,
+    }) },
+    localAgentModels: { get: async () => { defaultReads++; return { ok: true, scopeKey: 'test' }; } },
+    clientDomainRead: async () => { hubReads++; return { ok: true, value: { usable: [] } }; },
+  });
+  const result = await f.api.myModels({ confirmLocalChoice: id });
+  assert.equal(hubReads, 0);
+  assert.equal(defaultReads, 0);
+  assert.equal(result.localRevision, 3);
+  assert.equal(result.usable[0].localOnly, true);
+  assert.equal(result.localCatalogOnly, true);
+  const first = await f.api.myModels({ preferFirstLocal: true });
+  assert.equal(first.usable[0].name, id);
+  assert.equal(hubReads, 0);
+  await f.api.myModels({ confirmLocalChoice: 'local:missing' });
+  assert.equal(hubReads, 1, 'a removed choice still consults the full directory for a replacement');
+});
