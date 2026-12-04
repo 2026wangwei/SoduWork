@@ -44,5 +44,16 @@
       : '本轮验收人新增说明（本次发送；引用的历史内容仍按原记录时间）：\n') + text;
   }
 
-  return { policy, boundary, render, prompt, instruction };
+  function failureDetails(checks, translate = value => value) {
+    if (!Array.isArray(checks) || !checks.every(check => typeof check?.label === 'string' && check.label.trim() &&
+      typeof check.evidence === 'string' && check.evidence.trim())) return [];
+    return checks.map(check => {
+      // Unmarked historical evidence can mix passing facts and failures. Keep it verbatim without inferring a verdict.
+      const structured = /^未通过原因[：:][ \t]*([^\r\n]+)\r?\n处理建议[：:][ \t]*([^\r\n]+)\r?\n核验依据[：:][ \t]*(\S[\s\S]*)$/u.exec(check.evidence.trim());
+      const reason = structured?.[1].trim(), action = structured?.[2].trim();
+      return {label: check.label, text: reason && action ? reason + '\n' + translate('处理建议：') + action : '', details: check.evidence};
+    });
+  }
+
+  return { policy, boundary, render, prompt, instruction, failureDetails };
 });

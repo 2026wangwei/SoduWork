@@ -738,12 +738,14 @@
       : phase === 'closed' ? 'is-idle' : delivery ? delivery.className : awaitingReview ? 'is-ready' : preparing ? 'is-idle' : 'is-active';
     // Show persisted rework failures with their feedback and a retry action.
     const reworkPending = task.workRouting && task.workRouting.reworkPending || null;
-    const failedChecks = reworkPending?.failedChecks;
+    const translate = value => global.SoduWorkI18n?.translateText?.(value) || value;
+    const failedChecks = reworkPending?.failedChecks && global.RequirementReviewContext.failureDetails(reworkPending.failedChecks, translate);
     const reworkCard = reworkPending ?
       '<div class="rq-rework-pending" role="status"><b>返修待处理</b>' +
       (Array.isArray(failedChecks) && failedChecks.length
-        ? '<ol class="rq-rework-checks" data-user-content>' + failedChecks.map(check =>
-            '<li><strong>' + esc(check.label) + '</strong><p>' + esc(check.evidence) + '</p></li>').join('') + '</ol>'
+        ? '<ol class="rq-rework-checks" data-user-content>' + failedChecks.map(item =>
+            '<li><strong>' + esc(item.label) + '</strong>' + (item.text ? '<p>' + esc(item.text) + '</p>' : '') +
+            '<details><summary>' + esc(translate('查看完整验收依据')) + '</summary><p>' + esc(item.details) + '</p></details></li>').join('') + '</ol>'
         : '<p data-user-content class="rq-rework-note">' + esc(reworkPending.feedback || '') + '</p>') +
       (task.canContinueExecution === true && reworkPending.error ? '<small>自动返修未启动：' + esc(String(reworkPending.error).slice(0, 80)) + '</small>' : '') +
       '<p class="rq-rework-route">' + (task.canContinueExecution === true

@@ -311,10 +311,25 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   // This gives the executor the actual requested corrections from task details.
   const rework = (followUp || reworkSession) ? ((task.workRouting || {}).reworkPending || {}) : {};
   const reworkFeedback = String(rework.feedback || '').trim();
-  const text = (followUp || reworkSession) ? (String(instruction || '') + (reworkFeedback ?
+  let text = (followUp || reworkSession) ? (String(instruction || '') + (reworkFeedback ?
     ('\n\n【验收打回意见 · ' + (String(rework.actor || '').trim() || '验收人') + '】' + reworkFeedback +
      '\n（验收人已退回上一版交付，本轮请按此意见返修现有交付并重新完整提交，不要从零重做。）') : '')) :
     taskPrompt(task, instruction, spec.mode === 'native' && !task.workRouting?.reworkPending);
+  // Keep original itemized evidence available to the executor when the editable draft shows a short action.
+  if (Array.isArray(rework.failedChecks)) {
+    const missing = rework.failedChecks.filter(check => typeof check?.label === 'string' &&
+      typeof check.evidence === 'string' && check.evidence && !text.includes(check.evidence));
+    const room = 50000 - text.length;
+    const perItem = Math.floor(room / Math.max(1, missing.length));
+    for (const check of missing) {
+      const header = '\n\n【原始验收依据 · ' + check.label + '】\n';
+      const limit = perItem - header.length;
+      if (limit < 32) continue;
+      const excerpt = check.evidence.length <= limit ? check.evidence :
+        check.evidence.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
+      text += header + excerpt;
+    }
+  }
   if (!followUp && text.length > 50000) throw new Error('需求文字超过 50000 字符，请把长材料作为附件后重试；内容没有被截断或执行');
   let attachments = followUp || runnerContinuation ? [] : await loadTaskAttachments(identity, route,
     requested.inputManifest ? {inputManifest: requested.inputManifest} : reworkSession ? {latestDelivery: true} : undefined, observeList);
