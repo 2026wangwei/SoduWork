@@ -5,7 +5,14 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from ..models import TaskEvent
-from . import ai_exec, code_delivery, delivery_manifest, release_control, task_events, task_notifications
+from . import (
+    ai_exec,
+    code_delivery,
+    delivery_manifest,
+    release_control,
+    task_events,
+    task_notifications,
+)
 from .artifact_version_guard import next_artifact_round
 from .scm_support import RetiredScmError
 
