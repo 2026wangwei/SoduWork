@@ -483,7 +483,7 @@
       if (enterpriseLoaded && !force) { render(); notify(); return; }
       try {
         const selected = state(row.id);
-        const deviceFirst = !cloud() && !fullCatalog && !document.getElementById('cpModelPop')?.classList.contains('show');
+        const deviceFirst = !cloud() && !fullCatalog;
         const response = prepared || await global.SoduWorkAPI?.myModels?.({ localDefaults: !cloud(),
           ...(deviceFirst && selected.modelName ? { confirmLocalChoice: selected.modelName } : {}),
           ...(deviceFirst && !selected.modelName && !selected.useSwitchDefault ? { preferFirstLocal: true } : {}) });
@@ -704,7 +704,7 @@
     if (!opening) return;
     searchQuery = '';
     nativeView = 'effort';
-    const pending = runtime().id === 'codex' && loading?.scope === loadContext().key ? loading.promise : refresh(true, true);
+    const pending = runtime().id === 'codex' && loading?.scope === loadContext().key ? loading.promise : refresh(true, 'browse');
     pop.classList.add('show');
     pop.showPopover?.();
     button.setAttribute('aria-expanded', 'true');
@@ -824,7 +824,7 @@
     refresh(needsNativeBridge || loading?.scope !== loadContext().key);
   }
 
-  function refresh(force, fullCatalog = false) {
+  function refresh(force, purpose) {
     const row = runtime();
     const context = loadContext(row);
     if (activeScope !== context.key) {
@@ -852,10 +852,11 @@
     const changed = signalLoadChange;
     loadChanged = new Promise(resolve => { signalLoadChange = resolve; });
     const sequence = ++loadSeq;
-    const promise = load(Boolean(force), row, sequence, context.key, fullCatalog).finally(() => {
+    const browsing = purpose === 'browse' || (!purpose && document.getElementById('cpModelPop')?.classList.contains('show'));
+    const promise = load(Boolean(force), row, sequence, context.key, browsing || purpose === 'restore').finally(() => {
       if (loading?.promise === promise) loading = null;
     });
-    loading = { scope: context.key, promise };
+    loading = { scope: context.key, promise, browsing };
     loadPromise = promise;
     changed?.();
     return loadPromise;
@@ -868,8 +869,31 @@
     if (!selected.modelName || selected.unavailable) return refresh(true);
   }
 
+  async function confirmBrowsingChoice(row, selected, flight, image) {
+    const name = selected.modelName, choice = selected.choice, sequence = loadSeq;
+    try {
+      // Keep the open menu's complete catalog request alive. The encrypted device
+      // catalog can independently confirm this exact selection for the pending send.
+      const catalog = await global.SoduWorkAPI.localModels();
+      if (sequence !== loadSeq || flight.scope !== loadContext().key || state(row.id) !== selected ||
+          name !== selected.modelName || choice !== selected.choice || selected.unavailable ||
+          selected.catalogUnavailable || !Number.isSafeInteger(catalog?.revision)) return false;
+      if (image) return row.id === 'pi' && (catalog.mediaUsable?.image || []).some(model =>
+        usable(model) && global.SoduWorkModelChoice.imageKey(model) === name);
+      const matches = (catalog.usable || []).filter(model => usable(model) && model.name === name);
+      return matches.length === 1 && (!choice || matchesChoice(choice, textChoice(matches[0]))) &&
+        (!selected.carriedChoice || supportsTextModel(row, matches[0]));
+    } catch (_) { return false; }
+  }
+
   async function ready() {
     if (!loadPromise || activeScope !== loadContext().key) refresh();
+    const row = runtime(), current = state(row.id);
+    const image = global.SoduWorkModelChoice?.imageChoice(current.modelName);
+    if (loading?.browsing && enterpriseLoaded && row.modelMode === 'managed' && !cloud() &&
+        deviceLocal({ name: image?.name || current.modelName }) && global.SoduWorkAPI?.localModels) {
+      return confirmBrowsingChoice(row, current, loading, image);
+    }
     let pending;
     do {
       pending = loadPromise;
@@ -920,7 +944,7 @@
     // The initial device choice does not prove that a saved Hub model disappeared.
     const savedName = global.SoduWorkModelChoice?.imageChoice(saved.modelName)?.name || saved.modelName;
     if (enterpriseLocalOnly && savedName && !deviceLocal({ name: savedName })) {
-      await refresh(true, true);
+      await refresh(true, 'restore');
       if (!isCurrent() || context !== loadContext().key) return false;
     }
     const selected = state(row.id);
