@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { REASONING_EFFORTS } = require('../agent-runtime/native-model-catalog');
 const access = require('./history-access');
 const { accountId } = require('../device-auth-request');
 const { conversationTranscriptEntries } = require('./conversation-transcript.cjs');
@@ -353,9 +354,15 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     const { historyModel } = require('../local-model-store.cjs');
     const live = session.findBySessionId?.(row.id);
     if (live && !live.localReplica && live.usageIdentity?.accountScope === actor.owner) {
-      const selection = live.snapshot().modelSelection;
+      const snapshot = live.snapshot(), selection = snapshot.modelSelection;
       if (selection?.name) {
+        const thinking = snapshot.thinking;
+        const sameCodex = live.adapterId === 'codex' && live.usageIdentity.hub === actor.identity?.hub &&
+          live.usageIdentity.clientId === actor.identity?.clientId && selection.activeName === selection.name && !selection.pending;
+        const levels = sameCodex && thinking?.supported && Array.isArray(thinking.levels)
+          ? thinking.levels.filter(level => REASONING_EFFORTS.has(level)) : [];
         return { adapterId: live.adapterId, name: selection.name, label: selection.model?.label || selection.name,
+          ...(levels.includes(thinking?.level) ? { thinking: { supported: true, enabled: true, level: thinking.level, levels } } : {}),
           ...(selection.model?.unavailable ? { unavailable: true } : historyModel(selection.name)) };
       }
     }

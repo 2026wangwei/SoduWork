@@ -51,7 +51,7 @@ function guard(handle, identity, options = {}) {
 }
 // A portable transcript carries content only. Restore permissions exclusively from
 // this account's original native runtime, for the same adapter and workspace.
-async function nativeAccessPolicy(app, row, actor, session, adapterId, cwd) {
+async function nativeAccessPolicy(app, row, actor, session, adapterId, cwd, { archivedOnly = false } = {}) {
   if (!cwd || !access.usesDeviceChatContext(app, { chatId: row.id }, row) ||
       access.assertDeviceReadable(app, row.id, actor, row)?.sharedOnDevice) return null;
   const record = segments.read(app, row.id);
@@ -60,13 +60,15 @@ async function nativeAccessPolicy(app, row, actor, session, adapterId, cwd) {
   const workspaces = require('./workspace-binding.cjs');
   const stored = workspaces.read(app, row.id);
   const binding = stored && workspaces.at(stored, cwd) ? stored : null;
-  const live = session.findBySessionId(row.id);
+  const live = !archivedOnly && session.findBySessionId(row.id);
   if (live && !live.localReplica) {
     const owner = live.usageIdentity;
     if (live.adapterId !== adapterId || !owner || owner.accountScope !== actor.owner ||
         owner.clientId !== actor.identity?.clientId || owner.hub !== actor.identity?.hub) return null;
     const snap = live.snapshot();
-    return rules.normalize(workspaces.rebasePolicy(snap.nextAccessPolicy || snap.accessPolicy, binding), cwd);
+    const pending = snap.nextAccessPolicy;
+    const policy = pending?.mode === 'full' ? snap.accessPolicy : pending || snap.accessPolicy;
+    return rules.normalize(workspaces.rebasePolicy(policy, binding), cwd);
   }
   if ((record?.active.adapterId || row.adapterId || 'pi') !== adapterId) return null;
   if (adapterId === 'pi') return require('../pi-session/session').archivedAccessPolicy(app, record?.active.sessionId || row.id, cwd, binding);

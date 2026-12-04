@@ -39,6 +39,28 @@ function fixture(t) {
     identity: () => current, setIdentity: value => { current = value; }, deny: () => { denied = true; },
     async restart() { await history.close(); open(); } };
 }
+test('a passive device preview carries only the confirmed Codex reasoning level of its current owner and device', async t => {
+  const f = fixture(t);
+  f.write(2);
+  await f.history.projectRows([f.row]);
+  await f.history.backfill(f.row.id);
+  const identity = f.identity(), actor = { accountScope: f.row.workOwner, hub: identity.hub, clientId: identity.clientId };
+  let pending = false;
+  f.session.findBySessionId = () => ({ adapterId: 'codex', usageIdentity: actor, snapshot: () => ({
+    thinking: { supported: true, level: 'medium', levels: ['medium', 'high'] },
+    modelSelection: { name: 'account-model', activeName: 'account-model', pending },
+  }) });
+  const read = async () => {
+    const view = await f.history.open(f.row.id, { historyPreview: true, allowContinuation: true });
+    try { return view.snapshot().thinking; } finally { await view.close(); }
+  };
+  assert.deepEqual(await read(), { supported: true, enabled: true, level: 'medium', levels: ['medium', 'high'] });
+  pending = true;
+  assert.equal(await read(), undefined);
+  pending = false;
+  actor.clientId = 'other-device';
+  assert.equal(await read(), undefined);
+});
 test('binding an ordinary chat hides its entire requirement from other accounts, preserving earlier independently continued chat branches', async t => {
   const f = fixture(t), partitions = require('../main/conversation/requirement-partitions.cjs');
   const access = require('../main/conversation/history-access');

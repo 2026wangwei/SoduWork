@@ -20,6 +20,7 @@ async function create({ row, read, readWindow, historyPreview = false, deriveInp
       require('../agent-runtime/runtime-catalog').runtime(adapterId)?.displayName || adapterId,
     modelSelection: choice?.name ? { name: choice.name, model: { id: choice.name, label: choice.label,
       ...(choice.unavailable ? { unavailable: true } : {}) } } : {},
+    ...(choice?.thinking ? { thinking: choice.thinking } : {}),
     accessControl: { mode: 'readonly', capabilities: [] },
     execution: { readOnly: true, localReplica: true, ...(historyPreview ? {
       ...(requirementPreview ? { requirementPreview: true } : {}),

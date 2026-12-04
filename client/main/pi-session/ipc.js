@@ -677,9 +677,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       const assertContinuationOwner = (row = local) => continuationGrant
         ? deviceContinuation.assert(continuationGrant, app, identity, opts.chatId)
         : historyAccess.assertOwner(app, opts.chatId, historyActor, row);
-      const savedFullAccess = async cwd => {
+      const savedFullAccess = async (cwd, options) => {
         const policy = !continuationGrant && await deviceContinuation.nativeAccessPolicy(
-          app, local, historyActor, session, opts.adapterId, cwd);
+          app, local, historyActor, session, opts.adapterId, cwd, options);
         if (policy?.mode !== 'full') throw Error('原会话的完全访问权限已变化，请重新打开会话');
         return policy;
       };
@@ -832,7 +832,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           const switching = require('../agent-runtime/switchable-conversation');
           if (switching.busy(live) || switching.goalSwitchBlocked(live.snapshot()))
             return { ok: false, reason: '会话仍在执行或等待处理，请完成后再继续' };
-          if (opts.accessMode === 'full') await savedFullAccess(local.cwd);
+          const livePolicy = opts.accessMode === 'full' ? await savedFullAccess(local.cwd) : null;
           let reusable = deviceContinuation.matchesLiveSelection(live, opts, identity, historyActor.owner);
           if (reusable || opts.expectedPendingUserDigest || live.verifyRecoverySend) {
             const verified = await verifiedDeviceHistory();
@@ -852,6 +852,11 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
             } else if (live.verifyRecoverySend) reusable = false;
           }
           if (!reusable) {
+            // Closing the live handle must not destroy the only proof of its full-access policy.
+            if (livePolicy) {
+              const retained = await savedFullAccess(local.cwd, { archivedOnly: true });
+              if (retained.revision !== livePolicy.revision) throw Error('原会话的完全访问权限已变化，请重新打开会话');
+            }
             if (!await closeFailedOpen(live)) throw Error('原会话尚未完成关闭，请稍后重试');
             await assertHistoryCurrent();
             live = null;

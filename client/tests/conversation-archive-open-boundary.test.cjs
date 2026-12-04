@@ -66,6 +66,22 @@ test('desktop preview keeps its transcript, draft and handle across failed activ
   assert.equal(f.sends.length, 0);
 });
 
+test('Codex continues with the preview reasoning effort unless the user selects another level', async () => {
+  for (const change of ['', 'high']) {
+    const preview = { ...opened('original'), ref: 'history-preview', adapterId: 'codex', localReplica: true,
+      snapshot: { localReplica: true, messages: [], modelSelection: {name:'account-model'},
+        thinking: {supported:true, level:'medium', levels:['low','medium','high']},
+        execution: {readOnly:true, canContinueOnDevice:true} } };
+    const f = fixture((_options, n) => n === 1 ? preview : opened('original'));
+    assert.equal(await f.controller._ensure('original'), true);
+    if (change) f.ctx._sessionOptions.reasoningEffort = change;
+    assert.equal(await f.controller._ensure('original', preview.ref), true);
+    assert.equal(f.opens[1].reasoningEffort, change || 'medium');
+    assert.equal(f.opens[1].historyIntent, 'continue');
+    assert.equal(f.opens[1].chatId, 'original');
+  }
+});
+
 test('sidebar requirement browsing paints the local snapshot once and activates its authorized binding only on continuation', async () => {
   const preview = { ...opened('original'), ref: 'req-preview', localReplica: true,
     taskBindings: [{taskId:'task', title:'Saved task'}], activeTaskId:'task',
