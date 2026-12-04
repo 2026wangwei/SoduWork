@@ -497,6 +497,30 @@ async def apply(session, task, body, actor=""):
         raise HTTPException(422, "不支持的需求执行方式")
     native_choice = body.get("executionChoice") == "native"
     if action == "prepare":
+        expected_rework = body.get("expectedReworkRequestId")
+        rework_context = {}
+        if expected_rework is not None:
+            if not isinstance(expected_rework, str) or not expected_rework:
+                raise HTTPException(409, "返修轮次已变化，请从当前需求重新选择继续修正")
+            pending = routing.get("reworkPending") or {}
+            same_rework = (same and current.get("reworkRequestId") == expected_rework
+                           and (not pending or pending.get("requestId") == expected_rework))
+            # A retry can inherit the review round consumed by its own failed turn.
+            retry = (not pending and current.get("state") in {"failed", "cancelled"}
+                     and current.get("turnId") == body.get("retryOfTurnId")
+                     and current.get("conversationId") == conversation_id
+                     and current.get("reworkRequestId") == expected_rework)
+            if not pending and not same and not retry:
+                # Older native rejections can have verified approval and file
+                # lineage without a stored marker. Use the same authority as
+                # the requirement page while its task row is still locked.
+                from .tasks import task_to_api_live
+                projected = await task_to_api_live(session, task)
+                pending = (projected.get("workRouting") or {}).get("reworkPending") or {}
+            valid_round = same_rework if same else retry or pending.get("requestId") == expected_rework
+            if not valid_round:
+                raise HTTPException(409, "返修轮次已变化，请从当前需求重新选择继续修正")
+            rework_context = (current.get("reworkContext") or {}) if retry else pending
         choice = routing.get("executionSubmissionChoice") if executor == "native" else None
         requested_choice = body.get("submissionChoice")
         if requested_choice is not None:
@@ -591,6 +615,11 @@ async def apply(session, task, body, actor=""):
         else:
             routing.pop("executionSubmissionChoice", None)
         current = {"turnId": turn_id, "conversationId": conversation_id, "state": "queued", "executor": executor}
+        if expected_rework:
+            current["reworkRequestId"] = expected_rework
+            if rework_context.get("feedback"):
+                current["reworkContext"] = {"feedback": str(rework_context["feedback"])[:1000],
+                                            "actor": str(rework_context.get("actor") or "")[:160]}
         if choice == "infer":
             current["initialSubmissionMode"] = submission_mode
         if model_source == "device":
@@ -661,5 +690,6 @@ async def apply(session, task, body, actor=""):
             current.pop("deliveryIssue", None)
     routing["conversationTurn"] = current
     task.work_routing = routing
-    task_events.record(session, task.id, "conversation.turn", current, actor)
+    event = {key: value for key, value in current.items() if key != "reworkContext"}
+    task_events.record(session, task.id, "conversation.turn", event, actor)
     return current

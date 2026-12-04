@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib
 import json
 import math
 import os
@@ -43,7 +44,13 @@ except ImportError:  # direct script entry used by source Runner
     import opencode_model_selection
     import codex_acp_outcome
 
+if __package__:
+    from . import codex_generated_image
+else:
+    codex_generated_image = importlib.import_module("codex_generated_image")
+
 _PROTOCOL = 1
+_CODEX_AGENTS = {"codex", "codex-harness"}
 _MAX_FILE_BYTES = 4 * 1024 * 1024
 _MAX_TERMINALS = 8
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -214,6 +221,7 @@ class AcpBridge:
         self.next_id = 0
         self.pending: dict[Any, dict] = {}
         self.loading = False
+        self.prompt_active = False
         self.message_id = ""
         self.message_has_native_id = False
         self.message_parts: list[str] = []
@@ -221,6 +229,8 @@ class AcpBridge:
         self.message_count = 0
         self.tools: dict[str, str] = {}
         self.codex_tool_output = codex_acp_outcome.ToolOutput(agent_name)
+        self.native_image_calls: set[str] = set()
+        self.native_images: dict[str, tuple[bytes, str]] = {}
         self.terminals: dict[str, _Terminal] = {}
         self.stderr_head: list[str] = []
         self.stderr_tail: list[str] = []
@@ -474,7 +484,12 @@ class AcpBridge:
     def _incoming(self, message: dict) -> None:
         method = str(message.get("method") or "")
         if method == "session/update":
-            self._update((message.get("params") or {}).get("update") or {})
+            params = message.get("params") or {}
+            owner = params.get("sessionId")
+            if self.agent_name in _CODEX_AGENTS and self.session_id and owner and owner != self.session_id:
+                return
+            self._update(params.get("update") or {},
+                         same_session=bool(self.session_id and owner == self.session_id))
             return
         if "id" not in message:
             return
@@ -546,13 +561,18 @@ class AcpBridge:
         return {"outcome": {"outcome": "selected",
                             "optionId": selected["optionId"]}}
 
-    def _flush_message(self) -> None:
+    def _flush_message(self, extra: str = "") -> None:
         text = "".join(self.message_parts).strip()
+        suffix = ("\n\n" if text and extra else "") + extra
         # ACP agents stream `agent_message_chunk` events.  Those chunks are
         # emitted as they arrive below; only emit the accumulated snapshot
         # here for agents that supplied no streamable chunks (legacy ACP
         # implementations and replayed complete messages).
         if not self.loading and self.message_stream_emitted:
+            if suffix:
+                _emit({"type": "text", "part": {
+                    "streamId": self.message_id, "text": suffix, "delta": suffix, "done": False,
+                }})
             # Close the same stream without replaying its accumulated text.
             # The desktop uses this marker to flip the assistant block to a
             # settled state before the next thought/tool segment arrives.
@@ -560,8 +580,8 @@ class AcpBridge:
                 "streamId": self.message_id,
                 "text": "", "delta": "", "done": True,
             }})
-        elif text and not self.loading:
-            _emit({"type": "text", "part": {"text": text}})
+        elif (text or suffix) and not self.loading:
+            _emit({"type": "text", "part": {"text": text + suffix}})
         self.message_id = ""
         self.message_has_native_id = False
         self.message_parts = []
@@ -574,7 +594,54 @@ class AcpBridge:
             _emit({"type": "reasoning", "part": {"streamId": stream, "delta": "", "done": True}})
         self.thought_stream = ""
 
-    def _update(self, update: dict) -> None:
+    def _report_tool_result(self, update: dict, *, same_session: bool) -> None:
+        tool_id = str(update.get("toolCallId") or "")
+        text = self.codex_tool_output.finish(update, _text(update.get("content")))
+        receipt = {"type": "tool_execution_end", "toolName": self.tools.get(tool_id, "Tool"),
+                   "toolCallId": tool_id, **self.transition.result_fields(update), "result": text[:2000]}
+        native_call = same_session and self.prompt_active and tool_id in self.native_image_calls
+        if native_call and update.get("status") == "failed":
+            self.native_images.pop(tool_id, None)
+            self.native_image_calls.discard(tool_id)
+        elif native_call and self.permission == "workspace" and self.access.mode != "readonly":
+            try:
+                if tool_id not in self.native_images:
+                    if len(self.native_images) >= codex_generated_image.MAX_PENDING_IMAGES:
+                        raise ValueError("Too many images for one turn")
+                    data, extension = codex_generated_image.collect(
+                        update, self.cwd, os.environ.get("CODEX_HOME"), self.session_id, tool_id)
+                    if len(data) + sum(len(item[0]) for item in self.native_images.values()) > codex_generated_image.MAX_PENDING_BYTES:
+                        raise ValueError("Generated images exceed the per-turn size limit")
+                    self.native_images[tool_id] = (data, extension)
+                receipt["result"] = "Generated image ready for delivery"
+            except (OSError, ValueError) as exc:
+                detail = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+                receipt.update(isError=True, result="Generated image could not be delivered: " + detail)
+        _emit(receipt)
+
+    def _native_image_links(self) -> str:
+        if (not self.native_images or self.permission != "workspace" or self.access.mode == "readonly"
+                or self.transition.requested or self.transition.cancel_sent or self.transition.busy()):
+            return ""
+        links = []
+        failed = False
+        # Only publish after the native turn settles. The normal artifact scan
+        # must not mistake temporary, overwritten or cancelled results for output.
+        for tool_id, (data, extension) in self.native_images.items():
+            try:
+                image = codex_generated_image.publish(self.cwd, data, self.session_id, tool_id, extension)
+                if codex_generated_image.still_matches(image, hashlib.sha256(data).digest()):
+                    links.append(f"[{image.name}](./{image.name})")
+                else:
+                    failed = True
+            except (OSError, ValueError):
+                failed = True
+        self.native_images.clear()
+        if failed:
+            links.append("有图片未能保存到当前工作区。")
+        return "\n".join(links)
+
+    def _update(self, update: dict, *, same_session: bool = False) -> None:
         kind = str(update.get("sessionUpdate") or "")
         if self.agent_name == "dsh" and kind == "available_commands_update":
             self.dsh_can_compact = any(
@@ -646,6 +713,12 @@ class AcpBridge:
             self.tools[tool_id] = title
             raw = update.get("rawInput")
             raw_input = raw if isinstance(raw, dict) else {}
+            if same_session and self.prompt_active and tool_id:
+                if (self.agent_name in _CODEX_AGENTS and title == "Image generation"
+                        and update.get("kind") == "other" and raw_input.get("id", tool_id) == tool_id):
+                    self.native_image_calls.add(tool_id)
+                else:
+                    self.native_image_calls.discard(tool_id)
             locations = update.get("locations") or []
             path = ""
             if locations and isinstance(locations[0], dict):
@@ -658,16 +731,12 @@ class AcpBridge:
             _emit({"type": "tool_use", "part": {"tool": title, "callId": tool_id,
                    "toolKind": str(update.get("kind") or "")[:40],
                    "state": {"input": args}}})
+            if same_session and tool_id in self.native_image_calls and update.get("status") in {"completed", "failed"}:
+                self._report_tool_result(update, same_session=same_session)
             return
         if kind == "tool_call_update":
-            text = _text(update.get("content"))
             if update.get("status") in ("completed", "failed"):
-                text = self.codex_tool_output.finish(update, text)
-                _emit({"type": "tool_execution_end",
-                       "toolName": self.tools.get(
-                           str(update.get("toolCallId") or ""), "Tool"),
-                       "toolCallId": str(update.get("toolCallId") or ""),
-                       **self.transition.result_fields(update), "result": text[:2000]})
+                self._report_tool_result(update, same_session=same_session)
             return
         if kind == "usage_update":
             used = update.get("used")
@@ -776,16 +845,21 @@ class AcpBridge:
         _emit({"type": "step_start"})
         continued_output = False
         compacted_output = False
+        self.native_images.clear()
         while True:
             if self.outcome:
                 self.outcome.begin(self.session_id)
-            result = self.request("session/prompt", {
-                "sessionId": self.session_id,
-                "prompt": content,
-            })
-            self._flush_message()
+            self.native_image_calls.clear()
+            self.prompt_active = True
+            try:
+                result = self.request("session/prompt", {"sessionId": self.session_id, "prompt": content})
+            finally:
+                self.prompt_active = False
+            if not self.native_images:
+                self._flush_message()
             failure = codex_acp_outcome.failure(self.agent_name, result)
             if failure:
+                self._flush_message()
                 raise BridgeError(failure)
             if self.agent_name in {"dsh", "kimi", "qwen"} or self._output_limited(result):
                 reason = str(result.get("stopReason") or "")
@@ -817,16 +891,21 @@ class AcpBridge:
                 break
             continuation = self.transition.reconfigure(session_config)
             if continuation is None:
+                self._flush_message()
                 return 73
             if not continuation:
+                self._flush_message(self._native_image_links())
                 return 0
             # The native mode applies to the next native turn (Codex snapshots
             # its policy at turn/start). Keep the process, session and completed
             # tools; resume with the trusted continuation, never the user input.
+            self._flush_message()
             content = [{"type": "text", "text": continuation}]
         reason = str(result.get("stopReason") or "")
         if reason in ("", "end_turn"):
+            self._flush_message(self._native_image_links())
             return 0
+        self._flush_message()
         if self._output_limited(result):
             return 2
         raise BridgeError("Agent stopped this turn: " + reason)

@@ -387,17 +387,18 @@ async function _schToggleRuns(sid, force, source) {
   } catch (error) {
     if (scope === _schScope) _schRunErrors[sid] = _schErrorText(error);
   } finally {
-    if (scope !== _schScope) return;
-    delete _schRunLoading[sid]; _schRenderRunDrawer(false);
-    // Ordinary chats emit no task-change event. Refresh only the open run
-    // history while a conversation receipt is pending; do not poll hidden UI.
-    if (_schRunOpen === sid && (_schRunRows[sid] || []).some(run =>
-      (run.receipt || {}).executionMode === 'soduwork.automation-conversation/v1' &&
-      ['starting', 'running', 'waiting'].includes(run.state))) {
-      clearTimeout(_schRunRefreshTimer);
-      _schRunRefreshTimer = setTimeout(() => {
-        if (_schRunOpen === sid) _schToggleRuns(sid, true);
-      }, 5000);
+    if (scope === _schScope) {
+      delete _schRunLoading[sid]; _schRenderRunDrawer(false);
+      // Ordinary chats emit no task-change event. Refresh only the open run
+      // history while a conversation receipt is pending.
+      if (_schRunOpen === sid && (_schRunRows[sid] || []).some(run =>
+        (run.receipt || {}).executionMode === 'soduwork.automation-conversation/v1' &&
+        ['starting', 'running', 'waiting'].includes(run.state))) {
+        clearTimeout(_schRunRefreshTimer);
+        _schRunRefreshTimer = setTimeout(() => {
+          if (_schRunOpen === sid) _schToggleRuns(sid, true);
+        }, 5000);
+      }
     }
   }
 }

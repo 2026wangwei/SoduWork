@@ -403,9 +403,16 @@ function _bind(el) {
     });
     input.addEventListener('input', () => {
       ctx._rememberConversationDraft();
+      if (input.dataset) input.dataset.editRevision = String(Number(input.dataset.editRevision || 0) + 1);
       // CSS caps growth to the viewport and scrolls internally, including restored drafts.
       input.style.height = 'auto';
       ChatTools.paintSendButton(el, ctx._runtimeBusy(), ctx._messageAttachments, ctx._stopState, _canStop(), ctx._sendState);
+    });
+    el.querySelector('[data-close-chat-rework]')?.addEventListener('click', () => {
+      ctx._discardComposerRework?.();
+      ctx._sessionOptions = { ...ctx._sessionOptions, reworkSession: false };
+      ctx._render();
+      input.focus();
     });
     el.querySelector('#nchatSend').addEventListener('click', () => {
       if ((ctx._sendState === 'sending' && !_canStop()) || ctx._stopState === 'requested') return;
@@ -536,7 +543,9 @@ function _bind(el) {
       });
     }
     if (global.ChatWorkbench) ChatWorkbench.bind(el, () => ({
-      ref: ctx._ref, cwd: ctx._wd?.dir, intent: ctx._sessionOptions, pending: ctx._pending,
+      ref: ctx._ref, sessionId: ctx._sessionId || ctx._draftKey, viewEpoch: ctx._viewEpoch,
+      outputsReady: Boolean(ctx._outAt), openBlocked: ctx._snap?.openBlocked,
+      cwd: ctx._wd?.dir, intent: ctx._sessionOptions, pending: ctx._pending,
       revealTool(id) {
         const tool = ctx._snap?.tools?.find(item => String(item.id) === id);
         if (!tool) return;
@@ -653,6 +662,11 @@ function _bind(el) {
         })();
         return;
       }
+      const branchButton = e.target.closest('[data-branch-conversation]');
+      if (branchButton) {
+        if (ctx._ref) void global.ChatCloudHandoff?.branch?.(ctx._ref);
+        return;
+      }
       const older = e.target.closest('[data-load-older]');
       if (older) {
         if (ctx._loadingOlder || !ctx._ref) return;
@@ -719,18 +733,21 @@ function _bind(el) {
         ctx._goalAction(goalAction.getAttribute('data-goal-action'));
         return;
       }
-      const link = e.target.closest('.nmd a[href]');
+      const link = e.target.closest('.nmd a[href], .nmd a[data-output-href]');
       if (link) {
         e.preventDefault();
-        const href = link.getAttribute('href') || '';
+        const href = link.getAttribute('data-output-href') || link.getAttribute('href') || '';
         const opened = global.ChatWorkbench && typeof ChatWorkbench.openLink === 'function'
-          ? ChatWorkbench.openLink(href) : false;
+          ? ChatWorkbench.openLink(href, { source: link }) : false;
         if (!opened && /^https?:\/\//i.test(href) && global.soduWorkAPI &&
             typeof global.soduWorkAPI.openExternal === 'function') {
           global.soduWorkAPI.openExternal(href);
         }
         return;
       }
+      const inlineFile = e.target.closest('.nmd code');
+      if (inlineFile && !inlineFile.closest('pre, [data-open-app]') &&
+          global.ChatWorkbench?.openLink?.(inlineFile.textContent, { source: inlineFile, deferredOnly: true })) return;
       const deliveryAction = e.target.closest('[data-delivery-reveal],[data-delivery-archive],[data-delivery-retry],[data-delivery-open],[data-delivery-local],[data-cloud-artifact-url]');
       if (deliveryAction) { void global.ChatDeliveries?.handle(deliveryAction, ctx._api()); return; }
       const librarySave = e.target.closest('[data-library-output]');
@@ -748,7 +765,7 @@ function _bind(el) {
       }
       if (preview) {
         if (global.ChatWorkbench && typeof ChatWorkbench.openOutput === 'function') {
-          ChatWorkbench.openOutput(preview.getAttribute('data-open-app'));
+          ChatWorkbench.openOutput(preview.getAttribute('data-open-app'), { source: preview });
         }
         return;
       }

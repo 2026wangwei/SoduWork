@@ -191,3 +191,24 @@ test('Chinese bold support preserves native code, escapes, links and emphasis pa
     assert.equal(markdown.rich(source), '<div class="nmd">' + baseline.marked.parse(source, { gfm: true, breaks: false }) + '</div>', source);
   }
 });
+
+test('standalone media JSON parses across lines and preserves quoted braces and signed URLs', () => {
+  const { markdown } = setup();
+  const url = 'https://images.example.test/cat?w=800&sig=a%22%7D';
+  const source = JSON.stringify({ items: [{ url, title: 'A } and a " quote' }], type: 'image' }, null, 2);
+  const html = markdown.rich('Here is the image:\n' + source + '\nNext paragraph.');
+  assert.match(html, /<p>Here is the image:<\/p>/);
+  assert.match(html, /<p data-media-candidate="reference">\{/);
+  assert.ok(html.includes(url.replace('&', '&amp;')));
+  assert.match(html, /<p>Next paragraph\.<\/p>/);
+  assert.doesNotMatch(html, /<a\b|<img\b/);
+});
+
+test('fenced examples and unsupported JSON retain Markdown without extending quoted URLs', () => {
+  const { markdown } = setup();
+  const example = '{"type":"image","items":[{"url":"https://images.example.test/cat?fit=crop"}]}';
+  assert.doesNotMatch(markdown.rich('```json\n' + example + '\n```'), /data-media-candidate/);
+  assert.doesNotMatch(markdown.rich(example + ' suffix'), /data-media-candidate/);
+  assert.match(markdown.rich(example + ' suffix'), /href="https:\/\/images\.example\.test\/cat\?fit=crop"/);
+  assert.doesNotMatch(markdown.rich(example.replace('https://images.example.test/cat?fit=crop', '../cat.png')), /data-media-candidate/);
+});

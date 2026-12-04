@@ -32,6 +32,7 @@ const wireModel = 'private-admission-wire-model';
 const hubRequests = [], providerRequests = [], errors = [];
 let hubServer, providerServer, win, bridge, hub, providerUrl, localRef, imageRef, account = '';
 let quotaRequests = 0, managedRequests = 0, imageRequests = 0;
+let allowManagedInference = false;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(read, label, timeout = 30000) {
   const deadline = Date.now() + timeout;
@@ -100,6 +101,7 @@ app.whenReady().then(async () => {
         if (route === '/api/v1/client-auth/logout') { account = ''; return reply(res, { ok: true }); }
         if (route === '/api/v1/client-auth/authorize-ai') {
           quotaRequests++;
+          if (allowManagedInference) return reply(res, { ok: true, quota: { enabled: false, exceeded: false } });
           return reply(res, { detail: { code: 'TOKEN_QUOTA_EXCEEDED', message: 'Synthetic account quota exhausted',
             quota: { enabled: true, exceeded: true, limit: 0, remaining: 0 } } }, 403);
         }
@@ -107,7 +109,19 @@ app.whenReady().then(async () => {
           key: 'synthetic-managed-ticket', label: 'Managed admission fixture', contextWindow: 32000,
           maxOutputTokens: 256, expiresIn: 3600, path: '/api/v1/ai-proxy/v1' });
         if (route === '/api/v1/ai-proxy/v1/chat/completions') {
-          managedRequests++; return reply(res, { error: 'Managed inference must be rejected before transport' }, 500);
+          assert.equal(allowManagedInference, true, 'Quota denial must prevent transport');
+          assert.equal(req.headers.authorization, 'Bearer synthetic-managed-ticket');
+          assert.equal(body.model, 'managed-admission');
+          assert.equal(body.stream, true);
+          assert.match(JSON.stringify(body.messages.at(-1)?.content), /unrelated damaged archive/);
+          managedRequests++;
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          for (const [delta, finish, usage] of [
+            [{ role: 'assistant', content: 'Managed admission confirmed.' }, null],
+            [{}, 'stop', { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 }],
+          ]) res.write('data: ' + JSON.stringify({ id: 'managed-fixture', object: 'chat.completion.chunk',
+            model: 'managed-admission', choices: [{ index: 0, delta, finish_reason: finish }], ...(usage ? { usage } : {}) }) + '\n\n');
+          return res.end('data: [DONE]\n\n');
         }
         if (route === '/api/v1/account-conversations/sync') return reply(res, { ok: true,
           conversationId: 'directory-' + body.sourceSessionId, sourceRevision: body.sourceRevision });
@@ -253,9 +267,33 @@ app.whenReady().then(async () => {
   assert.equal(providerRequests.length, 1);
   mark('Explicit logout retains the local execution login gate');
 
+  assert.equal(hubRequests.some(row => row.route === '/api/v1/usage/events'), false, 'local inference has no Hub usage event');
+
+  await login('synthetic-owner-b');
+  const archives = path.join(agentDir, 'sessions');
+  fs.mkdirSync(archives, { recursive: true });
+  const damaged = path.join(archives, 'damaged-local-archive.jsonl');
+  const original = '{"type":"model_change","modelId":"local:model-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}\n{"type":"message",';
+  fs.writeFileSync(damaged, original);
+  allowManagedInference = true;
+  const managed = await invoke('pi-session-open', { ...openOptions, modelName: 'managed-admission' });
+  assert.equal(managed.ok, true, managed.reason);
+  const managedNative = require('../main/agent-runtime/pi-session-bridge').get(managed.ref);
+  assert.ok(managedNative);
+  const send = await invoke('pi-session-send', managed.ref, 'Test with unrelated damaged archive.', [],
+    { submissionId: 'managed-damaged-archive-turn' });
+  assert.equal(send.ok, true, send.reason);
+  await until(async () => {
+    const error = await js('admissionEvents.find(row => row.kind === "error" && row.submissionId === "managed-damaged-archive-turn")');
+    assert.equal(error, undefined, JSON.stringify({ error, managedRequests, errors, recentRoutes: hubRequests.slice(-5).map(row => row.route) }));
+    return managedRequests > 0 && !managedNative.inFlight();
+  }, 'managed inference completion');
+  assert.equal(managedRequests, 1);
+  assert.match(JSON.stringify(managedNative.snapshot().messages), /Managed admission confirmed/);
+  assert.equal(fs.readFileSync(damaged, 'utf8'), original);
+  mark('New managed Pi chat completes via real Electron IPC and a synthetic Hub with an unrelated damaged archive intact');
   for (const value of [wireModel, 'private-image-wire', providerKey, providerUrl, localRef, imageRef])
     assert.equal(JSON.stringify(hubRequests).includes(value), false, 'Hub request leaked private model metadata');
-  assert.equal(hubRequests.some(row => row.route === '/api/v1/usage/events'), false, 'local inference has no Hub usage event');
   assert.deepEqual(errors, []);
   report.providerRequests = providerRequests.length; report.imageRequests = imageRequests; report.quotaRequests = quotaRequests;
   report.managedRequests = managedRequests; report.ok = true;

@@ -81,6 +81,7 @@ function create({ app, session, identityOf = () => require('./requirement-contex
     return (await register([native]))[0];
   }
   async function resolve(id, captured = scoped.actor()) {
+    await require('./legacy-history-devices.cjs').prepare(app, captured, store);
     const row = await resolveRaw(id);
     const current = currentActor(captured);
     return row && scoped.readable(row, current) ? row : null;
@@ -370,7 +371,9 @@ function create({ app, session, identityOf = () => require('./requirement-contex
   return { resolve, read, open, register, projectRows, lifecycle, deleteCloudCaches, remoteLifecycle, accountDisplayLinks, capture, observe, store, directory, preserveLegacyOutbox,
     captureScope: () => scoped.actor(), guardScope: captured => scoped.guard(captured),
     async indexedRow(id) {
-      const captured = scoped.actor(), row = await store.get(id);
+      const captured = scoped.actor();
+      await require('./legacy-history-devices.cjs').prepare(app, captured, store);
+      const row = await store.get(id);
       scoped.guard(captured); return row && scoped.readable(row, captured) ? row : null;
     },
     list: options => scoped.list(options),

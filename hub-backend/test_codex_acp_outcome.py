@@ -1,14 +1,21 @@
 """Codex ACP failures must not become successful turns or replay user work."""
+import base64
+import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import struct
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import zlib
 
 from app.services import acp_bridge as bridge, codex_acp_outcome as outcome, runner_sources
+
+
+_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgMvoAAAF2AS0I82MqAAAAAElFTkSuQmCC"
 
 
 def prompt_result(item, version=1):
@@ -132,6 +139,160 @@ class CodexAcpOutcomeTests(unittest.TestCase):
     def test_runner_source_closure_includes_the_typed_failure_parser(self):
         backend = Path(__file__).resolve().parent
         self.assertIn(Path(outcome.__file__), runner_sources.build_inputs(backend, backend.parent))
+
+    def test_runner_source_closure_includes_the_native_image_collector_and_decoder(self):
+        backend = Path(__file__).resolve().parent
+        inputs = runner_sources.build_inputs(backend, backend.parent)
+        self.assertIn(Path(bridge.codex_generated_image.__file__), inputs)
+        self.assertIn(Path(bridge.codex_generated_image.codex_image_pixels.__file__), inputs)
+
+    def image_turn(self, work, send_updates, *, permission="workspace", agent="codex", stop_reason="end_turn"):
+        acp = bridge.AcpBridge([], str(work), agent, permission, session_id="drawing")
+        events = []
+
+        def request(method, _params):
+            if method == "initialize":
+                return {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
+            if method == "session/load":
+                notify(tool_update("replay", sessionUpdate="tool_call", kind="other",
+                                   title="Image generation", status="completed", rawOutput={"result": _PNG}))
+                return {}
+            self.assertEqual(method, "session/prompt")
+            send_updates(notify)
+            notify({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Moonrise."}})
+            return {"stopReason": stop_reason}
+
+        def notify(update, session_id="drawing"):
+            acp._incoming({"method": "session/update", "params": {"sessionId": session_id, "update": update}})
+
+        with patch.object(acp, "start"), patch.object(acp, "request", side_effect=request), \
+                patch.object(bridge, "_emit", events.append):
+            self.assertEqual(acp.run("Draw a moonrise"), 0)
+        return events
+
+    def assert_image_in_original_reply(self, events, saved, *, reply="Moonrise."):
+        from app.services.runtime_messages import items
+
+        rows = [row for event in events for row in (items(event, {}) or []) if row.get("streamId")]
+        self.assertEqual(len({row["streamId"] for row in rows}), 1)
+        self.assertEqual("".join(row.get("full") or row["text"] for row in rows),
+                         f"{reply}\n\n[{saved.name}](./{saved.name})")
+        self.assertTrue(rows[-1]["done"])
+
+    def test_only_current_drawing_is_published_and_linked_from_a_native_path_receipt(self):
+        home = Path(self.temp.name, "codex").resolve()
+        work = Path(self.temp.name, "workspace").resolve()
+        work.mkdir()
+        source = home / "generated_images" / "drawing" / "painting.png"
+        source.parent.mkdir(parents=True)
+        source.write_bytes(base64.b64decode(_PNG))
+
+        def updates(notify):
+            notify(tool_update("painting", sessionUpdate="tool_call", title="Image generation", kind="other"))
+            notify(tool_update("painting", status="completed", rawOutput={"result": _PNG}), "foreign")
+            self.assertEqual(list(work.iterdir()), [])
+            completion = tool_update("painting", status="completed", rawOutput={"savedPath": str(source)})
+            notify(completion)
+            notify(completion)
+            self.assertEqual(list(work.iterdir()), [], "native images are private until the turn settles")
+
+        with patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+            events = self.image_turn(work, updates)
+        saved, = work.glob("*.png")
+        self.assertEqual(saved.read_bytes(), source.read_bytes())
+        self.assert_image_in_original_reply(events, saved)
+
+    def test_foreign_codex_message_cannot_take_over_the_image_reply_stream(self):
+        work = Path(self.temp.name).resolve()
+
+        def updates(notify):
+            notify(tool_update("painting", sessionUpdate="tool_call", title="Image generation", kind="other",
+                               status="completed", rawOutput={"result": _PNG}))
+            # Some older peers omit the session while streaming the answer.
+            notify({"sessionUpdate": "agent_message_chunk", "messageId": "current",
+                    "content": {"type": "text", "text": "A new "}}, None)
+            notify({"sessionUpdate": "agent_message_chunk", "messageId": "unrelated",
+                    "content": {"type": "text", "text": "Unrelated answer."}}, "foreign")
+
+        events = self.image_turn(work, updates)
+        saved, = work.glob("*.png")
+        self.assert_image_in_original_reply(events, saved, reply="A new Moonrise.")
+        self.assertEqual({e["part"]["streamId"] for e in events
+                          if e.get("type") == "text" and "streamId" in e.get("part", {})}, {"current"})
+
+    def test_failed_native_receipt_discards_buffered_bytes_even_if_the_turn_succeeds(self):
+        work = Path(self.temp.name).resolve()
+        for terminal_kind in ("tool_call", "tool_call_update"):
+            with self.subTest(terminal_kind=terminal_kind):
+                def updates(notify):
+                    notify(tool_update("painting", sessionUpdate="tool_call", title="Image generation", kind="other",
+                                       status="completed", rawOutput={"result": _PNG}))
+                    notify(tool_update("painting", sessionUpdate=terminal_kind, title="Image generation", kind="other",
+                                       status="failed"))
+                    notify(tool_update("painting", status="completed", rawOutput={"result": _PNG}))
+
+                events = self.image_turn(work, updates)
+                self.assertEqual(list(work.iterdir()), [])
+                self.assertFalse(any("generated-image-" in e.get("part", {}).get("text", "") for e in events))
+                failed, = [e for e in events if e.get("type") == "tool_execution_end" and e.get("isError")]
+                self.assertEqual(failed["toolCallId"], "painting")
+
+    def test_no_native_file_is_published_for_readonly_other_agents_or_unverified_results(self):
+        work = Path(self.temp.name).resolve()
+        for permission, agent, title, raw in (
+                ("readonly", "codex", "Image generation", {"result": _PNG}),
+                ("workspace", "qwen", "Image generation", {"result": _PNG}),
+                ("workspace", "codex", "View image", {"result": _PNG}),
+                ("workspace", "codex", "Image generation", {"result": "aGk="}),
+                ("workspace", "codex", "Image generation", {"savedPath": str(work / "unrelated.png")})):
+            with self.subTest(permission=permission, agent=agent, title=title, raw=raw):
+                def updates(notify):
+                    notify(tool_update("painting", sessionUpdate="tool_call", title=title, kind="other",
+                                       status="completed", rawOutput=raw))
+
+                events = self.image_turn(work, updates, permission=permission, agent=agent)
+                self.assertEqual(list(work.iterdir()), [])
+                self.assertEqual([e for e in events if e.get("part", {}).get("text", "").startswith("[")], [])
+
+    def test_a_same_size_collision_with_the_native_image_never_gets_linked(self):
+        work = Path(self.temp.name).resolve()
+        original = base64.b64decode(_PNG)
+        pixels = b"IDAT" + zlib.compress(b"\0\xff\x80\x40")
+        replacement = (original[:33] + struct.pack(">I", len(pixels) - 4) + pixels
+                       + struct.pack(">I", zlib.crc32(pixels)) + original[-12:])
+        self.assertEqual(len(replacement), len(original))
+        self.assertNotEqual(replacement, original)
+        self.assertTrue(bridge.codex_generated_image.codex_image_pixels.png(replacement))
+
+        fingerprint = hashlib.sha256(b"drawing\0painting\0" + original).hexdigest()[:16]
+        collision = work / ("generated-image-" + fingerprint + ".png")
+        collision.write_bytes(original)
+        stamp = collision.stat()
+        collision.write_bytes(replacement)
+        os.utime(collision, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+        def updates(notify):
+            notify(tool_update("painting", sessionUpdate="tool_call", title="Image generation", kind="other",
+                               status="completed", rawOutput={"result": _PNG}))
+            self.assertEqual(list(work.iterdir()), [collision])
+
+        events = self.image_turn(work, updates)
+        saved, = [file for file in work.glob("*.png") if file != collision]
+        self.assertEqual(collision.read_bytes(), replacement)
+        self.assertEqual(saved.read_bytes(), original)
+        self.assert_image_in_original_reply(events, saved)
+
+    def test_cancelled_native_turn_does_not_publish_staged_images(self):
+        work = Path(self.temp.name).resolve()
+
+        def updates(notify):
+            notify(tool_update("painting", sessionUpdate="tool_call", title="Image generation", kind="other",
+                               status="completed", rawOutput={"result": _PNG}))
+            self.assertEqual(list(work.iterdir()), [])
+
+        with self.assertRaisesRegex(bridge.BridgeError, "cancelled"):
+            self.image_turn(work, updates, stop_reason="cancelled")
+        self.assertEqual(list(work.iterdir()), [])
 
     def test_real_bridge_retains_command_output_and_prefers_explicit_tool_errors(self):
         acp = bridge.AcpBridge([], self.temp.name, "codex-harness", "readonly")
