@@ -200,6 +200,34 @@ test('model interruption notices translate their system envelope and safe diagno
   assert.equal(status.notice(transient), transient);
 });
 
+test('model authentication notices translate the recovery action and retain the Hub trace', () => {
+  const status = require('../components/panels/panels-chat-status');
+  const trace = ' [soduwork-trace:0123456789abcdef0123456789abcdef]';
+  const reasons = [
+    'Hub 对话凭证已失效，可恢复这一轮以刷新凭证',
+    '模型供应商拒绝了 Hub 配置的凭据，请检查该模型的配置或联系管理员',
+    '设备授权或归属已变更，请重新连接 Hub',
+    '本地模型凭据已失效，请检查本地模型配置',
+  ];
+  for (const [locale, expected] of [
+    ['en-US', ['Resume this turn', 'administrator', 'Reconnect', 'local model settings']],
+    ['ja-JP', ['このターンを再開', '管理者', '再接続', 'ローカルモデルの設定']],
+    ['ko-KR', ['이 턴을 재개', '관리자', '다시 연결', '로컬 모델 설정']],
+  ]) {
+    loadI18n(locale);
+    for (const [index, reason] of reasons.entries()) {
+      const detail = reason + '（HTTP 401）' + trace;
+      const notice = status.notice('模型服务在回答过程中中断了这一轮（' + detail + '）。已有内容和工具结果已保留，可恢复这一轮继续。');
+      assert.ok(notice.includes(expected[index]), notice);
+      assert.ok(notice.includes('HTTP 401') && notice.includes(trace), notice);
+    }
+    const unknown = '原始报错（HTTP 401）' + trace;
+    assert.equal(status.notice(unknown), unknown);
+    const rejected = '服务返回了已被拒绝的模型对话凭证，请重试';
+    assert.ok(!status.notice('开不了对话（' + rejected + '）').includes(rejected));
+  }
+});
+
 test('repair failure banners localize only catalog model diagnostics and retain unknown text', () => {
   const status = require('../components/panels/panels-chat-status');
   const reason = require('../main/pi-session/model-errors').describe('HTTP 403').publicText;

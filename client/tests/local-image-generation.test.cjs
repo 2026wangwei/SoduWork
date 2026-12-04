@@ -161,6 +161,67 @@ test('valid JPEG and WebP are published without re-encoding; corrupt pixel data 
   }
 });
 
+test('a generated image remains available after the output volume rejects a hard link', async t => {
+  const f = fixture(t);
+  const link = t.mock.method(fs, 'linkSync', () => { throw Object.assign(Error('cross-device link'), { code: 'EXDEV' }); });
+  let calls = 0;
+  const result = await f.generate(async (_url, options) => {
+    assert.equal(options.method, 'POST');
+    calls++;
+    return Response.json({ data: [{ b64_json: png.toString('base64') }] });
+  });
+  assert.equal(calls, 1);
+  assert.equal(link.mock.callCount(), 1);
+  assert.equal(result.ok, true, result.reason);
+  const { relative, path: saved } = result.artifact;
+  assert.deepEqual(fs.readFileSync(saved), png);
+  assert.ok(f.messages.at(-1)[1].includes('(' + relative + ')'));
+  const index = JSON.parse(fs.readFileSync(path.join(f.root, 'outputs', '.soduwork-media-index.json')));
+  assert.deepEqual(Object.values(index), [relative.slice('outputs/'.length)]);
+  const inventory = require('../main/pi-session/outputs').scan(f.root, 0, 1);
+  assert.ok(inventory.delivery.items.some(item => item.relative === relative && item.kind === 'image'));
+});
+
+test('failed image index publication removes only the new fallback image', async t => {
+  const f = fixture(t), output = path.join(f.root, 'outputs');
+  fs.mkdirSync(output);
+  const previous = '{"previous":"keep.png"}';
+  fs.writeFileSync(path.join(output, '.soduwork-media-index.json'), previous);
+  fs.writeFileSync(path.join(output, 'keep.png'), png);
+  t.mock.method(fs, 'linkSync', () => { throw Object.assign(Error('links unsupported'), { code: 'ENOTSUP' }); });
+  const rename = fs.renameSync;
+  let failedIndex = false;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (path.basename(to) === '.soduwork-media-index.json') {
+      failedIndex = true;
+      throw Object.assign(Error('index write failed'), { code: 'EIO' });
+    }
+    return rename(from, to);
+  });
+  const result = await f.generate(async () => Response.json({ data: [{ b64_json: png.toString('base64') }] }));
+  assert.equal(failedIndex, true);
+  assert.equal(result.ok, false);
+  assert.deepEqual(fs.readdirSync(output).sort(), ['.soduwork-media-index.json', 'keep.png']);
+  assert.equal(fs.readFileSync(path.join(output, '.soduwork-media-index.json'), 'utf8'), previous);
+  assert.deepEqual(fs.readFileSync(path.join(output, 'keep.png')), png);
+});
+
+test('fallback publication preserves an existing image directory', async t => {
+  const f = fixture(t);
+  let existing;
+  t.mock.method(fs, 'linkSync', (_source, destination) => {
+    const folder = path.join(path.dirname(destination), path.parse(destination).name);
+    fs.mkdirSync(folder);
+    existing = path.join(folder, path.basename(destination));
+    fs.writeFileSync(existing, 'previous image');
+    throw Object.assign(Error('cross-device link'), { code: 'EXDEV' });
+  });
+  const result = await f.generate(async () => Response.json({ data: [{ b64_json: png.toString('base64') }] }));
+  assert.equal(result.ok, false);
+  assert.equal(fs.readFileSync(existing, 'utf8'), 'previous image');
+  assert.deepEqual(fs.readdirSync(path.join(f.root, 'outputs')), [path.basename(path.dirname(existing))]);
+});
+
 test('an unavailable decoder blocks a local billable POST and explains how to restore an independent development venv', async t => {
   const f = fixture(t);
   const exists = fs.existsSync;

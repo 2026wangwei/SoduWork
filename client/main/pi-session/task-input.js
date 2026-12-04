@@ -29,7 +29,11 @@ async function request(identity, route, body, startingReceipt = false) {
       : status === 403 ? '当前连接没有执行此操作的权限'
       : '需求服务暂不可用，请稍后重试');
     error.status = status;
-    error.code = typeof data.code === 'string' ? data.code : status === 401 ? 'AUTH_REQUIRED' : status === 403 ? 'PERMISSION_REQUIRED' : 'REQUEST_FAILED';
+    const validation = status === 422 && data.detail && typeof data.detail === 'object' && !Array.isArray(data.detail)
+      ? data.detail : null;
+    error.code = typeof data.code === 'string' ? data.code
+      : typeof validation?.error_code === 'string' ? validation.error_code
+      : status === 401 ? 'AUTH_REQUIRED' : status === 403 ? 'PERMISSION_REQUIRED' : 'REQUEST_FAILED';
     error.authRequired = status === 401 || error.code === 'AUTH_REQUIRED';
     error.permissionRequired = status === 403 || error.code === 'PERMISSION_REQUIRED';
     error.retryable = error.authRequired || error.permissionRequired ? false : status === 0 || status >= 500 || status === 429;
@@ -197,6 +201,9 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
     throw new Error('所选插件需要本机会话才能执行');
   const reuse = requested.reuseConversation === true;
   const reworkSession = requested.reworkSession === true;
+  const expectedReworkRequestId = reworkSession ? requested.expectedReworkRequestId : undefined;
+  const reworkScope = expectedReworkRequestId ? { expectedReworkRequestId,
+    ...(requested.retryOfTurnId ? { retryOfTurnId: requested.retryOfTurnId } : {}) } : {};
   const explicitNative = requested.executionChoice === 'native';
   const submissionMode = ['auto', 'manual'].includes(String(requested.submissionMode || ''))
     ? String(requested.submissionMode) : '';
@@ -235,6 +242,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   // A resumed rework may retain its first-send flag if the client lost the acknowledgement.
   const recoverable = (followUp || reuse && reworkSession && !explicitNative) && previous?.executor === 'native' &&
     previous.conversationId === conversationId && previous.turnId &&
+    (!expectedReworkRequestId || previous.reworkRequestId === expectedReworkRequestId && !task.workRouting?.reworkPending) &&
     ['queued', 'running', 'waiting'].includes(previous.state);
   const confirmed = Object.hasOwn(requested, 'inputManifest');
   const confirmedRecovery = confirmed && spec.mode === 'native' && recoverable && previous.turnId === turnId;
@@ -283,7 +291,16 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   // When manually restarting rejected work, include the review feedback in the new turn.
   // Preserve the original feedback rather than relying on a short generic rework request.
   // This gives the executor the actual requested corrections from task details.
-  const rework = (followUp || reworkSession) ? ((task.workRouting || {}).reworkPending || {}) : {};
+  const pendingRework = task.workRouting?.reworkPending;
+  // A native prepare consumes the pending marker. A later attempt can use the
+  // same review instructions only from its authenticated, bound receipt.
+  const previousRework = expectedReworkRequestId && !pendingRework &&
+    previous?.reworkRequestId === expectedReworkRequestId && previous.conversationId === conversationId &&
+    (previous.turnId === requested.retryOfTurnId || previous.turnId === turnId || recoverable)
+    ? previous.reworkContext : undefined;
+  const scopedRework = !expectedReworkRequestId || pendingRework?.requestId === expectedReworkRequestId
+    ? pendingRework : previousRework;
+  const rework = (followUp || reworkSession) ? scopedRework || {} : {};
   const reworkFeedback = String(rework.feedback || '').trim();
   const text = (followUp || reworkSession) ? (String(instruction || '') + (reworkFeedback ?
     ('\n\n【验收打回意见 · ' + (String(rework.actor || '').trim() || '验收人') + '】' + reworkFeedback +
@@ -319,6 +336,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   const transition = action => freshIdentity()
     .then(id => request(id, route + '/conversation-turn', { action, ...scope, executor: spec.mode,
       ...(capturedModel.source === 'device' ? { modelSource: 'device', agentId: capturedModel.agentId } : {}),
+      ...(action === 'prepare' ? reworkScope : {}),
       ...(action === 'prepare' && dispatchInstructions ? {dispatchInstructions} : {}),
       ...(action === 'prepare' && inferSubmission ? {submissionChoice: 'infer'} : {}),
       ...(spec.continuationRef ? { continuationRef: spec.continuationRef } : {}),
@@ -429,6 +447,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
           const turn = current.workRouting?.conversationTurn;
           if (turn?.conversationId !== scope.conversationId || turn?.turnId !== scope.turnId ||
               turn?.executor !== 'native' || !['queued', 'running', 'waiting'].includes(turn?.state) ||
+              (expectedReworkRequestId && turn.reworkRequestId !== expectedReworkRequestId) ||
               ['done', 'cancel'].includes(current.status)) throw Error('需求执行状态已变化，请重新打开需求后继续');
           // Runtime interruption proof cannot preserve permissions that changed
           // while the client was offline or waiting to resume this requirement.
@@ -450,6 +469,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
       const next = { conversationId: scope.conversationId, turnId: 'recovery-' + require('node:crypto').randomUUID() };
       const receipt = await request(await freshIdentity(), route + '/conversation-turn',
         { action: 'prepare', ...next, executor: spec.mode,
+          ...(expectedReworkRequestId ? { expectedReworkRequestId, retryOfTurnId: scope.turnId } : {}),
           ...(nextModel.source === 'device' ? { modelSource: 'device', agentId: nextModel.agentId } : {}),
           ...(dispatchInstructions ? {dispatchInstructions} : {}),
           ...(inferSubmission ? {submissionChoice: 'infer'} : {}),

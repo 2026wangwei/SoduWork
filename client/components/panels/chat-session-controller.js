@@ -503,13 +503,44 @@ async function _sendCore(textOverride, sendOptions) {
     }
     const input = el.querySelector('#nchatInput');
     const useComposer = textOverride == null || sendOptions?.useComposer === true;
+    const draftRework = useComposer ? ctx._composerRework?.() : null;
+    const matchingReworkTask = () => {
+      const active = ctx._activeCollabTaskId;
+      if (sendOptions?.taskId && sendOptions.taskId !== draftRework.taskId ||
+          active && active !== draftRework.taskId ||
+          ctx._collabTasks?.get(draftRework.taskId)?.queueRemoved ||
+          ctx._sessionOptions.resumeAsOrdinary || sendOptions?.taskExecution?.acceptanceOnly) return false;
+      return Boolean(active || (ctx._ref && draftRework.owner && draftRework.requestId));
+    };
+    const unchangedRework = (value, revision) => {
+      const current = ctx._composerRework?.();
+      return current === draftRework && matchingReworkTask() &&
+        input?.value === value && input?.dataset?.editRevision === revision;
+    };
+    const capturedInput = input?.value, capturedRevision = input?.dataset?.editRevision;
+    if (draftRework) {
+      if (!matchingReworkTask()) {
+        global.petSay?.('返修草稿已保留，请切换到原需求，或退出返修后发送。');
+        return false;
+      }
+      let task;
+      try { task = await global.SoduWorkAPI?.getTask?.(draftRework.taskId); } catch (_) { /* Keep the draft available. */ }
+      if (accessEpoch !== ctx._viewEpoch || sendScopeEpoch !== ctx._draftScopeEpoch ||
+          sendOwnerScope !== ctx._draftOwnerScope() || !unchangedRework(capturedInput, capturedRevision)) return false;
+      const pending = task?.workRouting?.reworkPending;
+      if (task?.id !== draftRework.taskId || task.readOnly || task.canContinueExecution !== true ||
+          (draftRework.requestId ? pending?.requestId !== draftRework.requestId : !task.reviewRejected && !pending)) {
+        global.petSay?.('暂时无法确认返修轮次，草稿已保留，请从原需求重新选择继续修正。');
+        return false;
+      }
+    }
     const pendingTask = ctx._collabTasks?.get(ctx._activeCollabTaskId);
     const pendingBrief = pendingTask && !pendingTask.queueRemoved && (!pendingTask.nativeTurn || pendingTask.queueState === 'failed') &&
       pendingTask.task?.status === 'todo' ? pendingTask.task.note || pendingTask.task.description || pendingTask.task.title : '';
     const composerInput = String(input?.value || '');
     const originalText = useComposer
       ? ctx._messageAttachments?.submissionText?.(composerInput) ?? composerInput : '';
-    let typed = String(useComposer ? originalText || textOverride || pendingBrief || '' : textOverride || '');
+    let typed = String(useComposer ? originalText || textOverride || (!draftRework && pendingBrief) || '' : textOverride || '');
     const selectedSkills = useComposer ? ctx._skillPicker?.selected() || [] : sendOptions?.skills || [];
     const skillSubmission = global.ComposeSkills?.submission?.(typed, selectedSkills) || { text: typed, skills: selectedSkills };
     typed = skillSubmission.text;
@@ -521,7 +552,7 @@ async function _sendCore(textOverride, sendOptions) {
     const appAttachments = !useComposer && Array.isArray(sendOptions?.attachments) ? sendOptions.attachments : [];
     const attachmentNames = fromComposer ? ctx._messageAttachments.names() : appAttachments.length ? appAttachments.map(file => file.name) : ctx._pendingAttachmentNames.slice();
     if (!typed.trim() && !attachmentNames.length) return false;
-    if (fromComposer && !annotations.length && global.ChatWorkActions && typeof ChatWorkActions.route === 'function') {
+    if (fromComposer && !draftRework && !annotations.length && global.ChatWorkActions && typeof ChatWorkActions.route === 'function') {
       const routed = await ChatWorkActions.route({
         text: typed, requestedAt:sendOptions?.requestedAt, attachmentNames, attachments: ctx._messageAttachments,
         input, mention: ctx._pluginMention,
@@ -537,17 +568,18 @@ async function _sendCore(textOverride, sendOptions) {
     // Attachment preparation and the submit queue may outlive this view.
     // Keep task ownership with the retained session, not the newly active tab.
     const activeTaskId = pendingTask?.queueRemoved ? '' : ctx._activeCollabTaskId;
-    const sendTaskId = sendOptions?.taskId || activeTaskId || '';
-    const reworkSession = ctx._sessionOptions?.reworkSession === true;
-    const sendTaskExecution = sendOptions?.taskExecution ||
+    const sendTaskId = draftRework?.taskId || sendOptions?.taskId || activeTaskId || '';
+    const sendTaskExecution = draftRework ? { ...sendOptions?.taskExecution, reuseConversation: true,
+      followUp: false, reworkSession: true,
+      ...(draftRework.requestId ? { expectedReworkRequestId: draftRework.requestId } : {}) } :
+      sendOptions?.taskExecution ||
       ((ctx._sessionOptions?.acceptanceSession === true || ctx._sessionOptions?.acceptanceExecutionSession === true) && sendTaskId ? { acceptanceOnly: true,
         acceptanceMode: ctx._sessionOptions.acceptanceMode, approvalId: ctx._sessionOptions.approvalId,
         ...(typeof ctx._sessionOptions.acceptanceDraft === 'string' ? {acceptanceDraft:ctx._sessionOptions.acceptanceDraft} : {}),
         ...(typeof ctx._sessionOptions.acceptanceInstruction === 'string' ? {acceptanceInstruction:ctx._sessionOptions.acceptanceInstruction} : {}),
         ...(ctx._sessionOptions?.acceptanceExecutionSession === true ? {acceptanceExecutionSession: true} : {}),
         ...(ctx._sessionOptions.acceptanceAttachmentIds ? {acceptanceAttachmentIds: ctx._sessionOptions.acceptanceAttachmentIds.slice()} : {}) } :
-        activeTaskId ? { reuseConversation: true, followUp: !pendingBrief && !reworkSession,
-          ...(reworkSession ? { reworkSession: true } : {}) } : undefined);
+        activeTaskId ? { reuseConversation: true, followUp: !pendingBrief } : undefined);
     const selectedPlugins = fromComposer && ctx._pluginMention ? ctx._pluginMention.selected() : []; let resolvedPlugins = Array.isArray(sendOptions && sendOptions.plugins) ? sendOptions.plugins.slice() : [];
     try {
       if (!resolvedPlugins.length && selectedPlugins.length) {
@@ -564,7 +596,8 @@ async function _sendCore(textOverride, sendOptions) {
     } finally {
       if (resolveSeq === ctx._pluginResolveSeq) ctx._pluginResolveBusy = false;
     }
-    if (sendEpoch !== ctx._viewEpoch || sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope()) return false;
+    if (sendEpoch !== ctx._viewEpoch || sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope() ||
+        draftRework && !unchangedRework(capturedInput, capturedRevision)) return false;
     const text = typed.trim() ? typed : '请查看并处理我附上的文件。';
     const sentAt = Date.now();
     const draftText = annotations.length || composerText.trim() ? composerText : text;
@@ -572,7 +605,7 @@ async function _sendCore(textOverride, sendOptions) {
     const pluginDraft = fromComposer ? (ctx._pluginMention?.draft?.() || selectedPlugins) : [];
     const failedDraft = { text: draftText, files: sentFiles.slice(), skills: skillSubmission.skills.slice(), plugins: resolvedPlugins.map(item =>
       ({ ...item, ...pluginDraft.find(draft => draft.pluginId === item.pluginId) })) };
-    if (sendOptions?.taskId || (sendTaskId && pendingBrief)) failedDraft.requirement = {
+    if (sendOptions?.taskId || draftRework || (sendTaskId && pendingBrief)) failedDraft.requirement = {
       taskId: String(sendTaskId), taskExecution: JSON.parse(JSON.stringify(sendTaskExecution || {})),
       conversationId: String(ctx._sessionId || retainedRef || ''), ownerScope: sendOwnerScope,
       submissionId: '', deliveryState: 'not-sent',
@@ -614,7 +647,10 @@ async function _sendCore(textOverride, sendOptions) {
     }
     if (fromComposer) ctx._messageAttachments.clear();
     if (input && useComposer) { input.value = ''; input.style.height = 'auto'; }
-    if (useComposer) ctx._clearConversationDraft(undefined, { preserveRequirement: true });
+    if (useComposer) {
+      if (draftRework) ctx._sessionOptions = { ...ctx._sessionOptions, reworkSession: false };
+      ctx._clearConversationDraft(undefined, { preserveRequirement: true });
+    }
     // Once this draft has been consumed, a new composer message may queue
     // while attachments or the previous send acknowledgement are pending.
     releasePreflight();
@@ -719,13 +755,6 @@ async function _sendCore(textOverride, sendOptions) {
       const cloudEchoPending = submissionSnapshot?.cloudHandoff?.phase === 'committed' && !r?.workflowRun;
       if ((sendTaskId || r?.workflowRun) && r && r.ok && !cloudEchoPending) {
         ctx._pending = ''; ctx._pendingAttachmentNames = []; ctx._pendingPlugins = []; ctx._pendingBaseline = null;
-        if (reworkSession && ctx._sessionOptions?.reworkSession) {
-          /*
-           * Load prior attachments fully for the first rework turn in a new session; later messages
-           * use ordinary continuation without recreating runs or downloading materials again.
-           */
-          ctx._sessionOptions = { ...ctx._sessionOptions, reworkSession: false };
-        }
       }
       if (!r || !r.ok) {
         retainFailure(r && r.reason || '发送未能确认，请重试');

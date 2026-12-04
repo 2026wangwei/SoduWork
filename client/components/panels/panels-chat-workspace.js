@@ -66,7 +66,7 @@
     autoPreviewed: false, autoPreviewKey: '',
     active: '', files: [], summaryFiles: [], changes: [], services: [], tabs: [], states: Object.create(null),
     signature: '', seq: 0, epoch: 0, previewKey: '', previewText: '', previewError: '', previewLoading: false,
-    fileChanges: null, editor: null, editorDrafts: Object.create(null),
+    fileChanges: null, editor: null, editorDrafts: Object.create(null), deferredOutput: null,
     observer: null, visibilityObserver: null, unlisten: null, unlistenElement: null, nativeShown: '', nativePending: false, frame: 0, nativeRequest: 0,
   };
   const READ_IMAGE_CACHE_BYTES = 64 * 1024 * 1024, READ_IMAGE_CACHE_TABS = 4;
@@ -287,10 +287,16 @@
       // directly in CodeMirror. Existing edits still open in Diff by default.
       view: editorFile ? (change && change.action !== 'created' ? 'diff' : 'code') : 'preview' }, activate);
   }
-  function openOutput(target) {
+  function openOutput(target, { source } = {}) {
     const value = String(target || '');
     const file = WB.files.find((item) => fileKey(item) === value || item.path === value);
+    if (source && !context().ref && outputReply(source)) return deferOutput(file?.relative || file?.path || value, source);
+    if (!file?.artifactId && deferOutput(file?.relative || file?.path || value, source)) return true;
     if (!file) return false;
+    clearDeferredOutput();
+    return openIndexedOutput(file);
+  }
+  function openIndexedOutput(file) {
     if (openPendingCloud(file, true)) return true;
     if (isTaskPreview(file)) { openTaskPreview(file, true); return true; }
     if (openTaskOutput(file)) return true;
@@ -337,14 +343,95 @@
     }).finally(() => opening.delete(id));
     return true;
   }
+  function clearDeferredOutput() {
+    if (!WB.deferredOutput) return;
+    clearTimeout(WB.deferredOutput.timeout);
+    WB.deferredOutput = null;
+  }
+  function deferredPath(value) {
+    let target = String(value || '').trim().replace(/^sandbox:\/mnt\/data\//i, '');
+    try {
+      if (/^file:/i.test(target)) {
+        const file = new URL(target);
+        if ((file.hostname && file.hostname !== 'localhost') || file.search || file.hash) return '';
+        target = file.pathname.replace(/^\/(?=[a-z]:\/)/i, '');
+      } else if (/^[a-z][\w+.-]*:/i.test(target) && !/^[a-z]:[\\/]/i.test(target)) return '';
+    } catch (_) { return ''; }
+    try { target = decodeURIComponent(target); } catch (_) { /* A literal percent can be part of a filename. */ }
+    target = target.replace(/\\/g, '/');
+    return !target || target.startsWith('//') || target.split('/').includes('..') ||
+      /[\u0000-\u001f]/.test(target) || previewKind({ name: target }) === 'external' ? '' : target;
+  }
+  function outputReply(source) {
+    return source?.closest('.nmsg.ai[data-message-owner]');
+  }
+  function deferredOutputCurrent(request) {
+    const ctx = context();
+    return WB.root === request.root && WB.epoch === request.epoch && ctx.viewEpoch === request.viewEpoch &&
+      ctx.sessionId === request.sessionId && (!request.ref || request.ref === ctx.ref) &&
+      global.SoduWorkAPI?.taskStorageKey?.('ops') === request.account &&
+      WB.active === request.active && WB.open === request.open && !ctx.openBlocked;
+  }
+  // A cached reply can be visible before either the native handle or its
+  // trusted output index. Remember the explicit click, not a file to open.
+  function deferOutput(value, source) {
+    const ctx = context(), reply = outputReply(source);
+    if (!ctx.sessionId || ctx.openBlocked || ctx.ref && ctx.outputsReady !== false ||
+        !reply || !/^\d+$/.test(reply.dataset.messageOwner)) return false;
+    const target = deferredPath(value);
+    if (!target) return false;
+    clearDeferredOutput();
+    const request = {
+      target, root: WB.root, epoch: WB.epoch, viewEpoch: ctx.viewEpoch,
+      sessionId: ctx.sessionId, ref: ctx.ref, account: global.SoduWorkAPI?.taskStorageKey?.('ops'),
+      messageOwner: reply.dataset.messageOwner, taskId: reply.dataset.outputTask || '',
+      active: WB.active, open: WB.open,
+    };
+    request.timeout = setTimeout(() => {
+      if (WB.deferredOutput !== request) return;
+      if (deferredOutputCurrent(request)) global.petSay?.('无法打开成果');
+      clearDeferredOutput();
+    }, 35000);
+    WB.deferredOutput = request;
+    global.petSay?.('正在准备预览…');
+    return true;
+  }
+  function restoreDeferredOutput() {
+    const request = WB.deferredOutput;
+    if (!request) return false;
+    if (!deferredOutputCurrent(request)) { clearDeferredOutput(); return false; }
+    const ctx = context();
+    if (!ctx.ref || ctx.outputsReady !== true) return false;
+    const reply = WB.root.querySelector('.nmsg.ai[data-message-owner="' + request.messageOwner + '"]');
+    if (!reply || (reply.dataset.outputTask || '') !== request.taskId) {
+      clearDeferredOutput();
+      return false;
+    }
+    const indexed = WB.files.filter(file => file.artifactId && !file.deleted);
+    const ownerOf = file => file.taskId || file.cloudTaskId || '';
+    const scoped = indexed.filter(file => ownerOf(file) === request.taskId);
+    // Older local outputs can lack a task tag even in a task reply. Use the
+    // same fallback as link decoration, with exact paths and local IDs only.
+    const candidates = request.taskId && !scoped.length
+      ? indexed.filter(file => !ownerOf(file) && !file.attachmentId)
+      : scoped;
+    const file = links.workspaceFileTarget(request.target, candidates, ctx.cwd);
+    if (!file || (!canAutoPreview(file) && !isTaskPreview(file))) return false;
+    clearDeferredOutput();
+    return openIndexedOutput(file);
+  }
   function openLink(value, options = {}) {
+    if (options.deferredOnly) return deferOutput(value, options.source);
     const target = linkTarget(value, WB.files);
+    if (target?.kind !== 'url' && !context().ref && outputReply(options.source)) return deferOutput(value, options.source);
+    if (target?.kind !== 'url' && !target?.file?.artifactId && deferOutput(value, options.source)) return true;
     if (!target) return false;
     const mediaType = ['image', 'video'].includes(options.mediaType) ? options.mediaType : '';
     if (mediaType && target.kind === 'url') {
       const parsed = new URL(target.url);
       if (parsed.username || parsed.password) return false;
     }
+    clearDeferredOutput();
     if (target.kind === 'file' && openPendingCloud(target.file, true)) return true;
     if (target.kind === 'file' && openTaskOutput(target.file)) return true;
     WB.manualClosed = false;
@@ -791,13 +878,14 @@
       .map((item) => ({ ...item, titleSource: item.title, stateSource: item.state,
         title: tr(item.title), state: tr(item.state) }));
     const scope = workScope();
-    const signature = scope + '::' + nextFiles.map((item) => artifactKey(item) + ':' + item.at + ':' + item.size + ':' + (item.title || '') + ':' + (item.change?.action || '')).join('|') + '::' +
+    const outputsLoading = context().outputsReady === false;
+    const signature = scope + ':' + outputsLoading + '::' + nextFiles.map((item) => artifactKey(item) + ':' + item.at + ':' + item.size + ':' + (item.title || '') + ':' + (item.change?.action || '')).join('|') + '::' +
       nextSummaryFiles.map(artifactKey).join('|') + '::' +
       selection.images.map(item => artifactKey(item) + ':' + Boolean(item.changedInTurn)).join('|') + '::' +
       JSON.stringify(nextChanges.map(item => [item.id, item.action, item.path, item.state])) + '::' +
       (WB.fileChanges?.capturedAt || 0) + '::' +
       nextServices.map((item) => item.id + ':' + item.state + ':' + item.url).join('|');
-    if (signature === WB.signature) { scheduleNative(); return; }
+    if (signature === WB.signature) { if (!restoreDeferredOutput()) scheduleNative(); return; }
     WB.signature = signature;
     WB.files = nextFiles; WB.summaryFiles = nextSummaryFiles; WB.changes = [
       ...nextChanges,
@@ -826,7 +914,10 @@
         if (next && next.url !== tab.url) { tab.service = next; tab.url = next.url; tab.nativeReady = false; }
       }
     });
-    const previewFiles = WB.summaryFiles.filter(canAutoPreview);
+    if (restoreDeferredOutput()) return;
+    if ((!context().ref && outputsLoading) || WB.deferredOutput) { paint(); return; }
+    const eligibleFile = file => canAutoPreview(file) && (!outputsLoading || Boolean(file.artifactId));
+    const previewFiles = WB.summaryFiles.filter(eligibleFile);
     const firstWeb = latestTurnWebFile(previewFiles, WB.changes);
     const firstVideo = previewFiles.filter((item) => previewKind(item) === 'video' && item.changedInTurn && item.primary !== false && !item.processEvidence)
       .sort((left, right) => Number(right.at || 0) - Number(left.at || 0))[0];
@@ -836,7 +927,7 @@
     const firstImage = previewFiles.filter((item) => previewKind(item) === 'image' &&
       item.changedInTurn && item.primary !== false && !item.processEvidence)
       .sort((left, right) => Number(right.at || 0) - Number(left.at || 0))[0];
-    const explicitImage = selection.images.filter(item => canAutoPreview(item) && item.changedInTurn)
+    const explicitImage = selection.images.filter(item => eligibleFile(item) && item.changedInTurn)
       .sort((left, right) => Number(right.at || 0) - Number(left.at || 0))[0];
     const firstPreview = firstWeb || firstVideo || firstDocument || firstImage;
     /*
@@ -861,7 +952,7 @@
       return 99;
     };
     const firstDelivery = deliveryFiles
-      .filter(file => canAutoPreview(file) && deliveryRank(file) < 99)
+      .filter(file => eligibleFile(file) && deliveryRank(file) < 99)
       .sort((left, right) => deliveryRank(left) - deliveryRank(right) ||
         Number(right.at || 0) - Number(left.at || 0))[0];
     const live = WB.services.find((item) => item.url && !/失败|停止|failed|stopped/i.test(item.stateSource || item.state || ''));
@@ -891,6 +982,7 @@
   }
   function resetWorkbench() {
     const previousRoot = WB.root;
+    clearDeferredOutput();
     WB.tabs.forEach(tab => tab.dispose?.());
     if (WB.frame) (global.cancelAnimationFrame || clearTimeout)(WB.frame);
     WB.nativeRequest++;

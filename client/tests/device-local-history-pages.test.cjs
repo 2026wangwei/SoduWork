@@ -339,3 +339,123 @@ test('ten thousand local rows support bounded pages and concurrent metadata read
   t.diagnostic(JSON.stringify({ catalogRows: 10020, concurrentPages: 64, pageSize: 50,
     elapsedMs: Math.round(performance.now() - start), heartbeat }));
 });
+
+test('concurrent catalog refreshes cannot publish older membership after a newer SQLite revision', async t => {
+  const f = await fixture(t, 1);
+  const scope = require('../main/conversation/history-scope.cjs').create({ app: f.app, store: f.store, identityOf: () => identity() });
+  const entered = Promise.withResolvers(), release = Promise.withResolvers(), catalog = f.store.catalog;
+  t.mock.method(f.store, 'catalog', async (...args) => {
+    const snapshot = await catalog(...args);
+    entered.resolve(); await release.promise; return snapshot;
+  }, { times: 1 });
+  const pending = scope.page({ refresh: true });
+  await entered.promise;
+  await f.store.register([{ id: 'new', creator: { account: 'one', hub: identity().hub } }]);
+  let fresh;
+  try { fresh = await scope.page({ refresh: true }); } finally { release.resolve(); }
+  assert.equal(fresh.chats.length, 2);
+  const older = await pending;
+  assert.equal(older.chats.length, 2);
+  assert.ok(older.localCatalog.revision >= fresh.localCatalog.revision);
+});
+
+
+test('desktop history IPC recognizes only verifiable retired registrations for ordinary local chats', async t => {
+  const f = await fixture(t, 0), root = f.app.getPath('userData'), handlers = new Map();
+  const auth = require('../main/device-auth'), runtime = require('../main/platform-connections/runtime.cjs');
+  const crypto = require('node:crypto'), account = identity(), otherHub = 'https://other.invalid';
+  let current = account;
+  t.mock.method(auth, 'identity', () => current);
+  t.mock.method(auth, 'session', () => current.session);
+  t.mock.method(auth, 'profiles', () => [{ hub: account.hub, clientId: 'still-enrolled' }]);
+  const hub = account.hub, backup = 'backup-client', origin = 'source-client', viewer = 'viewer-client';
+  const scope = (hub, uid, clientId) => JSON.stringify([hub, 'account:' + uid, clientId]);
+  const outbox = require('../main/conversation/account-sync-store').create(path.join(root, 'account-conversations-sync', 'outbox.json'));
+  outbox.saveDirectory(scope(hub, 'one', viewer), [{ id: 'account-row', sourceClientId: origin }], 1);
+  outbox.setSession(JSON.stringify([hub, 'account:one', 'checkpoint-client', 'old-chat']), {});
+  outbox.saveDirectory(scope(otherHub, 'one', 'other-hub-client'), [{ id: 'other-hub' }], 1);
+  outbox.saveDirectory(scope(hub, 'two', 'other-account-client'), [{ id: 'other-account' }], 1);
+  outbox.close();
+  fs.writeFileSync(path.join(root, 'device-auth.json.bak'), JSON.stringify({ v: 1, profiles: {
+    [crypto.createHash('sha256').update(hub).digest('hex').slice(0, 24)]: { hub, clientId: backup } } }));
+  const dir = path.join(root, 'session-memory-bindings');
+  fs.mkdirSync(dir);
+  const values = [
+    ['backup', backup], ['viewer', viewer], ['source', origin], ['checkpoint', 'checkpoint-client'],
+    ['mixed', origin, { workOwner: runtime.legacyScope(hub, 'still-enrolled', account) }],
+    ['unknown', 'unknown-device'], ['wrong-route-hub', 'other-hub-client'], ['wrong-route-account', 'other-account-client'],
+    ['private-memory', origin, {}, ['private']], ['restricted', origin, { historyProtection: 'account' }],
+    ['imported', origin, { importedHistory: true }], ['draft', origin, { workOnly: true }],
+    ['wrong-creator', origin, { creator: { account: 'two', hub } }],
+  ];
+  for (const [id, client, extra, ids = []] of values) {
+    const hash = crypto.createHash('sha256').update(id).digest('hex');
+    fs.writeFileSync(path.join(dir, hash + '.json'), JSON.stringify({ owner: runtime.legacyScope(hub, client, account), ids }));
+    await f.store.register([{ id, at: 100, creator: { account: 'one', hub }, adapterId: 'pi', ...extra }]);
+  }
+  require('../main/pi-session/environment-ipc').install({ app: f.app, session: f.bridge,
+    ipcMain: { handle: (name, fn) => handlers.set(name, fn) } });
+  const read = options => handlers.get('pi-session-history')(null, { source: 'local', ...options });
+  const own = await read(), expected = ['backup', 'checkpoint', 'source', 'viewer'];
+  assert.equal(own.ok, true, own.reason);
+  assert.deepEqual(own.localCatalog.items.map(row => row.id).sort(), expected);
+  assert.deepEqual(own.chats.map(row => row.id).sort(), expected);
+  const access = require('../main/conversation/history-access');
+  const row = await f.store.get('source'), actor = access.actor(f.app, account);
+  assert.doesNotThrow(() => access.assertReadable(f.app, row.id, actor, row));
+  assert.throws(() => access.assertLocalMutation(f.app, row.id, actor, row), /账号/);
+  const forged = await read({ viewer: { hub, user: 'two' } });
+  assert.equal(forged.ok, false);
+  assert.deepEqual(forged.chats, []);
+  const stale = await read({ workspace: 'stale-signed-in-workspace' });
+  assert.equal(stale.code, 'LOCAL_HISTORY_WORKSPACE_CHANGED');
+  assert.throws(() => access.assertOwner(f.app, row.id, actor, row));
+  f.switch('b'); current = identity('two');
+  assert.deepEqual((await read()).chats, []);
+  f.switch('a'); current = account;
+  assert.deepEqual((await read()).chats.map(row => row.id).sort(), expected);
+
+  const file = path.join(root, 'device-auth.json.bak'), bytes = fs.readFileSync(file);
+  const actorAfterRelogin = access.actor(f.app, account);
+  const backupRow = await f.store.get('backup');
+  assert.doesNotThrow(() => access.assertReadable(f.app, backupRow.id, actorAfterRelogin, backupRow));
+  fs.unlinkSync(file);
+  assert.throws(() => access.assertReadable(f.app, backupRow.id, actorAfterRelogin, backupRow), /账号/);
+  const afterRemoval = await read({ catalogRevision: own.localCatalog.revision });
+  assert.equal(afterRemoval.ok, true, afterRemoval.reason);
+  assert.ok(afterRemoval.chats.every(row => row.id !== 'backup'));
+  assert.ok(afterRemoval.localCatalog.items.every(row => row.id !== 'backup'));
+  fs.writeFileSync(file, bytes);
+  const restored = await read({ refresh: true, catalogRevision: afterRemoval.localCatalog.revision });
+  assert.deepEqual(restored.chats.map(row => row.id).sort(), expected);
+  assert.deepEqual(restored.localCatalog.items.map(row => row.id).sort(), expected);
+});
+
+
+test('retired history registration lookup observes committed WAL changes across the full account directory', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-history-routes-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const hub = identity().hub, account = 'account:one', dir = path.join(root, 'account-conversations-sync');
+  fs.mkdirSync(dir);
+  const file = path.join(dir, 'outbox.json.sqlite');
+  const db = new (require('node:sqlite').DatabaseSync)(file);
+  const read = () => require('../main/conversation/legacy-history-devices.cjs').readDevices(root, hub, account);
+  try {
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE directory(scope TEXT,id TEXT,value TEXT,PRIMARY KEY(scope,id));' +
+      'CREATE TABLE checkpoints(key TEXT PRIMARY KEY,value TEXT); BEGIN');
+    const source = db.prepare('INSERT INTO directory VALUES(?,?,?)');
+    const scope = JSON.stringify([hub, account, 'current']);
+    for (let i = 0; i < 4200; i++) source.run(scope, String(i).padStart(5, '0'), '{"sourceClientId":"common-source"}');
+    source.run(scope, 'last-row', '{"sourceClientId":"retired-source"}');
+    const checkpoint = db.prepare('INSERT INTO checkpoints VALUES(?,?)');
+    for (let i = 0; i < 76; i++) checkpoint.run(JSON.stringify([hub, account, 'device-' + i, 'source']), '{}');
+    db.exec('COMMIT');
+    const results = read();
+    assert.ok(results.includes('retired-source'));
+    assert.equal(results.filter(id => id.startsWith('device-')).length, 76);
+    db.exec("DELETE FROM directory WHERE id='last-row'");
+    assert.ok(!read().includes('retired-source'));
+    source.run(scope, 'last-row', '{"sourceClientId":"another-source"}');
+    assert.ok(read().includes('another-source'));
+  } finally { db.close(); }
+});

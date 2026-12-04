@@ -50,6 +50,9 @@
     return String(api?.taskStorageKey?.('tasks') || '');
   }
   let historyOwner = accountOwner(), historyEpoch = 0;
+  let authState = global.SoduWorkAPI?.clientAuthSnapshot?.()?.state;
+  let recoveringSelection = null;
+  const historyViewer = () => global.WorkspaceSidebarState?.accountOptions?.({ api: global.SoduWorkAPI }).viewer;
   let presenceSequence = 0, presenceFloor = 0;
   const presenceVersions = new Map();
   const executionFields = ['state', 'status', 'live', 'runtimeUnavailable', 'runtimeFailure', 'executionOutcome',
@@ -224,6 +227,11 @@
     const next = accountOwner();
     if (next === historyOwner) return false;
     historyOwner = next;
+    resetHistoryView();
+    return true;
+  }
+  function resetHistoryView() {
+    recoveringSelection = null;
     accountDisplayLinks.clear();
     cloudCacheKeys.clear();
     historyEpoch++;
@@ -236,19 +244,42 @@
     nativeRefreshStarted = false; localRefreshPending = false; localError = '';
     global.WorkspaceSidebarState?.clearLocalHistory?.();
     ctx.chatItems = []; ctx.chatNames?.clear(); ctx.activeChatId = '';
-    ctx.chatsLoading = Boolean(next); accountError = '';
+    ctx.chatsLoading = Boolean(historyOwner); accountError = '';
     closeChatMenu();
     try { ctx.sessionOff?.(); } finally { ctx.sessionOff = null; }
     if (ctx.root) ctx.renderChats();
-    return true;
   }
   function refreshAccount() {
-    if (!syncHistoryOwner() || !ctx.root) return;
+    const previous = authState;
+    authState = global.SoduWorkAPI?.clientAuthSnapshot?.()?.state;
+    if (!syncHistoryOwner()) {
+      if (ctx.root && historyOwner && authState === 'active' && previous !== authState && supportsLocalHistory()) {
+        localRefreshPending = true;
+        flushLocalHistoryRefresh();
+      }
+      return;
+    }
+    if (!ctx.root) return;
     subscribeConversationPresence();
     void refreshConversationHistory();
   }
   global.addEventListener?.('soduwork-device-auth', refreshAccount);
+  global.addEventListener?.('soduwork-client-auth-required', refreshAccount);
   global.addEventListener?.('soduwork-data-scope-changed', refreshAccount);
+  global.addEventListener?.('soduwork-history-workspace-changed', event => {
+    if (closed || !ctx.root) return;
+    const selection = { id: ctx.activeChatId, panel: ctx.active };
+    resetHistoryView();
+    if (event.detail?.retry === false) {
+      localError = 'unavailable'; ctx.chatsLoading = false; ctx.renderChats();
+      subscribeConversationPresence();
+      return;
+    }
+    recoveringSelection = selection;
+    nativeRefreshStarted = true;
+    void refreshLocalHistory({ refresh: true });
+    void refreshAccountHistory();
+  });
   global.addEventListener?.('beforeunload', () => {
     closed = true; localRefreshPending = false;
     if (localRefreshTimer !== null) global.clearTimeout(localRefreshTimer);
@@ -998,7 +1029,7 @@ function renderChats() {
   }
 function subscribeConversationPresence() {
     syncHistoryOwner();
-    if (!historyOwner) return;
+    if (!historyOwner || recoveringSelection) return;
     if (ctx.sessionOff) return;
     const api = global.soduWorkAPI && (global.soduWorkAPI.conversationSession || global.soduWorkAPI.piSession);
     const epoch = historyEpoch;
@@ -1024,7 +1055,7 @@ function refreshAccountHistory() {
     const current = () => { syncHistoryOwner(); return epoch === historyEpoch && generation === accountMutationGeneration; };
     const job = Promise.resolve().then(() => {
       if (!current()) return null;
-      return supportsLocalHistory() ? api.history({ source: 'account' }) : api.history();
+      return supportsLocalHistory() ? api.history({ source: 'account', viewer: historyViewer() }) : api.history();
     }).then((got) => {
       if (!current()) return false;
       if (got && got.ok) {
@@ -1077,11 +1108,15 @@ function refreshAccountHistory() {
     const workspace = localCatalog?.workspace, epoch = historyEpoch;
     const presenceAtStart = presenceSequence;
     const current = () => { syncHistoryOwner(); return !closed && epoch === historyEpoch; };
-    const options = { source: 'local', limit: 50, ...(refresh ? { refresh: true } : {}),
+    const options = { source: 'local', viewer: historyViewer(), limit: 50, ...(refresh ? { refresh: true } : {}),
       ...(append && localNext && !localRestart ? { after: localNext } : {}),
       ...(localCatalog ? { workspace, catalogRevision: localCatalog.revision } : {}) };
     const job = Promise.resolve().then(() => historyApi().history(options)).then(got => {
       if (!current()) return false;
+      if (workspace && got?.ok === false && got.code === 'LOCAL_HISTORY_WORKSPACE_CHANGED') {
+        global.dispatchEvent(new Event('soduwork-history-workspace-changed'));
+        return localLoad || false;
+      }
       if (got?.ok && got.localCatalog && (!workspace || got.localCatalog.workspace === workspace) &&
           got.localCatalog.revision < global.WorkspaceSidebarState.localHistoryRevision(got.localCatalog.workspace)) return false;
       if (!got?.ok || !got.localCatalog || workspace && got.localCatalog.workspace !== workspace ||
@@ -1123,9 +1158,22 @@ function refreshAccountHistory() {
       localReady = true; localError = got.refreshError ? 'refresh' : '';
       const remote = ctx.chatItems.filter(row => !isLocalId(row.id));
       ctx.setChats([...localRows, ...remote]);
+      if (recoveringSelection) {
+        const selection = recoveringSelection;
+        recoveringSelection = null;
+        subscribeConversationPresence();
+        const id = canonicalLocalId(selection.id);
+        if (id && !ctx.activeChatId && ctx.active === 'create' && selection.panel === ctx.active && localVisible({ id }) &&
+            [...activeConversationIds()].some(active => canonicalLocalId(active) === id)) setActiveChat(id);
+      }
       if (catalog.revision !== previousRevision && !ctx.historyLoad) void refreshAccountHistory();
       return true;
-    }).catch(() => { if (!current()) return false; localError = 'unavailable'; ctx.chatsLoading = false; ctx.renderChats(); return false; })
+    }).catch(() => {
+      if (!current()) return false;
+      recoveringSelection = null;
+      subscribeConversationPresence();
+      localError = 'unavailable'; ctx.chatsLoading = false; ctx.renderChats(); return false;
+    })
       .finally(() => { if (localLoad !== job) return; localLoad = null; ctx.renderChats(); flushLocalHistoryRefresh(); });
     localLoad = job;
     return job;

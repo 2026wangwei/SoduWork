@@ -415,6 +415,34 @@ test('request exposes structured authentication failures without retrying foreve
  } finally { global.fetch = oldFetch; }
 });
 
+test('request preserves a structured validation message and code without treating it as a retryable outage', async () => {
+ const previous = global.fetch;
+ const detail = {error_code:'invalid_acceptance_evidence_ref',message:'验收报告检查项格式不正确',
+  parameters:{path:['report','checks',0,'evidenceRefs',0],reason:'unbound_or_changed'}};
+ let calls=0;
+ global.fetch=async()=>{calls++;return Response.json({detail},{status:422});};
+ try {
+  await assert.rejects(request({hub:'http://127.0.0.1:9080'},'/tasks/t/auto-review',{report:{}}),error=>{
+   assert.equal(error.message,detail.message);
+   assert.equal(error.code,detail.error_code);
+   assert.equal(error.status,422);
+   assert.equal(error.retryable,false);
+   assert.equal(error.authRequired,false);
+   assert.equal(error.permissionRequired,false);
+   return true;
+  });
+  assert.equal(calls,1);
+ } finally {global.fetch=previous;}
+});
+
+test('request preserves a structured conflict message while keeping the general request code', async t => {
+ const detail = {message:'需求附件已变更，请重新预览',error_code:'unbound_or_changed'};
+ t.mock.method(global,'fetch',async()=>Response.json({detail},{status:409}));
+ await assert.rejects(request({hub:'http://fixture'},'/tasks/t/ai-preview',{inputManifest:[]}), {
+  message:detail.message, code:'REQUEST_FAILED', status:409, retryable:false,
+ });
+});
+
 test('model recovery refreshes only the receipt attempt, retaining original task text and attachments', async t => {
  const calls=[];
  t.mock.method(global,'fetch',async(url,options)=>{
@@ -574,6 +602,40 @@ test('new rework session loads the latest delivery and later requirement uploads
  assert.match(prompt,/需求素材\.md/); assert.match(prompt,/交付说明\.md/); assert.match(prompt,/验收证据\.json/);
  assert.match(prompt,/additional-brief\.md/); assert.match(prompt,/附件 ID: added-brief/);
  assert.doesNotMatch(prompt,/old-rework/);
+});
+
+test('a retry keeps the rejected review instructions and required HTML after the pending marker is consumed', async t => {
+ const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+ const root = fs.mkdtempSync(path.join(os.tmpdir(),'soduwork-rework-format-retry-'));
+ t.after(() => fs.rmSync(root,{recursive:true,force:true}));
+ const prior = {state:'failed', executor:'native', conversationId:'chat', turnId:'first-rework',
+   reworkRequestId:'review-a', reworkContext:{feedback:'改为 HTML 格式', actor:'Reviewer'}};
+ let task = {id:'t', status:'doing', ownerClientId:'d', workRouting:{conversationTurn:prior}};
+ const calls = [], captures = [];
+ t.mock.method(require('../main/pi-session/task-delivery.cjs'),'capture',async (_handle,_outcome,_scope,options) => {
+   captures.push(options); return null;
+ });
+ t.mock.method(global,'fetch',async (url,options) => {
+   if(url.endsWith('/tasks/t')) return Response.json(task);
+   if(url.endsWith('/attachments')) return Response.json([]);
+   const body = JSON.parse(options.body);
+   calls.push(body);
+   const turn = {...prior, turnId:body.turnId, state:body.action==='prepare' ? 'queued' : 'running'};
+   if(body.action==='prepare') task = {...task, workRouting:{conversationTurn:turn}};
+   return Response.json({turn,task});
+ });
+ const identity = {hub:'http://fixture',clientId:'d',session:
+   Buffer.from(JSON.stringify({typ:'device',uid:'u',cid:'d',iat:1,exp:9e9})).toString('base64url')+'.'+'0'.repeat(64)};
+ const runtime = {handle:{sessionId:'chat',cwd:root,adapterId:'pi',taskIds:['t']},app:{getPath:()=>root}};
+ const prepared = await prepare(identity,'t','chat','second-rework','Please continue',
+   {reuseConversation:true,reworkSession:true,expectedReworkRequestId:'review-a',retryOfTurnId:'first-rework'},runtime);
+ assert.match(prepared.text,/Reviewer/);
+ assert.match(prepared.text,/改为 HTML 格式/);
+ assert.equal(calls[0].expectedReworkRequestId,'review-a');
+ assert.equal(calls[0].retryOfTurnId,'first-rework');
+ await prepared.beforeTurn();
+ await prepared.afterTurn('completed');
+ assert.equal(captures[0].requestedFormat,'.html');
 });
 
 test('reopened native task continues the original running receipt without preparing a duplicate', async t => {

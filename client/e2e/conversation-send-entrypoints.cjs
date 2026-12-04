@@ -2,20 +2,40 @@
 
 // Exercise entrypoints through production NativeChat and trusted Chromium input, with synthetic IPC receipts.
 const electron = require('electron');
-if (typeof electron === 'string') {
-  const env = { ...process.env };
-  for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS']) delete env[key];
-  const child = require('node:child_process').spawnSync(electron, [__filename, ...process.argv.slice(2)],
-    { env, stdio: 'inherit', timeout: 180000 });
-  process.exit(child.status ?? 1);
-}
-const { app, BrowserWindow } = electron;
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
 const assert = require('node:assert/strict'), { pathToFileURL } = require('node:url');
 const client = path.resolve(__dirname, '..'), output = process.argv[2];
 assert.ok(output && path.isAbsolute(output), 'Absolute evidence directory required');
+const cleanup = directory => fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+if (typeof electron === 'string') {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-send-entrypoints-'));
+  const env = { ...process.env, SODUWORK_SEND_FIXTURE_TEMP: temporary };
+  for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS']) delete env[key];
+  const child = require('node:child_process').spawnSync(electron, [__filename, ...process.argv.slice(2)],
+    { env, stdio: 'inherit', timeout: 180000 });
+  // Chromium can still hold profile files after window destruction on Windows.
+  // The launcher owns cleanup after the Electron process exits.
+  let result = child.status ?? 1;
+  let cleanupError;
+  try { cleanup(temporary); } catch (error) { cleanupError = error; result = 1; }
+  if (!child.error) {
+    const reportPath = path.join(output, 'report.json');
+    try {
+      const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+      report.cleanup = cleanupError ? { ok: false, error: String(cleanupError) } : { ok: true };
+      if (cleanupError) report.ok = false;
+      fs.writeFileSync(reportPath, JSON.stringify(report, null, 2));
+      console.log(JSON.stringify({ ok: report.ok, checks: report.checks.length, output, errors: report.errors, cleanup: report.cleanup }));
+    } catch (error) { console.error(error); result = 1; }
+  }
+  if (child.error) console.error(child.error);
+  if (cleanupError) console.error(cleanupError);
+  process.exit(result);
+}
+const { app, BrowserWindow } = electron;
 const read = file => fs.readFileSync(path.join(client, file), 'utf8');
-const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-send-entrypoints-'));
+const parentTemporary = process.env.SODUWORK_SEND_FIXTURE_TEMP;
+const temporary = parentTemporary || fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-send-entrypoints-'));
 fs.mkdirSync(output, { recursive: true }); app.setPath('userData', path.join(temporary, 'profile')); app.disableHardwareAcceleration();
 const report = { ok: false, platform: process.platform, electron: process.versions.electron, chromium: process.versions.chrome, checks: [], errors: [], network: [], cleanup: { ok: false },
   boundary: 'Real Electron Chromium, production NativeChat entry/openTask, archive restoration, composer bindings, controls, task controller, attachments, Skill/plugin pickers, send controller and queue renderer. Real mouse/keyboard and CDP file-input events. Hub, native IPC, archive snapshots, permissions and acknowledgements are synthetic. Shell, goal rail, work-form controllers and collaboration rendering use existing unit-fixture doubles. No native inference, actual provider, OS permission dialog, remote dispatch, task approval persistence or production account.' };
@@ -25,7 +45,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const state = () => js(`({input:document.querySelector('#nchatInput')?.value,disabled:document.querySelector('#nchatSend')?.disabled,
  title:document.querySelector('#nchatSend')?.title,ref:fixtureContext?._ref,sendState:fixtureContext?._sendState,
  stopState:fixtureContext?._stopState,snapshot:fixtureContext?._snap,session:fixtureContext?._sessionOptions,selection:fixtureContext?._snap?.modelSelection,
- calls,errors,toasts,notice:document.querySelector('.nbad.show')?.textContent})`);
+ rework:fixtureContext?._composerRework?.(), reworkBanner:document.querySelector('[data-chat-rework]')?.outerHTML, calls,errors,toasts,notice:document.querySelector('.nbad.show')?.textContent})`);
 async function until(code, ms = 6000) {
   const end = Date.now() + ms;
   while (Date.now() < end) { if (await js(code)) return; await delay(25); }
@@ -55,7 +75,7 @@ async function setup(kind = 'hub', options = {}) {
     void 0;`);
   if (options.task) {
     await js(`activeTask=true;task.status=${JSON.stringify(options.rework ? 'todo' : 'reviewing')};
-      ${options.rework ? "task.workRouting.reworkPending={feedback:'Correct the missing section'};" : ''}
+      ${options.rework ? "task.canContinueExecution=true;task.workRouting.reworkPending={feedback:'Correct the missing section',requestId:'review-rework-fixture'};" : ''}
       void 0;`);
     const launch = { task: null, chatId: options.rework ? '' : 'matrix-chat', source: options.acceptance ? 'acceptance' : 'requirement',
       ...(options.acceptance ? { acceptanceExecutionSession: true, acceptanceMode: options.acceptance, approvalId: 'review-fixture' } : {}),
@@ -148,10 +168,32 @@ app.whenReady().then(async () => {
       const rework = await send('');
       assert.equal(rework.options.taskExecution.reworkSession, true); assert.equal(rework.options.taskExecution.followUp, false);
       assert.equal(rework.options.taskExecution.acceptanceOnly, undefined);
+      assert.equal(rework.options.taskExecution.expectedReworkRequestId, 'review-rework-fixture');
       const later = await send('Explain the rework result', { expected: 2 });
       assert.equal(later.options.taskExecution.reworkSession, undefined); assert.equal(later.options.taskExecution.followUp, true);
       mark(kind + ' rework preserves feedback on the first send and clears the one-time rework flag for later messages');
     }
+
+    await setup('local', { task: true });
+    await js("task.status='doing';task.canContinueExecution=true;task.workRouting.reworkPending={requestId:'review-rework-reopened',feedback:'Convert the current report to HTML'};void 0");
+    assert.equal(await js("NativeChat.openTask(task.id,task.title,{source:'rework',navigation:true,chatId:'matrix-chat',reworkSession:true,task})"), true);
+    await until("document.querySelector('#nchatInput').value.includes('Convert the current report to HTML')");
+    await type(' Include the same headings.');
+    const originalRework = await js("document.querySelector('#nchatInput').value");
+    await js("NativeChat.reset();NativeChat.enter('','matrix-chat',{adapterId:runtimeId,modelName:model.id,accessMode:'standard'})");
+    await until("fixtureContext._ref&&document.querySelector('[data-chat-rework]')?.hidden===false");
+    assert.equal(await js("document.querySelector('#nchatInput').value"), originalRework);
+    await js("fixtureContext._activeCollabTaskId='different-task';void 0");
+    await click('#nchatSend');
+    await until("toasts.some(message=>message.includes('原需求'))");
+    assert.equal(await js("calls.filter(row=>row.kind==='send').length"), 0);
+    assert.equal(await js("document.querySelector('#nchatInput').value"), originalRework);
+    await js("fixtureContext._activeCollabTaskId='task-fixture';void 0");
+    const restoredRework = await send('');
+    assert.equal(restoredRework.options.taskId, 'task-fixture');
+    assert.equal(restoredRework.options.taskExecution.expectedReworkRequestId, 'review-rework-reopened');
+    assert.equal(restoredRework.text, originalRework);
+    mark('Archived rework keeps its edited draft and rejected approval after reload and a wrong active task');
 
     await setup('local');
     const attachment = path.join(temporary, 'evidence.txt'); fs.writeFileSync(attachment, 'Synthetic attachment evidence');
@@ -276,10 +318,12 @@ app.whenReady().then(async () => {
     try { report.failureState = await state(); fs.writeFileSync(path.join(output, 'failure.png'), (await win.webContents.capturePage()).toPNG()); }
     catch (failure) { report.errors.push(failure.stack || String(failure)); }
   } finally {
-    try { win?.destroy(); fs.rmSync(temporary, { recursive: true, force: true }); report.cleanup.ok = true; }
-    catch (error) { report.cleanup.error = error.stack || String(error); report.ok = false; }
+    try {
+      win?.destroy();
+      if (!parentTemporary) { cleanup(temporary); report.cleanup.ok = true; }
+    } catch (error) { report.cleanup.error = error.stack || String(error); report.ok = false; }
     fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify(report, null, 2));
-    console.log(JSON.stringify({ ok: report.ok, checks: report.checks.length, output, errors: report.errors }));
+    if (!parentTemporary) console.log(JSON.stringify({ ok: report.ok, checks: report.checks.length, output, errors: report.errors }));
     app.exit(report.ok ? 0 : 1);
   }
 });

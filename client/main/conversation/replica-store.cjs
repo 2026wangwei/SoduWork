@@ -7,7 +7,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 
-const METHODS = ['register', 'join', 'importChunk', 'importPlan', 'importPage', 'sealImport', 'discardImport', 'get', 'sourceCopies', 'nativeRows', 'list', 'catalog', 'page', 'directory', 'lifecycleRows', 'remoteLifecycleRows', 'lifecycle', 'cache', 'messages', 'changes', 'ack', 'workspace', 'close'];
+const METHODS = ['register', 'join', 'importChunk', 'importPlan', 'importPage', 'sealImport', 'discardImport', 'get', 'sourceCopies', 'nativeRows', 'list', 'catalog', 'page', 'directory', 'lifecycleRows', 'remoteLifecycleRows', 'lifecycle', 'cache', 'messages', 'changes', 'ack', 'workspace', 'legacyHistoryDevices', 'close'];
 const REMOTE_LIFECYCLE = "deleted=0 AND revision>0 AND json_extract(data,'$.cached')=1 AND coalesce(json_extract(data,'$.taskId'),'')<>''";
 function key(value) {
   if (typeof value !== 'string' || !value.trim() || value.length > 512 || /[\x00-\x1f]/.test(value))
@@ -152,6 +152,7 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
     }) };
   }
   return {
+    legacyHistoryDevices: require('./legacy-history-devices.cjs').readDevices,
     register,
     importPlan,
     importPage(id, manifest, page, index) {
@@ -347,7 +348,9 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
         const data = JSON.parse(row.data);
         byId.get(row.id).ownership = { id: row.id, localReplica: true, cached: data.cached,
           creator: data.creator, source: data.source, sourceSessionId: data.sourceSessionId,
-          at: row.updated, workOwner: data.workOwner,
+          at: row.updated, workOwner: data.workOwner, workOnly: data.workOnly,
+          deviceTransferId: data.deviceTransferId, importedHistory: data.importedHistory, importDigest: data.importDigest,
+          sourceClientId: data.sourceClientId, sourceLocalId: data.sourceLocalId, location: data.location, locationMode: data.locationMode,
           // Main-process filtering needs the protection bit, not private task
           // contexts or payloads. It is removed before publishing the catalog.
           historyProtection: data.historyProtection === 'account' || data.cloud || data.remoteProjection ||

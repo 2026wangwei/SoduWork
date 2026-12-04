@@ -14,7 +14,7 @@
 
   function modelDiagnostic(value) {
     const source = String(value || '');
-    const http = source.match(/^(.*)（HTTP ([45]\d{2})）$/);
+    const http = source.match(/^(.*)（HTTP ([45]\d{2})）( \[soduwork-trace:[a-f0-9]{32}\])?$/);
     const detail = http ? http[1] : source;
     // Only our finite, sanitized model diagnostics have this catalog prefix.
     // Unknown provider text must not be translated as an ordinary UI label.
@@ -22,7 +22,7 @@
     const translated = global.SoduWorkI18n?.t?.(key, '');
     if (!translated || translated === key) return source;
     return http ? tx('{reason}（HTTP {status}）').replace('{reason}', () => translated)
-      .replace('{status}', () => http[2]) : translated;
+      .replace('{status}', () => http[2]) + (http[3] || '') : translated;
   }
 
   function notice(value) {
