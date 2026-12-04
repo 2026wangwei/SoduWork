@@ -183,6 +183,9 @@ jobs:
           "${launcher[@]}" node e2e/output-reopen.cjs
           "${launcher[@]}" node e2e/chat-generated-files-lifecycle.cjs --scenario media-declarations
           "${launcher[@]}" node e2e/legacy-runner-plugin-history.cjs
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            "${launcher[@]}" node e2e/new-chat-send-recovery.cjs
+          fi
           "${launcher[@]}" node e2e/cloud-delivery-preview.cjs
           "${launcher[@]}" node e2e/new-chat-consent.cjs ../outputs/new-chat-consent --disable-gpu
           "${launcher[@]}" node e2e/home-compose-single-model.cjs "$GITHUB_WORKSPACE/outputs/home-compose-single-model"

@@ -23,6 +23,11 @@ if (typeof electron === 'string') {
   const handles = new Map(), attached = new Set(), scenarios = new Map(), sessions = [], calls = [], sendCalls = [], queueCalls = [];
   const support = {supported:true, schema:'soduwork.access-policy/v1', modes:['standard', 'readonly', 'full'],
     canChangeDuringSession:true, changeTakesEffect:'current-turn'};
+  function detectKimi(input) {
+    assert.equal(input.key, 'kimi');
+    return {ok:true, data:input.accessControlOnly ? {accessControl:support}
+      : {installed:true, state:'ready', accessControl:support}};
+  }
   const report = {ok:false, cases:[], errors:[], screenshots:[],
     boundary:'Hidden isolated Electron with the production preload, NativeChat mouse controls, first-send IPC and journal, Runner adapter and turn queue. The session registry delegates to real handles. Account, model and Runner responses use fixtures, including the native receipt store. The first offline failure comes from the real unstarted Runner RPC.'};
   let win, activeScenario, available = false, holdList;
@@ -80,7 +85,7 @@ if (typeof electron === 'string') {
     const cwd = path.join(root, scenario.name); fs.mkdirSync(cwd);
     const runtime = {async rpc(op, input, timeoutMs) {
       calls.push({scenario:scenario.name, op, ref:input.ref || '', dispatchId:input.dispatchId || ''});
-      if (op === 'runtime.detect') return {ok:true, data:{installed:true, state:'ready', accessControl:support}};
+      if (op === 'runtime.detect') return detectKimi(input);
       if (op === 'job.dispatch') {
         scenario.dispatchAttempts++;
         if (!available) {
@@ -203,6 +208,17 @@ if (typeof electron === 'string') {
       queueCalls.push({ref, id, action}); return handles.get(ref).updateQueue(id, action, value);
     });
     const runtimeRows = [{id:'kimi', displayName:'Kimi Code', modelMode:'managed', accessControl:support}];
+    // Installation discovery succeeds even when the subsequent native dispatch goes offline.
+    const kimiProbe = createRunnerRuntimeAdapter({runtimeSpec:catalog.runtime('kimi'), runnerRuntime:{
+      rpc(op, input) {
+        assert.equal(op, 'runtime.detect');
+        return Promise.resolve(detectKimi(input));
+      },
+    }});
+    ipcMain.handle('pi-session-probe', (_event, adapterId) => {
+      assert.equal(adapterId, 'kimi', 'Only the selected runtime should be probed');
+      return kimiProbe.detect();
+    });
     ipcMain.handle('pi-session-history', () => ({ok:true, chats:[...scenarios.values()].map(s => s.handle.historyRow())}));
     for (const [channel, value] of Object.entries({
       'pi-session-release':{ok:true},
