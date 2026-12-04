@@ -13,20 +13,28 @@ function fixture(seed = {}, bridge = {}, storage, internal = true, clock = { set
 }
 const legacy = 'http://192.0.2.10:8989';
 const unassigned = 'https://unassigned-legacy-hub.invalid';
-for (const isPackaged of [false, true]) test(`${isPackaged ? 'packaged' : 'source'} first requests follow the native default Hub`, async t => {
+for (const [name, isPackaged, defaultHub] of [
+  ['source', false, 'https://service.soduwork.ai'],
+  ['AWS package', true, 'https://service.soduwork.ai'],
+  ['custom package', true, 'https://team.example.test'],
+]) test(`${name} first requests follow the native default Hub`, async t => {
   const endpoint = require('../main/hub-endpoint.cjs');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-default-routing-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const app = { isPackaged, getPath: () => root };
-  endpoint.initialize(app, {});
-  const expected = isPackaged ? 'https://service.soduwork.ai' : 'http://127.0.0.1:18989';
+  const profile = require('../main/distribution.cjs').getProfile('self-hosted', defaultHub);
+  if (isPackaged) fs.writeFileSync(path.join(root, 'hub-endpoint.json'), JSON.stringify({ hub: legacy }));
+  endpoint.initialize(app, {}, profile);
+  const expected = isPackaged ? defaultHub : 'http://127.0.0.1:18989';
   const enrollments = [];
   const f = fixture({ soduwork_work_hub_url: 'https://old.example.test' }, {
+    distributionInfo: () => profile,
     runtimeForm: () => isPackaged ? 'packaged' : 'local-code',
     getHubConnection: async () => endpoint.current(app),
     deviceAuthBootstrap: async payload => { enrollments.push(payload); return { ok: true, stored: true,
       clientId: 'fixture-device', session: 'fixture-session', user: { id: 'fixture-user' }, expiresIn: 1800 }; },
   }, undefined, false);
+  if (isPackaged) assert.equal(f.api.hubBase(), expected);
   await f.api.clientAuthPolicy();
   await f.api.registerClient();
   await f.api.myModels();

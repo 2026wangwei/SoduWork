@@ -30,11 +30,11 @@ test('invalid origins fail without echoing credentials or silently discarding pa
   assert.throws(() => bundledDefaultHub({ soduworkDefaultHubUrl: '' }), /Default Hub must/);
 });
 
-function configuration(hub) {
+function configuration(hub, releaseHub = '') {
   const result = spawnSync(process.execPath, ['-e',
     "console.log(JSON.stringify(require('./scripts/public-build-config.cjs')))"], {
     cwd: path.resolve(__dirname, '..'), encoding: 'utf8',
-    env: { ...process.env, SODUWORK_DEFAULT_HUB_URL: hub },
+    env: { ...process.env, SODUWORK_DEFAULT_HUB_URL: hub, SODUWORK_RELEASE_HUB_URL: releaseHub },
   });
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
@@ -42,6 +42,8 @@ function configuration(hub) {
 
 test('builder configuration changes only the bundled default address', () => {
   const aws = configuration(''), custom = configuration('https://hub.example.test');
+  assert.deepEqual(configuration('', 'https://HUB.example.test:443/'), custom);
+  assert.deepEqual(configuration('https://hub.example.test/', 'https://hub.example.test'), custom);
   assert.equal(aws.extraMetadata.soduworkDefaultHubUrl, DEFAULT_HUB_URL);
   assert.equal(custom.extraMetadata.soduworkDefaultHubUrl, 'https://hub.example.test');
   delete aws.extraMetadata.soduworkDefaultHubUrl;
@@ -64,7 +66,7 @@ test('build profile agrees with bundled metadata and retains identity and update
     SODUWORK_RELEASE_HUB_URL: DEFAULT_HUB_URL }), /does not match/);
 });
 
-test('a packaged custom default survives restart, ignores runtime overrides and respects saved selection', t => {
+test('a packaged custom default survives restart and ignores runtime overrides and unscoped preferences', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-build-default-hub-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const appRoot = path.join(root, 'app'), profile = path.join(root, 'profile');
@@ -93,5 +95,5 @@ test('a packaged custom default survives restart, ignores runtime overrides and 
     assert.deepEqual(actual.profile.updateTrust, distribution.current().updateTrust);
   }
   fs.writeFileSync(path.join(profile, 'hub-endpoint.json'), JSON.stringify({ hub: 'https://saved.example.test' }));
-  assert.equal(launch().connection.hub, 'https://saved.example.test');
+  assert.equal(launch().connection.hub, 'https://hub.example.test');
 });

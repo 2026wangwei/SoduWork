@@ -38,12 +38,16 @@ function matches(row, item, record, channel) {
     row.platform === item.platform && row.arch === item.arch && row.artifactName === item.name &&
     row.artifactSize === item.size && row.sha256 === item.sha256;
 }
+function checkTargetHub(record, remote) {
+  assert.equal(record.defaultHubUrl, remote.url, 'Installer default Hub differs from the publication target');
+}
 async function stage(platform, { connect = connection, execute = execFile } = {}) {
   const limit = concurrency();
   assert.ok(targets().includes(platform));
   const record = await contract.verify(platform);
   contract.validateAcceptance(record, await contract.read(path.join(evidence, platform, 'acceptance.json')));
   const remote = await connect();
+  checkTargetHub(record, remote);
   assert.ok(env.CI_PIPELINE_CREATED_AT, 'CI timestamp is required for repeatable signatures');
   const directory = path.join(evidence, platform, 'staged');
   await fs.mkdir(directory, { recursive: true });
@@ -88,6 +92,7 @@ async function stagedEntries(remote) {
   for (const platform of targets()) {
     const index = await contract.read(path.join(evidence, platform, 'staged/index.json'));
     assert.equal(index.schema, 3); assert.equal(index.ok, true); assert.equal(index.hub, remote.url);
+    checkTargetHub(index.build, remote);
     assert.equal(index.channel, env.SODUWORK_CLIENT_CHANNEL || 'beta');
     assert.equal(index.build.sourceCommit, env.CI_COMMIT_SHA);
     assert.equal(String(index.build.pipelineId), env.CI_PIPELINE_ID);

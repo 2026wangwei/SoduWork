@@ -47,11 +47,7 @@ function getProfile(id = PROFILE_ID, hubOrigin = PRODUCTION_HUB) {
 }
 
 function selected(env = process.env) {
-  const profile = getProfile(env.SODUWORK_DISTRIBUTION || PROFILE_ID, buildDefaultHub(env));
-  if (env.SODUWORK_RELEASE_HUB_URL && String(env.SODUWORK_RELEASE_HUB_URL).replace(/\/+$/, '') !== profile.hubOrigin) {
-    throw new Error('Release Hub URL does not match Client distribution');
-  }
-  return profile;
+  return getProfile(env.SODUWORK_DISTRIBUTION || PROFILE_ID, buildDefaultHub(env));
 }
 
 function fromMetadata(metadata) {

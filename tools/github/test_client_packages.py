@@ -42,6 +42,41 @@ class ClientPackagesTests(unittest.TestCase):
             self.assertEqual(packages.package_context(env, self.root)["defaultHubUrl"], "https://service.soduwork.ai")
         self.assertNotIn("tag", self.ctx)
 
+    def test_named_targets_resolve_once_and_preserve_custom_dispatch_inputs(self):
+        env = {**self.env, "SODUWORK_STAGE_HUB_URL": "https://STAGE.example.test:443/",
+               "SODUWORK_INTERNAL_HUB_URL": "https://internal.example.test",
+               "SODUWORK_RELEASE_HUB_URL": "https://unused.example.test",
+               "SODUWORK_DEFAULT_HUB_URL": "", "SODUWORK_ARTIFACT_LABEL": "custom"}
+        for target, origin in [("aws", "https://service.soduwork.ai"), ("stage", "https://stage.example.test"),
+                               ("internal", "https://internal.example.test")]:
+            for label, expected in [("custom", target), (target, target), ("qa", target + "-qa")]:
+                with self.subTest(target=target, label=label):
+                    requested = {**env, "SODUWORK_PACKAGE_TARGET": target, "SODUWORK_ARTIFACT_LABEL": label}
+                    ctx = packages.package_context(packages.requested_package_env(requested), self.root)
+                    self.assertEqual((ctx["defaultHubUrl"], ctx["artifactLabel"]), (origin, expected))
+                    shard_env = {**self.env, "SODUWORK_DEFAULT_HUB_URL": origin, "SODUWORK_ARTIFACT_LABEL": expected}
+                    self.assertEqual(packages.package_context(shard_env, self.root), ctx)
+        for inputs in (self.env, {**self.env, "SODUWORK_PACKAGE_TARGET": "custom"}):
+            self.assertEqual(packages.package_context(packages.requested_package_env(inputs), self.root), self.ctx)
+
+    def test_named_targets_reject_conflicts_unknown_targets_and_missing_or_invalid_config(self):
+        for target in ("aws", "stage", "internal", "unknown"):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                packages.requested_package_env({**self.env, "SODUWORK_PACKAGE_TARGET": target})
+        for target in ("stage", "internal"):
+            variable = f"SODUWORK_{target.upper()}_HUB_URL"
+            for value in ("", " ", "https://user:secret@hub.example.test", "https://hub.example.test/path"):
+                with self.subTest(target=target, value=value), self.assertRaises(ValueError) as caught:
+                    env = {**self.env, "SODUWORK_PACKAGE_TARGET": target, "SODUWORK_DEFAULT_HUB_URL": "", variable: value}
+                    packages.package_context(packages.requested_package_env(env), self.root)
+                self.assertNotIn("secret", str(caught.exception))
+
+    def test_native_build_stops_if_preflight_outputs_are_missing(self):
+        for key in ("SODUWORK_DEFAULT_HUB_URL", "SODUWORK_ARTIFACT_LABEL"):
+            with self.subTest(key=key), patch.dict(os.environ, {**self.env, key: ""}, clear=True), \
+                    patch("sys.argv", ["client_packages.py", "windows"]), self.assertRaisesRegex(ValueError, "preflight"):
+                packages.main()
+
     def test_untrusted_build_identity_labels_and_urls_fail(self):
         for key, value in [("GITHUB_EVENT_NAME", "pull_request"), ("GITHUB_REF_PROTECTED", "false"),
                            ("PUBLIC_RELEASE_REPOSITORY", "other/repo"), ("GITHUB_REF", "refs/tags/v1.13.19"),
@@ -202,6 +237,13 @@ class ClientPackagesTests(unittest.TestCase):
             self.assertIn(text, workflow)
         for text in ["contents: write", "release.py draft", "RELEASE_PASSWORD"]:
             self.assertNotIn(text, workflow)
+        preflight, native = workflow.split("  client:\n")
+        for setting in ("inputs.target_environment", "options: [custom, aws, stage, internal]",
+                        "vars.SODUWORK_STAGE_HUB_URL", "vars.SODUWORK_INTERNAL_HUB_URL", "inputs.default_hub_url"):
+            self.assertIn(setting, preflight)
+            self.assertNotIn(setting, native)
+        self.assertIn("SODUWORK_DEFAULT_HUB_URL: ${{ needs.preflight.outputs.default_hub_url }}", native)
+        self.assertIn("SODUWORK_ARTIFACT_LABEL: ${{ needs.preflight.outputs.label }}", native)
         for line in workflow.splitlines():
             if "run:" in line:
                 self.assertNotIn("inputs.", line)

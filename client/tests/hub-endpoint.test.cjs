@@ -22,18 +22,49 @@ test('source clients default to the local Hub while packaged clients retain the 
   assert.equal(endpoint.initialize(app, { SODUWORK_TEST_HUB_URL: 'http://localhost:9080', SODUWORK_USER_DATA: app.getPath('userData') }).hub, production);
 });
 
-test('saved service choices and launcher ports take precedence over source and packaged defaults', t => {
+test('source runs preserve saved service choices and launcher ports', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-hub-saved-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = path.join(root, 'hub-endpoint.json');
-  for (const packaged of [false, true]) {
-    for (const hub of [production, 'http://127.0.0.1:18990', 'https://team.example.test']) {
-      const saved = JSON.stringify({ hub });
-      fs.writeFileSync(file, saved);
-      assert.deepEqual(endpoint.initialize(appAt(root, packaged), {}), { hub, internalTest: false, editable: true });
-      assert.equal(fs.readFileSync(file, 'utf8'), saved);
-    }
+  for (const hub of [production, 'http://127.0.0.1:18990', 'https://team.example.test']) {
+    const saved = JSON.stringify({ hub });
+    fs.writeFileSync(file, saved);
+    assert.deepEqual(endpoint.initialize(appAt(root), {}), { hub, internalTest: false, editable: true });
+    assert.equal(fs.readFileSync(file, 'utf8'), saved);
   }
+});
+
+test('changing packaged defaults resets the previous choice on every switch', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-hub-switch-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = appAt(root, true);
+  const team = 'https://team.example.test', stage = 'https://stage.example.test';
+  function start(hubOrigin) { return endpoint.initialize(app, {}, { hubOrigin }).hub; }
+
+  fs.writeFileSync(path.join(root, 'hub-endpoint.json'), JSON.stringify({ hub: stage }));
+  assert.equal(start(production), production);
+  assert.equal(endpoint.prepare(app, team).ok, true);
+  assert.equal(start(production), team);
+  assert.equal(start(stage), stage);
+  assert.equal(start(production), production);
+  assert.equal(start(stage), stage);
+  assert.equal(endpoint.prepare(app, team).ok, true);
+  assert.equal(start(stage), team);
+  assert.equal(start(production), production);
+});
+
+test('an unwritable preference cannot redirect a new package or half-apply an edit', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-hub-readonly-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = appAt(root, true), file = path.join(root, 'hub-endpoint.json');
+  const saved = JSON.stringify({ hub: 'https://old.example.test', packageHub: 'https://stage.example.test' });
+  fs.writeFileSync(file, saved);
+  t.mock.method(fs, 'renameSync', () => { throw Object.assign(new Error('read-only'), { code: 'EROFS' }); });
+  assert.equal(endpoint.initialize(app, {}).hub, production);
+  assert.equal(endpoint.prepare(app, 'https://team.example.test').ok, false);
+  assert.equal(endpoint.current(app).hub, production);
+  assert.equal(fs.readFileSync(file, 'utf8'), saved);
+  assert.deepEqual(fs.readdirSync(root), ['hub-endpoint.json']);
 });
 
 test('internal loopback override requires unpackaged execution and a separate profile', () => {

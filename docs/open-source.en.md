@@ -6,7 +6,7 @@ For local use, see [startup](getting-started.en.md); for changes, see [developme
 
 ## Configure your services
 
-When no Hub URL is saved, source runs default to `http://127.0.0.1:18989`, while packaged and official clients default to `https://service.soduwork.ai`. Source and packaged clients allow selecting and saving a Hub URL on the login screen. Saved addresses take precedence over defaults. Accounts and device credentials remain separate for each service.
+Source runs default to `http://127.0.0.1:18989`. Installed clients use the package’s bundled default, which is `https://service.soduwork.ai` for public releases. You can choose a different Hub on the sign-in screen. Installed clients remember this choice for packages with the same default. Accounts and device credentials remain separate for each service.
 
 Templates contain no usable passwords or tokens. Generate and protect credentials at deployment time. Exclude environment files, databases, uploads, device credentials, and dependency caches from source archives.
 

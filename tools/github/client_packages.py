@@ -14,6 +14,22 @@ from build import download, native
 from release import ROOT, SHARDS, api, expected, fingerprint, policy, read, require, validate_linux_signing, write
 
 
+def requested_package_env(env):
+    env = dict(env)
+    target = env.get("SODUWORK_PACKAGE_TARGET", "custom")
+    if target == "custom":
+        return env
+    require(target in ("aws", "stage", "internal"), "Unknown client package target")
+    require(not env.get("SODUWORK_DEFAULT_HUB_URL"), "Use default_hub_url only with the custom target")
+    if target != "aws":
+        variable = f"SODUWORK_{target.upper()}_HUB_URL"
+        require(env.get(variable, "").strip(), f"Configure repository variable {variable} for the {target} target")
+        env["SODUWORK_DEFAULT_HUB_URL"] = env[variable]
+    label = env.get("SODUWORK_ARTIFACT_LABEL", "custom")
+    env["SODUWORK_ARTIFACT_LABEL"] = target if label in ("custom", target) else f"{target}-{label}"
+    return env
+
+
 def package_context(env=None, root=ROOT):
     env = dict(os.environ if env is None else env)
     repo = env.get("GITHUB_REPOSITORY", "")
@@ -28,8 +44,9 @@ def package_context(env=None, root=ROOT):
     require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", label), "Artifact label must be a short lowercase slug")
     # Share the exact URL parser with the packaged application. No shell
     # interpolation, and parser errors never echo credential-bearing inputs.
-    result = subprocess.run(["node", "-e", "process.stdout.write(require('./client/main/default-hub.cjs').buildDefaultHub())"],
-                            cwd=root, env=env, capture_output=True, text=True, timeout=15)
+    script = ("const { buildDefaultHub } = require('./client/main/default-hub.cjs');"
+              "process.stdout.write(buildDefaultHub({ SODUWORK_DEFAULT_HUB_URL: process.env.SODUWORK_DEFAULT_HUB_URL }));")
+    result = subprocess.run(["node", "-e", script], cwd=root, env=env, capture_output=True, text=True, timeout=15)
     require(result.returncode == 0, "Invalid default Hub URL; use an http(s) origin without credentials or a path")
     version = read(root / "client/package.json")["version"]
     require(re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version), "Stable package version required")
@@ -115,9 +132,8 @@ def main():
     parser.add_argument("command", choices=["preflight", *SHARDS["client"]])
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    ctx = package_context()
-    policy(ctx)
     if args.command == "preflight":
+        ctx = package_context(requested_package_env(os.environ))
         preflight(ctx)
         fetch_published_notes(ctx, ROOT / "release-evidence/published-notes")
         if os.environ.get("GITHUB_OUTPUT"):
@@ -125,6 +141,10 @@ def main():
                 stream.write(f"version={ctx['version']}\nlabel={ctx['artifactLabel']}\ndefault_hub_url={ctx['defaultHubUrl']}\n")
         print(json.dumps(ctx))
         return
+    require(os.environ.get("SODUWORK_DEFAULT_HUB_URL") and os.environ.get("SODUWORK_ARTIFACT_LABEL"),
+            "Native package builds require the default Hub and artifact label from preflight")
+    ctx = package_context()
+    policy(ctx)
     require(args.output is not None, "Output directory required")
     args.output.mkdir(parents=True, exist_ok=False)
     notes = bundle_published_notes(ctx, ROOT / "release-evidence/published-notes")

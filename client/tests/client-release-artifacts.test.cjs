@@ -67,7 +67,7 @@ function fixture(t, version = '9.9.1') {
   fs.mkdirSync(scripts, { recursive: true }); fs.mkdirSync(dist, { recursive: true });
   fs.mkdirSync(path.join(root, 'client/main'));
   fs.copyFileSync(path.join(repo, 'client/main/default-hub.cjs'), path.join(root, 'client/main/default-hub.cjs'));
-  for (const name of ['release-artifacts.cjs', 'publish-client.cjs', 'merge-macos.cjs', 'soduwork-acceptance-baselines.json'])
+  for (const name of ['release-artifacts.cjs', 'publish-client.cjs', 'release-transfer.cjs', 'merge-macos.cjs', 'soduwork-acceptance-baselines.json'])
     fs.copyFileSync(path.join(repo, 'tools/ci', name), path.join(scripts, name));
   fs.writeFileSync(path.join(root, 'client/package.json'), JSON.stringify({ version, productName: 'SoduWork' }));
   const bytes = Buffer.alloc(1024 * 1024 + 7, 12);
@@ -77,11 +77,11 @@ function fixture(t, version = '9.9.1') {
     macos: ['arm64', 'x64'].map(arch => `SoduWork-${version}-mac-${arch}.dmg`),
   };
   for (const name of Object.values(names).flat()) fs.writeFileSync(path.join(dist, name), bytes);
-  function execute(args, success = true) {
+  function execute(args, success = true, env = {}) {
     const result = spawnSync(process.execPath, args, {
       cwd: root, encoding: 'utf8', timeout: 15000, windowsHide: true,
       env: { ...process.env, CI_COMMIT_SHA: 'a'.repeat(40), CI_PIPELINE_ID: '42',
-        CI_JOB_ID: '24', SODUWORK_CLIENT_ARTIFACT_PREFIX: 'SoduWork' },
+        CI_JOB_ID: '24', SODUWORK_CLIENT_ARTIFACT_PREFIX: 'SoduWork', ...env },
     });
     assert.ifError(result.error);
     if (success) assert.equal(result.status, 0, result.stderr);
@@ -104,7 +104,7 @@ function fixture(t, version = '9.9.1') {
       '.acceptance(' + JSON.stringify(platform) + ',' + JSON.stringify(checks) + ')' +
       '.catch(e=>{console.error(e);process.exitCode=1})'], success);
   }
-  return { root, dist, names, bytes, run, shard, acceptance,
+  return { root, dist, names, bytes, execute, run, shard, acceptance,
     merge: success => execute([path.join(scripts, 'merge-macos.cjs')], success) };
 }
 
@@ -146,6 +146,36 @@ test('default release preserves the new brand and rejects arbitrary artifact pre
   assert.equal(record.artifacts[0].name, 'SoduWork-9.9.1-Setup.exe');
   assert.equal(fs.existsSync(path.join(f.dist, 'SoduWork-9.9.1-Setup.exe')), true);
   f.run('inventory', 'windows', '../outside', false);
+});
+
+test('stage and enable reject a valid installer built for another Hub', t => {
+  const f = fixture(t);
+  f.run('inventory', 'windows');
+  f.acceptance('windows', ['fresh-repair', 'soduwork-upgrade', 'compatibility'].map(name => ({ name, ok: true })));
+  const build = JSON.parse(fs.readFileSync(path.join(f.dist, 'windows-build.json')));
+  const tool = path.join(f.root, 'tools/ci/publish-client.cjs');
+  const hub = 'https://publish-target.example.test';
+  const env = { CI_COMMIT_REF_PROTECTED: 'true', SODUWORK_CLIENT_RELEASE_UPLOAD_TOKEN: 'fixture',
+    SODUWORK_RELEASE_HUB_URL: hub, SODUWORK_RELEASE_PLATFORMS: 'windows', SODUWORK_CLIENT_CHANNEL: 'stable' };
+  const staged = path.join(f.root, 'release-evidence/windows/staged');
+  assert.match(f.execute([tool, 'stage', 'windows'], false, env).stderr, /Artifacts were built for another default Hub/);
+  assert.equal(fs.existsSync(staged), false);
+
+  // A previous publisher could have staged this installer under the target URL.
+  const indexFile = path.join(staged, 'index.json');
+  const index = { schema: 3, ok: true, hub, channel: 'stable', build,
+    entries: build.artifacts.map(item => ({ ...item, releaseId: 'fixture-release' })) };
+  fs.mkdirSync(staged);
+  fs.writeFileSync(indexFile, JSON.stringify(index));
+  assert.match(f.execute([tool, 'enable'], false, env).stderr, /Installer default Hub differs/);
+  assert.equal(fs.existsSync(path.join(f.root, 'release-evidence/activation.json')), false);
+
+  index.hub = build.defaultHubUrl;
+  fs.writeFileSync(indexFile, JSON.stringify(index));
+  f.execute(['-e', `const publisher = require('./tools/ci/publish-client.cjs');
+    publisher.connection().then(remote => publisher.stagedEntries(remote))
+      .then(({entries}) => require('node:assert/strict').equal(entries.length, 1))`],
+  true, { ...env, SODUWORK_RELEASE_HUB_URL: build.defaultHubUrl + '/' });
 });
 
 test('Mac shards cannot substitute for a complete publishable build and acceptance', t => {

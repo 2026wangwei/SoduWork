@@ -19,10 +19,14 @@ function bundledDefaultHub(metadata = require('../package.json')) {
     ? DEFAULT_HUB_URL : metadata.soduworkDefaultHubUrl);
 }
 
-// Only build tools read this variable. Installed clients read bundled metadata.
+// Build for the publication target. Installed clients read only bundled metadata.
 function buildDefaultHub(env = process.env) {
-  const value = env.SODUWORK_DEFAULT_HUB_URL;
-  return normalizeDefaultHub(value === undefined || value === '' ? DEFAULT_HUB_URL : value);
+  const releaseHub = env.SODUWORK_RELEASE_HUB_URL ? normalizeDefaultHub(env.SODUWORK_RELEASE_HUB_URL) : '';
+  const override = env.SODUWORK_DEFAULT_HUB_URL;
+  if (override === undefined || override === '') return releaseHub || DEFAULT_HUB_URL;
+  const defaultHub = normalizeDefaultHub(override);
+  if (releaseHub && defaultHub !== releaseHub) throw new Error('Default Hub does not match the release Hub');
+  return defaultHub;
 }
 
 module.exports = { DEFAULT_HUB_URL, normalizeDefaultHub, bundledDefaultHub, buildDefaultHub };

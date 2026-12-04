@@ -18,7 +18,6 @@ require('./main/userdata-path.cjs').initializeUserData(app);
 require('./main/requirement-diagnostics.cjs').install({app,ipcMain});
 if (require('./main/keychain-startup.cjs').dispatch({ app, BrowserWindow, shell, nativeImage })) return;
 const _hubEndpoint = require('./main/hub-endpoint.cjs');
-_hubEndpoint.initialize(app);
 const _lifecycleDiagnostics = require('./main/lifecycle-diagnostics').install({ app });
 const _runnerRuntime = require('./main/runner-runtime');
 const _officeEngine = require('./main/conversation/office-engine');
@@ -613,6 +612,8 @@ if (!gotTheLock) {
   _lifecycleDiagnostics.setExitReason('second-instance');
   app.quit();
 } else {
+  // Only the process owning this profile may migrate its saved service address.
+  _hubEndpoint.initialize(app);
   app.on('second-instance', (_event, argv, workingDirectory, additionalData) => {
     if (!_quitRelaunch.quitting && _linuxStartup.focusRecovery(app)) return;
     const files = _fileOpenModule.instanceFiles(argv, workingDirectory, app.isPackaged, additionalData);

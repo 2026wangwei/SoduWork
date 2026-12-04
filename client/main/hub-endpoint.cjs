@@ -2,13 +2,15 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const PRODUCTION_HUB = require('./default-hub.cjs').bundledDefaultHub();
 const SOURCE_HUB = 'http://127.0.0.1:18989';
 const connections = new WeakMap();
 
 const BAD_HUB = '后台地址应为不带路径的 http:// 或 https:// 地址';
 // Source runs default to the local Hub; packaged clients default to the hosted Hub.
-// Both retain saved service selections, including the source launcher's chosen port.
+// Installed builds restore choices made with the same bundled default. Source runs
+// also accept the launcher's unscoped address in their separate development profile.
 // The isolated integration harness keeps a fixed connection:
 // - an unpackaged, separately profiled integration harness may opt into its own
 //   loopback backend (SODUWORK_TEST_HUB_URL; internalTest, never editable);
@@ -25,15 +27,34 @@ function normalizeHub(raw) {
   return parsed.origin;
 }
 function savedFile(app) { return path.join(app.getPath('userData'), 'hub-endpoint.json'); }
-function loadSavedHub(app) {
-  try { return normalizeHub(JSON.parse(fs.readFileSync(savedFile(app), 'utf8')).hub); }
-  catch (_) { return ''; }
+function saveHub(app, hub, packageHub) {
+  const file = savedFile(app);
+  const temporary = file + '.' + randomUUID() + '.tmp';
+  try {
+    fs.writeFileSync(temporary, JSON.stringify({ hub, packageHub }), { flag: 'wx', mode: 0o600 });
+    fs.renameSync(temporary, file);
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
 }
-function saveHub(app, hub) {
-  fs.writeFileSync(savedFile(app), JSON.stringify({ hub }), { encoding: 'utf8', mode: 0o600 });
+function loadSavedHub(app, packageHub) {
+  try {
+    const saved = JSON.parse(fs.readFileSync(savedFile(app), 'utf8'));
+    if (packageHub && saved.packageHub !== packageHub) {
+      // Record the switch even when the user keeps this build's default. Otherwise
+      // switching back could resurrect a custom selection from the previous build.
+      saveHub(app, packageHub, packageHub);
+      return packageHub;
+    }
+    return normalizeHub(saved.hub);
+  } catch (_) {
+    // A missing, invalid or unwritable preference must permit startup at the default.
+    return '';
+  }
 }
 function initialize(app, env = process.env, distributionProfile = require('./distribution.cjs').current()) {
-  let hub = app.isPackaged === false ? SOURCE_HUB : distributionProfile.hubOrigin;
+  const packageHub = app.isPackaged === false ? undefined : distributionProfile.hubOrigin;
+  let hub = packageHub || SOURCE_HUB;
   let internalTest = false, editable = false;
   const testHub = env.SODUWORK_TEST_HUB_URL;
   const testProfile = env.SODUWORK_USER_DATA;
@@ -51,15 +72,15 @@ function initialize(app, env = process.env, distributionProfile = require('./dis
     hub = value.origin; internalTest = true;
   } else {
     editable = true;
-    const saved = loadSavedHub(app);
+    const saved = loadSavedHub(app, packageHub);
     if (saved) hub = saved;
   }
   const connection = Object.freeze({ hub, internalTest, editable });
-  connections.set(app, connection);
+  connections.set(app, { connection, packageHub });
   return connection;
 }
 
-function current(app) { return connections.get(app) || null; }
+function current(app) { return connections.get(app)?.connection || null; }
 function accepts(app, hub) { const connection = current(app); return !connection || connection.hub === hub; }
 // Commit a self-hosted service selection. Fixed test connections only
 // ever accept their own hub, and an invalid editable address changes nothing.
@@ -71,9 +92,10 @@ function prepare(app, rawHub) {
   let target;
   try { target = normalizeHub(rawHub); } catch (error) { return { ok: false, error: error.message }; }
   if (target !== connection.hub) {
-    try { saveHub(app, target); }
+    const state = connections.get(app);
+    try { saveHub(app, target, state.packageHub); }
     catch (_) { return { ok: false, error: '无法保存服务地址，请检查本机存储空间或权限' }; }
-    connections.set(app, Object.freeze({ hub: target, internalTest: false, editable: true }));
+    state.connection = Object.freeze({ hub: target, internalTest: false, editable: true });
   }
   return { ok: true, hub: target };
 }

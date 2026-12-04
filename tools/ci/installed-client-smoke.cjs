@@ -28,6 +28,13 @@ async function main() {
   const sentinel = path.join(profile, 'acceptance-sentinel.txt');
   if (markerMode === 'write') fs.writeFileSync(sentinel, 'preserve-install-acceptance-data');
   assert.equal(fs.readFileSync(sentinel, 'utf8'), 'preserve-install-acceptance-data');
+  const candidate = expectedVersion === require('../../client/package.json').version;
+  const requestedHub = candidate ? require('../../client/main/default-hub.cjs').buildDefaultHub() : null;
+  if (candidate && markerMode === 'read') {
+    // Older packages saved a Hub without recording which build selected it.
+    const legacyHub = requestedHub === 'https://previous.invalid' ? 'https://other.invalid' : 'https://previous.invalid';
+    fs.writeFileSync(path.join(profile, 'hub-endpoint.json'), JSON.stringify({ hub: legacyHub }));
+  }
   const server = net.createServer();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
@@ -100,11 +107,14 @@ async function main() {
     assert.equal(report.runtimeStart.version, expectedVersion, 'Running application version differs');
     assert.equal(path.resolve(report.runtimeStart.profile).toLowerCase(), path.resolve(profile).toLowerCase(), 'Application ignored profile isolation');
     assert.equal(report.runtimeStart.packaged, true, 'Expected the actual installed application');
-    if (expectedVersion === require('../../client/package.json').version) {
+    if (candidate) {
       report.defaultHubUrl = await evaluateMain("(()=>{const {app}=process.mainModule.require('electron');" +
         "return process.mainModule.require(app.getAppPath()+'/main/distribution.cjs').current().hubOrigin})()");
-      assert.equal(report.defaultHubUrl, require('../../client/main/default-hub.cjs').buildDefaultHub(),
+      assert.equal(report.defaultHubUrl, requestedHub,
         'Installed candidate default Hub differs from the build request');
+      report.activeHubUrl = await evaluateMain("(()=>{const {app}=process.mainModule.require('electron');" +
+        "return process.mainModule.require(app.getAppPath()+'/main/hub-endpoint.cjs').current(app).hub})()");
+      assert.equal(report.activeHubUrl, requestedHub, 'Installed candidate connected to another Hub at startup');
     }
     phase('secure-storage');
     report.secureStorage = await evaluateMain('(' + secureStorageProbe.toString() + ')(' +

@@ -103,14 +103,28 @@ source commit; do not move the published tag or claim the modified build has the
 original release's SHA. The workflow must be present on the default branch before
 GitHub exposes its manual entry.
 
-Inputs are `default_hub_url` (empty means `https://service.soduwork.ai`) and
-`artifact_label` (a short lowercase label such as `cn`, used only for downloads).
+Choose the deployment with `target_environment`.
+
+| Target | Bundled default Hub |
+| --- | --- |
+| `aws` | Public AWS default from the client |
+| `stage` | Repository variable `SODUWORK_STAGE_HUB_URL` |
+| `internal` | Repository variable `SODUWORK_INTERNAL_HUB_URL` |
+| `custom` (default) | Input `default_hub_url`, or the AWS default if empty |
+
+Configure each named deployment's repository variable before selecting it.
+Preflight rejects a missing variable or a manual URL supplied for a named target.
+Select `custom` to keep using a manual URL and an `artifact_label` such as `cn`.
+For named targets the default label is the environment name. An additional label
+is appended, for example `stage-qa`.
+
 It builds one environment, six desktop installers across four native jobs, reusing
 the public quality, binary-review, signing and installation acceptance gates.
 The existing `public-release` reviewer environment controls signing jobs. Original
 installer basenames, app identities, data directories, version and update trust
-remain unchanged. Native acceptance checks the installed candidate's default Hub;
-existing user-selected addresses continue to take precedence. The version must
+remain unchanged. Native acceptance checks the installed candidate's default Hub.
+A saved service selection takes precedence when it was made with a package that
+has the same bundled default. The version must
 already have a stable Release with `release-manifest.json` and `release-notes.json`.
 Preflight verifies both assets against their published digests, checks the notes
 against the release manifest, and shares the same inputs with all native jobs.
@@ -127,7 +141,10 @@ assets. Keep each environment's artifacts in a separate directory.
 Deployment remains outside this build workflow. Reuse the official same-version
 Hub image with the target environment's database, storage and service configuration.
 Verify migration/rollback readiness and deploy the Hub before enabling new clients.
-Verify the downloaded installer hashes, then upload one `installer` multipart file
+Choose the variant whose embedded default matches the target Hub. Check
+`acceptance.defaultHubUrl` in its native receipt and compare the installer's
+SHA-256 to the receipt. Identical installer bytes carry the same default on every
+download site. Upload one verified `installer` multipart file
 to the target Hub's `POST /api/v1/admin/client-releases/upload`, optionally choosing
 `channel=stable` or `channel=beta`. The Hub inspects, signs and registers each package
 as a disabled record. Configure the environment's signing key once as described in

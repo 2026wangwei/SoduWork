@@ -44,7 +44,8 @@ test('bundled metadata cannot inject another Hub or update signing key', () => {
   assert.throws(() => distribution.fromMetadata({ ...profile, hubOrigin: 'https://another.example.test' }), /differs/);
   assert.throws(() => distribution.fromMetadata({ ...profile, updateTrust: { schema: 1,
     keys: { injected: crypto.randomBytes(32).toString('base64') } } }), /differs/);
-  assert.throws(() => distribution.selected({ SODUWORK_RELEASE_HUB_URL: 'https://another.example.test' }), /does not match/);
+  assert.throws(() => distribution.selected({ SODUWORK_DEFAULT_HUB_URL: profile.hubOrigin,
+    SODUWORK_RELEASE_HUB_URL: 'https://another.example.test' }), /does not match/);
 });
 
 test('self-hosted update channels are explicit, validated and bound to package identity', () => {
