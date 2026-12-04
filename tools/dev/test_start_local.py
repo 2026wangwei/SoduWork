@@ -1076,6 +1076,21 @@ class LocalStartupTests(unittest.TestCase):
             output.write(b'ENOSPC\n')
         self.assertIsInstance(build.command_failure('Failed', log, offset, electron_download=True), build.DiskFullError)
 
+    def test_electron_http_failure_reports_only_the_current_status(self):
+        log = Path(self.temp.name) / 'startup.log'
+        log.write_bytes(b'HTTPError: Response code 404 (Not Found) for https://mirror.example/previous\n')
+        offset = log.stat().st_size
+        self.assertNotIn('HTTP 404', str(build.command_failure('Failed', log, offset, electron_download=True)))
+        with log.open('ab') as output:
+            output.write(b'[SoduWork Electron] Download request failed (ECONNRESET).\n'
+                         b'HTTPError: Response code 503 (Private reason) for https://mirror.example/private?key=fixture\n')
+
+        message = str(build.command_failure('Failed', log, offset, electron_download=True))
+        self.assertIn('Electron download failed (HTTP 503)', message)
+        for detail in ('HTTP 404', 'ECONNRESET', 'Private reason', 'mirror.example', 'key=fixture'):
+            self.assertNotIn(detail, message)
+        self.assertNotIn('HTTP 503', str(build.command_failure('Failed', log, offset)))
+
     def test_busy_port_is_left_running(self):
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))

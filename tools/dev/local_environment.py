@@ -79,6 +79,7 @@ def command_failure(message: str, log: Path, offset: int, *, electron_download: 
     prefix = f"{message}. See {log}. "
     portable_git_download_failed = False
     electron_error_code = None
+    electron_http_status = None
     try:
         with log.open('rb') as output:
             output.seek(offset)
@@ -97,9 +98,15 @@ def command_failure(message: str, log: Path, offset: int, *, electron_download: 
                                       text, re.M)
                     if match:
                         electron_error_code = match[1].decode('ascii')
+                    # @electron/get prints the status, reason, and URL on exit.
+                    response = re.search(rb'^HTTPError: Response code ([45][0-9]{2}) \(', text, re.M)
+                    if response:
+                        electron_http_status = response[1].decode('ascii')
                 tail = text[-128:]
     except OSError:
         pass  # Preserve the command failure even if its log cannot be read.
+    if electron_http_status:
+        electron_error_code = f'HTTP {electron_http_status}'
     if electron_error_code:
         return StartupError(prefix + f'Electron 下载失败 / Electron download failed ({electron_error_code}).')
     if portable_git_download_failed:
