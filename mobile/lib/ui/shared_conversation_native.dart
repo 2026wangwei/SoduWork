@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'package:webview_flutter_android/webview_flutter_android.dart';
@@ -43,7 +44,8 @@ class SharedConversationView extends StatefulWidget {
   State<SharedConversationView> createState() => _SharedConversationViewState();
 }
 
-class _SharedConversationViewState extends State<SharedConversationView> {
+class _SharedConversationViewState extends State<SharedConversationView>
+    implements ConversationPreviewBackHandler {
   late final WebViewController _controller;
   late final ConversationComposerController _composer;
   late final ComposerCommandTransport _composerTransport;
@@ -71,7 +73,6 @@ class _SharedConversationViewState extends State<SharedConversationView> {
     );
     _composer = ConversationComposerController(send: _composerTransport.send);
     _controller = WebViewController()
-      ..setBackgroundColor(_pageBackground)
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..addJavaScriptChannel(
         'SoduWorkNativeBridge',
@@ -112,8 +113,8 @@ class _SharedConversationViewState extends State<SharedConversationView> {
             }
           },
         ),
-      )
-      ..loadFlutterAsset('assets/shared-conversation/native-index.html');
+      );
+    unawaited(_loadPackagedPage());
     final android = _controller.platform;
     if (android is AndroidWebViewController) {
       unawaited(
@@ -151,6 +152,12 @@ class _SharedConversationViewState extends State<SharedConversationView> {
     );
   }
 
+  Future<void> _loadPackagedPage() async {
+    await _controller.setBackgroundColor(_pageBackground);
+    if (!mounted) return;
+    await _controller.loadFlutterAsset('assets/shared-conversation/native-index.html');
+  }
+
   Future<void> _refreshHistory() async {
     // Boot already loads history; do not queue refreshes for an unready page.
     if (!mounted || !_pageReady) return;
@@ -167,6 +174,31 @@ class _SharedConversationViewState extends State<SharedConversationView> {
         _documentUrl != null &&
         current == _documentUrl &&
         isPackagedConversation(current ?? '');
+  }
+
+  @override
+  Future<bool> dismissOpenPreview() async {
+    if (!_pageReady) return false;
+    final epoch = _epoch;
+    try {
+      if (!await _trustedPage() || epoch != _epoch) return false;
+      final dismissed = await _controller.runJavaScriptReturningResult('''
+        (() => {
+          const overlays = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+          const top = overlays[overlays.length - 1];
+          const imageClose = top?.querySelector('[data-catt-preview-close]');
+          if (imageClose) { imageClose.click(); return true; }
+          if (top?.querySelector('button[aria-label="关闭成果预览"]')) {
+            window.SoduWorkMobileDeliveryPreview.close();
+            return true;
+          }
+          return false;
+        })()
+      ''');
+      return dismissed == true || dismissed == 'true';
+    } on PlatformException {
+      return false;
+    }
   }
 
   Future<void> _activate(String url) async {
@@ -191,7 +223,6 @@ class _SharedConversationViewState extends State<SharedConversationView> {
         'window.soduWorkNativeActivate(${jsonEncode(_channel)});',
       );
       if (mounted && epoch == _epoch) {
-        setState(() => _surfaceThemed = true);
         _flushOutbox();
         if (!_refreshController.visible) {
           _post({'event': 'visibility', 'visible': false});
@@ -217,8 +248,14 @@ class _SharedConversationViewState extends State<SharedConversationView> {
       return;
     }
     if (message['channel'] != _channel ||
-        message['type'] != 'soduwork-conversation' ||
-        message['id'] is! String ||
+        message['type'] != 'soduwork-conversation') {
+      return;
+    }
+    if (message['event'] == 'appearance-painted') {
+      if (!_surfaceThemed) setState(() => _surfaceThemed = true);
+      return;
+    }
+    if (message['id'] is! String ||
         message['method'] is! String ||
         message['args'] is! Map) {
       return;
@@ -346,9 +383,7 @@ class _SharedConversationViewState extends State<SharedConversationView> {
   Widget build(BuildContext context) => _error == null
       ? ConversationComposerLayout(
           controller: _composer,
-          onRetry: () => unawaited(
-            _controller.loadFlutterAsset('assets/shared-conversation/native-index.html'),
-          ),
+          onRetry: () => unawaited(_loadPackagedPage()),
           child: Stack(
             fit: StackFit.expand,
             children: [
@@ -368,11 +403,7 @@ class _SharedConversationViewState extends State<SharedConversationView> {
                 FilledButton(
                   onPressed: () {
                     setState(() => _error = null);
-                    unawaited(
-                      _controller.loadFlutterAsset(
-                        'assets/shared-conversation/native-index.html',
-                      ),
-                    );
+                    unawaited(_loadPackagedPage());
                   },
                   child: Text(mobileText(context, '重试')),
                 ),

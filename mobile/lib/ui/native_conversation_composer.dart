@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart' show XFile;
@@ -29,26 +30,26 @@ class ConversationComposerLayout extends StatelessWidget {
   final Widget child;
   final VoidCallback? onRetry;
   @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: controller,
-    child: child,
-    builder: (context, page) {
-      final view = controller.view;
-      final panels = ConversationComposerController.rows(view?['panels']);
-      final handlesBack =
-          panels.isNotEmpty &&
-          TickerMode.valuesOf(context).enabled &&
-          !MobileSidebarInteraction.blockedOf(context);
-      final sheet = panels.isNotEmpty && isComposerSheet(panels.last)
-          ? panels.last
-          : null;
-      final workPicker = sheet != null && isComposerWorkPicker(sheet['kind']);
-      final anchored =
-          sheet != null &&
-          (sheet['kind'] == 'catalog' ||
-              (view!.containsKey('attachmentActions') && workPicker));
-      return LayoutBuilder(
-        builder: (context, constraints) => PopScope(
+  Widget build(BuildContext context) {
+    final content = AnimatedBuilder(
+      animation: controller,
+      child: child,
+      builder: (context, page) {
+        final view = controller.view;
+        final panels = ConversationComposerController.rows(view?['panels']);
+        final handlesBack =
+            panels.isNotEmpty &&
+            TickerMode.valuesOf(context).enabled &&
+            !MobileSidebarInteraction.blockedOf(context);
+        final sheet = panels.isNotEmpty && isComposerSheet(panels.last)
+            ? panels.last
+            : null;
+        final workPicker = sheet != null && isComposerWorkPicker(sheet['kind']);
+        final anchored =
+            sheet != null &&
+            (sheet['kind'] == 'catalog' ||
+                (view!.containsKey('attachmentActions') && workPicker));
+        return PopScope(
           canPop: !handlesBack,
           onPopInvokedWithResult: (didPop, result) {
             if (!didPop && handlesBack) controller.act('close');
@@ -66,7 +67,18 @@ class ConversationComposerLayout extends StatelessWidget {
                         Listener(
                           behavior: HitTestBehavior.translucent,
                           onPointerUp: (_) => controller.touchTranscript(),
-                          child: page!,
+                          child:
+                              !kIsWeb &&
+                                  defaultTargetPlatform ==
+                                      TargetPlatform.android
+                              ? _AndroidTranscriptViewport(
+                                  emptyWelcome:
+                                      view?['emptyWelcome'] == true &&
+                                      controller.error.isEmpty &&
+                                      panels.isEmpty,
+                                  child: page!,
+                                )
+                              : page!,
                         ),
                         if (anchored)
                           LayoutBuilder(
@@ -123,11 +135,7 @@ class ConversationComposerLayout extends StatelessWidget {
                     ),
                   ),
                   if (view != null)
-                    NativeConversationComposer(
-                      controller: controller,
-                      availableHeight: constraints.maxHeight,
-                      availableWidth: constraints.maxWidth,
-                    )
+                    NativeConversationComposer(controller: controller)
                   else
                     ColoredBox(
                       color: Theme.of(context).colorScheme.surface,
@@ -157,16 +165,21 @@ class ConversationComposerLayout extends StatelessWidget {
                             top: false,
                             child: Padding(
                               padding: const EdgeInsets.all(8),
-                              child: ConversationComposerPanel(
-                                panel: sheet,
-                                controller: controller,
-                                maxHeight: math.max(
-                                  48,
-                                  math.min(
-                                    560,
-                                    constraints.maxHeight -
-                                        24 -
-                                        MediaQuery.paddingOf(context).bottom,
+                              child: Builder(
+                                builder: (context) => ConversationComposerPanel(
+                                  panel: sheet,
+                                  controller: controller,
+                                  maxHeight: math.max(
+                                    48,
+                                    math.min(
+                                      560,
+                                      _ComposerViewport.extentOf(
+                                            context,
+                                            Axis.vertical,
+                                          ) -
+                                          24 -
+                                          MediaQuery.paddingOf(context).bottom,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -179,10 +192,100 @@ class ConversationComposerLayout extends StatelessWidget {
                 ),
             ],
           ),
+        );
+      },
+    );
+    return LayoutBuilder(
+      builder: (_, bounds) =>
+          _ComposerViewport(size: bounds.biggest, child: content),
+    );
+  }
+}
+
+// Keep the Android WebView at its resting height while the keyboard moves the
+// centred welcome content. The surrounding viewport still shrinks and clips.
+class _AndroidTranscriptViewport extends StatefulWidget {
+  const _AndroidTranscriptViewport({
+    required this.emptyWelcome,
+    required this.child,
+  });
+  final bool emptyWelcome;
+  final Widget child;
+
+  @override
+  State<_AndroidTranscriptViewport> createState() =>
+      _AndroidTranscriptViewportState();
+}
+
+class _AndroidTranscriptViewportState
+    extends State<_AndroidTranscriptViewport> {
+  Size? _screen;
+  Size? _closed;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, bounds) {
+      final display = View.of(context);
+      final screen = display.physicalSize / display.devicePixelRatio;
+      final area = bounds.biggest;
+      if (_screen != screen) {
+        _screen = screen;
+        _closed = null;
+      }
+      if (display.viewInsets.bottom == 0) _closed = area;
+      var height = area.height;
+      if (widget.emptyWelcome &&
+          _closed?.width == area.width &&
+          area.width >= 320 &&
+          area.height >= 160 &&
+          MediaQuery.textScalerOf(context).scale(16) <= 16) {
+        // The welcome CSS removes its logo at 360px. Keep one centred WebView
+        // size on each side of that breakpoint. Give tiny windows and larger
+        // text the real viewport so wrapped greetings can still scroll.
+        const compactHeight = 360.0;
+        final restingHeight = _closed!.height;
+        height = area.height > compactHeight
+            ? math.max(area.height, restingHeight)
+            : math.min(compactHeight, math.max(area.height, restingHeight));
+      }
+      return ClipRect(
+        child: OverflowBox(
+          minHeight: height,
+          maxHeight: height,
+          child: widget.child,
         ),
       );
     },
   );
+}
+
+// The IME changes the available height on each animation frame. Only the
+// widgets positioning the composer and its panels need those height updates.
+class _ComposerViewport extends InheritedModel<Axis> {
+  const _ComposerViewport({required this.size, required super.child});
+  final Size size;
+
+  static double extentOf(BuildContext context, Axis axis) {
+    final size = InheritedModel.inheritFrom<_ComposerViewport>(
+      context,
+      aspect: axis,
+    )!.size;
+    return axis == Axis.horizontal ? size.width : size.height;
+  }
+
+  @override
+  bool updateShouldNotify(_ComposerViewport oldWidget) =>
+      oldWidget.size != size;
+
+  @override
+  bool updateShouldNotifyDependent(
+    _ComposerViewport oldWidget,
+    Set<Axis> dependencies,
+  ) =>
+      (dependencies.contains(Axis.horizontal) &&
+          oldWidget.size.width != size.width) ||
+      (dependencies.contains(Axis.vertical) &&
+          oldWidget.size.height != size.height);
 }
 
 class _ConversationOpening extends StatefulWidget {
@@ -261,15 +364,8 @@ class _ConversationOpeningState extends State<_ConversationOpening> {
 }
 
 class NativeConversationComposer extends StatefulWidget {
-  const NativeConversationComposer({
-    super.key,
-    required this.controller,
-    required this.availableHeight,
-    required this.availableWidth,
-  });
+  const NativeConversationComposer({super.key, required this.controller});
   final ConversationComposerController controller;
-  final double availableHeight;
-  final double availableWidth;
   @override
   State<NativeConversationComposer> createState() =>
       _ConversationComposerState();
@@ -287,7 +383,8 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
   bool _pickerOpened = false;
   bool? _pickerHadEditorFocus;
   Map<String, String> _previousChoices = {};
-  bool get _narrowToolbar => widget.availableWidth <= 360;
+  bool get _narrowToolbar =>
+      _ComposerViewport.extentOf(context, Axis.horizontal) <= 360;
 
   void _revealChangedChoice(List<Map<String, dynamic>> actions) {
     final choices = actions.where((row) => row['slot'] == 'picked').toList();
@@ -711,20 +808,15 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
         _attachmentsOpen &&
         canAttach &&
         ConversationComposerController.rows(view['panels']).isEmpty;
-    final showQuickActions =
-        modern &&
-        (quickActions.isNotEmpty || workOptions.isNotEmpty) &&
-        (openPanels.isEmpty ||
-            (workPickerOpen &&
-                workOptions.isNotEmpty &&
-                widget.availableHeight > 280));
-    if (showQuickActions && !workPickerOpen) _revealChangedChoice(quickActions);
-    final height = widget.availableHeight.isFinite
-        ? widget.availableHeight
-        : MediaQuery.sizeOf(context).height;
+    final availableWidth = _ComposerViewport.extentOf(context, Axis.horizontal);
+    final hasQuickActions =
+        modern && (quickActions.isNotEmpty || workOptions.isNotEmpty);
+    if (hasQuickActions && openPanels.isEmpty) {
+      _revealChangedChoice(quickActions);
+    }
     final trayWidth = math.max(
       1.0,
-      widget.availableWidth - MediaQuery.paddingOf(context).horizontal - 24,
+      availableWidth - MediaQuery.paddingOf(context).horizontal - 24,
     );
     final labelSize = MediaQuery.textScalerOf(context).scale(12);
     const trayGap = 5.0;
@@ -735,20 +827,6 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
             .toInt();
     final cellWidth = (trayWidth + trayGap) / trayColumns - trayGap;
     final actionHeight = math.max(cellWidth, 34 + labelSize * 2.4);
-    final actionRows = (attachmentActions.length / trayColumns).ceil();
-    final hasPhotoGrid =
-        attachmentActions.any((a) => a['slot'] == 'photo') &&
-        (supportsDevicePhotos ||
-            ConversationComposerController.rows(
-              view['recentPhotos'],
-            ).isNotEmpty);
-    final attachmentPanelHeight = math.min(
-      height * .35,
-      12 +
-          actionRows * (actionHeight + trayGap) -
-          trayGap +
-          (hasPhotoGrid ? (cellWidth + trayGap) * 2 : 0),
-    );
     final disclaimer = mobileText(context, '内容由 AI 生成，请核实重要信息');
     double textHeight(
       String text,
@@ -765,7 +843,7 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
         ),
         textDirection: Directionality.of(context),
         textScaler: MediaQuery.textScalerOf(context),
-      )..layout(maxWidth: math.max(1, widget.availableWidth - 24 - inset));
+      )..layout(maxWidth: math.max(1, availableWidth - 24 - inset));
       final result = painter.height;
       painter.dispose();
       return result;
@@ -780,12 +858,6 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
         ? view['modelBlockReason']?.toString() ?? ''
         : '';
     final notice = existingNotice.isNotEmpty ? existingNotice : modelNotice;
-    final maxFeedbackHeight = height * .25;
-    final feedbackHeight = math.min(
-      maxFeedbackHeight,
-      (notice.isEmpty ? 0.0 : textHeight(notice, 12, inset: 8) + 8) +
-          (errorText.isEmpty ? 0.0 : textHeight(errorText, 12)),
-    );
     // The attachment and mode strips each need a fully visible row above the editor.
     final choiceHeight = math.max(
       44.0,
@@ -796,493 +868,554 @@ class _ConversationComposerState extends State<NativeConversationComposer> {
         (hasFiles ? 64 : 0) +
         (hasChoices ? choiceHeight : 0) +
         (hasFiles && hasChoices ? 6 : 0);
-    final composerChromeHeight =
-        (showQuickActions ? 44.0 : 0.0) +
-        (showAttachmentPanel ? attachmentPanelHeight : 0) +
-        feedbackHeight +
-        MediaQuery.paddingOf(context).bottom +
-        textHeight(disclaimer, 10, lineHeight: 1.2);
-    // Safari also measures this size on Flutter's transparent editing element.
-    const draftFontSize = 16.0;
-    final selectionRoom =
-        height -
-        composerChromeHeight -
-        math.max(
-          44,
-          MediaQuery.textScalerOf(context).scale(draftFontSize) * 1.5 + 20,
-        ) -
-        12 -
-        (panels.isEmpty ? 0 : 48);
-    final chipsHeight =
-        !hasFiles && selectedNodes.any((node) => node['kind'] != 'chip')
-        ? math.min(80.0, height * .15)
-        : math.min(
-            selectionContentHeight,
-            math.max(choiceHeight + 12, selectionRoom),
-          );
-    const composerBorderWidth = 1.0;
-    final reserved =
-        69 +
-        // Container includes both border edges outside its child height.
-        composerBorderWidth * 2 +
-        composerChromeHeight;
-    final inputHeight = math.max(
-      44.0,
-      math.min(
-        212.0,
-        math.min(
-          height * .28,
-          height -
-              reserved -
-              (chips.isEmpty ? 0 : chipsHeight) -
-              (panels.isEmpty ? 0 : 48),
-        ),
-      ),
-    );
-    final panelHeight = math.max(
-      48.0,
-      math.min(
-        280.0,
-        math.min(
-          height * .38,
-          height - inputHeight - (chips.isEmpty ? 0 : chipsHeight) - reserved,
-        ),
-      ),
-    );
     final buttons = toolbar.where((row) => row['slot'] != 'library').toList();
     final hasModel = buttons.any((row) => row['slot'] == 'model');
     final send = buttons.where((row) => row['slot'] == 'send').firstOrNull;
+    // Safari also measures this size on Flutter's transparent editing element.
+    const draftFontSize = 16.0;
     final actionBottomInset = math.max(
       0.0,
       (MediaQuery.textScalerOf(context).scale(draftFontSize) * 1.5 + 20 - 44) /
           2,
     );
-    final editor = ConstrainedBox(
-      key: const ValueKey('native-composer-editor-container'),
-      constraints: BoxConstraints(maxHeight: inputHeight),
-      child: CallbackShortcuts(
-        bindings: {
-          const SingleActivator(LogicalKeyboardKey.enter, control: true): () =>
-              _submit(),
-          const SingleActivator(LogicalKeyboardKey.enter, meta: true): () =>
-              _submit(),
-          const SingleActivator(LogicalKeyboardKey.escape): () =>
-              showAttachmentPanel
-              ? _closeLocalPanels()
-              : controller.act('close'),
-        },
-        child: Scrollbar(
-          controller: scroll,
-          child: TextField(
-            key: const Key('native-conversation-input'),
-            controller: controller.editor,
-            onTap: () {
-              if (ConversationComposerController.rows(
-                view['panels'],
-              ).isNotEmpty) {
-                controller.act('close');
-              } else {
-                _closeLocalPanels();
+    final editorContent = CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.enter, control: true): () =>
+            _submit(),
+        const SingleActivator(LogicalKeyboardKey.enter, meta: true): () =>
+            _submit(),
+        const SingleActivator(LogicalKeyboardKey.escape): () =>
+            showAttachmentPanel ? _closeLocalPanels() : controller.act('close'),
+      },
+      child: Scrollbar(
+        controller: scroll,
+        child: TextField(
+          key: const Key('native-conversation-input'),
+          controller: controller.editor,
+          onTap: () {
+            if (ConversationComposerController.rows(
+              view['panels'],
+            ).isNotEmpty) {
+              controller.act('close');
+            } else {
+              _closeLocalPanels();
+            }
+          },
+          focusNode: controller.focus,
+          scrollController: scroll,
+          enabled: view['disabled'] != true,
+          keyboardType: TextInputType.multiline,
+          textInputAction: TextInputAction.newline,
+          textAlignVertical: modern ? TextAlignVertical.center : null,
+          minLines: 1,
+          maxLines: 8,
+          maxLength: 200000,
+          maxLengthEnforcement:
+              MaxLengthEnforcement.truncateAfterCompositionEnds,
+          style: TextStyle(
+            fontSize: draftFontSize,
+            height: 1.5,
+            color: palette.onSurface,
+          ),
+          contentInsertionConfiguration: ContentInsertionConfiguration(
+            onContentInserted: (content) {
+              if (modern && !canAttach) return;
+              final data = content.data;
+              if (data != null) {
+                controller.addFiles([
+                  XFile.fromData(
+                    data,
+                    name: 'clipboard.${content.mimeType.split('/').last}',
+                    path: 'clipboard.${content.mimeType.split('/').last}',
+                    mimeType: content.mimeType,
+                  ),
+                ]);
               }
             },
-            focusNode: controller.focus,
-            scrollController: scroll,
-            enabled: view['disabled'] != true,
-            keyboardType: TextInputType.multiline,
-            textInputAction: TextInputAction.newline,
-            textAlignVertical: modern ? TextAlignVertical.center : null,
-            minLines: 1,
-            maxLines: 8,
-            maxLength: 200000,
-            maxLengthEnforcement:
-                MaxLengthEnforcement.truncateAfterCompositionEnds,
-            style: TextStyle(
+          ),
+          decoration: InputDecoration(
+            counterText: '',
+            hintStyle: TextStyle(
               fontSize: draftFontSize,
               height: 1.5,
-              color: palette.onSurface,
+              color: context.soduWorkTheme.inkMuted,
             ),
-            contentInsertionConfiguration: ContentInsertionConfiguration(
-              onContentInserted: (content) {
-                if (modern && !canAttach) return;
-                final data = content.data;
-                if (data != null) {
-                  controller.addFiles([
-                    XFile.fromData(
-                      data,
-                      name: 'clipboard.${content.mimeType.split('/').last}',
-                      path: 'clipboard.${content.mimeType.split('/').last}',
-                      mimeType: content.mimeType,
-                    ),
-                  ]);
-                }
-              },
-            ),
-            decoration: InputDecoration(
-              counterText: '',
-              hintStyle: TextStyle(
-                fontSize: draftFontSize,
-                height: 1.5,
-                color: context.soduWorkTheme.inkMuted,
-              ),
-              hintMaxLines: modern ? 1 : null,
-              hintText:
-                  view['placeholder']?.toString() ??
-                  mobileText(context, '输入工作要求'),
-              filled: false,
-              isDense: modern ? true : null,
-              contentPadding: modern
-                  ? const EdgeInsets.fromLTRB(10, 10, 2, 10)
-                  : const EdgeInsets.fromLTRB(16, 12, 16, 6),
-              border: InputBorder.none,
-              enabledBorder: InputBorder.none,
-              focusedBorder: InputBorder.none,
-              disabledBorder: InputBorder.none,
-              errorBorder: InputBorder.none,
-              focusedErrorBorder: InputBorder.none,
-            ),
+            hintMaxLines: modern ? 1 : null,
+            hintText:
+                view['placeholder']?.toString() ??
+                mobileText(context, '输入工作要求'),
+            filled: false,
+            isDense: modern ? true : null,
+            contentPadding: modern
+                ? const EdgeInsets.fromLTRB(10, 10, 2, 10)
+                : const EdgeInsets.fromLTRB(16, 12, 16, 6),
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+            disabledBorder: InputBorder.none,
+            errorBorder: InputBorder.none,
+            focusedErrorBorder: InputBorder.none,
           ),
         ),
       ),
     );
+    final feedbackContentHeight =
+        (notice.isEmpty ? 0.0 : textHeight(notice, 12, inset: 8) + 8) +
+        (errorText.isEmpty ? 0.0 : textHeight(errorText, 12));
+    final disclaimerHeight = textHeight(disclaimer, 10, lineHeight: 1.2);
     final handlesAttachmentBack =
         showAttachmentPanel &&
         TickerMode.valuesOf(context).enabled &&
         !MobileSidebarInteraction.blockedOf(context);
-    return PopScope(
-      canPop: !handlesAttachmentBack,
-      onPopInvokedWithResult: (didPop, result) {
-        if (!didPop && handlesAttachmentBack) {
-          _closeLocalPanels();
-        }
-      },
-      child: Material(
-        color: palette.surface,
-        child: SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (panels.isNotEmpty)
-                  Container(
-                    key: const ValueKey('native-composer-options'),
-                    constraints: BoxConstraints(maxHeight: panelHeight),
-                    margin: const EdgeInsets.only(bottom: 6),
-                    decoration: BoxDecoration(
-                      color: palette.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Row(
+    return Builder(
+      builder: (context) {
+        final availableHeight = _ComposerViewport.extentOf(
+          context,
+          Axis.vertical,
+        );
+        final showQuickActions =
+            hasQuickActions &&
+            (openPanels.isEmpty ||
+                (workPickerOpen &&
+                    workOptions.isNotEmpty &&
+                    availableHeight > 280));
+        final height = availableHeight.isFinite
+            ? availableHeight
+            : MediaQuery.sizeOf(context).height;
+        // Both attachment pages occupy the same space, including when the
+        // recent photos arrive asynchronously or no photos are available.
+        final attachmentPanelHeight = math.min(
+          height * .35,
+          40 + actionHeight + cellWidth,
+        );
+        final maxFeedbackHeight = height * .25;
+        final feedbackHeight = math.min(
+          maxFeedbackHeight,
+          feedbackContentHeight,
+        );
+        final composerChromeHeight =
+            (showQuickActions ? 44.0 : 0.0) +
+            (showAttachmentPanel ? attachmentPanelHeight : 0) +
+            feedbackHeight +
+            MediaQuery.paddingOf(context).bottom +
+            disclaimerHeight;
+        final selectionRoom =
+            height -
+            composerChromeHeight -
+            math.max(
+              44,
+              MediaQuery.textScalerOf(context).scale(draftFontSize) * 1.5 + 20,
+            ) -
+            12 -
+            (panels.isEmpty ? 0 : 48);
+        final chipsHeight =
+            !hasFiles && selectedNodes.any((node) => node['kind'] != 'chip')
+            ? math.min(80.0, height * .15)
+            : math.min(
+                selectionContentHeight,
+                math.max(choiceHeight + 12, selectionRoom),
+              );
+        const composerBorderWidth = 1.0;
+        final reserved =
+            69 +
+            // Container includes both border edges outside its child height.
+            composerBorderWidth * 2 +
+            composerChromeHeight;
+        final inputHeight = math.max(
+          44.0,
+          math.min(
+            212.0,
+            math.min(
+              height * .28,
+              height -
+                  reserved -
+                  (chips.isEmpty ? 0 : chipsHeight) -
+                  (panels.isEmpty ? 0 : 48),
+            ),
+          ),
+        );
+        final panelHeight = math.max(
+          48.0,
+          math.min(
+            280.0,
+            math.min(
+              height * .38,
+              height -
+                  inputHeight -
+                  (chips.isEmpty ? 0 : chipsHeight) -
+                  reserved,
+            ),
+          ),
+        );
+        final editor = ConstrainedBox(
+          key: const ValueKey('native-composer-editor-container'),
+          constraints: BoxConstraints(maxHeight: inputHeight),
+          child: editorContent,
+        );
+        return PopScope(
+          canPop: !handlesAttachmentBack,
+          onPopInvokedWithResult: (didPop, result) {
+            if (!didPop && handlesAttachmentBack) {
+              _closeLocalPanels();
+            }
+          },
+          child: Material(
+            color: palette.surface,
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (panels.isNotEmpty)
+                      Container(
+                        key: const ValueKey('native-composer-options'),
+                        constraints: BoxConstraints(maxHeight: panelHeight),
+                        margin: const EdgeInsets.only(bottom: 6),
+                        decoration: BoxDecoration(
+                          color: palette.surfaceContainerLow,
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                panels.last['label']?.toString() ??
-                                    mobileText(context, '选择'),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            IconButton(
-                              tooltip: mobileText(context, '关闭选项'),
-                              onPressed: () => controller.act('close'),
-                              icon: const Icon(Icons.close_rounded, size: 20),
-                            ),
-                          ],
-                        ),
-                        Flexible(
-                          child: ConversationComposerNodes(
-                            scrollable: true,
-                            nodes: ConversationComposerController.rows(
-                              panels.last['nodes'],
-                            ),
-                            controller: controller,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                if (notice.isNotEmpty || errorText.isNotEmpty)
-                  ConstrainedBox(
-                    constraints: BoxConstraints(maxHeight: maxFeedbackHeight),
-                    child: SingleChildScrollView(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (notice.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-                              child: Text(
-                                notice,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: palette.onSurfaceVariant,
+                            Row(
+                              children: [
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Text(
+                                    panels.last['label']?.toString() ??
+                                        mobileText(context, '选择'),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
                                 ),
-                              ),
+                                IconButton(
+                                  tooltip: mobileText(context, '关闭选项'),
+                                  onPressed: () => controller.act('close'),
+                                  icon: const Icon(
+                                    Icons.close_rounded,
+                                    size: 20,
+                                  ),
+                                ),
+                              ],
                             ),
-                          if (errorText.isNotEmpty)
-                            Text(
-                              errorText,
-                              style: TextStyle(
-                                color: palette.error,
-                                fontSize: 12,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                if (showQuickActions)
-                  SizedBox(
-                    width: double.infinity,
-                    child: TextFieldTapRegion(
-                      child: ComposerQuickActions(
-                        actions: workPickerOpen ? const [] : quickActions,
-                        openGroup: workPickerOpen ? 'work-config' : _quickGroup,
-                        onGroup: workPickerOpen
-                            ? (_) => controller.act('close')
-                            : _selectQuickGroup,
-                        onActivate: _quick,
-                        workOptions: workOptions,
-                        anchorFor: (group) =>
-                            _groupAnchors.putIfAbsent(group, GlobalKey.new),
-                      ),
-                    ),
-                  ),
-                Container(
-                  key: const ValueKey('native-composer-surface'),
-                  decoration: BoxDecoration(
-                    color: palette.brightness == Brightness.dark
-                        ? palette.surfaceContainerLow
-                        : palette.surfaceContainerLowest,
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: palette.brightness == Brightness.dark
-                          ? palette.outlineVariant
-                          : palette.outline.withValues(alpha: .65),
-                      width: composerBorderWidth,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: palette.shadow.withValues(alpha: .035),
-                        blurRadius: 12,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (chips.isNotEmpty)
-                        ConstrainedBox(
-                          key: const ValueKey('native-composer-attachments'),
-                          constraints: BoxConstraints(maxHeight: chipsHeight),
-                          child: SingleChildScrollView(
-                            reverse: hasFiles && hasChoices,
-                            padding: hasFiles
-                                ? const EdgeInsets.fromLTRB(12, 8, 12, 4)
-                                : const EdgeInsets.symmetric(horizontal: 10),
-                            child: ConversationComposerNodes(
-                              nodes: chips,
-                              controller: controller,
-                              selections: true,
-                              attachmentTail: modern && hasFiles && canAttach
-                                  ? _attachmentToggle(
-                                      key:
-                                          'native-composer-attachment-add-tail',
-                                      enabled: true,
-                                      besideAttachment: true,
-                                    )
-                                  : null,
-                            ),
-                          ),
-                        ),
-                      if (modern)
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            if (canAttach && camera != null)
-                              ValueListenableBuilder<TextEditingValue>(
-                                valueListenable: controller.editor,
-                                builder: (context, value, _) {
-                                  if (value.text.isNotEmpty ||
-                                      hasFiles ||
-                                      send?['stop'] == true ||
-                                      send?['busy'] == true ||
-                                      view['hasSendableSelection'] == true) {
-                                    return const SizedBox.shrink();
-                                  }
-                                  return Padding(
-                                    key: _cameraAnchor,
-                                    padding: EdgeInsets.only(
-                                      bottom: actionBottomInset,
-                                    ),
-                                    child: IconButton(
-                                      key: const ValueKey(
-                                        'native-composer-camera',
-                                      ),
-                                      tooltip: camera['label']?.toString(),
-                                      onPressed: () => _quick(camera),
-                                      style: IconButton.styleFrom(
-                                        fixedSize: const Size.square(44),
-                                        minimumSize: const Size.square(44),
-                                        tapTargetSize:
-                                            MaterialTapTargetSize.shrinkWrap,
-                                        foregroundColor:
-                                            palette.onSurfaceVariant,
-                                        padding: EdgeInsets.zero,
-                                      ),
-                                      icon: ConversationComposerIcon(
-                                        node: camera,
-                                        size: 22,
-                                      ),
-                                    ),
-                                  );
-                                },
-                              ),
-                            Expanded(
-                              child: ConversationVoiceInput(
-                                key: ValueKey(controller.generation),
+                            Flexible(
+                              child: ConversationComposerNodes(
+                                scrollable: true,
+                                nodes: ConversationComposerController.rows(
+                                  panels.last['nodes'],
+                                ),
                                 controller: controller,
-                                enabled:
-                                    view['disabled'] != true &&
-                                    send?['busy'] != true &&
-                                    send?['stop'] != true &&
-                                    openPanels.isEmpty &&
-                                    !showAttachmentPanel,
-                                editor: editor,
-                              ),
-                            ),
-                            Padding(
-                              padding: EdgeInsetsDirectional.only(
-                                end: 4,
-                                bottom: actionBottomInset,
-                              ),
-                              child: ValueListenableBuilder<TextEditingValue>(
-                                valueListenable: controller.editor,
-                                builder: (context, value, _) {
-                                  final showSend =
-                                      value.text.trim().isNotEmpty ||
-                                      hasFiles ||
-                                      view['hasSendableSelection'] == true ||
-                                      send?['stop'] == true ||
-                                      send?['busy'] == true;
-                                  return Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      if (showSend && !hasFiles && canAttach)
-                                        _attachmentToggle(
-                                          key: 'native-composer-attachment-add',
-                                          enabled: true,
-                                        ),
-                                      if (showSend && send != null)
-                                        _button(send)
-                                      else
-                                        _attachmentToggle(
-                                          key: 'native-composer-add',
-                                          enabled: canAttach,
-                                          primary: true,
-                                        ),
-                                    ],
-                                  );
-                                },
                               ),
                             ),
                           ],
-                        )
-                      else ...[
-                        editor,
-                        Padding(
-                          padding: EdgeInsets.only(
-                            left: _narrowToolbar ? 2 : 6,
-                            right: _narrowToolbar ? 2 : 6,
-                            bottom: 6,
-                          ),
-                          child: Row(
+                        ),
+                      ),
+                    if (notice.isNotEmpty || errorText.isNotEmpty)
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight: maxFeedbackHeight,
+                        ),
+                        child: SingleChildScrollView(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              for (final row in buttons)
-                                if (row['slot'] == 'model')
-                                  Expanded(
-                                    child: Align(
-                                      alignment:
-                                          AlignmentDirectional.centerStart,
-                                      child: _button(row),
+                              if (notice.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    4,
+                                    0,
+                                    4,
+                                    8,
+                                  ),
+                                  child: Text(
+                                    notice,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: palette.onSurfaceVariant,
                                     ),
-                                  )
-                                else ...[
-                                  if (row['slot'] == 'send' && !hasModel)
-                                    const Spacer(),
-                                  _button(row),
-                                ],
+                                  ),
+                                ),
+                              if (errorText.isNotEmpty)
+                                Text(
+                                  errorText,
+                                  style: TextStyle(
+                                    color: palette.error,
+                                    fontSize: 12,
+                                  ),
+                                ),
                             ],
                           ),
                         ),
-                      ],
-                    ],
-                  ),
-                ),
-                if (showAttachmentPanel)
-                  ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxHeight: attachmentPanelHeight,
-                    ),
-                    child: SingleChildScrollView(
-                      primary: false,
+                      ),
+                    if (showQuickActions)
+                      SizedBox(
+                        width: double.infinity,
+                        child: TextFieldTapRegion(
+                          child: ComposerQuickActions(
+                            actions: workPickerOpen ? const [] : quickActions,
+                            openGroup: workPickerOpen
+                                ? 'work-config'
+                                : _quickGroup,
+                            onGroup: workPickerOpen
+                                ? (_) => controller.act('close')
+                                : _selectQuickGroup,
+                            onActivate: _quick,
+                            workOptions: workOptions,
+                            anchorFor: (group) =>
+                                _groupAnchors.putIfAbsent(group, GlobalKey.new),
+                          ),
+                        ),
+                      ),
+                    Container(
+                      key: const ValueKey('native-composer-surface'),
+                      decoration: BoxDecoration(
+                        color: palette.brightness == Brightness.dark
+                            ? palette.surfaceContainerLow
+                            : palette.surfaceContainerLowest,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: palette.brightness == Brightness.dark
+                              ? palette.outlineVariant
+                              : palette.outline.withValues(alpha: .65),
+                          width: composerBorderWidth,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: palette.shadow.withValues(alpha: .035),
+                            blurRadius: 12,
+                            offset: const Offset(0, 2),
+                          ),
+                        ],
+                      ),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          ComposerAttachmentActions(
-                            actions: attachmentActions,
-                            tileWidth: cellWidth,
-                            tileHeight: actionHeight,
-                            anchorFor: (slot) =>
-                                _sourceAnchors.putIfAbsent(slot, GlobalKey.new),
-                            onActivate: _quick,
-                          ),
-                          if (attachmentActions.any(
-                            (a) => a['slot'] == 'photo',
-                          ))
-                            if (supportsDevicePhotos)
-                              DeviceRecentPhotos(
-                                columns: trayColumns,
-                                controller: controller,
-                                fallback: ComposerRecentPhotos(
+                          if (chips.isNotEmpty)
+                            ConstrainedBox(
+                              key: const ValueKey(
+                                'native-composer-attachments',
+                              ),
+                              constraints: BoxConstraints(
+                                maxHeight: chipsHeight,
+                              ),
+                              child: SingleChildScrollView(
+                                reverse: hasFiles && hasChoices,
+                                padding: hasFiles
+                                    ? const EdgeInsets.fromLTRB(12, 8, 12, 4)
+                                    : const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                      ),
+                                child: ConversationComposerNodes(
+                                  nodes: chips,
+                                  controller: controller,
+                                  selections: true,
+                                  attachmentTail:
+                                      modern && hasFiles && canAttach
+                                      ? _attachmentToggle(
+                                          key:
+                                              'native-composer-attachment-add-tail',
+                                          enabled: true,
+                                          besideAttachment: true,
+                                        )
+                                      : null,
+                                ),
+                              ),
+                            ),
+                          if (modern)
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                if (canAttach && camera != null)
+                                  ValueListenableBuilder<TextEditingValue>(
+                                    valueListenable: controller.editor,
+                                    builder: (context, value, _) {
+                                      if (value.text.isNotEmpty ||
+                                          hasFiles ||
+                                          send?['stop'] == true ||
+                                          send?['busy'] == true ||
+                                          view['hasSendableSelection'] ==
+                                              true) {
+                                        return const SizedBox.shrink();
+                                      }
+                                      return Padding(
+                                        key: _cameraAnchor,
+                                        padding: EdgeInsets.only(
+                                          bottom: actionBottomInset,
+                                        ),
+                                        child: IconButton(
+                                          key: const ValueKey(
+                                            'native-composer-camera',
+                                          ),
+                                          tooltip: camera['label']?.toString(),
+                                          onPressed: () => _quick(camera),
+                                          style: IconButton.styleFrom(
+                                            fixedSize: const Size.square(44),
+                                            minimumSize: const Size.square(44),
+                                            tapTargetSize: MaterialTapTargetSize
+                                                .shrinkWrap,
+                                            foregroundColor:
+                                                palette.onSurfaceVariant,
+                                            padding: EdgeInsets.zero,
+                                          ),
+                                          icon: ConversationComposerIcon(
+                                            node: camera,
+                                            size: 22,
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                Expanded(
+                                  child: ConversationVoiceInput(
+                                    key: ValueKey(controller.generation),
+                                    controller: controller,
+                                    enabled:
+                                        view['disabled'] != true &&
+                                        send?['busy'] != true &&
+                                        send?['stop'] != true &&
+                                        openPanels.isEmpty &&
+                                        !showAttachmentPanel,
+                                    editor: editor,
+                                  ),
+                                ),
+                                Padding(
+                                  padding: EdgeInsetsDirectional.only(
+                                    end: 4,
+                                    bottom: actionBottomInset,
+                                  ),
+                                  child: ValueListenableBuilder<TextEditingValue>(
+                                    valueListenable: controller.editor,
+                                    builder: (context, value, _) {
+                                      final showSend =
+                                          value.text.trim().isNotEmpty ||
+                                          hasFiles ||
+                                          view['hasSendableSelection'] ==
+                                              true ||
+                                          send?['stop'] == true ||
+                                          send?['busy'] == true;
+                                      return Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (showSend &&
+                                              !hasFiles &&
+                                              canAttach)
+                                            _attachmentToggle(
+                                              key:
+                                                  'native-composer-attachment-add',
+                                              enabled: true,
+                                            ),
+                                          if (showSend && send != null)
+                                            _button(send)
+                                          else
+                                            _attachmentToggle(
+                                              key: 'native-composer-add',
+                                              enabled: canAttach,
+                                              primary: true,
+                                            ),
+                                        ],
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ],
+                            )
+                          else ...[
+                            editor,
+                            Padding(
+                              padding: EdgeInsets.only(
+                                left: _narrowToolbar ? 2 : 6,
+                                right: _narrowToolbar ? 2 : 6,
+                                bottom: 6,
+                              ),
+                              child: Row(
+                                children: [
+                                  for (final row in buttons)
+                                    if (row['slot'] == 'model')
+                                      Expanded(
+                                        child: Align(
+                                          alignment:
+                                              AlignmentDirectional.centerStart,
+                                          child: _button(row),
+                                        ),
+                                      )
+                                    else ...[
+                                      if (row['slot'] == 'send' && !hasModel)
+                                        const Spacer(),
+                                      _button(row),
+                                    ],
+                                ],
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    ComposerAttachmentTray(
+                      open: showAttachmentPanel,
+                      height: attachmentPanelHeight,
+                      files: attachmentActions.any(
+                        (a) => a['slot'] == 'upload',
+                      ),
+                      child: SingleChildScrollView(
+                        primary: false,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ComposerAttachmentActions(
+                              actions: attachmentActions,
+                              tileWidth: cellWidth,
+                              tileHeight: actionHeight,
+                              anchorFor: (slot) => _sourceAnchors.putIfAbsent(
+                                slot,
+                                GlobalKey.new,
+                              ),
+                              onActivate: _quick,
+                            ),
+                            if (attachmentActions.any(
+                              (a) => a['slot'] == 'photo',
+                            ))
+                              if (supportsDevicePhotos)
+                                DeviceRecentPhotos(
+                                  columns: trayColumns,
+                                  controller: controller,
+                                  fallback: ComposerRecentPhotos(
+                                    columns: trayColumns,
+                                    controller: controller,
+                                    onPicked: _closeLocalPanels,
+                                  ),
+                                )
+                              else
+                                ComposerRecentPhotos(
                                   columns: trayColumns,
                                   controller: controller,
                                   onPicked: _closeLocalPanels,
                                 ),
-                              )
-                            else
-                              ComposerRecentPhotos(
-                                columns: trayColumns,
-                                controller: controller,
-                                onPicked: _closeLocalPanels,
-                              ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                Padding(
-                  padding: const EdgeInsets.only(top: 3),
-                  child: Text(
-                    disclaimer,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 10,
-                      height: 1.2,
-                      color: context.soduWorkTheme.inkMuted,
+                    Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: Text(
+                        disclaimer,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 10,
+                          height: 1.2,
+                          color: context.soduWorkTheme.inkMuted,
+                        ),
+                      ),
                     ),
-                  ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

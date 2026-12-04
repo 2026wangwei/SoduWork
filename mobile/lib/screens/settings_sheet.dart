@@ -11,6 +11,7 @@ import '../ui/mobile_theme.dart';
 import 'account_privacy_screen.dart';
 import 'connect_screen.dart';
 import 'signed_in_devices_screen.dart';
+import 'cloud_environment_settings.dart';
 import 'account_profile_editor.dart';
 import '../ui/mobile_sheet.dart';
 import '../ui/mobile_haptics.dart';
@@ -320,17 +321,31 @@ class _SettingsSheetState extends State<SettingsSheet> {
               selectableValue: true,
             ),
             if (!widget.preview && user['id'] != null)
-              _row(CupertinoIcons.person_crop_circle, '编辑个人资料', onTap: () async {
-                final saved = await showMobileSheet<bool>(context, title: '编辑个人资料',
-                  builder: (_, scroll) => AccountProfileEditor(user: Map<String, dynamic>.from(user), scroll: scroll));
-                if (saved == true && mounted) await _load();
-              }),
+              _row(
+                CupertinoIcons.person_crop_circle,
+                '编辑个人资料',
+                onTap: () async {
+                  final saved = await showMobileSheet<bool>(
+                    context,
+                    title: '编辑个人资料',
+                    builder: (_, scroll) => AccountProfileEditor(
+                      user: Map<String, dynamic>.from(user),
+                      scroll: scroll,
+                    ),
+                  );
+                  if (saved == true && mounted) await _load();
+                },
+              ),
             if (!widget.preview)
               _row(
                 CupertinoIcons.device_laptop,
                 '登录设备',
-                onTap: () => showMobileSheet(context, title: '登录设备',
-                  builder: (_, scroll) => SignedInDevicesScreen(scrollController: scroll)),
+                onTap: () => showMobileSheet(
+                  context,
+                  title: '登录设备',
+                  builder: (_, scroll) =>
+                      SignedInDevicesScreen(scrollController: scroll),
+                ),
               ),
             if (!widget.preview)
               _row(
@@ -365,12 +380,14 @@ class _SettingsSheetState extends State<SettingsSheet> {
               selectableValue: true,
               onTap: widget.preview || state.endpointLocked || state.signingOut
                   ? null
-                  : () => Navigator.of(context).push(MaterialPageRoute<void>(
-                      builder: (_) => MobileScope(
-                        state: state,
-                        child: const ConnectScreen(editConnection: true),
+                  : () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => MobileScope(
+                          state: state,
+                          child: const ConnectScreen(editConnection: true),
+                        ),
                       ),
-                    )),
+                    ),
             ),
             if (!widget.preview)
               _row(
@@ -524,6 +541,17 @@ class _SettingsSheetState extends State<SettingsSheet> {
           ]),
           _label('工作空间'),
           _group([
+            if (!widget.preview)
+              _row(
+                CupertinoIcons.cloud,
+                '云端环境',
+                onTap: () => showMobileSheet<void>(
+                  context,
+                  title: '云端环境',
+                  builder: (_, scroll) =>
+                      CloudEnvironmentSettings(scrollController: scroll),
+                ),
+              ),
             _row(
               CupertinoIcons.bell,
               '通知',
@@ -533,11 +561,6 @@ class _SettingsSheetState extends State<SettingsSheet> {
               CupertinoIcons.slider_horizontal_3,
               '我的模型',
               onTap: () => widget.onResource('models'),
-            ),
-            _row(
-              CupertinoIcons.cloud,
-              '云端环境',
-              onTap: () => widget.onResource('cloud'),
             ),
             _row(
               CupertinoIcons.clock,
@@ -593,10 +616,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
     clipBehavior: Clip.antiAlias,
     child: ListTileTheme(
-      data: const ListTileThemeData(
-        minLeadingWidth: 32,
-        horizontalTitleGap: 8,
-      ),
+      data: const ListTileThemeData(minLeadingWidth: 32, horizontalTitleGap: 8),
       child: Column(
         children: [
           for (var i = 0; i < rows.length; i++) ...[
@@ -668,8 +688,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
               ),
             ),
           ),
-          if (value != null && inlineValue)
-            const SizedBox(width: 12),
+          if (value != null && inlineValue) const SizedBox(width: 12),
           if (value != null && inlineValue)
             Expanded(
               child: Text(

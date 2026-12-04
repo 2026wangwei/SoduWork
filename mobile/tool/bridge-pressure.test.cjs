@@ -7,7 +7,9 @@ const path = require('node:path');
 
 test('bridge bounds pending dialogs and reserves receipts; teardown rejects every waiter', async () => {
   const events = new Map(), sent = [], timers = new Set();
+  const frames = [];
   const window = {SoduWorkNativeBridge: {postMessage: raw => sent.push(JSON.parse(raw))},
+    requestAnimationFrame: callback => frames.push(callback),
     addEventListener: (name, callback) => events.set(name, callback)};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../shared-conversation/bridge.js'), 'utf8'), {
     window, URLSearchParams, location: {origin: 'null', hash: ''},
@@ -19,6 +21,11 @@ test('bridge bounds pending dialogs and reserves receipts; teardown rejects ever
   for (let i = 0; i < 4; i++) pending.push(assert.rejects(window.SoduWorkMobileBridge.call('composerAck', {commandId: String(i)}), /关闭/));
   await assert.rejects(window.SoduWorkMobileBridge.call('composerAck'), /正在处理/);
   assert.equal(sent.length, 24);
+  frames.shift()();
+  assert.equal(sent.length, 24);
+  frames.shift()();
+  assert.equal(sent.length, 25);
+  assert.equal(sent[24].event, 'appearance-painted');
   events.get('pagehide')();
   await Promise.all(pending);
   assert.equal(timers.size, 0);

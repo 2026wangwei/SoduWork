@@ -6,6 +6,21 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+apply(from = "offline-speech-model.gradle")
+
+val mobileDirectory = rootProject.projectDir.parentFile
+val verifyConversationAssets = tasks.register<Exec>("verifyConversationAssets") {
+    val verifier = mobileDirectory.resolve("tool/VerifyConversationAssets.java")
+    inputs.file(verifier)
+    inputs.dir(mobileDirectory.resolve("shared-conversation"))
+    inputs.dir(mobileDirectory.resolve("assets/shared-conversation"))
+    val javaName = if (System.getProperty("os.name").startsWith("Windows")) "java.exe" else "java"
+    commandLine(File(System.getProperty("java.home"), "bin/$javaName"), verifier, mobileDirectory)
+}
+tasks.matching { it.name.startsWith("compileFlutterBuild") }.configureEach {
+    dependsOn(verifyConversationAssets)
+}
+
 val releaseKeys = Properties()
 val releaseKeysFile = rootProject.file("key.properties")
 if (releaseKeysFile.isFile) releaseKeysFile.inputStream().use { releaseKeys.load(it) }
@@ -62,6 +77,7 @@ android {
     buildTypes {
         release {
             signingConfig = signingConfigs.getByName("release")
+            proguardFiles("speech-proguard.pro")
         }
     }
 }
@@ -74,4 +90,8 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    testImplementation("junit:junit:4.13.2")
 }

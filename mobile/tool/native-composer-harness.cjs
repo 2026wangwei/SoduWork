@@ -58,7 +58,9 @@ async function createHarness(t,{native=true,respond,indexedDB=new IDBFactory(),s
   }
   const nonce='fixture-composer-instance-0123456789';
   w.SoduWorkNativeBridge={postMessage(raw){
-    const message=JSON.parse(raw);calls.push(message);
+    const message=JSON.parse(raw);
+    if (message.event) return;
+    calls.push(message);
     void (async()=>{
       const {method,args}=message;let result=await respond?.(method,args,w);
       if(result !== undefined) {}

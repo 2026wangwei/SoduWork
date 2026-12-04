@@ -824,10 +824,12 @@ test('browser message bridge rejects another origin, frame, or channel', async (
 
 test('iOS and Android bridge waits for the main-document nonce and rejects frame messages', async () => {
   let outbound;
+  const frames = [];
   const native = {postMessage(value) {outbound = JSON.parse(value);}};
   const window = {
     parent: null,
     SoduWorkNativeBridge: native,
+    requestAnimationFrame(fn) {frames.push(fn);},
     addEventListener(type, fn) {if (type === 'message') this.message = fn;},
   };
   window.parent = window;
@@ -848,6 +850,10 @@ test('iOS and Android bridge waits for the main-document nonce and rejects frame
   window.soduWorkNativeActivate('cannot-replace-an-active-channel');
   window.soduWorkNativeReceive(JSON.stringify(message));
   assert.equal((await request).safe, true);
+  frames.shift()();
+  assert.equal(outbound.method, 'ready');
+  frames.shift()();
+  assert.deepEqual(outbound, {channel, type: 'soduwork-conversation', event: 'appearance-painted'});
 });
 
 test('generated desktop scripts preserve canonical source bytes and their recorded hash', async () => {

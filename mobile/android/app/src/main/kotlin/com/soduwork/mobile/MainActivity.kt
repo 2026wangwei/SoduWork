@@ -2,11 +2,26 @@ package com.soduwork.mobile
 
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.FlutterShellArgs
 import io.flutter.plugin.common.MethodChannel
+import android.os.Build
 import android.view.MotionEvent
 
 class MainActivity : FlutterActivity() {
     private val refreshRate by lazy { InteractiveRefreshRate(window) }
+
+    override fun getFlutterShellArgs(): FlutterShellArgs {
+        val args = super.getFlutterShellArgs()
+        // In LDPlayer, an ARM Flutter engine translated on x86 can stall before its first frame.
+        val hostAbi = Build.SUPPORTED_ABIS.firstOrNull()
+        val libraryAbi = applicationInfo.nativeLibraryDir.substringAfterLast('/')
+        if ((hostAbi == "x86_64" || hostAbi == "x86") &&
+            (libraryAbi == "arm64" || libraryAbi == "arm")) {
+            args.remove(FlutterShellArgs.ARG_ENABLE_IMPELLER)
+            args.add(FlutterShellArgs.ARG_DISABLE_IMPELLER)
+        }
+        return args
+    }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         refreshRate.onTouch(event.actionMasked)
@@ -26,7 +41,7 @@ class MainActivity : FlutterActivity() {
     private var photos: RecentPhotos? = null
     private var choices: NativeFormChoice? = null
     private var navigation: MethodChannel? = null
-    private var speechServices: MethodChannel? = null
+    private var speech: AndroidSpeechService? = null
     private var launchTheme: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -50,18 +65,16 @@ class MainActivity : FlutterActivity() {
                 else result.notImplemented()
             }
         }
-        speechServices = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "soduwork/speech-services").apply {
-            setMethodCallHandler { call, result ->
-                if (call.method != "recognizerType") {
-                    result.notImplemented()
-                } else {
-                    result.success(androidSpeechService(this@MainActivity))
-                }
-            }
-        }
+        speech = AndroidSpeechService(this, flutterEngine.dartExecutor.binaryMessenger)
+    }
+
+    override fun onStop() {
+        speech?.background()
+        super.onStop()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        if (speech?.permissionResult(requestCode, grantResults) == true) return
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         photos?.onPermissionResult(requestCode)
     }
@@ -75,8 +88,8 @@ class MainActivity : FlutterActivity() {
         photos = null
         choices?.dispose()
         choices = null
-        speechServices?.setMethodCallHandler(null)
-        speechServices = null
+        speech?.dispose()
+        speech = null
         super.cleanUpFlutterEngine(flutterEngine)
     }
 }

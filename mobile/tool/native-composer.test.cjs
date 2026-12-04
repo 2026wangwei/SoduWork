@@ -5,8 +5,8 @@ const fs = require('node:fs'), path = require('node:path');
 const {JSDOM} = require('jsdom');
 const source = fs.readFileSync(path.join(__dirname,'../shared-conversation/native-composer.js'),'utf8');
 const pause = ms => new Promise(resolve => setTimeout(resolve,ms));
-async function fixture(t) {
-  const dom = new JSDOM(`<main class="nchat"><section class="nchat-footin"><button class="mobile-library-button">资料库</button>
+async function fixture(t, newConversation = false) {
+  const dom = new JSDOM(`<main class="nchat"><div class="nchat-scroll"><div id="nchatList"></div></div><div id="conversationNotice" hidden></div><section class="nchat-footin"><button class="mobile-library-button">资料库</button>
     <div class="nbox work-composer"><div id="nchatAtts"></div><textarea id="nchatInput" placeholder="接着说…"></textarea>
     <button id="nchatMore">添加</button><div id="nchatMorePop" hidden><button id="nchatFilePick">文件和图片</button></div>
     <button class="mobile-execution-location-button">工作电脑</button><div class="mobile-execution-menu" hidden></div>
@@ -21,12 +21,29 @@ async function fixture(t) {
     if(method === 'composerView') {states.push(JSON.parse(JSON.stringify(args)));if(fail)throw Error('offline');if(block)await block;}
     return {ok:true};
   }};
-  w.eval(source);w.SoduWorkNativeComposer.start();
+  w.document.documentElement.dataset.conversationReady = 'true';
+  w.eval(source);w.SoduWorkNativeComposer.start({newConversation});
   t.after(()=>{w.dispatchEvent(new w.Event('pagehide'));w.close();});
   const command = async args => {for(const fn of commands)await fn({event:'composer-command',...args});await pause(35);};
   await pause(40);
   return {w,calls,states,notices,command,latest:()=>states.at(-1),block(value){block=value;},fail(value){fail=value;}};
 }
+test('only the ready empty new conversation may crop the transcript during IME animation',async t=>{
+  const f = await fixture(t,true), d = f.w.document;
+  assert.equal(f.latest().emptyWelcome,true);
+  const notice = d.getElementById('conversationNotice');
+  notice.hidden = false; await pause(45); assert.equal(f.latest().emptyWelcome,false);
+  notice.hidden = true;
+  d.documentElement.dataset.conversationRestoring = 'loading';
+  await pause(45); assert.equal(f.latest().emptyWelcome,false);
+  d.documentElement.dataset.conversationRestoring = 'false';
+  await pause(45); assert.equal(f.latest().emptyWelcome,true);
+  d.getElementById('nchatList').append(d.createElement('article'));
+  await pause(45); assert.equal(f.latest().emptyWelcome,false);
+  d.getElementById('nchatList').replaceChildren();
+  await f.command({action:'refresh'}); assert.equal(f.latest().emptyWelcome,false);
+  const saved = await fixture(t); assert.equal(saved.latest().emptyWelcome,false);
+});
 test('native runtime artwork follows the desktop registry across versions',async t=>{
   const f = await fixture(t);
   const button = f.w.document.querySelector('#nchatRuntime');

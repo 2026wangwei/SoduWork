@@ -1,3 +1,4 @@
+import '../ui/catalog_controls.dart';
 import '../ui/mobile_outline_icon.dart';
 import '../ui/mobile_display_preferences.dart';
 import '../ui/mobile_catalog_toolbar.dart';
@@ -17,6 +18,7 @@ class ConnectorCatalogScreen extends StatefulWidget {
 class _ConnectorCatalogScreenState
     extends CapabilityState<ConnectorCatalogScreen> {
   Map<String, dynamic> _catalog = {};
+  Set<String> _templateKeys = {};
   final _search = TextEditingController();
   String _scope = 'all';
   bool _loaded = false;
@@ -44,9 +46,28 @@ class _ConnectorCatalogScreenState
     if (current) {
       setState(() {
         _catalog = result;
+        _templateKeys = {};
         _loaded = true;
         _probe = null;
       });
+      if (capabilityRows(result['personal']).any(
+        (row) =>
+            row['canEdit'] == true &&
+            row['type'] == 'stdio' &&
+            row['oauth'] == null &&
+            row['apiDefinition'] == null &&
+            row['templateKey'] is String &&
+            (row['templateKey'] as String).isNotEmpty,
+      )) {
+        final capabilities = await api.capabilityCatalog();
+        if (current) {
+          setState(
+            () => _templateKeys = editableConnectorTemplates(
+              capabilities['mcpTemplates'],
+            ).map((row) => row['key'].toString()).toSet(),
+          );
+        }
+      }
     }
   });
   Future<void> _toggle(Map<String, dynamic> row, bool company, bool enabled) =>
@@ -128,22 +149,10 @@ class _ConnectorCatalogScreenState
         MobileCatalogToolbar(
           createLabel: '添加连接器',
           onCreate: busy ? null : () => _edit(),
-          search: TextField(
+          search: CatalogSearchField(
             controller: _search,
+            hint: '搜索连接器',
             onChanged: (_) => setState(() {}),
-            decoration: InputDecoration(
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(vertical: 10),
-              hintText: mobileText(context, '搜索连接器'),
-              prefixIcon: const Icon(Icons.search, size: 20),
-              suffixIcon: _search.text.isEmpty
-                  ? null
-                  : IconButton(
-                      tooltip: '清空搜索',
-                      onPressed: () => setState(_search.clear),
-                      icon: const Icon(Icons.close),
-                    ),
-            ),
           ),
           actions: [
             MobileMenuAction(
@@ -387,17 +396,20 @@ class _ConnectorCatalogScreenState
               runSpacing: 4,
               alignment: WrapAlignment.end,
               children: [
-                TextButton.icon(
-                  style: TextButton.styleFrom(
-                    minimumSize: const Size(44, 44),
-                    foregroundColor: Theme.of(context).colorScheme.onSurface,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                if (company && row['type'] == 'http')
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(44, 44),
+                      foregroundColor: Theme.of(context).colorScheme.onSurface,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    onPressed: busy ? null : () => _test(row, company),
+                    icon: const MobileOutlineIcon(Icons.network_check, size: 18),
+                    label: text('测试连接'),
                   ),
-                  onPressed: busy ? null : () => _test(row, company),
-                  icon: const MobileOutlineIcon(Icons.network_check, size: 18),
-                  label: text('测试连接'),
-                ),
-                if (!company && row['canEdit'] == true)
+                if (!company &&
+                    row['canEdit'] == true &&
+                    canEditConnectorOnMobile(row, _templateKeys))
                   TextButton(
                     style: TextButton.styleFrom(
                       foregroundColor: Theme.of(

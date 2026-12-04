@@ -73,6 +73,8 @@ void main() {
             'ref': 'ref',
             'title': '云端会话',
             'titleFromContent': true,
+            'runnerKind': 'work-computer',
+            'workflow': false,
           },
           {'taskId': 'other', 'title': '自己改的标题'},
         ],
@@ -84,7 +86,12 @@ void main() {
         () => true,
         onTitlesChanged: changed.complete,
       );
-      expect(directory.clouds.first.task.title, '云端会话');
+      expect(directory.isDirectSession('task'), isTrue);
+      expect(directory.isDirectSession('other'), isFalse);
+      expect(directory.clouds.first.task.title, '电脑会话');
+      expect(directory.titleFor('task', '云端会话'), '电脑会话');
+      expect(directory.titleFor('task', '已显示的有效标题'), '已显示的有效标题');
+      expect(directory.titleFor('other', '云端会话'), '自己改的标题');
       api.firstPage.complete({
         'taskId': 'task',
         'ref': 'ref',
@@ -98,6 +105,7 @@ void main() {
         ],
       });
       await changed.future;
+      expect(directory.titleFor('task', '云端会话'), '请读附件。 谢谢');
       expect(directory.clouds.map((r) => r.task.title), ['请读附件。 谢谢', '自己改的标题']);
       await directory.refresh(api, () => true);
       expect(api.titleReads, 1);

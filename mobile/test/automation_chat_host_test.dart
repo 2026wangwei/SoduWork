@@ -11,6 +11,57 @@ import 'memory_device_auth.dart';
 
 void main() {
   test(
+    'computer runs bind the enrolled desktop discovered for the runner',
+    () async {
+      final sent = <Map>[];
+      final api = _api((request) async {
+        if (request.url.path.endsWith('task-execution-options')) {
+          return _json({
+            'substrates': [
+              {'key': 'runner:mine:pi', 'available': true},
+            ],
+          });
+        }
+        if (request.url.path.endsWith('/targets')) {
+          return _json({
+            'targets': [
+              {
+                'id': 'runner:mine:pi',
+                'runnerId': 'mine',
+                'cli': 'pi',
+                'runnerKind': 'work-computer',
+                'clientId': 'my-computer',
+                'online': true,
+              },
+            ],
+          });
+        }
+        final body = jsonDecode(request.body) as Map;
+        sent.add(body);
+        return _json(
+          request.url.path.endsWith('preflight')
+              ? {'state': 'ready'}
+              : {'id': 'plan-test', ...Map<String, dynamic>.from(body)},
+        );
+      });
+      final host = _host(api);
+      final directory = await host.handle('executionOptions', {}) as Map;
+      final row = (directory['substrates'] as List).single;
+      expect(row['targetDesktopId'], 'my-computer');
+      expect(row['runnerKind'], 'work-computer');
+      await host.handle('create', {
+        'title': 'PC plan',
+        'assigneeId': 'runner:mine:pi',
+        'targetDesktopId': 'foreign-device',
+      });
+      expect(sent, hasLength(2));
+      expect(
+        sent.every((request) => request['targetDesktopId'] == 'my-computer'),
+        isTrue,
+      );
+    },
+  );
+  test(
     'ready reports the active appearance without contacting the Hub',
     () async {
       final host = _host(
@@ -334,6 +385,21 @@ void main() {
       expect(merged['availability']['agentReason'], '');
     },
   );
+
+  test('remote-only grouped aliases disappear only when every seat is directly routable', () {
+    final grouped = {
+      'key':'local:pi', 'cli':'pi', 'locationMode':'remote',
+      'locations':[{'runnerId':'a'}, {'runnerId':'b'}],
+    };
+    final a = {'id':'runner:a:pi','agentId':'pi','type':'agent','remote':true,'online':true};
+    final b = {...a,'id':'runner:b:pi'};
+    List keys(Map row, List targets) => (mergeAutomationExecutionDirectory(
+      {'substrates':[row]}, {'targets':targets},
+    )['substrates'] as List).map((entry) => entry['key']).toList();
+    expect(keys(grouped,[a,b]),['runner:a:pi','runner:b:pi']);
+    expect(keys(grouped,[a]),contains('local:pi'));
+    expect(keys({...grouped,'locationMode':'mixed'},[a,b]),contains('local:pi'));
+  });
 
   test(
     'parse uses the desktop automation contract without creating a schedule',

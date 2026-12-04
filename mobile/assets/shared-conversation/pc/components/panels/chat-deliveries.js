@@ -133,7 +133,10 @@
         if (original?.versionId) {
           const save = doc.createElement('button');
           save.type = 'button'; save.dataset.deliveryExportVersion = key(original);
-          save.textContent = tx('导出'); save.setAttribute('aria-label', save.textContent + ' · ' + name.textContent);
+          save.className = 'ndelivery-action ndelivery-file-export';
+          save.title = tx('导出') + ' · ' + name.textContent;
+          save.setAttribute('aria-label', save.title);
+          save.innerHTML = exportIcon;
           li.appendChild(save);
         }
         ul.appendChild(li);
@@ -168,11 +171,12 @@
       const turns = new Set(files.filter(file => file.versionId && file.originalArtifactId === key(draft) &&
         file.at === draft.at && file.size === draft.size).map(file => file.turnId));
       if (owner?.dataset.deliveryTurn) turns.add(owner.dataset.deliveryTurn);
-      // A completed reply may already carry its ordinary card from before
-      // package inspection finished. Keep any independent results on that reply.
+      // Drop carried results when their owning turn has gained an install card.
+      // Legacy fallback placement only establishes which package files it represents.
       for (const carried of owner?.querySelectorAll('[data-delivery]') || []) {
         const group = groups.get(carried.dataset.delivery);
         if (group?.ref !== ref || group.scope !== scope() || group.taskId) continue;
+        if (owner.dataset.installOnly === 'true') { carried.remove(); continue; }
         const keep = group.files.filter(file => !paths.has(file.relative) ||
           file.versionId && !turns.has(file.turnId));
         if (keep.length !== group.files.length) {
@@ -270,6 +274,10 @@
     };
     const messages = [...root.querySelectorAll('.nmsg.ai,[data-task-stream]')].filter(n => n.dataset.deliveryFinal !== 'false').reverse();
     for (const message of messages) {
+      if (message.dataset.installOnly === 'true') {
+        message.querySelectorAll('.ndelivery').forEach(card => card.remove());
+        continue;
+      }
       if (message.querySelector('.nacceptance-result')) continue;
       const existing = message.querySelector('.ndelivery');
       let inferredOriginals;
@@ -354,11 +362,13 @@
   }
   function historyDeliveryTurns(snapshot, replies) {
     const history = snapshot.history || {}, messages = Array.isArray(snapshot.messages) ? snapshot.messages : [];
-    if (snapshot.historyRecovery?.incomplete || history.truncated || history.messageStart > 0 ||
-        (history.totalMessages != null && history.totalMessages !== messages.length)) return [];
+    if (snapshot.historyRecovery?.incomplete) return [];
+    const partial = history.truncated || history.messageStart > 0 ||
+      (history.totalMessages != null && history.totalMessages !== messages.length);
     const owners = new Map(replies.map(reply => [reply.dataset.chatNode, reply]));
     const turns = [];
     const time = value => Number(value) || Date.parse(value || '') || 0;
+    if (messages[0]?.role === 'assistant' && history.leadingUserSentAt) turns.push({ start: time(history.leadingUserSentAt) });
     for (const [index, message] of messages.entries()) {
       if (message?.role === 'user') {
         turns.push({ start: time(message.sentAt || message.timestamp) });
@@ -368,7 +378,10 @@
         turn.end = time(message.completedAt);
       }
     }
-    return turns;
+    // A clipped page cannot claim the whole index. Only hide a legacy file
+    // from a known installation reply when its timestamp falls inside that turn.
+    return partial ? turns.filter(turn => turn.reply?.dataset.installOnly === 'true' && turn.start > 0 && turn.end >= turn.start)
+      .map(turn => ({ ...turn, bounded: true })) : turns;
   }
   function decorateHistoryFiles(root, files, ref, snapshot) {
     const recorded = new Set(files.filter(file => file.versionId).map(file => file.originalArtifactId));
@@ -437,7 +450,7 @@
     for (const [id, file] of remaining) {
       if (file.versionId) continue;
       const at = Number(file.at);
-      const owners = turns.length === 1 ? turns : turns.filter((turn, index) => {
+      const owners = turns.length === 1 && !turns[0].bounded ? turns : turns.filter((turn, index) => {
         const next = turns[index + 1]?.start;
         return turn.start > 0 && at >= turn.start && (turn.end > 0 || next > 0) &&
           (!turn.end || at <= turn.end) && (!next || at < next);
@@ -447,7 +460,7 @@
         remaining.delete(id);
       }
     }
-    const groupsWithFiles = [...rowsByReply].filter(([, rows]) => rows.length);
+    const groupsWithFiles = [...rowsByReply].filter(([reply, rows]) => rows.length && reply.dataset.installOnly !== 'true');
     if (remaining.size && groupsWithFiles.length === 1) {
       const [reply, rows] = groupsWithFiles[0];
       // A legacy install result can name only part of its export set. Keep
@@ -492,8 +505,6 @@
     }
     const rows = result?.files || job?.manifest?.files || group.package?.files;
     const count = rows?.length || group.files.length;
-    if (count === 1 && group.files.length === 1 && canPreviewFile(group.files[0])) card.dataset.previewFile = '';
-    else delete card.dataset.previewFile;
     const archive = card.querySelector('.ndelivery-actions [data-delivery-archive]');
     if (archive) archive.hidden = count < 2 && !/\.zip$/i.test(group.files[0]?.name || '');
     const format = card.querySelector('[data-delivery-format]');
@@ -501,6 +512,8 @@
     const title = card.querySelector('[data-delivery-title]');
     const primary = group.files.filter(file => file.primary !== false && file.role !== 'supporting');
     const website = primary.length === 1 && primary[0].kind === 'website' ? primary[0] : null;
+    if (website || count === 1 && group.files.length === 1 && canPreviewFile(group.files[0])) card.dataset.previewFile = '';
+    else delete card.dataset.previewFile;
     // CSS/JS dependencies enlarge the package, not the number of website results.
     if (title && count > 1) {
       title.textContent = (String(website?.title || '').trim() || result?.title || job?.manifest?.title || group.package?.title || '成果包').replace(/\.zip$/i, '') + '.zip';
@@ -532,11 +545,24 @@
     details.hidden = count === 1;
     if (rows?.length > 1) {
       card.querySelector('[data-delivery-count]').textContent = rows.length + ' ' + text.files + ' · ' + text.structure;
-      const expanded = details.querySelector('.ndelivery-more')?.open;
-      details.querySelector('[data-delivery-file-list]').replaceWith(fileList(card.ownerDocument, rows,
-        row => group.files.find(f => (f.relative || f.name) === row.path)));
-      const more = details.querySelector('.ndelivery-more');
-      if (expanded && more) more.open = true;
+      const previous = details.querySelector('[data-delivery-file-list]');
+      const next = fileList(card.ownerDocument, rows, row => group.files.find(f => (f.relative || f.name) === row.path));
+      if (previous.querySelector('.ndelivery-more')?.open) next.querySelector('.ndelivery-more')?.setAttribute('open', '');
+      if (previous.isEqualNode(next)) return;
+      const focused = card.ownerDocument.activeElement;
+      let target;
+      if (previous.contains(focused)) {
+        if (focused.matches('summary')) target = next.querySelector('.ndelivery-more > summary');
+        else {
+          const action = focused.hasAttribute('data-delivery-export-version') ? 'data-delivery-export-version' : 'data-open-app';
+          const id = focused.getAttribute(action);
+          if (id) target = next.querySelector('[' + action + '="' + CSS.escape(id) + '"]');
+        }
+      }
+      previous.replaceWith(next);
+      if (target?.checkVisibility({ checkVisibilityCSS: true }) && card.ownerDocument.activeElement === card.ownerDocument.body) {
+        target.focus({ preventScroll: true });
+      }
     }
   }
   function repaint(group) {
@@ -713,7 +739,7 @@
       return true;
     }
     const card = node.closest('[data-delivery]'), group = card && groups.get(card.dataset.delivery);
-    if (!group || group.scope !== scope()) return false;
+    if (!group || (ref && group.ref !== ref) || group.scope !== scope()) return false;
     if (node.closest('[data-delivery-local]')) {
       const button = node.closest('[data-delivery-local]');
       if (button.disabled) return true;
@@ -757,7 +783,8 @@
       if (job.opening) return true;
       job.opening = true; job.localError = ''; job.localUnavailable = false; repaint(group);
       try {
-        if (!api?.openLocalDelivery) throw Error('\u65e0\u6cd5\u5728 SoduWork \u4e2d\u6253\u5f00\u672c\u673a\u6210\u679c');
+        const action = node.closest('[data-delivery-archive]') ? api?.openDeliveryArchive : api?.openLocalDelivery;
+        if (!action) throw Error('请重新打开客户端后操作成果');
         await materialize(group, api);
         if (group.scope !== scope()) return true;
         // Cloud receipts identify the server collection. Inspect its verified
@@ -768,8 +795,6 @@
           if (!metadata?.ok) throw Error(metadata?.reason || '成果文件尚未准备好');
           job.manifest = metadata.manifest; job.filename = metadata.filename;
         }
-        const action = node.closest('[data-delivery-archive]') ? api.openDeliveryArchive : api.openLocalDelivery;
-        if (!action) throw Error('请重新打开客户端后操作成果');
         const manifest = job.manifest || group.delivery;
         const revision = job.manifest?.revision || (!group.remote ? group.delivery?.revision : undefined);
         const result = await action(group.ref, group.files.map(f => f.artifactId).filter(Boolean), {

@@ -111,6 +111,7 @@
         if (handle.runnerId && handle.runnerId !== page.runnerId) throw Error('执行环境发生变化，请重新打开对话核对');
         handle.runnerId = page.runnerId;
       }
+      if (['work-computer', 'cloud'].includes(page.runnerKind)) handle.observedRunnerKind = page.runnerKind;
       let observed;
       const agent = page.activeExecutionSelection?.agentId || page.engine || page.cli;
       if (agent) observed = clean(page.activeExecutionSelection?.agentId ? page.activeExecutionSelection : {

@@ -17,6 +17,7 @@ class AccountConversationSync {
   bool loading = false;
   bool? supported;
   String error = '';
+  bool sourceUnavailable = false;
   String _workspace = '';
 
   List<AccountConversation> get conversations =>
@@ -39,6 +40,7 @@ class AccountConversationSync {
     hasMore = false;
     loading = false;
     supported = null;
+    sourceUnavailable = false;
     error = '';
     _workspace = '';
   }
@@ -53,6 +55,7 @@ class AccountConversationSync {
     bool current() => generation == _generation && isCurrent();
     loading = true;
     error = '';
+    sourceUnavailable = false;
     try {
       for (var page = 0; page < maxPages; page++) {
         final body = await load(after: cursor, limit: 100);
@@ -107,6 +110,7 @@ class AccountConversationSync {
       }
     } on ApiFailure catch (failure) {
       if (!current()) return;
+      sourceUnavailable = failure.code == 'desktop_history_unavailable';
       if (failure.status == 404) {
         supported = false;
         error = '当前企业服务尚未提供电脑会话同步。';

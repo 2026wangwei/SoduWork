@@ -56,6 +56,19 @@ void main() {
       await activate(tester);
       await tester.pump();
       expect(controller.themeScript, contains('dataset.theme = "dark"'));
+      expect(cover, findsOneWidget);
+      void painted(String channel) => controller.bridge.onMessageReceived(
+        JavaScriptMessage(message: jsonEncode({
+          'type': 'soduwork-conversation',
+          'channel': channel,
+          'event': 'appearance-painted',
+        })),
+      );
+      painted('previous-page');
+      await tester.pump();
+      expect(cover, findsOneWidget);
+      painted(controller.nonce!);
+      await tester.pump();
       expect(cover, findsNothing);
       await tester.pumpWidget(view(null));
       expect(controller.background, const Color(0xFFFFFFFF));
@@ -283,8 +296,11 @@ class _Controller extends PlatformWebViewController {
   @override
   Future<void> setJavaScriptMode(JavaScriptMode mode) async {}
 
+  late JavaScriptChannelParams bridge;
   @override
-  Future<void> addJavaScriptChannel(JavaScriptChannelParams params) async {}
+  Future<void> addJavaScriptChannel(JavaScriptChannelParams params) async {
+    bridge = params;
+  }
 
   @override
   Future<void> setPlatformNavigationDelegate(

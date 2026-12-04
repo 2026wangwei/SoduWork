@@ -347,10 +347,16 @@ class _SoduWorkWorkspaceState extends State<SoduWorkWorkspace> {
         return PopScope<Object?>(
           canPop: false,
           onPopInvokedWithResult: (didPop, _) async {
+            if (didPop) return;
+            if (MediaQuery.viewInsetsOf(context).bottom > 0) {
+              FocusManager.instance.primaryFocus?.unfocus();
+              await SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+              return;
+            }
             final inner = _navigatorKey.currentState;
             final shell = _shellKey.currentState;
             final identity = _state.identityRevision;
-            if (didPop || inner == null || await inner.maybePop()) return;
+            if (inner == null || await inner.maybePop()) return;
             if (shell != null &&
                 shell.mounted &&
                 shell == _shellKey.currentState &&

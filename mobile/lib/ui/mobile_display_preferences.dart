@@ -215,7 +215,7 @@ const _english = <String, String>{
   '我的模型': 'My models',
   '云端环境': 'Cloud environments',
   '工作简报': 'Work brief',
-  '配对电脑': 'Pair computer',
+  '配对以查看电脑历史': 'Pair to view computer history',
   '配对后，可在手机查看仅保存在这台电脑上的会话。普通对话和选择工作电脑无需配对。':
       'Pair to read conversations stored only on this computer. You can chat and select a work computer without pairing.',
   '返回手机桌面？': 'Return to the home screen?',
@@ -226,7 +226,7 @@ const _english = <String, String>{
   '配对信息': 'Pairing invitation',
   '断开电脑直连': 'Disconnect computer',
   '正在配对…': 'Pairing…',
-  '在同账号电脑的「本人设备直连」点「生成迁移配对信息」。把完整信息粘贴到这里，再到电脑上确认配对。': 'On the computer signed in to this account, open direct connections and generate the migration pairing invitation. Paste it here, then confirm pairing on the computer.',
+  '在同账号电脑打开「个人信息 → 登录设备 → 本人设备直连与会话迁移」，点「开启直连」，再点「生成迁移配对信息」。将完整信息粘贴到这里，然后在电脑上确认。': 'On the computer signed in to this account, open Personal information → Signed-in devices → Direct connections and session migration. Start listening, generate the migration pairing invitation, paste it here, and confirm on the computer.',
   '会话选项': 'Conversation options',
   '聊天': 'Chat',
   '工作': 'Work',

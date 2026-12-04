@@ -231,6 +231,112 @@ Future<void> _reveal(
 
 void main() {
   testWidgets(
+    'the plugin landing keeps its search when returning from the organization directory',
+    (tester) async {
+      final api = PluginSurfaceApi([]);
+      await _show(tester, api, const CapabilityCenterScreen(), scale: 1);
+      expect(find.widgetWithText(ChoiceChip, '本人电脑'), findsNothing);
+      expect(find.widgetWithText(ChoiceChip, '企业目录'), findsNothing);
+      await tester.enterText(find.byType(TextField), '行动项');
+      await tester.pumpAndSettle();
+      expect(find.text('会议纪要与行动项'), findsOneWidget);
+      await tester.tap(find.text('企业目录'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(AppBar, '企业目录'), findsOneWidget);
+      expect(find.widgetWithText(ChoiceChip, '我的提交'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        '行动项',
+      );
+      expect(find.text('会议纪要与行动项'), findsOneWidget);
+      expect(api.unexpected, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'offline desktop leaves account plugins available without offering desktop actions',
+    (tester) async {
+      final api = PluginSurfaceApi([])..desktopReady = false;
+      await _show(tester, api, const CapabilityCenterScreen(), scale: 1);
+      expect(find.text('会议纪要与行动项'), findsOneWidget);
+      expect(find.text('管理与设置'), findsOneWidget);
+      expect(find.byTooltip('创建插件'), findsNothing);
+      expect(find.text('使用'), findsNothing);
+      expect(api.desktopOperations, isEmpty);
+      expect(api.catalogReads, 1);
+    },
+  );
+
+  for (final scale in [1.0, 2.5]) {
+    testWidgets(
+      'catalog search aligns with add before and after editing at text scale $scale',
+      (tester) async {
+        final api = PluginSurfaceApi([]);
+        await _show(tester, api, const PluginCatalogScreen(), scale: scale);
+        final search = find.byType(TextField);
+        for (final text in ['', '会议']) {
+          await tester.enterText(search, text);
+          await tester.pumpAndSettle();
+          final bounds = tester.getRect(find.byType(InputDecorator));
+          final add = tester.getRect(find.byTooltip('对话制作'));
+          expect(bounds.top, closeTo(add.top, .1));
+          expect(bounds.bottom, closeTo(add.bottom, .1));
+          expect(add.shortestSide, greaterThanOrEqualTo(44));
+          expect(tester.takeException(), isNull);
+        }
+      },
+    );
+  }
+
+  testWidgets('plugin source and search combine without changing permissions', (
+    tester,
+  ) async {
+    final api = PluginSurfaceApi([]);
+    final rows = api.catalog['items'] as List;
+    rows[0]['scope'] = 'organization';
+    rows[1]['scope'] = 'platform';
+    await _show(
+      tester,
+      api,
+      Theme(
+        data: SoduWorkTheme.light(
+          MobileDisplayPreferences(
+            persist: false,
+          ).apply(const SoduWorkBrandTheme(), Brightness.dark),
+        ),
+        child: const PluginCatalogScreen(),
+      ),
+      scale: 1,
+    );
+    final reads = api.catalogReads;
+    final search = find.byType(TextField);
+    expect(tester.getSize(search).height, lessThanOrEqualTo(44));
+    await tester.tap(find.byTooltip('筛选插件来源'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(CheckedPopupMenuItem<String>, '平台插件'));
+    await tester.pumpAndSettle();
+    expect(find.text('会议纪要与行动项'), findsOneWidget);
+    expect(find.text(pluginLongName), findsNothing);
+    await tester.enterText(search, 'unmatched');
+    await tester.pumpAndSettle();
+    expect(find.text('会议纪要与行动项'), findsNothing);
+    await tester.tap(find.byTooltip('清空搜索'));
+    await tester.pumpAndSettle();
+    expect(find.text('会议纪要与行动项'), findsOneWidget);
+    expect(find.text(pluginLongName), findsNothing);
+    await tester.tap(find.byTooltip('筛选插件来源'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全部来源'));
+    await tester.pumpAndSettle();
+    expect(find.text(pluginLongName), findsOneWidget);
+    expect(api.catalogReads, reads);
+    expect(api.unexpected, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
     'local plugin creation keeps the manual form and its conversation entry',
     (tester) async {
       final unexpected = <String>[];

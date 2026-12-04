@@ -5,7 +5,6 @@ import 'package:image_picker/image_picker.dart';
 import '../models/work_models.dart' show AutomationSchedule;
 import 'artifact_download.dart';
 import 'automation_chat_host.dart';
-import 'automation_execution_directory.dart';
 import 'soduwork_api.dart';
 
 /// Hosts the unmodified desktop confirmation forms. Only Hub receipts authorize
@@ -73,7 +72,6 @@ class SharedWorkFormHost {
               : const [],
         );
       case 'executionOptions':
-        result = await loadAutomationExecutionDirectory(api);
       case 'parseAutomation':
       case 'preflightAutomation':
       case 'createAutomation':
@@ -89,22 +87,20 @@ class SharedWorkFormHost {
           ),
         );
         final method = {
+          'executionOptions': 'executionOptions',
           'parseAutomation': 'parse',
           'preflightAutomation': 'preflight',
           'createAutomation': 'create',
           'updateAutomation': 'update',
         }[operation]!;
-        result = await host.handle(
-          method,
-          switch (operation) {
-            'parseAutomation' => args,
-            'updateAutomation' => {
-              'id': args['id'],
-              'changes': _map(args['changes']),
-            },
-            _ => _map(args['body']),
+        result = await host.handle(method, switch (operation) {
+          'parseAutomation' => args,
+          'updateAutomation' => {
+            'id': args['id'],
+            'changes': _map(args['changes']),
           },
-        );
+          _ => _map(args['body']),
+        });
       case 'createRequirement':
         result = await _create(cardId, _map(args['body']));
       case 'resumeRequirement':

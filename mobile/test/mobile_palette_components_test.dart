@@ -227,6 +227,7 @@ void main() {
         addTearDown(state.dispose);
         addTearDown(client.close);
         var destination = -1, creates = 0;
+        String? resource;
         await tester.pumpWidget(
           _host(
             preferences: preferences,
@@ -239,7 +240,7 @@ void main() {
               onTheme: () {},
               onDestination: (value) => destination = value,
               onEntry: (_) {},
-              onResource: (_) {},
+              onResource: (value) => resource = value,
             ),
           ),
         );
@@ -290,12 +291,10 @@ void main() {
         expect(destination, 0);
         await tester.tap(find.byTooltip('新对话'));
         expect(creates, 1);
-        await tester.tap(find.text('更多'));
+        await tester.tap(find.text('我的模型'));
         await tester.pumpAndSettle();
-        final quietIcon = tester.widget<Icon>(
-          find.byIcon(CupertinoIcons.slider_horizontal_3),
-        );
-        expect(quietIcon.color, theme.inkSecondary);
+        expect(resource, 'models');
+        expect(find.text('更多'), findsNothing);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
       },

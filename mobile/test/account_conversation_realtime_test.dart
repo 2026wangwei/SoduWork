@@ -92,6 +92,7 @@ void main() {
     () async {
       final connection = _Connection();
       var invalidations = 0;
+      Completer<void>? nextUpdate;
       final realtime = AccountConversationRealtime(
         connect: (_) async => connection,
       );
@@ -101,7 +102,11 @@ void main() {
         deviceId: 'mobile-test',
         session: () async => 'session',
         isCurrent: () => true,
-        onEvent: () => invalidations++,
+        onEvent: () {
+          invalidations++;
+          nextUpdate?.complete();
+          nextUpdate = null;
+        },
       );
       await _flush();
       connection.ready();
@@ -126,8 +131,9 @@ void main() {
         },
       ];
       for (var index = 0; index < updates.length; index++) {
+        final received = nextUpdate = Completer<void>();
         connection.events.add(jsonEncode(updates[index]));
-        await Future<void>.delayed(const Duration(milliseconds: 300));
+        await received.future.timeout(const Duration(seconds: 5));
         expect(
           invalidations,
           index + 2,
@@ -148,6 +154,7 @@ void main() {
         connection.events.add(jsonEncode(event));
       }
       await _flush();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
       expect(invalidations, 5);
       await realtime.stop();
     },

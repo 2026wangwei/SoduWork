@@ -47,6 +47,61 @@ Map<String, dynamic> state({
 };
 
 void main() {
+  testWidgets('IME animation keeps the editor stable and resizes history', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetViewInsets);
+    final controller = ConversationComposerController(send: (_) async {});
+    addTearDown(controller.dispose);
+    await controller.receive('composerView', {
+      ...state(),
+      'quickActions': [],
+      'attachmentActions': [],
+    });
+    const historyKey = ValueKey('history');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ConversationComposerLayout(
+            controller: controller,
+            child: const ColoredBox(key: historyKey, color: Colors.white),
+          ),
+        ),
+      ),
+    );
+    final field = find.byKey(const Key('native-conversation-input'));
+    await tester.tap(field);
+    // Finish focus and keyboard setup before observing inset-only frames.
+    await tester.pumpAndSettle();
+    const draft = TextEditingValue(
+      text: 'ni',
+      selection: TextSelection.collapsed(offset: 2),
+      composing: TextRange(start: 0, end: 2),
+    );
+    tester.testTextInput.updateEditingValue(draft);
+    await tester.pump();
+    final editor = tester.widget<TextField>(field);
+    final history = find.byKey(historyKey);
+    final initialHeight = tester.getSize(history).height;
+    for (final bottom in [40.0, 160.0, 280.0, 160.0, 40.0, 0.0]) {
+      tester.view.viewInsets = FakeViewPadding(bottom: bottom);
+      await tester.pump();
+      expect(tester.widget<TextField>(field), same(editor));
+      expect(controller.focus.hasFocus, isTrue);
+      expect(controller.editor.value, draft);
+      expect(tester.getSize(history).height, initialHeight - bottom);
+    }
+    await tester.tap(history);
+    await tester.pump();
+    expect(controller.focus.hasFocus, isFalse);
+    expect(controller.editor.text, draft.text);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   testWidgets(
     'toolbar shows the selected model and keeps every action reachable at 320px',
     (tester) async {

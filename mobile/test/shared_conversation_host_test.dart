@@ -14,6 +14,23 @@ import 'package:soduwork_mobile/state/mobile_state.dart';
 import 'package:soduwork_mobile/state/work_conversation_navigation.dart';
 
 void main() {
+  test('home sidebar requests stop when the host acquires a task', () async {
+    final state = _State();
+    addTearDown(state.dispose);
+    var opened = 0;
+    final host = SharedConversationHost(
+      state: state,
+      onDraft: (_) {},
+      onCreated: (_) {},
+      onResource: (_) async {},
+      onExternal: (_) async {},
+      onOpenHomeSidebar: () => opened++,
+    );
+    await host.call('openHomeSidebar', {});
+    host.taskId = 'running-task';
+    await host.call('openHomeSidebar', {});
+    expect(opened, 1);
+  });
   test('draft attachment presence accepts only explicit boolean reports', () async {
     final state = _State();
     addTearDown(state.dispose);
@@ -288,6 +305,26 @@ void main() {
       expect(latest, isEmpty);
     },
   );
+  test(
+    'a confirmed account chat reads its transcript when the auxiliary task detail is unavailable',
+    () async {
+      final state = _State();
+      addTearDown(state.dispose);
+      final api = _WorkflowProbeApi(state)..failure = 503;
+      state.api = api;
+      await state.accountHistory.refresh(api, () => true);
+      final host = _host(state);
+      final ready = await host.call('ready', {}) as Map;
+      expect(ready['runnerKind'], 'work-computer');
+      expect(await host.call('workflowPoll', {'taskId': 'owned-task'}), {
+        'ok': true, 'workflow': false, 'taskId': 'owned-task',
+      });
+      expect((await host.call('poll', {'taskId': 'owned-task'}) as Map)['ok'], true);
+      expect(api.taskReads, 0);
+      expect(api.workflowReads, 0);
+    },
+  );
+
   test(
     'peer cloud automation restores as a conversation without probing plugin ownership',
     () async {
@@ -843,6 +880,7 @@ void main() {
         'skills': [],
       };
       final first = await host.call('send', args) as Map;
+      expect(host.submittedTitle, '执行工作');
       final replay = await host.call('send', args) as Map;
       expect(first['taskId'], 'created-task');
       expect(replay['taskId'], first['taskId']);
@@ -1249,6 +1287,18 @@ class _DraftApi extends SoduWorkApi {
 class _WorkflowProbeApi extends SoduWorkApi {
   _WorkflowProbeApi(_State state)
     : super(store: state.store, endpoint: state.endpoint);
+  @override
+  Future<Map<String, dynamic>> accountCloudDirectory(String cursor) async => {
+    'chats': [
+      {'taskId': 'owned-task', 'runnerKind': 'work-computer', 'workflow': false},
+    ],
+    'hasMore': false,
+  };
+
+  @override
+  Future<Map<String, dynamic>> projectConversationDirectory(int after) async =>
+      {'items': [], 'cursor': after, 'hasMore': false};
+
   int taskReads = 0, workflowReads = 0;
   int? failure;
   int? workflowFailure;

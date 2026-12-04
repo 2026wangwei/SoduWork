@@ -32,6 +32,7 @@ class ConversationLanding extends StatefulWidget {
   final String errorText;
   final VoidCallback? onRetry;
   final VoidCallback onWork;
+  final VoidCallback? onOpenSidebar;
   final ValueChanged<String>? onDraftChanged;
 
   const ConversationLanding({
@@ -58,6 +59,7 @@ class ConversationLanding extends StatefulWidget {
     this.errorText = '',
     this.onRetry,
     required this.onWork,
+    this.onOpenSidebar,
     this.onDraftChanged,
   });
 
@@ -68,6 +70,7 @@ class ConversationLanding extends StatefulWidget {
 class _ConversationLandingState extends State<ConversationLanding> {
   final _text = TextEditingController();
   final _focus = FocusNode();
+  Offset _swipeStart = Offset.zero;
   bool _sending = false;
   bool _pickingCapability = false;
 
@@ -343,73 +346,91 @@ class _ConversationLandingState extends State<ConversationLanding> {
                 ),
               ),
             Expanded(
-              child: Align(
-                alignment: Alignment.topLeft,
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(24, 28, 24, 18),
-                  child: Semantics(
-                    label: mobileText(
-                      context,
-                      widget.workMode ? '想把什么交给我？' : '今天，想聊些什么？',
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          mobileText(
-                            context,
-                            widget.workMode ? '想把什么交给我？' : '今天，想聊些什么？',
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                excludeFromSemantics: true,
+                onHorizontalDragDown: widget.onOpenSidebar == null
+                    ? null
+                    : (details) => _swipeStart = details.globalPosition,
+                onHorizontalDragEnd: widget.onOpenSidebar == null
+                    ? null
+                    : (details) {
+                        final delta = details.globalPosition - _swipeStart;
+                        if (delta.dx <= -64 &&
+                            -delta.dx >= delta.dy.abs() * 2) {
+                          widget.onOpenSidebar?.call();
+                        }
+                      },
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(24, 28, 24, 18),
+                    child: Semantics(
+                      label: mobileText(
+                        context,
+                        widget.workMode ? '想把什么交给我？' : '今天，想聊些什么？',
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            mobileText(
+                              context,
+                              widget.workMode ? '想把什么交给我？' : '今天，想聊些什么？',
+                            ),
+                            key: const Key('conversation-home-greeting'),
+                            style: TextStyle(
+                              fontSize: 24,
+                              height: 1.4,
+                              fontWeight: FontWeight.w600,
+                              color: brand.ink,
+                            ),
                           ),
-                          key: const Key('conversation-home-greeting'),
-                          style: TextStyle(
-                            fontSize: 24,
-                            height: 1.4,
-                            fontWeight: FontWeight.w600,
-                            color: brand.ink,
-                          ),
-                        ),
-                        const SizedBox(height: 20),
-                        for (final item in shortcuts)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 4),
-                            child: TextButton.icon(
-                              onPressed: busy ? null : () => _suggest(item.$3),
-                              icon: Icon(item.$1, size: 20),
-                              label: Text(mobileText(context, item.$2)),
-                              style: TextButton.styleFrom(
-                                foregroundColor: brand.inkSecondary,
-                                alignment: Alignment.centerLeft,
-                                minimumSize: const Size(0, 44),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 10,
-                                ),
-                                textStyle: TextStyle(
-                                  fontFamily: brand.fontFamily,
-                                  fontFamilyFallback: brand.fontFallbacks,
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w400,
+                          const SizedBox(height: 20),
+                          for (final item in shortcuts)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 4),
+                              child: TextButton.icon(
+                                onPressed: busy
+                                    ? null
+                                    : () => _suggest(item.$3),
+                                icon: Icon(item.$1, size: 20),
+                                label: Text(mobileText(context, item.$2)),
+                                style: TextButton.styleFrom(
+                                  foregroundColor: brand.inkSecondary,
+                                  alignment: Alignment.centerLeft,
+                                  minimumSize: const Size(0, 44),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 10,
+                                  ),
+                                  textStyle: TextStyle(
+                                    fontFamily: brand.fontFamily,
+                                    fontFamilyFallback: brand.fontFallbacks,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w400,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                        if (widget.pendingCount > 0)
-                          TextButton.icon(
-                            onPressed: widget.onWork,
-                            icon: const Icon(
-                              CupertinoIcons.checkmark_seal,
-                              size: 20,
-                            ),
-                            label: Text(
-                              mobileText(
-                                context,
-                                "{0} 项工作等待你确认",
-                                values: [widget.pendingCount],
+                          if (widget.pendingCount > 0)
+                            TextButton.icon(
+                              onPressed: widget.onWork,
+                              icon: const Icon(
+                                CupertinoIcons.checkmark_seal,
+                                size: 20,
+                              ),
+                              label: Text(
+                                mobileText(
+                                  context,
+                                  "{0} 项工作等待你确认",
+                                  values: [widget.pendingCount],
+                                ),
                               ),
                             ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),

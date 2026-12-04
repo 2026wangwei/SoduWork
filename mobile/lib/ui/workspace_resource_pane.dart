@@ -19,7 +19,6 @@ const supportedWorkspaceResources = {
   'projects',
   'tools',
   'models',
-  'cloud',
   'automations',
   'notifications',
   'library',
@@ -29,7 +28,6 @@ String workspaceResourceTitle(String resource) => switch (resource) {
   'projects' => '项目',
   'tools' => '插件',
   'models' => '我的模型',
-  'cloud' => '云端环境',
   'automations' => '自动化',
   'notifications' => '通知',
   'library' => '资料库',
@@ -135,8 +133,7 @@ class _WorkspaceResourcePaneState extends State<WorkspaceResourcePane> {
                   widget.onCreatePlugin!();
                 },
         ),
-        'models' => const AiResourcesScreen(section: AiResourceSection.models),
-        'cloud' => const AiResourcesScreen(section: AiResourceSection.cloud),
+        'models' => const AiResourcesScreen(),
         'automations' => AutomationsScreen(
           onCreate: widget.onCreateAutomation == null
               ? null

@@ -103,6 +103,7 @@
   function _clearConversationDraftScope() {
     ctx._draftScopeEpoch += 1;
     ctx._viewEpoch += 1;
+    _discardComposerRework();
     ctx._conversationDrafts.clear(); ctx._failedConversationDrafts.clear(); ctx._submissionDrafts.clear();
     attachmentDrafts.clear(); pluginDrafts.clear(); actionDrafts.clear();
     ctx._draftStorageLoaded = true;
@@ -139,8 +140,9 @@
         const updatedAt = Number(row && row.updatedAt || 0);
         const skills = _skillDraftNames(row && row.skills);
         const keptEmpty = keepsEmptyFirstSend(key, row?.firstSendRetry);
-        if (key && (text.trim() || skills.length || keptEmpty))
+        if (key && (text.trim() || skills.length || keptEmpty || row?.rework?.taskId && row.rework.owner))
           ctx._conversationDrafts.set(key, { text, skills, updatedAt: updatedAt || Date.now(),
+            ...(row.rework ? { rework: row.rework } : {}),
             ...(row.firstSendRetry ? { firstSendRetry: row.firstSendRetry } : {}) });
       });
     } catch (_) { /* a corrupt browser draft must never block the chat */ }
@@ -157,6 +159,7 @@
         .sort((a, b) => a[1].updatedAt - b[1].updatedAt)
         .slice(-30)
         .map(([key, row]) => ({ key, text: String(row.text || ''), skills: _skillDraftNames(row.skills), updatedAt: row.updatedAt,
+          ...(row.rework ? { rework: row.rework } : {}),
           ...(row.firstSendRetry ? { firstSendRetry: row.firstSendRetry } : {}) }));
       if (rows.length) storage.setItem(ctx._draftStorageKey, JSON.stringify(rows));
       else storage.removeItem(ctx._draftStorageKey);
@@ -166,6 +169,25 @@
     if (ctx._draftStorageTimer) return;
     ctx._draftStorageTimer = setTimeout(_flushConversationDrafts, 120);
   }
+  function _composerRework(includeSaved = true) {
+    const owner = _draftOwnerScope();
+    const opts = ctx._sessionOptions;
+    if (opts?.reworkSession && (!opts.reworkOwner || opts.reworkOwner === owner) && (opts.reworkTaskId || ctx._activeCollabTaskId))
+      return { taskId: opts.reworkTaskId || ctx._activeCollabTaskId, requestId: opts.reworkRequestId || '', owner };
+    if (!includeSaved || !owner || !ctx._sessionId) return null;
+    _loadConversationDrafts();
+    const stored = ctx._conversationDrafts.get(ctx._sessionId)?.rework;
+    return stored?.owner === owner && stored.taskId ? stored : null;
+  }
+  function _discardComposerRework() {
+    if (ctx._sessionOptions?.reworkSession) ctx._sessionOptions = { ...ctx._sessionOptions,
+      reworkSession: false, reworkTaskId: '', reworkRequestId: '', reworkOwner: '' };
+    const stored = ctx._conversationDrafts.get(ctx._sessionId);
+    if (stored?.rework) {
+      delete stored.rework;
+      _scheduleDraftStorage();
+    }
+  }
   function _rememberConversationText(key, value, selections) {
     if (restoringDraft) return;
     _loadConversationDrafts();
@@ -173,9 +195,14 @@
     const text = String(value || '');
     const skills = _skillDraftNames(selections === undefined ? ctx._conversationDrafts.get(resolvedKey)?.skills : selections);
     const firstSendRetry = ctx._conversationDrafts.get(resolvedKey)?.firstSendRetry;
-    if (text.trim() || skills.length || firstSendRetry && (attachmentDrafts.get(resolvedKey)?.length ||
+    const owner = _draftOwnerScope();
+    const existing = ctx._conversationDrafts.get(resolvedKey)?.rework;
+    const storedRework = existing?.owner === owner ? existing : null;
+    const rework = resolvedKey === ctx._sessionId ? _composerRework() : storedRework;
+    if (text.trim() || skills.length || rework?.owner || firstSendRetry && (attachmentDrafts.get(resolvedKey)?.length ||
         keepsEmptyFirstSend(resolvedKey, firstSendRetry)))
-      ctx._conversationDrafts.set(resolvedKey, { text, skills, updatedAt: Date.now(), ...(firstSendRetry ? { firstSendRetry } : {}) });
+      ctx._conversationDrafts.set(resolvedKey, { text, skills, updatedAt: Date.now(),
+        ...(rework?.owner ? { rework } : {}), ...(firstSendRetry ? { firstSendRetry } : {}) });
     else ctx._conversationDrafts.delete(resolvedKey);
     while (ctx._conversationDrafts.size > 30) {
       const oldest = [...ctx._conversationDrafts.entries()]
@@ -230,6 +257,7 @@
   function _clearConversationDraft(key, options) {
     _loadConversationDrafts();
     const resolvedKey = draftKey(key || _draftKeyForCurrentSession());
+    if (resolvedKey === _draftKeyForCurrentSession()) _discardComposerRework();
     ctx._conversationDrafts.delete(resolvedKey);
     attachmentDrafts.delete(resolvedKey);
     pluginDrafts.delete(resolvedKey);
@@ -460,10 +488,34 @@
       const execution = snapshot?.execution || {}, queue = execution.turnQueue || {};
       const receipt = task.workRouting?.conversationTurn || {};
       const sameReceipt = receipt.conversationId === conversationId && receipt.turnId === saved.submissionId;
-      const accepted = queue.activeTaskId === saved.taskId ||
-        (saved.submissionId && queue.activeSubmissionId === saved.submissionId) ||
-        (execution.queue || []).some(row => row.taskId === saved.taskId ||
-          saved.submissionId && row.submissionId === saved.submissionId);
+      const expectedQuestion = saved.taskExecution?.expectedClarificationTurnId;
+      const expectedParent = expectedQuestion || saved.taskExecution?.expectedCompletedTurnId;
+      const replyToParent = expectedParent && receipt[expectedQuestion ? 'clarificationOf' : 'continuationOf'] === expectedParent;
+      const settledReply = replyToParent && ['failed','cancelled'].includes(receipt.state) &&
+        (sameReceipt || receipt.turnId === saved.taskExecution.retryOfTurnId);
+      if (expectedParent) {
+        const original = receipt.turnId === expectedParent && receipt.state === (expectedQuestion ? 'awaiting_input' : 'completed');
+        const entry = ctx._collabTasks?.get(saved.taskId);
+        if (receipt.conversationId !== conversationId || receipt.executor !== 'native' || !original && !(sameReceipt && replyToParent) && !settledReply ||
+            !entry || entry.queueRemoved || entry.unavailable || entry.executionElsewhere || ctx._activeCollabTaskId !== saved.taskId || task.canContinueExecution === false ||
+            original && (task.workRouting?.reworkPending || task.reviewRejected || task.reviewedAt || task.archivedAt ||
+              ['reviewing', 'closed', 'delivered'].includes(task.requirementStage) || ['done', 'cancel'].includes(task.status)))
+          throw new Error('需求或执行轮次已变化，请在原会话中重新确认。');
+      }
+      const requestId = task.workRouting?.reworkPending?.requestId;
+      const expectedRequestId = saved.taskExecution?.expectedReworkRequestId;
+      const pendingRework = expectedRequestId && expectedRequestId === requestId;
+      const settledRework = expectedRequestId && !requestId && receipt.reworkRequestId === expectedRequestId &&
+        receipt.conversationId === conversationId && receipt.turnId && ['cancelled', 'failed'].includes(receipt.state) &&
+        (sameReceipt || receipt.turnId === saved.taskExecution.retryOfTurnId);
+      if (expectedRequestId && !pendingRework && !settledRework && (requestId || !sameReceipt || receipt.reworkRequestId !== expectedRequestId))
+        throw new Error('这份草稿对应的返修轮次已结束，请查看当前需求');
+      const matchesQueue = (taskId, submissionId) => {
+        const sameTask = taskId === saved.taskId, sameSubmission = saved.submissionId && submissionId === saved.submissionId;
+        return expectedParent ? sameTask && sameSubmission : sameTask || sameSubmission;
+      };
+      const accepted = matchesQueue(queue.activeTaskId, queue.activeSubmissionId) ||
+        (execution.queue || []).some(row => matchesQueue(row.taskId, row.submissionId));
       const sameConversation = receipt.conversationId === conversationId;
       const activeReceipt = /^(queued|running|waiting)$/.test(receipt.state);
       const runtimeActive = ['starting', 'streaming', 'queued', 'compacting', 'waiting-user'].includes(snapshot?.status) ||
@@ -473,9 +525,11 @@
       // process may claim it after checking that the original runtime stopped.
       const checkInterrupted = sameConversation && receipt.executor === 'native' && activeReceipt &&
         !runtimeActive && ['idle', 'aborted', 'unreachable'].includes(snapshot?.status);
-      const completed = ['done', 'cancel'].includes(task.status) ||
-        ['reviewing', 'delivered', 'closed'].includes(task.requirementStage) || receipt.state === 'completed' ||
-        /^(done|completed|delivered|reviewing|pending_review)$/.test(String(task.ai?.executionState || task.ai?.state || ''));
+      const completed = expectedParent ? sameReceipt && replyToParent && ['awaiting_input','completed'].includes(receipt.state) :
+        ['done', 'cancel'].includes(task.status) ||
+        ['reviewing', 'delivered', 'closed'].includes(task.requirementStage) ||
+        !pendingRework && !settledRework && (receipt.state === 'completed' ||
+          /^(done|completed|delivered|reviewing|pending_review)$/.test(String(task.ai?.executionState || task.ai?.state || '')));
       const discard = () => {
         if (ctx._retryDraft === draft) ctx._retryDraft = null;
         if (ctx._failedConversationDrafts.get(key)?.draft === draft) ctx._failedConversationDrafts.delete(key);
@@ -489,6 +543,8 @@
         say(completed ? '需求已有执行结果，请在需求中查看' : '需求已收到，正在原会话中执行或排队');
         return true;
       }
+      if (expectedParent && sameReceipt && replyToParent && !settledReply)
+        throw new Error('补充信息已有执行回执，请先在原会话中核实状态。');
       if (activeReceipt && !sameReceipt && !checkInterrupted)
         throw new Error('这条需求已在执行或排队，请查看原会话，避免重复发送');
       // A transport failure is not a rejection. Reuse the original id until
@@ -501,6 +557,7 @@
       const entry = ctx._collabTasks?.get(saved.taskId);
       if (entry) { entry.task = task; entry.queueState = 'failed'; }
       const taskExecution = { ...(saved.taskExecution || {}) };
+      if (settledRework || settledReply) taskExecution.retryOfTurnId = receipt.turnId;
       if (checkInterrupted) {
         taskExecution.reuseConversation = true;
         if (!taskExecution.reworkSession) taskExecution.followUp = true;
@@ -508,11 +565,34 @@
         // initial choice override while recovering that same execution.
         delete taskExecution.executionChoice;
       }
-      const acceptedRetry = await ctx._startTask(task, {
-        instruction: draft.text, taskExecution,
-        retry: !uncertain || settled,
+      const retry = {taskExecution, retry: !uncertain || settled,
         submissionId: uncertain && !settled ? saved.submissionId : '',
-      });
+      };
+      let acceptedRetry;
+      if (expectedParent && saved.input) {
+        const input = saved.input;
+        const followUpStillCurrent = () => current() && ctx._activeCollabTaskId === saved.taskId &&
+          ctx._collabTasks?.has(saved.taskId) && !ctx._collabTasks.get(saved.taskId).queueRemoved &&
+          !ctx._sessionOptions?.acceptanceSession && !ctx._sessionOptions?.acceptanceExecutionSession &&
+          !ctx._sessionOptions?.reworkSession && !ctx._snap?.cloudHandoff;
+        let attachments = input.attachments;
+        if (input.files.length) {
+          // Re-read the originally selected files without replacing the current composer's draft.
+          const selection = global.ConversationAttachments?.create?.(), unreadable = [];
+          if (!selection) throw new Error('补充消息的附件未能完整读取，草稿已保留。');
+          try {
+            for (const file of input.files) selection.add([file], 'draft');
+            const rows = await selection.refs(api, {unreadable});
+            if (unreadable.length || rows.length !== input.files.length)
+              throw new Error('补充消息的附件未能完整读取，草稿已保留。');
+            attachments = rows.map((row, index) => ({...row, name:input.names[index]}));
+          } finally { selection.destroy(); }
+        }
+        if (!followUpStillCurrent() || ctx._retryDraft !== draft) return false;
+        acceptedRetry = await ctx._send(input.text, {...retry, taskId:saved.taskId, taskTitle:task.title,
+          attachments, plugins:input.plugins, skills:input.skills, inputPreparation:input.inputPreparation,
+          followUpInput:input, followUpStillCurrent});
+      } else acceptedRetry = await ctx._startTask(task, {...retry, instruction:draft.text});
       if (!current()) return Boolean(acceptedRetry);
       if (acceptedRetry) discard();
       else if (!ctx._retryDraft) ctx._retryDraft = draft;
@@ -522,7 +602,7 @@
       say(String(error?.message || error)); return false;
     } finally { recoveringRequirements.delete(draft); }
   }
-  return { firstSendEditState, restoreFirstSendForEdit, _hasConversationDraft, _withConversationDraftRestore, _draftKeyForCurrentSession, _draftOwnerScope, _clearConversationDraftScope, _flushConversationDrafts, _rememberConversationText, _rememberConversationDraft, _conversationDraftText, _conversationDraftSkills, _clearConversationDraft, _moveConversationDraft, _restoreConversationDraft, _retainFailedConversationDraft, _restoreRetainedConversationFailure, _restoreRetryDraft, _openPluginAuthRecovery, _restoreFailedDraft };
+  return { firstSendEditState, restoreFirstSendForEdit, _hasConversationDraft, _composerRework, _discardComposerRework, _withConversationDraftRestore, _draftKeyForCurrentSession, _draftOwnerScope, _clearConversationDraftScope, _flushConversationDrafts, _rememberConversationText, _rememberConversationDraft, _conversationDraftText, _conversationDraftSkills, _clearConversationDraft, _moveConversationDraft, _restoreConversationDraft, _retainFailedConversationDraft, _restoreRetainedConversationFailure, _restoreRetryDraft, _openPluginAuthRecovery, _restoreFailedDraft };
   }
   global.ChatDraftRecovery = { create };
 })(window);

@@ -5,21 +5,20 @@ import 'package:flutter/services.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
 import 'voice_input.dart';
+import 'voice_input_android.dart';
 import 'voice_input_stub.dart' as fallback;
 
-VoiceInputEngine createVoiceInputEngine() =>
-    Platform.isIOS || Platform.isAndroid
-    ? DeviceSpeechInput(android: Platform.isAndroid)
-    : fallback.createVoiceInputEngine();
+VoiceInputEngine createVoiceInputEngine() {
+  if (Platform.isAndroid) return AndroidSpeechInput();
+  if (Platform.isIOS) return DeviceSpeechInput();
+  return fallback.createVoiceInputEngine();
+}
 
 // The platform recognizer keeps the callbacks from its first initialization.
 // Serialize ownership changes so that an old permission dialog or stop cannot
 // start or cancel the next conversation's recognizer.
 class DeviceSpeechInput implements VoiceInputEngine {
-  DeviceSpeechInput({required this.android});
-  final bool android;
   static final _speech = SpeechToText();
-  static const _services = MethodChannel('soduwork/speech-services');
   static DeviceSpeechInput? _owner;
   static Future<void> _queue = Future.value();
   void Function()? _started, _ended;
@@ -52,23 +51,6 @@ class DeviceSpeechInput implements VoiceInputEngine {
           _started = onStarted;
           _ended = onEnded;
           _error = onError;
-          var onDevice = false;
-          if (android) {
-            try {
-              final type = await _services.invokeMethod<String>(
-                'recognizerType',
-              );
-              if (revision != _revision || _owner != this) return;
-              if (type == 'unavailable') {
-                _fail('no-service');
-                return;
-              }
-              onDevice = type == 'on-device';
-            } on MissingPluginException {
-              // An embedded host may register only the speech_to_text plugin.
-            }
-          }
-          if (revision != _revision || _owner != this) return;
           final ready = await _speech.initialize(
             options: [SpeechToText.androidNoBluetooth],
             onStatus: (status) => _owner?._status(status),
@@ -94,7 +76,6 @@ class DeviceSpeechInput implements VoiceInputEngine {
           await _speech.listen(
             listenOptions: SpeechListenOptions(
               localeId: localeId,
-              onDevice: onDevice,
               listenMode: ListenMode.dictation,
             ),
             onResult: (result) {

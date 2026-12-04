@@ -4,7 +4,11 @@
   // editor (including IME selection/undo), and measure at most once per frame.
   global.SoduWorkMobileComposerSize = {
     mount(input, host) {
-      if (!input) return {refresh() {}, destroy() {}};
+      // Flutter lays out the native editor. Resizing its offscreen DOM
+      // counterpart would force a second layout on every keyboard frame.
+      if (!input || document.documentElement.dataset.nativeComposer === 'true') {
+        return {refresh() {}, destroy() {}};
+      }
       const life = new AbortController();
       let frame = 0, width = 0, hostHeight = 0, editing = false;
       function measure() {

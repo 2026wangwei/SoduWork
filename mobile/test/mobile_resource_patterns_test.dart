@@ -118,8 +118,11 @@ void main() {
       final headingStyle = tester.widget<Text>(find.text('最近会话')).style!;
       expect(headingStyle.fontSize, 12);
       expect(headingStyle.fontWeight, FontWeight.w500);
+      expect(find.text('简报'), findsNothing);
+      expect(find.text('云端环境'), findsNothing);
+      expect(find.text('更多'), findsNothing);
       await tester.scrollUntilVisible(
-        find.text('更多'),
+        find.text('我的模型'),
         -180,
         scrollable: find
             .descendant(
@@ -128,27 +131,8 @@ void main() {
             )
             .first,
       );
-      expect(find.text('简报'), findsNothing);
-      await tester.tap(find.text('更多'));
-      await tester.pumpAndSettle();
-      expect(find.text('简报'), findsNothing);
-      expect(find.text('云端环境'), findsOneWidget);
-      expect(find.byType(Dialog), findsNothing);
-      expect(resource, isNull);
-      await tester.scrollUntilVisible(
-        find.text('云端环境'),
-        180,
-        scrollable: find
-            .descendant(
-              of: find.byType(ConversationDrawer),
-              matching: find.byType(Scrollable),
-            )
-            .first,
-      );
-      await tester.ensureVisible(find.text('云端环境'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('云端环境'));
-      expect(resource, 'cloud');
+      await tester.tap(find.text('我的模型'));
+      expect(resource, 'models');
       expect(find.text('管理记忆'), findsNothing);
       expect(find.text('远程'), findsNothing);
     },

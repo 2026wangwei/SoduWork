@@ -1,3 +1,8 @@
+import '../ui/catalog_controls.dart';
+import '../core/desktop_plugin_catalog.dart';
+import '../core/plugin_presentation.dart';
+import '../ui/mobile_catalog_toolbar.dart';
+import 'plugin_installation_screen.dart';
 import '../ui/mobile_outline_icon.dart';
 import '../core/desktop_plugin_use.dart';
 import '../ui/compact_filter_tabs.dart';
@@ -14,13 +19,13 @@ import 'plugin_builder_screen.dart';
 
 /// The selected desktop owns this catalog and every operation on it.
 class DesktopCapabilitiesScreen extends StatefulWidget {
-  final VoidCallback onEnterprise;
+  final FutureOr<void> Function()? onEnterprise;
   final VoidCallback? onConversationCreate;
   final ValueChanged<PluginImprovement>? onImprove;
   final ValueChanged<DesktopPluginUse>? onUse;
   const DesktopCapabilitiesScreen({
     super.key,
-    required this.onEnterprise,
+    this.onEnterprise,
     this.onConversationCreate,
     this.onImprove,
     this.onUse,
@@ -36,12 +41,23 @@ class _DesktopCapabilitiesScreenState extends State<DesktopCapabilitiesScreen> {
   int _generation = 0, _tab = 0, _serial = 0;
   bool _busy = false;
   String _target = '', _error = '', _search = '', _notice = '';
+  PluginOrigin? _pluginOrigin;
   List<Map<String, dynamic>> _targets = [];
+  final _searchController = TextEditingController();
   Map<String, dynamic> _catalog = {};
+  Map<String, dynamic> _directory = {};
+  bool _directoryFailed = false;
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
   final Map<String, String> _requests = {};
   final Set<String> _expanded = {};
-  static const _sections = ['plugins', 'connectors', 'skills', 'market'];
-  static const _labels = ['插件', '连接器', '技能', '市场'];
+  static const _sections = ['plugins', 'skills'];
+  static const _labels = ['插件', '技能'];
   List<Map<String, dynamic>> _rows(dynamic value) => value is List
       ? value
             .whereType<Map>()
@@ -66,7 +82,12 @@ class _DesktopCapabilitiesScreenState extends State<DesktopCapabilitiesScreen> {
       _target = '';
       _targets = [];
       _catalog = {};
+      _directory = {};
+      _directoryFailed = false;
       _requests.clear();
+      _search = '';
+      _pluginOrigin = null;
+      _searchController.clear();
       _error = '';
       _notice = '';
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -97,6 +118,28 @@ class _DesktopCapabilitiesScreenState extends State<DesktopCapabilitiesScreen> {
       _busy = true;
       _error = '';
     });
+    await Future.wait([_loadComputer(generation), _loadDirectory(generation)]);
+    if (_current && generation == _generation) setState(() => _busy = false);
+  }
+
+  Future<void> _loadDirectory(int generation) async {
+    try {
+      final result = await _owner!.api.pluginCatalog();
+      if (!_current || generation != _generation) return;
+      setState(() {
+        _directory = result;
+        _directoryFailed = false;
+      });
+    } catch (_) {
+      if (!_current || generation != _generation) return;
+      setState(() {
+        _directory = {};
+        _directoryFailed = true;
+      });
+    }
+  }
+
+  Future<void> _loadComputer(int generation) async {
     try {
       final result = await _owner!.api.desktopCapabilityTargets();
       if (!_current || generation != _generation) return;
@@ -117,17 +160,43 @@ class _DesktopCapabilitiesScreenState extends State<DesktopCapabilitiesScreen> {
       if (_target.isNotEmpty && _device['ready'] == true) {
         final catalog = await _request(_target, 'catalog', {});
         if (!_current || generation != _generation) return;
-        _catalog = catalog;
+        final api = _owner!.api;
+        void check() {
+          if (!_current || generation != _generation) {
+            throw const ApiFailure('账号或电脑已切换，请重新操作');
+          }
+        }
+
+        var missingDetails = false;
+        final local = await desktopPluginRows(
+          api,
+          _target,
+          catalog,
+          check,
+          onUnclassified: () => missingDetails = true,
+        );
+        check();
+        setState(
+          () => _catalog = {
+            ...catalog,
+            'plugins': local,
+            if (missingDetails)
+              'errors': {
+                ...?catalog['errors'] as Map?,
+                'plugins': mobileText(context, '部分插件资料暂时无法读取，请刷新重试。'),
+              },
+          },
+        );
       } else {
         _catalog = {};
       }
     } catch (error) {
       if (_current && generation == _generation) {
-        _catalog = {};
+        if (error is! ApiFailure || !(error.isNetwork || error.status >= 500)) {
+          _catalog = {};
+        }
         _error = error.toString();
       }
-    } finally {
-      if (_current && generation == _generation) setState(() => _busy = false);
     }
   }
 
@@ -338,14 +407,17 @@ class _DesktopCapabilitiesScreenState extends State<DesktopCapabilitiesScreen> {
 
   Widget _card(Map<String, dynamic> row) {
     final theme = Theme.of(context), colors = Theme.of(context).colorScheme;
-    final skill = _tab == 2, plugin = _tab == 0;
+    final plugin = _tab == 0, skill = !plugin;
+    final accountPlugin = plugin && row['accountCatalogItem'] == true;
     final name = row['name']?.toString() ?? '';
     final description = row['description']?.toString() ?? '';
     final key = '$_target:$_tab:$name';
     final expanded = _expanded.contains(key);
     final meta = <String>[
-      if (row['builtIn'] == true)
-        '内置'
+      if (plugin && pluginOrigin(row) != null)
+        mobileText(context, pluginOrigin(row)!.label)
+      else if (accountPlugin)
+        mobileText(context, '企业目录')
       else if ((row['source'] ?? '').toString().isNotEmpty)
         row['source'].toString(),
       if ((row['version'] ?? '').toString().trim().isNotEmpty)
@@ -378,9 +450,7 @@ class _DesktopCapabilitiesScreenState extends State<DesktopCapabilitiesScreen> {
                   child: MobileOutlineIcon(
                     skill
                         ? Icons.auto_awesome_outlined
-                        : plugin
-                        ? Icons.extension_outlined
-                        : Icons.grid_view_outlined,
+                        : Icons.extension_outlined,
                     size: 20,
                     color: colors.onSurfaceVariant,
                   ),
@@ -458,7 +528,28 @@ class _DesktopCapabilitiesScreenState extends State<DesktopCapabilitiesScreen> {
                 ),
               ),
             ],
-            if (plugin) ...[
+            if (accountPlugin && canManagePluginInstallation(row))
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: () async {
+                    final generation = _generation;
+                    await Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => PluginInstallationScreen(item: row),
+                      ),
+                    );
+                    if (_current && generation == _generation) await _load();
+                  },
+                  child: Text(
+                    mobileText(
+                      context,
+                      row['installed'] == true ? '管理与设置' : '查看并安装',
+                    ),
+                  ),
+                ),
+              ),
+            if (plugin && !accountPlugin) ...[
               const SizedBox(height: 8),
               Divider(height: 1, color: colors.outline.withValues(alpha: .65)),
               const SizedBox(height: 4),
@@ -504,6 +595,8 @@ class _DesktopCapabilitiesScreenState extends State<DesktopCapabilitiesScreen> {
                       onPressed:
                           _busy ||
                               widget.onUse == null ||
+                              row['pluginId'] == null ||
+                              row['checksum'] == null ||
                               row['enabled'] == false
                           ? null
                           : () => _use(row),
@@ -581,11 +674,22 @@ class _DesktopCapabilitiesScreenState extends State<DesktopCapabilitiesScreen> {
   @override
   Widget build(BuildContext context) {
     final section = _sections[_tab];
-    final items = _rows(_catalog[section])
+    final local = _device['ready'] == true
+        ? _rows(_catalog[section])
+        : <Map<String, dynamic>>[];
+    final sectionItems = [
+      ...local,
+      if (_tab == 0)
+        for (final row in managedEnterprisePlugins(local, _directory))
+          {...row, 'accountCatalogItem': true},
+    ];
+    final items = sectionItems
         .where(
-          (row) => '${row['name']} ${row['description']}'
-              .toLowerCase()
-              .contains(_search.toLowerCase()),
+          (row) =>
+              (_tab != 0 ||
+                  _pluginOrigin == null ||
+                  pluginOrigin(row) == _pluginOrigin) &&
+              matchesPluginQuery(row, _search),
         )
         .toList();
     final sectionError =
@@ -601,71 +705,92 @@ class _DesktopCapabilitiesScreenState extends State<DesktopCapabilitiesScreen> {
             Expanded(
               child: Tooltip(
                 message: '切换电脑',
-                child: TextButton.icon(
-                  style: TextButton.styleFrom(
-                    alignment: Alignment.centerLeft,
-                    foregroundColor: Theme.of(
-                      context,
-                    ).colorScheme.onSurfaceVariant,
-                    minimumSize: const Size(44, 44),
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                  ),
-                  onPressed: _busy || _targets.isEmpty ? null : _chooseComputer,
-                  icon: const MobileOutlineIcon(
-                    Icons.computer_outlined,
-                    size: 20,
-                  ),
-                  label: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Tooltip(
-                              message: _target.isEmpty
-                                  ? '选择电脑'
-                                  : '${_device['name'] ?? '本人电脑'}',
-                              excludeFromSemantics: true,
-                              child: Text(
-                                _target.isEmpty
+                child: Semantics(
+                  selected: true,
+                  child: TextButton.icon(
+                    style: TextButton.styleFrom(
+                      backgroundColor: Theme.of(
+                        context,
+                      ).colorScheme.primaryContainer,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      alignment: Alignment.centerLeft,
+                      foregroundColor: Theme.of(
+                        context,
+                      ).colorScheme.onPrimaryContainer,
+                      minimumSize: const Size(44, 44),
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                    ),
+                    onPressed: _busy || _targets.isEmpty
+                        ? null
+                        : _chooseComputer,
+                    icon: const MobileOutlineIcon(
+                      Icons.computer_outlined,
+                      size: 20,
+                    ),
+                    label: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Tooltip(
+                                message: _target.isEmpty
                                     ? '选择电脑'
                                     : '${_device['name'] ?? '本人电脑'}',
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 13,
-                                  height: 1.4,
-                                ),
-                              ),
-                            ),
-                            if (_target.isNotEmpty && _device['ready'] != true)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 2),
+                                excludeFromSemantics: true,
                                 child: Text(
-                                  '未就绪',
-                                  style: TextStyle(
-                                    color: Theme.of(context).colorScheme.error,
-                                    fontSize: 12,
+                                  _target.isEmpty
+                                      ? '选择电脑'
+                                      : '${_device['name'] ?? '本人电脑'}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 13,
                                     height: 1.4,
                                   ),
                                 ),
                               ),
-                          ],
+                              if (_target.isNotEmpty &&
+                                  _device['ready'] != true)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: Text(
+                                    '未就绪',
+                                    style: TextStyle(
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.error,
+                                      fontSize: 12,
+                                      height: 1.4,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
-                      ),
-                      const MobileOutlineIcon(
-                        Icons.expand_more_rounded,
-                        size: 18,
-                      ),
-                    ],
+                        const MobileOutlineIcon(
+                          Icons.expand_more_rounded,
+                          size: 18,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-            TextButton(
-              onPressed: widget.onEnterprise,
-              child: Text(mobileText(context, '企业目录')),
-            ),
+            if (widget.onEnterprise != null)
+              TextButton.icon(
+                onPressed: () async {
+                  final identity = _identity;
+                  await widget.onEnterprise!();
+                  if (_current && identity == _identity) await _load();
+                },
+                iconAlignment: IconAlignment.end,
+                icon: const MobileOutlineIcon(Icons.chevron_right, size: 16),
+                label: Text(mobileText(context, '企业目录')),
+              ),
             PopupMenuButton<String>(
               tooltip: '电脑与目录选项',
               enabled: !_busy,
@@ -695,45 +820,29 @@ class _DesktopCapabilitiesScreenState extends State<DesktopCapabilitiesScreen> {
           ],
         ),
         CompactFilterTabs<int>(
-          options: [for (var i = 0; i < _labels.length; i++) (i, _labels[i])],
+          options: [
+            for (var i = 0; i < _labels.length; i++)
+              (i, mobileText(context, _labels[i])),
+          ],
           selected: _tab,
           onSelected: (value) => setState(() => _tab = value),
         ),
-        if (_device['ready'] == true)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    decoration: const InputDecoration(
-                      isDense: true,
-                      contentPadding: EdgeInsets.symmetric(vertical: 10),
-                      prefixIcon: Icon(Icons.search, size: 20),
-                      hintText: '搜索名称或用途',
-                    ),
-                    onChanged: (value) => setState(() => _search = value),
-                  ),
-                ),
-                if (_tab == 0) ...[
-                  const SizedBox(width: 8),
-                  IconButton.filledTonal(
-                    tooltip: '创建插件',
-                    style: IconButton.styleFrom(
-                      minimumSize: const Size(44, 44),
-                      backgroundColor: Theme.of(
-                        context,
-                      ).colorScheme.surfaceContainer,
-                      foregroundColor: Theme.of(context).colorScheme.onSurface,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    onPressed: _busy ? null : () => _edit(),
-                    icon: const MobileOutlineIcon(Icons.add_rounded),
-                  ),
-                ],
-              ],
+        if (_device['ready'] == true || (_tab == 0 && sectionItems.isNotEmpty))
+          MobileCatalogToolbar(
+            createLabel: _tab == 0 && _device['ready'] == true ? '创建插件' : null,
+            onCreate: _busy ? null : () => _edit(),
+            search: CatalogSearchField(
+              controller: _searchController,
+              hint: _tab == 0 ? '搜索插件' : '搜索名称或用途',
+              trailing: _tab == 0
+                  ? PluginOriginMenu(
+                      value: _pluginOrigin,
+                      items: sectionItems,
+                      onChanged: (origin) =>
+                          setState(() => _pluginOrigin = origin),
+                    )
+                  : null,
+              onChanged: (value) => setState(() => _search = value),
             ),
           ),
         SizedBox(
@@ -741,10 +850,17 @@ class _DesktopCapabilitiesScreenState extends State<DesktopCapabilitiesScreen> {
           child: _busy ? const LinearProgressIndicator(minHeight: 2) : null,
         ),
       ],
+      itemCount: items.length,
+      itemBuilder: (_, index) => _card(items[index]),
       children: [
         if (_error.isNotEmpty || sectionError.isNotEmpty)
           _messageSurface(
             _error.isNotEmpty ? _error : sectionError,
+            error: true,
+          ),
+        if (_tab == 0 && _directoryFailed)
+          _messageSurface(
+            mobileText(context, '企业插件暂时无法加载，请刷新重试。'),
             error: true,
           ),
         if (!_busy && _error.isEmpty && _targets.isEmpty)
@@ -761,7 +877,11 @@ class _DesktopCapabilitiesScreenState extends State<DesktopCapabilitiesScreen> {
           ),
         if (_notice.isNotEmpty) _messageSurface(_notice),
         if (_device['ready'] == true) ...[
-          if (!_busy && _error.isEmpty && sectionError.isEmpty && items.isEmpty)
+          if (!_busy &&
+              _error.isEmpty &&
+              sectionError.isEmpty &&
+              (_tab != 0 || !_directoryFailed) &&
+              items.isEmpty)
             _messageSurface(
               _search.trim().isEmpty
                   ? '这台电脑暂无${_labels[_tab]}'
@@ -770,7 +890,6 @@ class _DesktopCapabilitiesScreenState extends State<DesktopCapabilitiesScreen> {
                   ? Icons.extension_outlined
                   : Icons.search_rounded,
             ),
-          for (final row in items) _card(row),
         ],
       ],
     );

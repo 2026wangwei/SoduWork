@@ -316,6 +316,64 @@ class _WorkOption extends StatelessWidget {
   }
 }
 
+class ComposerAttachmentTray extends StatelessWidget {
+  const ComposerAttachmentTray({
+    super.key,
+    required this.open,
+    required this.files,
+    required this.height,
+    required this.child,
+  });
+
+  final bool open;
+  final bool files;
+  final double height;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 180);
+    return TweenAnimationBuilder<double>(
+      tween: Tween(end: open ? 1.0 : 0.0),
+      duration: duration,
+      curve: Curves.easeOutCubic,
+      builder: (context, progress, page) {
+        if (progress == 0) return const SizedBox.shrink();
+        return ClipRect(
+          child: Align(
+            alignment: Alignment.topCenter,
+            heightFactor: progress,
+            child: IgnorePointer(
+              ignoring: !open,
+              child: ExcludeSemantics(excluding: !open, child: page),
+            ),
+          ),
+        );
+      },
+      child: SizedBox(
+        height: height,
+        width: double.infinity,
+        child: TweenAnimationBuilder<double>(
+          key: ValueKey(files),
+          tween: Tween(begin: 0.0, end: 1.0),
+          duration: duration,
+          curve: Curves.easeOutCubic,
+          builder: (context, progress, content) => Opacity(
+            opacity: progress,
+            child: Transform.translate(
+              offset: Offset(0, 8 * (1 - progress)),
+              child: content,
+            ),
+          ),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
 class ComposerAttachmentActions extends StatelessWidget {
   const ComposerAttachmentActions({
     super.key,

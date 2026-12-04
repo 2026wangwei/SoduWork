@@ -36,6 +36,8 @@ bool _sameAutomationValue(Object? a, Object? b) {
   return a == b;
 }
 
+const automationOriginHelp = '计划绑定了创建设备。请在那台设备的「自动化」中编辑、启用或立即运行。';
+
 Future<AutomationSchedule?> showAutomationEditor(
   BuildContext context, {
   AutomationSchedule? schedule,
@@ -44,7 +46,9 @@ Future<AutomationSchedule?> showAutomationEditor(
 }) {
   if (schedule?.belongsToOtherDevice == true) {
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(mobileText(context, '请在创建此计划的设备上编辑、启用或运行'))),
+      SnackBar(
+        content: Text(mobileText(context, automationOriginHelp)),
+      ),
     );
     return Future.value(null);
   }
@@ -107,7 +111,7 @@ class _AutomationEditorState extends State<AutomationEditor> {
   String _preflightMessage = '';
   List<Map<String, dynamic>> _agents = const [];
   List<Map<String, dynamic>> _plugins = const [];
-  bool _pluginMode = false;
+  late final bool _pluginMode;
   String _pluginBinding = '';
   Map<String, dynamic> _pluginInputs = {};
   late String _every;
@@ -291,6 +295,9 @@ class _AutomationEditorState extends State<AutomationEditor> {
   }
 
   Map<String, dynamic> _changes() {
+    final desktopId = _agents
+        .where((row) => row['key'] == _agent)
+        .firstOrNull?['targetDesktopId'];
     final values = <String, dynamic>{
       'title': _title.text.trim(),
       'note': _note.text.trim(),
@@ -322,6 +329,11 @@ class _AutomationEditorState extends State<AutomationEditor> {
       'retryLimit': _retryLimit,
       'retryDelayMinutes': _retryDelay,
       if (!_plugin) 'assigneeId': _agent,
+      if (!_plugin &&
+          (widget.schedule == null || _agent != _initial['assigneeId']) &&
+          desktopId is String &&
+          desktopId.isNotEmpty)
+        'targetDesktopId': desktopId,
       if (!_plugin) 'modelName': _modelName,
       // A blank device model is redacted, not the managed automatic default.
       if (!_plugin &&
@@ -1060,44 +1072,6 @@ class _AutomationEditorState extends State<AutomationEditor> {
                                 label: Text(mobileText(context, '刷新执行底座')),
                               ),
                         children: [
-                          if (widget.schedule == null) ...[
-                            SegmentedButton<String>(
-                              style: SegmentedButton.styleFrom(
-                                backgroundColor: colors.neutral,
-                                foregroundColor: colors.secondary,
-                                selectedBackgroundColor: colors.accentSoft,
-                                selectedForegroundColor: colors.accent,
-                                side: BorderSide(color: colors.line),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 4,
-                                ),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(9),
-                                ),
-                              ),
-                              segments: [
-                                ButtonSegment(
-                                  value: 'direct',
-                                  label: Text(mobileText(context, '直接执行')),
-                                ),
-                                ButtonSegment(
-                                  value: 'plugin',
-                                  label: Text(mobileText(context, '插件自动化')),
-                                ),
-                              ],
-                              selected: {_plugin ? 'plugin' : 'direct'},
-                              onSelectionChanged: _locked
-                                  ? null
-                                  : (value) {
-                                      final usePlugin = value.first == 'plugin';
-                                      setState(() => _pluginMode = usePlugin);
-                                      if (usePlugin && _plugins.isEmpty) {
-                                        _loadPlugins();
-                                      }
-                                    },
-                            ),
-                            const SizedBox(height: 12),
-                          ],
                           if (_plugin)
                             if (_initial['personalPluginKey']
                                         ?.toString()

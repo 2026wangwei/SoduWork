@@ -14,6 +14,32 @@ import 'package:soduwork_mobile/models/work_models.dart';
 import 'package:image_picker/image_picker.dart';
 
 void main() {
+  test('cloud dispatch changes require a receipt for the same environment and mode', () async {
+    var calls = 0;
+    final api = _api(MockClient((request) async {
+      expect(request.method, 'PATCH');
+      expect(request.url.path, '/api/v1/cloud-environments/runner-1');
+      final mode = jsonDecode(request.body)['mode'];
+      ++calls;
+      return _jsonResponse({
+        'ok': true,
+        'environment': {
+          'id': calls == 2 ? 'other' : 'runner-1',
+          'mode': calls == 3 ? 'draining' : mode,
+        },
+      });
+    }));
+    addTearDown(api.client.close);
+    final paused = await api.setCloudEnvironmentAccepting('runner-1', accepting: false);
+    expect(paused['mode'], 'draining');
+    for (var i = 0; i < 2; i++) {
+      await expectLater(api.setCloudEnvironmentAccepting('runner-1', accepting: true),
+          throwsA(isA<ApiFailure>()));
+    }
+    await expectLater(api.setCloudEnvironmentAccepting('runner-1/credentials', accepting: true),
+        throwsA(isA<ApiFailure>()));
+    expect(calls, 3);
+  });
   test('mobile workflow route errors remain distinct from a missing receipt', () async {
     for (final (status, detail, routeUnavailable) in [
       (404, 'Not Found', true),

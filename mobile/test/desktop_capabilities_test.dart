@@ -18,6 +18,14 @@ class Api extends SoduWorkApi {
           baseUrl: 'https://fixture.invalid',
         ),
       );
+  int accountReads = 0;
+  List<Map<String, dynamic>> accountItems = [];
+  @override
+  Future<Map<String, dynamic>> pluginCatalog() async {
+    accountReads++;
+    return {'items': accountItems};
+  }
+
   bool online = true;
   bool failSwitch = false;
   Completer<Map<String, dynamic>>? pending;
@@ -125,6 +133,74 @@ Future<StateFixture> show(
 
 void main() {
   testWidgets(
+    'temporary PC refresh failure keeps loaded rows and revoked access clears them',
+    (tester) async {
+      final api = Api();
+      await show(tester, api);
+      for (final status in [504, 403]) {
+        api.pending = Completer();
+        await tester.tap(find.byTooltip('电脑与目录选项'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('刷新'));
+        await tester.pump();
+        expect(find.text('pc 本机插件'), findsOneWidget);
+        api.pending!.completeError(
+          ApiFailure('refresh $status', status: status),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('refresh $status'), findsOneWidget);
+        expect(
+          find.text('pc 本机插件'),
+          status == 504 ? findsOneWidget : findsNothing,
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'PC directory merges owned enterprise plugins and keeps results mounted while typing',
+    (tester) async {
+      final api = Api()
+        ..accountItems = [
+          {'pluginId': 'org:travel', 'name': '旅行计划撰写', 'installed': true},
+          {'pluginId': 'org:market', 'name': '未安装的市场插件'},
+          {
+            'pluginId': 'org:app',
+            'name': '打砖块',
+            'installed': true,
+            'template': 'app',
+          },
+        ];
+      await show(tester, api);
+      expect(find.text('pc 本机插件'), findsOneWidget);
+      expect(find.text('旅行计划撰写'), findsOneWidget);
+      expect(find.text('未安装的市场插件'), findsNothing);
+      expect(find.text('打砖块'), findsNothing);
+      expect(find.text('管理与设置'), findsOneWidget);
+      final editor = find.byType(TextField);
+      final controller = tester.widget<TextField>(editor).controller;
+      await tester.tap(editor);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pump();
+      expect(find.text('旅行计划撰写'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      for (final query in ['旅', '旅行']) {
+        await tester.enterText(editor, query);
+        await tester.pump();
+        expect(tester.widget<TextField>(editor).controller, same(controller));
+        expect(find.text('旅行计划撰写'), findsOneWidget);
+        expect(find.text('pc 本机插件'), findsNothing);
+      }
+      await tester.tap(find.byTooltip('清空搜索'));
+      await tester.pump();
+      expect(find.text('pc 本机插件'), findsOneWidget);
+      expect(api.calls.map((row) => row['op']), ['catalog']);
+      expect(api.accountReads, 1);
+    },
+  );
+
+  testWidgets(
     'capability catalog reopens on the currently selected history PC',
     (tester) async {
       final api = Api()..selectHistoryDesktop('other');
@@ -182,21 +258,17 @@ void main() {
     },
   );
 
-  testWidgets('all tabs use the selected PC and expose no import/export', (
+  testWidgets('only actionable tabs are shown and use the selected PC', (
     tester,
   ) async {
     final api = Api();
     await show(tester, api);
     expect(find.text('pc 本机插件'), findsOneWidget);
-    for (final entry in {
-      '技能': 'pc 技能',
-      '连接器': 'pc 连接器',
-      '市场': 'pc 市场',
-    }.entries) {
-      await tester.tap(find.widgetWithText(ChoiceChip, entry.key));
-      await tester.pumpAndSettle();
-      expect(find.text(entry.value), findsOneWidget);
-    }
+    expect(find.widgetWithText(ChoiceChip, '连接器'), findsNothing);
+    expect(find.widgetWithText(ChoiceChip, '市场'), findsNothing);
+    await tester.tap(find.widgetWithText(ChoiceChip, '技能'));
+    await tester.pumpAndSettle();
+    expect(find.text('pc 技能'), findsOneWidget);
     expect(api.calls.length, 1);
     expect(find.textContaining('导入'), findsNothing);
     expect(find.textContaining('导出'), findsNothing);
@@ -204,8 +276,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('另一台电脑').last);
     await tester.pumpAndSettle();
-    expect(find.text('pc 市场'), findsNothing);
-    expect(find.text('other 市场'), findsOneWidget);
+    expect(find.text('pc 技能'), findsNothing);
+    expect(find.text('other 技能'), findsOneWidget);
     expect(api.calls.last['target'], 'other');
   });
 

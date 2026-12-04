@@ -8,6 +8,8 @@ class PinnedListLayout extends StatelessWidget {
     this.padding = const EdgeInsets.all(16),
     this.onRefresh,
     this.controller,
+    this.itemCount = 0,
+    this.itemBuilder,
     this.gap = 16,
   });
   final List<Widget> header;
@@ -16,10 +18,12 @@ class PinnedListLayout extends StatelessWidget {
   final RefreshCallback? onRefresh;
   final ScrollController? controller;
   final double gap;
+  final int itemCount;
+  final IndexedWidgetBuilder? itemBuilder;
 
   @override
   Widget build(BuildContext context) {
-    final results = ListView(
+    final results = ListView.custom(
       controller: controller,
       primary: false,
       physics: onRefresh == null ? null : const AlwaysScrollableScrollPhysics(),
@@ -29,7 +33,15 @@ class PinnedListLayout extends StatelessWidget {
         padding.right,
         padding.bottom,
       ),
-      children: children,
+      semanticChildCount: children.length + itemCount,
+      childrenDelegate: itemBuilder == null
+          ? SliverChildListDelegate(children)
+          : SliverChildBuilderDelegate(
+              (context, index) => index < children.length
+                  ? children[index]
+                  : itemBuilder!(context, index - children.length),
+              childCount: children.length + itemCount,
+            ),
     );
     return LayoutBuilder(
       builder: (context, bounds) => Column(

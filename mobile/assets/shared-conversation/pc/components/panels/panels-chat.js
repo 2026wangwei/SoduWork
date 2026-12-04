@@ -21,6 +21,8 @@
     get _collabTerminal() { return _collabTerminal; },
     get _retainFailedConversationDraft() { return _retainFailedConversationDraft; },
     get _hasConversationDraft() { return _hasConversationDraft; },
+    get _composerRework() { return _composerRework; },
+    get _discardComposerRework() { return _discardComposerRework; },
     get _restoreConversationDraft() { return _restoreConversationDraft; },
     get _draftKeyForCurrentSession() { return _draftKeyForCurrentSession; },
     get _draftOwnerScope() { return _draftOwnerScope; },
@@ -109,6 +111,7 @@
     get _goalActionPending() { return _goalActionPending; }, set _goalActionPending(value) { _goalActionPending = value; },
     get _hotToolBodies() { return _hotToolBodies; }, set _hotToolBodies(value) { _hotToolBodies = value; },
     get _lastProposal() { return _lastProposal; }, set _lastProposal(value) { _lastProposal = value; },
+    get _offerReworkDraft() { return _offerReworkDraft; },
     get _loadCollabTask() { return _loadCollabTask; },
     get _localQueue() { return _localQueue; }, set _localQueue(value) { _localQueue = value; },
     get _messageAttachments() { return _messageAttachments; }, set _messageAttachments(value) { _messageAttachments = value; },
@@ -173,11 +176,11 @@
   const _workCards = global.ChatWorkCards?.create(context);
   const { _ensureOnce, _ensure, _retryOpenChat, _awaitBounded, _send, _sendCore, _paintOpening } = global.ChatSessionController.create(context);
   const { _bind, _mount, _loadChatSkills, _openPluginBuilder, _toggleChatMic } = global.ChatComposerBindings.create(context);
-  const { _collabState, _ensureCollabView, _collabAction, _openTaskPicker, _selectCollabTask, _loadCollabTask, _clearFinishedAcceptanceContext, _loadCollabRun, _scheduleCollabPoll, _taskSnapshotIsStale, _isEmptyStalledSnapshot, _collabTerminal, _collabRunning, _collabStatus, _collabEntryStatus, _collabEntries, _collabQueueMode, _collabProjectId, _setCollabEntryStatus, _nextCollabEntry, _persistTaskBinding, _bindCollaborationTask, _restoreCollaboration, _openTask, _renderTaskStartPrompt, _startTask, _startTaskCommand, enqueueTask } = global.ChatTaskController.create(context);
+  const { _offerReworkDraft, _collabState, _ensureCollabView, _collabAction, _openTaskPicker, _selectCollabTask, _loadCollabTask, _clearFinishedAcceptanceContext, _loadCollabRun, _scheduleCollabPoll, _taskSnapshotIsStale, _isEmptyStalledSnapshot, _collabTerminal, _collabRunning, _collabStatus, _collabEntryStatus, _collabEntries, _collabQueueMode, _collabProjectId, _setCollabEntryStatus, _nextCollabEntry, _persistTaskBinding, _bindCollaborationTask, _restoreCollaboration, _openTask, _renderTaskStartPrompt, _startTask, _startTaskCommand, enqueueTask } = global.ChatTaskController.create(context);
   const { reset: _resetMessageRenderer, _historyMessageHtml, _historyReviewCards, _messageFooter, _finalReplyIndexes, rich, _richPlain, CARET, _ensureHlCss, _inject, _blockHtml, _MCP_SAY, _friendlyTool, _toolHtml, _render, _ctxText, _tokenText, _ctxHtml, _uiHtml } = global.ChatMessageRenderer.create(context);
   const { _queueRows, _renderQueue, _queueAction, _updateQueueOrder, _cancelQueued } = global.ChatSendQueue.create(context);
   const { _chatDraftBridge, _workModel, _workConversationContext, _openPluginDebug, _openWorkAction, _pickProposal, _maybeProposal, _renderProposal, _dismissProposal, _proposalAction } = global.ChatWorkIntent.create(context);
-  const { firstSendEditState, restoreFirstSendForEdit, _hasConversationDraft, _withConversationDraftRestore, _draftKeyForCurrentSession, _draftOwnerScope, _clearConversationDraftScope, _flushConversationDrafts, _rememberConversationText, _rememberConversationDraft, _conversationDraftText, _conversationDraftSkills, _clearConversationDraft, _moveConversationDraft, _restoreConversationDraft, _retainFailedConversationDraft, _restoreRetainedConversationFailure, _restoreRetryDraft, _openPluginAuthRecovery, _restoreFailedDraft } = global.ChatDraftRecovery.create(context);
+  const { firstSendEditState, restoreFirstSendForEdit, _hasConversationDraft, _composerRework, _discardComposerRework, _withConversationDraftRestore, _draftKeyForCurrentSession, _draftOwnerScope, _clearConversationDraftScope, _flushConversationDrafts, _rememberConversationText, _rememberConversationDraft, _conversationDraftText, _conversationDraftSkills, _clearConversationDraft, _moveConversationDraft, _restoreConversationDraft, _retainFailedConversationDraft, _restoreRetainedConversationFailure, _restoreRetryDraft, _openPluginAuthRecovery, _restoreFailedDraft } = global.ChatDraftRecovery.create(context);
   let _ref = '';            // Current conversation reference.
   let _sessionId = '';      // Persistent Pi session ID for resuming the same live session.
   let _off = null;          // Event unsubscribe function.
@@ -367,7 +370,7 @@
     }
     refreshTaskOutputs();
   });
-  async function _pullOuts(retry = 0) {
+  async function _pullOuts(retry = 0, live = false) {
     const api = _api(), ref = _ref, epoch = _viewEpoch, request = ++_outRequest;
     if (!ref || !api || !api.outputs) return;
     clearTimeout(_outRetryTimer); _outRetryTimer = null;
@@ -447,7 +450,7 @@
       }
     }
     finally {
-      if (shouldRetry && !requirementPreview && retry < 2 && isCurrent())
+      if (shouldRetry && !live && !requirementPreview && retry < 2 && isCurrent())
         _outRetryTimer = setTimeout(() => {
           if (ref === _ref && epoch === _viewEpoch) void _pullOuts(retry + 1);
         }, retry ? 1800 : 500);
@@ -810,7 +813,6 @@
     delete launchOptions.skills; // A picker selection belongs to the first turn, not the session defaults.
     delete launchOptions.initialPlugins;
     delete launchOptions.inputPreparation;
-    if (initialInputPreparation) launchOptions.inputPreparation = initialInputPreparation;
     const libraryItemIds = Array.isArray(launchOptions.libraryItemIds)
       ? launchOptions.libraryItemIds.filter(id => typeof id === 'string' && id.trim()).map(id => id.trim()) : [];
     delete launchOptions.libraryItemIds;
@@ -823,7 +825,7 @@
       : '';
     const nextDraftKey = inputFiles.length ? 'file-input' : String(chatId || launchOptions.sessionId || launchOptions.conversationId ||
       activeDraftKey || 'new').trim() || 'new';
-    if (chatId && (_ref || _sessionId || _busy) && (String(chatId) !== _sessionId || _busy)) reset();
+    if (chatId && (_ref || _sessionId || _busy) && (String(chatId) !== _sessionId || (_busy && !_ref))) reset();
     else if (chatId && String(chatId) !== _sessionId) {
       // New navigation invalidates earlier asynchronous history restoration, even from an empty page.
       _viewEpoch += 1;
@@ -874,6 +876,7 @@
       // runtime (Qwen/DeepSeek/Codex) before sending.
       const accepted = await _send(first, {
         requestedAt, homeDraft,
+        inputPreparation: initialInputPreparation,
         plugins: initialPlugins,
         skills: initialSkills,
         attachments: Array.isArray(_sessionOptions.attachments) ? _sessionOptions.attachments : [],

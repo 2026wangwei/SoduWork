@@ -272,6 +272,63 @@ void main() {
   );
 
   testWidgets(
+    'connectors only show an edit action for configurations the phone can open',
+    (tester) async {
+      final entries = [
+        {'name': 'HTTP', 'type': 'http'},
+        {'name': 'Managed template', 'type': 'stdio', 'templateKey': 'known'},
+        {'name': 'Unknown template', 'type': 'stdio', 'templateKey': 'old'},
+        {
+          'name': 'Special auth',
+          'type': 'http',
+          'oauth': {'provider': 'fixture'},
+        },
+        {
+          'name': 'Custom API',
+          'type': 'http',
+          'apiDefinition': {'id': 'fixture'},
+        },
+      ];
+      await _show(
+        tester,
+        const ConnectorCatalogScreen(),
+        _api((request) async {
+          if (request.url.path.endsWith('/capabilities')) {
+            return _json({
+              'mcpTemplates': [
+                {
+                  'key': 'known',
+                  'template': {'type': 'stdio'},
+                },
+              ],
+            });
+          }
+          return _json({
+            'company': [],
+            'personal': [
+              for (final row in entries)
+                {...row, 'id': row['name'], 'canEdit': true},
+            ],
+          });
+        }),
+      );
+      for (final entry in entries) {
+        final name = entry['name'] as String;
+        await tester.enterText(find.byType(TextField), name);
+        await tester.pumpAndSettle();
+        expect(find.text('测试连接'), findsNothing);
+        expect(find.byType(Switch), findsOneWidget);
+        expect(
+          find.text('编辑配置'),
+          name == 'HTTP' || name == 'Managed template'
+              ? findsOneWidget
+              : findsNothing,
+        );
+      }
+    },
+  );
+
+  testWidgets(
     'connector editor invalidates preflight and preserves masked secrets on edit',
     (tester) async {
       final original = <String, dynamic>{

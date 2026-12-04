@@ -6,6 +6,26 @@ import '../ui/mobile_display_preferences.dart';
 import '../core/soduwork_api.dart';
 import '../ui/capability_widgets.dart';
 
+List<Map<String, dynamic>> editableConnectorTemplates(dynamic value) =>
+    capabilityRows(value)
+        .where(
+          (row) =>
+              row['key'] is String &&
+              (row['key'] as String).isNotEmpty &&
+              row['template'] is Map &&
+              row['template']['type'] == 'stdio',
+        )
+        .toList();
+
+bool canEditConnectorOnMobile(
+  Map<String, dynamic> row,
+  Iterable<String> templateKeys,
+) {
+  if (row['oauth'] != null || row['apiDefinition'] != null) return false;
+  return row['type'] == 'http' ||
+      (row['type'] == 'stdio' && templateKeys.contains(row['templateKey']));
+}
+
 class ConnectorEditorScreen extends StatefulWidget {
   final Map<String, dynamic>? original;
   const ConnectorEditorScreen({super.key, this.original});
@@ -32,7 +52,7 @@ class _ConnectorEditorScreenState
   bool _saved = false;
   bool _enabled = false;
   Map<String, dynamic>? _checked;
-  Map<String, dynamic>? _result;
+
   @override
   void initState() {
     super.initState();
@@ -40,7 +60,9 @@ class _ConnectorEditorScreenState
     _name.text = old['name']?.toString() ?? '';
     _description.text = old['description']?.toString() ?? '';
     _url.text = old['url']?.toString() ?? '';
-    _template = old['templateKey']?.toString() ?? '';
+    _template = old['type'] == 'stdio'
+        ? old['templateKey']?.toString() ?? ''
+        : '';
     _enabled = old['enabled'] == true;
   }
 
@@ -51,13 +73,7 @@ class _ConnectorEditorScreenState
       if (!current) return;
       setState(() {
         // OAuth/API definitions require their dedicated authorization flow.
-        _templates = capabilityRows(result['mcpTemplates'])
-            .where(
-              (row) =>
-                  row['template'] is Map &&
-                  (row['template'] as Map)['type'] == 'stdio',
-            )
-            .toList();
+        _templates = editableConnectorTemplates(result['mcpTemplates']);
         _bindFields();
       });
     });
@@ -88,7 +104,7 @@ class _ConnectorEditorScreenState
   void _changed() => setState(() {
     _dirty = true;
     _checked = null;
-    _result = null;
+
     _approved = false;
     error = '';
     receipt = '';
@@ -155,11 +171,6 @@ class _ConnectorEditorScreenState
           : '连接配置已保存。';
     });
   });
-  Future<void> _test() => perform((api) async {
-    if (_checked == null) return;
-    final result = await api.probeConnector(_checked!);
-    if (current) setState(() => _result = result);
-  });
   @override
   void dispose() {
     for (final c in [_name, _description, _url, _token, ..._fields.values]) {
@@ -176,9 +187,10 @@ class _ConnectorEditorScreenState
     );
     final supported =
         widget.original == null ||
-        widget.original!['oauth'] == null &&
-            widget.original!['apiDefinition'] == null &&
-            (widget.original!['type'] == 'http' || _selected != null);
+        canEditConnectorOnMobile(
+          widget.original!,
+          _templates.map((t) => t['key'].toString()),
+        );
     final editor = CapabilityDraftGuard(
       dirty: !invalidated && _dirty,
       busy: !invalidated && busy,
@@ -340,63 +352,9 @@ class _ConnectorEditorScreenState
                           child: text('检查配置'),
                         ),
                       if (_checked != null)
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            FilledButton(
-                              onPressed: busy || _saved ? null : _save,
-                              child: text('保存配置'),
-                            ),
-                            OutlinedButton(
-                              onPressed: busy ? null : _test,
-                              child: text('测试连接'),
-                            ),
-                          ],
-                        ),
-                      if (_result != null)
-                        CapabilityEditorSurface(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                mobileText(
-                                  context,
-                                  _result!['ok'] == true ? '连接测试通过' : '连接尚未就绪',
-                                ),
-                                style: const TextStyle(
-                                  fontSize: 15,
-                                  height: 1.4,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                (_result!['message'] ??
-                                        _result!['error'] ??
-                                        _result!['connectionState'] ??
-                                        '')
-                                    .toString(),
-                                style: const TextStyle(
-                                  fontSize: 13,
-                                  height: 1.5,
-                                ),
-                              ),
-                              if (_result!['runner'] is Map)
-                                Text(
-                                  (_result!['runner'] as Map)['host']
-                                          ?.toString() ??
-                                      '',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    height: 1.5,
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                            ],
-                          ),
+                        FilledButton(
+                          onPressed: busy || _saved ? null : _save,
+                          child: text('保存配置'),
                         ),
                       if (_saved)
                         TextButton(

@@ -2,6 +2,33 @@
   'use strict';
   const bridge = global.SoduWorkMobileBridge;
   let noticeTimer, disposed = false;
+  function bindHomeSidebarSwipe() {
+    let start;
+    const passive = {passive: true};
+    const clear = () => {start = null;};
+    const isLanding = target => target.matches('#nchatScroll, #nchatList, .nchat-draft') &&
+      document.getElementById('nchatList')?.childElementCount === 0;
+    document.addEventListener('touchstart', event => {
+      clear();
+      if (event.touches.length === 1 && isLanding(event.target)) start = event.touches[0];
+    }, passive);
+    document.addEventListener('touchmove', event => {
+      if (!start) return;
+      const point = event.touches[0];
+      const dx = point.clientX - start.clientX, dy = point.clientY - start.clientY;
+      if (Math.abs(dy) > 16 && Math.abs(dy) > Math.abs(dx)) clear();
+    }, passive);
+    document.addEventListener('touchcancel', clear, passive);
+    document.addEventListener('touchend', event => {
+      const point = event.changedTouches[0], origin = start;
+      clear();
+      if (!origin || origin.identifier !== point.identifier || !isLanding(event.target)) return;
+      const dx = point.clientX - origin.clientX, dy = point.clientY - origin.clientY;
+      if ((dx <= -64 || (origin.clientX <= 28 && dx >= 64)) && Math.abs(dx) >= Math.abs(dy) * 2) {
+        void bridge.call('openHomeSidebar').catch(() => {});
+      }
+    }, passive);
+  }
   function appearance(value) {
     global.SoduWorkI18n?.setLocale(value.locale === 'en-US' ? 'en-US' : 'zh-CN', {persist: false, broadcast: false});
     document.documentElement.dataset.showBrandMark = String(value.showBrandMark === true);
@@ -29,7 +56,8 @@
       }
       const info = await bridge.call('ready');
       if (disposed) return;
-      global.SoduWorkMobileSession.initialize(info.scope, info.identity || info.scope);
+      if (info.nativeComposer === true) document.documentElement.dataset.nativeComposer = 'true';
+      global.SoduWorkMobileSession.initialize(info.scope, info.identity || info.scope, info.taskId, info.runnerKind);
       global.SoduWorkComposerProjects?.initialize(info);
       void global.SoduWorkRecentPhotos?.initialize(info.personalConversation ? '' : info.identity || info.scope || '');
       const createPlugin = !info.taskId && info.initialAction === 'work.plugin.create';
@@ -164,8 +192,9 @@
         if (message.event === 'appearance') appearance(message);
       });
       global.addEventListener('pagehide', theme, {once: true});
-      if (info.nativeComposer === true) global.SoduWorkNativeComposer.start();
+      if (info.nativeComposer === true) global.SoduWorkNativeComposer.start({newConversation: !info.taskId && !info.personalConversation});
       else global.SoduWorkWebComposerActions?.start();
+      if (!info.taskId) bindHomeSidebarSwipe();
       if (info.taskId) global.SoduWorkMobileAcceptance?.start(info.taskId);
       const finish = async () => {
         try {

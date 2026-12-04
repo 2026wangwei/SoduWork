@@ -104,7 +104,11 @@ class VoiceInputController extends ChangeNotifier {
     status = VoiceInputStatus.stopping;
     message = '正在完成识别…';
     final revision = _revision;
-    _stopTimer = Timer(const Duration(seconds: 5), () {
+    final timeout = switch (engine) {
+      VoiceInputFinalization(:final finalizationTimeout) => finalizationTimeout,
+      _ => const Duration(seconds: 5),
+    };
+    _stopTimer = Timer(timeout, () {
       if (_current(revision)) _fail(const VoiceInputFailure('stop-timeout'));
     });
     notifyListeners();

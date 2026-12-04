@@ -1,3 +1,4 @@
+import '../ui/catalog_controls.dart';
 import '../ui/mobile_outline_icon.dart';
 import '../ui/mobile_display_preferences.dart';
 import '../ui/mobile_catalog_toolbar.dart';
@@ -102,22 +103,10 @@ class _SkillCatalogScreenState extends CapabilityState<SkillCatalogScreen> {
         MobileCatalogToolbar(
           createLabel: '创建技能',
           onCreate: busy ? null : () => _open(const SkillEditorScreen()),
-          search: TextField(
+          search: CatalogSearchField(
             controller: _search,
+            hint: '搜索技能或来源',
             onChanged: (_) => setState(() {}),
-            decoration: InputDecoration(
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(vertical: 10),
-              hintText: mobileText(context, '搜索技能或来源'),
-              prefixIcon: const Icon(Icons.search, size: 20),
-              suffixIcon: _search.text.isEmpty
-                  ? null
-                  : IconButton(
-                      tooltip: '清空搜索',
-                      onPressed: () => setState(_search.clear),
-                      icon: const Icon(Icons.close),
-                    ),
-            ),
           ),
           actions: [
             MobileMenuAction(
@@ -329,7 +318,10 @@ class _SkillCatalogScreenState extends CapabilityState<SkillCatalogScreen> {
                           : () => _open(
                               SkillDetailScreen(name: row['name'].toString()),
                             ),
-                      icon: const MobileOutlineIcon(Icons.description_outlined, size: 18),
+                      icon: const MobileOutlineIcon(
+                        Icons.description_outlined,
+                        size: 18,
+                      ),
                       label: text('查看用法与文件'),
                     ),
                   ),

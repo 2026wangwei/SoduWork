@@ -11,8 +11,56 @@ import 'package:soduwork_mobile/core/cloud_conversation_request.dart';
 import 'package:soduwork_mobile/core/device_store.dart';
 import 'package:soduwork_mobile/core/soduwork_api.dart';
 import 'package:soduwork_mobile/state/mobile_state.dart';
+import 'package:soduwork_mobile/models/conversation_models.dart'
+    show cloudExecutionFailure, workComputerExecutionFailure;
 
 void main() {
+  test('session failure wording follows the verified execution target', () async {
+    var page = <String, dynamic>{
+      'executionContext': {
+        'runner': {'mode': 'remote', 'clientId': 'desktop-device'},
+      },
+      'error': cloudExecutionFailure,
+    };
+    final state = await _ready(MockClient((_) async => _json({
+      'ok': true, 'status': 'failed', ...page,
+    })));
+    addTearDown(state.dispose);
+    Future<dynamic> error(String id) async =>
+        (await state.loadConversationSession(id))['error'];
+    expect(await error('work'), workComputerExecutionFailure);
+    page = {'error': cloudExecutionFailure};
+    expect(await error('work'), workComputerExecutionFailure);
+    expect(await error('unknown'), cloudExecutionFailure);
+    page = {
+      'runnerId': 'desktop-runner',
+      'runnerClientId': 'desktop-device',
+      'error': cloudExecutionFailure,
+    };
+    expect(await error('legacy'), workComputerExecutionFailure);
+    page['runnerId'] = 'backend-local';
+    expect(await error('hub-local'), cloudExecutionFailure);
+    page = {
+      'executionContext': {'runner': {'mode': 'remote'}},
+      'error': cloudExecutionFailure,
+    };
+    expect(await error('cloud'), cloudExecutionFailure);
+    for (final stopped in ['stopped', 'cancelled', 'canceled']) {
+      page = {
+        'status': stopped,
+        'error': cloudExecutionFailure,
+        'items': [{'kind': 'user', 'text': 'keep this turn'}],
+      };
+      final snapshot = await state.loadConversationSession('cloud');
+      expect(snapshot['status'], stopped);
+      expect(snapshot['error'], isEmpty, reason: 'User stop: $snapshot');
+      expect(snapshot['items'], page['items']);
+    }
+    page = {'status': 'failed', 'error': cloudExecutionFailure};
+    expect(await error('cloud'), cloudExecutionFailure);
+    page = {'runnerKind': 'work-computer', 'error': '执行机读取失败'};
+    expect(await error('specific'), '执行机读取失败');
+  });
   test(
     'a saved receipt survives list refresh failure and clears its pending request',
     () async {
@@ -81,6 +129,7 @@ void main() {
     () async {
       final oldResponse = Completer<http.Response>();
       final oldRequestStarted = Completer<void>();
+      final newResponse = Completer<http.Response>();
       final state = await _ready(
         MockClient((request) async {
           if (request.url.path.endsWith('/clients/enroll')) {
@@ -95,9 +144,7 @@ void main() {
               oldRequestStarted.complete();
               return oldResponse.future;
             }
-            return _json([
-              {'id': 'new-task', 'title': '新环境工作'},
-            ]);
+            return newResponse.future;
           }
           if (request.url.path == '/api/v1/reports') return _json({});
           return _json({'items': []});
@@ -114,6 +161,12 @@ void main() {
         environment: SoduWorkEnvironment.development,
         developmentUrl: 'http://new.test',
       );
+      // Connecting may return while the new Hub is still loading its list.
+      final newRefresh = state.refreshAll();
+      newResponse.complete(_json([
+        {'id': 'new-task', 'title': '新环境工作'},
+      ]));
+      await newRefresh;
       oldResponse.complete(
         _json([
           {'id': 'old-task', 'title': '旧环境工作'},
@@ -125,6 +178,87 @@ void main() {
       expect(state.pendingCloudRequest, isNull);
       expect(state.refreshError, isEmpty);
       expect(state.phase, MobilePhase.ready);
+    },
+  );
+  test(
+    're-enrollment with a different owner starts a fresh list on the same Hub',
+    () async {
+      final oldStarted = Completer<void>();
+      final retiredList = Completer<http.Response>();
+      final newStarted = Completer<void>();
+      var newOwner = false;
+      final state = await _ready(MockClient((request) async {
+        if (request.url.path.endsWith('/clients/enroll')) {
+          newOwner = true;
+          return _json({
+            'session': 'new-session', 'authState': 'active',
+            'ownerUserId': 'new-user',
+          });
+        }
+        if (request.url.path == '/api/v1/tasks') {
+          if (!newOwner) {
+            oldStarted.complete();
+            return retiredList.future;
+          }
+          if (!newStarted.isCompleted) newStarted.complete();
+          return _json([{'id': 'new-owner-task'}]);
+        }
+        return _json({'items': []});
+      }));
+      addTearDown(state.dispose);
+      state.enrollment = const EnrollmentState(
+        active: true, deviceId: 'mobile-test', deviceName: 'Mobile',
+        authState: 'active', ownerUserId: 'old-user',
+      );
+      final oldRefresh = state.refreshAll();
+      await oldStarted.future;
+      await state.connect();
+      await newStarted.future;
+      retiredList.complete(_json([{'id': 'retired-owner-task'}]));
+      await oldRefresh;
+      await state.refreshAll();
+      expect(state.enrollment?.ownerUserId, 'new-user');
+      expect(state.tasks.map((item) => item.id), ['new-owner-task']);
+    },
+  );
+  test(
+    'finishing an old draft restore leaves the current Hub refresh in progress',
+    () async {
+      final state = _HeldRestoreState();
+      final newStarted = Completer<void>();
+      final newList = Completer<http.Response>();
+      await _ready(MockClient((request) async {
+        if (request.url.path.endsWith('/clients/enroll')) {
+          return _json({
+            'session': 'new-session',
+            'authState': 'active',
+            'ownerUserId': 'new-user',
+          });
+        }
+        if (request.url.path == '/api/v1/tasks') {
+          expect(request.url.host, 'new.test');
+          newStarted.complete();
+          return newList.future;
+        }
+        return _json({'items': []});
+      }), state: state);
+      addTearDown(state.dispose);
+      final oldRefresh = state.refreshAll();
+      await state.started.future;
+      final switched = state.setEndpoint(
+        environment: SoduWorkEnvironment.development,
+        developmentUrl: 'http://new.test',
+      );
+      await newStarted.future;
+      final newRefresh = state.refreshAll();
+      state.release.complete();
+      await oldRefresh;
+      final newWasSyncing = state.syncing;
+      newList.complete(_json([{'id': 'new-task'}]));
+      await Future.wait([switched, newRefresh]);
+      expect(newWasSyncing, isTrue);
+      expect(state.syncing, isFalse);
+      expect(state.tasks.single.id, 'new-task');
     },
   );
   testWidgets(
@@ -253,9 +387,9 @@ void main() {
   );
 }
 
-Future<MobileState> _ready(http.Client client) async {
-  final store = _Store();
-  final state = MobileState(store: store);
+Future<MobileState> _ready(http.Client client, {MobileState? state}) async {
+  state ??= MobileState(store: _Store());
+  final store = state.store;
   await state.init(connectNow: false);
   state.api.client.close();
   state.api = SoduWorkApi(store: store, endpoint: state.endpoint, client: client);
@@ -268,6 +402,22 @@ http.Response _json(Object value, [int status = 200]) => http.Response(
   status,
   headers: {'content-type': 'application/json; charset=utf-8'},
 );
+
+class _HeldRestoreState extends MobileState {
+  final started = Completer<void>();
+  final release = Completer<void>();
+  _HeldRestoreState() : super(store: _Store());
+
+  @override
+  Future<void> restorePendingBranch() async {
+    if (endpoint.baseUrl.endsWith('old.test')) {
+      started.complete();
+      await release.future;
+    } else {
+      await super.restorePendingBranch();
+    }
+  }
+}
 
 class _Store extends DeviceStore with MemoryDeviceAuthentication {
   @override

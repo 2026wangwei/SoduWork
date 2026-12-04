@@ -26,7 +26,8 @@
       }
       return rows.map(item => {
         const title = [item.name || item.key || 'Plugin', item.scopeLabel, item.version ? 'v' + item.version : ''].filter(Boolean).join(' · ');
-        const icon = global.SoduWorkPluginIcon?.markup(catalog.get(item.pluginId) || item) || '';
+        const artwork = global.SoduWorkPluginIcon;
+        const icon = artwork?.imageFor(item) || artwork?.markup(catalog.get(item.pluginId) || item) || '';
         return '<span class="nmessage-plugin" title="' + ctx.esc(title) + '">' +
           '<i class="wc-plugin-icon" aria-hidden="true">' + icon + '</i>' +
           '<span class="nmessage-plugin-label">' + ctx.esc(item.name || item.key || 'Plugin') + '</span></span>';

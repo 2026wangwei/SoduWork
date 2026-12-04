@@ -84,7 +84,7 @@ class ResourceCatalogApi extends fixture.PluginSurfaceApi {
             'id': 'connector-fixture',
             'name': resourceLongName,
             'description': resourceDescription,
-            'type': 'mcp',
+            'type': 'http',
             'selected': false,
           },
       ],

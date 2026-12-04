@@ -186,7 +186,7 @@ html[data-theme=dark] {color-scheme:dark; --bg-0:#171717; --bg-1:#202020; --bg-2
 }
 .nchat .nqueue-toolbar button[data-queue-action="add"] {display:none;}
 .nchat .nchat-scroll {position:relative;}
-.nchat .nchat-scroll:has(#nchatList:empty) {display:flex;flex-direction:column;}
+.nchat .nchat-scroll:has(#nchatList:empty) {display:flex;flex-direction:column;touch-action:pan-y pinch-zoom;}
 .nchat .nchat-scroll:has(#nchatList:empty) .nchat-inner:empty {padding-block:0;}
 .nchat .nchat-scroll:has(#nchatList:empty)::before {content:var(--mobile-empty-label,'今天想完成什么？');display:block;flex:none;margin:auto 24px 0;text-align:center;font-size:26px;line-height:1.35;font-weight:600;letter-spacing:-.5px;color:var(--ink);pointer-events:none;}
 .nchat .nchat-scroll:has(#nchatList:empty)::after {content:var(--mobile-empty-detail,'想法、资料或任务，从这里开始。');display:block;flex:none;margin:8px 24px auto;text-align:center;font-size:14px;line-height:1.6;color:var(--ink-3);pointer-events:none;}

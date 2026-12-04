@@ -3,7 +3,7 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 
-function fixture() {
+function fixture({nativeComposer = false} = {}) {
   const window = new EventTarget(), input = new EventTarget();
   const frames = new Map(); let id = 0, reads = 0, resize;
   Object.assign(input, {clientWidth: 320, value: '', selectionEnd: 0, scrollTop: 0, style: {}});
@@ -18,7 +18,7 @@ function fixture() {
     cancelAnimationFrame: key => frames.delete(key)});
   const host = {clientHeight: 800};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../shared-conversation/composer-size.js'), 'utf8'), {
-    window, document: {activeElement: input}, AbortController,
+    window, document: {activeElement: input, documentElement: {dataset: {nativeComposer: String(nativeComposer)}}}, AbortController,
     ResizeObserver: class {constructor(cb) {resize = cb;} observe() {} disconnect() {resize = null;}}
   });
   const control = window.SoduWorkMobileComposerSize.mount(input, host);
@@ -26,6 +26,22 @@ function fixture() {
   const type = text => {input.value = text; input.selectionEnd = text.length; input.style.height = 'auto'; input.dispatchEvent(new Event('input'));};
   return {input, host, window, control, flush, type, resize: () => resize?.(), reads: () => reads, pending: () => frames.size};
 }
+
+test('the offscreen backing editor performs no layout during native IME animation', () => {
+  const f = fixture({nativeComposer: true});
+  for (let i = 0; i < 24; i++) {
+    f.window.visualViewport.height -= 10;
+    f.window.visualViewport.dispatchEvent(new Event('resize'));
+    f.window.dispatchEvent(new Event('resize'));
+    f.resize();
+    f.flush();
+  }
+  f.type('仍然由 Flutter 输入');
+  f.control.refresh(); f.flush();
+  assert.equal(f.reads(), 0);
+  assert.equal(f.pending(), 0);
+  f.control.destroy();
+});
 
 test('long text grows through eight lines, then scrolls, and deletion shrinks again', () => {
   const f = fixture(); f.flush(); assert.equal(f.input.style.height, '44px');

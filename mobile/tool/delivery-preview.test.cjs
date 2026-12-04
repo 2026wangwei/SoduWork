@@ -43,24 +43,35 @@ test('active content has an opaque origin and no authenticated network capabilit
 const chrome = process.env.SODUWORK_CHROME_PATH ||
   (process.platform === 'win32' ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : '');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function browserClosedWithin(closed, timeout) {
+  let timer;
+  try {
+    return await Promise.race([
+      closed,
+      new Promise(resolve => { timer = setTimeout(() => resolve(false), timeout); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function removeBrowserFixture(dir) {
+  return fs.promises.rm(dir, {recursive: true, force: true, maxRetries: 10, retryDelay: 200});
+}
+
 async function stopBrowser(child) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   // Kill only the process tree launched above, never other Chrome sessions.
   if (process.platform === 'win32') {
     await new Promise(resolve => {
       const killer = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {windowsHide:true, stdio:'ignore'});
-      const timer = setTimeout(() => { killer.kill(); resolve(); }, 2000);
+      const timer = setTimeout(() => { killer.kill(); resolve(); }, 4000);
       const finish = () => { clearTimeout(timer); resolve(); };
       killer.once('exit', finish); killer.once('error', finish);
     });
-  } else child.kill('SIGKILL');
-  if (child.exitCode === null && child.signalCode === null) {
-    await new Promise(resolve => {
-      const timer = setTimeout(finish, 1000);
-      function finish() { clearTimeout(timer); child.removeListener('exit', finish); resolve(); }
-      child.once('exit', finish);
-    });
   }
+  // taskkill may time out while enumerating descendants on a busy Windows host.
+  if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
 }
 
 async function browserResult(dir) {
@@ -70,6 +81,8 @@ async function browserResult(dir) {
   const child = spawn(chrome, ['--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--disable-extensions', '--disable-background-networking', '--remote-debugging-pipe',
     '--user-data-dir=' + profile, 'about:blank'], {windowsHide:true, stdio:['ignore','ignore','pipe','pipe','pipe']});
+  // The process can exit while its inherited pipes are still open on Windows.
+  const closed = new Promise(resolve => child.once('close', () => resolve(true)));
   let id = 0, sessionId, browserLog='', buffer='';
   child.stderr.on('data', chunk => {browserLog=(browserLog+chunk.toString()).slice(-2000);});
   const pending = new Map(), input = child.stdio[3], output = child.stdio[4];
@@ -134,18 +147,14 @@ async function browserResult(dir) {
   } finally {
     // Let Chrome flush and close its profile before the forced-stop fallback.
     // Killing it immediately can leave child processes holding SQLite files.
-    const exited = new Promise(resolve => {
-      if (child.exitCode !== null || child.signalCode !== null) return resolve();
-      const finish = () => { clearTimeout(timer); child.removeListener('exit', finish); resolve(); };
-      const timer = setTimeout(finish, 2000);
-      child.once('exit', finish);
-    });
     try { await call('Browser.close', {}, true); }
     catch (_) { /* Closing the debugger pipe can precede the close reply. */ }
-    await exited;
     rejectPending(Error('Browser test finished'));
-    await stopBrowser(child);
     input.destroy(); output.destroy(); child.stderr.destroy();
+    if (!await browserClosedWithin(closed, 4000)) {
+      await stopBrowser(child);
+      if (!await browserClosedWithin(closed, 4000)) throw Error('Test Chrome did not terminate');
+    }
   }
 }
 test('conversation iframe submits governed plugin forms without navigating',
@@ -187,7 +196,7 @@ test('conversation iframe submits governed plugin forms without navigating',
       const result = await browserResult(dir);
       assert.equal(result.ok, true, JSON.stringify(result));
     } finally {
-      fs.rmSync(dir, {recursive: true, force: true, maxRetries: 10, retryDelay: 100});
+      await removeBrowserFixture(dir);
     }
   });
 
@@ -295,7 +304,7 @@ test('browser builds three-file websites, rejects incomplete bundles, and isolat
       assert.ok(report.checks >= 18);
     } finally {
       // This path comes directly from mkdtemp inside os.tmpdir; never a user path.
-      await fs.promises.rm(dir, {recursive:true,force:true,maxRetries:10,retryDelay:200});
+      await removeBrowserFixture(dir);
     }
   });
 
@@ -310,6 +319,6 @@ test('standalone file preview runs a game inside the packaged mobile frame', {sk
     fs.writeFileSync(path.join(dir,'test.html'), '<pre id="result">pending</pre><iframe sandbox="allow-scripts"></iframe><script>onmessage=e=>{if(e.origin==="null" && e.data.played)document.getElementById("result").textContent=JSON.stringify({ok:true})};document.querySelector("iframe").srcdoc=atob("' + Buffer.from(page).toString('base64') + '");</script>');
     assert.equal((await browserResult(dir)).ok,true);
   } finally {
-    await fs.promises.rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:200});
+    await removeBrowserFixture(dir);
   }
 });

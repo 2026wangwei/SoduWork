@@ -11,7 +11,7 @@
   let serial = 0, version = 0, edit = 0, enabled = false, disposed = false;
   let root, input, observer, frame, retryTimer, last = '', inFlight = false, dirty = false;
   let composing = false, suppress = false, picking = false;
-  let lastPhotoSet;
+  let lastPhotoSet, welcomeList, firstMessageObserver;
   let sentVoiceEdit = -1;
   let visibilityCache = null;
   // Hydrating an attachment repaints its DOM. Bind native actions to the
@@ -268,7 +268,12 @@
       if (image) item.thumbnail = image;
     }
     const railOwnsChips = quickActions.some(item => item.slot === 'picked');
-    const value = {version: ++version, edit, text: input.value,
+    const html = document.documentElement.dataset;
+    const emptyWelcome = Boolean(welcomeList?.isConnected && !welcomeList.hasChildNodes() &&
+      html.conversationReady === 'true' && !['loading','retrying'].includes(html.conversationRestoring) &&
+      !document.querySelector('#conversationNotice:not([hidden])') &&
+      !panels.length && !modelBlockReason && !send?.busy && !send?.stop);
+    const value = {version: ++version, edit, text: input.value, emptyWelcome,
       selectionStart:input.selectionStart, selectionEnd:input.selectionEnd,
       placeholder: input.placeholder, disabled: input.disabled === true,
       notice: global.SoduWorkMobilePersonalConversation ? '电脑接力会话：模型、底座和附件请在原电脑调整' : '',
@@ -425,7 +430,7 @@
       file.before(choice);
     }
   }
-  function start() {
+  function start({newConversation = false} = {}) {
     if (enabled || disposed) return;
     root = document.querySelector('.nbox.work-composer');
     input = root?.querySelector('#nchatInput');
@@ -442,6 +447,21 @@
       attributeFilter:['hidden','disabled','class','title','aria-label','aria-checked','aria-selected','aria-pressed','aria-busy','aria-valuetext','placeholder','src','data-mobile-send-blocked']});
     const chat = root.closest('.nchat');
     if (chat) observer.observe(chat, {attributes:true,attributeFilter:['data-model-catalog-blocked','data-model-catalog-reason']});
+    const list = newConversation && chat?.querySelector('.nchat-scroll #nchatList:empty');
+    if (list) {
+      welcomeList = list;
+      // Observe the first message without watching subsequent streamed text.
+      firstMessageObserver = new MutationObserver(records => {
+        if (!records.some(record => record.addedNodes.length)) return;
+        firstMessageObserver.disconnect();
+        welcomeList = null;
+        schedule();
+      });
+      firstMessageObserver.observe(list, {childList:true});
+      observer.observe(document.documentElement, {attributes:true,attributeFilter:['data-conversation-ready','data-conversation-restoring']});
+      const notice = document.getElementById('conversationNotice');
+      if (notice) observer.observe(notice,{attributes:true,attributeFilter:['hidden']});
+    }
     const property = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value');
     Object.defineProperty(input,'value',{configurable:true,get(){return property.get.call(this);},set(value){property.set.call(this,value);schedule();}});
     input.inputMode = 'none';
@@ -455,7 +475,7 @@
     schedule();
   }
   const off = bridge.listen(command);
-  global.addEventListener('pagehide', () => {disposed=true;observer?.disconnect();off();controls.clear();
+  global.addEventListener('pagehide', () => {disposed=true;observer?.disconnect();firstMessageObserver?.disconnect();off();controls.clear();
     global.removeEventListener('soduwork:recent-photos',schedule);
     global.removeEventListener('soduwork:attachment-sources',schedule);
     global.removeEventListener('soduwork-composer-project-changed',schedule);

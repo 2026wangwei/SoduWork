@@ -159,7 +159,7 @@
     "请核对上游产出": "Review upstream outputs",
     "确认通过并继续": "Approve and continue",
     "节点未通过校验，后续步骤已暂停": "Node validation failed; subsequent steps paused",
-    "已达到重试上限，请停止后修改插件，再重新调试。": "Retry limit reached. Stop, edit the plugin, and debug again.",
+    "本步骤的尝试次数已用完，已校验的成果已保留。": "This step has used all its attempts. Verified outputs have been preserved.",
     "正文已回到会话": "Content returned to chat",
     "停止协作": "Stop collaboration",
     "恢复协作": "Resume collaboration",

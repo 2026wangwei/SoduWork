@@ -1,6 +1,5 @@
 import '../core/desktop_plugin_use.dart';
 import '../ui/mobile_page_header.dart';
-import '../ui/compact_action_confirmation.dart';
 import '../ui/review_conversation_header.dart';
 import '../core/workspace_location_store.dart';
 import '../core/workspace_conversation_location.dart';
@@ -16,10 +15,12 @@ import '../state/mobile_state.dart';
 import '../core/shared_conversation_host.dart';
 import '../core/requirement_review_conversation.dart';
 import '../ui/shared_conversation.dart';
+import '../ui/native_conversation_policy.dart' show ConversationPreviewBackHandler;
 import 'package:url_launcher/url_launcher.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderProxyBox;
 import '../ui/mobile_name_sheet.dart';
 import '../ui/new_conversation_confirmation.dart';
 import '../core/plugin_improvement.dart';
@@ -32,6 +33,7 @@ import '../core/work_file_picker.dart';
 import '../core/work_submission_store.dart';
 import '../models/work_capability.dart';
 import '../models/work_models.dart';
+import '../models/conversation_visible_text.dart';
 import '../core/soduwork_api.dart';
 import '../ui/work_model_picker.dart';
 import '../ui/work_execution_picker.dart';
@@ -52,6 +54,7 @@ import '../ui/work_capability_picker.dart';
 import '../ui/work_request_sheet.dart';
 import '../ui/task_forms.dart';
 import '../ui/automation_editor.dart';
+import 'automations_screen.dart';
 import 'work_submission_screen.dart';
 
 import '../sdk/soduwork_brand.dart';
@@ -114,15 +117,16 @@ class AppShell extends StatefulWidget {
 class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   final _scaffold = GlobalKey<ScaffoldState>();
   final _sidebar = GlobalKey<MobileSidebarSurfaceState>();
+  GlobalKey<State<StatefulWidget>> _sharedViewKey = GlobalKey();
   Future<void> handleAndroidWorkspaceBack() async {
-    if (MediaQuery.viewInsetsOf(context).bottom > 0 &&
-        FocusManager.instance.primaryFocus?.hasFocus == true) {
-      FocusManager.instance.primaryFocus?.unfocus();
-      return;
-    }
     if (_resource != null || MobileScope.read(context).tabIndex != 0) {
       _select(0);
       return;
+    }
+    final view = _sharedViewKey.currentState;
+    if (view is ConversationPreviewBackHandler) {
+      final dismissed = await (view as ConversationPreviewBackHandler).dismissOpenPreview();
+      if (dismissed || !mounted || view != _sharedViewKey.currentState) return;
     }
     if (_activeTask != null ||
         _activeAccount != null ||
@@ -131,15 +135,6 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       await _newConversation();
       return;
     }
-    final close = await showCompactActionConfirmation(
-      context: _scaffold.currentContext ?? context,
-      icon: Icons.home_outlined,
-      title: _display.text('返回手机桌面？'),
-      message: _display.text('可以从最近任务回到当前页面。'),
-      cancelLabel: _display.text('取消'),
-      confirmLabel: _display.text('返回桌面'),
-    );
-    if (!mounted || close != true) return;
     try {
       const navigation = MethodChannel('soduwork/navigation');
       final moved = await navigation.invokeMethod<bool>('background');
@@ -168,6 +163,14 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   AccountConversation? _activeAccount;
   RequirementReviewConversation? _reviewDraft;
   String _activeTitle = '';
+
+  String _conversationTitle(MobileState state) {
+    final id = _activeTask;
+    if (id != null && _activeAccount == null) {
+      return state.accountHistory.titleFor(id, _activeTitle);
+    }
+    return _activeTitle;
+  }
   String _activeAgentLabel = '', _activeRef = '';
   WorkConversationNavigation? _conversationNavigation;
   String? _previewText;
@@ -294,8 +297,6 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
           padding: const EdgeInsets.all(24),
           children: [
             Text(_display.text('连接企业服务后，可选择你的真实执行底座。')),
-            SizedBox(height: 20),
-            Text(_display.text('工程与 Loop 目前需从电脑端发起。')),
           ],
         ),
       );
@@ -925,7 +926,6 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       if (!mounted || state.identityRevision != identity) return false;
       final taskId = (receipt['taskId'] ?? '').toString();
       if (taskId.isEmpty) return false;
-      final task = state.findTask(taskId);
       setState(() {
         _workFiles.clear();
         _capabilities.clear();
@@ -935,7 +935,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       setState(() {
         _activeAccount = null;
         _activeTask = taskId;
-        _activeTitle = task?.title ?? text;
+        _activeTitle = conversationTitleFromText(text);
         _activeAgentLabel = _workAgentLabel;
         _activeRef = '';
       });
@@ -963,7 +963,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     setState(() {
       _activeAccount = null;
       _activeTask = receipt['taskId'] as String;
-      _activeTitle = state.findTask(_activeTask!)?.title ?? '云端对话';
+      _activeTitle = state.findTask(_activeTask!)?.title ?? _display.text('会话');
       _activeRef = receipt['ref'] as String? ?? '';
       _workError = '';
     });
@@ -1145,6 +1145,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   Widget _sharedConversation(MobileState state, bool dark) {
     final route = _sharedRouteKey(state);
     if (_sharedHost == null || _sharedRoute != route) {
+      _sharedViewKey = GlobalKey();
       _sharedRoute = route;
       _sharedEpoch++;
       final epoch = _sharedEpoch;
@@ -1164,7 +1165,8 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
         review: _activeTask == null && _activeAccount == null
             ? _reviewDraft
             : state.workConversationNavigation.reviewForTask(_activeTask),
-        title: _activeTitle,
+        title: _conversationTitle(state),
+        localize: _display.text,
         dark: dark,
         clearNewDraft: _sharedDiscardDraft,
         discardDraftId: _sharedDiscardDraftId,
@@ -1199,7 +1201,11 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
         },
         onComposerAutomationOpen: (plan) async {
           checkCatalogDestination();
-          await showAutomationEditor(context, schedule: plan);
+          if (plan.belongsToOtherDevice) {
+            await AutomationsScreen.openRunHistory(context, plan);
+          } else {
+            await showAutomationEditor(context, schedule: plan);
+          }
         },
         onComposerProjectName: () async {
           checkCatalogDestination();
@@ -1284,7 +1290,10 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
           setState(() {
             _activeAccount = null;
             _activeTask = taskId;
-            _activeTitle = state.findTask(taskId)?.title ?? '';
+            _activeTitle = _sharedHost?.submittedTitle ?? '';
+            if (_activeTitle.isEmpty) {
+              _activeTitle = state.findTask(taskId)?.title ?? _display.text('会话');
+            }
             _workDraft = '';
             _workHasAttachments = false;
             _sharedHasDraft = false;
@@ -1297,6 +1306,15 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
           });
           _rememberLocation('tab:0');
           unawaited(state.loadAccountConversations());
+        },
+        onOpenHomeSidebar: () {
+          if (mounted &&
+              epoch == _sharedEpoch &&
+              _resource == null &&
+              state.tabIndex < 2 &&
+              ModalRoute.isCurrentOf(context) != false) {
+            _sidebar.currentState?.open();
+          }
         },
         onResource: (key) async {
           if (!mounted || epoch != _sharedEpoch) return;
@@ -1386,7 +1404,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
               source: {
                 'type': 'conversation',
                 'sessionId': row['taskId'] ?? _activeTask ?? '',
-                'conversationTitle': _activeTitle,
+                'conversationTitle': _conversationTitle(state),
               },
             );
           }
@@ -1423,6 +1441,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     }
     _sharedDiscardDraft = false;
     _sharedDiscardDraftId = '';
+    _sharedHost!.title = _conversationTitle(state);
     return Column(
       children: [
         if (_activeAccount case final account?)
@@ -1465,7 +1484,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
           PendingCloudRequestBanner(onResolved: _restoreCloudReceipt),
         Expanded(
           child: SharedConversationView(
-            key: ValueKey('shared-${state.identityRevision}-$_sharedEpoch'),
+            key: _sharedViewKey,
             onRequest: _sharedHost!.call,
             refreshEvents: state.accountConversationEvents,
             dark: dark,
@@ -1485,6 +1504,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final state = MobileScope.of(context);
+    final conversationTitle = _conversationTitle(state);
     _brand = _display.apply(
       context.soduWorkTheme,
       MediaQuery.platformBrightnessOf(context),
@@ -1567,10 +1587,10 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                                   )?.serviceDisplayName ==
                                   '本机独立测试'
                               ? _display.text('本机测试')
-                              : _activeTitle.trim().isNotEmpty &&
+                              : conversationTitle.trim().isNotEmpty &&
                                     (_activeTask != null ||
                                         _activeAccount != null)
-                              ? _activeTitle
+                              ? conversationTitle
                               : _brand.brandName,
                           onMenu: () => _sidebar.currentState?.open(),
                           onNew: _newConversation,
@@ -1587,10 +1607,10 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                           onMenu: () => _sidebar.currentState?.open(),
                         ),
                       Expanded(
-                        child: IndexedStack(
+                        child: WorkspacePageStack(
                           index: _resource == null ? 0 : 1,
                           children: [
-                            IndexedStack(
+                            WorkspacePageStack(
                               index: state.tabIndex < 2
                                   ? 0
                                   : state.tabIndex - 1,
@@ -1627,7 +1647,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                                   CloudConversationScreen(
                                     key: ValueKey(_activeTask),
                                     taskId: _activeTask!,
-                                    title: _activeTitle,
+                                    title: conversationTitle,
                                     agentLabel: _activeAgentLabel.isEmpty
                                         ? _workAgentLabel
                                         : _activeAgentLabel,
@@ -1649,6 +1669,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                                             'work-draft-$_workVersion',
                                           ),
                                           workMode: true,
+                                          onOpenSidebar: () => _sidebar.currentState?.open(),
                                           addButtonKey: _workAddAnchor,
                                           modelAnchorKey: _workModelAnchor,
                                           modelLabel:
@@ -1789,5 +1810,64 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
         ),
       ),
     );
+  }
+}
+
+/// Retains each workspace page's state while IndexedStack handles focus,
+/// semantics and painting. A hidden page can keep its last viewport size.
+class WorkspacePageStack extends StatelessWidget {
+  const WorkspacePageStack({
+    super.key,
+    required this.index,
+    required this.children,
+  });
+
+  final int index;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => IndexedStack(
+    index: index,
+    children: [
+      for (var i = 0; i < children.length; i++)
+        _RetainedPageBounds(visible: i == index, child: children[i]),
+    ],
+  );
+}
+
+class _RetainedPageBounds extends SingleChildRenderObjectWidget {
+  const _RetainedPageBounds({required this.visible, required super.child});
+  final bool visible;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderRetainedPageBounds(visible);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderRetainedPageBounds renderObject,
+  ) {
+    renderObject.visible = visible;
+  }
+}
+
+class _RenderRetainedPageBounds extends RenderProxyBox {
+  _RenderRetainedPageBounds(this._visible);
+
+  bool _visible;
+  BoxConstraints? _pageConstraints;
+
+  set visible(bool value) {
+    if (_visible == value) return;
+    _visible = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void performLayout() {
+    if (_visible || _pageConstraints == null) _pageConstraints = constraints;
+    child!.layout(_pageConstraints!, parentUsesSize: true);
+    size = constraints.constrain(child!.size);
   }
 }

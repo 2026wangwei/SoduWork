@@ -29,15 +29,42 @@
     const reply = await bridge('list');
     return version === revision ? applyList(reply) : null;
   }
+  let periodicTimer, backgroundRead = false, visible = true;
+  async function reconcile() {
+    if ((!established && !current) || !visible || backgroundRead || global.document?.visibilityState === 'hidden') return;
+    const version = revision;
+    backgroundRead = true;
+    try {
+      const reply = await bridge('list');
+      if (version === revision) applyList(reply);
+    } catch (_) {
+      // Keep the last confirmed membership while the directory is unreachable.
+    } finally {
+      backgroundRead = false;
+    }
+  }
+  global.SoduWorkMobileBridge.listen?.(message => {
+    if (message.event === 'visibility') {
+      visible = message.visible;
+      if (visible) void reconcile();
+    }
+  });
+  function resetRefresh() {
+    global.clearInterval(periodicTimer);
+  }
   function initialize(info) {
+    resetRefresh();
     ++revision; recent = null;
     established = Boolean(info.taskId);
+    // A desktop may change project membership without a transcript event.
+    periodicTimer = global.setInterval(reconcile, 10000);
     update(null);
     if (established) void refresh().catch(() => {});
   }
   global.addEventListener('soduwork-data-scope-changed', () => {
-    ++revision; recent = null; established = false; update(null);
+    resetRefresh(); ++revision; recent = null; established = false; update(null);
   });
+  global.addEventListener('pagehide', resetRefresh);
   function node(tag, cls, text) {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -154,7 +181,7 @@
       wait(true); const version = ++revision;
       try {
         const reply = await bridge('select',{id});
-        if (allowed() && version === revision) update(reply.selected);
+        if (allowed() && version === revision) {++revision; update(reply.selected);}
         close();
       } catch (error) {if (valid()) failure(error);}
       finally {if (valid()) wait(false);}
@@ -167,7 +194,7 @@
         const reply = await bridge('name');
         if (!allowed() || version !== revision || !reply?.name) return;
         const value = await bridge('create',{name:reply.name});
-        if (allowed() && version === revision) update(value.selected);
+        if (allowed() && version === revision) {++revision; update(value.selected);}
       } catch (error) {reopenError(error);}
     }
     async function manage() {

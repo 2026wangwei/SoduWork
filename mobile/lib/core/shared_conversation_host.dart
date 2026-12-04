@@ -1,6 +1,9 @@
 import 'desktop_plugin_use.dart';
 import 'package:image_picker/image_picker.dart' show XFile;
 import '../models/account_conversation.dart';
+import '../models/conversation_models.dart'
+    show cloudExecutionFailure, workComputerExecutionFailure;
+import '../models/conversation_visible_text.dart';
 import 'personal_conversation_host.dart';
 import 'desktop_conversation_plugins.dart';
 import 'plugin_improvement.dart';
@@ -37,7 +40,9 @@ class SharedConversationHost {
       : PersonalConversationHost(state, accountConversation!, _check, openInput: onPairedInput);
   final RequirementReviewConversation? review;
   String? taskId;
-  final String title;
+  String submittedTitle = '';
+  String title;
+  final String Function(String)? localize;
   final bool dark;
   String initialDraft;
   final List<XFile> initialFiles;
@@ -65,6 +70,7 @@ class SharedConversationHost {
   final void Function(String) onCreated;
   late final _desktopPlugins = DesktopConversationPlugins(state.api, _check);
   final Future<void> Function(String) onResource;
+  final void Function()? onOpenHomeSidebar;
   final Future<void> Function(String) onExternal;
   final Future<bool?> Function(Map<String, dynamic>)? onArtifact;
   final Future<void> Function(DownloadedArtifact)? onPairedInput;
@@ -138,6 +144,7 @@ class SharedConversationHost {
 
   SharedConversationHost({
     required this.state,
+    this.localize,
     this.accountConversation,
     this.review,
     this.taskId,
@@ -160,6 +167,7 @@ class SharedConversationHost {
     this.workCardHistoryId = '',
     required this.onCreated,
     required this.onResource,
+    this.onOpenHomeSidebar,
     required this.onExternal,
     this.onArtifact,
     this.onPairedInput,
@@ -454,6 +462,9 @@ class SharedConversationHost {
             accountConversation == null &&
             initialFiles.isNotEmpty &&
             !_initialLibraryReady;
+        final initialTask = taskId != null && accountConversation == null
+            ? state.accountHistory.taskFor(taskId!) ?? state.findTask(taskId!)
+            : null;
         final discard = clearNewDraft;
         // Keep the seed retryable until the page confirms the complete batch.
         if (!pendingLibrary) clearNewDraft = false;
@@ -466,6 +477,8 @@ class SharedConversationHost {
           'workCardHistoryId': workCardHistoryId,
           'scope': '${state.endpoint.baseUrl}:${state.enrollment?.ownerUserId}',
           'taskId': accountConversation?.id ?? taskId ?? '',
+          if (initialTask != null)
+            'runnerKind': state.conversationRunnerKind(initialTask),
           if (accountConversation != null) 'personalConversation': true,
           'title': title,
           if (!_draftReported && _suggestedDraft.isNotEmpty)
@@ -632,6 +645,9 @@ class SharedConversationHost {
           // Direct AI dispatches and confirmed cloud conversations have no
           // plugin workflow. Read the authorized source before probing the
           // device-owned workflow API; its 404 is not a lost execution state.
+          if (state.accountHistory.isDirectSession(workflowTaskId)) {
+            return {'ok': true, 'workflow': false, 'taskId': workflowTaskId};
+          }
           final task = await state.api.task(workflowTaskId);
           _check();
           if (task.id != workflowTaskId) {
@@ -845,7 +861,15 @@ class SharedConversationHost {
             _sessionRunners[id] = Map<String, dynamic>.from(runner);
           }
         }
-        return {...page, ...?_sessionAccess[id]};
+        final error = page['error'];
+        return {
+          ...page,
+          if (localize != null &&
+              (error == cloudExecutionFailure ||
+                  error == workComputerExecutionFailure))
+            'error': localize!(error as String),
+          ...?_sessionAccess[id],
+        };
       case 'send':
         final files = <XFile>[];
         final rows = args['files'] as List? ?? const [];
@@ -909,6 +933,9 @@ class SharedConversationHost {
         }
         _tasks.add(created);
         taskId = created;
+        submittedTitle = conversationTitleFromText(
+          (args['userText'] ?? args['text']) as String,
+        );
         return receipt;
       case 'say':
         await review?.validate(state.api, _check);
@@ -1040,6 +1067,11 @@ class SharedConversationHost {
           openRequirement: onComposerRequirementOpen,
           openAutomation: onComposerAutomationOpen,
         );
+      case 'openHomeSidebar':
+        if (taskId == null && accountConversation == null && review == null) {
+          onOpenHomeSidebar?.call();
+        }
+        return null;
       case 'resource':
         final key = args['key'] as String;
         if (!const {

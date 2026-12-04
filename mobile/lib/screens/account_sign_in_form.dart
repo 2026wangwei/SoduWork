@@ -58,6 +58,36 @@ class _AccountSignInFormState extends State<AccountSignInForm> {
       (_retryAt?.difference(DateTime.now()).inSeconds ?? 0).clamp(0, 86400);
   String t(String zh, String en) => authText(context, zh, en);
 
+  Future<void> _pasteAccount() async {
+    final mode = _mode;
+    final endpoint = widget.state.endpoint.baseUrl;
+    ClipboardData? clipboard;
+    try {
+      clipboard = await Clipboard.getData(Clipboard.kTextPlain);
+    } on PlatformException {
+      if (mounted && !_busy && _mode == mode &&
+          widget.state.endpoint.baseUrl == endpoint) {
+        setState(() => _error = t('无法读取剪贴板', 'Could not read the clipboard'));
+      }
+      return;
+    }
+    if (!mounted || _busy || _mode != mode ||
+        widget.state.endpoint.baseUrl != endpoint) {
+      return;
+    }
+    final insert = clipboard?.text?.replaceAll(RegExp(r'[\r\n]+'), '');
+    if (insert == null || insert.isEmpty) return;
+    final value = _account.value;
+    final range = value.selection.isValid
+        ? value.selection
+        : TextSelection.collapsed(offset: value.text.length);
+    _account.value = TextEditingValue(
+      text: value.text.replaceRange(range.start, range.end, insert),
+      selection: TextSelection.collapsed(offset: range.start + insert.length),
+    );
+    if (_challenge != null) setState(_invalidateChallenge);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -573,7 +603,8 @@ class _AccountSignInFormState extends State<AccountSignInForm> {
                       _emailMode ? AutofillHints.email : AutofillHints.username,
                     ],
                     autocorrect: false,
-                    enableSuggestions: false,
+                    // Disabling suggestions marks ordinary Android text as a visible password.
+                    enableIMEPersonalizedLearning: false,
                     textInputAction: TextInputAction.next,
                     onChanged: (_) {
                       if (_challenge != null) setState(_invalidateChallenge);
@@ -590,6 +621,11 @@ class _AccountSignInFormState extends State<AccountSignInForm> {
                       hintText: _emailMode
                           ? 'name@example.com'
                           : t('账号或邮箱', 'Account or email'),
+                      suffixIcon: IconButton(
+                        tooltip: t('粘贴', 'Paste'),
+                        icon: const Icon(Icons.content_paste_outlined, size: 19),
+                        onPressed: _busy ? null : _pasteAccount,
+                      ),
                     ),
                   ),
                   if (_emailMode) ...[

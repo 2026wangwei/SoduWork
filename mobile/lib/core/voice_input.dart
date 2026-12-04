@@ -49,4 +49,15 @@ abstract class VoiceInputEngine {
   void dispose();
 }
 
+/// A cold offline model may still be loading while it buffers the first hold.
+abstract interface class VoiceInputFinalization {
+  bool get canFinishWhileStarting;
+  Duration get finalizationTimeout;
+}
+
+/// Normalized microphone levels from the current hold, when the recognizer provides them.
+abstract interface class VoiceInputMeter {
+  Stream<double> get levels;
+}
+
 VoiceInputEngine createVoiceInputEngine() => platform.createVoiceInputEngine();

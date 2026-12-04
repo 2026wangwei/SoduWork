@@ -9,6 +9,7 @@ import 'package:soduwork_mobile/state/mobile_state.dart';
 
 class _Api extends SoduWorkApi {
   bool? originDevice;
+  bool includeOriginOnToggle = true;
   bool enabled = false;
   bool ready = false;
   int consumerChecks = 0, preflights = 0, runs = 0, toggles = 0;
@@ -70,7 +71,8 @@ class _Api extends SoduWorkApi {
       'id': id,
       'title': '周报验收',
       'enabled': enabled,
-      if (originDevice != null) 'isOriginDevice': originDevice,
+      if (originDevice != null && includeOriginOnToggle)
+        'isOriginDevice': originDevice,
     });
   }
 
@@ -117,22 +119,29 @@ void main() {
       tester,
       fixture: _Api()
         ..originDevice = false
+        ..includeOriginOnToggle = false
         ..enabled = true,
     );
-    expect(find.text('请在创建此计划的设备上编辑、启用或运行'), findsOneWidget);
-    await tester.ensureVisible(find.text('立即运行'));
-    await tester.tap(find.text('立即运行'));
+    expect(find.textContaining('请在那台设备的「自动化」中'), findsOneWidget);
+    expect(find.text('立即运行'), findsNothing);
     expect(api.preflights, 0);
     expect(api.runs, 0);
     await tester.ensureVisible(find.byType(Switch));
     await tester.tap(find.byType(Switch));
     await tester.pumpAndSettle();
     expect(api.toggles, 1);
-    expect(tester.widget<Switch>(find.byType(Switch)).onChanged, isNull);
+    expect(find.text('立即运行'), findsNothing);
+    expect(find.byType(Switch), findsNothing);
     await tester.tap(find.byTooltip('管理自动化'));
     await tester.pumpAndSettle();
-    expect(tester.widget<PopupMenuItem<String>>(
-      find.widgetWithText(PopupMenuItem<String>, '编辑计划')).enabled, isFalse);
+    expect(find.text('编辑计划'), findsNothing);
+    expect(find.text('删除计划'), findsOneWidget);
+    await tester.tapAt(const Offset(3, 3));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('运行记录'));
+    await tester.tap(find.text('运行记录'));
+    await tester.pumpAndSettle();
+    expect(find.text('已完成'), findsOneWidget);
   });
 
   testWidgets(

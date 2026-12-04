@@ -1,8 +1,8 @@
+import '../ui/catalog_controls.dart';
 import '../ui/mobile_outline_icon.dart';
 import '../ui/mobile_catalog_toolbar.dart';
 import '../ui/compact_filter_tabs.dart';
 import '../ui/pinned_list_layout.dart';
-import '../ui/mobile_input_border.dart';
 import '../ui/mobile_display_preferences.dart';
 import 'package:flutter/material.dart';
 import '../core/soduwork_api.dart';
@@ -36,6 +36,7 @@ class _PluginCatalogScreenState extends State<PluginCatalogScreen> {
   bool _hasResult = false;
   String _error = '';
   String _query = '';
+  PluginOrigin? _pluginOrigin;
   final _search = TextEditingController();
   int _tab = 0;
   List<Map<String, dynamic>> _items = [];
@@ -68,6 +69,7 @@ class _PluginCatalogScreenState extends State<PluginCatalogScreen> {
     _identity = _state!.identityRevision;
     _hasResult = false;
     _query = '';
+    _pluginOrigin = null;
     _search.clear();
     _items = [];
     _submissions = [];
@@ -150,17 +152,7 @@ class _PluginCatalogScreenState extends State<PluginCatalogScreen> {
   }
 
   Widget _card(Map<String, dynamic> row) {
-    final policy = row['marketPolicy'] is Map
-        ? row['marketPolicy'] as Map
-        : const {};
-    final permissions = row['permissions'] is Map
-        ? row['permissions'] as Map
-        : const {};
-    final canManage =
-        _tab != 2 &&
-        (row['installed'] == true ||
-            (permissions['canUse'] == true &&
-                policy['installation'] != 'not_available'));
+    final canManage = _tab != 2 && canManagePluginInstallation(row);
     final note = _tab == 2
         ? (row['reviewNote']?.toString().trim().isNotEmpty == true
               ? row['reviewNote'].toString()
@@ -235,6 +227,8 @@ class _PluginCatalogScreenState extends State<PluginCatalogScreen> {
                           runSpacing: 2,
                           children: [
                             Text(_status(row)),
+                            if (pluginOrigin(row) case final origin?)
+                              Text(mobileText(context, origin.label)),
                             if ((row['version'] ?? '').toString().isNotEmpty)
                               Text('v${row['version']}'),
                           ],
@@ -270,7 +264,10 @@ class _PluginCatalogScreenState extends State<PluginCatalogScreen> {
                         onPressed: _loading
                             ? null
                             : () => _open(PluginSubmissionScreen(item: row)),
-                        icon: const MobileOutlineIcon(Icons.chevron_right, size: 18),
+                        icon: const MobileOutlineIcon(
+                          Icons.chevron_right,
+                          size: 18,
+                        ),
                         label: const Text('查看审核进度'),
                       ),
                     if (canManage)
@@ -322,16 +319,20 @@ class _PluginCatalogScreenState extends State<PluginCatalogScreen> {
   @override
   Widget build(BuildContext context) {
     final source = _tab == 2 ? _submissions : _items;
-    final rows = source
+    final visible = source.where(
+      (row) =>
+          !isWorkspaceApplication(row) &&
+          (!widget.marketOnly ||
+              (row['personal'] != true && row['listed'] != false)) &&
+          (_tab != 1 || row['installed'] == true),
+    );
+    final rows = visible
         .where(
           (row) =>
-              !isWorkspaceApplication(row) &&
-              (!widget.marketOnly ||
-                  (row['personal'] != true && row['listed'] != false)) &&
-              (_tab != 1 || row['installed'] == true) &&
-              '${row['name'] ?? ''} ${row['description'] ?? ''} ${row['version'] ?? ''}'
-                  .toLowerCase()
-                  .contains(_query.toLowerCase()),
+              (_tab == 2 ||
+                  _pluginOrigin == null ||
+                  pluginOrigin(row) == _pluginOrigin) &&
+              matchesPluginQuery(row, _query),
         )
         .toList();
     return PinnedListLayout(
@@ -342,26 +343,18 @@ class _PluginCatalogScreenState extends State<PluginCatalogScreen> {
         MobileCatalogToolbar(
           createLabel: widget.marketOnly ? null : '对话制作',
           onCreate: widget.onConversationCreate,
-          search: TextField(
+          search: CatalogSearchField(
             controller: _search,
+            hint: '搜索插件',
+            trailing: _tab == 2
+                ? null
+                : PluginOriginMenu(
+                    value: _pluginOrigin,
+                    items: visible,
+                    onChanged: (origin) =>
+                        setState(() => _pluginOrigin = origin),
+                  ),
             onChanged: (value) => setState(() => _query = value),
-            decoration: InputDecoration(
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(vertical: 10),
-              prefixIcon: const Icon(Icons.search, size: 20),
-              hintText: '搜索名称或用途',
-              suffixIcon: _query.isEmpty
-                  ? null
-                  : IconButton(
-                      tooltip: '清空搜索',
-                      icon: const Icon(Icons.close_rounded),
-                      onPressed: () => setState(() {
-                        _query = '';
-                        _search.clear();
-                      }),
-                    ),
-              border: const MobileInputBorder(),
-            ),
           ),
           actions: [
             if (!widget.marketOnly) ...[
