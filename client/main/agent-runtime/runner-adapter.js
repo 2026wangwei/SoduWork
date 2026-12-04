@@ -1544,7 +1544,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     const { skills, automaticSkills } = turnSkills(next);
     const taskContext = taskJournal.context();
     const note = [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }, state.messages, state.messages.length - 1),
-      next.materialUnderstandingPrompt, agentContract.originalRequest(text, next.inputPreparation),
+      next.materialUnderstandingPrompt, next.deliveryPrompt, agentContract.originalRequest(text, next.inputPreparation),
       ...(opts.contextPrompts || []), taskContext, _goalBrief(state), _languageContract()].filter(Boolean).join('\n\n');
     const completion = waitForTurn();
     const dispatchedModelId = executionModelId(state.model);
@@ -1690,7 +1690,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       sentAt: messageTime.epoch(next.sentAt),
       plugins: publicPluginBadges(next.plugins),
       promptText: [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }, state.messages, state.messages.length - 1),
-        next.materialUnderstandingPrompt, agentContract.originalRequest(text, next.inputPreparation),
+        next.materialUnderstandingPrompt, next.deliveryPrompt, agentContract.originalRequest(text, next.inputPreparation),
         ...(opts.contextPrompts || []),
         taskContext, _languageContract()].filter(Boolean).join('\n\n'),
       cfg: { ...runnerConfig, skillSelection: skills, automaticSkills,

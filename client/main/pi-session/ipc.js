@@ -1584,6 +1584,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         promptText: taskTurn.text } : {}),
       ...(nativeRework ? { promptText: staged.promptText } : {}),
       ...(taskLifecycle ? { taskId, taskTitle: taskTurn.task.title || '',
+        ...(taskTurn.deliveryPrompt ? {deliveryPrompt:taskTurn.deliveryPrompt} : {}),
         beforeTurn: taskTurn.beforeTurn, afterTurn: taskTurn.afterTurn, beforeRetry: taskTurn.beforeRetry,
         ...(taskTurn.onStarted ? { onStarted: taskTurn.onStarted } : {}), retry: rawOptions.retry === true,
         executor: taskTurn.executor, controlled: taskTurn.controlled,

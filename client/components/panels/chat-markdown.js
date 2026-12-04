@@ -12,8 +12,22 @@
     if (flushTimer) { global.clearTimeout(flushTimer); flushTimer = 0; }
   }
   function markdownMode() { return global.marked && typeof global.marked.parse === 'function' && global.DOMPurify && typeof global.DOMPurify.sanitize === 'function' ? 'marked' : 'plain'; }
+  function visibleDeliveryText(value, streaming = false) {
+    const src = String(value ?? '');
+    const opening = /^(?:[ \t]*\r?\n)*<!-- soduwork-delivery-text:[A-Za-z0-9_-]{1,120} -->(?:\r?\n|$)/.exec(src);
+    if (!opening) {
+      if (streaming && (src.startsWith('<!-- soduwork-') && '<!-- soduwork-delivery-text:'.startsWith(src) ||
+          /^<!-- soduwork-delivery-text:[A-Za-z0-9_-]{0,120}(?: -{0,2})?$/.test(src))) return '';
+      return src;
+    }
+    const body = src.slice(opening[0].length);
+    const end = '<!-- /soduwork-delivery-text -->';
+    const last = body.lastIndexOf('\n'), tail = body.slice(last + 1).trim();
+    if (tail === end || streaming && tail.startsWith('<!--') && end.startsWith(tail)) return body.slice(0, Math.max(0,last)).trimEnd();
+    return streaming ? body : src;
+  }
   function rich(s) {
-    const src = String(s == null ? '' : s);
+    const src = visibleDeliveryText(s);
     const mode = markdownMode();
     if (cacheRef !== ctx._ref || cacheRefMode !== mode) {
       richCache.clear(); cacheBytes = 0; cacheRef = ctx._ref; cacheRefMode = mode;
@@ -68,7 +82,7 @@
     const text = String(s == null ? '' : s);
     // Keep the prefix: slicing a sliding tail can remove a fence/table header,
     // reinterpret the whole response, and collapse thousands of pixels.
-    const visible = text;
+    const visible = visibleDeliveryText(text, true);
     const mode = markdownMode();
     const key = String(ctx._ref || '') + ':' + String(ctx._liveTextKey || '');
     const now = Date.now();

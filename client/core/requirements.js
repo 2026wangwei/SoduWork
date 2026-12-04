@@ -98,6 +98,12 @@
       guidance:turn.state === 'cancelled' ? '本轮执行已停止，可在最近聊天中查看原会话。'
         : '本轮执行未完成，请在最近聊天中查看原会话了解详细原因。', blocked:true, interrupted:true};
     if (turn.state !== 'completed') return null;
+    if (turn.executor === 'native' && routing.outputContract?.deliveryForm === 'text' && !turn.textDelivery &&
+        (routing.executionSubmissionMode === 'auto' || routing.executionSubmissionChoice === 'infer') &&
+        routing.executionSubmissionChoice !== 'manual') {
+      return {text:'交付待处理', className:'is-idle', blocked:false,
+        guidance:'本轮尚未提交正文验收。请在原会话继续，要求 AI 提交完整正文供验收。'};
+    }
     return {text:routing.executionSubmissionMode === 'manual' ? '待提交验收' : '交付待处理',
       className:'is-idle', reason:'', blocked:false};
   }

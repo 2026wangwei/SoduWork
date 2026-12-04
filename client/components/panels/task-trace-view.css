@@ -193,6 +193,7 @@
 .tfd-evidence li>i{width:6px;height:6px;flex:0 0 auto;border-radius:2px;background:var(--ink-5)}
 .tfd-evidence li.is-check>i{border-radius:50%;background:var(--tfd-ok)}.tfd-evidence li.is-missing>i,.tfd-evidence li.is-bad>i{background:var(--tfd-bad)}
 .tfd-evidence li b{flex:0 0 auto;color:var(--ink-2);font-weight:570}.tfd-evidence li span{min-width:0;overflow-wrap:anywhere}
+.tfd-evidence li.tfd-manuscript{display:block}.tfd-manuscript>div{margin-top:6px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .tfd-evidence li small{color:var(--ink-4)}.tfd-evidence li a{min-width:0;color:var(--accent);text-decoration:none;overflow-wrap:anywhere}
 .tfd-evidence li a:hover{text-decoration:underline}.tfd-evidence li.is-log{display:block}.tfd-evidence li.is-log details{padding-left:13px}
 .tfd-evidence li.is-log summary{color:var(--ink-3);font-size:max(var(--font-min-readable, 14.5px), 12.5px)}.tfd-evidence pre{max-height:260px;margin:7px 0 0;padding:12px 13px;

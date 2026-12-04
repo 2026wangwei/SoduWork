@@ -32,6 +32,16 @@ test('long streamed code retains its fence and all earlier output across 24k', (
   assert.match(html, /<pre><code/);
   assert.equal((html.match(/const value = 1;/g)||[]).length,2000);
 });
+
+test('live and reopened manuscripts render their prose while fenced examples keep literal markers', () => {
+  const view = setup(), start = '<!-- soduwork-delivery-text:essay-turn -->', end = '<!-- /soduwork-delivery-text -->';
+  assert.doesNotMatch(view.render(start + '\n雨后的小径\n<!-- /soduwork-'), /soduwork-/);
+  const finished = start + '\n雨后的小径\n\n落叶轻响。\n' + end;
+  assert.match(view.markdown.rich(finished), /雨后的小径/);
+  assert.match(view.markdown.rich(finished), /落叶轻响/);
+  assert.doesNotMatch(view.markdown.rich(finished), /soduwork-/);
+  assert.match(view.markdown.rich('~~~html\n' + finished + '\n~~~'), /soduwork-delivery-text/);
+});
 test('newlines cannot bypass the parse budget and the last token flushes when input pauses', () => {
   const view=setup(); view.render('start');
   for(let i=0;i<100;i++) view.render('start\n'+('line\n'.repeat(i+1)));

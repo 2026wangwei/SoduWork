@@ -1,6 +1,7 @@
 'use strict';
 const { taskPrompt } = require('./task-turn');
 const clarification = require('./task-clarification.cjs');
+const textDelivery = require('./task-text-delivery.cjs');
 const { MAX_BYTES, MAX_FILES } = require('./attachments');
 const { fetchWithDeviceAuthRetry } = require('../device-auth-request');
 
@@ -377,6 +378,8 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   const persistCaptured = async () => {
     const result = await startReceipt.finish(nativeReceiptScope(), capturedSettlement.body,
       {started: executionStarted && !startAcknowledged, delivery: capturedSettlement.delivery});
+    if (capturedSettlement.body.deliveryText && (result.textDeliveryUnconfirmed || result.obsolete))
+      throw Error('服务未确认本轮正文的固定版本和验收单，请在需求详情核对交付状态。');
     settlementFailed = false;
     // Waiting is resumable. Once its receipt is durably accepted, a later
     // completion must collect the resumed output instead of replaying wait.
@@ -417,11 +420,15 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
       if (delivery && turnId !== scope.turnId && /^[A-Za-z0-9_-]{1,64}$/.test(turnId)) {
         delivery.submissionId = turnId;
       }
-      const waiting = !delivery && asks ? {awaitingClarification:true} : {};
+      const completedText = !delivery && !asks && action === 'complete' && canSubmitText &&
+        receipt.turn?.supportsTextDelivery === true ? textDelivery.extract(result, turnId) : '';
+      const waiting = !delivery && asks ? {awaitingClarification:true} : completedText ? {deliveryText:completedText} : {};
       capturedSettlement = {body: {action, ...waiting, ...(submissionMode ? {submissionMode} : {})}, delivery};
       if (startReceipt) return await persistCaptured();
       if (delivery) await require('./task-delivery.cjs').send(await freshIdentity(), route, scope, delivery, runtime?.app);
       const reply = await transition(action, waiting);
+      if (completedText && !textDelivery.acknowledged(reply.turn, scope, completedText))
+        throw Error('服务未确认本轮正文的固定版本和验收单，请在需求详情核对交付状态。');
       settledResult = waiting.awaitingClarification && reply.turn?.state === 'awaiting_input' &&
         reply.turn.executor === 'native' && reply.turn.conversationId === conversationId &&
         reply.turn.turnId === scope.turnId ? localQuestion(reply) : reply;
@@ -468,8 +475,13 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   }
   const requiresReworkFiles = spec.mode === 'native' && await reworkFileRequirement(identity, route, task, receipt,
     expectedReworkRequestId || (reworkSession && task.workRouting?.reworkPending?.requestId));
+  const canSubmitText = spec.mode === 'native' && /^[A-Za-z0-9_-]{1,120}$/.test(turnId) &&
+    textDelivery.eligible(receipt.task || task, receipt.turn, {mode:submissionMode,infer:inferSubmission,needsFiles:requiresReworkFiles});
+  const deliveryPrompt = canSubmitText ? (receipt.turn?.supportsTextDelivery === true ? textDelivery.prompt(turnId) :
+    !followUp ? '当前服务不支持直接送审会话正文。若允许文件，请交付正文文件；若约定只交正文，请给出完整正文并提醒执行者更新 Hub 后重新交付。' : '') : '';
   return {
     text, attachments, task: receipt.task || task,
+    ...(deliveryPrompt ? {deliveryPrompt} : {}),
     executor: spec.mode,
     ...(spec.mode === 'native' && !reuse ? { modelName: capturedModel.source === 'device'
       ? capturedModel.name : String(spec.model || '') } : {}),

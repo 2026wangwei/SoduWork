@@ -49,6 +49,10 @@ function asksForInput(result, submissionId, previousUser) {
   if (!reply || reply.done === false) return false;
   const text = typeof reply.text === 'string' && reply.text ? reply.text : Array.isArray(reply.blocks)
     ? reply.blocks.filter(block => block?.kind === 'text' && typeof block.text === 'string').map(block => block.text).join('\n') : '';
+  return asksForReplyText(text);
+}
+
+function asksForReplyText(text) {
   const lines = text.trimEnd().split(/\r\n?|\n/);
   // Keep the real closing line even for long replies, and never interpret a quoted example or code block as a receipt.
   let fence = '';
@@ -96,4 +100,4 @@ function binding(requested, task, conversationId, turnId, nativeFollowUp) {
   return {prepare: {[key]:id, ...(retry ? {retryOfTurnId:retry} : {})}, receiptKey, id};
 }
 
-module.exports = { asksForInput, lastUser, requiresFiles, binding };
+module.exports = { asksForInput, asksForReplyText, lastUser, requiresFiles, binding };

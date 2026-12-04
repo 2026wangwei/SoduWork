@@ -65,6 +65,7 @@ function create({ app, identityOf, request, intervalMs = 15000 }) {
             ...(row.modelSource === 'device' ? { modelSource: 'device', agentId: row.modelAgentId } : {}),
             ...(['auto', 'manual'].includes(step.submissionMode) ? {submissionMode: step.submissionMode} : {}),
             ...(step.deliveryIssue ? {deliveryIssue: step.deliveryIssue} : {}),
+            ...(step.action === 'complete' && step.deliveryText ? {deliveryText:step.deliveryText} : {}),
             ...(waitsForClarification(step) ? {awaitingClarification: true} : {}),
           });
           require('../requirement-diagnostics.cjs').record('receipt.result', {...row,action:step.action,ok:true});
@@ -87,6 +88,8 @@ function create({ app, identityOf, request, intervalMs = 15000 }) {
         else {
           remove(id);
           const turn = acknowledged?.turn;
+          if (step.deliveryText && !require('./task-text-delivery.cjs').acknowledged(turn, row, step.deliveryText))
+            return {pending:false, textDeliveryUnconfirmed:true};
           if (waitsForClarification(step) && turn?.state === 'awaiting_input' && turn.executor === 'native' &&
               turn.turnId === row.turnId && turn.conversationId === row.conversationId) {
             return {pending: false, awaitingClarification: true};
@@ -162,6 +165,8 @@ function create({ app, identityOf, request, intervalMs = 15000 }) {
       record.finish = (scope, body, {started = false, delivery} = {}) => {
         if (!['complete', 'fail', 'wait', 'cancel'].includes(body?.action)) throw Error('Invalid terminal receipt');
         const terminal = {action: body.action,
+          ...(body.action === 'complete' && !delivery && !body.awaitingClarification && typeof body.deliveryText === 'string' &&
+            body.deliveryText.trim() ? {deliveryText:body.deliveryText.trim()} : {}),
           ...(waitsForClarification(body) ? {awaitingClarification: true} : {}),
           ...(['wait', 'fail'].includes(body.action) &&
             ['capture_pending', 'capture_failed', 'sync_pending'].includes(body.deliveryIssue?.code)

@@ -341,3 +341,30 @@ test('only an exact Hub acknowledgement confirms an online clarification and onl
   assert.deepEqual(await finish(scope, {action:'complete', awaitingClarification:'yes'}), {pending:false});
   assert.equal(Object.hasOwn(attempts.at(-1), 'awaitingClarification'), false);
 });
+
+test('terminal text survives lost acknowledgement and accepts only its immutable review receipt', async t => {
+  const crypto = require('node:crypto');
+  const text = '雨后\n一颗水珠。';
+  const sha256 = crypto.createHash('sha256').update(text).digest('hex');
+  const turn = {...scope, state:'completed', executor:'native', textDelivery:{sha256,versionId:'first-version',requestId:'review'}};
+  const sent = [];
+  let reply = null;
+  const fixtureState = fixture(t, async (_identity, _route, body) => {
+    sent.push(body);
+    if (!reply) throw Error('offline');
+    return {turn:reply};
+  });
+  const finish = fixtureState.service.forTask(identity(), 'issue').finish;
+  assert.deepEqual(await finish(scope, {action:'complete',deliveryText:text}), {pending:true});
+  assert.deepEqual(await finish(scope, {action:'complete',deliveryText:'Replacement'}), {pending:true});
+  fixtureState.service.dispose();
+  reply = turn;
+  const replay = create(fixtureState.options); t.after(() => replay.dispose());
+  await replay.flush();
+  assert.ok(sent.length >= 2 && sent.every(body => body.deliveryText === text));
+  assert.equal(fixtureState.files().length, 0);
+  for (const mismatch of [{textDelivery:null}, {turnId:'other'}, {textDelivery:{...turn.textDelivery,sha256:'stale'}}]) {
+    reply = {...turn,...mismatch};
+    assert.deepEqual(await finish(scope, {action:'complete',deliveryText:text}), {pending:false,textDeliveryUnconfirmed:true});
+  }
+});

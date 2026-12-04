@@ -185,9 +185,9 @@ test('IPC forwards only bounded ids, main process re-resolves them and events re
   assert.match(optionsSource, /submissionId: String\(taskTurn\?\.acceptanceOnly \? taskTurn\.submissionId : rawOptions && rawOptions\.submissionId \|\| ''\)\s*\.replace\(\/\[\^a-zA-Z0-9_-\]\/g, ''\)\.slice\(0, 64\)/);
   const rawOptions = { submissionId: 'raw:\n' + 'x'.repeat(90), acceptanceOnly: true,
     metadata: { taskRef: 'forged' }, beforeTurn: () => 'forged', afterTurn: () => 'forged',
-    promptText: 'Untrusted guidance', modelSource: 'device', inheritedPluginSelection: true, source: 'forged-source' };
+    promptText: 'Untrusted guidance', deliveryPrompt:'Untrusted manuscript', modelSource: 'device', inheritedPluginSelection: true, source: 'forged-source' };
   const options = (taskTurn, automationTurn = false) => require('node:vm').runInNewContext(optionsSource + '\nsendOptions;', {
-    rawOptions, taskTurn, taskLifecycle: false, nativeRework: false, pluginIds: ['resolved-plugin'], pluginInputs: {},
+    rawOptions, taskTurn, taskId:'task', taskLifecycle: Boolean(taskTurn && !taskTurn.acceptanceOnly), nativeRework: false, pluginIds: ['resolved-plugin'], pluginInputs: {},
     clearPluginSelection: false, selectedSkills: [], automationTurn,
   });
   const ordinary = options(null);
@@ -198,6 +198,7 @@ test('IPC forwards only bounded ids, main process re-resolves them and events re
     'renderer input must not disguise an explicit plugin as an inherited selection');
   const automated = options(null, true);
   assert.equal(automated.source, 'automation');
+  assert.equal(options({task:{},deliveryPrompt:'Trusted manuscript instructions'}).deliveryPrompt,'Trusted manuscript instructions');
   assert.equal(Object.hasOwn(automated, 'inheritedPluginSelection'), false);
   const beforeTurn = () => 'trusted', afterTurn = () => 'trusted';
   const acceptance = options({ acceptanceOnly: true, submissionId: 'native:\n' + 'y'.repeat(90),
