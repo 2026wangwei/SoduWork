@@ -1,8 +1,19 @@
 // Explicit mobile UI messages. User content is never scanned or translated.
 const mobileWorkEnglish = <String, String>{
+  '未读总数待同步': 'Unread count pending',
+  '{0} 条未读': '{0} unread',
+  '审批记录': 'Approval history',
+  '工作通知': 'Work notification',
   '已读': 'Read',
   '已送达': 'Delivered',
+  '将最新回执标为已读': 'Mark the latest receipt as read',
   '已保存，等待接收': 'Saved, awaiting delivery',
+  '当前 Hub 版本仅支持团队消息。升级 Hub 后可同步工作通知和回执。':
+      'This Hub supports team messages. Update the Hub to sync work notifications and receipts.',
+  '无法读取工作通知和回执，请检查账号权限和服务版本。':
+      'Work notifications and receipts are unavailable. Check your account permissions and service version.',
+  '工作通知和回执未能同步，请刷新重试。':
+      'Work notifications and receipts could not sync. Refresh to try again.',
   "项目列表未完全更新，点此重试": "Project list partially refreshed. Tap to retry.",
   "部分插件资料暂时无法读取，请刷新重试。": "Some plugin details could not load. Refresh to retry.",
   "企业目录": "Organization catalog",

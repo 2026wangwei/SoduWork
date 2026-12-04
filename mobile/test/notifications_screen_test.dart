@@ -11,9 +11,101 @@ import 'package:soduwork_mobile/screens/notifications_screen.dart';
 import 'package:soduwork_mobile/state/mobile_scope.dart';
 import 'package:soduwork_mobile/state/mobile_state.dart';
 import 'package:soduwork_mobile/state/team_message_inbox.dart';
+import 'package:soduwork_mobile/models/work_models.dart';
 import 'package:soduwork_mobile/ui/mobile_theme.dart';
 
 void main() {
+  testWidgets(
+    'received shows work events and receipts, approval history opens separately',
+    (tester) async {
+      var unavailable = false;
+      final opened = <String>{};
+      final inbox = TeamMessageInbox(
+        load: ({required folder, required before}) async => {
+          'items': [],
+          'nextCursor': '',
+          'unreadCount': 0,
+        },
+        read: (id) async => throw StateError('No team message was opened'),
+        notices: TeamMessageInbox.notices(
+          load: ({required folder, required before}) async {
+            if (unavailable) throw const ApiFailure('Not found', status: 404);
+            return {
+              'items': [
+                {
+                  'id': 'h1',
+                  'kind': 'handoff.started',
+                  'taskId': 'task-fixture',
+                  'createdAt': 3,
+                  'text': '测试会话已开始执行',
+                  'read': opened.contains('h1'),
+                },
+                {
+                  'id': 'r1',
+                  'kind': 'mate_receipt',
+                  'status': 'read',
+                  'recipientName': '同事',
+                  'createdAt': 2,
+                  'text': '文件已读',
+                  'read': false,
+                },
+              ],
+              'nextCursor': '',
+              'unreadCount': 9 - opened.length,
+            };
+          },
+          read: (notice) async {
+            opened.add(notice.id);
+            return {'ok': true, 'read': true};
+          },
+        ),
+      );
+      final state = _InboxState(inbox)
+        ..doneApprovals = [
+          ApprovalItem.fromJson({
+            'id': 'done',
+            'action': 'uat',
+            'status': 'approved',
+            'task': {'id': 't', 'title': '已完成审批'},
+          }),
+        ];
+      addTearDown(state.dispose);
+      await tester.pumpWidget(
+        MobileScope(
+          state: state,
+          child: MaterialApp(
+            theme: SoduWorkTheme.light(),
+            home: const NotificationsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('9 条未读'), findsOneWidget);
+      expect(find.text('测试会话已开始执行'), findsOneWidget);
+      expect(find.text('已读 · 同事'), findsOneWidget);
+      expect(find.text('已完成审批'), findsNothing);
+      await tester.tap(find.text('测试会话已开始执行'));
+      await tester.pumpAndSettle();
+      expect(opened, {'h1'});
+      await tester.tap(find.byTooltip('关闭').last);
+      await tester.pumpAndSettle();
+      expect(find.text('8 条未读'), findsOneWidget);
+      await tester.tap(find.text('审批记录'));
+      await tester.pumpAndSettle();
+      expect(find.text('已完成审批'), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('已发送'));
+      await tester.pumpAndSettle();
+      expect(find.text('测试会话已开始执行'), findsNothing);
+      unavailable = true;
+      await tester.tap(find.text('收到的'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('当前 Hub 版本仅支持团队消息'), findsOneWidget);
+      expect(find.text('0 条未读'), findsNothing);
+      expect(find.text('未读总数待同步'), findsOneWidget);
+    },
+  );
   testWidgets(
     'message attachments use fresh recipient authorization and open the returned signed URL',
     (tester) async {
@@ -318,7 +410,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(reads, 0);
-      expect(find.text('1 条未读 · 与电脑同步'), findsOneWidget);
+      expect(find.text('1 条未读'), findsOneWidget);
       await tester.tap(find.text('请核对发布清单'));
       await tester.pumpAndSettle();
       expect(reads, 1);
@@ -363,7 +455,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('与电脑同步你的私有收件箱'), findsOneWidget);
+    expect(find.text('未读总数待同步'), findsOneWidget);
     expect(find.text('加载更早消息'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.tap(find.text('未读消息'));
@@ -395,7 +487,10 @@ class _InboxState extends MobileState {
   Future<void> loadTeamMessages() async {}
 }
 
-Future<_InboxState> _showAttachment(WidgetTester tester, SoduWorkApi api) async {
+Future<_InboxState> _showAttachment(
+  WidgetTester tester,
+  SoduWorkApi api,
+) async {
   final inbox = TeamMessageInbox(
     load: ({required folder, required before}) async => {
       'ok': true,

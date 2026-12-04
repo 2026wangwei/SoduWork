@@ -6,6 +6,98 @@ import 'package:soduwork_mobile/state/team_message_inbox.dart';
 
 void main() {
   test(
+    'account notices combine unread totals and paginate independently of direct messages',
+    () async {
+      final loaded = <String>[];
+      final read = <String>[];
+      final inbox = TeamMessageInbox(
+        load: ({required folder, required before}) async =>
+            _page([_row('shared-id', 1)], folder: folder, unread: 1),
+        read: (id) async => _ack(id),
+        notices: TeamMessageInbox.notices(
+          load: ({required folder, required before}) async {
+            loaded.add(before);
+            return _page(
+              [
+                {
+                  'id': before.isEmpty ? 'shared-id' : 'older',
+                  'kind': 'handoff.started',
+                  'read': false,
+                },
+              ],
+              cursor: before.isEmpty ? 'page-2' : '',
+              unread: 2,
+            );
+          },
+          read: (item) async {
+            read.add(item.id);
+            return {'ok': true, 'read': true};
+          },
+        ),
+      );
+      addTearDown(inbox.dispose);
+      await inbox.refresh();
+      expect(inbox.unreadCount, 3);
+      await inbox.refresh(TeamMessageFolder.sent);
+      expect(loaded, ['']);
+      await inbox.loadMore();
+      expect(loaded, ['', 'page-2']);
+      expect(inbox.notices!.received.messages, hasLength(2));
+      expect(await inbox.notices!.markRead('shared-id'), isTrue);
+      expect(read, ['shared-id']);
+      expect(inbox.received.find('shared-id')!.isUnread, isTrue);
+      expect(inbox.unreadCount, 2);
+      inbox.clear();
+      expect(inbox.notices!.received.messages, isEmpty);
+    },
+  );
+
+  test(
+    'receipt upgrades create fresh unread activity and a stale open cannot mark the upgrade read',
+    () async {
+      var serverStatus = 'accepted';
+      var serverRead = false;
+      final seen = <String>[];
+      final inbox = TeamMessageInbox.notices(
+        load: ({required folder, required before}) async => _page([
+          {
+            'id': 'receipt',
+            'kind': 'mate_receipt',
+            'status': serverStatus,
+            'read': serverRead,
+          },
+        ], unread: serverRead ? 0 : 1),
+        read: (row) async {
+          seen.add(row.receiptStatus);
+          serverRead = serverStatus == row.receiptStatus;
+          return {'ok': true, 'read': serverRead};
+        },
+      );
+      addTearDown(inbox.dispose);
+      await inbox.refresh();
+      expect(await inbox.markRead('receipt'), isTrue);
+      serverStatus = 'delivered';
+      serverRead = false;
+      await inbox.refresh();
+      expect(inbox.received.find('receipt')!.isUnread, isTrue);
+      serverStatus = 'read';
+      expect(
+        await inbox.markRead('receipt', receiptStatus: 'delivered'),
+        isFalse,
+      );
+      expect(inbox.received.find('receipt')!.receiptStatus, 'read');
+      expect(inbox.unreadCount, 1);
+      expect(
+        await inbox.markRead('receipt', receiptStatus: 'delivered'),
+        isFalse,
+      );
+      expect(await inbox.markRead('receipt', receiptStatus: 'read'), isTrue);
+      expect(seen, ['accepted', 'delivered', 'read']);
+      expect(inbox.unreadCount, 0);
+    },
+  );
+
+  test(
     'old Hub incomplete pages never pretend loaded unread rows are the total',
     () async {
       var reads = 0;

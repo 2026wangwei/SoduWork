@@ -9,6 +9,8 @@ typedef TeamMessagePageLoader =
       required String before,
     });
 typedef TeamMessageReader = Future<Map<String, dynamic>> Function(String id);
+typedef AccountNoticeReader =
+    Future<Map<String, dynamic>> Function(TeamMessage notice);
 
 enum TeamMessageFolder { received, sent }
 
@@ -18,6 +20,7 @@ class TeamMessageFolderState {
   final Set<String> _requestedCursors = {};
   String _nextCursor = '';
   String _error = '';
+  int _errorStatus = 0;
   bool _initialized = false;
   bool _loading = false;
   bool _loadingMore = false;
@@ -34,6 +37,7 @@ class TeamMessageFolderState {
   );
   String get nextCursor => _nextCursor;
   String get error => _error;
+  int get errorStatus => _errorStatus;
   bool get initialized => _initialized;
   bool get loading => _loading;
   bool get loadingMore => _loadingMore;
@@ -47,6 +51,7 @@ class TeamMessageFolderState {
     _traversal.clear();
     _requestedCursors.clear();
     _nextCursor = _error = '';
+    _errorStatus = 0;
     _initialized = _loading = _loadingMore = false;
     _operation = null;
   }
@@ -56,7 +61,9 @@ class TeamMessageFolderState {
 /// The host must call [clear] when endpoint or account identity changes.
 class TeamMessageInbox extends ChangeNotifier {
   final TeamMessagePageLoader load;
-  final TeamMessageReader read;
+  final TeamMessageReader? _readMessage;
+  final AccountNoticeReader? _readNotice;
+  final TeamMessageInbox? notices;
   final received = TeamMessageFolderState();
   final sent = TeamMessageFolderState();
   final Map<String, Future<bool>> _reads = {};
@@ -67,21 +74,52 @@ class TeamMessageInbox extends ChangeNotifier {
   int _readVersion = 0;
   bool _disposed = false;
 
-  TeamMessageInbox({required this.load, required this.read});
+  TeamMessageInbox({
+    required this.load,
+    required TeamMessageReader read,
+    this.notices,
+  }) : _readMessage = read,
+       _readNotice = null {
+    notices?.addListener(notifyListeners);
+  }
+
+  TeamMessageInbox.notices({
+    required this.load,
+    required AccountNoticeReader read,
+  }) : _readMessage = null,
+       _readNotice = read,
+       notices = null;
 
   TeamMessageFolderState folder(TeamMessageFolder folder) =>
       folder == TeamMessageFolder.received ? received : sent;
 
   /// Null means the total is unknown, never a count of just the loaded page.
-  int? get unreadCount =>
+  int? get messageUnreadCount =>
       _serverUnreadCount ??
       (received.complete
           ? received._rows.values.where((message) => message.isUnread).length
           : null);
+  int? get unreadCount {
+    final messages = messageUnreadCount;
+    if (notices == null || messages == null) return messages;
+    final extra = notices!.messageUnreadCount;
+    return extra == null ||
+            received.error.isNotEmpty ||
+            notices!.received.error.isNotEmpty
+        ? null
+        : messages + extra;
+  }
+
   bool isReading(String id) => _reads.containsKey(id);
   String readError(String id) => _readErrors[id] ?? '';
 
   Future<void> refresh([TeamMessageFolder side = TeamMessageFolder.received]) {
+    final messages = _refresh(side);
+    if (side == TeamMessageFolder.sent || notices == null) return messages;
+    return Future.wait([messages, notices!.refresh()]);
+  }
+
+  Future<void> _refresh(TeamMessageFolder side) {
     if (_disposed) return Future.value();
     final state = folder(side);
     if (state.loading && !state.loadingMore) {
@@ -91,10 +129,18 @@ class TeamMessageInbox extends ChangeNotifier {
   }
 
   Future<void> loadMore([TeamMessageFolder side = TeamMessageFolder.received]) {
+    final messages = _loadMore(side);
+    if (side == TeamMessageFolder.sent || notices?.received.hasMore != true) {
+      return messages;
+    }
+    return Future.wait([messages, notices!.loadMore()]);
+  }
+
+  Future<void> _loadMore(TeamMessageFolder side) {
     if (_disposed) return Future.value();
     final state = folder(side);
     if (state.loading) return state._operation ?? Future.value();
-    if (!state.initialized) return refresh(side);
+    if (!state.initialized) return _refresh(side);
     if (!state.hasMore) return Future.value();
     return _beginLoad(side, before: state.nextCursor, refresh: false);
   }
@@ -111,6 +157,7 @@ class TeamMessageInbox extends ChangeNotifier {
     state._loading = true;
     state._loadingMore = !refresh;
     state._error = '';
+    state._errorStatus = 0;
     final operation = _loadPage(
       side,
       before: before,
@@ -155,11 +202,17 @@ class TeamMessageInbox extends ChangeNotifier {
         if (value is! Map<String, dynamic>) {
           throw const ApiFailure('消息记录无法识别，请重试。');
         }
-        final row = TeamMessage.fromJson(value);
+        if (_readNotice != null && value['read'] is! bool) {
+          throw const ApiFailure('通知已读状态无法识别，请重试。');
+        }
+        final row = TeamMessage.fromJson(
+          value,
+          accountNotice: _readNotice != null,
+        );
         if (row.id.isEmpty) throw const ApiFailure('消息编号缺失，请重试。');
         final confirmed = _confirmedReads[row.id];
         rows.add(
-          confirmed != null
+          confirmed != null && confirmed.receiptStatus == row.receiptStatus
               ? row.asRead(
                   readAt: confirmed.readAt,
                   deliveredAt: confirmed.deliveredAt,
@@ -169,7 +222,7 @@ class TeamMessageInbox extends ChangeNotifier {
       }
       if (cursor.isNotEmpty &&
           (rows.isEmpty ||
-              rows.last.id != cursor ||
+              _readNotice == null && rows.last.id != cursor ||
               cursor == before ||
               !refresh && state._requestedCursors.contains(cursor))) {
         throw const ApiFailure('消息分页位置没有前进，请刷新后重试。');
@@ -220,7 +273,10 @@ class TeamMessageInbox extends ChangeNotifier {
         }
       }
     } on ApiFailure catch (failure) {
-      if (current()) state._error = failure.message;
+      if (current()) {
+        state._error = failure.message;
+        state._errorStatus = failure.status;
+      }
     } catch (_) {
       if (current()) state._error = '暂时无法加载消息，请重试。';
     } finally {
@@ -234,32 +290,47 @@ class TeamMessageInbox extends ChangeNotifier {
 
   /// Called only when a user opens/confirms an incoming message. Refreshing or
   /// polling the list never invokes the read endpoint.
-  Future<bool> markRead(String id) {
+  Future<bool> markRead(String id, {String? receiptStatus}) {
     if (_disposed) return Future.value(false);
     final pending = _reads[id];
     if (pending != null) return pending;
     final row = received.find(id);
     if (row == null) return Future.value(false);
+    if (receiptStatus != null && receiptStatus != row.receiptStatus) {
+      return Future.value(false);
+    }
     if (!row.isUnread) return Future.value(true);
     _readErrors.remove(id);
-    final operation = _markRead(id, _generation);
+    final operation = _markRead(row, _generation);
     _reads[id] = operation;
     notifyListeners();
     return operation;
   }
 
-  Future<bool> _markRead(String id, int generation) async {
+  Future<bool> _markRead(TeamMessage opened, int generation) async {
+    final id = opened.id;
     try {
       await Future<void>.value();
       if (!_current(generation)) return false;
-      final receipt = await read(id);
+      final receipt = _readNotice != null
+          ? await _readNotice(opened)
+          : await _readMessage!(id);
       if (!_current(generation)) return false;
+      final current = received.find(id);
+      if (_readNotice != null &&
+          receipt['ok'] == true &&
+          (receipt['read'] == false ||
+              current?.receiptStatus != opened.receiptStatus)) {
+        // The sender received a newer delivery/read event while viewing the older one.
+        await refresh();
+        return false;
+      }
       if (receipt['ok'] != true ||
-          receipt['messageId'] != id ||
-          receipt['status'] != 'read') {
+          (_readNotice != null
+              ? receipt['read'] != true
+              : receipt['messageId'] != id || receipt['status'] != 'read')) {
         throw const ApiFailure('已读状态尚未确认，请重试。');
       }
-      final current = received.find(id);
       if (current != null) {
         final row = current.asRead(
           readAt: teamMessageDate(receipt['readAt']),
@@ -304,13 +375,16 @@ class TeamMessageInbox extends ChangeNotifier {
     _confirmedReads.clear();
     _serverUnreadCount = null;
     _readVersion = 0;
+    notices?.clear();
     if (!_disposed) notifyListeners();
   }
 
   @override
   void dispose() {
     _disposed = true;
+    notices?.removeListener(notifyListeners);
     clear();
+    notices?.dispose();
     super.dispose();
   }
 }

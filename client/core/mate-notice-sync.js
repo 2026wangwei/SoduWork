@@ -3,6 +3,7 @@
 (function (global) {
   'use strict';
   let epoch = 0, requests = new Map(), revisions = new Map(), lastAttempt = 0;
+  let accountWake = null;
   const markerIndexes = new WeakMap();
   const statusOrder = { accepted: 0, delivered: 1, read: 2 };
   const legacyReceiptKey = /^(mate_receipt_.+)_(accepted|delivered|read)$/;
@@ -145,10 +146,13 @@
     return !Array.isArray(task?.myRoles) ||
       task.myRoles.some(role => role === 'creator' || role === 'requester');
   }
+  const shared = global.SoduWorkAccountNotices?.create({ api, capture, current, metadata, repaint,
+    local: () => typeof notices === 'undefined' ? [] : notices });
   function rows(folder) {
     const meta = metadata();
-    return (typeof notices === 'undefined' ? [] : notices)
-      .filter(row => folderOf(row) === (folder === 'sent' ? 'sent' : 'received') && visibleRow(row) && !dismissed(row, meta))
+    const local = typeof notices === 'undefined' ? [] : notices;
+    const list = folder !== 'sent' && shared ? shared.rows(local.filter(visibleRow)) : local;
+    return list.filter(row => folderOf(row) === (folder === 'sent' ? 'sent' : 'received') && visibleRow(row) && !dismissed(row, meta))
       .slice().sort((a, b) => Number(b.at || 0) - Number(a.at || 0));
   }
   function repaint() {
@@ -331,8 +335,9 @@
     if (requests.has(key)) return afterCurrent
       ? requests.get(key).catch(() => {}).then(() => current(token) ? refresh(target) : { ok: false, stale: true })
       : requests.get(key);
-    const work = (async () => {
-      if (persistence) await restore();
+    const restored = persistence ? restore() : Promise.resolve();
+    const messageSync = (async () => {
+      if (persistence) await restored;
       if (!current(token)) return { ok: false, stale: true };
       if (!api().mateMessages) throw new Error('当前版本暂不支持通知同步');
       const cached = revisions.get(key);
@@ -395,6 +400,9 @@
         return refresh(target);
       }
     })();
+    const work = shared && target === 'received'
+      ? Promise.all([messageSync, restored.then(() => shared.refresh(token))]).then(([result]) => result)
+      : messageSync;
     requests.set(key, work);
     work.finally(() => { if (requests.get(key) === work) requests.delete(key); }).catch(() => {});
     return work;
@@ -427,7 +435,7 @@
     const localIds = new Set(_readNotices().filter(row => !row.serverMessageId && folderOf(row) === 'received').map(row => row.id));
     const cleared = selected.flatMap(row => row.kind === 'mate_receipt' ? receiptMarkers(row)
       : row.serverMessageId ? [row.id, 'mate_' + row.serverMessageId] : [row.id]);
-    return modify(token, () => {
+    const commitClear = modify(token, () => {
       const meta = metadata();
       const ids = [...new Set([...(meta.ids || []), ...cleared])];
       delete meta.clearedAt;
@@ -435,6 +443,11 @@
       return commit(readRows().filter(row => folderOf(row) === 'sent' ||
         (row.serverMessageId ? !dismissed(row, { ...meta, ids }) : !localIds.has(row.id))), token);
     });
+    if (shared) return Promise.resolve(commitClear).then(async value => {
+      if (current(token)) await shared.refresh(token);
+      return value;
+    });
+    return commitClear;
   }
   function markLocalRead(id) {
     const token = capture();
@@ -455,6 +468,14 @@
     if (!force && Date.now() - lastAttempt < 60000) return;
     lastAttempt = Date.now();
     void refresh().catch(() => {});
+  }
+  function wakeAccount() {
+    if (!shared || accountWake != null) return;
+    const token = capture();
+    accountWake = setTimeout(() => {
+      accountWake = null;
+      if (current(token)) void shared.refresh(token).catch(() => {});
+    }, 60);
   }
   function canPresent(event) {
     const userId = String(api().clientAuthSnapshot?.().user?.id || '');
@@ -562,7 +583,8 @@
       messageId: event.clientMessageId }], folder, capture());
     return refresh(folder, true);
   }
-  global.MateNoticeSync = { rows, refresh, markRead, markLocalRead, clear, tick, handle, canPresent, present,
+  global.MateNoticeSync = { rows, refresh, markRead, markLocalRead, clear, tick, wakeAccount, handle, canPresent, present,
+    sharedNotice: id => shared?.find(id), readShared: row => shared.read(row),
     recordTaskNotice, presentTaskNotice, restore, cachedRows, ready, confirmedRead, persistent: Boolean(persistence), dismissedId: id => hasMarker(metadata().ids, id) };
   global.addEventListener?.('soduwork-work-task-change', repaint);
   global.addEventListener?.('soduwork-task-source', repaint);
@@ -575,7 +597,9 @@
     }
   });
   global.addEventListener?.('soduwork-data-scope-changed', () => {
-    epoch++; requests = new Map(); revisions = new Map(); lastAttempt = 0; durable = null;
+    if (accountWake != null) clearTimeout(accountWake);
+    accountWake = null;
+    shared?.reset(); epoch++; requests = new Map(); revisions = new Map(); lastAttempt = 0; durable = null;
     persistence?.reset(); void restore().catch(() => {});
   });
   if (persistence) void restore().catch(() => {});

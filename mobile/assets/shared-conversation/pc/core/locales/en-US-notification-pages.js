@@ -1,5 +1,9 @@
 (function (global) {
   const messages = {
+    "条账号未读": "account unread",
+    "条仅此电脑未读": "unread only on this computer",
+    "仅此电脑": "Only on this computer",
+    "无法在当前账号验证原任务，保留在此电脑": "The original task could not be verified for this account. This notice is kept on this computer.",
     "复用本机登录": "Reuse local sign-in",
     "历史版本位于 conversation-history/。选择历史版本后，已勾选的共用文件会同时放入工作目录和历史目录。": "Historical versions are under conversation-history/. When you select a historical version, selected shared files are copied to both the workspace and the history directory.",
     "还没登录：请在 Agent 管理中连接 Codex": "Sign in by connecting Codex in Agent Management",

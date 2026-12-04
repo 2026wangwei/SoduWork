@@ -63,6 +63,8 @@ async def mark(session: AsyncSession, task: models.Task, status: str, *,
     task.status = status
     from . import tasks as tsvc
     tsvc.stamp_actual(task, prev, status)
+    from . import account_notices
+    await account_notices.record_transition(session, task, prev, status)
     if status == "done":
         await _close_batch_members(session, task, engine=engine)
         from . import project_context

@@ -475,6 +475,7 @@ def public(row):
     snapshot = (row.options or {}).get("targetSnapshot") or {}
     target = {key: str(snapshot.get(key) or "") for key in
               ("name", "runnerName", "agentId", "modelMode", "runnerId", "host", "runnerKind")}
+    target["runnerKind"] = target["runnerKind"] or str((row.options or {}).get("targetRunnerKind") or "")
     target.update(id=(row.options or {}).get("assigneeId", ""),
                   model=(row.options or {}).get("model", ""))
     active = receipt.get("activeExecutionSelection") or {}
@@ -495,7 +496,7 @@ def public(row):
             "deliveryMode": (row.source or {}).get("deliveryMode", ""),
             "codeDelivery": (row.source or {}).get("codeDelivery"),
             "source": {**{k: (row.source or {}).get(k, "") for k in ("sessionId", "adapterId", "entryKind")},
-                       "title": conversation_content.CLOUD_TITLE},
+                       "title": conversation_content.display_title(target["runnerKind"])},
             **({"agentFallback": row.options["agentFallback"]} if (row.options or {}).get("agentFallback") else {}),
             "error": row.error or "", "canAbort": row.phase == "prepared" and not row.submitted_at}
 
@@ -592,7 +593,7 @@ async def prepare(session, client, transfer_id, data, raw_options):
     if "managedModelSelection" in picked:
         options["managedModelSelection"] = picked["managedModelSelection"]
     options["targetSnapshot"] = {key: str(picked.get(key) or "") for key in
-                                 ("name", "runnerName", "agentId", "modelMode", "runnerId", "host")}
+                                 ("name", "runnerName", "agentId", "modelMode", "runnerId", "host", "runnerKind")}
     tid = str(uuid.uuid5(_NS, row_id + ":task"))
     upload = Upload(session, picked["runnerId"], user.id, row_id)
     from . import conversation_content
