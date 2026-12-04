@@ -7,7 +7,7 @@ function _attachmentName(item) {
 
 /* Identify the paused queue item and its failure reason. */
 function pauseLabel(item, result) {
-  const label = String((item && (item.options && item.options.taskTitle || item.text)) || '').trim().slice(0, 40);
+  const label = String(item?.options?.taskTitle || (!item?.options?.modelRecovery && item?.text) || '').trim().slice(0, 40);
   const firstAttachment = Array.isArray(item && item.attachments) && item.attachments.length
     ? _attachmentName(item.attachments[0]) : '';
   const why = String((result && (result.reason || result.failureKind)) || '').trim().slice(0, 140);
@@ -144,10 +144,12 @@ function createTurnQueue(now, onCompleted) {
       while (taskTurns.size > 100) taskTurns.delete(taskTurns.keys().next().value);
     };
     let result;
+    let enteredSend = false;
     try {
       if (typeof item.options.beforeTurn === 'function') await item.options.beforeTurn({ modelName: item.options.modelName });
       record('running');
       try {
+        enteredSend = true;
         result = await send();
       } catch (error) {
         if (!item.stopRequested) throw error;
@@ -188,13 +190,16 @@ function createTurnQueue(now, onCompleted) {
         try { await onCompleted(result); } catch (_) { /* Delivery sync never changes task success. */ }
       }
     } catch (error) {
+      const renewal = !enteredSend && item.options.modelRecovery && error?.failureKind === 'model-ticket-renewal';
       result = { ok: false, reason: String(error && error.message || error),
+        ...(!enteredSend ? { notSent: true } : {}),
+        ...(renewal ? { failureKind: error.failureKind, retrySafe: error.retrySafe === true } : {}),
         ...require('../../core/token-quota').fields(error) };
       record('failed', result.reason);
       if (pauseRevision === startingPauseRevision) {
         pauseTurn(item, { reason: String(error && error.message || error) });
       }
-      if (typeof item.options.afterTurn === 'function') {
+      if (!renewal && typeof item.options.afterTurn === 'function') {
         if (item.executionStarted) await markStarted(item);
         try { await item.options.afterTurn('failed'); } catch (_) { /* Keep the queue paused when the receipt service is unavailable. */ }
       }

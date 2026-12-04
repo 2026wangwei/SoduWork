@@ -15,26 +15,44 @@ import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
+from ..agent_catalog import install_specs
+from . import agent_npm_network, agent_npm_runtime, dsh_runtime, managed_agents
+from .acp_agents import runtime_issue as _acp_runtime_issue
+from .agent_messages import decorate as _decorate_agent
+from .agent_npm_runtime import node_env
+from .agent_setup_probe import (
+    _clean as _probe_console_text,
+)
+from .agent_setup_probe import (
+    _why_failed,
+)
+from .agent_setup_probe import (
+    probe_succeeded as _probe_succeeded,
+)
+from .agent_setup_runtime import (
+    _codex_dependency_version,
+    _codex_native_binary,
+    _codex_native_matches,
+    _codex_native_name,
+    _codex_native_spec,  # noqa: F401  re-exported for smoke_acp_team_admin
+    _codex_native_version,
+    _short,
+)
+from .agent_version_probe import probe as _cached_version_probe
+from .cli_account_auth import probe as _account_auth_probe
 from .local_base import (
-    _PROFILES, _WIN, _bundled_pi_cli_js, _bundled_pi_node,
-    _command_argv, _data_root, _npm_root, _pi_cli_js,
+    _PROFILES,
+    _WIN,
+    _bundled_pi_cli_js,
+    _bundled_pi_node,
+    _command_argv,
+    _data_root,
+    _npm_root,
+    _pi_cli_js,
     bind_command_environment,
 )
-from .acp_agents import runtime_issue as _acp_runtime_issue
-from ..agent_catalog import install_specs
-from . import dsh_runtime, managed_agents, agent_npm_runtime, agent_npm_network
-from .agent_npm_runtime import node_env
-from .agent_setup_runtime import (
-    _short, _codex_native_name, _codex_native_spec, _codex_dependency_version,
-    _codex_native_version, _codex_native_matches, _codex_native_binary,
-)
-from .cli_account_auth import probe as _account_auth_probe
-from .agent_version_probe import probe as _cached_version_probe
-from .agent_setup_probe import (
-    _clean as _probe_console_text, _why_failed, probe_succeeded as _probe_succeeded,
-)
-from .agent_messages import decorate as _decorate_agent
 
 log = logging.getLogger("uvicorn.error")
 
@@ -425,7 +443,14 @@ def detect_all(*, has_model: bool = True) -> list[dict]:
     probes = _load_probes()
     # Discovery can release the GIL while the private desktop pipe adds an ACP
     # declaration. Snapshot identities so that scan remains a coherent batch.
-    return [detect(k, has_model=has_model, probes=probes) for k in list(_SPECS)]
+    keys = list(_SPECS)
+    # Each detect() runs independent read-only CLI probes and subprocesses;
+    # run them concurrently so the slowest probe bounds the whole discovery
+    # instead of their sum (measured 38s serial on Windows). _cached_version_probe
+    # coalesces concurrent same-key calls under its lock, and detect() only reads
+    # shared module state, so this is thread-safe.
+    with ThreadPoolExecutor(max_workers=min(len(keys), 8)) as pool:
+        return list(pool.map(lambda k: detect(k, has_model=has_model, probes=probes), keys))
 
 
 # Installation, version-check, and probe jobs.

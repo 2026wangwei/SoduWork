@@ -580,6 +580,18 @@ class Domain(Base):
 # WorkflowRun and NodeRun retain runtime state; legacy definition tables are no longer read or written.
 
 
+class McpTaskCreateReceipt(Base):
+    """One MCP create operation, retained independently of task deletion."""
+    __tablename__ = "mcp_task_create_receipt"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    request_digest: Mapped[str] = mapped_column(String(64))
+    task_id: Mapped[str] = mapped_column(String(36))
+    direct_started: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    result: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    legacy_until: Mapped[int | None] = mapped_column(BigInteger)
+
+
 class TaskEvent(Base):
     """Task lifecycle audit event, including creation, advancement, rejection, and reassignment."""
     __tablename__ = "task_event"

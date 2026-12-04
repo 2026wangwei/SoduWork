@@ -279,7 +279,7 @@ function createProcessHost(app, options = {}) {
           const store = require('../local-agent-model-store.cjs');
           return store.configured() ? store.fromIdentity(auth.publicIdentity(), String(agentId || '')) : null;
         },
-        async prepareLocalModels() {
+        async prepareLocalModels(resumePath) {
           // Session opens can arrive concurrently. Serialize privacy migration so
           // two callers never publish competing atomic replacements of the same
           // encrypted catalog or archived metadata file.
@@ -288,7 +288,7 @@ function createProcessHost(app, options = {}) {
           localPrivacyQueue = new Promise(resolve => { release = resolve; });
           await previous;
           try {
-            require('../local-model-privacy.cjs').ensure(app);
+            require('../local-model-privacy.cjs').ensure(app, { resumePath: typeof resumePath === 'string' ? resumePath : null });
             return true;
           } finally { release(); }
         },
