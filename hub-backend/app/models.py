@@ -852,7 +852,10 @@ class Attachment(Base):
     workflow_run_id: Mapped[str] = mapped_column(String(36), default="", index=True)
     node_run_id: Mapped[str] = mapped_column(String(36), default="", index=True)
     evidence_meta: Mapped[dict] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Preserve upload order within one second instead of sorting same-name
+    # workflow inputs by random UUID when SQLite's server timestamp ties.
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now())
 
 
 class MateMessage(Base):
