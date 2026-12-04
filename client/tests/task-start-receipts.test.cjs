@@ -363,8 +363,65 @@ test('terminal text survives lost acknowledgement and accepts only its immutable
   await replay.flush();
   assert.ok(sent.length >= 2 && sent.every(body => body.deliveryText === text));
   assert.equal(fixtureState.files().length, 0);
-  for (const mismatch of [{textDelivery:null}, {turnId:'other'}, {textDelivery:{...turn.textDelivery,sha256:'stale'}}]) {
-    reply = {...turn,...mismatch};
-    assert.deepEqual(await finish(scope, {action:'complete',deliveryText:text}), {pending:false,textDeliveryUnconfirmed:true});
+  for (const [index, mismatch] of [{textDelivery:null}, {turnId:'other'}, {textDelivery:{...turn.textDelivery,sha256:'stale'}}].entries()) {
+    const next = {...scope, turnId:'mismatch-' + index};
+    reply = {...turn,...next,...mismatch};
+    const count = sent.length;
+    assert.deepEqual(await finish(next, {action:'complete',deliveryText:text}), {pending:false,textDeliveryUnconfirmed:true});
+    assert.equal(sent.length, count + 1);
   }
+});
+
+test('a background manuscript replay without an acknowledgement is held for its owner without another submission', async t => {
+  const body = {action:'complete',deliveryText:'An original manuscript.'};
+  const legacy = {...scope, executor:'native', state:'completed'};
+  const posts = [];
+  let online = false;
+  const f = fixture(t, async (_identity, _route, payload) => {
+    if (!online) throw Error('offline');
+    posts.push(payload);
+    return {turn:legacy};
+  });
+  assert.deepEqual(await f.service.forTask(identity(), 'task').finish(scope, body), {pending:true});
+  f.service.dispose();
+  online = true;
+  const replay = create(f.options); t.after(() => replay.dispose());
+  await replay.flush();
+  const directory = path.join(f.root, 'task-start-receipts');
+  const names = fs.readdirSync(directory);
+  assert.equal(names.length, 1);
+  assert.match(names[0], /\.unconfirmed$/);
+  const saved = JSON.parse(fs.readFileSync(path.join(directory, names[0]), 'utf8'));
+  assert.deepEqual(saved.steps, [body]);
+  assert.equal(replay.unconfirmedText(identity(), 'task', legacy), true);
+  assert.equal(replay.unconfirmedText(identity('different-user'), 'task', legacy), false);
+  assert.equal(replay.unconfirmedText(identity('owner', 'https://other.invalid'), 'task', legacy), false);
+  assert.equal(replay.unconfirmedText(identity(), 'other-task', legacy), false);
+  assert.equal(replay.unconfirmedText(identity(), 'task', {...legacy,turnId:'other'}), false);
+  const confirmed = {...legacy, textDelivery:{requestId:'review', versionId:'v1',
+    sha256:require('node:crypto').createHash('sha256').update(body.deliveryText).digest('hex')}};
+  assert.equal(replay.unconfirmedText(identity(), 'task', confirmed), false);
+  replay.dispose();
+  const restarted = create(f.options); t.after(() => restarted.dispose());
+  await restarted.flush();
+  assert.equal(restarted.unconfirmedText(identity(), 'task', legacy), true);
+  assert.deepEqual(await restarted.forTask(identity(), 'task').finish(scope, {...body,deliveryText:'Replacement'}),
+    {pending:false,textDeliveryUnconfirmed:true});
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, names[0]), 'utf8')).steps, [body]);
+  assert.deepEqual(posts.map(item => item.deliveryText), [body.deliveryText]);
+});
+
+test('the installed receipt status IPC reveals only a boolean to the owning desktop account', async t => {
+  const {fixture:installed} = require('./fixture/conversation-send-auth.cjs');
+  const f = await installed(t, require('../main/agent-runtime/runtime-catalog').runtime('pi'));
+  const owner = await f.identity(), turn = {...scope, executor:'native', state:'completed'};
+  const store = create({app:f.app, identityOf:f.identity, intervalMs:0, request:async () => ({turn})});
+  t.after(() => store.dispose());
+  await store.forTask(owner, 'task').finish(scope, {action:'complete',deliveryText:'Original manuscript'});
+  const status = f.handlers.get('requirement-text-delivery-unconfirmed');
+  assert.equal(await status({}, 'task', turn), false);
+  assert.equal(await status(f.event, 'task', turn), true);
+  f.switchAccount();
+  await f.identity();
+  assert.equal(await status(f.event, 'task', turn), false);
 });

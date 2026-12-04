@@ -24,6 +24,36 @@ function waitingFetch(signals) {
     return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
   };
 }
+test('task details show a held manuscript only for a visible native turn', async () => {
+  const requirements = require('../core/requirements');
+  const turn = {executor:'native',state:'completed',conversationId:'chat',turnId:'turn'};
+  const task = {id:'task',status:'doing',canViewExecution:true,workRouting:{conversationTurn:turn}};
+  const f = fixture(async () => ({...response(),text:async () => JSON.stringify(task)}));
+  const checked = [];
+  f.window.soduWorkAPI = {conversationSession:{unconfirmedTextDelivery:async (id, scope) => {
+    checked.push([id,scope.conversationId,scope.turnId]); return true;
+  }}};
+  const visible = await f.api.getTask('task');
+  assert.match(requirements.deliveryProgress(visible).guidance, /本机已保留正文/);
+  task.canViewExecution = false;
+  assert.equal(requirements.deliveryProgress(await f.api.getTask('task')), null);
+  task.canViewExecution = true;
+  turn.executor = 'dispatch';
+  assert.equal((await f.api.getTask('task')).localTextDeliveryUnconfirmed, undefined);
+  assert.deepEqual(checked, [['task','chat','turn']]);
+});
+test('a delayed receipt status cannot follow the viewer to a different Hub', async () => {
+  const task = {id:'task',canViewExecution:true,workRouting:{conversationTurn:{executor:'native',conversationId:'chat',turnId:'first'}}};
+  const f = fixture(async () => ({...response(),text:async () => JSON.stringify(task)}));
+  let resolveStatus;
+  f.window.soduWorkAPI = {conversationSession:{unconfirmedTextDelivery:() => new Promise(resolve => {resolveStatus = resolve;})}};
+  const result = assert.rejects(f.api.getTask('task'), {code:'STALE_TASK_SCOPE'});
+  await tick();
+  assert.equal(typeof resolveStatus, 'function');
+  f.api.setHubEnvironment('development', 'http://127.0.0.1:17890');
+  resolveStatus(true);
+  await result;
+});
 for (const modern of [false, true]) {
   test('task timeout survives caller signals with AbortSignal.any ' + modern, async () => {
     const signals = [], caller = new AbortController(), f = fixture(waitingFetch(signals), modern);

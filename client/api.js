@@ -1356,6 +1356,16 @@
       var task;
       try { task = await jfetch('/tasks/' + encodeURIComponent(taskId), request.signal ? { signal: request.signal } : undefined); }
       finally { request.dispose(); }
+      var turn = task?.workRouting?.conversationTurn;
+      var bridge = global.soduWorkAPI?.conversationSession || global.soduWorkAPI?.piSession;
+      if (task?.canViewExecution === true && turn?.executor === 'native' && bridge?.unconfirmedTextDelivery) {
+        var scope = taskStorageKey('ops'), epoch = _registrationEpoch;
+        var held = await bridge.unconfirmedTextDelivery(taskId, {executor:turn.executor, state:turn.state,
+          conversationId:turn.conversationId, turnId:turn.turnId, textDelivery:turn.textDelivery}).catch(() => false);
+        if (options?.signal?.aborted) throw options.signal.reason;
+        if (scope !== taskStorageKey('ops') || epoch !== _registrationEpoch) throw staleTaskScope();
+        if (held) Object.defineProperty(task, 'localTextDeliveryUnconfirmed', {value:true});
+      }
       if (requestHub !== base()) {
         var stale = new Error('后台环境已经切换，请重新打开需求');
         stale.code = 'STALE_HUB';

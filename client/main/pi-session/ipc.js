@@ -401,6 +401,11 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
   const startReceipts = require('./start-receipts.cjs').create({
     app, identityOf: sendIdentityOf || identityOf, request: taskInput.request,
   });
+  ipcMain.handle('requirement-text-delivery-unconfirmed', async (event, taskId, turn) => {
+    if (!require('../access-control/preferences').isTrusted(event)) return false;
+    const identity = await (sendIdentityOf || identityOf)(app);
+    return Boolean(identity?.session && startReceipts.unconfirmedText(identity, taskId, turn));
+  });
   _usage = usageReporter.createUsageReporter({ app, identityOf, onQuotaExceeded });
   _localUsage = require('../agent-runtime/local-usage.cjs').createLocalUsage(app);
   ipcMain.handle('pi-session-local-usage', (event, days) => {
