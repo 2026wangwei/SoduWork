@@ -2,7 +2,7 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
-function fixture({ values = new Map(), received = [], sent = [] } = {}) {
+function fixture({ values = new Map(), received = [], sent = [], accountNotices = false } = {}) {
   const calls = [], events = {}, timers = [], bubbles = [], alerts = [];
   let scope = 'user-a', failStorage = false;
   const ctx = { window: null, console, TaskSync: require('../core/task-sync.js'),
@@ -31,6 +31,7 @@ function fixture({ values = new Map(), received = [], sent = [] } = {}) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../core/store.js'), 'utf8'), ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../core/notice-persistence.js'), 'utf8'), ctx);
   const helper = path.join(__dirname, '../core/mate-notice-sync.js');
+  if (accountNotices) vm.runInContext(fs.readFileSync(path.join(__dirname, '../core/account-notice-sync.js'), 'utf8'), ctx);
   if (fs.existsSync(helper)) vm.runInContext(fs.readFileSync(helper, 'utf8'), ctx);
   return { ctx, values, calls, events, timers, bubbles, alerts, api: ctx.SoduWorkAPI,
     event: event => { ctx.serverEvent = event; vm.runInContext('Store.applyServerEvent(serverEvent)', ctx); },
@@ -41,6 +42,25 @@ function fixture({ values = new Map(), received = [], sent = [] } = {}) {
     scope: value => { scope = value; ctx.dispatchEvent(new ctx.CustomEvent('soduwork-data-scope-changed')); },
   };
 }
+test('renderer receives account-notice hints directly, coalesces duplicates and drops stale scope', async () => {
+  const f = fixture({ accountNotices: true });
+  let reads = 0;
+  f.api.accountNotices = async () => { reads++; return { ok: true, items: [], nextCursor: '' }; };
+  const event = { type: 'native-discovery', topic: 'team-messages' };
+  const start = f.timers.length;
+  f.event(event);
+  f.event(event);
+  assert.equal(f.timers.length, start + 1);
+  f.timers[start]();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 1);
+  f.event(event);
+  const stale = f.timers.at(-1);
+  f.scope('user-b');
+  stale();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 1);
+});
 const message = (changes = {}) => ({ id: 'server-1', messageId: 'client-1', senderId: 'user-b', recipientId: 'user-a',
   senderName: '发件人', recipientName: '接收人', text: '完整需求说明', kind: 'task_assignment', taskId: 'task-1',
   createdAt: 100, status: 'accepted', deliveredAt: null, readAt: null, attachments: [], ...changes });

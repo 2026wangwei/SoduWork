@@ -12,8 +12,7 @@ import '../models/team_message.dart';
 import '../state/mobile_scope.dart';
 import '../state/mobile_state.dart';
 import '../state/team_message_inbox.dart';
-import '../state/notification_entries.dart';
-import '../models/work_models.dart';
+import '../ui/approval_history.dart';
 import 'approval_detail_screen.dart';
 import '../ui/mobile_theme.dart';
 import 'task_detail_screen.dart';
@@ -32,22 +31,60 @@ class NotificationsScreen extends StatefulWidget {
   State<NotificationsScreen> createState() => _NotificationsScreenState();
 }
 
-class _NotificationsScreenState extends State<NotificationsScreen> {
+class _NotificationsScreenState extends State<NotificationsScreen>
+    with WidgetsBindingObserver {
   TeamMessageFolder _folder = TeamMessageFolder.received;
+  Timer? _poll;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_refresh());
+      if (!mounted) return;
+      unawaited(_refresh());
+      _schedulePoll();
     });
+  }
+
+  void _schedulePoll() {
+    _poll?.cancel();
+    final foreground = WidgetsBinding.instance.lifecycleState;
+    if (foreground != null && foreground != AppLifecycleState.resumed) return;
+    // The shell already polls its active received inbox.
+    if (_folder == TeamMessageFolder.received &&
+        MobileSheetScope.maybeOf(context) == null &&
+        ModalRoute.of(context)?.isFirst == true) {
+      return;
+    }
+    _poll = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (ModalRoute.of(context)?.isCurrent == false) return;
+      unawaited(MobileScope.read(context).teamMessages.refresh(_folder));
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        ModalRoute.of(context)?.isCurrent != false) {
+      unawaited(MobileScope.read(context).teamMessages.refresh(_folder));
+    }
+    _schedulePoll();
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
   }
 
   Future<void> _refresh() async {
     final state = MobileScope.read(context);
     await Future.wait([
       state.teamMessages.refresh(_folder),
-      if (_folder == TeamMessageFolder.received && state.phase == MobilePhase.ready)
+      if (_folder == TeamMessageFolder.received &&
+          state.phase == MobilePhase.ready)
         state.refreshAll(),
     ]);
   }
@@ -55,98 +92,69 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   void _select(TeamMessageFolder folder) {
     setState(() => _folder = folder);
     unawaited(_refresh());
+    _schedulePoll();
   }
 
-  Widget _approvalTile(
-    BuildContext context,
-    ApprovalItem item, {
-    required bool first,
-    required bool last,
-  }) {
-    final theme = context.soduWorkTheme;
-    final pending = item.status == 'pending';
-    final status = switch (item.status) {
-      'pending' => '待确认',
-      'approved' => '已通过',
-      'rejected' => '已退回',
-      _ => '已处理',
-    };
-    return _NotificationSurface(
-      key: ValueKey('approval:${item.id}'),
-      highlighted: pending,
-      first: first,
-      last: last,
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        horizontalTitleGap: 12,
-        minLeadingWidth: 36,
-        leading: _NotificationMark(
-          icon: Icons.assignment_turned_in_outlined,
-          highlighted: pending,
-        ),
-        title: Text(
-          '${item.actionLabel} · $status',
-          style: TextStyle(
-            color: theme.ink,
-            fontSize: 14,
-            height: 1.4,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        subtitle: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+  void _showApprovals() => showMobileSheet<void>(
+    context,
+    title: '审批记录',
+    builder: (context, scroll) {
+      final state = MobileScope.of(context);
+      final items = [...state.pendingApprovals, ...state.doneApprovals]
+        ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      return Material(
+        type: MaterialType.transparency,
+        child: ListView(
+          controller: scroll,
           children: [
-            const SizedBox(height: 4),
-            Text(
-              item.task.title,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: theme.inkSecondary,
-                fontSize: 13,
-                height: 1.4,
+            for (final item in items)
+              ListTile(
+                title: Text(item.task.title),
+                subtitle: Text(
+                  '${item.actionLabel} · ${mobileText(context, approvalStatusLabel(item))}',
+                ),
+                onTap: () => showMobileSheet<void>(
+                  context,
+                  title: item.actionLabel,
+                  builder: (_, _) => ApprovalDetailScreen(approvalId: item.id),
+                ),
               ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              _messageTime(
-                item.createdAt > 0
-                    ? DateTime.fromMillisecondsSinceEpoch(item.createdAt)
-                    : null,
-              ),
-              style: TextStyle(fontSize: 12, color: theme.inkMuted),
-            ),
           ],
         ),
-        trailing: MobileOutlineIcon(
-          Icons.chevron_right_rounded,
-          size: 18,
-          color: theme.inkMuted,
-        ),
-        onTap: () => showMobileSheet<void>(
-          context,
-          title: item.actionLabel,
-          builder: (_, _) => ApprovalDetailScreen(approvalId: item.id),
-        ),
-      ),
-    );
-  }
+      );
+    },
+  );
 
   @override
   Widget build(BuildContext context) {
     final state = MobileScope.of(context);
     final inbox = state.teamMessages;
     final folder = inbox.folder(_folder);
-    final messages = folder.messages;
     final sent = _folder == TeamMessageFolder.sent;
-    final entries = notificationEntries(
-      messages: messages,
-      approvals: [...state.pendingApprovals, ...state.doneApprovals],
-      sent: sent,
-    );
+    final notices = sent ? null : inbox.notices?.received;
+    final entries = [...folder.messages, ...?notices?.messages]
+      ..sort((a, b) {
+        final time = (b.createdAt?.millisecondsSinceEpoch ?? 0).compareTo(
+          a.createdAt?.millisecondsSinceEpoch ?? 0,
+        );
+        if (time != 0) return time;
+        final id = b.id.compareTo(a.id);
+        return id != 0 || a.accountNotice == b.accountNotice
+            ? id
+            : (a.accountNotice ? -1 : 1);
+      });
+    final loading = folder.loading || notices?.loading == true;
+    final hasMore = folder.hasMore || notices?.hasMore == true;
     final errors = [
       if (!sent && state.refreshError.isNotEmpty) state.refreshError,
       if (folder.error.isNotEmpty) folder.error,
+      if (notices != null && notices.error.isNotEmpty)
+        switch (notices.errorStatus) {
+          404 ||
+          405 => mobileText(context, '当前 Hub 版本仅支持团队消息。升级 Hub 后可同步工作通知和回执。'),
+          403 => mobileText(context, '无法读取工作通知和回执，请检查账号权限和服务版本。'),
+          _ => mobileText(context, '工作通知和回执未能同步，请刷新重试。'),
+        },
     ];
     final theme = context.soduWorkTheme;
     return Scaffold(
@@ -157,7 +165,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
               actions: [
                 IconButton(
                   tooltip: mobileText(context, '刷新消息'),
-                  onPressed: folder.loading ? null : _refresh,
+                  onPressed: loading ? null : _refresh,
                   icon: const MobileOutlineIcon(Icons.refresh_rounded),
                 ),
               ],
@@ -171,18 +179,23 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   Text(
-                    state.pendingApprovals.isNotEmpty
-                        ? '${inbox.unreadCount ?? '—'} 条未读消息 · ${state.pendingApprovals.length} 项待确认'
-                        : inbox.unreadCount == null
-                        ? mobileText(context, '与电脑同步你的私有收件箱')
+                    inbox.unreadCount == null
+                        ? mobileText(context, '未读总数待同步')
                         : mobileText(
                             context,
-                            "{0} 条未读 · 与电脑同步",
+                            '{0} 条未读',
                             values: [inbox.unreadCount],
                           ),
                     textAlign: TextAlign.center,
                     style: TextStyle(color: theme.inkMuted, fontSize: 12),
                   ),
+                  if (!sent &&
+                      (state.pendingApprovals.isNotEmpty ||
+                          state.doneApprovals.isNotEmpty))
+                    TextButton(
+                      onPressed: _showApprovals,
+                      child: Text(mobileText(context, '审批记录')),
+                    ),
                   const SizedBox(height: 10),
                   SegmentedButton<TeamMessageFolder>(
                     expandedInsets: EdgeInsets.zero,
@@ -238,7 +251,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             ),
             SizedBox(
               height: 2,
-              child: folder.loading || (!sent && state.syncing)
+              child: loading
                   ? const LinearProgressIndicator(minHeight: 2)
                   : null,
             ),
@@ -255,7 +268,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                       errors.length +
                       (entries.isEmpty
                           ? (errors.isEmpty ? 1 : 0)
-                          : entries.length + (folder.hasMore ? 1 : 0)),
+                          : entries.length + (hasMore ? 1 : 0)),
                   itemBuilder: (context, listIndex) {
                     if (listIndex < errors.length) {
                       return Padding(
@@ -294,7 +307,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                             Text(
                               mobileText(
                                 context,
-                                folder.loading
+                                loading
                                     ? '正在获取消息…'
                                     : sent
                                     ? '还没有发出的消息'
@@ -324,22 +337,13 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                     }
                     if (index == entries.length) {
                       return TextButton(
-                        onPressed: folder.loading
+                        onPressed: loading
                             ? null
                             : () => inbox.loadMore(_folder),
                         child: Text(mobileText(context, '加载更早消息')),
                       );
                     }
-                    final entry = entries[index];
-                    if (entry.approval != null) {
-                      return _approvalTile(
-                        context,
-                        entry.approval!,
-                        first: index == 0,
-                        last: index == entries.length - 1,
-                      );
-                    }
-                    final message = entry.message!;
+                    final message = entries[index];
                     final unread = !sent && message.isUnread;
                     final correspondent = sent
                         ? mobileText(
@@ -347,8 +351,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                             '发给 {0}',
                             values: [message.displayRecipient],
                           )
-                        : message.displaySender;
+                        : _sender(context, message);
                     return _NotificationSurface(
+                      key: ValueKey((message.accountNotice, message.id)),
                       highlighted: unread,
                       first: index == 0,
                       last: index == entries.length - 1,
@@ -360,9 +365,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                         horizontalTitleGap: 12,
                         minLeadingWidth: 36,
                         leading: _NotificationMark(
-                          icon: message.isTaskAssignment
-                              ? Icons.assignment_outlined
-                              : Icons.chat_bubble_outline_rounded,
+                          icon: _messageIcon(message),
                           highlighted: unread,
                         ),
                         title: Row(
@@ -431,6 +434,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                           title: '消息详情',
                           builder: (_, _) => _MessageDetail(
                             id: message.id,
+                            accountNotice: message.accountNotice,
+                            receiptStatus: message.receiptStatus,
                             folder: _folder,
                             identity: state.identityRevision,
                           ),
@@ -469,7 +474,11 @@ class _NotificationError extends StatelessWidget {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              MobileOutlineIcon(Icons.info_outline_rounded, size: 18, color: theme.primary),
+              MobileOutlineIcon(
+                Icons.info_outline_rounded,
+                size: 18,
+                color: theme.primary,
+              ),
               const SizedBox(width: 9),
               Expanded(
                 child: SelectableText(
@@ -586,10 +595,14 @@ class _NotificationMark extends StatelessWidget {
 
 class _MessageDetail extends StatefulWidget {
   final String id;
+  final bool accountNotice;
+  final String receiptStatus;
   final TeamMessageFolder folder;
   final int identity;
   const _MessageDetail({
     required this.id,
+    required this.accountNotice,
+    required this.receiptStatus,
     required this.folder,
     required this.identity,
   });
@@ -601,6 +614,9 @@ class _MessageDetailState extends State<_MessageDetail> {
   String _openingAttachment = '';
   final _attachmentErrors = <String, String>{};
 
+  TeamMessageInbox _inbox(MobileState state) =>
+      widget.accountNotice ? state.teamMessages.notices! : state.teamMessages;
+
   bool _current(MobileState state) =>
       mounted &&
       state.identityRevision == widget.identity &&
@@ -609,7 +625,7 @@ class _MessageDetailState extends State<_MessageDetail> {
   Future<void> _openAttachment(String id) async {
     final state = MobileScope.read(context);
     if (!_current(state) || _openingAttachment.isNotEmpty) return;
-    final message = state.teamMessages.folder(widget.folder).find(widget.id);
+    final message = _inbox(state).folder(widget.folder).find(widget.id);
     if (id.isEmpty ||
         message == null ||
         message.attachments.where((file) => file['id'] == id).length != 1) {
@@ -624,7 +640,7 @@ class _MessageDetailState extends State<_MessageDetail> {
         state.api,
       ).messageAttachmentAccess(id);
       if (!_current(state)) return;
-      final latest = state.teamMessages.folder(widget.folder).find(widget.id);
+      final latest = _inbox(state).folder(widget.folder).find(widget.id);
       if (latest == null ||
           !latest.attachments.any((file) => file['id'] == id)) {
         throw const ApiFailure('消息附件已变化，请刷新后重试。');
@@ -654,7 +670,11 @@ class _MessageDetailState extends State<_MessageDetail> {
       if (widget.folder == TeamMessageFolder.received &&
           state.identityRevision == widget.identity &&
           state.phase == MobilePhase.ready) {
-        unawaited(state.teamMessages.markRead(widget.id));
+        unawaited(
+          _inbox(
+            state,
+          ).markRead(widget.id, receiptStatus: widget.receiptStatus),
+        );
       }
     });
   }
@@ -665,7 +685,7 @@ class _MessageDetailState extends State<_MessageDetail> {
     final current =
         state.identityRevision == widget.identity &&
         state.phase == MobilePhase.ready;
-    final inbox = state.teamMessages;
+    final inbox = _inbox(state);
     final message = current
         ? inbox.folder(widget.folder).find(widget.id)
         : null;
@@ -696,9 +716,7 @@ class _MessageDetailState extends State<_MessageDetail> {
                       Row(
                         children: [
                           _NotificationMark(
-                            icon: message.isTaskAssignment
-                                ? Icons.assignment_outlined
-                                : Icons.chat_bubble_outline_rounded,
+                            icon: _messageIcon(message),
                             highlighted: false,
                           ),
                           const SizedBox(width: 12),
@@ -713,7 +731,7 @@ class _MessageDetailState extends State<_MessageDetail> {
                                           "发给 {0}",
                                           values: [message.displayRecipient],
                                         )
-                                      : message.displaySender,
+                                      : _sender(context, message),
                                   style: TextStyle(
                                     color: theme.ink,
                                     fontSize: 15,
@@ -843,6 +861,18 @@ class _MessageDetailState extends State<_MessageDetail> {
                   ),
                 if (!sent && inbox.isReading(widget.id))
                   const LinearProgressIndicator(),
+                if (!sent &&
+                    message.isUnread &&
+                    !inbox.isReading(widget.id) &&
+                    message.receiptStatus != widget.receiptStatus &&
+                    inbox.readError(widget.id).isEmpty)
+                  TextButton(
+                    onPressed: () => inbox.markRead(
+                      widget.id,
+                      receiptStatus: message.receiptStatus,
+                    ),
+                    child: Text(mobileText(context, '将最新回执标为已读')),
+                  ),
                 const SizedBox(height: 12),
                 Text(
                   sent
@@ -884,7 +914,10 @@ class _MessageDetailState extends State<_MessageDetail> {
                           );
                         }
                       },
-                      icon: const MobileOutlineIcon(Icons.copy_rounded, size: 18),
+                      icon: const MobileOutlineIcon(
+                        Icons.copy_rounded,
+                        size: 18,
+                      ),
                       label: Text(mobileText(context, '复制消息')),
                     ),
                     if (message.taskId.isNotEmpty)
@@ -903,7 +936,10 @@ class _MessageDetailState extends State<_MessageDetail> {
                             ),
                           ),
                         ),
-                        icon: const MobileOutlineIcon(Icons.open_in_new_rounded, size: 18),
+                        icon: const MobileOutlineIcon(
+                          Icons.open_in_new_rounded,
+                          size: 18,
+                        ),
                         label: Text(mobileText(context, '查看关联工作')),
                       ),
                   ],
@@ -912,6 +948,23 @@ class _MessageDetailState extends State<_MessageDetail> {
             ),
     );
   }
+}
+
+IconData _messageIcon(TeamMessage message) => message.accountNotice
+    ? Icons.campaign_outlined
+    : message.isTaskAssignment
+    ? Icons.assignment_outlined
+    : Icons.chat_bubble_outline_rounded;
+
+String _sender(BuildContext context, TeamMessage message) {
+  if (!message.accountNotice) return message.displaySender;
+  if (message.kind != 'mate_receipt') return mobileText(context, '工作通知');
+  final status = switch (message.receiptStatus) {
+    'read' => '已读',
+    'delivered' => '已送达',
+    _ => '已保存，等待接收',
+  };
+  return '${mobileText(context, status)} · ${message.displayRecipient}';
 }
 
 String _receipt(TeamMessage message) =>

@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "sourceHash": "7b43854d1b5112e7d2c4e44eba408509af48fc08d3cc40ecfb45f798d5c826a6",
-  "assetHash": "565c94b0ce763fb951de16f371b519e863c4977fe92d44f643df4353fca55535",
+  "sourceHash": "244b596d588fe5555e3ba4710ea64f820954a61ce497735876f2b4f30be90f38",
+  "assetHash": "76e047bbdaa0246cf4cb4c73b4d873b7df29f7c0fd534800255521769dc0c5ed",
   "runtimeCatalogSha256": "c5b22865efd96603d5eeb4e0cdad72d9261af1d60e873fab0c9168468d420013",
   "files": [
     {
@@ -96,8 +96,8 @@
     },
     {
       "path": "core/locales/en-US-notification-pages.js",
-      "sha256": "e37b655405b07cddea3e417cf303aae576e67a1ca8ae0d57f24b49007e48c4c3",
-      "bytes": 36851
+      "sha256": "b99015937ca3450ebbf254cbadb8a0662cd17e7be1106d06da96d04a5bb4cec9",
+      "bytes": 37162
     },
     {
       "path": "core/locales/en-US-final-pages.js",

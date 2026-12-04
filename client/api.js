@@ -2621,6 +2621,18 @@
     async mateMessageFile(id) {
       return jfetch('/team/message-files/' + encodeURIComponent(id));
     },
+    accountNotices(before) {
+      return jfetch('/team/notifications?limit=200' + (before ? '&before=' + encodeURIComponent(before) : ''),
+        { taskScope: taskStorageKey('ops') });
+    },
+    reconcileAccountNotices(items) {
+      return jfetch('/team/notifications/reconcile', { method: 'POST', body: JSON.stringify({ items }),
+        taskScope: taskStorageKey('ops') });
+    },
+    readAccountNotice(id, status) {
+      return jfetch('/team/notifications/read', { method: 'POST', body: JSON.stringify({ id, status }),
+        taskScope: taskStorageKey('ops') });
+    },
     async mateMessages(folder, limit, before, ifRevision) {
       try {
         var q = '?folder=' + encodeURIComponent(folder || 'received') + '&limit=' + encodeURIComponent(limit || 100);

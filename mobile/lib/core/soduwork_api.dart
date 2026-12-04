@@ -232,6 +232,31 @@ class SoduWorkApi {
     return _asMap(await _authorized('GET', '/api/v1/team/messages?$query'));
   }
 
+  Future<Map<String, dynamic>> accountNotifications({
+    String before = '',
+  }) async {
+    final query = Uri(
+      queryParameters: {
+        'limit': '100',
+        if (before.isNotEmpty) 'before': before,
+      },
+    ).query;
+    return _asMap(
+      await _authorized('GET', '/api/v1/team/notifications?$query'),
+    );
+  }
+
+  Future<Map<String, dynamic>> readAccountNotification(
+    String id, {
+    String receiptStatus = '',
+  }) async => _asMap(
+    await _authorized(
+      'POST',
+      '/api/v1/team/notifications/read',
+      body: {'id': id, if (receiptStatus.isNotEmpty) 'status': receiptStatus},
+    ),
+  );
+
   Future<Map<String, dynamic>> readTeamMessage(String id) async => _asMap(
     await _authorized(
       'POST',

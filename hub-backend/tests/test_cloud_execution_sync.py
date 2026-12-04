@@ -68,6 +68,23 @@ class CloudExecutionSyncTests(unittest.IsolatedAsyncioTestCase):
                 await session.commit()
         return key, tid
 
+    async def test_private_title_placeholder_describes_only_a_known_execution_location(self):
+        from app.services import conversation_handoffs
+        key, _ = await self.seed()
+        async with self.sessions() as session:
+            row = await session.get(ConversationHandoff, key)
+            row.source = {**row.source, "title": "private user title"}
+            for snapshot, requested, expected in [
+                ("work-computer", "", "电脑会话"), ("cloud", "", "云端会话"),
+                ("", "work-computer", "电脑会话"), ("", "", "会话"),
+            ]:
+                with self.subTest(snapshot=snapshot, requested=requested):
+                    row.options = {"targetSnapshot": {"runnerKind": snapshot},
+                                   "targetRunnerKind": requested}
+                    result = conversation_handoffs.public(row)
+                    self.assertEqual(result["source"]["title"], expected)
+                    self.assertNotIn("private user title", str(result))
+
     async def test_new_device_discovers_all_pages_and_late_lower_ids_on_next_scan(self):
         for number in range(2, 108):
             await self.seed(number)
@@ -76,7 +93,7 @@ class CloudExecutionSyncTests(unittest.IsolatedAsyncioTestCase):
             seen, after = [], ""
             while True:
                 page = await sync.directory(session, caller, after=after, limit=25)
-                self.assertTrue(all(row["titleFromContent"] and row["title"] == "云端会话"
+                self.assertTrue(all(row["titleFromContent"] and row["title"] == "会话"
                                     for row in page["items"]))
                 self.assertNotIn("Cloud work", str(page["items"]))
                 seen.extend(row["id"] for row in page["items"])

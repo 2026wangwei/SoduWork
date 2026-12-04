@@ -492,6 +492,10 @@ const Store={
   /* Merge WebSocket and integration events into local state without echoing them back to the server. */
   applyServerEvent(ev){
     if(!ev||!ev.type)return;
+    if(ev.type==='native-discovery'&&ev.topic==='team-messages'){
+      window.MateNoticeSync?.wakeAccount?.();
+      return;
+    }
     if(ev.task && (ev.type==='task.created'||ev.type==='task.updated')) {
       try { window.RequirementDiagnostics?.emit('renderer.task',window.RequirementDiagnostics.task(ev.task)); } catch (_) {}
     }
@@ -615,7 +619,8 @@ const Store={
        */
       const handoffRoles=Array.isArray(rawTask.myRoles)?rawTask.myRoles:[];
       const tracksHandoff=handoffRoles.includes('creator')||handoffRoles.includes('requester');
-      if(visible&&visible.readOnly&&previous&&tracksHandoff){
+      const conversationRecord=['cloud-conversation','conversation-handoff'].includes(rawTask.origin||previous?.origin);
+      if(visible&&visible.readOnly&&previous&&tracksHandoff&&!conversationRecord){
         const st=v=>String(v||'').trim().toLowerCase();
         const prevSt=st(previous.status),nextSt=st(visible.status);
         const done=v=>/done|complete|deliver/.test(v);
@@ -905,6 +910,8 @@ function markMateNoticeRead(messageId, readAt){
 }
 function markNoticeRead(ref){
   const key=String(ref==null?'':ref);
+  const shared=window.MateNoticeSync?.sharedNotice?.(key);
+  if(shared)return shared.read?false:MateNoticeSync.readShared(shared);
   const n=notices.find((x,i)=>String(x.id||x.at||i)===key);
   if(!n||n.read)return false;
   if((n.kind==='mate_receipt'||n.taskNotice)&&window.MateNoticeSync)return MateNoticeSync.markLocalRead(n.id);

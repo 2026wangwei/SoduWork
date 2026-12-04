@@ -12,6 +12,8 @@ class TeamMessage {
   final String kind;
   final String taskId;
   final String status;
+  final bool accountNotice;
+  final String receiptStatus;
   final DateTime? deliveredAt;
   final DateTime? readAt;
   final DateTime? createdAt;
@@ -32,12 +34,17 @@ class TeamMessage {
     required this.status,
     required this.attachments,
     required this.website,
+    this.accountNotice = false,
+    this.receiptStatus = '',
     this.deliveredAt,
     this.readAt,
     this.createdAt,
   });
 
-  factory TeamMessage.fromJson(Map<String, dynamic> json) => TeamMessage(
+  factory TeamMessage.fromJson(
+    Map<String, dynamic> json, {
+    bool accountNotice = false,
+  }) => TeamMessage(
     id: _text(json['id']),
     messageId: _text(json['messageId']),
     senderId: _text(json['senderId']),
@@ -48,7 +55,13 @@ class TeamMessage {
     text: json['text'] is String ? json['text'] as String : '',
     kind: _text(json['kind']),
     taskId: _text(json['taskId']),
-    status: _text(json['status']),
+    accountNotice: accountNotice,
+    receiptStatus: accountNotice && json['kind'] == 'mate_receipt'
+        ? _text(json['status'])
+        : '',
+    status: accountNotice
+        ? (json['read'] == true ? 'read' : 'unread')
+        : _text(json['status']),
     deliveredAt: teamMessageDate(json['deliveredAt']),
     readAt: teamMessageDate(json['readAt']),
     createdAt: teamMessageDate(json['createdAt']),
@@ -94,6 +107,8 @@ class TeamMessage {
     kind: kind,
     taskId: taskId,
     status: 'read',
+    accountNotice: accountNotice,
+    receiptStatus: receiptStatus,
     attachments: attachments,
     website: website,
     createdAt: createdAt,

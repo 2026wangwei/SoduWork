@@ -29,7 +29,8 @@ from app.schema_migrations import (
 
 OLD_MERGE = "0067_merge_release_account_ownership"
 CANONICAL_MERGE = "0067_merge_account_ownership"
-CURRENT_HEAD = "0101_mcp_task_create_receipts"
+NOTICE_PARENT = "0101_mcp_task_create_receipts"
+CURRENT_HEAD = "0102_account_work_notices"
 
 
 class IntegratedMigrationHistoryTests(unittest.TestCase):
@@ -273,11 +274,58 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
         finally:
             engine.dispose()
 
+    def test_account_notice_upgrade_and_downgrade_preserve_existing_receipts(self):
+        from datetime import datetime, timezone
+        from app.account_notice_models import AccountNotice
+
+        with tempfile.TemporaryDirectory(prefix="soduwork-account-notice-migration-") as directory:
+            database = Path(directory) / "test.db"
+            with patch.dict(os.environ, {"DATABASE_URL": "sqlite+aiosqlite:///" + database.as_posix()}):
+                get_settings.cache_clear()
+                self.addCleanup(get_settings.cache_clear)
+                config = _config()
+                engine = create_engine("sqlite:///" + database.as_posix())
+                try:
+                    command.upgrade(config, NOTICE_PARENT)
+                    with engine.begin() as connection:
+                        connection.execute(text(
+                            "INSERT INTO mcp_task_create_receipt (id,request_digest,task_id) "
+                            "VALUES ('existing','existing-digest','existing-task')"
+                        ))
+                    command.upgrade(config, CURRENT_HEAD)
+                    notice = AccountNotice.__table__
+                    with engine.begin() as connection:
+                        schema = inspect(connection)
+                        self.assertEqual(schema.get_pk_constraint(notice.name)["constrained_columns"],
+                                         list(notice.primary_key.columns.keys()))
+                        self.assertIn(["user_id", "at", "id"],
+                                      [index["column_names"] for index in schema.get_indexes(notice.name)])
+                        connection.execute(notice.insert(), [
+                            dict(user_id=user, id="event", kind="handoff.done", task_id="task",
+                                 at=datetime.now(timezone.utc), read_level=level, dismissed_level=0)
+                            for user, level in (("author", 1), ("requester", 0))
+                        ])
+                    command.upgrade(config, CURRENT_HEAD)
+                    with engine.connect() as connection:
+                        self.assertEqual(connection.execute(
+                            notice.select().with_only_columns(notice.c.user_id, notice.c.read_level)
+                            .order_by(notice.c.user_id)
+                        ).all(), [("author", 1), ("requester", 0)])
+                    command.downgrade(config, NOTICE_PARENT)
+                    with engine.connect() as connection:
+                        self.assertFalse(inspect(connection).has_table(notice.name))
+                        self.assertEqual(connection.scalar(text(
+                            "SELECT task_id FROM mcp_task_create_receipt WHERE id='existing'"
+                        )), "existing-task")
+                finally:
+                    engine.dispose()
+
     def test_release_and_account_lines_have_one_head_and_expected_parents(self):
         script = ScriptDirectory.from_config(_config())
         self.assertEqual(script.get_heads(), [CURRENT_HEAD])
         expected = {
-            CURRENT_HEAD: "0100_workflow_poll_fairness",
+            CURRENT_HEAD: NOTICE_PARENT,
+            NOTICE_PARENT: "0100_workflow_poll_fairness",
             "0100_workflow_poll_fairness": "0099_schedule_installation_reset",
             "0099_schedule_installation_reset": "0098_merge_runner_notifications",
             "0098_merge_runner_notifications": ("0096_schedule_target_desktop", "0097_runner_notifications"),

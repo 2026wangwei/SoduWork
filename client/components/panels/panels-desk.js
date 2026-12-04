@@ -484,7 +484,15 @@ function _renderNoticePanel() {
     const active = tab.getAttribute('data-notice-folder') === _noticeFolder;
     tab.classList.toggle('is-active', active); tab.setAttribute('aria-pressed', String(active));
   });
-  if (sub) sub.innerHTML = '<span>' + list.length + ' 条</span>' + (unread ? ' <b class="np-unread-pill">' + unread + ' 未读</b>' : '');
+  if (sub) {
+    let label = unread + ' 未读';
+    if (list.some(row => row.accountLocalOnly)) {
+      const localUnread = list.filter(row => !row.read && !row.accountShared && !row.serverMessageId).length;
+      const tr = value => globalThis.SoduWorkI18n?.translateText?.(value) || value;
+      label = (unread - localUnread) + ' ' + tr('条账号未读') + ' · ' + localUnread + ' ' + tr('条仅此电脑未读');
+    }
+    sub.innerHTML = '<span>' + list.length + ' 条</span>' + (unread ? ' <b class="np-unread-pill">' + esc(label) + '</b>' : '');
+  }
   const clear = document.getElementById('npClear');
   if (clear) clear.hidden = _noticeFolder === 'sent';
   const loading = _noticeLoad[_noticeFolder] || {};
@@ -515,7 +523,7 @@ function _renderNoticePanel() {
       h += '<article class="np-row nk-' + esc(n.kind || 'notice') + (isUnread ? ' unread' : '') + (view.report ? ' is-report' : '') + '" tabindex="0"' +
         ' data-nnotice="' + esc(key) + '"' + (n.serverMessageId && n.kind !== 'mate_receipt' && _noticeFolder === 'received' ? ' data-server-message="' + esc(n.serverMessageId) + '"' : '') + (n.taskId ? ' data-ntask="' + esc(n.taskId) + '"' : '') + '>' +
         '<span class="np-ico" aria-hidden="true">' + view.icon + '</span><div class="np-copy' + (expanded ? ' is-expanded' : '') + '"><div class="np-message-head"><h3 class="np-subject">' + view.title + '</h3>' +
-        '<div class="np-message-meta">' + (isUnread ? '<span class="np-unread-dot" title="未读" aria-label="未读"></span>' : '') + '<time class="np-time">' + tm + '</time>' +
+        '<div class="np-message-meta">' + (n.accountLocalOnly ? '<span class="np-time" title="无法在当前账号验证原任务，保留在此电脑">仅此电脑</span>' : '') + (isUnread ? '<span class="np-unread-dot" title="未读" aria-label="未读"></span>' : '') + '<time class="np-time">' + tm + '</time>' +
         (n.sentStatus && _noticeFolder === 'sent' ? '<span class="np-delivery np-' + esc(n.sentStatus) + '">' + (n.sentStatus === 'read' ? '已读' : n.sentStatus === 'delivered' ? '已送达' : '已发送') + '</span>' : '') + '</div></div>' +
         '<div class="np-txt' + (long ? ' is-long' : '') + '"' + (view.mate || n.textMessage ? ' data-user-content' : '') + '>' + esc(view.text) + '</div>' +
         (n.kind === 'legal_update' ? '<button type="button" class="np-preview" data-legal-update>' + esc(globalThis.SoduWorkI18n?.translateText?.('查看更新') || '查看更新') + '</button>' : '') +

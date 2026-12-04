@@ -69,6 +69,14 @@ class MobileState extends ChangeNotifier {
     load: ({required folder, required before}) =>
         api.teamMessages(folder: folder, before: before),
     read: (id) => api.readTeamMessage(id),
+    notices: TeamMessageInbox.notices(
+      load: ({required folder, required before}) =>
+          api.accountNotifications(before: before),
+      read: (notice) => api.readAccountNotification(
+        notice.id,
+        receiptStatus: notice.receiptStatus,
+      ),
+    ),
   )..addListener(notifyListeners);
   int? get unreadMessageCount => teamMessages.unreadCount;
 

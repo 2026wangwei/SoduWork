@@ -23,6 +23,15 @@ CLOUD_ORIGINS = {"cloud-conversation", "conversation-handoff"}
 OPTION_BODY_KEYS = ("instruction", "userText", "inputPreparation", "sourceGoal", "sourceTitle", "inputs")
 
 
+def display_title(runner_kind):
+    """Describe the execution location while the endpoint-owned title is unavailable."""
+    if runner_kind == "work-computer":
+        return "电脑会话"
+    if runner_kind == "cloud":
+        return CLOUD_TITLE
+    return "会话"
+
+
 class ContentEndpointUnavailable(HTTPException):
     """The endpoint or its read transport is temporarily unavailable."""
 
