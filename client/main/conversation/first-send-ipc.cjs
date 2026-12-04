@@ -64,7 +64,7 @@ function install({ app, session, ipcMain, BrowserWindow, identityOf, openConvers
         return { ok: false, notSent: true, reason: error.message };
       }
     },
-    received: (context, row) => require('./first-send-receipt.cjs').received({ app, session, row, owner: context.owner,
+    received: (context, row, onSessionContinued) => require('./first-send-receipt.cjs').received({ app, session, row, owner: context.owner, onSessionContinued,
       guard: () => history.assertCurrent(app, context.captured) }),
     notify() {
       for (const win of BrowserWindow.getAllWindows()) {

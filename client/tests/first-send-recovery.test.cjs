@@ -383,6 +383,105 @@ test('ordinary first send applies the native attachment count limit with a warni
   assert.deepEqual(f.sends[0].files.map(file => file.name), req.attachments.slice(0, MAX_FILES).map(file => file.name));
 });
 
+test('a separate native submission advances the session without confirming its first send', async t => {
+  const f = fixture(t), request = f.request(), root = path.join(f.root, 'pi-agent');
+  const sessionId = 'allocated-session', archive = path.join(root, 'archive.jsonl');
+  const row = { intentId: request.intentId, sessionId, status: 'uncertain', adapterId: 'pi',
+    text: request.text, files: [{ name: 'original.png' }], attachmentNames: ['original.png'] };
+  const file = path.join(f.root, f.a, row.intentId + '.json');
+  fs.mkdirSync(root); fs.mkdirSync(path.dirname(file)); fs.writeFileSync(file, JSON.stringify(row));
+  function writeArchive(...messages) {
+    fs.writeFileSync(archive, [JSON.stringify({ type: 'session', id: sessionId }),
+      ...messages.map(message => JSON.stringify({ type: 'message', message }))].join('\n') + '\n');
+  }
+  let notifications = 0;
+  const options = { app: { getPath: () => f.root }, guard() {},
+    session: { historyEntry: async () => ({ ok: true, entry: { id: sessionId, path: archive } }) } };
+  const native = require('../main/conversation/first-send-receipt.cjs');
+  async function coldLookup() {
+    const scanned = gate();
+    const service = create({ ...f.config, notify() { notifications++; },
+      async received(_context, row, onSessionContinued) {
+        try { return await native.received({ ...options, row, onSessionContinued }); }
+        finally { scanned.resolve(); }
+      } });
+    await service.list(null);
+    await scanned.promise;
+    await tick();
+    return (await service.list(null)).rows[0];
+  }
+  const later = { role: 'user', submissionId: 'ui-later-1' };
+  writeArchive({ role: 'assistant', submissionId: later.submissionId }, { role: 'user', submissionId: 'invalid' });
+  assert.notEqual((await coldLookup()).sessionContinued, true);
+  writeArchive(later);
+  const independent = await coldLookup();
+  assert.equal(independent.sessionContinued, true); assert.equal(independent.status, 'uncertain');
+  assert.equal(Boolean(independent.confirmed), false); assert.deepEqual(independent.attachmentNames, ['original.png']);
+  assert.equal(notifications, 1); await coldLookup(); assert.equal(notifications, 1);
+  writeArchive(later, { role: 'user', submissionId: row.intentId });
+  assert.equal((await coldLookup()).confirmed, true); assert.equal(notifications, 2);
+  let continued = false;
+  writeArchive(later);
+  assert.equal(await native.received({ ...options, row: { ...row, attemptId: 'ui-retry-2' },
+    onSessionContinued() { continued = true; } }), false);
+  assert.equal(continued, false);
+  assert.equal(await native.received({ ...options, row: { ...row, sessionContinued: true },
+    onSessionContinued() { continued = true; } }), false);
+  assert.equal(continued, false);
+  const journal = { items: [{ kind: 'user', submissionId: later.submissionId }] };
+  const runnerOptions = { ...options, row: { ...row, adapterId: 'opencode' },
+    runner: { rpc: async () => ({ ok: true, data: journal }) }, onSessionContinued() { continued = true; } };
+  assert.equal(await native.received(runnerOptions), false); assert.equal(continued, false);
+  journal.ref = sessionId;
+  assert.equal(await native.received(runnerOptions), false); assert.equal(continued, true);
+  continued = false; journal.items.push({ kind: 'user', submissionId: row.intentId });
+  assert.equal(await native.received(runnerOptions), true); assert.equal(continued, false);
+});
+
+test('a throttled history refresh observes a quick follow-up without another sidebar action', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 60_000 });
+  const f = fixture(t), request = f.request();
+  const file = path.join(f.root, f.a, request.intentId + '.json');
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, JSON.stringify({ intentId: request.intentId, sessionId: 'allocated',
+    status: 'uncertain', text: request.text }));
+  let reads = 0, notifications = 0, later = false;
+  const service = create({ ...f.config, notify() { notifications++; },
+    async received(_context, _row, onSessionContinued) {
+      reads++;
+      if (later) onSessionContinued();
+      return false;
+    } });
+  await service.list(null); await tick();
+  t.mock.timers.tick(1000); later = true;
+  await service.list(null); await service.list(null);
+  assert.equal(reads, 1);
+  t.mock.timers.tick(29_000); await tick();
+  const row = JSON.parse(fs.readFileSync(file));
+  assert.equal(row.sessionContinued, true);
+  assert.equal(row.status, 'uncertain'); assert.equal(notifications, 1); assert.equal(reads, 2);
+  t.mock.timers.tick(60_000); await tick(); assert.equal(reads, 2);
+});
+
+test('a deferred receipt check cannot run for a changed account or a replaced attempt', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 60_000 });
+  for (const change of ['owner', 'attempt', 'deleted']) {
+    const f = fixture(t), request = f.request();
+    const file = path.join(f.root, f.a, request.intentId + '.json');
+    fs.mkdirSync(path.dirname(file));
+    const row = { intentId: request.intentId, sessionId: 'allocated', status: 'uncertain' };
+    fs.writeFileSync(file, JSON.stringify(row));
+    let reads = 0;
+    const service = create({ ...f.config, async received() { reads++; return false; } });
+    await service.list(null); await tick(); await service.list(null);
+    if (change === 'owner') f.use(f.b);
+    if (change === 'attempt') fs.writeFileSync(file, JSON.stringify({ ...row, attemptId: 'ui-retry-2' }));
+    if (change === 'deleted') service.forgetSession({ owner: f.a }, row.sessionId);
+    t.mock.timers.tick(30_000); await tick();
+    assert.equal(reads, 1, change);
+  }
+});
+
 test('receipt lookup verifies the precise native header and user submission in the Pi archive and Runner journal', async t => {
   const f = fixture(t), saved = f.request(), app = { getPath: () => f.root };
   const directory = path.join(f.root, 'pi-agent', 'workspace');

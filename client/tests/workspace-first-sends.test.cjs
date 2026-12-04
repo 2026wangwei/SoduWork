@@ -38,6 +38,35 @@ function fixture({ associations, ack, fileProject, associationState, hasHistory,
     get pane() { return pane; } };
 }
 const settled = () => new Promise(resolve => setImmediate(resolve));
+test('a resumed conversation shows its native history without clearing an unrelated uncertain send', async t => {
+  for (const [label, sessionId, folder] of [
+    ['recent chat matched by session id', 'native', ''],
+    ['project chat matched by history alias', 'segment', 'project'],
+  ]) await t.test(label, async () => {
+    const f = fixture(), title = 'Same title';
+    const intent = { intentId: 'first', sessionId, title, at: 5, status: 'uncertain', sidebarProjectId: folder };
+    const otherIntent = { intentId: 'unresolved', sessionId: 'other', title, at: 6, status: 'uncertain' };
+    const empty = { id: 'native', historyAliasIds: ['segment'], title, at: 5, count: 0 };
+    const other = { id: 'other', title, at: 6, count: 0 };
+    const unrelated = { id: 'unrelated', title, at: 7, count: 4, state: 'completed' };
+    await f.render([intent, otherIntent]);
+    function paint(native) {
+      const recent = [unrelated, other, native], project = [], projects = new Map([['project', project]]);
+      f.place(f.list(recent), { recent, pinned: [], projects }, row => row.at);
+      assert.ok(recent.includes(unrelated));
+      assert.equal(recent.find(row => row.firstSend?.intentId === 'unresolved')?.state, 'waiting');
+      assert.equal(recent.length + project.length, 3);
+      return folder ? project : recent;
+    }
+    assert.equal(paint(empty).find(row => row.firstSend?.intentId === 'first')?.state, 'waiting');
+    const resumed = { ...empty, title: 'Continued chat', at: 12, count: 4, state: 'completed' };
+    assert.equal(paint(resumed).find(row => row.firstSend?.intentId === 'first')?.state, 'waiting');
+    await f.render([{ ...intent, sessionContinued: true }, otherIntent]);
+    const visible = paint(resumed);
+    assert.ok(visible.includes(resumed), 'the destination should display the original native row');
+    assert.ok(!visible.some(row => row.firstSend?.intentId === 'first'));
+  });
+});
 test('first sends keep their folder before, during and after native allocation, without reversing a manual move', async () => {
   const f = fixture(), intent = { intentId: 'intent', title: 'Same title', at: 5, sidebarProjectId: 'origin' };
   const original = { id: 'native', title: intent.title, historyAliasIds: ['segment'], at: 5 };

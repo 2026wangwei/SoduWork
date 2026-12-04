@@ -20,6 +20,10 @@ const isProvenRefusal = value => value?.notSent === true || (value?.retrySafe ==
 // permission prompts, model resolution, plugin preparation and turn admission.
 function create({ root, actor, assertCurrent, open, send, received, notify }) {
   const flights = new Map(), probes = new Map(), admitted = new Set();
+  function clearProbe(key) {
+    clearTimeout(probes.get(key)?.timer);
+    probes.delete(key);
+  }
   function paths(owner, id) {
     if (!/^[a-f0-9]{32}$/.test(owner) || !idPattern.test(id)) throw Error('首条消息标识无效');
     const directory = path.join(root, owner);
@@ -71,7 +75,7 @@ function create({ root, actor, assertCurrent, open, send, received, notify }) {
       !row.options.pluginEditId && !row.options.contextPrompts?.length &&
       (!row.options.intent || row.options.intent === 'chat') && row.options.mode !== 'goal';
     return { attemptId: attemptOf(row), ...select(row, ['intentId', 'sessionId', 'title', 'text', 'at', 'status', 'reason', 'adapterId',
-      'modelName', 'acceptedAt', 'attachmentNames', 'confirmed', 'sidebarProjectId']), ...(preparation?.userText ?
+      'modelName', 'acceptedAt', 'attachmentNames', 'confirmed', 'sessionContinued', 'sidebarProjectId']), ...(preparation?.userText ?
         { text: preparation.userText } : {}), canAttachFailed,
       ...(starter ? { draftOptions: { ...select(row.options, ['adapterId', 'modelName', 'thinkingLevel', 'reasoningEffort',
         'capabilities', 'cwd', 'workspaceLabel', 'projectId', 'repoId', 'memoryIds']),
@@ -92,7 +96,7 @@ function create({ root, actor, assertCurrent, open, send, received, notify }) {
     if (deleted && flight) flight.deleted = true;
     fs.rmSync(files.inputs, { recursive: true, force: true });
     fs.rmSync(files.file, { force: true });
-    probes.delete(files.key); admitted.delete(files.key);
+    clearProbe(files.key); admitted.delete(files.key);
   }
   function assertNotDeleted(files) {
     if (flights.get(files.key)?.deleted) throw Error('这条会话已经删除');
@@ -122,7 +126,7 @@ function create({ root, actor, assertCurrent, open, send, received, notify }) {
     Object.assign(row, next);
     if (row.confirmed) {
       delete row.options; delete row.turn; delete row.files; delete row.text;
-      admitted.delete(files.key); probes.delete(files.key);
+      admitted.delete(files.key); clearProbe(files.key);
       try { fs.rmSync(files.inputs, { recursive: true, force: true }); } catch { /* Already acknowledged. */ }
     }
     notify();
@@ -168,7 +172,7 @@ function create({ root, actor, assertCurrent, open, send, received, notify }) {
           try {
             const latest = activeRow(files);
             if (!latest || latest.confirmed || attemptOf(latest) !== attempt) return;
-            probes.delete(files.key); checkReceipt(files, latest, context, outcome);
+            clearProbe(files.key); checkReceipt(files, latest, context, outcome);
           } catch { /* The next authorized list operation can reconcile it. */ }
         }, 750);
         timer.unref?.();
@@ -265,7 +269,7 @@ function create({ root, actor, assertCurrent, open, send, received, notify }) {
       write(bindingFile(context.binding), context.owner);
     }
     write(files.file, row);
-    probes.delete(files.key); admitted.delete(files.key);
+    clearProbe(files.key); admitted.delete(files.key);
     const prepared = launch(files, row, context, { ...raw, attachments: items, ref: retry?.ref });
     const flight = flights.get(files.key);
     notify();
@@ -290,18 +294,46 @@ function create({ root, actor, assertCurrent, open, send, received, notify }) {
     checkReceipt(files, row, context);
   }
   function checkReceipt(files, row, context, outcome) {
-    if (row.confirmed || !['uncertain','accepted'].includes(row.status) || !row.sessionId ||
-        Date.now() - (probes.get(files.key) || 0) < 30000) return;
-    probes.set(files.key, Date.now());
+    if (row.confirmed || !['uncertain','accepted'].includes(row.status) || !row.sessionId) return;
+    const now = Date.now(), previous = probes.get(files.key);
+    if (previous && now < previous.nextAt) {
+      // A subsequent turn can finish inside the cooldown with no further UI
+      // activity. Coalesce the observed refreshes into one final receipt check.
+      previous.context = context;
+      if (!previous.timer) {
+        const attempt = attemptOf(row);
+        previous.timer = setTimeout(async () => {
+          try {
+            const captured = previous.context;
+            await assertCurrent(captured);
+            if (probes.get(files.key) !== previous) return;
+            const latest = activeRow(files);
+            clearProbe(files.key);
+            if (latest && attemptOf(latest) === attempt) checkReceipt(files, latest, captured);
+          } catch { if (probes.get(files.key) === previous) clearProbe(files.key); }
+        }, previous.nextAt - now);
+        previous.timer.unref?.();
+      }
+      return;
+    }
+    clearProbe(files.key);
+    probes.set(files.key, { nextAt: now + 30000 });
     Promise.resolve().then(async () => {
-      const confirmed = await Promise.resolve().then(() => received(context, row)).catch(() => false);
+      let continued = false;
+      const confirmed = await Promise.resolve().then(() => received(context, row, () => { continued = true; })).catch(() => false);
       await assertCurrent(context);
       const latest = activeRow(files);
       if (!latest || latest.confirmed || attemptOf(latest) !== attemptOf(row) || !['accepted','uncertain'].includes(latest.status)) return;
-      if (confirmed) {
+      if (confirmed === true) {
         update(files, latest, { status: 'accepted', confirmed: true, acceptedAt: latest.acceptedAt || Date.now(), reason: '' });
-      } else if (outcome && (outcome.ok === false || outcome.cancelled || outcome instanceof Error)) {
-        update(files, latest, { status: 'uncertain', reason: String(outcome.reason || outcome.message || uncertain) });
+      } else {
+        const changes = {};
+        if (continued && !latest.sessionContinued) changes.sessionContinued = true;
+        if (outcome && (outcome.ok === false || outcome.cancelled || outcome instanceof Error)) {
+          const reason = String(outcome.reason || outcome.message || uncertain);
+          if (latest.status !== 'uncertain' || latest.reason !== reason) Object.assign(changes, { status: 'uncertain', reason });
+        }
+        if (Object.keys(changes).length) update(files, latest, changes);
       }
     }).catch(() => {});
   }
