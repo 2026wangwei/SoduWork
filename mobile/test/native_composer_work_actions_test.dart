@@ -75,6 +75,7 @@ Future<void> _mount(
   WidgetTester tester,
   ConversationComposerController controller, {
   double scale = 1,
+  bool reduceMotion = false,
   Widget transcript = const SizedBox(),
 }) async {
   tester.view.devicePixelRatio = 1;
@@ -86,9 +87,10 @@ Future<void> _mount(
   await tester.pumpWidget(
     MaterialApp(
       builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(
-          context,
-        ).copyWith(textScaler: TextScaler.linear(scale)),
+        data: MediaQuery.of(context).copyWith(
+          textScaler: TextScaler.linear(scale),
+          disableAnimations: reduceMotion,
+        ),
         child: child!,
       ),
       home: Scaffold(
@@ -103,6 +105,27 @@ Future<void> _mount(
 }
 
 void main() {
+  testWidgets(
+    'reduced motion opens and closes the full attachment tray immediately',
+    (tester) async {
+      final c = ConversationComposerController(send: (_) async {});
+      await _mount(tester, c, reduceMotion: true);
+      final surface = _by('native-composer-surface');
+      final closed = tester.getRect(surface);
+      await tester.tap(_by('native-composer-add'));
+      await tester.pump();
+      final opened = tester.getRect(surface);
+      expect(opened.bottom, lessThan(closed.bottom));
+      expect(_by('composer-source-file').hitTestable(), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 90));
+      expect(tester.getRect(surface), opened);
+      await tester.tap(_by('native-composer-add'));
+      await tester.pump();
+      expect(tester.getRect(surface), closed);
+      expect(_by('native-composer-attachment-panel'), findsNothing);
+    },
+  );
+
   testWidgets(
     'touching the transcript dismisses the IME and activates its link',
     (tester) async {
@@ -182,7 +205,12 @@ void main() {
       await tester.pumpAndSettle();
       final toggle = _by('native-composer-attachment-add-tail');
       await tester.tap(toggle);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 45));
+      final opening = tester.getRect(_by('native-composer-surface'));
       await tester.pumpAndSettle();
+      final mediaSurface = tester.getRect(_by('native-composer-surface'));
+      expect(opening.bottom, greaterThan(mediaSurface.bottom));
       final camera = tester.getSize(_by('composer-source-camera'));
       await tester.tap(_by('composer-source-file'));
       await c.receive('composerView', {
@@ -205,6 +233,7 @@ void main() {
       await tester.pumpAndSettle();
       final library = tester.getRect(_by('composer-source-library'));
       final upload = tester.getRect(_by('composer-source-upload'));
+      expect(tester.getRect(_by('native-composer-surface')), mediaSurface);
       expect(upload.height, closeTo(camera.height, .01));
       expect(upload.width, closeTo(camera.width, .01));
       expect(upload.height, library.height);
@@ -358,7 +387,7 @@ void main() {
       await tester.pump();
       expect(sent.last, containsPair('id', 'source-camera'));
       await tester.tap(add);
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(
         find.descendant(of: add, matching: find.byIcon(Icons.close_rounded)),
         findsOneWidget,
@@ -542,7 +571,7 @@ void main() {
       await _mount(tester, c);
       final add = _by('native-composer-add');
       await tester.tap(add);
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(find.text('最近使用'), findsNothing);
       await tester.tap(_by('composer-source-photo'));
       await tester.pump();
@@ -560,7 +589,7 @@ void main() {
       await c.receive('composerView', {..._view(3), 'recentPhotoSet': 'one'});
       await tester.pump();
       await tester.tap(find.bySemanticsLabel('图片 1.png'));
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(
         sent.where((m) => m['action'] == 'quick').last,
         containsPair('id', 'authorized-recent-1'),
@@ -602,13 +631,13 @@ void main() {
         ),
       );
       await tester.tap(add);
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(panel, findsNothing);
       await tester.enterText(_by('native-conversation-input'), '材料草稿');
       await tester.pumpAndSettle();
       expect(send.hitTestable(), findsOneWidget);
       await tester.tap(_by('native-composer-attachment-add'));
-      await tester.pump();
+      await tester.pumpAndSettle();
       await tester.tap(_by('composer-source-file'));
       await tester.pump();
       expect(sent.last, containsPair('action', 'quick'));

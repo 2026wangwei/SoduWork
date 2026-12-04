@@ -67,6 +67,11 @@
       for (const message of waiting.splice(0)) {
         if (pending.has(message.id)) send(message);
       }
+      // The native host applies its theme before activating this document.
+      // Give the renderer a frame to paint it before lifting the Flutter cover.
+      global.requestAnimationFrame(() => global.requestAnimationFrame(() => {
+        if (!closed) send({event: 'appearance-painted'});
+      }));
     };
     global.soduWorkNativeReceive = value => {
       try {receive(typeof value === 'string' ? JSON.parse(value) : value);} catch (_) {}

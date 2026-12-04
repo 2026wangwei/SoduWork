@@ -75,6 +75,27 @@ Future<StateFixture> showPage(
 }
 
 void main() {
+  testWidgets('system back closes the create menu before leaving the library', (
+    tester,
+  ) async {
+    await showPage(
+      tester,
+      const LibraryScreen(
+        initialLocation: LibraryLocation(storage: 'nfs', label: '远程存储'),
+      ),
+      apiFor((_) async => reply({'ok': true, 'items': [], 'folders': []})),
+    );
+    final button = find.byTooltip('新建');
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(MenuItemButton, '上传文件'), findsOneWidget);
+    final navigator = Navigator.of(tester.element(button));
+    expect(await navigator.maybePop(), isTrue);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(MenuItemButton, '上传文件'), findsNothing);
+    expect(button, findsOneWidget);
+    expect(await navigator.maybePop(), isFalse);
+  });
   testWidgets(
     'short naming sheet keeps folder path and keyboard submission in view',
     (tester) async {

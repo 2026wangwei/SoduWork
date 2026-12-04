@@ -36,7 +36,8 @@ Map<String, dynamic> mergeAutomationExecutionDirectory(
     for (final row in local['substrates'] as List? ?? const [])
       if (row is Map) Map<String, dynamic>.from(row),
   ];
-  final keys = rows.map((row) => row['key']).toSet();
+  final byKey = {for (final row in rows) row['key']: row};
+  final routableSeats = <String>{};
   for (final value in remote['targets'] as List? ?? const []) {
     if (value is! Map || !isUsableExecutionTarget(value)) continue;
     final target = normalizeExecutionTarget(value);
@@ -45,11 +46,22 @@ Map<String, dynamic> mergeAutomationExecutionDirectory(
     if (id is! String ||
         !id.startsWith('runner:') ||
         agent is! String ||
-        agent.isEmpty ||
-        !keys.add(id)) {
+        agent.isEmpty) {
       continue;
     }
-    rows.add({
+    final desktop = isWorkComputerExecutionTarget(target)
+        ? target['clientId']?.toString().trim() ?? ''
+        : '';
+    routableSeats.add(id);
+    final existing = byKey[id];
+    if (existing != null) {
+      if (desktop.isNotEmpty) {
+        existing['targetDesktopId'] = desktop;
+        existing['runnerKind'] = 'work-computer';
+      }
+      continue;
+    }
+    final row = <String, dynamic>{
       'key': id,
       'name': value['name'] ?? agent,
       'cli': agent,
@@ -59,8 +71,11 @@ Map<String, dynamic> mergeAutomationExecutionDirectory(
           '${isWorkComputerExecutionTarget(target) ? '本人在线 PC' : '云端执行机'} · ${target['runnerName']}',
       'runnerKind': target['runnerKind'],
       'runnerId': target['runnerId'],
+      if (desktop.isNotEmpty) 'targetDesktopId': desktop,
       'onlineSeats': 1,
-    });
+    };
+    byKey[id] = row;
+    rows.add(row);
   }
   // Prefer an account-authorized online personal computer for new plans.
   // Existing plans keep their explicit assignee identifier.
@@ -68,9 +83,20 @@ Map<String, dynamic> mergeAutomationExecutionDirectory(
       row['runnerKind'] == 'work-computer' &&
       row['available'] != false &&
       row['online'] != false;
+  // The generic PC catalog also groups remote-only seats under a local CLI
+  // alias. On a phone that alias targets the handset's nonexistent consumer.
+  final selectable = rows.where((row) {
+    final locations = row['locations'];
+    if (row['locationMode'] != 'remote' || locations is! List || locations.isEmpty ||
+        !(row['key']?.toString().startsWith('local:') ?? false)) {
+      return true;
+    }
+    return !locations.every((seat) => seat is Map &&
+        routableSeats.contains('runner:${seat['runnerId']}:${row['cli']}'));
+  });
   final ordered = [
-    ...rows.where(personal),
-    ...rows.where((row) => !personal(row)),
+    ...selectable.where(personal),
+    ...selectable.where((row) => !personal(row)),
   ];
   final availability = local['availability'] is Map
       ? Map<String, dynamic>.from(local['availability'] as Map)

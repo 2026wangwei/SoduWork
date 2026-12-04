@@ -1,3 +1,4 @@
+import '../ui/catalog_controls.dart';
 import '../ui/mobile_outline_icon.dart';
 import '../ui/location_switch_row.dart';
 import 'dart:async';
@@ -567,7 +568,9 @@ class _LibraryScreenState extends CapabilityState<LibraryScreen>
         '演示文稿': '请帮我创建一份演示文稿。请先询问主题、受众、页数和风格，然后开始制作。完成后提醒我可以将成果保存到资料库。',
       };
       final prompt = prompts[kind];
-      if (prompt != null) await widget.onDiscuss?.call([], mobileText(context, prompt));
+      if (prompt != null) {
+        await widget.onDiscuss?.call([], mobileText(context, prompt));
+      }
     }
   }
 
@@ -585,23 +588,31 @@ class _LibraryScreenState extends CapabilityState<LibraryScreen>
       }.entries)
         MenuItemButton(onPressed: () => _create(e.key), child: text(e.value)),
     ],
-    builder: (context, menu, _) => Tooltip(
-      message: mobileText(context, '新建'),
-      child: FilledButton(
-        style: FilledButton.styleFrom(
-          minimumSize: const Size(0, 44),
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
+    builder: (context, menu, _) => PopScope<Object?>(
+      canPop: MenuController.maybeIsOpenOf(context) != true,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && menu.isOpen) menu.close();
+      },
+      child: Tooltip(
+        message: mobileText(context, '新建'),
+        child: FilledButton(
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(0, 44),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
           ),
-        ),
-        onPressed: busy ? null : () => menu.isOpen ? menu.close() : menu.open(),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            text('新建'),
-            const MobileOutlineIcon(Icons.arrow_drop_down, size: 18),
-          ],
+          onPressed: busy
+              ? null
+              : () => menu.isOpen ? menu.close() : menu.open(),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              text('新建'),
+              const MobileOutlineIcon(Icons.arrow_drop_down, size: 18),
+            ],
+          ),
         ),
       ),
     ),
@@ -613,9 +624,6 @@ class _LibraryScreenState extends CapabilityState<LibraryScreen>
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final selectedInk = busy ? colors.onSurface : colors.onPrimaryContainer;
-    final storageChipShape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(9),
-    );
     final folders = (_data?.folders ?? const <Map<String, dynamic>>[])
         .where(
           (f) =>
@@ -654,7 +662,8 @@ class _LibraryScreenState extends CapabilityState<LibraryScreen>
     _selected.retainAll(visible);
     Widget folderCard(Map<String, dynamic> f) {
       final historyRoot = f['historyRoot'] == true;
-      final canDelete = (f['itemCount'] ?? 0) == 0 && (f['childCount'] ?? 0) == 0;
+      final canDelete =
+          (f['itemCount'] ?? 0) == 0 && (f['childCount'] ?? 0) == 0;
       return LibraryEntryTile(
         grid: _grid,
         first: identical(f, folders.first),
@@ -763,27 +772,12 @@ class _LibraryScreenState extends CapabilityState<LibraryScreen>
                   child: Wrap(
                     spacing: 4,
                     children: [
-                      ChoiceChip(
-                        label: text('本地存储'),
-                        shape: storageChipShape,
-                        side: BorderSide.none,
-                        showCheckmark: false,
-                        backgroundColor: Colors.transparent,
-                        selectedColor: colors.primaryContainer,
-                        disabledColor: !_remote
-                            ? colors.surface
-                            : Colors.transparent,
-                        labelStyle: theme.textTheme.labelMedium?.copyWith(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: !_remote
-                              ? selectedInk
-                              : colors.onSurfaceVariant,
-                        ),
+                      CatalogSourceOption(
+                        label: '本地存储',
                         selected: !_remote,
-                        onSelected: busy
+                        onPressed: busy
                             ? null
-                            : (_) {
+                            : () {
                                 if (_remote && _lastComputer != null) {
                                   _enterLocation(_lastComputer!);
                                 } else {
@@ -793,29 +787,12 @@ class _LibraryScreenState extends CapabilityState<LibraryScreen>
                       ),
                       Tooltip(
                         message: _remoteMessage,
-                        child: ChoiceChip(
-                          label: text('远程存储'),
-                          shape: storageChipShape,
-                          side: BorderSide.none,
-                          showCheckmark: false,
-                          backgroundColor: Colors.transparent,
-                          selectedColor: colors.primaryContainer,
-                          disabledColor: _remote
-                              ? colors.surface
-                              : Colors.transparent,
-                          labelStyle: theme.textTheme.labelMedium?.copyWith(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: _remoteTarget == null
-                                ? colors.onSurface.withValues(alpha: 0.38)
-                                : _remote
-                                ? selectedInk
-                                : colors.onSurfaceVariant,
-                          ),
+                        child: CatalogSourceOption(
+                          label: '远程存储',
                           selected: _remote,
-                          onSelected: busy || _remoteTarget == null
+                          onPressed: busy || _remoteTarget == null
                               ? null
-                              : (_) => _enterLocation(_remoteTarget!),
+                              : () => _enterLocation(_remoteTarget!),
                         ),
                       ),
                     ],
@@ -892,45 +869,10 @@ class _LibraryScreenState extends CapabilityState<LibraryScreen>
           Row(
             children: [
               Expanded(
-                child: TextField(
+                child: CatalogSearchField(
                   controller: _search,
+                  hint: '搜索资料',
                   maxLength: 120,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    fontSize: 14,
-                    color: colors.onSurface,
-                  ),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    filled: true,
-                    fillColor: colors.surface,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 12,
-                    ),
-                    prefixIconConstraints: const BoxConstraints(
-                      minWidth: 40,
-                      minHeight: 44,
-                    ),
-                    prefixIcon: Icon(
-                      Icons.search,
-                      size: 19,
-                      color: colors.onSurfaceVariant,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: colors.outlineVariant),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: colors.outlineVariant),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: colors.primary),
-                    ),
-                    hintText: mobileText(context, '搜索资料'),
-                    counterText: '',
-                  ),
                   onChanged: (_) {
                     _debounce?.cancel();
                     _debounce = Timer(const Duration(milliseconds: 350), _load);

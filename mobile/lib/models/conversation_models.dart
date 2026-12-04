@@ -1,5 +1,8 @@
 import 'work_models.dart';
 
+const cloudExecutionFailure = '云端执行失败，请查看执行机上的详细信息';
+const workComputerExecutionFailure = '工作电脑执行失败，请在电脑客户端查看详细信息';
+
 /// A task row that originated from a mobile-initiated cloud conversation.
 class CloudConversation {
   final WorkTask task;

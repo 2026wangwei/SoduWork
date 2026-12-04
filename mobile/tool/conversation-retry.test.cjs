@@ -27,6 +27,18 @@ function sessionFixture(call) {
 const page = {ok:true,ref:'original-runtime',engine:'pi',runnerId:'original-runner',status:'completed',last:2,
   items:[{seq:1,kind:'user',text:'原始问题'},{seq:2,kind:'text',text:'已有回复'}]};
 
+test('an offline account conversation retains its known original location without enabling a target',async () => {
+  const f = sessionFixture(async () => {throw Error('offline');});
+  const directory = f.window.SoduWorkMobileSession;
+  directory.initialize('account', 'device', 'known-task', 'work-computer');
+  const original = await f.api.open({chatId:'known-task'});
+  assert.equal(directory.executionTarget(original.ref),null);
+  assert.equal(directory.executionTarget(original.ref,{displayOnly:true}).runnerKind,'work-computer');
+  const other = await f.api.open({chatId:'other-task'});
+  assert.equal(directory.executionTarget(other.ref,{displayOnly:true}),null);
+  directory.dispose();
+});
+
 test('offline history reconnect reads the same task and view without sending or creating work', async () => {
   let offline = true;
   const f = sessionFixture(async method => {assert.equal(method,'poll'); if(offline)throw Error('offline'); return page;});

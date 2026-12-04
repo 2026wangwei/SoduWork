@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'catalog_controls.dart';
 import 'mobile_display_preferences.dart';
 import 'mobile_theme.dart';
 import 'mobile_surface_palette.dart';
@@ -30,11 +31,12 @@ class MobileCatalogToolbar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = MobileSurfacePalette.of(context);
+    final extent = catalogControlHeight(context);
     return IconButtonTheme(
       data: IconButtonThemeData(
         style: IconButton.styleFrom(
-          minimumSize: const Size(44, 44),
-          maximumSize: const Size(44, 44),
+          minimumSize: Size.square(extent),
+          maximumSize: Size.square(extent),
           padding: EdgeInsets.zero,
           visualDensity: VisualDensity.standard,
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -64,12 +66,15 @@ class MobileCatalogToolbar extends StatelessWidget {
           ],
           if (actions.isNotEmpty)
             SizedBox(
-              width: 44,
-              height: 44,
+              width: extent,
+              height: extent,
               child: PopupMenuButton<int>(
                 tooltip: mobileText(context, '更多操作'),
                 padding: EdgeInsets.zero,
-                icon: const MobileOutlineIcon(CupertinoIcons.ellipsis, size: 22),
+                icon: const MobileOutlineIcon(
+                  CupertinoIcons.ellipsis,
+                  size: 22,
+                ),
                 onSelected: (index) => actions[index].onSelected?.call(),
                 itemBuilder: (_) => [
                   for (var i = 0; i < actions.length; i++)

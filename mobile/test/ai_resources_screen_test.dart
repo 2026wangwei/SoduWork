@@ -16,172 +16,7 @@ import 'package:soduwork_mobile/ui/mobile_theme.dart';
 
 void main() {
   testWidgets(
-    'a proxy HTML page is an actionable error, not an empty environment',
-    (tester) async {
-      tester.view.physicalSize = const Size(320, 740);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      var repaired = false;
-      final state = _State(
-        MockClient(
-          (request) async => repaired
-              ? _json({'environments': []})
-              : http.Response('<html>Proxy sign in</html>', 200),
-        ),
-      );
-      addTearDown(state.dispose);
-      await tester.pumpWidget(_app(state, section: AiResourceSection.cloud));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('目录格式不正确'), findsOneWidget);
-      expect(find.textContaining('尚无可用云端环境'), findsNothing);
-      expect(find.byType(LinearProgressIndicator), findsNothing);
-      repaired = true;
-      await tester.scrollUntilVisible(find.text('重新加载'), 140);
-      await tester.tap(find.text('重新加载'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('目录格式不正确'), findsNothing);
-      expect(find.textContaining('尚无可用云端环境'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  for (final status in [
-    'paused',
-    'disabled',
-    'revoked',
-    'deployment_restricted',
-    'at_capacity',
-  ]) {
-    testWidgets('online $status environment cannot advertise a ready Agent', (
-      tester,
-    ) async {
-      final state = _State(
-        MockClient(
-          (request) async => _json({
-            'environments': [
-              {
-                'name': '已配置的云电脑',
-                'online': true,
-                'status': status,
-                'statusReason': '服务端限制接单',
-                'agents': [
-                  {'id': 'pi', 'name': 'Pi', 'ready': true},
-                ],
-              },
-            ],
-          }),
-        ),
-      );
-      addTearDown(state.dispose);
-      await tester.pumpWidget(_app(state, section: AiResourceSection.cloud));
-      await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(find.text('Pi'), 120);
-      expect(find.text('已就绪'), findsNothing);
-      expect(find.byIcon(Icons.check_circle_outline_rounded), findsNothing);
-      expect(find.text('服务端限制接单'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
-  }
-
-  testWidgets(
-    'unsupported environment API explains version mismatch rather than empty setup',
-    (tester) async {
-      final state = _State(
-        MockClient((request) async => _json({'detail': 'Not Found'}, 404)),
-      );
-      addTearDown(state.dispose);
-      await tester.pumpWidget(_app(state, section: AiResourceSection.cloud));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('当前服务尚未提供云环境目录'), findsOneWidget);
-      expect(find.textContaining('尚无可用云端环境'), findsNothing);
-      expect(find.text('连接服务：hub.test'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  for (final online in [true, false]) {
-    testWidgets(
-      'cloud preparation catalog includes uninstalled Pi, online=$online',
-      (tester) async {
-        final methods = <String>[];
-        final state = _State(
-          MockClient((request) async {
-            methods.add(request.method);
-            return _json({
-              'environments': [
-                {
-                  'name': '团队开发环境',
-                  'online': online,
-                  'statusText': online ? '可执行' : '离线',
-                  'agents': [
-                    {'id': 'opencode', 'name': 'OpenCode', 'ready': true},
-                  ],
-                  'availableAgents': [
-                    {
-                      'id': 'pi',
-                      'name': 'Pi',
-                      'installed': false,
-                      'ready': false,
-                      'installable': true,
-                    },
-                    {
-                      'id': 'opencode',
-                      'name': 'OpenCode',
-                      'installed': true,
-                      'ready': true,
-                      'installable': true,
-                    },
-                  ],
-                },
-              ],
-            });
-          }),
-        );
-        addTearDown(state.dispose);
-        await tester.pumpWidget(_app(state, section: AiResourceSection.cloud));
-        await tester.pumpAndSettle();
-        expect(find.text('Pi'), findsOneWidget);
-        expect(find.text('OpenCode'), findsOneWidget);
-        expect(find.text('未安装'), online ? findsOneWidget : findsNothing);
-        expect(find.text('已就绪'), online ? findsOneWidget : findsNothing);
-        expect(find.text('等待环境连接'), online ? findsNothing : findsNWidgets(2));
-        await tester.scrollUntilVisible(find.textContaining('准备底座：'), 150);
-        expect(methods, ['GET']);
-        expect(tester.takeException(), isNull);
-      },
-    );
-  }
-
-  testWidgets(
-    'legacy cloud inventory remains visible without preparation catalog',
-    (tester) async {
-      final state = _State(
-        MockClient(
-          (request) async => _json({
-            'environments': [
-              {
-                'name': '旧版环境',
-                'online': true,
-                'agents': [
-                  {'id': 'pi', 'name': 'Pi', 'ready': true},
-                ],
-              },
-            ],
-          }),
-        ),
-      );
-      addTearDown(state.dispose);
-      await tester.pumpWidget(_app(state, section: AiResourceSection.cloud));
-      await tester.pumpAndSettle();
-      expect(find.text('Pi'), findsOneWidget);
-      expect(find.text('已就绪'), findsOneWidget);
-      expect(find.textContaining('准备底座：'), findsNothing);
-    },
-  );
-
-  testWidgets(
-    '320px dark page loads real catalogs without automatically testing models',
+    '320px dark page loads authorized models without automatically testing models',
     (tester) async {
       tester.view.physicalSize = const Size(320, 568);
       tester.view.devicePixelRatio = 1;
@@ -199,11 +34,8 @@ void main() {
       await tester.pumpWidget(_app(state, dark: true));
       await tester.pumpAndSettle();
       expect(find.text('团队模型 A'), findsOneWidget);
-      expect(
-        routes,
-        unorderedEquals(['/api/v1/ai-agents', '/api/v1/cloud-environments']),
-      );
-      await tester.scrollUntilVisible(find.textContaining('尚无可用云端环境'), 180);
+      expect(routes, equals(['/api/v1/ai-agents']));
+      expect(find.text('云端环境'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
@@ -246,32 +78,21 @@ void main() {
     },
   );
 
-  testWidgets('partial failures preserve usable models and allow retry', (
-    tester,
-  ) async {
-    var environmentCalls = 0;
+  testWidgets('a failed catalog request can be retried', (tester) async {
+    var calls = 0;
     final state = _State(
       MockClient((request) async {
-        if (request.url.path.endsWith('/ai-agents')) return _catalog();
-        environmentCalls++;
-        return environmentCalls == 1
-            ? _json({'detail': '执行环境暂不可用'}, 503)
-            : _json({
-                'environments': [
-                  {'name': '我的电脑', 'statusText': '可执行', 'statusReason': '连接正常'},
-                ],
-              });
+        expect(request.url.path, '/api/v1/ai-agents');
+        return ++calls == 1 ? _json({'detail': '模型服务暂不可用'}, 503) : _catalog();
       }),
     );
     addTearDown(state.dispose);
     await tester.pumpWidget(_app(state));
     await tester.pumpAndSettle();
-    expect(find.text('团队模型 A'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('重新加载'), 160);
     await tester.tap(find.text('重新加载'));
     await tester.pumpAndSettle();
-    expect(find.text('我的电脑'), findsOneWidget);
-    expect(find.text('执行环境暂不可用'), findsNothing);
+    expect(find.text('团队模型 A'), findsOneWidget);
+    expect(calls, 2);
   });
 
   testWidgets('switching account discards late previous-account catalogs', (
@@ -308,17 +129,13 @@ void main() {
   });
 }
 
-Widget _app(
-  MobileState state, {
-  bool dark = false,
-  AiResourceSection section = AiResourceSection.all,
-}) => MobileScope(
+Widget _app(MobileState state, {bool dark = false}) => MobileScope(
   state: state,
   child: MaterialApp(
     theme: SoduWorkTheme.light(
       SoduWorkBrandTheme(brightness: dark ? Brightness.dark : Brightness.light),
     ),
-    home: AiResourcesScreen(section: section),
+    home: const AiResourcesScreen(),
   ),
 );
 

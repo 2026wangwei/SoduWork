@@ -59,8 +59,8 @@ class _ExecutionOptions extends StatefulWidget {
 }
 
 class _ExecutionOptionsState extends State<_ExecutionOptions> {
-  List<Map<String, dynamic>> _targets = [], _repos = [];
-  String _error = '', _repoError = '';
+  List<Map<String, dynamic>> _targets = [];
+  String _error = '';
   bool _loading = true;
   int? _identity;
 
@@ -73,7 +73,6 @@ class _ExecutionOptionsState extends State<_ExecutionOptions> {
       _load();
     } else if (_identity != identity) {
       _targets = [];
-      _repos = [];
       _loading = false;
       _error = '账号已切换，请关闭后重新打开。';
     }
@@ -85,42 +84,29 @@ class _ExecutionOptionsState extends State<_ExecutionOptions> {
     setState(() {
       _loading = true;
       _error = '';
-      _repoError = '';
     });
-    final result = await Future.wait([
-      state.cloudConversationTargets().then<Object>(
-        (value) => value,
-        onError: (Object e) => e,
-      ),
-      state.api.executionRepositories().then<Object>(
-        (value) => value,
-        onError: (Object e) => e,
-      ),
-    ]);
-    if (!mounted || state.identityRevision != identity) return;
-    setState(() {
-      _loading = false;
-      if (result[0] is Map<String, dynamic>) {
-        final seen = <String>{};
-        _targets = ((result[0] as Map)['targets'] as List? ?? const [])
+    try {
+      final result = await state.cloudConversationTargets();
+      if (!mounted || state.identityRevision != identity) return;
+      final seen = <String>{};
+      setState(() {
+        _loading = false;
+        _targets = (result['targets'] as List? ?? const [])
             .whereType<Map>()
             .map(normalizeExecutionTarget)
-            .where((row) => isUsableExecutionTarget(row))
+            .where(isUsableExecutionTarget)
             .where(
               (row) => seen.add('${row['runnerId'] ?? ''}:${row['agentId']}'),
             )
             .toList();
-      } else {
+      });
+    } catch (_) {
+      if (!mounted || state.identityRevision != identity) return;
+      setState(() {
+        _loading = false;
         _error = '暂时无法读取执行底座，请重试。';
-      }
-      if (result[1] is Map<String, dynamic>) {
-        _repos = ((result[1] as Map)['repos'] as List? ?? const [])
-            .whereType<Map<String, dynamic>>()
-            .toList();
-      } else {
-        _repoError = '工程目录暂时无法读取。';
-      }
-    });
+      });
+    }
   }
 
   @override
@@ -207,64 +193,6 @@ class _ExecutionOptionsState extends State<_ExecutionOptions> {
                       ),
                     ),
             ),
-          const SizedBox(height: 20),
-          Divider(color: theme.line),
-          const SizedBox(height: 16),
-          Text(
-            mobileText(context, '工程'),
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w600,
-              color: theme.ink,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            mobileText(context, '工程工作目录目前需从电脑端发起。侧栏的项目用于整理对话，不会改变执行目录。'),
-            style: TextStyle(color: theme.inkSecondary, height: 1.6),
-          ),
-          if (_repoError.isNotEmpty)
-            Text(
-              mobileText(context, _repoError),
-              style: TextStyle(color: theme.inkMuted),
-            ),
-          for (final repo in _repos)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(CupertinoIcons.folder, color: theme.inkSecondary),
-              title: Text((repo['name'] ?? '').toString()),
-              subtitle: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text((repo['projectName'] ?? '').toString()),
-                  Text(
-                    mobileText(context, '电脑端发起'),
-                    style: TextStyle(
-                      fontSize: 12,
-                      height: 1.5,
-                      color: theme.inkMuted,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          const SizedBox(height: 24),
-          Text(
-            mobileText(context, 'Loop · 持续执行'),
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w600,
-              color: theme.ink,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            mobileText(
-              context,
-              '围绕目标反复执行、验证，直到满足验收标准。目前需从电脑端发起，手机端暂不能启动或控制 Loop。',
-            ),
-            style: TextStyle(color: theme.inkSecondary, height: 1.6),
-          ),
         ],
       ),
     );

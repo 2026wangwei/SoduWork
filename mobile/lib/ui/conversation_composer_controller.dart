@@ -29,6 +29,18 @@ class ConversationComposerController extends ChangeNotifier {
   int get generation => _generation;
   bool isCurrent(int value) => !_disposed && value == _generation;
 
+  void focusForTyping() {
+    if (!editor.selection.isValid) {
+      _applying = true;
+      try {
+        editor.selection = TextSelection.collapsed(offset: editor.text.length);
+      } finally {
+        _applying = false;
+      }
+    }
+    focus.requestFocus();
+  }
+
   void reportError(String message) {
     if (_disposed) return;
     error = message;

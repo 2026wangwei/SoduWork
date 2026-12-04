@@ -232,29 +232,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                   MaterialPageRoute(
                                     builder: (_) => Theme(
                                       data: resourceTheme,
-                                      child: const AiResourcesScreen(
-                                        section: AiResourceSection.models,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              _divider(context),
-                              ListTile(
-                                leading: const MobileOutlineIcon(
-                                  Icons.cloud_outlined,
-                                ),
-                                title: Text(mobileText(context, '云端环境')),
-                                trailing: const MobileOutlineIcon(
-                                  Icons.chevron_right_rounded,
-                                ),
-                                onTap: () => Navigator.of(context).push(
-                                  MaterialPageRoute(
-                                    builder: (_) => Theme(
-                                      data: resourceTheme,
-                                      child: const AiResourcesScreen(
-                                        section: AiResourceSection.cloud,
-                                      ),
+                                      child: const AiResourcesScreen(),
                                     ),
                                   ),
                                 ),

@@ -215,18 +215,22 @@ class _DrawerAccountFooterState extends State<DrawerAccountFooter> {
                   width: 48,
                   height: 44,
                 ),
-                icon: Badge(
-                  isLabelVisible: count > 0,
-                  backgroundColor: theme.danger,
-                  textColor: SoduWorkTheme.readableOn(theme.danger),
-                  label: Text(
-                    count > 99 ? '99+' : '$count',
-                    semanticsLabel: '$count',
-                  ),
-                  child: MobileOutlineIcon(
-                    CupertinoIcons.bell,
-                    size: 21,
-                    color: theme.inkSecondary,
+                icon: Semantics(
+                  label: bellLabel,
+                  value: count > 0
+                      ? mobileText(context, '{0} 条未读消息', values: [count])
+                      : null,
+                  excludeSemantics: true,
+                  child: Badge(
+                    isLabelVisible: count > 0,
+                    backgroundColor: theme.danger,
+                    textColor: SoduWorkTheme.readableOn(theme.danger),
+                    label: Text(count > 99 ? '99+' : '$count'),
+                    child: MobileOutlineIcon(
+                      CupertinoIcons.bell,
+                      size: 21,
+                      color: theme.inkSecondary,
+                    ),
                   ),
                 ),
               ),

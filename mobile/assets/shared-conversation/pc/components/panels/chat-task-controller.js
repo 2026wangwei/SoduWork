@@ -64,7 +64,8 @@
   function reworkDraft(task, feedback) {
     const item = task || {};
     const title = String(item.title || item.name || '当前需求').trim();
-    const note = String(feedback || item.workRouting?.reworkPending?.feedback || '').trim();
+    const pending = item.workRouting?.reworkPending;
+    const checks = pending?.failedChecks;
     const rawFiles = item.attachments || item.materials || item.files || [];
     const fileRows = Array.isArray(rawFiles) ? rawFiles
       .filter(file => file && typeof file === 'object' && String(file.role || '') !== 'rework_input') : [];
@@ -99,15 +100,32 @@
           .filter(Boolean).join('，');
         return name + (identity ? '（' + identity + '）' : '');
       }).filter(Boolean);
-    const currentFiles = files;
-    return [
+    const context = [
       '请继续修复需求：' + title,
-      currentFiles.length ? '上一轮交付物（必须先读取并在其基础上修改，禁止从头重做）：\n' +
-        currentFiles.slice(0, 30).map(value => '- ' + value).join('\n') :
+      files.length ? '上一轮交付物（必须先读取并在其基础上修改，禁止从头重做）：\n' +
+        files.slice(0, 30).map(value => '- ' + value).join('\n') :
         '上一轮交付物：请先读取需求当前的最新交付和附件，再在其基础上修改，禁止从头重做。',
-      note ? '请按以下验收意见修改现有交付：\n' + note : '请继续修改当前交付并重新提交验收。',
-      '修改完成后请重新完整提交交付结果；修正版请沿用原文件语义并以新的交付轮次区分上一版。',
     ].join('\n\n');
+    const finish = '修改完成后请重新完整提交交付结果；修正版请沿用原文件语义并以新的交付轮次区分上一版。';
+    let note = String(feedback || pending?.feedback || '').trim();
+    if (Array.isArray(checks) && checks.length) {
+      const row = (index, label, evidence) => (index + 1) + '. ' + label + '\n' + evidence;
+      note = checks.map((check, index) => row(index, check.label, check.evidence)).join('\n\n');
+      // Leave room under the 50,000-character send limit for the original decision and task framing.
+      const budget = 48000 - context.length - finish.length;
+      if (note.length > budget) {
+        const notice = '以上为验收依据摘录。每项完整依据可在需求详情中查看。';
+        const perCheck = Math.max(24, Math.floor((budget - notice.length - 2) / checks.length) - 8);
+        const excerpt = (value, limit) => value.length <= limit ? value :
+          value.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
+        note = checks.map((check, index) => {
+          const label = excerpt(check.label, perCheck - Math.min(check.evidence.length, Math.ceil(perCheck / 2)));
+          return row(index, label, excerpt(check.evidence, perCheck - label.length));
+        }).concat(notice).join('\n\n');
+      }
+    }
+    const instruction = note ? '请按以下验收意见修改现有交付：\n' + note : '请继续修改当前交付并重新提交验收。';
+    return [context, instruction, finish].join('\n\n');
   }
 
   function acceptanceResolution(task, trace, approvalId = '') {
@@ -332,6 +350,8 @@
     const key = String(id || '').trim();
     const x = ctx._collabTasks.get(key);
     if (!x) return;
+    const intent = ctx._composerRework?.();
+    if (intent && intent.taskId !== key && !options?.preview && !options?.keepPicker) ctx._discardComposerRework();
     ctx._activeCollabTaskId = key;
     ctx._collaborationTask = x.task || ctx._collaborationTask;
     ctx._collaborationTaskId = key;
@@ -347,17 +367,31 @@
     ctx._render();
   }
 
-  function _prefillReworkInput(taskSnapshot, title) {
+  function _prepareReworkDraft(task) {
     const input = ctx._mount()?.querySelector('#nchatInput');
-    if (!input || String(input.value || '').trim()) return;
-    const task = taskSnapshot || ctx._collaborationTask || { title };
-    const feedback = task?.workRouting?.reworkPending?.feedback || '';
-    input.value = reworkDraft(task, feedback);
+    if (!input) return;
+    const draft = reworkDraft(task, task.workRouting?.reworkPending?.feedback);
+    ctx._sessionOptions = { ...ctx._sessionOptions, reworkSession: true, reworkTaskId: task.id,
+      reworkRequestId: task.workRouting?.reworkPending?.requestId || '', reworkOwner: ctx._draftOwnerScope?.() || '',
+      acceptanceSession: false, acceptanceExecutionSession: false, approvalId: '', acceptanceAttachmentIds: [] };
+    if (!input.value.trim()) input.value = draft;
     input.dispatchEvent(new Event('input', { bubbles: true }));
+    ctx._render?.();
+  }
+
+  function _offerReworkDraft(taskId, approvalId) {
+    const task = ctx._collabTasks.get(taskId)?.task;
+    const pending = task?.workRouting?.reworkPending;
+    const input = ctx._mount()?.querySelector('#nchatInput');
+    if (!approvalId || ctx._activeCollabTaskId !== taskId || ctx._sessionOptions?.acceptanceSession || ctx._composerRework?.() || !input || input.value.trim() ||
+        ctx._runtimeBusy?.() || task?.canContinueExecution !== true || !pending ||
+        pending.requestId !== approvalId || task.workRouting.conversationTurn?.conversationId !== ctx._sessionId) return;
+    _prepareReworkDraft(task);
   }
 
   function _activateAcceptanceContext(opts, taskSnapshot, label) {
     if (!opts?.acceptanceSession && !opts?.acceptanceExecutionSession) return;
+    ctx._discardComposerRework?.();
     const taskId = String(opts.taskId || taskSnapshot?.id || ctx._sessionOptions.taskRef || '').trim();
     const approvalId = String(opts.approvalId || ''), mode = opts.acceptanceMode === 'auto' ? 'auto' : 'manual';
     const scope = JSON.stringify([taskId,approvalId,mode]);
@@ -886,12 +920,12 @@
         if (seq !== ctx._taskOpenSeq || !current()) return false;
         if (!bound) { ctx._taskOpenPending = false; ctx._render(); return false; }
       }
-      _bindCollaborationTask(id, label, { persist: false, taskMeta: taskSnapshot || {},
+      _bindCollaborationTask(id, label, { persist: false, activate: opts.reworkSession, taskMeta: taskSnapshot || {},
         projectId: taskProjectId, repoId: taskRepoId, queueMode });
       _activateAcceptanceContext(opts, taskSnapshot, label);
       ctx._taskOpenPending = false;
       ctx._render();
-      if (opts.reworkSession) _prefillReworkInput(taskSnapshot, label);
+      if (opts.reworkSession) _prepareReworkDraft(taskSnapshot);
       return true;
     }
     if (ctx._ref && ctx._snap && !_taskSnapshotIsStale() && !opts.forceNew && (reuseCurrent || sameProject)) {
@@ -900,10 +934,11 @@
       if (!bound) { ctx._taskOpenPending = false; return false; }
       ctx._sessionOptions = {...ctx._sessionOptions, projectId: currentProjectId || taskProjectId,
         repoId: ctx._sessionOptions.repoId || taskRepoId, queueMode};
-      _bindCollaborationTask(id, label, { persist: false, taskMeta: taskSnapshot || {},
+      _bindCollaborationTask(id, label, { persist: false, activate: opts.reworkSession, taskMeta: taskSnapshot || {},
         projectId: taskProjectId, repoId: taskRepoId, queueMode });
       ctx._taskOpenPending = false;
       ctx._render();
+      if (opts.reworkSession) _prepareReworkDraft(taskSnapshot);
       return true;
     }
     const mappedChatId = opts.forceNew ? '' : String(exactChatId ||
@@ -1048,7 +1083,7 @@
       if (seq !== ctx._taskOpenSeq || !current()) return false;
       if (!bound) { ctx._taskOpenPending = false; ctx._render(); return false; }
     }
-    _bindCollaborationTask(id, label, { persist: false, taskMeta: taskSnapshot || {},
+    _bindCollaborationTask(id, label, { persist: false, activate: opts.reworkSession, taskMeta: taskSnapshot || {},
       projectId: taskProjectId, repoId: taskRepoId, queueMode });
     if (!bindAfterDraftOpen && (!ctx._boundFromServer || opts.acceptanceExecutionSession === true)) {
       const bound = await _persistTaskBinding(id, label);
@@ -1072,9 +1107,7 @@
     }
     const newReworkSession = opts.reworkSession === true && (opts.forceNew === true || recoverDeletedRework);
     if (newReworkSession) {
-      const input = ctx._mount()?.querySelector('#nchatInput');
-      const feedback = taskSnapshot?.workRouting?.reworkPending?.feedback || '';
-      let reworkTask = taskSnapshot || {id, title: label};
+      let reworkTask = taskSnapshot;
       if (!reworkTask.attachments?.length && typeof global.SoduWorkAPI?.listAttachments === 'function') {
         try {
           const listed = await global.SoduWorkAPI.listAttachments(id);
@@ -1083,16 +1116,12 @@
         } catch (_) { /* send-time task-input loading remains authoritative */ }
       }
       if (seq !== ctx._taskOpenSeq || !current()) return false;
-      if (input && !input.value) {
-        input.value = reworkDraft(reworkTask, feedback);
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-      }
-    }
-    if (opts.reworkSession && !newReworkSession) _prefillReworkInput(taskSnapshot, label);
+      _prepareReworkDraft(reworkTask);
+    } else if (opts.reworkSession) _prepareReworkDraft(taskSnapshot);
     return true;
   }
 
-    return { _taskExecutionConfig, _collabState, _ensureCollabView, _collabAction, _openTaskPicker, _selectCollabTask, _loadCollabTask, _restoreTaskTranscript, _clearFinishedAcceptanceContext, _loadCollabRun, _scheduleCollabPoll, _taskSnapshotIsStale, _isEmptyStalledSnapshot, _collabTerminal, _collabRunning, _collabStatus, _collabEntryStatus, _collabEntries, _collabQueueMode, _collabProjectId, _setCollabEntryStatus, _nextCollabEntry, _persistTaskBinding, _bindCollaborationTask, _restoreCollaboration, _openTask, _renderTaskStartPrompt, _startTask, _startTaskCommand, enqueueTask };
+    return { _offerReworkDraft, _taskExecutionConfig, _collabState, _ensureCollabView, _collabAction, _openTaskPicker, _selectCollabTask, _loadCollabTask, _restoreTaskTranscript, _clearFinishedAcceptanceContext, _loadCollabRun, _scheduleCollabPoll, _taskSnapshotIsStale, _isEmptyStalledSnapshot, _collabTerminal, _collabRunning, _collabStatus, _collabEntryStatus, _collabEntries, _collabQueueMode, _collabProjectId, _setCollabEntryStatus, _nextCollabEntry, _persistTaskBinding, _bindCollaborationTask, _restoreCollaboration, _openTask, _renderTaskStartPrompt, _startTask, _startTaskCommand, enqueueTask };
   }
   global.ChatTaskController = { create, isPickableTask, acceptanceDraft, reworkDraft, acceptanceResolution };
 })(window);

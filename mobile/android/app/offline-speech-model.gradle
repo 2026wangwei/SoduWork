@@ -1,0 +1,98 @@
+import org.gradle.api.file.ArchiveOperations
+import java.security.DigestInputStream
+import java.security.MessageDigest
+import javax.inject.Inject
+
+// Use Gradle's dependency cache when building offline. The same pins also apply to local mirrors.
+def modelName = 'sherpa-onnx-zipformer-ctc-small-zh-int8'
+def modelVersion = '2025-07-16'
+def sdkName = 'sherpa-onnx-static-link-onnxruntime'
+def sdkVersion = '2.0.3'
+
+def sourceArchive = { String module, String version, String tag, String extension, String environmentKey ->
+    def group = 'com.k2fsa.sherpa.releases'
+    def repo = repositories.ivy {
+        name = "SherpaOfflineSpeech-${module}"
+        url = uri("https://github.com/k2-fsa/sherpa-onnx/releases/download/${tag}/")
+        patternLayout { artifact('[artifact]-[revision].[ext]') }
+        metadataSources { artifact() }
+    }
+    repositories.exclusiveContent {
+        forRepositories(repo)
+        filter { includeModule(group, module) }
+    }
+    def download = configurations.detachedConfiguration(dependencies.create("${group}:${module}:${version}@${extension}"))
+    return layout.file(providers.environmentVariable(environmentKey).map { file(it) }
+        .orElse(providers.provider { download.singleFile }))
+}
+
+abstract class VerifiedSpeechAsset extends DefaultTask {
+    @InputFile @PathSensitive(PathSensitivity.NONE)
+    abstract RegularFileProperty getArchive()
+    @Input abstract Property<String> getExpectedDigest()
+
+    protected File verifiedArchive() {
+        def archive = getArchive().get().asFile
+        def sha = MessageDigest.getInstance('SHA-256')
+        archive.withInputStream { input ->
+            new DigestInputStream(input, sha).transferTo(OutputStream.nullOutputStream())
+        }
+        def digest = sha.digest().encodeHex().toString()
+        if (digest != expectedDigest.get()) {
+            throw new GradleException("Offline speech asset checksum mismatch for ${archive.name}: ${digest}")
+        }
+        return archive
+    }
+}
+
+abstract class PrepareSpeechRuntime extends VerifiedSpeechAsset {
+    @OutputFile abstract RegularFileProperty getRuntimeAar()
+
+    @TaskAction void prepare() {
+        def source = verifiedArchive()
+        def output = runtimeAar.get().asFile
+        output.parentFile.mkdirs()
+        java.nio.file.Files.copy(source.toPath(), output.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+}
+
+abstract class PrepareOfflineSpeechModel extends VerifiedSpeechAsset {
+    @Input abstract Property<String> getModelName()
+    @OutputDirectory abstract DirectoryProperty getOutputDirectory()
+    @Inject abstract ArchiveOperations getArchives()
+    @Inject abstract FileSystemOperations getFileOperations()
+
+    @TaskAction void unpack() {
+        def archive = verifiedArchive()
+        def directory = modelName.get()
+        def destination = outputDirectory.get().asFile
+        fileOperations.sync {
+            from(archives.tarTree(archive))
+            include("${directory}/model.int8.onnx", "${directory}/tokens.txt")
+            into(destination)
+        }
+        for (String name in ['model.int8.onnx', 'tokens.txt']) {
+            if (!new File(destination, "${directory}/${name}").isFile()) {
+                throw new GradleException("Missing speech model asset: ${name}")
+            }
+        }
+    }
+}
+
+def sdk = sourceArchive(sdkName, sdkVersion, "v${sdkVersion}", 'aar', 'SODUWORK_SHERPA_ANDROID_AAR')
+def runtime = tasks.register('prepareOfflineSpeechRuntime', PrepareSpeechRuntime) {
+    archive.set(sdk)
+    expectedDigest.set('7744a3a8f08f017d59c2d8ed8d9b700345561f5abe9f4e06dc6eaef3a0b977b4')
+    runtimeAar.set(layout.buildDirectory.file("verified-speech-runtime/${sdkName}-${sdkVersion}.aar"))
+}
+dependencies.add('implementation', files(runtime.flatMap { it.runtimeAar }))
+
+def model = sourceArchive(modelName, modelVersion, 'asr-models', 'tar.bz2', 'SODUWORK_SHERPA_MODEL_ARCHIVE')
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    def prepareModel = tasks.register("prepare${variant.name.capitalize()}OfflineSpeechModel", PrepareOfflineSpeechModel) {
+        archive.set(model)
+        getModelName().set("${modelName}-${modelVersion}")
+        expectedDigest.set('6a71c0cc442ba85ac1455ca23e4561e2a1ef18e55269a184a649d54e9cd0524c')
+    }
+    variant.sources.assets.addGeneratedSourceDirectory(prepareModel, { it.outputDirectory })
+}

@@ -52,7 +52,7 @@ class _PairDialogState extends State<_PairDialog> {
     canPop: !_busy,
     child: AlertDialog(
       scrollable: true,
-      title: Text(mobileText(context, '配对电脑')),
+      title: Text(mobileText(context, '配对以查看电脑历史')),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -61,7 +61,7 @@ class _PairDialogState extends State<_PairDialog> {
           Text(
             mobileText(
               context,
-              '在同账号电脑的「本人设备直连」点「生成迁移配对信息」。把完整信息粘贴到这里，再到电脑上确认配对。',
+              '在同账号电脑打开「个人信息 → 登录设备 → 本人设备直连与会话迁移」，点「开启直连」，再点「生成迁移配对信息」。将完整信息粘贴到这里，然后在电脑上确认。',
             ),
           ),
           const SizedBox(height: 12),

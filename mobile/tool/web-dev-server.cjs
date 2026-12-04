@@ -85,6 +85,7 @@ function apiAllowed(pathname, method) {
   if (pathname === '/api/v1/cloud-conversations') return method === 'GET';
   if (pathname === '/api/v1/repos') return method === 'GET';
   if (pathname === '/api/v1/cloud-environments') return method === 'GET';
+  if (/^\/api\/v1\/cloud-environments\/[A-Za-z0-9_-]{1,80}$/.test(pathname)) return method === 'PATCH';
   if (pathname === '/api/v1/ai-proxy/config') return method === 'GET';
   if (pathname === '/api/v1/ai-proxy/v1/chat/completions') return method === 'POST';
   return pathname === '/readyz' || /^\/api\/v1\/(?:clients\/enroll$|approvals(?:\/|$)|reports(?:\/|$)|team\/mates$|tasks(?:\/|$)|account-conversations(?:\/|$)|ai-agents$|cloud-conversations\/|attachments\/|deliveries\/|schedules(?:\/|$)|brief(?:\/|$)|personal-brief(?:\/|$))/.test(pathname);
@@ -118,7 +119,7 @@ function createWebDevServer({ publicRoot, upstreamOrigin = UPSTREAM, agent, tls,
     response.end(JSON.stringify({detail: {code, message}}));
   };
   const server = tls ? https.createServer(tls) : http.createServer();
-  server.on('request', (request, response) => {
+  server.on('request', async (request, response) => {
     const host = request.headers.host;
     // A top-level link from another app may carry cross-site fetch metadata.
     // Only the public preview entry may navigate; API and iframe requests keep
@@ -168,6 +169,32 @@ function createWebDevServer({ publicRoot, upstreamOrigin = UPSTREAM, agent, tls,
     if (!authAllowed || (modelConfig && !/^Device\s+\S+$/.test(headers.authorization || ''))) {
       response.writeHead(403).end(); return;
     }
+    let dispatchUpdate;
+    if (request.method === 'PATCH' && url.pathname.startsWith('/api/v1/cloud-environments/')) {
+      if (!/^Device\s+\S+$/.test(headers.authorization || '')) {
+        response.writeHead(403).end(); return;
+      }
+      // The phone can pause new sessions; desktop provisioning fields stay private.
+      try {
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of request) {
+          size += chunk.length;
+          if (size > Math.min(maxBody, 128)) { response.writeHead(413).end(); return; }
+          chunks.push(chunk);
+        }
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (!body || Object.keys(body).length !== 1 || !['accepting', 'draining'].includes(body.mode)) {
+          response.writeHead(403).end(); return;
+        }
+        dispatchUpdate = JSON.stringify({mode: body.mode});
+        headers['content-type'] = 'application/json';
+        headers['content-length'] = Buffer.byteLength(dispatchUpdate);
+      } catch {
+        if (!response.destroyed) response.writeHead(400).end();
+        return;
+      }
+    }
     const transport = upstream.protocol === 'https:' ? https : http;
     const outgoing = transport.request({ protocol: upstream.protocol, hostname: upstream.hostname,
       port: upstream.port || undefined, path: url.pathname + url.search,
@@ -198,7 +225,8 @@ function createWebDevServer({ publicRoot, upstreamOrigin = UPSTREAM, agent, tls,
       else response.destroy();
     });
     response.on('close', () => { if (!response.writableFinished) outgoing.destroy(); });
-    request.pipe(outgoing);
+    if (dispatchUpdate) outgoing.end(dispatchUpdate);
+    else request.pipe(outgoing);
   });
   // Transparent protocol tunnels: the Hub authenticates the short ticket or
   // device session in the first WS frame. This gateway never reads frames,

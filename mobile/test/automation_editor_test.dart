@@ -48,7 +48,7 @@ void main() {
     await tester.tap(find.text('Open plan'));
     await tester.pumpAndSettle();
     expect(result, isNull);
-    expect(find.text('请在创建此计划的设备上编辑、启用或运行'), findsOneWidget);
+    expect(find.textContaining('请在那台设备的「自动化」中'), findsOneWidget);
     expect(find.byType(AutomationEditor), findsNothing);
     expect(find.text('保存更改'), findsNothing);
   });
@@ -348,9 +348,7 @@ void main() {
     await _reveal(tester, find.byKey(const Key('automation-preserved-timing')));
     expect(find.text('Monthly'), findsOneWidget);
     expect(
-      find.text(
-        'Saving will keep the selected recurrence.',
-      ),
+      find.text('Saving will keep the selected recurrence.'),
       findsOneWidget,
     );
   });
@@ -521,6 +519,7 @@ void main() {
                 {
                   'key': 'runner:mine:pi',
                   'name': 'My PC Pi',
+                  'targetDesktopId': 'enrolled-computer',
                   'available': true,
                   'runnerKind': 'work-computer',
                   'online': true,
@@ -529,6 +528,10 @@ void main() {
             });
           }
           if (request.url.path.endsWith('preflight')) {
+            expect(
+              jsonDecode(request.body)['targetDesktopId'],
+              'enrolled-computer',
+            );
             return _json({'state': 'ready'});
           }
           saved = jsonDecode(request.body) as Map<String, dynamic>;
@@ -544,6 +547,7 @@ void main() {
       expect(find.text('启用自动化'), findsOneWidget);
       await _save(tester, enabled: true);
       expect(saved?['assigneeId'], 'runner:mine:pi');
+      expect(saved?['targetDesktopId'], 'enrolled-computer');
       expect(saved?['enabled'], isTrue);
 
       saved = null;
@@ -899,6 +903,11 @@ void main() {
               'every': 'weekly',
               'weekday': 5,
             },
+            {
+              'id': 'retired-workflow',
+              'name': '企业工作流模板',
+              'pluginBindingId': 'workflow',
+            },
           ]);
         }
         if (request.url.path.endsWith('task-execution-options')) {
@@ -914,11 +923,15 @@ void main() {
     await _reveal(tester, find.byTooltip('使用组织模板'));
     await tester.tap(find.byTooltip('使用组织模板'));
     await tester.pumpAndSettle();
+    expect(find.text('企业工作流模板'), findsNothing);
     await tester.tap(find.text('团队周报'));
     await tester.pumpAndSettle();
     expect(find.byType(AutomationEditor), findsOneWidget);
     expect(find.text('每周总结'), findsOneWidget);
     expect(find.text('汇总团队进展'), findsOneWidget);
+    await _reveal(tester, find.byKey(const Key('automation-execution-group')));
+    expect(find.text('插件自动化'), findsNothing);
+    expect(find.text('执行底座'), findsWidgets);
     expect(writes, 0);
     expect(tester.takeException(), isNull);
   });

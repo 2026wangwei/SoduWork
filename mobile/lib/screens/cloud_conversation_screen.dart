@@ -265,7 +265,7 @@ class _CloudConversationScreenState extends State<CloudConversationScreen>
         if (last > _since) _since = last;
         _reflectPending();
         if (!_pendingSends.values.any((item) => item.retryable)) {
-          _sessionError = '';
+          _sessionError = status == 'failed' ? (body['error'] ?? '').toString() : '';
         }
         final after = _awaitingRoundAfterSeq;
         if (after != null &&
@@ -647,7 +647,10 @@ class _CloudConversationScreenState extends State<CloudConversationScreen>
           ? null
           : CloudConversationHeader(
               textScaler: MediaQuery.textScalerOf(context),
-              title: widget.title.isEmpty ? '云端会话' : widget.title,
+              title: MobileScope.of(context).accountHistory.titleFor(
+                _conversationTaskId,
+                widget.title.isEmpty ? mobileText(context, '会话') : widget.title,
+              ),
               agentLabel: widget.agentLabel,
               engineLabel: _engineLabel,
               status: _status,
@@ -738,7 +741,7 @@ class _CloudConversationScreenState extends State<CloudConversationScreen>
                             Padding(
                               padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
                               child: MobileFeedbackCard(
-                                message: _sessionError,
+                                message: mobileText(context, _sessionError),
                                 isError: true,
                                 action: TextButton(
                                   onPressed: () => _load(

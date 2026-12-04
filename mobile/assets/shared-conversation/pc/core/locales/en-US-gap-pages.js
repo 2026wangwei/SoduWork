@@ -166,6 +166,8 @@
     '未填写': 'Not specified',
     '修改即用': 'Edit app',
     '媒体加载失败': 'Unable to load media',
+    '媒体声明格式无效': 'Invalid media declaration',
+    '当前会话的成果索引中未找到此媒体': 'Media not found in this conversation’s outputs',
     '媒体地址': 'Media URL',
     "总额度不限额": "No overall token limit",
     "平台模型额度已用完": "Platform model allowance is used up",

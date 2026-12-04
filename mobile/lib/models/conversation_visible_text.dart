@@ -10,7 +10,7 @@ String cloudHistoryTitle(dynamic items) {
   if (first == null) return '';
   final raw = first['full'];
   final value = raw == null || raw == '' ? first['text'] : raw;
-  var text = value is List
+  final text = value is List
       ? value
             .whereType<Map>()
             .map((v) => v['text'] ?? v['content'] ?? '')
@@ -18,6 +18,10 @@ String cloudHistoryTitle(dynamic items) {
       : value is String
       ? value
       : '';
+  return conversationTitleFromText(text);
+}
+
+String conversationTitleFromText(String text) {
   const envelopes = {
     'soduwork-material-context': 'context',
     'soduwork-input-attachments': 'files',

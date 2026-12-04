@@ -1,5 +1,6 @@
 import '../models/account_conversation.dart';
 import 'cloud_conversation_request.dart';
+import 'desktop_plugin_catalog.dart';
 import 'soduwork_api.dart';
 
 /// Adapts the selected PC's existing plugin service to the shared composer.
@@ -41,7 +42,9 @@ class DesktopConversationPlugins {
     check();
     final items = <Map<String, dynamic>>[];
     final available = <String, Map<String, dynamic>>{};
-    for (final raw in (catalog['plugins'] as List? ?? []).whereType<Map>()) {
+    final plugins = await desktopPluginRows(api, client, catalog, check);
+    check();
+    for (final raw in plugins) {
       if (raw['pluginId'] is! String || raw['checksum'] is! String) continue;
       final row = Map<String, dynamic>.from(raw);
       final id = 'desktop:$runner:${row['checksum']}:${row['pluginId']}';

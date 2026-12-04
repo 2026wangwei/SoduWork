@@ -319,40 +319,32 @@ void main() {
     },
   );
 
-  testWidgets('execution picker retains complete machine and project labels', (
-    tester,
-  ) async {
-    final state = SheetPolishState();
-    WorkExecutionChoice? chosen;
-    await mountSheetFixture(
-      tester,
-      state,
-      sheetLauncher((context) async {
-        chosen = await showWorkExecutionPicker(context);
-      }),
-    );
-    await tester.tap(find.text('打开'));
-    await tester.pumpAndSettle();
-    expect(find.text(sheetLongMachine), findsWidgets);
-    await tester.scrollUntilVisible(
-      find.text('电脑端发起'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    final target = find.textContaining('云端执行机');
-    await tester.scrollUntilVisible(
-      target,
-      -200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(target);
-    await tester.pumpAndSettle();
-    expect(chosen?.runnerId, 'runner-fixture');
-    expect(chosen?.id, 'codex');
-  });
+  testWidgets(
+    'execution picker retains complete machine labels and omits desktop-only controls',
+    (tester) async {
+      final state = SheetPolishState();
+      WorkExecutionChoice? chosen;
+      await mountSheetFixture(
+        tester,
+        state,
+        sheetLauncher((context) async {
+          chosen = await showWorkExecutionPicker(context);
+        }),
+      );
+      await tester.tap(find.text('打开'));
+      await tester.pumpAndSettle();
+      expect(find.text(sheetLongMachine), findsWidgets);
+      expect(find.text('电脑端发起'), findsNothing);
+      expect(find.text('Loop · 持续执行'), findsNothing);
+      expect(tester.takeException(), isNull);
+      final target = find.textContaining('云端执行机');
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+      expect(chosen?.runnerId, 'runner-fixture');
+      expect(chosen?.id, 'codex');
+    },
+  );
 
   testWidgets('nested execution selection returns to its containing sheet', (
     tester,

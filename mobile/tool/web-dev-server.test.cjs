@@ -346,7 +346,15 @@ test('local gateway preserves device auth while isolating the fixed upstream', a
       })).status, 200);
       assert.equal(calls.at(-1).headers.authorization, 'Bearer fixture-short-ticket');
       assert.equal((await fetch(base + '/api/v1/cloud-environments')).status, 200);
+      const update = base + '/api/v1/cloud-environments/fixture';
+      for (const mode of ['accepting', 'draining']) {
+        const result = await fetch(update, {method: 'PATCH', headers: {authorization: 'Device fixture'}, body: JSON.stringify({mode})});
+        assert.equal(result.status, 200);
+      }
       const before = calls.length;
+      for (const body of [{mode: 'disabled'}, {mode: 'accepting', name: 'new'}, {workRoot: '/test'}]) {
+        assert.equal((await fetch(update, {method: 'PATCH', headers: {authorization: 'Device fixture'}, body: JSON.stringify(body)})).status, 403);
+      }
       const denied = [
         ['/api/v1/ai-proxy/config', 'GET', 'Bearer fixture'],
         ['/api/v1/ai-proxy/config', 'GET', ''],
@@ -356,6 +364,8 @@ test('local gateway preserves device auth while isolating the fixed upstream', a
         ['/api/v1/ai-proxy/v1/chat/completions', 'POST', ''],
         ['/api/v1/ai-proxy/v1/models', 'GET', 'Bearer fixture'],
         ['/api/v1/cloud-environments', 'POST', 'Device fixture'],
+        ['/api/v1/cloud-environments/fixture', 'DELETE', 'Device fixture'],
+        ['/api/v1/cloud-environments/fixture', 'PATCH', ''],
         ['/api/v1/cloud-environments/fixture/credentials', 'POST', 'Device fixture'],
       ];
       for (const [route, method, authorization] of denied) {

@@ -10,10 +10,16 @@ Future<void> ensureAutomationExecutionReady(
   Future<void> Function(Duration)? wait,
 }) async {
   checkCurrent();
-  // Only a successful Hub preflight can identify an independently consumed run.
-  if (preflight?['state'] == 'ready' &&
-      preflight?['executionMode'] == 'soduwork.cloud-automation/v1') {
-    return;
+  // The origin helper is not the consumer for a cloud run or a pinned PC.
+  if (preflight?['state'] == 'ready') {
+    final mode = preflight?['executionMode'];
+    final desktop = configuration['targetDesktopId'];
+    if (mode == 'soduwork.cloud-automation/v1' ||
+        (mode == 'soduwork.automation-conversation/v1' &&
+            desktop is String &&
+            desktop.isNotEmpty)) {
+      return;
+    }
   }
   if (!api.isLocalDevelopment ||
       (configuration['pluginBindingId']?.toString().trim() ?? '').isNotEmpty) {

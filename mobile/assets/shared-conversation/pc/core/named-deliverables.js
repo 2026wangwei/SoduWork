@@ -5,13 +5,17 @@
     '.docx': 'document',
     '.doc': 'document',
     '.odt': 'document',
+    '.rtf': 'document',
+    '.pages': 'document',
     '.pptx': 'presentation',
     '.ppt': 'presentation',
     '.odp': 'presentation',
     '.xlsx': 'spreadsheet',
     '.xls': 'spreadsheet',
     '.ods': 'spreadsheet',
+    '.numbers': 'spreadsheet',
     '.csv': 'spreadsheet',
+    '.tsv': 'spreadsheet',
     '.pdf': 'pdf',
     '.html': 'website',
     '.htm': 'website',
@@ -90,15 +94,14 @@
     });
   }
 
+  function inProcessDirectory(relative) {
+    return relative.toLowerCase().split('/').slice(0, -1).some(part => PROCESS_DIRS.has(part));
+  }
+
   function isProcess(file) {
     const rel = String(file.relative || file.name || '').replace(/\\/g, '/').replace(/^\/+/, '');
     const name = rel.split('/').pop().toLowerCase();
     const stem = name.replace(/\.[^.]+$/, '');
-    const inProcessDir = rel
-      .toLowerCase()
-      .split('/')
-      .slice(0, -1)
-      .some((part) => PROCESS_DIRS.has(part));
     const configured = PROCESS_FILES.has(name) ||
       PROCESS_PREFIXES.some((prefix) => {
         return stem === prefix || stem.startsWith(prefix + '.');
@@ -113,7 +116,11 @@
       /(?:^|[-_.])(?:config|settings|lock|credentials?|secrets?|auth|tokens?|service[-_]account)(?:[-_.]|$)/i.test(stem) ||
       rel.split('/').slice(0, -1).some(part => part.startsWith('.') || /^(?:cache|config|configs|settings)$/i.test(part))
     );
-    return inProcessDir || configured || verificationShot || jsonProcess || isProcessName(stem);
+    // A test plan is a user-facing document. Other evidence markers on the
+    // same file (such as "test-plan-screenshot") still apply.
+    const processStem = ['document', 'pdf'].includes(kindOf(name))
+      ? stem.replace(/(?<![a-z0-9])test[-_ ]plans?(?![a-z0-9])/ig, '') : stem;
+    return inProcessDirectory(rel) || configured || verificationShot || jsonProcess || isProcessName(processStem);
   }
   // A weak filename reference cannot turn build inputs, helpers or secrets
   // into a delivery. An explicit manifest can still declare custom formats.
@@ -147,7 +154,11 @@
     }
     return false;
   }
-  const api = { generic, siteAsset, kindOf, isProcess, namesFile };
+  const authoringPlugins = new Set(['local:app-developer', 'local:plugin-builder', 'local:skill-studio']);
+  function packageAuthoring(plugins) {
+    return Array.isArray(plugins) && plugins.some(item => authoringPlugins.has(item?.pluginId || item));
+  }
+  const api = { generic, siteAsset, kindOf, inProcessDirectory, isProcess, namesFile, packageAuthoring };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else global.ChatNamedDeliverables = api;
 })(typeof window !== 'undefined' ? window : globalThis);

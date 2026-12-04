@@ -9,7 +9,11 @@ class HeldVoiceMessage {
   bool _closed = false;
   String? _transcript;
 
-  bool isCancelPosition(double y) => y - originY <= -48;
+  String? get finalTranscript => _transcript;
+
+  // Give the cancel boundary some tolerance while the finger is resting on it.
+  bool isCancelPosition(double y) =>
+      y - originY <= (cancelOnRelease ? -36 : -48);
 
   String? recognize(String text) {
     if (_closed) return null;

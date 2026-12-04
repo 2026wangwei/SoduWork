@@ -84,7 +84,6 @@ class _DrawerChat {
 
 class _ConversationDrawerState extends State<ConversationDrawer> {
   bool _archived = false;
-  bool _more = false;
   bool _localHistory = false;
   String _projectScope = '';
   String _projectDesktop = '';
@@ -224,7 +223,10 @@ class _ConversationDrawerState extends State<ConversationDrawer> {
     super.dispose();
   }
 
-  List<_DrawerChat> _chats(List<SessionFeedEntry> entries) {
+  List<_DrawerChat> _chats(
+    List<SessionFeedEntry> entries,
+    Set<String> pairedMembers,
+  ) {
     final accounts = conversationOriginals(
       widget.state.accountHistory.originals.directoryRecords,
       widget.state.accountConversations.conversations,
@@ -234,7 +236,22 @@ class _ConversationDrawerState extends State<ConversationDrawer> {
         ? desktop.where(
             (r) => r.localReplica && !r.deleted && r.archived == _archived,
           )
-        : recentDesktopConversations(desktop, accounts, entries);
+        : [
+            ...recentDesktopConversations(desktop, accounts, entries),
+            if (pairedMembers.isNotEmpty)
+              for (final record in desktop)
+                if (record.localReplica &&
+                    !record.deleted &&
+                    !record.archived &&
+                    (!record.canContinue || record.continuationId.isEmpty) &&
+                    record.sourceClientId ==
+                        widget.state.api.historyDesktopId &&
+                    pairedMembers.contains(
+                      DesktopSidebarOrder.key(record.sourceSessionId),
+                    ) &&
+                    !representedByOriginal(record, accounts, entries))
+                  record,
+          ];
     final sourceIds = cloudConversationSourceIds(entries);
     final rows = <_DrawerChat>[
       if (!_localHistory)
@@ -350,7 +367,9 @@ class _ConversationDrawerState extends State<ConversationDrawer> {
 
   Widget _chatRow(_DrawerChat row) => ConversationHistoryTile(
     title: row.title,
-    preserveTitle: !widget.preview && widget.state.accountHistory.hasResolvedTitle(row.taskId),
+    preserveTitle:
+        !widget.preview &&
+        widget.state.accountHistory.hasResolvedTitle(row.taskId),
     subtitle: row.subtitle,
     sourceIcon: row.icon,
     quietCompleted: row.quietCompleted,
@@ -362,7 +381,10 @@ class _ConversationDrawerState extends State<ConversationDrawer> {
     ...?_projectLinks?.aliases(taskId: row.taskId, accountId: row.accountId),
   };
 
-  List<Widget> _projectWidgets(Map<String, List<_DrawerChat>> children, List<ConversationProject> projects) {
+  List<Widget> _projectWidgets(
+    Map<String, List<_DrawerChat>> children,
+    List<ConversationProject> projects,
+  ) {
     final theme = context.soduWorkTheme;
     return [
       Padding(
@@ -496,10 +518,19 @@ class _ConversationDrawerState extends State<ConversationDrawer> {
     final entries = widget.preview
         ? buildSessionFeed(widget.state.tasks)
         : widget.state.accountHistory.clouds;
-    final rows = _chats(entries);
+
     final order = !widget.preview && widget.state.canPairHistoryDesktop
-        ? widget.state.api.pairedSidebarOrder : null;
-    final projects = order?.sorted(_projects, order.projects, (p) => [p.id]) ?? _projects;
+        ? widget.state.api.pairedSidebarOrder
+        : null;
+    final projects =
+        order?.sorted(_projects, order.projects, (project) => [project.id]) ??
+        _projects;
+    final pairedMembers = <String>{
+      if (order != null)
+        for (final project in projects)
+          ...?order.members[DesktopSidebarOrder.key(project.id)]?.keys,
+    };
+    final rows = _chats(entries, pairedMembers);
     final projectForMember = <String, int>{};
     if (!_localHistory && widget.onResource != null) {
       for (var index = 0; index < projects.length; index++) {
@@ -529,20 +560,29 @@ class _ConversationDrawerState extends State<ConversationDrawer> {
     }
 
     if (order != null && !_localHistory) {
-      final nativeIds = {for (final c in sync.conversations)
-        if (c.sourceClientId == widget.state.api.historyDesktopId) c.id: c.sourceSessionId};
+      final nativeIds = {
+        for (final c in sync.conversations)
+          if (c.sourceClientId == widget.state.api.historyDesktopId)
+            c.id: c.sourceSessionId,
+      };
       Iterable<String> aliases(_DrawerChat row) sync* {
         yield* _projectAliases(row);
         if (row.accountId.isNotEmpty) yield row.accountId;
         final native = nativeIds[row.accountId];
         if (native != null) yield native;
       }
+
       for (final project in projects) {
         final ranks = order.members[DesktopSidebarOrder.key(project.id)];
         if (ranks == null) continue;
         final children = projectRows.putIfAbsent(project.id, () => []);
         recent.removeWhere((row) {
-          if (row.section != 'native' || !aliases(row).any((id) => ranks.containsKey(DesktopSidebarOrder.key(id)))) return false;
+          if (row.section != 'native' ||
+              !aliases(
+                row,
+              ).any((id) => ranks.containsKey(DesktopSidebarOrder.key(id)))) {
+            return false;
+          }
           children.add(row);
           return true;
         });
@@ -593,29 +633,12 @@ class _ConversationDrawerState extends State<ConversationDrawer> {
                         () => widget.onResource!('automations'),
                       ),
                       _destination(
-                        _more
-                            ? CupertinoIcons.chevron_up
-                            : CupertinoIcons.ellipsis,
-                        _more ? '收起' : '更多',
-                        () => setState(() => _more = !_more),
-                      ),
-                    ],
-                  ]),
-                  if (widget.onResource != null && _more)
-                    _destinationGrid([
-                      _destination(
                         CupertinoIcons.slider_horizontal_3,
                         '我的模型',
                         () => widget.onResource!('models'),
-                        quiet: true,
                       ),
-                      _destination(
-                        CupertinoIcons.cloud,
-                        '云端环境',
-                        () => widget.onResource!('cloud'),
-                        quiet: true,
-                      ),
-                    ]),
+                    ],
+                  ]),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
                     child: Divider(
@@ -722,10 +745,11 @@ class _ConversationDrawerState extends State<ConversationDrawer> {
                                   value: 'disconnect',
                                   child: Text(mobileText(context, '断开电脑直连')),
                                 ),
-                              if (widget.state.canPairHistoryDesktop)
+                              if (widget.state.canPairHistoryDesktop &&
+                                  Uri.tryParse(widget.state.api.baseUrl)?.scheme == 'https')
                                 PopupMenuItem(
                                   value: 'pair',
-                                  child: Text(mobileText(context, '配对电脑')),
+                                  child: Text(mobileText(context, '配对以查看电脑历史')),
                                 ),
                               PopupMenuItem(
                                 value: 'local',
@@ -913,7 +937,6 @@ class _ConversationDrawerState extends State<ConversationDrawer> {
     String label,
     VoidCallback onTap, {
     int count = 0,
-    bool quiet = false,
   }) {
     final theme = context.soduWorkTheme;
     final page =
@@ -929,119 +952,113 @@ class _ConversationDrawerState extends State<ConversationDrawer> {
       CupertinoIcons.square_grid_2x2 => ('tools', 'skills'),
       CupertinoIcons.folder => ('library', 'library'),
       CupertinoIcons.clock => ('automations', 'schedules'),
+      CupertinoIcons.slider_horizontal_3 => ('models', ''),
       _ => ('', ''),
     };
     final selected = destination.isNotEmpty && destination == page;
     return Semantics(
       selected: selected,
-      child: Padding(
-        padding: EdgeInsets.only(top: quiet ? 4 : 0),
-        child: Material(
-          color: selected ? theme.primarySoft : Colors.transparent,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: onTap,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 44),
-              child: Stack(
-                alignment: AlignmentDirectional.centerStart,
-                children: [
-                  if (selected)
-                    Container(
-                      width: 3,
-                      height: 19,
-                      decoration: BoxDecoration(
-                        color: theme.primary,
-                        borderRadius: BorderRadius.circular(3),
-                      ),
-                    ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    child: Row(
-                      children: [
-                        SizedBox.square(
-                          dimension: 24,
-                          child: artwork.isNotEmpty
-                              ? Center(
-                                  child: IconTheme.merge(
-                                    data: IconThemeData(
-                                      color: theme.inkSecondary,
-                                    ),
-                                    child: MobileNavigationArt(
-                                      artwork,
-                                      selected: selected,
-                                      size: selected ? 22 : 20,
-                                    ),
-                                  ),
-                                )
-                              : MobileOutlineIcon(
-                                  icon,
-                                  size: 20,
-                                  color: selected
-                                      ? theme.primary
-                                      : theme.inkSecondary,
-                                ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Wrap(
-                            spacing: 4,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Text(
-                                mobileText(context, label),
-                                style: TextStyle(
-                                  color: selected
-                                      ? theme.primary
-                                      : quiet
-                                      ? context.soduWorkTheme.inkSecondary
-                                      : context.soduWorkTheme.ink,
-                                  fontSize: 14,
-                                  height: 1.25,
-                                  fontWeight: selected
-                                      ? FontWeight.w600
-                                      : FontWeight.w500,
-                                ),
-                              ),
-                              if (count > 0)
-                                Container(
-                                  constraints: const BoxConstraints(
-                                    minWidth: 24,
-                                    minHeight: 22,
-                                  ),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 7,
-                                    vertical: 3,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: context.soduWorkTheme.surfaceMuted,
-                                    borderRadius: BorderRadius.circular(7),
-                                  ),
-                                  child: Text(
-                                    count > 99 ? '99+' : '$count',
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                      color: context.soduWorkTheme.inkSecondary,
-                                      fontSize: 12,
-                                      height: 1.3,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ],
+      child: Material(
+        color: selected ? theme.primarySoft : Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 44),
+            child: Stack(
+              alignment: AlignmentDirectional.centerStart,
+              children: [
+                if (selected)
+                  Container(
+                    width: 3,
+                    height: 19,
+                    decoration: BoxDecoration(
+                      color: theme.primary,
+                      borderRadius: BorderRadius.circular(3),
                     ),
                   ),
-                ],
-              ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  child: Row(
+                    children: [
+                      SizedBox.square(
+                        dimension: 24,
+                        child: artwork.isNotEmpty
+                            ? Center(
+                                child: IconTheme.merge(
+                                  data: IconThemeData(
+                                    color: theme.inkSecondary,
+                                  ),
+                                  child: MobileNavigationArt(
+                                    artwork,
+                                    selected: selected,
+                                    size: selected ? 22 : 20,
+                                  ),
+                                ),
+                              )
+                            : MobileOutlineIcon(
+                                icon,
+                                size: 20,
+                                color: selected
+                                    ? theme.primary
+                                    : theme.inkSecondary,
+                              ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Wrap(
+                          spacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              mobileText(context, label),
+                              style: TextStyle(
+                                color: selected
+                                    ? theme.primary
+                                    : context.soduWorkTheme.ink,
+                                fontSize: 14,
+                                height: 1.25,
+                                fontWeight: selected
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                              ),
+                            ),
+                            if (count > 0)
+                              Container(
+                                constraints: const BoxConstraints(
+                                  minWidth: 24,
+                                  minHeight: 22,
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: context.soduWorkTheme.surfaceMuted,
+                                  borderRadius: BorderRadius.circular(7),
+                                ),
+                                child: Text(
+                                  count > 99 ? '99+' : '$count',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: context.soduWorkTheme.inkSecondary,
+                                    fontSize: 12,
+                                    height: 1.3,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
         ),

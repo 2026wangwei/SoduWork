@@ -64,6 +64,10 @@ class _VoiceInputControlState extends State<VoiceInputControl>
   }
 
   void _changed() {
+    if (_controller.status == VoiceInputStatus.failed &&
+        _controller.failure?.useKeyboard == true) {
+      widget.inputFocus?.requestFocus();
+    }
     if (mounted) setState(() {});
   }
 
@@ -121,12 +125,11 @@ class _VoiceInputControlState extends State<VoiceInputControl>
     if (!widget.enabled) return;
     if (_controller.isActive) {
       _controller.stop();
-    } else {
-      final english =
-          MobileDisplayScope.maybeOf(context)?.language ==
-          MobileLanguage.english;
-      _controller.start(localeId: english ? 'en-US' : 'zh-CN');
+      return;
     }
+    final english =
+        MobileDisplayScope.maybeOf(context)?.language == MobileLanguage.english;
+    _controller.start(localeId: english ? 'en-US' : 'zh-CN');
   }
 
   Widget _target(Widget child, {Key? key}) => SizedBox.square(

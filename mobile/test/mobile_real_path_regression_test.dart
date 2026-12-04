@@ -18,6 +18,8 @@ import 'package:soduwork_mobile/screens/cloud_conversation_screen.dart';
 import 'package:soduwork_mobile/state/mobile_scope.dart';
 import 'package:soduwork_mobile/sdk/soduwork_sdk_config.dart';
 import 'package:soduwork_mobile/state/mobile_state.dart';
+import 'package:soduwork_mobile/state/session_feed.dart';
+import 'package:soduwork_mobile/state/work_conversation_navigation.dart';
 import 'package:soduwork_mobile/ui/adaptive_conversation_input.dart';
 import 'package:soduwork_mobile/ui/mobile_sidebar_surface.dart';
 import 'package:soduwork_mobile/ui/mobile_theme.dart';
@@ -102,15 +104,28 @@ void main() {
       await back();
       expect(find.byType(PopupMenuItem<String>), findsNothing);
       expect(find.text('返回手机桌面？'), findsNothing);
-      await back();
-      expect(find.text('返回手机桌面？'), findsOneWidget);
       expect(calls, isEmpty);
-      await tester.tap(find.text('取消'));
+      showDialog<void>(
+        context: tester.element(composer),
+        useRootNavigator: false,
+        builder: (_) => const AlertDialog(
+          content: TextField(key: Key('modal-input'), autofocus: true),
+        ),
+      );
       await tester.pumpAndSettle();
-      expect(tester.widget<TextField>(composer).controller!.text, '保留这份草稿');
+      tester.view.viewInsets = const FakeViewPadding(bottom: 220);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
       await back();
-      await tester.tap(find.text('返回桌面'));
+      expect(find.byKey(const Key('modal-input')), findsOneWidget);
+      expect(calls, isEmpty);
+      tester.view.resetViewInsets();
       await tester.pumpAndSettle();
+      await back();
+      expect(find.byKey(const Key('modal-input')), findsNothing);
+      expect(calls, isEmpty);
+      await back();
+      expect(find.text('返回手机桌面？'), findsNothing);
       expect(calls, ['background']);
       expect(tester.widget<TextField>(composer).controller!.text, '保留这份草稿');
       expect(tester.takeException(), isNull);
@@ -342,12 +357,41 @@ void main() {
       );
       expect(find.byTooltip('打开侧栏'), findsOneWidget);
       expect(find.byTooltip('Back'), findsNothing);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('conversation-page-title'))).data,
+        '执行工作',
+      );
       expect(find.text('测试工作结果'), findsOneWidget);
       await tester.tap(find.byTooltip('新对话'));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('home-composer')), findsOneWidget);
       expect(state.posts, 1);
       expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'active header follows the directory title when opening a prior work session',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final state = _State();
+      addTearDown(state.dispose);
+      await tester.pumpWidget(MobileScope(
+        state: state,
+        child: MaterialApp(theme: SoduWorkTheme.light(), home: const AppShell()),
+      ));
+      await tester.pumpAndSettle();
+      state.workConversationNavigation.open(WorkConversationDestination(
+        taskId: 'task-one', title: '云端会话', identity: state.identityRevision,
+      ));
+      await tester.pumpAndSettle();
+      state.publishDirectoryTitle('本机联动验收 LD1202');
+      await tester.pumpAndSettle();
+      final header = find.byKey(const Key('conversation-page-title'));
+      expect(tester.widget<Text>(header).data, '本机联动验收 LD1202');
+      state.publishDirectoryTitle('我命名的云端会话');
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(header).data, '我命名的云端会话');
+      await tester.pumpWidget(const SizedBox.shrink());
     },
   );
   testWidgets(
@@ -487,6 +531,12 @@ void main() {
 }
 
 class _State extends MobileState {
+  void publishDirectoryTitle(String title) {
+    accountHistory.clouds = [
+      SessionFeedEntry(WorkTask.fromJson({'id': 'task-one', 'title': title})),
+    ];
+    notifyListeners();
+  }
   bool empty = false, fail = false;
   String lastSessionRef = '';
   int posts = 0;

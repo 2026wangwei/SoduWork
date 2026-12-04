@@ -16,6 +16,7 @@ class AutomationChatHost {
   late final String _requirementCardId = mobileRequestId();
   bool _creating = false;
   bool _uncertain = false;
+  Map<String, String> _desktopTargets = {};
 
   AutomationChatHost({
     required this.api,
@@ -68,6 +69,11 @@ class AutomationChatHost {
           checkCurrent: checkCurrent,
         );
         checkCurrent();
+        _desktopTargets = {
+          for (final row in (result['substrates'] as List).whereType<Map>())
+            if (row['key'] is String && row['targetDesktopId'] is String)
+              row['key'] as String: row['targetDesktopId'] as String,
+        };
         return result;
       case 'parse':
         final text = args['text'];
@@ -189,6 +195,8 @@ class AutomationChatHost {
     return {
       for (final item in value.entries)
         if (allowed.contains(item.key)) item.key: item.value,
+      if (_desktopTargets[value['assigneeId']] case final String desktop)
+        'targetDesktopId': desktop,
       if (!patch && source != null) ...{
         'sourceRequirement': {
           'id': source!.id,

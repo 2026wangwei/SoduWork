@@ -18,6 +18,19 @@ function harness(t, call) {
   return {api:win.SoduWorkComposerProjects,calls,win,root:win.document.querySelector('main')};
 }
 
+test('an open chat reconciles a desktop project deletion with no transcript event',async t => {
+  let deleted = false, reconcile;
+  const {api,win,calls} = harness(t,() => deleted ? {items:[],current:null} : {items:rows,current:'second'});
+  Object.defineProperty(win.document,'visibilityState',{value:'visible'});
+  win.setInterval = callback => {reconcile = callback; return 1;};
+  api.initialize({taskId:'existing-task'}); await tick();
+  assert.equal(api.selected().id,'second');
+  deleted = true;
+  await reconcile();
+  assert.equal(api.selected(),null);
+  assert.deepEqual(calls.map(row => row.args.operation),['list','list']);
+});
+
 test('opening a project picker while restoring a draft keeps its choice and paints all projects',async t => {
   let resolve;
   const {api,root} = harness(t,() => new Promise(done => {resolve = done;}));

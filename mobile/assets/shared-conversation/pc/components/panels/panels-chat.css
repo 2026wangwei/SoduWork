@@ -4,6 +4,10 @@
 @import url("./chat-opening.css");
 @import url("./chat-workbench-toolbar.css");
 
+.nchat-rework-mode:not([hidden]) { display: flex; align-items: center; gap: 8px; padding: 4px 10px; font-size: var(--font-min-readable, 14px); color: var(--ink-3); }
+.nchat-rework-mode [data-chat-rework-title] { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nchat-rework-mode button { flex: none; background: transparent; border: 0; color: var(--accent); font: inherit; cursor: pointer; }
+
 /*
  * Native conversation view shares the starter's width, radii, and theme. Keep hover hit
  * boxes stable, reserve pointer cursors for visible controls, and animate status only
@@ -294,6 +298,8 @@
 .nstatus{display:none;position:relative;min-height:22px;
   font-size:max(var(--font-min-readable, 14.5px), 13.5px);line-height:1.55;color:var(--ink-3);padding:2px 0}
 .nstatus.show{display:block}
+.nstatus [data-new-chat-from-history]{display:inline-block;margin-inline-start:8px;padding:2px 8px;
+  font:inherit;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:6px;cursor:pointer}
 .nstatus .ndot{width:6px;height:6px;border-radius:50%;background:var(--s-doing);
   display:inline-block;margin:0 7px 1px 0;vertical-align:middle;animation:nchat-pulse 1.1s ease-in-out infinite}
 .nstatus-copy{display:inline-block;min-width:0;max-width:min(100%,680px);overflow:hidden;
@@ -887,6 +893,8 @@
 .nbox.work-composer .wc-actions{margin-left:auto}
 .nchat-task-confirmation { width:100%; min-width:0; margin:16px 0; font-size:max(var(--font-min-readable, 14.5px), 14px); line-height:1.6; }
 .nchat-task-confirmation :is(small, em, label, input, textarea, button) { font-size:max(var(--font-min-readable, 14.5px), max(12px, 0.875rem)); }
+.nchat-task-confirmation[data-task-confirmation] > .nreview-placeholder { display:none; }
+.nchat-task-confirmation > [data-approval-access="loading"][hidden] + .nreview-placeholder { display:block; }
 .nchat-task-confirmation .tfd-inline-approval { margin:12px 0; padding:0; }
 .nchat-task-confirmation :is(textarea, .tfd-inline-actions) { max-width:100%; box-sizing:border-box; }
 .nchat-task-confirmation .tfd-inline-actions { display:flex; flex-wrap:wrap; gap:8px; }

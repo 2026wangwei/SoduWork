@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:soduwork_mobile/core/device_store.dart';
 import 'package:soduwork_mobile/core/soduwork_api.dart';
@@ -11,6 +12,45 @@ import 'package:soduwork_mobile/state/mobile_state.dart';
 import 'memory_device_auth.dart';
 
 void main() {
+  testWidgets('account pastes the selection using a normal Android keyboard', (
+    tester,
+  ) async {
+    final state = _State(locked: false)..phase = MobilePhase.disconnected;
+    addTearDown(state.api.client.close);
+    addTearDown(state.dispose);
+    var clipboardReads = 0;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method != 'Clipboard.getData') return null;
+      clipboardReads++;
+      return {'text': 'qa-user\n'};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await tester.pumpWidget(SoduWorkMobileApp(state: state));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('welcome-sign-in')));
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(find.byKey(const Key('auth-account')));
+    expect(field.keyboardType, TextInputType.text);
+    expect(field.enableSuggestions, isTrue);
+    expect(field.obscureText, isFalse);
+    expect(field.autocorrect, isFalse);
+    expect(field.enableIMEPersonalizedLearning, isFalse);
+    final password = tester.widget<TextField>(find.byKey(const Key('auth-password')));
+    expect(password.obscureText, isTrue);
+    expect(password.enableSuggestions, isFalse);
+    expect(clipboardReads, 0);
+    field.controller!.value = const TextEditingValue(
+      text: 'user@example.com',
+      selection: TextSelection(baseOffset: 0, extentOffset: 4),
+    );
+    await tester.tap(find.byTooltip('粘贴'));
+    await tester.pump();
+    expect(clipboardReads, 1);
+    expect(field.controller!.text, 'qa-user@example.com');
+    expect(field.controller!.selection.baseOffset, 7);
+  });
+
   testWidgets('configured service opens sign-in without a connection gate', (
     tester,
   ) async {

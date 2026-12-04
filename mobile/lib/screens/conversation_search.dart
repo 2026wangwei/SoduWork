@@ -226,7 +226,7 @@ class _ConversationSearchState extends State<ConversationSearch> {
     final hasMore = sync.hasMore || history.originals.hasMore;
     final errors = {
       history.error,
-      sync.error,
+      if (!sync.sourceUnavailable) sync.error,
     }.where((message) => message.isNotEmpty).toList();
     final statusBeforeResults =
         query.isEmpty || (rows.isEmpty && (errors.isNotEmpty || hasMore));
@@ -396,7 +396,12 @@ class _ConversationSearchState extends State<ConversationSearch> {
                               ),
                               const SizedBox(height: 8),
                               Text(
-                                mobileText(context, '试试其他关键词，或开始新的工作。'),
+                                mobileText(
+                                  context,
+                                  sync.sourceUnavailable && _filter != '任务'
+                                      ? '账号记录中没有匹配项。搜索仅保存在电脑上的会话需先配对原电脑。'
+                                      : '试试其他关键词，或开始新的工作。',
+                                ),
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
                                   color: brand.inkMuted,

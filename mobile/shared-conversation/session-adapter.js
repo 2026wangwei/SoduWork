@@ -4,7 +4,7 @@
   const handles = new Map(), observers = new Set();
   let draftTarget = null, draftTargetExplicit = false;
   let identity = '', catalog = null, stopped = false, catalogVersion = 0, catalogJob = null, modelJob = null;
-  let hostVisible = true, inputScope = '';
+  let hostVisible = true, inputScope = '', initialTaskId = '', initialRunnerKind = '';
   const visible = () => hostVisible && global.document?.visibilityState !== 'hidden';
   const unavailable = reason => ({ok: false, reason});
   // Older Runners omit plugin badges on history reads. Keep only the opaque
@@ -794,13 +794,15 @@
       if (!draftTarget) draftTarget = global.SoduWorkMobileSelection.defaultPersonalTarget(catalog, agentId);
       return draftTarget;
     },
-    executionTarget(ref) {
+    executionTarget(ref, {displayOnly = false} = {}) {
       const h = handles.get(ref);
       if (!h) return null;
       if (h.personal) return {runnerKind: 'work-computer', name: h.personalDevice || '原会话所在电脑', locked: true};
       const id = h.runnerId || h.targetRunnerId;
       const row = (catalog?.targets?.targets || []).find(item => item.runnerId === id);
-      return id ? {runnerId: id, runnerKind: row?.runnerKind || h.targetRunnerKind || '',
+      const kind = h.observedRunnerKind || h.targetRunnerKind || (h.taskId && h.taskId === initialTaskId ? initialRunnerKind : '');
+      if (!id && displayOnly && kind) return {runnerKind: kind, name: '', locked: true};
+      return id ? {runnerId: id, runnerKind: row?.runnerKind || kind || '',
         name: row?.runnerName || row?.machineLabel || h.targetRunnerName || id, locked: Boolean(h.taskId)} : null;
     },
     taskId: ref => handles.get(ref)?.taskId || '',
@@ -810,7 +812,9 @@
       if (ref && (!handle || (handle.taskId && !handle.runnerId))) return [];
       return runtimes(catalog || {}, handle?.runnerId || handle?.targetRunnerId);
     },
-    initialize(value, deviceScope = value) {
+    initialize(value, deviceScope = value, taskId = '', runnerKind = '') {
+      initialTaskId = taskId;
+      initialRunnerKind = ['work-computer', 'cloud'].includes(runnerKind) ? runnerKind : '';
       if (identity !== value) {draftTarget = null; draftTargetExplicit = false;}
       identity = value;
       inputScope = deviceScope;

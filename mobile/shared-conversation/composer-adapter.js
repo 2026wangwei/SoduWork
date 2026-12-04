@@ -103,7 +103,7 @@
           let lastTitle, lastName;
           refreshFixedLocation = () => {
             if (scope !== identity()) { closeTargets(); return; }
-            const target = directory.executionTarget?.(state.ref);
+            const target = directory.executionTarget?.(state.ref, {displayOnly: true});
             const kind = personal ? 'work-computer' : target?.runnerKind;
             const title = kind === 'cloud' ? '云端' : kind === 'work-computer' ? '我的电脑'
               : target ? '原执行位置' : '暂时无法确认原执行位置';
@@ -227,9 +227,9 @@
       if (current.draftOnly && current.draftId !== draftIdentity) {
         draftIdentity = current.draftId; directory.setDraftTarget?.(null); closeTargets();
       }
-      const target = current.draftOnly ? (directory.ensureDraftTarget?.(current.adapterId) || directory.draftTarget?.()) : directory.executionTarget?.(current.ref);
+      const target = current.draftOnly ? (directory.ensureDraftTarget?.(current.adapterId) || directory.draftTarget?.()) : directory.executionTarget?.(current.ref, {displayOnly: true});
       const local = global.SoduWorkMobileExecutionMode === 'local-test';
-      const label = target ? (target.runnerKind === 'work-computer' ? '我的电脑' : target.runnerKind === 'cloud' ? '云端' : '原执行位置') + ' · ' + target.name
+      const label = target ? (target.runnerKind === 'work-computer' ? '我的电脑' : target.runnerKind === 'cloud' ? '云端' : '原执行位置') + (target.name ? ' · ' + target.name : '')
         : current.draftOnly && data ? '我的电脑暂不可用' : '选择执行位置';
       paintLocationIcon(target?.runnerKind);
       if (locationLabel.textContent !== label) locationLabel.textContent = label;

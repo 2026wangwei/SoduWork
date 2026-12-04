@@ -27,6 +27,8 @@ class _Api extends SoduWorkApi {
         ),
       );
   @override
+  Future<Map<String, dynamic>> pluginCatalog() async => {'items': []};
+  @override
   Future<Map<String, dynamic>> desktopCapabilityTargets() async => {
     'items': [
       {'id': 'pc', 'name': '我的工作电脑', 'ready': true},
@@ -66,7 +68,11 @@ Future<void> _capture(WidgetTester tester, String name) async {
   await tester.runAsync(() async {
     final image = await boundary.toImage(pixelRatio: 2);
     final bytes = (await image.toByteData(format: ui.ImageByteFormat.png))!;
-    final file = File('../outputs/mobile-compact-$name.png');
+    const dir = String.fromEnvironment(
+      'SODUWORK_CAPTURE_DIR',
+      defaultValue: '../outputs',
+    );
+    final file = File('$dir/mobile-compact-$name.png');
     await file.parent.create(recursive: true);
     await file.writeAsBytes(bytes.buffer.asUint8List());
     image.dispose();
@@ -183,8 +189,20 @@ void main() {
           final catalog = tester.getRect(find.byType(ListView).first);
           if (scale == 1) expect(catalog.top, lessThanOrEqualTo(47 + 210));
           expect(catalog.height, greaterThan(100));
-          if (width == 390 && scale == 1 && keyboard == 0) {
-            await _capture(tester, 'plugins');
+          if (scale == 1) {
+            expect(
+              tester.getSize(find.byType(TextField)).height,
+              lessThanOrEqualTo(44),
+            );
+            expect(
+              tester
+                  .widget<TextField>(find.byType(TextField))
+                  .keyboardAppearance,
+              brand.brightness,
+            );
+          }
+          if (width == 390 && scale == 1) {
+            await _capture(tester, keyboard == 0 ? 'plugins' : 'plugins-dark');
           }
           await tester.enterText(find.byType(TextField), '周报');
           await tester.pumpAndSettle();

@@ -183,6 +183,7 @@ extension DesktopHistoryApi on SoduWorkApi {
       if (ready.isEmpty) {
         throw ApiFailure(
           connected.isEmpty ? '请打开并连接已更新的电脑客户端' : '电脑已连接，当前连接方式不支持读取本地历史。',
+          code: 'desktop_history_unavailable',
         );
       }
       if (ready.length > 1) throw const ApiFailure('请选择要同步会话的电脑');

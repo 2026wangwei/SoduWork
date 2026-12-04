@@ -25,13 +25,33 @@ class _Api extends SoduWorkApi {
 }
 
 void main() {
+  test('a ready pinned desktop consumes its own runs', () async {
+    final api = _Api([]);
+    addTearDown(api.client.close);
+    await ensureAutomationExecutionReady(
+      api,
+      configuration: {
+        'targetDesktopId': 'pc-1',
+        'assigneeId': 'runner:node:pi',
+      },
+      preflight: {
+        'state': 'ready',
+        'executionMode': 'soduwork.automation-conversation/v1',
+      },
+      checkCurrent: () {},
+    );
+    expect(api.calls, 0);
+  });
   test(
     'only an authoritative ready cloud preflight skips the local helper',
     () async {
       for (final preflight in <Map<String, dynamic>?>[
         null,
         {'state': 'waiting', 'executionMode': 'soduwork.cloud-automation/v1'},
-        {'state': 'ready', 'executionMode': 'soduwork.automation-conversation/v1'},
+        {
+          'state': 'ready',
+          'executionMode': 'soduwork.automation-conversation/v1',
+        },
         {'state': 'ready', 'executionMode': 'soduwork.cloud-automation/v1'},
       ]) {
         final api = _Api([

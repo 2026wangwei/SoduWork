@@ -13,7 +13,23 @@ class AccountHistoryDirectory {
   bool loading = false;
   int _generation = 0;
   final _titles = <String, (String, String)>{};
+  Set<String> _contentTitles = {};
+  Set<String> _directSessions = {};
+  bool isDirectSession(String taskId) => _directSessions.contains(taskId);
   bool hasResolvedTitle(String taskId) => _titles.containsKey(taskId);
+  WorkTask? taskFor(String taskId) =>
+      clouds.where((entry) => entry.task.id == taskId).firstOrNull?.task;
+  String titleFor(String taskId, String fallback) {
+    final task = taskFor(taskId);
+    if (task == null) return fallback;
+    if (!_contentTitles.contains(taskId) || hasResolvedTitle(taskId)) {
+      return task.title;
+    }
+    if (fallback.isNotEmpty && fallback != '云端会话' && fallback != '云端对话') {
+      return fallback;
+    }
+    return task.title;
+  }
   final _inFlight = <(String, String), Future<String>>{};
   int _snapshot = 0;
 
@@ -21,6 +37,8 @@ class AccountHistoryDirectory {
     _generation++;
     _snapshot++;
     _titles.clear();
+    _contentTitles.clear();
+    _directSessions.clear();
     _inFlight.clear();
     originals.clear();
     clouds = [];
@@ -47,6 +65,7 @@ class AccountHistoryDirectory {
       );
       if (!current()) return;
       final rows = <String, SessionFeedEntry>{};
+      final directSessions = <String>{};
       final privateRows = <String, (String, Map<String, dynamic>)>{};
       var cursor = '';
       for (var page = 0; page < 100; page++) {
@@ -60,6 +79,7 @@ class AccountHistoryDirectory {
           final row = Map<String, dynamic>.from(raw as Map);
           final id = row['taskId']?.toString() ?? '';
           if (id.isEmpty) throw const ApiFailure('账号会话标识无效。');
+          if (row['workflow'] == false) directSessions.add(id);
           final at = row['at'];
           final task = <String, dynamic>{
             'id': id,
@@ -79,6 +99,7 @@ class AccountHistoryDirectory {
             },
           };
           if (row['titleFromContent'] == true) {
+            if (row['runnerKind'] == 'work-computer') task['title'] = '电脑会话';
             final ref = row['ref']?.toString() ?? '';
             privateRows[id] = (ref, task);
             final cached = _titles[id];
@@ -89,6 +110,8 @@ class AccountHistoryDirectory {
           rows[id] = SessionFeedEntry(WorkTask.fromJson(task));
         }
         if (result['hasMore'] == false) {
+          _contentTitles = privateRows.keys.toSet();
+          _directSessions = directSessions;
           clouds = rows.values.toList();
           error = originals.error;
           final snapshot = ++_snapshot;

@@ -28,10 +28,11 @@ function fixture(info, catalog = Promise.resolve({runtimes: [{id: 'opencode'}]})
   }
   const boot = {removed: false, remove() {this.removed = true;}, appendChild() {}};
   const notice = {hidden: true}, pop = {hidden: true};
+  const domEvents = new Map(), list = {childElementCount: 0};
   const document = {
     documentElement: {dataset: {}},
-    getElementById: id => ({nchatInput: input, conversationBoot: boot, conversationNotice: notice}[id]),
-    querySelector: () => pop, addEventListener() {}, createElement: () => ({}),
+    getElementById: id => ({nchatInput: input, conversationBoot: boot, conversationNotice: notice, nchatList: list}[id]),
+    querySelector: () => pop, addEventListener(type, fn) {domEvents.set(type, fn);}, createElement: () => ({}),
   };
   const noop = () => {};
   const session = {open: noop, snapshot: noop, send: noop, conversationRuntimes: noop,
@@ -85,10 +86,48 @@ function fixture(info, catalog = Promise.resolve({runtimes: [{id: 'opencode'}]})
     MutationObserver: class {observe() {} disconnect() {}},
     setTimeout(fn, delay) {const timer = {fn, delay}; timers.add(timer); return timer;},
     clearTimeout(timer) {timers.delete(timer);}});
-  return {window, input, boot, notice, timers, preparations, calls, document, drafts, classes, actionSelections,
+  return {window, input, boot, notice, timers, preparations, calls, document, drafts, classes, actionSelections, domEvents,
     clearAction() {selectedAction="";for(const fn of listeners.get("soduwork:composer-selection")||[])fn();},
     hide() {for (const fn of listeners.get('pagehide') || []) fn();}};
 }
+test('only horizontal swipes on the empty home transcript ask the shell to open its sidebar', async () => {
+  const {JSDOM} = require('jsdom');
+  const dom = new JSDOM('<div id="nchatScroll"><div id="nchatList"></div></div><textarea></textarea>');
+  const area = dom.window.document.querySelector('#nchatScroll'), input = dom.window.document.querySelector('textarea');
+  function swipe(f, target, x, y, endX, endY, {cancel, twoFingers, verticalFirst} = {}) {
+    const point = (clientX, clientY) => ({identifier: 5, clientX, clientY});
+    const send = (type, touches, changedTouches = touches) => f.domEvents.get(type)?.({target, touches, changedTouches});
+    send('touchstart', [point(x, y)]);
+    if (verticalFirst) send('touchmove', [point(x, y + 30)]);
+    if (twoFingers) send('touchstart', [point(x, y), point(x + 10, y)]);
+    if (cancel) send('touchcancel', []);
+    send('touchend', [], [point(endX, endY)]);
+  }
+  try {
+    const f = fixture({});
+    await tick();
+    const opens = () => f.calls.filter(row => row.method === 'openHomeSidebar').length;
+    swipe(f, area, 260, 210, 145, 216);
+    swipe(f, area, 16, 210, 125, 216);
+    assert.equal(opens(), 2);
+    swipe(f, area, 150, 210, 265, 220);
+    swipe(f, area, 260, 210, 233, 212);
+    swipe(f, area, 260, 210, 180, 320);
+    swipe(f, area, 260, 210, 140, 210, {verticalFirst: true});
+    swipe(f, area, 260, 210, 140, 210, {cancel: true});
+    swipe(f, area, 260, 210, 140, 210, {twoFingers: true});
+    swipe(f, input, 260, 210, 140, 210);
+    f.document.getElementById('nchatList').childElementCount = 1;
+    swipe(f, area, 260, 210, 140, 210);
+    assert.equal(opens(), 2);
+    const history = fixture({taskId: 'history-1'});
+    await tick();
+    swipe(history, area, 260, 210, 140, 210);
+    assert.equal(history.calls.some(row => row.method === 'openHomeSidebar'), false);
+  } finally {
+    dom.window.close();
+  }
+});
 test('remounted history uses its latest host draft, including deliberate clearing', async () => {
   for (const text of ['latest unsent text', '']) {
     const f = fixture({taskId: 'history-1', initialDraft: text});

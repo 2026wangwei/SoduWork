@@ -1,3 +1,7 @@
+abstract interface class ConversationPreviewBackHandler {
+  Future<bool> dismissOpenPreview();
+}
+
 bool usePackagedConversation(String hostOS) =>
     const bool.hasEnvironment('SODUWORK_SHARED_CONVERSATION')
     ? const bool.fromEnvironment('SODUWORK_SHARED_CONVERSATION')

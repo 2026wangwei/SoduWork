@@ -37,7 +37,9 @@ class ConversationProjects {
     }
   }
 
-  Future<List<ConversationProject>> read() async {
+  Future<List<ConversationProject>> read() => _read();
+
+  Future<List<ConversationProject>> _read({Map<String, int>? revisions}) async {
     _checkScope();
     if (storageKey.isEmpty) throw const FormatException('请先登录账号');
     if (api != null) {
@@ -48,44 +50,45 @@ class ConversationProjects {
       // Server results are authoritative. Reading must never recreate deleted
       // projects or upload stale member references from an offline cache.
       _checkScope();
-      await prefs.setString(
-        '$storageKey:revisions',
-        jsonEncode({for (final item in items) item['id']: item['revision']}),
+      revisions?.addEntries(
+        items.map(
+          (item) => MapEntry(item['id'] as String, item['revision'] as int),
+        ),
       );
-      await prefs.setString(
-        storageKey,
-        jsonEncode({
-          'version': 1,
-          'projects': items
-              .where((r) => r['deleted'] != true)
-              .map(
-                (r) => {
-                  'id': r['id'],
-                  'name': r['name'],
-                  'chatIds': r['chatIds'],
-                },
-              )
-              .followedBy(
-                _emptyProjects(prefs).entries
-                    .where((draft) {
-                      final remote = items
-                          .where((item) => item['id'] == draft.key)
-                          .firstOrNull;
-                      return remote == null ||
-                          (remote['deleted'] == true &&
-                              remote['revision'] == draft.value['revision']);
-                    })
-                    .map(
-                      (draft) => {
-                        'id': draft.key,
-                        'name': draft.value['name'],
-                        'chatIds': <String>[],
-                      },
-                    ),
-              )
-              .toList(),
-        }),
-      );
+      final snapshot = jsonEncode({
+        'version': 1,
+        'projects': items
+            .where((r) => r['deleted'] != true)
+            .map(
+              (r) => {
+                'id': r['id'],
+                'name': r['name'],
+                'chatIds': r['chatIds'],
+              },
+            )
+            .followedBy(
+              _emptyProjects(prefs).entries
+                  .where((draft) {
+                    final remote = items
+                        .where((item) => item['id'] == draft.key)
+                        .firstOrNull;
+                    return remote == null ||
+                        (remote['deleted'] == true &&
+                            remote['revision'] == draft.value['revision']);
+                  })
+                  .map(
+                    (draft) => {
+                      'id': draft.key,
+                      'name': draft.value['name'],
+                      'chatIds': <String>[],
+                    },
+                  ),
+            )
+            .toList(),
+      });
+      await prefs.setString(storageKey, snapshot);
+      _checkScope();
+      return _decodeRows(snapshot);
     }
     return _readCache();
   }
@@ -99,7 +102,10 @@ class ConversationProjects {
   Future<List<ConversationProject>> _readCache() async {
     if (storageKey.isEmpty) throw const FormatException('请先登录账号');
     final raw = (await SharedPreferences.getInstance()).getString(storageKey);
-    if (raw == null) return [];
+    return raw == null ? [] : _decodeRows(raw);
+  }
+
+  List<ConversationProject> _decodeRows(String raw) {
     final data = jsonDecode(raw);
     if (data is! Map || data['version'] != 1 || data['projects'] is! List) {
       throw const FormatException('项目分组无法读取，原数据已保留');
@@ -132,7 +138,8 @@ class ConversationProjects {
     final operation = (_writes[storageKey] ?? Future<void>.value()).then((
       _,
     ) async {
-      final rows = await read();
+      final revisions = <String, int>{};
+      final rows = await _read(revisions: revisions);
       _checkScope();
       final before = {for (final row in rows) row.id: row};
       change(rows);
@@ -148,8 +155,7 @@ class ConversationProjects {
           }
         }
         final prefs = await SharedPreferences.getInstance();
-        final revisions =
-            jsonDecode(prefs.getString('$storageKey:revisions') ?? '{}') as Map;
+
         for (final id in {...before.keys, ...rows.map((r) => r.id)}) {
           final matches = rows.where((r) => r.id == id);
           final after = matches.isEmpty ? null : matches.first;

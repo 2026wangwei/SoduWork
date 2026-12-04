@@ -10,7 +10,10 @@ async function buildNativeConversation({check = false} = {}) {
   const target = path.join(mobile, 'build/native-conversation');
   await buildSharedConversation(target);
   const html = fs.readFileSync(path.join(target, 'index.html'), 'utf8');
-  fs.writeFileSync(path.join(target, 'native-index.html'), html);
+  // The platform view starts with the app's background. Keep it visible
+  // through the document until Flutter has supplied the current palette.
+  const nativeHtml = html.replace('<head>', '<head><style>html:not([data-theme]),html:not([data-theme]) body {background:transparent!important}html:not([data-theme]) body {visibility:hidden}</style>');
+  fs.writeFileSync(path.join(target, 'native-index.html'), nativeHtml);
   const assets = path.join(mobile, 'assets/shared-conversation');
   const changed = [];
   for (const name of fs.readdirSync(target, {recursive: true})) {

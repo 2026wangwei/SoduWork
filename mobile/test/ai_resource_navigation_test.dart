@@ -15,25 +15,6 @@ import 'package:soduwork_mobile/state/mobile_state.dart';
 import 'package:soduwork_mobile/ui/mobile_theme.dart';
 
 void main() {
-  testWidgets('cloud page reads only existing cloud environment API', (
-    tester,
-  ) async {
-    final state = _State();
-    addTearDown(state.dispose);
-    await tester.pumpWidget(
-      MobileScope(
-        state: state,
-        child: MaterialApp(
-          home: const AiResourcesScreen(section: AiResourceSection.cloud),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(state.requests, ['/api/v1/cloud-environments']);
-    expect(find.text('测试所选模型连接'), findsNothing);
-    expect(find.textContaining('尚无可用云端环境'), findsOneWidget);
-  });
-
   testWidgets(
     'opening resources preserves current dark enterprise theme across navigation',
     (tester) async {
@@ -60,12 +41,7 @@ void main() {
       await tester.tap(find.text('我的模型'));
       await tester.pumpAndSettle();
       final theme = Theme.of(tester.element(find.byType(AiResourcesScreen)));
-      expect(
-        tester
-            .widget<AiResourcesScreen>(find.byType(AiResourcesScreen))
-            .section,
-        AiResourceSection.models,
-      );
+      expect(find.text('云端环境'), findsNothing);
       expect(
         state.requests.where((route) => route.contains('cloud-environments')),
         isEmpty,

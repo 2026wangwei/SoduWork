@@ -64,6 +64,22 @@ Future<void> _showSearch(WidgetTester tester, _SearchState state) async {
 }
 
 void main() {
+  testWidgets('optional PC history does not obscure the account search', (tester) async {
+    final state = _SearchState();
+    await state.accountConversations.refresh(
+      isCurrent: () => true,
+      load: ({required after, required limit}) async => throw const ApiFailure(
+        'optional PC history unavailable',
+        code: 'desktop_history_unavailable',
+      ),
+    );
+    await _showSearch(tester, state);
+    expect(find.text('重试'), findsNothing);
+    await tester.enterText(find.byKey(const Key('conversation-search-input')), 'no match');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('需先配对原电脑'), findsOneWidget);
+    expect(find.text('optional PC history unavailable'), findsNothing);
+  });
   testWidgets(
     'narrow search rows retain distinct sources and the full accessible title',
     (tester) async {

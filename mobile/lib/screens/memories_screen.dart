@@ -1,3 +1,4 @@
+import '../ui/catalog_controls.dart';
 import '../ui/mobile_outline_icon.dart';
 import '../ui/mobile_catalog_toolbar.dart';
 import '../ui/compact_filter_tabs.dart';
@@ -113,22 +114,15 @@ class _MemoriesScreenState extends State<MemoriesScreen> {
         MobileCatalogToolbar(
           createLabel: '添加记忆',
           onCreate: _loading ? null : _open,
-          search: TextField(
+          search: CatalogSearchField(
             controller: _search,
+            hint: '搜索记忆标题',
             maxLength: 120,
-            textInputAction: TextInputAction.search,
             onSubmitted: (_) => _load(),
-            decoration: InputDecoration(
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(vertical: 10),
-              hintText: mobileText(context, '搜索记忆标题'),
-              counterText: '',
-              prefixIcon: const Icon(CupertinoIcons.search, size: 20),
-              suffixIcon: IconButton(
-                tooltip: mobileText(context, '搜索记忆'),
-                onPressed: _loading ? null : () => _load(),
-                icon: const Icon(CupertinoIcons.arrow_right),
-              ),
+            trailing: IconButton(
+              tooltip: mobileText(context, '搜索记忆'),
+              onPressed: _loading ? null : () => _load(),
+              icon: const Icon(CupertinoIcons.arrow_right, size: 18),
             ),
           ),
           actions: [

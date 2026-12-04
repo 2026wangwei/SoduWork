@@ -33,6 +33,12 @@ const surfaceVariants = [
 class SettingsProfileApi extends SoduWorkApi {
   final List<String> unexpected;
   int accountReads = 0;
+  int environmentReads = 0;
+  final environmentUpdates = <bool>[];
+  final environment = <String, dynamic>{
+    'id': 'runner-1', 'name': 'Test runner', 'ownerUserId': 'surface-owner',
+    'mode': 'accepting', 'canManage': true, 'statusText': '可执行',
+  };
 
   SettingsProfileApi(this.unexpected)
     : super(
@@ -58,6 +64,29 @@ class SettingsProfileApi extends SoduWorkApi {
       },
       'quota': {'enabled': true, 'limit': 1000, 'used': 20},
     };
+  }
+
+  @override
+  Future<Map<String, dynamic>> cloudEnvironments() async {
+    environmentReads++;
+    return {
+      'permissions': {'canManage': true},
+      'environments': [
+        Map<String, dynamic>.from(environment),
+        {...environment, 'id': 'shared', 'name': 'Shared environment', 'ownerUserId': 'other-owner'},
+        {...environment, 'id': 'restricted', 'name': 'Revoked', 'canManage': false},
+      ],
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> setCloudEnvironmentAccepting(
+    String runnerId, {required bool accepting}
+  ) async {
+    expect(runnerId, 'runner-1');
+    environmentUpdates.add(accepting);
+    environment['mode'] = accepting ? 'accepting' : 'draining';
+    return Map<String, dynamic>.from(environment);
   }
 }
 
@@ -168,6 +197,42 @@ Future<void> revealSettingsProfile(
 }
 
 void main() {
+  testWidgets('cloud settings pause and resume only the owned enabled environment', (
+    tester,
+  ) async {
+    final unexpected = <String>[];
+    final api = SettingsProfileApi(unexpected);
+    final state = SettingsProfileState(api, unexpected);
+    final preferences = MobileDisplayPreferences(persist: false);
+    addTearDown(state.dispose);
+    addTearDown(api.client.close);
+    addTearDown(preferences.dispose);
+    await tester.pumpWidget(settingsProfileHarness(
+      state: state, preferences: preferences, page: settingsEntry(preferences, unexpected),
+      scale: 1, dark: true,
+    ));
+    await tester.tap(find.text('open settings'));
+    await tester.pumpAndSettle();
+    final entry = find.text('云端环境');
+    await revealSettingsProfile(tester, entry, SettingsSheet);
+    expect(api.environmentReads, 0);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    expect(api.environmentReads, 1);
+    final accept = find.widgetWithText(SwitchListTile, '接收新会话');
+    expect(accept, findsOneWidget);
+    for (final next in [false, true]) {
+      await tester.tap(accept);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(accept).value, next);
+    }
+    await tester.tap(find.byTooltip('刷新'));
+    await tester.pumpAndSettle();
+    expect(api.environmentReads, 2);
+    expect(api.environmentUpdates, [false, true]);
+    expect(unexpected, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
   testWidgets('signed-in settings opens the editable current service address', (
     tester,
   ) async {
@@ -240,15 +305,15 @@ void main() {
 
         await mount(const Scaffold(body: ProfileScreen()));
         expect(find.byTooltip(surfaceDevice), findsOneWidget);
-        final cloud = find.widgetWithText(
+        final models = find.widgetWithText(
           ListTile,
-          variant.english ? 'Cloud environments' : '云端环境',
+          variant.english ? 'My models' : '我的模型',
         );
-        await revealSettingsProfile(tester, cloud, ProfileScreen);
-        expect(tester.widget<ListTile>(cloud).onTap, isNotNull);
+        await revealSettingsProfile(tester, models, ProfileScreen);
+        expect(tester.widget<ListTile>(models).onTap, isNotNull);
         expect(
           find.descendant(
-            of: cloud,
+            of: models,
             matching: find.byIcon(Icons.chevron_right_rounded),
           ),
           findsOneWidget,

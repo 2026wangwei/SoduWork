@@ -26,6 +26,17 @@ import '../ui/work_widgets.dart';
 import 'task_detail_screen.dart';
 
 class AutomationsScreen extends StatefulWidget {
+  static Future<void> openRunHistory(
+    BuildContext context,
+    AutomationSchedule schedule,
+  ) => showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: Colors.transparent,
+    builder: (_) => _RunHistorySheet(schedule: schedule),
+  );
+
   final VoidCallback? onCreate;
   const AutomationsScreen({super.key, this.onCreate});
 
@@ -120,7 +131,15 @@ class _AutomationsScreenState extends State<AutomationsScreen> {
         return;
       }
       setState(() {
-        _templates = rows.where((row) => row['enabled'] != false).toList();
+        // Device schedules cannot execute an enterprise workflow binding.
+        // Hiding that template also prevents saving it as an ordinary chat.
+        _templates = rows
+            .where(
+              (row) =>
+                  row['enabled'] != false &&
+                  (row['pluginBindingId']?.toString().trim() ?? '').isEmpty,
+            )
+            .toList();
         _templateError = '';
       });
     } on ApiFailure catch (error) {
@@ -192,7 +211,19 @@ class _AutomationsScreenState extends State<AutomationsScreen> {
       }
       setState(() {
         final index = _items.indexWhere((row) => row.id == updated.id);
-        if (index >= 0) _items = [..._items]..[index] = updated;
+        if (index >= 0) {
+          final previous = _items[index];
+          final origin = previous.configuration['isOriginDevice'];
+          final confirmed =
+              origin is bool && updated.configuration['isOriginDevice'] is! bool
+              ? AutomationSchedule.fromJson({
+                  ...previous.configuration,
+                  ...updated.configuration,
+                  'isOriginDevice': origin,
+                })
+              : updated;
+          _items = [..._items]..[index] = confirmed;
+        }
       });
       _toast(enabled ? '自动化已启用' : '自动化已暂停');
     } on ApiFailure catch (error) {
@@ -334,13 +365,7 @@ class _AutomationsScreenState extends State<AutomationsScreen> {
   }
 
   void _openRuns(AutomationSchedule item) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => _RunHistorySheet(schedule: item),
-    );
+    AutomationsScreen.openRunHistory(context, item);
   }
 
   void _toast(String message) {
@@ -680,21 +705,21 @@ class _AutomationCard extends StatelessWidget {
                 enabled: !busy,
                 onSelected: (value) => value == 'edit' ? onEdit() : onDelete(),
                 itemBuilder: (_) => [
-                  PopupMenuItem(
-                    value: 'edit',
-                    enabled: !otherDevice,
-                    child: Row(
-                      children: [
-                        MobileOutlineIcon(
-                          Icons.edit_outlined,
-                          size: 18,
-                          color: brand.inkSecondary,
-                        ),
-                        const SizedBox(width: 10),
-                        Flexible(child: Text(mobileText(context, '编辑计划'))),
-                      ],
+                  if (!otherDevice)
+                    PopupMenuItem(
+                      value: 'edit',
+                      child: Row(
+                        children: [
+                          MobileOutlineIcon(
+                            Icons.edit_outlined,
+                            size: 18,
+                            color: brand.inkSecondary,
+                          ),
+                          const SizedBox(width: 10),
+                          Flexible(child: Text(mobileText(context, '编辑计划'))),
+                        ],
+                      ),
                     ),
-                  ),
                   PopupMenuItem(
                     value: 'delete',
                     child: Row(
@@ -726,7 +751,7 @@ class _AutomationCard extends StatelessWidget {
                     mobileText(
                       context,
                       otherDevice
-                          ? '请在创建此计划的设备上编辑、启用或运行'
+                          ? automationOriginHelp
                           : fired
                           ? '再次定时运行，请修改时间'
                           : '按计划自动运行',
@@ -737,12 +762,11 @@ class _AutomationCard extends StatelessWidget {
                     ),
                   ),
                 ),
-                Switch.adaptive(
-                  value: item.enabled,
-                  onChanged: busy || fired || (otherDevice && !item.enabled)
-                      ? null
-                      : onToggle,
-                ),
+                if (!otherDevice || (item.enabled && !fired))
+                  Switch.adaptive(
+                    value: item.enabled,
+                    onChanged: busy || fired ? null : onToggle,
+                  ),
               ],
             ),
           ),
@@ -849,37 +873,38 @@ class _AutomationCard extends StatelessWidget {
                 icon: const MobileOutlineIcon(Icons.history_rounded, size: 19),
                 label: Text(mobileText(context, '运行记录')),
               ),
-              FilledButton.tonalIcon(
-                style: FilledButton.styleFrom(
-                  foregroundColor: colors.onPrimaryContainer,
-                  backgroundColor: colors.primaryContainer,
-                  minimumSize: const Size(0, 44),
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
+              if (!otherDevice)
+                FilledButton.tonalIcon(
+                  style: FilledButton.styleFrom(
+                    foregroundColor: colors.onPrimaryContainer,
+                    backgroundColor: colors.primaryContainer,
+                    minimumSize: const Size(0, 44),
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                  textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
+                  onPressed: busy ? null : onRun,
+                  icon: busy
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const MobileOutlineIcon(
+                          Icons.play_arrow_rounded,
+                          size: 20,
+                        ),
+                  label: Text(
+                    busy
+                        ? mobileText(context, '正在发起')
+                        : mobileText(context, '立即运行'),
                   ),
                 ),
-                onPressed: busy || otherDevice ? null : onRun,
-                icon: busy
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const MobileOutlineIcon(
-                        Icons.play_arrow_rounded,
-                        size: 20,
-                      ),
-                label: Text(
-                  busy
-                      ? mobileText(context, '正在发起')
-                      : mobileText(context, '立即运行'),
-                ),
-              ),
             ],
           ),
           if (actionError.isNotEmpty) ...[

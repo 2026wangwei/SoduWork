@@ -1047,6 +1047,31 @@ class SoduWorkApi {
     return _requireCloudCatalog(body, 'environments');
   }
 
+  Future<Map<String, dynamic>> setCloudEnvironmentAccepting(
+    String runnerId, {
+    required bool accepting,
+  }) async {
+    if (!RegExp(r'^[A-Za-z0-9_-]{1,80}$').hasMatch(runnerId)) {
+      throw const ApiFailure('云端环境标识无效');
+    }
+    final mode = accepting ? 'accepting' : 'draining';
+    final response = _asMap(
+      await _authorized(
+        'PATCH',
+        '/api/v1/cloud-environments/$runnerId',
+        body: {'mode': mode},
+      ),
+    );
+    final updated = response['environment'];
+    if (response['ok'] != true ||
+        updated is! Map ||
+        updated['id'] != runnerId ||
+        updated['mode'] != mode) {
+      throw const ApiFailure('接单状态未确认，请刷新后核对。');
+    }
+    return Map<String, dynamic>.from(updated);
+  }
+
   Map<String, dynamic> _requireCloudCatalog(dynamic body, String key) {
     // A proxy login page or incompatible response must not look like an empty
     // authorized catalog. Never provision a local executor after this failure.

@@ -62,6 +62,7 @@ class MobileState extends ChangeNotifier {
   Stream<void> get accountConversationEvents =>
       _accountConversationEvents.stream;
   final _requirementChanges = StreamController<Set<String>?>.broadcast();
+
   /// Null signals that a newly connected socket may have missed changes.
   Stream<Set<String>?> get requirementChanges => _requirementChanges.stream;
   late final teamMessages = TeamMessageInbox(
@@ -403,7 +404,6 @@ class MobileState extends ChangeNotifier {
     _scopeVersion++;
     final scope = _scopeVersion;
     signingOut = true;
-    syncing = false;
     _clearRemoteData();
     tabIndex = 0;
     blockingError = '';
@@ -517,8 +517,6 @@ class MobileState extends ChangeNotifier {
     _scopeVersion++;
     final scope = _scopeVersion;
     _accountAuthenticationScope = scope;
-    _refreshTask = null;
-    syncing = false;
     _clearRemoteData();
     if (registeredDevice != null) {
       enrollment = EnrollmentState(
@@ -579,8 +577,6 @@ class MobileState extends ChangeNotifier {
     }
     _stopAccountRealtime();
     _scopeVersion++;
-    _refreshTask = null;
-    syncing = false;
     endpoint = next;
     signOutNotice = '';
     blockingError = '';
@@ -621,10 +617,7 @@ class MobileState extends ChangeNotifier {
     final scope = _scopeVersion;
     syncing = true;
     await restorePendingBranch();
-    if (scope != _scopeVersion || _disposed) {
-      syncing = false;
-      return;
-    }
+    if (scope != _scopeVersion || _disposed) return;
     refreshError = '';
     notifyListeners();
     try {
@@ -712,7 +705,9 @@ class MobileState extends ChangeNotifier {
           }());
         },
         onRequirements: (ids) {
-          if (!_disposed && scope == _scopeVersion) _requirementChanges.add(ids);
+          if (!_disposed && scope == _scopeVersion) {
+            _requirementChanges.add(ids);
+          }
         },
       ),
     );
@@ -896,16 +891,43 @@ class MobileState extends ChangeNotifier {
     if (revision == identityRevision && !_disposed && page['ok'] == true) {
       final context = page['executionContext'];
       final runner = context is Map ? context['runner'] : null;
-      final kind =
-          runner is Map && (runner['clientId']?.toString().isNotEmpty ?? false)
-          ? 'work-computer'
-          : runner is Map && runner['mode'] == 'remote'
-          ? 'cloud'
-          : '';
+      final clientId = runner is Map ? runner['clientId'] : null;
+      final runnerClientId = page['runnerClientId'];
+      final handoff = accountHistory.taskFor(taskId) ?? findTask(taskId);
+      final cached = _conversationRunnerKinds[taskId];
+      final desktopSession =
+          clientId is String && clientId.isNotEmpty ||
+          page['runnerId'] != 'backend-local' &&
+              runnerClientId is String &&
+              runnerClientId.isNotEmpty;
+      var kind = handoff?.runnerKind ?? '';
+      if (desktopSession) {
+        kind = 'work-computer';
+      } else if (const {
+        'cloud',
+        'work-computer',
+      }.contains(page['runnerKind'])) {
+        kind = page['runnerKind'] as String;
+      } else if (kind == 'work-computer' ||
+          cached == (revision, 'work-computer')) {
+        kind = 'work-computer';
+      } else if (runner is Map && runner['mode'] == 'remote') {
+        kind = 'cloud';
+      }
       if (kind.isNotEmpty &&
           _conversationRunnerKinds[taskId] != (revision, kind)) {
         _conversationRunnerKinds[taskId] = (revision, kind);
         notifyListeners();
+      }
+      final genericFailure =
+          page['error'] == cloudExecutionFailure ||
+          page['error'] == workComputerExecutionFailure;
+      if (genericFailure &&
+          const {'stopped', 'cancelled', 'canceled'}.contains(page['status'])) {
+        return {...page, 'error': ''};
+      }
+      if (kind == 'work-computer' && page['error'] == cloudExecutionFailure) {
+        return {...page, 'error': workComputerExecutionFailure};
       }
     }
     return page;
@@ -1136,6 +1158,8 @@ class MobileState extends ChangeNotifier {
   }
 
   void _clearRemoteData() {
+    _refreshTask = null;
+    syncing = false;
     legalRequired = false;
     workConversationNavigation.clear();
     accountConversations.clear();

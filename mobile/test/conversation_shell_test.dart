@@ -357,6 +357,27 @@ void main() {
     },
   );
 
+  testWidgets('home opens its sidebar on a left swipe and preserves the draft', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(const MobilePreview());
+    await tester.pumpAndSettle();
+    final input = find.byKey(const Key('home-composer'));
+    await tester.enterText(input, '保留草稿');
+    await tester.dragFrom(const Offset(260, 330), const Offset(-20, -130));
+    await tester.dragFrom(const Offset(260, 330), const Offset(-24, 0));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('搜索会话'), findsNothing);
+    await tester.dragFrom(const Offset(260, 330), const Offset(-132, 3));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('搜索会话'), findsOneWidget);
+    await tester.tapAt(const Offset(366, 350));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(input).controller!.text, '保留草稿');
+  });
+
   testWidgets(
     'drawer filters history and appearance survives workspace navigation',
     (tester) async {
