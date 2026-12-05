@@ -13,11 +13,17 @@ from .. import models
 
 KINDS = {"requirement", "bug", "ticket", "improvement", "other"}
 TRIAGE = {"intake", "clarifying", "ready"}
+PRIORITIES = {"low", "normal", "high", "critical"}
 EXTRA_KEYS = {"kind", "acceptanceCriteria", "triageStage", "archivedAt", "visibility",
               "automationScheduleId", "requirementVersion"}
 BUSINESS_KEYS = {"title", "note", "source", "priority", "tags", "requesterUserId",
                  "requesterName", "requesterContact", "projectId", "repoId"}
 EXECUTION_REFERENCE_KEYS = {"requesterUserId", "projectId", "repoId"}
+
+
+def validate_priority(priority):
+    if not isinstance(priority, str) or priority not in PRIORITIES:
+        raise HTTPException(400, "优先级不正确")
 
 
 def is_review_submitter(task, client):
@@ -331,8 +337,8 @@ async def apply(session, client, task, data, *, creating=False, preserve_title=F
             edit_facts = await requirement_edit_policy.ensure_allowed(session, task)
         if {"actualStart", "actualEnd"}.intersection(data):
             requirement_edit_policy.preserve_manual_history(session, task, task.status, task.status)
-    if "priority" in data and data["priority"] not in {"low", "normal", "high", "critical"}:
-        raise HTTPException(400, "优先级不正确")
+    if "priority" in data:
+        validate_priority(data["priority"])
     if "title" in data:
         # Legacy PUT replay includes complete saved text, including undo after a
         # successful DELETE. Never shorten that text while acknowledging a save.

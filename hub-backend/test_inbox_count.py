@@ -5,7 +5,8 @@ import unittest
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
 os.environ.setdefault("ADMIN_PASS", "isolated-count-fixture")
 
-from sqlalchemy import event
+from fastapi import HTTPException
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import models
@@ -76,6 +77,32 @@ class InboxCountTests(unittest.IsolatedAsyncioTestCase):
                 self.statements.clear()
                 self.assertEqual(await inbox.inbox_count(session, client), 0)
                 self.assertFalse(any("from task" in sql for sql in self.statements))
+
+    async def test_invalid_priority_is_rejected_before_persistence(self):
+        title = "Team inbox task with invalid priority"
+        for priority in ("unknown", ["high"], {"level": "high"}, False, None):
+            with self.subTest(priority=priority):
+                async with self.sessions() as session:
+                    with self.assertRaises(HTTPException) as error:
+                        await inbox.create_pool_task(session, "own", {"title": title, "priority": priority},
+                                                     creator=("active", "Active"))
+                self.assertEqual(error.exception.status_code, 400)
+                self.assertEqual(error.exception.detail, "优先级不正确")
+        async with self.sessions() as session:
+            self.assertIsNone(await session.scalar(select(models.Task.id).where(models.Task.title == title)))
+
+    async def test_supported_priorities_and_omitted_priority_are_preserved(self):
+        for priority in (None, "low", "normal", "high", "critical"):
+            with self.subTest(priority=priority):
+                data = {"title": "Team inbox task"}
+                if priority is not None:
+                    data["priority"] = priority
+                async with self.sessions() as session:
+                    result = await inbox.create_pool_task(session, "own", data, creator=("active", "Active"))
+                    self.assertEqual(result["task"]["priority"], priority or "normal")
+                async with self.sessions() as session:
+                    task = await session.get(models.Task, result["task"]["id"])
+                    self.assertEqual(task.priority, priority or "normal")
 
 
 if __name__ == "__main__":
