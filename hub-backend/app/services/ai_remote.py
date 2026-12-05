@@ -53,6 +53,8 @@ def _active_agent_key(value: str) -> str:
 
 
 def _active_agent(value: str) -> bool:
+    if not runner_hub.is_portable_agent_key(value):
+        return False
     key = _active_agent_key(value)
     return key in _ACTIVE_AGENT_KEYS or key.startswith("custom-")
 
