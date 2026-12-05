@@ -8,6 +8,7 @@ import re
 import threading
 import time
 import uuid
+from typing import TypeGuard
 
 from ..agent_catalog import AGENTS
 from . import execution_capabilities
@@ -62,7 +63,7 @@ def clean_percent(value, default: float = 0.0) -> float:
     return max(0.0, min(100.0, number))
 
 
-def is_portable_agent_key(value) -> bool:
+def is_portable_agent_key(value: object) -> TypeGuard[str]:
     """Recognize a portable Agent key with an optional legacy namespace."""
     return isinstance(value, str) and _PORTABLE_AGENT_KEY.fullmatch(value) is not None
 
