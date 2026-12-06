@@ -154,7 +154,8 @@ function create({ app, root, read, save, identity, request, publicRecord }) {
       // The receipt's `cwd` is a private cache on this computer.  It is only
       // used to replay remote artifacts and must never be exposed as a local
       // working directory or inherited by the next local conversation.
-      rows.push({ id: record.sessionId, title: record.title, at: record.at, cwd: '',
+      rows.push({ id: record.sessionId, title: record.title, titleFromContent: record.titleFromContent === true,
+        at: record.at, cwd: '',
         workspaceName: '云端环境', workspaceLabel: '云端环境', locationMode: 'remote',
         location: 'cloud', adapterId: record.activeExecutionSelection?.agentId || record.adapterId, taskId: record.taskId || '', state: record.cloudApprovals?.length || record.syncSnapshot?.historyGap || record.syncRecovery?.historyGap || record.syncArtifactsPending ? 'waiting' : record.remoteState || (record.phase === 'committed' ? 'idle' : 'waiting'),
         cloud: true, needsAttention: Boolean(record.cloudApprovals?.length || record.syncSnapshot?.historyGap || record.syncRecovery?.historyGap || record.syncArtifactsPending),

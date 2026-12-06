@@ -118,13 +118,35 @@ function create({ app, root, read, save, materialize, directory }) {
       if (generation && !/^[a-f0-9-]{36}$/.test(generation)) throw new CacheRecovery('Invalid cache generation');
       return generation ? path.join(pageBase, generation) : pageBase;
     };
+    async function readCommittedPage(name) {
+      const page = await readJson(path.join(pageDirectory(), name));
+      if (name !== page?.from + '-' + page?.through + '.json' ||
+          !Number.isSafeInteger(page.from) || !Number.isSafeInteger(page.through) || !Array.isArray(page.items))
+        throw new CacheRecovery('Invalid committed projection page');
+      return page;
+    }
     // Validate before using a watermark or deciding that details are reusable.
     // Missing pages use the same archival recovery as malformed checkpoints;
     // recovery generations must never be mistaken for missing legacy pages.
     try {
       if (!validCheckpoint(record.syncState)) throw new CacheRecovery('Invalid projection checkpoint');
       await fs.access(path.join(root, transferId + '.view.json'));
-      for (const name of record.syncState.pages) await fs.access(path.join(pageDirectory(), name));
+      const checkTitle = record.titleFromContent && !record.firstUserTitleRead && !record.syncState.noUserInPrefix;
+      let recoveredTitle;
+      for (const name of record.syncState.pages) {
+        if (checkTitle && !recoveredTitle) {
+          await check();
+          recoveredTitle = pageTitle(record, (await readCommittedPage(name)).items);
+        } else await fs.access(path.join(pageDirectory(), name));
+      }
+      if (checkTitle && record.syncState.pages.length) {
+        await check();
+        const latest = read(sessionId);
+        if (latest.titleFromContent && !latest.firstUserTitleRead && latest.syncState === record.syncState) {
+          await save({ ...latest, ...recoveredTitle, syncState: { ...latest.syncState, noUserInPrefix: !recoveredTitle } });
+          record = read(sessionId);
+        }
+      }
     } catch (error) {
       if (!(error instanceof CacheRecovery) && error.code !== 'ENOENT') throw error;
       await recoverCache(sessionId, identity, check);
@@ -145,9 +167,8 @@ function create({ app, root, read, save, materialize, directory }) {
       for (const name of read(sessionId).syncState.pages || []) {
         await check();
         if (!/^\d+-\d+\.json$/.test(name)) throw new CacheRecovery('Invalid projection page name');
-        const page = await readJson(path.join(pageDirectory(), name));
-        if (page.from !== replayed || !Number.isSafeInteger(page.through) || page.through <= replayed ||
-            !Array.isArray(page.items)) throw new CacheRecovery('Discontinuous projection pages');
+        const page = await readCommittedPage(name);
+        if (page.from !== replayed || page.through <= replayed) throw new CacheRecovery('Discontinuous projection pages');
         await restored.consume(ref, page.items); replayed = page.through;
       }
       if (replayed !== cursor) throw new CacheRecovery('Projection cursor mismatch');
@@ -191,13 +212,17 @@ function create({ app, root, read, save, materialize, directory }) {
         }
         await check();
         const current = read(sessionId), meta = details.conversation;
-        await save({ ...current, ...pageTitle(current, page?.items), phase: meta.receipt.phase,
+        const checkTitle = current.titleFromContent && !current.firstUserTitleRead &&
+          (cursor === 0 || current.syncState.noUserInPrefix === true);
+        const title = checkTitle && through > cursor ? pageTitle(current, page.items) : null;
+        await save({ ...current, ...title, phase: meta.receipt.phase,
           accepted: meta.receipt.accepted === true, acceptedAt: meta.receipt.acceptedAt || '', canAbort: meta.receipt.canAbort === true,
           remoteState: page?.status || meta.receipt.status, error: meta.receipt.error || '',
           syncSnapshot: page ? { ...page, items: [] } : null,
           cloudApprovals: Array.isArray(details.approvals) ? details.approvals : [],
           cloudMessages: Array.isArray(details.messages) ? details.messages : [], syncArtifactsPending: true,
-          syncState: { ...current.syncState, ref, cursor: through, pages: nextPages },
+          syncState: { ...current.syncState, ref, cursor: through, pages: nextPages,
+            ...(checkTitle || current.syncState.noUserInPrefix ? { noUserInPrefix: checkTitle && !title } : {}) },
           ...(page?.activeExecutionSelection ? { activeExecutionSelection: page.activeExecutionSelection } : {}),
           ...(meta.artifactUrl ? { artifactUrl: meta.artifactUrl } : {}),
           at: Date.parse(page?.updatedAt || meta.createdAt) || current.at });
@@ -217,7 +242,7 @@ function create({ app, root, read, save, materialize, directory }) {
           throw error;
         }
       },
-      presence() { const current = read(sessionId); return { id: sessionId, title: current.title, cwd: '',
+      presence() { const current = read(sessionId); return { id: sessionId, title: current.title, titleFromContent: current.titleFromContent === true, cwd: '',
         workspaceName: '云端环境', workspaceLabel: '云端环境', location: 'cloud', locationMode: 'remote', cloud: true,
         adapterId: current.adapterId, taskId: current.taskId, taskIds: [current.taskId], at: current.at,
         state: current.cloudApprovals?.length || current.syncSnapshot?.historyGap || current.syncRecovery?.historyGap || current.syncArtifactsPending ? 'waiting' : current.remoteState,

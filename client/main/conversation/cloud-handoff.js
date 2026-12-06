@@ -16,7 +16,7 @@ const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const outputCache = require('./cloud-output-cache');
-const { directoryTitle, pageTitle } = require('./cloud-title.cjs');
+const { directoryTitle, isDirectoryLabel, pageTitle } = require('./cloud-title.cjs');
 const safeOutputName = outputCache.safeName;
 const outputAttachmentRows = outputCache.rows;
 
@@ -120,11 +120,23 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     if (record.sessionId !== id || !record.transferId || !record.owner) throw Error('云端交接记录损坏，请检查数据目录');
     records.set(id, record); return record;
   }
+  function aliasTitle(record, aliases) {
+    const review = aliases.find(row => row.conversationReview);
+    if (review) return { title: review.title, titleFromContent: false, conversationReview: review.conversationReview };
+    if (!record.titleFromContent && !isDirectoryLabel(record.title)) return null;
+    const directory = aliases.find(row => (!record.ref || !row.ref || record.ref === row.ref) &&
+      (row.titleFromContent || row.firstUserTitleRead));
+    if (!directory) return null;
+    const title = directoryTitle({ title: directory.title, titleFromContent: true }, record);
+    return title.titleFromContent && directory.firstUserTitleRead && !directory.titleFromContent
+      ? { title: directory.title, firstUserTitleRead: true, titleFromContent: false } : title;
+  }
   function read(id) {
     const record = readReceipt(id) || taskViews.get(id) || remoteRecords.get(id) || null;
-    const review = record && [...remoteRecords.values()].find(row => row.taskId === record.taskId &&
-      row.owner === record.owner && row.conversationReview);
-    return review ? { ...record, title: review.title, titleFromContent: false, conversationReview: review.conversationReview } : record;
+    if (!record) return null;
+    const aliases = [...remoteRecords.values()].filter(row => row.taskId === record.taskId && row.owner === record.owner);
+    const title = aliasTitle(record, aliases);
+    return title ? { ...record, ...title } : record;
   }
   function save(record) {
     const id = record.sessionId, previous = records.get(id);
@@ -295,7 +307,8 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     finally { if (remoteDirectoryPromise === load) remoteDirectoryPromise = null; }
   }
   function remoteHistoryRow(record) {
-    return { id: record.sessionId, title: record.title, at: record.at, cwd: '',
+    return { id: record.sessionId, title: record.title, titleFromContent: record.titleFromContent === true,
+      at: record.at, cwd: '',
       workspaceName: record.target?.runnerKind === 'work-computer' ? 'work computer' : 'cloud',
       workspaceLabel: record.target?.runnerName || record.target?.host || 'cloud',
       locationMode: 'remote', location: record.target?.runnerKind || 'cloud',
@@ -316,16 +329,20 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     // A persisted sync receipt has a device-local ID but represents the same
     // Hub task as the directory entry. Keep its replayable history entry.
     const tasks = new Set((local.chats || []).map(row => row.taskId).filter(Boolean));
-    const cached = (local.chats || []).map(row => ({ ...row,
+    const cached = (local.chats || []).map(row => {
+      const aliases = remote.filter(alias => alias.taskId && alias.taskId === row.taskId);
+      const owned = aliases.find(alias => alias.ownerClientId);
+      let title = aliases.find(alias => alias.conversationReview);
+      if (!title && aliases.length && (row.titleFromContent || isDirectoryLabel(row.title))) {
+        const receipt = readReceipt(row.id);
+        if (receipt) title = aliasTitle(receipt, aliases.filter(alias => alias.owner === receipt.owner));
+      }
       // Only authenticated directory provenance can associate an account sync
       // row with a replay receipt; the receipt's local ID alone is not proof.
-      ...(remote.find(alias => alias.taskId === row.taskId && alias.ownerClientId)
-        ? { owner: remote.find(alias => alias.taskId === row.taskId && alias.ownerClientId).owner,
-          ownerClientId: remote.find(alias => alias.taskId === row.taskId && alias.ownerClientId).ownerClientId } : {}),
-      ...(remote.find(alias => alias.taskId === row.taskId && alias.conversationReview)
-        ? { title: remote.find(alias => alias.taskId === row.taskId && alias.conversationReview).title } : {}),
-      historyAliasIds: remote.filter(alias => alias.taskId && alias.taskId === row.taskId &&
-        alias.sessionId !== row.id).map(alias => alias.sessionId) }));
+      return { ...row, ...(owned ? { owner: owned.owner, ownerClientId: owned.ownerClientId } : {}),
+        ...(title ? { title: title.title, titleFromContent: title.titleFromContent } : {}),
+        historyAliasIds: aliases.filter(alias => alias.sessionId !== row.id).map(alias => alias.sessionId) };
+    });
     return { ok: true, chats: [...cached, ...remote.filter(row =>
       !hiddenTasks.has(row.taskId) && !seen.has(row.sessionId) && (includeAliases || !tasks.has(row.taskId))).map(remoteHistoryRow)] };
   }
@@ -687,7 +704,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     // local workspace and is never returned as the session's working cwd.
     const output = liveOutput.create(handle, record.taskId, { includeUser: true });
     const watch = { timer: null, timerDue: 0, startedAt: -Infinity, retryAfter: 0,
-      closed: false, pending: false, cursor: 0, state: null, error: '', artifactsKey: '', wakeUntil: 0, refreshRequested: false };
+      closed: false, pending: false, cursor: 0, sawFirstUser: false, state: null, error: '', artifactsKey: '', wakeUntil: 0, refreshRequested: false };
     const original = { close: handle.close, snapshot: handle.snapshot, uiSnapshot: handle.uiSnapshot,
       cancel: handle.cancel, selectModel: handle.selectModel, setAccessPolicy: handle.setAccessPolicy,
       outputs: handle.outputs, outputSnapshot: handle.outputSnapshot, outputSnapshotAsync: handle.outputSnapshotAsync };
@@ -735,17 +752,23 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
           throw Error('云端执行连续水位无效，请重新同步');
         if (watch.closed) return;
         watch.state = page; watch.error = '';
-        const title = pageTitle(live, page.items);
+        const latest = read(handle.sessionId);
+        const metadata = details?.conversation;
+        const source = !latest.conversationReview && metadata?.titleFromContent === true &&
+          metadata.id === latest.syncId && metadata.receipt?.taskId === latest.taskId
+          ? directoryTitle(metadata, latest) : null;
+        const title = !watch.sawFirstUser && pageTitle(source || latest, page.items);
         if (title || details || (live.entryKind === 'cloud' && live.remoteState !== page.status) ||
             (page.activeExecutionSelection && JSON.stringify(live.activeExecutionSelection) !== JSON.stringify(page.activeExecutionSelection))) {
           // Reading execution state is not new conversation activity.
-          await save({ ...read(handle.sessionId), ...title, remoteState: page.status,
+          await save({ ...latest, ...source, ...title, remoteState: page.status,
             ...(details ? { cloudApprovals: details.approvals || [], cloudMessages: details.messages || [] } : {}),
             ...(page.activeExecutionSelection ? { activeExecutionSelection: page.activeExecutionSelection } : {}) });
         }
         const serviceUrl = serviceUrlFromPage(page.items);
         if (serviceUrl) watch.artifactUrl = serviceUrl;
         await output.consume(live.ref, page.items);
+        if (page.items?.some(item => item?.kind === 'user')) watch.sawFirstUser = true;
         watch.more = typeof page.hasMore === 'boolean' ? page.hasMore : page.items?.length >= 400 && Number(page.last) > watch.cursor;
         watch.cursor = Math.max(watch.cursor, Number(page.last || 0));
         const artifactsKey = live.ref + ':' + page.status + ':' + watch.cursor;

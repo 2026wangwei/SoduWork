@@ -6,18 +6,14 @@ const { accountId } = require('../device-auth-request');
 const { conversationTranscriptEntries } = require('./conversation-transcript.cjs');
 const executionOutcome = require('./execution-outcome.cjs');
 const { mergeNativeEvidence } = require('./history-evidence.cjs');
-const { capturedCopyId, automaticAccountCache } = require('./history-cache-policy.cjs');
+const { capturedCopyId, automaticAccountCache, automaticCloudCache } = require('./history-cache-policy.cjs');
 
 function cloudCacheSourceId(row, identity) {
   const source = row.source;
-  if (!row.cached || row.importDigest || row.importedHistory || !source?.id ||
-      (row.locationMode !== 'remote' && row.location !== 'cloud') ||
-      !source.account || source.account !== accountId(identity)) return '';
+  if (!automaticCloudCache(row) || source.account !== accountId(identity)) return '';
   try { if (new URL(source.hub).origin !== new URL(identity.hub).origin) return ''; }
   catch (_) { return ''; }
-  // Capture has always used this exact key. Recognize existing automatic caches
-  // without migrating data or treating independent imports as identity aliases.
-  return row.id === capturedCopyId(source.hub, source.account, source.id) ? source.id : '';
+  return source.id;
 }
 
 function create({ app, session, workRoot, identityOf = () => require('./requirement-context').cachedIdentity(app), store = require('./replica-store.cjs').createWorker(

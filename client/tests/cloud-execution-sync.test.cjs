@@ -126,6 +126,80 @@ test('a private title comes from the existing cloud page and survives later dire
   assert.ok(f.calls.every(call => call.route.startsWith('/cloud-execution-sync')));
 });
 
+for (const [label, flag] of [['云端会话', undefined], ['Cloud conversation', false]]) {
+  test('cold upgrade repairs a cached ' + label + ' receipt with provenance ' + flag, async t => {
+    const row = { ...remote(), title: label }, f = await fixture(t, [row]);
+    const events = [{ seq: 1, kind: 'say', text: 'Ready' },
+      { seq: 2, kind: 'user', text: 'Original question' }];
+    f.intercept((_who, route) => {
+      if (!route.startsWith('/cloud-execution-sync/')) return;
+      const since = Number(new URL(route, 'https://fixture.invalid').searchParams.get('since'));
+      const items = events.filter(item => item.seq > since).slice(0, 1), last = items[0]?.seq || since;
+      return { conversation: row, page: { ref: row.execution.ref, status: 'done', last, persistedThrough: events.length,
+        hasMore: last < events.length, items } };
+    });
+    const legacy = f.controller();
+    assert.equal((await legacy.synchronization.tick()).ok, true);
+    const [original] = (await legacy.history()).chats;
+    const file = path.join(f.root, 'conversation-handoffs', crypto.createHash('sha256').update(original.id).digest('hex') + '.json');
+    const record = JSON.parse(await fs.readFile(file, 'utf8'));
+    assert.deepEqual(record.syncState.pages, ['0-1.json', '1-2.json']);
+    record.titleFromContent = flag;
+    delete record.firstUserTitleRead;
+    await fs.writeFile(file, JSON.stringify(record));
+    const labels = require('../main/conversation/titles');
+    labels.save(f.app, original.id, '云端会话');
+    Object.assign(row, { title: '云端会话', titleFromContent: true });
+    events.push({ seq: 3, kind: 'user', text: 'Later question' });
+    const restarted = f.controller(), pushed = [];
+    restarted.onSynchronized(presence => pushed.push(presence));
+    f.calls.length = 0;
+    assert.equal((await restarted.synchronization.tick()).ok, true);
+    const [repaired] = (await restarted.history()).chats;
+    assert.equal(repaired.title, 'Original question');
+    assert.equal(repaired.titleFromContent, false);
+    assert.equal(pushed.at(-1).title, repaired.title);
+    assert.equal(pushed.at(-1).titleFromContent, false);
+    assert.equal(labels.decorate(f.app, repaired).customTitle, '云端会话');
+    const detail = f.calls.filter(call => call.route.startsWith('/cloud-execution-sync/'));
+    assert.equal(detail.length, 1);
+    assert.match(detail[0].route, /since=2&/);
+    assert.equal((await f.controller().history()).chats[0].title, repaired.title);
+  });
+}
+
+test('cloud page titles follow numeric transcript order and preserve unnumbered legacy order', () => {
+  const { pageTitle } = require('../main/conversation/cloud-title.cjs');
+  const record = { title: '云端会话', titleFromContent: true };
+  const items = [{ kind: 'user', seq: '10', text: 'Later prompt' }, { kind: 'user', seq: '2', text: 'First prompt' }];
+  assert.equal(pageTitle(record, items).title, 'First prompt');
+  assert.deepEqual(items.map(item => item.seq), ['10', '2']);
+  const legacy = items.map(item => ({ kind: item.kind, text: item.text }));
+  assert.equal(pageTitle(record, legacy).title, 'Later prompt');
+});
+
+test('a literal directory label or an attachment-only first turn never takes a later question as its title', async t => {
+  for (const first of ['云端会话', '']) {
+    const row = { ...remote(), title: '云端会话', titleFromContent: true };
+    const f = await fixture(t, [row]);
+    f.intercept((_who, route) => {
+      if (!route.startsWith('/cloud-execution-sync/')) return;
+      const since = Number(new URL(route, 'https://fixture.invalid').searchParams.get('since'));
+      const items = [{ seq: 1, kind: 'user', text: first }, { seq: 2, kind: 'user', text: 'Later question' }]
+        .filter(item => item.seq > since).slice(0, 1);
+      const last = items[0]?.seq || since;
+      return { conversation: row, page: { ref: row.execution.ref, status: 'done', last, persistedThrough: 2,
+        hasMore: last < 2, items } };
+    });
+    for (const cloud of [f.controller(), f.controller()]) {
+      assert.equal((await cloud.synchronization.tick()).ok, true);
+      const [saved] = (await cloud.history()).chats;
+      assert.equal(saved.title, '云端会话');
+      assert.equal(saved.titleFromContent, !first);
+    }
+  }
+});
+
 test('cold start discovers, persists and reopens cloud work without opening a view or starting a local runtime', async t => {
   const f = await fixture(t), cloud = f.controller();
   assert.equal((await cloud.history()).chats.length, 0);

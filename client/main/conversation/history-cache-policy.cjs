@@ -5,6 +5,13 @@ const crypto = require('node:crypto');
 const capturedCopyId = (hub, account, id) => 'copy-' + crypto.createHash('sha256')
   .update(JSON.stringify([hub, account, id])).digest('hex');
 
+function automaticCloudCache(row) {
+  const source = row?.source;
+  return !!(row?.cached && !row.importDigest && !row.importedHistory && source?.id && source.account && source.hub &&
+    (row.locationMode === 'remote' || row.location === 'cloud') &&
+    row.id === capturedCopyId(source.hub, source.account, source.id));
+}
+
 function automaticAccountCache(row) {
   const source = row?.source;
   if (!row?.cached || row.importDigest || row.importedHistory || !source?.id ||
@@ -16,4 +23,4 @@ function automaticAccountCache(row) {
       String(source.id).startsWith('acct-'));
 }
 
-module.exports = { capturedCopyId, automaticAccountCache };
+module.exports = { capturedCopyId, automaticAccountCache, automaticCloudCache };

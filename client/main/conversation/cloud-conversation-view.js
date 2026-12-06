@@ -153,7 +153,7 @@ async function create({ app, ref, record, saved, recordOf = () => record,
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     historyRow() {
       const current = recordOf() || record;
-      return { id: record.sessionId, ref, title: current.title, cwd: '',
+      return { id: record.sessionId, ref, title: current.title, titleFromContent: current.titleFromContent === true, cwd: '',
       workspaceName: '云端环境', workspaceLabel: '云端环境', location: 'cloud', locationMode: 'remote', cloud: true,
       adapterId: saved.adapterId, at: current.at || 0, state: current.remoteState || 'idle',
       taskId: taskId(), taskIds: handle.taskIds, remoteProjection: current.remoteProjection === true,
