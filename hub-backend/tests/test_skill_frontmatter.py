@@ -2,13 +2,14 @@
 import io
 import json
 import tempfile
+import tracemalloc
 import unittest
 import zipfile
 from pathlib import Path
 
 import yaml
 
-from app.services import plugin_adapters, plugin_drafts, skill_packages, skills
+from app.services import plugin_adapters, plugin_drafts, skill_frontmatter, skill_packages, skills
 
 
 def archive(content, path="fixture/SKILL.md"):
@@ -23,6 +24,45 @@ def document(fields, body="Keep the full task body.\n"):
 
 
 class SkillFrontmatterTests(unittest.TestCase):
+    def test_scan_large_instruction_body_keeps_frontmatter_memory_bounded(self):
+        body = "Example output line.\n" * 400000
+        for bom in ("", "\ufeff"):
+            with self.subTest(bom=bool(bom)), tempfile.TemporaryDirectory() as directory:
+                content = bom + document("name: fixture\ndescription: Preserve instructions", body)
+                path = Path(directory) / "SKILL.md"
+                path.write_text(content, encoding="utf-8")
+                tracemalloc.start()
+                try:
+                    rows = skills.scan_root(directory)
+                    _, peak = tracemalloc.get_traced_memory()
+                finally:
+                    tracemalloc.stop()
+                self.assertEqual([(row["name"], row["description"]) for row in rows],
+                                 [("fixture", "Preserve instructions")])
+                self.assertEqual(path.read_text(encoding="utf-8"), content)
+                self.assertLess(peak, 34 * 1024 * 1024,
+                                "Metadata scanning must not split every instruction-body line")
+
+    def test_header_byte_limit_preserves_delimiters_and_complete_utf8_validation(self):
+        for newline in ("\n", "\r\n", "\r"):
+            for bom in ("", "\ufeff"):
+                for padding in ("x", "中"):
+                    with self.subTest(newline=newline, bom=bool(bom), padding=padding):
+                        header = f"name: fixture{newline}description: Valid header{newline}# "
+                        remaining = skill_frontmatter.MAX_HEADER_BYTES - len((header + newline).encode())
+                        count, tail = divmod(remaining, len(padding.encode()))
+                        header += padding * count + "x" * tail + newline
+                        content = bom + "---" + newline + header + "---" + newline + "Body"
+                        self.assertEqual(skill_packages.parse(archive(content))["name"], "fixture")
+                        for closing in ("---continued", "# extra" + newline + "---"):
+                            bad = bom + "---" + newline + header + closing + newline
+                            with self.assertRaises(ValueError):
+                                skill_packages.parse(archive(bad))
+        invalid_body = document("name: fixture\ndescription: Valid header").encode()
+        invalid_body += b"x" * skill_frontmatter.MAX_HEADER_BYTES + b"\xff"
+        with self.assertRaisesRegex(ValueError, "UTF-8"):
+            skill_packages.parse(archive(invalid_body))
+
     def test_create_serializes_description_without_changing_content(self):
         for description in ['Evidence: preserve logs', 'A # literal comment',
                             '"Quoted" and \\ paths', '第一行\n第二行: 要求',
