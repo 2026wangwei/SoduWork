@@ -23,6 +23,7 @@ concurrency:
 
 env:
   PUBLIC_RELEASE_REPOSITORY: ${{ vars.PUBLIC_RELEASE_REPOSITORY }}
+  SODUWORK_INTRANET_HUB_URL: ${{ vars.SODUWORK_INTRANET_HUB_URL }}
   GITHUB_REF_PROTECTED: ${{ github.ref_protected }}
   SODUWORK_ARTIFACT_LABEL: ${{ inputs.artifact_label }}
   PYTHONUTF8: '1'

@@ -37,7 +37,10 @@ def package_context(env=None, root=ROOT):
                 repository=repo, commit=sha, runId=run, artifactLabel=label, defaultHubUrl=result.stdout)
     if label == "intranet-patch":
         branch = re.fullmatch(r"refs/heads/build-default-hub-([0-9]+\.[0-9]+\.[0-9]+)", env["GITHUB_REF"])
-        require(branch and result.stdout == "https://sodu.mdiri.com", "Select the protected intranet build branch and Hub")
+        require(branch, "Select the protected intranet build branch")
+        require(env.get("SODUWORK_DEFAULT_HUB_URL") and result.stdout.startswith("https://")
+                and result.stdout == env.get("SODUWORK_INTRANET_HUB_URL"),
+                "Select the HTTPS Hub configured for intranet patches")
         baseline = branch[1]
         old, new = baseline.split("."), version.split(".")
         require(old[:2] == new[:2] and int(old[2]) < int(new[2]), "A higher patch version in the same series is required")

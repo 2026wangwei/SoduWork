@@ -44,13 +44,16 @@ class ClientPackagesTests(unittest.TestCase):
 
     def test_internal_patch_requires_the_correct_hub_branch_and_newer_version(self):
         env = {**self.env, "SODUWORK_ARTIFACT_LABEL": "intranet-patch",
-               "SODUWORK_DEFAULT_HUB_URL": "https://sodu.mdiri.com",
+               "SODUWORK_DEFAULT_HUB_URL": "https://intranet.example.test/",
+               "SODUWORK_INTRANET_HUB_URL": "https://intranet.example.test",
                "GITHUB_REF": "refs/heads/build-default-hub-1.13.18"}
         self.assertEqual(packages.package_context(env, self.root)["patchBaseVersion"], "1.13.18")
         for key, value in [("GITHUB_REF", "refs/heads/build-default-hub-1.13.19"),
                            ("GITHUB_REF", "refs/heads/build-default-hub-1.12.18"),
                            ("GITHUB_REF", "refs/heads/release/1.13.x"),
                            ("GITHUB_REF_PROTECTED", "false"),
+                           ("SODUWORK_INTRANET_HUB_URL", ""),
+                           ("SODUWORK_DEFAULT_HUB_URL", ""),
                            ("SODUWORK_DEFAULT_HUB_URL", "https://service.soduwork.ai")]:
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 packages.package_context({**env, key: value}, self.root)
