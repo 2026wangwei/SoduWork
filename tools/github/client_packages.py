@@ -33,8 +33,16 @@ def package_context(env=None, root=ROOT):
     require(result.returncode == 0, "Invalid default Hub URL; use an http(s) origin without credentials or a path")
     version = read(root / "client/package.json")["version"]
     require(re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version), "Stable package version required")
-    return dict(schema=1, kind="soduwork-on-demand-client", component="client", version=version,
+    ctx = dict(schema=1, kind="soduwork-on-demand-client", component="client", version=version,
                 repository=repo, commit=sha, runId=run, artifactLabel=label, defaultHubUrl=result.stdout)
+    if label == "intranet-patch":
+        branch = re.fullmatch(r"refs/heads/build-default-hub-([0-9]+\.[0-9]+\.[0-9]+)", env["GITHUB_REF"])
+        require(branch and result.stdout == "https://sodu.mdiri.com", "Select the protected intranet build branch and Hub")
+        baseline = branch[1]
+        old, new = baseline.split("."), version.split(".")
+        require(old[:2] == new[:2] and int(old[2]) < int(new[2]), "A higher patch version in the same series is required")
+        ctx["patchBaseVersion"] = baseline
+    return ctx
 
 
 def preflight(ctx, root=ROOT):
@@ -83,6 +91,37 @@ def bundle_published_notes(ctx, folder, root=ROOT):
             "manifestSha256": hashlib.sha256((folder / "release-manifest.json").read_bytes()).hexdigest()}
 
 
+def prepare_notes(ctx, folder, root=ROOT):
+    import release_notes
+    if "patchBaseVersion" not in ctx:
+        fetch_published_notes(ctx, folder)
+        return
+    for prefix in ("v", "client-v"):
+        require(api("/git/ref/tags/" + prefix + ctx["version"], optional=True) is None, "Target version already tagged")
+    base = {**ctx, "version": ctx["patchBaseVersion"]}
+    fetch_published_notes(base, folder)
+    manifest = verify_published_notes(base, folder)
+    require((root / "docs/releases" / (ctx["version"] + ".json")).is_file(), "Reviewed patch notes are required")
+    notes = release_notes.generate(ctx, folder / "patch-notes.json", root)
+    require(notes["previousTag"] == manifest["tag"] and notes["previousCommit"] == manifest["commit"]
+            and notes.get("status") != "unavailable", "Patch notes must describe the published baseline to HEAD")
+
+
+def bundle_notes(ctx, folder, root=ROOT):
+    import release_notes
+    base = {**ctx, "version": ctx.get("patchBaseVersion", ctx["version"])}
+    evidence = {"publishedReleaseNotes": bundle_published_notes(base, folder, root)}
+    if "patchBaseVersion" in ctx:
+        file = folder / "patch-notes.json"
+        notes = release_notes.validate(read(file), ctx)
+        require(notes["previousTag"] == "v" + base["version"]
+                and notes["previousCommit"] == evidence["publishedReleaseNotes"]["sourceCommit"]
+                and notes.get("status") != "unavailable", "Invalid internal patch notes")
+        evidence["patchReleaseNotes"] = {"version": ctx["version"], "sourceCommit": ctx["commit"],
+                                         "runId": ctx["runId"], "sha256": release_notes.bundle(ctx, file, root)}
+    return evidence
+
+
 def record_packages(ctx, shard, folder, checks):
     require(shard in SHARDS["client"], "Desktop platform required")
     require(checks.get("ok") is True, "Native acceptance did not pass")
@@ -91,10 +130,15 @@ def record_packages(ctx, shard, folder, checks):
     require(checks.get("defaultHubUrl") == ctx["defaultHubUrl"], "Acceptance used another default Hub")
     require(re.fullmatch(r"[a-f0-9]{64}", checks.get("bundledReleaseHistorySha256", "")), "Bundled notes evidence required")
     notes = checks.get("publishedReleaseNotes", {})
-    require(notes.get("version") == ctx["version"] and re.fullmatch(r"[a-f0-9]{40}", notes.get("sourceCommit", ""))
+    require(notes.get("version") == ctx.get("patchBaseVersion", ctx["version"]) and re.fullmatch(r"[a-f0-9]{40}", notes.get("sourceCommit", ""))
             and re.fullmatch(r"[1-9]\d*", str(notes.get("runId", "")))
             and all(re.fullmatch(r"[a-f0-9]{64}", notes.get(k, "")) for k in ("sha256", "manifestSha256")),
             "Published release notes provenance required")
+    if "patchBaseVersion" in ctx:
+        patch = checks.get("patchReleaseNotes", {})
+        require(patch.get("version") == ctx["version"] and patch.get("sourceCommit") == ctx["commit"]
+                and patch.get("runId") == ctx["runId"] and re.fullmatch(r"[a-f0-9]{64}", patch.get("sha256", "")),
+                "Internal patch notes provenance required")
     if shard == "linux":
         validate_linux_signing(ctx, checks)
     names = expected(ctx, shard)
@@ -119,7 +163,7 @@ def main():
     policy(ctx)
     if args.command == "preflight":
         preflight(ctx)
-        fetch_published_notes(ctx, ROOT / "release-evidence/published-notes")
+        prepare_notes(ctx, ROOT / "release-evidence/published-notes")
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
                 stream.write(f"version={ctx['version']}\nlabel={ctx['artifactLabel']}\ndefault_hub_url={ctx['defaultHubUrl']}\n")
@@ -127,10 +171,10 @@ def main():
         return
     require(args.output is not None, "Output directory required")
     args.output.mkdir(parents=True, exist_ok=False)
-    notes = bundle_published_notes(ctx, ROOT / "release-evidence/published-notes")
+    notes = bundle_notes(ctx, ROOT / "release-evidence/published-notes")
     with tempfile.TemporaryDirectory(prefix="soduwork-client-packages-") as temporary:
         checks = native(ctx, args.command, args.output.resolve(), Path(temporary), preserve_release_history=True)
-        checks["publishedReleaseNotes"] = notes
+        checks.update(notes)
         record = record_packages(ctx, args.command, args.output, checks)
     print(json.dumps({key: record[key] for key in ("version", "artifactLabel", "defaultHubUrl", "shard")}))
 
