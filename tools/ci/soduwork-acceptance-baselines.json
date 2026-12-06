@@ -1,45 +1,45 @@
 {
   "windows-x64-exe": {
     "productName": "SoduWork",
-    "version": "1.13.21",
-    "sha256": "ca22c2fcdba74b149aa4227011b646ffab0331ea1227f445a78b9df1e5519e7e",
-    "size": 398478694,
-    "url": "https://github.com/mdiri-ai/SoduWork/releases/download/v1.13.21/SoduWork-1.13.21-Setup.exe"
+    "version": "1.13.22",
+    "sha256": "ebd45548ef5939a5e9e90c7897a999a476d80f806c21579cda44c1c09a622b17",
+    "size": 398827762,
+    "url": "https://github.com/mdiri-ai/SoduWork/releases/download/v1.13.22/SoduWork-1.13.22-Setup.exe"
   },
   "linux-x64-deb": {
     "productName": "SoduWork",
-    "version": "1.13.21",
-    "sha256": "2b94a6bae5f3142355c3ce90d5d2ff9324219182f0b10fc06a816f8b109be0b6",
-    "size": 243549268,
-    "url": "https://github.com/mdiri-ai/SoduWork/releases/download/v1.13.21/SoduWork-1.13.21-linux.deb"
+    "version": "1.13.22",
+    "sha256": "f30e763f2dedfe8094d4e1addf1278fa4e343633078705dca1027ff1a5d75a26",
+    "size": 243045452,
+    "url": "https://github.com/mdiri-ai/SoduWork/releases/download/v1.13.22/SoduWork-1.13.22-linux.deb"
   },
   "linux-x64-rpm": {
     "productName": "SoduWork",
-    "version": "1.13.21",
-    "sha256": "ebb4845d66b776ad9e21e527c50b27e17b45ca04b083c6e54b89503ded059e30",
-    "size": 217580989,
-    "url": "https://github.com/mdiri-ai/SoduWork/releases/download/v1.13.21/SoduWork-1.13.21-linux.rpm"
+    "version": "1.13.22",
+    "sha256": "0b6dbd87b58886c9c72fd96b027c1e20b08d71aa3ec85b6a89bee95acdb49534",
+    "size": 217860409,
+    "url": "https://github.com/mdiri-ai/SoduWork/releases/download/v1.13.22/SoduWork-1.13.22-linux.rpm"
   },
   "linux-x64-tar.gz": {
     "productName": "SoduWork",
-    "version": "1.13.21",
-    "sha256": "ae86a70322c4ece424692b989b20737583c75c7a55ed3a67d725a4e79c74834b",
-    "size": 298373873,
-    "url": "https://github.com/mdiri-ai/SoduWork/releases/download/v1.13.21/SoduWork-1.13.21-linux.tar.gz"
+    "version": "1.13.22",
+    "sha256": "0fbfa1033e7736932ce909ab03790ed949bb9ac281689c87afbbf8e3e78f04af",
+    "size": 298730187,
+    "url": "https://github.com/mdiri-ai/SoduWork/releases/download/v1.13.22/SoduWork-1.13.22-linux.tar.gz"
   },
   "macos-arm64-dmg": {
     "productName": "SoduWork",
-    "version": "1.13.21",
-    "sha256": "e3d716cd75aee6b25c9654168cb7c669003c315f3588f6d35f72f1ddc403bb70",
-    "size": 303705558,
-    "url": "https://github.com/mdiri-ai/SoduWork/releases/download/v1.13.21/SoduWork-1.13.21-mac-arm64.dmg"
+    "version": "1.13.22",
+    "sha256": "12ea07f02f2e7c5f7d741e7f08bec617e373003b74b205550cb6c02cb4edf489",
+    "size": 304168144,
+    "url": "https://github.com/mdiri-ai/SoduWork/releases/download/v1.13.22/SoduWork-1.13.22-mac-arm64.dmg"
   },
   "macos-x64-dmg": {
     "productName": "SoduWork",
-    "version": "1.13.21",
-    "sha256": "4a1c205208059cc3683a07b5f0ae5b2c866b372177b4e1a244de74815bdfce16",
-    "size": 308822929,
-    "url": "https://github.com/mdiri-ai/SoduWork/releases/download/v1.13.21/SoduWork-1.13.21-mac-x64.dmg"
+    "version": "1.13.22",
+    "sha256": "0b57d367201e8b60d75aed721b864d28662cc5a21d70dc12c78138506f73fed5",
+    "size": 309298213,
+    "url": "https://github.com/mdiri-ai/SoduWork/releases/download/v1.13.22/SoduWork-1.13.22-mac-x64.dmg"
   },
   "firstRelease": {
     "version": "1.13.15",
