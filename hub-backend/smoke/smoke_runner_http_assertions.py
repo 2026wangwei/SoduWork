@@ -34,10 +34,10 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
-    def send(self, code, body):
-        raw = body.encode("utf-8")
+    def send(self, code, body, encoding="utf-8", content_type="application/json"):
+        raw = body.encode(encoding)
         self.send_response(code)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -50,6 +50,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, '{"state":"ready","version":"v2"}')
         elif self.path == "/version":
             self.send(200, '{"state":"ready","version":"v2"}')
+        elif self.path in {"/latin", "/latin-error", "/gb18030"}:
+            encoding = "gb18030" if self.path == "/gb18030" else "iso-8859-1"
+            text = "服务就绪" if self.path == "/gb18030" else "café"
+            self.send(500 if self.path == "/latin-error" else 200, text,
+                      encoding, "text/plain; charset=" + encoding)
+        elif self.path == "/unknown-charset":
+            self.send(200, "ready", content_type="text/plain; charset=unknown-encoding")
         elif self.path in {"/large", "/large-error"}:
             self.send(500 if self.path == "/large-error" else 200, "ready" + "x" * 20000 + "forbidden")
         elif self.path in {"/short", "/short-error"}:
@@ -140,6 +147,21 @@ try:
         "expectStatus": 500, "contains": "known-safe-error",
     }, ROOT, dict(os.environ), run_id)
     chk("4xx/5xx 响应正文也参与断言", passed and "命中" in detail, detail)
+
+    for path, status, text in (("/latin", 200, "café"), ("/latin-error", 500, "café"),
+                              ("/gb18030", 200, "服务就绪")):
+        for field in ("contains", "notContains"):
+            passed, detail = runner_deploy._check({
+                "type": "http", "url": base + path, "expectStatus": status, field: text,
+            }, ROOT, dict(os.environ), run_id)
+            chk("按响应 charset 判定 %s %s" % (path, field),
+                passed == (field == "contains"), detail)
+
+    passed, detail = runner_deploy._check({
+        "type": "http", "url": base + "/unknown-charset", "notContains": "forbidden",
+    }, ROOT, dict(os.environ), run_id)
+    chk("无法解码的响应不能证明正文没有词语",
+        not passed and "读取响应失败" in detail, detail)
 
     passed, detail = runner_deploy._check({
         "type": "http", "name": "固定发布版本", "url": base + "/version",

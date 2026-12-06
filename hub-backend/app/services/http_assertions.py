@@ -117,10 +117,11 @@ def once(spec: dict) -> dict:
         expected = getattr(response, "length", None)
         try:
             raw = _read_body(response, deadline)
+            charset = response.headers.get_content_charset() or "utf-8"
+            body = raw[:_BODY_LIMIT].decode(charset, "replace")
         except Exception as exc:  # noqa: BLE001
             return {"name": name, "ok": False,
                     "detail": "读取响应失败（%s）" % type(exc).__name__}
-    body = raw[:_BODY_LIMIT].decode("utf-8", "replace")
     if contains and contains not in body:
         return {"name": name, "ok": False,
                 "detail": "响应里没有「%s」" % contains[:40]}
