@@ -654,6 +654,12 @@ test('an unpaired native tool call remains readable but blocks recovery and migr
   assert.equal((await f.history.read('one')).items[0].text, 'Message 0');
   await assert.rejects(f.history.exportPortable('one'), { code: 'HISTORY_UNRESOLVED_TOOLS' });
   await assert.rejects(f.history.prepareContinuation('one'), { code: 'HISTORY_UNRESOLVED_TOOLS' });
+  const preview = await f.history.open('one', { historyPreview: true, allowContinuation: true });
+  try {
+    assert.equal(preview.snapshot().execution.canContinueOnDevice, false);
+    assert.equal(preview.snapshot().historyRecovery.reasonCode, 'HISTORY_UNRESOLVED_TOOLS');
+    assert.deepEqual(await preview.verifyHistoryDraft(() => {}), { messageCount: saved.snapshot.messages.length, unknownTools: 1 });
+  } finally { await preview.close(); }
   fs.unlinkSync(f.file);
   assert.equal((await require('../main/conversation/native-history-opening.cjs').resolve({ ...f, history: f.history })).readOnly, true);
   assert.match((await f.history.open('one')).snapshot().historyRecovery.reason, /缺少终结回执/);

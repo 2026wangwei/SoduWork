@@ -42,7 +42,7 @@ test('repeated reasoning-only provider length stops preserve history and stop af
   } }));
   await f.handle.submit('检查隔离测试材料').completion;
   assert.equal(f.requests.length, 2);
-  assert.equal(f.requests[1].max_tokens ?? f.requests[1].max_completion_tokens, 2048);
+  assert.equal(f.requests[1].max_tokens ?? f.requests[1].max_completion_tokens, 16384);
   assert.equal(f.requests[0].max_tokens ?? f.requests[0].max_completion_tokens, 16384);
   const snapshot = f.handle.snapshot();
   assert.equal(snapshot.status, 'incomplete');

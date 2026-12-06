@@ -454,7 +454,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
   }
   async function saved(id, { refresh: update = false, verify, preferRecorded = false, onlyUpgrade = false,
     continuationPreview = false, freshNativeRead = false, allowUndispatchedTail = continuationPreview,
-    onStoredBody, allowOversizedPrefix = false, recoveredInputs } = {}) {
+    onStoredBody, allowOversizedPrefix = false, recoveredInputs, piDisplayRanges } = {}) {
     const row = await resolve(id);
     if (!row || row.deleted || row.cached) return null;
     const check = readGuard(row, verify); check();
@@ -618,7 +618,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     if (data && transcriptError) return { ...data, coverage: { ...data.coverage, complete: false },
       nativeReadError: { code: transcriptError.code, reason: '设备对话记录校验失败，已显示可读取的执行记录' } };
     if (!dialogue.length || !usesDeviceDialogue(check.evidence()) || localDisplay && recorded?.coverage?.complete) return data;
-    const combined = withTranscript(data, dialogue, recoveredInputs);
+    const combined = withTranscript(data, dialogue, recoveredInputs, piDisplayRanges);
     if (!combined?.unconfirmedUserTail || !refreshed || !checkTail || !data?.coverage?.complete ||
         data.nativeReadError || data.historyProtection || data.imported || hasUnresolvedTools(data) || manifest.active?.started !== false ||
         require('./runtime-segments').read(app, row.id) !== manifest) return combined;
@@ -885,9 +885,9 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     // finding a missing Pi archive. A cached prefix cannot certify that allocation.
     const manifest = refresh ? null : require('./runtime-segments').read(app, row.id, true);
     const recheck = refresh || require('./unstarted-pi-recovery.cjs').applies(manifest);
-    const recoveredInputs = new Map();
+    const recoveredInputs = new Map(), piDisplayRanges = [];
     const check = guard(row), data = await saved(row.id, { refresh: recheck, freshNativeRead: true,
-      allowUndispatchedTail: refresh && allowUndispatchedTail, recoveredInputs }); check();
+      allowUndispatchedTail: refresh && allowUndispatchedTail, recoveredInputs, piDisplayRanges }); check();
     // Desktop sends bind to the state shown when the user chose to continue.
     // An admission that arrived since preview must not trigger a second dispatch.
     if (expectedPendingUserDigest !== undefined && expectedPendingUserDigest !== (data?.pendingUserTail?.marker.digest ?? null))
@@ -915,6 +915,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     return require('./unstarted-pi-recovery.cjs').carry(data.nativeReadError, { row: verified, prefix,
       ...(data.localArtifactHistory && !data.historyProtection && (locallyReceivedArtifacts(row, data) || !data.imported && allowsArtifacts(verified))
         ? { artifactHistory: data.localArtifactHistory } : {}), historyRecovery: { mode: 'device-history',
+      ...(data.coverage?.complete && piDisplayRanges.length ? { piDisplayRanges } : {}),
       ...(data.pendingUserTail ? { transcriptTail: data.pendingUserTail.marker } : {}),
       ...retired,
       nativeArchiveMissing, savedAt: data.savedAt || Date.now(), attachments: references } });

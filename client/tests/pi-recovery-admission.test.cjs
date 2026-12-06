@@ -4,67 +4,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const catalog = require('../main/agent-runtime/runtime-catalog');
-const { scope } = require('../main/platform-connections/runtime.cjs');
-const { fixture } = require('./fixture/conversation-send-auth.cjs');
+const { archivedPiChat } = require('./fixture/archived-pi-chat.cjs');
 
-// Use the installed Pi SDK's real directory layout and lazy first-turn flush.
-// Only inference is simulated. IPC and the durable recovery path
-// create the manifest and independent transcript exercised on the next open.
 async function unstartedPiContinuation(t, legacy = true, { unknownPublication = false } = {}) {
-  const f = await fixture(t, catalog.runtime('pi')), owner = await f.identity();
-  // The authentication fixture holds its wall clock. Pi UUID timestamps must
-  // use the real clock alongside filesystem metadata in this storage test.
-  Date.now = () => new Date().getTime();
-  const { SessionManager, getDefaultSessionDir } = await import('../node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js');
-  const cwd = path.join(f.root, 'project'), agentDir = path.join(f.root, 'pi-agent');
-  fs.mkdirSync(cwd);
-  const sessions = getDefaultSessionDir(cwd, agentDir);
-  const original = SessionManager.create(cwd, sessions);
-  const saveMessage = (manager, role, text) => manager.appendMessage({ role, timestamp: Date.now(),
-    ...(unknownPublication && role === 'assistant' ? { stopReason: 'stop' } : {}),
-    content: role === 'user' ? text : [{ type: 'text', text }] });
-  const artifact = path.join(cwd, 'delivery.txt');
-  fs.writeFileSync(artifact, 'Delivered exactly once.\n');
-  saveMessage(original, 'user', 'Save the delivery.');
-  original.appendMessage({ role: 'assistant', timestamp: Date.now(), stopReason: 'toolUse',
-    content: [{ type: 'toolCall', id: 'write-delivery', name: 'write', arguments: { path: 'delivery.txt', content: 'Delivered exactly once.\n' } }] });
-  original.appendMessage({ role: 'toolResult', timestamp: Date.now(), toolCallId: 'write-delivery', toolName: 'write',
-    content: [{ type: 'text', text: 'Saved delivery.txt' }], isError: false });
-  if (unknownPublication) original.appendMessage({ role: 'assistant', timestamp: Date.now(), stopReason: 'toolUse',
-    content: [{ type: 'toolCall', id: 'publish-once', name: 'bash', arguments: { command: 'publish-fixture-agent' } }] });
-  saveMessage(original, 'assistant', 'The delivery is ready.');
-  const id = original.getSessionId(), file = original.getSessionFile(), archiveBytes = fs.readFileSync(file);
-  const originalOpen = f.engine.open, admissions = [];
-  t.mock.method(f.engine, 'historyEntry', require('../main/pi-session/session').historyEntry);
-  t.mock.method(f.engine, 'open', async options => {
-    const manager = options.resumePath ? SessionManager.open(options.resumePath) : SessionManager.create(cwd, sessions);
-    const opened = await originalOpen({ ...options, resumePath: manager.getSessionId() });
-    const raw = opened.session, submit = raw.submit.bind(raw), historyRow = raw.historyRow.bind(raw);
-    raw.resumeLocation = () => manager.getSessionFile();
-    raw.historyRow = () => ({ ...historyRow(), count: manager.getEntries().filter(entry => entry.type === 'message').length });
-    raw.submit = (text, ...rest) => {
-      const manifestFile = path.join(f.root, 'conversation-runtime-segments',
-        require('node:crypto').createHash('sha256').update(id).digest('hex') + '.json');
-      const durable = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
-      admissions.push({ sessionId: durable.active.sessionId, started: durable.active.started });
-      saveMessage(manager, 'user', text);
-      saveMessage(manager, 'assistant', 'Fixture reply: ' + text);
-      return submit(text, ...rest);
-    };
-    return opened;
-  });
-  const history = f.installed.deviceHistory, segments = require('../main/conversation/runtime-segments');
-  await history.register([{ id, adapterId: 'pi', cwd, path: file,
-    count: original.getEntries().filter(entry => entry.type === 'message').length, workOwner: scope(owner),
-    creator: { account: 'fixture-account-a', hub: owner.hub } }]);
-  const continueChat = () => f.openInstalled({ chatId: id, historyIntent: 'continue', adapterId: 'pi', modelName: 'fixture-model' });
-  const openView = () => f.openInstalled({ chatId: id, historyIntent: 'view' });
-  const close = async ref => {
-    await f.handlers.get('pi-session-release')(f.event, ref);
-    await f.bridge.get(ref)?.close();
-    await segments.flush(f.app, id);
-  };
+  const chat = await archivedPiChat(t, { unknownPublication });
+  const { f, id, segments, continueChat, close } = chat;
   const allocation = await continueChat();
   assert.equal(allocation.ok, true, allocation.reason);
   assert.equal(allocation.sessionId, id);
@@ -81,7 +25,7 @@ async function unstartedPiContinuation(t, legacy = true, { unknownPublication = 
     record = segments.read(f.app, id);
   }
   assert.deepEqual(f.turns, []);
-  return { f, id, file, archiveBytes, artifact, record, segments, admissions, continueChat, openView, close };
+  return { ...chat, record };
 }
 
 test('an unopened Pi recovery segment allows a new turn in the same chat without replaying its finished work', async t => {

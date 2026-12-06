@@ -960,7 +960,12 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     }
     if (!ordinaryDeviceChat(evidence) || snapshot.history?.truncated || Number(snapshot.history?.messageStart || 0) !== 0) return;
     try { access.assertDeviceReadable(app, row.id, current, evidence); } catch (_) { return; }
-    const messages = conversationTranscriptEntries(snapshot.messages);
+    // Only verified display ranges from a restored prefix use Pi's live text
+    // projection. Preserve the native messages for archive and tool checks.
+    const recovery = snapshot.historyRecovery;
+    const messages = conversationTranscriptEntries(snapshot.messages, {
+      piDisplayRanges: recovery?.piDisplayRanges, prefixLength: recovery?.prefixMessageCount || 0,
+    });
     if (!messages.length) return;
     const result = await store.saveConversationTranscript(row.id, messages, {
       expectedRevision: row.replicaRevision, expectedCatalogRevision: row.revision, expectedTransferId: '',

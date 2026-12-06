@@ -2,7 +2,6 @@
 
 // Scope recovery settings to this foreground prompt and its tool-result requests.
 const recoveries = new WeakMap();
-const RECOVERY_TOKENS = 2048;
 
 async function withReasoningRecovery(session, prompts, run) {
   const owner = session.sessionManager || session;
@@ -11,15 +10,14 @@ async function withReasoningRecovery(session, prompts, run) {
   finally { recoveries.delete(owner); }
 }
 
-function recoveryOptions(session, model, options, firstRequest) {
-  const levels = session.getAvailableThinkingLevels?.() || [];
-  const mandatory = model.reasoning && levels.length > 0 && !levels.includes('off');
-  // Mandatory reasoning and the answer share a single output budget. A
-  // smaller retry can exhaust it again before the model emits its first tool.
-  const limit = Math.min(options?.maxTokens ?? Infinity, model.maxTokens ?? Infinity, mandatory || !firstRequest ? Infinity : RECOVERY_TOKENS);
+function recoveryOptions(session, model, options) {
+  // A gateway can return reasoning even when it advertises no thinking controls.
+  // Leave room for the answer within the original request and model limits.
+  const limit = Math.min(options?.maxTokens ?? Infinity, model.maxTokens ?? Infinity);
   const result = { ...options };
   if (Number.isFinite(limit)) result.maxTokens = limit;
   if (!model.reasoning || !options?.reasoning) return result;
+  const levels = session.getAvailableThinkingLevels?.() || [];
   const format = model.compat?.thinkingFormat;
   const explicitOff = typeof model.thinkingLevelMap?.off === 'string' ||
     ['zai', 'deepseek', 'qwen', 'qwen-chat-template', 'openrouter', 'together', 'string-thinking'].includes(format);
@@ -44,7 +42,7 @@ function subscribe(session, listener) {
       const matches = (row, prompt) => row?.role === 'user' && (row.content === prompt ||
         Array.isArray(row.content) && row.content.some(block => block.type === 'text' && block.text === prompt));
       if (matches(context.messages[index], recovery.at(-1))) {
-        options = recoveryOptions(session, model, options, index === context.messages.length - 1);
+        options = recoveryOptions(session, model, options);
         // Preserve the archive and every tool exchange. Only drop a thinking-only
         // response directly superseded by a recovery issued for this submission.
         const omitted = new Set();
