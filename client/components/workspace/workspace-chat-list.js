@@ -1019,7 +1019,9 @@ function _syncChatList(target, items, isPinned, pool, emptyText) {
       if (!cloudCacheKeys.has(source)) cloudCacheKeys.set(source, remote ? ctx._chatUiKey(remote) : 'chat:' + source);
       // Keep storage, selection targets and lifecycle IDs intact. Only the
       // displayed slot is shared; an unavailable original falls back to its cache.
-      replacements.set(slot.id, { ...(remote || copy), displaySlotId: slot.id,
+      const useCachedTitle = remote?.titleFromContent === true && !remote.customTitle && !remote.conversationReview &&
+        copy.title && !copy.titleFromContent && !['云端会话', '电脑会话', '会话', 'Cloud conversation'].includes(copy.title);
+      replacements.set(slot.id, { ...(remote || copy), ...(useCachedTitle ? { title: copy.title } : {}), displaySlotId: slot.id,
         _uiKey: cloudCacheKeys.get(source), ...(!remote ? { state: 'completed', offlineCloudCache: true } : {}) });
       hiddenCopies.add(copy.id);
       if (original) hiddenCopies.add(original.id);

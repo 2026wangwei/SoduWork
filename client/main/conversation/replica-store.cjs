@@ -1,6 +1,6 @@
 'use strict';
 
-const { automaticAccountCache } = require('./history-cache-policy.cjs');
+const { automaticAccountCache, automaticCloudCache } = require('./history-cache-policy.cjs');
 
 // Device-local replica state is independent of cloud/account lifecycle state.
 // Production callers execute all SQLite and serialization work in a worker.
@@ -148,6 +148,11 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
       // a deleted replica, change local lifecycle intent, or claim another user.
       const data = { ...previous, ...raw, id: canonical,
         creator: previous.creator || raw.creator || null, source: previous.source || raw.source || null };
+      // Both capture keys bind this same ID to the account, Hub and source conversation.
+      if (raw.titleFromContent === true && automaticCloudCache(raw) && automaticCloudCache(previous)) {
+        Object.assign(data, data.customTitle ? { title: data.customTitle, titleFromContent: false }
+          : require('./cloud-title.cjs').directoryTitle(raw, previous));
+      }
       delete data.historyAliasIds;
       const updated = Number.isFinite(Number(raw.at)) ? Number(raw.at) : Date.parse(raw.at) || old?.updated || Date.now();
       const encoded = JSON.stringify(data);

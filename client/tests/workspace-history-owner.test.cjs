@@ -90,6 +90,34 @@ test('automatic cloud capture displays one original through live refresh and res
   assert.deepEqual(f.store.get(f.copy.id).historyAliasIds, [], 'Display joins cannot become lifecycle aliases');
 });
 
+test('a private cloud directory placeholder uses only its verified automatic copy for the display title', async t => {
+  const f = await cloudCacheFixture(t);
+  const original = { ...f.cloud, title: '云端会话', titleFromContent: true, canSend: true };
+  const other = { ...original, id: 'unrelated-cloud-with-the-same-task' };
+  const painted = id => f.ctx.paintedRows.find(row => row.id === id);
+  const refresh = async (...rows) => {
+    f.setRemote(rows);
+    await f.api.refreshConversationHistory(); await tick();
+  };
+  await refresh(original, other);
+  assert.equal(painted(original.id).title, f.copy.title);
+  assert.equal(painted(original.id).canSend, true);
+  assert.equal(painted(other.id).title, original.title);
+  assert.equal(f.ctx.chatItems.find(row => row.id === original.id).title, original.title);
+  await refresh({ ...original, titleFromContent: false });
+  assert.equal(painted(original.id).title, '云端会话', 'a verified literal title remains authoritative');
+  await refresh({ ...original, title: 'Recovered first question', titleFromContent: false });
+  assert.equal(painted(original.id).title, 'Recovered first question');
+  await refresh({ ...original, customTitle: 'My chosen title', titleUpdatedAt: 100 });
+  assert.equal(painted(original.id).title, 'My chosen title');
+  await refresh(original);
+  assert.equal(painted(original.id).title, 'My chosen title');
+
+  f.switchIdentity(require('./helpers/platform-session-fixture.cjs').identity('two'));
+  await f.switch('two'); await refresh(original);
+  assert.equal(painted(original.id).title, original.title);
+});
+
 test('automatic cloud cache remains a read-only fallback and keeps its display key when the original returns', async t => {
   const f = await cloudCacheFixture(t);
   f.setRemote([]);
@@ -115,6 +143,33 @@ test('automatic cloud cache remains a read-only fallback and keeps its display k
   assert.equal((await f.history.lifecycle(f.copy.id, 'delete')).conversation.deleted, true);
   await f.api.refreshConversationHistory(); await tick();
   assert.ok(f.ids().includes(f.cloud.id), 'Deleting the cache cannot hide the executable original');
+});
+
+test('capturing a later cloud directory placeholder preserves the verified cached title and updates the body', async t => {
+  const f = await cloudCacheFixture(t);
+  const capture = (row, text) => f.history.capture({ historyRow: () => row, snapshot: () => ({
+    messages: [{ role: 'user', text: 'Synthetic cloud input' }, { role: 'assistant', text }],
+  }) }, f.identity);
+  const placeholder = { ...f.cloud, title: '云端会话', titleFromContent: true };
+  await capture(placeholder, 'First reply');
+  let saved = f.store.get(f.copy.id);
+  assert.equal(saved.title, f.copy.title);
+  assert.equal(saved.titleFromContent, false);
+  const view = await f.history.open(saved.id);
+  try { assert.ok(JSON.stringify(view.snapshot().messages).includes('First reply')); }
+  finally { await view.close(); }
+  await capture({ ...f.cloud, title: 'Verified new title', titleFromContent: false }, 'First reply');
+  await capture(placeholder, 'First reply');
+  assert.equal(f.store.get(f.copy.id).title, 'Verified new title');
+  await capture({ ...placeholder, title: 'Review title', conversationReview: { mode: 'auto' } }, 'First reply');
+  assert.equal(f.store.get(f.copy.id).title, 'Review title');
+  await capture({ ...placeholder, title: 'Manual title', customTitle: 'Manual title' }, 'First reply');
+  await capture(placeholder, 'First reply');
+  saved = f.store.get(f.copy.id);
+  assert.equal(saved.title, 'Manual title');
+  assert.equal(saved.customTitle, 'Manual title');
+  f.store.register([{ ...f.manual, title: placeholder.title, titleFromContent: true }]);
+  assert.equal(f.store.get(f.manual.id).title, placeholder.title, 'an independent copy keeps its own metadata');
 });
 
 test('a confirmed cloud deletion clears the merged row through selection, stale refresh and reload', async t => {

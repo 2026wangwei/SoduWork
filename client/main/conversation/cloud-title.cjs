@@ -1,20 +1,32 @@
 'use strict';
 
 const { messageTitle } = require('../pi-session/history-state');
+const directoryLabels = new Set(['云端会话', '电脑会话', '会话', 'Cloud conversation']);
+const isDirectoryLabel = value => directoryLabels.has(value);
 
 function directoryTitle(row, previous) {
-  // A private cloud title can already be known from creation, a local rename or an earlier page.
-  if (row.titleFromContent && previous?.title && !previous.titleFromContent)
+  const title = String(row.title || '云端会话').slice(0, 200);
+  if (row.titleFromContent !== true || row.conversationReview)
+    return { title, titleFromContent: false, firstUserTitleRead: false };
+  // Older clients saved directory labels without their provenance, including
+  // receipts subsequently marked false. A verified literal label is a real title.
+  if (previous?.firstUserTitleRead)
+    return { title: previous.titleFromContent ? title : previous.title,
+      titleFromContent: previous.titleFromContent === true, firstUserTitleRead: true };
+  if (previous?.title && !previous.titleFromContent &&
+      ((previous.title !== title && !isDirectoryLabel(previous.title)) || previous.conversationReview))
     return { title: previous.title, titleFromContent: false };
-  return { title: String(row.title || '云端会话').slice(0, 200), titleFromContent: row.titleFromContent === true };
+  const created = previous?.cloudStart?.options?.title;
+  if (created) return { title: created, titleFromContent: false };
+  return { title, titleFromContent: true };
 }
 
 function pageTitle(record, items) {
-  if (!record?.titleFromContent || !Array.isArray(items)) return null;
-  const first = items.find(item => item?.kind === 'user');
+  if (!record?.titleFromContent || record.firstUserTitleRead || !Array.isArray(items)) return null;
+  const [first] = items.filter(item => item?.kind === 'user').sort((a, b) => Number(a.seq) - Number(b.seq));
   if (!first) return null;
   const title = messageTitle({ messages: [{ role: 'user', text: first.full || first.text }] });
-  return title ? { title, titleFromContent: false } : null;
+  return { title: title || record.title, titleFromContent: !title, firstUserTitleRead: true };
 }
 
-module.exports = { directoryTitle, pageTitle };
+module.exports = { directoryTitle, isDirectoryLabel, pageTitle };
