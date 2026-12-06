@@ -100,6 +100,7 @@ test('an obsolete renderer cannot read or invalidate the newly signed in account
   const f = fixture(t), previous = f.scope(); f.setIdentity(identity('bob'));
   await assert.rejects(f.cache.read('conversation-projects', previous), /账号或设备/);
   await assert.rejects(f.cache.invalidate('conversation-projects', previous), /账号或设备/);
+  await assert.rejects(f.cache.recoverModelFailure(previous), /账号或设备/);
   assert.equal(f.calls(), 0);
   await assert.rejects(f.cache.read('../../client-auth/me', f.scope()), /不支持/);
 });
@@ -145,6 +146,7 @@ test('model broadcasts supersede an in-flight HTTP read and serve every window u
   assert.deepEqual(await pending, directory('Pushed'));
   const copies = await Promise.all(Array.from({ length: 20 }, read));
   copies[0].usable.length = 0;
+  await cache.recoverModelFailure(actor(current));
   assert.deepEqual(await read(), directory('Pushed'));
   old.message({ type: 'model-catalog', catalog: directory('') }); await settle();
   assert.deepEqual(await read(), directory(''));

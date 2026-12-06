@@ -969,12 +969,36 @@
   function requireRemoteModel(value) {
     if (isLocalModelChoice(value)) throw new Error('本地模型暂不支持云端或远程执行，请选择 Hub 模型');
   }
+  function modelReadBoundaryError(error) {
+    return registrationBoundaryError(error) || ['STALE_AUTH_OPERATION', 'LOCAL_AGENT_MODEL_SCOPE_CHANGED',
+      'CLIENT_AUTH_REQUIRED', 'DEVICE_AUTH_UNAVAILABLE'].includes(error?.code) || [401, 403].includes(error?.status);
+  }
+  function localModelReadError(error, code, rejected = false) {
+    if (modelReadBoundaryError(error)) {
+      if (rejected) return error;
+      return Object.assign(new Error('登录状态或账号权限暂时无法确认，请重试'), { code: error.code, status: error.status });
+    }
+    var message = code === 'LOCAL_AGENT_DEFAULTS_UNAVAILABLE' ? '本机 Agent 默认模型无法读取' :
+      '本地模型配置无法读取，请检查系统安全存储后重试';
+    var options = rejected && Object.prototype.toString.call(error) === '[object Error]' ? { cause: error } : undefined;
+    return Object.assign(new Error(message, options), { code });
+  }
   async function localAgentDefaults(scope) {
     var bridge = global.soduWorkAPI?.localAgentModels;
     if (!bridge?.get) return null;
-    var result = await bridge.get();
+    var result;
+    try { result = await bridge.get(); }
+    catch (error) {
+      if (!sameDomainScope(scope)) throw staleTaskScope();
+      throw localModelReadError(error, 'LOCAL_AGENT_DEFAULTS_UNAVAILABLE', true);
+    }
     if (!sameDomainScope(scope)) throw staleTaskScope();
-    if (!result?.ok || !result.scopeKey) throw new Error('本机 Agent 默认模型无法读取');
+    var selections = result?.selections;
+    if (!result?.ok || typeof result.scopeKey !== 'string' || !result.scopeKey ||
+        selections != null && (typeof selections !== 'object' || Array.isArray(selections) ||
+          Object.values(selections).some(selection => typeof selection?.modelName !== 'string'))) {
+      throw localModelReadError(result, 'LOCAL_AGENT_DEFAULTS_UNAVAILABLE');
+    }
     return result;
   }
   function localAutomationModel(value) {
@@ -1237,15 +1261,28 @@
     var { localProviderId: _localProviderId, ...value } = row;
     return { ...value, providerId: deviceProviderId(value.providerId) };
   }
+  function validModelCatalog(catalog) {
+    function validRows(rows) {
+      return rows == null || Array.isArray(rows) && rows.every(row => row && typeof row === 'object' && !Array.isArray(row));
+    }
+    return catalog && catalog.ok !== false && Array.isArray(catalog.providers) &&
+      catalog.providers.every(row => row && typeof row.id === 'string' && validRows(row.modelDefs)) &&
+      [catalog.usable, catalog.myModels, catalog.mediaUsable?.image, catalog.mediaUsable?.video].every(validRows);
+  }
+  function invalidManagedModelCatalog() {
+    return Object.assign(new Error('Hub 模型清单格式异常'), { code: 'MODEL_CATALOG_INVALID' });
+  }
   async function localModelCatalog(historyChoice) {
     var bridge = global.soduWorkAPI?.localModels;
     if (!bridge || typeof bridge.get !== 'function') return null;
     // A failed secure-store read is not an empty catalog. Keep ownership
     // unknown rather than forwarding desktop credentials or probes to Hub.
-    var catalog = historyChoice ? await bridge.get(historyChoice) : await bridge.get();
-    if (!catalog || catalog.ok === false || !Array.isArray(catalog.providers)) {
-      throw new Error('本地模型配置无法读取，请检查系统安全存储后重试');
+    var catalog;
+    try { catalog = historyChoice ? await bridge.get(historyChoice) : await bridge.get(); }
+    catch (error) {
+      throw localModelReadError(error, 'LOCAL_MODEL_CATALOG_UNAVAILABLE', true);
     }
+    if (!validModelCatalog(catalog)) throw localModelReadError(catalog, 'LOCAL_MODEL_CATALOG_UNAVAILABLE');
     return catalog;
   }
   async function managedModelOwners(scope, signal) {
@@ -1679,11 +1716,31 @@
      */
     /* Personal model configuration returns availability and secret metadata, never plaintext keys. */
     async myModels(options) {
-      var scope = domainScope();
+      var scope = domainScope(), epoch = _registrationEpoch, forSelection = options?.forSelection === true;
+      function assertModelScope() {
+        if (epoch !== _registrationEpoch || !sameDomainScope(scope)) throw staleTaskScope();
+      }
       var historyChoice = isLocalModelChoice(options?.historyChoice) ? options.historyChoice : '';
-      var localCatalog = await localModelCatalog(historyChoice);
-      if (!sameDomainScope(scope)) throw staleTaskScope();
-      var localDefaults = options?.localDefaults === false ? null : await localAgentDefaults(scope);
+      var localCatalog, localDefaults, localCatalogUnavailable = false, localDefaultsUnavailable = false;
+      try { localCatalog = await localModelCatalog(historyChoice); }
+      catch (error) {
+        assertModelScope();
+        if (!forSelection || error?.code !== 'LOCAL_MODEL_CATALOG_UNAVAILABLE') throw error;
+        localCatalogUnavailable = true;
+      }
+      assertModelScope();
+      // A choice list can include independently verified Hub models. An unreadable
+      // device catalog cannot prove a saved local choice has been removed.
+      if (options?.localDefaults !== false && !localCatalogUnavailable) {
+        try { localDefaults = await localAgentDefaults(scope); }
+        catch (error) {
+          assertModelScope();
+          if (!forSelection || error?.code !== 'LOCAL_AGENT_DEFAULTS_UNAVAILABLE') throw error;
+          localDefaultsUnavailable = true;
+        }
+        assertModelScope();
+      }
+      var readLocalSources = Boolean(localCatalog || localDefaults);
       localCatalog = localCatalog || { providers: [], usable: [], myModels: [], mediaUsable: {} };
       var r, managedCatalogUnavailable = false;
       try {
@@ -1692,16 +1749,22 @@
         r = options?.refreshManaged ? await jfetch('/my-models', { cache: 'no-store' })
           : await domainRead('models', '/my-models');
         if (r?.ok === false) throw new Error('Hub 模型目录暂时无法读取');
-        managedCatalogUnavailable = !Array.isArray(r?.usable);
+        if (!validModelCatalog(r) || !Array.isArray(r.usable)) throw invalidManagedModelCatalog();
       }
       catch (error) {
-        if (error?.code === 'STALE_TASK_SCOPE') throw error;
-        if (!(localCatalog.providers || []).length) throw error;
+        if (registrationBoundaryError(error) || forSelection && modelReadBoundaryError(error)) throw error;
+        if (forSelection || localCatalog.providers.length) assertModelScope();
+        if (!localCatalog.providers.length) throw error?.code === 'BAD_JSON' ? invalidManagedModelCatalog() : error;
         managedCatalogUnavailable = true;
         r = { providers: [], usable: [], myModels: [], mediaUsable: {}, defaultModels: {} };
       }
-      if (options?.refreshManaged && !sameDomainScope(scope)) throw staleTaskScope();
-      r = r || { providers: [], usable: [], myModels: [], mediaUsable: {} };
+      if (forSelection || options?.refreshManaged || readLocalSources) assertModelScope();
+      if (options?.refreshManaged && options?.recoverManagedFailure && !managedCatalogUnavailable &&
+          global.soduWorkAPI?.clientDomainRecoverModels) {
+        try { await global.soduWorkAPI.clientDomainRecoverModels(scope); }
+        catch (_) { /* A validated directory is usable even if clearing the prior backoff fails. */ }
+        assertModelScope();
+      }
       localCatalog = projectLocalModelCatalog(localCatalog);
       var managedProviders = (r.providers || []).filter(row => row?.localOnly !== true && !deviceProvider(row?.id))
         .map(row => ({ ...row, localOnly: false }));
@@ -1718,6 +1781,7 @@
         // Keep offline local access without representing an unreadable Hub
         // catalog as proof that a saved Hub model was deleted.
         managedCatalogUnavailable,
+        ...(forSelection ? { localCatalogUnavailable, localDefaultsUnavailable } : {}),
         ...(historyChoice ? { historyChoiceName: localCatalog.historyChoiceName || '' } : {}),
         defaultModels, defaultModelErrors,
         providers: (localCatalog.providers || []).concat(managedProviders),

@@ -97,7 +97,9 @@ function create({ identityOf, fetch = fetchWithDeviceAuthRetry, discovery = requ
         await guard(captured);
         if (!response.ok) throw Object.assign(Error('HTTP ' + response.status),
           { status: response.status, httpBody: body, networkOnline: true });
-        if (!DOMAINS[domain].valid(body)) throw Object.assign(Error('同步目录返回无效'), {networkOnline: true});
+        if (!DOMAINS[domain].valid(body)) throw Object.assign(Error('同步目录返回无效'), {
+          networkOnline: true, ...(domain === 'models' ? { code: 'MODEL_CATALOG_INVALID' } : {}),
+        });
         value = body;
         // A push or successful local write during the request requires a trailing read.
       } while (version !== entry.version && reads < 2);
@@ -170,6 +172,20 @@ function create({ identityOf, fetch = fetchWithDeviceAuthRetry, discovery = requ
     if (entry) { entry.version++; schedule(domain, entry, captured); }
     notify(domain, captured);
   }
+  async function recoverModelFailure(expected) {
+    const identity = await identityOf();
+    if (closed || !matches(expected, identity)) throw stale();
+    if (scopeOf(identity) !== currentScope) return;
+    const entry = entries.get('models');
+    if (!entry?.error) return;
+    // A successful manual read can lift the backoff. The next normal read
+    // still verifies the directory using the main process's own identity.
+    entry.error = null;
+    entry.errorUntil = 0;
+    entry.failures = 0;
+    entry.loadedVersion = -1;
+    entry.retryAt = 0;
+  }
   for (const topic of new Set(Object.entries(DOMAINS).map(([domain, value]) => value.topic || domain))) subscriptions.push(discovery.register(topic, event => {
     Promise.resolve(identityOf()).then(identity => {
       if (closed || !accountId(identity) || scopeOf(identity) !== currentScope) return;
@@ -192,7 +208,7 @@ function create({ identityOf, fetch = fetchWithDeviceAuthRetry, discovery = requ
       return capture(actor(identity)).then(captured => notify('quota', captured));
     }).catch(() => {});
   }));
-  return { read, invalidate, close() {
+  return { read, invalidate, recoverModelFailure, close() {
     closed = true;
     for (const off of subscriptions) off();
     for (const entry of entries.values()) if (entry.timer) cancel(entry.timer);
@@ -209,10 +225,15 @@ function install({ app, ipcMain, webContents, deviceAuth, modelsChanged = () => 
       try { if (isTrusted({ sender, senderFrame: sender.mainFrame })) sender.send('client-domain-changed', { domain, scope }); } catch (_) {}
     }
   } });
-  for (const action of ['read', 'invalidate']) ipcMain.handle('client-domain-' + action, async (event, domain, expected) => {
+  for (const action of ['read', 'invalidate']) ipcMain.handle('client-domain-' + action, async (event, domain, expected, options) => {
     if (!isTrusted(event)) return { ok: false, reason: '不允许的读取来源' };
     let online;
     try {
+      if (action === 'invalidate' && options?.recoverFailure === true) {
+        if (domain !== 'models') return { ok: false, reason: '不支持的同步目录' };
+        await cache.recoverModelFailure(expected);
+        return { ok: true };
+      }
       const value = action === 'read' ? await cache.read(domain, expected, value => { online = value; })
         : await cache.invalidate(domain, expected);
       return { ok: true, value, online };

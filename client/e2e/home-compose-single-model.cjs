@@ -125,6 +125,26 @@ app.whenReady().then(async () => {
       {id:'account-'+id,label:'Account '+id},{id:'other-account-model',label:'Other account model'}]});
     NativeChat.enter=async(...args)=>{homeSends.push(args);return false;};void 0;`);
   await codexRecovery();
+  await js(`window.readHomeCatalog=SoduWorkAPI.myModels;
+    SoduWorkAPI.myModels=async options=>{
+      if (options?.refreshManaged) return readHomeCatalog();
+      throw Object.assign(Error('fixture Hub unavailable'), {status:503});
+    };void 0;`);
+  assert.equal(await fresh(catalog('recovered-hub', '已恢复的 Hub 模型')), false);
+  await click('#cpInput');
+  const draft = 'Keep my message while the Hub recovers.';
+  await win.webContents.debugger.sendCommand('Input.insertText', { text: draft });
+  await click('#cpModelBtn');
+  assert.match(await js('document.querySelector("#cpModelPop").textContent'), /HTTP 503/);
+  await click('[data-model-retry]');
+  await until('!!document.querySelector(\'[data-model="recovered-hub"]\')');
+  await click('[data-model="recovered-hub"]');
+  assert.equal(await js('ComposeModelPicker.ready()'), true);
+  assert.equal(await js('document.querySelector("#cpInput").value'), draft);
+  const count = await js('homeSends.length'); await click('#cpGo'); await until('homeSends.length===' + (count + 1));
+  assert.equal(await js('homeSends.at(-1)[2].modelName'), 'recovered-hub');
+  await js('SoduWorkAPI.myModels=readHomeCatalog;void 0;');
+  mark('The Pi model button survives a failed first catalog read and a click retries, preserves the draft and sends with the recovered Hub model');
   for (const source of ['local', 'Hub']) {
     const name = source === 'local' ? local : 'sole-hub-model', label = source === 'local' ? '本机唯一可用模型' : 'Hub 唯一可用模型';
     assert.equal(await fresh(catalog(name, label, source === 'local')), true);
