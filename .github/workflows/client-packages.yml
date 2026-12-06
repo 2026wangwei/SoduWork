@@ -5,11 +5,11 @@ on:
   workflow_dispatch:
     inputs:
       default_hub_url:
-        description: Default Hub origin; leave empty to retain the AWS default
+        description: Optional Hub origin (leave empty to use the selected environment)
         type: string
         default: ''
       artifact_label:
-        description: Download label only (for example cn); does not change application identity
+        description: Environment label (stage, aws, intranet); append -patch for a reviewed patch
         type: string
         default: custom
         required: true
@@ -23,6 +23,9 @@ concurrency:
 
 env:
   PUBLIC_RELEASE_REPOSITORY: ${{ vars.PUBLIC_RELEASE_REPOSITORY }}
+  SODUWORK_STAGE_HUB_URL: ${{ vars.SODUWORK_STAGE_HUB_URL }}
+  SODUWORK_AWS_HUB_URL: ${{ vars.SODUWORK_AWS_HUB_URL }}
+  SODUWORK_INTRANET_HUB_URL: ${{ vars.SODUWORK_INTRANET_HUB_URL }}
   GITHUB_REF_PROTECTED: ${{ github.ref_protected }}
   SODUWORK_ARTIFACT_LABEL: ${{ inputs.artifact_label }}
   PYTHONUTF8: '1'
@@ -38,6 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:

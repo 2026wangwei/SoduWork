@@ -42,6 +42,68 @@ class ClientPackagesTests(unittest.TestCase):
             self.assertEqual(packages.package_context(env, self.root)["defaultHubUrl"], "https://service.soduwork.ai")
         self.assertNotIn("tag", self.ctx)
 
+    def test_internal_patch_requires_the_correct_hub_branch_and_newer_version(self):
+        env = {**self.env, "SODUWORK_ARTIFACT_LABEL": "intranet-patch",
+               "SODUWORK_DEFAULT_HUB_URL": "https://intranet.example.test/",
+               "SODUWORK_INTRANET_HUB_URL": "https://intranet.example.test",
+               "GITHUB_REF": "refs/heads/build-default-hub-1.13.18"}
+        self.assertEqual(packages.package_context(env, self.root)["patchBaseVersion"], "1.13.18")
+        for key, value in [("GITHUB_REF", "refs/heads/build-default-hub-1.13.19"),
+                           ("GITHUB_REF", "refs/heads/build-default-hub-1.12.18"),
+                           ("GITHUB_REF", "refs/heads/release/1.13.x"),
+                           ("GITHUB_REF_PROTECTED", "false"),
+                           ("SODUWORK_INTRANET_HUB_URL", ""),
+                           ("SODUWORK_DEFAULT_HUB_URL", "https://service.soduwork.ai")]:
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                packages.package_context({**env, key: value}, self.root)
+
+    def test_environment_labels_select_their_own_hub_for_releases_and_patches(self):
+        origins = {name: f"https://{name}.example.test" for name in ("stage", "aws", "intranet")}
+        env = {**self.env, **{f"SODUWORK_{name.upper()}_HUB_URL": url for name, url in origins.items()},
+               "GITHUB_REF": "refs/heads/build-default-hub-1.13.18", "SODUWORK_DEFAULT_HUB_URL": ""}
+        for target, url in origins.items():
+            for suffix in ("", "-patch"):
+                inputs = {**env, "SODUWORK_ARTIFACT_LABEL": target + suffix}
+                with self.subTest(label=target + suffix):
+                    ctx = packages.package_context(inputs, self.root)
+                    self.assertEqual(ctx["defaultHubUrl"], url)
+                    self.assertEqual("patchBaseVersion" in ctx, bool(suffix))
+                    with self.assertRaisesRegex(ValueError, "differs"):
+                        packages.package_context({**inputs, "SODUWORK_DEFAULT_HUB_URL": "https://wrong.example.test"}, self.root)
+        with self.assertRaisesRegex(ValueError, "Unknown patch environment"):
+            packages.package_context({**env, "SODUWORK_ARTIFACT_LABEL": "staging-patch"}, self.root)
+
+    def test_preflight_rejects_reserved_versions_and_notes_from_another_baseline(self):
+        folder, _, manifest = self.published_inputs()
+        ctx = {**self.ctx, "version": "1.13.20", "patchBaseVersion": self.ctx["version"]}
+        with patch.object(packages, "api", side_effect=[None, {"ref": "refs/tags/client-v1.13.20"}]), self.assertRaisesRegex(ValueError, "already tagged"):
+            packages.prepare_notes(ctx, folder, self.root)
+        with patch.object(packages, "api", return_value=None), patch.object(packages, "fetch_published_notes"):
+            with self.assertRaisesRegex(ValueError, "Reviewed patch notes"):
+                packages.prepare_notes(ctx, folder, self.root)
+            write(self.root / "docs/releases/1.13.20.json", {})
+            with patch("release_notes.generate", return_value={"previousTag": manifest["tag"], "previousCommit": "f" * 40}):
+                with self.assertRaisesRegex(ValueError, "published baseline"):
+                    packages.prepare_notes(ctx, folder, self.root)
+
+    def test_patch_bundles_both_versions_and_rejects_unrelated_provenance(self):
+        folder, record, manifest = self.published_inputs()
+        ctx = {**self.ctx, "version": "1.13.20", "patchBaseVersion": self.ctx["version"]}
+        patch_notes = {**record, "version": ctx["version"], "runId": ctx["runId"],
+                       "sourceCommit": ctx["commit"], "previousTag": manifest["tag"],
+                       "previousCommit": manifest["commit"]}
+        write(self.root / "client/main/release-history.json", {"releases": []})
+        write(folder / "patch-notes.json", patch_notes)
+        receipts = packages.bundle_notes(ctx, folder, self.root)
+        self.assertEqual(receipts["publishedReleaseNotes"]["version"], "1.13.19")
+        self.assertEqual(receipts["patchReleaseNotes"]["sourceCommit"], ctx["commit"])
+        history = json.loads((self.root / "client/main/release-history.json").read_text())
+        self.assertEqual([entry["version"] for entry in history["releases"]], ["1.13.20", "1.13.19"])
+        for key, value in [("previousCommit", "e" * 40), ("runId", "999")]:
+            write(folder / "patch-notes.json", {**patch_notes, key: value})
+            with self.assertRaises(ValueError):
+                packages.bundle_notes(ctx, folder, self.root)
+
     def test_untrusted_build_identity_labels_and_urls_fail(self):
         for key, value in [("GITHUB_EVENT_NAME", "pull_request"), ("GITHUB_REF_PROTECTED", "false"),
                            ("PUBLIC_RELEASE_REPOSITORY", "other/repo"), ("GITHUB_REF", "refs/tags/v1.13.19"),
