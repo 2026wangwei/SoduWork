@@ -1,0 +1,106 @@
+{
+  "version": "1.13.23",
+  "previousTag": "v1.13.22",
+  "previousCommit": "7f0ea757f9e946985a6f4c8ac35447c1fa8e8cdf",
+  "locales": {
+    "zh-CN": {
+      "summary": "改善升级后的云端会话标题显示。",
+      "sections": [
+        {
+          "id": "fixes",
+          "title": "问题修复",
+          "items": [
+            {
+              "id": "cloud-conversation-title",
+              "text": "修复部分已有云端会话在升级后显示为“云端会话”的问题。"
+            }
+          ]
+        }
+      ]
+    },
+    "en-US": {
+      "summary": "Improved cloud conversation titles after upgrading.",
+      "sections": [
+        {
+          "id": "fixes",
+          "title": "Fixes",
+          "items": [
+            {
+              "id": "cloud-conversation-title",
+              "text": "Fixed existing cloud conversations sometimes showing a generic title after an upgrade."
+            }
+          ]
+        }
+      ]
+    },
+    "ja-JP": {
+      "summary": "アップグレード後のクラウド会話のタイトル表示を改善しました。",
+      "sections": [
+        {
+          "id": "fixes",
+          "title": "修正",
+          "items": [
+            {
+              "id": "cloud-conversation-title",
+              "text": "既存のクラウド会話に汎用タイトルが表示されることがある問題を修正しました。"
+            }
+          ]
+        }
+      ]
+    },
+    "ko-KR": {
+      "summary": "업그레이드 후 클라우드 대화 제목 표시를 개선했습니다.",
+      "sections": [
+        {
+          "id": "fixes",
+          "title": "수정 사항",
+          "items": [
+            {
+              "id": "cloud-conversation-title",
+              "text": "기존 클라우드 대화에 일반 제목이 표시되던 문제를 수정했습니다."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "sources": [
+    {
+      "sectionId": "fixes",
+      "itemId": "cloud-conversation-title",
+      "commits": [
+        "10fdab11ae9995eb2f3ad7d52e19b829f39c0221"
+      ]
+    }
+  ],
+  "omitted": [
+    {
+      "commit": "8f6a411bfa138e28a38825e727d86cdcc272282d",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "123010d79fc4d33b2ecbdf5aea7142271cf86369",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "89cce4a557c9ade0a2d9004a76cfef98aaae5a37",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "cc52217013d135c1ec70cefb6274efb1e854b030",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "9ad2e5436989fd3756d983550168b330e78d21c6",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "03bb83cbe6f9d142d669f9f0f4096f01eb4f67a2",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "0142981aa454c7aefd9d400bac256b0857823ca5",
+      "reason": "maintenance"
+    }
+  ]
+}
