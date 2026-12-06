@@ -914,6 +914,7 @@ test('a retired unknown Runner result can start a new local turn only after all 
   const busy = await preview();
   assert.equal(busy.execution.canContinueOnDevice, false);
   assert.match(busy.historyRecovery.reason, /暂忙/);
+  assert.notEqual(busy.historyRecovery.reasonCode, 'HISTORY_UNRESOLVED_TOOLS');
   assert.ok(busy.messages.length > 0);
   await assert.rejects(f.history.verifyRetiredToolSend(f.row.id, active.sessionId, sources), { code: 'RUNNER_HISTORY_BUSY' });
   busyQueries = 0;
@@ -921,7 +922,9 @@ test('a retired unknown Runner result can start a new local turn only after all 
   await assert.rejects(f.history.prepareContinuation(f.row.id), { code: 'HISTORY_UNRESOLVED_TOOLS' });
   queued = true;
   await assert.rejects(f.history.verifyRetiredToolSend(f.row.id, active.sessionId, sources), { code: 'HISTORY_UNRESOLVED_TOOLS' });
-  assert.equal((await preview()).execution.canContinueOnDevice, false);
+  const waiting = await preview();
+  assert.equal(waiting.execution.canContinueOnDevice, false);
+  assert.notEqual(waiting.historyRecovery.reasonCode, 'HISTORY_UNRESOLVED_TOOLS');
   queued = false; quiescent = false;
   await assert.rejects(f.history.prepareContinuation(f.row.id, options), { code: 'HISTORY_UNRESOLVED_TOOLS' });
   quiescent = true; piBusy = true;

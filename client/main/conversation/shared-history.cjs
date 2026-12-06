@@ -779,14 +779,17 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       content?.nativeReadError?.code === 'NATIVE_SEGMENT_UNAVAILABLE' &&
       !content.historyProtection && !content.imported && require('./requirement-history-preview.cjs').localRow(row) && ordinaryDeviceChat(row);
     const requirements = require('./requirement-history-preview.cjs');
-    const unresolvedPiDraft = mayStartDraft && allowContinuation && actor.readScope && !shared &&
+    const unresolvedPiDraft = mayStartDraft && allowContinuation && actor.readScope && !shared && !busyReason &&
       previewRow.historyContentState === 'unresolved-tools' && eligiblePiDraft(row, content);
     function ordinaryPi(source) {
       return source?.adapterId === 'pi' && requirements.localRow(source) && ordinaryDeviceChat(source) && !requirements.eligible(source);
     }
     function eligiblePiDraft(source, body) {
-      return ordinaryPi(source) && body?.coverage?.complete && body.coverage.unresolvedTools?.length && !body.imported && !body.nativeConflict &&
-        !body.historyProtection && !body.nativeReadError && !body.pendingUserTail && !body.unconfirmedUserTail;
+      if (!ordinaryPi(source) || !body?.coverage?.unresolvedTools?.length || body.imported || body.nativeConflict ||
+          body.historyProtection || body.nativeReadError) return false;
+      // A chat that started in Pi may now contain unresolved calls from a Runner.
+      const record = require('./runtime-segments').read(app, source.id, true);
+      return Boolean(require('./retired-pi-continuation.cjs').sourcesFor(record, body, source));
     }
     const view = await require('./local-history-view.cjs').create({ historyPreview, allowContinuation: canContinue, choice,
       deriveInputRefs: historyPreview && !shared && !content?.historyProtection && require('./requirement-history-preview.cjs').localRow(row),
