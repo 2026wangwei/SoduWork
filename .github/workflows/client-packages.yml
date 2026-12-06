@@ -4,6 +4,10 @@ run-name: Client packages (${{ inputs.artifact_label }}) from ${{ github.ref_nam
 on:
   workflow_dispatch:
     inputs:
+      patch_source:
+        description: Optional reviewed patch commit (full SHA)
+        type: string
+        default: ''
       default_hub_url:
         description: Optional Hub origin (leave empty to use the selected environment)
         type: string
@@ -35,6 +39,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     outputs:
+      source_commit: ${{ steps.source.outputs.commit }}
       version: ${{ steps.check.outputs.version }}
       label: ${{ steps.check.outputs.label }}
       default_hub_url: ${{ steps.check.outputs.default_hub_url }}
@@ -50,9 +55,29 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
+      - name: Select the reviewed package source
+        id: source
+        shell: bash
+        env:
+          PATCH_SOURCE: ${{ inputs.patch_source }}
+        run: |
+          set -eu
+          commit="$(git rev-parse HEAD)"
+          test "$commit" = "$GITHUB_SHA"
+          if [[ -n "$PATCH_SOURCE" ]]; then
+            test "$GITHUB_REF_PROTECTED" = true
+            test "$GITHUB_REF" = refs/heads/build-default-hub-1.13.22
+            case "$SODUWORK_ARTIFACT_LABEL" in stage-patch|aws-patch|intranet-patch) ;; *) exit 1 ;; esac
+            # Only this reviewed client and notes tree is approved for the 1.13.23 patch.
+            test "$PATCH_SOURCE" = 4699db085f664130fbefc2c5ae18d1a262aa0408
+            git merge-base --is-ancestor "$PATCH_SOURCE" "$commit"
+            git checkout --detach "$PATCH_SOURCE"
+          fi
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Validate the requested build and existing publication gates
         id: check
-        run: python tools/github/client_packages.py preflight
+        shell: bash
+        run: GITHUB_SHA="$(git rev-parse HEAD)" python tools/github/client_packages.py preflight
         env:
           GH_TOKEN: ${{ github.token }}
           SODUWORK_DEFAULT_HUB_URL: ${{ inputs.default_hub_url }}
@@ -67,10 +92,14 @@ jobs:
   quality:
     needs: preflight
     uses: ./.github/workflows/ci.yml
+    with:
+      source_commit: ${{ needs.preflight.outputs.source_commit }}
 
   security:
     needs: preflight
     uses: ./.github/workflows/security.yml
+    with:
+      source_commit: ${{ needs.preflight.outputs.source_commit }}
 
   client:
     needs: [preflight, quality, security]
@@ -93,6 +122,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ needs.preflight.outputs.source_commit }}
           fetch-depth: 1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -135,7 +165,8 @@ jobs:
           SODUWORK_MAC_NOTARY_PRIVATE_KEY_B64: ${{ secrets.SODUWORK_MAC_NOTARY_PRIVATE_KEY_B64 }}
           SODUWORK_MAC_NOTARY_PROFILE: ${{ secrets.SODUWORK_MAC_NOTARY_PROFILE }}
       - name: Build once and run native installation acceptance
-        run: python tools/github/client_packages.py ${{ matrix.shard }} --output release-out/${{ matrix.shard }}
+        shell: bash
+        run: GITHUB_SHA="$(git rev-parse HEAD)" python tools/github/client_packages.py ${{ matrix.shard }} --output release-out/${{ matrix.shard }}
         env:
           SODUWORK_MAC_SIGN_IDENTITY: ${{ startsWith(matrix.shard, 'macos-') && secrets.SODUWORK_MAC_SIGN_IDENTITY || '' }}
           SODUWORK_LINUX_SIGNING_KEY_B64: ${{ matrix.shard == 'linux' && secrets.SODUWORK_LINUX_SIGNING_KEY_B64 || '' }}
