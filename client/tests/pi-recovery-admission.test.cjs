@@ -4,70 +4,18 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const catalog = require('../main/agent-runtime/runtime-catalog');
-const { scope } = require('../main/platform-connections/runtime.cjs');
-const { fixture } = require('./fixture/conversation-send-auth.cjs');
+const { archivedPiChat } = require('./fixture/archived-pi-chat.cjs');
 
-// Use the installed Pi SDK's real directory layout and lazy first-turn flush.
-// Only inference is simulated. IPC and the durable recovery path
-// create the manifest and independent transcript exercised on the next open.
-async function unstartedPiContinuation(t, legacy = true) {
-  const f = await fixture(t, catalog.runtime('pi')), owner = await f.identity();
-  // The authentication fixture holds its wall clock. Pi UUID timestamps must
-  // use the real clock alongside filesystem metadata in this storage test.
-  Date.now = () => new Date().getTime();
-  const { SessionManager, getDefaultSessionDir } = await import('../node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js');
-  const cwd = path.join(f.root, 'project'), agentDir = path.join(f.root, 'pi-agent');
-  fs.mkdirSync(cwd);
-  const sessions = getDefaultSessionDir(cwd, agentDir);
-  const original = SessionManager.create(cwd, sessions);
-  const saveMessage = (manager, role, text) => manager.appendMessage({ role, timestamp: Date.now(),
-    content: role === 'user' ? text : [{ type: 'text', text }] });
-  const artifact = path.join(cwd, 'delivery.txt');
-  fs.writeFileSync(artifact, 'Delivered exactly once.\n');
-  saveMessage(original, 'user', 'Save the delivery.');
-  original.appendMessage({ role: 'assistant', timestamp: Date.now(), stopReason: 'toolUse',
-    content: [{ type: 'toolCall', id: 'write-delivery', name: 'write', arguments: { path: 'delivery.txt', content: 'Delivered exactly once.\n' } }] });
-  original.appendMessage({ role: 'toolResult', timestamp: Date.now(), toolCallId: 'write-delivery', toolName: 'write',
-    content: [{ type: 'text', text: 'Saved delivery.txt' }], isError: false });
-  saveMessage(original, 'assistant', 'The delivery is ready.');
-  const id = original.getSessionId(), file = original.getSessionFile(), archiveBytes = fs.readFileSync(file);
-  const originalOpen = f.engine.open, admissions = [];
-  t.mock.method(f.engine, 'historyEntry', require('../main/pi-session/session').historyEntry);
-  t.mock.method(f.engine, 'open', async options => {
-    const manager = options.resumePath ? SessionManager.open(options.resumePath) : SessionManager.create(cwd, sessions);
-    const opened = await originalOpen({ ...options, resumePath: manager.getSessionId() });
-    const raw = opened.session, submit = raw.submit.bind(raw), historyRow = raw.historyRow.bind(raw);
-    raw.resumeLocation = () => manager.getSessionFile();
-    raw.historyRow = () => ({ ...historyRow(), count: manager.getEntries().filter(entry => entry.type === 'message').length });
-    raw.submit = (text, ...rest) => {
-      const manifestFile = path.join(f.root, 'conversation-runtime-segments',
-        require('node:crypto').createHash('sha256').update(id).digest('hex') + '.json');
-      const durable = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
-      admissions.push({ sessionId: durable.active.sessionId, started: durable.active.started });
-      saveMessage(manager, 'user', text);
-      saveMessage(manager, 'assistant', 'Fixture reply: ' + text);
-      return submit(text, ...rest);
-    };
-    return opened;
-  });
-  const history = f.installed.deviceHistory, segments = require('../main/conversation/runtime-segments');
-  await history.register([{ id, adapterId: 'pi', cwd, path: file, count: 4, workOwner: scope(owner),
-    creator: { account: 'fixture-account-a', hub: owner.hub } }]);
-  const continueChat = () => f.openInstalled({ chatId: id, historyIntent: 'continue', adapterId: 'pi', modelName: 'fixture-model' });
-  const openView = () => f.openInstalled({ chatId: id, historyIntent: 'view' });
-  const close = async ref => {
-    await f.handlers.get('pi-session-release')(f.event, ref);
-    await f.bridge.get(ref)?.close();
-    await segments.flush(f.app, id);
-  };
+async function unstartedPiContinuation(t, legacy = true, { unknownPublication = false } = {}) {
+  const chat = await archivedPiChat(t, { unknownPublication });
+  const { f, id, segments, continueChat, close } = chat;
   const allocation = await continueChat();
   assert.equal(allocation.ok, true, allocation.reason);
   assert.equal(allocation.sessionId, id);
   await close(allocation.ref);
   let record = segments.read(f.app, id);
   assert.equal(record.deviceHistoryComplete, true);
-  assert.deepEqual(record.segments, []);
+  assert.deepEqual(record.segments.map(part => part.sessionId), unknownPublication ? [id] : []);
   assert.equal(record.active.started, false);
   assert.notEqual(record.active.sessionId, id);
   assert.equal(fs.existsSync(record.active.path), false);
@@ -77,7 +25,7 @@ async function unstartedPiContinuation(t, legacy = true) {
     record = segments.read(f.app, id);
   }
   assert.deepEqual(f.turns, []);
-  return { f, id, file, archiveBytes, artifact, record, segments, admissions, continueChat, openView, close };
+  return { ...chat, record };
 }
 
 test('an unopened Pi recovery segment allows a new turn in the same chat without replaying its finished work', async t => {
@@ -111,6 +59,42 @@ test('an unopened Pi recovery segment allows a new turn in the same chat without
   assert.deepEqual(fs.readFileSync(file), archiveBytes);
   assert.equal(fs.readFileSync(artifact, 'utf8'), 'Delivered exactly once.\n');
   await close(after.ref);
+});
+
+test('closing an unsent Pi allocation after an unknown result preserves only verified new turns', async t => {
+  for (const changed of [false, true]) await t.test(changed ? 'changed original blocks first send' : 'only the new turn is sent', async t => {
+    const { f, id, file, record, admissions, archiveBytes, artifact, openView, continueChat, close } =
+      await unstartedPiContinuation(t, false, { unknownPublication: true });
+    assert.equal(record.active.piAdmissionVersion, 1);
+    const preview = await openView();
+    assert.equal(preview.ok, true, preview.reason);
+    assert.equal(preview.snapshot.execution.canContinueOnDevice, true, JSON.stringify(preview.snapshot.historyRecovery));
+    assert.equal(preview.snapshot.tools.find(tool => tool.callId === 'publish-once').state, 'unknown');
+    assert.ok((await f.handlers.get('pi-session-outputs')(f.event, preview.ref)).artifacts.some(item => item.relative === 'delivery.txt'));
+    await close(preview.ref);
+    const resumed = await continueChat();
+    assert.equal(resumed.ok, true, resumed.reason);
+    assert.equal(resumed.sessionId, id);
+    const handle = f.bridge.get(resumed.ref), nativeId = handle.nativeSessionId;
+    assert.notEqual(nativeId, id);
+    assert.deepEqual(f.turns, []);
+    if (changed) {
+      const { SessionManager } = await import('../node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js');
+      SessionManager.open(file).appendMessage({ role: 'user', content: 'Another pending turn.', timestamp: Date.now() });
+    }
+    const next = 'Check whether the agent is listed.';
+    const sent = await f.send(handle, next, f.event);
+    assert.equal(sent.ok, !changed, sent.reason);
+    assert.deepEqual(admissions, changed ? [] : [{ sessionId: nativeId, started: true }]);
+    assert.deepEqual(f.turns, changed ? [] : [{ adapter: 'pi', text: next }]);
+    assert.equal(fs.readFileSync(artifact, 'utf8'), 'Delivered exactly once.\n');
+    if (!changed) assert.deepEqual(fs.readFileSync(file), archiveBytes);
+    await close(resumed.ref);
+    const after = await openView();
+    assert.equal(after.ok, true, after.reason);
+    assert.equal(after.snapshot.execution.canContinueOnDevice, !changed);
+    await close(after.ref);
+  });
 });
 
 test('a fenced Pi allocation remains usable after unrelated workspace chat activity and commits admission before dispatch', async t => {

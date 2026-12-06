@@ -654,6 +654,12 @@ test('an unpaired native tool call remains readable but blocks recovery and migr
   assert.equal((await f.history.read('one')).items[0].text, 'Message 0');
   await assert.rejects(f.history.exportPortable('one'), { code: 'HISTORY_UNRESOLVED_TOOLS' });
   await assert.rejects(f.history.prepareContinuation('one'), { code: 'HISTORY_UNRESOLVED_TOOLS' });
+  const preview = await f.history.open('one', { historyPreview: true, allowContinuation: true });
+  try {
+    assert.equal(preview.snapshot().execution.canContinueOnDevice, false);
+    assert.equal(preview.snapshot().historyRecovery.reasonCode, 'HISTORY_UNRESOLVED_TOOLS');
+    assert.deepEqual(await preview.verifyHistoryDraft(() => {}), { messageCount: saved.snapshot.messages.length, unknownTools: 1 });
+  } finally { await preview.close(); }
   fs.unlinkSync(f.file);
   assert.equal((await require('../main/conversation/native-history-opening.cjs').resolve({ ...f, history: f.history })).readOnly, true);
   assert.match((await f.history.open('one')).snapshot().historyRecovery.reason, /缺少终结回执/);
@@ -914,6 +920,7 @@ test('a retired unknown Runner result can start a new local turn only after all 
   const busy = await preview();
   assert.equal(busy.execution.canContinueOnDevice, false);
   assert.match(busy.historyRecovery.reason, /暂忙/);
+  assert.notEqual(busy.historyRecovery.reasonCode, 'HISTORY_UNRESOLVED_TOOLS');
   assert.ok(busy.messages.length > 0);
   await assert.rejects(f.history.verifyRetiredToolSend(f.row.id, active.sessionId, sources), { code: 'RUNNER_HISTORY_BUSY' });
   busyQueries = 0;
@@ -921,7 +928,9 @@ test('a retired unknown Runner result can start a new local turn only after all 
   await assert.rejects(f.history.prepareContinuation(f.row.id), { code: 'HISTORY_UNRESOLVED_TOOLS' });
   queued = true;
   await assert.rejects(f.history.verifyRetiredToolSend(f.row.id, active.sessionId, sources), { code: 'HISTORY_UNRESOLVED_TOOLS' });
-  assert.equal((await preview()).execution.canContinueOnDevice, false);
+  const waiting = await preview();
+  assert.equal(waiting.execution.canContinueOnDevice, false);
+  assert.notEqual(waiting.historyRecovery.reasonCode, 'HISTORY_UNRESOLVED_TOOLS');
   queued = false; quiescent = false;
   await assert.rejects(f.history.prepareContinuation(f.row.id, options), { code: 'HISTORY_UNRESOLVED_TOOLS' });
   quiescent = true; piBusy = true;

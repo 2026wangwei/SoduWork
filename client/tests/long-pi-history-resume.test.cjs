@@ -15,6 +15,44 @@ const user = content => ({ type: 'message', message: { role: 'user', content, ti
 const answer = text => ({ type: 'message', message: { role: 'assistant', content: [{ type: 'text', text }],
   completedAt: 2000, usage: { output: 7 }, stopReason: 'stop' } });
 
+test('late Pi activity keeps the matched terminal receipt and its recorded time', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-tool-receipt-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const id = 'receipt-chat', file = path.join(root, 'pi-agent', 'sessions', id + '.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const row = { id, path: file, adapterId: 'pi', cwd: root };
+  const app = { getPath: () => root }, session = { historyEntry: async () => ({ ok: true, entry: row }) };
+  const endedAt = 1741000000000;
+  const entries = [{ type: 'session', id }, user('Read the existing file')];
+  for (const state of ['done', 'error', 'cancelled']) {
+    entries.push({ type: 'message', message: { role: 'assistant', stopReason: 'toolUse',
+      content: [{ type: 'toolCall', id: state, name: 'read', arguments: { path: state } }] } },
+    { type: 'message', message: { role: 'toolResult', toolCallId: state, toolName: 'read',
+      timestamp: endedAt, isError: state === 'error', content: [{ type: 'text', text: state }],
+      ...(state === 'cancelled' ? { details: { soduWorkAccessChange: { state, cancelReason: 'access-change' } } } : {}) } });
+    for (const type of ['tool_execution_update', 'tool_execution_start']) {
+      entries.push({ type: 'custom', customType: 'soduwork.task.tool', timestamp: endedAt + 1000,
+        data: { event: { type, toolName: 'read', toolCallId: state } } });
+    }
+  }
+  fs.writeFileSync(file, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n');
+  const native = await require('../main/conversation/device-history-native.cjs').read({ row, app, session, guard() {} });
+  assert.deepEqual(native.coverage.unresolvedTools, []);
+  assert.deepEqual(native.snapshot.tools.map(tool => [tool.state, tool.result, tool.endedAt]),
+    ['done', 'error', 'cancelled'].map(state => [state, state, endedAt]));
+});
+
+test('archived task activity accepts a new start when the provider declares the same ID again', () => {
+  const call = { type: 'message', message: { role: 'assistant', stopReason: 'toolUse',
+    content: [{ type: 'toolCall', id: 'reused', name: 'read', arguments: {} }] } };
+  const activity = type => ({ type: 'custom', customType: 'soduwork.task.tool',
+    data: { event: { type, toolCallId: 'reused', toolName: 'read' } } });
+  const completed = [call, activity('tool_execution_end'), activity('tool_execution_start')];
+  assert.equal(archived(completed).state.tools.at(-1).state, 'done');
+  const next = archived([...completed, call, activity('tool_execution_start')]);
+  assert.equal(next.state.tools.at(-1).state, 'running');
+});
+
 test('hidden control prompts and merged continuations keep their raw owners across the restart boundary', () => {
   const entries = [user('First'), answer('A'), user('<soduwork-internal-output-continue>'), answer('B'), user('Next'), answer('C')];
   const expected = archived(entries, { completeHistory: true }).uiSnapshot({ messageLimit: 10, messageEnd: 5 });

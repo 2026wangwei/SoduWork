@@ -101,7 +101,7 @@ function reasoningLength(response) {
 }
 
 for (const withTool of [false, true]) {
-  test('native Pi resumes reasoning truncation with a smaller wire request and retained history' + (withTool ? ' after a tool' : ''), { timeout: 30000 }, async t => {
+  test('native Pi resumes reasoning truncation with lower effort and retained history' + (withTool ? ' after a tool' : ''), { timeout: 30000 }, async t => {
     const f = await nativeFixture(t);
     const id = f.handle.sessionId, thinking = f.handle.snapshot().thinking;
     f.reply((body, count) => {
@@ -117,7 +117,7 @@ for (const withTool of [false, true]) {
     assert.equal(resultState(result), 'completed', JSON.stringify({ failure: result.failureKind, status: f.handle.snapshot().statusText }));
     assert.equal(f.requests.length, withTool ? 3 : 2);
     const recovery = f.requests.at(-1);
-    assert.equal(recovery.max_tokens ?? recovery.max_completion_tokens, 2048);
+    assert.equal(recovery.max_tokens ?? recovery.max_completion_tokens, 4096);
     assert.equal(recovery.reasoning_effort, 'low');
     assert.doesNotMatch(JSON.stringify(recovery.messages), /Preserved reasoning checkpoint/);
     assert.ok(f.requests.slice(0, -1).every(row => (row.max_tokens ?? row.max_completion_tokens) === 4096 && row.reasoning_effort === 'medium'));
@@ -223,7 +223,7 @@ test('cancelling native reasoning recovery prevents another request', { timeout:
   assert.equal(fs.existsSync(f.executed), false);
 });
 
-test('an off model that still reasons gets one short actionable request and normal tools keep their budget', {timeout: 30000}, async t => {
+test('an off model that still reasons retains its budget for the recovery and its tool results', {timeout: 30000}, async t => {
   const f = await nativeFixture(t, { reasoning: false, thinkingMode: 'none', thinkingFormat: '', supportsReasoningEffort: false, maxOutputTokens: 16384 });
   f.reply((body, count) => {
     assert.equal(body.reasoning_effort, undefined);
@@ -232,7 +232,7 @@ test('an off model that still reasons gets one short actionable request and norm
     if (count === 1) return { respond: reasoningLength };
     if (count === 2) {
       assert.match(JSON.stringify(body.messages.filter(row => row.role === 'system')), /<style>main\{display:grid/);
-      assert.equal(body.max_tokens ?? body.max_completion_tokens, 2048);
+      assert.equal(body.max_tokens ?? body.max_completion_tokens, 16384);
       assert.doesNotMatch(JSON.stringify(body.messages), /Preserved reasoning checkpoint/);
       assert.match(JSON.stringify(body.messages), /随便/);
       return {tool: 'web_search', args: {query: 'do-one-step'}};
@@ -246,6 +246,21 @@ test('an off model that still reasons gets one short actionable request and norm
   assert.equal(resultState(result), 'completed');
   assert.equal(f.requests.length, 3);
   assert.equal(fs.readFileSync(f.executed, 'utf8'), 'do-one-step\n');
+});
+
+test('an auto-detected gateway alias can finish after a thinking-only length stop', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t, { id: 'gateway-chat-large', label: 'GLM 5.3 Flash',
+    thinkingMode: 'auto', reasoning: undefined, thinkingFormat: undefined,
+    supportsReasoningEffort: undefined, maxOutputTokens: 16384 });
+  f.reply((body, count) => {
+    const limit = body.max_tokens ?? body.max_completion_tokens;
+    if (count === 1 || limit < 4096) return { respond: reasoningLength };
+    return { text: 'Finished within the configured output limit.' };
+  });
+  const result = await f.handle.submit('Give a concise answer.').completion;
+  assert.equal(resultState(result), 'completed', result.reason);
+  assert.deepEqual(f.requests.map(body => body.max_tokens ?? body.max_completion_tokens), [16384, 16384]);
+  assert.ok(f.requests.every(body => body.reasoning_effort === undefined && body.thinking === undefined));
 });
 
 test('switching stop reasons cannot start a second reasoning-only recovery', async () => {

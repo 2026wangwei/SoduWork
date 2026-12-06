@@ -2,10 +2,47 @@
 
 const crypto = require('node:crypto');
 const { mergeNativeEvidence } = require('./history-evidence.cjs');
+const agentSource = require('./agent-source.cjs');
 
-function conversationTranscriptEntries(messages, { includeNativeSource = false } = {}) {
+function ordinaryPiReply(message) {
+  return message?.role === 'assistant' && message.sourceAgent?.agentId === 'pi' && message.scope === 'normal' &&
+    !message.taskId && !message.taskOutputKey && Array.isArray(message.blocks);
+}
+
+// Pi trims each displayed text block and merges explicitly marked automatic
+// continuations from the same agent. Native reasoning and tool positions stay intact.
+function piDisplayReply(messages, start, limit = messages.length, earliest = start) {
+  let first = messages[start];
+  if (!ordinaryPiReply(first)) return null;
+  // The raw transcript omits rows with no text. Their empty text blocks
+  // still contribute a newline when Pi merges a marked continuation.
+  while (start > earliest && first.continuation === true) {
+    const previous = messages[start - 1];
+    if (!ordinaryPiReply(previous) || previous.legacyAcpPlan || previous.nativeStatusOnly ||
+        !agentSource.same(previous.sourceAgent, first.sourceAgent)) break;
+    first = previous;
+    start--;
+  }
+  const parts = [];
+  let end = start, changed = false;
+  do {
+    for (const block of messages[end].blocks) {
+      if (block?.kind !== 'text' || typeof block.text !== 'string') continue;
+      const text = block.text.trimStart();
+      if (text !== block.text) changed = true;
+      parts.push(text);
+    }
+    end++;
+  } while (end < limit && messages[end]?.continuation === true && ordinaryPiReply(messages[end]) &&
+    agentSource.same(first.sourceAgent, messages[end].sourceAgent));
+  return changed || end > start + 1 ? { text: parts.join('\n'), start, end } : null;
+}
+
+function conversationTranscriptEntries(messages, { includeNativeSource = false, piDisplayRanges, prefixLength = messages?.length } = {}) {
   const visible = [];
-  for (const [index, message] of (messages || []).entries()) {
+  let rangeIndex = 0;
+  for (let index = 0; index < (messages?.length || 0); index++) {
+    const sourceIndex = index, message = messages[index];
     if (!message || !['user', 'assistant'].includes(message.role)) continue;
     // Runner displays the user's input during local preparation. Until
     // native submission begins it can still be cancelled without a journal.
@@ -20,14 +57,23 @@ function conversationTranscriptEntries(messages, { includeNativeSource = false }
       text = message.blocks.filter(block => block?.kind === 'text' && typeof block.text === 'string')
         .map(block => block.text).join('\n');
     }
+    const range = piDisplayRanges?.[rangeIndex];
+    if (Array.isArray(range) && range[0] === index) {
+      rangeIndex++;
+      const end = range[1];
+      if (Number.isSafeInteger(end) && end > index && end <= prefixLength && end <= messages.length) {
+        const reply = piDisplayReply(messages, index, end);
+        if (reply?.end === end) { text = reply.text; index = end - 1; }
+      }
+    }
     if (typeof text !== 'string' || !text.length) continue;
     const entry = { role: message.role, text };
-    if (includeNativeSource && typeof message.id === 'string') {
-      entry.id = message.id;
-      entry.sourceIndex = index;
+    if (includeNativeSource) {
+      entry.sourceIndex = sourceIndex;
+      if (typeof message.id === 'string') entry.id = message.id;
       if (message.userTextUntrimmed === true) entry.userTextUntrimmed = true;
     }
-    if (message.role === 'assistant' && typeof message.done === 'boolean') entry.done = message.done;
+    if (message.role === 'assistant' && typeof messages[index].done === 'boolean') entry.done = messages[index].done;
     visible.push(entry);
   }
   return visible;
@@ -157,4 +203,4 @@ function create(db, exact, transaction) {
   return { saveConversationTranscript, conversationTranscript, conversationTranscriptDigest, reconcileNativeTail };
 }
 
-module.exports = { conversationTranscriptEntries, conversationTranscriptMessages, recoveryTail, create };
+module.exports = { conversationTranscriptEntries, conversationTranscriptMessages, piDisplayReply, recoveryTail, create };

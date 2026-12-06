@@ -662,7 +662,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     const localArtifacts = content?.localArtifactHistory;
     let retired, busyReason;
     if (historyPreview && allowContinuation && !shared) {
-      try { retired = await deviceHistory.retiredRunnerSources(row, content); }
+      try { retired = await deviceHistory.retiredToolSources(row, content); }
       catch (error) {
         if (error.code !== 'RUNNER_HISTORY_BUSY') throw error;
         busyReason = error.message;
@@ -778,19 +778,49 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     const unavailableSegment = mayStartDraft && allowContinuation && actor.readScope && !shared &&
       content?.nativeReadError?.code === 'NATIVE_SEGMENT_UNAVAILABLE' &&
       !content.historyProtection && !content.imported && require('./requirement-history-preview.cjs').localRow(row) && ordinaryDeviceChat(row);
+    const requirements = require('./requirement-history-preview.cjs');
+    const unresolvedPiDraft = mayStartDraft && allowContinuation && actor.readScope && !shared && !busyReason &&
+      previewRow.historyContentState === 'unresolved-tools' && eligiblePiDraft(row, content);
+    function ordinaryPi(source) {
+      return source?.adapterId === 'pi' && requirements.localRow(source) && ordinaryDeviceChat(source) && !requirements.eligible(source);
+    }
+    function eligiblePiDraft(source, body) {
+      if (!ordinaryPi(source) || !body?.coverage?.unresolvedTools?.length || body.imported || body.nativeConflict ||
+          body.historyProtection || body.nativeReadError) return false;
+      // A chat that started in Pi may now contain unresolved calls from a Runner.
+      const record = require('./runtime-segments').read(app, source.id, true);
+      return Boolean(require('./retired-pi-continuation.cjs').sourcesFor(record, body, source));
+    }
     const view = await require('./local-history-view.cjs').create({ historyPreview, allowContinuation: canContinue, choice,
       deriveInputRefs: historyPreview && !shared && !content?.historyProtection && require('./requirement-history-preview.cjs').localRow(row),
       historyOutputTaskIds,
       pendingUserTail: canContinue && !shared ? content?.pendingUserTail : null, retiredTools: Boolean(retired),
       unconfirmedUserTail: content?.unconfirmedUserTail === true,
-      previewReasonCode: oversizedReplica || unavailableSegment ? content.nativeReadError.code : undefined,
+      previewReasonCode: unresolvedPiDraft ? 'HISTORY_UNRESOLVED_TOOLS' : oversizedReplica || unavailableSegment ? content.nativeReadError.code : undefined,
       previewReason: oversizedReplica ? '这条会话的历史超过完整保存上限，当前显示已核验的记录。请新建会话继续工作。' :
+        unresolvedPiDraft ? '部分工具的结果未确认。可以在新对话中编辑草稿，原记录保留在这里。' :
         busyReason || (['TRANSCRIPT_CHECKSUM_MISMATCH', 'NATIVE_SEGMENT_UNAVAILABLE', 'RUNNER_HISTORY_BUSY'].includes(content?.nativeReadError?.code)
         ? content.nativeReadError.reason : nativeUnavailable ? '可查看已有本机记录。原始档案暂时无法核验，请恢复后再继续' : previewReason),
       row: previewRow, readWindow,
       read: bodyMissing ? async () => ({ items: [], nextCursor: null }) :
         (id, options) => read(id, options, captured, openingBody, historyPreview) });
     if (oversizedReplica || unavailableSegment) require('./oversized-runner-history.cjs').bindDraft(view, app, row);
+    if (unresolvedPiDraft) {
+      const verifySegments = require('./oversized-runner-history.cjs').bindDraft(view, app, row).verifyHistoryDraft;
+      view.verifyHistoryDraft = async assertActive => {
+        if (verifySegments) await verifySegments(assertActive);
+        const latest = await resolve(row.id, captured);
+        const body = await deviceHistory.saved(row.id, { refresh: true, freshNativeRead: true, verify(source) {
+          assertActive();
+          if (!ordinaryPi(source)) throw Error('会话已变化，请重新打开');
+          access.assertOwner(app, row.id, currentActor(captured), source);
+        } });
+        assertActive();
+        if (!eligiblePiDraft(latest, body)) throw Error('会话已变化，请重新打开');
+        access.assertOwner(app, row.id, currentActor(captured), latest);
+        return { messageCount: body.snapshot.messages.length, unknownTools: body.coverage.unresolvedTools.length };
+      };
+    }
     openingBody = null;
     scoped.guard(captured);
     for (const name of ['snapshot', 'uiSnapshot', 'historyRow', 'hasPresentedInputAttachment']) {
@@ -930,7 +960,12 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     }
     if (!ordinaryDeviceChat(evidence) || snapshot.history?.truncated || Number(snapshot.history?.messageStart || 0) !== 0) return;
     try { access.assertDeviceReadable(app, row.id, current, evidence); } catch (_) { return; }
-    const messages = conversationTranscriptEntries(snapshot.messages);
+    // Only verified display ranges from a restored prefix use Pi's live text
+    // projection. Preserve the native messages for archive and tool checks.
+    const recovery = snapshot.historyRecovery;
+    const messages = conversationTranscriptEntries(snapshot.messages, {
+      piDisplayRanges: recovery?.piDisplayRanges, prefixLength: recovery?.prefixMessageCount || 0,
+    });
     if (!messages.length) return;
     const result = await store.saveConversationTranscript(row.id, messages, {
       expectedRevision: row.replicaRevision, expectedCatalogRevision: row.revision, expectedTransferId: '',

@@ -373,8 +373,9 @@ function createPiSessionBridge(options) {
           if (bound?.ok === false) throw Error(bound.reason || '无法恢复需求关联');
         }
         const legacySegments = [];
-        if (deviceContinuation || historyRecovery.historyRecovery?.retiredRunnerSources?.some(
-          source => source.id === row.id && source.backgroundCommands)) {
+        const retired = require('../conversation/retired-tool-continuation.cjs');
+        if (deviceContinuation || retired.savedSources(historyRecovery.historyRecovery).some(
+          source => source.id === row.id && retired.requiresFreshSegment(source))) {
           legacySegments.push({ sessionId: row.id, adapterId: row.adapterId || adapterId, path: row.path || row.id,
             ...(deviceContinuation ? { executionOwner: deviceContinuation.original } : { started: true }) });
         }

@@ -1,6 +1,6 @@
 'use strict';
 
-const { conversationTranscriptEntries } = require('./conversation-transcript.cjs');
+const { conversationTranscriptEntries, piDisplayReply } = require('./conversation-transcript.cjs');
 
 function assistantRun(messages, start) {
   const parts = [];
@@ -19,17 +19,40 @@ function legacyRunnerText(value) {
 }
 
 // Native archives and the UI can split the same answer at different stream boundaries.
-function withTranscript(data, dialogue, recoveredInputs) {
+function withTranscript(data, dialogue, recoveredInputs, piDisplayRanges) {
   if (!dialogue.length) return data;
   const native = data?.snapshot?.messages || [];
   const visible = conversationTranscriptEntries(native, { includeNativeSource: true });
-  const runnerIds = new Set((data?.coverage?.sources || []).filter(source =>
+  const sources = data?.coverage?.sources || [];
+  const piHistory = sources.length > 0 && sources.every(source => source?.adapterId === 'pi');
+  const runnerIds = new Set(sources.filter(source =>
     typeof source?.id === 'string' && source.adapterId && source.adapterId !== 'pi')
     .map(source => source.id));
   let matched = 0, index = 0, consumed = 0, comparedUntil = 0;
-  while (index < visible.length && matched < dialogue.length) {
+  while (index < visible.length) {
     const item = visible[index], wanted = dialogue[matched];
-    if (item.role !== wanted.role) break;
+    // A whitespace-only final reply is absent from the displayed dialogue.
+    // Preserve that omission when the next handle checkpoints its first send.
+    if (!wanted && !piDisplayRanges) break;
+    if (piHistory && item.role === 'assistant' && !consumed &&
+        (wanted?.role !== 'assistant' || item.text !== wanted.text)) {
+      const start = item.sourceIndex;
+      // Older checkpoints can keep the same continuation in separate rows.
+      let display = piDisplayReply(native, start, start + 1);
+      if ((native[start]?.continuation === true || native[start + 1]?.continuation === true) &&
+          wanted?.role === 'assistant' && display?.text !== wanted.text) {
+        const earliest = (visible[index - 1]?.sourceIndex ?? -1) + 1;
+        const group = piDisplayReply(native, start, native.length, earliest);
+        if (group?.text === wanted.text) display = group;
+      }
+      if (display && (!display.text || wanted?.role === 'assistant' && display.text === wanted.text)) {
+        piDisplayRanges?.push([display.start, display.end]);
+        if (display.text) matched++;
+        do { index++; } while (index < visible.length && visible[index].sourceIndex < display.end);
+        continue;
+      }
+    }
+    if (!wanted || item.role !== wanted.role) break;
     // Older Runners trimmed the journal copy of the user input before recording it.
     // Keep both the original turn order and exact comparisons for untrimmed journals.
     if (item.role === 'user' && !item.userTextUntrimmed && wanted.text.length > item.text.length &&

@@ -95,4 +95,12 @@ async function idle(app, runtime, executionsIdle, record, sources, guard, expect
   return segments.read(app, record.id) === expectedRecord && executionsIdle(ids) && verified;
 }
 
-module.exports = { sourcesFor, idle };
+function savedSources(recovery) {
+  return [...(recovery?.retiredRunnerSources || []), ...(recovery?.retiredPiSources || [])];
+}
+
+function requiresFreshSegment(source) {
+  return source.adapterId === 'pi' || Boolean(source.backgroundCommands);
+}
+
+module.exports = { sourcesFor, idle, savedSources, requiresFreshSegment };

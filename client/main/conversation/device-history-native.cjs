@@ -81,6 +81,7 @@ function piTools(entries, snapshot) {
     if (event && /^tool_execution_(start|update|end)$/.test(event.type)) {
       const id = String(event.toolCallId || 'unidentified-event:' + index), previous = ledger.get(id);
       const terminal = event.type === 'tool_execution_end';
+      if (previous?.settled && !terminal) continue;
       ledger.set(id, { ...previous, id, name: event.toolName || previous?.name || '', args: event.args || previous?.args || {},
         after: previous?.after ?? Math.max(0, after), startedAt: previous?.startedAt || at,
         updatedAt: at, endedAt: terminal ? at : 0, settled: terminal });
@@ -127,7 +128,7 @@ function extendsPiArchive(bytes, revision, previous) {
   }
   return false;
 }
-async function pi(app, session, id, guard, previous, row, { retired = false, knownOversizedPath } = {}) {
+async function readPiArchive(app, session, id, guard, previous, knownOversizedPath) {
   const found = await session.historyEntry(app, id, { strict: true, ...(knownOversizedPath ? { knownOversizedPath } : {}) });
   guard(found?.entry);
   if (!found?.ok || !found.entry?.path) {
@@ -156,7 +157,8 @@ async function pi(app, session, id, guard, previous, row, { retired = false, kno
     if (entries.length % 500 === 0) { await new Promise(resolve => setImmediate(resolve)); guard(); }
   }
   if (entries[0]?.type !== 'session' || entries[0]?.id !== id) throw failure('NATIVE_HISTORY_UNAVAILABLE', '原生档案标识不匹配');
-  if (stamp(before) !== stamp(await fs.lstat(await checkedPath(root, file), { bigint: true }))) throw failure('NATIVE_HISTORY_CHANGED', '会话正在更新，请稍后重试');
+  const unchanged = async () => stamp(before) === stamp(await fs.lstat(await checkedPath(root, file), { bigint: true }));
+  if (!await unchanged()) throw failure('NATIVE_HISTORY_CHANGED', '会话正在更新，请稍后重试');
   // Authorization must describe the bytes being replayed, not only the earlier
   // directory summary. A task binding may have been appended between those reads.
   const binding = require('../pi-session/session')._taskBindingFromEntries(entries);
@@ -166,6 +168,10 @@ async function pi(app, session, id, guard, previous, row, { retired = false, kno
   const revision = crypto.createHash('sha256').update(bytes).digest('hex');
   if (!extendsPiArchive(bytes, revision, previous))
     throw failure('NATIVE_HISTORY_DIVERGED', '原生会话记录与已保存的完整历史不一致，已保留本机副本。请恢复原档后继续');
+  return { entries, revision, byteLength: bytes.length, before, indexedCwd: found.entry.cwd, unchanged };
+}
+async function pi(app, session, id, guard, previous, row, { retired = false, knownOversizedPath } = {}) {
+  const { entries, revision, byteLength, before, indexedCwd } = await readPiArchive(app, session, id, guard, previous, knownOversizedPath);
   const original = distinguishPiCalls(entries);
   const acc = require('../pi-session/event-stream').create();
   const turns = new Map();
@@ -186,8 +192,8 @@ async function pi(app, session, id, guard, previous, row, { retired = false, kno
   }
   // The retired segment's indexed native cwd, not a newer logical chat's cwd,
   // must agree with the JSONL before a write can be verified on disk.
-  const workspace = retired ? { id: row.id, cwd: found.entry.cwd } : row;
-  const source = { id, adapterId: 'pi', revision, byteLength: bytes.length, artifactEvidenceVersion: 2 };
+  const workspace = retired ? { id: row.id, cwd: indexedCwd } : row;
+  const source = { id, adapterId: 'pi', revision, byteLength, artifactEvidenceVersion: 2 };
   if (before.nlink === 1n) verifiedPiStamps.set(source, stamp(before));
   const artifacts = retired || id === row.id && !row.deliveryWorkspaceKey
     ? require('./pi-history-artifacts.cjs').evidence(entries, workspace, revision, turns) : {};
@@ -755,5 +761,5 @@ async function probe({ app, session, row, guard, expectedPiSources }) {
   }
   return true;
 }
-module.exports = { read, probe, canonicalJson, matchesPiWindow, currentPreviewSource,
+module.exports = { read, probe, readPiArchive, canonicalJson, matchesPiWindow, currentPreviewSource,
   verifiedPreviewStamp: source => verifiedPiStamps.get(source), originalPiJournal, retiredPiOrigin, publicSnapshot, unresolvedTools, retiredTailAbsent, MAX_BYTES };

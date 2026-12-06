@@ -86,6 +86,7 @@ function fixture(options = {}) {
       if (name === '../conversation/shared-history.cjs') return require('../main/conversation/shared-history.cjs');
       if (name === '../conversation/execution-outcome.cjs') return require('../main/conversation/execution-outcome.cjs');
       if (name === '../conversation/device-local-continuation.cjs') return require('../main/conversation/device-local-continuation.cjs');
+      if (name === '../conversation/retired-tool-continuation.cjs') return require('../main/conversation/retired-tool-continuation.cjs');
       if (name === '../agent-runtime/switchable-conversation') return require('../main/agent-runtime/switchable-conversation');
       if (!['../native-locale.cjs', '../agent-runtime/runtime-catalog', '../access-control/policy', '../access-control/preferences', '../access-control/automation-access', '../platform-connections/runtime.cjs', '../conversation/history-access', '../conversation/requirement-partitions.cjs', '../conversation/requirement-history-preview.cjs', '../conversation/native-history-opening.cjs', '../conversation/requirement-context', '../conversation/acceptance-session', '../conversation/work-conversation-opening', '../conversation/delivery-workspace.cjs', '../conversation/enabled-skill-catalog.cjs', '../conversation-connectors.cjs', './resume-cwd', './task-access'].includes(name)) throw Error('Unexpected dependency ' + name);
       return require(path.join(__dirname, '../main/pi-session', name));
@@ -429,6 +430,38 @@ test('explicit continuation reuses the same idle runtime only after verifying it
   const matches = require('../main/conversation/device-local-continuation.cjs').matchesLiveSelection;
   for (const changed of [{ modelName: '' }, { adapterId: 'pi' }, { accessMode: 'standard' }, { reasoningEffort: 'high' }])
     assert.equal(matches(live, { ...options, ...changed }, a, owner), false);
+});
+
+test('Pi continuation retires the unresolved native handle even when its public chat ID differs', async () => {
+  const actor = automationIdentity(), owner = require('../main/platform-connections/runtime.cjs').scope(actor);
+  const row = { id: 'pi-public', adapterId: 'pi', localReplica: true, workOwner: owner,
+    creator: { account: 'owner', hub: actor.hub } };
+  const sources = [{ id: 'old-pi-native', adapterId: 'pi', revision: 'a'.repeat(64) }];
+  const recovery = { row, prefix: { messages: [{ role: 'user', text: 'Publish' }], tools: [] },
+    historyRecovery: { retiredPiSources: sources } };
+  let closed = false, valid = true;
+  const original = { sessionId: row.id, nativeSessionId: sources[0].id, ref: 'old', adapterId: 'pi',
+    usageIdentity: { accountScope: owner, hub: actor.hub, clientId: actor.clientId },
+    snapshot: () => ({ status: 'idle', accessControl: { mode: 'readonly' },
+      modelSelection: { name: 'available', activeName: 'available', model: { id: 'available' } } }),
+    close: async () => { closed = true; return true; } };
+  const fresh = { sessionId: row.id, nativeSessionId: 'fresh-pi-native', ref: 'fresh', close: async () => {} };
+  const history = { resolve: async () => row, prepareContinuation: async () => recovery,
+    async verifyRetiredToolSend(id, active, checked) {
+      assert.equal(id, row.id); assert.equal(active, fresh.nativeSessionId); assert.deepEqual(checked, sources);
+      if (!valid) throw Object.assign(Error('Native execution changed'), { code: 'HISTORY_UNRESOLVED_TOOLS' });
+    } };
+  const f = fixture({ identity: actor, live: original, session: { findBySessionId: () => closed ? null : original,
+    get: ref => ref === fresh.ref ? fresh : original },
+    sharedHistory: history, openResult: { ok: true, session: fresh } });
+  const opened = await f.open({ chatId: row.id, historyIntent: 'continue', adapterId: 'pi', modelName: 'available', accessMode: 'readonly' });
+  assert.equal(opened.ok, true, opened.reason);
+  assert.equal(closed, true);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].deviceHistoryRecovery, recovery);
+  await fresh.verifyRecoverySend();
+  valid = false;
+  await assert.rejects(fresh.verifyRecoverySend(), { code: 'HISTORY_UNRESOLVED_TOOLS' });
 });
 
 test('a missing Runner directory entry needs a fresh authoritative receipt to recover through the legacy path', async t => {

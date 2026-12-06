@@ -107,8 +107,11 @@ function create({ app, session, shell, isRemote = () => false }) {
       }
       assertActive();
       const draft = purpose === 'new-chat';
+      const reasonCode = draft && handle.localReplica && handle.snapshot().historyRecovery?.reasonCode;
+      const piDraft = reasonCode === 'HISTORY_UNRESOLVED_TOOLS';
       if (draft && (!actor.readScope || !handle.localReplica ||
-          !['HISTORY_TOO_LARGE', 'NATIVE_SEGMENT_UNAVAILABLE'].includes(handle.snapshot().historyRecovery?.reasonCode))) throw unavailable();
+          !['HISTORY_TOO_LARGE', 'NATIVE_SEGMENT_UNAVAILABLE', 'HISTORY_UNRESOLVED_TOOLS'].includes(reasonCode) ||
+          piDraft && typeof handle.verifyHistoryDraft !== 'function')) throw unavailable();
       if (draft && handle.verifyIndependentDraft) {
         // A retired enrollment proves the original text, not control over its workspace.
         await handle.verifyHistoryDraft?.(assertActive);
@@ -132,8 +135,25 @@ function create({ app, session, shell, isRemote = () => false }) {
         } catch { /* The file manager can reject instead of returning an error string. */ }
         return { ok: false, reason: '系统文件管理器无法打开这个目录' };
       }
-      if (handle.localReplica) return await openArchive(app, session, id, actor, assertActive, openDirectory, draft,
-        draft ? handle.verifyHistoryDraft : undefined);
+      if (handle.localReplica) {
+        let reference;
+        const verifyDraft = piDraft ? async guard => {
+          const counts = await handle.verifyHistoryDraft(guard);
+          const files = [], artifacts = handle.historyArtifacts;
+          const items = (await artifacts?.snapshotAsync?.())?.delivery?.items || [];
+          for (const item of items.slice(0, 8)) {
+            if (typeof item.relative !== 'string' || !await artifacts.prepare(item.path) || !artifacts.verify(item.path)) continue;
+            files.push(path.basename(item.relative).replace(/[\r\n\t]/g, ' ').slice(0, 160));
+          }
+          guard();
+          if (handle.snapshot().historyRecovery?.reasonCode !== reasonCode) throw unavailable();
+          const title = String(handle.historyRow()?.title || '').replace(/[\r\n\t]/g, ' ').slice(0, 160);
+          reference = { title, messageCount: counts.messageCount, unknownTools: counts.unknownTools, files };
+        } : handle.verifyHistoryDraft;
+        const result = await openArchive(app, session, id, actor, assertActive, openDirectory, draft,
+          draft ? verifyDraft : undefined);
+        return reference ? { ...result, reference } : result;
+      }
       const cwd = handle.cwd;
       if (!path.isAbsolute(cwd || '')) throw unavailable();
       const binding = handle.workspaceBinding || workspaces.read(app, id) || workspaces.capture(cwd);

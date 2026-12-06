@@ -12,6 +12,20 @@ const turnOutcome = require('./turn-outcome');
 const turnMetrics = require('./turn-metrics');
 const SCOPE_ENTRY_TYPE = 'soduwork.message.scope';
 
+// Custom activity can be appended after the SDK has already saved a result.
+// A new declaration may reuse the same provider ID and starts its own lifetime.
+function lateToolActivity(entry, settled) {
+  const message = entry?.type === 'message' && entry.message;
+  if (message?.role === 'assistant' && settled.size && Array.isArray(message.content)) {
+    for (const block of message.content) if (block?.type === 'toolCall') settled.delete(block.id || block.toolCallId);
+  }
+  if (message?.role === 'toolResult' && message.toolCallId) settled.add(message.toolCallId);
+  const event = entry?.type === 'custom' && entry.customType === 'soduwork.task.tool' && entry.data?.event;
+  if (!event?.toolCallId) return false;
+  if (event.type === 'tool_execution_end') settled.add(event.toolCallId);
+  return (event.type === 'tool_execution_start' || event.type === 'tool_execution_update') && settled.has(event.toolCallId);
+}
+
 // Keep financial facts independently of the bounded presentation replay. Do
 // not retain old content/tool payloads just to reconstruct cumulative usage.
 function accountingReceipt(entry, nativeAgentId) {
@@ -103,7 +117,7 @@ function _seed(acc, piSession, options) {
   acc.state.leadingTurn = leading ? { sentAt: leading.sentAt, submissionId: leading.submissionId,
     installOnly: require('../../core/named-deliverables').packageAuthoring(leading.plugins), turnOutcome: leading.turnOutcome } : null;
   let n = 0;
-  const toolCalls = new Map(), accountingHistory = [];
+  const toolCalls = new Map(), settledToolCalls = new Set(), accountingHistory = [];
   sequence.forEach((entry, sequenceIndex) => {
     if (indexed && sequenceIndex === tailStart) {
       // Scope controls (including legacy hidden user turns) may precede
@@ -114,7 +128,7 @@ function _seed(acc, piSession, options) {
       acc.state.auditFrom = prefix.state.auditFrom >= 0 && prefix.state.auditUntil < 0 ? acc.state.messages.length : -1;
       acc.state.auditUntil = -1;
     }
-    if (page && sequenceIndex === page.skip) return;
+    if (lateToolActivity(entry, settledToolCalls) || page && sequenceIndex === page.skip) return;
     if (page && sequenceIndex >= page.to) {
       // Only the terminal receipts of a turn crossing the page end are needed.
       // Never rebuild its off-page tool arguments, results or Markdown.

@@ -709,11 +709,12 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       };
       function bindRecoverySend(handle, verified) {
         const marker = verified?.historyRecovery?.transcriptTail;
-        let retired = verified?.historyRecovery?.retiredRunnerSources;
-        if ((!marker && !retired) || handle.verifyRecoverySend) return;
+        const tools = require('../conversation/retired-tool-continuation.cjs');
+        let retired = tools.savedSources(verified?.historyRecovery);
+        if ((!marker && !retired.length) || handle.verifyRecoverySend) return;
         const verify = async () => {
           const nativeId = handle.nativeSessionId;
-          if (retired) await _sharedHistory.verifyRetiredToolSend(local.id, nativeId,
+          if (retired.length) await _sharedHistory.verifyRetiredToolSend(local.id, nativeId,
             handle.verifyRecoverySend.accepted ? retired.filter(source => source.id !== nativeId) : retired);
           else await _sharedHistory.verifyRecoverySend(local.id, nativeId, marker);
           await assertHistoryCurrent();
@@ -721,10 +722,10 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
             throw Object.assign(Error('最后一条消息的发送状态已变化，请重新打开会话后确认。'), { code: 'HISTORY_PENDING_USER_TAIL_CHANGED' });
         };
         handle.verifyRecoverySend = verify;
-        handle.verifyRecoverySend.keepBackgroundProof = retired?.some(source => source.backgroundCommands) === true;
-        if (retired) handle.bindSwitchedBackgroundProof = historyRecovery => {
-          const sources = historyRecovery?.retiredRunnerSources;
-          if (!sources?.some(source => source.backgroundCommands)) return;
+        handle.verifyRecoverySend.keepBackgroundProof = retired.some(source => source.backgroundCommands);
+        if (retired.length) handle.bindSwitchedBackgroundProof = historyRecovery => {
+          const sources = tools.savedSources(historyRecovery);
+          if (!sources.some(source => source.backgroundCommands)) return;
           // A switch freezes the outgoing journal at its latest revision. A
           // newly authenticated command can also outlive the one-time guard.
           retired = sources;
@@ -839,11 +840,11 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
             if (reusable && verified.historyRecovery?.transcriptTail) {
               reusable = live.snapshot().historyRecovery?.transcriptTail?.digest === verified.historyRecovery.transcriptTail.digest;
               if (reusable) bindRecoverySend(live, verified);
-            } else if (reusable && verified.historyRecovery?.retiredRunnerSources) {
-              // A yielded native command has no exit status. Keep its history
-              // in the prefix and send new input only to a fresh execution.
-              reusable = !verified.historyRecovery.retiredRunnerSources.some(source =>
-                source.backgroundCommands && source.id === live.nativeSessionId);
+            } else if (reusable && (verified.historyRecovery?.retiredRunnerSources || verified.historyRecovery?.retiredPiSources)) {
+              const tools = require('../conversation/retired-tool-continuation.cjs');
+              const nativeId = live.nativeSessionId || live.sessionId;
+              reusable = !tools.savedSources(verified.historyRecovery).some(source =>
+                source.id === nativeId && tools.requiresFreshSegment(source));
               if (reusable) bindRecoverySend(live, verified);
             } else if (live.verifyRecoverySend) reusable = false;
           }

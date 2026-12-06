@@ -112,7 +112,7 @@ test('completed goal conversations can switch while active goals remain protecte
   assert.equal(goalSwitchBlocked({ execution: { configured: true, harness: { state: 'completed' } } }), false);
 });
 
-function fixture(t, { nativeHistory = false, nativeOutputs = false, modelConfig } = {}) {
+function fixture(t, { nativeHistory = false, nativeOutputs = false, persistPiTurns = false, modelConfig } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-agent-switch-')), app = { getPath: () => root };
   const archives = new Map(), runs = new Map(), openings = [], requests = [];
   let serial = 0, unavailable = '', busy = false, gate = null, strictMissing = false;
@@ -127,7 +127,14 @@ function fixture(t, { nativeHistory = false, nativeOutputs = false, modelConfig 
           undefined, false, 'pi', { app, allowLocal: true });
         if (!result.ok) return result;
       }
-      const id = archives.get(options.resumePath)?.raw.sessionId || 'pi-' + (++serial), file = options.resumePath || path.join(root, id + '.jsonl');
+      let manager;
+      if (persistPiTurns) {
+        const { SessionManager, getDefaultSessionDir } = await import('../node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js');
+        manager = options.resumePath ? SessionManager.open(options.resumePath)
+          : SessionManager.create(root, getDefaultSessionDir(root, path.join(root, 'pi-agent')));
+      }
+      const id = manager?.getSessionId() || archives.get(options.resumePath)?.raw.sessionId || 'pi-' + (++serial);
+      const file = manager?.getSessionFile() || options.resumePath || path.join(root, id + '.jsonl');
       const messages = archives.get(file)?.messages || [];
       const listeners = new Set(); let model = options.modelName || 'model-a';
       const raw = { ref: options.ref, adapterId: 'pi', displayName: 'Pi', sessionId: id, cwd: root, ui: {},
@@ -138,7 +145,11 @@ function fixture(t, { nativeHistory = false, nativeOutputs = false, modelConfig 
         historyRow: () => ({ id, adapterId: 'pi', path: file, cwd: root, title: 'Switch test', count: messages.length }),
         on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
         submit(text) { messages.push({ role: 'user', text }, { role: 'assistant', blocks: [{ kind: 'text', text: 'Pi reply' }], done: true });
-          fs.writeFileSync(file, 'archive'); listeners.forEach(fn => fn({ kind: 'settled' }, raw.snapshot()));
+          if (manager) {
+            manager.appendMessage({ role: 'user', content: text, timestamp: Date.now() });
+            manager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: 'Pi reply' }], stopReason: 'stop', timestamp: Date.now() });
+          } else fs.writeFileSync(file, 'archive');
+          listeners.forEach(fn => fn({ kind: 'settled' }, raw.snapshot()));
           return { accepted: true, completion: Promise.resolve({ ok: true }) }; },
         selectModel(name) { model = name; return { ok: true, selection: raw.snapshot().modelSelection }; },
         close() { listeners.clear(); },
@@ -164,7 +175,8 @@ function fixture(t, { nativeHistory = false, nativeOutputs = false, modelConfig 
     history: async () => ({ ok: true, chats: [...archives.values()].map(x => x.raw.historyRow()) }),
     historyEntry: async (_app, id) => {
       const found = [...archives.values()].find(x => x.raw.sessionId === id);
-      return found ? { ok: true, entry: found.raw.historyRow() } : { ok: false, notFound: true };
+      const row = found?.raw.historyRow();
+      return row && (!persistPiTurns || fs.existsSync(row.path)) ? { ok: true, entry: row } : { ok: false, notFound: true };
     },
     archiveHistory: async (_app, id) => { sessionArchive.setArchived(app, id, true); return { ok: true }; },
     restoreHistory: async (_app, id) => { sessionArchive.setArchived(app, id, false); return { ok: true }; },
@@ -231,6 +243,70 @@ test('retiring a recovered segment waits for its actual user receipt before free
   assert.equal((await handle.selectAgent('pi')).ok, true);
   assert.deepEqual(checks, [1, 2].map(() => ({ id: row.id, opts: { refresh: true } })));
   assert.equal(segments.read(f.app, row.id).historyRecovery.transcriptTail, undefined);
+});
+
+test('an ended Pi turn with an unknown publication accepts only new messages in the original chat', async t => {
+  const f = fixture(t, { persistPiTurns: true }), actor = identity('alice'), id = 'original-pi';
+  const file = path.join(f.root, 'pi-agent', 'sessions', 'fixture', id + '.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const row = { id, adapterId: 'pi', cwd: f.root, path: file, title: 'Publication', count: 3,
+    workOwner: require('../main/platform-connections/runtime.cjs').scope(actor), creator: { account: 'alice', hub: actor.hub } };
+  const entries = [{ type: 'session', id, cwd: row.cwd },
+    { type: 'message', id: 'request', parentId: null, message: { role: 'user', content: 'Publish the agent' } },
+    { type: 'message', id: 'operation', parentId: 'request', message: { role: 'assistant', stopReason: 'toolUse',
+      content: [{ type: 'toolCall', id: 'lost-call', name: 'bash', arguments: { command: 'publish-fixture-agent' } }] } }];
+  fs.writeFileSync(file, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n');
+  f.archives.set(file, { raw: { sessionId: id, historyRow: () => row }, messages: [] });
+  const openHistory = () => require('../main/conversation/shared-history.cjs').create({ app: f.app, session: f.bridge,
+    store: require('../main/conversation/replica-store.cjs').create(path.join(f.root, 'history.sqlite')), identityOf: () => actor });
+  let history = openHistory();
+  const preview = async () => {
+    const view = await history.open(id, { historyPreview: true, allowContinuation: true });
+    try { return view.snapshot(); } finally { await view.close(); }
+  };
+  try {
+    await history.projectRows([row]);
+    assert.equal((await preview()).execution.canContinueOnDevice, false);
+    fs.appendFileSync(file, JSON.stringify({ type: 'message', id: 'ended', parentId: 'operation', message: {
+      role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Please check whether the agent is listed.' }] } }) + '\n');
+    const originalJournal = fs.readFileSync(file, 'utf8'), view = await preview();
+    assert.equal(view.execution.canContinueOnDevice, true);
+    assert.equal(view.historyRecovery.reasonCode, 'HISTORY_RETIRED_TOOL_RECEIPT');
+    await assert.rejects(history.exportPortable(id), { code: 'HISTORY_UNRESOLVED_TOOLS' });
+    const recovery = await history.prepareContinuation(id, { refresh: true, allowRetiredTools: true });
+    const opened = await f.bridge.open({ ...options(f), deviceHistoryRecovery: recovery });
+    assert.ok(opened.ok, opened.reason);
+    const handle = opened.session, active = handle.nativeSessionId, sources = recovery.historyRecovery.retiredPiSources;
+    assert.equal(handle.sessionId, id);
+    assert.notEqual(active, id);
+    assert.deepEqual(segments.read(f.app, id).segments.map(segment => segment.sessionId), [id]);
+    const newArchive = f.archives.get(handle.resumeLocation());
+    assert.deepEqual(newArchive.messages, []);
+    assert.equal(handle.snapshot().tools.find(tool => tool.callId === 'lost-call').state, 'unknown');
+    assert.ok(!f.openings[0].contextPrompts.join('\n').includes('publish-fixture-agent'));
+    f.busy = true;
+    await assert.rejects(history.verifyRetiredToolSend(id, active, sources), { code: 'HISTORY_UNRESOLVED_TOOLS' });
+    f.busy = false;
+    await history.verifyRetiredToolSend(id, active, sources);
+    await send(handle, 'Check whether the agent is listed');
+    assert.deepEqual(newArchive.messages.filter(message => message.role === 'user').map(message => message.text),
+      ['Check whether the agent is listed']);
+    assert.equal(fs.readFileSync(file, 'utf8'), originalJournal);
+    await history.close();
+    await f.restart();
+    history = openHistory();
+    assert.equal((await preview()).execution.canContinueOnDevice, true);
+    const resumed = await f.bridge.open({ ...options(f), runtimeConversationId: id });
+    assert.ok(resumed.ok, resumed.reason);
+    assert.equal(resumed.session.sessionId, id);
+    assert.equal(resumed.session.nativeSessionId, active);
+    await send(resumed.session, 'Summarize the result');
+    assert.deepEqual(newArchive.messages.filter(message => message.role === 'user').map(message => message.text),
+      ['Check whether the agent is listed', 'Summarize the result']);
+    fs.appendFileSync(file, JSON.stringify({ type: 'message', id: 'new-command', parentId: 'ended',
+      message: { role: 'user', content: 'Another request on the original executor' } }) + '\n');
+    await assert.rejects(history.verifyRetiredToolSend(id, active, sources), { code: 'HISTORY_UNRESOLVED_TOOLS' });
+  } finally { await history.close(); }
 });
 
 test('retiring a Runner in a recovered chat carries its checked cursor through a switch and restart', async t => {

@@ -150,6 +150,28 @@ test('open location resolves a DeepSeek archive from its verified binding withou
   assert.equal(f.opened.length, 1);
 });
 
+test('an unresolved Pi draft carries only verified file names and history counts', async t => {
+  const f = historyFixture(t);
+  f.row.adapterId = f.handle.adapterId = 'pi';
+  f.handle.snapshot = () => ({ historyRecovery: { reasonCode: 'HISTORY_UNRESOLVED_TOOLS' } });
+  assert.equal((await f.draft('view')).ok, false);
+  f.handle.historyRow = () => ({ ...f.row, title: 'Agent delivery' });
+  f.handle.verifyHistoryDraft = async guard => {
+    guard();
+    return { messageCount: 2, unknownTools: 1 };
+  };
+  f.handle.historyArtifacts = {
+    snapshotAsync: async () => ({ delivery: { items: [
+      { relative: 'output/guide.md', path: 'verified' }, { relative: 'draft.md', path: 'missing' },
+    ] } }),
+    prepare: async id => id === 'verified',
+    verify: id => id === 'verified',
+  };
+  assert.deepEqual(await f.draft('view'), { ok: true, cwd: f.dir,
+    reference: { title: 'Agent delivery', messageCount: 2, unknownTools: 1, files: ['guide.md'] } });
+  assert.deepEqual(f.opened, []);
+});
+
 test('a fresh draft can use only the verified folder of the current oversized preview', async t => {
   const f = historyFixture(t);
   f.handle.snapshot = () => ({ historyRecovery: { reasonCode: 'HISTORY_TOO_LARGE' } });

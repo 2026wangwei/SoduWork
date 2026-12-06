@@ -274,10 +274,16 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
             if (!previous?.digest || !previous.coverage?.complete || !previous.coverage.sources?.length ||
                 previous.imported || previous.nativeConflict || previous.historyProtection || row.deviceTransferId ||
                 !row.cwd || !record.cwd || path.relative(row.cwd, record.cwd) ||
-                !record.prefix?.messages?.length || hasUnresolvedTools(previous) ||
+                !record.prefix?.messages?.length ||
                 !isDeepStrictEqual(record.prefix.messages, previous.snapshot?.messages) ||
                 !isDeepStrictEqual(record.prefix.tools, previous.snapshot?.tools) ||
                 !await verifySources()) return false;
+            if (hasUnresolvedTools(previous)) {
+              // A reserved segment can close before its first send. Only the exact
+              // Pi calls already retired into this unchanged prefix may carry over.
+              const sources = require('./retired-pi-continuation.cjs').sourcesFor(record, previous, row);
+              if (!sources || !isDeepStrictEqual(sources, record.historyRecovery?.retiredPiSources)) return false;
+            }
             const evidence = check.evidence();
             if (requiresNativeEvidence(evidence) || !usesDeviceDialogue(evidence)) return false;
             authorize(evidence);
@@ -448,7 +454,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
   }
   async function saved(id, { refresh: update = false, verify, preferRecorded = false, onlyUpgrade = false,
     continuationPreview = false, freshNativeRead = false, allowUndispatchedTail = continuationPreview,
-    onStoredBody, allowOversizedPrefix = false, recoveredInputs } = {}) {
+    onStoredBody, allowOversizedPrefix = false, recoveredInputs, piDisplayRanges } = {}) {
     const row = await resolve(id);
     if (!row || row.deleted || row.cached) return null;
     const check = readGuard(row, verify); check();
@@ -612,7 +618,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     if (data && transcriptError) return { ...data, coverage: { ...data.coverage, complete: false },
       nativeReadError: { code: transcriptError.code, reason: '设备对话记录校验失败，已显示可读取的执行记录' } };
     if (!dialogue.length || !usesDeviceDialogue(check.evidence()) || localDisplay && recorded?.coverage?.complete) return data;
-    const combined = withTranscript(data, dialogue, recoveredInputs);
+    const combined = withTranscript(data, dialogue, recoveredInputs, piDisplayRanges);
     if (!combined?.unconfirmedUserTail || !refreshed || !checkTail || !data?.coverage?.complete ||
         data.nativeReadError || data.historyProtection || data.imported || hasUnresolvedTools(data) || manifest.active?.started !== false ||
         require('./runtime-segments').read(app, row.id) !== manifest) return combined;
@@ -790,16 +796,16 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     return { ok: true, id: row.id, revision: row.revision };
   }
   const executionsIdle = ids => session.historyExecutionsIdle?.(ids);
-  async function retiredRunnerSources(row, data) {
-    if (!data?.coverage?.complete || !data.coverage.unresolvedTools?.length || data.nativeReadError || data.nativeConflict ||
+  async function retiredToolSources(row, data) {
+    if (!data?.coverage?.complete || !data.coverage.unresolvedTools?.length || data.nativeConflict ||
         data.historyProtection || data.imported || row.deviceTransferId || row.cached || row.deleted ||
         requiresNativeEvidence(row) || !usesDeviceDialogue(row)) return null;
     const check = guard(row), record = require('./runtime-segments').read(app, row.id);
+    if (data.nativeReadError && !require('./unstarted-pi-recovery.cjs').covers(data.nativeReadError, record)) return null;
     if (!row.cwd || record && (record.deviceShared || record.deviceTransferId || !record.cwd ||
         path.relative(record.cwd, row.cwd))) return null;
-    // A single legacy Runner has no switch manifest. Only its own locally bound
-    // journal can establish a background command and an idle execution.
-    if (!record && (!['codex', 'codex-harness'].includes(row.adapterId) || data.coverage.sources.length !== 1 ||
+    // Without a switch manifest the evidence must come from this chat's own native journal.
+    if (!record && (!['pi', 'codex', 'codex-harness'].includes(row.adapterId) || data.coverage.sources.length !== 1 ||
         data.coverage.sources[0].id !== row.id || data.coverage.sources[0].adapterId !== row.adapterId ||
         data.coverage.sources[0].dormant)) return null;
     try {
@@ -809,7 +815,15 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     const retired = require('./retired-tool-continuation.cjs');
     const scope = record || { id: row.id, cwd: row.cwd, segments: [], active: { sessionId: row.id, adapterId: row.adapterId } };
     const sources = retired.sourcesFor(scope, data);
-    return await retired.idle(app, runtime, executionsIdle, scope, sources, check, record) || null;
+    if (sources) {
+      const verified = await retired.idle(app, runtime, executionsIdle, scope, sources, check, record);
+      return verified ? { retiredRunnerSources: verified } : null;
+    }
+    const pi = require('./retired-pi-continuation.cjs');
+    const piSources = pi.sourcesFor(record, data, row);
+    if (piSources && await pi.idle({ app, session, runtime, row, record, sources: piSources, guard: check }))
+      return { retiredPiSources: piSources };
+    return null;
   }
   async function verifyRetiredToolSend(id, nativeId, sources) {
     const row = await resolve(id), record = require('./runtime-segments').read(app, id);
@@ -822,9 +836,16 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       // The initial send guard can predate another runtime switch. Keep
       // every source it verified and include any segments retired since.
       const known = new Set(sources.map(source => source.id));
-      const retired = [...sources, ...(record.historyRecovery?.retiredRunnerSources || []).filter(source => !known.has(source.id))];
-      if (!retired.some(source => source.backgroundCommands && (source.id === nativeId || !source.backgroundCommands.binding)) &&
-          await require('./retired-tool-continuation.cjs').idle(app, runtime, executionsIdle, record, retired, guard(row))) return;
+      const tools = require('./retired-tool-continuation.cjs');
+      const retired = [...sources, ...tools.savedSources(record.historyRecovery).filter(source => !known.has(source.id))];
+      const runnerSources = retired.filter(source => source.adapterId !== 'pi');
+      const piSources = retired.filter(source => source.adapterId === 'pi');
+      const check = guard(row);
+      if (!retired.some(source => source.id === nativeId && tools.requiresFreshSegment(source)) &&
+          !runnerSources.some(source => source.backgroundCommands && !source.backgroundCommands.binding) &&
+          (!runnerSources.length || await tools.idle(app, runtime, executionsIdle, record, runnerSources, check)) &&
+          (!piSources.length || await require('./retired-pi-continuation.cjs').idle({
+            app, session, runtime, row, record, sources: piSources, guard: check }))) return;
     }
     throw Object.assign(Error('无法确认原执行段已空闲，请重新打开历史后再发送。'), { code: 'HISTORY_UNRESOLVED_TOOLS' });
   }
@@ -864,9 +885,9 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     // finding a missing Pi archive. A cached prefix cannot certify that allocation.
     const manifest = refresh ? null : require('./runtime-segments').read(app, row.id, true);
     const recheck = refresh || require('./unstarted-pi-recovery.cjs').applies(manifest);
-    const recoveredInputs = new Map();
+    const recoveredInputs = new Map(), piDisplayRanges = [];
     const check = guard(row), data = await saved(row.id, { refresh: recheck, freshNativeRead: true,
-      allowUndispatchedTail: refresh && allowUndispatchedTail, recoveredInputs }); check();
+      allowUndispatchedTail: refresh && allowUndispatchedTail, recoveredInputs, piDisplayRanges }); check();
     // Desktop sends bind to the state shown when the user chose to continue.
     // An admission that arrived since preview must not trigger a second dispatch.
     if (expectedPendingUserDigest !== undefined && expectedPendingUserDigest !== (data?.pendingUserTail?.marker.digest ?? null))
@@ -877,7 +898,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       throw Object.assign(Error('本机历史不完整，不能恢复执行'), { code: 'HISTORY_INCOMPLETE' });
     if (data.nativeReadError && data.nativeReadError.code !== 'NATIVE_HISTORY_MISSING')
       throw Object.assign(Error(data.nativeReadError.reason), { code: data.nativeReadError.code });
-    const retired = refresh && allowRetiredTools && await retiredRunnerSources(row, data);
+    const retired = refresh && allowRetiredTools && await retiredToolSources(row, data);
     if (!retired) assertSettled(data);
     const verified = mergeNativeEvidence(row, data.historyProtection ? { historyProtection: data.historyProtection } : undefined);
     const references = await attachments(data.snapshot);
@@ -894,8 +915,9 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     return require('./unstarted-pi-recovery.cjs').carry(data.nativeReadError, { row: verified, prefix,
       ...(data.localArtifactHistory && !data.historyProtection && (locallyReceivedArtifacts(row, data) || !data.imported && allowsArtifacts(verified))
         ? { artifactHistory: data.localArtifactHistory } : {}), historyRecovery: { mode: 'device-history',
+      ...(data.coverage?.complete && piDisplayRanges.length ? { piDisplayRanges } : {}),
       ...(data.pendingUserTail ? { transcriptTail: data.pendingUserTail.marker } : {}),
-      ...(retired ? { retiredRunnerSources: retired } : {}),
+      ...retired,
       nativeArchiveMissing, savedAt: data.savedAt || Date.now(), attachments: references } });
   }
   async function verifyRecoverySend(id, nativeId, marker) {
@@ -925,7 +947,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     }
   }
   return { indexVersion: messages => indexedMessages.get(messages), captureTurn, refresh, saved, schedule, transferSources, exportPortable, importPortable, prepareContinuation, verifyRecoverySend,
-    retiredRunnerSources, verifyRetiredToolSend, checkpointRetiringRunner,
+    retiredToolSources, verifyRetiredToolSend, checkpointRetiringRunner,
     attachments: message => attachments({ messages: [message] }),
     async close() { await background; await Promise.allSettled([...pending.values(), ...writers.values()]); } };
 }
