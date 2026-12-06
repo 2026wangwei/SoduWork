@@ -297,8 +297,10 @@
         if (!runtime) throw new Error('Agent catalog unavailable');
         const native = runtime.modelMode === 'account';
         const response = native ? (current.cloudHandoff ? { models: [] } : await read(global.soduWorkAPI.conversationSession.runtimeModels(adapter, current.devicePreview ? undefined : current.ref, adapter === 'codex'))) :
-          await read(global.SoduWorkAPI.myModels(historyChoice && !historyLocal ? { localDefaults: false, refreshManaged: true } :
-            { localDefaults: !current.cloudHandoff, ...(historyLocal ? { historyChoice: selectedAtStart } : {}) }));
+          await read(global.SoduWorkAPI.myModels({
+            forSelection: true, localDefaults: !current.cloudHandoff && !(historyChoice && !historyLocal),
+            ...(historyLocal ? { historyChoice: selectedAtStart } : historyChoice ? { refreshManaged: true } : {}),
+          }));
         if (!valid()) return stale();
         if (native) {
           const localCodex = adapter === 'codex' && !current.cloudHandoff;
@@ -335,8 +337,9 @@
             !selected.startsWith('local:') && localReference?.startsWith('local:') && global.SoduWorkModelChoice?.imageChoice(row.name)?.name === localReference));
           if (selected !== selectedAtStart || selecting) { render(); return stale(); }
           if (historyLocal && availableRow && availableRow.name !== selected) availableRow.historyAlias = selected;
-          if (!availableRow && response.managedCatalogUnavailable === true && selected && !localReference?.startsWith('local:')) {
-            // A partial local directory cannot establish that a Hub choice was deleted.
+          const selectedIsLocal = (selection.model || latest.model)?.localOnly || localReference?.startsWith('local:');
+          if (!availableRow && selected && (selectedIsLocal ? response.localCatalogUnavailable : response.managedCatalogUnavailable)) {
+            // A failed read cannot establish that a model from that source was deleted.
             managedChoiceBlocked = true; flight.error = catalogError();
           } else if (historyChoice) {
             // A passive history preview may refresh metadata, but only the user

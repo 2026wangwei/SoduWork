@@ -12,6 +12,10 @@
   let enterpriseModels = [];
   let enterpriseDefaultErrors = {};
   let managedCatalogUnavailable = false;
+  let localCatalogUnavailable = false;
+  let managedLoadState = 'idle';
+  let managedAuthorizationLost = false;
+  let managedHttpStatus = 0;
   let loadPromise = null;
   let loadChanged, signalLoadChange;
   let imageModels = [];
@@ -40,7 +44,10 @@
   }
   const cloud = () => global.ComposeRuntime?.location?.() === 'cloud';
   const deviceLocal = model => model?.localOnly === true || String(model?.name || '').startsWith('local:');
-  const usable = model => model && model.available !== false && model.unavailable !== true &&
+  const localChoice = name => deviceLocal({ name }) ||
+    Boolean(global.SoduWorkModelChoice?.imageChoice(name)?.name.startsWith('local:'));
+  const usable = model => typeof model?.name === 'string' && Boolean(model.name.trim()) &&
+    model.available !== false && model.unavailable !== true &&
     !/^(?:unavailable:|local:unavailable$)/.test(String(model.name || '')) && (!deviceLocal(model) || !cloud());
 
   function textChoice(model) {
@@ -147,10 +154,16 @@
   }
 
   function currentLabel(row, selected) {
+    if (row.modelMode === 'managed' && !selected.modelName) {
+      if (!enterpriseLoaded && managedLoadState !== 'error') return tx('正在加载模型…');
+      const issue = managedIssue(selected);
+      if (issue) return tx(issue);
+      if (selected.unavailable) return tx('暂无可用模型');
+    }
     if (selected.useSwitchDefault && !selected.modelName) return tx('选择模型');
-    if (selected.catalogUnavailable) return selected.modelName;
-    if (selected.unavailable) return tx(deviceLocal({ name: selected.modelName }) ||
-      global.SoduWorkModelChoice?.imageChoice(selected.modelName)?.name.startsWith('local:')
+    if (selected.catalogUnavailable) return localChoice(selected.modelName)
+      ? tx('本地模型目录暂时不可用') : selected.modelName;
+    if (selected.unavailable) return tx(localChoice(selected.modelName)
       ? '原本地模型已删除或不可用，请重新选择' : '原模型已不可用，请重新选择');
     if (row.id === 'codex') {
       if (nativeLoading && !nativeModels.length && !usingCodexDefault(selected)) return tx('正在加载模型…');
@@ -167,22 +180,35 @@
     return model ? (model.label || model.name) : tx('选择模型');
   }
 
+  function managedIssue(selected) {
+    if (managedLoadState === 'error' || managedAuthorizationLost) return '模型目录暂时不可用';
+    if (!cloud() && localCatalogUnavailable && (localChoice(selected.modelName) || !selected.modelName)) {
+      return '本地模型目录暂时不可用';
+    }
+    if (selected.catalogUnavailable || !selected.modelName && managedCatalogUnavailable) return '模型目录暂时不可用';
+    return '';
+  }
+
+  function managedImageAvailable(row, name) {
+    return !cloud() && row.id === 'pi' && Boolean(global.SoduWorkModelChoice) &&
+      imageModels.some(item => SoduWorkModelChoice.imageKey(item) === name);
+  }
+
   function clearStaleManagedSelection(row) {
     if (row.modelMode !== 'managed') return;
     const selected = state(row.id);
     selected.catalogUnavailable = false;
     const chatMatch = enterpriseModels.find((item) => item.name === selected.modelName);
-    const imageMatch = !cloud() && row.id === 'pi' && imageModels.some((item) =>
-      global.SoduWorkModelChoice && SoduWorkModelChoice.imageKey(item) === selected.modelName);
+    const imageMatch = managedImageAvailable(row, selected.modelName);
     if (chatMatch && selected.choice && (!uniqueTextChoice(selected.choice, enterpriseModels) ||
         selected.carriedChoice && !supportsTextModel(row, chatMatch))) {
       selected.unavailable = true; return;
     }
     if (!chatMatch && !imageMatch) {
-      const localSelection = deviceLocal({ name: selected.modelName }) ||
-        global.SoduWorkModelChoice?.imageChoice(selected.modelName)?.name.startsWith('local:');
-      // A local-only fallback directory cannot prove a Hub model was deleted.
-      if (managedCatalogUnavailable && selected.modelName && !localSelection) {
+      // A partial directory cannot prove a choice from the unreadable source was removed.
+      const sourceUnavailable = localChoice(selected.modelName) ? localCatalogUnavailable : managedCatalogUnavailable;
+      if (selected.modelName && sourceUnavailable) {
+        selected.unavailable = false;
         selected.catalogUnavailable = true;
         return;
       }
@@ -207,11 +233,11 @@
     return '<span class="cp-mtick"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>';
   }
 
-  function heading(subtitle, back = false) {
+  function heading(subtitle, back = false, search = true) {
     return '<div class="cp-model-heading">' + (back ? '<button type="button" class="cp-model-back" data-native-back aria-label="' + escape(tx('返回推理设置')) + '">‹</button>' : '') + '<span><b>' + escape(tx('选择模型')) + '</b><i>' + escape(tx(subtitle)) +
       '</i></span><button type="button" class="cp-model-close" data-model-close aria-label="关闭模型选择">×</button></div>' +
-      '<label class="cp-model-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg>' +
-      '<input type="search" aria-label="搜索模型" placeholder="搜索可用模型" value="' + escape(searchQuery) + '"></label>';
+      (search ? '<label class="cp-model-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg>' +
+      '<input type="search" aria-label="搜索模型" placeholder="搜索可用模型" value="' + escape(searchQuery) + '"></label>' : '');
   }
 
   function filterModels(pop) {
@@ -298,7 +324,15 @@
       '<span class="cp-thinking-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 2.5v3m0 9v3M2.5 10h3m9 0h3M4.7 4.7l2.1 2.1m6.4 6.4 2.1 2.1m0-10.6-2.1 2.1m-6.4 6.4-2.1 2.1"/><circle cx="10" cy="10" r="3.2"/></svg></span>' +
       '<span class="cp-thinking-copy"><b>\u601d\u8003\u6a21\u5f0f</b><i>' + thinkingLabel + '</i><small>' + thinkingHint + '</small></span>' +
       '<button type="button" class="cp-thinking-switch" role="switch" aria-checked="' + (thinkingOn ? 'true' : 'false') + '" data-thinking-toggle' + (canThink && canDisable ? '' : ' disabled') + '><span></span><em class="sr-only">\u5207\u6362\u601d\u8003\u6a21\u5f0f</em></button></div>';
-    return heading(runtime().id === 'pi' && imageModels.length ? '对话与图片模型 · 用于本次会话' : '用于本次会话') +
+    const title = heading(runtime().id === 'pi' && imageModels.length ? '对话与图片模型 · 用于本次会话' : '用于本次会话', false, Boolean(rows.length));
+    const issue = managedIssue(selected);
+    const pending = managedLoadState === 'loading' || managedLoadState === 'idle';
+    const status = rows.length ? issue : pending ? '正在加载模型…' : issue || '暂无可用模型';
+    const httpStatus = managedLoadState === 'error' && managedHttpStatus ? ' (HTTP ' + managedHttpStatus + ')' : '';
+    const notice = status ? '<div class="cp-model-status"><span role="status"><span>' + escape(tx(status)) + '</span>' + httpStatus + '</span>' +
+      (!pending ? '<button type="button" data-model-retry>' + escape(tx('重新加载')) + '</button>' : '') + '</div>' : '';
+    if (!rows.length) return title + notice;
+    return title + notice +
       '<div class="cp-model-scroll">' + rows.map((item) =>
         '<button type="button" class="cp-mrow' + (isSelected(item) ? ' on' : '') +
           '" aria-pressed="' + isSelected(item) + '" data-model="' + escape(item.name) +
@@ -414,10 +448,9 @@
     if (!wrap || !pop || !button || !name) return;
 
     const row = runtime();
-    if (enterpriseLoaded) clearStaleManagedSelection(row);
+    if (enterpriseLoaded && managedLoadState !== 'error') clearStaleManagedSelection(row);
     const selected = state(row.id);
-    const supported = row.modelMode === 'managed'
-      ? selected.unavailable || enterpriseModels.length > 0 || (row.id === 'pi' && imageModels.length > 0) : row.id === 'codex';
+    const supported = row.modelMode === 'managed' || row.id === 'codex';
     wrap.style.display = supported ? '' : 'none';
     if (cloud() && row.modelMode === 'account') {
       wrap.style.display = ''; name.textContent = tx('云端默认模型'); button.disabled = true;
@@ -445,10 +478,11 @@
       nativeModel: active.getAttribute('data-native-model'), model: active.getAttribute('data-model'),
       effort: active.matches('[data-effort-slider]'), reset: active.matches('[data-effort-reset]'), thinking: active.matches('[data-thinking-toggle]'),
       nativeList: active.matches('[data-native-list]'), back: active.matches('[data-native-back]'),
-      close: active.matches('[data-model-close]'),
+      close: active.matches('[data-model-close]'), retry: active.matches('[data-model-retry]'),
     } : null;
     const scroll = pop.querySelector?.('.cp-model-scroll')?.scrollTop || 0;
     pop.dataset.modelView = row.id === 'codex' ? nativeView : 'managed';
+    if (row.modelMode === 'managed') pop.setAttribute('aria-busy', String(managedLoadState === 'loading'));
     pop.innerHTML = row.id === 'codex' ? codexHtml(selected) : managedHtml(selected);
     try { global.SoduWorkI18n?.translateNode?.(pop); } catch (_) {}
     paintEffort();
@@ -461,6 +495,7 @@
           : focused.nativeList ? pop.querySelector('[data-native-list]')
           : focused.back ? pop.querySelector('[data-native-back]')
           : focused.thinking ? pop.querySelector('[data-thinking-toggle]')
+            : focused.retry ? pop.querySelector('[data-model-retry]')
             : focused.close ? pop.querySelector('[data-model-close]')
               : Array.from(pop.querySelectorAll('.cp-mrow')).find((item) =>
                 focused.nativeModel !== null ? item.getAttribute('data-native-model') === focused.nativeModel
@@ -474,17 +509,32 @@
     if (list) list.scrollTop = scroll;
   }
 
-  async function load(force, row, sequence, scope) {
+  async function load(force, row, sequence, scope, refreshManaged) {
     const current = () => sequence === loadSeq && scope === loadContext().key;
     const prepared = preparedCatalog?.scope === scope ? preparedCatalog.response : null;
     preparedCatalog = null;
     if (cloud() && row.modelMode === 'account') return render();
     if (row.modelMode === 'managed') {
       if (enterpriseLoaded && !force) { render(); notify(); return; }
+      managedLoadState = 'loading';
+      managedHttpStatus = 0;
+      render();
+      let timer;
       try {
-        const response = prepared || await global.SoduWorkAPI?.myModels?.({ localDefaults: !cloud() });
+        const fresh = refreshManaged || managedAuthorizationLost;
+        const readOptions = {
+          forSelection: true, localDefaults: !cloud(),
+          ...(fresh ? { refreshManaged: true } : {}),
+          ...(refreshManaged ? { recoverManagedFailure: true } : {}),
+        };
+        const response = (!fresh && prepared) || await Promise.race([
+          global.SoduWorkAPI?.myModels?.(readOptions),
+          new Promise((_, reject) => { timer = global.setTimeout(() => reject(Error('Model catalog load timed out')), 20000); }),
+        ]);
         if (!current()) return;
-        if (!response || response.ok === false || !Array.isArray(response.usable)) throw Error('模型目录暂时不可用');
+        if (response?.ok === false || !Array.isArray(response?.usable)) {
+          throw Object.assign(Error('模型目录暂时不可用'), { status: response?.status, code: response?.code });
+        }
         // Device-owned connections can be paired with any local managed
         // runtime. Cloud execution must never receive their private references.
         enterpriseModels = response.usable.filter(usable);
@@ -492,13 +542,26 @@
         enterpriseModels.sort((a, b) => Number(deviceLocal(b)) - Number(deviceLocal(a)));
         enterpriseDefaultErrors = response?.defaultModelErrors || {};
         managedCatalogUnavailable = response.managedCatalogUnavailable === true;
+        localCatalogUnavailable = response.localCatalogUnavailable === true;
         imageModels = Array.isArray(response?.mediaUsable?.image)
           ? response.mediaUsable.image.filter(usable) : [];
         clearStaleManagedSelection(row);
+        managedLoadState = 'ready';
         enterpriseLoaded = true;
+        if (!managedCatalogUnavailable) managedAuthorizationLost = false;
       } catch (error) {
         if (!current()) return;
-        // A temporary lookup failure must not discard the known selection.
+        // Keep the same-owner directory on transient failure. An authorization
+        // failure requires a fresh confirmation even if a later lookup also fails.
+        managedLoadState = 'error';
+        const status = error?.status;
+        managedHttpStatus = Number.isInteger(status) && status >= 400 && status < 600 ? status : 0;
+        managedAuthorizationLost ||= [401, 403].includes(status) || [
+          'DEVICE_AUTH_INIT_TIMEOUT', 'STALE_TASK_SCOPE', 'STALE_AUTH_OPERATION', 'LOCAL_AGENT_MODEL_SCOPE_CHANGED',
+          'CLIENT_AUTH_REQUIRED', 'DEVICE_AUTH_UNAVAILABLE',
+        ].includes(error?.code);
+      } finally {
+        global.clearTimeout(timer);
       }
       render();
       notify();
@@ -583,10 +646,11 @@
   async function switchCatalog(target, choice) {
     let response, candidates;
     if (target.modelMode === 'managed') {
-      response = await global.SoduWorkAPI?.myModels?.({ localDefaults: !cloud() });
-      const hubImage = choice.source === 'image' && !global.SoduWorkModelChoice?.imageChoice(choice.name)?.name.startsWith('local:');
+      response = await global.SoduWorkAPI?.myModels?.({ forSelection: true, localDefaults: !cloud() });
+      const hubChoice = choice.source === 'hub' || choice.source === 'image' && !localChoice(choice.name);
       if (!Array.isArray(response?.usable) || response.ok === false ||
-          response.managedCatalogUnavailable && (choice.source === 'hub' || hubImage)) {
+          response.managedCatalogUnavailable && hubChoice ||
+          response.localCatalogUnavailable && localChoice(choice.name)) {
         return null;
       }
       const models = response.usable.filter(usable);
@@ -699,6 +763,18 @@
     if (!opening) return;
     searchQuery = '';
     nativeView = 'effort';
+    const row = runtime();
+    if (row.modelMode === 'managed') {
+      const selected = state(row.id);
+      if (activeScope !== loadContext(row).key ||
+          !loading && !managedIssue(selected) && (selected.modelName || !selected.unavailable)) void refresh(true);
+      pop.classList.add('show');
+      pop.showPopover?.();
+      button.setAttribute('aria-expanded', 'true');
+      render();
+      focusManagedPicker(pop);
+      return;
+    }
     const pending = runtime().id === 'codex' && loading?.scope === loadContext().key ? loading.promise : refresh(true);
     pop.classList.add('show');
     pop.showPopover?.();
@@ -710,6 +786,11 @@
     await pending;
     pop.setAttribute('aria-busy', 'false');
     if (pop.classList.contains('show')) pop.querySelector?.(runtime().id === 'codex' ? '[data-native-list]' : 'input')?.focus();
+  }
+
+  function focusManagedPicker(pop) {
+    (pop.querySelector?.('input[type="search"]') ||
+      pop.querySelector?.('[data-model-retry]') || pop.querySelector?.('[data-model-close]'))?.focus();
   }
 
   function bind(config) {
@@ -725,9 +806,16 @@
       event.stopPropagation();
       toggle();
     });
-    pop.addEventListener('click', (event) => {
+    pop.addEventListener('click', async (event) => {
       event.stopPropagation();
       if (event.target.closest('[data-model-close]')) { close(); button.focus?.(); return; }
+      if (event.target.closest('[data-model-retry]')) {
+        const scope = loadContext().key;
+        if (managedLoadState === 'loading') return;
+        await refresh(true, true);
+        if (scope === loadContext().key && pop.classList.contains('show')) focusManagedPicker(pop);
+        return;
+      }
       if (event.target.closest('[data-native-list]')) {
         nativeView = 'models'; searchQuery = ''; render();
         if (nativeRetryable && !loading) void refresh(true);
@@ -819,16 +907,20 @@
     refresh(needsNativeBridge || loading?.scope !== loadContext().key);
   }
 
-  function refresh(force) {
+  function refresh(force, refreshManaged = false) {
     const row = runtime();
     const context = loadContext(row);
     if (activeScope !== context.key) {
       cancelReplacement?.();
-      if (activeOwner && activeOwner !== context.owner) states.clear();
+      if (activeOwner !== context.owner) {
+        if (activeOwner) states.clear();
+        managedAuthorizationLost = false;
+      }
       activeOwner = context.owner;
       activeScope = context.key;
       enterpriseModels = [];
-      enterpriseDefaultErrors = {}; managedCatalogUnavailable = false; imageModels = []; enterpriseLoaded = false;
+      enterpriseDefaultErrors = {}; imageModels = []; enterpriseLoaded = false;
+      managedCatalogUnavailable = false; localCatalogUnavailable = false; managedLoadState = 'idle';
       global.clearTimeout?.(updateTimer);
       nativeLoading = false;
       nativeModels = []; nativeCatalogAvailable = false; nativeDefaultAvailable = false; nativeReason = ''; nativeRetryable = false; nativeLoaded = '';
@@ -847,7 +939,7 @@
     const changed = signalLoadChange;
     loadChanged = new Promise(resolve => { signalLoadChange = resolve; });
     const sequence = ++loadSeq;
-    const promise = load(Boolean(force), row, sequence, context.key).finally(() => {
+    const promise = load(Boolean(force), row, sequence, context.key, refreshManaged).finally(() => {
       if (loading?.promise === promise) loading = null;
     });
     loading = { scope: context.key, promise };
@@ -871,11 +963,14 @@
       await Promise.race([pending, loadChanged]);
       if (activeScope !== loadContext().key) refresh();
     } while (pending !== loadPromise);
-    if (runtime().modelMode === 'managed' && !enterpriseLoaded) return false;
-    const selected = state(runtime().id);
+    const row = runtime(), selected = state(row.id);
     if (selected.unavailable || selected.catalogUnavailable) return false;
-    if (runtime().id === 'codex' && !cloud()) return Boolean(selected.modelName || usingCodexDefault(selected));
-    return Boolean(selected.modelName || !enterpriseDefaultErrors[runtime().id]);
+    if (row.modelMode === 'managed') {
+      return enterpriseLoaded && !managedAuthorizationLost &&
+        (enterpriseModels.some(item => item.name === selected.modelName) || managedImageAvailable(row, selected.modelName));
+    }
+    if (row.id === 'codex' && !cloud()) return Boolean(selected.modelName || usingCodexDefault(selected));
+    return true;
   }
 
   function value() {
@@ -921,7 +1016,7 @@
     selected.useSwitchDefault = false;
     delete selected.choice; delete selected.carriedChoice;
     if (row.modelMode === 'managed') {
-      if (!enterpriseLoaded) { selected.unavailable = true; render(); notify(); return false; }
+      if (!enterpriseLoaded || managedAuthorizationLost) { selected.catalogUnavailable = true; render(); notify(); return false; }
       clearStaleManagedSelection(row);
     } else if (row.id === 'codex' && !cloud()) {
       selected.unavailable = Boolean(selected.modelName && nativeCatalogAvailable && !modelById(selected.modelName));
@@ -936,7 +1031,11 @@
   }
 
   global.ComposeModelPicker = { bind, close, refresh, ready, retryUnavailableNativeCatalog, value, prepareRuntimeSwitch, resetNewDraft, resetDirectory, restoreSelection, releasePreference,
-    unavailableReason: () => runtime().id === 'codex' && !cloud() ? nativeReason : '',
+    unavailableReason: () => {
+      const row = runtime(), selected = state(row.id);
+      if (row.id === 'codex' && !cloud()) return nativeReason;
+      return row.modelMode === 'managed' ? tx(managedIssue(selected) || (!selected.modelName && selected.unavailable ? '暂无可用模型' : '')) : '';
+    },
     hasManualChoice: () => state(runtime().id).modelChosen,
     usesSwitchDefault: () => state(runtime().id).useSwitchDefault === true,
     nativeEffort: { html: effortCard, paint: paintEffortCard, levels: effortChoices, defaultLevel: defaultEffort },

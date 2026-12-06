@@ -254,6 +254,26 @@ test('partial and rejected catalogs preserve an absent Hub choice while local of
   assert.equal(await pending, true); assert.equal(f.state.selection.name, 'local:first');
 });
 
+test('a partial Hub catalog preserves a local choice and allows an explicitly selected Hub model to send', async () => {
+  const partial = { usable: [{ name: 'managed', label: 'Hub model' }], localCatalogUnavailable: true };
+  for (const saved of ['local:private', 'image::device:private::local:private']) {
+    const f = fixture();
+    f.state.adapterId = 'pi'; f.state.selection = { name: saved, model: { id: saved, localOnly: true } };
+    const blocked = f.controls.waitForAccess(); await tick();
+    assert.equal(f.requests[0].options.forSelection, true);
+    f.requests[0].resolve(partial);
+    await assert.rejects(blocked, { code: 'MODEL_CATALOG_UNAVAILABLE' });
+    assert.equal(f.state.selection.name, saved); assert.deepEqual(f.selections, []);
+    const open = f.open(); await tick(); f.requests[1].resolve(partial); await open;
+    assert.match(f.field.innerHTML, /Hub model/);
+    await f.pop.handlers.get('click')({ stopPropagation() {}, target: {
+      closest: selector => selector === '[data-model-name]' ? { dataset: { modelName: 'managed' } } : null } });
+    assert.equal(f.state.selection.name, 'managed');
+    const ready = f.controls.waitForAccess(); await tick(); f.requests.at(-1).resolve(partial);
+    assert.equal(await ready, true); assert.deepEqual(f.selections, [{ref: 'chat', name: 'managed'}]); f.controls.destroy();
+  }
+});
+
 test('a same-scope directory refresh preserves the pending IPC acknowledgement and revalidates before send readiness', async () => {
   const request = deferred(), f = fixture({ selectModel: () => request.promise });
   const pending = f.controls.waitForAccess(); await tick(); f.requests[0].resolve(catalog); await tick();

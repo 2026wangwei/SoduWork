@@ -378,6 +378,7 @@ const soduWorkBridge = {
   deviceAuthMigrateLegacy: payload => timedPageInvoke('device-auth-migrate-legacy', payload),
   clientDomainRead: (domain, scope) => timedPageInvoke('client-domain-read', domain, scope),
   clientDomainInvalidate: (domain, scope) => ipcRenderer.invoke('client-domain-invalidate', domain, scope),
+  clientDomainRecoverModels: scope => ipcRenderer.invoke('client-domain-invalidate', 'models', scope, { recoverFailure: true }),
   onClientDomainChanged: callback => {
     const handler = (_event, value) => callback(value);
     ipcRenderer.on('client-domain-changed', handler);

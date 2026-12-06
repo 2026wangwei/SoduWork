@@ -7,6 +7,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 function fixture() {
   let owner = 'hub-a/device/user-a', agent = 'pi', location = 'local';
   const requests = [], listeners = new Map(), notices = [];
+  const timeouts = new Set();
   const element = () => ({ style: {}, dataset: {}, innerHTML: '', textContent: '',
     classList: { add() {}, remove() {}, contains: () => false },
     setAttribute() {}, addEventListener(name, listener) { this[name] = listener; } });
@@ -35,12 +36,24 @@ function fixture() {
       },
       translateNode() {},
     },
+    setTimeout: callback => { timeouts.add(callback); return callback; },
+    clearTimeout: callback => timeouts.delete(callback),
+    setInterval: callback => listeners.set('interval', callback),
     addEventListener: (name, listener) => listeners.set(name, listener),
   });
   context.window = context;
   vm.runInContext(source, context);
   const picker = context.ComposeModelPicker;
   return { picker, requests, nodes, notices, changed: () => listeners.get('models-changed')?.(),
+    expireReads() { for (const callback of [...timeouts]) if (timeouts.delete(callback)) callback(); },
+    refreshVisible(event) {
+      nodes.cpModelBtn.isConnected = true;
+      nodes.cpModelBtn.getClientRects = () => nodes.wrap.style.display === 'none' ? [] : [{}];
+      listeners.get(event)?.();
+    },
+    retry() { return nodes.cpModelPop.click({ stopPropagation() {}, target: {
+      closest: selector => selector === '[data-model-retry]',
+    } }); },
     runtimeReset(handler) { context.ComposeRuntime.resetNewDraft = handler; },
     directoryPreferences(workspace = { direct: true, dir: '/isolated-project' }) {
       vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels/compose-directory-preferences.js'), 'utf8'), context);
@@ -337,6 +350,7 @@ test('a partial or rejected directory cannot replace a selected Hub model but pe
   assert.equal(f.nodes.cpModelName.textContent, 'hub-selected');
   refresh = f.picker.refresh(true); f.requests[2].resolve({ ok: false, usable: partial.usable }); await refresh;
   assert.equal(f.picker.value().modelName, 'hub-selected');
+  assert.equal(await f.picker.ready(), false);
   f.choose('local:first'); assert.equal(await f.picker.ready(), true);
   refresh = f.picker.resetNewDraft(); f.requests[3].resolve(partial); await refresh;
   assert.equal(f.picker.value().modelName, 'local:first'); assert.equal(await f.picker.ready(), true);
@@ -349,6 +363,126 @@ test('a first managed directory failure cannot release Send with an empty implic
     else f.requests[0].reject(Error('Secure storage unavailable'));
     assert.equal(await ready, false);
     assert.equal(f.picker.value().modelName, '');
+  }
+});
+
+test('the managed model control stays visible during loading, failure and a direct retry', async () => {
+  const f = fixture(); f.start();
+  assert.equal(f.nodes.wrap.style.display, '');
+  assert.equal(f.nodes.cpModelName.textContent, '正在加载模型…');
+  assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /data-model-retry/);
+  assert.equal(f.requests[0].options.forSelection, true);
+  assert.equal(f.requests[0].options.refreshManaged, undefined);
+  f.expireReads();
+  assert.equal(await f.picker.ready(), false);
+  assert.equal(f.nodes.wrap.style.display, '');
+  assert.match(f.nodes.cpModelPop.innerHTML, /模型目录暂时不可用/);
+  assert.match(f.nodes.cpModelPop.innerHTML, /data-model-retry/);
+  const retry = f.retry();
+  assert.equal(f.requests[1].options.refreshManaged, true);
+  assert.equal(f.requests[1].options.recoverManagedFailure, true);
+  assert.match(f.nodes.cpModelPop.innerHTML, /正在加载模型/);
+  f.reply(1, 'working'); await retry;
+  assert.equal(await f.picker.ready(), true);
+  assert.equal(f.nodes.cpModelName.textContent, 'working');
+  assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /data-model-retry/);
+  f.reply(0, 'late'); await tick();
+  assert.equal(f.picker.value().modelName, 'working');
+});
+
+test('an empty confirmed directory describes the lack of models and offers a reload', async () => {
+  const f = fixture(); f.start();
+  f.requests[0].resolve({ usable: [] });
+  assert.equal(await f.picker.ready(), false);
+  assert.equal(f.nodes.wrap.style.display, '');
+  assert.equal(f.nodes.cpModelName.textContent, '暂无可用模型');
+  assert.match(f.nodes.cpModelPop.innerHTML, /暂无可用模型.*data-model-retry/);
+  assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /模型目录暂时不可用|没有匹配的可用模型/);
+});
+
+test('a visible failed directory remains eligible for focus and periodic refresh', async () => {
+  const f = fixture(); f.start();
+  f.requests[0].reject(Error('temporary catalog error'));
+  assert.equal(await f.picker.ready(), false);
+  for (const event of ['focus', 'interval']) {
+    f.refreshVisible(event);
+    const request = f.requests.at(-1);
+    assert.equal(request.options.forSelection, true);
+    assert.equal(request.options.refreshManaged, undefined);
+    request.reject(Error('temporary catalog error'));
+    assert.equal(await f.picker.ready(), false);
+  }
+  assert.equal(f.requests.length, 3);
+});
+
+test('a transient refresh failure retains a confirmed choice and reports that it could not refresh', async () => {
+  const f = fixture(); f.start(); f.reply(0, 'chosen');
+  assert.equal(await f.picker.ready(), true);
+  f.choose('chosen');
+  const refresh = f.picker.refresh(true);
+  f.requests[1].reject(Error('temporary catalog error')); await refresh;
+  assert.equal(await f.picker.ready(), true);
+  assert.equal(f.picker.value().modelName, 'chosen');
+  assert.equal(f.nodes.cpModelName.textContent, 'chosen');
+  assert.match(f.nodes.cpModelPop.innerHTML, /模型目录暂时不可用.*data-model-retry/);
+  const retry = f.retry(); f.reply(2, 'chosen'); await retry;
+  assert.equal(await f.picker.ready(), true);
+  assert.equal(f.picker.value().modelName, 'chosen');
+});
+
+test('a transient refresh failure does not admit a missing saved model', async () => {
+  const f = fixture(); f.start(); f.reply(0, 'available');
+  assert.equal(await f.picker.ready(), true);
+  assert.equal(await f.picker.restoreSelection({ adapterId: 'pi', modelName: 'saved-but-missing' }), false);
+  const refresh = f.picker.refresh(true);
+  f.requests[1].reject(Error('temporary catalog error')); await refresh;
+  assert.equal(f.picker.value().modelName, 'saved-but-missing');
+  assert.equal(await f.picker.ready(), false);
+});
+
+for (const status of [401, 403]) test('an HTTP ' + status + ' refresh blocks the cached choice until Hub confirmation', async () => {
+  const f = fixture(); f.start(); f.reply(0, 'chosen');
+  assert.equal(await f.picker.ready(), true);
+  let refresh = f.picker.refresh(true);
+  f.requests[1].reject(Object.assign(Error('permission boundary'), { status })); await refresh;
+  assert.equal(await f.picker.ready(), false);
+  assert.equal(f.picker.value().modelName, 'chosen');
+  assert.match(f.nodes.cpModelPop.innerHTML, new RegExp('HTTP ' + status));
+
+  refresh = f.picker.refresh(true);
+  assert.equal(f.requests[2].options.refreshManaged, true);
+  assert.equal(f.requests[2].options.recoverManagedFailure, undefined);
+  f.requests[2].resolve({ usable: [{ name: 'local:first', localOnly: true }], managedCatalogUnavailable: true }); await refresh;
+  f.choose('local:first');
+  assert.equal(await f.picker.ready(), false);
+
+  const retry = f.retry(); f.reply(3, 'chosen'); await retry;
+  assert.equal(await f.picker.ready(), true);
+  assert.equal(f.picker.value().modelName, 'chosen');
+});
+
+test('an unreadable local catalog preserves explicit and saved local choices while Hub models stay selectable', async () => {
+  const partial = { usable: [{ name: 'hub' }], localCatalogUnavailable: true };
+  for (const saved of [false, true]) {
+    const f = fixture(); f.start();
+    f.requests[0].resolve(saved ? partial : { usable: [{ name: 'local:mine', localOnly: true }, { name: 'hub' }] });
+    assert.equal(await f.picker.ready(), true);
+    if (saved) {
+      assert.equal(await f.picker.restoreSelection({ adapterId: 'pi', modelName: 'local:mine' }), false);
+    } else {
+      f.choose('local:mine');
+      const refresh = f.picker.refresh(true);
+      f.requests[1].resolve(partial); await refresh;
+    }
+    assert.equal(f.picker.value().modelName, 'local:mine');
+    assert.equal(await f.picker.ready(), false);
+    assert.equal(f.nodes.wrap.style.display, '');
+    assert.match(f.nodes.cpModelPop.innerHTML, /本地模型目录暂时不可用/);
+    assert.match(f.nodes.cpModelPop.innerHTML, /data-model="hub"/);
+    f.choose('hub');
+    assert.equal(await f.picker.ready(), true);
+    assert.equal(f.picker.value().modelName, 'hub');
+    assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /本地模型目录暂时不可用/);
   }
 });
 
