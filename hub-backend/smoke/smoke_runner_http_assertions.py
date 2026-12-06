@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Real HTTP-service regression tests for Runner post-deployment business assertions."""
+import gzip
 import io
 import json
 import os
@@ -18,6 +19,7 @@ from app.services import runner_deploy  # noqa: E402
 
 ok = fail = 0
 flaky = {"left": 1}
+encoding_requests = []
 
 
 def chk(name, condition, extra=""):
@@ -57,6 +59,23 @@ class Handler(BaseHTTPRequestHandler):
                       encoding, "text/plain; charset=" + encoding)
         elif self.path == "/unknown-charset":
             self.send(200, "ready", content_type="text/plain; charset=unknown-encoding")
+        elif self.path.startswith("/content-encoding/"):
+            coding = self.path.rsplit("/", 1)[1]
+            encoding_requests.append(self.headers.get("Accept-Encoding"))
+            raw = b"forbidden token " * 100
+            if coding.startswith("gzip"):
+                raw = gzip.compress(raw)
+            self.send_response(500 if coding == "gzip-error" else 200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            for value in {
+                "gzip": ["gzip"], "gzip-case": ["GZip"], "gzip-error": ["gzip"],
+                "gzip-list": ["identity, gzip"], "gzip-repeat": ["identity", "gzip"],
+                "identity": ["Identity"], "missing": [], "unknown": ["fixture-encoding"],
+            }[coding]:
+                self.send_header("cOnTeNt-EnCoDiNg", value)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
         elif self.path in {"/large", "/large-error"}:
             self.send(500 if self.path == "/large-error" else 200, "ready" + "x" * 20000 + "forbidden")
         elif self.path in {"/short", "/short-error"}:
@@ -163,6 +182,32 @@ try:
     chk("无法解码的响应不能证明正文没有词语",
         not passed and "读取响应失败" in detail, detail)
 
+    for coding in ("gzip", "gzip-case", "gzip-error", "gzip-list", "gzip-repeat", "unknown"):
+        for field in ("contains", "notContains"):
+            passed, detail = runner_deploy._check({
+                "type": "http", "url": base + "/content-encoding/" + coding,
+                "headers": {"Accept-Encoding": "gzip"}, "expectStatus": 500 if coding == "gzip-error" else 200,
+                field: "forbidden token",
+            }, ROOT, dict(os.environ), run_id)
+            chk("未支持的内容编码明确拒绝正文断言 %s %s" % (coding, field),
+                not passed and "Content-Encoding" in detail, detail)
+    for coding in ("identity", "missing"):
+        for field in ("contains", "notContains"):
+            passed, detail = runner_deploy._check({
+                "type": "http", "url": base + "/content-encoding/" + coding,
+                "headers": {"Accept-Encoding": "gzip"}, field: "forbidden token",
+            }, ROOT, dict(os.environ), run_id)
+            chk("identity 或缺少内容编码仍按原文断言 %s %s" % (coding, field),
+                passed == (field == "contains"), detail)
+    for coding, status in (("gzip", 200), ("gzip-error", 500)):
+        passed, detail = runner_deploy._check({
+            "type": "http", "url": base + "/content-encoding/" + coding,
+            "headers": {"Accept-Encoding": "gzip"}, "expectStatus": status,
+        }, ROOT, dict(os.environ), run_id)
+        chk("仅状态码断言不依赖正文编码 %d" % status, passed, detail)
+    chk("真实服务收到用户指定的 Accept-Encoding", encoding_requests and all(
+        value == "gzip" for value in encoding_requests), encoding_requests)
+
     passed, detail = runner_deploy._check({
         "type": "http", "name": "固定发布版本", "url": base + "/version",
         "expectStatus": 200, "contains": "${DEPLOY_COMMIT_SHORT}",
@@ -227,6 +272,22 @@ try:
     # the stream cannot discard bytes received together with the response headers.
     fixture_opener = runner_deploy.http_assertions.urllib.request.build_opener(
         runner_deploy.http_assertions.urllib.request.ProxyHandler({}))
+    for coding, status in (("gzip", 200), ("gzip-error", 500)):
+        request = runner_deploy.http_assertions.urllib.request.Request(
+            base + "/content-encoding/" + coding, headers={"Accept-Encoding": "gzip"})
+        try:
+            reply = fixture_opener.open(request, timeout=1)
+        except urllib.error.HTTPError as exc:
+            reply = exc
+        stream = reply.fp if isinstance(reply, urllib.error.HTTPError) else reply
+        opener = Mock(open=Mock(side_effect=reply) if status == 500 else Mock(return_value=reply))
+        with patch.object(runner_deploy.http_assertions.urllib.request, "build_opener", return_value=opener), \
+                patch.object(runner_deploy.http_assertions, "_read_body", side_effect=AssertionError("must not read")) as read:
+            result = runner_deploy.http_assertions.once({
+                "url": base + "/content-encoding/" + coding, "expectStatus": status, "notContains": "forbidden token",
+            })
+        chk("拒绝内容编码时不读取正文并关闭原始流 %d" % status,
+            not result["ok"] and "Content-Encoding" in result["detail"] and not read.called and stream.isclosed(), result)
     for path, status, text in (("/version", 200, '{"state":"ready","version":"v2"}'),
                                ("/error", 500, '{"error":"known-safe-error"}')):
         try:

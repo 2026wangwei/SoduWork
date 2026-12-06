@@ -113,6 +113,11 @@ def once(spec: dict) -> dict:
                     "detail": "返回 %d，期望 %d" % (status, want_status)}
         if not contains and not not_contains:
             return {"name": name, "ok": True, "detail": "%s → HTTP %d" % (method, status)}
+        if any(coding.strip().lower() not in {"", "identity"}
+               for key, value in response.headers.items() if key.lower() == "content-encoding"
+               for coding in value.split(",")):
+            return {"name": name, "ok": False,
+                    "detail": "不支持响应的 Content-Encoding，无法验证正文"}
         # HTTPResponse accounts for HEAD, bodyless statuses and chunked framing.
         expected = getattr(response, "length", None)
         try:
