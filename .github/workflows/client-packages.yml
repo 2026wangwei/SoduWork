@@ -5,11 +5,11 @@ on:
   workflow_dispatch:
     inputs:
       default_hub_url:
-        description: Default Hub origin; leave empty to retain the AWS default
+        description: Optional Hub origin (leave empty to use the selected environment)
         type: string
         default: ''
       artifact_label:
-        description: Package label (use intranet-patch for a reviewed internal patch)
+        description: Environment label (stage, aws, intranet); append -patch for a reviewed patch
         type: string
         default: custom
         required: true
@@ -23,6 +23,8 @@ concurrency:
 
 env:
   PUBLIC_RELEASE_REPOSITORY: ${{ vars.PUBLIC_RELEASE_REPOSITORY }}
+  SODUWORK_STAGE_HUB_URL: ${{ vars.SODUWORK_STAGE_HUB_URL }}
+  SODUWORK_AWS_HUB_URL: ${{ vars.SODUWORK_AWS_HUB_URL }}
   SODUWORK_INTRANET_HUB_URL: ${{ vars.SODUWORK_INTRANET_HUB_URL }}
   GITHUB_REF_PROTECTED: ${{ github.ref_protected }}
   SODUWORK_ARTIFACT_LABEL: ${{ inputs.artifact_label }}

@@ -26,6 +26,14 @@ def package_context(env=None, root=ROOT):
     require(re.fullmatch(r"[a-f0-9]{40}", sha) and re.fullmatch(r"[1-9]\d*", run), "Missing build identity")
     label = env.get("SODUWORK_ARTIFACT_LABEL", "custom")
     require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", label), "Artifact label must be a short lowercase slug")
+    target = label.removesuffix("-patch")
+    patch_build = label.endswith("-patch")
+    known_target = target in ("stage", "aws", "intranet")
+    require(not patch_build or known_target, "Unknown patch environment")
+    if known_target:
+        origin = env.get(f"SODUWORK_{target.upper()}_HUB_URL", "")
+        require(origin.startswith("https://"), "Configure the HTTPS Hub origin for the selected environment")
+        env["SODUWORK_DEFAULT_HUB_URL"] = env.get("SODUWORK_DEFAULT_HUB_URL") or origin
     # Share the exact URL parser with the packaged application. No shell
     # interpolation, and parser errors never echo credential-bearing inputs.
     result = subprocess.run(["node", "-e", "process.stdout.write(require('./client/main/default-hub.cjs').buildDefaultHub())"],
@@ -35,12 +43,11 @@ def package_context(env=None, root=ROOT):
     require(re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version), "Stable package version required")
     ctx = dict(schema=1, kind="soduwork-on-demand-client", component="client", version=version,
                 repository=repo, commit=sha, runId=run, artifactLabel=label, defaultHubUrl=result.stdout)
-    if label == "intranet-patch":
+    if known_target:
+        require(result.stdout == origin.removesuffix("/"), "Requested Hub differs from the selected environment")
+    if patch_build:
         branch = re.fullmatch(r"refs/heads/build-default-hub-([0-9]+\.[0-9]+\.[0-9]+)", env["GITHUB_REF"])
-        require(branch, "Select the protected intranet build branch")
-        require(env.get("SODUWORK_DEFAULT_HUB_URL") and result.stdout.startswith("https://")
-                and result.stdout == env.get("SODUWORK_INTRANET_HUB_URL"),
-                "Select the HTTPS Hub configured for intranet patches")
+        require(branch, "Select the protected patch build branch")
         baseline = branch[1]
         old, new = baseline.split("."), version.split(".")
         require(old[:2] == new[:2] and int(old[2]) < int(new[2]), "A higher patch version in the same series is required")

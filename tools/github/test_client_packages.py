@@ -53,10 +53,25 @@ class ClientPackagesTests(unittest.TestCase):
                            ("GITHUB_REF", "refs/heads/release/1.13.x"),
                            ("GITHUB_REF_PROTECTED", "false"),
                            ("SODUWORK_INTRANET_HUB_URL", ""),
-                           ("SODUWORK_DEFAULT_HUB_URL", ""),
                            ("SODUWORK_DEFAULT_HUB_URL", "https://service.soduwork.ai")]:
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 packages.package_context({**env, key: value}, self.root)
+
+    def test_environment_labels_select_their_own_hub_for_releases_and_patches(self):
+        origins = {name: f"https://{name}.example.test" for name in ("stage", "aws", "intranet")}
+        env = {**self.env, **{f"SODUWORK_{name.upper()}_HUB_URL": url for name, url in origins.items()},
+               "GITHUB_REF": "refs/heads/build-default-hub-1.13.18", "SODUWORK_DEFAULT_HUB_URL": ""}
+        for target, url in origins.items():
+            for suffix in ("", "-patch"):
+                inputs = {**env, "SODUWORK_ARTIFACT_LABEL": target + suffix}
+                with self.subTest(label=target + suffix):
+                    ctx = packages.package_context(inputs, self.root)
+                    self.assertEqual(ctx["defaultHubUrl"], url)
+                    self.assertEqual("patchBaseVersion" in ctx, bool(suffix))
+                    with self.assertRaisesRegex(ValueError, "differs"):
+                        packages.package_context({**inputs, "SODUWORK_DEFAULT_HUB_URL": "https://wrong.example.test"}, self.root)
+        with self.assertRaisesRegex(ValueError, "Unknown patch environment"):
+            packages.package_context({**env, "SODUWORK_ARTIFACT_LABEL": "staging-patch"}, self.root)
 
     def test_preflight_rejects_reserved_versions_and_notes_from_another_baseline(self):
         folder, _, manifest = self.published_inputs()
