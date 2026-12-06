@@ -125,6 +125,7 @@ async function verified({ app, session, row, record, sources, guard, matchesRevi
 // Only the main process can carry this proof from the strict read into the
 // runtime switch. A renderer-supplied or transferred object has no capability.
 function remember(error, record, recheck) { proofs.set(error, { record, recheck }); }
+function covers(error, record) { return Boolean(record && proofs.get(error)?.record === record); }
 function carry(source, target) {
   const proof = proofs.get(source);
   if (proof) proofs.set(target, proof);
@@ -138,4 +139,4 @@ async function retire(previous, recovery, fallback) {
   return [...previous.segments, { ...previous.active, piRetiredUnwritten: 1 }];
 }
 
-module.exports = { applies, frozen, verified, remember, carry, retire };
+module.exports = { applies, frozen, verified, stillUnwritten, remember, covers, carry, retire };

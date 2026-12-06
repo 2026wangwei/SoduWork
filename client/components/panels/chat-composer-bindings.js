@@ -903,9 +903,10 @@ function _bind(el) {
         return;
       }
       const newChat = e.target.closest('[data-new-chat-from-history]');
-      const unavailableSegment = ctx._snap?.localReplica && ctx._snap.historyRecovery?.reasonCode === 'NATIVE_SEGMENT_UNAVAILABLE';
+      const historyDraft = ctx._snap?.localReplica &&
+        ['NATIVE_SEGMENT_UNAVAILABLE', 'HISTORY_UNRESOLVED_TOOLS'].includes(ctx._snap.historyRecovery?.reasonCode);
       if (newChat && (ctx._snap?.sessionOpenCode === 'HISTORY_TOO_LARGE' ||
-          ctx._snap?.localReplica && ctx._snap.historyRecovery?.reasonCode === 'HISTORY_TOO_LARGE' || unavailableSegment)) {
+          ctx._snap?.localReplica && ctx._snap.historyRecovery?.reasonCode === 'HISTORY_TOO_LARGE' || historyDraft)) {
         if (newChat.disabled) return;
         newChat.disabled = true;
         const ref = ctx._ref, epoch = ctx._viewEpoch, owner = ctx._draftScopeEpoch;
@@ -913,11 +914,20 @@ function _bind(el) {
         void (async () => {
           const folder = ref ? await ctx._api()?.newChatWorkdir?.(ref) : null;
           if (!current()) return;
-          if ((ref || unavailableSegment) && !folder?.ok) throw Error(folder?.reason || '会话已变化，请重新打开');
+          if ((ref || historyDraft) && !folder?.ok) throw Error(folder?.reason || '会话已变化，请重新打开');
           // Only the current owner's verified workspace may carry over to a fresh draft.
           const draft = { newSession: true, tab: 'chat' };
           if (folder?.ok && folder.cwd) draft.cwd = folder.cwd;
-          if (unavailableSegment) draft.historyDraftText = input.value;
+          if (folder?.reference) {
+            const tr = value => global.SoduWorkI18n?.translateText?.(value) || value;
+            const info = folder.reference;
+            const lines = [tr('历史参考（可编辑草稿）')];
+            if (info.title) lines.push(tr('原对话') + ' · ' + JSON.stringify(info.title));
+            lines.push(tr('历史消息数') + ' · ' + info.messageCount, tr('结果未确认的工具调用数') + ' · ' + info.unknownTools);
+            if (info.files.length) lines.push(tr('原对话中可查看的文件') + ' · ' + info.files.map(name => JSON.stringify(name)).join(', '));
+            if (folder.cwd) lines.push(tr('工作目录') + ' · ' + JSON.stringify(folder.cwd));
+            draft.historyDraftText = [input.value, lines.join('\n')].filter(Boolean).join('\n\n');
+          } else if (historyDraft) draft.historyDraftText = input.value;
           else if (!ref) draft.historyDraftText = '';
           if (!global.WorkspaceHost?.open || await global.WorkspaceHost.open('create', draft) === false)
             throw Error('新建会话入口暂不可用，请重试');

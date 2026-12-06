@@ -1,5 +1,11 @@
 (function (global) {
   const messages = {
+    "部分工具的结果未确认。可以在新对话中编辑草稿，原记录保留在这里。": "Some tool results are still unknown. You can edit a draft in a new chat. The original history stays here.",
+    "历史参考（可编辑草稿）": "Historical reference (editable draft)",
+    "原对话": "Original chat",
+    "历史消息数": "Messages in history",
+    "结果未确认的工具调用数": "Tool calls with unknown outcomes",
+    "原对话中可查看的文件": "Files available in the original chat",
     "此处仅显示工具记录节选，完整内容保存在原会话中。": "Only an excerpt of this tool record is shown. The original chat retains the full record.",
     "会话状态正在确认，请稍后重试": "The chat status is being checked. Try again in a moment.",
     "在新对话中继续": "Continue in a new chat",

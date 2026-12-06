@@ -488,8 +488,9 @@
       const notices = [];
       const reasonCode = current.snap?.historyRecovery?.reasonCode;
       const newChatLabel = current.snap?.localReplica && (reasonCode === 'HISTORY_TOO_LARGE' ? '新建对话' :
-        reasonCode === 'NATIVE_SEGMENT_UNAVAILABLE' ? '在新对话中继续' : '');
+        ['NATIVE_SEGMENT_UNAVAILABLE', 'HISTORY_UNRESOLVED_TOOLS'].includes(reasonCode) ? '在新对话中继续' : '');
       if (current.snap?.historyRecovery?.bodyMissing || current.snap?.historyRecovery?.incomplete ||
+          reasonCode === 'HISTORY_RETIRED_TOOL_RECEIPT' ||
           current.snap?.localReplica && !current.snap.execution?.canContinueOnDevice)
         notices.push(current.snap.historyRecovery?.reason || '这条历史当前仅可查看');
       if (!busy && (current.snap?.artifactCaptureWarning || current.snap?.artifactBackupIncomplete))
