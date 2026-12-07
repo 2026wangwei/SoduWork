@@ -200,7 +200,15 @@ test('handoff waits for the drained transcript before settling a reply without a
   } });
   const preview = await cloud.preview(f.handle);
   await cloud.confirm(f.handle, { previewId: preview.previewId, assigneeId: preview.targets[0].id, instruction: 'Continue' });
-  await lastPageRequested;
+  // Keep the test alive while the production watcher waits on an unreferenced timer.
+  let pageDeadline;
+  try {
+    await Promise.race([lastPageRequested, new Promise((_, reject) => {
+      pageDeadline = setTimeout(() => reject(Error('The watcher did not request the last page')), 5000);
+    })]);
+  } finally {
+    clearTimeout(pageDeadline);
+  }
   assert.equal(f.messages.some(row => row.taskId === 'cloud-task'), false);
   releaseLastPage();
   for (let i = 0; i < 100 && !f.messages.some(row => row.taskId === 'cloud-task'); i++) {

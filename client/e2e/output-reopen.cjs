@@ -33,7 +33,7 @@ if (typeof electron === 'string') {
     { seq: 2, kind: 'say', text: '报告已落盘（`2026-09-30-soduwork-2026-09-30.md`）。' },
   ];
   async function click(expression) {
-    let point, previous, geometry, stillFrames = 0;
+    let point, previous, geometry, hoverPoint, stillFrames = 0;
     const input = win.webContents.debugger;
     if (!input.isAttached()) input.attach('1.3');
     const scrollPoint = await js(`(() => {
@@ -81,15 +81,21 @@ if (typeof electron === 'string') {
         stillFrames = stable ? stillFrames + 1 : 0;
         if (stillFrames >= 3) {
           const candidate = { x: geometry.x, y: geometry.y };
-          // Let Chromium apply hover and compositor scrolling before committing to a click.
-          await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', ...candidate });
-          const ready = await js(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
-            const target = ${expression};
-            resolve(Boolean(target?.matches(':hover') &&
-              target.contains(document.elementFromPoint(${candidate.x}, ${candidate.y}))));
-          })))`);
-          if (ready) point = candidate;
-          else stillFrames = 0;
+          // Poll from Node because a hidden BrowserWindow can suspend animation frames.
+          if (hoverPoint?.x !== candidate.x || hoverPoint?.y !== candidate.y) {
+            await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', ...candidate });
+            hoverPoint = candidate;
+          } else {
+            const ready = await js(`(() => {
+              const target = ${expression};
+              return Boolean(target?.matches(':hover') &&
+                target.contains(document.elementFromPoint(${candidate.x}, ${candidate.y})));
+            })()`);
+            if (ready) point = candidate;
+            else hoverPoint = null;
+          }
+        } else {
+          hoverPoint = null;
         }
         previous = geometry;
         return point;
