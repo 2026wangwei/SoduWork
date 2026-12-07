@@ -42,6 +42,22 @@ class ClientPackagesTests(unittest.TestCase):
             self.assertEqual(packages.package_context(env, self.root)["defaultHubUrl"], "https://service.soduwork.ai")
         self.assertNotIn("tag", self.ctx)
 
+    def test_all_targets_share_one_reviewed_source_with_distinct_origins(self):
+        env = {**self.env, "SODUWORK_ARTIFACT_LABEL": "all", "SODUWORK_DEFAULT_HUB_URL": "",
+               "GITHUB_REF": "refs/heads/release1.13.x", "SODUWORK_UPGRADE_FROM": "1.13.18",
+               "SODUWORK_NOTES_BASELINE": "1.12.9"}
+        for target in ("stage", "aws", "intranet"):
+            env["SODUWORK_" + target.upper() + "_HUB_URL"] = f"https://{target}.example.test"
+        plans = packages.plan_builds(env, self.root)
+        self.assertEqual([p["artifactLabel"] for p in plans], ["stage", "aws", "intranet"])
+        self.assertEqual({p["commit"] for p in plans}, {self.env["GITHUB_SHA"]})
+        self.assertEqual({p["patchBaseVersion"] for p in plans}, {"1.12.9"})
+        for change in [{"GITHUB_REF": "refs/heads/release1.12.x"}, {"SODUWORK_NOTES_BASELINE": "1.13.20"},
+                       {"SODUWORK_UPGRADE_FROM": "1.13.19"}, {"SODUWORK_DEFAULT_HUB_URL": env["SODUWORK_AWS_HUB_URL"]},
+                       {"SODUWORK_STAGE_HUB_URL": env["SODUWORK_AWS_HUB_URL"]}]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                packages.plan_builds({**env, **change}, self.root)
+
     def test_internal_patch_requires_the_correct_hub_branch_and_newer_version(self):
         env = {**self.env, "SODUWORK_ARTIFACT_LABEL": "intranet-patch",
                "SODUWORK_DEFAULT_HUB_URL": "https://intranet.example.test/",
@@ -260,7 +276,7 @@ class ClientPackagesTests(unittest.TestCase):
         workflow = (packages.ROOT / ".github/workflows/client-packages.yml").read_text()
         for text in ["workflow_dispatch:", "environment: public-release", "needs: [preflight, quality, security]",
                      "./.github/workflows/ci.yml", "./.github/workflows/security.yml", "inputs.default_hub_url",
-                     "actions/upload-artifact@", "client-${{ needs.preflight.outputs.version }}-${{ needs.preflight.outputs.label }}"]:
+                     "actions/upload-artifact@", "client-${{ needs.preflight.outputs.version }}-${{ matrix.target.label }}"]:
             self.assertIn(text, workflow)
         for text in ["contents: write", "release.py draft", "RELEASE_PASSWORD"]:
             self.assertNotIn(text, workflow)

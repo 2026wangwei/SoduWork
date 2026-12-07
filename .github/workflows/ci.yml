@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: source-${{ github.workflow }}-${{ github.ref }}
+  group: source-${{ github.workflow }}-${{ inputs.source_commit && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -67,6 +67,9 @@ jobs:
           node tools/check-docs.cjs
           node --test tools/source-manifest.test.cjs tools/check-docs.test.cjs tools/check-source-provenance.test.cjs tools/ci/test-release-transfer.cjs client/tests/repository-layout.test.cjs
           python -m unittest discover -s tools/github -p 'test_*.py'
+      - name: Check client promotion contracts
+        if: inputs.source_commit == '' || inputs.source_commit == github.sha
+        run: node --test tools/github/test-promotion.cjs
       - name: Verify isolated HTTP startup, persistence, and shutdown
         if: runner.os != 'Windows'
         run: python tools/dev/verify_local_start.py
