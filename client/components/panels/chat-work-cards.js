@@ -1,6 +1,7 @@
 /* Work forms belong to the conversation. Persist structured fields and original attachments, never DOM nodes or callbacks. */
 (function (global) {
   'use strict';
+  const WORK_CARD_READ_TIMEOUT_MS = 30000;
   const supported = id => ['work.requirement.create', 'work.task.create', 'work.automation.create'].includes(id);
   const json = value => JSON.parse(JSON.stringify(value));
   const actionId = id => id === 'work.task.create' ? 'work.requirement.create' : id;
@@ -467,7 +468,7 @@
             const current = valid();
             expired = true;
             resolve(current ? {blocked: true, reason: '工作卡片暂时无法读取，请重新打开这条会话'} : {stale: true});
-          }, ctx.OPEN_TIMEOUT_MS || 30000);
+          }, WORK_CARD_READ_TIMEOUT_MS);
         })]);
       } catch (_) {
         // Normalize rejected reads to the same recoverable archive result as
