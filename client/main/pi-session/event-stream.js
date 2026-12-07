@@ -26,6 +26,9 @@ const protocolGuard = require('../agent-runtime/protocol-guard');
 const stallRecovery = require('./stall-recovery');
 const preparation = require('./tool-preparation');
 const agentSource = require('../conversation/agent-source.cjs');
+const messageTime = require('../conversation/message-time');
+const inputContext = require('./input-context.cjs');
+const pluginBadges = require('../conversation/plugin-badges');
 const { IMAGE_BYTES, MAX_FILES } = require('./attachments');
 const SCOPES = Object.freeze({
   NORMAL: 'normal',
@@ -110,8 +113,8 @@ function _block(msg, index, kind) {
   return b;
 }
 
-function _tool(state, id) {
-  let t = state.tools.find((x) => x.id === id);
+function _tool(state, id, toolsById) {
+  let t = toolsById ? toolsById.get(id) : state.tools.find((x) => x.id === id);
   if (!t) {
     /*
      * Record the owning message index for each tool so later turns do not relocate earlier
@@ -122,6 +125,7 @@ function _tool(state, id) {
           scope: VALID_SCOPES.has(state.currentScope) ? state.currentScope : SCOPES.NORMAL,
           startedAt: Date.now(), updatedAt: Date.now(), endedAt: 0 };
     state.tools.push(t);
+    toolsById?.set(id, t);
   }
   return t;
 }
@@ -246,7 +250,7 @@ function _user(content) {
       text: '', attachments: [],
     };
   }
-  const withoutVision = visionContract.parse(require('./input-context.cjs').strip(plain));
+  const withoutVision = visionContract.parse(inputContext.strip(plain));
   const withPlugins = pluginContext.parse(withoutVision.text);
   const parsed = attachmentContract.parse(withPlugins.text);
   return {
@@ -342,9 +346,9 @@ function _syncAssistantContent(state, msg, content) {
 
 
 /* Apply one event in place and return affected state for incremental publication. */
-function apply(state, ev) {
+function apply(state, ev, toolsById) {
   if (!ev || typeof ev !== 'object') return { kind: 'ignored' };
-  require('../conversation/message-time').stampPiEvent(ev);
+  messageTime.stampPiEvent(ev);
   preparation.observe(state, ev);
   switch (ev.type) {
     /*
@@ -378,7 +382,7 @@ function apply(state, ev) {
         protocolIssue = _writeAssistantText(state, b, a.delta || '');
       }
       if (kind === 'toolcall') {
-        const brief = preparation.put(state, a.toolCall || a.partial?.content?.[idx]);
+        const brief = preparation.put(state, a.toolCall || a.partial?.content?.[idx], undefined, toolsById);
         if (brief) b.toolCall = brief;
       }
       if (a.type === 'toolcall_delta') b.text += a.delta || '';
@@ -423,11 +427,11 @@ function apply(state, ev) {
             state.currentScope = SCOPES.NORMAL;
           }
           state.messages.push({ role: 'user', text: visible.text, attachments: visible.attachments,
-            sentAt: require('../conversation/message-time').epoch(m.sentAt),
+            sentAt: messageTime.epoch(m.sentAt),
             ...(m.submissionId ? { submissionId: String(m.submissionId).slice(0, 128) } : {}),
             ...(m.taskId ? { taskId: String(m.taskId) } : {}),
             ...(m.taskOutputKey ? { taskOutputKey: String(m.taskOutputKey) } : {}),
-            plugins: Array.isArray(m.plugins) ? require('../conversation/plugin-badges').publicBadges(m.plugins)
+            plugins: Array.isArray(m.plugins) ? pluginBadges.publicBadges(m.plugins)
               : visible.plugins || [], blocks: [], usage: null, done: true,
             scope: SCOPES.NORMAL });
           /*
@@ -444,8 +448,8 @@ function apply(state, ev) {
       Object.assign(msg, agentSource.fields(m.sourceAgent));
       const terminalIssue = _syncAssistantContent(state, msg, m.content);
       msg.done = true;
-      msg.completedAt = require('../conversation/message-time').epoch(m.completedAt);
-      msg.usageAt = msg.completedAt || require('../conversation/message-time').epoch(m.timestamp);
+      msg.completedAt = messageTime.epoch(m.completedAt);
+      msg.usageAt = msg.completedAt || messageTime.epoch(m.timestamp);
       msg.usageModel = String(m.model || '');
       msg.usageProvider = String(m.usageProvider || m.provider || '');
       msg.usageLocalOnly = m.usageLocalOnly === true;
@@ -476,7 +480,7 @@ function apply(state, ev) {
     }
 
     case 'tool_execution_start': {
-      const t = _tool(state, ev.toolCallId);
+      const t = _tool(state, ev.toolCallId, toolsById);
       t.name = ev.toolName || '';
       t.args = ev.args || null;
       _toolMetadata(t, ev);
@@ -485,7 +489,7 @@ function apply(state, ev) {
       return { kind: 'tool', tool: t };
     }
     case 'tool_execution_update': {
-      const t = _tool(state, ev.toolCallId);
+      const t = _tool(state, ev.toolCallId, toolsById);
       _toolMetadata(t, ev);
       // partialResult is cumulative; replace rather than append.
       t.partial = _textOf(ev.partialResult);
@@ -493,7 +497,7 @@ function apply(state, ev) {
       return { kind: 'tool', tool: t, partial: true };
     }
     case 'tool_execution_end': {
-      const t = _tool(state, ev.toolCallId);
+      const t = _tool(state, ev.toolCallId, toolsById);
       t.name = ev.toolName || t.name;
       _toolMetadata(t, ev);
       t.result = _textOf(ev.result);
@@ -672,11 +676,14 @@ function snapshot(state, options) {
   return require('./event-snapshot').snapshot(state, options, { SCOPES, deriveStatus, statusText });
 }
 
-function create() {
+function create({ archiveReplay = false } = {}) {
   const state = _blank();
+  // During a full replay this accumulator owns every tool insertion. A
+  // receipt can refer back to any earlier call, including interleaved ones.
+  const toolsById = archiveReplay ? new Map() : undefined;
   return {
     state,
-    push: (ev) => apply(state, ev),
+    push: (ev) => apply(state, ev, toolsById),
     snapshot: () => snapshot(state),
     uiSnapshot: (options) => snapshot(state, {
       messageLimit: options && options.messageLimit || 80,
@@ -751,7 +758,7 @@ function create() {
       const selected = VALID_SCOPES.has(scope) ? scope : SCOPES.NORMAL;
       const message = {
         role: 'assistant', done: true, usage: null, scope: selected,
-        completedAt: require('../conversation/message-time').epoch(completedAt),
+        completedAt: messageTime.epoch(completedAt),
         blocks: [{ index: 0, kind: 'text', text: String(value || ''), done: true, toolCall: null }],
       };
       state.messages.push(message);

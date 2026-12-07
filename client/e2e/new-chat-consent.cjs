@@ -44,6 +44,13 @@ async function dialog() {
   await until(() => !child.isDestroyed() && child.webContents.executeJavaScript("document.body.dataset.ready==='true'"), 'dialog presented');
   assert.equal(child.isModal(), true); assert.equal(child.isVisible(), false); return child;
 }
+async function confirmDialog(child) {
+  await click('.acknowledgement', child);
+  await until(() => child.webContents.executeJavaScript(
+    "document.querySelector('#consentAcknowledged').checked && !document.querySelector('#consentAllow').disabled"
+  ), 'native acknowledgement enabled the Allow button');
+  await click('#consentAllow', child);
+}
 async function pick(mode) { await click('#cpPermission'); await click('#cpPermissionPop [data-mode="' + mode + '"]'); }
 async function adapter(id) {
   await click('#cpRuntime'); await click('[data-runtime="' + id + '"]');
@@ -141,7 +148,8 @@ app.whenReady().then(async () => {
     : net.fetch(request.url, { bypassCustomProtocolHandlers: true }));
   function HiddenConsent(options) {
     dialogs++;
-    const child = new BrowserWindow({ ...options, webPreferences: { ...options.webPreferences, backgroundThrottling: false } });
+    // Render the hidden modal offscreen so pointer events reach it without OS focus.
+    const child = new BrowserWindow({ ...options, webPreferences: { ...options.webPreferences, offscreen: true, backgroundThrottling: false } });
     child.show = () => {}; child.focus = () => {}; return child;
   }
   const themeSource = require('../main/native-theme.cjs').create(electron);
@@ -254,7 +262,7 @@ app.whenReady().then(async () => {
     assert.equal(await child.webContents.executeJavaScript('document.documentElement.lang'), lang);
     if (lang === 'en-US') assert.equal(await child.webContents.executeJavaScript('/[\u3400-\u9fff]/.test(document.body.innerText)'), false);
     if (index === 1) { child.setContentSize(320, 460); await shot('select-full-en-narrow', child); }
-    report.stage = 'confirm ' + id; await click('#consentAcknowledged', child); await click('#consentAllow', child);
+    report.stage = 'confirm ' + id; await confirmDialog(child);
     await until(`document.querySelector('#cpPermissionName').textContent===${JSON.stringify(lang === 'zh-CN' ? '完全访问' : 'Full access')}`);
     assert.equal(calls.length, before); await shot('confirmed-' + id);
     if (id === 'pi') {
@@ -330,7 +338,7 @@ app.whenReady().then(async () => {
       assert.equal(dialogs, beforeDialogs + 1);
       await click('#nchatMode'); await click('[data-access-mode="full"]'); child = await dialog();
       assert.equal(handle.snapshot().accessPolicy.mode, 'standard');
-      await click('#consentAcknowledged', child); await click('#consentAllow', child);
+      await confirmDialog(child);
       await until('document.querySelector("#nchatModeName")?.textContent === "完全访问"', 'confirmed session upgrade');
       assert.equal(handle.snapshot().accessPolicy.mode, 'full');
       assert.equal(dialogs, beforeDialogs + 2); assert.equal(piRecovery.model.requests.length, firstChatRequests);
@@ -391,7 +399,7 @@ app.whenReady().then(async () => {
     }
   }
   await js('SoduWorkI18n.setLocale("zh-CN");void 0;'); await draft('Switch adapter after consent'); await adapter('pi');
-  await pick('full'); child = await dialog(); await click('#consentAcknowledged', child); await click('#consentAllow', child);
+  await pick('full'); child = await dialog(); await confirmDialog(child);
   await until('document.querySelector("#cpPermissionName").textContent==="完全访问"'); const count = dialogs;
   await adapter('qwen'); const sentBefore = sends.length; await click('#cpGo'); await until(() => sends.length === sentBefore + 1);
   assert.equal(dialogs, count); assert.equal(calls.at(-1).adapterId, 'qwen'); assert.equal(calls.at(-1).accessPolicy.mode, 'full');
@@ -399,7 +407,7 @@ app.whenReady().then(async () => {
   assert.equal((await js('soduWorkAPI.accessPreferences.get()')).mode, 'standard');
   assert.equal(await js('document.querySelector("#cpPermissionName").textContent'), '默认权限');
   report.cases.push('The confirmed draft can switch supported adapters. A fresh draft inherits the device default.');
-  await pick('full'); child = await dialog(); await click('#consentAcknowledged', child); await click('#consentAllow', child);
+  await pick('full'); child = await dialog(); await confirmDialog(child);
   await until('document.querySelector("#cpPermissionName").textContent==="完全访问"'); failNextOpen = true;
   const beforeFailure = calls.length, beforeDialog = dialogs; await click('#cpGo'); await until(() => calls.length === beforeFailure + 1);
   await until('document.querySelector(".nbad-copy")?.textContent.includes("Isolated initialization failure") && !NativeChat.isBusy()', 'failed native initialization');
@@ -414,7 +422,7 @@ app.whenReady().then(async () => {
   assert.equal(resumed.row.sessionId, sends.at(-1).ref);
   assert.equal(resumed.row.text, 'Retry same draft');
   report.cases.push('Failed native initialization safely retries the retained draft credential in production NativeChat without a second confirmation.');
-  await draft('Open then retry sending'); await pick('full'); child = await dialog(); await click('#consentAcknowledged', child); await click('#consentAllow', child);
+  await draft('Open then retry sending'); await pick('full'); child = await dialog(); await confirmDialog(child);
   await until('document.querySelector("#cpPermissionName").textContent==="完全访问"'); failNextSend = true;
   const beforeOpen = calls.length, beforeSend = sends.length, beforeFinalDialog = dialogs; await click('#cpGo'); await until(() => sends.length === beforeSend + 1);
   const refused = sends.at(-1);

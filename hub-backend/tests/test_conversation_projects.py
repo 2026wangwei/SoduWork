@@ -1,25 +1,32 @@
 """Project membership follows account identities without copying chat content."""
+import asyncio
 import json
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
 import httpx
-from fastapi import FastAPI, Request
-from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
-
 from app.account_conversation_models import AccountConversation, ConversationProject
-from app.conversation_handoff_models import ConversationHandoff
 from app.api import conversation_projects
+from app.conversation_handoff_models import ConversationHandoff
 from app.db import Base, get_session
 from app.deps import current_client
 from app.models import Client, Task
 from app.services import client_domain_events
+from fastapi import FastAPI, Request
+from sqlalchemy import URL
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 
-class ConversationProjectsTests(unittest.IsolatedAsyncioTestCase):
+class _ConversationProjectsTestCase(unittest.IsolatedAsyncioTestCase):
+    def database_url(self):
+        return "sqlite+aiosqlite:///:memory:"
+
     async def asyncSetUp(self):
         await client_domain_events.stop()
-        self.engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        self.engine = create_async_engine(self.database_url())
+        self.addAsyncCleanup(self.engine.dispose)
         self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
         async with self.engine.begin() as connection:
             await connection.run_sync(lambda c: Base.metadata.create_all(c, tables=[
@@ -52,8 +59,9 @@ class ConversationProjectsTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await client_domain_events.stop()
         await self.http.aclose()
-        await self.engine.dispose()
 
+
+class ConversationProjectsTests(_ConversationProjectsTestCase):
     async def test_committed_edits_wake_only_owner_devices_and_conflicts_do_not_publish(self):
         with patch("app.services.native_discovery.wake", new_callable=AsyncMock) as wake:
             response = await self.http.put("/api/v1/conversation-projects/project-one",
@@ -86,6 +94,75 @@ class ConversationProjectsTests(unittest.IsolatedAsyncioTestCase):
 
     async def directory(self, **headers):
         return (await self.http.get("/api/v1/conversation-projects", headers=headers)).json()["items"]
+
+    async def batch_fixture(self):
+        url = "/api/v1/conversation-projects"
+        for project, name, task in (("project-one", "Source", "one"), ("project-two", "Destination", "task-two")):
+            made = await self.http.put(
+                f"{url}/{project}", json={"name": name, "revision": 0, "chatIds": [f"cloud-task:{task}"]},
+            )
+            self.assertEqual(made.status_code, 200, made.text)
+        snapshot = await self.http.get(url)
+        self.assertEqual(snapshot.status_code, 200, snapshot.text)
+        before = snapshot.json()
+        return url, before, {
+            "directoryRevision": before["directoryRevision"],
+            "edits": [
+                {"id": "project-one", "name": "Source", "revision": 1, "chatIds": []},
+                {"id": "project-two", "name": "Destination", "revision": 1,
+                 "chatIds": ["task:one", "cloud-task:task-two"]},
+            ],
+        }
+
+    async def test_batch_moves_cloud_member_and_tombstones_source(self):
+        url, _, batch = await self.batch_fixture()
+        saved = await self.http.post(f"{url}/batch", json=batch, headers={"device": "phone"})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        expected = [
+            {"id": "project-one", "name": "", "revision": 2, "deleted": True, "chatIds": []},
+            {"id": "project-two", "name": "Destination", "revision": 2, "deleted": False,
+             "chatIds": ["cloud-task:one", "cloud-task:task-two"]},
+        ]
+        self.assertEqual(saved.json()["items"], expected)
+        self.assertEqual(await self.directory(), expected)
+
+    async def test_stale_batch_row_rolls_back_other_edits_without_notifications(self):
+        url, before, batch = await self.batch_fixture()
+        batch["edits"][1]["revision"] = 0
+        await client_domain_events.flush_for_test(self.sessions)
+        with patch("app.services.native_discovery.wake", new_callable=AsyncMock) as wake:
+            stale = await self.http.post(f"{url}/batch", json=batch)
+            self.assertEqual(stale.status_code, 409, stale.text)
+            await client_domain_events.flush_for_test(self.sessions)
+            wake.assert_not_awaited()
+        after = await self.http.get(url)
+        self.assertEqual(after.status_code, 200, after.text)
+        self.assertEqual(after.json(), before)
+
+    async def test_batch_rejects_foreign_cloud_member_without_mutating_other_edits(self):
+        url, before, batch = await self.batch_fixture()
+        batch["edits"][1]["chatIds"].append("cloud-task:foreign-cloud")
+        rejected = await self.http.post(f"{url}/batch", json=batch)
+        self.assertEqual(rejected.status_code, 404, rejected.text)
+        after = await self.http.get(url)
+        self.assertEqual(after.status_code, 200, after.text)
+        self.assertEqual(after.json(), before)
+
+    async def test_batch_persists_all_101_cloud_project_creations(self):
+        url = "/api/v1/conversation-projects"
+        snapshot = await self.http.get(url)
+        self.assertEqual(snapshot.status_code, 200, snapshot.text)
+        edits = [{"id": f"project-{index:03d}", "name": f"Project {index}", "revision": 0,
+                  "chatIds": ["task:one"]} for index in range(101)]
+        expected = [{"id": edit["id"], "name": edit["name"], "revision": 1, "deleted": False,
+                     "chatIds": ["cloud-task:one"]} for edit in edits]
+
+        saved = await self.http.post(f"{url}/batch", json={
+            "directoryRevision": snapshot.json()["directoryRevision"], "edits": edits,
+        })
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertCountEqual(saved.json()["items"], expected)
+        self.assertCountEqual(await self.directory(), expected)
 
     async def seed_legacy(self, members):
         async with self.sessions() as session:
@@ -169,3 +246,42 @@ class ConversationProjectsTests(unittest.IsolatedAsyncioTestCase):
                                     "chatIds": ["cloud-task:committed"]})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual((await self.directory(device="phone"))[0]["chatIds"], ["cloud-task:committed"])
+
+
+class ConversationProjectConcurrencyTests(_ConversationProjectsTestCase):
+    def database_url(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return URL.create("sqlite+aiosqlite", database=str(Path(directory.name) / "projects.sqlite"))
+
+    async def test_concurrent_batches_cannot_assign_the_same_member_to_disjoint_projects(self):
+        url = "/api/v1/conversation-projects"
+        for project in ("one", "two"):
+            made = await self.http.put(
+                f"{url}/project-{project}", json={"name": project, "revision": 0,
+                                                "chatIds": ["cloud-task:task-two"]},
+            )
+            self.assertEqual(made.status_code, 200, made.text)
+        snapshot = await self.http.get(url)
+        self.assertEqual(snapshot.status_code, 200, snapshot.text)
+        revision = snapshot.json()["directoryRevision"]
+
+        def assign(project):
+            return {"directoryRevision": revision, "edits": [
+                {"id": f"project-{project}", "name": project, "revision": 1,
+                 "chatIds": ["task:one", "cloud-task:task-two"]},
+            ]}
+
+        first, second = await asyncio.gather(
+            self.http.post(f"{url}/batch", json=assign("one"), headers={"device": "pc"}),
+            self.http.post(f"{url}/batch", json=assign("two"), headers={"device": "phone"}),
+        )
+        self.assertCountEqual([first.status_code, second.status_code], [200, 409],
+                              f"{first.text}\n{second.text}")
+        readback = await self.http.get(url)
+        self.assertEqual(readback.status_code, 200, readback.text)
+        items = {item["id"]: item for item in readback.json()["items"]}
+        winner, loser = ("one", "two") if first.status_code == 200 else ("two", "one")
+        self.assertEqual(items[f"project-{winner}"]["chatIds"], ["cloud-task:one", "cloud-task:task-two"])
+        self.assertEqual(items[f"project-{loser}"]["chatIds"], ["cloud-task:task-two"])
+        self.assertEqual(items[f"project-{loser}"]["revision"], 1)

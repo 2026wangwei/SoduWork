@@ -21,7 +21,7 @@
   // Empty and form-only conversations use new-session options; selecting an option does not initialize an Agent.
   function createDraftControls(ctx) {
     let destroyed = false, loaded = false, loading = null, loadGeneration = 0, catalog = [], missing = [], defaultMode = 'standard', error = '';
-    let choiceScope = null, preferenceVersion = 0;
+    let choiceScope = null, preferenceVersion = 0, preferenceRead = null;
     const devicePreview = () => Boolean(ctx._ref && ctx._snap?.execution?.canContinueOnDevice);
     const continuationAccess = () => {
       const saved = ctx._snap?.execution?.continuationAccess;
@@ -40,12 +40,28 @@
     const off = global.soduWorkAPI?.accessPreferences?.onChange?.(value => {
       if (['standard', 'readonly', 'full'].includes(value?.mode)) { preferenceVersion++; defaultMode = value.mode; paint(); }
     });
+    function loadPreference(requested, force = false) {
+      if (preferenceRead && matches(preferenceRead.scope) && (!force || !preferenceRead.done)) return preferenceRead.promise;
+      const version = preferenceVersion;
+      const read = { scope: requested, done: false };
+      preferenceRead = read;
+      read.promise = Promise.resolve().then(() => global.soduWorkAPI?.accessPreferences?.get?.()).then(value => {
+        read.done = true;
+        if (read !== preferenceRead || !matches(requested)) return false;
+        if (version === preferenceVersion && ['standard', 'readonly', 'full'].includes(value?.mode)) defaultMode = value.mode;
+        return true;
+      }).catch(reason => {
+        if (preferenceRead === read) preferenceRead = null;
+        throw reason;
+      });
+      return read.promise;
+    }
     async function load(force = false) {
       if (loading && !force) return loading;
       if (force) { loaded = false; error = ''; loadGeneration++; }
       const generation = loadGeneration;
-      const requested = scope(), preferenceAt = preferenceVersion;
-      const job = Promise.all([api()?.runtimes?.(force ? { force: true } : undefined), global.soduWorkAPI?.accessPreferences?.get?.()]).then(([runtimes, preference]) => {
+      const requested = scope();
+      const job = Promise.all([api()?.runtimes?.(force ? { force: true } : undefined), loadPreference(requested, force)]).then(([runtimes]) => {
         if (generation !== loadGeneration || !matches(requested)) return;
         if (!runtimes?.ok) throw Error(runtimes?.reason || 'Agent 列表暂不可用，请重新打开选择器');
         const declared = Array.isArray(runtimes.runtimes) ? runtimes.runtimes : [];
@@ -59,7 +75,6 @@
         if (declaredPi && !catalog.some(item => item && item.id === 'pi')) catalog = [declaredPi, ...catalog];
         missing = Array.isArray(runtimes.missing) ? runtimes.missing : [];
         loaded = true; error = '';
-        if (preferenceAt === preferenceVersion && ['standard', 'readonly', 'full'].includes(preference?.mode)) defaultMode = preference.mode;
       }).catch(reason => { if (generation === loadGeneration && matches(requested)) { error = String(reason.message || reason); loaded = true; } })
         .finally(() => { if (loading === job) loading = null; paint(); });
       loading = job;
@@ -147,8 +162,13 @@
         const requested = scope();
         if (!await (consent?.ready() || true) || !matches(requested)) return false;
         if (devicePreview()) {
-          if (!loaded) await load();
-          if (!matches(requested) || error) return false;
+          if (ctx._snap.adapterId === 'pi') {
+            // A saved resident Pi does not depend on discovery of optional Runners.
+            if (!await loadPreference(requested) || !matches(requested) || ctx._snap?.adapterId !== 'pi') return false;
+          } else {
+            if (!loaded) await load();
+            if (!matches(requested) || error) return false;
+          }
           if (continuationAccess() || !ctx._snap?.execution?.requirementPreview)
             ctx._sessionOptions.accessMode ||= previewMode();
           return true;

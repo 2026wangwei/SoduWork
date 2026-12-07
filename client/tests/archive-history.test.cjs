@@ -68,6 +68,30 @@ function tracked(root, reader = readSummary) {
   return { index, reads: () => reads };
 }
 
+test('Pi archive parsing checks current access and final native bindings across yield points', async t => {
+  const f = await fixture(t), id = 'guarded-replay';
+  const file = await f.write(id, [header(id), ...Array(2000).fill(message('Retained')), binding('task', 'Private')]);
+  const session = { historyEntry: async () => ({ ok: true, entry: { id, path: file } }) };
+  const { readPiArchive } = require('../main/conversation/device-history-native.cjs');
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const checked = [];
+  const body = await readPiArchive(f.app, session, id, evidence => checked.push(evidence));
+  assert.equal(body.entries.length, 2002);
+  assert.deepEqual(checked.map(evidence => evidence?.taskId), [undefined, undefined, 'task']);
+
+  for (const elapsed of [0, 300]) {
+    let changed = false, rejectedWith;
+    await assert.rejects(readPiArchive(f.app, session, id, evidence => {
+      if (changed) { rejectedWith = evidence; throw Error('Account switched'); }
+      if (!evidence) setImmediate(() => { changed = true; now += elapsed; });
+    }), /Account switched/);
+    // A slow parse stops at the next yield. Even a fast parse must reject at
+    // the final ownership check before exposing a single entry.
+    assert.equal(rejectedWith?.taskId, elapsed ? undefined : 'task');
+  }
+});
+
 test('oversized history restores the parent model and permission choices when a displaced Pi branch is selected', async t => {
   const f = await fixture(t);
   const custom = (id, parentId, customType, data) => ({ id, parentId, type: 'custom', customType, data });

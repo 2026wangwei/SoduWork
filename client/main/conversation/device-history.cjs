@@ -58,9 +58,10 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
   }
   async function recoverImages(row, data, history, check, created) {
     if (!data || row.deviceTransferId || data.imported || data.historyProtection || check.evidence().historyProtection ||
-        !data.coverage?.sources || !allowsArtifacts(check.evidence())) return history;
+        !data.coverage?.sources) return history;
     for (const [adapter, reader] of [['kimi', './kimi-history-images.cjs'], ['qwen', './qwen-history-overviews.cjs']]) {
       if (!data.coverage.sources.some(source => source.adapterId === adapter)) continue;
+      if (!allowsArtifacts(check.evidence())) return history;
       try { history = await require(reader).recover(app, row, data, history, check, created); }
       catch (error) { check(); if (error.historyAccessFailure) throw error; }
     }
@@ -251,7 +252,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       // process may have published another body before this refresh began.
       let previous = priorBody?.digest && store.deviceHistoryVersion && await store.deviceHistoryVersion(row.id) === priorBody.digest
         ? priorBody : await store.deviceHistory(row.id);
-      check();
+      check(previous?.historyProtection ? { historyProtection: previous.historyProtection } : undefined);
       // Local receipt hashes are stored outside portable snapshots and coverage.
       // An imported transcript cannot certify tools from the receiving desktop.
       const previousToolReceipts = previous?.imported || row.deviceTransferId ? [] : previous?.localToolReceipts ?? previous?.localImageReceipts;
@@ -259,7 +260,6 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       // or lifecycle revision. Never overwrite a generation we did not verify.
       const expected = { expectedRevision: row.replicaRevision, expectedTransferId: row.deviceTransferId || '',
         expectedHistoryDigest: previous?.digest ?? null };
-      check(previous?.historyProtection ? { historyProtection: previous.historyProtection } : undefined);
       let data;
       const piRecovery = require('./unstarted-pi-recovery.cjs');
       const frozenPi = piRecovery.applies(manifest) && !row.deviceTransferId && !previous?.imported
@@ -324,7 +324,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       if (frozenPi?.length) data.localFrozenPiSources = frozenPi;
       if (previous?.localPiOriginReviewed) data.localPiOriginReviewed = previous.localPiOriginReviewed;
       const original = !data.localPiOriginReviewed && !previous?.imported && !row.deviceTransferId &&
-        !check.evidence().historyProtection && allowsArtifacts(check.evidence()) && native.retiredPiOrigin(manifest)
+        !check.evidence().historyProtection && native.retiredPiOrigin(manifest) && allowsArtifacts(check.evidence())
         ? await native.originalPiJournal({ app, session, row, record: manifest, guard: check, previousSources: previous?.coverage?.sources }) : null;
       const workspace = data.localWorkspace, nativeJournal = data.localJournal;
       delete data.localWorkspace;
@@ -458,10 +458,10 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     const row = await resolve(id);
     if (!row || row.deleted || row.cached) return null;
     const check = readGuard(row, verify); check();
-    const priorBody = await store.deviceHistory(row.id); check();
+    const priorBody = await store.deviceHistory(row.id);
+    check(priorBody?.historyProtection ? { historyProtection: priorBody.historyProtection } : undefined);
     let data = priorBody;
     if (data?.snapshot?.messages && data.digest) indexedMessages.set(data.snapshot.messages, data.digest);
-    check(data?.historyProtection ? { historyProtection: data.historyProtection } : undefined);
     // This freshly decoded SQLite result is private to the caller. A local
     // preview can retain it only after all native/ledger checks agree.
     onStoredBody?.(priorBody);
@@ -558,9 +558,9 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         if (!data && (!dialogue.length || !['NATIVE_HISTORY_MISSING', 'NATIVE_HISTORY_UNAVAILABLE',
           'NATIVE_HISTORY_CHANGED'].includes(error.code))) throw error;
         if (error.code === 'NATIVE_HISTORY_DIVERGED') {
-          data = await store.deviceHistory(row.id); check();
+          data = await store.deviceHistory(row.id);
+          check(data?.historyProtection ? { historyProtection: data.historyProtection } : undefined);
           if (!data) throw error;
-          check(data.historyProtection ? { historyProtection: data.historyProtection } : undefined);
         }
         // Reading an independent copy does not grant permission to resume an
         // unavailable native runtime. Continuation performs its own strict probe.

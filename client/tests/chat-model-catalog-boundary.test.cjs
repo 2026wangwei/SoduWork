@@ -330,6 +330,52 @@ test('consecutive sends reuse a confirmed model until a directory change', async
   assert.equal(await changed, true);
   assert.equal(f.state.selection.name, 'replacement');
 });
+test('local text and image sends reuse a verified device revision while Hub is offline', async () => {
+  for (const image of [false, true]) {
+    const row = { name: 'local:device-model', providerId: 'device-provider', localOnly: true };
+    const name = image ? require('../core/model-choice').imageKey(row) : row.name;
+    const f = fixture();
+    f.state.adapterId = 'pi';
+    f.state.selection = { name, model: { id: name } };
+    const catalog = { usable: image ? [] : [row], mediaUsable: { image: image ? [row] : [] },
+      localRevision: 7, managedCatalogUnavailable: true };
+    const first = f.controls.waitForAccess(); await tick();
+    assert.equal(f.requests[0].options.localDefaults, false);
+    f.requests[0].resolve(catalog);
+    assert.equal(await first, true);
+    const second = f.controls.waitForAccess(); await tick();
+    assert.equal(f.requests.length, 1);
+    assert.equal(await second, true);
+    f.changed(); await tick();
+    const removed = f.controls.waitForAccess(); await tick();
+    assert.equal(f.requests.length, 2);
+    f.requests[1].resolve({ ...catalog, localRevision: 8, usable: [], mediaUsable: { image: [] } });
+    await assert.rejects(removed, { code: 'MODEL_UNAVAILABLE' });
+    f.controls.destroy();
+  }
+});
+test('opening the picker retries the missing catalog while consecutive sends reuse the verified choice', async () => {
+  for (const missing of ['managed', 'local']) {
+    const f = fixture(), local = { name: 'local:private', label: 'Device choice', localOnly: true };
+    const managed = { name: 'managed', label: 'Hub choice' };
+    const choice = missing === 'managed' ? local : managed;
+    f.state.selection = { name: choice.name, model: { id: choice.name } };
+    const ready = f.controls.waitForAccess(); await tick();
+    f.requests[0].resolve({ usable: [choice], localRevision: 1, revision: 'current',
+      managedCatalogUnavailable: missing === 'managed', localCatalogUnavailable: missing === 'local' });
+    assert.equal(await ready, true);
+    assert.equal(await f.controls.waitForAccess(), true);
+    assert.equal(f.requests.length, 1);
+    const opened = f.open(); await tick();
+    assert.equal(f.requests.length, 2);
+    assert.equal(Boolean(f.requests[1].options.refreshManaged), missing === 'managed');
+    f.requests[1].resolve({ usable: [local, managed], localRevision: 1, revision: 'current' });
+    await opened;
+    assert.match(f.field.innerHTML, /Device choice/);
+    assert.match(f.field.innerHTML, /Hub choice/);
+    f.controls.destroy();
+  }
+});
 test('disabling the model cache revalidates each send while coalescing simultaneous reads', async t => {
   const prior = process.env.SODUWORK_DISABLE_MODEL_CATALOG_CACHE;
   process.env.SODUWORK_DISABLE_MODEL_CATALOG_CACHE = '1';

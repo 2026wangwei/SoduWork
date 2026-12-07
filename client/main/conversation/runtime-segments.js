@@ -14,7 +14,6 @@ const archivedPrefix = require('./runtime-prefix.cjs');
 const root = app => path.join(app.getPath('userData'), 'conversation-runtime-segments');
 const location = (app, id) => path.join(root(app), crypto.createHash('sha256').update(String(id)).digest('hex') + '.json');
 const cache = new Map();
-const cacheStamps = new Map();
 const writes = new Map();
 const MAX_SEGMENTS = 1000;
 
@@ -36,8 +35,11 @@ function snapshot(app, file, metadataOnly = false) {
     // chunks and reuses the parsed manifest only when its bytes still match.
     const { revision, byteLength } = metadataSnapshot.digest(root(app), file);
     exists = true;
-    if (cache.has(file) && cacheStamps.get(file) === revision) {
-      const record = cache.get(file);
+    const cached = cache.get(file);
+    if (cached?.revision === revision && (cached.complete || metadataOnly)) {
+      // Metadata callers may edit their projection. Keep the verified header private.
+      if (!cached.complete) return { revision, record: structuredClone(cached.record) };
+      const record = cached.record;
       if (!metadataOnly) archivedPrefix.check(file, record.prefix);
       return { revision, record };
     }
@@ -58,15 +60,19 @@ function snapshot(app, file, metadataOnly = false) {
       row.version = 1;
       // Ownership and native aliases are fully attested by this manifest.
       // Catalog queries do not read or parse immutable message bodies.
-      if (metadataOnly) return { revision, record: row };
+      if (metadataOnly) {
+        cache.set(file, { revision, record: structuredClone(row), complete: false });
+        return { revision, record: row };
+      }
       row.prefix = archivedPrefix.read(file, parts);
     }
     if (row.prefix) row.prefix = require('./native-agent-source.cjs').restoreRunnerSources(row.prefix,
       [{ id: row.id, adapterId: row.originAdapter }, ...row.segments]);
     if (parts) archivedPrefix.remember(row.prefix, file, row.owner, parts);
-    cache.set(file, row); cacheStamps.set(file, revision); return { revision, record: row };
+    cache.set(file, { revision, record: row, complete: true });
+    return { revision, record: row };
   } catch (error) {
-    cache.delete(file); cacheStamps.delete(file);
+    cache.delete(file);
     if (!exists && error.code === 'ENOENT') return { revision: 'missing', record: null };
     throw Error('无法读取会话的 Agent 切换记录，请检查本地存储');
   }
@@ -90,7 +96,7 @@ async function write(app, row, previousPrefix) {
     if (stored.version === 2) archivedPrefix.remember(row.prefix, file, row.owner, stored.prefixParts);
     // A successful write is not a verified read snapshot. Revalidate its bytes
     // before caching so timestamp collisions cannot reuse an older authority.
-    cache.delete(file); cacheStamps.delete(file);
+    cache.delete(file);
   } finally { await fsp.unlink(temporary).catch(() => {}); }
 }
 function enqueue(file, action) {
@@ -188,7 +194,7 @@ function remove(app, id) {
   return enqueue(file, async () => {
     await fsp.unlink(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
     await archivedPrefix.remove(file);
-    cache.delete(file); cacheStamps.delete(file);
+    cache.delete(file);
   });
 }
 function brief(snapshot) {
