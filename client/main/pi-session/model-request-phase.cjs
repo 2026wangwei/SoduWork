@@ -1,5 +1,7 @@
 'use strict';
 
+const { LEVELS } = require('../conversation/thinking-capabilities');
+
 // Scope recovery settings to this foreground prompt and its tool-result requests.
 const recoveries = new WeakMap();
 
@@ -10,20 +12,46 @@ async function withReasoningRecovery(session, prompts, run) {
   finally { recoveries.delete(owner); }
 }
 
+function recoveryEffort(model, levels, current) {
+  const map = model.thinkingLevelMap;
+  const rank = level => {
+    const wire = map?.[level];
+    if (wire === 'none') return LEVELS.indexOf('off');
+    return LEVELS.indexOf(LEVELS.includes(wire) ? wire : level);
+  };
+  // With no wire value for OpenAI "off", the gateway used its own default.
+  // After a reasoning-only response, try a known low effort in this request.
+  if (!current && model.compat?.thinkingFormat !== 'openai') return current;
+  let ceiling = current ? rank(current) : LEVELS.indexOf('medium');
+  let effort = current;
+  for (const level of levels) {
+    // Pi lists minimal by default, even for gateways that only accept low.
+    if (level === 'off' || (level === 'minimal' && typeof map?.minimal !== 'string')) continue;
+    const candidate = rank(level);
+    if (candidate >= 0 && candidate < ceiling) {
+      effort = level;
+      ceiling = candidate;
+    }
+  }
+  return effort;
+}
+
 function recoveryOptions(session, model, options) {
   // A gateway can return reasoning even when it advertises no thinking controls.
   // Leave room for the answer within the original request and model limits.
   const limit = Math.min(options?.maxTokens ?? Infinity, model.maxTokens ?? Infinity);
   const result = { ...options };
   if (Number.isFinite(limit)) result.maxTokens = limit;
-  if (!model.reasoning || !options?.reasoning) return result;
+  if (!model.reasoning) return result;
   const levels = session.getAvailableThinkingLevels?.() || [];
   const format = model.compat?.thinkingFormat;
   const explicitOff = typeof model.thinkingLevelMap?.off === 'string' ||
     ['zai', 'deepseek', 'qwen', 'qwen-chat-template', 'openrouter', 'together', 'string-thinking'].includes(format);
-  if (explicitOff && levels.includes('off')) result.reasoning = undefined;
-  else if (model.compat?.supportsReasoningEffort && levels.includes('low') &&
-      ['medium', 'high', 'xhigh', 'max'].includes(options.reasoning)) result.reasoning = 'low';
+  if (explicitOff && levels.includes('off')) {
+    result.reasoning = undefined;
+  } else if (model.compat?.supportsReasoningEffort) {
+    result.reasoning = recoveryEffort(model, levels, options?.reasoning);
+  }
   return result;
 }
 
