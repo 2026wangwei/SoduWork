@@ -148,7 +148,8 @@ app.whenReady().then(async () => {
     : net.fetch(request.url, { bypassCustomProtocolHandlers: true }));
   function HiddenConsent(options) {
     dialogs++;
-    const child = new BrowserWindow({ ...options, webPreferences: { ...options.webPreferences, backgroundThrottling: false } });
+    // Render the hidden modal offscreen so pointer events reach it without OS focus.
+    const child = new BrowserWindow({ ...options, webPreferences: { ...options.webPreferences, offscreen: true, backgroundThrottling: false } });
     child.show = () => {}; child.focus = () => {}; return child;
   }
   const themeSource = require('../main/native-theme.cjs').create(electron);
