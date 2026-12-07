@@ -72,6 +72,26 @@ function slowOpen() {
     click:action=>notice.querySelector('[data-history-open-'+action+']').onclick()};
 }
 
+test('existing archive recovery controls retain localization sources as the status changes',async()=>{
+  const f=slowOpen(), pending=f.controller._ensure('original');await tick();f.slow();
+  function keyed(selector,source,key=source) {
+    const element=f.notice().querySelector(selector);
+    assert.equal(element.attrs['data-i18n'],key);
+    assert.equal(element.attrs['data-i18n-source'],source);
+    return element;
+  }
+  const status=keyed('[role=status]','仍在打开对话…');
+  keyed('[data-history-open-cancel]','取消');
+  const retry=keyed('[data-history-open-retry]','重试');
+  f.click('retry');await tick();
+  assert.equal(keyed('[role=status]','正在打开对话…','chat.opening'),status);
+  f.slow();
+  assert.equal(keyed('[role=status]','仍在打开对话…'),status);
+  assert.equal(keyed('[data-history-open-retry]','重试'),retry);
+  f.click('cancel');assert.equal(await pending,false);
+  keyed('[role=status]','已取消打开对话');keyed('[data-history-open-retry]','重试');
+});
+
 test('the slow archive notice accepts the authoritative success or timeout and removes the recovery controls',async()=>{
   for (const success of [true,false]) {
     const f=slowOpen(), pending=f.controller._ensure('original');

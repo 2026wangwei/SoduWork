@@ -87,9 +87,13 @@ function _awaitBounded(promise, timeoutMs, label) {
         if (!list?.ownerDocument) return;
         const doc = list.ownerDocument;
         list.querySelector('.nchat-opening')?.remove();
-        const text = value => global.SoduWorkI18n?.translateText?.(value) || value;
-        const label = text(cancelled ? '已取消打开对话' : '仍在打开对话…');
-        if (notice) { notice.querySelector('[role=status]').textContent = label; return; }
+        const setLabel = (element, source, key = source) => {
+          element.setAttribute('data-i18n', key);
+          element.setAttribute('data-i18n-source', source);
+          element.textContent = global.SoduWorkI18n?.t(key, source) || source;
+        };
+        const label = cancelled ? '已取消打开对话' : '仍在打开对话…';
+        if (notice) { setLabel(notice.querySelector('[role=status]'), label); return; }
         notice = doc.createElement('div');
         notice.className = 'nchat-opening-status nchat-opening-actions';
         notice.setAttribute('data-history-open-wait', '');
@@ -99,10 +103,10 @@ function _awaitBounded(promise, timeoutMs, label) {
         const button = (attribute, label, action) => {
           const element = doc.createElement('button');
           element.type = 'button'; element.setAttribute(attribute, '');
-          element.textContent = text(label); element.onclick = action;
+          setLabel(element, label); element.onclick = action;
           notice.append(element);
         };
-        status.textContent = label;
+        setLabel(status, label);
         notice.append(status);
         if (!cancelled) button('data-history-open-cancel', '取消', () => {
           if (historyWait !== wait || !current()) return;
@@ -117,7 +121,7 @@ function _awaitBounded(promise, timeoutMs, label) {
             if (ctx._sessionId === options.chatId) void ctx.enter('', options.chatId, {...ctx._sessionOptions});
           } else if (current()) {
             request();
-            status.textContent = text('正在打开对话…');
+            setLabel(status, '正在打开对话…', 'chat.opening');
           }
         });
         (panel.querySelector('.nchat-content-area') || list).before(notice);
