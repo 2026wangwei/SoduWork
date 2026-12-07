@@ -201,8 +201,7 @@ app.whenReady().then(async () => {
   const { createHostAuth } = require('../main/agent-runtime/process-auth');
   const { createProcessSession } = require('../main/agent-runtime/process-session');
   runtime = createProcessSession({ stallTimeoutMs: 2000,
-    treeFactory(config) {
-      const guard = require('../main/agent-runtime/process-tree').createProcessTreeGuard(config);
+    treeFactory(config, guard) {
       return { start: () => guard.start(), async stop() {
         const observation = { pid: config.pid, blockedBeforeConfirmation: runtime.maintenanceWorkloads().length > 0 };
         cleanupObservations.push(observation);
