@@ -88,14 +88,14 @@ async def save(request: Request, body: dict = Body(default_factory=dict), user: 
         if current_hash is None or current_hash != user.password_hash:
             raise HTTPException(401, detail="登录授权已变更，请重新登录")
         result = await mail.store_settings(session, data)
-        detail = {"enabled": result["enabled"], "security": result["security"]}
-        if changed:
-            detail.update(changedFields=changed, securityAlert="pending")
-        record = audit.add(session, user, "mail.settings.update", "setting", mail.SETTING_KEY, "修改账号邮件服务", detail)
-        await session.commit()
     except mail.MailConfigurationError as exc:
         await session.rollback()
         raise failure(exc) from None
+    detail = {"enabled": result["enabled"], "security": result["security"]}
+    if changed:
+        detail.update(changedFields=changed, securityAlert="pending")
+    record = audit.add(session, user, "mail.settings.update", "setting", mail.SETTING_KEY, "修改账号邮件服务", detail)
+    await session.commit()
     if changed:
         result["securityAlert"] = await _alert_change(session, record)
     return result
