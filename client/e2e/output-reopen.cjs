@@ -52,6 +52,16 @@ if (typeof electron === 'string') {
       await until(() => js('window.fixtureWheel'));
     }
     await js(`(${expression})?.scrollIntoView({block:'center', behavior:'instant'})`);
+    // sendInputEvent requires a focused BrowserWindow. Direct Chromium input
+    // to this test's WebContents even when other Electron jobs own the desktop.
+    await js(`(() => {
+      window.fixtureClick = [];
+      for (const type of ['pointerdown','pointerup','click']) document.addEventListener(type, event => {
+        const target = ${expression};
+        window.fixtureClick.push({ type, trusted: event.isTrusted, hit: Boolean(target?.contains(event.target)),
+          target: event.target.tagName + '.' + event.target.className, x: event.clientX, y: event.clientY });
+      }, { once: true, capture: true });
+    })()`);
     try {
       await until(async () => {
         geometry = await js(`(() => {
@@ -69,21 +79,22 @@ if (typeof electron === 'string') {
         // A cached message can reflow as the pane closes and the transcript is hydrated.
         const stable = geometry?.visible && previous?.visible && geometry.x === previous.x && geometry.y === previous.y;
         stillFrames = stable ? stillFrames + 1 : 0;
-        if (stillFrames >= 3) point = { x: geometry.x, y: geometry.y };
+        if (stillFrames >= 3) {
+          const candidate = { x: geometry.x, y: geometry.y };
+          // Let Chromium apply hover and compositor scrolling before committing to a click.
+          await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', ...candidate });
+          const ready = await js(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+            const target = ${expression};
+            resolve(Boolean(target?.matches(':hover') &&
+              target.contains(document.elementFromPoint(${candidate.x}, ${candidate.y}))));
+          })))`);
+          if (ready) point = candidate;
+          else stillFrames = 0;
+        }
         previous = geometry;
         return point;
       });
     } catch { throw Error('Click did not settle: ' + expression + ' ' + JSON.stringify(geometry)); }
-    // sendInputEvent requires a focused BrowserWindow. Direct Chromium input
-    // to this test's WebContents even when other Electron jobs own the desktop.
-    await js(`(() => {
-      window.fixtureClick = [];
-      for (const type of ['pointerdown','pointerup','click']) document.addEventListener(type, event => {
-        const target = ${expression};
-        window.fixtureClick.push({ type, trusted: event.isTrusted, hit: Boolean(target?.contains(event.target)),
-          target: event.target.tagName + '.' + event.target.className, x: event.clientX, y: event.clientY });
-      }, { once: true, capture: true });
-    })()`);
     // Queue both ordered input events before waiting for their acknowledgements.
     await Promise.all(['mousePressed','mouseReleased'].map(type =>
       input.sendCommand('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 })));
