@@ -6,6 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const MAX_BYTES = 128 * 1024 * 1024;
+const PARSE_GUARD_INTERVAL_MS = 250;
 const EMPTY_JOURNAL = crypto.createHash('sha256').digest('hex');
 const failure = (code, message) => Object.assign(Error(message), { code });
 const stamp = stat => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
@@ -87,7 +88,8 @@ function piTools(entries, snapshot) {
         updatedAt: at, endedAt: terminal ? at : 0, settled: terminal });
     }
   }
-  for (const item of ledger.values()) if (!item.settled && !snapshot.tools.some(tool => tool.id === item.id)) {
+  const projectedIds = new Set(snapshot.tools.map(tool => tool.id));
+  for (const item of ledger.values()) if (!item.settled && !projectedIds.has(item.id)) {
     snapshot.tools.push({ id: item.id, callId: item.id, name: item.name, args: item.args,
       state: 'unknown', result: '', after: item.after });
   }
@@ -150,11 +152,20 @@ async function readPiArchive(app, session, id, guard, previous, knownOversizedPa
   } finally { await handle.close(); }
   guard();
   const entries = [];
+  // These bytes stay private until the final guard checks their own bindings.
+  // Keep yielding on fast parses without re-reading all ownership metadata on every yield.
+  let nextGuardAt = performance.now() + PARSE_GUARD_INTERVAL_MS;
   for (const line of bytes.toString('utf8').split('\n')) {
     if (!line.trim()) continue;
     try { entries.push(JSON.parse(line)); }
     catch (_) { throw failure('NATIVE_HISTORY_UNAVAILABLE', '原生档案尚未完整写入，请稍后重试'); }
-    if (entries.length % 500 === 0) { await new Promise(resolve => setImmediate(resolve)); guard(); }
+    if (entries.length % 500 === 0) {
+      await new Promise(resolve => setImmediate(resolve));
+      if (performance.now() >= nextGuardAt) {
+        guard();
+        nextGuardAt = performance.now() + PARSE_GUARD_INTERVAL_MS;
+      }
+    }
   }
   if (entries[0]?.type !== 'session' || entries[0]?.id !== id) throw failure('NATIVE_HISTORY_UNAVAILABLE', '原生档案标识不匹配');
   const unchanged = async () => stamp(before) === stamp(await fs.lstat(await checkedPath(root, file), { bigint: true }));
@@ -173,7 +184,7 @@ async function readPiArchive(app, session, id, guard, previous, knownOversizedPa
 async function pi(app, session, id, guard, previous, row, { retired = false, knownOversizedPath } = {}) {
   const { entries, revision, byteLength, before, indexedCwd } = await readPiArchive(app, session, id, guard, previous, knownOversizedPath);
   const original = distinguishPiCalls(entries);
-  const acc = require('../pi-session/event-stream').create();
+  const acc = require('../pi-session/event-stream').create({ archiveReplay: true });
   const turns = new Map();
   require('../pi-session/history-seed').seed(acc, { state: {}, sessionManager: { getEntries: () => entries } },
     { completeHistory: true, nativeAgentId: 'pi', onUserMessage(entry, userMessageIndex, message, sequenceIndex) {

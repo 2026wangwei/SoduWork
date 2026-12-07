@@ -71,6 +71,51 @@ test('an owner preview shows the saved permission and changes it through the aut
   assert.equal(f.ctx._snap.accessPolicy.revision, 8);
   assert.equal(f.calls.length, 0, 'Existing sessions use session-bound consent');
 });
+test('a Pi history continuation respects the current permission while unrelated Runner discovery is pending', async () => {
+  const f = fixture();
+  f.ctx._ref = 'preview';
+  f.ctx._snap = { adapterId: 'pi', execution: { canContinueOnDevice: true } };
+  let finishDiscovery, finishPreference, preferenceReads = 0;
+  f.api.runtimes = () => new Promise(resolve => { finishDiscovery = resolve; });
+  f.g.soduWorkAPI.accessPreferences.get = () => {
+    preferenceReads++;
+    return new Promise(resolve => { finishPreference = resolve; });
+  };
+  f.controls.state();
+  const ready = f.controls.ready();
+  await tick();
+  void f.controls.runtimes(true);
+  assert.equal(await Promise.race([ready, tick().then(() => 'waiting')]), 'waiting');
+  finishPreference({ ok: true, mode: 'readonly' });
+  assert.equal(await Promise.race([ready, tick().then(() => 'waiting')]), true);
+  assert.equal(preferenceReads, 1);
+  assert.equal(f.ctx._sessionOptions.accessMode, 'readonly');
+  finishDiscovery({ ok: true, runtimes: [{ id: 'pi' }] });
+  await tick();
+  f.controls.destroy();
+});
+test('switching away from Pi during its permission read preserves the newly selected runtime', async () => {
+  const f = fixture();
+  f.ctx._ref = 'preview';
+  f.ctx._snap = { adapterId: 'pi', execution: { canContinueOnDevice: true } };
+  let releasePreference, releaseDiscovery;
+  f.g.soduWorkAPI.accessPreferences.get = () => new Promise(resolve => { releasePreference = resolve; });
+  f.api.runtimes = () => new Promise(resolve => { releaseDiscovery = resolve; });
+  const ready = f.controls.ready();
+  await tick();
+  f.ctx._snap.adapterId = 'qwen';
+  f.change({ mode: 'readonly' });
+  releasePreference({ ok: true, mode: 'standard' });
+  assert.equal(await ready, false);
+  assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+  const runnerReady = f.controls.ready();
+  await tick();
+  assert.equal(await Promise.race([runnerReady, tick().then(() => 'waiting')]), 'waiting');
+  releaseDiscovery({ ok: true, runtimes: [{ id: 'qwen' }], availableRuntimes: [{ id: 'qwen' }] });
+  assert.equal(await runnerReady, true);
+  assert.equal(f.ctx._sessionOptions.accessMode, 'readonly');
+  f.controls.destroy();
+});
 test('仅表单会话的控件继承系统权限，无需打开执行底座', async()=>{
   const f=fixture();assert.equal(f.controls.state().draftOnly,true);await tick();
   assert.equal(f.controls.state().accessPolicy.mode,'readonly');

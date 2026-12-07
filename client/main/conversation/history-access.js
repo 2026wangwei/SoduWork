@@ -6,11 +6,17 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const runtime = require('../platform-connections/runtime.cjs');
+const runtimeSegments = require('./runtime-segments');
 const metadataSnapshot = require('./metadata-snapshot.cjs');
 const { assertNoLinks } = require('../plugin-resources');
 const LEGACY_OWNER_DIRECTORY = 'conversation-history-owners';
 function metadataReader(app, batch = false) {
   const root = app.getPath('userData'), directories = new Map(), values = new Map();
+  const filenames = new Map();
+  const filename = id => {
+    if (!filenames.has(id)) filenames.set(id, crypto.createHash('sha256').update(id).digest('hex') + '.json');
+    return filenames.get(id);
+  };
   const names = directory => {
     if (!directories.has(directory)) {
       try {
@@ -26,19 +32,27 @@ function metadataReader(app, batch = false) {
   const load = file => {
     if (values.has(file)) return values.get(file);
     // Most sessions have no sidecars. Only establish a snapshot for existing files.
-    try { fs.lstatSync(file); }
-    catch (error) { if (error.code === 'ENOENT') { values.set(file, null); return null; } throw error; }
+    if (!fs.lstatSync(file, { throwIfNoEntry: false })) { values.set(file, null); return null; }
     const value = JSON.parse(metadataSnapshot.read(root, file).bytes.toString('utf8'));
     if (!value || typeof value !== 'object') throw Error('Invalid conversation metadata');
     values.set(file, value);
     return value;
   };
   const read = (directory, target) => {
-    const name = crypto.createHash('sha256').update(target).digest('hex') + '.json';
+    const name = filename(target);
     if (directory === 'conversation-runtime-segments') {
       const file = path.join(root, directory, name);
       if (values.has(file)) return values.get(file);
-      const record = require('./runtime-segments').snapshot(app, file, true).record;
+      // The parent scan verified existing manifests. For an unlisted name,
+      // check the directory and file again so a new manifest is still observed.
+      if (batch && directories.has(directory) && !directories.get(directory).has(name)) {
+        const parent = fs.lstatSync(path.dirname(file), { throwIfNoEntry: false });
+        if (!parent || (parent.isDirectory() && !fs.lstatSync(file, { throwIfNoEntry: false }))) {
+          values.set(file, null);
+          return null;
+        }
+      }
+      const record = runtimeSegments.snapshot(app, file, true).record;
       values.set(file, record); return record;
     }
     return contains(directory, name) ? load(path.join(root, directory, name)) : null;
@@ -49,10 +63,10 @@ function metadataReader(app, batch = false) {
     if (!parents) {
       const index = new Map();
       try {
-        const records = require('./runtime-segments').identities(app), filenames = new Set();
+        const records = runtimeSegments.identities(app), manifestNames = new Set();
         for (const record of records) {
-          const name = crypto.createHash('sha256').update(record.id).digest('hex') + '.json';
-          filenames.add(name);
+          const name = filename(record.id);
+          manifestNames.add(name);
           values.set(path.join(root, 'conversation-runtime-segments', name), record);
           for (const part of [...record.segments, record.active]) {
             if (typeof part?.sessionId !== 'string' || !part.sessionId || part.sessionId.length > 512)
@@ -61,13 +75,13 @@ function metadataReader(app, batch = false) {
             index.get(part.sessionId).add(record.id);
           }
         }
-        directories.set('conversation-runtime-segments', filenames);
+        directories.set('conversation-runtime-segments', manifestNames);
         parents = index;
       } catch (error) { parentFailure = error; throw error; }
     }
     return parents.get(id) || [];
   };
-  read.contains = (directory, id) => contains(directory, crypto.createHash('sha256').update(id).digest('hex') + '.json');
+  read.contains = (directory, id) => contains(directory, filename(id));
   return read;
 }
 function classify(app, id, row, metadata) {

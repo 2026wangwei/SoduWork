@@ -63,6 +63,28 @@ test('legacy history upgrades at its next switch, later switches write only the 
   t.diagnostic('8 MiB archived; five incremental saves wrote ' + bytes + ' bytes including the manifests in ' + millis.toFixed(1) + ' ms');
 });
 
+test('metadata-only reads verify v2 manifest bytes once per lookup and full reads still require the parts', async t => {
+  const f = fixture(t), first = append(f.row, {role: 'user', text: 'persisted'});
+  await segments.save(f.app, first, f.row.prefix);
+  const header = f.stored(), part = path.join(f.parts, header.prefixParts[0] + '.part');
+  const snapshot = require('../main/conversation/metadata-snapshot.cjs');
+  const digest = t.mock.method(snapshot, 'digest'), read = t.mock.method(snapshot, 'read');
+  const meta = segments.read(f.app, first.id, true);
+  assert.equal(meta.prefix, undefined);
+  assert.equal(meta.owner, first.owner);
+  meta.active.sessionId = 'modified-by-caller';
+  assert.equal(segments.identities(f.app)[0].active.sessionId, first.id);
+  assert.equal(digest.mock.callCount(), 2);
+  assert.equal(read.mock.callCount(), 1, 'unchanged metadata needs no second read to parse it again');
+  fs.writeFileSync(f.file, JSON.stringify({...header, owner: 'other'}));
+  assert.equal(segments.read(f.app, first.id, true).owner, 'other');
+  assert.deepEqual(segments.read(f.app, first.id).prefix.messages, first.prefix.messages);
+  fs.unlinkSync(part);
+  assert.throws(() => segments.read(f.app, first.id), /切换记录/);
+  assert.equal(segments.read(f.app, first.id, true).owner, 'other');
+  assert.throws(() => segments.read(f.app, first.id), /切换记录/);
+});
+
 test('a failed manifest publication leaves the old chat readable and a retry never duplicates the new rows', async t => {
   const f = fixture(t), first = append(f.row, {role: 'user', text: 'original'});
   await segments.save(f.app, first, f.row.prefix);
