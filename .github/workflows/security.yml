@@ -1,10 +1,6 @@
 name: Source secret scan
 
 on:
-  push:
-    branches-ignore: ['release/**']
-    tags-ignore: ['**']
-  pull_request:
   workflow_dispatch:
   workflow_call:
     inputs:

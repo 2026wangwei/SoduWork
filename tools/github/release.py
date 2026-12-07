@@ -60,9 +60,9 @@ def context(env=None):
                 commit=sha, runId=run, tag=f"v{version}", **({"releaseBranch": branch} if branch != canonical else {}))
 
 
-def api(route, optional=False, *, payload=None):
+def api(route, optional=False, *, payload=None, repository=None):
     require(os.environ.get("GITHUB_API_URL") == "https://api.github.com", "Public GitHub API required")
-    request = urllib.request.Request("https://api.github.com/repos/" + os.environ["GITHUB_REPOSITORY"] + route,
+    request = urllib.request.Request("https://api.github.com/repos/" + (repository or os.environ["GITHUB_REPOSITORY"]) + route,
         data=json.dumps(payload).encode("utf-8") if payload is not None else None,
         headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"],
                  "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",

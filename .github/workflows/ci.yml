@@ -2,12 +2,15 @@ name: Source checks
 
 on:
   push:
-    branches-ignore: ['release/**']
     tags-ignore: ['**']
   pull_request:
+  merge_group:
   workflow_dispatch:
   workflow_call:
     inputs:
+      reuse_source:
+        type: boolean
+        default: false
       source_commit:
         description: Validated source revision supplied by the calling workflow
         type: string
@@ -21,7 +24,68 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    outputs:
+      mode: ${{ steps.route.outputs.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSE_SOURCE: ${{ inputs.reuse_source }}
+          REQUESTED_SHA: ${{ inputs.source_commit }}
+          PUBLIC_RELEASE_REPOSITORY: ${{ vars.PUBLIC_RELEASE_REPOSITORY }}
+          PROTECTED: ${{ github.ref_protected }}
+        run: python3 tools/github/check_plan.py
+
+  overlaps:
+    if: github.event_name == 'pull_request' && github.event.action == 'opened'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Report overlapping pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/github/check_plan.py --overlaps
+
+  docs:
+    needs: plan
+    if: needs.plan.outputs.mode == 'docs'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          node tools/check-docs.cjs
+          node tools/check-public-source.cjs
+          node tools/check-third-party.cjs
+          node tools/check-repository-layout.cjs
+
+  scan:
+    needs: plan
+    if: needs.plan.outputs.mode != 'pr' && (github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group')
+    uses: ./.github/workflows/security.yml
+
   startup:
+    needs: plan
+    if: needs.plan.outputs.mode == 'full'
     name: Source HTTP startup (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -94,6 +158,8 @@ jobs:
           fi
 
   javascript-quality:
+    needs: plan
+    if: needs.plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -112,6 +178,8 @@ jobs:
       - run: npm run lint
 
   frontend:
+    needs: plan
+    if: needs.plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -131,6 +199,8 @@ jobs:
         working-directory: hub-frontend
 
   client:
+    needs: plan
+    if: needs.plan.outputs.mode == 'full'
     strategy:
       fail-fast: false
       matrix:
@@ -215,6 +285,8 @@ jobs:
           node e2e/first-send-workspace.cjs
 
   runner-compatibility:
+    needs: plan
+    if: needs.plan.outputs.mode == 'full'
     name: Runner TLS and process cleanup (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -264,6 +336,12 @@ jobs:
           retention-days: 14
 
   backend:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    needs: plan
+    if: needs.plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -281,24 +359,28 @@ jobs:
           package-manager-cache: false
       - run: python -m pip install -r hub-backend/requirements-test.txt
       - name: Check for new lint violations in the pull request
-        if: github.event_name == 'pull_request'
+        if: matrix.shard == 1 && github.event_name == 'pull_request'
         run: python scripts/check_changed_lint.py HEAD^1
         working-directory: hub-backend
       - name: Report Hub type errors
+        if: matrix.shard == 1
         continue-on-error: true
         run: python -m mypy app
         working-directory: hub-backend
       - name: Check for new Hub type errors
-        if: github.event_name == 'pull_request'
+        if: matrix.shard == 1 && github.event_name == 'pull_request'
         run: python -m scripts.check_changed_types HEAD^1
         working-directory: hub-backend
-      - run: python quality_gate.py --profile release --scope backend
+      - run: python quality_gate.py --profile release --scope backend --shard-index ${{ matrix.shard }} --shard-count 2
         working-directory: hub-backend
       - name: Verify every Runner dialogue profile through real fixture subprocesses
+        if: matrix.shard == 1
         run: python -m unittest -v test_runner_dialogue
         working-directory: hub-backend
 
   postgres:
+    needs: plan
+    if: needs.plan.outputs.mode == 'full'
     name: PostgreSQL migration, backup and restore
     runs-on: ubuntu-22.04
     timeout-minutes: 20
@@ -337,3 +419,36 @@ jobs:
       - run: python tools/github/postgres.py
         env:
           DATABASE_URL: postgresql+asyncpg://soduwork:soduwork-ci-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/soduwork_ci
+
+  full:
+    name: Full source checks
+    needs: [plan, startup, javascript-quality, frontend, client, runner-compatibility, backend, postgres]
+    if: always() && needs.plan.outputs.mode == 'full'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: python3 -c "import json, os; assert all(j['result'] == 'success' for j in json.loads(os.environ['RESULTS']).values())"
+
+  verdict:
+    name: ${{ github.event_name == 'push' && 'Push checks verdict' || 'Source checks verdict' }}
+    needs: [plan, scan, docs, full]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          MODE: ${{ needs.plan.outputs.mode }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          jobs = json.loads(os.environ['RESULTS'])
+          required = ['plan']
+          mode = os.environ['MODE']
+          assert mode in ('pr', 'docs', 'full', 'verified')
+          if mode in ('docs', 'full'):
+              required.append(mode)
+              if os.environ['GITHUB_EVENT_NAME'] in ('push', 'pull_request', 'merge_group'):
+                  required.append('scan')
+          assert all(jobs[k]['result'] == 'success' for k in required)
+          PY
