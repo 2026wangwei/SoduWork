@@ -8,10 +8,11 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy import false, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..account_conversation_models import AccountConversation, ConversationProject
 from ..db import get_session
 from ..deps import current_client, identity_only
 from ..models import Client
-from ..account_conversation_models import AccountConversation, ConversationProject
 from .account_conversations import _owner
 
 router = APIRouter(prefix="/api/v1/conversation-projects", tags=["conversation-projects"])
