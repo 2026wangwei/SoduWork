@@ -405,6 +405,60 @@ test('a history gap preserves cached output and cursor, remains actionable, and 
   assert.equal(recovered.snapshot().cloudHandoff.historyGap, null);
 });
 
+test('an unchanged completed checkpoint upgrades legacy split answers from its raw events', async t => {
+  const conversation = remote();
+  conversation.receipt.source.adapterId = 'codex-harness';
+  conversation.execution.engine = 'codex-harness';
+  const f = await fixture(t, [conversation]);
+  const ref = conversation.execution.ref;
+  const first = '可读取，内容为矢量风格鸭子插画。\n\n- 底座';
+  const second = '：**云端**';
+  const legacyRows = [
+    { seq: 1, kind: 'user', text: '查看作品' },
+    { seq: 2, kind: 'say', text: first },
+    { seq: 3, kind: 'say', text: second },
+  ];
+  const rawRows = [legacyRows[0], ...legacyRows.slice(1).map(item => ({
+    ...item, streamId: 'answer', delta: true, done: false,
+  }))];
+  let rows = legacyRows;
+  f.intercept((_who, route) => {
+    if (!route.startsWith('/cloud-execution-sync/')) return;
+    const since = Number(new URL(route, 'https://fixture.invalid').searchParams.get('since'));
+    const status = rows === legacyRows ? 'running' : 'done';
+    return { conversation, page: { ref, status, last: 3, persistedThrough: 3, hasMore: false,
+      items: rows.filter(item => item.seq > since) }, attachments: [] };
+  });
+  const legacy = f.controller();
+  assert.equal((await legacy.synchronization.tick()).ok, true);
+  const id = (await legacy.history()).chats[0].id;
+  const receiptFile = path.join(f.root, 'conversation-handoffs', crypto.createHash('sha256').update(id).digest('hex') + '.json');
+  const record = JSON.parse(await fs.readFile(receiptFile, 'utf8'));
+  const owner = require('../main/conversation/cloud-execution-sync').scope(identity());
+  const rawPage = path.join(f.root, 'cloud-execution-sync', owner,
+    crypto.createHash('sha256').update(conversation.id + '\0' + ref).digest('hex'), record.syncState.pages[0]);
+  const saved = JSON.stringify({ from: 0, through: 3, items: rawRows });
+  await fs.writeFile(rawPage, saved);
+  record.syncSnapshot.status = 'done';
+  record.remoteState = 'done';
+  delete record.syncState.outputProjectionVersion;
+  await fs.writeFile(receiptFile, JSON.stringify(record));
+  rows = rawRows;
+  f.calls.length = 0;
+
+  const upgraded = f.controller();
+  assert.equal((await upgraded.synchronization.tick()).ok, true);
+  assert.ok(f.calls.some(({ route }) => route.startsWith('/cloud-execution-sync/') && route.includes('since=3&')));
+  const updated = JSON.parse(await fs.readFile(receiptFile, 'utf8'));
+  assert.equal(updated.syncState.cursor, 3);
+  assert.ok(updated.syncState.outputProjectionVersion);
+  assert.equal(await fs.readFile(rawPage, 'utf8'), saved);
+  const view = await upgraded.reopen(id, 'legacy-stream-upgrade'); f.views.push(view);
+  const assistants = view.snapshot().messages.filter(row => row.role === 'assistant');
+  assert.deepEqual(assistants.map(row => row.blocks.map(block => block.text)), [[first + second]]);
+  assert.equal(assistants[0].done, true);
+});
+
 test('closed-view reconciliation downloads results and clears only an authoritative empty attachment index', async t => {
   const http = require('node:http'), bytes = Buffer.from('Report completed while the desktop was closed');
   let downloads = 0, clock = 1000, attachmentState = 'present';

@@ -12,6 +12,7 @@ const { connectionScope: scope } = require('../platform-connections/runtime.cjs'
 const { fetchWithDeviceAuthRetry } = require('../device-auth-request');
 const { previewPath } = require('../pi-session/attachment-contract');
 const liveOutput = require('./task-live-output');
+const executionProjection = require('./cloud-execution-projection');
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -702,9 +703,10 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     // Keep the current desktop view pointed at the private cloud result
     // directory. The directory is deliberately separate from a handed-off
     // local workspace and is never returned as the session's working cwd.
-    const output = liveOutput.create(handle, record.taskId, { includeUser: true });
+    const output = liveOutput.create(handle, record.taskId, { includeUser: true, coalesceText: true });
     const watch = { timer: null, timerDue: 0, startedAt: -Infinity, retryAfter: 0,
-      closed: false, pending: false, cursor: 0, sawFirstUser: false, state: null, error: '', artifactsKey: '', wakeUntil: 0, refreshRequested: false };
+      closed: false, pending: false, cursor: 0, sawFirstUser: false, state: null, error: '', artifactsKey: '',
+      outputFinished: '', wakeUntil: 0, refreshRequested: false };
     const original = { close: handle.close, snapshot: handle.snapshot, uiSnapshot: handle.uiSnapshot,
       cancel: handle.cancel, selectModel: handle.selectModel, setAccessPolicy: handle.setAccessPolicy,
       outputs: handle.outputs, outputSnapshot: handle.outputSnapshot, outputSnapshotAsync: handle.outputSnapshotAsync };
@@ -770,7 +772,15 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
         await output.consume(live.ref, page.items);
         if (page.items?.some(item => item?.kind === 'user')) watch.sawFirstUser = true;
         watch.more = typeof page.hasMore === 'boolean' ? page.hasMore : page.items?.length >= 400 && Number(page.last) > watch.cursor;
-        watch.cursor = Math.max(watch.cursor, Number(page.last || 0));
+        const cursor = Math.max(watch.cursor, Number(page.last || 0));
+        const finishKey = live.ref + ':' + cursor;
+        if (watch.outputFinished !== finishKey && executionProjection.outputDrained(page, cursor, watch.more)) {
+          await identity(live);
+          if (watch.closed) return;
+          await output.finish(live.ref);
+          watch.outputFinished = finishKey;
+        }
+        watch.cursor = cursor;
         const artifactsKey = live.ref + ':' + page.status + ':' + watch.cursor;
         if (['done', 'completed', 'failed', 'stopped'].includes(page.status) && !watch.more &&
             watch.artifactsKey !== artifactsKey) {
@@ -893,7 +903,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
   }
   const executionSelection = require('./cloud-execution-selection').create({ app, read, save, guard, identity, request, view, notify, busy });
   // Directory aliases can reopen remote views, but only durable receipts can own a sync checkpoint.
-  const projection = require('./cloud-execution-projection').create({ app, root, read: readReceipt, save,
+  const projection = executionProjection.create({ app, root, read: readReceipt, save,
     materialize: materializeOutputs, directory: outputCache.directory });
   const synchronization = require('./cloud-execution-sync').create({ ...syncOptions, app, identityOf, request, open: projection.open, discovery,
     changed: presence => {

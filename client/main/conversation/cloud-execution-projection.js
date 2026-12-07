@@ -9,7 +9,15 @@ const { connectionScope } = require('../platform-connections/runtime.cjs');
 const { scope } = require('./cloud-execution-sync');
 const { directoryTitle, pageTitle } = require('./cloud-title.cjs');
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
+const OUTPUT_PROJECTION_VERSION = 1;
+const TERMINAL_OUTPUT_STATES = new Set(['done', 'completed', 'failed', 'stopped', 'interrupted', 'cancelled', 'canceled', 'error']);
 class CacheRecovery extends Error {}
+
+function outputDrained(page, cursor, hasMore = page?.hasMore) {
+  return TERMINAL_OUTPUT_STATES.has(page?.status) && !hasMore && !page.historyGap &&
+    (page.persistedThrough === undefined || cursor === page.persistedThrough);
+}
+
 function validCheckpoint(state) {
   if (!Number.isSafeInteger(state?.cursor) || state.cursor < 0 || !Array.isArray(state.pages) ||
       (state.generation && !/^[a-f0-9-]{36}$/.test(state.generation))) return false;
@@ -159,11 +167,11 @@ function create({ app, root, read, save, materialize, directory }) {
       if (!Array.isArray(saved?.snapshot?.messages)) throw new CacheRecovery('Invalid projection view');
       handle = await require('./cloud-conversation-view').create({ app, ref: 'sync-' + hash(sessionId), record, saved,
         recordOf: () => read(sessionId), artifactDirectory: () => directory(app, read(sessionId)) });
-      const restored = liveOutput.create(handle, receipt.taskId, { includeUser: true });
+      const restored = liveOutput.create(handle, receipt.taskId, { includeUser: true, coalesceText: true });
       let replayed = 0;
       // Replay committed raw pages as well as the rendered journal. This restores
       // unfinished streaming fragments without resending any execution command.
-      // Unchanged historical executions never load their transcript during a scan.
+      // The same replay upgrades old journals even at an unchanged cursor.
       for (const name of read(sessionId).syncState.pages || []) {
         await check();
         if (!/^\d+-\d+\.json$/.test(name)) throw new CacheRecovery('Invalid projection page name');
@@ -180,6 +188,7 @@ function create({ app, root, read, save, materialize, directory }) {
         const current = read(sessionId);
         if (!current?.syncDetailSaved || current.syncArtifactsPending || current.syncArtifactError ||
             current.syncSnapshot?.historyGap || current.syncRecovery?.historyGap ||
+            current.syncState?.outputProjectionVersion !== OUTPUT_PROJECTION_VERSION ||
             current.syncState?.ref !== ref) return false;
         return true;
       },
@@ -192,8 +201,12 @@ function create({ app, root, read, save, materialize, directory }) {
             !Number.isSafeInteger(page.persistedThrough) || page.last > page.persistedThrough || !Array.isArray(page.items)))
           throw Error('云端执行分页或连续水位无效');
         const through = page?.last ?? cursor;
-        const nextPages = [...(read(sessionId).syncState.pages || [])];
-        if (through > cursor) {
+        const previous = read(sessionId);
+        const replay = previous.syncState.outputProjectionVersion !== OUTPUT_PROJECTION_VERSION;
+        const finish = outputDrained(page, through) &&
+          (through > cursor || replay || !outputDrained(previous.syncSnapshot, cursor));
+        const nextPages = [...(previous.syncState.pages || [])];
+        if (through > cursor || (cursor > 0 && (replay || finish))) {
           try { await restoreOutput(); }
           catch (error) {
             if (!(error instanceof CacheRecovery)) throw error;
@@ -202,6 +215,8 @@ function create({ app, root, read, save, materialize, directory }) {
             cursor = 0;
             return { restarted: true };
           }
+        }
+        if (through > cursor) {
           const name = cursor + '-' + through + '.json';
           const pageRoot = pageDirectory();
           await fs.mkdir(pageRoot, { recursive: true, mode: 0o700 });
@@ -209,6 +224,10 @@ function create({ app, root, read, save, materialize, directory }) {
           await check();
           await output.consume(ref, page.items);
           nextPages.push(name);
+        }
+        if (finish && output) {
+          await check();
+          await output.finish(ref);
         }
         await check();
         const current = read(sessionId), meta = details.conversation;
@@ -221,7 +240,7 @@ function create({ app, root, read, save, materialize, directory }) {
           syncSnapshot: page ? { ...page, items: [] } : null,
           cloudApprovals: Array.isArray(details.approvals) ? details.approvals : [],
           cloudMessages: Array.isArray(details.messages) ? details.messages : [], syncArtifactsPending: true,
-          syncState: { ...current.syncState, ref, cursor: through, pages: nextPages,
+          syncState: { ...current.syncState, ref, cursor: through, pages: nextPages, outputProjectionVersion: OUTPUT_PROJECTION_VERSION,
             ...(checkTitle || current.syncState.noUserInPrefix ? { noUserInPrefix: checkTitle && !title } : {}) },
           ...(page?.activeExecutionSelection ? { activeExecutionSelection: page.activeExecutionSelection } : {}),
           ...(meta.artifactUrl ? { artifactUrl: meta.artifactUrl } : {}),
@@ -255,4 +274,4 @@ function create({ app, root, read, save, materialize, directory }) {
   }
   return { open, recoverCache };
 }
-module.exports = { create };
+module.exports = { create, outputDrained };

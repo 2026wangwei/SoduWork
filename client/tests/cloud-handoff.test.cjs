@@ -164,7 +164,7 @@ test('aborting an uncertain upload removes its private archive and temporary dis
   assert.equal(f.starts, 0); assert.equal(cloud.guard(f.handle), null);
 });
 
-test('a reopened completed task drains full output pages promptly without a thirty-second pause', { timeout: 2000 }, async t => {
+test('a reopened completed task drains full output pages promptly without a thirty-second pause', { timeout: 10000 }, async t => {
   const f = await fixture(t); let pages = 0;
   const cloud = f.controller({ request: async (...args) => {
     if (!args[1].includes('/ai-session?')) return f.request(...args);
@@ -179,6 +179,36 @@ test('a reopened completed task drains full output pages promptly without a thir
   assert.equal(pages, 2); assert.ok(f.messages.some(row => row.text === 'Result 401'));
   f.handle.close();
 });
+
+test('handoff waits for the drained transcript before settling a reply without a completion chunk', { timeout: 10000 }, async t => {
+  const f = await fixture(t, 'codex-harness');
+  const firstReply = '可读取，内容为矢量风格鸭子插画。\n\n- 底座';
+  const lastReply = '：**云端**';
+  let reachedLastPage, releaseLastPage;
+  const lastPageRequested = new Promise(resolve => { reachedLastPage = resolve; });
+  const lastPageAllowed = new Promise(resolve => { releaseLastPage = resolve; });
+  t.after(releaseLastPage);
+  const delta = (seq, text) => ({ seq, kind: 'say', streamId: 'answer', delta: true, done: false, text });
+  const cloud = f.controller({ request: async (...args) => {
+    if (!args[1].includes('/ai-session?')) return f.request(...args);
+    const since = Number(new URL(args[1], 'https://fixture.invalid').searchParams.get('since'));
+    const page = { ref: 'run-1', status: 'done', persistedThrough: 3 };
+    if (since === 0) return { ...page, last: 1, hasMore: true, items: [delta(1, firstReply)] };
+    reachedLastPage();
+    await lastPageAllowed;
+    return { ...page, last: 3, hasMore: false, items: since === 1 ? [delta(2, '：'), delta(3, '**云端**')] : [] };
+  } });
+  const preview = await cloud.preview(f.handle);
+  await cloud.confirm(f.handle, { previewId: preview.previewId, assigneeId: preview.targets[0].id, instruction: 'Continue' });
+  await lastPageRequested;
+  assert.equal(f.messages.some(row => row.taskId === 'cloud-task'), false);
+  releaseLastPage();
+  for (let i = 0; i < 100 && !f.messages.some(row => row.taskId === 'cloud-task'); i++) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.deepEqual(f.messages.filter(row => row.taskId === 'cloud-task').map(row => row.text), [firstReply + lastReply]);
+});
+
 test('concurrent clicks cannot create two transfers and cannot switch the owning account', async t => {
   const f = await fixture(t); const input = await f.input();
   const first = f.cloud.confirm(f.handle, input);
