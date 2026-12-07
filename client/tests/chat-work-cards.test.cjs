@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { File } = require('node:buffer');
 
-function boot(shared = new Map()) {
+function boot(shared = new Map(), schedule = setTimeout) {
   let account = 'alice', serial = 0, captured = null;
   const calls = { reserve: 0, opened: [], saved: [], errors: [], selections: [] };
   const selectionKey = id => account + id + ':selection';
@@ -37,7 +37,7 @@ function boot(shared = new Map()) {
   const ctx = {_sessionId: '', _ref: '', _draftKey: 'new', _sessionOptions: {}, _viewEpoch: 0, _snap: null,
     _api: () => api, _mount: () => null, refreshHistory() {}, _render() {},
     async _openWorkAction(command, options) { calls.opened.push({command, options}); return true; }};
-  const g = {console, setTimeout, clearTimeout, File, Uint8Array, crypto: require('node:crypto').webcrypto,
+  const g = {console, setTimeout: schedule, clearTimeout, File, Uint8Array, crypto: require('node:crypto').webcrypto,
     btoa: value => Buffer.from(value, 'binary').toString('base64'), atob: value => Buffer.from(value, 'base64').toString('binary'),
     SoduWorkAPI: {taskStorageKey: () => account,
       getTask: async id => ({id, title:'已保存需求', status:'todo', triageStage:'ready'})}, petSay: value => calls.errors.push(value),
@@ -71,7 +71,10 @@ test('conversation automation stays in the transcript after closing and restorin
 });
 
 test('stalled card recovery terminates and late replies cannot replace a newer conversation', async () => {
-  const h = boot(); h.ctx.OPEN_TIMEOUT_MS = 20;
+  const h = boot(new Map(), (callback, ms) => {
+    assert.equal(ms, 30000);
+    return setTimeout(callback, 5);
+  });
   let release;
   const read = h.api.workCards;
   h.api.workCards = id => id === 'stalled' ? new Promise(resolve => { release = resolve; }) : read(id);
@@ -87,7 +90,10 @@ test('stalled card recovery terminates and late replies cannot replace a newer c
 });
 
 test('switching away from pending recovery stays independent of the earlier request', async () => {
-  const h = boot(); h.ctx.OPEN_TIMEOUT_MS = 20;
+  const h = boot(new Map(), (callback, ms) => {
+    assert.equal(ms, 30000);
+    return setTimeout(callback, 5);
+  });
   const read = h.api.workCards;
   h.api.workCards = id => id === 'stalled' ? new Promise(() => {}) : read(id);
   const pending = h.cards.restore('stalled');
