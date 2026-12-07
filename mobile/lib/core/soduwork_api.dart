@@ -1236,6 +1236,17 @@ class SoduWorkApi {
     ),
   );
 
+  Future<Map<String, dynamic>> saveConversationProjectBatch(
+    String directoryRevision,
+    List<Map<String, dynamic>> edits,
+  ) async => _asMap(
+    await _authorized(
+      'POST',
+      '/api/v1/conversation-projects/batch',
+      body: {'directoryRevision': directoryRevision, 'edits': edits},
+    ),
+  );
+
   Future<Map<String, dynamic>> accountCloudDirectory(String cursor) async =>
       _asMap(await _authorized('GET', '/api/v1/cloud-conversations?limit=100&cursor=${Uri.encodeComponent(cursor)}'));
 
