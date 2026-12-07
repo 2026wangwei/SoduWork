@@ -257,10 +257,15 @@
       pop.showPopover?.();
       renderThinking(current); positionModels();
       pop.querySelector('input').focus({ preventScroll: true });
-      if (reusableModel(current)) { list(); positionModels(); }
-      else await loadModels();
+      if (reusableModel(current)) {
+        list(); positionModels();
+        if (verifiedModel.catalogComplete) return;
+      }
+      // An explicit picker open can retry the Hub even while its background
+      // catalog read is in backoff. A send only needs its selected model.
+      await loadModels(false, verifiedModel?.scope === modelScope() && verifiedModel.retryManaged);
     });
-    function loadModels(force = false) {
+    function loadModels(force = false, retryManaged = false) {
       const state = options.state();
       if (lifecycle.signal.aborted || state.readOnlyHistory || (!state.ref && !state.draftOnly)) return Promise.resolve(false);
       const scope = modelScope();
@@ -268,7 +273,7 @@
         return catalogFlight.promise;
       verifiedModel = null;
       supersedeCatalog();
-      const flight = { scope, version: ++catalogVersion, deadline: Date.now() + MODEL_WAIT_MS,
+      const flight = { scope, retryManaged, version: ++catalogVersion, deadline: Date.now() + MODEL_WAIT_MS,
         stage: 'read', invalidated: false, done: false, stale: false, error: null };
       flight.superseded = new Promise(resolve => { flight.wake = resolve; });
       catalogFlight = flight;
@@ -298,8 +303,9 @@
         const native = runtime.modelMode === 'account';
         const response = native ? (current.cloudHandoff ? { models: [] } : await read(global.soduWorkAPI.conversationSession.runtimeModels(adapter, current.devicePreview ? undefined : current.ref, adapter === 'codex'))) :
           await read(global.SoduWorkAPI.myModels({
-            forSelection: true, localDefaults: !current.cloudHandoff && !(historyChoice && !historyLocal),
+            forSelection: true, localDefaults: Boolean(current.devicePreview && !current.cloudHandoff && !historyChoice),
             ...(historyLocal ? { historyChoice: selectedAtStart } : historyChoice ? { refreshManaged: true } : {}),
+            ...(flight.retryManaged ? { refreshManaged: true, recoverManagedFailure: true } : {}),
           }));
         if (!valid()) return stale();
         if (native) {
@@ -325,9 +331,9 @@
             (!current.cloudHandoff || !deviceLocal(row));
           rows = (response.usable || []).filter(allowed)
             .sort((a, b) => Number(deviceLocal(b)) - Number(deviceLocal(a)))
-            .map(row => ({ name: row.name, label: row.label || row.name, subtitle: subtitle(row) }));
+            .map(row => ({ name: row.name, label: row.label || row.name, subtitle: subtitle(row), localOnly: deviceLocal(row) }));
           if (adapter === 'pi' && global.SoduWorkModelChoice) rows.push(...(response.mediaUsable?.image || []).filter(allowed).map(row => ({
-            name: SoduWorkModelChoice.imageKey(row), label: '生成图片 · ' + (row.label || row.name), subtitle: subtitle(row),
+            name: SoduWorkModelChoice.imageKey(row), label: '生成图片 · ' + (row.label || row.name), subtitle: subtitle(row), localOnly: deviceLocal(row),
           })));
         }
         if (!native || adapter === 'codex' && !current.cloudHandoff && !selectedAtStart && rows.length) {
@@ -392,9 +398,12 @@
         catalogScope = scope;
         const selected = chosenName(options.state());
         const known = rows.find(row => row.name === selected || row.historyAlias === selected);
-        if (catalog.cacheVerifiedModel !== false && !native && known && !managedChoiceBlocked && response.managedCatalogUnavailable !== true &&
-            (known.localOnly ? Number.isSafeInteger(response.localRevision) : Boolean(response.revision)))
-          verifiedModel = { scope, name: selected, expiresAt: Date.now() + 15000 };
+        if (catalog.cacheVerifiedModel !== false && !native && known && !managedChoiceBlocked &&
+            (known.localOnly ? !response.localCatalogUnavailable && Number.isSafeInteger(response.localRevision)
+              : !response.managedCatalogUnavailable && Boolean(response.revision)))
+          verifiedModel = { scope, name: selected, expiresAt: Date.now() + 15000,
+            catalogComplete: !response.managedCatalogUnavailable && !response.localCatalogUnavailable,
+            retryManaged: Boolean(response.managedCatalogUnavailable) };
         render();
         if (pop.hidden) return !managedChoiceBlocked;
         if (nativeMode(options.state()) && nativeView === 'effort') {

@@ -196,6 +196,21 @@ test('absent native metadata is unknown rather than corrupt and cannot authorize
   assert.equal(fs.existsSync(app.getPath('userData')), false, 'Reading unknown history must not claim ownership');
 });
 
+test('a manifest written after the directory scan protects a newly attached private segment', t => {
+  const f = fixture(t), segments = require('../main/conversation/runtime-segments');
+  const privateId = 'private-child';
+  f.save('requirement-session-context', privateId, { version: 1, owner: runtime.scope(f.b), hub: f.b.hub });
+  assert.equal(access.visible(f.app, [f.row], f.a).length, 1);
+  const identities = segments.identities;
+  t.mock.method(segments, 'identities', app => {
+    const records = identities(app);
+    f.save('conversation-runtime-segments', f.row.id, { version: 1, id: f.row.id, owner: runtime.scope(f.a),
+      segments: [{ sessionId: f.row.id, adapterId: 'pi' }], active: { sessionId: privateId, adapterId: 'pi' } });
+    return records;
+  });
+  assert.deepEqual(access.visible(f.app, [f.row], f.a), []);
+});
+
 test('repeated 1200-row directories use bounded metadata batches and never read transcript bodies', t => {
   const f = fixture(t), rows = Array.from({ length: 1200 }, (_, i) => ({ id: 'local-' + i, localReplica: true,
     adapterId: 'pi', creator: f.row.creator }));

@@ -293,7 +293,7 @@ function _seed(acc, piSession, options) {
     acc.completeArchiveSnapshot = () => {
       // Freeze the complete native record once, when retiring the live Pi segment.
       // The bounded UI pages intentionally omit tool bodies and cannot be joined for handover.
-      const complete = stream.create();
+      const complete = stream.create({ archiveReplay: true });
       _seed(complete, piSession, { ...opts, archivePages: false, completeHistory: true });
       if (complete.state.messages.length < earlierMessages + acc.state.messages.length ||
           complete.state.tools.length < toolOffset + acc.state.tools.length)
