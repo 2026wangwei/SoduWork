@@ -80,6 +80,27 @@ async function json(url, headers) {
   return res.json();
 }
 
+function probeIdentity(credential) {
+  if (typeof credential === 'string' && credential.length) return credential;
+  assert.ok(credential && /^[A-Za-z0-9][A-Za-z0-9._:-]{2,63}$/.test(credential.device || '') &&
+    typeof credential.key === 'string' && credential.key.length >= 32 && credential.key.length <= 256,
+  'Expected an activated probe device and enrollment key');
+  return credential.device;
+}
+
+async function deviceSession(origin, credential) {
+  probeIdentity(credential);
+  if (typeof credential === 'string') return credential;
+  const response = await fetch(origin + '/api/v1/clients/enroll', { method: 'POST', redirect: 'error',
+    headers: { 'Content-Type': 'application/json', 'X-Device-Key': credential.key },
+    body: JSON.stringify({ device: credential.device }), signal: AbortSignal.timeout(60000) });
+  assert.ok(response.ok, 'Probe enrollment failed: ' + response.status);
+  const result = await response.json();
+  assert.ok(result.activationRequired === false && typeof result.session === 'string' && result.session.length,
+    'Release probe device must already be activated');
+  return result.session;
+}
+
 async function probe(ctx, item, devices, trustedKeys = trust) {
   const info = await json(ctx.origin + publicRoutes(item)[0]);
   const data = item.platform === 'linux' ? info.formats[item.format] :
@@ -93,14 +114,15 @@ async function probe(ctx, item, devices, trustedKeys = trust) {
     return json(ctx.origin + '/api/v1/client-updates/check?' + query, { Authorization: 'Device ' + token });
   };
   await verifyDownload(ctx.origin + publicRoutes(item)[1], item);
-  const old = await check(ctx.previous, devices.old);
+  const session = await deviceSession(ctx.origin, devices.old);
+  const old = await check(ctx.previous, session);
   assert.ok(old.hasUpdate && !old.manualInstallRequired);
   const m = validateManifest(old.manifest, trustedKeys, item.platform);
   assert.ok(m.version === ctx.version && m.arch === item.arch && m.channel === 'stable' &&
     m.artifact.name === item.name && m.artifact.sha256 === item.sha256 && m.artifact.size === item.size);
   await verifyDownload(ctx.origin + m.artifact.url, item, { fetcher: (url, options) =>
-    fetch(url, { ...options, headers: { Authorization: 'Device ' + devices.old } }) });
-  assert.equal((await check(ctx.version, devices.current)).hasUpdate, false);
+    fetch(url, { ...options, headers: { Authorization: 'Device ' + session } }) });
+  assert.equal((await check(ctx.version, await deviceSession(ctx.origin, devices.current))).hasUpdate, false);
   return { name: item.name, id: m.releaseId, sha256: item.sha256, size: item.size, version: ctx.version };
 }
 
@@ -116,12 +138,14 @@ async function main() {
   let probes;
   try { probes = JSON.parse(e.SODUWORK_UPDATE_PROBES); }
   catch { throw new Error('Configure valid CLIENT_UPDATE_PROBES JSON for this environment'); }
-  const tokens = new Set();
+  const identities = new Set();
   for (const i of items) {
     const pair = probes[[i.platform, i.arch, i.format].join('-')];
-    for (const token of [pair?.old, pair?.current]) {
-      assert.ok(typeof token === 'string' && token.length > 0 && !tokens.has(token), 'Configure separate update probe devices');
-      tokens.add(token);
+    for (const credential of [pair?.old, pair?.current]) {
+      const id = probeIdentity(credential);
+      assert.ok(!identities.has(id), 'Configure separate update probe devices');
+      identities.add(id);
+      if (typeof credential !== 'string') await deviceSession(ctx.origin, credential);
     }
     const live = await json(ctx.origin + publicRoutes(i)[0]);
     assert.ok(live.available && [ctx.previous, ctx.version].includes(live.version), 'Unexpected live version');
@@ -143,5 +167,5 @@ async function main() {
   for (const item of items) releases.push(await probe(ctx, item, probes[[item.platform, item.arch, item.format].join('-')]));
   await contract.write('release-evidence/publication.json', { ...ctx, releases, baseline });
 }
-module.exports = { inventory, probe, publish };
+module.exports = { inventory, probe, publish, deviceSession };
 if (require.main === module) main().catch(err => { console.error(err.code || err.name, err.message.split('\n')[0]); process.exitCode = 1; });

@@ -65,3 +65,18 @@ test('a Windows probe checks the actual installer name, signed bytes and separat
   assert.equal((await probe(ctx, file, { old: 'older-device', current: 'current-device' }, trusted)).id, id);
   assert.deepEqual(checked, [[ctx.previous, 'Device older-device'], [ctx.version, 'Device current-device']]);
 });
+
+test('only an activated probe can renew a device session', async t => {
+  const { deviceSession } = require('./promote-client.cjs');
+  const input = { device: 'fixture-probe', key: 'x'.repeat(32) };
+  let activated = false;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, ctx.origin + '/api/v1/clients/enroll');
+    assert.equal(options.headers['X-Device-Key'], input.key);
+    assert.deepEqual(JSON.parse(options.body), { device: input.device });
+    return Response.json({ activationRequired: !activated, session: activated ? 'test-session' : null });
+  });
+  await assert.rejects(deviceSession(ctx.origin, input), /already be activated/);
+  activated = true;
+  assert.equal(await deviceSession(ctx.origin, input), 'test-session');
+});
