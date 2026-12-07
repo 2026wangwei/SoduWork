@@ -53,6 +53,14 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(ctx["version"], version)
                 self.assertEqual(ctx["tag"], "v" + version)
 
+    def test_slashless_maintenance_branch_verifies_its_own_head(self):
+        ctx = release.context({**self.env, "GITHUB_REF": "refs/heads/release1.2.x"})
+        gate = {"protection_rules": [{"type": "required_reviewers", "reviewers": [{"id": 1}]}]}
+        with patch.object(release, "api", side_effect=[{"private": False}, gate,
+                          {"object": {"sha": ctx["commit"]}}]) as api:
+            release.preflight(ctx)
+            api.assert_called_with("/git/ref/heads/release1.2.x")
+
     def test_context_rejects_other_series_and_version_specific_branches(self):
         for ref in ["refs/heads/release/1.2.3", "refs/heads/release/1.3.x",
                     "refs/heads/release/2.2.x", "refs/heads/release/1.20.x",

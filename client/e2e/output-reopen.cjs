@@ -33,7 +33,7 @@ if (typeof electron === 'string') {
     { seq: 2, kind: 'say', text: '报告已落盘（`2026-09-30-soduwork-2026-09-30.md`）。' },
   ];
   async function click(expression) {
-    let point, previous, geometry, stillFrames = 0;
+    let point, previous, geometry, hoverPoint, stillFrames = 0;
     const input = win.webContents.debugger;
     if (!input.isAttached()) input.attach('1.3');
     const scrollPoint = await js(`(() => {
@@ -52,6 +52,16 @@ if (typeof electron === 'string') {
       await until(() => js('window.fixtureWheel'));
     }
     await js(`(${expression})?.scrollIntoView({block:'center', behavior:'instant'})`);
+    // sendInputEvent requires a focused BrowserWindow. Direct Chromium input
+    // to this test's WebContents even when other Electron jobs own the desktop.
+    await js(`(() => {
+      window.fixtureClick = [];
+      for (const type of ['pointerdown','pointerup','click']) document.addEventListener(type, event => {
+        const target = ${expression};
+        window.fixtureClick.push({ type, trusted: event.isTrusted, hit: Boolean(target?.contains(event.target)),
+          target: event.target.tagName + '.' + event.target.className, x: event.clientX, y: event.clientY });
+      }, { once: true, capture: true });
+    })()`);
     try {
       await until(async () => {
         geometry = await js(`(() => {
@@ -69,21 +79,28 @@ if (typeof electron === 'string') {
         // A cached message can reflow as the pane closes and the transcript is hydrated.
         const stable = geometry?.visible && previous?.visible && geometry.x === previous.x && geometry.y === previous.y;
         stillFrames = stable ? stillFrames + 1 : 0;
-        if (stillFrames >= 3) point = { x: geometry.x, y: geometry.y };
+        if (stillFrames >= 3) {
+          const candidate = { x: geometry.x, y: geometry.y };
+          // Poll from Node because a hidden BrowserWindow can suspend animation frames.
+          if (hoverPoint?.x !== candidate.x || hoverPoint?.y !== candidate.y) {
+            await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', ...candidate });
+            hoverPoint = candidate;
+          } else {
+            const ready = await js(`(() => {
+              const target = ${expression};
+              return Boolean(target?.matches(':hover') &&
+                target.contains(document.elementFromPoint(${candidate.x}, ${candidate.y})));
+            })()`);
+            if (ready) point = candidate;
+            else hoverPoint = null;
+          }
+        } else {
+          hoverPoint = null;
+        }
         previous = geometry;
         return point;
       });
     } catch { throw Error('Click did not settle: ' + expression + ' ' + JSON.stringify(geometry)); }
-    // sendInputEvent requires a focused BrowserWindow. Direct Chromium input
-    // to this test's WebContents even when other Electron jobs own the desktop.
-    await js(`(() => {
-      window.fixtureClick = [];
-      for (const type of ['pointerdown','pointerup','click']) document.addEventListener(type, event => {
-        const target = ${expression};
-        window.fixtureClick.push({ type, trusted: event.isTrusted, hit: Boolean(target?.contains(event.target)),
-          target: event.target.tagName + '.' + event.target.className, x: event.clientX, y: event.clientY });
-      }, { once: true, capture: true });
-    })()`);
     // Queue both ordered input events before waiting for their acknowledgements.
     await Promise.all(['mousePressed','mouseReleased'].map(type =>
       input.sendCommand('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 })));
