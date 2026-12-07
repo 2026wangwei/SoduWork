@@ -83,12 +83,12 @@ test('reasoning recovery respects the total continuation cap and unsettled contr
 
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { resultState } = require('../main/pi-session/task-turn');
-async function nativeFixture(t, opts = {}) {
+async function nativeFixture(t, opts = {}, thinkingLevel = 'medium') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-reasoning-recovery-'));
   const f = await require('../e2e/fixtures/resumed-pi.cjs').create(root, { signal: t.signal,
     modelOptions: { maxOutputTokens: 4096, reasoning: true, thinkingFormat: 'openai', supportsReasoningEffort: true, ...opts } });
   t.after(async () => { await f.close(); fs.rmSync(root, { recursive: true, force: true }); });
-  await f.open({ thinkingLevel: 'medium' });
+  await f.open({ thinkingLevel });
   return f;
 }
 function reasoningLength(response) {
@@ -131,6 +131,44 @@ for (const withTool of [false, true]) {
     assert.ok(f.handle.snapshot().messages.some(row => row.blocks?.some(block =>
       block.text === 'Preserved reasoning checkpoint.' && block.reasoningPhase === 'limit')));
     assert.equal(f.handle.snapshot().messages.filter(row => row.role === 'user').length, 2);
+  });
+}
+
+for (const [scenario, initial, thinkingLevelMap, expected] of [
+  ['off has no wire value', 'off', undefined, 'low'],
+  ['minimal maps to high', 'off', { minimal: 'high', low: 'low' }, 'low'],
+  ['minimal is explicitly supported', 'high', { off: null, minimal: 'minimal', low: null }, 'minimal'],
+  ['medium is the lowest supported effort', 'high', { off: null, minimal: null, low: null }, 'medium'],
+]) {
+  test(`native Pi lowers recovery effort when ${scenario}`, { timeout: 30000 }, async t => {
+    const f = await nativeFixture(t, { thinkingLevelMap }, initial);
+    f.reply(body => body.reasoning_effort === expected ? { text: 'A concise answer.' } : { respond: reasoningLength });
+    const result = await f.handle.submit('Answer briefly.').completion;
+    assert.equal(resultState(result), 'completed', f.handle.snapshot().statusText);
+    assert.deepEqual(f.requests.map(body => body.reasoning_effort), [initial === 'off' ? undefined : initial, expected]);
+    assert.ok(f.requests.every(body => (body.max_tokens ?? body.max_completion_tokens) === 4096));
+    assert.equal(f.handle.snapshot().thinking.level, initial);
+    f.reply(() => ({ text: 'Next answer.' }));
+    assert.equal(resultState(await f.handle.submit('Another question.').completion), 'completed');
+    assert.equal(f.requests.at(-1).reasoning_effort, f.requests[0].reasoning_effort);
+  });
+}
+
+test('reasoning recovery preserves an explicit provider off value', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t, { thinkingLevelMap: { off: 'none' } }, 'off');
+  f.reply((_body, count) => count === 1 ? { respond: reasoningLength } : { text: 'A concise answer.' });
+  assert.equal(resultState(await f.handle.submit('Answer briefly.').completion), 'completed');
+  assert.deepEqual(f.requests.map(body => body.reasoning_effort), ['none', 'none']);
+});
+
+for (const wire of ['low', 'none']) {
+  test(`reasoning recovery never raises a mapped ${wire} effort`, { timeout: 30000 }, async t => {
+    const f = await nativeFixture(t, { thinkingLevelMap: { off: null, minimal: null, low: null,
+      medium: 'high', high: wire } }, 'high');
+    f.reply(() => ({ respond: reasoningLength }));
+    const result = await f.handle.submit('Answer briefly.').completion;
+    assert.equal(result.failureKind, 'output-incomplete');
+    assert.deepEqual(f.requests.map(body => body.reasoning_effort), [wire, wire]);
   });
 }
 
