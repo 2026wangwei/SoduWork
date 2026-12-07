@@ -825,9 +825,10 @@
             .flatMap(value => JSON.parse(value.hash)?.chatIds || [])]);
         const getAccount = () => store.getAccount ? store.getAccount() : store.get();
         const local = new Map(getAccount().projects.filter(row => !row.appId).map(row => [row.id, row]));
-        for (const id of new Set([...local.keys(), ...remote.keys(), ...Object.keys(checkpoints)])) {
-          if (!current()) return;
-          // A previous project's save may have awaited while this project was edited.
+        const ids = [...new Set([...local.keys(), ...remote.keys(), ...Object.keys(checkpoints)])];
+        const directoryRevision = reply.directoryRevision;
+        const atomic = typeof directoryRevision === 'string' && !!api.saveConversationProjects;
+        const plan = id => {
           const here = getAccount().projects.find(row => row.id === id && !row.appId);
           const there = remote.get(id), saved = checkpoints[id];
           const hash = digest(here);
@@ -835,12 +836,54 @@
           // projection without erasing the recoverable local layout.
           const savedHash = saved && saved.version !== 2 ? digest(JSON.parse(saved.hash)) : saved?.hash;
           const dirty = saved ? hash !== savedHash : !!shape(here) && !there;
+          let edit = null;
           if (dirty) {
             const body = shape(here) || {name: saved.name, chatIds: [], deleted: true};
-            const updated = await api.saveConversationProject(id, {...body, revision: saved?.revision || 0});
+            const revision = saved?.revision || 0;
+            // A batch can commit before the caller loses its response.
+            const alreadySaved = atomic && there?.revision > revision &&
+              (body.deleted ? there.deleted : !there.deleted && body.name === there.name &&
+                JSON.stringify(body.chatIds) === JSON.stringify(there.chatIds));
+            if (!alreadySaved) edit = {id, ...body, revision};
+          }
+          return {here, there, saved, hash, edit};
+        };
+        const edits = ids.map(plan).filter(entry => entry.edit);
+        const committed = new Set();
+        const confirm = ({edit: body, hash}, updated) => {
+          checkpoints[body.id] = {version: 2, revision: updated.revision, hash, name: updated.name || body.name};
+          remote.set(body.id, updated);
+        };
+        if (atomic && edits.length) {
+          const result = await api.saveConversationProjects(directoryRevision, edits.map(entry => entry.edit));
+          if (!current()) return;
+          const items = Array.isArray(result?.items) ? result.items : [];
+          const replies = new Map(items.map(row => [row?.id, row]));
+          if (items.length !== edits.length || edits.some(({edit}) =>
+            replies.get(edit.id)?.revision !== edit.revision + 1)) {
+            throw Error('项目同步结果不完整，请刷新后重试');
+          }
+          for (const entry of edits) {
+            confirm(entry, replies.get(entry.edit.id));
+            committed.add(entry.edit.id);
+          }
+          storage.setItem(checkpointKey, JSON.stringify(checkpoints));
+        }
+        for (const id of ids) {
+          if (!current()) return;
+          const entry = plan(id);
+          const {here, there, saved, edit} = entry;
+          if (committed.has(id) || (atomic && edit)) {
+            // A local edit during the batch belongs to a subsequent snapshot.
+            if (edit) pending = true;
+            continue;
+          }
+          if (edit) {
+            const body = {...edit};
+            delete body.id;
+            const updated = await api.saveConversationProject(id, body);
             if (!current()) return;
-            // Re-read: edits made while the request was in flight remain dirty.
-            checkpoints[id] = {version: 2, revision: updated.revision, hash, name: updated.name || body.name};
+            confirm(entry, updated);
           } else if (there) {
             const projected = remoteShape(there);
             if (!saved && shape(here) && digest(here) !== digest(projected)) {
