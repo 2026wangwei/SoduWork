@@ -73,6 +73,10 @@ function _send(win, handle, touched, snapshot, includeSnapshot, presenceSnapshot
     ? eventPublication.pluginAuthorization(touched?.pluginAuthorization) : undefined;
   try {
     const presenceRow = typeof handle.historyRow === 'function' ? handle.historyRow(presenceSnapshot || snapshot) : null;
+    const renamed = touched?.kind === 'renamed' ||
+      (Array.isArray(touched?.batch) && touched.batch.some(event => event?.kind === 'renamed'));
+    const draftTitle = !presenceRow && renamed
+      ? conversationTitles.decorate(_app, { id: handle.sessionId }) : null;
     win.webContents.send('pi-session-event', {
       ref: handle.ref, sessionId: handle.sessionId,
       kind: touched && touched.kind,
@@ -85,6 +89,7 @@ function _send(win, handle, touched, snapshot, includeSnapshot, presenceSnapshot
       snapshot: includeSnapshot ? _contextSnapshot(handle, snapshot) : null,
       presence: conversationTitles.decorate(_app, presenceRow
         ? { ...presenceRow, ...(handle.requirementContext ? { requirementContext: handle.requirementContext } : {}) } : null),
+      ...(draftTitle?.customTitle ? { draftTitle } : {}),
       ...(handle.requirementContext ? { requirementContext: handle.requirementContext } : {}),
       taskId: String(touched && touched.taskId || snapshot && snapshot.execution && snapshot.execution.turnQueue && snapshot.execution.turnQueue.activeTaskId || ''),
       taskTitle: String(handle.taskTitle || ''),
@@ -422,6 +427,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     catch (error) { return { ok: false, reason: String(error.message || error) }; }
   });
 
+  const openFromRenderer = require('./archive-open-requests.cjs').create(app, openConversation);
   async function openConversation(event, raw, expectedIdentity, automationContext) {
     const preview = require('../work-preview');
     const appRequest = raw?.appRequestId ? preview.appRequestContext(event, raw.appRequestId) : null;
@@ -975,7 +981,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       } catch (error) { return { ok: false, reason: String(error.message || error),
         ...(error.code === 'ACCOUNT_CONVERSATION_DELETED' ? { notFound: true, code: error.code } : {}) }; }
     }
-    return openConversation(event, raw);
+    return openFromRenderer(event, raw);
   });
   /*
    * Immediate automation runs are opened by the schedule renderer after the Hub

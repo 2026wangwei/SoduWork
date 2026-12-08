@@ -162,7 +162,7 @@
   };
   const _readingPosition = global.ChatReadingPosition?.create(context);
   const _workCards = global.ChatWorkCards?.create(context);
-  const { _ensureOnce, _ensure, _retryOpenChat, _awaitBounded, _send, _sendCore, _paintOpening } = global.ChatSessionController.create(context);
+  const { _dismissHistoryWait, _ensureOnce, _ensure, _retryOpenChat, _awaitBounded, _send, _sendCore, _paintOpening } = global.ChatSessionController.create(context);
   const { _bind, _mount, _loadChatSkills, _openPluginBuilder, _toggleChatMic } = global.ChatComposerBindings.create(context);
   const { _offerReworkDraft, _collabState, _ensureCollabView, _collabAction, _openTaskPicker, _selectCollabTask, _loadCollabTask, _clearFinishedAcceptanceContext, _loadCollabRun, _scheduleCollabPoll, _taskSnapshotIsStale, _isEmptyStalledSnapshot, _collabTerminal, _collabRunning, _collabStatus, _collabEntryStatus, _collabEntries, _collabQueueMode, _collabProjectId, _setCollabEntryStatus, _nextCollabEntry, _persistTaskBinding, _bindCollaborationTask, _restoreCollaboration, _openTask, _renderTaskStartPrompt, _startTask, _startTaskCommand, enqueueTask } = global.ChatTaskController.create(context);
   const { reset: _resetMessageRenderer, rich, _richPlain, CARET, _ensureHlCss, _inject, _blockHtml, _MCP_SAY, _friendlyTool, _toolHtml, _render, _ctxText, _tokenText, _ctxHtml, _uiHtml } = global.ChatMessageRenderer.create(context);
@@ -181,10 +181,7 @@
   let _entryRequest = 0;      // An app redirect keeps the live view but supersedes older navigation preflights.
   let _openingEpoch = -1;
   let _openingTask = null;
-  // An archive/runtime open must always reach a terminal UI state.  The
-  // underlying SDK is third-party code and may leave a Promise pending when a
-  // model adapter or extension stalls; without this guard the opening skeleton
-  // remained on screen forever.
+  // Historical opens show recovery actions at this threshold; new chats retain their deadline.
   const OPEN_TIMEOUT_MS = 30000;
   let _submitTail = Promise.resolve();
   let _model = null;
@@ -838,6 +835,7 @@
     return true;
   }
   function reset() {
+    _dismissHistoryWait();
     global.SoduWorkQuotaNotice?.modelChanged?.();
     _workCards?.detach();
     _resetMessageRenderer();
@@ -1004,6 +1002,7 @@
     return _openTaskPicker({ onClose: options.onClose });
   }
   if (global.addEventListener) {
+    global.addEventListener('soduwork-data-scope-changed', _dismissHistoryWait);
     global.addEventListener('soduwork-data-scope-changed', _clearConversationDraftScope);
     global.addEventListener('soduwork-data-scope-changed', () => _conversationSnapshots.clear());
     global.addEventListener('soduwork-data-scope-changed', () => _workCards?.clearScope());

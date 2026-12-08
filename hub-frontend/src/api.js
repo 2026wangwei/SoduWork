@@ -85,7 +85,8 @@ function responseError(res, data) {
   if (Array.isArray(detail)) detail = detail.map(validationMessage).filter(Boolean).join('；')
   else if (detail && typeof detail === 'object') detail = detail.message || ''
   if (typeof detail !== 'string' || /^\s*</.test(detail)) detail = ''
-  const code = res.headers.get('X-Error-Code') || ''
+  const bodyCode = data?.detail?.code
+  const code = res.headers.get('X-Error-Code') || (typeof bodyCode === 'string' ? bodyCode : '')
   if (code) detail = serverMessage({ key: code }, detail)
   const error = new Error(detail || tx("请求失败（HTTP {0}）", [res.status]))
   error.status = res.status

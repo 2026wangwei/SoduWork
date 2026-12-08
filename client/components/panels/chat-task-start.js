@@ -73,11 +73,16 @@
       }
       if (prompt.kind === 'dispatch') {
         box.innerHTML = '<span class=nts-copy><b>选择执行 Agent</b><i>沿用需求已保存的工程、分支和模型配置</i></span>' +
-          '<select id=nchatTaskAgent class=nts-agent-select>' +
-          (prompt.agents || []).map((row) => '<option value=' + ctx.esc(row.id) + '>' +
-            ctx.esc(row.name || row.label || row.id) + '</option>').join('') +
-          '</select><button class=nts-create data-task-start-dispatch>开始执行</button>' +
+          '<select id=nchatTaskAgent class=nts-agent-select></select>' +
+          '<button class=nts-create data-task-start-dispatch>开始执行</button>' +
           '<button class=nts-close data-task-start-cancel aria-label=取消>×</button>';
+        const chooser = box.querySelector('#nchatTaskAgent');
+        for (const row of prompt.agents || []) {
+          const option = box.ownerDocument.createElement('option');
+          option.value = String(row.id ?? '');
+          option.textContent = String((row.name || row.label || row.id) ?? '');
+          chooser.append(option);
+        }
       } else if (prompt.kind === 'confirm') {
         box.innerHTML = '<span class="nts-mark"><svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg></span>' +
           '<span class="nts-copy"><b>开始执行这个需求？</b><i>' + ctx.esc(prompt.title || '当前需求') +
