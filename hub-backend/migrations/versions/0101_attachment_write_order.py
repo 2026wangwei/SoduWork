@@ -2,8 +2,8 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0100_attachment_write_order"
-down_revision = "0099_main_mcp_task_receipts"
+revision = "0101_attachment_write_order"
+down_revision = "0100_library_purge_attempts"
 branch_labels = None
 depends_on = None
 

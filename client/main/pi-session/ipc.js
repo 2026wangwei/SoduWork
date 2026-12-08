@@ -427,6 +427,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     catch (error) { return { ok: false, reason: String(error.message || error) }; }
   });
 
+  const openFromRenderer = require('./archive-open-requests.cjs').create(app, openConversation);
   async function openConversation(event, raw, expectedIdentity, automationContext) {
     const preview = require('../work-preview');
     const appRequest = raw?.appRequestId ? preview.appRequestContext(event, raw.appRequestId) : null;
@@ -607,7 +608,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       // issuing a second request. A failure is intentionally left to
       // session.open, which can return the user-facing reason.
       if (!opts.chatId && String(opts.adapterId || 'pi') === 'pi' && typeof session.prewarm === 'function') {
-        Promise.resolve(session.prewarm(app, identity, String(opts.modelName || '')))
+        Promise.resolve(session.prewarm(app, identity, String(opts.modelName || ''), String(opts.modelProviderId || '')))
           .catch(() => {});
       }
       /* Reconnect to the existing in-memory session when opening active history; never start a duplicate runtime. */
@@ -758,7 +759,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       // History links can omit the Agent or carry a stale composer choice.
       // Resolve the archived identity first, then warm only its actual runtime.
       if (resume && String(opts.adapterId || 'pi') === 'pi' && typeof session.prewarm === 'function') {
-        Promise.resolve(session.prewarm(app, identity, String(opts.modelName || ''))).catch(() => {});
+        Promise.resolve(session.prewarm(app, identity, String(opts.modelName || ''), String(opts.modelProviderId || ''))).catch(() => {});
       }
       const ref = 'chat-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
       // Remote continuation must not silently move a native session into the
@@ -842,7 +843,10 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         // Established archives still require their persisted task binding.
         requireTaskBinding: Boolean(opts.requireTaskBinding) && !work.bindCreatedTask,
         thinkingLevel: spec.thinkingLevel,
-        ...(typeof opts.modelName === 'string' ? { modelName: spec.modelName } : {}),
+        // Identical model names across providers are distinct picker rows; carry
+        // the picked provider so the opened session pins the checked row.
+        ...(typeof opts.modelName === 'string' ? { modelName: spec.modelName,
+          modelProviderId: String(opts.modelProviderId || '').trim() } : {}),
         reasoningEffort: spec.reasoningEffort,
         intent: spec.intent,
         goal: spec.goal,
@@ -977,7 +981,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       } catch (error) { return { ok: false, reason: String(error.message || error),
         ...(error.code === 'ACCOUNT_CONVERSATION_DELETED' ? { notFound: true, code: error.code } : {}) }; }
     }
-    return openConversation(event, raw);
+    return openFromRenderer(event, raw);
   });
   /*
    * Immediate automation runs are opened by the schedule renderer after the Hub

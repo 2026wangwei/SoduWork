@@ -29,13 +29,13 @@ from app.schema_migrations import (
 
 OLD_MERGE = "0067_merge_release_account_ownership"
 CANONICAL_MERGE = "0067_merge_account_ownership"
-CURRENT_HEAD = "0100_attachment_write_order"
+CURRENT_HEAD = "0101_attachment_write_order"
 
 
 class IntegratedMigrationHistoryTests(unittest.TestCase):
     def test_attachment_order_upgrade_and_downgrade_preserve_rows_and_timestamps(self):
         from importlib import import_module
-        migration = import_module("migrations.versions.0100_attachment_write_order")
+        migration = import_module("migrations.versions.0101_attachment_write_order")
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
         with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
@@ -65,6 +65,7 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
                 connection.executescript("""
                     CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY);
                     INSERT INTO alembic_version VALUES ('0097_model_advertised_window');
+                    CREATE TABLE library_item (id VARCHAR(36) PRIMARY KEY);
                     CREATE TABLE automation_workflow_run (id VARCHAR(36) PRIMARY KEY, state TEXT);
                     INSERT INTO automation_workflow_run VALUES ('existing', 'running');
                     CREATE TABLE attachment (id VARCHAR(36) PRIMARY KEY);
@@ -208,7 +209,8 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
         script = ScriptDirectory.from_config(_config())
         self.assertEqual(script.get_heads(), [CURRENT_HEAD])
         expected = {
-            CURRENT_HEAD: "0099_main_mcp_task_receipts",
+            CURRENT_HEAD: "0100_library_purge_attempts",
+            "0100_library_purge_attempts": "0099_main_mcp_task_receipts",
             "0099_main_mcp_task_receipts": "0098_main_workflow_poll_fairness",
             "0098_main_workflow_poll_fairness": "0097_model_advertised_window",
             "0095_business_record_source": "0094_review_recipient",

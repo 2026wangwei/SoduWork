@@ -482,3 +482,58 @@ test('project sync does not revert a drag-reordered mixed project order', async 
   assert.deepEqual(ids(f.create().get().projects), ['project-pc', local]);
   assert.equal(store.get().projects.find(p => p.id === local).name, '手机改名');
 });
+
+
+for (const status of [200, 409, 'lost response']) {
+  test(`desktop project move saves one batch and handles status ${status}`, async () => {
+    const f = fixture(), source = 'project-source', target = 'project-target';
+    const one = 'cloud-task:one', two = 'cloud-task:two';
+    let rows = [
+      {id: source, name: 'Source', revision: 1, chatIds: [one, two]},
+      {id: target, name: 'Target', revision: 1, chatIds: []},
+    ];
+    const original = JSON.stringify(rows);
+    let projects = rows.map(row => ({...row})), failure;
+    const requests = [];
+    const store = {
+      get: () => ({projects}),
+      applyRemoteProject: row => { projects = projects.map(old => old.id === row.id ? {...row} : old); },
+      cloudProjectMembers: ids => Array.from(ids),
+    };
+    const sync = f.api.projectSync({store, storage: f.storage, key: 'one', error(e) { failure = e; }, api: {
+      conversationProjects: async () => ({supportsEmptyProjects: true, directoryRevision: 'directory', items: rows}),
+      saveConversationProject: async () => assert.fail('must not save individual projects'),
+      saveConversationProjects: async (directoryRevision, edits) => {
+        assert.equal(directoryRevision, 'directory');
+        requests.push(JSON.parse(JSON.stringify(edits)));
+        if (status === 409) throw Object.assign(Error('destination was edited'), {status});
+        rows = Array.from(edits, edit => ({...edit, revision: edit.revision + 1}));
+        if (status === 'lost response') throw Error('connection dropped after commit');
+        return {items: rows};
+      },
+    }});
+    await sync.run();
+    const originalCheckpoint = f.storage.getItem('one:sync');
+    projects = projects.map(row => ({...row, chatIds: row.id === source ? [two] : [one]}));
+    await sync.run();
+    assert.equal(requests.length, 1);
+    assert.deepEqual(requests[0].map(({id, revision, chatIds}) => ({id, revision, chatIds})), [
+      {id: source, revision: 1, chatIds: [two]}, {id: target, revision: 1, chatIds: [one]},
+    ]);
+    if (status === 409) {
+      assert.equal(failure?.status, 409);
+      assert.equal(JSON.stringify(rows), original);
+      assert.equal(f.storage.getItem('one:sync'), originalCheckpoint);
+    } else {
+      if (status === 'lost response') {
+        assert.match(String(failure), /connection dropped/);
+        failure = undefined;
+        await sync.run();
+        assert.equal(requests.length, 1);
+      }
+      assert.equal(failure, undefined);
+      assert.deepEqual(rows.map(row => row.chatIds), [[two], [one]]);
+      assert.equal(JSON.parse(f.storage.getItem('one:sync'))[target].revision, 2);
+    }
+  });
+}

@@ -347,7 +347,8 @@ async def dispatch(tid, body, client, session, *, actor=None, handoff_claim=None
         from ..services import task_execution_model
         ctx, agent_execution = await task_execution_model.prepare(
             session, client, ctx, picked, str(body.get("model") or ""),
-            str(body.get("reasoningEffort") or ""))
+            str(body.get("reasoningEffort") or ""),
+            **({"provider_id": handoff.options["providerId"]} if handoff and handoff.options.get("providerId") else {}))
     except ValueError as error:
         if (isinstance(error, task_execution_model.ManagedModelUnavailable)
                 and handoff and handoff.options.get("managedModelSelection")):

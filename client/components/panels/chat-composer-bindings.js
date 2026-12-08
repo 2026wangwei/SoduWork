@@ -54,7 +54,7 @@
         nextAccessPolicy:null, accessControl:runtime?.accessControl || null,
         draftAccessHint:ctx._workCards?.draftSelectionError?.() || error || (!loaded ? '正在读取执行选项…' : ''),
         selection:ctx._snap?.modelSelection || {name:ctx._sessionOptions.modelName || '',
-          model:ctx._sessionOptions.modelName ? {id:ctx._sessionOptions.modelName,
+          providerId:ctx._sessionOptions.modelProviderId || '', model:ctx._sessionOptions.modelName ? {id:ctx._sessionOptions.modelName,
             label:ctx._sessionOptions.modelLabel || ctx._sessionOptions.modelName} : null},
         ...(adapterId === 'codex' ? {thinking:{level:ctx._sessionOptions.reasoningEffort || ''}} : {})};
     }
@@ -68,7 +68,7 @@
         return {ok:true, adapterId:id, displayName:runtime.displayName, snapshot:{...ctx._snap, adapterId:id,
           displayName:runtime.displayName, modelSelection:null, accessControl:runtime.accessControl}};
       },
-      selectModel(name, label) { return active() ? {ok:true, selection:{name, model:{id:name, label:label || name}}}
+      selectModel(name, label, providerId = '') { return active() ? {ok:true, selection:{name, providerId, model:{id:name, label:label || name}}}
         : {ok:false, reason:'会话已变化，请重新选择模型'}; },
       selectThinking(level) { return active() && ctx._sessionOptions.adapterId === 'codex'
         ? {ok:true,thinking:{level,enabled:true,supported:true}} : {ok:false,reason:'会话已变化，请重新选择推理强度'}; },
@@ -251,7 +251,7 @@ function _loadChatSkills(force) {
       const result = await Promise.race([api.capabilities({ force: force === true,
         adapterId: ctx._snap?.adapterId || ctx._sessionOptions.adapterId || '',
         executionLocation: ctx._snap?.cloudHandoff?.phase === 'committed' ? 'cloud' : ctx._sessionOptions.executionLocation,
-        modelName: ctx._sessionOptions.modelName || '' }), timeout]);
+        modelName: ctx._sessionOptions.modelName || '', modelProviderId: ctx._sessionOptions.modelProviderId || '' }), timeout]);
       if (seq !== ctx._skillLoadSeq) return;
       if (!result || result.ok === false || result.policyOk === false) {
         picker.setError((result && (result.policyReason || result.reason)) || '\u56e2\u961f Skill \u6682\u65f6\u4e0d\u53ef\u7528');
@@ -454,15 +454,18 @@ function _bind(el) {
         ctx._sessionOptions.displayName = result.snapshot?.displayName || result.displayName;
         ctx._sessionOptions.modelName = result.snapshot?.modelSelection?.name || '';
         ctx._sessionOptions.modelLabel = result.snapshot?.modelSelection?.model?.label || ctx._sessionOptions.modelName;
+        ctx._sessionOptions.modelProviderId = result.snapshot?.modelSelection?.providerId || '';
         if (draft) { ctx._sessionOptions.reasoningEffort = ''; ctx._sessionOptions.thinkingLevel = ''; }
         ctx._model = result.snapshot?.modelSelection?.model || null;
         if (draft) void ctx._workCards?.saveDraftSelection?.(); ctx._render(); },
       modelSelected: selection => { const draft = draftControls.active();
-        if (draft && ctx._sessionOptions.modelName !== selection.name) {
+        const providerId = selection.providerId || selection.model?.providerId || '';
+        if (draft && (ctx._sessionOptions.modelName !== selection.name || (ctx._sessionOptions.modelProviderId || '') !== providerId)) {
           ctx._sessionOptions.reasoningEffort = ''; ctx._sessionOptions.thinkingLevel = '';
         }
         if (ctx._snap) ctx._snap.modelSelection = selection;
         ctx._sessionOptions.modelName = selection.name;
+        ctx._sessionOptions.modelProviderId = providerId;
         ctx._sessionOptions.modelLabel = selection.model?.label || selection.name;
         if (draft) void ctx._workCards?.saveDraftSelection?.(); ctx._render(); },
       modelAvailabilityChanged: selection => {

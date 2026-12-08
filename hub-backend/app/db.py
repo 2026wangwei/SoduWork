@@ -108,6 +108,7 @@ async def init_db() -> None:
 # Compatibility columns used only during adoption of pre-Alembic databases.
 # Existing columns are unchanged; normal versioned upgrades use Alembic.
 _WANT_COLUMNS = {
+    "library_item": [("purge_attempts", "INTEGER"), ("purge_failure_token", "VARCHAR(36)")],
     "model_def": [("advertised_ctx_window", "INTEGER")],
     "ai_usage_event": [("reported_chat_session_id", "VARCHAR(180)")],
     "attachment": [
@@ -318,7 +319,7 @@ def _ensure_columns(conn) -> None:
     # Legacy adoption stamps the latest head instead of replaying its revisions.
     # create_all leaves existing VARCHAR columns unchanged on PostgreSQL.
     import_module("migrations.versions.0092_task_text_storage").migrate_schema(conn)
-    import_module("migrations.versions.0100_attachment_write_order").migrate_schema(conn)
+    import_module("migrations.versions.0101_attachment_write_order").migrate_schema(conn)
     for table, cols in _WANT_COLUMNS.items():
         try:
             existing = {c["name"] for c in insp.get_columns(table)}

@@ -35,7 +35,7 @@ function create({ app, root, read, save, identity, request, publicRecord }) {
     return { sessionId: 'cloud-' + input.requestId, agentId: input.agentId,
       text, userText: prep ? prep.userText : text, inputPreparation: prep,
       title: (text || prep?.userText || '附件任务').replace(/\s+/g, ' ').slice(0, 80),
-      model: String(input.model || ''), requiredSkills: [] };
+      model: String(input.model || ''), ...(input.modelProviderId ? { providerId: input.modelProviderId } : {}), requiredSkills: [] };
   }
   async function files(items) {
     if (!Array.isArray(items) || items.length > 20) throw Error('每次最多添加 20 个附件');
@@ -122,7 +122,7 @@ function create({ app, root, read, save, identity, request, publicRecord }) {
       await fs.mkdir(cwd, { recursive: true });
       const record = { sessionId: key, transferId: input.requestId, owner: scope(current), entryKind: 'cloud',
         phase: 'committing', title: config.title, at: Date.now(), cwd, adapterId: config.agentId,
-        options: { model: config.model }, cloudStart: { options: config, files: stored, selection: chosen } };
+        options: { model: config.model, ...(config.providerId ? { providerId: config.providerId } : {}) }, cloudStart: { options: config, files: stored, selection: chosen } };
       await fs.mkdir(root, { recursive: true, mode: 0o700 });
       await durableFiles.writeFile(path.join(root, record.transferId + '.view.json'), JSON.stringify({ cwd,
         adapterId: config.agentId, model: config.model,

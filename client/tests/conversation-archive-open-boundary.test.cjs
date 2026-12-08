@@ -21,7 +21,7 @@ function fixture(open,options={}){
     _isEmptyStalledSnapshot:()=>options.stalled===true,
     _fail(title,reason){failures.push({title,reason});ctx._snap={...ctx._snap,status:'unreachable',statusText:[title,reason].filter(Boolean).join(': ')};},
   };
-  vm.runInNewContext(source,{window,setTimeout,clearTimeout});
+  vm.runInNewContext(source,{window,setTimeout:options.setTimeout || setTimeout,clearTimeout});
   const controller=window.ChatSessionController.create(ctx);Object.assign(ctx,controller);
   return{ctx,controller,window,native,opens,sends,released,failures,input,owner:value=>{owner=value;}};
 }
@@ -47,14 +47,102 @@ test('a thrown native open is a blocked archive failure rather than permission t
   assert.equal(f.opens.length,1);assert.equal(f.sends.length,0);
 });
 
-test('a native archive timeout stays blocked and releases its own late successful handle',async()=>{
-  const reply=deferred(),f=fixture(()=>reply.promise,{timeout:8});
-  const pending=f.controller._ensure('original');assert.equal(f.ctx._sessionId,'original');
-  assert.equal(await pending,false);assert.equal(f.ctx._snap.openBlocked,true);
-  assert.equal(f.ctx._snap.sessionOpenCode,'SODUWORK_OPEN_TIMEOUT');assert.equal(f.ctx._snap.sessionNotFound,false);
-  assert.equal(await f.controller._sendCore(),false);assert.equal(f.opens.length,1);
-  reply.resolve(opened('original'));await tick();assert.deepEqual(f.released,['ref-original']);
-  assert.equal(f.ctx._ref,'');assert.equal(f.ctx._snap.openBlocked,true);
+// The native bridge and clock are controlled. All state transitions and button
+// handlers are created by the production controller.
+function slowOpen() {
+  let timeout, notice;
+  const requests = [];
+  const f = fixture(() => {
+    const request = deferred(); requests.push(request); return request.promise;
+  }, {timeout:30000, setTimeout(callback, ms) {
+    assert.equal(ms, 30000); timeout = callback; return 1;
+  }});
+  function element() {
+    return {children:[], attrs:{}, setAttribute(name, value) { this.attrs[name] = value; },
+      append(child) { this.children.push(child); }, remove() { if (notice === this) notice = null; },
+      focus() {}, querySelector(selector) {
+        return this.children.find(child => selector === '[role=status]' ? child.attrs.role === 'status'
+          : Object.hasOwn(child.attrs, selector.slice(1,-1)));
+      }};
+  }
+  const list = {ownerDocument:{createElement:element}, querySelector:()=>null, before(node) { notice = node; }};
+  const originalMount = f.ctx._mount;
+  f.ctx._mount = () => ({querySelector: key => key === '#nchatList' ? list : key === '.nchat-content-area' ? null : originalMount().querySelector(key)});
+  return {...f, requests, slow:()=>timeout(), notice:()=>notice,
+    click:action=>notice.querySelector('[data-history-open-'+action+']').onclick()};
+}
+
+test('existing archive recovery controls retain localization sources as the status changes',async()=>{
+  const f=slowOpen(), pending=f.controller._ensure('original');await tick();f.slow();
+  function keyed(selector,source,key=source) {
+    const element=f.notice().querySelector(selector);
+    assert.equal(element.attrs['data-i18n'],key);
+    assert.equal(element.attrs['data-i18n-source'],source);
+    return element;
+  }
+  const status=keyed('[role=status]','仍在打开对话…');
+  keyed('[data-history-open-cancel]','取消');
+  const retry=keyed('[data-history-open-retry]','重试');
+  f.click('retry');await tick();
+  assert.equal(keyed('[role=status]','正在打开对话…','chat.opening'),status);
+  f.slow();
+  assert.equal(keyed('[role=status]','仍在打开对话…'),status);
+  assert.equal(keyed('[data-history-open-retry]','重试'),retry);
+  f.click('cancel');assert.equal(await pending,false);
+  keyed('[role=status]','已取消打开对话');keyed('[data-history-open-retry]','重试');
+});
+
+test('the slow archive notice accepts the authoritative success or timeout and removes the recovery controls',async()=>{
+  for (const success of [true,false]) {
+    const f=slowOpen(), pending=f.controller._ensure('original');
+    await tick(); f.slow();
+    assert.equal(f.notice().querySelector('[role=status]').textContent,'仍在打开对话…');
+    assert.deepEqual(f.failures,[]);
+    f.requests[0].resolve(success ? opened('original') : {ok:false,reason:'执行底座初始化超过 45 秒没有响应，请重试'});
+    assert.equal(await pending,success);assert.equal(f.notice(),null);
+    if(success) assert.equal(f.ctx._snap.messages[0].text,'original saved history');
+    else assert.equal(f.failures[0].reason,'执行底座初始化超过 45 秒没有响应，请重试');
+  }
+});
+
+test('cancel keeps the selected archive, blocks send, and discards a late handle', async()=>{
+  const f=slowOpen(),pending=f.controller._ensure('original');await tick();f.slow();f.click('cancel');
+  assert.equal(await pending,false);assert.equal(f.ctx._sessionId,'original');assert.equal(f.ctx._openingTask,null);
+  assert.equal(f.notice().querySelector('[role=status]').textContent,'已取消打开对话');
+  assert.deepEqual(f.failures,[]);assert.equal(await f.controller._sendCore(),false);
+  f.requests[0].resolve(opened('original'));await tick();assert.deepEqual(f.released,['ref-original']);
+  f.ctx.enter=(_first,id,options)=>{assert.equal(id,'original');assert.deepEqual({...options},{...f.ctx._sessionOptions});};
+  f.click('retry');f.controller._dismissHistoryWait();assert.equal(f.notice(),null);
+});
+
+test('retry resends a silent bridge request with the same task binding, and late handles belong to the current view',async()=>{
+  for (const order of ['old-first','retry-first','old-silent']) {
+    for (const sameRef of [true,false]) {
+      const f=slowOpen();f.ctx._sessionOptions={taskRef:'task-a',modelName:'fixture'};
+      const pending=f.controller._ensure('original');await tick();f.slow();f.click('retry');await tick();
+      assert.equal(f.opens.length,2);assert.deepEqual(f.opens[0],f.opens[1]);assert.equal(f.opens[1].requireTaskBinding,true);
+      const old={...opened('original'),ref:sameRef?'winner':'obsolete',taskBindings:[{taskId:'task-a'}]};
+      if(order==='old-first'){f.requests[0].resolve(old);await tick();assert.deepEqual(f.released,[]);}
+      f.requests[1].resolve({...opened('original'),ref:'winner',taskBindings:[{taskId:'task-a'}]});
+      assert.equal(await pending,true);assert.equal(f.ctx._ref,'winner');
+      if(order==='retry-first'){f.requests[0].resolve(old);await tick();}
+      assert.deepEqual(f.released,sameRef||order==='old-silent'?[]:['obsolete']);
+    }
+  }
+});
+
+test('leaving a silent open settles its caller immediately and prevents late UI or ref adoption',async()=>{
+  const f=slowOpen(),pending=f.controller._ensure('original');await tick();f.slow();
+  f.ctx._viewEpoch++;f.controller._dismissHistoryWait();
+  assert.equal(await pending,false);assert.equal(f.notice(),null);
+  f.requests[0].resolve(opened('original'));await tick();
+  assert.equal(f.ctx._ref,'');assert.deepEqual(f.released,['ref-original']);assert.deepEqual(f.failures,[]);
+});
+
+test('a null native archive reply produces a retryable failure',async()=>{
+  const f=fixture(async()=>null);
+  assert.equal(await f.controller._ensure('original'),false);
+  assert.equal(f.ctx._snap.openBlocked,true);assert.equal(f.failures.length,1);
 });
 
 test('an invalid native handle cannot make the original archive appear open',async()=>{
@@ -106,24 +194,38 @@ test('two pending exact archive targets do not share an opening and a late first
   const a=f.controller._ensure('first');await tick();const b=f.controller._ensure('second');await tick();
   assert.deepEqual(f.opens.map(row=>row.chatId),['first','second']);assert.equal(f.ctx._sessionId,'second');
   second.resolve(opened('second'));assert.equal(await b,true);const snapshot=f.ctx._snap;
-  first.resolve(opened('first'));assert.equal(await a,false);
+  first.resolve(opened('first'));assert.equal(await a,false);await tick();
   assert.equal(f.ctx._sessionId,'second');assert.equal(f.ctx._ref,'ref-second');assert.equal(f.ctx._snap,snapshot);
   assert.deepEqual(f.released,['ref-first']);assert.equal(f.failures.length,0);
 });
 
-for(const timedOut of [false,true])test(`a late same-archive ACK cannot release the public ref reattached by a newer ${timedOut?'timeout retry':'view epoch'}`,async()=>{
-  const first=deferred(),f=fixture((_options,count)=>count===1?first.promise:opened('original'),{timeout:timedOut?8:1000});
+test('a late same-archive ACK cannot release the public ref reattached by a newer view epoch',async()=>{
+  const first=deferred(),f=fixture((_options,count)=>count===1?first.promise:opened('original'));
   const previous=f.controller._ensure('original');await tick();
-  if(timedOut)assert.equal(await previous,false);
-  else {f.ctx._viewEpoch++;f.ctx._ref='';f.ctx._sessionId='';f.ctx._snap=null;}
+  f.ctx._viewEpoch++;f.ctx._ref='';f.ctx._sessionId='';f.ctx._snap=null;
   assert.equal(await f.controller._ensure('original'),true);const snapshot=f.ctx._snap;
   first.resolve(opened('original'));assert.equal(await previous,false);await tick();
   assert.equal(f.ctx._sessionId,'original');assert.equal(f.ctx._ref,'ref-original');assert.equal(f.ctx._snap,snapshot);
   assert.deepEqual(f.released,[],'A reused public ref already owned by the active view must not be detached');
 });
 
+test('a new model or task binding gets its own open even at the same archive and view epoch', async()=>{
+  for (const field of ['modelName','taskRef']) {
+    const f=slowOpen();f.ctx._sessionOptions[field]='first';
+    const stale=f.controller._ensure('original');await tick();
+    f.ctx._sessionOptions[field]='second';
+    const replacement=f.controller._ensure('original');await tick();assert.equal(await stale,false);
+    assert.deepEqual(f.opens.map(options=>options[field]),['first','second']);
+    f.requests[0].resolve({...opened('original'),ref:'old-handle'});await tick();
+    f.requests[1].resolve({...opened('original'),taskBindings:[{taskId:'second'}]});assert.equal(await replacement,true);
+    assert.deepEqual(f.released,['old-handle']);
+  }
+});
+
 test('a repeated request for the same pending archive shares one native open',async()=>{
   const reply=deferred(),f=fixture(()=>reply.promise);
+  const metadata = { id: 1n }; metadata.self = metadata;
+  f.ctx._sessionOptions={inputPreparation:metadata};
   const first=f.controller._ensure('original'),second=f.controller._ensure('original');await tick();
   assert.equal(f.opens.length,1);reply.resolve(opened('original'));
   assert.equal(await first,true);assert.equal(await second,true);assert.equal(f.ctx._sessionId,'original');
@@ -179,7 +281,7 @@ test('task navigation from a pending archive A to exact archive B ignores and re
   const b=controller._openTask(tasks.b.id,tasks.b.title,{task:tasks.b,chatId:'archive-b',navigation:true});await tick();
   second.resolve({...opened('archive-b'),taskBindings:[{taskId:tasks.b.id}]});assert.equal(await b,true);
   const snapshot=f.ctx._snap;
-  first.resolve({...opened('archive-a'),taskBindings:[{taskId:tasks.a.id}]});assert.equal(await a,false);
+  first.resolve({...opened('archive-a'),taskBindings:[{taskId:tasks.a.id}]});assert.equal(await a,false);await tick();
   assert.deepEqual(f.opens.map(row=>row.chatId),['archive-a','archive-b']);assert.equal(f.ctx._sessionId,'archive-b');
   assert.equal(f.ctx._draftKey,'archive-b');assert.equal(f.ctx._ref,'ref-archive-b');assert.equal(f.ctx._snap,snapshot);
   assert.deepEqual(f.released,['ref-archive-a']);assert.equal(f.sends.length,0);

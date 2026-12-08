@@ -154,6 +154,17 @@
         : (!canDisable ? '当前模型始终开启思考，不支持关闭'
           : '只对后续发送的消息生效，不会中断当前轮次');
     }
+    function pickedModelRow(selection, fallbackModel) {
+      const model = selection.model || fallbackModel;
+      const selected = model?.selectionName || selection.name || model?.id;
+      if (!selected) return null;
+      const provider = selection.providerId || model?.providerId;
+      const candidates = rows.filter(row => (row.name === selected || row.rawName === selected) &&
+        (!provider || row.providerId === provider));
+      if (candidates.length === 1) return candidates[0];
+      const labeled = candidates.filter(row => row.label === model?.label);
+      return labeled.length === 1 ? labeled[0] : null;
+    }
     function render() {
       sessionControls?.render(); runtimePicker?.render();
       const state = options.state(), selection = state.selection || {};
@@ -169,7 +180,7 @@
       lastIdentity = identity;
       lastAdapter = state.adapterId;
       const selectedName = selection.name || selection.model?.id || state.model?.id || '';
-      const updated = catalogScope === modelScope() && rows.find(row => row.name === selectedName);
+      const updated = catalogScope === modelScope() && pickedModelRow(selection, state.model);
       const selectedModel = selection.model || state.model;
       const label = (selectedModel?.unavailable ? selectedModel.label : updated?.label) || selectedModel?.label || selectedModel?.id || '选择模型';
       button.querySelector('span').textContent = label;
@@ -246,13 +257,16 @@
     function list(filter = '') {
       if (paintCatalogStatus()) return;
       const state = options.state(), selection = state.selection || {};
-      const selected = selection.name || selection.model?.id || state.model?.id || '';
+      // 唯一选中：与按钮标签同一匹配规则（name+providerId+label），保证任何数据/恢复场景下
+      // 不会出现两个条目同时打钩，按钮标签与浮窗勾选也不会指向不同的行。
+      const pickedRow = pickedModelRow(selection, state.model);
+      const isPicked = row => row === pickedRow;
       const visible = rows.filter(row => (row.label + ' ' + row.name + ' ' + (row.subtitle || '')).toLowerCase().includes(filter.trim().toLowerCase()));
       const listNode = pop.querySelector('.nmodel-options');
       listNode.setAttribute('aria-busy', 'false');
       listNode.innerHTML = visible.length ? visible.map(row =>
-        '<button type="button" role="option" aria-selected="' + (row.name === selected) +
-        '" data-model-name="' + esc(row.name) + '"><span class="nmodel-symbol" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="m10 3 2 5 5 2-5 2-2 5-2-5-5-2 5-2Z"/></svg></span>' +
+        '<button type="button" role="option" aria-selected="' + isPicked(row) +
+        '" data-model-name="' + esc(row.name) + '"' + (row.providerId ? ' data-model-provider="' + esc(row.providerId) + '"' : '') + '><span class="nmodel-symbol" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="m10 3 2 5 5 2-5 2-2 5-2-5-5-2 5-2Z"/></svg></span>' +
         '<span class="nmodel-row-copy"><b data-user-content>' + esc(row.label) + '</b>' +
         (row.subtitle ? '<small class="nmodel-row-subtitle" data-user-content>' + esc(row.subtitle) + '</small>' : '') + '</span>' +
         '<i class="nmodel-tick" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></i></button>').join('') :
@@ -299,6 +313,7 @@
       catalogLoads++;
       const current = options.state(), scope = flight.scope;
       const selectedAtStart = current.selection?.name || current.selection?.model?.id || current.model?.id || '';
+      const providerAtStart = current.selection?.providerId || current.selection?.model?.providerId || current.model?.providerId || '';
       const valid = () => !lifecycle.signal.aborted && !flight.invalidated && flight.version === catalogVersion && scope === modelScope();
       const stale = () => { flight.stale = true; return false; };
       const read = promise => bounded(Promise.race([promise, flight.superseded]), flight.deadline,
@@ -346,19 +361,29 @@
             (!current.cloudHandoff || !deviceLocal(row));
           rows = (response.usable || []).filter(allowed)
             .sort((a, b) => Number(deviceLocal(b)) - Number(deviceLocal(a)))
-            .map(row => ({ name: row.name, label: row.label || row.name, subtitle: subtitle(row) }));
+            .map(row => ({ name: row.selectionName || row.name, rawName: row.name, providerId: row.providerId || '', label: row.label || row.name, subtitle: subtitle(row) }));
           if (adapter === 'pi' && global.SoduWorkModelChoice) rows.push(...(response.mediaUsable?.image || []).filter(allowed).map(row => ({
             name: SoduWorkModelChoice.imageKey(row), label: '生成图片 · ' + (row.label || row.name), subtitle: subtitle(row),
           })));
           const latest = options.state(), selection = latest.selection || {}, selected = selection.name || selection.model?.id || latest.model?.id || '';
           const localReference = selected.startsWith('local:') ? selected : global.SoduWorkModelChoice?.imageChoice(selected)?.name;
-          const availableRow = rows.find(row => row.name === selected || !selected.startsWith('local:') &&
+          const selectedProvider = selection.providerId || selection.model?.providerId || latest.model?.providerId || '';
+          const named = rows.some(row => row.name === selected || row.rawName === selected);
+          const availableRow = pickedModelRow(selection, latest.model) || rows.find(row => !selected.startsWith('local:') &&
             localReference?.startsWith('local:') && global.SoduWorkModelChoice?.imageChoice(row.name)?.name === localReference);
-          if (selected !== selectedAtStart || selecting) {
+          if (selected !== selectedAtStart || selectedProvider !== providerAtStart || selecting) {
             catalogChanged(flight, rows.length ? 'ready' : 'empty', rows.length ? '' : '暂无可用模型，请检查模型服务授权。');
             render(); if (!pop.hidden) list(pop.querySelector('input')?.value || ''); return stale();
           }
-          if (!availableRow && response.managedCatalogUnavailable === true && selected && !localReference?.startsWith('local:')) {
+          if (!availableRow && named) {
+            // The old account is gone or the archive cannot distinguish its namesakes.
+            // Keep the menu usable until the user selects a known row.
+            options.modelAvailabilityChanged?.({ ...selection, name: selected, model: {
+              ...(selection.model || latest.model), unavailable: true, label: '请选择具体的模型账号',
+            } });
+            flight.error = modelError('MODEL_UNAVAILABLE', '请选择具体的模型账号后重试；输入已保留。');
+            managedChoiceBlocked = true;
+          } else if (!availableRow && response.managedCatalogUnavailable === true && selected && !localReference?.startsWith('local:')) {
             // A partial local directory cannot establish that a Hub choice was deleted.
             managedChoiceBlocked = true; flight.error = catalogError();
           } else if (!availableRow || (selection.model || latest.model)?.unavailable) {
@@ -381,11 +406,13 @@
             if (!pop.hidden) list(pop.querySelector('input')?.value || '');
             const request = (async () => {
               const result = latest.draftOnly
-                ? await options.draft.selectModel(target.name, target.label)
-                : await global.soduWorkAPI.conversationSession.selectModel(latest.ref, target.name);
+                ? await options.draft.selectModel(target.name, target.label, target.providerId)
+                : await global.soduWorkAPI.conversationSession.selectModel(latest.ref, target.name, target.providerId);
               if (lifecycle.signal.aborted || scope !== modelScope() || !result?.ok) return false;
               const live = options.state(), liveName = live.selection?.name || live.selection?.model?.id || live.model?.id || '';
-              if (liveName !== selected && liveName !== target.name) return false;
+              const liveProvider = live.selection?.providerId || live.selection?.model?.providerId || live.model?.providerId || '';
+              if ((liveName !== selected || liveProvider !== selectedProvider) &&
+                  (liveName !== target.name || liveProvider !== target.providerId)) return false;
               options.modelSelected(result.selection);
               if (result.thinking) options.thinkingChanged?.(result.thinking);
               return true;
@@ -478,14 +505,14 @@
       }
       const choice = event.target.closest('[data-model-name]');
       if (!choice || selecting) return;
-      const ref = options.state().ref, adapterId = options.state().adapterId, name = choice.dataset.modelName, epoch = effortEpoch;
+      const ref = options.state().ref, adapterId = options.state().adapterId, name = choice.dataset.modelName, providerId = choice.dataset.modelProvider || '', epoch = effortEpoch;
       const current = () => epoch === effortEpoch && ref === options.state().ref && adapterId === options.state().adapterId;
       selecting = true; pop.setAttribute('aria-busy', 'true');
       const request = (async () => { try {
         if ((effortRequest && !await effortRequest) || !current()) return false;
         const result = options.state().draftOnly
-          ? await options.draft.selectModel(name, rows.find(row => row.name === name)?.label)
-          : await global.soduWorkAPI.conversationSession.selectModel(ref, name);
+          ? await options.draft.selectModel(name, choice.querySelector('b')?.textContent, providerId)
+          : await global.soduWorkAPI.conversationSession.selectModel(ref, name, providerId);
         if (!current()) return false;
         if (!result || !result.ok) { options.say(result && result.reason || '\u6a21\u578b\u5207\u6362\u5931\u8d25\uff0c\u5f53\u524d\u8bbe\u7f6e\u672a\u6539\u53d8'); return false; }
         options.modelSelected(result.selection);

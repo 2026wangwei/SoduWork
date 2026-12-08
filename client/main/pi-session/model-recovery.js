@@ -30,7 +30,8 @@ function create({ beforeRetry } = {}) {
   function view() {
     return failed ? { id: failed.item.id, taskId: failed.item.options.taskId || '', available: true,
       ...(failed.summaryReceipt ? { mode: 'text-summary' } : {}),
-      requiresModelChange: Boolean(failed.modelUnavailable || failed.summaryReceipt), failedModelName: failed.failedModelName } : null;
+      requiresModelChange: Boolean(failed.modelUnavailable || failed.summaryReceipt), failedModelName: failed.failedModelName,
+      ...(failed.item.options.modelProviderId ? { failedProviderId: failed.item.options.modelProviderId } : {}) } : null;
   }
   function take(id, admit) {
     if (!failed || id !== failed.item.id) return null;
@@ -49,7 +50,7 @@ function create({ beforeRetry } = {}) {
       recoveryBeforeTurn: originalBeforeTurn,
       beforeTurn: async function (...args) {
         // Acquire the model ticket before opening a new requirement receipt.
-        await beforeRetry?.({ authExpired, modelName: args[0]?.modelName });
+        await beforeRetry?.({ authExpired, ...args[0] });
         await item.options.beforeRetry?.(...args);
         await originalBeforeTurn?.apply(this, args);
       },

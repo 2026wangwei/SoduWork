@@ -810,19 +810,63 @@
         const remote = new Map(reply.items.map(row => [row.id, row]));
         const getAccount = () => store.getAccount ? store.getAccount() : store.get();
         const local = new Map(getAccount().projects.filter(row => !row.appId).map(row => [row.id, row]));
-        for (const id of new Set([...local.keys(), ...remote.keys(), ...Object.keys(checkpoints)])) {
-          if (!current()) return;
-          // A previous project's save may have awaited while this project was edited.
+        const ids = [...new Set([...local.keys(), ...remote.keys(), ...Object.keys(checkpoints)])];
+        const directoryRevision = reply.directoryRevision;
+        const atomic = typeof directoryRevision === 'string' && !!api.saveConversationProjects;
+        const plan = id => {
           const here = getAccount().projects.find(row => row.id === id && !row.appId);
           const there = remote.get(id), saved = checkpoints[id];
           const hash = digest(here);
           const dirty = saved ? hash !== saved.hash : !!here && !there;
+          let edit = null;
           if (dirty) {
             const body = here ? shape(here) : {name: saved.name, deleted: true};
-            const updated = await api.saveConversationProject(id, {...body, revision: saved?.revision || 0});
+            const revision = saved?.revision || 0;
+            // A previous batch may have committed even if we lost the response.
+            const alreadySaved = atomic && there?.revision > revision &&
+              (body.deleted ? there.deleted : !there.deleted && body.name === there.name &&
+                JSON.stringify(body.chatIds) === JSON.stringify(there.chatIds));
+            if (!alreadySaved) edit = {id, ...body, revision};
+          }
+          return {here, there, saved, hash, edit};
+        };
+        const edits = ids.map(plan).filter(entry => entry.edit);
+        const committed = new Set();
+        const confirm = ({edit: body, hash}, updated) => {
+          checkpoints[body.id] = {revision: updated.revision, hash, name: updated.name};
+          remote.set(body.id, updated);
+        };
+        if (atomic && edits.length) {
+          const reply = await api.saveConversationProjects(
+            directoryRevision, edits.map(entry => entry.edit));
+          if (!current()) return;
+          const rows = Array.isArray(reply?.items) ? reply.items : [];
+          const acknowledgements = new Map(rows.map(row => [row?.id, row]));
+          if (rows.length !== edits.length || edits.some(({edit}) =>
+            acknowledgements.get(edit.id)?.revision !== edit.revision + 1)) {
+            throw Error('项目同步结果不完整，请刷新后重试');
+          }
+          for (const entry of edits) {
+            confirm(entry, acknowledgements.get(entry.edit.id));
+            committed.add(entry.edit.id);
+          }
+          storage.setItem(checkpointKey, JSON.stringify(checkpoints));
+        }
+        for (const id of ids) {
+          if (!current()) return;
+          const entry = plan(id);
+          const {here, there, saved, edit} = entry;
+          if (committed.has(id) || (atomic && edit)) {
+            // A local edit during the batch belongs to a subsequent snapshot.
+            if (edit) pending = true;
+            continue;
+          }
+          if (edit) {
+            const body = {...edit};
+            delete body.id;
+            const updated = await api.saveConversationProject(id, body);
             if (!current()) return;
-            // Re-read: edits made while the request was in flight remain dirty.
-            checkpoints[id] = {revision: updated.revision, hash, name: updated.name};
+            confirm(entry, updated);
           } else if (there) {
             if (!saved && here && digest(here) !== digest(there)) {
               throw Error('项目在另一台设备也有改动，原分组已保留，请在项目中确认后重试');

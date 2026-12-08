@@ -114,13 +114,8 @@ async def directory(
         detail = dict(event.detail or {}) if event else {}
         ref = str(receipt.get("ref") or receipt.get("issueId") or
                   detail.get("ref") or detail.get("issueId") or "")
-        target_snapshot = dict((handoff.options or {}).get("targetSnapshot") or {})
-        target = {
-            key: str(target_snapshot.get(key) or "")
-            for key in ("name", "runnerName", "agentId", "modelMode", "runnerId", "host", "runnerKind")
-        }
-        target.update({"id": str((handoff.options or {}).get("assigneeId") or ""),
-                       "model": str((handoff.options or {}).get("model") or "")})
+        target = conversation_handoffs.public_target(handoff)
+        active = receipt.get("activeExecutionSelection") or {}
         session_id = str(source.get("sessionId") or cloud.get("sessionId") or
                          "cloud-task:" + str(task["id"]))
         ai = dict(task.get("ai") or {})
@@ -139,8 +134,9 @@ async def directory(
             "state": state,
             "remoteState": state,
             "phase": str(handoff.phase or "committed"),
-            "adapterId": str(source.get("adapterId") or target.get("agentId") or "pi"),
-            "model": str(source.get("modelName") or target.get("model") or ""),
+            "adapterId": str(active.get("agentId") or source.get("adapterId") or target.get("agentId") or "pi"),
+            "model": str(active.get("modelName") or source.get("modelName") or target.get("model") or ""),
+            **({"activeExecutionSelection": active} if active else {}),
             "target": target,
             "runnerKind": target.get("runnerKind") or "cloud",
             "ownerClientId": str(handoff.owner_client_id or ""),
@@ -216,6 +212,10 @@ async def branch(task_id: str, body: dict = Body(default_factory=dict),
     active = dict((handoff.receipt or {}).get("activeExecutionSelection") or {})
     agent_id = requested_agent or str(active.get("agentId") or handoff.options.get("agentId") or "")
     model = requested_model or str(active.get("modelName") or handoff.options.get("model") or "")
+    current_choice = conversation_handoffs.public_target(handoff)
+    provider = body.get("providerId", "")
+    if "providerId" not in body and agent_id == current_choice.get("agentId") and model == current_choice.get("model"):
+        provider = current_choice.get("providerId", "")
     if not agent_id:
         raise HTTPException(status_code=409, detail="current Agent is unavailable")
     if (handoff.options or {}).get("inputs"):
@@ -252,6 +252,7 @@ async def branch(task_id: str, body: dict = Body(default_factory=dict),
         "sessionId": "cloud-" + request_id,
         "agentId": agent_id,
         "model": model,
+        **({"providerId": provider} if provider else {}),
         "title": str((handoff.source or {}).get("title") or task.title or instruction[:80])[:200],
         "text": text,
         "userText": instruction,

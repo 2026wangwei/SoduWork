@@ -166,7 +166,7 @@ async function loadSdk(app) {
   return { ok: false, reason: _sdkError };
 }
 
-async function prewarm(app, identity, modelName = '') {
+async function prewarm(app, identity, modelName = '', providerId = '') {
   // Prepare the complete local Pi environment while the composer is idle.
   // Fetching only the model metadata leaves models.json, proxy variables and
   // MCP wiring for the first send, which is exactly the cold-start pause users
@@ -174,7 +174,7 @@ async function prewarm(app, identity, modelName = '') {
   // with the later open call, so it never creates a second request.
   const [sdk, model] = await Promise.all([
     loadSdk(app),
-    modelConfig.prepare(app, identity, modelName),
+    modelConfig.prepare(app, identity, modelName, {providerId}),
   ]);
   return { ok: !!(sdk.ok && model.ok), sdk, model };
 }

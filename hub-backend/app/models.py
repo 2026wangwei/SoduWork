@@ -875,7 +875,7 @@ def _sqlite_attachment_time(_mapper, connection, row):
 @event.listens_for(Attachment.__table__, "after_create")
 def _install_attachment_write_order(_table, connection, **_kwargs):
     # Keep tables created directly from metadata in sync with migrated databases.
-    import_module("migrations.versions.0100_attachment_write_order").install_write_order(connection)
+    import_module("migrations.versions.0101_attachment_write_order").install_write_order(connection)
 
 
 class MateMessage(Base):

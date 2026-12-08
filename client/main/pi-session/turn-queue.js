@@ -146,7 +146,8 @@ function createTurnQueue(now, onCompleted) {
     let result;
     let enteredSend = false;
     try {
-      if (typeof item.options.beforeTurn === 'function') await item.options.beforeTurn({ modelName: item.options.modelName });
+      if (typeof item.options.beforeTurn === 'function') await item.options.beforeTurn({ modelName: item.options.modelName,
+        ...(item.options.modelProviderId ? { modelProviderId: item.options.modelProviderId } : {}) });
       record('running');
       try {
         enteredSend = true;

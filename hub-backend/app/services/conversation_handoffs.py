@@ -286,7 +286,7 @@ async def target_catalog(session, client, agent_id=""):
     }}
 
 
-async def destination(session, client, options, source=None):
+async def destination(session, client, options, source=None, *, credential_client=None):
     roster = await targets(session, client)
     picked = next((x for x in roster if x["id"] == options["assigneeId"]), None)
     if not picked:
@@ -323,7 +323,9 @@ async def destination(session, client, options, source=None):
     from . import task_execution_model
     ctx = await ai_exec.load(session, force=True)
     try:
-        ctx, _ = await task_execution_model.prepare(session, client, ctx, picked, options["model"])
+        ctx, _ = await task_execution_model.prepare(session, client, ctx, picked, options["model"],
+            **({"credential_client": credential_client} if credential_client is not None else {}),
+            **({"provider_id": options["providerId"]} if options.get("providerId") else {}))
     except ValueError as exc:
         if isinstance(exc, task_execution_model.ManagedModelUnavailable) and options.get("managedModelSelection"):
             raise ModelConfirmationRequired(options["managedModelSelection"], unavailable=True) from exc
@@ -392,10 +394,14 @@ async def committed_destination(session, client, options, source=None):
 
 def clean_options(raw):
     if not isinstance(raw, dict) or set(raw) - {
-        "sha256", "assigneeId", "agentId", "model", "instruction", "requiredSkills", "personalPlugins", "agentFallback", "targetRunnerId", "targetRunnerKind"
+        "sha256", "assigneeId", "agentId", "model", "providerId", "instruction", "requiredSkills", "personalPlugins", "agentFallback", "targetRunnerId", "targetRunnerKind"
     }:
         raise HTTPException(400, "交接选项不正确；不能指定执行机上的目录或额外执行配置")
-    out = {}
+    from . import execution_selection
+    try:
+        out = execution_selection.provider_choice(raw)
+    except execution_selection.SelectionError as exc:
+        raise HTTPException(400, str(exc)) from exc
     for key, limit in (("sha256", 64), ("assigneeId", 180), ("model", 200), ("instruction", 200000)):
         value = raw.get(key, "")
         if not isinstance(value, str) or len(value) > limit or "\0" in value:
@@ -448,25 +454,33 @@ async def get(session, client, transfer_id):
     return row
 
 
-def public(row):
-    receipt = row.receipt or {}
+def public_target(row):
     snapshot = (row.options or {}).get("targetSnapshot") or {}
-    confirmation = ((row.options or {}).get(_MODEL_CONFIRMATION)
-                    if row.phase == "prepared" and row.submitted_at is None
-                    and (row.source or {}).get("entryKind") == "cloud" else None)
     target = {key: str(snapshot.get(key) or "") for key in
               ("name", "runnerName", "agentId", "modelMode", "runnerId", "host", "runnerKind")}
-    target.update(id=(row.options or {}).get("assigneeId", ""),
-                  model=(row.options or {}).get("model", ""))
-    active = receipt.get("activeExecutionSelection") or {}
+    options = row.options or {}
+    prepared = options.get("managedModelSelection") or {}
+    target.update(id=options.get("assigneeId", ""), model=options.get("model") or prepared.get("model", ""))
+    initial_provider = options.get("providerId") or prepared.get("provider")
+    if initial_provider:
+        target["providerId"] = initial_provider
+    active = (row.receipt or {}).get("activeExecutionSelection") or {}
     if active:
         agent = AGENTS.get(active["agentId"], {})
-        target.update(agentId=active["agentId"], model=active["modelName"],
+        target.update(agentId=active["agentId"], model=active["modelName"], providerId=active.get("providerId", ""),
                       id="runner:" + target["runnerId"] + ":" + active["agentId"],
                       modelMode=agent.get("modelMode", target["modelMode"]),
                       name=(target["runnerName"] or target["host"] or target["runnerId"]) +
                       " · " + agent.get("displayName", active["agentId"]))
 
+    return target
+
+
+def public(row):
+    receipt = row.receipt or {}
+    confirmation = ((row.options or {}).get(_MODEL_CONFIRMATION)
+                    if row.phase == "prepared" and row.submitted_at is None
+                    and (row.source or {}).get("entryKind") == "cloud" else None)
     task_id = "" if row.phase == "aborted" and row.task_id == row.id else row.task_id
     return {"ok": True, "transferId": row.transfer_id, "taskId": task_id,
             **({"confirmationGeneration": confirmation} if confirmation else {}),
@@ -474,7 +488,7 @@ def public(row):
             "acceptedAt": iso_utc(row.submitted_at) if row.submitted_at else "",
             "phase": row.phase, "status": receipt.get("state") or row.phase,
             "sha256": row.sha256, "ref": receipt.get("ref") or receipt.get("issueId") or "",
-            "target": target,
+            "target": public_target(row),
             "deliveryMode": (row.source or {}).get("deliveryMode", ""),
             "codeDelivery": (row.source or {}).get("codeDelivery"),
             "source": {k: (row.source or {}).get(k, "") for k in ("sessionId", "adapterId", "title", "entryKind")},

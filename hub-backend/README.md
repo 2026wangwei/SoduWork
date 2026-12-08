@@ -8,6 +8,12 @@ Hub provides identity, authorization, execution governance, plugins, shared mate
 
 The first-chat checklist combines the available model catalog with the signed-in administrator’s latest desktop report. The device sends two readiness flags for its runtime and model selection. After five minutes without a fresh report, the Hub shows those steps as awaiting the desktop.
 
+## Changing account email settings
+
+Only a super administrator can save the platform's SMTP settings. To set or change the SMTP host or sender address, enter the current administrator login password. API clients send it as `currentPassword` in the same `PUT /api/v1/admin/mail-settings` request. The separate `password` field is the SMTP provider's credential. A save that retains the same host and sender address does not need a new confirmation.
+
+To receive change alerts, configure the platform's **Alert channel** webhook in the administration UI. After a confirmed change, the Hub records an audit entry and sends the webhook the actor, time and names of the changed fields. The save response reports the alert result separately. If the channel was unconfigured or delivery failed, check the channel settings; the SMTP change has already been saved.
+
 ## Task completion receipts
 
 A completion with a requester produces one stored receipt. Retrying that completion reuses the receipt. Reopening the task and completing it again produces a separate receipt. Live notifications use at-least-once delivery. The admin receipts list defaults to 50 records per page and allows up to 200.
@@ -78,6 +84,10 @@ macOS / Linux:
 Direct development uses local configuration and data; keep it separate from real deployments. Before starting with an empty database, configure `ADMIN_USER` and a strong random `ADMIN_PASS` in a private environment. The root launcher handles this interactively instead.
 
 API documentation: **http://127.0.0.1:9080/docs**. Health check: `GET /healthz`.
+
+### Upgrading library recycle-bin handling
+
+For migration `0100_library_purge_attempts`, drain the old Hub workers before serving library requests with the upgraded version. Each permanent deletion now commits its intent before contacting storage. If a worker stops during deletion, retry the item's permanent deletion or empty the recycle bin again to finish cleanup. Before downgrading, resolve outstanding purges by retrying them or restoring items whose storage deletion failed.
 
 ### Upgrading local attachment storage
 
@@ -360,7 +370,7 @@ matching application before upgrading.
 
 ## Database configuration
 
-Migration `0100_attachment_write_order` adds a database-assigned sequence number
+Migration `0101_attachment_write_order` adds a database-assigned sequence number
 to break timestamp ties between new attachments. Older rows keep their timestamps
 and use their existing IDs to break ties. Run the migration before starting the
 updated Hub. If PostgreSQL migrations run under a separate owner, the Hub writer
