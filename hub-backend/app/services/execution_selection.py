@@ -39,7 +39,9 @@ def normalize(value):
 
 
 def current(run):
-    return {**provider_choice(run), "agentId": str(run.get("cli") or ""),
+    # Runner archives store absent optional metadata as null.
+    provider = provider_choice(run) if run.get("providerId") is not None else {}
+    return {**provider, "agentId": str(run.get("cli") or ""),
             "modelName": str(run.get("modelSelectionName") or run.get("model") or ""),
             "reasoningEffort": str(run.get("reasoningEffort") or "")}
 
