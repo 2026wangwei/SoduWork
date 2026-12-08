@@ -833,7 +833,7 @@ def _reclaim_missing(only_ref: str | None = None) -> dict:
                 continue
         except Exception:  # noqa: BLE001
             continue
-        run = {k: meta.get(k) for k in _PERSIST_KEYS}
+        run: dict = {k: meta.get(k) for k in _PERSIST_KEYS}
         if "eventDestination" not in meta:
             run.pop("eventDestination", None)
         from .runner_event_scope import restore_destination

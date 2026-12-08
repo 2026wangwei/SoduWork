@@ -111,7 +111,7 @@ class AdmissionHistoryTests(unittest.IsolatedAsyncioTestCase):
             recover.assert_not_called()
 
     def test_redispatch_never_writes_an_archive_it_cannot_reclaim(self):
-        for state in ("refused-with-meta", "refused-empty", "damaged-meta", "events-only"):
+        for state in ("refused-with-meta", "refused-empty", "damaged-meta", "non-object-meta", "events-only"):
             with self.subTest(state=state):
                 key = "dispatch-" + state
                 ref = dispatch_identity.execution_ref(key)
@@ -122,6 +122,8 @@ class AdmissionHistoryTests(unittest.IsolatedAsyncioTestCase):
                     folder.mkdir()
                 if state == "damaged-meta":
                     (folder / "meta.json").write_bytes(b"{")
+                if state == "non-object-meta":
+                    (folder / "meta.json").write_bytes(b"[]")
                 if state == "events-only":
                     (folder / "events.jsonl").write_bytes(b'{"seq": 1}\n')
                 before = {p.name: p.read_bytes() for p in folder.iterdir()}
