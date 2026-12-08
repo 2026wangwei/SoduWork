@@ -12,7 +12,13 @@ from .. import models
 from ..deps import has_perm
 from ..realtime import hub
 from ..schemas import _ms, task_to_api
-from . import auth_principals, rbac, repository_issue_access, task_assignment, task_events
+from . import (
+    auth_principals,
+    rbac,
+    repository_issue_access,
+    task_assignment,
+    task_events,
+)
 from .team import TEAM_MANAGE_PERMS, _humanize
 
 
