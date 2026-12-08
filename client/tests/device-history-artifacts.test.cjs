@@ -1317,13 +1317,17 @@ test('a requirement terminal receipt archives owner-only files and a later trans
     workRoot:()=>f.workRoot,resolve:async id=>store.get(id), identityOf:()=>({}), register:async()=>{},
     guard:()=>()=>{assert.equal(current,true);},authorize:()=>{assert.equal(current,true);},
     runtime:{rpc: async () => ({ok:true,data:{ok:true,ref:row.id,seq:1,status:'done',items:[{seq:1,kind:'say',text:'complete'}]}})} });
-  const capture = (cwd = f.cwd + path.sep) => history.captureTurn(row.id,{ref:f.taskId, journal:{cwd,turnId:'turn',userMessageIndex:0,
+  const capture = (cwd = f.cwd + path.sep, ref = f.taskId, turnId = 'turn') => history.captureTurn(row.id,{ref, journal:{cwd,turnId,userMessageIndex:0,
     files:[{path:name,action:'created',after:{exists:true,path:name,size:bytes.length,
       hash:crypto.createHash('sha256').update(bytes).digest('hex')}}]},snapshot:{messages:[{role:'user',text:'Build a page'}], tools:[]}});
   const linked = path.join(f.workRoot, 'linked');
   fs.symlinkSync(f.cwd, linked, 'junction');
   await capture(linked);
   assert.equal(store.deviceHistory(row.id), null);
+  const bindings = require('../main/conversation/workspace-binding.cjs');
+  bindings.write({getPath:()=>f.workRoot}, row.id, {...bindings.capture(f.cwd), scratchRef:f.taskId}, null);
+  await capture(f.cwd, 'new-runtime-ref', 'resumed-turn');
+  assert.ok(store.deviceHistory(row.id)?.localArtifactHistory?.archive?.versions.some(item => item.turnId === 'resumed-turn'));
   await capture();
   const original = store.deviceHistory(row.id);
   assert.equal(original.historyProtection,'account');

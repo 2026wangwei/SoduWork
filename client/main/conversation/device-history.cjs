@@ -145,7 +145,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         root = await fs.realpath(row.cwd).catch(() => '');
         const base = workRoot();
         const bindings = require('./workspace-binding.cjs');
-        const binding = !requirement && !row.deviceTransferId && !priorBody?.imported && bindings.read(app, row.id);
+        const binding = !row.deviceTransferId && !priorBody?.imported && bindings.read(app, row.id);
         if (binding?.scratchRef ? !bindings.ownsScratch(binding, base, row.cwd, root)
           : !artifacts.isScratchDirectory(base, row.cwd, root, directory)) return;
       }

@@ -371,3 +371,19 @@ test('a confirmed canonical alias retains presence newer than the local history 
   assert.equal(ctx.chatItems[0].id, 'parent');
   assert.equal(chatState(ctx.chatItems[0]), 'completed');
 });
+
+test('a local index read started after completion cannot restore a stale spinner', async () => {
+  const { ctx, api, finish } = sidebarFixture(true);
+  const running = { id:'chat', ref:'native', title:'Conversation', state:'running', status:'streaming', at:100, localReplica:true };
+  api.setChats([running]);
+  api.updateChatState({ sessionId:'chat', presence:{ ...running, state:'completed', status:'idle', live:true, at:110 } });
+  const read = async row => {
+    const loading = api.refreshLocalHistory();
+    await Promise.resolve();
+    finish({ ok:true, chats:[row], localCatalog:{ workspace:'fixture:one', revision:1, items:[{id:'chat'}] } });
+    await loading;
+    return chatState(ctx.chatItems[0]);
+  };
+  assert.equal(await read(running), 'completed');
+  assert.equal(await read({ ...running, at:120 }), 'running');
+});
