@@ -321,6 +321,7 @@ async function exportInstalled(app, plugin, directory) {
   const archive = path.join(directory, plugin.key + '-' + plugin.version + '.soduwork-plugin');
   await personal.exportToFile(app, { showSaveDialog: async () => ({ canceled: false, filePath: archive }) }, plugin.pluginId);
   assert.ok(fs.statSync(archive).isFile());
+  return archive;
 }
 
 function assertPage(read, version, html) {
@@ -381,20 +382,27 @@ for (const scenario of ['title edit', 'missing page', 'repaired page', 'export o
   });
 }
 
-for (const version of ['1.0.0', '1.1.0']) {
-  test('installed archive and source manifest: exported version ' + version, async t => {
+for (const [version, tied] of [['1.0.0', false], ['1.1.0', false], ['1.1.0', true]]) {
+  test('installed archive and source manifest: exported version ' + version + (tied ? ' with equal timestamps' : ''), async t => {
     const { cwd, app } = fixture(t);
     const page = 'ui/index.html', original = '<title>Source page</title>', updated = '<title>Packaged page</title>';
     fs.mkdirSync(path.join(cwd, 'ui'));
     fs.writeFileSync(path.join(cwd, page), original);
-    fs.writeFileSync(path.join(cwd, drafts.DRAFT_NAME), JSON.stringify({ ...body, resources: [{ path: page, kind: 'ui' }] }));
+    const manifest = path.join(cwd, drafts.DRAFT_NAME);
+    fs.writeFileSync(manifest, JSON.stringify({ ...body, resources: [{ path: page, kind: 'ui' }] }));
     const installed = personal.create(app, { ...body, version, resources: [{ path: page, kind: 'ui', encoding: 'utf8', content: updated }] }).plugin;
     const session = handle(cwd);
     const turn = await gate.begin({ handle: session, app });
-    await exportInstalled(app, installed, cwd);
+    const archive = await exportInstalled(app, installed, cwd);
+    if (tied) {
+      const timestamp = new Date(1700000000000);
+      fs.utimesSync(manifest, timestamp, timestamp);
+      fs.utimesSync(archive, timestamp, timestamp);
+    }
     const result = await turn.finish({ ok: true });
     assert.equal(result.ok, true, result.reason);
     assertPage(await readCurrentCard(session, app), version, version === body.version ? original : updated);
+    if (tied) assertPage(await drafts.readRecentAsync([session], app), version, updated);
     if (version !== body.version) assert.equal(result.pluginValidation?.state, 'ready');
   });
 }

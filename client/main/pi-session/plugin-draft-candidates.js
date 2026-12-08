@@ -317,7 +317,12 @@ function mergePluginCandidates(rows) {
       // Exporting an installed version can give it a later mtime than the draft.
       // An older archive is neither an install candidate nor a delivery alias for that draft.
       if (row.pluginKey && manifests.some(manifest => olderPluginVersion(row.pluginVersion, manifest.pluginVersion))) return;
-      kept.push(row);
+      // The output index rounds mtimes to milliseconds. Put a newer package ahead
+      // of its tied source so validation and both install readers pick the same file.
+      const tiedSource = row.pluginKey && manifests.find(manifest =>
+        Number(manifest.at || 0) === Number(row.at || 0) && olderPluginVersion(manifest.pluginVersion, row.pluginVersion));
+      if (tiedSource) kept.splice(kept.indexOf(tiedSource), 0, row);
+      else kept.push(row);
     });
   });
   // The newest copy of one identity stays current; older
