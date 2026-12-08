@@ -168,7 +168,7 @@
           if (!controlled && ctx._ref && wanted && wanted.replace(/^local:/, '') !== String(ctx._sessionOptions.adapterId || 'pi'))
             throw new Error('需求选择的 Agent 与当前对话不同，请确认执行配置，已有对话不会被更换底座');
         }
-        const ready = ctx._snap?.execution?.requirementPreview
+        const ready = ctx._snap?.execution?.canContinueOnDevice
           ? await ctx._ensure(ctx._sessionId, ctx._ref) : await ctx._ensure();
         if (!current()) return false;
         current = _viewGuard();

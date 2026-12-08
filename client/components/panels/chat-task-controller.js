@@ -137,7 +137,7 @@
   function _viewGuard(allowOpening = false) {
     const epoch = ctx._viewEpoch, ref = ctx._ref, sessionId = ctx._sessionId;
     const owner = () => String(global.SoduWorkAPI?.taskStorageKey?.('ops') || '');
-    const scope = owner(), preview = ctx._snap?.execution?.requirementPreview === true;
+    const scope = owner(), preview = ctx._snap?.execution?.canContinueOnDevice === true;
     return () => epoch === ctx._viewEpoch && scope === owner() &&
       (allowOpening && !ref || sessionId === ctx._sessionId && (ref === ctx._ref ||
         allowOpening && preview && ctx._ref && !ctx._snap?.localReplica));
@@ -725,6 +725,12 @@
     const ref = ctx._ref;
     const current = _viewGuard();
     if (!ref) return false;
+    if (ctx._snap?.localReplica) {
+      ctx._taskOpenError = ctx._snap.historyRecovery?.reason || '本地历史为只读，请使用当前账号新建会话继续';
+      ctx._taskOpenPending = false;
+      ctx._render();
+      return false;
+    }
     if (!api || typeof api.bindTask !== 'function') {
       if (ref === ctx._ref) {
         ctx._taskOpenError = '\u5f53\u524d\u5ba2\u6237\u7aef\u4e0d\u652f\u6301\u9700\u6c42\u4f1a\u8bdd\u7ed1\u5b9a\uff0c\u8bf7\u91cd\u542f\u5ba2\u6237\u7aef\u540e\u91cd\u8bd5';
@@ -882,17 +888,21 @@
       currentProjectId && taskProjectId === currentProjectId && (ctx._collabTasks.size || reuseCurrent));
     const usesCurrent = !opts.forceNew && (!exactChatId || exactChatId === ctx._sessionId) &&
       (reuseCurrent || sameProject || exactChatId === ctx._sessionId || ctx._collaborationTaskId === id);
-    if (usesCurrent && ctx._snap?.execution?.requirementPreview) {
-      // The explicit business entry has checked this task. Acquire the native
-      // handle before persisting its binding or starting an acceptance turn.
-      const ready = await ctx._ensure(ctx._sessionId, ctx._ref);
-      if (seq !== ctx._taskOpenSeq) return false;
-      if (!ready) {
-        if (current()) { ctx._taskOpenPending = false; ctx._render(); }
+    async function activatePreview() {
+      const ref = ctx._ref;
+      current = _viewGuard(true);
+      const ready = await ctx._ensure(ctx._sessionId, ref);
+      if (seq !== ctx._taskOpenSeq || !current()) return false;
+      if (!ready || ctx._ref === ref || ctx._snap?.localReplica) {
+        ctx._taskOpenError = ctx._snap?.historyRecovery?.reason || ctx._snap?.statusText || '当前会话还没有准备好';
+        ctx._taskOpenPending = false;
+        ctx._render();
         return false;
       }
       current = _viewGuard();
+      return true;
     }
+    if (usesCurrent && ctx._snap?.execution?.canContinueOnDevice && !await activatePreview()) return false;
     if (!opts.forceNew && ctx._ref && ctx._collaborationTaskId === id && ctx._snap && !_taskSnapshotIsStale() &&
         (!exactChatId || exactChatId === ctx._sessionId)) {
       // Restored collaboration cards are UI metadata. Confirm the native binding
@@ -1061,6 +1071,9 @@
       return false;
     }
     if (bindAfterDraftOpen) {
+      // The ordinary history open can return a passive preview even on the
+      // first dispatch from the requirement pool.
+      if (ctx._snap?.execution?.canContinueOnDevice && !await activatePreview()) return false;
       const bound = await _persistTaskBinding(id, label);
       if (seq !== ctx._taskOpenSeq || !current()) return false;
       if (!bound) { ctx._taskOpenPending = false; ctx._render(); return false; }
