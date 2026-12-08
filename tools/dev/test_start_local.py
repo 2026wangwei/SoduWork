@@ -1021,7 +1021,9 @@ class LocalStartupTests(unittest.TestCase):
         log = self.state / 'startup.log'
         prefix = 'Error: [SoduWork shell runtime] PortableGit download failed: '
         for reason in ('Runtime download failed: ECONNREFUSED', 'Runtime download exceeded total time limit',
-                       'Runtime download failed: UND_ERR_BODY_TIMEOUT', 'Runtime download failed: HTTP 503'):
+                       'Runtime download failed: UND_ERR_BODY_TIMEOUT', 'Runtime download failed: HTTP 503',
+                       'Runtime download failed: UND_ERR_RES_CONTENT_LENGTH_MISMATCH',
+                       'Runtime download ended before the expected archive size'):
             with self.subTest(reason=reason):
                 log.write_text(prefix + reason + '\nprivate diagnostic fixture', encoding='utf-8')
                 message = str(build.command_failure('Preparing the command runtime failed', log, 0))
@@ -1029,6 +1031,8 @@ class LocalStartupTests(unittest.TestCase):
                                'SODUWORK_PORTABLE_GIT_ARCHIVE'):
                     self.assertIn(option, message)
                 self.assertIn(str(log), message)
+                self.assertIn('resume', message)
+                self.assertIn('--prepare-runtime portablegit', message)
                 self.assertNotIn('private diagnostic fixture', message)
 
         for reason in ('SHA-256 mismatch', 'Runtime download failed: EACCES',
@@ -1269,6 +1273,138 @@ class LocalStartupTests(unittest.TestCase):
         serve.assert_not_called()
         self.assertFalse((self.state / 'soduwork.db').exists())
 
+    def test_prepare_runtime_on_a_fresh_instance_and_retry_just_the_other_download(self):
+        source = Path(self.temp.name) / 'checkout'
+        (source / 'client/scripts').mkdir(parents=True)
+        (source / 'client/package-lock.json').write_text('{}')
+        for script in ('install-electron.cjs', 'prepare-shell-runtime.cjs'):
+            (source / 'client/scripts' / script).touch()
+        client = self.state / 'application/client'
+        npm_installer = client / 'node_modules/electron/install.js'
+        npm_transport = client / 'node_modules/undici/index.js'
+        commands = []
+
+        def run(command, *, cwd, **_kwargs):
+            self.assertEqual(cwd, client)
+            if command[-1] == '--local-only':
+                return 75
+            if command[0] == 'npm':
+                commands.append('npm ci')
+                self.assertIn('--ignore-scripts', command)
+                npm_installer.parent.mkdir(parents=True, exist_ok=True)
+                npm_installer.touch()
+                npm_transport.parent.mkdir(parents=True, exist_ok=True)
+                npm_transport.touch()
+            else:
+                script = Path(command[-1])
+                self.assertTrue(script.is_file())
+                commands.append(script.name)
+                if script.name == 'install-electron.cjs':
+                    self.install_electron_fixture(client)
+
+        with patch.dict(os.environ, {'SODUWORK_PORTABLE_GIT_ARCHIVE': ''}), \
+                patch.object(build, 'ROOT', source), patch.object(build, 'checkout_files', return_value=None), \
+                patch.object(build, 'check_dependencies', return_value=('node', 'npm')), \
+                patch.object(build, 'run', side_effect=run), patch.object(start, 'check_dependencies'), \
+                patch.object(start, 'prepare') as service, patch.object(start, 'serve') as serve:
+            with patch.object(sys, 'platform', 'win32'):
+                self.assertEqual(start.main(['--prepare-runtime', 'portablegit', '--data-dir', str(self.state)]), 0)
+            self.assertEqual(commands, ['npm ci', 'prepare-shell-runtime.cjs'])
+            self.assertFalse((self.state / 'desktop-dependencies.sha256').exists())
+            with patch.object(sys, 'platform', 'win32'):
+                npm_installer.unlink()
+                self.assertEqual(start.main(['--prepare-runtime', 'portablegit', '--data-dir', str(self.state)]), 0)
+                self.assertEqual(commands[-2:], ['prepare-shell-runtime.cjs', 'prepare-shell-runtime.cjs'])
+                npm_installer.touch()
+                npm_transport.unlink()
+                self.assertEqual(start.main(['--prepare-runtime', 'portablegit', '--data-dir', str(self.state)]), 0)
+                self.assertEqual(commands[-2:], ['npm ci', 'prepare-shell-runtime.cjs'])
+            commands.clear()
+            with patch.object(sys, 'platform', 'linux'), patch.dict(os.environ, {'DISPLAY': '', 'WAYLAND_DISPLAY': ''}):
+                for _ in range(2):
+                    self.assertEqual(start.main(['--desktop', '--prepare-runtime', 'electron',
+                                                 '--data-dir', str(self.state)]), 0)
+            self.assertEqual(commands, ['install-electron.cjs'])
+            self.assertTrue((self.state / 'desktop-dependencies.sha256').is_file())
+        service.assert_not_called()
+        serve.assert_not_called()
+        self.assertFalse((self.state / 'soduwork.db').exists())
+
+    def test_prepare_runtime_rejects_unsupported_platform_and_conflicting_modes_before_setup(self):
+        args = ['--prepare-runtime', 'portablegit', '--data-dir', str(self.state)]
+        with patch.object(sys, 'platform', 'linux'), redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(start.main(args), 1)
+            self.assertIn('Windows', errors.getvalue())
+            for mode in ('--check', '--prepare-only'):
+                with self.subTest(mode=mode), self.assertRaises(SystemExit) as error:
+                    start.main([mode, *args])
+                self.assertEqual(error.exception.code, 2)
+        self.assertFalse(self.state.exists())
+
+    def test_offline_portablegit_only_runs_its_installer_and_leaves_npm_untouched(self):
+        with patch.object(sys, 'platform', 'win32'), patch.dict(os.environ, {'SODUWORK_PORTABLE_GIT_ARCHIVE': ''}), \
+                patch.object(build, 'check_dependencies', return_value=('node', 'npm')), patch.object(build, 'run', return_value=0) as run, \
+                patch.object(build, 'sync_client_source'), patch.object(build, 'check_windows_source_paths'):
+            client = build.prepare_desktop(self.state, self.state / 'startup.log', runtime='portablegit')
+        self.assertEqual([c.args[0] for c in run.call_args_list],
+                         [['node', str(client / 'scripts/prepare-shell-runtime.cjs'), '--local-only']])
+        self.assertFalse((self.state / 'desktop-npm.sha256').exists())
+
+    def test_repairing_portablegit_transport_preserves_the_ready_electron_runtime(self):
+        self.enterContext(patch.object(sys, 'platform', 'win32'))
+        client = self.cached_desktop()
+        # An unrelated change in the lock invalidates both full-tree stamps.
+        (client / 'package-lock.json').write_text('{"packages":{"node_modules/electron":{"version":"44.9.3"}}}')
+        package = client / 'node_modules/undici'
+        package.mkdir()
+        (package / 'package.json').write_text('{}')
+        commands = []
+
+        def repair(command, **_kwargs):
+            if command[-1] == '--local-only':
+                return 75
+            commands.append(command)
+            if command[0] == 'npm':
+                self.assertEqual(command[1], 'install')
+                self.assertFalse(package.exists(), 'npm would retain the incomplete transport')
+                package.mkdir()
+                (package / 'index.js').touch()
+
+        with patch.dict(os.environ, {'SODUWORK_PORTABLE_GIT_ARCHIVE': ''}), \
+                patch.object(build, 'check_dependencies', return_value=('node', 'npm')), patch.object(build, 'run', side_effect=repair), \
+                patch.object(build, 'sync_client_source'), patch.object(build, 'check_windows_source_paths'):
+            build.prepare_desktop(self.state, self.state / 'startup.log', runtime='portablegit')
+        self.assertIn('--ignore-scripts', commands[0])
+        self.assertTrue(build.electron_runtime_ready(client))
+        self.assertTrue((self.state / 'desktop-dependencies.sha256').is_file())
+
+    def test_portablegit_reuses_its_locked_transport_without_stamping_an_uninstalled_dependency_tree(self):
+        client = self.state / 'application/client'
+        package = client / 'node_modules/undici'
+        package.mkdir(parents=True)
+        (package / 'index.js').touch()
+        (package / 'package.json').write_text('{"version":"7.30.1"}')
+        (client / 'package-lock.json').write_text('{"packages":{"node_modules/undici":{"version":"7.30.1"}}}')
+        with patch.object(sys, 'platform', 'win32'), patch.object(build, 'check_dependencies', return_value=('node', 'npm')), \
+                patch.object(build, 'sync_client_source'), patch.object(build, 'check_windows_source_paths'), \
+                patch.object(build, 'run', side_effect=lambda cmd, **kwargs: 75 if cmd[-1] == '--local-only' else 0) as run:
+            build.prepare_desktop(self.state, self.state / 'startup.log', runtime='portablegit')
+        self.assertTrue(all(call.args[0][0] == 'node' for call in run.call_args_list))
+        self.assertFalse((self.state / 'desktop-npm.sha256').exists())
+
+    def test_single_electron_preparation_refuses_linux_root_before_initialization(self):
+        with patch.object(sys, 'platform', 'linux'), patch.object(os, 'geteuid', return_value=0, create=True), \
+                patch.object(start, 'check_dependencies'), patch.object(start, 'prepare_desktop') as prepare, \
+                redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(start.main(['--prepare-runtime', 'electron', '--data-dir', str(self.state)]), 1)
+            self.assertIn('root', errors.getvalue())
+        self.assertFalse(self.state.exists())
+        prepare.assert_not_called()
+
+    def test_cancelled_single_runtime_preparation_returns_an_unsuccessful_status(self):
+        with patch.object(start, 'check_dependencies'), patch.object(start, 'prepare_desktop', side_effect=KeyboardInterrupt):
+            self.assertEqual(start.main(['--prepare-runtime', 'electron', '--data-dir', str(self.state)]), 130)
+
     def test_desktop_profile_targets_the_started_service_without_inherited_credentials(self):
         start.initialize(self.state, 'owner')
         env = start.runtime_environment(self.state, {'adminUser': 'owner', 'authSecret': 'x' * 48},
@@ -1430,6 +1566,54 @@ class LocalStartupTests(unittest.TestCase):
             with self.assertRaisesRegex(build.StartupError, 'Electron was not downloaded'):
                 build.prepare_desktop(self.state, self.state / 'startup.log')
         self.assertFalse((self.state / 'desktop-dependencies.sha256').exists())
+
+    def test_transient_electron_download_retries_once_with_remaining_time(self):
+        client = self.cached_desktop()
+        build.electron_binary(client).unlink()
+        log = self.state / 'startup.log'
+        attempts = []
+
+        def download(command, **kwargs):
+            if command[-1] != str(client / 'scripts/install-electron.cjs'):
+                return
+            attempts.append(kwargs['timeout'])
+            if len(attempts) == 1:
+                log.write_bytes(b'HTTPError: Response code 503 (Service Unavailable) for fixture\n')
+                raise build.command_failure('Download failed', log, 0, electron_download=True)
+            self.install_electron_fixture(client)
+
+        with patch.object(build, 'check_dependencies', return_value=('node', 'npm')), \
+                patch.object(build, 'check_desktop_session'), patch.object(build, 'run', side_effect=download), \
+                patch.object(build, 'electron_download_timeout', return_value=10), \
+                patch.object(build.time, 'monotonic', side_effect=[20, 24]):
+            self.assertEqual(build.prepare_desktop(self.state, log), client)
+        self.assertEqual(attempts, [10, 6])
+
+    def test_electron_download_stops_after_permanent_failure_or_spent_budget(self):
+        client = self.cached_desktop()
+        build.electron_binary(client).unlink()
+        log = self.state / 'startup.log'
+        for diagnostic, elapsed, expected_attempts in (
+                (b'[SoduWork Electron] Download request failed (UND_ERR_BODY_TIMEOUT).\nTypeError: terminated', 4, 2),
+                (b'[SoduWork Electron] Download request failed (UND_ERR_RES_CONTENT_LENGTH_MISMATCH).\n'
+                 b'TypeError: terminated', 4, 2),
+                (b'[SoduWork Electron] Download request failed (ECONNRESET).\nTypeError: fetch failed', 10, 1),
+                (b'HTTPError: Response code 404 (Not Found) for fixture', 4, 1),
+                (b'HTTPError: Response code 429 (Too Many Requests) for fixture', 4, 1),
+                (b'[SoduWork Electron] Download request failed (UND_ERR_SOCKET).\n'
+                 b'Error: Generated checksum for fixture did not match expected checksum.', 4, 1),
+                (b'[SoduWork Electron] Download request failed (CERT_HAS_EXPIRED).\nTypeError: fetch failed', 4, 1)):
+            with self.subTest(diagnostic=diagnostic):
+                log.write_bytes(diagnostic)
+                failure = build.command_failure('Download failed', log, 0, electron_download=True)
+                with patch.object(build, 'check_dependencies', return_value=('node', 'npm')), \
+                        patch.object(build, 'check_desktop_session'), patch.object(build, 'run', side_effect=failure) as run, \
+                        patch.object(build, 'electron_download_timeout', return_value=10), \
+                        patch.object(build.time, 'monotonic', side_effect=[20, 20 + elapsed]):
+                    with self.assertRaisesRegex(build.StartupError, '--prepare-runtime electron'):
+                        build.prepare_desktop(self.state, log)
+                self.assertEqual(run.call_count, expected_attempts)
+                self.assertFalse((self.state / 'desktop-dependencies.sha256').exists())
 
     def test_first_electron_download_retry_reuses_successful_npm_install(self):
         client = self.state / 'application/client'
@@ -2125,7 +2309,8 @@ class LocalStartupTests(unittest.TestCase):
 
     def test_locked_prepare_and_web_only_requests_do_not_activate_the_desktop(self):
         start.initialize(self.state, 'fixture')
-        for options in ((), ('--prepare-only',), ('--prepare-only', '--desktop')):
+        for options in ((), ('--prepare-only',), ('--prepare-only', '--desktop'),
+                        ('--prepare-runtime', 'electron'), ('--prepare-runtime', 'electron', '--desktop')):
             with self.subTest(options=options), patch.object(start, 'request_workspace_activation') as request, \
                     patch.object(start, 'attach_to_browser_session') as attach:
                 self.assertEqual(self.run_locked_launcher(*options), 1)
