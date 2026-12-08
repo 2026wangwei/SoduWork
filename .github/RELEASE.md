@@ -151,6 +151,19 @@ still require the previously documented manual migration.
 
 ## User-facing release notes
 
+For the first release that includes the macOS upgrade handoff fix, include this
+instruction in the release notes for users upgrading from an earlier client.
+
+**English**
+
+> If SoduWork is running, switch to it and press ⌘Q to quit. Drag the new
+> SoduWork.app into Applications and choose Replace when Finder prompts you.
+> Once the copy finishes, open SoduWork from Applications.
+
+**简体中文**
+
+> 如果 SoduWork 正在运行，请切回 SoduWork 并按 ⌘Q 退出。将新版 SoduWork.app 拖入「应用程序」，在访达提示时选择「替换」。复制完成后，从「应用程序」打开 SoduWork。
+
 For `client` and `all`, the `release-notes` job runs after preflight and before
 native builds. It compares the last published desktop ancestor release with the
 candidate commit, including merge commits, and sends only commit titles to the model
