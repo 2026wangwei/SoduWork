@@ -172,6 +172,7 @@ _clientUpdater.install({ app, ipcMain, dialog: require('electron').dialog, Brows
   shell: require('electron').shell,
   identityOf: _sessionIdentity, getWindow: () => _desktopOverlay.window,
   beforeExit: (reason) => _lifecycleDiagnostics.setExitReason(reason),
+  setUpdateQuit: (value) => _quitRelaunch.setUpdateQuit(value),
   localWorkloads: () => _updateWorkloads.snapshot(_piSessions),
   stopLocalWorkload: (ref) => _updateWorkloads.stop(_piSessions, ref),
   setLocalDrain: (value) => _updateWorkloads.setDraining(value) });

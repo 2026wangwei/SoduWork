@@ -10,18 +10,21 @@ const fileOpen = require('./file-open.cjs');
  */
 function create(app, { argv = process.argv } = {}) {
   let quitting = false;
+  let updateQuit = false;
   let requested = false;
   const pending = new Set();
   // Cleanup may re-enter before-quit several times. Schedule once at the final
   // boundary, so later launches during cleanup can still contribute their files.
   app.once('will-quit', () => {
-    if (requested) app.relaunch({ args: fileOpen.relaunchArgs(argv, [...pending]) });
+    if (requested && !updateQuit) app.relaunch({ args: fileOpen.relaunchArgs(argv, [...pending]) });
   });
   return {
     markQuitting() { quitting = true; },
-    get quitting() { return quitting; },
+    setUpdateQuit(value) { updateQuit = Boolean(value); },
+    get quitting() { return quitting || updateQuit; },
     // Returns true when the launch was deferred until this process exits.
     deferLaunch(files = []) {
+      if (updateQuit) return true;
       if (!quitting) return false;
       requested = true;
       for (const file of fileOpen.normalizeFiles(files)) {
