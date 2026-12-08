@@ -348,6 +348,7 @@
       try {
         const result = await _awaitCapability(api.capabilities({ force: force === true,
           adapterId: global.ComposeRuntime?.value?.() || 'pi', modelName: _pickedModel,
+          modelProviderId: global.ComposeModelPicker?.value?.().providerId || '',
           executionLocation: global.ComposeExecution?.value?.() || 'local' }));
         if (requestEpoch !== _capabilityEpoch) return;
         if (!result || result.ok === false) {
@@ -629,7 +630,7 @@
         const model = global.ComposeModelPicker?.value?.() || { modelName: _pickedModel };
         const accessSupported = global.ComposeRuntime?.accessSupported?.();
         return {
-          adapterId: global.ComposeRuntime?.value?.() || 'pi', ...model,
+          adapterId: global.ComposeRuntime?.value?.() || 'pi', ...model, modelProviderId: model.providerId || '',
           modelLabel: global.ComposeModelPicker?.label?.() || model.modelName || '',
           cwd: _workspace.direct ? _workspace.dir : '', workspaceLabel: _workspace.name,
           projectId: _workspace.projectId || '', repoId: _workspace.repoId || '',

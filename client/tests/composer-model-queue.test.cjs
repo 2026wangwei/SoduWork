@@ -13,7 +13,7 @@ test('Runner model switching keeps one native session and sends the selected con
   const runtime = { async rpc(op, payload) {
     calls.push({ op, payload });
     if (op === 'job.dispatch') { round++; return { ok: true, data: { ref } }; }
-    if (op === 'job.comment') { round++; return { ok: true, data: { ok: true, state: 'running' } }; }
+    if (op === 'job.comment') { round++; return { ok: true, data: { ok: true, state: 'running', acceptedSelection: payload.executionSelection } }; }
     if (op === 'job.session') return { ok: true, data: { ok: true, status: 'done', round,
       items: [{ seq: round, kind: 'say', text: 'round ' + round }] } };
     if (op === 'job.stop') return { ok: true, data: { ok: true } };
@@ -21,7 +21,10 @@ test('Runner model switching keeps one native session and sends the selected con
   } };
   const adapter = createRunnerRuntimeAdapter({ runnerRuntime: runtime,
     modelConfig: { fetchModel: async (_, name, __, ___, ____, _____, options) => {
-      seen.push(options?.providerId); return { ok: true, model: { ...model(name), baseUrl: 'http://model.invalid' } }; } } });
+      seen.push(options?.providerId);
+      return { ok: true, model: { ...model(name === 'catalog-alias' ? 'b' : name), quotaProvider: options?.providerId,
+        ...(name === 'catalog-alias' ? { selectionName: name } : {}), baseUrl: 'http://model.invalid' } };
+    } } });
   try {
     session = await adapter.createSession({ runtimeId: 'test', identity: { clientId: 'test' },
       native: { runner: { openOptions: { ref: alias, cwd: root, modelName: 'a', modelProviderId: 'p9' } } } });
@@ -34,6 +37,17 @@ test('Runner model switching keeps one native session and sends the selected con
     assert.equal(next.ref, ref); assert.equal(next.cfg.llm.model, 'b');
     assert.equal(seen[0], 'p9', 'the runner send chain carries the turn provider id to the hub resolution');
     assert.equal(session.snapshot().modelSelection.activeModel.id, 'b');
+    for (const choice of ['b', 'catalog-alias']) {
+      assert.equal((await handle.selectModel(choice, 'other-provider')).ok, true);
+      const turn = session.send({ text: choice });
+      assert.equal((await turn.completion).ok, true);
+      const { cfg, executionSelection } = calls.filter(row => row.op === 'job.comment').at(-1).payload;
+      assert.equal(cfg.llm.model, 'b');
+      assert.equal(cfg.llm.quotaProvider, 'other-provider');
+      assert.equal(cfg.llm.selectionName || cfg.llm.model, choice);
+      assert.equal(executionSelection.modelName, choice);
+      assert.equal(executionSelection.providerId, 'other-provider');
+    }
     assert.ok(session.snapshot().messages.filter(row => row.role === 'user').length >= 2);
     assert.doesNotMatch(JSON.stringify(session.snapshot()), /never-render-this-key/);
   } finally { if (session) await session.dispose(); fs.rmSync(root, { recursive: true, force: true }); }
@@ -162,6 +176,45 @@ test('model resolution preserves quota metadata without exposing arbitrary provi
   await assert.rejects(denied.applyForTurn('b'),error=>error.code==='TOKEN_QUOTA_EXCEEDED' && error.quota===quota);
   const failed=harness({resolve:async()=>({ok:false,reason:'secret provider address'})}).selection;
   assert.doesNotMatch((await failed.select('b')).reason,/secret provider/);
+});
+
+test('a queued same-named model retains its provider during admission and execution', async () => {
+  for (const [first, next] of [['org', 'personal'], ['personal', 'org']]) {
+    const selectedModel = provider => ({ ...model('shared'), label: provider, quotaProvider: provider });
+    const selection = create({ name: 'shared', providerId: first, model: selectedModel(first),
+      resolve: async (_, provider) => ({ ok: true, model: selectedModel(provider) }), apply: () => {} });
+    const queue = createTurnQueue(), admitted = [];
+    queue.add({ text: 'queued', options: { ...selection.captureTurn(),
+      beforeTurn: choice => admitted.push(choice.modelProviderId) } });
+    await selection.select('shared', next);
+    await selection.applyForTurn(); // A different route is already active when the queue drains.
+    const item = queue.take();
+    const result = await queue.run(item, async () => {
+      await selection.applyForTurn(item.options.modelName, item.options.modelProviderId);
+      return { ok: true };
+    });
+    assert.equal(result.ok, true);
+    assert.deepEqual(admitted, [first]);
+    assert.equal(selection.view().activeModel.label, first);
+    assert.equal(selection.view().model.label, next);
+    assert.equal(selection.needsApply(), true);
+  }
+});
+
+test('a default Hub choice captures the resolved row without storing a picker preference', () => {
+  const row = { ...model('wire-name'), quotaVersion: 2, quotaProvider: 'personal', selectionName: 'catalog-alias' };
+  const selection = create({ model: row });
+  assert.equal(selection.capture(), '');
+  assert.equal(selection.view().providerId, '');
+  assert.equal(selection.view().model.providerId, 'personal');
+  assert.equal(selection.view().model.selectionName, 'catalog-alias');
+  assert.deepEqual(selection.captureTurn(), { modelName: 'catalog-alias', modelProviderId: 'personal' });
+  assert.equal(selection.needsApply('catalog-alias', 'personal'), false);
+  assert.deepEqual(selection.captureTurn({ taskId: 'task', modelName: 'another' }),
+    { modelName: 'another', modelProviderId: '' });
+  const legacy = create({ model: { ...model('old-default'), quotaProvider: 'display-only' } });
+  assert.deepEqual(legacy.captureTurn(), { modelName: '', modelProviderId: '' });
+  assert.equal(legacy.needsApply(), false);
 });
 
 test('switching between same-named rows with different providers still applies', async () => {

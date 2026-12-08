@@ -94,7 +94,8 @@
   }
   function matchesExpected() {
     return !expected || (global.ComposeRuntime?.value?.() === expected.adapterId &&
-      global.ComposeModelPicker?.value?.().modelName === expected.modelName);
+      global.ComposeModelPicker?.value?.().modelName === expected.modelName &&
+      (!expected.providerId || global.ComposeModelPicker?.value?.().providerId === expected.providerId));
   }
   function capture() {
     if (!active || pending || blocked || !matchesExpected()) return null;

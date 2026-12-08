@@ -99,7 +99,7 @@ function install({ app, ipcMain, session, identityOf, capabilityGrantsOf, _skill
       // together with capability discovery so the renderer can fence Send on
       // one authoritative readiness promise.
       if (localPi && typeof session.prewarm === 'function') {
-        warmups.push(Promise.resolve(session.prewarm(app, identity, String(options.modelName || '')))
+        warmups.push(Promise.resolve(session.prewarm(app, identity, String(options.modelName || ''), String(options.modelProviderId || '')))
           .catch(() => null));
       }
       const skillDirs = typeof _skillDirs === 'function' ? _skillDirs(app) : [];

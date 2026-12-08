@@ -171,6 +171,24 @@ test('without a saved provider the button label falls back to the selection labe
     { name: 'managed', providerId: 'prov-2', label: 'Second choice' }] });
   await pending;
   assert.equal(f.label.textContent, 'Second choice');
+  assert.match(f.field.innerHTML, /aria-selected="true" data-model-name="managed" data-model-provider="prov-2"/);
+});
+
+test('legacy aliases use the resolved account and withhold a check if both label and provider are ambiguous', async () => {
+  for (const [selection, expectChecked] of [
+    [{ name: 'managed', model: { id: 'managed', providerId: 'p', label: 'B' } }, 'alias-b'],
+    [{ name: 'managed', model: { id: 'managed', providerId: 'p', label: 'managed' } }, null],
+  ]) {
+    const f = fixture(); f.state.selection = selection;
+    f.controls.render();
+    const pending = f.open(); await tick();
+    f.requests[0].resolve({ usable: ['a', 'b'].map(key => ({ name: 'managed', selectionName: 'alias-' + key,
+      providerId: 'p', label: key.toUpperCase() })) });
+    await pending;
+    const checked = f.field.innerHTML.match(/aria-selected="true" data-model-name="([^"]+)"/g) || [];
+    assert.equal(checked.length, expectChecked ? 1 : 0);
+    if (expectChecked) assert.ok(checked[0].includes(expectChecked));
+  }
 });
 
 test('a confirmed local model deletion selects the first usable replacement but storage failure does not', async () => {

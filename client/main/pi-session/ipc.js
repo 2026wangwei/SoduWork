@@ -608,7 +608,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       // issuing a second request. A failure is intentionally left to
       // session.open, which can return the user-facing reason.
       if (!opts.chatId && String(opts.adapterId || 'pi') === 'pi' && typeof session.prewarm === 'function') {
-        Promise.resolve(session.prewarm(app, identity, String(opts.modelName || '')))
+        Promise.resolve(session.prewarm(app, identity, String(opts.modelName || ''), String(opts.modelProviderId || '')))
           .catch(() => {});
       }
       /* Reconnect to the existing in-memory session when opening active history; never start a duplicate runtime. */
@@ -759,7 +759,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       // History links can omit the Agent or carry a stale composer choice.
       // Resolve the archived identity first, then warm only its actual runtime.
       if (resume && String(opts.adapterId || 'pi') === 'pi' && typeof session.prewarm === 'function') {
-        Promise.resolve(session.prewarm(app, identity, String(opts.modelName || ''))).catch(() => {});
+        Promise.resolve(session.prewarm(app, identity, String(opts.modelName || ''), String(opts.modelProviderId || ''))).catch(() => {});
       }
       const ref = 'chat-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
       // Remote continuation must not silently move a native session into the

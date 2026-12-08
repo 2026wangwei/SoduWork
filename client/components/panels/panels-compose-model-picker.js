@@ -47,7 +47,7 @@
 
   function state(id) {
     const key = (cloud() ? 'cloud:' : 'local:') + String(id || 'pi');
-    if (!states.has(key)) states.set(key, { modelName: '', providerName: '', reasoningEffort: '', thinkingLevel: '', modelChosen: false });
+    if (!states.has(key)) states.set(key, { modelName: '', providerId: '', providerName: '', reasoningEffort: '', thinkingLevel: '', modelChosen: false });
     return states.get(key);
   }
 
@@ -100,20 +100,20 @@
     return model ? (model.label || model.name) : tx('选择模型');
   }
 
-  // Identical model names across providers are distinct rows: match both fields
-  // so only the picked provider's row highlights, instead of every twin. Fall
-  // back to a name-only match when the directory renamed or moved the provider.
   function pickedModel(selected) {
-    return enterpriseModels.find((item) => item.name === selected.modelName &&
-      (item.providerName || '') === (selected.providerName || '')) ||
-      enterpriseModels.find((item) => item.name === selected.modelName) || null;
+    const named = enterpriseModels.filter(item => item.name === selected.modelName);
+    if (selected.providerId) return named.find(item => item.providerId === selected.providerId);
+    // Older directory preferences stored the provider display name.
+    if (named.length <= 1) return named[0];
+    const legacy = selected.providerName ? named.filter(item => item.providerName === selected.providerName) : [];
+    return legacy.length === 1 ? legacy[0] : null;
   }
 
   function clearStaleManagedSelection(row) {
     if (row.modelMode !== 'managed') return;
     const selected = state(row.id);
     selected.catalogUnavailable = false;
-    const chatMatch = enterpriseModels.some((item) => item.name === selected.modelName);
+    const chatMatch = pickedModel(selected);
     const imageMatch = !cloud() && row.id === 'pi' && imageModels.some((item) =>
       global.SoduWorkModelChoice && SoduWorkModelChoice.imageKey(item) === selected.modelName);
     if (!chatMatch && !imageMatch) {
@@ -126,7 +126,10 @@
       }
       // A directory preference is a pair. Keep a missing saved model visible
       // until the user explicitly chooses a replacement instead of sending with a fallback.
-      if (selected.directoryPreference) { selected.unavailable = true; return; }
+      if (selected.directoryPreference || enterpriseModels.some(item => item.name === selected.modelName ||
+          (item.selectionName && item.wireModelId === selected.modelName))) {
+        selected.unavailable = true; return;
+      }
       const available = enterpriseModels.map(item => item.name);
       if (!cloud() && row.id === 'pi' && global.SoduWorkModelChoice) {
         available.push(...imageModels.map(item => SoduWorkModelChoice.imageKey(item)));
@@ -138,6 +141,7 @@
       if (next) {
         const fallback = enterpriseModels.find((item) => item.name === next);
         selected.modelName = next;
+        selected.providerId = fallback?.providerId || '';
         selected.providerName = fallback?.providerName || '';
         selected.modelChosen = false;
       }
@@ -210,14 +214,14 @@
   }
 
   function managedHtml(selected) {
-    const selectedModel = enterpriseModels.find(item => item.name === selected.modelName);
+    const selectedModel = pickedModel(selected);
     const thinkingInfo = thinkingProfile(selectedModel);
     const canThink = thinkingInfo.supported;
     const canDisable = thinkingInfo.canDisable;
     const thinkingOn = canThink && (!canDisable || (selected.thinkingLevel && selected.thinkingLevel !== 'off'));
     const rows = enterpriseModels.map((item) => ({
         name: item.name,
-        providerName: item.providerName || '',
+        providerId: item.providerId || '',
         label: item.label || item.name,
         sub: [item.providerName ? tx(item.providerName) : '', item.providerKind === 'anthropic' ? 'Anthropic' :
           item.providerKind === 'openai-compat' ? tx('OpenAI 兼容') : '',
@@ -225,7 +229,6 @@
       }));
     if (!cloud() && runtime().id === 'pi' && global.SoduWorkModelChoice) rows.push(...imageModels.map(item => ({
       name: SoduWorkModelChoice.imageKey(item), label: item.label || item.name,
-      providerName: item.providerName || '',
       sub: [tx('生成图片'), item.providerName ? tx(item.providerName) : '', item.keyFrom === 'mine' ? tx('自己的额度') : ''].filter(Boolean).join(' \u00b7 '),
     })));
     const thinkingLabel = !canThink
@@ -239,13 +242,12 @@
       '<span class="cp-thinking-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 2.5v3m0 9v3M2.5 10h3m9 0h3M4.7 4.7l2.1 2.1m6.4 6.4 2.1 2.1m0-10.6-2.1 2.1m-6.4 6.4-2.1 2.1"/><circle cx="10" cy="10" r="3.2"/></svg></span>' +
       '<span class="cp-thinking-copy"><b>\u601d\u8003\u6a21\u5f0f</b><i>' + thinkingLabel + '</i><small>' + thinkingHint + '</small></span>' +
       '<button type="button" class="cp-thinking-switch" role="switch" aria-checked="' + (thinkingOn ? 'true' : 'false') + '" data-thinking-toggle' + (canThink && canDisable ? '' : ' disabled') + '><span></span><em class="sr-only">\u5207\u6362\u601d\u8003\u6a21\u5f0f</em></button></div>';
-    const pickedProvider = selected.providerName || '';
-    const isPickedRow = (item) => item.name === selected.modelName && (item.providerName || '') === pickedProvider;
+    const picked = rows.find(item => item.name === selected.modelName && (item.providerId || '') === (selectedModel?.providerId || ''));
     return heading(runtime().id === 'pi' && imageModels.length ? '对话与图片模型 · 用于本次会话' : '用于本次会话') +
       '<div class="cp-model-scroll">' + rows.map((item) =>
-        '<button type="button" class="cp-mrow' + (isPickedRow(item) ? ' on' : '') +
-          '" aria-pressed="' + isPickedRow(item) + '" data-model="' + escape(item.name) + '"' +
-          (item.providerName ? ' data-model-provider="' + escape(encodeURIComponent(item.providerName)) + '"' : '') + '>' + check() +
+        '<button type="button" class="cp-mrow' + ((item === picked) ? ' on' : '') +
+          '" aria-pressed="' + (item === picked) + '" data-model="' + escape(item.name) + '"' +
+          (item.providerId ? ' data-model-provider="' + escape(encodeURIComponent(item.providerId)) + '"' : '') + '>' + check() +
           '<span class="cp-model-symbol" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="m10 3 2 5 5 2-5 2-2 5-2-5-5-2 5-2Z"/></svg></span><span class="cp-mtxt"><b>' + escape(item.label) + '</b>' +
             (item.sub ? '<i>' + escape(item.sub) + '</i>' : '') + '</span></button>').join('') +
       emptyList() + '</div>' + (!selected.modelName && enterpriseDefaultErrors[runtime().id]
@@ -431,6 +433,8 @@
         const usable = model => model && model.available !== false && model.unavailable !== true &&
           !/^(?:unavailable:|local:unavailable$)/.test(String(model.name || ''));
         enterpriseModels = response.usable.filter(model => usable(model) && (!deviceLocal(model) || !cloud()))
+          .map(item => item.selectionName ? { ...item, name: item.selectionName,
+            wireModelId: item.wireModelId || item.name } : item)
           .sort((a, b) => Number(deviceLocal(b)) - Number(deviceLocal(a)));
         enterpriseDefaultErrors = response?.defaultModelErrors || {};
         managedCatalogUnavailable = response.managedCatalogUnavailable === true;
@@ -480,14 +484,15 @@
     }
   }
 
-  function chooseModel(id, providerName) {
+  function chooseModel(id, providerId) {
     global.ComposeDirectoryPreferences?.selectionCommitted?.();
     const row = runtime();
     const selected = state(row.id);
     selected.modelChosen = true;
     selected.unavailable = false;
     selected.modelName = String(id || '');
-    selected.providerName = String(providerName || '');
+    selected.providerId = String(providerId || '');
+    selected.providerName = '';
     if (row.id !== 'codex') {
       const picked = pickedModel(selected) || (selected.modelName ? null : enterpriseModels[0]);
       const info = thinkingProfile(picked);

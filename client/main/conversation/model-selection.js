@@ -22,6 +22,8 @@ function publicModel(model) {
   const m = model || {};
   const resolved = contextWindow.resolveContextWindow(m);
   return { id: String(m.id || ''), label: String(m.label || m.name || m.id || '默认模型'),
+    ...(!m.localOnly && (m.quotaProvider || m.providerId) ? { providerId: m.quotaProvider || m.providerId } : {}),
+    ...(!m.localOnly && m.selectionName ? { selectionName: m.selectionName } : {}),
     ...(m.localOnly === true ? { localOnly: true } : {}),
     ...(m.historicalLocal === true ? { historicalLocal: true, unavailable: true,
       label: '原本地模型已删除或不可用' } : {}),
@@ -37,24 +39,41 @@ function publicModel(model) {
 }
 
 // A choice belongs to future submissions, never to the currently streaming turn.
-// Queue items capture a name, not credentials. The runtime changes only at a turn boundary.
+// Queue only public model/provider identifiers. Credentials are resolved at the turn boundary.
 function create({ name = '', model, providerId = '', resolve, apply, persist = () => {}, changed = () => {}, generation = () => 0 }) {
   name = canonicalName(name, model);
+  // Older Hubs support name-only account admission. Only infer a pinned route
+  // from the versioned reply that can also verify it at the next turn.
+  const resolvedProvider = row => row?.quotaVersion === 2 ? row.quotaProvider || '' : '';
   let selected = name, active = name, selectedModel = model, activeModel = model,
-    selectedProvider = String(providerId || '').trim(), activeProvider = String(providerId || '').trim();
+    selectedProvider = String(providerId || '').trim(), activeProvider = selectedProvider || resolvedProvider(model);
   let selecting = false;
   let appliedGeneration = generation();
   // Two catalog rows can share a name while pointing at different provider
   // credentials. A switch between them keeps the name unchanged, so the stored
   // provider ids must be compared too before a turn reuses the applied runtime.
-  const needsApply = name => name !== active || generation() !== appliedGeneration ||
-    (name === selected && ((selectedModel?.runtimeRevision || selectedModel?.configRevision) !==
-      (activeModel?.runtimeRevision || activeModel?.configRevision) || selectedProvider !== activeProvider));
+  const effectiveName = (name, row) => name || (resolvedProvider(row) ? row.selectionName || row.id : '');
+  const selectedName = () => effectiveName(selected, selectedModel);
+  const selectedRoute = () => selectedProvider || resolvedProvider(selectedModel);
+  const matchesSelection = (name, provider) => (name === selected || name === selectedName()) && provider === selectedRoute();
+  const providerFor = name => name === selected || name === selectedName() ? selectedRoute() : '';
+  const needsApply = (name = selectedName(), provider = providerFor(name)) =>
+    (name === selected ? selectedName() : name) !== effectiveName(active, activeModel) ||
+    provider !== activeProvider || generation() !== appliedGeneration ||
+    (matchesSelection(name, provider) && (selectedModel?.runtimeRevision || selectedModel?.configRevision) !==
+      (activeModel?.runtimeRevision || activeModel?.configRevision));
   return {
     capture: () => selected,
-    needsApply: name => needsApply(name === undefined ? selected : name),
+    captureTurn(options) {
+      const override = options?.taskId && !options.controlled && typeof options.modelName === 'string';
+      const modelName = override ? options.modelName : selectedName();
+      const modelProviderId = override && typeof options.modelProviderId === 'string'
+        ? options.modelProviderId : providerFor(modelName);
+      return { modelName, modelProviderId };
+    },
+    needsApply,
     view: () => ({ name: selected, providerId: selectedProvider, activeName: active, model: publicModel(selectedModel),
-      activeModel: publicModel(activeModel), pending: needsApply(selected) }),
+      activeModel: publicModel(activeModel), pending: needsApply() }),
     async select(name, providerId) {
       if (typeof name !== 'string' || name.length > require('../../core/model-choice').nameLimit(name) || /[\r\n\0]/.test(name))
         return { ok: false, reason: '模型名称无效' };
@@ -77,13 +96,10 @@ function create({ name = '', model, providerId = '', resolve, apply, persist = (
       } catch (_) { return { ok: false, reason: '模型设置未保存，请重试；当前模型未改变' }; }
       finally { selecting = false; }
     },
-    async applyForTurn(name = selected) {
-      if (!needsApply(name)) return;
+    async applyForTurn(name = selectedName(), provider = providerFor(name)) {
+      if (!needsApply(name, provider)) return;
       const applyingGeneration = generation();
-      // The queued provider id belongs to the selected row. A different name in
-      // the queue predates the current picker choice; resolving it with the new
-      // provider could pair an old name with the wrong provider credential.
-      const resolved = await resolve(name, name === selected ? selectedProvider : '');
+      const resolved = await resolve(name, provider);
       if (!resolved || !resolved.ok || !resolved.model) throw Object.assign(
         new Error(require('../../core/token-quota').detail(resolved)
           ? '当前 AI 使用额度暂不可用，请查看额度详情' : '本轮所选模型不可用，队列已暂停，请调整模型后重试'),
@@ -91,9 +107,9 @@ function create({ name = '', model, providerId = '', resolve, apply, persist = (
       try { await apply(resolved.model, name); }
       catch (_) { throw new Error('模型未能切换，队列已暂停，原会话与历史已保留'); }
       active = canonicalName(name, resolved.model); activeModel = resolved.model;
-      activeProvider = name === selected ? selectedProvider : '';
+      activeProvider = provider || resolvedProvider(resolved.model);
       appliedGeneration = applyingGeneration;
-      if (selected === name) selectedModel = resolved.model;
+      if (matchesSelection(name, provider)) selectedModel = resolved.model;
       changed();
     },
   };

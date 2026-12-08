@@ -49,8 +49,15 @@ async def _resolve_catalog(session, client, model_name="", modality="chat", *, a
     ticket_provider = getattr(client, "_proxy_provider_id", "") if modality == "chat" else ""
     if ticket_provider and available is not None:
         available = [row for row in available if row.get("providerId") == ticket_provider]
-        if not available or (model_name and not any(row["name"] == model_name for row in available)):
+        ticket_choice = getattr(client, "_proxy_selection_name", "")
+        if ticket_choice:
+            # SDKs send the upstream model name. The ticket remembers which
+            # configuration of that same service/model the user authorized.
+            available = [row for row in available if row.get("selectionName") == ticket_choice]
+        if not available or (model_name and not any(model_catalog.match_choice(row, model_name) for row in available)):
             raise HTTPException(409, "模型凭据已变化，请重新选择模型后继续")
+        if ticket_choice:
+            model_name = ticket_choice
     resolver = model_catalog.resolve
     try:
         parameters = inspect.signature(resolver).parameters.values()
@@ -560,7 +567,7 @@ async def proxy_config(
         want, provider = str(model).strip(), requested_provider
     # History recovery may discard an obsolete name-only preference. A provider
     # selection also identifies the account being billed and must survive recovery.
-    if custom_acp or (ignore_preference and not provider):
+    if (custom_acp and not requested_provider) or (ignore_preference and not provider):
         want, provider = str(model or "").strip(), ""
     # Signed proxy tickets and usage receipts bind funding to this exact runtime.
     client._proxy_quota_runtime = cli
@@ -568,7 +575,7 @@ async def proxy_config(
     pinned_error = {"providerPinned": True} if provider else {}
     if provider:
         usable = [row for row in usable if row.get("providerId") == provider]
-    if want and not any(item["name"] == want for item in usable):
+    if want and not any(model_catalog.match_choice(item, want) for item in usable):
         return {"ok": False, "path": PROXY_PATH, **pinned_error,
                 "reason": f"你选择的模型「{want}」现在不可用，请重新选择"}
     conf = await _resolve_catalog(session, client, want, available=usable)
@@ -579,12 +586,16 @@ async def proxy_config(
         return {"ok": False, "path": PROXY_PATH, "code": "unsupported_model_protocol",
                 **pinned_error, "protocol": conf.get("kind"), "supportedProtocols": ["openai-compat"],
                 "reason": _protocol_guidance(conf)}
-    hit = next((m for m in usable if m["name"] == conf["model"]), {})
+    selected = conf.get("selectionName") or conf["model"]
+    hit = next((m for m in usable if model_catalog.match_choice(m, selected)
+                and m.get("providerId") == conf.get("provider")), {})
     image_models = await model_catalog.usable(session, client, "image")
     video_models = await model_catalog.usable(session, client, "video")
     from ..services import model_quota
     proxy_key, expires_in = device_auth.issue_proxy_ticket(client, quota_runtime=cli,
-        quota_binding=model_quota.binding(conf), provider_id=provider)
+        quota_binding=model_quota.binding(conf),
+        provider_id=provider or (conf["provider"] if conf.get("selectionName") else ""),
+        selection_name=conf.get("selectionName", ""))
     mcp_key, mcp_expires_in = device_auth.issue_mcp_ticket(client)
     image_routing = model_catalog.normalize_image_routing(conf.get("imageRouting"))
     # Catalog values may come from an administrator-edited JSON payload. Keep
@@ -621,6 +632,7 @@ async def proxy_config(
             "key": proxy_key, "expiresIn": expires_in,
             "mcpKey": mcp_key, "mcpExpiresIn": mcp_expires_in,
             "model": conf["model"],
+            **({"selectionName": conf["selectionName"]} if conf.get("selectionName") else {}),
             "providerKey": conf.get("provider") or "",
             # Native pixels stay with the selected, declared-capable model.
             # A non-native route needs a separately configured optional adapter.

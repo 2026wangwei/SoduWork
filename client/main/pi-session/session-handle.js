@@ -226,8 +226,7 @@ submit(text, turnAttachments, sendOptions) {
           ctx.acc.status() !== 'waiting-user') ctx.turnQueue.resetIfIdle();
       const resumeAfterTerminalAt = !sendOptions?.internal && !ctx.limitRequest &&
         ctx.run.stopKind === 'agent-stall' ? Number(ctx.run.terminalAt || 0) : 0;
-      const turn = { ...sendOptions, modelName: sendOptions?.taskId && !sendOptions.controlled && typeof sendOptions.modelName === 'string'
-        ? sendOptions.modelName : ctx.modelSelection.capture(),
+      const turn = { ...sendOptions, ...ctx.modelSelection.captureTurn(sendOptions),
         sentAt: messageTime.epoch(sendOptions?.sentAt) || Date.now() };
       // This queue override is derived from main-process run state. Never let
       // renderer-supplied options manufacture a terminal-stall recovery.
@@ -396,12 +395,14 @@ updateQueue(id, action, value) {
               selected.model.modality === 'image' || selected.model.unavailable)
             return { ok: false, reason: '请先选择其他对话模型，再总结已有结果' };
         }
-        if (recovery?.requiresModelChange && recovery.failedModelName === ctx.modelSelection.capture()) {
+        const picked = ctx.modelSelection.captureTurn();
+        if (recovery?.requiresModelChange && recovery.failedModelName === picked.modelName &&
+            (!recovery.failedProviderId || recovery.failedProviderId === picked.modelProviderId)) {
           return { ok: false, reason: '当前模型仍不可用，请先切换到可用模型后再恢复这一轮' };
         }
         let item;
         ctx.modelRecovery.take(id, value => {
-          value.options.modelName = ctx.modelSelection.capture();
+          Object.assign(value.options, picked);
           item = ctx.turnQueue.add(value);
           return Boolean(item);
         });
