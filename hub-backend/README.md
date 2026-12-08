@@ -79,6 +79,10 @@ Direct development uses local configuration and data; keep it separate from real
 
 API documentation: **http://127.0.0.1:9080/docs**. Health check: `GET /healthz`.
 
+### Upgrading library recycle-bin handling
+
+For migration `0100_library_purge_attempts`, drain the old Hub workers before serving library requests with the upgraded version. Each permanent deletion now commits its intent before contacting storage. If a worker stops during deletion, retry the item's permanent deletion or empty the recycle bin again to finish cleanup. Before downgrading, resolve outstanding purges by retrying them or restoring items whose storage deletion failed.
+
 ### Upgrading local attachment storage
 
 Stop every Hub process that can write to the uploads volume. Back up the database and the entire volume at the same point in time. On NTFS, use a backup that preserves named streams if the deployment predates #336. Start one upgraded Hub with this pair before starting any other writers.

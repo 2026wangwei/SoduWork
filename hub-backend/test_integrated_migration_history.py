@@ -29,7 +29,7 @@ from app.schema_migrations import (
 
 OLD_MERGE = "0067_merge_release_account_ownership"
 CANONICAL_MERGE = "0067_merge_account_ownership"
-CURRENT_HEAD = "0099_main_mcp_task_receipts"
+CURRENT_HEAD = "0100_library_purge_attempts"
 
 
 class IntegratedMigrationHistoryTests(unittest.TestCase):
@@ -40,6 +40,7 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
                 connection.executescript("""
                     CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY);
                     INSERT INTO alembic_version VALUES ('0097_model_advertised_window');
+                    CREATE TABLE library_item (id VARCHAR(36) PRIMARY KEY);
                     CREATE TABLE automation_workflow_run (id VARCHAR(36) PRIMARY KEY, state TEXT);
                     INSERT INTO automation_workflow_run VALUES ('existing', 'running');
                 """)
@@ -182,7 +183,8 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
         script = ScriptDirectory.from_config(_config())
         self.assertEqual(script.get_heads(), [CURRENT_HEAD])
         expected = {
-            CURRENT_HEAD: "0098_main_workflow_poll_fairness",
+            CURRENT_HEAD: "0099_main_mcp_task_receipts",
+            "0099_main_mcp_task_receipts": "0098_main_workflow_poll_fairness",
             "0098_main_workflow_poll_fairness": "0097_model_advertised_window",
             "0095_business_record_source": "0094_review_recipient",
             "0097_model_advertised_window": "0096_usage_chat_source",
