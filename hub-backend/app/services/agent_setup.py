@@ -313,7 +313,7 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
     if key not in _PROFILES:
         raise ValueError("该执行底座已不可用，请选择其他底座")
     prof, spec = _PROFILES[key], _SPECS.get(key) or {}
-    lookup_errors = []
+    lookup_errors: list[Exception] = []
     binp = _bin_of(key, errors=lookup_errors) if key == "codex" else _bin_of(key)
     pkg = spec.get("pkg", "")
     needs_llm = bool(prof.get("needs_llm"))
