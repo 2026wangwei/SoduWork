@@ -649,8 +649,10 @@ function _agBodyHtml(a, s, ak) {
             (status.installed ? '重装 / 升到最新' : status.primaryLabel) + '</button>' +
           (_agCanUninstall(a) ? '<span class="ag-spacer"></span>' +
           '<button class="btn-mini danger" data-aunin="' + esc(ak) + '"' + dis + '>卸载</button>' : '')
-        : '<button class="btn-mini primary" data-ainstall="' + esc(ak) + '"' + dis + '>' + status.primaryLabel + '</button>' +
-          '<button class="btn-mini" data-acheck="' + esc(ak) + '"' + dis + '>看看是哪一版</button>') +
+        : a.key === 'codex' && status.primaryAction === 'refresh'
+          ? '<button class="btn-mini primary" data-arefresh' + dis + '>' + status.primaryLabel + '</button>'
+          : '<button class="btn-mini primary" data-ainstall="' + esc(ak) + '"' + dis + '>' + status.primaryLabel + '</button>' +
+            '<button class="btn-mini" data-acheck="' + esc(ak) + '"' + dis + '>看看是哪一版</button>') +
       '</div>') +
     /*
      * Confirm uninstallation inline with its consequences rather than window.confirm.

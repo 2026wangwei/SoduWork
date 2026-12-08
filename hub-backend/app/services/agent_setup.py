@@ -36,6 +36,8 @@ from .agent_setup_probe import (
 )
 from .agent_messages import decorate as _decorate_agent
 
+_CODEX_LOOKUP_ISSUE = "暂时无法读取 Codex 安装信息，请检查目录权限后重新探测。"
+
 log = logging.getLogger("uvicorn.error")
 
 # The probe marker must demonstrate an actual model response.
@@ -162,7 +164,10 @@ def _runtime_issue(key: str) -> str:
         return managed_agents.runtime_issue()
     if key == "codex":
         from .codex_account_acp import runtime_issue
-        return runtime_issue()
+        try:
+            return runtime_issue()
+        except OSError:
+            return _CODEX_LOOKUP_ISSUE
     if key == "dsh":
         return _acp_runtime_issue("dsh")
     if key != "codex-harness":
@@ -203,10 +208,12 @@ def _save_probe(key: str, rec: dict) -> None:
             log.warning("探活结果没存下来: %s", type(e).__name__)
 
 
-def _bin_of(key: str) -> str:
+def _bin_of(key: str, *, errors: list[Exception] | None = None) -> str:
     try:
         return ((_PROFILES.get(key) or {}).get("bin") or (lambda: None))() or ""
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        if errors is not None:
+            errors.append(exc)
         return ""
 
 
@@ -277,6 +284,28 @@ def _auth_probe(key: str) -> tuple[str, str]:
     return _account_auth_probe(key, _bin_of(key))
 
 
+def _private_codex_present() -> bool:
+    """Only the personal package and its launchers establish a private installation."""
+    package = os.path.join(agent_npm_runtime.private_root(), "@openai", "codex")
+    # An empty scope directory or the shared Harness package can survive uninstall.
+    # Propagate access errors so they cannot be mistaken for missing files.
+    try:
+        with open(os.path.join(package, "package.json"), "rb"):
+            return True
+    except FileNotFoundError:
+        pass
+    directory = agent_npm_runtime.private_bin_dir()
+    launchers = ("codex", "codex.cmd", "codex.ps1", "codex.exe") if _WIN else ("codex",)
+    paths = [os.path.join(directory, name) for name in launchers]
+    for path in [os.path.join(package, "bin", "codex.js"), *paths]:
+        try:
+            os.lstat(path)
+            return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
 def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> dict:
     """The caller supplies model_catalog.usable as has_model; this status check does not query the
     database.
@@ -284,7 +313,8 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
     if key not in _PROFILES:
         raise ValueError("该执行底座已不可用，请选择其他底座")
     prof, spec = _PROFILES[key], _SPECS.get(key) or {}
-    binp = _bin_of(key)
+    lookup_errors: list[Exception] = []
+    binp = _bin_of(key, errors=lookup_errors) if key == "codex" else _bin_of(key)
     pkg = spec.get("pkg", "")
     needs_llm = bool(prof.get("needs_llm"))
     bundled = is_bundled(key)
@@ -366,8 +396,27 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         why = auth_detail
     if not installed:
         setup_state = "broken" if present or runtime_issue else "missing"
-        if setup_state in {"setup", "disabled"}:
-            warn_now = ""
+        if key == "codex":
+            from .codex_account_acp import MISSING_ADAPTER
+            try:
+                private_install = _private_codex_present()
+            except OSError as exc:
+                lookup_errors.append(exc)
+                private_install = False
+            if lookup_errors or runtime_issue == _CODEX_LOOKUP_ISSUE:
+                setup_state = "unknown"
+                why = warn_now = runtime_issue = _CODEX_LOOKUP_ISSUE
+            elif private_install and not binp:
+                present, setup_state = True, "broken"
+                why = warn_now = runtime_issue = "保留了安装记录，但找不到执行程序。请点「重装」补齐。"
+            elif not private_install and binp and runtime_issue == MISSING_ADAPTER:
+                # Package metadata alone cannot establish a healthy, standalone external CLI.
+                if ver_from == "cli" and ver:
+                    setup_state = "missing"
+                    why = warn_now = runtime_issue = "检测到系统 Codex，点「装上」安装 SoduWork 所需的权限适配器。"
+                else:
+                    setup_state = "unknown"
+                    why = warn_now = runtime_issue = "暂时无法确认系统 Codex 的安装状态，请重新探测。"
     p = (probes if probes is not None else _load_probes()).get(key) or {}
     revision = ""
     if key == "codex" and installed:

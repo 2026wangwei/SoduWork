@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from app.services import acp_agents, agent_installation, agent_npm_runtime as N, agent_setup as A, local_base as L
 
@@ -25,8 +25,61 @@ class InstallationDiscoveryTests(unittest.TestCase):
             with patch.object(A, '_cached_version_probe', return_value='codex-cli desktop') as version:
                 self.assertEqual(A._version_of('codex'), ('codex-cli desktop', 'cli', ''))
                 self.assertEqual(version.call_args.args[0], '/desktop/codex')
+                with (patch.object(N, 'private_prefix', return_value=str(self.root / 'private')),
+                      patch.object(acp_agents, 'find_bin', return_value=None),
+                      patch.object(A, '_package_files', return_value=[]),
+                      patch.object(A, 'node_env', return_value={'why': ''})):
+                    self.assertEqual(A.detect('codex', probes={})['setupState'], 'missing')
             with patch.object(N, 'private_bin', return_value='/managed/codex'):
                 self.assertEqual(L._codex_bin(), '/managed/codex')
+
+    def test_personal_codex_external_cli_is_missing_but_private_install_is_broken(self):
+        from app.services import codex_account_acp
+        external = str(self.root / 'external' / 'codex')
+        with (patch.object(N, 'private_prefix', return_value=str(self.root / 'private')),
+              patch.dict(A._PROFILES['codex'], bin=lambda: external),
+              patch.object(A, '_package_files', return_value=[]),
+              patch.object(A, '_cached_version_probe', return_value='codex-cli 1.2.3'),
+              patch.object(A, 'node_env', return_value={'why': ''}),
+              patch.object(codex_account_acp, 'adapter_bin', return_value='')):
+            def detect():
+                item = A.detect('codex', probes={})
+                self.assertFalse(item['installed'])
+                self.assertEqual(item['state'], 'missing')  # Legacy dispatch gate.
+                return item
+
+            first = detect()
+            self.assertEqual(first['setupState'], 'missing')
+            self.assertEqual(first['bin'], external)
+            self.assertIn('装上', first['why'])
+            self.assertNotIn('更新', first['warnNow'])
+
+            with patch.object(A, '_version_of', return_value=('1.2.3', 'pkg', '')):
+                self.assertEqual(detect()['setupState'], 'unknown')  # Unowned legacy npm record.
+            with patch.object(A, '_cached_version_probe', return_value=''):
+                self.assertEqual(detect()['setupState'], 'unknown')  # External self-check inconclusive.
+            package = Path(N.private_root(), '@openai', 'codex')
+            package.mkdir(parents=True)
+            self.assertEqual(detect()['setupState'], 'missing')  # Empty directory after uninstall.
+            (package / 'package.json').write_text('{"name":"@openai/codex","version":"1.2.3"}')
+            self.assertEqual(detect()['setupState'], 'broken')  # External fallback cannot hide it.
+            with patch('builtins.open', side_effect=PermissionError()):
+                self.assertEqual(detect()['setupState'], 'unknown')
+            with patch.dict(A._PROFILES['codex'], bin=lambda: ''):
+                damaged = detect()
+                self.assertEqual(damaged['setupState'], 'broken')
+                self.assertTrue(damaged['present'])
+
+    def test_personal_codex_failed_lookup_is_distinct_from_absence(self):
+        with (patch.object(N, 'private_prefix', return_value=str(self.root / 'private')),
+              patch.object(A, '_package_files', return_value=[]),
+              patch.dict(A._PROFILES['codex'], bin=lambda: '')):
+            self.assertEqual(A.detect('codex', probes={})['setupState'], 'missing')
+            with patch.dict(A._PROFILES['codex'], bin=Mock(side_effect=PermissionError())):
+                item = A.detect('codex', probes={})
+                self.assertEqual(item['setupState'], 'unknown')
+                self.assertFalse(item['installed'])
+                self.assertTrue(item['runtimeIssue'])
 
     def test_desktop_codex_checks_signature_again_after_replacement(self):
         candidate = self.root / 'codex'
