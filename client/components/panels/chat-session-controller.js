@@ -432,6 +432,9 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
           }
           if (p.submissionId) ctx._submissionDrafts.delete(p.submissionId);
           ctx._fail('这一轮没跑成', p.reason || '执行底座返回错误', retryDraft, p);
+          if (p.snapshot.execution?.turnQueue?.failure?.checkedDrafts?.length) {
+            if (effects) effects.outputs = true; else ctx._pullOuts();
+          }
           if (effects) effects.history = true; else ctx.refreshHistory();
           return;
         }

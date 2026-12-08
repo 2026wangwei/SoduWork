@@ -308,6 +308,26 @@ for (const extension of ['soduwork-plugin', 'soduwork-plugin', 'soduwork-plugin'
   });
 }
 
+test('a new archive revision remains selectable beside its older source manifest', async t => {
+  const { cwd } = fixture(t);
+  const manifest = path.join(cwd, drafts.DRAFT_NAME);
+  fs.writeFileSync(manifest, JSON.stringify(body));
+  const oldTime = new Date(Date.now() - 10000);
+  fs.utimesSync(manifest, oldTime, oldTime);
+  const archive = path.join(cwd, 'weekly-notes-v1.1.0.soduwork-plugin');
+  const updated = { ...body, version: '1.1.0', resources: [] };
+  fs.writeFileSync(archive, require('../main/conversation/zip-archive').createEntriesSync([
+    { name: 'plugin.json', bytes: Buffer.from(JSON.stringify(updated)) },
+  ]));
+  const session = handle(cwd);
+  const view = await runtime.snapshotAsync(session);
+  const offered = view.items.filter(item => item.pluginDraft && !item.pluginSuperseded);
+  assert.deepEqual(offered.map(item => item.path), [archive]);
+  const read = await drafts.readSessionAsync(session, offered[0].artifactId, undefined, undefined, offered[0].pluginRevision);
+  assert.equal(read.ok, true, read.reason);
+  assert.equal(read.body.version, updated.version);
+});
+
 test('an old archive card cannot bypass its corrected manifest after candidate merging', async t => {
   const { cwd, root } = fixture(t), source = { getPath: () => path.join(root, 'source') };
   const made = personal.create(source, { ...body, resources: [] }).plugin;

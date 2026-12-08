@@ -138,6 +138,30 @@ try {
     cases.push({ source, selectedPluginId: payload.pluginId, before: { source: before.delivery.source,
       files: before.files.map(file => file.relative) }, preview, previewPreserved: true, result, repairs, ...actual });
   }
+  if (!expectMissing) {
+    const cwd = control.cwd, app = { getPath: () => profile };
+    const manifest = JSON.parse(fs.readFileSync(path.join(cwd, 'soduwork-plugin-draft.json'), 'utf8'));
+    const updated = { ...manifest, version: '1.1.0', resources: [] };
+    const archive = updated.key + '-v1.1.0.soduwork-plugin';
+    fs.writeFileSync(path.join(cwd, archive), require('./main/conversation/zip-archive').createEntriesSync([
+      { name: 'plugin.json', bytes: Buffer.from(JSON.stringify(updated)) },
+    ]));
+    await click('#reopen');
+    await page.waitFor(name => {
+      const buttons = document.querySelectorAll('[data-install-plugin-draft]');
+      return buttons.length === 1 && visibleArtifacts.some(file => file.relative === name &&
+        file.artifactId === buttons[0].dataset.installPluginDraft);
+    }, archive);
+    const selection = () => personal.catalog(app).find(plugin => plugin.key === manifest.key);
+    assert.equal(selection().version, manifest.version);
+    await click('[data-install-plugin-draft]');
+    await page.waitFor(() => document.querySelector('#capLocalOnly'), null);
+    assert.equal(selection().version, manifest.version);
+    await click('#capLocalOnly');
+    await page.waitFor(() => document.querySelector('#capLocalTry'), null);
+    assert.equal(selection().version, updated.version);
+    checks.push('A newer archive beside its older manifest gets the sole install card and updates the installed version only on confirmation.');
+  }
   assert.deepEqual(page.takeRuntimeErrors(), []);
   const report = { ok: true, sourceRoot: client, expectMissing, checks, cases, installedCount,
     scope: 'Isolated Windows Electron production authoring entry, output scan, generation gate, preload, draft/install IPC and disk. Model file writes are controlled fixtures; no actual model, external authorization or macOS execution.',

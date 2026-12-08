@@ -268,10 +268,8 @@ function candidateIdentity(row) {
 }
 
 function mergePluginCandidates(rows) {
-  // Same directory: the archive the turn packaged alongside its manifest is
-  // that manifest's installable artifact, never a second candidate. A package
-  // only survives alone when no same-directory manifest claims its key (or
-  // legacy filename slug when package metadata is unavailable).
+  // A manifest and its same-version archive represent one installable artifact.
+  // Distinct revisions must compete by output time, even in the same directory.
   const byDir = new Map();
   rows.forEach(row => {
     const dir = path.dirname(row.path).toLowerCase() + '\0' + (row.skillPackage ? 'skill' : 'plugin');
@@ -285,13 +283,15 @@ function mergePluginCandidates(rows) {
       const slug = packageSlug(row);
       // Stable package metadata takes precedence over display names or filenames.
       // Keep the filename fallback for legacy/unreadable archives only.
-      const matched = group.manifests.find(manifest => row.pluginKey ? manifest.pluginKey === row.pluginKey :
-        slug && slugName(manifest.pluginName) === slug);
+      const matched = group.manifests.find(manifest => {
+        if (row.pluginVersion && manifest.pluginVersion && row.pluginVersion !== manifest.pluginVersion) return false;
+        return row.pluginKey ? manifest.pluginKey === row.pluginKey : slug && slugName(manifest.pluginName) === slug;
+      });
       if (matched && row.relative) matched.pluginDeliveryPaths = [...new Set([...(matched.pluginDeliveryPaths || []), row.relative])];
       if (!matched) kept.push(row);
     });
   });
-  // Across directories the newest copy of one identity stays current; older
+  // The newest copy of one identity stays current; older
   // copies stay openable in the workspace but stop soliciting installs. Equal
   // timestamps keep scan order, which puts delivery-declared rows first.
   const byIdentity = new Map();
