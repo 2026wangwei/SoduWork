@@ -55,6 +55,32 @@ test('a history preview finishes loading even when its first index read exhausts
   assert.equal(f.ctx._outAt, '[]');
   assert.equal(f.timers.size, 0);
 });
+test('an initially empty historical index recovers without switching chats', async () => {
+  let pulls = 0;
+  const page = { name: 'index.html' };
+  const f = fixture(() => ({ ok: true, files: ++pulls === 1 ? [] : [page] }));
+  f.ctx._snap = { localReplica: true, hasArchivedOutputs: true, messages: [] };
+  await f.ctx._pullOuts();
+  assert.equal(f.ctx._outAt, '');
+  await f.tick(); await f.tick();
+  assert.equal(f.ctx._outs[0].name, page.name);
+  assert.equal(pulls, 2);
+  assert.equal(f.timers.size, 0);
+});
+
+test('an empty history finishes loading after two retries and cannot update the next chat', async () => {
+  for (const leave of [false, true]) {
+    const f = fixture(() => ({ ok: true, files: [] }));
+    f.ctx._snap = { localReplica: true, hasArchivedOutputs: true, messages: [] };
+    await f.ctx._pullOuts();
+    if (leave) { f.ctx._ref = 'next'; f.ctx._viewEpoch++; }
+    await f.tick(); await f.tick(); await f.tick();
+    assert.equal(f.requests.length, leave ? 1 : 3);
+    assert.equal(f.ctx._outAt, leave ? '' : '[]');
+    assert.equal(f.timers.size, 0);
+  }
+});
+
 test('completed history file tools do not trigger repeat scans of a verified archive', async () => {
   const f = fixture(() => ({ ok: true, files: [{ name: 'shot.png' }] }));
   f.ctx._snap.localReplica = true;

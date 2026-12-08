@@ -14,6 +14,15 @@ function versionId(turnId, relative, sha256) {
   return digest(JSON.stringify([turnId, relative, sha256]));
 }
 
+function piTurnReceipt(source) {
+  if (source?.adapterId !== 'pi' || !source.sessionId || typeof source.turnId !== 'string' || !source.turnId ||
+      !Number.isSafeInteger(source.userMessageIndex) || source.userMessageIndex < 0 ||
+      /^(?:legacy|pi)-archive:/.test(source.turnId)) return null;
+  const replay = source.turnId.startsWith('pi-history:' + source.sessionId + ':');
+  if (!replay && source.turnId.startsWith('pi-history:')) return null;
+  return { sessionId: source.sessionId, index: source.userMessageIndex, replay };
+}
+
 function unassignedTurn(row) {
   const prefix = row.source.adapterId === 'pi' ? 'pi-archive:' : 'legacy-archive:';
   return prefix + digest(JSON.stringify([row.source.sessionId, row.metadata.relative, row.stamp]));
@@ -324,7 +333,8 @@ async function readers(profile, id, archive, guard, authorize = guard) {
     const group = turn.groups.get(root) || { version: 1, root, items: [], resources: [], ids: new Map(), proofs: [] };
     turn.groups.set(root, group);
     group[version.resource ? 'resources' : 'items'].push({ metadata: version.metadata, source: version.source, stamp: checked.stamp });
-    group.ids.set(path.resolve(root, version.relative), { versionId: version.versionId, versionHash: version.sha256 });
+    group.ids.set(path.resolve(root, version.relative), { versionId: version.versionId, versionHash: version.sha256,
+      piTurnReceipt: piTurnReceipt(version.source) });
     if (!version.metadata.previewOf) group.proofs.push({ relative: version.relative, aliases: version.aliases,
       root, sha256: version.sha256, stamp: checked.stamp });
   }
@@ -519,4 +529,4 @@ async function exportCopy(options) {
   return copies.find(copy => copy.versionId === version.versionId);
 }
 
-module.exports = { dependencies, record, pinLegacyDeliveries, list, readers, exportCopy, exportTurn };
+module.exports = { dependencies, record, pinLegacyDeliveries, list, readers, exportCopy, exportTurn, piTurnReceipt };

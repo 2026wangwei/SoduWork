@@ -1726,9 +1726,15 @@
     if(['settled','task-message','plugin-debug','delivery-sync'].includes(event.kind)) return true;
     // Pi publishes its completed filesystem journal after freezing this turn's files.
     // A previous idle snapshot may have indexed the workspace before that publication.
-    if (event.kind === 'file-changes') {
+    if (event.kind === 'file-changes' || event.kind === 'turn-finished' || event.kind === 'snapshot') {
       const journal = after.fileChanges || execution.fileChanges;
-      if (journal?.files?.length || journal?.stats?.total || journal?.truncated) return true;
+      const hasChanges = value => Boolean(value?.files?.length || value?.stats?.total || value?.truncated);
+      // A live view can first see the completed journal on the final event or
+      // the post-attach snapshot, after its idle scan returned an empty index.
+      const prior = before?.fileChanges || previous.fileChanges;
+      if (hasChanges(journal) && (event.kind === 'file-changes' ||
+          !after.localReplica && after.status === 'idle' && journal.turnId &&
+          (event.kind === 'turn-finished' || !hasChanges(prior) || journal.turnId !== prior.turnId))) return true;
     }
     if(['streaming','running','queued'].includes(before?.status) &&
         !['streaming','running','queued'].includes(after.status))return true;

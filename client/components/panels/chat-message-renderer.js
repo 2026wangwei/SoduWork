@@ -998,12 +998,15 @@
         node.classList.contains('open'), node.classList.contains('is-live')]);
     parts.splice(parts[0]?.includes('nchat-history-older') ? 1 : 0, 0,
       '<div class="nworkflow-history-slot" data-chat-node="workflow-history" data-workflow-ref="' + ctx.esc(ctx._ref) + '"></div>');
+    const historyIndexLoading = ctx._snap.localReplica === true && ctx._outAt === '' && typeof ctx._api?.()?.outputs === 'function';
+    if (historyIndexLoading && ctx._snap.hasArchivedOutputs)
+      parts.push('<div class="nhistory-outputs-loading" data-chat-node="history-outputs-loading" role="status">' + uiText('正在读取成果…') + '</div>');
     const rawMessageHtml = parts.join('');
     /* Structural stream updates retain preceding final cards. Token-only
        updates still use _patchLiveStream above; current files are decorated
        only after the whole turn has settled. */
     const deliverySnapshot = { ...ctx._snap, deliveryPending: Boolean(ctx._pending || ctx._snap?.deliveryPending),
-      historyImagesLoading: ctx._snap.localReplica === true && ctx._outAt === '' && typeof ctx._api?.()?.outputs === 'function' };
+      historyImagesLoading: historyIndexLoading };
     const settledNow = !global.ChatDeliveries || global.ChatDeliveries.isSettled(deliverySnapshot);
     const restoreReading = _preserveReadingPosition(scroll, list);
     const finishThinkingFold = global.ChatThinkingCollapse?.capture(list, scroll, String(ctx._ref || '') + '|' + nextOutputScope);

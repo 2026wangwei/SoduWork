@@ -298,7 +298,10 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
       }
       const recorded = records.get(relative);
       if (recorded && versions.same(recorded.stamp, entry.stamp)) {
-        if (!entry.source?.turnId) entry.source = recorded.source;
+        const { piTurnReceipt } = require('./artifact-versions.cjs');
+        const replay = piTurnReceipt(entry.source), saved = piTurnReceipt(recorded.source);
+        if (!entry.source?.turnId || replay?.replay && saved && !saved.replay &&
+            replay.sessionId === saved.sessionId && replay.index === saved.index) entry.source = recorded.source;
         // A verified manifest may correct a name-based guess from this same
         // passive turn. Strong or unclassified historical evidence stays pinned.
         const declaredInTurn = manifestPrimary?.has(relative) && entry.metadata.primary && matchesTurn &&

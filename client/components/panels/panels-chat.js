@@ -438,7 +438,10 @@
         (_snap?.execution?.cloud ? _snap.execution.taskId : '') || '');
       if (cloudTaskId) files = files.map(file => file.taskId === cloudTaskId && !file.remoteMaterialized
         ? { ...file, cloudPending: true } : file);
-      paint(files);
+      const waitingForHistory = _snap?.localReplica && !live && !requirementPreview && !files.length &&
+        (_snap.hasArchivedOutputs || localOutputMayBeLate);
+      if (waitingForHistory && retry < 2) shouldRetry = true;
+      else paint(files);
     } catch (_) {
       shouldRetry = true;
       // The first history read may fail transiently. Finish its loading state

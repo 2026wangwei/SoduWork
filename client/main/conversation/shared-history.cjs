@@ -368,15 +368,23 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     const received = require('./device-history.cjs').locallyReceivedArtifacts(row, content);
     const { imported } = content;
     let verified = { digest: content.digest, localArtifactHistory: content.localArtifactHistory };
-    const sameReceipts = (previous = [], latest = [], name) => {
-      const byName = new Map(latest.map(item => [name(item), JSON.stringify(item)]));
-      return previous.every(item => byName.get(name(item)) === JSON.stringify(item));
+    const sameReceipts = (previous = [], latest = [], name, allowPromotion = false) => {
+      const byName = new Map(latest.map(item => [name(item), item]));
+      const { isDeepStrictEqual } = require('node:util');
+      return previous.every(item => {
+        const next = byName.get(name(item));
+        // Background Pi replay can promote a secondary file to a card while
+        // this view is open. The original view retains its narrower metadata.
+        if (allowPromotion && item.metadata?.primary === false && next?.metadata?.primary === true)
+          return isDeepStrictEqual({ ...item, metadata: { ...item.metadata, primary: true } }, next);
+        return isDeepStrictEqual(item, next);
+      });
     };
     const retainsArtifacts = latest => {
       const old = content.localArtifactHistory, next = latest?.localArtifactHistory;
       return next && !latest.historyProtection && latest.imported?.transferId === imported?.transferId &&
         old.root === next.root && old.archive?.generation === next.archive?.generation &&
-        sameReceipts(old.items, next.items, item => item.metadata.relative) &&
+        sameReceipts(old.items, next.items, item => item.metadata.relative, true) &&
         sameReceipts(old.resources, next.resources, item => item.metadata.relative) &&
         sameReceipts(old.archive?.files, next.archive?.files, item => item.relative);
     };
@@ -669,6 +677,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       }
     }
     const previewRow = { ...row,
+      hasArchivedOutputs: !shared && !content?.historyProtection && Boolean(localArtifacts?.items?.length || localArtifacts?.archive?.versions?.length),
       ...(localArtifacts && !content.historyProtection &&
         (localArtifacts.archivePending || localArtifacts.archive?.omitted > 0) ? { artifactBackupIncomplete: true } : {}),
       ...(content ? { deviceHistory: true, historyContentState: !content.coverage?.complete && !content.pendingUserTail ? 'partial' :
