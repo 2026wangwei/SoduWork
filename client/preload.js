@@ -384,6 +384,7 @@ const soduWorkBridge = {
   },
   /* Keep cloud-computer credentials in the main process; expose sanitized connection state only. */
   cloudComputer: {
+    recover: (args) => ipcRenderer.invoke('cloud-computer-recover', args || {}),
     get: (scope) => ipcRenderer.invoke('cloud-computer-get', scope || {}),
     status: (scope) => ipcRenderer.invoke('cloud-computer-status', scope || {}),
     save: (input) => ipcRenderer.invoke('cloud-computer-save', input || {}),
