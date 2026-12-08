@@ -53,6 +53,107 @@ test('archived task activity accepts a new start when the provider declares the 
   assert.equal(next.state.tools.at(-1).state, 'running');
 });
 
+test('trusted task cancellations retain their native receipt after reopening Pi history', () => {
+  const acc = stream.create(), entries = [user('Continue the task')], messages = [];
+  const ctx = { shared: { stream }, ref: 'receipt-test',
+    piSession: { sessionId: 'receipt-test', agent: { state: { messages } },
+      sessionManager: { appendMessage: message => entries.push({ type: 'message', message }) } },
+    taskBinding: { taskIds: [], taskBindings: [] }, goal: { intent: 'chat' },
+    prep: { model: {} }, acc, _emit() {} };
+  const handle = require('../main/pi-session/session-handle').create(ctx);
+  const reasons = ['access-change', 'output-limit', 'model-error'];
+  const rows = reasons.map(cancelReason => ({ state: 'cancelled', cancelReason, isError: false }));
+  rows.push({ state: 'cancelled', cancelReason: 'model-error', isError: true });
+  require('../main/conversation/task-live-output').create(handle, 't').consume('dsh', rows.flatMap((fields, i) => [
+    { seq: i * 2 + 1, kind: 'do', tool: 'write', callId: String(i), arguments: { path: 'example.txt' } },
+    { seq: i * 2 + 2, kind: 'out', tool: 'write', callId: String(i), ...fields },
+  ]));
+  const receipts = messages.filter(message => message.role === 'toolResult');
+  assert.deepEqual(receipts.slice(0, 3).map(message => message.details.soduWorkAccessChange.cancelReason), reasons);
+  assert.equal(receipts[3].isError, true);
+  assert.equal(receipts[3].details, undefined);
+  const reopened = archived(entries, { completeHistory: true }).snapshot().tools;
+  assert.deepEqual(reopened.map(tool => tool.state), ['cancelled', 'cancelled', 'cancelled', 'error']);
+  assert.deepEqual(reopened.slice(0, 3).map(tool => tool.cancelReason), reasons);
+  assert.equal(reopened[3].cancelReason, undefined);
+});
+
+test('legacy permission cancellations reopen while new preview outcomes require a false error flag', () => {
+  const rows = [
+    { cancelReason: 'access-change', state: 'cancelled' },
+    { cancelReason: 'access-change', state: 'cancelled', isError: true },
+    { cancelReason: 'output-limit', state: 'cancelled' },
+    { cancelReason: 'model-error', state: 'cancelled' },
+    { cancelReason: 'model-error', state: 'cancelled', isError: true },
+    { cancelReason: 'untrusted', state: 'cancelled', isError: false },
+  ];
+  const entries = [user('Continue'), ...rows.flatMap(({ isError, ...cancellation }, i) => [
+    { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [
+      { type: 'toolCall', id: String(i), name: 'write', arguments: {} }] } },
+    { type: 'message', message: { role: 'toolResult', toolCallId: String(i), toolName: 'write', content: [],
+      ...(isError === undefined ? {} : { isError }), details: { soduWorkAccessChange: cancellation } } },
+  ])];
+  const tools = archived(entries, { completeHistory: true }).snapshot().tools;
+  assert.deepEqual(tools.map(tool => tool.state), ['cancelled', 'cancelled', 'done', 'done', 'error', 'done']);
+  assert.deepEqual(tools.slice(0, 2).map(tool => tool.cancelReason), ['access-change', 'access-change']);
+  assert.ok(tools.slice(2).every(tool => !tool.cancelReason));
+});
+
+test('a late task failure corrects model-error cancellation without duplicating provider tool results', { timeout: 30000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-task-receipt-correction-'));
+  const fixture = await create(root);
+  t.after(async () => { await fixture.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const handle = await fixture.open(), id = 'task:t:late-error';
+  handle.appendTaskTool({ type: 'tool_execution_start', toolCallId: id, toolName: 'write', args: { path: 'example.txt' } }, 't');
+  handle.appendTaskTool({ type: 'tool_execution_end', toolCallId: id, toolName: 'write',
+    state: 'cancelled', cancelReason: 'model-error', isError: false, result: { content: [] } }, 't');
+  assert.equal(handle.snapshot().tools.at(-1).state, 'cancelled');
+  const failed = { type: 'tool_execution_end', toolCallId: id, toolName: 'write', isError: true,
+    result: { content: [{ type: 'text', text: 'Actual recorded write failure' }] } };
+  handle.appendTaskTool(failed, 't');
+  handle.appendTaskTool(failed, 't');
+  assert.equal(handle.snapshot().tools.at(-1).state, 'error');
+  assert.equal(handle.snapshot().tools.at(-1).cancelReason, undefined);
+  assert.equal(fixture.requests.length, 0, 'Receipt correction must never prompt the model');
+  handle.close();
+  const archive = fixture.sdk.SessionManager.open(fixture.resumePath);
+  const context = archive.buildSessionContext().messages;
+  assert.equal(context.filter(message => message.role === 'toolResult' && message.toolCallId === id).length, 1);
+  const corrections = context.filter(message => message.role === 'custom' && message.customType === 'soduwork.task.tool-correction');
+  assert.equal(corrections.length, 1);
+  assert.equal(corrections[0].display, false);
+  const reopened = await fixture.open();
+  assert.equal(reopened.snapshot().tools.at(-1).state, 'error');
+  assert.equal(reopened.snapshot().tools.at(-1).result, 'Actual recorded write failure');
+  assert.equal(reopened.snapshot().tools.at(-1).cancelReason, undefined);
+  assert.equal(fixture.requests.length, 0);
+  assert.equal((await reopened.submit('Continue after the recorded task failure', []).completion).ok, true);
+  const wire = fixture.requests[0].messages;
+  assert.equal(wire.filter(message => message.role === 'tool' && message.tool_call_id === id).length, 1);
+  assert.match(JSON.stringify(wire), /Historical task receipt correction.*Actual recorded write failure/);
+  assert.equal(fixture.requests.length, 1, 'Only the explicit follow-up may prompt the model');
+  assert.equal(fs.existsSync(fixture.executed), false);
+});
+
+test('task receipt correction blocks continuation when either durable append fails', () => {
+  for (const failMethod of ['appendCustomMessageEntry', 'appendCustomEntry']) {
+    const acc = stream.create(), messages = [];
+    const manager = { appendMessage() {}, appendCustomMessageEntry() {}, appendCustomEntry() {} };
+    manager[failMethod] = () => { throw Error('Synthetic receipt storage failure'); };
+    const ctx = { shared: { stream }, ref: 'receipt-test',
+      piSession: { sessionId: 'receipt-test', agent: { state: { messages } }, sessionManager: manager },
+      taskBinding: { taskIds: [], taskBindings: [] }, goal: { intent: 'chat' }, prep: { model: {} }, acc, _emit() {} };
+    const handle = require('../main/pi-session/session-handle').create(ctx), toolCallId = 'task:t:failed';
+    handle.appendTaskTool({ type: 'tool_execution_end', toolCallId, toolName: 'write',
+      state: 'cancelled', cancelReason: 'model-error', isError: false, result: { content: [] } }, 't');
+    assert.throws(() => handle.appendTaskTool({ type: 'tool_execution_end', toolCallId, toolName: 'write',
+      isError: true, result: { content: [] } }, 't'), /receipt storage failure/);
+    assert.equal(acc.snapshot().tools.at(-1).state, 'cancelled');
+    assert.equal(messages.filter(message => message.role === 'toolResult').length, 1);
+    assert.equal(messages.filter(message => message.role === 'custom').length, 0);
+  }
+});
+
 test('hidden control prompts and merged continuations keep their raw owners across the restart boundary', () => {
   const entries = [user('First'), answer('A'), user('<soduwork-internal-output-continue>'), answer('B'), user('Next'), answer('C')];
   const expected = archived(entries, { completeHistory: true }).uiSnapshot({ messageLimit: 10, messageEnd: 5 });

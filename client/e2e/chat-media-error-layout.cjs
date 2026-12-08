@@ -60,6 +60,147 @@ if (typeof electron === 'string') {
         list.innerHTML = ChatOutputLinks.decorate('<div class="nmsg ai" data-delivery-final="true"><div class="ntext">goldfish.png</div></div>', files, 'layout-chat');
         ChatOutputLinks.hydrateImages(list, files, { ref: 'layout-chat', api });
       }; void 0;`);
+    for (const file of ['vendor/markdown/purify.min.js', 'vendor/markdown/marked.umd.js', 'core/markdown.js', 'components/panels/chat-markdown.js']) {
+      await run(fs.readFileSync(path.join(client, file), 'utf8') + '\nvoid 0;');
+    }
+    await run(`window.ctx = {_ref:'descent-chat',esc:s=>String(s)}; window.md = ChatMarkdown.create(ctx,()=>{}); void 0;`);
+    async function check(name, body) { await body(); report.cases.push(name); console.log('PASS ' + name); }
+    await check('mistyped media fences recover only complete, unambiguous turn-owned local screenshots', async () => {
+      const paths = ['descent-hero', 'descent-midnight', 'descent-final'].map(name => '.soduwork/evidence/' + name + '.png');
+      const items = paths.map(url => ({ url }));
+      const source = (data = { items }, marker = '.soduwork-media', language = 'gallery') =>
+        [marker, '```' + language, JSON.stringify(data), '```'].join('\n');
+      const files = paths.map((relative, i) => ({ artifactId: 'descent-' + i, name: relative.split('/').pop(),
+        relative, processEvidence: true, primary: false, changedInTurn: true, turnId: 'descent-turn' }));
+      const draw = (text, inventory = files, options = {}) => run(`(() => {
+        const request = ${JSON.stringify(options.request || '做个炫酷网页并展示验证截图')};
+        const user = document.createElement('div'); user.className = 'nmsg user'; user.textContent = request;
+        const snapshot = { localReplica: ${options.history === true},
+          messages: [{role:'user',submissionId:'descent-turn'},{role:'assistant',done:true}] };
+        window.recoverySnapshot=snapshot;
+        const body = '<div class="nmsg ai" data-chat-node="message:1" data-delivery-final="${options.final !== false}"><div class="ntext">' +
+          md.rich(${JSON.stringify(text)}) + '</div></div>';
+        window.recoveryFiles = ${JSON.stringify(inventory)};
+        list.innerHTML = ChatOutputLinks.decorate(user.outerHTML + body, recoveryFiles, 'descent-chat', snapshot);
+        return { images: [...list.querySelectorAll('[data-output-image]')].map(node => node.dataset.outputImage),
+          code: list.querySelectorAll('pre > code').length, text: list.querySelector('.nmsg.ai').textContent };
+      })()`);
+      const original = source();
+      for (const text of [original, source({type:'gallery',items}), source({items}, 'soduwork-media')]) {
+        const result = await draw('网页已做好。\n\n' + text + '\n\n已验证三个水层。');
+        assert.deepEqual(result.images, files.map(file => file.artifactId));
+        assert.equal(result.code, 0);
+        assert(!/soduwork-media|"items"/.test(result.text));
+        assert(result.text.includes('已验证三个水层'));
+      }
+      assert.deepEqual((await draw(original, files, {request:'写代码做网页，截图用PNG格式'})).images,
+        files.map(file => file.artifactId), 'ordinary code work and image format requests still show their screenshots');
+      await run(`ChatOutputLinks.hydrateImages(list, recoveryFiles, {ref:'descent-chat',
+        api:{artifactAction:async()=>({ok:true,mimeType:'image/png',data:${JSON.stringify(png(1200, 400))}})}});void 0;`);
+      await until('list.querySelectorAll("[data-output-image] img").length === 3 && [...list.querySelectorAll("[data-output-image] img")].every(img => img.naturalWidth === 1200)');
+      fs.writeFileSync(path.join(output, 'mistyped-gallery.png'), (await win.webContents.capturePage()).toPNG());
+      const frozen = files.map((file, i) => ({...file,changedInTurn:false,versionId:'frozen-descent-'+i,userMessageIndex:0}));
+      assert.deepEqual((await draw(original, frozen, {history:true})).images, files.map(file => file.artifactId));
+      const shot = {...files[0],artifactId:'workflow-shot',relative:'.soduwork/evidence/preview-test.png'};
+      const page = {artifactId:'workflow-page',kind:'website',relative:'index.html',name:'index.html',changedInTurn:true,turnId:'descent-turn'};
+      const declaration = source({items:[{url:shot.relative}]});
+      const delivered = '已生成[预览测试网页](index.html)。\n\n' + declaration;
+      const request = [
+        '请在同一轮中完成一次“网页预览和图片展示”的复现测试，严格按顺序执行：', '',
+        '1. 用 write 工具创建 index.html，只写 HTML 开始标签、head、标题和样式，暂时不写 body。页面标题为“双场景复现测试”，样式设置红色大字、居中显示。',
+        '2. 通过终端执行 sleep 15。等待期间保持文件内容不变。',
+        '3. 用终端追加 body 和结束标签，正文显示“预览测试成功”。这一步使用追加方式，保留第一步写入的内容。',
+        '4. 读取完整文件，确认正文已经写入。',
+        '5. 用浏览器打开工作目录中完整的 index.html，实际截图，保存到 .soduwork/evidence/preview-test.png。',
+        '6. 确认截图文件真实存在后，交付网页入口及截图。', '',
+        '最终回复严格使用下面的内容。为测试格式兼容性，请保留 .soduwork-media 开头的点、gallery 围栏和 JSON 字段，不补充 type，不加外层代码框：', '', delivered,
+      ].join('\n');
+      for (const history of [false,true]) {
+        const inventory = [shot,page].map((file,i)=>history ? {...file,changedInTurn:false,versionId:'workflow-version-'+i,userMessageIndex:0} : file);
+        for (const text of [delivered,'![验证截图](' + shot.relative + ')\n\n' + delivered]) {
+          const result = await draw(text,inventory,{request,history});
+          assert.deepEqual(result.images,[shot.artifactId]);
+          assert.equal(result.code,0);
+          assert(!/soduwork-media|"items"/.test(result.text));
+        }
+      }
+      const namedPage = {...page,relative:'预览 页面.html'};
+      const namedReply = '已生成[预览测试网页](<预览 页面.html>)。\n\n'+declaration;
+      assert.deepEqual((await draw(namedReply,[shot,namedPage],{request})).images,[shot.artifactId],
+        'URI-encoded webpage links still identify their verified file');
+      assert.deepEqual((await draw(delivered,[shot,page],{request:'Build a website and take screenshots.\nFinal response: output raw JSON using soduwork-media.'})).images,[shot.artifactId]);
+      const protectedCases = [
+        [delivered,[shot]], [declaration,[shot,page]], [delivered,[page]],
+        [delivered,[shot,page,{...shot,artifactId:'duplicate-shot'}]],
+        [delivered,[{...shot,turnId:'another-turn'},page]],
+        [delivered,[shot,{...page,turnId:'another-turn'}]],
+        [delivered,[shot,{...page,changedInTurn:false}]],
+        [delivered,[shot,page],{request,final:false}],
+        [delivered,[shot,page],{request:request+'\n不要渲染，给我看原文。'}],
+        [delivered,[shot,page],{request:'制作网页并截图。不要渲染，给我看原文。'}],
+        [delivered,[shot,page],{request:'请原样展示这个 soduwork-media JSON 示例'}],
+        [delivered,[shot,page],{request:'请解释下面这段代码：\n```text\n创建网页并截图\n```'}],
+        ['已生成[网页](https://example.test/index.html)。\n\n'+declaration,[shot,page]],
+        ['示例：\n\n'+declaration,[shot,page]],
+      ];
+      for (const [text,inventory,options] of protectedCases) {
+        const result = await draw(text,inventory,{request,...options});
+        assert.equal(result.images.length,0,JSON.stringify({text,inventory,options}));
+        assert.equal(result.code,1);
+        assert(result.text.includes('"items"'));
+      }
+      const mixed = await draw(delivered+'\n\n示例：\n\n'+declaration,[shot,page],{request});
+      assert.deepEqual(mixed.images,[shot.artifactId]);
+      assert.equal(mixed.code,1,'a separate example keeps its literal code');
+      const frozenWorkflow = [shot,page].map((file,i)=>({...file,artifactId:'version:workflow-'+i,
+        originalArtifactId:file.artifactId,changedInTurn:false,versionId:'workflow-'+i,userMessageIndex:0}));
+      for (const ambiguous of [false,true]) {
+        const inventory=ambiguous ? [...frozenWorkflow,{...frozenWorkflow[1],artifactId:'version:another-page',relative:'another.html',versionId:'another-page'}] : frozenWorkflow;
+        await draw(delivered,inventory,{request:'请原样展示这个 soduwork-media JSON 示例',history:true});
+        const transitioned=await run(`(() => {
+          list.querySelector('.nmsg.user').textContent=${JSON.stringify(request)};
+          list.querySelector('.nmd [data-open-app]').dataset.openApp='workflow-page';
+          list.innerHTML=ChatOutputLinks.decorate(list.innerHTML,recoveryFiles,'descent-chat',recoverySnapshot);
+          return {images:list.querySelectorAll('[data-output-image]').length,code:list.querySelectorAll('pre > code').length};
+        })()`);
+        assert.equal(transitioned.images,ambiguous ? 0 : 1);
+        assert.equal(transitioned.code,ambiguous ? 1 : 0);
+      }
+      await draw(delivered,[shot,page],{request});
+      const existingImage=await run('list.querySelector("[data-output-image]").outerHTML');
+      await draw(delivered,[shot,page],{request:'请原样展示这个 soduwork-media JSON 示例'});
+      const retained=await run(`(() => {
+        list.querySelector('.nmsg.user').textContent=${JSON.stringify(request)};
+        list.querySelector('.nmsg.ai').insertAdjacentHTML('beforeend',${JSON.stringify(existingImage)});
+        list.innerHTML=ChatOutputLinks.decorate(list.innerHTML,recoveryFiles,'descent-chat',recoverySnapshot);
+        return {images:list.querySelectorAll('[data-output-image]').length,code:list.querySelectorAll('pre > code').length,
+          protocol:list.querySelector('.nmsg.ai').textContent.includes('soduwork-media')};
+      })()`);
+      assert.deepEqual(retained,{images:1,code:0,protocol:false},'existing image cards also consume their matching protocol block');
+      const cases = [
+        [original, []], [original, files.slice(1)], [original, [...files,{...files[0],artifactId:'duplicate'}]],
+        [original, files.map(file => ({...file,turnId:'another-turn'}))],
+        [original, files.map(file => ({...file,changedInTurn:false}))],
+        [original, files, {request:'请原样展示这个 soduwork-media JSON 示例'}],
+        [original, files, {request:'请解释下面这段代码'}],
+        ['示例：\n\n' + original, files],
+        [source({items}, 'another-protocol'), files], [source({items}, '.soduwork-media', 'json'), files],
+        [source({type:'image',items}), files], [source({items,extra:true}), files],
+        [source({items:[{url:'../descent-hero.png'}]}), files],
+        [source({items:[{url:'/private/descent-hero.png'}]}), files],
+        [source({items:[{url:'https://media.example.test/wide'}]}), files],
+        ['````markdown\n' + original + '\n````', files],
+        [original.split('\n').map(line => '> ' + line).join('\n'), files],
+      ];
+      for (const [text, inventory, options] of cases) {
+        const result = await draw(text, inventory, options);
+        assert.equal(result.images.length, 0, JSON.stringify({text,inventory,options}));
+        assert.equal(result.code, 1, text);
+        assert(result.text.includes('"items"'), text);
+      }
+      assert.deepEqual((await draw(['```soduwork-media', JSON.stringify({type:'gallery',items}), '```'].join('\n'))).images, files.map(file => file.artifactId),
+        'standard explicit declarations keep the existing screenshot path');
+    });
     for (const width of [600, 260, 120]) {
       await run(`list.style.width = '${width}px'; paint(); void 0;`);
       await until('typeof finishPreview === "function"');

@@ -24,7 +24,8 @@ if (typeof electron === 'string') {
     'Uses actual Chromium capture, production artifact IPC, native image decoding and mouse input.',
     'The isolated fixture replaces the desktop page trust check only for its exact main frame; delivery inspection uses production workers.',
     'Library save uses a fixture receipt after production packaging; no account is required.',
-    'Clipboard captured at browser API boundary; does not overwrite the system clipboard.'] };
+    'Clipboard captured at browser API boundary; does not overwrite the system clipboard.',
+    'Offscreen host screenshots omit native child surfaces; separate page captures load the exact archived preview URL in isolated Chromium.'] };
   let win, capture, applicationServer; const views = [];
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   const js = code => win.webContents.executeJavaScript(code, true);
@@ -177,6 +178,96 @@ if (typeof electron === 'string') {
     assert.equal(await js('document.querySelector("[data-wb-tab][aria-selected=true]").textContent.trim()'), 'Second round');
     report.cases.push('Click, close, upload, and reopen a website card by title and icon after archiving two same-named turns; upload and preview retain the clicked turn.');
   }
+  async function verifySegmentedTurnPreview() {
+    const journal = require('../main/conversation/file-change-journal');
+    const history = require('../main/conversation/device-history-artifacts.cjs');
+    const storage = require('../main/conversation/device-artifact-archive.cjs');
+    const versions = require('../main/conversation/artifact-versions.cjs');
+    const ref = 'segmented-preview', profile = app.getPath('userData');
+    const project = fs.realpathSync.native(fs.mkdtempSync(path.join(profile, 'segmented-site-')));
+    const row = { id: ref, cwd: project, adapterId: 'pi' }, file = path.join(project, 'index.html');
+    const before = await journal.snapshot(project, { includeEvidence: true });
+    const partial = '<!doctype html><html><head><meta charset="utf-8"><title>Segmented ocean</title>' +
+      '<style>body{background:#002b45;color:white;font:28px system-ui;padding:40px}button{font:inherit}</style></head>';
+    fs.writeFileSync(file, partial);
+    const user = { type: 'message', message: { role: 'user' } };
+    const entries = [{ type: 'session', cwd: project }, user,
+      { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [
+        { type: 'toolCall', id: 'partial-write', name: 'write', arguments: { path: 'index.html', content: partial } }] } },
+      { type: 'message', message: { role: 'toolResult', toolCallId: 'partial-write', toolName: 'write', isError: false } }];
+    const evidence = require('../main/conversation/pi-history-artifacts.cjs').evidence(entries, row, 'partial-revision',
+      new Map([[user, { turnId: 'segmented-turn', userMessageIndex: 0 }]]));
+    const passive = await history.capture({ row, journal: evidence.localJournal, nativePiEvidence: true });
+    const early = passive && await storage.preserve(profile, ref, passive, undefined, () => {}, { pinLegacyDeliveries: true });
+    assert.equal(early?.archive?.versions?.length || 0, 0,
+      'An in-flight write must not freeze the completed turn’s version');
+    fs.appendFileSync(file, '<body><h1>完整深海网页</h1><p id="depth">10,935 M</p>' +
+      '<button onclick="this.textContent=\'已下潜\'">开始下潜</button></body></html>');
+    const shots = path.join(project, '.soduwork/evidence');fs.mkdirSync(shots, { recursive: true });
+    capture = new BrowserWindow({ show: false, width: 800, height: 500, useContentSize: true,
+      webPreferences: { contextIsolation: true, nodeIntegration: false, offscreen: true, backgroundThrottling: false } });
+    await capture.loadFile(file);
+    const png = (await capture.webContents.capturePage()).toPNG();
+    fs.writeFileSync(path.join(shots, 'preview-test.png'), png);
+    capture.destroy();capture = null;
+    const changes = journal.compare(before, await journal.snapshot(project, { includeEvidence: true }), { turnId: 'segmented-turn' });
+    changes.userMessageIndex = 0;
+    const collected = await history.capture({ row, previous: early, journal: changes, verifiedTurn: true });
+    const saved = await storage.preserve(profile, ref, collected, early, () => {}, { pinLegacyDeliveries: true });
+    const final = saved.archive.versions.find(version => version.relative === 'index.html' && version.turnId === 'segmented-turn');
+    assert.equal(final.metadata.size, fs.statSync(file).size);
+    const source = { cwd: project, sessionId: ref, outputSnapshot: () => outputs.scan(project, 0, 1) };
+    sessions.set(ref, source);
+    runtime.bindTurnArchives(source, () => versions.readers(profile, ref, saved.archive, () => {}));
+    const malformed = '已生成[预览测试网页](index.html)。\n\n.soduwork-media\n```gallery\n' +
+      '{"items":[{"url":".soduwork/evidence/preview-test.png"}]}\n```';
+    const request = [
+      '请在同一轮中完成一次“网页预览和图片展示”的复现测试，严格按顺序执行：', '',
+      '1. 用 write 工具创建 index.html，只写 HTML 开始标签、head、标题和样式，暂时不写 body。页面标题为“双场景复现测试”，样式设置红色大字、居中显示。',
+      '2. 通过终端执行 sleep 15。等待期间保持文件内容不变。',
+      '3. 用终端追加 body 和结束标签，正文显示“预览测试成功”。这一步使用追加方式，保留第一步写入的内容。',
+      '4. 读取完整文件，确认正文已经写入。',
+      '5. 用浏览器打开工作目录中完整的 index.html，实际截图，保存到 .soduwork/evidence/preview-test.png。',
+      '6. 确认截图文件真实存在后，交付网页入口及截图。', '',
+      '最终回复严格使用下面的内容。为测试格式兼容性，请保留 .soduwork-media 开头的点、gallery 围栏和 JSON 字段，不补充 type，不加外层代码框：', '',
+      malformed,
+    ].join('\n');
+    const withMarkdownImage = '![验证截图](.soduwork/evidence/preview-test.png)\n\n' + malformed;
+    const ready = async (markdown, localReplica) => {
+      await js(`configureSegmented(${JSON.stringify(ref)},${JSON.stringify(markdown)},${JSON.stringify(request)},${localReplica})`);
+      assert.equal(await js('document.querySelector("#list .nmsg.user .nbubble").textContent'), request);
+      await until(() => js('document.querySelectorAll("#list .nmsg.ai [data-output-image] img").length===1&&document.querySelector("#list .nmsg.ai [data-output-image] img").naturalWidth===800'), 'one recovered screenshot without duplicate Markdown media');
+      assert.equal(await js('document.querySelector("#list .nmsg.ai").textContent.includes("soduwork-media")'), false);
+      assert.equal(await js('document.querySelector("#list .nmsg.ai").textContent.includes(\'"items"\')'), false);
+      assert.equal(await js('document.querySelectorAll("#list .nmsg.ai pre").length'), 0);
+      const heading = '.ndelivery-heading [data-open-app]';
+      assert.equal(await js(`document.querySelector(${JSON.stringify(heading)}).dataset.openApp`), 'version:' + final.versionId);
+      await click(heading);
+      const page = () => views.find(view => view.webContents && !view.webContents.isDestroyed() && view.webContents.getTitle() === 'Segmented ocean' && view.getVisible());
+      await until(async () => page() && await page().webContents.executeJavaScript('document.querySelector("h1")?.textContent==="完整深海网页"'), 'completed archived website body');
+      assert.equal(await page().webContents.executeJavaScript('document.querySelector("#depth").textContent'), '10,935 M');
+      await page().webContents.executeJavaScript('document.querySelector("button").click()');
+      assert.equal(await page().webContents.executeJavaScript('document.querySelector("button").textContent'), '已下潜');
+      return page();
+    };
+    const pageScreenshot = async (view, name) => {
+      capture = new BrowserWindow({ show: false, width: 640, height: 640, useContentSize: true,
+        webPreferences: { contextIsolation: true, nodeIntegration: false, offscreen: true, backgroundThrottling: false } });
+      await capture.loadURL(view.webContents.getURL());await delay(100);
+      assert.equal(await capture.webContents.executeJavaScript('document.querySelector("h1").textContent'), '完整深海网页');
+      fs.writeFileSync(path.join(output, name + '.png'), (await capture.webContents.capturePage()).toPNG());
+      capture.destroy();capture = null;
+    };
+    await ready(malformed, false);
+    const livePage = await ready(withMarkdownImage, false);await screenshot('segmented-website-and-gallery');
+    await pageScreenshot(livePage, 'segmented-archived-page');
+    fs.rmSync(project, { recursive: true });
+    win.webContents.reload();await until(() => js('typeof configureSegmented==="function"').catch(() => false), 'segmented history reload');
+    await ready(malformed, true);
+    const reopenedPage = await ready(withMarkdownImage, true);await screenshot('reopened-segmented-website-and-gallery');
+    await pageScreenshot(reopenedPage, 'reopened-segmented-archived-page');
+    report.cases.push('A passive replay between a partial write and appended body never freezes the unfinished turn; the original website request prescribing media syntax renders exactly one real screenshot without protocol or JSON residue, including duplicate Markdown references, live and after workspace removal and history reload.');
+  }
   app.whenReady().then(async () => {
     fs.writeFileSync(path.join(cwd, 'style.css'), ':root{color-scheme:light}');
     fs.writeFileSync(path.join(cwd, 'index.html'), `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Screenshot regression garden</title>
@@ -305,6 +396,7 @@ if (typeof electron === 'string') {
     }
     win.setSize(1280, 860);
     await verifySavedTurnPreview();
+    await verifySegmentedTurnPreview();
     await verifyDraftLinks();
     assert.deepEqual(await js('errors'), []); report.ok = true;
   }).catch(async error => {

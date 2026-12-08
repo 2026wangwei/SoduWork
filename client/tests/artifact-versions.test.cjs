@@ -38,6 +38,26 @@ function fixture(t) {
   return { root, profile, id, workspace, workspaceKey, guard, cwd, deliver };
 }
 
+test('explicit dependency rows cannot publish a pending resource under a completed page owner', async t => {
+  const f = fixture(t), before = await journal.snapshot(f.cwd);
+  fs.writeFileSync(path.join(f.cwd, 'index.html'), '<link rel="stylesheet" href="page.css"><h1>Ready</h1>');
+  fs.writeFileSync(path.join(f.cwd, 'page.css'), 'body{color:red}');
+  const change = journal.compare(before, await journal.snapshot(f.cwd), { turnId: 'completed-page' });
+  const captured = await history.capture({ row: { id: f.id, cwd: f.cwd, adapterId: 'pi' }, journal: change, verifiedTurn: true });
+  const css = captured.resources.find(row => row.metadata.relative === 'page.css');
+  css.source = { sessionId: f.id, adapterId: 'pi', pendingTurn: true };
+  const saved = await storage.preserve(f.profile, f.id, captured, undefined, f.guard);
+  const archive = { ...saved.archive, versions: undefined };
+  versions.record(archive, undefined, { root: f.cwd, items: captured.items, resources: [] },
+    [...captured.items, ...captured.resources]);
+  assert.deepEqual(archive.versions.map(row => row.relative), ['index.html']);
+  // Even a malformed pending receipt carrying a turn ID stays unpublished.
+  css.source.turnId = 'pending-turn';
+  const retry = { ...saved.archive, versions: undefined };
+  versions.record(retry, undefined, captured, [...captured.items, ...captured.resources]);
+  assert.deepEqual(retry.versions.map(row => row.relative), ['index.html']);
+});
+
 test('the published report includes its verified image dependency but omits an independent preview', async t => {
   const f = fixture(t);
   const archive = await f.deliver('one', {

@@ -112,12 +112,12 @@ function record(archive, prior, history, dependencyRows) {
   const newDeliveries = [], identifiedDeliveries = new Map();
   const candidates = dependencyRows || [...(history.items || []), ...(history.resources || [])].filter(row => row.source?.turnId);
   const byName = new Map(candidates
-    .filter(row => !row.archiveOnly &&
+    .filter(row => !row.archiveOnly && !row.source?.pendingTurn &&
       same(row.stamp, committed.get(row.metadata.relative)?.sourceStamp)).map(row => [row.metadata.relative, row]));
   function add(rows, resource, owner) {
     for (const row of rows || []) {
       const source = owner || row.source, turnId = source?.turnId, relative = row.metadata.relative;
-      if (!turnId || row.archiveOnly) continue;
+      if (!turnId || source.pendingTurn || row.source?.pendingTurn || row.archiveOnly) continue;
       const file = committed.get(relative), key = turnPath(turnId, relative);
       if (!file || indices.has(key) || !same(file.sourceStamp, row.stamp)) continue;
       indices.set(key, versions.length);
@@ -210,7 +210,7 @@ async function pinLegacyDeliveries(profile, id, history, guard) {
   const candidates = (history.items || []).filter(row => {
     const file = receipts.get(row.metadata.relative);
     return (row === single || row.metadata.kind === 'website' && row.source?.adapterId === 'pi') && row.source?.sessionId === id &&
-      !row.source.turnId && file && same(row.stamp, file.sourceStamp) &&
+      !row.source.turnId && !row.source.pendingTurn && file && same(row.stamp, file.sourceStamp) &&
       !pinned.has(signature(file.relative, file.sha256, row.metadata.at));
   });
   if (!candidates.length) return history;
@@ -244,8 +244,81 @@ async function pinLegacyDeliveries(profile, id, history, guard) {
   return { ...history, archive: { ...archive, versions: saved.versions } };
 }
 
+// Old passive Pi refreshes could freeze a successful write before the turn's
+// later shell appends. Repair only a host-archived final receipt, with native
+// evidence and archive timestamps proving the earlier copy was intermediate.
+// Keep issued version IDs readable; ordinary record() remains immutable.
+async function repairEarlyPiVersions(profile, id, history, journal, guard) {
+  const archive = history?.archive;
+  if (!archive?.versions?.length || history.transferId ||
+      !require('./file-change-journal').matchesRoot(history.root, journal?.cwd) ||
+      !Array.isArray(journal.piCompletedWrites)) return history;
+  const receipts = new Map((archive.files || []).map(file => [file.relative, file]));
+  const records = [...(history.items || []), ...(history.resources || [])].filter(row => !row.archiveOnly);
+  let current = [...archive.versions], changed = false;
+  const milliseconds = value => Number(value?.[3]) / 1e6;
+  for (const native of journal.piCompletedWrites) {
+    guard();
+    if (!native.turnId || !Number.isSafeInteger(native.userMessageIndex) || native.userMessageIndex < 0 ||
+        !(native.startedAt > 0 && native.writeAt >= native.startedAt && native.completedAt >= native.writeAt &&
+          native.completedAt <= Date.now())) continue;
+    const row = records.find(row => row.metadata.kind === 'website' && row.metadata.relative === native.relative &&
+      row.source?.sessionId === id && row.source.adapterId === 'pi' && row.source.turnId === native.turnId &&
+      row.source.userMessageIndex === native.userMessageIndex);
+    const file = row && receipts.get(native.relative);
+    const old = current.find(version => !version.supersededBy && !version.source?.completedTurn &&
+      version.metadata.kind === 'website' && version.relative === native.relative && version.turnId === native.turnId &&
+      version.source?.sessionId === id && version.source.adapterId === 'pi' &&
+      version.source.userMessageIndex === native.userMessageIndex && version.sha256 === native.sha256 &&
+      version.versionId === versionId(version.turnId, version.relative, version.sha256));
+    if (!old || !file || file.sha256 === old.sha256 || !same(row.stamp, file.sourceStamp) ||
+        !(milliseconds(old.stamp) >= native.writeAt && milliseconds(old.stamp) < native.completedAt &&
+          milliseconds(file.stamp) >= native.completedAt && milliseconds(file.sourceStamp) >= native.startedAt &&
+          milliseconds(file.sourceStamp) <= native.completedAt)) continue;
+    let oldBytes, finalBytes;
+    try {
+      const original = await proof(profile, id, old);
+      oldBytes = await storage().readVersion(original.root, old.relative, original.stamp);
+      const root = storage().location(profile, id, { version: 1, generation: file.generation || archive.generation });
+      const finalStamp = await storage().restoredStamp(profile, root, file, row.metadata.size);
+      if (finalStamp) finalBytes = await storage().readVersion(root, file.relative, finalStamp);
+    } catch (_) { guard(); continue; }
+    guard();
+    if (!oldBytes || digest(oldBytes) !== old.sha256 || !finalBytes || digest(finalBytes) !== file.sha256) continue;
+    const replacement = { ...archive, versions: undefined };
+    // Freeze the corrected page with only dependencies from the verified final
+    // inventory; never use a same-named file found in the current workspace.
+    record(replacement, undefined, { root: history.root, items: [{ ...row,
+      source: { ...row.source, completedTurn: true } }], resources: [] }, records);
+    const repaired = replacement.versions || [];
+    const page = repaired.find(version => version.relative === old.relative && version.turnId === old.turnId);
+    if (!page) continue;
+    const additions = [], replacements = new Map();
+    let conflict = false;
+    for (const version of repaired) {
+      const previous = current.find(item => !item.supersededBy && item.turnId === version.turnId && item.relative === version.relative);
+      if (previous?.sha256 === version.sha256) continue;
+      // A dependency already sealed after completion cannot be rewritten by a
+      // page repair. Missing that proof leaves the original version untouched.
+      if (previous && (previous.source?.completedTurn || milliseconds(previous.stamp) >= native.completedAt)) {
+        conflict = true;
+        break;
+      }
+      const next = { ...version, repairId: page.versionId,
+        ...(previous ? { supersedesVersionId: previous.versionId } : {}) };
+      additions.push(next);
+      if (previous) replacements.set(previous, next.versionId);
+    }
+    if (conflict || !additions.some(version => version.versionId === page.versionId)) continue;
+    current = current.map(item => replacements.has(item) ? { ...item, supersededBy: replacements.get(item) } : item);
+    current.push(...additions);
+    changed = true;
+  }
+  return changed ? { ...history, archive: { ...archive, versions: current } } : history;
+}
+
 function list(archive) {
-  return (archive?.versions || []).filter(row => !row.resource && !row.metadata?.previewOf).map(row => ({
+  return (archive?.versions || []).filter(row => !row.supersededBy && !row.resource && !row.metadata?.previewOf).map(row => ({
     turnId: row.turnId, versionId: row.versionId, relative: row.relative,
     size: row.metadata.size, sha256: row.sha256 }));
 }
@@ -295,9 +368,11 @@ function mergedReader(groups, guard, authorize) {
       }
       return { authorize, verify, packageFiles:() => [...files].filter(([target]) => verify(target)).map(([, file]) => file) };
     },
-    packageFiles() {
+    packageFiles(item) {
       guard();
-      return groups.flatMap(group => group.proofs.filter(file => group.reader.verify(path.join(file.root, file.relative))));
+      const obsolete = item && ids.get(item.path)?.supersededBy;
+      return groups.flatMap(group => group.proofs.filter(file =>
+        (obsolete ? !file.repairId : !file.supersededBy) && group.reader.verify(path.join(file.root, file.relative))));
     },
     rootFor(item) {
       const target = typeof item === 'string' ? item : item.path;
@@ -334,9 +409,12 @@ async function readers(profile, id, archive, guard, authorize = guard) {
     turn.groups.set(root, group);
     group[version.resource ? 'resources' : 'items'].push({ metadata: version.metadata, source: version.source, stamp: checked.stamp });
     group.ids.set(path.resolve(root, version.relative), { versionId: version.versionId, versionHash: version.sha256,
-      piTurnReceipt: piTurnReceipt(version.source) });
+      piTurnReceipt: piTurnReceipt(version.source),
+      ...(version.supersededBy ? { supersededBy: version.supersededBy } : {}) });
     if (!version.metadata.previewOf) group.proofs.push({ relative: version.relative, aliases: version.aliases,
-      root, sha256: version.sha256, stamp: checked.stamp });
+      root, sha256: version.sha256, stamp: checked.stamp,
+      ...(version.supersededBy ? { supersededBy: version.supersededBy } : {}),
+      ...(version.repairId ? { repairId: version.repairId } : {}) });
   }
   await authorize();
   return [...byTurn].map(([turnId, turn]) => {
@@ -408,7 +486,9 @@ async function workingCopyVersions(profile, id, turn, requestedVersionId, author
 }
 
 async function exportTurn({ profile, id, archive, turnId, workspace, workspaceKey, guard, requestedVersionId }) {
-  const turn = (archive?.versions || []).filter(row => row.turnId === turnId && !row.metadata?.previewOf);
+  const obsolete = requestedVersionId && archive?.versions?.find(row => row.versionId === requestedVersionId)?.supersededBy;
+  const turn = (archive?.versions || []).filter(row => row.turnId === turnId && !row.metadata?.previewOf &&
+    (obsolete ? !row.repairId : !row.supersededBy));
   if (!turn.length) return [];
   if (!require('./delivery-workspace.cjs').validKey(workspaceKey) || !path.isAbsolute(workspace) ||
       !fs.lstatSync(workspace).isDirectory()) throw Error('工作副本目录无效');
@@ -529,4 +609,4 @@ async function exportCopy(options) {
   return copies.find(copy => copy.versionId === version.versionId);
 }
 
-module.exports = { dependencies, record, pinLegacyDeliveries, list, readers, exportCopy, exportTurn, piTurnReceipt };
+module.exports = { dependencies, record, pinLegacyDeliveries, repairEarlyPiVersions, list, readers, exportCopy, exportTurn, piTurnReceipt };

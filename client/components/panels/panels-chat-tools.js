@@ -229,9 +229,10 @@
     return compact((labels[kind] || '\u6267\u884c') + (subject ? ' ' + baseName(subject) : ''), 44);
   }
   function unexecuted(item) {
-    return item?.state === 'cancelled' && ['access-change', 'output-limit'].includes(item.cancelReason) && item.isError === false;
+    return item?.state === 'cancelled' && ['access-change', 'output-limit', 'model-error'].includes(item.cancelReason) && item.isError === false;
   }
   function cancellationTitle(item) {
+    if (item.cancelReason === 'model-error') return '模型调用失败，未执行';
     return item.cancelReason === 'output-limit' ? '输出截断，未执行' : '权限已调整，未执行';
   }
   function batchSummary(input) {
@@ -267,13 +268,18 @@
     const summary = batchSummary(items);
     const id = String(key || (items[0] && items[0].id) || 'batch');
     if (summary.commandsOnly) {
+      const endedWithErrors = summary.state === 'error';
+      const title = endedWithErrors
+        ? summary.total + ' 次命令调用，其中 ' + summary.errors + ' 次异常'
+        : summary.title;
+      const detail = endedWithErrors ? '' : summary.errors ? '其中 ' + summary.errors + ' 次异常'
+        : summary.state !== 'running' ? summary.detail : '';
       return '<div class="ntool-batch ' + summary.state +
         '" data-tool-node="batch:commands:' + esc(id) + '">' +
         '<div class="ntool-batch-head ntool-summary">' + icon(items[0]) +
-          '<span class="ntool-batch-title">' + esc(summary.title) + '</span>' +
-          (summary.total > 1 ? '<span class="ntool-batch-count">' + summary.total + ' 项</span>' : '') +
-          (summary.errors ? '<span class="ntool-batch-detail">' + summary.errors + ' 项异常</span>' :
-            summary.detail && summary.state !== 'running' ? '<span class="ntool-batch-detail">' + esc(summary.detail) + '</span>' : '') +
+          '<span class="ntool-batch-title">' + esc(title) + '</span>' +
+          (!endedWithErrors && summary.total > 1 ? '<span class="ntool-batch-count">' + summary.total + ' 次调用</span>' : '') +
+          (detail ? '<span class="ntool-batch-detail">' + esc(detail) + '</span>' : '') +
         '</div></div>';
     }
     const rows = typeof itemHtml === 'function' ? items.map(itemHtml).join('') : '';
@@ -393,6 +399,7 @@
         title: cancellationTitle(t), sub: conciseTool(t), tip: t.name || '',
         body: '<pre>' + esc(t.cancelReason === 'output-limit'
           ? '模型输出被截断，此工具调用尚未执行。'
+          : t.cancelReason === 'model-error' ? '模型调用失败，此工具调用尚未执行。'
           : '此操作在执行前因权限调整而取消，将按新权限继续当前任务。') + '</pre>',
       };
     }

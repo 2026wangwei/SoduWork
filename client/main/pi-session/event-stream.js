@@ -498,14 +498,18 @@ function apply(state, ev, toolsById) {
     }
     case 'tool_execution_end': {
       const t = _tool(state, ev.toolCallId, toolsById);
+      if (t.state === 'cancelled' && t.cancelReason === 'model-error' && ev.isError === true)
+        state._snapshotCache?.tools.delete(t);
       t.name = ev.toolName || t.name;
       _toolMetadata(t, ev);
       t.result = _textOf(ev.result);
       _readImages(t, ev.result);
-      const accessCancelled = !ev.isError && ev.state === 'cancelled' && ev.cancelReason === 'access-change';
+      const cancelled = ev.isError === false && ev.state === 'cancelled' &&
+        ['access-change', 'output-limit', 'model-error'].includes(ev.cancelReason);
       t.isError = !!ev.isError;
-      t.state = ev.isError ? 'error' : accessCancelled ? 'cancelled' : 'done';
-      if (accessCancelled) t.cancelReason = 'access-change';
+      t.state = ev.isError ? 'error' : cancelled ? 'cancelled' : 'done';
+      if (cancelled) t.cancelReason = ev.cancelReason;
+      else delete t.cancelReason;
       t.updatedAt = Date.now();
       t.endedAt = t.updatedAt;
       return { kind: 'tool', tool: t };

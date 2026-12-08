@@ -539,7 +539,8 @@
     node.before(ref);
     node.deleteData(match.index, match[0].length);
   }
-  function mediaExample(node, message = node.closest('.nmsg.ai')) {
+  const literalMediaRequest = request => /(?:不要|禁止|无需|勿|不必)[^\n。！？]{0,24}(?:渲染|转成图片|转换成图片)|\b(?:do not|don't|never)\s+render\b/i.test(request);
+  function mediaExample(node, message = node.closest('.nmsg.ai'), deliveryFormat = false) {
     if (node.closest('blockquote,li,table')) return true;
     let user = message?.previousElementSibling;
     while (user && !user.matches('.nmsg.user')) user = user.previousElementSibling;
@@ -547,7 +548,52 @@
     const intro = node.closest('pre,p')?.previousElementSibling?.textContent?.trim() || '';
     const syntax = /soduwork-media|代码围栏|媒体(?:声明|展示格式)|\b(?:json|schema)\b/i.test(request);
     const example = /示例|样例|解释|讲解|原样|教程|格式|语法|结构|\b(?:examples?|explain|documentation|syntax|verbatim|raw)\b/i.test(request);
-    return syntax && example || /(?:示例|样例|示范|example|example payload|sample json)[：:]\s*$/i.test(intro);
+    const codeExample = /(?:解释|讲解|原样(?:展示|输出|保留))(?:下面|以下)?(?:这段)?代码|代码(?:示例|样例|教程)|\b(?:explain|verbatim|raw)\b.{0,24}\bcode\b/i.test(request);
+    return literalMediaRequest(request) || !deliveryFormat && syntax && example || codeExample || /(?:示例|样例|示范|example|example payload|sample json)[：:]\s*$/i.test(intro);
+  }
+  function verifiedPageDelivery(message, files, owns, snapshot) {
+    if (message.dataset.deliveryFinal !== 'true') return false;
+    let user = message.previousElementSibling;
+    while (user && !user.matches('.nmsg.user')) user = user.previousElementSibling;
+    const request = (user?.querySelector('.nbubble') || user)?.textContent || '';
+    if (literalMediaRequest(request)) return false;
+    // Output-format instructions can contain protocol examples. Use the actual
+    // page/screenshot task and its verified delivery, rather than those words,
+    // to distinguish such a request from a lesson about JSON or Markdown.
+    const task = request.replace(/(^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g, '$1')
+      .replace(/(^|\n)[ \t]*>[^\n]*/g, '$1')
+      .split(/最终回复|最终答复|输出格式|展示格式|\bfinal\s+(?:reply|response)\b/i)[0];
+    const pageTask = /(?:制作|创建|生成|搭建|实现|开发|做|完成)[^。！？\n]{0,96}(?:网页|网站|页面|\.html\b)|\b(?:build|create|make|generate|implement)\b[^.!?\n]{0,96}\b(?:website|webpage|page|html)\b/i.test(task);
+    if (!pageTask || !/截图|截屏|\bscreen\s*(?:shots?|captures?)\b/i.test(task)) return false;
+    const turn = message.dataset.deliveryTurn, inferred = (message.dataset.deliveryArchiveIds || '').split(' ');
+    const pages = scoped(message, files).filter(file => file.kind === 'website' && file.artifactId && !file.deleted && owns(message, file));
+    const archived = pages.filter(file => file.versionId && (turn && file.turnId === turn || inferred.includes(key(file))));
+    const current = !snapshot.localReplica && message.dataset.deliveryCurrent !== 'false'
+      ? pages.filter(file => !file.versionId && file.changedInTurn && (!file.turnId || file.turnId === turn)) : [];
+    const available = archived.length ? archived : current;
+    return [...message.querySelectorAll('.nmd a[href],.nmd [data-open-app]')].some(link => {
+      if (link.closest('pre,code,blockquote,li,table')) return false;
+      const id = link.dataset.openApp;
+      if (id) return available.filter(file => key(file) === id || file.originalArtifactId === id).length === 1;
+      const path = markdownPath(link.getAttribute('href'));
+      return Boolean(path && workspaceFileTarget(path, available));
+    });
+  }
+  const mistypedMediaSelector = '.nmsg.ai .nmd > pre > code:is(.language-image,.language-gallery,.language-video)';
+  function mistypedMediaDeclaration(code) {
+    const pre = code.parentElement, label = pre.previousElementSibling;
+    // A model can put the type in the fence language and detach the protocol
+    // label. Leave the original code intact until every local file is verified.
+    if (!label?.matches('p') || label.childElementCount || !/^\.?soduwork-media$/.test(label.textContent.trim()) ||
+        code.textContent.length > 16384) return null;
+    const type = code.className.match(/^language-(image|gallery|video)$/)?.[1];
+    if (!type) return null;
+    let data;
+    try { data = JSON.parse(code.textContent); } catch (_) { return null; }
+    if (!data || Object.keys(data).some(key => key !== 'type' && key !== 'items') ||
+        data.type !== undefined && data.type !== type) return null;
+    const spec = global.SoduWorkMediaDeclaration?.localDeclaration(JSON.stringify({ ...data, type }), false);
+    return spec && { spec, pre, label };
   }
   function recoverMediaLines(root, files, ref, snapshot, liveText) {
     const liveOwner = liveText?.closest('.nmsg.ai');
@@ -562,9 +608,10 @@
       }
       return remoteShown.get(message);
     }
-    for (const node of root.querySelectorAll('.nmsg.ai .nmd > p[data-media-candidate],.nmsg.ai .nmd .nmedia-group[data-chat-media]')) {
+    for (const node of root.querySelectorAll('.nmsg.ai .nmd > p[data-media-candidate],.nmsg.ai .nmd .nmedia-group[data-chat-media],' + mistypedMediaSelector)) {
       const message = liveOwner || node.closest('.nmsg.ai');
-      if (message.parentElement?.closest('.nmsg') || mediaExample(node, message) || node.closest('.ntool,.nthink')) continue;
+      const mistyped = node.matches('pre > code');
+      if (message.parentElement?.closest('.nmsg') || !mistyped && mediaExample(node, message) || node.closest('.ntool,.nthink')) continue;
       if (node.classList.contains('nmedia-group')) {
         const cards = [...node.children].filter(card => card.dataset.mediaUrl);
         if (!cards.length) continue;
@@ -611,11 +658,13 @@
         continue;
       }
       if (!files.length) continue;
-      const spec = global.SoduWorkMediaDeclaration?.localDeclaration(source, false);
+      const recovered = mistyped && mistypedMediaDeclaration(node);
+      const spec = recovered ? recovered.spec : global.SoduWorkMediaDeclaration?.localDeclaration(source, false);
+      if (node.matches('pre > code') && !recovered) continue;
       if (!spec) continue;
       const turn = message.dataset.deliveryTurn;
       const inferred = (message.dataset.deliveryArchiveIds || '').split(' ');
-      const available = scoped(message, files).filter(file => file.artifactId && !file.deleted && !file.processEvidence && owns(message, file) &&
+      const available = scoped(message, files).filter(file => file.artifactId && !file.deleted && (!file.processEvidence || recovered) && owns(message, file) &&
         !file.previewOf && (spec.type === 'video' ? isVideo(file) : isImage(file)));
       const archived = available.filter(file => file.versionId && (turn && file.turnId === turn || inferred.includes(key(file))));
       const current = !snapshot.localReplica && message.dataset.deliveryCurrent !== 'false'
@@ -630,6 +679,10 @@
         return live.length === 1 ? live[0] : null;
       });
       if (!entries.every(Boolean)) continue;
+      if (recovered) {
+        const deliveryFormat = verifiedPageDelivery(message, files, owns, snapshot);
+        if (mediaExample(node, message, deliveryFormat) || mediaExample(recovered.label, message, deliveryFormat)) continue;
+      }
       const group = node.ownerDocument.createElement('div');
       group.className = 'noutput-gallery nmedia-group' + (spec.type === 'gallery' && entries.length > 1 ? ' nmedia-grid' : '');
       const shown = messageMedia(seen, message, liveText);
@@ -641,8 +694,10 @@
         group.append((spec.type === 'video' ? videoCard : imageCard)(node.ownerDocument, file, ref));
       }
       group.dataset.chatMedia = JSON.stringify([ref, global.SoduWorkAPI?.taskStorageKey?.('ops'), spec.type, revisions]);
-      if (group.childElementCount) node.replaceWith(group);
-      else node.remove();
+      const target = recovered ? recovered.pre : node;
+      if (group.childElementCount) target.replaceWith(group);
+      else target.remove();
+      if (recovered) recovered.label.remove();
     }
   }
   function linkify(root, files, filesSig = '', strictPaths = false, snapshot) {
@@ -782,7 +837,7 @@
         decorateMemo.filesSig === filesSig && decorateMemo.stateSig === stateSig && decorateMemo.carrySig === carrySig)
       return decorateMemo.decorated;
     const localMedia = html.includes('data-local-media-declaration') || snapshot.localReplica === true && html.includes('<pre>');
-    const mediaLines = html.includes('data-media-candidate=');
+    const mediaLines = html.includes('data-media-candidate=') || html.includes('soduwork-media') && /language-(?:image|gallery|video)/.test(html);
     if (!files.length && !localMedia && !mediaLines && !snapshot?.artifactUrl && !snapshot?.cloudHandoff?.artifactUrl && !snapshot?.execution?.artifactUrl && !carrySig) return html;
     const root = document.createElement('div'); root.innerHTML = html;
     const hasVersions = files.some(file => file.versionId);
@@ -1022,7 +1077,7 @@
   function restorePreviousImages(root, files, ref, snapshot, quotedHints) {
     files = asFiles(files);
     const previous = '.nmsg.ai[data-delivery-current="false"][data-delivery-final="true"]';
-    const candidate = root.querySelector('[data-media-candidate]');
+    const candidate = root.querySelector('[data-media-candidate],' + mistypedMediaSelector);
     if (!files.length && !candidate) return;
     const frozen = files.filter(file => file.versionId && file.artifactId && !file.deleted && isImage(file));
     if (!candidate && !root.querySelector(previous + (quotedHints || frozen.length ? ' .nmd' :

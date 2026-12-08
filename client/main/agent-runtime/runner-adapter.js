@@ -36,6 +36,7 @@ const executionModelId = model => String(model?.localOnly ? model.wireModelId ||
 const ADAPTER_ID = 'codex-harness';
 const EXECUTION_NAMESPACE = '9af442c8-cd1d-4b91-a668-22da2b2635bf';
 const POLL_MS = 420;
+const TOOL_CLEANUP_STOPPED = '后台工具收尾超过时限，本轮已停止；工具回执已保存，可以继续对话。';
 const RECONNECT_GRACE_MS = 2 * 60 * 1000;
 const RECONNECT_MAX_DELAY_MS = 5000;
 const RECOVERY_POLL_MS = 10000;
@@ -958,17 +959,18 @@ async function createRunnerHandle(request, defaults, initialSession) {
       // The first ACP notification can end a tool before its result arrives.
       // Associate later receipts with the original call, even across polls.
       const current = call ? toolsByCall.get(call) : state.tools.findLast(tool => tool.state === 'running');
-      const cancelled = item.state === 'cancelled' && ['access-change', 'output-limit'].includes(item.cancelReason) && item.isError === false;
+      const cancelled = item.state === 'cancelled' && ['access-change', 'output-limit', 'model-error'].includes(item.cancelReason) && item.isError === false;
       const isError = !cancelled && (typeof item.isError === 'boolean' ? item.isError
         : /error|stderr|\u9519\u8bef/i.test(String(item.tool || '')));
       const resultState = cancelled ? 'cancelled' : isError ? 'error' : 'done';
       const result = isError ? require('../access-control/errors').message(text) : text;
       if (current) {
-        if (current.state === 'cancelled' && !cancelled) return;
+        if (current.state === 'cancelled' && !cancelled && current.cancelReason !== 'model-error') return;
         if (result || !current.result) current.result = result;
         current.isError = isError;
         current.state = resultState;
         if (cancelled) current.cancelReason = item.cancelReason;
+        else delete current.cancelReason;
         current.lastProgressAt = eventAt;
         current.endedAt = eventAt;
       } else if (text) {
@@ -1356,7 +1358,9 @@ async function createRunnerHandle(request, defaults, initialSession) {
       // local_stream persists the human stop reason in `error` even after a
       // successful job.stop. Its stopped terminal is cancellation, not a
       // model failure; execution-policy violations remain explicitly failed.
-      const stopped = state.status === 'aborted' && !data.failureKind;
+      const toolCleanupStopped = adapterId === 'kimi' && data.status === 'stopped' &&
+        data.failureKind === 'tool_cleanup_deadline' && data.error === TOOL_CLEANUP_STOPPED;
+      const stopped = state.status === 'aborted' && (!data.failureKind || toolCleanupStopped);
       const goalPaused = state.goalPaused && observedGoal && (!data.error || data.failureKind === 'task_goal');
       if (goalPaused) {
         state.status = 'idle';
@@ -1377,7 +1381,11 @@ async function createRunnerHandle(request, defaults, initialSession) {
         state.status = state.goalPaused ? 'idle' : 'unreachable';
         state.statusText = protocolGuard.reason();
       } else if (stopped) {
-        state.statusText = '已停止';
+        if (toolCleanupStopped) {
+          state.runtimeError = '';
+          state.completion = { reason: 'cancelled' };
+        }
+        state.statusText = toolCleanupStopped ? TOOL_CLEANUP_STOPPED : '已停止';
       } else if (state.pendingPermissions.length) {
         state.statusText = '等待权限确认';
       } else if (state.status === 'queued') {

@@ -18,10 +18,10 @@ test('bounded device recovery retains original intent, current corrections, task
   assert.doesNotMatch(result, /never-authorize|user explicitly changed Agent|SAME workspace|�/);
 });
 
-test('a cancelled write remains a terminal cancellation in the continuation context', () => {
+for (const reason of ['access-change', 'output-limit', 'model-error']) test('a ' + reason + ' write remains a terminal cancellation in the continuation context', () => {
   const brief = handover.brief({ messages: [], tools: [{ id: 'write-id', name: 'WriteFile',
-    state: 'cancelled', cancelReason: 'access-change', result: '' }] }, { cwd: '/current-workspace' });
-  assert.match(brief, /"state":"cancelled","cancelReason":"access-change"/);
+    state: 'cancelled', cancelReason: reason, result: '' }] }, { cwd: '/current-workspace' });
+  assert.ok(brief.includes('"state":"cancelled","cancelReason":"' + reason + '"'));
   assert.match(brief, /Do not automatically retry cancelled operations/);
 });
 

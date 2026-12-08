@@ -46,6 +46,15 @@ function mergedCatalog(locale) {
     require(path.join(LOCALES, locale + '-gap-pages.js')));
 }
 
+test('verified background cleanup stops have a localized explanation without model settings advice', () => {
+  const reason = '后台工具收尾超过时限，本轮已停止；工具回执已保存，可以继续对话。';
+  for (const locale of ['en-US', 'ja-JP', 'ko-KR']) {
+    const text = loadI18n(locale).translateText(reason);
+    assert.notEqual(text, reason);
+    assert.doesNotMatch(text, /check.*model.*settings|Local model request failed/i);
+  }
+});
+
 test('historical conversations localize delivery status and continuation notices', () => {
   const keys = ['发送未确认',
     '已保留最后一条用户消息，暂时无法确认执行底座是否收到。为避免重复执行，当前只能查看。', '最后一条消息的发送状态已变化，请重新打开会话后确认。',

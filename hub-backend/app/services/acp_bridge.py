@@ -58,6 +58,8 @@ _OUTPUT_LOCK = threading.Lock()
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SECRET_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL")
 _TASK_OUTPUT_RECOVERY_ENV = "SODUWORK_TASK_OUTPUT_RECOVERY_OWNED"
+_KIMI_DEADLINE_STOP = {"type": "execution_outcome", "source": "kimi-tool-settlement",
+                       "version": 1, "outcome": "deadline-stopped"}
 _ANSWER_CONTINUATION = (
     "上一步只有思考，还没有交付结果。沿用当前会话中用户给出的条件和已经确认的选择。"
     "若用户已把偏好交给你，采用合理默认值。现在直接给一个精简可用的初稿，"
@@ -821,6 +823,23 @@ class AcpBridge:
         return (self.agent_name == "qwen" and isinstance(owned, dict)
                 and owned.get("outputLimit") is True)
 
+    def _kimi_deadline_stopped(self, result: dict) -> bool:
+        if self.agent_name != "kimi":
+            return False
+        metadata = result.get("_meta")
+        if not isinstance(metadata, dict) or "soduworkToolSettlement" not in metadata:
+            return False
+        marker = metadata["soduworkToolSettlement"]
+        if (not isinstance(marker, dict) or set(marker) != {"version", "outcome"}
+                or type(marker.get("version")) is not int or marker["version"] != 1
+                or marker.get("outcome") != "deadline-stopped" or result.get("stopReason") != "cancelled"
+                or result.get("error")):
+            raise BridgeError("Kimi returned an invalid tool-settlement outcome; update the adapter.")
+        if self.transition.busy():
+            raise BridgeError("Kimi tool cleanup could not be verified; inspect the existing tool results before continuing.")
+        # A concurrent explicit stop/access transition keeps its own outcome.
+        return not (self.transition.cancel_sent or self.transition.requested)
+
     def _client_capabilities(self) -> dict:
         return {
             **codex_acp_outcome.capabilities(self.agent_name),
@@ -937,6 +956,9 @@ class AcpBridge:
                 self.outcome.begin(self.session_id)
             result = self._prompt(content)
             self._flush_message()
+            if self._kimi_deadline_stopped(result):
+                _emit(dict(_KIMI_DEADLINE_STOP))
+                return 2
             failure = codex_acp_outcome.failure(self.agent_name, result)
             if failure:
                 raise BridgeError(failure)

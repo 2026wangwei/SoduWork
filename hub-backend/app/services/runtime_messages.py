@@ -244,10 +244,10 @@ def native_tool_results(run: dict, event: object) -> list[dict]:
 
 
 def cancel_fields(item):
-    # The trusted host identifies an unexecuted approval or truncated preview.
+    # The trusted host identifies an unexecuted approval or model preview.
     # Never neutralize a true failure with contradictory metadata.
     reason = item.get("cancelReason")
-    if (item.get("state") == "cancelled" and reason in ("access-change", "output-limit")
+    if (item.get("state") == "cancelled" and reason in ("access-change", "output-limit", "model-error")
             and item.get("isError") is False):
         return {"state": "cancelled", "cancelReason": reason}
     return {}

@@ -204,7 +204,7 @@ async function pi(app, session, id, guard, previous, row, { retired = false, kno
   // The retired segment's indexed native cwd, not a newer logical chat's cwd,
   // must agree with the JSONL before a write can be verified on disk.
   const workspace = retired ? { id: row.id, cwd: indexedCwd } : row;
-  const source = { id, adapterId: 'pi', revision, byteLength, artifactEvidenceVersion: 2 };
+  const source = { id, adapterId: 'pi', revision, byteLength, artifactEvidenceVersion: 3 };
   if (before.nlink === 1n) verifiedPiStamps.set(source, stamp(before));
   const artifacts = retired || id === row.id && !row.deliveryWorkspaceKey
     ? require('./pi-history-artifacts.cjs').evidence(entries, workspace, revision, turns) : {};
@@ -400,7 +400,7 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
           toolPresentation.set(tool.id, { startedAt: at, ...toolPresentation.get(tool.id), endedAt: at, lastProgressAt: at });
         }
         Object.assign(tool, { result: text, state: item.state === 'cancelled' ? 'cancelled' : item.isError ? 'error' : 'done', isError: !!item.isError });
-        if (item.state === 'cancelled' && !item.isError && ['access-change', 'output-limit'].includes(item.cancelReason))
+        if (item.state === 'cancelled' && item.isError === false && ['access-change', 'output-limit', 'model-error'].includes(item.cancelReason))
           tool.cancelReason = item.cancelReason;
       }
       if (requirement && previousCount < messages.length) {

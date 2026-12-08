@@ -270,6 +270,7 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
   }
   const turnFiles = new Map(changes.map(file => [file.relative, file.verifiedStamp]));
   const piTurns = new Map(nativePiEvidence && !verifiedTransfer ? journal?.files?.map(change => [change.path, change.piTurn]) : []);
+  const pendingPi = new Set(nativePiEvidence && !verifiedTransfer ? journal?.files?.filter(change => change.piPendingTurn).map(change => change.path) : []);
   let turnWindow;
   if (row.adapterId === 'pi' && verifiedTurn && !verifiedTransfer && completeJournal) {
     const start = epoch(journal.startedAt), end = epoch(journal.capturedAt);
@@ -288,8 +289,10 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
       let inferredEvidenceTurnId = row.adapterId === 'pi' && !verifiedTurn && !verifiedTransfer &&
         !nativePiEvidence && matchesTurn && inferred ? journal.turnId : undefined;
       const owner = verifiedTurn && !verifiedTransfer ? journal : piTurns.get(relative);
+      if (matchesTurn && pendingPi.has(relative)) entry.source = { ...entry.source, pendingTurn: true };
       if (owner?.turnId && matchesTurn) {
         entry.source = { ...entry.source, turnId: owner.turnId };
+        if (verifiedTurn) entry.source.completedTurn = true;
         if (verifiedTurn && row.deliveryWorkspaceKey && path.basename(root) === row.deliveryWorkspaceKey &&
             path.basename(path.dirname(root)) === '.soduwork-drafts')
           entry.source.deliveryWorkspaceKey = row.deliveryWorkspaceKey;

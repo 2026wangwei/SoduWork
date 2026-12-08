@@ -201,10 +201,12 @@ offline lifecycle and loader regressions. From `hub-backend`, run
 for isolated acceptance against an explicitly selected installed adapter and a
 synthetic loopback model. This does not exercise a production model or desktop UI.
 
-On `max_tokens`, the reviewed adapter marks only native pending tool previews as
-not executed before clearing them. DSH discards these calls before execution;
-started tools remain unsettled until their real result arrives. The host preserves
-this distinction through live and archived tool cards, including a later failure.
+On `max_tokens` or a final model error, the reviewed adapter marks only native
+pending tool previews that never entered execution as not executed before clearing
+them. This includes a connection failure during streamed tool arguments. Started
+tools still require their real result, even if a later argument delta says pending.
+The original model error remains visible. Live cards, task output and archived
+history retain the cancellation; a later real tool failure remains a failure.
 
 Once tool activity has settled, DeepSeek Harness can continue within the same
 native session from saved results using smaller calls. Recovery is bounded to
@@ -259,10 +261,35 @@ pins after compatibility validation; discovery does not replace installed softwa
 Kimi Code 2.6.2 and Qwen Code 0.27.4 can also translate a native output limit
 into a successful ACP response. Host-only preloads preserve their native final
 outcome, verify the complete reviewed source hashes, and reject unknown versions
-with an update instruction. The preloads never change installed packages or tool
-execution. They are packaged for macOS, Linux and Windows; Qwen now requires
+with an update instruction. The preloads do not rewrite installed packages.
+They are packaged for macOS, Linux and Windows; Qwen now requires
 Node 22.15 or later for the host loader, even if an older package declares a lower
 engine requirement.
+
+Managed Kimi ACP hosts belong to one prompt. When the model finishes before a
+started background tool, the host retains that tool's turn context and waits up
+to 30 seconds for its actual terminal receipt. It then asks the native runtime
+to stop only tasks bound to that prompt, allowing up to 10 more seconds for
+confirmed results. Cancellation skips the initial wait. A stop request alone
+does not establish completion; unverified cleanup remains an error with unknown
+tool results. Explicit background jobs have the same bounded host lifetime.
+After a verified deadline stop, Runner records a controlled stopped turn with
+saved tool receipts and pauses queued work and goals. The status explains tool
+cleanup without advising changes to model settings. Genuine model failures and
+unverified host cleanup remain errors.
+Before the prompt settles, the native task terminal state and delivery of its
+actual result must also be saved and flushed. Saving the Runner receipt alone
+does not acknowledge a native completion notification: cold recovery could
+otherwise start a notification turn ahead of the next user message. A queued
+ACP user submission must wait for its own launch; queue admission is not a
+completed answer and must not cause the command to be submitted again.
+Launch waiting is limited to 40 seconds. Timeout and cancellation target that
+prompt identity; an unrelated notification turn cannot count as its launch or
+completion.
+Launched ACP turns also flush native history before returning, including plain
+text replies, so process teardown cannot discard an answer already displayed.
+This does not add model calls or replay commands. Existing histories with missing
+receipts are not retroactively repaired.
 
 Kimi preserves the final provider stop reason across tool validation and rejects
 native failed turns. Qwen retains its own bounded output recovery and propagates

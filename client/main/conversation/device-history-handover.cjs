@@ -46,7 +46,7 @@ function brief(snapshot = {}, { row = {}, cwd = '', attachments = [] } = {}) {
   const references = context(row), { attachments: ignored, ...tasks } = references;
   const dialogue = recent.map(message => message.role + ': ' + excerpt(text(message), Math.floor(5700 / Math.max(1, recent.length))));
   const operations = selected.map(tool => JSON.stringify({ id: tool.callId || tool.id || '', name: tool.name || 'tool', state: tool.state,
-    ...(tool.state === 'cancelled' && ['access-change', 'output-limit'].includes(tool.cancelReason) ? { cancelReason: tool.cancelReason } : {}),
+    ...(tool.state === 'cancelled' && ['access-change', 'output-limit', 'model-error'].includes(tool.cancelReason) ? { cancelReason: tool.cancelReason } : {}),
     arguments: excerpt(JSON.stringify(tool.args || {}), 240),
     result: excerpt(typeof tool.result === 'string' ? tool.result : JSON.stringify(tool.result ?? ''),
       Math.max(128, Math.floor(7200 / Math.max(1, selected.length)) - 350)) }));

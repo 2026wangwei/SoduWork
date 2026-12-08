@@ -1061,6 +1061,24 @@ test('an earlier Pi receipt cannot finish a new tool with a reused native call I
   assert.equal(saved.snapshot.tools[0].result, 'Full synthetic receipt');
   await assert.rejects(f.history.prepareContinuation('one'), { code: 'HISTORY_UNRESOLVED_TOOLS' });
 });
+test('an unexecuted Runner preview stays cancelled after native replay and does not resolve another call', async t => {
+  const f = fixture(t);
+  const items = [
+    { seq: 1, kind: 'do', callId: 'preview', tool: 'Write file' },
+    { seq: 2, kind: 'out', callId: 'preview', tool: 'Write file', state: 'cancelled',
+      cancelReason: 'model-error', isError: false },
+    { seq: 3, kind: 'do', callId: 'still-unconfirmed', tool: 'bash' },
+    { seq: 4, kind: 'out', tool: 'stderr', text: 'The model connection failed', isError: true },
+  ];
+  const runtime = { rpc: async () => ({ ok: true, data: { ok: true, seq: items.length, items } }) };
+  const saved = await require('../main/conversation/device-history-native.cjs').read({ app: f.app,
+    session: f.session, row: { id: 'runner-one', adapterId: 'dsh' }, runtime, guard() {} });
+  assert.equal(saved.snapshot.tools[0].state, 'cancelled');
+  assert.equal(saved.snapshot.tools[0].cancelReason, 'model-error');
+  assert.equal(saved.snapshot.tools[0].isError, false);
+  assert.deepEqual(saved.coverage.unresolvedTools.map(tool => tool.callId), ['still-unconfirmed']);
+});
+
 test('Runner started tools without terminal receipts retain explicit unresolved coverage', async t => {
   const f = fixture(t);
   const runtime = { rpc: async () => ({ ok: true, data: { ok: true, seq: 1,

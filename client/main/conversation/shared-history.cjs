@@ -1,12 +1,21 @@
 'use strict';
 
 const path = require('node:path');
+const crypto = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const access = require('./history-access');
 const { accountId } = require('../device-auth-request');
 const { conversationTranscriptEntries } = require('./conversation-transcript.cjs');
 const executionOutcome = require('./execution-outcome.cjs');
 const { mergeNativeEvidence } = require('./history-evidence.cjs');
 const { capturedCopyId, automaticAccountCache, automaticCloudCache } = require('./history-cache-policy.cjs');
+const messageDigests = new WeakMap();
+function messageDigest(messages) {
+  if (!Array.isArray(messages)) return '';
+  if (!messageDigests.has(messages))
+    messageDigests.set(messages, crypto.createHash('sha256').update(JSON.stringify(messages)).digest('hex'));
+  return messageDigests.get(messages);
+}
 
 function cloudCacheSourceId(row, identity) {
   const source = row.source;
@@ -23,6 +32,8 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
   const previewCache = require('./history-preview-cache.cjs').create();
   const receipts = new (require('node:events').EventEmitter)();
   receipts.setMaxListeners(0);
+  const artifactUpdates = new (require('node:events').EventEmitter)();
+  artifactUpdates.setMaxListeners(0);
   const artifactArchive = require('./device-artifact-archive.cjs');
   void artifactArchive.reclaim(app.getPath('userData')).catch(() => {});
   let closed = false, closing;
@@ -35,6 +46,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
   const ordinaryDeviceChat = row => !row.cached && !row.historyProtection && access.usesDeviceChatContext(app, { chatId: row.id }, row);
   const deviceHistory = require('./device-history.cjs').create({ app, session, store, resolve, identityOf, register, workRoot,
     onToolsSettled: id => receipts.emit(id),
+    onArtifactsChanged: id => artifactUpdates.emit(id),
     allowsArtifacts: ordinaryDeviceChat, usesDeviceDialogue: ordinaryDeviceChat,
     authorize: row => access.assertOwner(app, row.id, scoped.actor(), row),
     authorizeContinuation: row => {
@@ -838,16 +850,26 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     }
     if (historyPreview) {
       let disposed = false;
-      const guards = artifactGuards(row, content, captured, () => {
-        if (disposed) throw Error('会话已关闭，请重新打开成果');
-      });
-      if (guards) {
+      let artifactBackupIncomplete = Boolean(previewRow.artifactBackupIncomplete);
+      const publications = new Map();
+      const current = () => {
+        if (disposed || closed) throw Error('会话已关闭，请重新打开成果');
+        currentActor(captured);
+      };
+      for (const name of ['snapshot', 'uiSnapshot']) {
+        const snapshot = view[name];
+        view[name] = (...args) => {
+          const value = snapshot(...args);
+          return Boolean(value.artifactBackupIncomplete) === artifactBackupIncomplete ? value : { ...value, artifactBackupIncomplete };
+        };
+      }
+      function bindArtifacts(nextRow, nextContent) {
+        const guards = artifactGuards(nextRow, nextContent, captured, current);
+        if (!guards) return false;
         bindTurnArtifacts(view, () => row.id, captured, guards.guard);
-        const close = view.close;
-        view.close = async () => { disposed = true; return close(); };
         view.historyArtifacts = require('./device-history-artifacts.cjs').archivedView(
-          app.getPath('userData'), row.id, row.cwd, content.localArtifactHistory, guards.guard, guards.authorize);
-        const publications = new Map(), history = view.historyArtifacts;
+          app.getPath('userData'), row.id, nextRow.cwd, nextContent.localArtifactHistory, guards.guard, guards.authorize);
+        const history = view.historyArtifacts;
         const list = history.snapshotAsync;
         history.snapshotAsync = async () => {
           const result = await list();
@@ -872,6 +894,64 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
             app.getPath('userData'), row.id, row.cwd, latest.localArtifactHistory, guards.guard, authorize), seen };
         };
         view.historyArtifacts.deliveryLink = guards.deliveryLink;
+        artifactBackupIncomplete = Boolean(nextContent.localArtifactHistory.archivePending || nextContent.localArtifactHistory.archive?.omitted > 0);
+        return true;
+      }
+      bindArtifacts(row, content);
+      const close = view.close;
+      let stop = () => {};
+      view.close = async () => { disposed = true; stop(); return close(); };
+      if (followReceipts && previewRow.historyContentState === 'available' && !shared && actor.readScope &&
+          ordinaryDeviceChat(row) && !row.deviceTransferId && !content?.imported && !content?.historyProtection) {
+        const listeners = new Set();
+        const messageRevision = messageDigest(content?.snapshot?.messages);
+        let boundHistory = content?.localArtifactHistory, version = content?.digest, pending, dirty = false;
+        async function reconcile() {
+          do {
+            dirty = false;
+            current();
+            const digest = await store.deviceHistoryVersion(row.id);
+            current();
+            if (!digest || digest === version) continue;
+            const latest = await resolve(row.id, captured);
+            current();
+            if (!latest || latest.deleted || latest.cwd !== row.cwd || latest.deviceTransferId || !ordinaryDeviceChat(latest)) return;
+            access.assertDeviceReadable(app, row.id, currentActor(captured), latest);
+            const body = await store.deviceHistory(row.id);
+            current();
+            if (!body || body.digest === version) continue;
+            // An artifact-only refresh must retain the message positions that
+            // authorize each turn. A changed transcript still requires reopening.
+            if (body.historyProtection || body.imported || messageDigest(body.snapshot?.messages) !== messageRevision) return;
+            if (await store.deviceHistoryVersion(row.id) !== body.digest) { dirty = true; continue; }
+            current();
+            if (isDeepStrictEqual(boundHistory, body.localArtifactHistory)) { version = body.digest; continue; }
+            if (!bindArtifacts(latest, body)) return;
+            boundHistory = body.localArtifactHistory;
+            version = body.digest;
+            for (const notify of listeners) {
+              current();
+              notify({ kind: 'delivery-sync' }, view.snapshot());
+            }
+          } while (dirty);
+        }
+        function changed() {
+          if (disposed || closed) return;
+          dirty = true;
+          if (pending) return;
+          pending = reconcile().catch(() => {
+            // A stale account or unavailable archive cannot publish new access.
+          }).finally(() => { pending = null; if (dirty) changed(); });
+        }
+        stop = () => { artifactUpdates.off(row.id, changed); listeners.clear(); };
+        artifactUpdates.on(row.id, changed);
+        view.on = notify => {
+          if (disposed || closed) return () => {};
+          listeners.add(notify);
+          changed(); // The IPC listener may attach after the background commit.
+          return () => listeners.delete(notify);
+        };
+        changed(); // Reconcile commits between reading content and subscribing.
       }
     }
     const load = view.loadHistory;
@@ -1240,7 +1320,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     close() { return closing ||= (async () => {
       for (const entry of observed.values()) entry.dispose();
       await Promise.all([...observed.values()].map(entry => entry.flush()));
-      closed = true; previewCache.clear(); observed.clear(); await upgradeWork; await deviceHistory.close(); await store.close();
+      closed = true; artifactUpdates.removeAllListeners(); previewCache.clear(); observed.clear(); await upgradeWork; await deviceHistory.close(); await store.close();
     })(); } };
 }
 // Source locators permit passive transcript recovery, not lifecycle ownership

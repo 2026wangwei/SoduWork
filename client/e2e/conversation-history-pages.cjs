@@ -50,6 +50,8 @@ app.whenReady().then(async () => {
   const owner = require('../main/platform-connections/runtime.cjs').scope(actor);
   const directory = path.join(profile, 'pi-agent', 'sessions', 'fixture');
   fs.mkdirSync(directory, { recursive: true });
+  const attachment = path.join(profile, 'layout-note.txt');
+  fs.writeFileSync(attachment, 'Synthetic attachment for historical prompt alignment.');
   const rows = [['history-medium', 302], ['history-long', 2184]].map(([id, count]) => {
     const entries = [{ type: 'session', id }];
     for (let index = 0; index < count; index++) {
@@ -61,6 +63,9 @@ app.whenReady().then(async () => {
       const elapsedMs = longTurn ? Math.round(23000 * (index - 200) / (count - 201)) : question ? 0 : 23000;
       const timestamp = Date.UTC(2026, 0, 1) + turn * 60000 + elapsedMs;
       let content = [{ type: 'text', text: marker(id, index) }];
+      if (id === 'history-medium' && index === 2) content[0].text += ' Long prompt content.'.repeat(30);
+      if (id === 'history-medium' && index === 4) content[0].text = require('../main/pi-session/attachment-contract')
+        .augment(content[0].text, [{ path: attachment, name: 'layout-note.txt', type: 'text/plain' }]);
       if (id === 'history-long' && index === 135) content = [{ type: 'thinking', thinking: 'Saved early reasoning' }];
       if (id === 'history-long' && index === 137)
         content.push({ type: 'toolCall', id: 'cancelled-edit', name: 'edit', arguments: { path: 'fixture.txt' } });
@@ -173,6 +178,36 @@ app.whenReady().then(async () => {
         await scrollEarlier(); await until(contains(first, marker(row.id, start)), 'Byte-limited page boundary');
       }
       assert.equal(await js('document.querySelectorAll("[data-history-index]").length'), liveStart);
+      const size = win.getSize();
+      try {
+        for (const width of [1200, 760, 390]) {
+          win.setSize(width, 800);
+          for (const [index, expanded] of [[0, false], [2, false], [2, true], [4, false]]) {
+            const geometry = await js(`(async()=>{
+              const row=document.querySelector('.nchat-archive [data-history-index="${index}"]');
+              const message=row.querySelector('.nmsg.user'), bubble=message.querySelector('.nbubble');
+              const details=message.querySelector('.nuser-long');
+              if(details) details.open=${expanded};
+              bubble.scrollIntoView({block:'start'});
+              await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+              const column=document.querySelector('.nchat-archive').getBoundingClientRect(), rect=bubble.getBoundingClientRect();
+              const files=message.querySelector('.nuser-atts')?.getBoundingClientRect();
+              return {width:column.width,rightGap:column.right-rect.right,bubbleWidth:rect.width,
+                maxRatio:message.classList.contains('long') ? 0.88 : 0.8,
+                attachmentRightGap:files?column.right-files.right:null,
+                rowDisplay:getComputedStyle(row).display};
+            })()`);
+            const context = JSON.stringify({ width, index, expanded, ...geometry });
+            assert.ok(Math.abs(geometry.rightGap) <= 1, 'Historical prompts align to the right: ' + context);
+            assert.ok(geometry.bubbleWidth <= geometry.width * geometry.maxRatio + 1, 'Historical prompts retain width limits: ' + context);
+            assert.equal(geometry.rowDisplay, 'block', 'Message owners retain the original block layout');
+            if (index === 4) {
+              assert.notEqual(geometry.attachmentRightGap, null, 'The historical attachment remains visible');
+              assert.ok(Math.abs(geometry.attachmentRightGap) <= 1, 'Attachments remain aligned with the prompt: ' + context);
+            }
+          }
+        }
+      } finally { win.setSize(...size); }
       continue;
     }
     for (let end = liveStart; end > 184; end -= 80) {
@@ -420,6 +455,6 @@ app.whenReady().then(async () => {
   await win.webContents.insertText('Continue the outline');
   assert.equal(await js("document.querySelector('#nchatInput').value"), 'Continue the outline');
   assert.deepEqual(await js('errors'), []);
-  console.log('PASS historical paging, elapsed time, reasoning, cancelled tools, retry, account switch, late snapshots and DSH Plan progress.');
+  console.log('PASS historical prompt alignment, paging, elapsed time, reasoning, cancelled tools, retry, account switch, late snapshots and DSH Plan progress.');
 }).catch(error => { console.error(error); process.exitCode = 1; })
   .finally(async () => { await history?.close(); win?.destroy(); app.exit(process.exitCode || 0); });
