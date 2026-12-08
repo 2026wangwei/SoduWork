@@ -131,7 +131,14 @@ async function viewSnapshotAsync(session) {
   // A later native replay can identify the turn that produced a previously
   // unassigned backup. Keep issued IDs readable, but show that revision once.
   const located = new Set(archived.filter(file => !provisional(file)).map(revision));
-  return { ...current, items: [...current.items, ...archived.filter(file => !provisional(file) || !located.has(revision(file)))] };
+  // Old Pi archives may contain both a submission and its native replay.
+  // Coalesce verified receipts only for display so issued version IDs still open.
+  const piRevision = file => JSON.stringify([file.piTurnReceipt.sessionId, file.piTurnReceipt.index,
+    file.relative, file.at, file.versionHash]);
+  const submissions = new Set(archived.filter(file => file.piTurnReceipt && !file.piTurnReceipt.replay).map(piRevision));
+  const visible = archived.filter(file => !(provisional(file) && located.has(revision(file))) &&
+    !(file.piTurnReceipt?.replay && submissions.has(piRevision(file))));
+  return { ...current, items: [...current.items, ...visible] };
 }
 
 async function turnArtifacts(session, requestedId) {

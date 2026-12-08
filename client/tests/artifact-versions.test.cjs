@@ -284,6 +284,37 @@ test('a Pi backup without turn receipts remains addressable after an empty or sa
   assert.equal(fs.readFileSync(current.path, 'utf8'), '<h1>replacement</h1>');
 });
 
+test('an existing native replay duplicate stays readable by ID and appears once in its own turn', async t => {
+  const f = fixture(t);
+  const html = '<h1>first page</h1>', revised = '<h1>updated page</h1>';
+  await f.deliver('submitted', { 'index.html': html });
+  const archive = await f.deliver('next', { 'index.html': revised });
+  const [first, next] = archive.versions;
+  first.source.userMessageIndex = 0;
+  next.source.userMessageIndex = 2;
+  // Populate the on-disk shape written by clients before replay reconciliation.
+  function receipt(original, sessionId, index, suffix) {
+    const turnId = 'pi-history:' + sessionId + ':' + suffix;
+    const versionId = crypto.createHash('sha256')
+      .update(JSON.stringify([turnId, original.relative, original.sha256])).digest('hex');
+    return { ...original, turnId, versionId, source: { ...original.source, sessionId, turnId, userMessageIndex: index } };
+  }
+  const duplicate = receipt(first, f.id, 0, 'first');
+  const later = receipt(first, f.id, 4, 'same-bytes-later');
+  const otherSession = receipt(first, 'other', 0, 'first');
+  archive.versions.push(duplicate, later, otherSession);
+  const runtime = require('../main/conversation/artifact-runtime');
+  const handle = { cwd: f.cwd, outputs: () => [] };
+  runtime.bindTurnArchives(handle, () => versions.readers(f.profile, f.id, archive, f.guard));
+  const index = await runtime.viewSnapshotAsync(handle);
+  assert.deepEqual(index.items.filter(file => file.versionId).map(file => file.versionId),
+    [first, next, later, otherSession].map(row => row.versionId));
+  for (const row of archive.versions) {
+    const file = await runtime.resolveView(handle, 'version:' + row.versionId);
+    assert.equal(fs.readFileSync(file.path, 'utf8'), row === next ? revised : html);
+  }
+});
+
 test('working copies are independent per turn, preserve local edits and include owned resources', async t => {
   const f = fixture(t);
   await f.deliver('first', { 'web/index.html': '<title>A</title>', 'web/style.css': 'body{background:url(logo.png)}',

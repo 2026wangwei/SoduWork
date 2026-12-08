@@ -134,6 +134,16 @@ test('a late file journal refreshes the open reply after an earlier idle scan', 
   assert(!links.shouldRefresh({ kind: 'file-changes', snapshot: { ...idle, fileChanges: { files: [] } } }, idle));
   assert(!links.shouldRefresh({ kind: 'snapshot', snapshot: { ...idle, fileChanges: journal } }, idle));
 });
+test('a live terminal event or catch-up snapshot can be the first receipt for a finished website', () => {
+  const idle = { status: 'idle', messages: [{ role: 'assistant', text: 'index.html', done: true }] };
+  const complete = { ...idle, fileChanges: { turnId: 'website', files: [{ path: 'index.html' }] } };
+  for (const kind of ['turn-finished', 'snapshot']) {
+    assert(links.shouldRefresh({ kind, snapshot: complete }, idle));
+    assert(!links.shouldRefresh({ kind, snapshot: idle }, idle));
+    assert(!links.shouldRefresh({ kind, snapshot: { ...complete, localReplica: true } }, idle));
+  }
+  assert(!links.shouldRefresh({ kind: 'snapshot', snapshot: complete }, structuredClone(complete)));
+});
 test('task files merge with local files; inputs and tickets stay out of rendered metadata',async()=>{
   const hub={listAttachments:async taskId=>[
     {id:'out',taskId,filename:'report.html',role:'output',size:0,url:'/attachments/out?ticket=private'},

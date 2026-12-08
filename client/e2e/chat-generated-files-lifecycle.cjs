@@ -13,7 +13,7 @@ if (typeof electron === 'string') {
   const { values, positionals } = require('node:util').parseArgs({
     options: { scenario: { type: 'string' } }, allowPositionals: true,
   });
-  const scenarios = ['image', 'documents', 'media-declarations'];
+  const scenarios = ['image', 'documents', 'website-replay', 'media-declarations'];
   if (values.scenario !== undefined) assert.ok(scenarios.includes(values.scenario), 'Unknown scenario: ' + values.scenario);
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-chat-delivery-')));
   const evidence = positionals[0] && path.resolve(positionals[0]);
@@ -207,6 +207,15 @@ if (typeof electron === 'string') {
         version.metadata.primary = false;
       }
       for (const item of saved.localArtifactHistory.items) item.metadata.primary = false;
+      if (scenario === 'website-replay') {
+        // Earlier releases could also store a second ID for the same Pi write.
+        const versions = saved.localArtifactHistory.archive.versions;
+        const original = versions.find(file => file.relative === names[0]);
+        const replayId = 'pi-history:' + id + ':1';
+        const versionId = require('node:crypto').createHash('sha256')
+          .update(JSON.stringify([replayId, original.relative, original.sha256])).digest('hex');
+        versions.push({ ...original, turnId: replayId, versionId, source: { ...original.source, turnId: replayId } });
+      }
       const updated = await store.saveDeviceHistory(id, saved, { expectedRevision: index.replicaRevision,
         expectedHistoryDigest: saved.digest });
       assert.equal(updated.ok, true);
@@ -219,7 +228,8 @@ if (typeof electron === 'string') {
     fs.mkdirSync(cwd, { recursive: true });
     const started = Date.now() - 1000;
     const header = { type: 'session', id, cwd, timestamp: new Date(started).toISOString() };
-    const messages = [{ role: 'user', content: question, submissionId: turnId, timestamp: started + 1 }];
+    const replay = scenario === 'website-replay';
+    const messages = [{ role: 'user', content: question, ...(replay ? {} : { submissionId: turnId }), timestamp: started + 1 }];
     const writeArchive = () => fs.writeFileSync(row.path, [header, ...messages.map(message => ({ type: 'message', message }))].map(JSON.stringify).join('\n'));
     writeArchive();
     snapshot = snapshotFor(false, '正在生成文件。');
@@ -245,9 +255,11 @@ if (typeof electron === 'string') {
       fs.writeFileSync(path.join(cwd, name), contents[index]);
       fs.writeFileSync(path.join(root, 'expected', name), contents[index]);
     });
+    const tool = replay ? { name: 'write', arguments: { path: names[0], content: contents[0].toString() } } :
+      { name: 'bash', arguments: { command: 'python draw.py' } };
     messages.push({ role: 'assistant', stopReason: 'toolUse', timestamp: Date.now(), content: [
-      { type: 'toolCall', id: 'render', name: 'bash', arguments: { command: 'python draw.py' } }] },
-    { role: 'toolResult', toolCallId: 'render', toolName: 'bash', isError: false, timestamp: Date.now(), content: [] },
+      { type: 'toolCall', id: 'render', ...tool }] },
+    { role: 'toolResult', toolCallId: 'render', toolName: tool.name, isError: false, timestamp: Date.now(), content: [] },
     { role: 'assistant', stopReason: 'stop', timestamp: Date.now(), content: [{ type: 'text', text: answer }] });
     writeArchive();
     const journal = fileChanges.compare(before, await fileChanges.snapshot(cwd), { turnId });
@@ -257,7 +269,9 @@ if (typeof electron === 'string') {
     snapshot = { ...snapshot, fileChanges: journal };
     published = true;
     await live.captureArtifactTurn(journal);
-    win.webContents.send('pi-session-event', { ref: live.ref, kind: 'file-changes', snapshot });
+    // An attached view may first receive the journal on the final snapshot.
+    const kind = replay ? 'turn-finished' : 'file-changes';
+    win.webContents.send('pi-session-event', { ref: live.ref, kind, snapshot });
     await verify('settled');
     await enter('another-chat');
     await until(async () => {
