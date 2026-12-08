@@ -102,9 +102,13 @@ async function create(app, ref) {
     if (row.kind === 'context-sent') messages.length = 0;
     else if (row.kind === 'message' && row.blockKind !== 'thinking')
       messages.push({ role: row.role, taskId: row.taskId, text: row.text });
-    else if (row.kind === 'tool' && row.event.type === 'tool_execution_end')
+    else if (row.kind === 'tool' && row.event.type === 'tool_execution_end') {
+      const cancelled = row.event.state === 'cancelled' && row.event.isError === false &&
+        ['access-change', 'output-limit', 'model-error'].includes(row.event.cancelReason);
       messages.push({ role: 'tool', taskId: row.taskId, name: row.event.toolName,
-        result: row.event.result, isError: row.event.isError });
+        result: row.event.result, isError: row.event.isError,
+        ...(cancelled ? { state: 'cancelled', cancelReason: row.event.cancelReason } : {}) });
+    }
   }
   // Locate the final context boundary before retaining any payload. Old tool
   // output must not accumulate in memory just to be discarded at that boundary.

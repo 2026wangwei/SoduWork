@@ -34,6 +34,9 @@ assert(galleryExample, 'the shared contract includes a copyable multi-image decl
 assert.deepEqual(JSON.parse(galleryExample[0]).items.map(item => item.url), [
   '.soduwork/evidence/desktop.png', '.soduwork/evidence/mobile.png',
 ]);
+const mediaFence = normal[0].match(/```soduwork-media\n([^\n]+)\n```/);
+assert(mediaFence, 'the contract shows the complete fence, rather than leaving the language to inference');
+assert.equal(require('../../core/media-declaration.js').localDeclaration(mediaFence[1], true).type, 'gallery');
 assert.match(normal[0], /中间文件.*\.soduwork\/tmp\/.*截图.*\.soduwork\/evidence\//);
 assert.match(normal[0], /不逐条翻译命令/);
 assert.match(normal[0], /重新读取用户的目标与验收标准/);

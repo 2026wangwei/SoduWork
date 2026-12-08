@@ -173,8 +173,13 @@ def public_snapshot(value: dict, run: dict) -> dict:
                 elif private and key in model_keys:
                     result[key] = ""
                 elif key == "error" and field and private and (run or source_private):
+                    from . import local_turn_outcome
                     from .dialogue_delivery import MISSING
-                    result[key] = MISSING if field == MISSING else "Local model execution failed; inspect the device model settings."
+                    controlled = (local_turn_outcome.public_deadline_stop(run)
+                                  if path in {(), ("data",)} and item.get("failureKind") == local_turn_outcome.TOOL_CLEANUP_DEADLINE
+                                  and item.get("status", item.get("state")) == "stopped" else "")
+                    result[key] = controlled or (MISSING if field == MISSING else
+                                                "Local model execution failed; inspect the device model settings.")
                 else:
                     result[key] = clean(field, path + (key,), private, source_private)
             if path in {(), ("data",)}:

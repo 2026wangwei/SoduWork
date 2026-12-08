@@ -68,9 +68,10 @@ function _contextSnapshot(handle, snapshot) {
 }
 function _send(win, handle, touched, snapshot, includeSnapshot, presenceSnapshot) {
   if (!win || win.isDestroyed()) return;
-  // A passive preview has no runtime events. Its transcript is delivered only
-  // through the opener's authorized, paged snapshot calls.
-  if (handle.historyPreview) return;
+  // Passive history has no runtime stream. Only its attached window can receive
+  // an artifact refresh, using the already-authorized, bounded history page.
+  if (handle.historyPreview && (!includeSnapshot || touched?.kind !== 'delivery-sync' ||
+      handle.detached || handle.attachedWindow !== win)) return;
   if (typeof _sessionOwners !== 'undefined' && _sessionOwners && !_sessionOwners.canAccess(handle)) return;
   const safePluginAuthorization = includeSnapshot && typeof eventPublication.pluginAuthorization === 'function'
     ? eventPublication.pluginAuthorization(touched?.pluginAuthorization) : undefined;

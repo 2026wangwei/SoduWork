@@ -23,7 +23,8 @@ async function capture(session, ids, options = {}) {
   if (Array.isArray(ids) && ids.some(id => typeof id === 'string' && id.startsWith('version:'))) {
     const { items, reader, root } = await runtime.resolveVersionGroup(session, ids);
     cwd = root;
-    frozenSource = { items: items.map(({ relative, title }) => ({ relative, title })), files: reader.packageFiles() };
+    frozenSource = { items: items.map(({ relative, title }) => ({ relative, title })),
+      files: reader.packageFiles(items.length === 1 ? items[0] : undefined) };
   } else {
     cwd = require('./delivery-workspace.cjs').root(session.cwd, session.deliveryWorkspace);
     indexed = await runtime.snapshotAsync(session);

@@ -269,6 +269,39 @@ check('工具报错标成 error，界面能红出来', () => {
   assert.equal(acc.snapshot().tools[0].state, 'error');
 });
 
+check('未执行取消保留原因，真实失败不能变为中性取消', () => {
+  for (const cancelReason of ['access-change', 'output-limit', 'model-error']) {
+    const acc = feed([
+      { type: 'tool_execution_start', toolCallId: 'cancelled', toolName: 'write' },
+      { type: 'tool_execution_end', toolCallId: 'cancelled', state: 'cancelled', cancelReason,
+        isError: false, result: { content: [] } },
+    ]);
+    assert.equal(acc.snapshot().tools[0].state, 'cancelled');
+    assert.equal(acc.snapshot().tools[0].cancelReason, cancelReason);
+    const failed = feed([
+      { type: 'tool_execution_start', toolCallId: 'failed', toolName: 'write' },
+      { type: 'tool_execution_end', toolCallId: 'failed', state: 'cancelled', cancelReason,
+        isError: true, result: { content: [{ type: 'text', text: 'Actual failure' }] } },
+    ]);
+    assert.equal(failed.snapshot().tools[0].state, 'error');
+    assert.equal(failed.snapshot().tools[0].cancelReason, undefined);
+  }
+});
+
+check('后来的真实失败更新已缓存的模型错误预览取消', () => {
+  const acc = feed([
+    { type: 'tool_execution_start', toolCallId: 'late-error', toolName: 'write' },
+    { type: 'tool_execution_end', toolCallId: 'late-error', state: 'cancelled', cancelReason: 'model-error',
+      isError: false, result: { content: [] } },
+  ]);
+  assert.equal(acc.snapshot().tools[0].state, 'cancelled');
+  acc.push({ type: 'tool_execution_end', toolCallId: 'late-error', isError: true,
+    result: { content: [{ type: 'text', text: 'Actual failure' }] } });
+  assert.equal(acc.snapshot().tools[0].state, 'error');
+  assert.equal(acc.snapshot().tools[0].result, 'Actual failure');
+  assert.equal(acc.snapshot().tools[0].cancelReason, undefined);
+});
+
 check('★扩展要人回答时挂起成 waiting-user（对话有人在场，该问就问）', () => {
   const acc = feed([
     { type: 'message_start' },

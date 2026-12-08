@@ -139,9 +139,28 @@ appendTaskTool(event, taskId) {
         stopReason: 'toolUse', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
         content: [{ type: 'toolCall', id, name: toolName, arguments: event.args || {} }] });
-      if (event.type === 'tool_execution_end' && !messages.some(m => m.role === 'toolResult' && m.toolCallId === id)) {
+      const previousResult = messages.find(m => m.role === 'toolResult' && m.toolCallId === id);
+      if (event.type === 'tool_execution_end' && !previousResult) {
+        const cancelled = event.state === 'cancelled' && event.isError === false &&
+          ['access-change', 'output-limit', 'model-error'].includes(event.cancelReason);
         persist({ role: 'toolResult', taskId, timestamp: Date.now(), toolCallId: id, ...source,
-          toolName, content: event.result.content, isError: Boolean(event.isError) });
+          toolName, content: event.result.content, isError: Boolean(event.isError),
+          ...(cancelled ? { details: { soduWorkAccessChange: { state: 'cancelled', cancelReason: event.cancelReason } } } : {}) });
+      } else if (event.type === 'tool_execution_end' && event.isError === true && previousResult?.isError === false &&
+          previousResult.taskId === taskId && previousResult.details?.soduWorkAccessChange?.state === 'cancelled' &&
+          previousResult.details.soduWorkAccessChange.cancelReason === 'model-error' &&
+          !messages.some(m => m.role === 'custom' && m.customType === 'soduwork.task.tool-correction' && m.details?.toolCallId === id)) {
+        // A later real failure overrides a preview cancellation. Keep one native
+        // toolResult per call so provider input never contains duplicate receipts.
+        const details = { taskId, toolCallId: id };
+        const result = (event.result?.content || []).filter(part => part?.type === 'text')
+          .map(part => String(part.text || '')).join('\n').slice(0, 8000);
+        const content = 'Historical task receipt correction: a real tool failure supersedes the earlier model-error preview cancellation. '
+          + 'This receipt does not authorize a retry.\n' + JSON.stringify({ ...details, toolName, isError: true, result });
+        const customType = 'soduwork.task.tool-correction', timestamp = Date.now();
+        ctx.piSession.sessionManager.appendCustomMessageEntry(customType, content, false, details);
+        ctx.piSession.sessionManager.appendCustomEntry('soduwork.task.tool', { taskId, event });
+        messages.push({ role: 'custom', customType, content, display: false, details, timestamp });
       }
       ctx.acc.push(event);
       ctx._emit({ kind: 'tool', taskId });

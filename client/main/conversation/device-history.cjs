@@ -39,11 +39,14 @@ function pendingTailChanged() {
   return Object.assign(Error('最后一条消息的发送状态已变化，请重新打开会话后确认。'), { code: 'HISTORY_PENDING_USER_TAIL_CHANGED' });
 }
 function create({ app, session, store, resolve, guard, authorize, authorizeContinuation = authorize,
-  onToolsSettled = () => {}, requiresNativeEvidence = () => false, usesDeviceDialogue = () => false, allowsArtifacts = () => false, workRoot, identityOf, register, runtime }) {
+  onToolsSettled = () => {}, onArtifactsChanged = () => {}, requiresNativeEvidence = () => false, usesDeviceDialogue = () => false, allowsArtifacts = () => false, workRoot, identityOf, register, runtime }) {
   const pending = new Map(), writers = new Map();
   const indexedMessages = new WeakMap();
   let background = Promise.resolve();
   const scheduled = new Set();
+  function artifactsChanged(id, previous, latest) {
+    if (!isDeepStrictEqual(previous, latest)) onArtifactsChanged(id);
+  }
   function readGuard(row, verify, capturingTurn = false) {
     const check = guard(row, capturingTurn); let evidence = row;
     const combined = nativeRow => {
@@ -106,7 +109,10 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         !!result?.ok, createdOriginals).catch(() => {});
     }
     current();
-    if (result.ok) return { ...updated, digest: result.digest, savedAt };
+    if (result.ok) {
+      artifactsChanged(row.id, data.localArtifactHistory, localArtifactHistory);
+      return { ...updated, digest: result.digest, savedAt };
+    }
     const concurrent = await store.deviceHistory(row.id);
     current();
     if (concurrent?.digest === digest(updated)) return concurrent;
@@ -169,6 +175,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       await archive.retire(profile, row.id, prior?.archive, history.archive, saved.ok).catch(() => {});
       check();
       if (!saved.ok) throw Error('会话成果保存时历史已变化');
+      artifactsChanged(row.id, priorBody?.localArtifactHistory, history);
       let publicationError;
       if (workspace && history.archive) {
         try {
@@ -217,6 +224,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       committed = saved.ok;
       if (!committed) throw Object.assign(Error('历史记录已变化，请重新读取'), { code: 'HISTORY_CONCURRENT_UPDATE' });
       check();
+      artifactsChanged(row.id, prior, history);
       return { ...updated, digest: saved.digest };
     } finally {
       if (committed) {
@@ -365,6 +373,9 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
           try {
             data.localArtifactHistory = await archive.preserve(app.getPath('userData'), row.id, artifacts, prior, check,
               { pinLegacyDeliveries: !data.imported });
+            if (!data.imported && !row.deviceTransferId && nativeJournal)
+              data.localArtifactHistory = await require('./artifact-versions.cjs').repairEarlyPiVersions(
+                app.getPath('userData'), row.id, data.localArtifactHistory, nativeJournal, check);
           } catch (error) {
             check();
             if (error.historyAccessFailure) throw error;
@@ -437,6 +448,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         } catch { /* A missing or contended legacy binding does not prevent reading the conversation. */ }
       }
       if (hasUnresolvedTools(previous) && !hasUnresolvedTools(data)) onToolsSettled(row.id);
+      artifactsChanged(row.id, previous?.localArtifactHistory, data.localArtifactHistory);
       return data;
     })().finally(() => {
       pending.delete(key);
@@ -496,11 +508,11 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       !shared && !verify && usesDeviceDialogue(check.evidence());
     const manifest = (checkLocalTail || checkLocalArtifacts && !data?.localPiOriginReviewed)
       ? require('./runtime-segments').read(app, row.id) : null;
-    // A v1.13.20 replica can contain a complete native body and dialogue but
-    // no Pi file receipts. Bind the recovered archive on that first visit.
+    // Recheck old Pi receipts once: a complete dialogue can still have frozen
+    // an intermediate write before the turn's final shell appends.
     const legacyPi = checkLocalArtifacts &&
       (!row.deliveryWorkspaceKey && data?.coverage?.sources?.some(source => source.id === row.id &&
-        source.adapterId === 'pi' && !(source.artifactEvidenceVersion >= 2)) ||
+        source.adapterId === 'pi' && !(source.artifactEvidenceVersion >= 3)) ||
         !data?.localPiOriginReviewed && native.retiredPiOrigin(manifest));
     const legacyRunner = local && !shared && data?.coverage?.sources?.some(source =>
       source.adapterId !== 'pi' && !source.dormant && !source.requirementPresentation &&
@@ -597,6 +609,8 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         }
         if (!result.ok) throw Object.assign(Error('历史记录已变化，请重新读取'), { code: 'HISTORY_CONCURRENT_UPDATE' });
         data = { ...data, localArtifactHistory: updated, digest: result.digest };
+        check();
+        artifactsChanged(row.id, prior, updated);
       }
       check();
     }

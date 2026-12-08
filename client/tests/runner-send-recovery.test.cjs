@@ -43,6 +43,54 @@ async function fixture(t, config = {}) {
     get dispatches() { return dispatches; }, get comments() { return comments; } };
 }
 
+for (const queuedBeforeStop of [false, true]) test(queuedBeforeStop
+  ? 'verified Kimi cleanup holds older queued work until an explicit queue resume'
+  : 'verified Kimi cleanup admits the next explicit message once without redispatch', async t => {
+  const f = await fixture(t);
+  const reason = '后台工具收尾超过时限，本轮已停止；工具回执已保存，可以继续对话。';
+  let ended = false, reads = 0;
+  f.setRead(input => {
+    reads++;
+    const resumed = f.comments > 0;
+    const rows = [{ seq: 1, kind: 'do', callId: 'cleanup-call', tool: 'Bash', arguments: { command: 'sleep 120' } }];
+    if (ended) rows.push({ seq: 2, kind: 'out', callId: 'cleanup-call', tool: 'Bash',
+      text: 'SoduWork prompt cleanup deadline', isError: true });
+    if (resumed) rows.push({ seq: 3, kind: 'say', text: 'Explicit continuation completed' });
+    return { ok: true, data: { ok: true, ref: f.ref, status: resumed ? 'done' : ended ? 'stopped' : 'running',
+      ...(ended && !resumed ? { failureKind: 'tool_cleanup_deadline', error: reason } : {}),
+      seq: rows.length, items: rows.filter(row => row.seq > input.since) } };
+  });
+  const first = f.handle.submit('Run the isolated task', []);
+  await until(() => f.dispatches === 1 && reads > 0);
+  const queued = queuedBeforeStop ? f.handle.submit('Previously queued instruction', []) : null;
+  if (queued) assert.equal(queued.queued, true);
+  ended = true;
+  assert.equal((await first.completion).ok, false);
+  await until(() => !f.handle.snapshot().execution.turnQueue.activeQueueId);
+  await delay(25);
+  const stopped = f.handle.snapshot();
+  assert.equal(stopped.status, 'aborted');
+  assert.equal(stopped.statusText, reason);
+  assert.equal(stopped.completion.reason, 'cancelled');
+  assert.equal(stopped.tools[0].state, 'error');
+  assert.equal(f.comments, 0, 'Cleanup must not automatically send another instruction');
+  if (queued) {
+    assert.equal(stopped.queued, 1);
+    assert.equal(stopped.execution.turnQueue.paused, true);
+    assert.equal(f.handle.updateQueue(queued.queueId, 'resume').ok, true);
+    assert.equal((await queued.completion).ok, true);
+  } else {
+    assert.equal(stopped.queued, 0);
+    const next = f.handle.submit('Explicit instruction after cleanup', []);
+    assert.equal(next.accepted, true);
+    assert.equal((await next.completion).ok, true);
+  }
+  await delay(25);
+  assert.equal(f.dispatches, 1, 'Continuation must retain the original native conversation');
+  assert.equal(f.comments, 1, 'The explicit message or queue resume must admit exactly one instruction');
+  assert.equal(f.handle.snapshot().status, 'idle');
+});
+
 test('a delayed local requirement status read preserves progress and recovers the same turn', async t => {
   const f = await fixture(t);
   let reads = 0;

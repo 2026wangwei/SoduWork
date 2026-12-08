@@ -194,9 +194,13 @@ function create(handle, taskId, options = {}) {
             // never finish a different explicitly identified concurrent tool.
             if (index < 0 && explicit) index = active.findIndex(x => !x.explicit && (!item.tool || x.name === item.tool));
             const id = index < 0 ? explicit || key : active.splice(index, 1)[0].id;
+            const cancelled = item.state === 'cancelled' && item.isError === false &&
+              ['access-change', 'output-limit', 'model-error'].includes(item.cancelReason);
             call('appendTaskTool', { type: 'tool_execution_end', toolCallId: id,
               toolName: item.tool || 'tool', result: { content: [{ type: 'text', text: raw }] },
-              isError: item.isError === true, ...serviceFields(item), ...source }, taskId);
+              isError: item.isError === true,
+              ...(cancelled ? { state: 'cancelled', cancelReason: item.cancelReason } : {}),
+              ...serviceFields(item), ...source }, taskId);
           }
           pending.set(ref, active);
         }

@@ -13,6 +13,30 @@ from runner_main import Runner
 
 
 class RunnerUsageReceiptTests(unittest.TestCase):
+    def test_deadline_stop_public_copy_requires_current_host_outcome_and_matching_snapshot(self):
+        from app.services import local_turn_outcome
+        code = local_turn_outcome.TOOL_CLEANUP_DEADLINE
+        run = {'cli': 'kimi', 'state': 'stopped', 'round': 3, 'admissionKey': 'comment:current',
+               'failureKind': code, 'modelLocalOnly': True}
+        run['terminal'] = {'controlledStop': code, 'controlledStopScope': local_turn_outcome.deadline_stop_scope(run)}
+        value = {'status': 'stopped', 'failureKind': code, 'error': 'PRIVATE_PROVIDER_BODY'}
+        self.assertEqual(runner_usage_receipts.public_snapshot(value, run)['error'],
+                         local_turn_outcome.TOOL_CLEANUP_DEADLINE_MESSAGE)
+        self.assertEqual(runner_usage_receipts.public_snapshot({'data': value}, run)['data']['error'],
+                         local_turn_outcome.TOOL_CLEANUP_DEADLINE_MESSAGE)
+        for changes in ({'cli': 'dsh'}, {'state': 'failed'}, {'round': 4},
+                        {'admissionKey': 'comment:new'}, {'terminal': {}},
+                        {'terminal': {**run['terminal'], 'isError': True}}):
+            with self.subTest(changes=changes):
+                public = runner_usage_receipts.public_snapshot(value, {**run, **changes})
+                self.assertIn('device model settings', public['error'])
+                self.assertNotIn('PRIVATE', json.dumps(public))
+        for value in ({'error': local_turn_outcome.TOOL_CLEANUP_DEADLINE_MESSAGE},
+                      {'status': 'failed', 'failureKind': code, 'error': 'PRIVATE_PROVIDER_BODY'}):
+            self.assertIn('device model settings', runner_usage_receipts.public_snapshot(value, run)['error'])
+        diagnostic = {'kind': 'out', 'tool': '错误', 'text': local_turn_outcome.TOOL_CLEANUP_DEADLINE_MESSAGE}
+        self.assertIn('Local model request failed', runner_usage_receipts.sanitize_event(run, diagnostic)['text'])
+
     def test_unreconciled_or_partial_acp_counts_create_no_charge(self):
         from app.services import acp_bridge
         valid = {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15}

@@ -207,14 +207,20 @@ function _seed(acc, piSession, options) {
       if (m.role === 'toolResult') {
         const call = toolCalls.get(String(m.toolCallId || '')) || {};
         const source = agentSource.fields(m.sourceAgent || call.sourceAgent);
+        const cancellation = m.details?.soduWorkAccessChange;
+        // Native permission withdrawal receipts can retain the SDK's error flag.
+        // Their trusted marker keeps its existing meaning; newer preview outcomes
+        // require an explicit false and cannot neutralize a real tool failure.
+        const cancelled = cancellation?.state === 'cancelled' &&
+          (cancellation.cancelReason === 'access-change' || m.isError === false &&
+            ['output-limit', 'model-error'].includes(cancellation.cancelReason));
         // Reconstruct tool start and end events so history uses the live activity representation.
         acc.push({ type: 'tool_execution_start', toolCallId: m.toolCallId,
                    toolName: m.toolName || call.name, args: call.arguments || call.args || null, ...source });
         acc.push({ type: 'tool_execution_end', toolCallId: m.toolCallId, toolName: m.toolName,
                    result: { content: m.content || [] }, ...source,
-                   ...(m.details?.soduWorkAccessChange?.state === 'cancelled' &&
-                     m.details.soduWorkAccessChange.cancelReason === 'access-change'
-                     ? { state: 'cancelled', cancelReason: 'access-change', isError: false }
+                   ...(cancelled
+                     ? { state: 'cancelled', cancelReason: cancellation.cancelReason, isError: false }
                      : { isError: !!m.isError }) });
         return;
       }

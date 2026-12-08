@@ -149,7 +149,8 @@ async function turnArtifacts(session, requestedId) {
     const items = reader.snapshot().items;
     await draftPages.annotateFrozen(items, reader);
     for (const file of items) {
-      if (!/^[a-f0-9]{64}$/.test(file.versionId) || !turnId || requestedId && requestedId !== 'version:' + file.versionId) continue;
+      if (!requestedId && file.supersededBy || !/^[a-f0-9]{64}$/.test(file.versionId) ||
+          !turnId || requestedId && requestedId !== 'version:' + file.versionId) continue;
       const item = { ...file, artifactId: 'version:' + file.versionId, originalArtifactId: file.artifactId,
         turnId, userMessageIndex, changedInTurn: false, pluginDraft: false, actions: ['open'] };
       archiveReaders.set(item, reader);
@@ -675,7 +676,7 @@ async function startResolvedPreview(found, ref, artifactId) {
   const entry = fs.realpathSync(found.path);
   const historyArtifacts = found.item.frozenAppFiles && found.historyArtifacts?.appPreview
     ? found.historyArtifacts.appPreview(found.item.frozenAppFiles) : found.historyArtifacts;
-  const entries = found.item.versionId && historyArtifacts?.packageFiles?.();
+  const entries = found.item.versionId && historyArtifacts?.packageFiles?.(found.item);
   const versionFiles = entries && require('./frozen-file-index.cjs').index(entries);
   const mount = versionFiles && found.item.kind === 'website' ? '.soduwork-preview-' + crypto.randomBytes(12).toString('hex') + '/' : '';
   const record = {

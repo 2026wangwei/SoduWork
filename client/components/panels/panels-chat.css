@@ -115,6 +115,8 @@
 .nchat-history-status{position:absolute;inset-block-start:4px;left:50%;transform:translateX(-50%);z-index:1;background:var(--bg-0);color:var(--ink-3);pointer-events:none}
 .nchat-history-status:empty{display:none}
 .nchat-history-page{display:flex;flex-direction:column;gap:8px}
+/* Archived user messages have a block parent, so align them with an auto margin. */
+.nchat-history-page>[data-history-index]>.nmsg.user{margin-inline-start:auto}
 .nchat-history-gap{display:block;width:fit-content;max-width:100%;margin:8px auto;padding:6px 14px;border:1px solid var(--line);border-radius:8px;background:var(--bg-0);color:var(--ink-2);font:inherit;cursor:pointer}
 .nchat-history-gap:hover{background:var(--bg-2)}
 .nchat-history-gap:focus-visible{outline:2px solid var(--accent);outline-offset:2px}

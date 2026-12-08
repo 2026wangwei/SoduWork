@@ -619,6 +619,8 @@ def _items_from(m: dict, run=None) -> list[dict]:
             "message_start", "message_end", "tool_execution_start",
             "thread.started", "turn.completed", "turn.failed"):
         return items
+    if str(m.get("type") or "") == "execution_outcome":
+        return items
     if str(m.get("type") or "") == "tool_execution_end":
         # Extract bounded tool-result output, especially failure diagnostics.
         r = m.get("result")
@@ -796,6 +798,8 @@ def _on_line(ref: str, raw: str, term: dict, stream: str = "out",
         if error := history_write_error(run):
             raise HistoryWriteError(error)
         run["lastOut"] = time.time()
+        if run.get("state") == "running" and run.get("failureKind") == local_turn_outcome.TOOL_CLEANUP_DEADLINE:
+            run.pop("failureKind", None)
     ln = _ANSI.sub("", raw).strip()
     if not ln:
         return
@@ -829,6 +833,12 @@ def _on_line(ref: str, raw: str, term: dict, stream: str = "out",
                 from .dialogue_delivery import MISSING
                 m["error"] = MISSING
             local_turn_outcome.observe(str(run.get("cli") or ""), m, term)
+            if (run is not None and local_turn_outcome.deadline_stop_event(str(run.get("cli") or ""), m)
+                    and term.get("controlledStop") == local_turn_outcome.TOOL_CLEANUP_DEADLINE):
+                term["controlledStopScope"] = local_turn_outcome.deadline_stop_scope(run)
+                # Persist a semantic boundary without publishing a claim before
+                # process/host cleanup has also finished successfully.
+                new.append({"kind": "sys", "tool": "", "text": ""})
             event_type = str(m.get("type") or "").replace("-", "_").replace(".", "_")
             if (term.get("piFinalResponse") and event_type == "message_end"
                     and str(run.get("cli") or "") == "pi"):
@@ -1096,18 +1106,34 @@ def _finish_task_goal(ref: str, term: dict) -> bool:
 def _finish(ref: str, code: int, term: dict, hard_err: str) -> None:
     from . import access_transition, local_dialogue_outcome, local_task_goal
     with _LOCK:
-        if history_write_error(_RUNS.get(ref)):
+        observed_run = _RUNS.get(ref)
+        if history_write_error(observed_run):
             return
-    if access_transition.finish(ref, code, hard_err):
+        deadline_receipt = term.get("controlledStop") == local_turn_outcome.TOOL_CLEANUP_DEADLINE
+        deadline_scope = dict(term.get("controlledStopScope") or {}) if deadline_receipt else None
+        if deadline_receipt and (observed_run is None
+                or observed_run.get("state") != "running"
+                or deadline_scope != local_turn_outcome.deadline_stop_scope(observed_run)):
+            return
+        # finish() only inspects/updates access state under this same RLock.
+        # Keep the typed origin check and this side effect together, otherwise
+        # an old worker can write an access error into a newly admitted turn.
+        if deadline_receipt and access_transition.finish(ref, code, hard_err):
+            return
+    if not deadline_receipt and access_transition.finish(ref, code, hard_err):
         return
     nxt = None
     auto_answered = False
     retry_stall = False
     completion_retried = False
     completion_recovery = {}
+    controlled_stopped = False
     with _LOCK:
         run = _RUNS.get(ref)
         if run is None:
+            return
+        if deadline_receipt and (run is not observed_run
+                or deadline_scope != local_turn_outcome.deadline_stop_scope(run)):
             return
         # Settlement may be invoked by both stream EOF and the process watchdog.
         # The first invocation owns settlement; later calls must return.
@@ -1119,6 +1145,8 @@ def _finish(ref: str, code: int, term: dict, hard_err: str) -> None:
         run["ended"] = time.time()
         timed = run.pop("timedOut", "")
         stopping = run.get("stopping")
+        if run.get("failureKind") == local_turn_outcome.TOOL_CLEANUP_DEADLINE:
+            run.pop("failureKind", None)
         overflow = bool(term.get("overflow"))
         if term.get("codexModelRejected"):
             # Neither context recovery nor watchdog replay can change model access.
@@ -1137,6 +1165,29 @@ def _finish(ref: str, code: int, term: dict, hard_err: str) -> None:
         bad = (code != 0 and not pi_settled) or term.get("isError") or hard_err
         goal_owned = local_task_goal.active(run)
         goal_configured = local_task_goal.enabled(run)
+        # Classify and commit under the same lock as the final control/scope
+        # check. A user stop, policy change or replacement turn must never be
+        # overwritten using the earlier unlocked observation.
+        if (code == 2 and local_turn_outcome.current_deadline_stop(run, term) and not (timed or stopping or hard_err)
+                and not run.get("permissionDenied") and not run.get("permissionWaiting")
+                and not run.get("pendingPermissions") and not run.get("executionPolicyViolation")
+                and not run.get("_accessTransition") and run.get("failureKind") != "execution_host_cleanup"
+                and not (goal_configured and run.get("goalTurnOwned")
+                         and (run.get("goalUserPending") or run["goalState"]["status"] in {"paused", "disabled"}))):
+            if goal_configured and run["goalState"]["status"] not in {"paused", "disabled", "completed"}:
+                local_task_goal.control(run, "pause")
+                run["goalState"]["reason"] = local_turn_outcome.TOOL_CLEANUP_DEADLINE_MESSAGE
+            run.update(state="stopped", stopping=False,
+                       failureKind=local_turn_outcome.TOOL_CLEANUP_DEADLINE,
+                       error=local_turn_outcome.TOOL_CLEANUP_DEADLINE_MESSAGE, terminal=dict(term))
+            _record_terminal(ref, run)
+            _save_meta(ref)
+            # Scrub this dispatch before releasing the stopped boundary. An
+            # explicit next turn can authorize a new config immediately after.
+            _scrub_runtime_config(ref)
+            controlled_stopped = True
+    if controlled_stopped:
+        return
     if stopping and not timed and not hard_err:
         with _LOCK:
             violation = dict(run.get("executionPolicyViolation") or {})
