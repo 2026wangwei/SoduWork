@@ -12,8 +12,8 @@ from .. import models
 from ..deps import has_perm
 from ..realtime import hub
 from ..schemas import _ms, task_to_api
-from . import rbac, repository_issue_access, task_assignment, task_events
-from .team import _humanize
+from . import auth_principals, rbac, repository_issue_access, task_assignment, task_events
+from .team import TEAM_MANAGE_PERMS, _humanize
 
 
 async def _ancestor_org_ids(session: AsyncSession, org_id: str) -> set[str]:
@@ -31,9 +31,15 @@ async def _ancestor_org_ids(session: AsyncSession, org_id: str) -> set[str]:
 
 
 async def scope_for_user(session: AsyncSession, me: models.User | None) -> set[str]:
-    """Behavior and constraints for this operation."""
+    """Limit ordinary members to their own department's pool on both Hub and desktop."""
     if not (me and me.is_active and me.org_id):
         return set()
+    if not me.is_super:
+        permissions = getattr(me, "_perms", None)
+        if permissions is None:
+            permissions = await auth_principals.role_permissions(session, me.role_id) if me.role_id else set()
+        if permissions.isdisjoint(TEAM_MANAGE_PERMS | {"task.view"}):
+            return {me.org_id}
     ancestors = await _ancestor_org_ids(session, me.org_id)
     subtree = await rbac.subtree_org_ids(session, me.org_id) or set()
     return ancestors | subtree
@@ -144,7 +150,7 @@ async def list_for_user(session: AsyncSession, me: models.User | None, client=No
 
 async def list_inbox(session: AsyncSession, client: models.Client) -> dict:
     """List claimable tasks in the team's authorized inbox scope."""
-    me, _scope = await _me_scope(session, client)
+    me = await session.get(models.User, client.user_ref) if client.user_ref else None
     return await list_for_user(session, me, client)
 
 
