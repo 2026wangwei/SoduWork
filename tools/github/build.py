@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
@@ -18,6 +20,15 @@ import urllib.request
 
 from release import ROOT, context, expected, first_release, policy, read, require, seal, write
 import linux_signing
+
+
+@contextmanager
+def phase(label):
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        print(f"{label}: {time.monotonic() - started:.1f}s", flush=True)
 
 
 def run(*args, cwd=ROOT, env=None):
@@ -73,7 +84,8 @@ def package_native(ctx, shard, scratch, *, validation=False):
     require(actual_arch == target_arch, "Native host architecture mismatch")
     if shard == "linux" and not validation:
         linux_signing.settings(os.environ)
-    prepare_python(scratch, shard)
+    with phase("Prepare the native Python toolchain"):
+        prepare_python(scratch, shard)
     # A narrow bridge for the retained generic inventory/acceptance tools.
     # Values come from the real GitHub context, never a fabricated GitLab run.
     env = {**os.environ, "CI_COMMIT_SHA": ctx["commit"], "CI_PIPELINE_ID": ctx["runId"],
@@ -99,12 +111,14 @@ def package_native(ctx, shard, scratch, *, validation=False):
     if shard.startswith("macos-"):
         configure_macos_signing(env, validation=validation)
     npm = "npm.cmd" if shard == "windows" else "npm"
-    run(npm, "ci", cwd=ROOT / "client", env=env)
-    if shard.startswith("macos-"):
-        env["SODUWORK_MACOS_ARCH"] = target_arch
-        run(npm, "run", "build:mac", cwd=ROOT / "client", env=env)
-    else:
-        run(npm, "run", "build" if shard == "windows" else "build:linux", "--", "--publish", "never", cwd=ROOT / "client", env=env)
+    with phase("Install client dependencies"):
+        run(npm, "ci", cwd=ROOT / "client", env=env)
+    with phase("Build and sign the native installer"):
+        if shard.startswith("macos-"):
+            env["SODUWORK_MACOS_ARCH"] = target_arch
+            run(npm, "run", "build:mac", cwd=ROOT / "client", env=env)
+        else:
+            run(npm, "run", "build" if shard == "windows" else "build:linux", "--", "--publish", "never", cwd=ROOT / "client", env=env)
     python = ROOT / ("hub-backend/.venv/Scripts/python.exe" if shard == "windows" else "hub-backend/.venv/bin/python")
     runner = ROOT / ("client/runner/soduwork-runner.exe" if shard == "windows" else "client/runner/soduwork-runner")
     run(python, "-m", "unittest", "test_runner_tls", cwd=ROOT / "hub-backend", env=env)
@@ -116,6 +130,23 @@ def package_native(ctx, shard, scratch, *, validation=False):
     return env
 
 
+def download_baselines(ctx, shard, scratch, target_arch):
+    keys = {"windows": ["windows-x64-exe"], "linux": ["linux-x64-deb", "linux-x64-rpm", "linux-x64-tar.gz"],
+            "macos-arm64": ["macos-arm64-dmg"], "macos-x64": ["macos-x64-dmg"]}[shard]
+    baselines = read(ROOT / "tools/ci/soduwork-acceptance-baselines.json")
+    with phase("Download verified upgrade baselines"):
+        for key in keys:
+            if first_release(ctx, key, baselines):
+                continue
+            item = baselines[key]
+            target = scratch / ("baseline-" + key)
+            download(item["url"], target, item["sha256"])
+            item["path"] = str(target)
+    file = scratch / "baselines.json"
+    write(file, baselines)
+    return file
+
+
 def native(ctx, shard, folder, scratch, *, preserve_release_history=False):
     import release_notes
     if preserve_release_history:
@@ -124,30 +155,22 @@ def native(ctx, shard, folder, scratch, *, preserve_release_history=False):
         notes_digest = hashlib.sha256((ROOT / "client/main/release-history.json").read_bytes()).hexdigest()
     else:
         notes_digest = release_notes.bundle(ctx, ROOT / "release-evidence" / release_notes.NAME, ROOT)
-    env = package_native(ctx, shard, scratch)
     target_arch = "arm64" if shard == "macos-arm64" else "x64"
-    keys = {"windows": ["windows-x64-exe"], "linux": ["linux-x64-deb", "linux-x64-rpm", "linux-x64-tar.gz"],
-            "macos-arm64": ["macos-arm64-dmg"], "macos-x64": ["macos-x64-dmg"]}[shard]
-    baselines = read(ROOT / "tools/ci/soduwork-acceptance-baselines.json")
-    for key in keys:
-        if first_release(ctx, key, baselines):
-            continue
-        item = baselines[key]
-        target = scratch / ("baseline-" + key)
-        download(item["url"], target, item["sha256"])
-        item["path"] = str(target)
-    file = scratch / "baselines.json"
-    write(file, baselines)
-    env["SODUWORK_ACCEPT_BASELINES_FILE"] = str(file)
-    if shard.startswith("macos-"):
-        run("node", "tools/ci/accept-macos.cjs", target_arch, env=env)
-        receipt = ROOT / "release-evidence/macos" / target_arch / "acceptance.json"
-    elif shard == "windows":
-        run("node", "tools/ci/accept-windows.cjs", env=env)
-        receipt = ROOT / "release-evidence/windows/acceptance.json"
-    else:
-        run("node", "tools/github/accept-linux.cjs", env=env)
-        receipt = ROOT / "release-evidence/linux/acceptance.json"
+    # The pinned previous installers can download while the new one is built.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        baselines = pool.submit(download_baselines, ctx, shard, scratch, target_arch)
+        env = package_native(ctx, shard, scratch)
+        env["SODUWORK_ACCEPT_BASELINES_FILE"] = str(baselines.result())
+    with phase("Verify native installation and upgrade"):
+        if shard.startswith("macos-"):
+            run("node", "tools/ci/accept-macos.cjs", target_arch, env=env)
+            receipt = ROOT / "release-evidence/macos" / target_arch / "acceptance.json"
+        elif shard == "windows":
+            run("node", "tools/ci/accept-windows.cjs", env=env)
+            receipt = ROOT / "release-evidence/windows/acceptance.json"
+        else:
+            run("node", "tools/github/accept-linux.cjs", env=env)
+            receipt = ROOT / "release-evidence/linux/acceptance.json"
     for name in expected(ctx, shard):
         shutil.copyfile(ROOT / "client/dist" / name, folder / name)
     checks = read(receipt)

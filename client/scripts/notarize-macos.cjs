@@ -77,7 +77,13 @@ function notarizeArtifact({ artifactPath, env, run, staple = true }) {
   // lets notarytool resolve the profile through the user search list.
   if (keychain && env.SODUWORK_MAC_NOTARY_KEYCHAIN_SEARCH !== '1') args.push('--keychain', keychain);
   args.push('--wait');
-  run('xcrun', args);
+  const label = staple ? 'DMG notarization' : 'App notarization';
+  console.time(label);
+  try {
+    run('xcrun', args);
+  } finally {
+    console.timeEnd(label);
+  }
   if (staple) stapleArtifact(artifactPath, run);
 }
 

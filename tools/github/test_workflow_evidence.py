@@ -54,6 +54,18 @@ class EvidenceTests(TestCase):
                     "workflow_runs": [{**self.run, **changes}]}), patch.object(evidence, "green_jobs", return_value=jobs):
                 self.assertEqual(evidence.reusable_source(), expected)
 
+    def test_in_progress_checks_are_reused_only_after_verified_completion(self):
+        pending = {**self.run, "conclusion": None, "status": "in_progress"}
+        for finished, expected in [(self.run, True), ({**self.run, "head_sha": "old"}, False),
+                                   ({**self.run, "conclusion": "failure"}, False)]:
+            with self.subTest(finished=finished), patch.object(evidence.time, "sleep"), patch.object(
+                    evidence, "api", side_effect=[{"workflow_runs": [pending]}, finished]), patch.object(
+                    evidence, "green_jobs", return_value={"Full source checks", "Push checks verdict"}):
+                self.assertEqual(evidence.reusable_source(), expected)
+        with patch.object(evidence.time, "monotonic", side_effect=[0, 1801]), patch.object(
+                evidence, "api", return_value={"workflow_runs": [pending]}):
+            self.assertFalse(evidence.reusable_source())
+
     def test_new_attempt_supersedes_a_prior_success_and_keeps_unrepeated_jobs(self):
         pages = [{"total_count": 2, "jobs": [{"name": "A", "conclusion": "success"},
                                              {"name": "B", "conclusion": "success"}]},
