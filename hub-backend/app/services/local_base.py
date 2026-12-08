@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import ntpath
 import os
 import re
 import shutil
@@ -14,6 +15,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from pathlib import PureWindowsPath
 
 from . import codex_runtime_home as _codex_runtime_home
 from . import opencode_model_selection
@@ -641,6 +643,14 @@ def _tail_signature(stream, since: int, limit: int) -> list[int]:
     return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, since, limit]
 
 
+def _at_event_line_start(stream, offset: int) -> bool:
+    # A damaged line may end with valid JSON. Only seek past a whole LF, CRLF
+    # or legacy CR line ending so its suffix can never become a separate event.
+    stream.buffer.seek(offset - 1)
+    pair = stream.buffer.read(2)
+    return len(pair) == 2 and (pair.startswith(b"\n") or (pair.startswith(b"\r") and pair != b"\r\n"))
+
+
 def _read_event_tail(stream, directory: str, since: int, out: deque[dict]) -> None:
     # A malformed event can end the valid prefix anywhere in a legacy archive.
     # Only skip a prefix that a previous full scan validated for this exact file.
@@ -652,7 +662,8 @@ def _read_event_tail(stream, directory: str, since: int, out: deque[dict]) -> No
     try:
         with open(cache_path, encoding="utf-8") as cache:
             cached_signature, offset = json.loads(cache.read(1024))
-        if cached_signature == signature and type(offset) is int and 0 < offset < signature[2]:
+        if (cached_signature == signature and type(offset) is int and 0 < offset < signature[2]
+                and _at_event_line_start(stream, offset)):
             stream.seek(offset)
             out.extend(_events_after(stream, since))
             if len(out) == limit and _tail_signature(stream, since, limit) == signature:
@@ -931,16 +942,21 @@ def _archive_link(info) -> bool:
         stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
 
 
+_windows_reserved_name = getattr(ntpath, "isreserved", lambda name: PureWindowsPath(name).is_reserved())
+
+
 def archive_directory(ref: str) -> str | None:
     """Locate an existing local execution directory without creating it."""
-    if not isinstance(ref, str) or not ref:
+    if not isinstance(ref, str) or ref in ("", ".", "..") or "/" in ref or "\x00" in ref:
+        return None
+    if _WIN and (ref.endswith((" ", ".")) or re.search(r'[<>:"\\|?*\x00-\x1f]', ref)
+                 or _windows_reserved_name(ref)):
         return None
     try:
-        # A new dispatch UUID is safe to probe directly. For existing archives,
-        # only the exact directory entry identifies the same ref as startup.
-        if re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", ref):
-            if not os.path.isdir(os.path.join(_STORE, ref)):
-                return None
+        if not os.path.isdir(os.path.join(_STORE, ref)):
+            return None
+        # On a case-insensitive volume the probe can match another spelling.
+        # Only the exact directory entry identifies the same ref as startup.
         with os.scandir(_STORE) as entries:
             for entry in entries:
                 if entry.name == ref and entry.is_dir():

@@ -164,6 +164,30 @@ class LocalEventArchiveBoundsTests(unittest.TestCase):
                                encoding="utf-8")
         self.assertEqual(tail(), [{"seq": 1}])
 
+    def test_in_range_hint_must_start_after_a_complete_line_ending(self):
+        rows = [{"seq": n} for n in range(1, 9)]
+        records = [json.dumps(row).encode() for row in rows]
+        unicode_prefix = "损坏".encode("utf-8")
+        fake_event = b'{"seq": 900}'
+        cache = self.directory / "events.tail.json"
+        for ending in (b"\n", b"\r\n", b"\r"):
+            data = ending.join([*records[:4], unicode_prefix + fake_event, *records[4:]])
+            self.events.write_bytes(data)
+            valid_start = data.index(records[3])
+            # Without a boundary check the fake event would displace real event 4.
+            invalid_starts = [data.index(fake_event), data.index(unicode_prefix) + 1]
+            if ending == b"\r\n":
+                invalid_starts.append(data.index(ending) + 1)
+            for offset in [*invalid_starts, valid_start]:
+                with self.subTest(ending=ending, offset=offset), self.events.open(encoding="utf-8") as source:
+                    signature = local_base._tail_signature(source, 0, 5)
+                    cache.write_text(json.dumps([signature, offset]), encoding="utf-8")
+                    stream = Mock(wraps=source)
+                    recovered = deque(maxlen=5)
+                    local_base._read_event_tail(stream, str(self.directory), 0, recovered)
+                    self.assertEqual(list(recovered), rows[-5:])
+                    stream.seek.assert_called_once_with(valid_start if offset == valid_start else 0)
+
     def test_cache_write_failure_preserves_history_and_does_not_touch_link_targets(self):
         rows = [{"seq": n} for n in range(1, 601)]
         self.events.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")

@@ -73,6 +73,40 @@ class AdmissionHistoryTests(unittest.IsolatedAsyncioTestCase):
             local_base.reclaim()
             self.assertEqual(set(local_base._RUNS), set(refs))
 
+    async def test_missing_legacy_ref_skips_archive_enumeration(self):
+        self.runner._dispatching_refs = set()
+        self.runner.boot_id = "test-boot"
+        self.archive()
+        for operation, key in (("job.has", "has"), ("job.session", "ok")):
+            with (self.subTest(operation=operation),
+                  patch.object(os, "scandir", wraps=os.scandir) as scan,
+                  patch.object(ai_local, "_read_events") as read):
+                result = await self.runner._job({"op": operation, "ref": "Missing older session"})
+                self.assertFalse(result["data"][key])
+                self.assertNotIn((self.temp.name,), [call.args for call in scan.call_args_list])
+                read.assert_not_called()
+
+    def test_invalid_archive_components_skip_filesystem_probes(self):
+        invalid = ["", ".", "..", "/root", "folder/child", "\x00"]
+        if os.name == "nt":
+            invalid += [r"folder\child", "C:local", r"\\host\share", "trailing.", "trailing ",
+                        "archive:stream", "AUX.txt", "LPT1"]
+        with patch.object(os.path, "isdir") as probe, patch.object(os, "scandir") as scan:
+            for ref in invalid:
+                with self.subTest(ref=ref):
+                    self.assertIsNone(local_base.archive_directory(ref))
+            probe.assert_not_called()
+            scan.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "these literal directory names require POSIX")
+    def test_posix_legacy_archive_accepts_literal_windows_reserved_names(self):
+        with patch.dict(local_base._RUNS, clear=True):
+            for ref in ("CON.txt", "trailing.", "archive:notes", r"older\session"):
+                with self.subTest(ref=ref):
+                    self.archive(ref)
+                    result = ai_local.session_sync({}, ref)
+                    self.assertEqual(result["items"][-1]["text"], "saved answer")
+
     def test_case_insensitive_lookup_cannot_reclaim_the_same_archive_twice(self):
         ref = dispatch_identity.execution_ref("case-sensitive-archive-identity")
         stored = ref.upper()
