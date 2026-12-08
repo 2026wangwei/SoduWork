@@ -1279,7 +1279,7 @@ class LocalStartupTests(unittest.TestCase):
         (source / 'client/package-lock.json').write_text('{}')
         for script in ('install-electron.cjs', 'prepare-shell-runtime.cjs'):
             (source / 'client/scripts' / script).touch()
-        client = self.state / 'application/client'
+        client = self.state.resolve() / 'application/client'
         npm_installer = client / 'node_modules/electron/install.js'
         npm_transport = client / 'node_modules/undici/index.js'
         commands = []
