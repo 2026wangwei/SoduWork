@@ -456,6 +456,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     catch (error) { return { ok: false, reason: String(error.message || error) }; }
   });
 
+  const openFromRenderer = require('./archive-open-requests.cjs').create(app, openConversation);
   async function openConversation(event, raw, expectedIdentity, automationContext) {
     const trusted = raw?.chatId && event && !expectedIdentity && !automationContext &&
       require('../access-control/preferences').isTrusted(event) && !raw.nativeRelay && !raw.appRequestId &&
@@ -1338,7 +1339,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       } catch (error) { return { ok: false, reason: String(error.message || error),
         ...(error.code === 'ACCOUNT_CONVERSATION_DELETED' ? { notFound: true, code: error.code } : {}) }; }
     }
-    return openConversation(event, raw);
+    return openFromRenderer(event, raw);
   });
   /*
    * Immediate automation runs are opened by the schedule renderer after the Hub
