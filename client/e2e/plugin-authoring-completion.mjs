@@ -146,21 +146,34 @@ try {
     fs.writeFileSync(path.join(cwd, archive), require('./main/conversation/zip-archive').createEntriesSync([
       { name: 'plugin.json', bytes: Buffer.from(JSON.stringify(updated)) },
     ]));
-    await click('#reopen');
-    await page.waitFor(name => {
-      const buttons = document.querySelectorAll('[data-install-plugin-draft]');
-      return buttons.length === 1 && visibleArtifacts.some(file => file.relative === name &&
-        file.artifactId === buttons[0].dataset.installPluginDraft);
-    }, archive);
     const selection = () => personal.catalog(app).find(plugin => plugin.key === manifest.key);
-    assert.equal(selection().version, manifest.version);
-    await click('[data-install-plugin-draft]');
-    await page.waitFor(() => document.querySelector('#capLocalOnly'), null);
-    assert.equal(selection().version, manifest.version);
-    await click('#capLocalOnly');
-    await page.waitFor(() => document.querySelector('#capLocalTry'), null);
-    assert.equal(selection().version, updated.version);
+    async function confirmInstall(relative, previous, next) {
+      await click('#reopen');
+      await page.waitFor(name => {
+        const buttons = document.querySelectorAll('[data-install-plugin-draft]');
+        return buttons.length === 1 && visibleArtifacts.some(file => file.relative === name &&
+          file.artifactId === buttons[0].dataset.installPluginDraft);
+      }, relative);
+      assert.equal(selection().version, previous);
+      await click('[data-install-plugin-draft]');
+      await page.waitFor(() => document.querySelector('#capLocalOnly'), null);
+      assert.equal(selection().version, previous);
+      await click('#capLocalOnly');
+      await page.waitFor(() => document.querySelector('#capLocalTry'), null);
+      assert.equal(selection().version, next);
+      await click('#capModalClose');
+    }
+    await confirmInstall(archive, manifest.version, updated.version);
     checks.push('A newer archive beside its older manifest gets the sole install card and updates the installed version only on confirmation.');
+    const next = { ...manifest, version: '1.2.0' }, draft = 'soduwork-plugin-draft.json';
+    fs.writeFileSync(path.join(cwd, draft), JSON.stringify(next));
+    await personal.exportToFile(app, { showSaveDialog: async () => ({ canceled: false, filePath: path.join(cwd, archive) }) }, selection().pluginId);
+    const template = 'templates/report.html', edited = '<!doctype html><title>Edited after exporting the installed version</title>';
+    fs.writeFileSync(path.join(cwd, template), edited);
+    await confirmInstall(draft, updated.version, next.version);
+    const resource = personal.exportDraft(app, selection().pluginId).resources.find(row => row.path === template);
+    assert.equal(Buffer.from(resource.content, 'base64').toString('utf8'), edited);
+    checks.push('The install card reads the edited template and installs its draft version after a later export of the installed version.');
   }
   assert.deepEqual(page.takeRuntimeErrors(), []);
   const report = { ok: true, sourceRoot: client, expectMissing, checks, cases, installedCount,
