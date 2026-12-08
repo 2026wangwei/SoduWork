@@ -98,6 +98,27 @@ class AdmissionHistoryTests(unittest.IsolatedAsyncioTestCase):
             probe.assert_not_called()
             scan.assert_not_called()
 
+    @unittest.skipUnless(os.name == "nt", "verbatim paths require Windows")
+    def test_verbatim_windows_root_preserves_distinct_literal_archive_names(self):
+        parent = os.path.abspath(self.temp.name)
+        parent = r"\\?\UNC" + parent[1:] if parent.startswith("\\\\") else "\\\\?\\" + parent
+        with (tempfile.TemporaryDirectory(dir=parent) as store,
+              patch.object(local_base, "_STORE", store), patch.dict(local_base._RUNS, clear=True)):
+            names = ("older", "older.", "older ")
+            for name in names:
+                folder = Path(store, name)
+                folder.mkdir()
+                (folder / "meta.json").write_text(json.dumps({"state": "done", "taskId": name}), encoding="utf-8")
+            for name in names:
+                with self.subTest(name=name):
+                    self.assertEqual(ai_local.session_sync({}, name).get("taskId"), name)
+            with patch.object(os, "scandir", wraps=os.scandir) as scan:
+                for name in ("missing", r"folder\child.", "older.:stream"):
+                    self.assertIsNone(local_base.archive_directory(name))
+                scan.assert_not_called()
+                self.assertIsNone(local_base.archive_directory("missing."))
+                scan.assert_called_once_with(store)
+
     @unittest.skipIf(os.name == "nt", "these literal directory names require POSIX")
     def test_posix_legacy_archive_accepts_literal_windows_reserved_names(self):
         with patch.dict(local_base._RUNS, clear=True):

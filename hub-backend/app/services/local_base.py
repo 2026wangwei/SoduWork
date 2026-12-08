@@ -949,11 +949,17 @@ def archive_directory(ref: str) -> str | None:
     """Locate an existing local execution directory without creating it."""
     if not isinstance(ref, str) or ref in ("", ".", "..") or "/" in ref or "\x00" in ref:
         return None
-    if _WIN and (ref.endswith((" ", ".")) or re.search(r'[<>:"\\|?*\x00-\x1f]', ref)
-                 or _windows_reserved_name(ref)):
-        return None
+    win32_alias = False
+    if _WIN:
+        if re.search(r'[<>:"\\|?*\x00-\x1f]', ref):
+            return None
+        win32_alias = ref.endswith((" ", ".")) or _windows_reserved_name(ref)
+        if win32_alias and not os.fspath(_STORE).startswith("\\\\?\\"):
+            return None
     try:
-        if not os.path.isdir(os.path.join(_STORE, ref)):
+        # A verbatim root can contain literal names which Win32 normally aliases.
+        # Resolve those only from directory entries, even for an existence check.
+        if not win32_alias and not os.path.isdir(os.path.join(_STORE, ref)):
             return None
         # On a case-insensitive volume the probe can match another spelling.
         # Only the exact directory entry identifies the same ref as startup.
