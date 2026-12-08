@@ -11,7 +11,7 @@ on:
         description: Currently installed client version to verify when publishing
         type: string
       publish:
-        description: Publish all targets after native acceptance and stage upgrade verification
+        description: Publish stage and verify an installed upgrade after its native builds pass
         type: boolean
         default: false
       patch_source:
@@ -22,6 +22,9 @@ on:
         description: Optional Hub origin (leave empty to use the selected environment)
         type: string
         default: ''
+      promote_run_id:
+        description: After stage approval, promote the selected production targets from this package run ID
+        type: string
       artifact_label:
         description: Environment label, or all to build stage, AWS and intranet together
         type: string
@@ -32,7 +35,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: client-packages-${{ github.ref }}-${{ inputs.artifact_label }}
+  group: client-packages-${{ inputs.promote_run_id || 'build' }}-${{ github.ref }}-${{ inputs.artifact_label }}
   cancel-in-progress: false
 
 env:
@@ -48,12 +51,14 @@ env:
 
 jobs:
   preflight:
+    if: inputs.promote_run_id == ''
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     outputs:
       source_commit: ${{ steps.source.outputs.commit }}
       version: ${{ steps.check.outputs.version }}
-      targets: ${{ steps.targets.outputs.matrix }}
+      stage: ${{ steps.targets.outputs.stage }}
+      other: ${{ steps.targets.outputs.other }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -111,7 +116,9 @@ jobs:
           if not targets:
               targets = json.dumps([{"label": os.environ["LEGACY_LABEL"], "origin": os.environ["LEGACY_ORIGIN"]}])
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print("matrix=" + targets, file=output)
+              rows = json.loads(targets)
+              print("stage=" + next((r["origin"] for r in rows if r["label"] == "stage"), ""), file=output)
+              print("other=" + json.dumps([r for r in rows if r["label"] != "stage"]), file=output)
           PYTHON
       - name: Retain the published version's verified notes
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -123,8 +130,13 @@ jobs:
 
   quality:
     needs: preflight
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     uses: ./.github/workflows/ci.yml
     with:
+      reuse_source: true
       source_commit: ${{ needs.preflight.outputs.source_commit }}
 
   security:
@@ -133,103 +145,44 @@ jobs:
     with:
       source_commit: ${{ needs.preflight.outputs.source_commit }}
 
-  client:
+  stage-build:
+    name: Build stage
+    if: needs.preflight.outputs.stage != ''
     needs: [preflight, quality, security]
-    environment: public-release
+    uses: ./.github/workflows/client-native.yml
+    secrets: inherit
+    with:
+      label: stage
+      origin: ${{ needs.preflight.outputs.stage }}
+      source_commit: ${{ needs.preflight.outputs.source_commit }}
+      version: ${{ needs.preflight.outputs.version }}
+      notes_baseline: ${{ inputs.notes_baseline }}
+      upgrade_from: ${{ inputs.publish && inputs.upgrade_from || '' }}
+
+  other-build:
+    name: Build ${{ matrix.target.label }}
+    if: needs.preflight.outputs.other != '[]'
+    needs: [preflight, quality, security]
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(needs.preflight.outputs.targets) }}
-        platform:
-          - {shard: windows, os: windows-2022, arch: x64}
-          - {shard: linux, os: ubuntu-22.04, arch: x64}
-          - {shard: macos-arm64, os: macos-26, arch: arm64}
-          - {shard: macos-x64, os: macos-15-intel, arch: x64}
-    runs-on: ${{ matrix.platform.os }}
-    timeout-minutes: 180
-    env:
-      SODUWORK_DEFAULT_HUB_URL: ${{ matrix.target.origin }}
-      SODUWORK_ARTIFACT_LABEL: ${{ matrix.target.label }}
-      NPM_CONFIG_REGISTRY: https://registry.npmjs.org
-      PIP_INDEX_URL: https://pypi.org/simple
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ needs.preflight.outputs.source_commit }}
-          fetch-depth: 1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
-          architecture: ${{ matrix.platform.arch }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22'
-          architecture: ${{ matrix.platform.arch }}
-          package-manager-cache: false
-      - name: Prepare Linux package tools
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang-15 rpm gnupg libarchive-tools
-      - name: Restore the same verified release notes for every platform
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: client-package-inputs-${{ github.run_id }}
-          path: release-evidence/published-notes
-      - name: Use TCP for Apple ticket downloads on Intel macOS
-        if: matrix.platform.shard == 'macos-x64'
-        shell: bash
-        run: |
-          # GitHub-hosted Intel runners can drop Apple's HTTP/3 connections.
-          # https://github.com/actions/runner-images/issues/14924
-          # Apply the runner workaround before both stapling and validation.
-          printf '%s\n' 'block return out quick proto udp from any to any port 443' | sudo pfctl -f -
-          sudo pfctl -E
-      - name: Prepare macOS signing and notarization
-        if: startsWith(matrix.platform.shard, 'macos-')
-        run: bash tools/ci/prepare-macos-signing.sh
-        env:
-          SODUWORK_MAC_CERTIFICATE_B64: ${{ secrets.SODUWORK_MAC_CERTIFICATE_B64 }}
-          SODUWORK_MAC_CERTIFICATE_PASSWORD: ${{ secrets.SODUWORK_MAC_CERTIFICATE_PASSWORD }}
-          SODUWORK_MAC_KEYCHAIN_PASSWORD: ${{ secrets.SODUWORK_MAC_KEYCHAIN_PASSWORD }}
-          SODUWORK_MAC_SIGN_IDENTITY: ${{ secrets.SODUWORK_MAC_SIGN_IDENTITY }}
-          SODUWORK_MAC_NOTARY_KEY_ID: ${{ secrets.SODUWORK_MAC_NOTARY_KEY_ID }}
-          SODUWORK_MAC_NOTARY_ISSUER: ${{ secrets.SODUWORK_MAC_NOTARY_ISSUER }}
-          SODUWORK_MAC_NOTARY_PRIVATE_KEY_B64: ${{ secrets.SODUWORK_MAC_NOTARY_PRIVATE_KEY_B64 }}
-          SODUWORK_MAC_NOTARY_PROFILE: ${{ secrets.SODUWORK_MAC_NOTARY_PROFILE }}
-      - name: Build once and run native installation acceptance
-        shell: bash
-        run: GITHUB_SHA="$(git rev-parse HEAD)" python tools/github/client_packages.py ${{ matrix.platform.shard }} --output release-out/${{ matrix.platform.shard }}
-        env:
-          SODUWORK_MAC_SIGN_IDENTITY: ${{ startsWith(matrix.platform.shard, 'macos-') && secrets.SODUWORK_MAC_SIGN_IDENTITY || '' }}
-          SODUWORK_LINUX_SIGNING_KEY_B64: ${{ matrix.platform.shard == 'linux' && secrets.SODUWORK_LINUX_SIGNING_KEY_B64 || '' }}
-          SODUWORK_LINUX_SIGNING_PASSPHRASE: ${{ matrix.platform.shard == 'linux' && secrets.SODUWORK_LINUX_SIGNING_PASSPHRASE || '' }}
-          SODUWORK_LINUX_SIGNING_FINGERPRINT: ${{ matrix.platform.shard == 'linux' && vars.SODUWORK_LINUX_SIGNING_FINGERPRINT || '' }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: client-${{ needs.preflight.outputs.version }}-${{ matrix.target.label }}-${{ matrix.platform.shard }}-${{ github.run_id }}
-          path: release-out/${{ matrix.platform.shard }}/*
-          if-no-files-found: error
-          retention-days: 30
-          compression-level: 0
-      - name: Clean up macOS signing material
-        if: always() && startsWith(matrix.platform.shard, 'macos-')
-        run: bash tools/ci/cleanup-macos-signing.sh
-      - name: Retain failed installation diagnostics
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: diagnostics-${{ matrix.target.label }}-${{ matrix.platform.shard }}-${{ github.run_attempt }}
-          path: |
-            release-evidence/**/*.log
-            release-evidence/**/*.json
-          if-no-files-found: ignore
-          retention-days: 7
+        target: ${{ fromJSON(needs.preflight.outputs.other) }}
+    uses: ./.github/workflows/client-native.yml
+    secrets: inherit
+    with:
+      label: ${{ matrix.target.label }}
+      origin: ${{ matrix.target.origin }}
+      source_commit: ${{ needs.preflight.outputs.source_commit }}
+      version: ${{ needs.preflight.outputs.version }}
+      notes_baseline: ${{ inputs.notes_baseline }}
+      upgrade_from: ${{ inputs.publish && inputs.upgrade_from || '' }}
 
   stage:
+    permissions:
+      actions: read
+      contents: read
     if: inputs.publish
-    needs: [preflight, client]
+    needs: [preflight, stage-build]
     uses: ./.github/workflows/promote-client.yml
     with:
       target: stage
@@ -237,6 +190,7 @@ jobs:
       previous: ${{ inputs.upgrade_from }}
 
   stage-upgrade:
+    name: Stage upgrade verification
     needs: stage
     runs-on: macos-26
     timeout-minutes: 25
@@ -258,15 +212,61 @@ jobs:
           SODUWORK_MAC_RELEASE: '1'
         run: node tools/github/stage-upgrade.cjs
 
+  promotion-inputs:
+    if: inputs.promote_run_id != ''
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      targets: ${{ steps.build.outputs.targets }}
+      version: ${{ steps.receipt.outputs.version }}
+      previous: ${{ steps.receipt.outputs.previous }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROTECTED: ${{ github.ref_protected }}
+          LABEL: ${{ inputs.artifact_label }}
+          BUILD_RUN: ${{ inputs.promote_run_id }}
+        run: python3 tools/github/workflow_evidence.py
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: publication-stage-${{ inputs.promote_run_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.promote_run_id }}
+          path: receipt
+      - id: receipt
+        env:
+          BUILD_RUN: ${{ inputs.promote_run_id }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os, re
+          from pathlib import Path
+          receipt = json.loads(Path('receipt/publication.json').read_text())
+          assert receipt['sha'] == os.environ['GITHUB_SHA'] and receipt['runId'] == os.environ['BUILD_RUN']
+          assert receipt['repository'] == os.environ['GITHUB_REPOSITORY'] and receipt['target'] == 'stage'
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              for key in ('version', 'previous'):
+                  assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', receipt[key])
+                  print(f'{key}={receipt[key]}', file=output)
+          PYTHON
+
   production:
-    if: inputs.publish
-    needs: [preflight, stage-upgrade]
+    needs: promotion-inputs
+    permissions:
+      actions: read
+      contents: read
     strategy:
       fail-fast: false
       matrix:
-        target: [aws, intranet]
+        target: ${{ fromJSON(needs.promotion-inputs.outputs.targets) }}
     uses: ./.github/workflows/promote-client.yml
     with:
       target: ${{ matrix.target }}
-      version: ${{ needs.preflight.outputs.version }}
-      previous: ${{ inputs.upgrade_from }}
+      version: ${{ needs.promotion-inputs.outputs.version }}
+      previous: ${{ needs.promotion-inputs.outputs.previous }}
+      build_run_id: ${{ inputs.promote_run_id }}

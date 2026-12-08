@@ -129,7 +129,7 @@ async function probe(ctx, item, devices, trustedKeys = trust) {
 async function main() {
   const e = process.env;
   const ctx = { version: e.VERSION, previous: e.PREVIOUS, sha: e.GITHUB_SHA, repository: e.GITHUB_REPOSITORY,
-    runId: e.GITHUB_RUN_ID, target: e.TARGET, origin: new URL(e.SODUWORK_RELEASE_HUB_URL).origin };
+    runId: e.ACCEPTED_RUN_ID || e.GITHUB_RUN_ID, target: e.TARGET, origin: new URL(e.SODUWORK_RELEASE_HUB_URL).origin };
   assert.ok(e.CI_COMMIT_REF_PROTECTED === 'true' && ['stage','aws','intranet'].includes(ctx.target));
   assert.ok(ctx.origin.startsWith('https://') && ctx.origin === e.SODUWORK_RELEASE_HUB_URL.replace(/\/$/, ''));
   assert.equal(ctx.version, require('../../client/package.json').version);

@@ -274,10 +274,14 @@ class ClientPackagesTests(unittest.TestCase):
 
     def test_workflow_only_uploads_actions_artifacts_and_reuses_native_quality_gates(self):
         workflow = (packages.ROOT / ".github/workflows/client-packages.yml").read_text()
-        for text in ["workflow_dispatch:", "environment: public-release", "needs: [preflight, quality, security]",
+        native = (packages.ROOT / ".github/workflows/client-native.yml").read_text()
+        for text in ["workflow_dispatch:", "needs: [preflight, quality, security]",
                      "./.github/workflows/ci.yml", "./.github/workflows/security.yml", "inputs.default_hub_url",
-                     "actions/upload-artifact@", "client-${{ needs.preflight.outputs.version }}-${{ matrix.target.label }}"]:
+                     "actions/upload-artifact@", "needs: [preflight, stage-build]", "needs: promotion-inputs"]:
             self.assertIn(text, workflow)
+        for text in ["environment: public-release", "client-${{ inputs.version }}-${{ inputs.label }}",
+                     "Build once and run native installation acceptance"]:
+            self.assertIn(text, native)
         for text in ["contents: write", "release.py draft", "RELEASE_PASSWORD"]:
             self.assertNotIn(text, workflow)
         for line in workflow.splitlines():
