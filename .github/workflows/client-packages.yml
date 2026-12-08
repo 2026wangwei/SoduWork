@@ -102,6 +102,12 @@ jobs:
         run: GITHUB_SHA="$(git rev-parse HEAD)" python tools/github/client_packages.py preflight
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES_API_KEY: ${{ github.ref_protected && !inputs.patch_source && inputs.notes_baseline != '' && secrets[vars.RELEASE_NOTES_API_KEY_SECRET || 'RELEASE_NOTES_API_KEY'] || '' }}
+          RELEASE_NOTES_API_KEY_SECRET: ${{ vars.RELEASE_NOTES_API_KEY_SECRET }}
+          RELEASE_NOTES_API_URL: ${{ vars.RELEASE_NOTES_API_URL }}
+          RELEASE_NOTES_MODEL: ${{ vars.RELEASE_NOTES_MODEL }}
+          RELEASE_NOTES_TIMEOUT_SECONDS: ${{ vars.RELEASE_NOTES_TIMEOUT_SECONDS }}
+          RELEASE_NOTES_MAX_TOKENS: ${{ vars.RELEASE_NOTES_MAX_TOKENS }}
           SODUWORK_DEFAULT_HUB_URL: ${{ inputs.default_hub_url }}
       - name: Export the native build targets
         id: targets

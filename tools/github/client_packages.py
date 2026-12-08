@@ -141,7 +141,6 @@ def prepare_notes(ctx, folder, root=ROOT):
     base = {**ctx, "version": ctx["patchBaseVersion"]}
     fetch_published_notes(base, folder)
     manifest = verify_published_notes(base, folder)
-    require((root / "docs/releases" / (ctx["version"] + ".json")).is_file(), "Reviewed patch notes are required")
     notes = release_notes.generate(ctx, folder / "patch-notes.json", root)
     require(notes["previousTag"] == manifest["tag"] and notes["previousCommit"] == manifest["commit"]
             and notes.get("status") != "unavailable", "Patch notes must describe the published baseline to HEAD")
