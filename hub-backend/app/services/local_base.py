@@ -966,9 +966,6 @@ def archive_directory(ref: str) -> str | None:
         with os.scandir(_STORE) as entries:
             for entry in entries:
                 if entry.name == ref and entry.is_dir():
-                    if _archive_link(entry.stat(follow_symlinks=False)) and not os.path.isfile(
-                            os.path.join(entry.path, "meta.json")):
-                        return None
                     return entry.path
     except (OSError, ValueError):
         pass

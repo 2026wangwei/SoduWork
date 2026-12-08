@@ -212,6 +212,13 @@ class AdmissionHistoryTests(unittest.IsolatedAsyncioTestCase):
                     assignee={"id": "local:pi"}, ctx={"dispatchId": key, "workDir": self.temp.name})
             self.assertEqual(dispatch().get("code"), "EXECUTION_ARCHIVE_UNAVAILABLE")
             self.assertEqual(list(Path(target).iterdir()), [])
+            event = {"seq": 1, "kind": "say", "text": "previous reply"}
+            history = Path(target, "events.jsonl")
+            original = (json.dumps(event) + "\n").encode("utf-8")
+            history.write_bytes(original)
+            self.assertEqual(ai_local.session_sync({}, ref)["items"], [event])
+            self.assertEqual(dispatch().get("code"), "EXECUTION_ARCHIVE_UNAVAILABLE")
+            self.assertEqual(history.read_bytes(), original)
             meta = Path(target, "meta.json")
             contents = b'{"cli":"pi","state":"done","taskId":"task"}'
             meta.write_bytes(contents)
