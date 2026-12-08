@@ -11,9 +11,10 @@
   }
   function localPath(value, explicit) {
     const drive = explicit && /^[a-z]:[\\/]/i.test(value);
-    const path = drive ? value.replace(/\\/g, '/') : value.replace(/^\.\//, '');
+    if (value.startsWith('\\')) return '';
+    const path = value.replace(/\\/g, '/').replace(/^\.\//, '');
     const segments = drive ? path.slice(3) : explicit && path.startsWith('/') ? path.slice(1) : path;
-    return /[:\\?#\u0000-\u001f\u007f]/.test(segments) || segments.split('/').some(part =>
+    return /[:?\u0000-\u001f\u007f]/.test(segments) || segments.split('/').some(part =>
       !part || part === '.' || part === '..') ? '' : path;
   }
   function normalize(value, resolve) {

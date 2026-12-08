@@ -810,6 +810,7 @@
     form.append('file', file);
     if (metadata && metadata.purpose === 'requirement_input') {
       form.append('purpose', 'requirement_input');
+      if (metadata.uploadId) form.append('uploadId', metadata.uploadId);
       form.append('field', metadata.field === 'acceptance' ? 'acceptance' : 'description');
       form.append('sequence', String(Math.max(0, Number(metadata.sequence) || 0)));
       form.append('criterionText', String(metadata.criterionText || '').slice(0, 500));

@@ -15,9 +15,9 @@ const scans = require('../../main/pi-session/outputs');
 
 const scrolls = [
   '清明上河图/00_张择端原作_完整长卷_拼接.jpg',
-  '清明上河图/段3_原作分段高清.jpg',
-  '清明上河图/03_原作细节.jpg',
-  '清明上河图/05_清院本局部.jpg',
+  '清明上河图/段3%23原作分段高清.jpg',
+  '清明上河图/03#原作细节.jpg',
+  '清明上河图/05#清院本局部.jpg',
 ];
 const previews = ['harp-desktop-6.png', 'harp-mobile-500.png'];
 const temporary = previews.map(name => '.soduwork/tmp/' + name);
@@ -66,8 +66,10 @@ async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot 
   const revised = 'Update only the long scroll.';
   const createLater = 'Create the two missing images now.';
   if (phase === 'live') {
-    await record(pi, 'Show the four Qingming scrolls.', 'The complete scroll is \x60' + path.basename(scrolls[0]) + '\x60.\n\n' + declare(scrolls),
-      scrolls.map((name, i) => [name, picture(initialWidths[i], true)]));
+    const gallery = [scrolls[0], scrolls[1].replace('/', '\\'), scrolls[2], scrolls[3].replace('#', '%23')];
+    await record(pi, 'Show the four Qingming scrolls.', 'The complete scroll is \x60' + path.basename(scrolls[0]) + '\x60.\n\n' + declare(gallery),
+      [...scrolls.map((name, i) => [name, picture(initialWidths[i], true)]),
+        [scrolls[1].replace('%23', '#'), picture(277, true)]]);
     assert.ok(records[pi].saved.archive.versions.every(item => item.metadata.primary === false),
       'a gallery can reference indexed supporting files without promoting them to primary deliveries');
     await record(harp, 'Make a harp site with desktop and mobile screenshots.',

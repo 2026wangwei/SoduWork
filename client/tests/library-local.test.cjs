@@ -31,6 +31,16 @@ function fixture(t) {
 const create = (f, body = {}) => f.call('createItem', { kind: 'document', title: body.filename ? body.filename.replace(/\.[^.]+$/, '') : '说明', content: '原始内容', format: 'txt', ...body });
 const data = value => Buffer.from(value).toString('base64');
 
+test('local library search treats percent and underscore as filename characters', async t => {
+  const f = fixture(t);
+  for (const name of ['50%预算.txt', '无关文件.txt', '保存.txt', 'A_B!.txt'])
+    await f.call('upload', { name, dataBase64: data('sample') });
+  for (const [query, expected] of [['%', '50%预算.txt'], ['_', 'A_B!.txt'], ['!', 'A_B!.txt']]) {
+    const result = await f.call('list', { scope: 'all', query });
+    assert.deepEqual(result.items.map(row => row.filename), [expected]);
+  }
+});
+
 async function legacyItem(f, filename, content, patch = {}) {
   const { item } = await f.call('upload', { name: require('node:crypto').randomUUID() + '.bin', dataBase64: data(content) });
   const indexPath = path.join(f.account(), 'index.json'), index = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
