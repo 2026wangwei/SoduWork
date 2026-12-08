@@ -79,7 +79,7 @@ test('a Pi webpage written in pieces freezes its completed bytes and retains com
 });
 
 function fixture(t, close) {
-  const workRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'history-artifacts-')));
+  const workRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'history-artifacts-')));
   const taskId = 'chat-abcdef-1234', cwd = path.join(workRoot, 'temp', taskId);
   fs.mkdirSync(cwd, { recursive: true });
   t.after(async () => {
