@@ -264,11 +264,15 @@ app.whenReady().then(async () => {
   // Hover exposes the row actions for a real mouse click.
   const point = await js('(()=>{const r=document.querySelector('+JSON.stringify(button(rows[3].intentId))+').getBoundingClientRect();return {x:Math.round(r.x+10),y:Math.round(r.y+r.height/2)}})()');
   win.webContents.sendInputEvent({type:'mouseMove',...point});
-  await js('window.confirm=()=>false; void 0');
-  await click(discard); assert.deepEqual(await js('validation.discarded'),[]);
-  await js('window.confirm=()=>true; void 0');
+  // Native mouse input may reach the renderer after sendInputEvent returns.
+  await js('validation.discardPrompts=0; window.confirm=()=>++validation.discardPrompts === 2; void 0');
+  await click(discard);
+  await until('validation.discardPrompts === 1');
+  assert.deepEqual(await js('validation.discarded'),[]);
+  assert.equal(await js('document.querySelector("#cpChat [data-first-send-draft-id]")?.dataset.firstSendDraftId'),rows[3].intentId);
   await click(discard);
   await until('validation.discarded.length===1 && !document.querySelector('+JSON.stringify(button(rows[3].intentId))+')');
+  assert.equal(await js('validation.discardPrompts'),2);
   await until('document.querySelector("#cpInput")?.checkVisibility()');
   assert.equal(await js('document.querySelector('+JSON.stringify('.ws-chat-row:has('+unknown+') .ws-first-send-discard')+').hidden'),true);
   await projectFirstSend();
