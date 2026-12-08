@@ -165,6 +165,16 @@ test('unknown Codex login keeps installation facts but offers connection instead
   assert.equal(status.state, 'unknown');
 });
 
+test('unknown Codex installation offers refresh in the card and details', () => {
+  const f = fixture(), agent = { ...base, key: 'codex', installed: false, setupState: 'unknown' };
+  const card = f.context._agRowHtml(agent, machine([agent]));
+  const details = f.context._agBodyHtml(agent, 'unknown', 'computer~codex');
+  for (const html of [card, details]) {
+    assert.match(html, /data-arefresh[^>]*>重新探测/);
+    assert.doesNotMatch(html, /data-ainstall/);
+  }
+});
+
 test('native login requires advertised support and remains scoped to its machine', async () => {
   const f = fixture(), calls = [];
   const codex = {...base,key:'codex',name:'Codex',loginAvailable:true};

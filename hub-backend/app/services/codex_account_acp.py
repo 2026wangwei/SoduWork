@@ -11,6 +11,8 @@ import os
 TRANSPORT_KEY = "_codexTransport"
 TRANSPORT = "account-acp-v1"
 PACKAGE = "@agentclientprotocol/codex-acp"
+MISSING_ADAPTER = ("Codex 缺少安全权限适配器，请在 Agent 管理中更新 Codex 后重试。"
+                   "个人账号和企业 Codex Harness 的模型配置保持独立。")
 LEGACY_MESSAGE = ("这条 Codex 历史会话使用旧版权限通道。请先切换到其他 Agent，"
                   "再切回 Codex，以保留对话并启用新版权限。")
 
@@ -22,8 +24,7 @@ def adapter_bin() -> str:
 
 def runtime_issue() -> str:
     if not adapter_bin():
-        return ("Codex 缺少安全权限适配器，请在 Agent 管理中更新 Codex 后重试。"
-                "个人账号和企业 Codex Harness 的模型配置保持独立。")
+        return MISSING_ADAPTER
     from . import agent_npm_runtime
     issue = agent_npm_runtime.node_env("codex-harness")
     return str((issue or {}).get("why") or "")
