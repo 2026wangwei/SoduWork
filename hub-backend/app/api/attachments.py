@@ -4,6 +4,8 @@ or local storage.
 import asyncio
 import logging
 
+from typing import Annotated
+
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
@@ -31,10 +33,11 @@ def _task_attachment_api(attachment: Attachment, task: Task, client: Client) -> 
 
 async def _save_attachment(session: AsyncSession, client: Client, target_id: str,
                            file: UploadFile, *, source_ref: str = "",
-                           evidence_meta: dict | None = None) -> Attachment:
+                           evidence_meta: dict | None = None, upload_id: str | None = None) -> Attachment:
     return await task_attachment_uploads.save(
         session, target_id, file, settings=get_settings(), account_id=str(client.user_ref or ""),
-        uploader=client.id, metadata=attachment_ownership.metadata(client, evidence_meta), source_ref=source_ref)
+        uploader=client.id, metadata=attachment_ownership.metadata(client, evidence_meta), source_ref=source_ref,
+        upload_id=upload_id)
 
 
 @router.get("/tasks/{tid}/attachments")
@@ -65,6 +68,8 @@ async def upload_attachment(
     field: str = Form(default="description"),
     sequence: int = Form(default=0),
     criterion_text: str = Form(default="", alias="criterionText"),
+    upload_id: Annotated[str | None, Form(alias="uploadId", min_length=1, max_length=80,
+                                          pattern=r"^[A-Za-z0-9_-]+$")] = None,
 ):
     task = await task_requirements.get(session, client, tid)
     if not await task_requirements.can_manage(session, client, task):
@@ -83,7 +88,7 @@ async def upload_attachment(
     evidence = ({"kind": "requirement_input", "field": field,
                  "sequence": max(0, min(sequence, 999)), "criterionText": criterion_text[:1000]}
                 if purpose == "requirement_input" else {})
-    saved = await _save_attachment(session, client, tid, file, evidence_meta=evidence)
+    saved = await _save_attachment(session, client, tid, file, evidence_meta=evidence, upload_id=upload_id)
     return _task_attachment_api(saved, task, client)
 
 

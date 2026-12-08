@@ -37,11 +37,25 @@ class TaskAttachmentQuotaTests(unittest.IsolatedAsyncioTestCase):
         await self.engine.dispose()
         self.directory.cleanup()
 
-    async def upload(self, device, user, data):
+    async def upload(self, device, user, data, upload_id=None):
         client = SimpleNamespace(id=device, user_ref=user)
         async with self.sessions() as db:
             return await attachments._save_attachment(db, client, "task-" + device, UploadFile(
-                filename="input.txt", file=io.BytesIO(data)))
+                filename="input.txt", file=io.BytesIO(data)), upload_id=upload_id)
+
+    async def test_retried_uploads_reuse_committed_object_before_charging_quota(self):
+        with patch.object(attachments.storage, "put_stream", wraps=attachments.storage.put_stream) as put:
+            rows = await asyncio.gather(*(self.upload("one", "u1", b"1234", "same") for _ in range(2)))
+            replay = await self.upload("one", "u1", b"1234", "same")
+            self.assertEqual([row.id for row in rows], [replay.id, replay.id])
+            put.assert_called_once()
+            with self.assertRaises(HTTPException) as conflict:
+                await self.upload("one", "u1", b"4321", "same")
+            self.assertEqual(conflict.exception.status_code, 409)
+            self.settings.attach_owner_quota_bytes = self.settings.attach_org_quota_bytes = None
+            distinct = await self.upload("one", "u1", b"1234", "new")
+            self.assertNotEqual(distinct.id, replay.id)
+            self.assertEqual(put.call_count, 2)
 
     async def test_minio_staging_uses_configured_volume_and_fails_early_if_unwritable(self):
         from app.services import artifact_staging

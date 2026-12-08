@@ -509,6 +509,14 @@
       return live && (!file.turnId || file.turnId === turn);
     };
   }
+  // A literal %23 and a literal # can name two different artifacts.
+  function mediaIndexPath(path, files) {
+    if (!path.includes('%23')) return path;
+    const target = literalPath(path);
+    const exact = files.some(file => [file.relative, file.deliveryRelativePath, file.previewOf, file.path]
+      .some(name => name && literalPath(name) === target));
+    return exact ? path : path.replace(/%23/g, '#');
+  }
   function recoverQuotedMediaHint(node, files, owns) {
     // Older prompts could be echoed as a literal line in a finished answer.
     // Convert only an exact local declaration backed by this reply's file.
@@ -522,9 +530,10 @@
     if (!user || /soduwork-media|代码围栏|媒体(?:声明|展示格式)/i.test(user.textContent)) return;
     const declaration = global.SoduWorkMediaDeclaration?.localDeclaration(match[1], false);
     if (declaration?.type !== 'image') return;
-    const path = declaration.paths[0];
-    const file = workspaceFileTarget(path, files.filter(item => item.artifactId && isImage(item) && !item.deleted && !item.processEvidence));
-    if (!file || !owns(message, file)) return;
+    const eligible = files.filter(item => item.artifactId && isImage(item) && !item.deleted && !item.processEvidence && owns(message, item));
+    const path = mediaIndexPath(declaration.paths[0], eligible);
+    const file = workspaceFileTarget(path, eligible);
+    if (!file) return;
     const ref = node.ownerDocument.createElement('span');
     ref.dataset.outputImageRef = path;
     node.before(ref);
@@ -611,7 +620,9 @@
       const archived = available.filter(file => file.versionId && (turn && file.turnId === turn || inferred.includes(key(file))));
       const current = !snapshot.localReplica && message.dataset.deliveryCurrent !== 'false'
         ? available.filter(file => !file.versionId && file.changedInTurn && (!file.turnId || file.turnId === turn)) : [];
-      const entries = spec.paths.map(path => {
+      const eligible = [...archived, ...current];
+      const entries = spec.paths.map(raw => {
+        const path = mediaIndexPath(raw, eligible);
         const match = file => file.relative === path || file.deliveryRelativePath === path;
         const frozen = archived.filter(match);
         if (frozen.length) return frozen.length === 1 ? frozen[0] : null;
@@ -1066,7 +1077,8 @@
           const video = declaration.type === 'video';
           const media = available.filter(file => file.artifactId && !file.deleted && owns(message, file) && (video ? isVideo(file) : isImage(file)));
           // A basename is not proof that a screenshot belongs to this gallery.
-          const entries = declaration.paths.map(relative => {
+          const entries = declaration.paths.map(raw => {
+            const relative = mediaIndexPath(raw, media);
             if (/^(?:[a-z]:)?\//i.test(relative)) {
               return workspaceFileTarget(relative, media);
             }

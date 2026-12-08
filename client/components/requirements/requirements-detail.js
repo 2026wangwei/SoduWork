@@ -347,7 +347,8 @@
     }, true);
     node.addEventListener('change', event => {
       if (event.target.id !== 'rqFileInput' || !task || !R.canManageMaterials(task)) return;
-      pendingUploads.push(...event.target.files); event.target.value = ''; void uploadPending();
+      for (const file of event.target.files) pendingUploads.push({ file, uploadId: crypto.randomUUID() });
+      event.target.value = ''; void uploadPending();
     });
     node.addEventListener('submit', event => {
       event.preventDefault(); if (!task) return;
@@ -1056,12 +1057,13 @@
     root.querySelectorAll('button,input,textarea,select').forEach(node => { node.disabled = true; });
     try {
       let finished = 0;
-      for (const file of batch) {
+      for (const entry of batch) {
+        const { file, uploadId } = entry;
         status.textContent = '正在上传 ' + (++finished) + ' / ' + batch.length + '：' + file.name;
         try {
-          const result = await global.SoduWorkAPI.uploadAttachment(id, file, { purpose: 'requirement_input' });
+          const result = await global.SoduWorkAPI.uploadAttachment(id, file, { purpose: 'requirement_input', uploadId });
           if (!result || result.ok === false) throw new Error('上传未成功');
-          pendingUploads = pendingUploads.filter(item => item !== file);
+          pendingUploads = pendingUploads.filter(item => item !== entry);
         } catch (error) { feedback(errorText(error)); }
         if (request !== seq || !root) return;
       }

@@ -601,7 +601,8 @@ async def list_library(scope: str = Query("recommended"), query: str = Query("")
     # clients enter a folder by switching to the "all" scope.
     folder = await _owned_folder(session, owner, folder_id or None, backend=backend_filter) if scope in {"all", "folders"} else None
     text = str(query or "").strip()
-    pattern = "%" + text[:120] + "%" if text else None
+    literal = text[:120].replace("!", "!!").replace("%", "!%").replace("_", "!_")
+    pattern = "%" + literal + "%" if text else None
     folder_clauses = [LibraryFolder.owner_key == owner]
     if backend_filter:
         folder_clauses.append(LibraryFolder.backend == backend_filter)
@@ -610,7 +611,7 @@ async def list_library(scope: str = Query("recommended"), query: str = Query("")
     else:
         folder_clauses.append(LibraryFolder.parent_id == (folder.id if folder else None))
     if pattern:
-        folder_clauses.append(LibraryFolder.name.ilike(pattern))
+        folder_clauses.append(LibraryFolder.name.ilike(pattern, escape="!"))
     folders = []
     folder_api_rows = []
     if scope in {"all", "folders", "favorites"}:
@@ -658,7 +659,7 @@ async def list_library(scope: str = Query("recommended"), query: str = Query("")
         elif scope == "images":
             clauses.append(LibraryItem.kind == "image")
     if pattern:
-        clauses.append(or_(LibraryItem.title.ilike(pattern), LibraryItem.filename.ilike(pattern)))
+        clauses.append(or_(LibraryItem.title.ilike(pattern, escape="!"), LibraryItem.filename.ilike(pattern, escape="!")))
     if scope == "trash":
         order = (LibraryItem.deleted_at.desc(), LibraryItem.created_at.desc(), LibraryItem.id.desc())
     elif scope in {"recommended", "images"}:

@@ -46,7 +46,7 @@ function fixture(overrides = {}) {
     focus() {}
     remove() { this.isConnected = false; }
   }
-  const context = {Requirements, TaskSync, document: {activeElement: null, querySelectorAll: () => [],
+  const context = {Requirements, TaskSync, crypto: require('node:crypto').webcrypto, document: {activeElement: null, querySelectorAll: () => [],
     createElement: () => new Node(), body: {appendChild: node => roots.push(node)}},
     addEventListener: (name, fn) => {const previous = events[name]; events[name] = event => {previous?.(event); fn(event);};},
     SoduWorkAPI: {getTask: async id => task(id), listAttachments: async () => [], getTaskEvents: async () => [], getTaskComments: async () => [],
