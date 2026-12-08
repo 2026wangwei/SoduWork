@@ -95,9 +95,13 @@ class ClientPackagesTests(unittest.TestCase):
         with patch.object(packages, "api", side_effect=[None, {"ref": "refs/tags/client-v1.13.20"}]), self.assertRaisesRegex(ValueError, "already tagged"):
             packages.prepare_notes(ctx, folder, self.root)
         with patch.object(packages, "api", return_value=None), patch.object(packages, "fetch_published_notes"):
-            with self.assertRaisesRegex(ValueError, "Reviewed patch notes"):
+            generated = {"previousTag": manifest["tag"], "previousCommit": manifest["commit"]}
+            with patch("release_notes.generate", return_value=generated) as generate:
                 packages.prepare_notes(ctx, folder, self.root)
-            write(self.root / "docs/releases/1.13.20.json", {})
+                generate.assert_called_once_with(ctx, folder / "patch-notes.json", self.root)
+            with patch("release_notes.generate", return_value={**generated, "status": "unavailable"}):
+                with self.assertRaisesRegex(ValueError, "published baseline"):
+                    packages.prepare_notes(ctx, folder, self.root)
             with patch("release_notes.generate", return_value={"previousTag": manifest["tag"], "previousCommit": "f" * 40}):
                 with self.assertRaisesRegex(ValueError, "published baseline"):
                     packages.prepare_notes(ctx, folder, self.root)
