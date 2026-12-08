@@ -6,10 +6,8 @@ execution and expose masked state to catalog readers.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
-from collections import Counter
 
 from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -463,11 +461,14 @@ async def catalog(session: AsyncSession, client=None) -> dict:
 
 def personal_model_rows(rows):
     """Give same-name personal chat rows distinct picker references, including old JSON rows."""
+    import hashlib
+    from collections import Counter
+
     rows = [row for row in rows or [] if isinstance(row, dict)
             and isinstance(row.get("providerId"), str) and isinstance(row.get("name"), str)]
     groups = Counter((row.get("providerId"), row.get("name")) for row in rows
                      if normalize_modality(row.get("modality")) == "chat")
-    occurrences = Counter()
+    occurrences: Counter[tuple[str, str, str]] = Counter()
     occupied = {value for row in rows for value in (row["name"], row.get("selectionName"))
                 if isinstance(value, str)}
     result = []
