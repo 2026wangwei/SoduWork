@@ -207,7 +207,8 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
   const agent = custom ? 'custom-acp' : requestedAgent;
   const accountScope = accountScopeKey(identity);
   const cacheKey = hub + '|' + String(identity.clientId || '') + '|' + accountScope + '|' + agent + '|' +
-    String(modelName || '') + '|' + (ignoreAgentPreference ? 'without-preference' : 'with-preference');
+    String(modelName || '') + '|' + (ignoreAgentPreference ? 'without-preference' : 'with-preference') + '|' +
+    String(options.providerId || '');
   const cacheable = fetchImpl === global.fetch && !!accountScope;
   if (cacheable && force) {
     _modelCache.delete(cacheKey);
@@ -236,8 +237,10 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
+    const providerId = String(options.providerId || '').trim();
     const query = '?agent=' + encodeURIComponent(agent) + (String(modelName || '').trim()
       ? '&model=' + encodeURIComponent(String(modelName).trim()) : '') +
+      (providerId ? '&provider=' + encodeURIComponent(providerId) : '') +
       (ignoreAgentPreference ? '&ignore_preference=1' : '');
     const res = await fetchWithDeviceAuthRetry(identity,
       hub + '/api/v1/ai-proxy/config' + query, {
@@ -262,6 +265,10 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
     if (!d || !d.ok) return { ok: false, ...(d?.providerPinned === true ? { providerPinned: true } : {}), reason: custom && d?.reason === '此底座不使用企业模型配置，请检查执行底座'
       ? '后台尚不支持新底座的模型配置，请更新后台后重试' : (d && d.reason) || '后台没给出可用的模型' };
     if (!d.key || !d.model) return { ok: false, reason: '后台回的配置不完整（缺 key 或 model）' };
+    if ((providerId && (d.providerKey || d.provider) !== providerId) ||
+        ((providerId || modelName.startsWith('personal-row:')) && d.model !== modelName && d.selectionName !== modelName)) {
+      return { ok: false, providerPinned: true, reason: '后台未确认所选模型服务，请刷新并重新选择模型' };
+    }
     const thinkingConflict = thinkingCapabilities.conflict({ ...d, id: d.model });
     if (thinkingConflict) {
       if (options.allowHistorical && options.app) return historicalModel(options.app, identity, modelName);
@@ -282,6 +289,7 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
         key: d.key,
         mcpKey: d.mcpKey || '',
         id: d.model,
+        ...(d.selectionName ? { selectionName: d.selectionName } : {}),
         quotaProvider: d.providerKey || d.provider || '',
         ...(d.quotaVersion === 2 && ['personal', 'platform'].includes(d.quotaScope) ? {
           quotaVersion: 2, quotaScope: d.quotaScope,

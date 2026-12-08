@@ -1386,6 +1386,8 @@ class Runner:
                 "firstStarted": run.get("firstStarted") or run.get("started") or 0,
                 "model": "" if private_model else run.get("model") or "",
                 "reasoningEffort": "" if private_model else (live.get("activeExecutionSelection") or {}).get("reasoningEffort", ""),
+                "modelSelectionName": "" if private_model else (live.get("activeExecutionSelection") or {}).get("modelName", ""),
+                "providerId": "" if private_model else (live.get("activeExecutionSelection") or {}).get("providerId", ""),
                 "ctxWindow": 0 if private_model else run.get("ctxWindow") or 0,
                 "ctxWindowKnown": not private_model and bool(run.get("ctxWindowKnown")),
                 "error": live.get("error") or "",

@@ -6,10 +6,15 @@
   const json = value => JSON.parse(JSON.stringify(value));
   const actionId = id => id === 'work.task.create' ? 'work.requirement.create' : id;
   const selectionFields = ['adapterId', 'modelName', 'modelLabel', 'reasoningEffort', 'thinkingLevel'];
-  const selectionOf = value => Object.fromEntries(selectionFields.map(name => [name,
-    typeof value?.[name] === 'string' ? value[name] : (name === 'adapterId' ? 'pi' : '')]));
+  function selectionOf(value) {
+    const selected = Object.fromEntries(selectionFields.map(name => [name,
+      typeof value?.[name] === 'string' ? value[name] : (name === 'adapterId' ? 'pi' : '')]));
+    if (value?.modelProviderId) selected.modelProviderId = value.modelProviderId;
+    return selected;
+  }
   const validSelection = value => value && typeof value === 'object' && !Array.isArray(value) &&
-    Object.keys(value).every(name => selectionFields.includes(name)) && selectionFields.every(name => typeof value[name] === 'string');
+    Object.keys(value).every(name => selectionFields.includes(name) || (name === 'modelProviderId' && typeof value[name] === 'string')) &&
+    selectionFields.every(name => typeof value[name] === 'string');
   function create(ctx) {
     const sessions = new Map(), fileBytes = new WeakMap(), draftSelections = new Map();
     let active = null, viewSession = '', reserve = null, scopeEpoch = 0, navigation = 0;
@@ -433,11 +438,11 @@
           // Keep that newer choice and its pending write instead of the older reply.
           const record = latest && (latest !== pendingSelection || latest.version !== readVersion) ? latest
             : draftRecord(sessionId, selected, result.draftSelectionRevision || 0, !result.draftSelection);
-          Object.assign(ctx._sessionOptions, record.selection);
+          Object.assign(ctx._sessionOptions, {modelProviderId:''}, record.selection);
           ctx._model = record.selection.modelName ? {id:record.selection.modelName,
             label:record.selection.modelLabel || record.selection.modelName} : null;
           ctx._snap = {status: 'idle', messages: [], tools: [], workOnly: true, adapterId:record.selection.adapterId,
-            modelSelection:{name:record.selection.modelName, model:ctx._model}};
+            modelSelection:{name:record.selection.modelName, providerId:record.selection.modelProviderId || '', model:ctx._model}};
           global.ChatChrome?.resume(result.presence?.title || ctx._sessionOptions?.chatTitle || '工作记录');
           global.ChatChrome?.identify(sessionId);
           if (result.presence?.cwd) ctx._wd = {dir: result.presence.cwd, name: '工作区'};
@@ -448,7 +453,7 @@
             // Another window may already have initialized this archive. Its
             // runtime now owns the selection; pending draft options must neither
             // trigger another draft write nor override the authoritative resume.
-            for (const name of selectionFields) delete ctx._sessionOptions[name];
+            for (const name of [...selectionFields, 'modelProviderId']) delete ctx._sessionOptions[name];
             ctx._model = null; ctx._snap = {...ctx._snap, workOnly:false};
             for (const name of ['adapterId', 'displayName', 'modelSelection', 'thinking']) delete ctx._snap[name];
           }
