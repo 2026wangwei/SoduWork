@@ -75,7 +75,7 @@ async def list_attachments(
 ):
     task = await task_requirements.get(session, client, tid)
     res = await session.execute(
-        select(Attachment).where(Attachment.task_id == tid).order_by(Attachment.created_at)
+        select(Attachment).where(Attachment.task_id == tid).order_by(*Attachment.chronological_order())
     )
     rows = res.scalars().all()
     # Execution-view access grants visibility to all attachments; evaluate it once per request.
@@ -227,7 +227,7 @@ async def list_conversation_media(
             Attachment.source_ref.in_(["conversation-video:" + ref, "conversation-image:" + ref]),
             attachment_ownership.owner_clause(client),
             Attachment.role == "output",
-        ).order_by(Attachment.created_at.desc()).limit(50)
+        ).order_by(*Attachment.chronological_order(newest_first=True)).limit(50)
     )).scalars().all()
     items = []
     for row in rows:

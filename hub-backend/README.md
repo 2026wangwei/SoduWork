@@ -360,6 +360,12 @@ matching application before upgrading.
 
 ## Database configuration
 
+Migration `0100_attachment_write_order` adds a database-assigned sequence number
+to break timestamp ties between new attachments. Older rows keep their timestamps
+and use their existing IDs to break ties. Run the migration before starting the
+updated Hub. If PostgreSQL migrations run under a separate owner, the Hub writer
+role needs `USAGE` on `attachment_write_order_seq`.
+
 Domain ordering accepts signed 32-bit integers and legacy decimal strings.
 Malformed values, booleans, fractions and overflow return HTTP 400 before any
 record is changed. Omitting a rank or sending null keeps the existing rank on

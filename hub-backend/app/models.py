@@ -3,21 +3,23 @@ PostgreSQL.
 """
 import uuid
 from datetime import datetime, timezone
+from importlib import import_module
 
 from sqlalchemy import (
-    BigInteger,
     JSON,
+    BigInteger,
     Boolean,
     DateTime,
+    FetchedValue,
     ForeignKey,
     Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
-    func,
-    false,
     event,
+    false,
+    func,
     inspect,
     select,
 )
@@ -852,10 +854,28 @@ class Attachment(Base):
     workflow_run_id: Mapped[str] = mapped_column(String(36), default="", index=True)
     node_run_id: Mapped[str] = mapped_column(String(36), default="", index=True)
     evidence_meta: Mapped[dict] = mapped_column(JSON, default=dict)
-    # Preserve upload order within one second instead of sorting same-name
-    # workflow inputs by random UUID when SQLite's server timestamp ties.
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    write_order: Mapped[int | None] = mapped_column(BigInteger, index=True, server_default=FetchedValue())
+
+    @classmethod
+    def chronological_order(cls, *, newest_first=False):
+        """Only legacy rows lack a database-assigned write order. Keep their original UUID tie-break."""
+        keys = (cls.created_at, func.coalesce(cls.write_order, 0), cls.id)
+        return tuple(key.desc() for key in keys) if newest_first else keys
+
+
+@event.listens_for(Attachment, "before_insert")
+def _sqlite_attachment_time(_mapper, connection, row):
+    # SQLite CURRENT_TIMESTAMP has whole-second precision. PostgreSQL already
+    # supplies a shared, subsecond clock across all Hub instances.
+    if connection.dialect.name == "sqlite" and row.created_at is None:
+        row.created_at = datetime.now(timezone.utc)
+
+
+@event.listens_for(Attachment.__table__, "after_create")
+def _install_attachment_write_order(_table, connection, **_kwargs):
+    # Keep tables created directly from metadata in sync with migrated databases.
+    import_module("migrations.versions.0100_attachment_write_order").install_write_order(connection)
 
 
 class MateMessage(Base):
