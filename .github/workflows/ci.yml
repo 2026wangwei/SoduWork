@@ -173,7 +173,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
-          package-manager-cache: false
+          cache: npm
+          cache-dependency-path: tools/js-quality/package-lock.json
       - run: npm ci --ignore-scripts
       - run: npm run lint
 
@@ -190,7 +191,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
-          package-manager-cache: false
+          cache: npm
+          cache-dependency-path: hub-frontend/package-lock.json
       - run: npm ci
         working-directory: hub-frontend
       - run: npm run build
@@ -204,7 +206,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-2022, macos-26]
+        os: [ubuntu-22.04, windows-2022]
+        suite: [e2e, '1/2', '2/2']
+        include:
+          - {os: macos-26, suite: e2e}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -218,7 +223,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
-          package-manager-cache: false
+          cache: npm
+          cache-dependency-path: client/package-lock.json
       - name: Prepare backend interpreter used by client contracts
         if: runner.os != 'macOS'
         shell: bash
@@ -251,12 +257,13 @@ jobs:
           Add-Content $env:GITHUB_PATH $bin
           & (Join-Path $bin 'rg.exe') --version
       - name: Verify attachment storage names under native Windows rules
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.suite == 'e2e'
         run: .venv/Scripts/python.exe -m unittest -v test_attachment_storage_names
         working-directory: hub-backend
       - run: npm ci
         working-directory: client
       - name: Verify conversation switching, active-turn steering and delivery previews
+        if: matrix.suite == 'e2e'
         shell: bash
         working-directory: client
         run: |
@@ -270,10 +277,14 @@ jobs:
           "${launcher[@]}" node e2e/home-compose-single-model.cjs "$GITHUB_WORKSPACE/outputs/home-compose-single-model"
           "${launcher[@]}" node e2e/queue-send-now.cjs
       - run: xvfb-run -a npm test
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && matrix.suite != 'e2e'
+        env:
+          SODUWORK_TEST_SHARD: ${{ matrix.suite }}
         working-directory: client
       - run: npm test
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.suite != 'e2e'
+        env:
+          SODUWORK_TEST_SHARD: ${{ matrix.suite }}
         working-directory: client
       - name: Verify drawing delivery and conversation preview on macOS
         if: runner.os == 'macOS'

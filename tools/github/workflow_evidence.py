@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import time
 from urllib.parse import urlencode
 
 from release import api
@@ -35,6 +36,12 @@ def reusable_source():
         if not runs:
             return False
         run = runs[0]
+        deadline = time.monotonic() + 30 * 60
+        while (trusted(run, "ci.yml", "push") and run["conclusion"] is None and
+               run.get("status") == "in_progress" and time.monotonic() < deadline):
+            print(f"Waiting for source checks in run {run['id']}", flush=True)
+            time.sleep(30)
+            run = api(f"/actions/runs/{run['id']}")
         return (trusted(run, "ci.yml", "push") and run["conclusion"] == "success"
                 and {"Full source checks", "Push checks verdict"} <= green_jobs(run))
     except (RuntimeError, OSError, KeyError, TypeError, ValueError):
