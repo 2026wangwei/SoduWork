@@ -56,10 +56,10 @@ function fixture() {
       row.resolve(row.kind === 'native' ? { ok: true, models: [{ id: name, label: name }] }
         : { usable: [{ name, label: name }], defaultModels: { [row.agent]: name } });
     },
-    choose(name, native = false) {
+    choose(name, native = false, provider = '') {
       const selector = native ? '[data-native-model]' : '[data-model]';
       nodes.cpModelPop.click({ stopPropagation() {}, target: {
-        closest: value => value === selector ? { getAttribute: () => name } : null,
+        closest: value => value === selector ? { getAttribute: attr => attr === 'data-model-provider' ? provider : name } : null,
       } });
     },
     effort(index) {
@@ -67,6 +67,24 @@ function fixture() {
     },
   };
 }
+
+test('same-named provider rows with identical provider labels select and restore the exact account', async () => {
+  const f = fixture();
+  f.start();
+  f.requests[0].resolve({ usable: ['a', 'b'].map(providerId => ({ name: 'shared',
+    providerId, providerName: 'Gateway', label: 'Account ' + providerId })) });
+  assert.equal(await f.picker.ready(), true);
+  f.choose('shared', false, 'b');
+  assert.equal(f.picker.value().providerId, 'b');
+  assert.equal(f.picker.label(), 'Account b');
+  assert.equal((f.nodes.cpModelPop.innerHTML.match(/aria-pressed="true" data-model="shared"/g) || []).length, 1);
+  const restored = f.picker.restoreSelection({adapterId: 'pi', modelName: 'shared', providerId: 'a'});
+  await tick(); f.requests.at(-1).resolve({usable: ['a', 'b'].map(providerId => ({name: 'shared', providerId,
+    providerName: 'Renamed Gateway', label: 'Account ' + providerId}))});
+  assert.equal(await restored, true);
+  assert.equal(f.picker.value().providerId, 'a');
+  assert.equal(f.picker.label(), 'Account a');
+});
 
 test('first chat distinguishes an empty catalog, unknown Hub state and a working local or native choice', async () => {
   const f = fixture();

@@ -849,7 +849,7 @@
     const label = String(title || (taskSnapshot && taskSnapshot.title) ||
       (mapped && mapped.title) || '\u5f53\u524d\u534f\u4f5c\u9700\u6c42').trim();
     const selection = { adapterId: ctx._sessionOptions.adapterId,
-      modelName: ctx._sessionOptions.modelName, reasoningEffort: ctx._sessionOptions.reasoningEffort,
+      modelName: ctx._sessionOptions.modelName, modelProviderId: ctx._sessionOptions.modelProviderId || '', reasoningEffort: ctx._sessionOptions.reasoningEffort,
       ...(opts.sessionOptions || {}) };
     const recoveryScope = taskRecoveryScope(taskSnapshot);
     ctx._taskOpenPending = true;
@@ -895,6 +895,7 @@
     // dispatch supplies sessionOptions, including an intentional empty default.
     if (mappedChatId) {
       if (!Object.hasOwn(opts.sessionOptions || {}, 'modelName')) delete selection.modelName;
+      if (!Object.hasOwn(opts.sessionOptions || {}, 'modelProviderId')) delete selection.modelProviderId;
       if (!Object.hasOwn(opts.sessionOptions || {}, 'reasoningEffort')) delete selection.reasoningEffort;
     }
     // A reserved or released archive can retain its id without a live handle.

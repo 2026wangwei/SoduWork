@@ -30,9 +30,10 @@ function create(model, adapterId, capabilityIds) {
     cfg.llm = {
       base: String(model.baseUrl), key: String(model.key || ''), model: wireModel,
       ...(model.localOnly ? { localOnly: true, authMode: model.authMode || 'api-key' } : {}),
+      ...(!model.localOnly && model.quotaProvider ? { quotaProvider: model.quotaProvider } : {}),
+      ...(!model.localOnly && model.selectionName ? { selectionName: model.selectionName } : {}),
       ...(model.quotaVersion === 2 && model.quotaUsageToken && !model.localOnly ? {
         quotaVersion: 2, quotaUsageToken: model.quotaUsageToken,
-        quotaProvider: model.quotaProvider || '',
       } : {}),
       maxOutputTokens: modelSelection.outputLimit(model),
       ...(['none', 'always', 'controllable'].includes(model.thinkingMode)

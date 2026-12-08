@@ -64,6 +64,17 @@ const authenticatedOperations = {
   download: api => api.downloadClientRelease('synthetic-release', 'fixture.bin'),
 }
 
+test('mail reauthentication exposes the structured 403 code and preserves the active login', async t => {
+  const f = await fixture(t)
+  for (const code of ['MAIL_REAUTH_REQUIRED', 'MAIL_REAUTH_FAILED']) {
+    f.respond(403, { detail: { code, message: 'Confirmation required' } })
+    await assert.rejects(f.api.saveMailSettings({}), error =>
+      error.status === 403 && error.code === code && error.message === 'Confirmation required')
+  }
+  assert.deepEqual(f.events, [])
+  assert.ok(f.exports.getToken())
+})
+
 test('client release upload sends one installer and channel without a signing manifest', async t => {
   const f = await fixture(t)
   f.respond(200, { ok: true, created: true })

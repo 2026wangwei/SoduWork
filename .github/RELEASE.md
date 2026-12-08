@@ -60,6 +60,14 @@ Installers stay on the ephemeral runner while binary distribution review remains
 pending. This workflow neither creates a Release nor supplies
 upgrade-acceptance receipts to `Draft release`.
 
+For Windows, configure the repository Actions secrets `SSLTRUS_ACCESS_KEY`,
+`SSLTRUS_ACCESS_SECRET` and `SSLTRUS_CERT_CODE` for the signing subscription.
+Select `signed_windows` in **Native package validation** to build the Windows
+x64 installer, verify timestamped Authenticode signatures and run native
+installation acceptance. Download the installer and its validation receipt
+from the `signed-windows-validation` artifact. The Windows jobs in **Draft
+release** and **On-demand client packages** use the same signing path.
+
 To exercise Linux signing with repository secrets before a Release, enable
 `signed_linux` in **Native package validation**. This runs only the Linux build,
 signs the actual installers, verifies the committed upgrade baselines and runs

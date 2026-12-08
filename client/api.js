@@ -1306,6 +1306,16 @@
   var SoduWorkAPI = {
     get online() { return _online; },
     conversationProjects: () => domainRead('conversation-projects', '/conversation-projects'),
+    saveConversationProjects: async (directoryRevision, edits) => {
+      var scope = domainScope();
+      try {
+        return await jfetch('/conversation-projects/batch', {
+          method: 'POST', body: JSON.stringify({directoryRevision, edits}),
+        });
+      } finally {
+        await invalidateDomain('conversation-projects', scope);
+      }
+    },
     saveConversationProject: async (id, body) => {
       var scope = domainScope();
       var result = await jfetch('/conversation-projects/' + encodeURIComponent(id), {method: 'PUT', body: JSON.stringify(body)});

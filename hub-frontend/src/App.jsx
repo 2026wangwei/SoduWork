@@ -47,6 +47,15 @@ function rememberScreen(id) {
 }
 const screenHash = id => '#/' + id
 const adminHash = hash => hash.startsWith('#/')
+const publicHomeHref = '/?view=public'
+
+function enterConsoleFromPublicHome() {
+  const url = new URL(window.location.href)
+  url.searchParams.delete('view')
+  if (!adminHash(url.hash)) url.hash = screenHash(savedScreen())
+  // Keep the public page and its section in browser history.
+  window.location.assign(url.href)
+}
 
 let SSO_ERROR = ''
 try {
@@ -99,6 +108,16 @@ const canLeavePage = proceed => {
   return window.dispatchEvent(new CustomEvent('soduwork-before-admin-leave', {
     cancelable: true, detail: { proceed: () => { if (!resumed) { resumed = true; proceed() } } },
   }))
+}
+
+export function PublicHome() {
+  return (
+    <>
+      <Landing onLogin={enterConsoleFromPublicHome} />
+      <LocaleSettings floating />
+      <ToastHost />
+    </>
+  )
 }
 
 export default function App() {
@@ -291,6 +310,7 @@ export default function App() {
           <img src="/soduwork.png" alt="" className="logo-box" style={{ width: 44, height: 44 }} />
           <h2>{tx("SoduWork 管理端是管理端")}</h2>
           <p>{tx("你好，")}{(me && (me.displayName || me.username)) || tx("同事")}{tx("。日常需求、收件箱认领和工作日报都在")}<b>{tx("桌面端「SoduWork」")}</b>{tx("里完成；")}<br />{tx("这里是负责人与管理员使用的管理控制台。如需管理权限，请联系管理员为你的角色开通。")}</p>
+          <a className="btn btn-ghost" href={publicHomeHref} target="_blank" rel="noreferrer">{tx("查看公开首页")}</a>
           <button className="btn btn-ghost" onClick={logout}>{tx("退出登录")}</button>
         </div>
         <ToastHost />
@@ -311,11 +331,12 @@ export default function App() {
           menuButton.current?.focus()
         }
       }}>
-        <div className="brand">
+        <a className="brand brand-home" href={publicHomeHref} target="_blank" rel="noreferrer"
+          title={tx("查看公开首页（新标签页）")} aria-label={tx("查看公开首页（新标签页）")}>
           <img src="/soduwork.png" alt="" className="logo-box" />
           <span className="brand-copy"><b>{t('brand.title')}</b><small>{tx("企业智能工作台")}</small></span>
           <span className="brand-edition">{tx("企业")}</span>
-        </div>
+        </a>
         <button className="btn admin-menu-toggle" type="button" ref={menuButton}
           aria-controls="admin-nav" aria-expanded={menuOpen}
           onClick={() => setMenuOpen(open => !open)}>{t('nav.menu')}</button>
@@ -395,6 +416,8 @@ export default function App() {
               <h1>{cur && navLabel(cur)}</h1>
             </div>
             <div className="top-actions">
+              <a className="icon-btn top-home" href={publicHomeHref} target="_blank" rel="noreferrer"
+                title={tx("查看公开首页（新标签页）")} aria-label={tx("查看公开首页（新标签页）")}><Icon name="home" /></a>
               <details ref={healthRef} className={`env is-${health.state}`}>
                 <summary aria-label={healthTitle + " · " + tx("服务版本信息")}><span className={healthOk ? "dot" : "dot off"} aria-hidden="true" /><span className="env-copy"><b>{healthTitle}</b><small>{healthSub}</small></span></summary>
                 <dl className="env-details">

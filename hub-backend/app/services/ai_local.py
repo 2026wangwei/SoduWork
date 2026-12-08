@@ -767,6 +767,8 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
             "eventDestination": cfg.get("_eventDestination") or "hub",
             "model": model,
             "modelLocalOnly": dict(cfg.get("llm") or {}).get("localOnly") is True,
+            "modelSelectionName": (cfg.get("llm") or {}).get("selectionName", model) if prof.get("needs_llm") else model,
+            "providerId": (cfg.get("llm") or {}).get("quotaProvider", "") if prof.get("needs_llm") else "",
             "reasoningEffort": reasoning_effort,
             # Delivery mode belongs to the node; a development task's requirements node still returns its document.
             "artifactMode": artifact_mode,
@@ -1023,7 +1025,8 @@ def session_sync(cfg: dict, ref: str, since: int = 0, limit: int = 400) -> dict:
             cli = run.get("cli") or ""
             cli_name = (_PROFILES.get(cli) or {}).get("name") or cli
             cli_sid, model = run.get("cliSid") or "", run.get("model") or ""
-            reasoning_effort = str(run.get("reasoningEffort") or "")
+            from .execution_selection import current
+            active_selection = current(run)
             usage = copy.deepcopy(dict(run.get("usage") or {}))
             started, ended = run.get("started") or 0, run.get("ended") or 0
             first_started = run.get("firstStarted") or started
@@ -1057,8 +1060,7 @@ def session_sync(cfg: dict, ref: str, since: int = 0, limit: int = 400) -> dict:
             "cli": cli, "cliName": cli_name, "cliSid": cli_sid, "model": model,
             runner_usage_receipts.PRIVACY_MARKER: metadata_private,
             **event_destination,
-            "activeExecutionSelection": {"agentId": cli, "modelName": model,
-                "reasoningEffort": reasoning_effort},
+            "activeExecutionSelection": active_selection,
             # Report cumulative usage separately from current context occupancy.
             "usage": usage,
             "firstStarted": first_started,
