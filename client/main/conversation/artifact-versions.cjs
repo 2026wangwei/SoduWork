@@ -250,7 +250,8 @@ async function pinLegacyDeliveries(profile, id, history, guard) {
 // Keep issued version IDs readable; ordinary record() remains immutable.
 async function repairEarlyPiVersions(profile, id, history, journal, guard) {
   const archive = history?.archive;
-  if (!archive?.versions?.length || history.transferId || history.root !== journal?.cwd ||
+  if (!archive?.versions?.length || history.transferId ||
+      !require('./file-change-journal').matchesRoot(history.root, journal?.cwd) ||
       !Array.isArray(journal.piCompletedWrites)) return history;
   const receipts = new Map((archive.files || []).map(file => [file.relative, file]));
   const records = [...(history.items || []), ...(history.resources || [])].filter(row => !row.archiveOnly);

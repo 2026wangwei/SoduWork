@@ -160,6 +160,15 @@ test('legacy Pi repair needs a completed native turn and its matching final arch
   assert.equal(await repair(f.saved, { ...f.nativeJournal, piCompletedWrites: [] }), f.saved);
   const wrongHash = structuredClone(f.nativeJournal); wrongHash.piCompletedWrites[0].sha256 = '0'.repeat(64);
   assert.equal(await repair(f.saved, wrongHash), f.saved);
+  for (const cwd of [path.dirname(f.cwd), f.cwd + path.sep + '..' + path.sep + path.basename(f.cwd)])
+    assert.equal(await repair(f.saved, { ...f.nativeJournal, cwd }), f.saved);
+  const linkedRoot = path.join(f.workRoot, 'linked-native-root');
+  fs.symlinkSync(f.cwd, linkedRoot, 'junction');
+  assert.equal(await repair(f.saved, { ...f.nativeJournal, cwd: linkedRoot }), f.saved);
+  // Native Windows paths can expand an 8.3 journal spelling. A trailing
+  // separator exercises the same identity-vs-string distinction on every OS.
+  const sameRoot = await repair(f.saved, { ...f.nativeJournal, cwd: f.cwd + path.sep });
+  assert.equal(sameRoot.archive.versions.length, 2);
   // A subsequent workspace edit is not an alternate source for the correction.
   f.write('index.html', '<body>Unrelated later edit</body>');
   const fixed = await repair();
