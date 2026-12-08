@@ -5,6 +5,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const script = fs.readFileSync(path.join(__dirname, '../core/i18n.js'), 'utf8');
 
+test('archive recovery status and actions follow the active chat locale', () => {
+  const c = client();
+  for (const phrase of ['仍在打开对话…', '已取消打开对话', '会话设置已变化，请重新发送', '取消', '重试']) {
+    for (const locale of ['en-US', 'ja-JP', 'ko-KR']) {
+      assert.notEqual(c.api.translateText(phrase, locale), phrase, locale + ' ' + phrase);
+    }
+  }
+});
+
 test('sent attachment actions and recovery messages follow the selected locale', () => {
   const c = client();
   for (const message of ['打开附件', '打开文件位置', '附件文件已变化，请重新添加原文件', '无法确认这条会话在本机的工作目录', '本机附件文件已不存在，请重新添加原文件',

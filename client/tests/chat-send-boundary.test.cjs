@@ -665,14 +665,14 @@ test('explicitly clearing a conversation draft also dismisses its retained failu
 });
 
 for (const timedOut of [false, true]) {
-  test(`obsolete conversation open ${timedOut ? 'timeout' : 'rejection'} cannot replace the active conversation`, async () => {
+  test(`obsolete new conversation open ${timedOut ? 'timeout' : 'rejection'} cannot replace the active conversation`, async () => {
     const opened = deferred(), deadline = deferred(), released = [], failures = [];
     const ctx = { _viewEpoch: 1, _sessionOptions: {}, _api: () => ({ open: () => opened.promise, release: ref => released.push(ref) }),
       _awaitBounded: promise => timedOut ? deadline.promise : promise, OPEN_TIMEOUT_MS: 30000,
       _fail: (...args) => failures.push(args), Promise, global: {} };
     ctx.ctx = ctx;
     vm.createContext(ctx); vm.runInContext(section('  async function _ensureOnce(', '  async function _send('), ctx);
-    const pending = ctx._ensureOnce('archive-a', 1); await flush(); ctx._viewEpoch++;
+    const pending = ctx._ensureOnce(undefined, 1); await flush(); ctx._viewEpoch++;
     if (timedOut) deadline.reject(Object.assign(Error('open timed out'), { code: 'SODUWORK_OPEN_TIMEOUT' }));
     else opened.reject(Error('open failed'));
     assert.equal(await pending, false); assert.deepEqual(failures, []);
