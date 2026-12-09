@@ -266,12 +266,12 @@ def ready_for(item, branch, sha):
     return item["target_commitish"] == sha and item["name"] == ready_title(branch, sha)
 
 
-def scheduled_branches(repo):
+def scheduled_branches(repo, excluded=()):
     releases = list(api_items("/releases"))
     result = []
     for item in api_items("/branches?protected=true"):
         branch, sha = item["name"], item["commit"]["sha"]
-        if not re.fullmatch(r"release/(0|[1-9]\d*)\.(0|[1-9]\d*)\.x", branch):
+        if branch in excluded or not re.fullmatch(r"release/(0|[1-9]\d*)\.(0|[1-9]\d*)\.x", branch):
             continue
         drafts = [r for r in releases if rolling_run(r, branch, repo)]
         if len(drafts) == 1 and ready_for(drafts[0], branch, sha):
@@ -383,7 +383,8 @@ def main():
     parser.add_argument("--folder", type=Path)
     args = parser.parse_args()
     if args.command == "scheduled-branches":
-        branches = scheduled_branches(os.environ["GITHUB_REPOSITORY"])
+        branches = scheduled_branches(os.environ["GITHUB_REPOSITORY"],
+                                      os.environ.get("ROLLING_DRAFT_EXCLUDED_BRANCHES", "").split())
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print("branches=" + json.dumps(branches), file=output)
         print("Branches due for a rolling draft:", branches)

@@ -25,6 +25,7 @@ jobs:
         run: python3 tools/github/release.py scheduled-branches
         env:
           GH_TOKEN: ${{ github.token }}
+          ROLLING_DRAFT_EXCLUDED_BRANCHES: ${{ vars.ROLLING_DRAFT_EXCLUDED_BRANCHES }}
 
   dispatch:
     needs: discover
