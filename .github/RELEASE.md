@@ -74,8 +74,12 @@ digests. Publication still requires the independent protected Release workflow.
 1. Set the repository variable `PUBLIC_RELEASE_REPOSITORY` to the final public repository's `owner/name`. The workflow must exist on the default branch before its manual entry appears in Actions.
 2. Protect every maintained `release/X.Y.x` branch, prohibit force pushes and restrict updates to maintainers. Protect `v*`; prohibit moving or deleting published tags. A new maintenance branch must be protected before its first release workflow run.
 3. Create the `public-release` Environment in advance, configure **Required reviewers**, restrict deployment to protected release branches and disable administrator bypass. Configure self-review according to team responsibilities. Preflight checks the actual reviewer gate through the GitHub API and fails if it is missing; it does not rely on YAML to create the environment automatically.
-4. Keep `GITHUB_TOKEN` read-only by default. Only the draft upload job receives `contents: write` and `actions: read`. Do not configure company credentials, cluster addresses, private registries, upload tokens or SSH keys. PR jobs receive no release credentials; these workflows do not use `pull_request_target` or self-hosted runners.
+4. Keep `GITHUB_TOKEN` read-only by default. The rolling draft check and draft upload jobs receive `contents: write` and `actions: read`. Do not configure company credentials, cluster addresses, private registries, upload tokens or SSH keys. PR jobs receive no release credentials; these workflows do not use `pull_request_target` or self-hosted runners.
 5. Allow the official checkout/setup/artifact actions pinned to commit SHAs. Artifacts are downloaded from the current run; final publication uses the candidate's immutable artifact ID. Candidates are retained for 30 days and must be approved before expiry. Expired or missing artifacts require a new candidate, not receipts borrowed from another run.
+
+## Rolling drafts
+
+The default branch scheduler dispatches **Draft release** on this maintenance branch with `version=rolling` and `component=all`. The build reads the version at the checked-out commit. Under the branch concurrency lock it reuses a verified rolling draft for the same commit. A changed commit gets its own pending tag, for example `rolling-1.14.x-12345`. After verifying all new assets, the job removes earlier automatic drafts for this series. Explicit-version builds continue to use the release procedure below.
 
 ## Release procedure
 
