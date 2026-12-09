@@ -34,7 +34,8 @@ test('草稿 Agent/模型选择只返回同一会话的选项，完全访问沿�
   const f=fixture();await f.controls.runtimes();f.controls.state();await tick();
   const agent=f.controls.selectRuntime('pi');assert.equal(agent.ok,true);assert.equal(agent.snapshot.workOnly,true);
   assert.equal(agent.adapterId,'pi');assert.equal(f.ctx._sessionId,'work-a');
-  const model=f.controls.selectModel('chosen','所选模型');assert.equal(model.selection.name,'chosen');
+  const model=f.controls.selectModel('chosen','所选模型','provider-b');assert.equal(model.selection.name,'chosen');
+  assert.equal(model.selection.providerId,'provider-b');
   assert.equal(await f.controls.chooseAccess('full','pi',{}),true);
   assert.equal(f.ctx._sessionOptions.accessMode,'full');assert.equal(f.ctx._sessionOptions.accessConsentId,'confirmed');
   assert.equal(f.calls.filter(x=>x[0]==='consent').length,1);

@@ -189,6 +189,12 @@ const onPiEvent = (ev) => {
     // Stamp the SDK-owned message before provenance projection creates a copy.
     // The SDK persists the original object after notifying its subscribers.
     stampUsage(ev);
+    const message = ev?.message;
+    if (ev?.type === 'message_end' && message?.role === 'assistant' && message.stopReason === 'error' &&
+        !ctx.prep.model.localOnly && message.model === ctx.prep.model.id && message.provider === ctx.prep.provider &&
+        require('./model-errors').describe(message.errorMessage, false, message.usageLocalOnly).code === 'hub_proxy_ticket_invalid') {
+      require('./model-config').rejectTicket(ctx.identity, ctx.prep.model);
+    }
     const activeTurn = ctx.turnQueue.active();
     if (activeTurn && (ev.type === 'agent_start' || ev.type === 'message_end')) {
       const refusal = ev.afterToolResultId && require('./model-errors').describe(ev.message.errorMessage);

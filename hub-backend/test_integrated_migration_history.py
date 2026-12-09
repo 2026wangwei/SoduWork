@@ -29,10 +29,89 @@ from app.schema_migrations import (
 
 OLD_MERGE = "0067_merge_release_account_ownership"
 CANONICAL_MERGE = "0067_merge_account_ownership"
-CURRENT_HEAD = "0097_model_advertised_window"
+CURRENT_HEAD = "0101_attachment_write_order"
 
 
 class IntegratedMigrationHistoryTests(unittest.TestCase):
+    def test_attachment_order_upgrade_and_downgrade_preserve_rows_and_timestamps(self):
+        from importlib import import_module
+        migration = import_module("migrations.versions.0101_attachment_write_order")
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
+            conn.exec_driver_sql("CREATE TABLE attachment (id TEXT PRIMARY KEY, created_at TIMESTAMP)")
+            timestamp = "2026-01-01 12:34:56.123456"
+            insert = "INSERT INTO attachment (id, created_at) VALUES (?, ?)"
+            conn.exec_driver_sql(insert, ("legacy", timestamp))
+            migration.upgrade()
+            migration.migrate_schema(conn)  # An existing metadata table can also enter legacy adoption.
+            conn.exec_driver_sql(insert, [("z-first", timestamp), ("a-second", timestamp)])
+            self.assertEqual(conn.exec_driver_sql(
+                "SELECT id, created_at, write_order FROM attachment ORDER BY write_order").all(),
+                [("legacy", timestamp, None), ("z-first", timestamp, 1), ("a-second", timestamp, 2)])
+            self.assertIn("ix_attachment_write_order",
+                          [row[1] for row in conn.exec_driver_sql("PRAGMA index_list(attachment)")])
+            migration.downgrade()
+            self.assertEqual([row[1] for row in conn.exec_driver_sql("PRAGMA table_info(attachment)")],
+                             ["id", "created_at"])
+            conn.exec_driver_sql(insert, ("after-downgrade", timestamp))
+            self.assertEqual(conn.exec_driver_sql("SELECT id, created_at FROM attachment ORDER BY id").all(),
+                             [(name, timestamp) for name in ("a-second", "after-downgrade", "legacy", "z-first")])
+
+    def test_mcp_receipt_upgrade_downgrade_preserves_existing_workflow(self):
+        with tempfile.TemporaryDirectory(prefix="soduwork-mcp-schema-") as temporary:
+            database = Path(temporary) / "test.db"
+            with closing(sqlite3.connect(database)) as connection:
+                connection.executescript("""
+                    CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY);
+                    INSERT INTO alembic_version VALUES ('0097_model_advertised_window');
+                    CREATE TABLE library_item (id VARCHAR(36) PRIMARY KEY);
+                    CREATE TABLE automation_workflow_run (id VARCHAR(36) PRIMARY KEY, state TEXT);
+                    INSERT INTO automation_workflow_run VALUES ('existing', 'running');
+                    CREATE TABLE attachment (id VARCHAR(36) PRIMARY KEY);
+                """)
+            environment = {"DATABASE_URL": "sqlite+aiosqlite:///" + database.as_posix(),
+                           "SODUWORK_DATA_ROOT": str(Path(temporary) / "data")}
+            with patch.dict(os.environ, environment):
+                get_settings.cache_clear()
+                try:
+                    config = _config()
+                    command.upgrade(config, "head")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT * FROM automation_workflow_run").fetchone(), ("existing", "running", None))
+                        columns = connection.execute("PRAGMA table_info(mcp_task_create_receipt)").fetchall()
+                        self.assertEqual([column[1] for column in columns],
+                                         ["id", "request_digest", "task_id", "direct_started",
+                                          "result", "legacy_until"])
+                        self.assertEqual([column[1] for column in columns if column[5]], ["id"])
+                        insert = "INSERT INTO mcp_task_create_receipt (id,request_digest,task_id) VALUES (?,?,?)"
+                        connection.execute(insert, ("fixture-key", "digest", "task"))
+                        self.assertEqual(connection.execute(
+                            "SELECT direct_started, result, legacy_until FROM mcp_task_create_receipt"
+                        ).fetchone(), (0, None, None))
+                        with self.assertRaises(sqlite3.IntegrityError):
+                            connection.execute(insert, ("fixture-key", "other-digest", "task2"))
+                        connection.rollback()
+                    command.downgrade(config, "0098_main_workflow_poll_fairness")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT * FROM automation_workflow_run").fetchone(), ("existing", "running", None))
+                        self.assertFalse(connection.execute(
+                            "PRAGMA table_info(mcp_task_create_receipt)").fetchall())
+                    command.downgrade(config, "0097_model_advertised_window")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT * FROM automation_workflow_run").fetchone(), ("existing", "running"))
+                    command.upgrade(config, "head")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute("SELECT version_num FROM alembic_version").fetchone(),
+                                         (CURRENT_HEAD,))
+                        self.assertEqual(connection.execute(
+                            "SELECT COUNT(*) FROM mcp_task_create_receipt").fetchone(), (0,))
+                finally:
+                    get_settings.cache_clear()
+
     def test_chat_source_migration_preserves_original_receipts_and_counters(self):
         from importlib import import_module
         migration = import_module("migrations.versions.0096_usage_chat_source")
@@ -130,6 +209,10 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
         script = ScriptDirectory.from_config(_config())
         self.assertEqual(script.get_heads(), [CURRENT_HEAD])
         expected = {
+            CURRENT_HEAD: "0100_library_purge_attempts",
+            "0100_library_purge_attempts": "0099_main_mcp_task_receipts",
+            "0099_main_mcp_task_receipts": "0098_main_workflow_poll_fairness",
+            "0098_main_workflow_poll_fairness": "0097_model_advertised_window",
             "0095_business_record_source": "0094_review_recipient",
             "0097_model_advertised_window": "0096_usage_chat_source",
             "0096_usage_chat_source": "0095_business_record_source",

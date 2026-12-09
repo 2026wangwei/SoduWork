@@ -493,7 +493,7 @@ test('恢复身份末检等待期间已启动会话不能返回草稿执行选�
 });
 
 test('仅表单会话独立保存执行选择，跨实例恢复且不读取表单 seed', async t => {
-  const f = await fixture(t), selection = draftSelection();
+  const f = await fixture(t), selection = draftSelection({modelProviderId: 'provider-b'});
   const made = await f.store.reserve({ title: '保存执行选择', draftSelection: selection });
   assert.equal(made.ok, true, made.reason);
   assert.deepEqual(made.draftSelection, selection);
@@ -1108,4 +1108,29 @@ test('迟到失败不会删除被其他会话替换或已经出现消息的存�
     assert.equal((await f.store.reserve({ title: '不可删除另一个写入者' })).ok, false);
     assert.equal(fs.existsSync(f.planned().file), true);
   }
+});
+
+test('云端交接会话恢复为只读结果，本地未知会话仍报缺失错误', async t => {
+  const remoteId = 'cloud-sync-' + 'a'.repeat(40);
+  const f = await fixture(t, { cloudHistory: { isRemoteKnown: async id => id === remoteId } });
+  const restored = await f.store.read(remoteId);
+  assert.equal(restored.ok, true, restored.reason);
+  assert.equal(restored.sessionId, remoteId);
+  assert.deepEqual(restored.cards, []);
+  assert.equal(restored.workOnly, false);
+  assert.equal(restored.draftSelection, null);
+  assert.equal(restored.draftSelectionRevision, 0);
+  // A local id without a handoff record still reports the ordinary
+  // missing-conversation error, so the renderer keeps its blocked banner.
+  assert.equal((await f.store.read('chat-missing')).ok, false);
+});
+
+test('Hub-side branch conversations pass through the cloud directory as readonly results', async t => {
+  const branchId = 'cloud-9ecef1a8-8ac2-4694-9f5c-dcd2af560fcf';
+  const f = await fixture(t, { cloudHistory: { isRemoteKnown: async id => id === branchId } });
+  const restored = await f.store.read(branchId);
+  assert.equal(restored.ok, true, restored.reason);
+  assert.equal(restored.sessionId, branchId);
+  assert.deepEqual(restored.cards, []);
+  assert.equal(restored.workOnly, false);
 });

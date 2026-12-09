@@ -60,6 +60,14 @@ Installers stay on the ephemeral runner while binary distribution review remains
 pending. This workflow neither creates a Release nor supplies
 upgrade-acceptance receipts to `Draft release`.
 
+For Windows, configure the repository Actions secrets `SSLTRUS_ACCESS_KEY`,
+`SSLTRUS_ACCESS_SECRET` and `SSLTRUS_CERT_CODE` for the signing subscription.
+Select `signed_windows` in **Native package validation** to build the Windows
+x64 installer, verify timestamped Authenticode signatures and run native
+installation acceptance. Download the installer and its validation receipt
+from the `signed-windows-validation` artifact. The Windows jobs in **Draft
+release** and **On-demand client packages** use the same signing path.
+
 To exercise Linux signing with repository secrets before a Release, enable
 `signed_linux` in **Native package validation**. This runs only the Linux build,
 signs the actual installers, verifies the committed upgrade baselines and runs
@@ -142,6 +150,19 @@ do not trigger an automatic upgrade. Old separate CN/Global installation identit
 still require the previously documented manual migration.
 
 ## User-facing release notes
+
+For the first release that includes the macOS upgrade handoff fix, include this
+instruction in the release notes for users upgrading from an earlier client.
+
+**English**
+
+> If SoduWork is running, switch to it and press ⌘Q to quit. Drag the new
+> SoduWork.app into Applications and choose Replace when Finder prompts you.
+> Once the copy finishes, open SoduWork from Applications.
+
+**简体中文**
+
+> 如果 SoduWork 正在运行，请切回 SoduWork 并按 ⌘Q 退出。将新版 SoduWork.app 拖入「应用程序」，在访达提示时选择「替换」。复制完成后，从「应用程序」打开 SoduWork。
 
 For `client` and `all`, the `release-notes` job runs after preflight and before
 native builds. It compares the last published desktop ancestor release with the

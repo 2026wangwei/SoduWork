@@ -3,21 +3,23 @@ PostgreSQL.
 """
 import uuid
 from datetime import datetime, timezone
+from importlib import import_module
 
 from sqlalchemy import (
-    BigInteger,
     JSON,
+    BigInteger,
     Boolean,
     DateTime,
+    FetchedValue,
     ForeignKey,
     Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
-    func,
-    false,
     event,
+    false,
+    func,
     inspect,
     select,
 )
@@ -580,6 +582,18 @@ class Domain(Base):
 # WorkflowRun and NodeRun retain runtime state; legacy definition tables are no longer read or written.
 
 
+class McpTaskCreateReceipt(Base):
+    """One MCP create operation, retained independently of task deletion."""
+    __tablename__ = "mcp_task_create_receipt"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    request_digest: Mapped[str] = mapped_column(String(64))
+    task_id: Mapped[str] = mapped_column(String(36))
+    direct_started: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    result: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    legacy_until: Mapped[int | None] = mapped_column(BigInteger)
+
+
 class TaskEvent(Base):
     """Task lifecycle audit event, including creation, advancement, rejection, and reassignment."""
     __tablename__ = "task_event"
@@ -841,6 +855,27 @@ class Attachment(Base):
     node_run_id: Mapped[str] = mapped_column(String(36), default="", index=True)
     evidence_meta: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    write_order: Mapped[int | None] = mapped_column(BigInteger, index=True, server_default=FetchedValue())
+
+    @classmethod
+    def chronological_order(cls, *, newest_first=False):
+        """Only legacy rows lack a database-assigned write order. Keep their original UUID tie-break."""
+        keys = (cls.created_at, func.coalesce(cls.write_order, 0), cls.id)
+        return tuple(key.desc() for key in keys) if newest_first else keys
+
+
+@event.listens_for(Attachment, "before_insert")
+def _sqlite_attachment_time(_mapper, connection, row):
+    # SQLite CURRENT_TIMESTAMP has whole-second precision. PostgreSQL already
+    # supplies a shared, subsecond clock across all Hub instances.
+    if connection.dialect.name == "sqlite" and row.created_at is None:
+        row.created_at = datetime.now(timezone.utc)
+
+
+@event.listens_for(Attachment.__table__, "after_create")
+def _install_attachment_write_order(_table, connection, **_kwargs):
+    # Keep tables created directly from metadata in sync with migrated databases.
+    import_module("migrations.versions.0101_attachment_write_order").install_write_order(connection)
 
 
 class MateMessage(Base):

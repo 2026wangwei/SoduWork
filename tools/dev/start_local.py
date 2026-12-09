@@ -623,6 +623,8 @@ def main(argv=None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="Check prerequisites and HTTP port availability without installing or changing files")
     mode.add_argument("--prepare-only", action="store_true", help="Install dependencies and build the UI, without starting a service or asking for a password")
+    mode.add_argument("--prepare-runtime", choices=("electron", "portablegit"),
+                      help="Prepare only the selected desktop runtime in this instance without starting a service")
     parser.add_argument("--password-stdin", action="store_true", help="Read the first administrator password from stdin, never arguments or a file")
     args = parser.parse_args(argv)
     if not 1024 <= args.port <= 65535:
@@ -634,8 +636,10 @@ def main(argv=None) -> int:
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         check_source_checkout(ROOT)
-        if args.desktop:
-            check_desktop_session()
+        if args.prepare_runtime == 'portablegit' and sys.platform != 'win32':
+            raise StartupError('PortableGit is only available on Windows.')
+        if args.desktop or args.prepare_runtime:
+            check_desktop_session(require_display=not args.prepare_runtime)
         if args.check:
             profile = desktop_profile(args.data_dir.expanduser().resolve()) if args.desktop else None
             dependency_report(desktop=args.desktop)
@@ -656,6 +660,10 @@ def main(argv=None) -> int:
             print(f"数据目录 / Data directory: {state}\n详细日志 / Detailed log: {state / 'startup.log'}\n"
                   "首次启动需要联网下载依赖，可能需要数分钟。已完成的步骤会复用，请勿重复启动。\n"
                   "First setup downloads dependencies and can take several minutes. Completed steps are reused.", flush=True)
+            if args.prepare_runtime:
+                prepare_desktop(state, state / 'startup.log', runtime=args.prepare_runtime)
+                print(f"已完成运行时准备 / Finished preparing {args.prepare_runtime}.")
+                return 0
             if args.prepare_only:
                 prepare(state, state / 'startup.log')
                 if args.desktop:
@@ -665,7 +673,7 @@ def main(argv=None) -> int:
             serve(state, config, args)
         return 0
     except DataDirectoryInUse as exc:
-        if args.desktop and not args.prepare_only:
+        if args.desktop and not (args.prepare_only or args.prepare_runtime):
             try:
                 attached = attach_to_browser_session(state)
             except KeyboardInterrupt:
@@ -695,7 +703,7 @@ def main(argv=None) -> int:
         return 1
     except KeyboardInterrupt:
         print("\nSoduWork stopped. Your data is retained.")
-        return 0
+        return 130 if args.prepare_runtime else 0
     except (StartupError, OSError, subprocess.SubprocessError) as exc:
         print(f"\nSoduWork 启动未完成 / SoduWork could not start: {exc}\n"
               "修正上方问题后，重新运行同一个启动文件；无需删除数据或重装整个工程。\n"

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -240,6 +241,96 @@ class OutboxTests(unittest.TestCase):
             first = box.pending()
             second = box.pending(after_ref=first[-1]["ref"])
             self.assertEqual([p["ref"] for p in second[:2]], ["ref-12", "ref-13"])
+
+    def test_batch_selection_does_not_scan_the_retained_backlog(self):
+        with tempfile.TemporaryDirectory() as root:
+            box = Outbox(root, "fixture")
+            refs = ["ref-%04d" % number for number in range(512)]
+            for ref in refs:
+                box.append(snapshot(ref=ref), (ref, 1, "done"))
+            connect = box._connect
+            steps = 0
+
+            def progress():
+                nonlocal steps
+                steps += 100
+
+            @contextmanager
+            def counted_connection():
+                with connect() as connection:
+                    connection.set_progress_handler(progress, 100)
+                    yield connection
+
+            with patch.object(box, "_connect", counted_connection):
+                for position in (0, 256, 508, 512):
+                    expected = (refs[position:] + refs[:position])[:12]
+                    for mode in ("pending", "replay"):
+                        with self.subTest(position=position, mode=mode):
+                            steps = 0
+                            if mode == "pending":
+                                packets = box.pending(after_ref=refs[position - 1] if position else "")
+                            else:
+                                packets = [packet for _, packet in box.replay_pending(after_id=position)]
+                            self.assertEqual([packet["ref"] for packet in packets], expected)
+                            # Count actual SQLite work, not elapsed time or a particular query plan.
+                            self.assertLess(steps, 2000)
+
+    def test_cyclic_batches_preserve_limits_and_oldest_unacknowledged_packets(self):
+        with tempfile.TemporaryDirectory() as root:
+            box = Outbox(root, "fixture")
+            for ref in ("c", "a", "b"):
+                for seq in (1, 2):
+                    box.append(snapshot(ref=ref, seqs=(seq,)), (ref, seq, "running"))
+            for limit in (0, 1, 3, 10, -1):
+                with self.subTest(limit=limit):
+                    expected = ["c", "a", "b"]
+                    if limit >= 0:
+                        expected = expected[:limit]
+                    packets = box.pending(limit, after_ref="b")
+                    self.assertEqual([(p["ref"], p["deliverySeq"]) for p in packets],
+                                     [(ref, 1) for ref in expected])
+                    ids = [5, 6, 1, 2, 3, 4]
+                    self.assertEqual([row[0] for row in box.replay_pending(limit, after_id=4)],
+                                     ids[:limit] if limit >= 0 else ids)
+            box.acknowledge(box.pending(after_ref="b")[0])
+            self.assertEqual([(p["ref"], p["deliverySeq"]) for p in box.pending(3, after_ref="b")],
+                             [("c", 2), ("a", 1), ("b", 1)])
+            # A removed cursor still selects the next retained packet before wrapping.
+            self.assertEqual([row[0] for row in box.replay_pending(6, after_id=1)], [2, 3, 4, 5, 6])
+
+    def test_wraparound_reads_one_snapshot_when_another_connection_acknowledges(self):
+        for mode in ("pending", "replay"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as root:
+                box = Outbox(root, "fixture")
+                writer = Outbox(root, "fixture")
+                for ref in ("a", "b", "c"):
+                    box.append(snapshot(ref=ref), (ref, 1, "done"))
+                acknowledged = box.pending(1)[0]
+                connect = box._connect
+                changed = False
+
+                @contextmanager
+                def concurrent_connection():
+                    with connect() as connection:
+                        def execute(sql, parameters=()):
+                            nonlocal changed
+                            cursor = connection.execute(sql, parameters)
+                            if sql.lstrip().upper().startswith("SELECT") and not changed:
+                                rows = cursor.fetchall()
+                                changed = True
+                                self.assertTrue(writer.acknowledge(acknowledged))
+                                return SimpleNamespace(fetchall=lambda: rows)
+                            return cursor
+                        yield SimpleNamespace(execute=execute)
+
+                with patch.object(box, "_connect", concurrent_connection):
+                    if mode == "pending":
+                        packets = box.pending(3, after_ref="b")
+                    else:
+                        packets = [packet for _, packet in box.replay_pending(3, after_id=2)]
+                self.assertTrue(changed)
+                self.assertEqual([packet["ref"] for packet in packets], ["c", "a", "b"])
+                self.assertEqual([packet["ref"] for packet in box.pending()], ["b", "c"])
 
 
 class DurableDeliveryTests(HandoffFixture, unittest.IsolatedAsyncioTestCase):

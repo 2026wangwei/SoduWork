@@ -148,24 +148,33 @@ test('pi-session IPC forwards only bounded plugin authorization metadata', () =>
   assert.deepEqual(sent.pluginAuthorization, { missing: ['browser'] });
 });
 
-test('pi-session IPC forwards null presence when handle.historyRow returns null', () => {
+test('pi-session IPC keeps empty history out of presence while publishing a saved draft title', () => {
   const fs = require('node:fs');
   const source = fs.readFileSync(require.resolve('../main/pi-session/ipc'), 'utf8');
   const decoratedInputs = [];
+  const title = '2026-12-03 22:19｜First message';
   const context = {
     require: () => require('../core/token-quota'),
     eventPublication: { fields, pluginAuthorization },
-    conversationTitles: { decorate: (_app, row) => { decoratedInputs.push(row); return row; } },
+    conversationTitles: { decorate: (_app, row) => {
+      decoratedInputs.push(row);
+      return row && { ...row, title, customTitle: title, titleUpdatedAt: 123 };
+    } },
     _contextSnapshot: (_handle, snapshot) => snapshot,
     _app: {},
   };
   vm.runInNewContext(source.slice(source.indexOf('function _send('), source.indexOf('function _publish(')), context);
   let sent;
-  context._send(
-    { isDestroyed: () => false, webContents: { send: (_channel, value) => { sent = value; } } },
-    { ref: 'chat-empty', sessionId: 'sess-empty', requirementContext: { projectId: 'p1' }, historyRow: () => null },
-    { kind: 'thinking-level' }, {}, true,
-  );
+  const window = { isDestroyed: () => false, webContents: { send: (_channel, value) => { sent = value; } } };
+  const handle = { ref: 'chat-empty', sessionId: 'sess-empty', historyRow: () => null };
+  context._send(window, handle, { kind: 'thinking-level', batch: {} }, {}, true);
   assert.equal(decoratedInputs.at(-1), null);
   assert.equal(sent.presence, null);
+  assert.equal(sent.draftTitle, undefined);
+
+  context._send(window, handle, { kind: 'settled', batch: [{ kind: 'renamed' }, { kind: 'settled' }] }, {}, false);
+  assert.equal(sent.presence, null);
+  assert.equal(sent.draftTitle.id, handle.sessionId);
+  assert.equal(sent.draftTitle.title, title);
+  assert.equal(sent.events[0].kind, 'renamed');
 });

@@ -73,6 +73,10 @@ function _send(win, handle, touched, snapshot, includeSnapshot, presenceSnapshot
     ? eventPublication.pluginAuthorization(touched?.pluginAuthorization) : undefined;
   try {
     const presenceRow = typeof handle.historyRow === 'function' ? handle.historyRow(presenceSnapshot || snapshot) : null;
+    const renamed = touched?.kind === 'renamed' ||
+      (Array.isArray(touched?.batch) && touched.batch.some(event => event?.kind === 'renamed'));
+    const draftTitle = !presenceRow && renamed
+      ? conversationTitles.decorate(_app, { id: handle.sessionId }) : null;
     win.webContents.send('pi-session-event', {
       ref: handle.ref, sessionId: handle.sessionId,
       kind: touched && touched.kind,
@@ -85,6 +89,7 @@ function _send(win, handle, touched, snapshot, includeSnapshot, presenceSnapshot
       snapshot: includeSnapshot ? _contextSnapshot(handle, snapshot) : null,
       presence: conversationTitles.decorate(_app, presenceRow
         ? { ...presenceRow, ...(handle.requirementContext ? { requirementContext: handle.requirementContext } : {}) } : null),
+      ...(draftTitle?.customTitle ? { draftTitle } : {}),
       ...(handle.requirementContext ? { requirementContext: handle.requirementContext } : {}),
       taskId: String(touched && touched.taskId || snapshot && snapshot.execution && snapshot.execution.turnQueue && snapshot.execution.turnQueue.activeTaskId || ''),
       taskTitle: String(handle.taskTitle || ''),
@@ -308,6 +313,24 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       return { ok: false, code: 'APP_AI_UNAVAILABLE', reason: '本地需求解析只允许工作台调用' };
     return localRequirementParse(raw);
   });
+  // Conversation branching is an account mutation like lifecycle changes; the
+  // branch request resolves the source conversation through account sync and
+  // posts to the Hub on the caller's behalf.
+  ipcMain.handle('pi-session-conversation-branch', async (event, sessionId, input) => {
+    const frame = event?.senderFrame, sender = event?.sender;
+    const url = frame?.url || sender?.getURL?.() || '';
+    if ((frame && frame !== sender?.mainFrame) || (url && !String(url).startsWith('file:')))
+      return { ok: false, reason: '会话分支只允许工作台调用' };
+    // The chat renderer passes the runtime handle ref like every other session
+    // API. Account sync resolves native conversation ids, so translate the
+    // handle ref into its session id first; the raw value still reaches
+    // branch() when no handle matches so the caller sees the normal sync-state
+    // error for already-archived ids.
+    const handle = session.get(String(sessionId || ''));
+    return _accountSync.branch(String(handle?.sessionId || sessionId || ''), {
+      instruction: input?.instruction, agentId: input?.agentId,
+    });
+  });
   // Account-conversation WebSocket messages are invalidation hints, but they
   // still need to reach the renderer.  Without this bridge the sync service
   // refreshed its private cache while an already-open desktop projection and
@@ -383,6 +406,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     cloudHistory: _cloudHandoff, accountHistory: _accountSync, sharedHistory: _sharedHistory });
   require('../conversation/work-conversation-cards').install({ app, ipcMain, session, BrowserWindow,
     identityOf: sendIdentityOf || identityOf, accountHistory: _accountSync, sharedHistory: _sharedHistory,
+    cloudHistory: _cloudHandoff,
     newCwd: options => _newSessionCwd(app, 'chat-' + require('node:crypto').randomUUID(), options) });
   /*
    * Read fixed-name plugin drafts only from outputs of active registered sessions; never
@@ -403,6 +427,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     catch (error) { return { ok: false, reason: String(error.message || error) }; }
   });
 
+  const openFromRenderer = require('./archive-open-requests.cjs').create(app, openConversation);
   async function openConversation(event, raw, expectedIdentity, automationContext) {
     const preview = require('../work-preview');
     const appRequest = raw?.appRequestId ? preview.appRequestContext(event, raw.appRequestId) : null;
@@ -583,7 +608,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       // issuing a second request. A failure is intentionally left to
       // session.open, which can return the user-facing reason.
       if (!opts.chatId && String(opts.adapterId || 'pi') === 'pi' && typeof session.prewarm === 'function') {
-        Promise.resolve(session.prewarm(app, identity, String(opts.modelName || '')))
+        Promise.resolve(session.prewarm(app, identity, String(opts.modelName || ''), String(opts.modelProviderId || '')))
           .catch(() => {});
       }
       /* Reconnect to the existing in-memory session when opening active history; never start a duplicate runtime. */
@@ -734,7 +759,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       // History links can omit the Agent or carry a stale composer choice.
       // Resolve the archived identity first, then warm only its actual runtime.
       if (resume && String(opts.adapterId || 'pi') === 'pi' && typeof session.prewarm === 'function') {
-        Promise.resolve(session.prewarm(app, identity, String(opts.modelName || ''))).catch(() => {});
+        Promise.resolve(session.prewarm(app, identity, String(opts.modelName || ''), String(opts.modelProviderId || ''))).catch(() => {});
       }
       const ref = 'chat-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
       // Remote continuation must not silently move a native session into the
@@ -818,7 +843,10 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         // Established archives still require their persisted task binding.
         requireTaskBinding: Boolean(opts.requireTaskBinding) && !work.bindCreatedTask,
         thinkingLevel: spec.thinkingLevel,
-        ...(typeof opts.modelName === 'string' ? { modelName: spec.modelName } : {}),
+        // Identical model names across providers are distinct picker rows; carry
+        // the picked provider so the opened session pins the checked row.
+        ...(typeof opts.modelName === 'string' ? { modelName: spec.modelName,
+          modelProviderId: String(opts.modelProviderId || '').trim() } : {}),
         reasoningEffort: spec.reasoningEffort,
         intent: spec.intent,
         goal: spec.goal,
@@ -953,7 +981,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       } catch (error) { return { ok: false, reason: String(error.message || error),
         ...(error.code === 'ACCOUNT_CONVERSATION_DELETED' ? { notFound: true, code: error.code } : {}) }; }
     }
-    return openConversation(event, raw);
+    return openFromRenderer(event, raw);
   });
   /*
    * Immediate automation runs are opened by the schedule renderer after the Hub

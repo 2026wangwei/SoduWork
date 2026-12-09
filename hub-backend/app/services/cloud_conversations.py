@@ -31,10 +31,14 @@ MAX_TOTAL_BYTES = 96 * 1024 * 1024
 
 def clean_options(raw, has_files=False):
     if not isinstance(raw, dict) or set(raw) - {
-        "sessionId", "agentId", "model", "title", "text", "userText", "inputPreparation", "requiredSkills", "targetRunnerId", "targetRunnerKind", "acceptance", "plugins"
+        "sessionId", "agentId", "model", "providerId", "title", "text", "userText", "inputPreparation", "requiredSkills", "targetRunnerId", "targetRunnerKind", "acceptance", "plugins"
     }:
         raise HTTPException(400, "云端会话选项不正确；不能指定本地目录、执行机或额外执行配置")
-    out = {}
+    from . import execution_selection
+    try:
+        out = execution_selection.provider_choice(raw)
+    except execution_selection.SelectionError as exc:
+        raise HTTPException(400, str(exc)) from exc
     for key, limit in (("sessionId", 160), ("agentId", 80), ("model", 200),
                        ("title", 200), ("text", 200000), ("userText", 200000)):
         value = raw.get(key, "")
@@ -177,6 +181,7 @@ async def create(session, client, request_id, raw, uploads, *, confirmation_gene
     instruction = requested["text"] or "请根据本轮附件和用户说明理解任务后再处理。"
     options = {"assigneeId": available[0]["id"], "agentId": requested["agentId"],
                "model": requested["model"], "instruction": instruction,
+               **({"providerId": requested["providerId"]} if requested.get("providerId") else {}),
                "userText": requested["userText"], "inputPreparation": requested["inputPreparation"],
                "requiredSkills": requested["requiredSkills"], "personalPlugins": [],
                **({"targetRunnerId": requested["targetRunnerId"]} if requested["targetRunnerId"] else {}),

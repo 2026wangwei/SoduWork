@@ -5,6 +5,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const script = fs.readFileSync(path.join(__dirname, '../core/i18n.js'), 'utf8');
 
+test('archive recovery status and actions follow the active chat locale', () => {
+  const c = client();
+  for (const phrase of ['仍在打开对话…', '已取消打开对话', '取消', '重试']) {
+    for (const locale of ['en-US', 'ja-JP', 'ko-KR']) {
+      assert.notEqual(c.api.translateText(phrase, locale), phrase, locale + ' ' + phrase);
+    }
+  }
+});
+
 test('model catalog recovery and send guidance follow every supported locale', () => {
   const c = client();
   const phrases = [

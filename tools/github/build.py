@@ -15,14 +15,16 @@ import tarfile
 import tempfile
 import time
 import urllib.request
+import zipfile
 
 from release import ROOT, context, expected, first_release, policy, read, require, seal, write
 import linux_signing
 
 
-def run(*args, cwd=ROOT, env=None):
+def run(*args, cwd=ROOT, env=None, windows_signing=False):
     env = {key: value for key, value in (os.environ if env is None else env).items()
-           if not key.startswith(linux_signing.PREFIX)}
+           if not key.startswith(linux_signing.PREFIX)
+           and (windows_signing or not key.startswith("SSLTRUS_"))}
     subprocess.run([str(a) for a in args], cwd=cwd, env=env, check=True)
 
 
@@ -49,6 +51,28 @@ def prepare_python(scratch, shard):
     run(python, "-m", "venv", ROOT / "hub-backend/.venv")
     python = ROOT / ("hub-backend/.venv/Scripts/python.exe" if shard == "windows" else "hub-backend/.venv/bin/python")
     run(python, "-m", "pip", "install", "-r", ROOT / "hub-backend/requirements-runner-build.txt")
+
+
+def build_signed_windows(ctx, scratch, env):
+    credentials = {key: os.environ.get(key) for key in
+                   ("SSLTRUS_ACCESS_KEY", "SSLTRUS_ACCESS_SECRET", "SSLTRUS_CERT_CODE")}
+    require(all(credentials.values()), "Windows packaging requires all three sslTrus signing secrets")
+    archive = scratch / "signtool.zip"
+    download("https://github.com/ssltrus-official/code-sign-action/releases/download/cli-v1.7.0/"
+             "signtool-windows-amd64-v1.7.0.zip", archive,
+             "b651506112ffec87a68cd48906debd17f0d7f4332ea1bf63dac4bc6a091a8706")
+    with zipfile.ZipFile(archive) as bundle:
+        member, = [name for name in bundle.namelist() if Path(name).name == "signtool-windows-amd64.exe"]
+        tool = bundle.extract(member, scratch)
+    client = ROOT / "client"
+    run("npm.cmd", "run", "prebuild", cwd=client, env=env)
+    run("npm.cmd", "--ignore-scripts", "run", "build", "--", "--publish", "never", cwd=client,
+        env={**env, **credentials, "SODUWORK_WINDOWS_SIGNTOOL": tool}, windows_signing=True)
+    dist = client / "dist"
+    run("pwsh", "-NoProfile", "-File", ROOT / "tools/github/verify-windows-signatures.ps1",
+        dist / expected(ctx, "windows")[0], dist / "win-unpacked/SoduWork.exe",
+        dist / "win-unpacked/resources/runner/soduwork-runner.exe",
+        client / ".runtime/installer/SoduWorkLauncher.exe", env=env)
 
 
 def configure_macos_signing(env, *, validation=False):
@@ -86,7 +110,7 @@ def package_native(ctx, shard, scratch, *, validation=False):
            "SODUWORK_RUNTIME_MIRROR_ONLY": "1"}
     require(not env.get("SODUWORK_INTERNAL_BUILD"), "Internal-only builds cannot enter public workflows")
     # Only the isolated signing helper receives private Linux credentials.
-    env = {key: value for key, value in env.items() if not key.startswith(linux_signing.PREFIX)}
+    env = {key: value for key, value in env.items() if not key.startswith((linux_signing.PREFIX, "SSLTRUS_"))}
     if validation:
         # Validation emits only a checksum report. Public release entry points
         # still require the distribution review and full upgrade acceptance.
@@ -103,6 +127,8 @@ def package_native(ctx, shard, scratch, *, validation=False):
     if shard.startswith("macos-"):
         env["SODUWORK_MACOS_ARCH"] = target_arch
         run(npm, "run", "build:mac", cwd=ROOT / "client", env=env)
+    elif shard == "windows" and not validation:
+        build_signed_windows(ctx, scratch, env)
     else:
         run(npm, "run", "build" if shard == "windows" else "build:linux", "--", "--publish", "never", cwd=ROOT / "client", env=env)
     python = ROOT / ("hub-backend/.venv/Scripts/python.exe" if shard == "windows" else "hub-backend/.venv/bin/python")
