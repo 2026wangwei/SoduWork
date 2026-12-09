@@ -435,7 +435,10 @@
         invalidate();
         // A failed refresh cannot turn an accepted decision into a retryable form.
         try { await ctx._loadCollabTask?.(taskId); } catch (_) { /* Hub accepted the decision. */ }
-        if (currentEpoch === epoch) invalidate();
+        if (currentEpoch === epoch) {
+          if (decision === 'reject') ctx._offerReworkDraft?.(taskId, result.request?.id || approvalId);
+          invalidate();
+        }
       } catch (error) {
         if (currentEpoch !== epoch || acceptanceResultActions.has(key)) return;
         card.removeAttribute('aria-busy');

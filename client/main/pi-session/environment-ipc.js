@@ -99,7 +99,7 @@ function install({ app, ipcMain, session, identityOf, capabilityGrantsOf, _skill
       // together with capability discovery so the renderer can fence Send on
       // one authoritative readiness promise.
       if (localPi && typeof session.prewarm === 'function') {
-        warmups.push(Promise.resolve(session.prewarm(app, identity, String(options.modelName || '')))
+        warmups.push(Promise.resolve(session.prewarm(app, identity, String(options.modelName || ''), String(options.modelProviderId || '')))
           .catch(() => null));
       }
       const skillDirs = typeof _skillDirs === 'function' ? _skillDirs(app) : [];
@@ -224,6 +224,7 @@ function install({ app, ipcMain, session, identityOf, capabilityGrantsOf, _skill
       const profile = app.getPath('userData');
       const captured = access.actor(app);
       if (!captured.readScope) throw Error('请先登录 SoduWork 后查看会话');
+      if ((local || account) && options.viewer !== undefined) access.assertHistoryViewer(captured, options.viewer);
       access.assertCurrent(app, captured);
       const result = await session.history(app, local || account ? options : undefined);
       if (local) {
@@ -235,7 +236,8 @@ function install({ app, ipcMain, session, identityOf, capabilityGrantsOf, _skill
       return { ...result, chats: rows.map(row => conversationTitles.decorate(app,
         require('../conversation/requirement-context').decorate(app, row, identity))) };
     }
-    catch (e) { return { ok: false, reason: String((e && e.message) || e), chats: [] }; }
+    catch (e) { return { ok: false, reason: String((e && e.message) || e), chats: [],
+      ...(e?.code === 'LOCAL_HISTORY_WORKSPACE_CHANGED' ? { code: e.code } : {}) }; }
   });
 
 }

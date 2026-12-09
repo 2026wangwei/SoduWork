@@ -8,6 +8,12 @@ Hub provides identity, authorization, execution governance, plugins, shared mate
 
 The first-chat checklist combines the available model catalog with the signed-in administrator’s latest desktop report. The device sends two readiness flags for its runtime and model selection. After five minutes without a fresh report, the Hub shows those steps as awaiting the desktop.
 
+## Changing account email settings
+
+Only a super administrator can save the platform's SMTP settings. To set or change the SMTP host or sender address, enter the current administrator login password. API clients send it as `currentPassword` in the same `PUT /api/v1/admin/mail-settings` request. The separate `password` field is the SMTP provider's credential. A save that retains the same host and sender address does not need a new confirmation.
+
+To receive change alerts, configure the platform's **Alert channel** webhook in the administration UI. After a confirmed change, the Hub records an audit entry and sends the webhook the actor, time and names of the changed fields. The save response reports the alert result separately. If the channel was unconfigured or delivery failed, check the channel settings; the SMTP change has already been saved.
+
 ## Task completion receipts
 
 A completion with a requester produces one stored receipt. Retrying that completion reuses the receipt. Reopening the task and completing it again produces a separate receipt. Live notifications use at-least-once delivery. The admin receipts list defaults to 50 records per page and allows up to 200.
@@ -75,9 +81,13 @@ macOS / Linux:
 .venv/bin/python -m uvicorn app.main:app --reload --port 9080
 ```
 
-Direct development uses local configuration and data; keep it separate from real deployments. Configure bootstrap identity with `ADMIN_USER` / `ADMIN_PASS` in a private environment; no shared default password is supplied. The root launcher handles this interactively instead.
+Direct development uses local configuration and data; keep it separate from real deployments. Before starting with an empty database, configure `ADMIN_USER` and a strong random `ADMIN_PASS` in a private environment. The root launcher handles this interactively instead.
 
 API documentation: **http://127.0.0.1:9080/docs**. Health check: `GET /healthz`.
+
+### Upgrading library recycle-bin handling
+
+For migration `0100_library_purge_attempts`, drain the old Hub workers before serving library requests with the upgraded version. Each permanent deletion now commits its intent before contacting storage. If a worker stops during deletion, retry the item's permanent deletion or empty the recycle bin again to finish cleanup. Before downgrading, resolve outstanding purges by retrying them or restoring items whose storage deletion failed.
 
 ### Upgrading local attachment storage
 
@@ -360,6 +370,12 @@ matching application before upgrading.
 
 ## Database configuration
 
+Migration `0101_attachment_write_order` adds a database-assigned sequence number
+to break timestamp ties between new attachments. Older rows keep their timestamps
+and use their existing IDs to break ties. Run the migration before starting the
+updated Hub. If PostgreSQL migrations run under a separate owner, the Hub writer
+role needs `USAGE` on `attachment_write_order_seq`.
+
 Domain ordering accepts signed 32-bit integers and legacy decimal strings.
 Malformed values, booleans, fractions and overflow return HTTP 400 before any
 record is changed. Omitting a rank or sending null keeps the existing rank on
@@ -488,6 +504,8 @@ The library uses the same optional limit and offset across folders first, then f
 Task APIs retain their public contract. `requirementContent` contains requirement text; execution `title/note` can contain private context. Updates carry `requirementVersion` and write only authorized projections. `canEditRequirement` and `canViewExecution` are separate capabilities.
 
 Requirement project selection uses the existing active Hub business-project catalog from `GET /api/v1/projects`, including its organization scope and public projects. Only the task's owning device and account may change or clear `projectId`, before any execution history, with the current `requirementVersion`; `null` clears the association. A repository-linked task's project stays fixed. Explicit new associations must be visible, active, and consistent with any repository. Unchanged legacy associations and repository-only callers retain their existing behavior; personal conversation projects are not Hub business projects.
+
+AI acceptance can retain optional per-check references to fixed gate evidence while preserving existing text reports. See [structured acceptance evidence](../docs/acceptance-evidence.en.md) for the additive contract, version checks and deployment order.
 
 Migration 0053 preserves original records in `legacy_requirements` and records creator/requester/manager scope in `task_requirement_access`. Users with access to only some original requirements may read their own snapshots and materials, but cannot edit the combined requirement or read the others. Sharing a requirement does not grant access to execution records, comments, or output attachments. Lists, details, attachments, and WebSockets share these rules. Restore archived requirements before dispatching them; archiving completed work preserves its acceptance and completion state.
 

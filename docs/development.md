@@ -83,6 +83,36 @@ python3 quality_gate.py --profile release --scope backend
 
 完整离线门禁耗时较长；日常修改先运行清单中对应的检查。`live` 检查连接真实服务或模型，需要自行准备隔离环境，不包含在默认离线验证中。
 
+### 观察 Runner 事件留存
+
+阅读事件传输实现时，可以先用下面的例子观察本地 Outbox。它直接调用真实模块，只使用标准库、临时目录和模拟事件，不需要启动 Hub 或配置模型。将代码保存为 `hub-backend/outbox_demo.py`，在该目录用 Python 3.12+ 运行 `python3 outbox_demo.py`（Windows 使用 `py -3 outbox_demo.py`），完成后删除这个本地示例文件，不要提交它。
+
+```python
+from tempfile import TemporaryDirectory
+from app.services.runner_event_outbox import Outbox
+
+with TemporaryDirectory() as directory:
+    box = Outbox(directory, "demo-hub|demo-runner")
+    snapshot = {"ref": "demo-ref", "taskId": "demo-task", "round": 1,
+                "seq": 1, "state": "running",
+                "items": [{"seq": 1, "kind": "text", "text": "demo event"}]}
+    box.append(snapshot, ("demo-ref", 1, "running"))
+    packet = box.pending()[0]
+    reopened = Outbox(directory, "demo-hub|demo-runner")
+    assert reopened.pending() == [packet]
+    print("Reopen: packet retained")
+    assert not reopened.acknowledge({**packet, "digest": "wrong"})
+    assert reopened.pending() == [packet]
+    print("Mismatched ACK: packet retained")
+    assert reopened.acknowledge(packet)
+    assert reopened.pending() == []
+    print("Exact ACK: packet removed")
+```
+
+预期输出是上面三行提示。对照 [`Outbox.append()` 和 `acknowledge()`](../hub-backend/app/services/runner_event_outbox.py) 阅读写入事务与准确匹配删除；[`runner_main.py`](../hub-backend/runner_main.py) 的 `_capture_sessions()`、`_deliver_sessions()` 负责采集与发送，Hub 在 [`_ingest_delivery()`](../hub-backend/app/api/runner_ws.py) 中提交数据库事务后才发送确认。
+
+这个例子只验证本地模块行为：重新打开存储、拒绝不匹配的确认、按准确确认删除。它不验证真实 WebSocket 传输、Agent 执行、模型回答或断电恢复。更完整的故障和容量用例见 [`test_runner_event_delivery.py`](../hub-backend/test_runner_event_delivery.py)，应在后端测试环境中运行。
+
 ## 桌面客户端
 
 桌面是 Electron + 原生 HTML/CSS/JavaScript，管理页面是独立的 React 应用。主进程位于 `main.js` 和 `main/`，受限 IPC 桥位于 `preload.js`，界面主要位于 `desk.html`、`core/` 和 `components/`。
@@ -98,6 +128,12 @@ npm start
 独立源码启动的客户端在未保存服务地址时，默认连接 `http://127.0.0.1:18989`，适用于默认端口的本地 Hub 或 Docker 自托管服务。已保存的地址继续生效；使用其他端口时在登录页更改服务地址。它与根启动器 `--desktop` 使用的专用配置不同，后者自动连接本次启动的 Hub 并跟随 `--port`。打包及正式客户端未保存地址时仍默认连接 `https://service.soduwork.ai`。修改主进程后退出应用并重启；修改界面脚本时也应重新打开客户端验证装载顺序和交互。
 
 在 `client/` 运行 `npm test` 和 `npm run check:layout`。Electron 端到端检查见本目录的 `e2e/`，按脚本选择所需环境。`dist/`、`.runtime/` 和生成的 `runner/` 文件是产物，不要提交或复制旧版二进制替代源码。
+
+### 多设备登录策略
+
+同一 Hub 内的普通交互式桌面采用“一账一桌面”。[登录策略](../hub-backend/app/services/desktop_login_policy.py)先将设备平台转为小写，识别 `win32/windows/darwin/macos/linux`；其他平台不触发桌面替换。若存在 `RunnerNode.client_id == Client.id` 且 `owner_user_id` 非空的记录，该设备不触发替换，也不会被其他桌面替换。这一豁免按 Hub 记录判断，不按源码/安装版启动方式或本机配置目录判断。
+
+登录完成和管理员分配/激活都应用此策略：同账号其他激活的普通桌面变为 `pending`，递增 `auth_version` 并清除 `activated_at`，保留 `user_ref` 供历史归属追溯；旧连接会被断开。已有[回归测试](../hub-backend/tests/test_desktop_login_policy.py)覆盖桌面替换、手机与个人 Runner 共存，以及管理员激活路径。[使用与恢复步骤](getting-started.md#同一账号能在多台电脑上使用吗)面向日常用户。
 
 ## 技能和插件
 

@@ -39,17 +39,31 @@ function outputDirectory(cwd) {
 }
 function save(cwd, bytes, type, id) {
   const output = outputDirectory(cwd), name = 'image-' + id + ({ 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' })[type];
-  const target = path.join(output, name), temporaryImage = target + '.part-' + crypto.randomUUID();
+  const staging = fs.mkdtempSync(path.join(output, '.image-'));
+  const temporaryImage = path.join(staging, name);
+  let relative = name, target = path.join(output, name);
   const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0);
-  let fd = fs.openSync(temporaryImage, flags, 0o600), ready = false, published = false;
+  let fd = null, ready = false, published = false, movedDirectory = false;
   try {
+    fd = fs.openSync(temporaryImage, flags, 0o600);
     fs.writeFileSync(fd, bytes); fs.fsyncSync(fd);
     fs.closeSync(fd); fd = null;
     outputDirectory(cwd);
     // An exclusive hard link publishes complete bytes without replacing an existing path.
-    fs.linkSync(temporaryImage, target); published = true;
-    fs.unlinkSync(temporaryImage);
-    if (fs.realpathSync(target) !== path.join(fs.realpathSync(output), name)) throw Error('Unsafe image output path');
+    try { fs.linkSync(temporaryImage, target); }
+    catch (error) {
+      if (!['EXDEV', 'ENOTSUP', 'EOPNOTSUPP', 'EPERM'].includes(error.code)) throw error;
+      // Publish the complete directory in one rename. A competing directory
+      // containing an image cannot be overwritten, even without hard links.
+      const folder = 'image-' + id;
+      outputDirectory(cwd);
+      fs.renameSync(staging, path.join(output, folder));
+      movedDirectory = true;
+      relative = folder + '/' + name;
+      target = path.join(output, relative);
+    }
+    published = true;
+    if (fs.realpathSync(target) !== path.join(fs.realpathSync(output), relative)) throw Error('Unsafe image output path');
     let index = {};
     const indexFile = path.join(output, INDEX);
     try {
@@ -57,7 +71,7 @@ function save(cwd, bytes, type, id) {
       try { index = JSON.parse(fs.readFileSync(handle, 'utf8')); } finally { fs.closeSync(handle); }
       if (!index || typeof index !== 'object' || Array.isArray(index)) throw Error('Invalid image index');
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    index['local-image:' + id] = name;
+    index['local-image:' + id] = relative;
     const temporary = path.join(output, INDEX + '.' + crypto.randomUUID() + '.tmp');
     try {
       fs.writeFileSync(temporary, JSON.stringify(Object.fromEntries(Object.entries(index).slice(-500))), { flag: 'wx', mode: 0o600 });
@@ -65,12 +79,16 @@ function save(cwd, bytes, type, id) {
       fs.renameSync(temporary, indexFile);
     } finally { fs.rmSync(temporary, { force: true }); }
     ready = true;
-    return { path: target, relative: 'outputs/' + name, name, size: bytes.length, at: Date.now(),
+    return { path: target, relative: 'outputs/' + relative, name, size: bytes.length, at: Date.now(),
       primary: true, changedInTurn: true, artifactId: 'local-image-' + id, mimeType: type };
   } finally {
     if (fd !== null) fs.closeSync(fd);
-    fs.rmSync(temporaryImage, { force: true });
+    if (!movedDirectory) {
+      fs.rmSync(temporaryImage, { force: true });
+      fs.rmdirSync(staging);
+    }
     if (published && !ready) fs.rmSync(target, { force: true });
+    if (movedDirectory && !ready) fs.rmdirSync(path.dirname(target));
   }
 }
 async function generate({ handle, selected, text, submissionId, signal, push, emit, fetchImpl = global.fetch }) {

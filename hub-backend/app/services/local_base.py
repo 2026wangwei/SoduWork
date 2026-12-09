@@ -500,7 +500,7 @@ def _store_dir(ref: str) -> str:
     return d
 
 
-_PERSIST_KEYS = ("cli", "ws", "taskId", "state", "started", "ended", "exit", "error",
+_PERSIST_KEYS: tuple[str, ...] = ("cli", "ws", "taskId", "state", "started", "ended", "exit", "error",
                  "failureKind", "failurePath", "cliSid", "model", "pid", "seq", "segment", "round",
                  "tokens", "ctxWindow", "ctxWindowKnown", "usage", "firstStarted",
                  "detached", "mode", "title", "gitDelivery", "codeTask", "artifactMode",
@@ -514,7 +514,7 @@ _PERSIST_KEYS += ("accessPolicy", "nextAccessPolicy", "appliedAccessPolicy", "sk
 _PERSIST_KEYS += ("conversationMode", "turnStartSeq", "admissionKey", "reasoningEffort", "codexTransport")
 _PERSIST_KEYS += ("goalContract", "goalState", "goalUserPending", "goalTurnOwned")
 _PERSIST_KEYS += ("turnEndIdentity", "admissionStartSeq")
-_PERSIST_KEYS += ("usageReceipts", "modelLocalOnly", "activeUsageOwner")
+_PERSIST_KEYS += ("usageReceipts", "modelLocalOnly", "activeUsageOwner", "modelSelectionName", "providerId")
 _PERSIST_KEYS += ("eventDestination",)
 
 

@@ -74,6 +74,28 @@
       const groups = state().view(getItems());
       return [...groups.pinned, ...groups.recent, ...groups.projects.flatMap(p => p.items)];
     }
+    function rowFor(id) {
+      return [...root.querySelectorAll('.ws-chat-row')].find(el => {
+        const button = el.querySelector('.ws-chat');
+        return !!button && (button.dataset.sidebarChatId === id || button.dataset.chatId === id);
+      }) || null;
+    }
+    // Scroll the moved conversation into view and mark it briefly, so it is never lost off screen.
+    function reveal(id) {
+      const show = () => {
+        const row = rowFor(id);
+        if (!row) return;
+        // Instant: a smooth scroll is skipped while the window is in the background.
+        row.scrollIntoView?.({ block: 'nearest' });
+        // A data attribute survives list repaints, which reassign the row's className.
+        delete row.dataset.justMoved;
+        void row.offsetWidth;
+        row.dataset.justMoved = '1';
+        clearTimeout(row.__justMoved);
+        row.__justMoved = setTimeout(() => { delete row.dataset.justMoved; }, 1700);
+      };
+      if (typeof global.requestAnimationFrame === 'function') global.requestAnimationFrame(show); else show();
+    }
     function move(id, destination, before) {
       safe(() => {
         const item = allItems().find(row => String(row.id) === id);
@@ -86,6 +108,7 @@
           if (body.hidden) root.querySelector(destination === 'pinned' ? '#wsPinnedToggle' : '#wsChatsToggle').click();
         }
         render();
+        reveal(id);
         const label = destination === 'pinned' ? '置顶' : destination === 'recent' ? '最近聊天'
           : state().get().projects.find(p => p.id === destination)?.name;
         status.textContent = '已移到' + label;
@@ -232,7 +255,17 @@
           try {
             state(); if (scope !== currentScope) throw Error('账号已切换，请重新打开项目');
             const projectId = state().saveProject({ id, name: input.value, folders, businessProjectId });
-            finish(); render(); if (chatId) move(chatId, projectId);
+            finish(); render();
+            if (chatId) { move(chatId, projectId); return; }
+            /*
+             * A new project with a source folder becomes the workspace of the new-session
+             * draft, through the same entry as the project-name click. Edits, moved chats
+             * and an open conversation keep their existing workspace.
+             */
+            const saved = project ? null : state().get().projects.find(item => item.id === projectId);
+            if (saved && String(saved.folders?.[0] || '').trim() && !global.WorkspaceShell?.activeChatId) {
+              openProjectSession(saved);
+            }
           } catch (e) { error(e.message || '未能保存，请重试'); }
         };
         document.body.appendChild(dialog); dialog.showModal(); input.focus(); input.select();
@@ -320,6 +353,7 @@
         }
         render();
         status.textContent = pinned ? '已置顶' : '已取消置顶';
+        reveal(wanted);
       }); },
       openMoveMenu: id => moveMenu(id),
       forget: id => safe(() => state().forget(id)),
@@ -363,6 +397,50 @@
         return expanded ? items : items.slice(0, PROJECT_PREVIEW_LIMIT);
       },
       partition(items) {
+        if (!list.dataset.projectDragWired) {
+          list.dataset.projectDragWired = '1';
+          let dragProject = '', dragTargetEl = null, dragAfterEl = false;
+          list.addEventListener('dragstart', event => {
+            if (event.target.closest('.ws-chat-row')) return;
+            const section = event.target.closest('.ws-project');
+            if (!section || section.draggable !== true) return;
+            dragProject = section.dataset.projectId;
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData('application/x-soduwork-sidebar-project', dragProject);
+            section.classList.add('is-project-dragging');
+          });
+          list.addEventListener('dragover', event => {
+            if (!dragProject) return;
+            const section = event.target.closest('.ws-project');
+            if (!section || section.dataset.projectId === dragProject) return;
+            event.preventDefault(); event.dataTransfer.dropEffect = 'move';
+            const box = section.getBoundingClientRect();
+            dragTargetEl = section; dragAfterEl = event.clientY >= box.top + box.height / 2;
+            section.classList.toggle('is-drop-before', !dragAfterEl);
+            section.classList.toggle('is-drop-after', dragAfterEl);
+            list.querySelectorAll('.ws-project').forEach(s => {
+              if (s !== section) s.classList.remove('is-drop-before', 'is-drop-after');
+            });
+          });
+          list.addEventListener('drop', event => {
+            if (!dragProject || !dragTargetEl) { dragProject = ''; dragTargetEl = null; return; }
+            event.preventDefault(); event.stopPropagation();
+            const section = dragTargetEl, after = dragAfterEl;
+            const dragged = dragProject; dragProject = ''; dragTargetEl = null;
+            if (!section || section.dataset.projectId === dragged) return;
+            const order = [...list.querySelectorAll(':scope > .ws-project')].map(s => s.dataset.projectId).filter(id => id !== dragged);
+            const at = order.indexOf(section.dataset.projectId);
+            const box = section.getBoundingClientRect();
+            order.splice(event.clientY >= box.top + box.height / 2 ? at + 1 : at, 0, dragged);
+            state().reorderProjects(order);
+            list.dataset.projectReorderPending = '1';
+            render();
+          });
+          list.addEventListener('dragend', () => {
+            dragProject = ''; dragTargetEl = null;
+            list.querySelectorAll('.ws-project').forEach(s => s.classList.remove('is-project-dragging', 'is-drop-before', 'is-drop-after'));
+          });
+        }
         const data = state().view(items);
         list.hidden = data.collapsed; toggle.setAttribute('aria-expanded', String(!data.collapsed));
         toggle.title = (data.collapsed ? '展开' : '收起') + '项目';
@@ -373,13 +451,15 @@
         list.querySelector('.ws-project-empty')?.remove();
         for (const p of data.projects) {
           let el = [...list.children].find(el => el.dataset.projectId === p.id);
+          if (el) el.draggable = true;
           if (!el) {
             el = document.createElement('section'); el.className = 'ws-project'; el.dataset.projectId = p.id;
             el.dataset.sidebarSection = p.id;
             el.innerHTML = '<div class="ws-project-heading"><button type="button" class="ws-project-toggle">' + groupIcon(p).markup +
               '<span></span></button></div><div class="ws-project-chats ws-list-body"></div>';
             const edit = button('ws-project-icon-button ws-project-edit', '编辑项目', icon('more'));
-            edit.onclick = () => openDialog(p.id); el.querySelector('.ws-project-heading').appendChild(edit);
+            edit.onclick = () => openDialog(p.id); el.draggable = true;
+            el.querySelector('.ws-project-heading').appendChild(edit);
             const create = button('ws-project-icon-button ws-project-create', '在此目录创建会话', icon('createChat'));
             create.onclick = event => {
               event.stopPropagation();
@@ -408,6 +488,14 @@
           create.title = p.folders.length ? '在此目录创建会话：' + p.folders[0] : '在默认工作区新建会话';
           create.setAttribute('aria-label', create.title);
           p.target = body;
+        }
+        // Re-append project sections in the dragged order once after a drop; ordinary renders keep the DOM in place (avoids hover flicker).
+        if (list.dataset.projectReorderPending) {
+          delete list.dataset.projectReorderPending;
+          data.projects.forEach(p => {
+            const el = [...list.children].find(el => el.dataset.projectId === p.id);
+            if (el) list.appendChild(el);
+          });
         }
         if (!data.projects.length) {
           const empty = button('ws-project-empty', '创建第一个项目'); empty.textContent = '创建项目，整理会话';

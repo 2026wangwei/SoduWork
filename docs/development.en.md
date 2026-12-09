@@ -83,6 +83,36 @@ Use the target branch or base commit available in your Git checkout for the comp
 
 The full offline gate takes time. Start with the registered checks relevant to your change. `live` checks connect to real services or models and require your own isolated environment; they are outside default offline validation.
 
+### Observe Runner event retention
+
+When reading the event transport, start with this local Outbox exercise. It calls the real module using only the standard library, a temporary directory and synthetic events; no Hub or model configuration is needed. Save it as `hub-backend/outbox_demo.py` and run `python3 outbox_demo.py` from that directory with Python 3.12+ (`py -3 outbox_demo.py` on Windows). Delete this local example file afterwards; do not commit it.
+
+```python
+from tempfile import TemporaryDirectory
+from app.services.runner_event_outbox import Outbox
+
+with TemporaryDirectory() as directory:
+    box = Outbox(directory, "demo-hub|demo-runner")
+    snapshot = {"ref": "demo-ref", "taskId": "demo-task", "round": 1,
+                "seq": 1, "state": "running",
+                "items": [{"seq": 1, "kind": "text", "text": "demo event"}]}
+    box.append(snapshot, ("demo-ref", 1, "running"))
+    packet = box.pending()[0]
+    reopened = Outbox(directory, "demo-hub|demo-runner")
+    assert reopened.pending() == [packet]
+    print("Reopen: packet retained")
+    assert not reopened.acknowledge({**packet, "digest": "wrong"})
+    assert reopened.pending() == [packet]
+    print("Mismatched ACK: packet retained")
+    assert reopened.acknowledge(packet)
+    assert reopened.pending() == []
+    print("Exact ACK: packet removed")
+```
+
+Expect the three messages above. Read the write transaction and exact-match deletion in [`Outbox.append()` and `acknowledge()`](../hub-backend/app/services/runner_event_outbox.py) alongside the output. In [`runner_main.py`](../hub-backend/runner_main.py), `_capture_sessions()` and `_deliver_sessions()` collect and send events; the Hub commits its database transaction before sending the acknowledgement in [`_ingest_delivery()`](../hub-backend/app/api/runner_ws.py).
+
+This exercise checks only local module behavior: reopening storage, rejecting a mismatched acknowledgement, and deleting on an exact acknowledgement. It does not validate live WebSocket delivery, Agent execution, model answers or power-loss recovery. See [`test_runner_event_delivery.py`](../hub-backend/test_runner_event_delivery.py) for broader fault and capacity cases, to be run in the backend test environment.
+
 ## Desktop client
 
 The desktop uses Electron with native HTML/CSS/JavaScript; the React management UI is a separate application. Main-process code lives in `main.js` and `main/`, the restricted IPC bridge in `preload.js`, and UI code primarily in `desk.html`, `core/`, and `components/`.
@@ -98,6 +128,12 @@ npm start
 An independently started source client defaults to `http://127.0.0.1:18989` when no Hub URL is saved, matching a local Hub or Docker self-hosted service on its default port. Saved addresses remain in effect; change the Hub URL on the login screen for other ports. Its profile is separate from the root launcher's `--desktop` profile, which automatically connects to the Hub started in that session and follows `--port`. Packaged and official clients still default to `https://service.soduwork.ai` when no address is saved. Quit and restart the application after main-process changes. Reopen the client after UI script changes to verify loading order and interactions.
 
 Run `npm test` and `npm run check:layout` in `client/`. Electron end-to-end checks live in `e2e/`; inspect each script's environment requirements. `dist/`, `.runtime/`, and generated `runner/` files are build outputs. Do not commit them or substitute old release binaries for current source.
+
+### Multi-device login policy
+
+Ordinary interactive desktops on the same Hub follow one account, one desktop. The [login policy](../hub-backend/app/services/desktop_login_policy.py) lowercases the device platform and recognizes `win32/windows/darwin/macos/linux`; other platforms do not trigger desktop replacement. A device with a matching `RunnerNode.client_id == Client.id` and a non-null `owner_user_id` neither triggers replacement nor gets replaced by another desktop. This exemption follows Hub records, not source versus packaged startup or local profile directories.
+
+Both login completion and administrator assignment/activation apply this policy. Other active ordinary desktops for the account become `pending`, increment `auth_version` and clear `activated_at`, retaining `user_ref` for historical attribution; their old connections are disconnected. Existing [regression tests](../hub-backend/tests/test_desktop_login_policy.py) cover desktop replacement, coexistence with phones and personal Runners, and administrator activation. See the [usage and recovery steps](getting-started.en.md#can-i-use-one-account-on-several-computers) for user-facing guidance.
 
 ## Skills and plugins
 

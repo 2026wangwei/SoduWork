@@ -1306,6 +1306,16 @@
   var SoduWorkAPI = {
     get online() { return _online; },
     conversationProjects: () => domainRead('conversation-projects', '/conversation-projects'),
+    saveConversationProjects: async (directoryRevision, edits) => {
+      var scope = domainScope();
+      try {
+        return await jfetch('/conversation-projects/batch', {
+          method: 'POST', body: JSON.stringify({directoryRevision, edits}),
+        });
+      } finally {
+        await invalidateDomain('conversation-projects', scope);
+      }
+    },
     saveConversationProject: async (id, body) => {
       var scope = domainScope();
       var result = await jfetch('/conversation-projects/' + encodeURIComponent(id), {method: 'PUT', body: JSON.stringify(body)});
@@ -2247,8 +2257,15 @@
     },
     /* Validate credentials with read-only ls-remote; do not modify the remote repository. */
     async testMyGit(url) {
-      var r = await jfetch('/my-git/test', { method: 'POST', body: JSON.stringify({ url: url }) });
-      mark(true); return r;
+      // The Hub allows 40s for Git plus bounded local key preparation. Keep the
+      // ordinary API deadline unchanged and release this longer timer on every exit.
+      var request = _requestAbort(undefined, 90000);
+      try {
+        var r = await jfetch('/my-git/test', {
+          method: 'POST', body: JSON.stringify({ url: url }), signal: request.signal
+        });
+        mark(true); return r;
+      } finally { request.dispose(); }
     },
     /*
      * Human review covers requirements and real-environment acceptance; automation handles

@@ -14,6 +14,7 @@ RELEASE_SMOKES = tuple(sorted((
     "test_plugin_import_rollback.py",
     "test_repository_deployment_target_integrity.py",
     "test_deployment_status_receipts.py",
+    "test_runner_deploy_process.py",
     "test_org_memory_automatic.py",
     "test_org_sort_validation.py",
     "test_template_catalog_revision.py",
@@ -28,6 +29,8 @@ RELEASE_SMOKES = tuple(sorted((
     "test_managed_model_readonly.py",
     "test_my_git_repository_scope.py",
     "test_code_creds_host_scope.py",
+    "test_code_creds_file_permissions.py",
+    "test_code_creds_probe_process.py",
     "test_endpoint_conversations.py",
     "test_session_read_budget.py",
     "test_automation_inbox_push.py",
@@ -48,6 +51,7 @@ RELEASE_SMOKES = tuple(sorted((
     "test_runner_event_scope.py",
     "test_runner_stdio.py",
     "test_spool_complete_writes.py",
+    "test_spool_reader.py",
     "test_runner_local_rpc.py",
     "test_runner_remote_rpc.py",
     "test_runner_inventory_scope.py",
@@ -85,6 +89,7 @@ RELEASE_SMOKES = tuple(sorted((
     "test_requirement_projection.py",
     "test_native_execution_choice.py",
     "test_acceptance_summary.py",
+    "test_acceptance_evidence_refs.py",
     # The four other maintenance suites have their own release entries below.
     # Run every case under its module deadline rather than repeat all five in
     # one aggregate process that exceeds the same 300-second deadline.
@@ -238,6 +243,7 @@ RELEASE_SMOKES = tuple(sorted((
     "smoke/smoke_managed_agents.py",
     "smoke/smoke_managed_work_route.py",
     "test_workflow_route_policy.py",
+    "test_workflow_poll_fairness.py",
     "test_plugin_binding_contract.py",
     "test_plugin_manifest_contract.py",
     "test_environment_contracts.py",
@@ -499,6 +505,7 @@ EXTENDED_SMOKES = (
     "smoke/smoke_skill_read_scope.py",
     "smoke/smoke_stream_recovery.py",
     "test_agent_npm_runtime.py",
+    "test_code_creds_windows_acl.py",
     "test_conversation_handoffs.py",
     "test_durable_file.py",
     "test_handoff_agent_fallback.py",

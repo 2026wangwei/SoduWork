@@ -516,7 +516,7 @@ test('a pending review on a doing task restores both acceptance modes only for i
     await f.api.open('pending-review');
     const html = f.content().innerHTML;
     if (canReview) {
-      for (const label of ['手动验收','自动验收','在会话中分析','退回修改','确认验收','开始自动验收']) assert.ok(html.includes(label),label);
+      for (const label of ['手动验收','自动验收','在会话中分析','退回修改','确认验收','打开自动验收草稿']) assert.ok(html.includes(label),label);
     } else assert.doesNotMatch(html,/data-tfd-acceptance-mode|data-tfd-acceptance-session/);
   }
 });

@@ -342,7 +342,7 @@ async def output_manifest(session: AsyncSession, task: models.Task, *,
     elif refs:
         query = query.where(models.Attachment.source_ref.in_(refs))
     rows = list((await session.execute(
-        query.order_by(models.Attachment.created_at, models.Attachment.id)
+        query.order_by(*models.Attachment.chronological_order())
     )).scalars().all())
     if workflow_run_id and not rows:
         fallback = select(models.Attachment).where(
@@ -361,7 +361,7 @@ async def output_manifest(session: AsyncSession, task: models.Task, *,
                     models.Attachment.source_ref.is_(None)),
             )
         rows = list((await session.execute(
-            fallback.order_by(models.Attachment.created_at, models.Attachment.id)
+            fallback.order_by(*models.Attachment.chronological_order())
         )).scalars().all())
     url = (task.artifact_url or "").strip()
     event_refs = set(refs)

@@ -932,7 +932,7 @@ async def _select_task_files(session, task_id: str):
 
     attachment = models.Attachment
     rows = await session.scalars(select(attachment).where(attachment.task_id == task_id)
-                                 .order_by(attachment.created_at, attachment.id)
+                                 .order_by(*attachment.chronological_order())
                                  .execution_options(populate_existing=True))
     selected, omitted = [], []
     for row in rows:

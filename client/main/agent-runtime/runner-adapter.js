@@ -31,7 +31,8 @@ const fileChangeJournal = require('../conversation/file-change-journal');
 const messageTime = require('../conversation/message-time');
 const agentSource = require('../conversation/agent-source.cjs');
 const _runnerConfig = require('./runner-config.cjs').create;
-const executionModelId = model => String(model?.localOnly ? model.wireModelId || '' : model?.id || '');
+const executionModelId = model => String(model?.localOnly ? model.wireModelId || '' : model?.selectionName || model?.id || '');
+const executionProviderId = model => model?.localOnly ? '' : model?.quotaProvider || '';
 const ADAPTER_ID = 'codex-harness';
 const EXECUTION_NAMESPACE = '9af442c8-cd1d-4b91-a668-22da2b2635bf';
 const POLL_MS = 420;
@@ -498,6 +499,11 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const savedSelection = modelPreference.readSelection();
   const explicitModel = typeof opts.modelName === 'string';
   let modelName = explicitModel ? opts.modelName : modelPreference.read() || '';
+  // The queued name alone cannot pick a catalog row: two rows can share a name
+  // while pointing at different provider credentials. Carry the explicit turn's
+  // provider id, or the saved picker choice, into the Hub resolution.
+  const selectionProviderId = explicitModel ? String(opts.modelProviderId || '').trim()
+    : String(savedSelection.providerId || '').trim();
   if (accountModel && (String(modelName).startsWith('local:') ||
       require('../../core/model-choice').imageChoice(modelName)?.name.startsWith('local:'))) {
     throw new RuntimeContractError('RUNNER_MODEL_UNAVAILABLE', '账号型底座不能使用本地模型，请选择账号模型');
@@ -525,14 +531,15 @@ async function createRunnerHandle(request, defaults, initialSession) {
   let prepared = accountModel
     ? { ok: true, model: { id: modelName, name: modelName || displayName, baseUrl: '', key: '' } }
     : await models.fetchModel(identity, modelName, undefined, undefined, false, adapterId,
-      { app, allowLocal: true, allowHistorical: Boolean(resumedRef || opts.resumedConversation) });
+      { app, allowLocal: true, allowHistorical: Boolean(resumedRef || opts.resumedConversation),
+        providerId: selectionProviderId });
   // A Runner archive can outlive the model catalog just like a native Pi archive.
   // Historical model names are hints, not a reason to make the whole conversation
   // unreadable. Retry only resumed conversations with the current default; new
   // chats keep an explicit model failure visible so a typo is not silently changed.
   const canRecoverStaleModel = Boolean(resumedRef || opts.resumedConversation) && !modelName.startsWith('local:') &&
-    !prepared?.providerPinned && prepared?.code !== 'LOCAL_AGENT_DEFAULT_UNAVAILABLE';
-  const returnedModel = String(prepared?.model?.id || '').trim();
+    !selectionProviderId && !prepared?.providerPinned && prepared?.code !== 'LOCAL_AGENT_DEFAULT_UNAVAILABLE';
+  const returnedModel = String(prepared?.model?.selectionName || prepared?.model?.id || '').trim();
   const returnedDifferentModel = Boolean(prepared?.ok && modelName && returnedModel && returnedModel !== modelName);
   let resetSavedModel = false;
   if (canRecoverStaleModel && (!prepared?.ok || returnedDifferentModel)) {
@@ -555,7 +562,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
   // A later default edit must not retarget an archive that originally passed an empty name.
   if (prepared.model.localOnly) modelName = require('../pi-session/local-model-runtime-privacy.cjs').reference(prepared.model);
   if (explicitModel || resetSavedModel || prepared.model.localOnly) {
-    try { modelPreference.write(modelName, initialThinking?.level); }
+    try { modelPreference.write(modelName, initialThinking?.level, selectionProviderId); }
     catch (error) {
       // Clearing a retired historical choice is a best-effort repair. A
       // filesystem/AV lock must not turn a recoverable conversation into an
@@ -581,6 +588,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     accessRestorePending: Boolean(resumeNative && !opts.accessPolicy),
     nextAccessPolicy: null,
     model: prepared.model, lastExecutionModelId: executionModelId(prepared.model),
+    lastExecutionProviderId: executionProviderId(prepared.model),
     localUsageObserved: prepared.model.localOnly === true,
     agentExecution: _nativeExecution(adapterId, { ...opts, modelName,
       ...(initialThinking ? { reasoningEffort: initialThinking.level } : {}) }),
@@ -615,20 +623,20 @@ async function createRunnerHandle(request, defaults, initialSession) {
   };
 
   state.modelSelection = selectionModule.create({
-    name: modelName, model: prepared.model,
+    name: modelName, model: prepared.model, providerId: selectionProviderId,
     generation: accountModel ? undefined : models.generation,
-    async resolve(name) {
+    async resolve(name, providerId) {
       if (!accountModel) return models.fetchModel(identity, name, undefined, undefined, false, adapterId,
-        { app, allowLocal: true });
+        { app, allowLocal: true, providerId });
       if (adapterId !== 'codex') return { ok: false };
       const catalog = await require('./native-model-catalog').list(adapterId);
       const row = (catalog.models || []).find(model => model.id === name);
       return row || !name ? { ok: true, model: { id: name, label: row && row.label || '默认模型' } } : { ok: false };
     },
-    persist: name => {
+    persist: (name, providerId) => {
       if (state.disposed) throw Error('会话已关闭');
       const next = adapterId === 'codex' ? require('./codex-thinking').profile(name, state.thinking?.level) : null;
-      modelPreference.write(name, next?.level);
+      modelPreference.write(name, next?.level, providerId);
     },
     changed: () => {
       if (adapterId === 'codex' && state.modelChoicePending)
@@ -678,7 +686,9 @@ async function createRunnerHandle(request, defaults, initialSession) {
   }
 
   let activeFileJournal = null;
+  let completedOutputJournal = null;
   async function beginFileJournal(turnId) {
+    completedOutputJournal = null;
     const journal = { turnId: String(turnId || ''), before: null };
     activeFileJournal = journal;
     try { journal.before = await fileChangeJournal.snapshot(cwd); } catch (_) { journal.before = null; }
@@ -1069,6 +1079,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       if (unavailable() || stalePoll()) return;
       const data = reply && reply.data || {};
       if (typeof data.activeExecutionSelection?.modelName === 'string') state.lastExecutionModelId = data.activeExecutionSelection.modelName;
+      if (typeof data.activeExecutionSelection?.providerId === 'string') state.lastExecutionProviderId = data.activeExecutionSelection.providerId;
       if (typeof data.activeExecutionSelection?.reasoningEffort === 'string') state.lastExecutionReasoningEffort = data.activeExecutionSelection.reasoningEffort;
       if (!reply || reply.ok === false || data.ok === false) {
         throw new Error(String(reply && reply.error || data.error || '读不到 ' + displayName + ' 会话'));
@@ -1385,6 +1396,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       ...(opts.contextPrompts || []), taskContext, _goalBrief(state), _languageContract()].filter(Boolean).join('\n\n');
     const completion = waitForTurn();
     const dispatchedModelId = executionModelId(state.model);
+    const dispatchedProviderId = executionProviderId(state.model);
     const dispatchedEffort = state.agentExecution?.reasoningEffort || '';
     runtime.rpc('job.dispatch', {
       cli: adapterId,
@@ -1432,6 +1444,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       state.recoveryRequired = false;
       state.unconfirmedAdmissionKey = '';
       state.lastExecutionModelId = dispatchedModelId;
+      state.lastExecutionProviderId = dispatchedProviderId;
       state.lastExecutionReasoningEffort = dispatchedEffort;
       if (turnPolicy) state.accessPolicy = turnPolicy;
       if (state.nextAccessPolicy === turnPolicy) state.nextAccessPolicy = null;
@@ -1507,11 +1520,15 @@ async function createRunnerHandle(request, defaults, initialSession) {
     bindUserEcho(state.unconfirmedAdmissionKey, next);
     const taskContext = taskJournal.context();
     const dispatchedEffort = state.agentExecution?.reasoningEffort || '';
+    const dispatchedModelId = executionModelId(state.model);
+    const dispatchedProviderId = executionProviderId(state.model);
     runtime.rpc('job.comment', {
       ref: state.runnerRef, text, turnId,
       ...(taskGoalSupported && !repairing && next.taskGoalControl ? { taskGoalControl: next.taskGoalControl } : {}),
-      ...(executionModelId(state.model) !== state.lastExecutionModelId || adapterId === 'codex' && dispatchedEffort !== state.lastExecutionReasoningEffort
-        ? { executionSelection: { agentId: adapterId, modelName: executionModelId(state.model), reasoningEffort: dispatchedEffort } } : {}),
+      ...(dispatchedModelId !== state.lastExecutionModelId || dispatchedProviderId !== state.lastExecutionProviderId ||
+        adapterId === 'codex' && dispatchedEffort !== state.lastExecutionReasoningEffort
+        ? { executionSelection: { agentId: adapterId, modelName: dispatchedModelId,
+          ...(dispatchedProviderId ? { providerId: dispatchedProviderId } : {}), reasoningEffort: dispatchedEffort } } : {}),
       sentAt: messageTime.epoch(next.sentAt),
       plugins: publicPluginBadges(next.plugins),
       promptText: [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }),
@@ -1539,6 +1556,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
         state.recoveryRequired = false;
         state.unconfirmedAdmissionKey = '';
         if (typeof data.acceptedSelection?.modelName === 'string') state.lastExecutionModelId = data.acceptedSelection.modelName;
+        if (data.acceptedSelection) state.lastExecutionProviderId = data.acceptedSelection.providerId || '';
         if (adapterId === 'codex') state.lastExecutionReasoningEffort = typeof data.acceptedSelection?.reasoningEffort === 'string'
           ? data.acceptedSelection.reasoningEffort : dispatchedEffort;
         if (turnPolicy && !data.queued) {
@@ -1672,6 +1690,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
           state.completion = { reason: 'cancelled' };
         }
       } else if (result?.ok && !result.paused && !result.recovering && !cancelled()) {
+        // Only the successful current turn can extend the output inventory.
+        completedOutputJournal = state.fileChanges || null;
         state.status = 'idle'; state.statusText = '';
       }
       return result;
@@ -1769,8 +1789,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
         conversationPrompt: _conversationPrompt, skillRows: _skillRows, TURN_SKILLS,
         onSkillFailure: value => { skillSelectionFailure = value; },
       });
-      if (state.modelSelection.needsApply(next.options.modelName))
-        return state.modelSelection.applyForTurn(next.options.modelName).then(send);
+      if (state.modelSelection.needsApply(next.options.modelName, next.options.modelProviderId))
+        return state.modelSelection.applyForTurn(next.options.modelName, next.options.modelProviderId).then(send);
       return send();
     });
     Promise.resolve(completion).then(
@@ -2000,11 +2020,11 @@ async function createRunnerHandle(request, defaults, initialSession) {
         acceptance: state.acceptance, maxSteps: state.maxSteps,
         budgetMinutes: state.budgetMinutes, paused: state.goalPaused };
     },
-    async selectModel(name) {
+    async selectModel(name, providerId) {
       if (state.disposed || state.modelChoicePending) return { ok: false, reason: '会话已关闭或正在切换模型，请稍候' };
       state.modelChoicePending = true;
       try {
-        const result = await state.modelSelection.select(name);
+        const result = await state.modelSelection.select(name, providerId);
         return state.thinking && result.ok ? { ...result, thinking: { ...state.thinking, levels: state.thinking.levels.slice() } } : result;
       } finally { state.modelChoicePending = false; }
     },
@@ -2046,8 +2066,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
         (state.started && !state.dispatchReady);
       {
         const taskModelOverride = options?.taskId && !options.controlled && typeof options.modelName === 'string';
-        const modelName = taskModelOverride ? options.modelName : state.modelSelection.capture();
-        const item = turnQueue.add({ text: value, attachments, options: { ...options, modelName,
+        const item = turnQueue.add({ text: value, attachments, options: { ...options, ...state.modelSelection.captureTurn(options),
           ...(adapterId === 'codex' ? { reasoningEffort: taskModelOverride && typeof options.reasoningEffort === 'string'
             ? options.reasoningEffort : state.thinking?.level || '' } : {}),
           sentAt: messageTime.epoch(options?.sentAt) || Date.now() } });
@@ -2153,11 +2172,19 @@ async function createRunnerHandle(request, defaults, initialSession) {
       return goalControls.disableGoal();
     } } : {}),
     outputs() { return outputs.list(cwd, outputSince); },
-    outputSnapshot() { return { ...outputs.scan(cwd, outputSince, state.startedAt), fileChanges: state.fileChanges || null, pluginValidation: pluginGeneration.records(handle) }; },
+    outputSnapshot() {
+      const fileChanges = state.fileChanges || null;
+      const journal = completedOutputJournal === fileChanges ? fileChanges : null;
+      const scanned = outputs.scan(cwd, outputSince, state.startedAt, journal);
+      return { ...scanned, fileChanges, pluginValidation: pluginGeneration.records(handle) };
+    },
     async outputSnapshotAsync() {
       const since = outputSince, turnSince = state.startedAt, fileChanges = state.fileChanges || null;
-      const scanned = await outputs.scanAsync(cwd, since, turnSince);
-      if (outputSince !== since || state.startedAt !== turnSince || (state.fileChanges || null) !== fileChanges)
+      const completed = completedOutputJournal;
+      const journal = completed === fileChanges ? fileChanges : null;
+      const scanned = await outputs.scanAsync(cwd, since, turnSince, journal);
+      if (outputSince !== since || state.startedAt !== turnSince || (state.fileChanges || null) !== fileChanges ||
+          completedOutputJournal !== completed)
         throw Error('当前轮次的成果已变化，请刷新后重试');
       return { ...scanned, fileChanges, pluginValidation: pluginGeneration.records(handle) };
     },

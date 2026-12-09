@@ -40,11 +40,12 @@ async def envelope(session, client, task_id, ref, text, ctx):
     if not runner or "admit1" not in getattr(runner, "caps", []):
         return None
     cfg = ai_exec._cfg_of(ctx, ai_remote)
-    from .execution_selection import normalize
+    from .execution_selection import normalize, provider_choice
     chosen = cfg.get("_executionSelection") or (handoff.receipt or {}).get("activeExecutionSelection") or {
         "agentId": cfg.get("local_cli") or (handoff.options or {}).get("agentId") or
                    ((handoff.options or {}).get("targetSnapshot") or {}).get("agentId"),
-        "modelName": (handoff.options or {}).get("model", ""), "reasoningEffort": ""}
+        "modelName": (handoff.options or {}).get("model", ""), "reasoningEffort": "",
+        **provider_choice(handoff.options or {})}
     result = {"schema": 1, "ownerUserId": client.user_ref, "ref": ref,
             "runnerId": runner.id, "runnerBootId": "", "text": text,
             "executionSelection": normalize(chosen)}

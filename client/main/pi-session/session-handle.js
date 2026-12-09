@@ -32,11 +32,6 @@ function create(ctx) {
     return journal && journal.startedAt === ctx.run.startedAt && journal.changes === ctx.handle.fileChanges
       ? journal : null;
   }
-  function completedOutputs(scanned) {
-    const journal = completedJournal();
-    if (!journal) return scanned;
-    return { ...require('./outputs').withJournal(scanned, journal.changes), turnManifestRevision: journal.manifestRevision };
-  }
   return {
 ref: ctx.ref,
 resumeLocation() { return ctx.piSession.sessionManager.getSessionFile(); },
@@ -64,16 +59,20 @@ outputs() {
     },
 outputSnapshot() {
       const since = outputsSince();
-      return { ...completedOutputs(require('./outputs').scan(ctx.effectiveCwd, since, ctx.run.startedAt || 0, completedJournal()?.changes)),
-        pluginSince: ctx.pluginOutputSince, pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges: ctx.handle.fileChanges || null };
+      const fileChanges = ctx.handle.fileChanges || null, journal = completedJournal();
+      const scanned = require('./outputs').scan(ctx.effectiveCwd, since, ctx.run.startedAt || 0, journal?.changes);
+      return { ...scanned, ...(journal ? { turnManifestRevision: journal.manifestRevision } : {}),
+        pluginSince: ctx.pluginOutputSince, pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges };
     },
 async outputSnapshotAsync() {
       const since = outputsSince();
       const turnSince = ctx.run.startedAt || 0, fileChanges = ctx.handle.fileChanges || null;
-      const scanned = await require('./outputs').scanAsync(ctx.effectiveCwd, since, turnSince, completedJournal()?.changes);
-      if ((ctx.run.startedAt || 0) !== turnSince || (ctx.handle.fileChanges || null) !== fileChanges)
+      const journal = completedJournal();
+      const scanned = await require('./outputs').scanAsync(ctx.effectiveCwd, since, turnSince, journal?.changes);
+      if ((ctx.run.startedAt || 0) !== turnSince || (ctx.handle.fileChanges || null) !== fileChanges || completedJournal() !== journal)
         throw Error('当前轮次的成果已变化，请刷新后重试');
-      return { ...completedOutputs(scanned), pluginSince: ctx.pluginOutputSince, pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges };
+      return { ...scanned, ...(journal ? { turnManifestRevision: journal.manifestRevision } : {}),
+        pluginSince: ctx.pluginOutputSince, pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges };
     },
 fileChanges: null,
 model: ctx.prep.model,
@@ -206,11 +205,11 @@ historyRow(existingSnapshot) {
         status: snap.status, live: true,
       };
     },
-selectModel(name) {
+selectModel(name, providerId) {
       if (require('./image-model').imageChoice(name) && (ctx.goalVisible || ctx.handle.taskRef)) {
         return { ok: false, reason: '直接生图请使用普通对话；目标和需求可通过图片插件生成图片' };
       }
-      return ctx.modelSelection.select(name);
+      return ctx.modelSelection.select(name, providerId);
     },
 setThinkingMode(enabled) { const result = thinkingCapabilities.set(ctx.piSession, enabled); if (result.ok) ctx._emit({ kind: 'thinking-level', level: result.thinking.level }); return result; },
 submit(text, turnAttachments, sendOptions) {
@@ -227,8 +226,7 @@ submit(text, turnAttachments, sendOptions) {
           ctx.acc.status() !== 'waiting-user') ctx.turnQueue.resetIfIdle();
       const resumeAfterTerminalAt = !sendOptions?.internal && !ctx.limitRequest &&
         ctx.run.stopKind === 'agent-stall' ? Number(ctx.run.terminalAt || 0) : 0;
-      const turn = { ...sendOptions, modelName: sendOptions?.taskId && !sendOptions.controlled && typeof sendOptions.modelName === 'string'
-        ? sendOptions.modelName : ctx.modelSelection.capture(),
+      const turn = { ...sendOptions, ...ctx.modelSelection.captureTurn(sendOptions),
         sentAt: messageTime.epoch(sendOptions?.sentAt) || Date.now() };
       // This queue override is derived from main-process run state. Never let
       // renderer-supplied options manufacture a terminal-stall recovery.
@@ -397,12 +395,14 @@ updateQueue(id, action, value) {
               selected.model.modality === 'image' || selected.model.unavailable)
             return { ok: false, reason: '请先选择其他对话模型，再总结已有结果' };
         }
-        if (recovery?.requiresModelChange && recovery.failedModelName === ctx.modelSelection.capture()) {
+        const picked = ctx.modelSelection.captureTurn();
+        if (recovery?.requiresModelChange && recovery.failedModelName === picked.modelName &&
+            (!recovery.failedProviderId || recovery.failedProviderId === picked.modelProviderId)) {
           return { ok: false, reason: '当前模型仍不可用，请先切换到可用模型后再恢复这一轮' };
         }
         let item;
         ctx.modelRecovery.take(id, value => {
-          value.options.modelName = ctx.modelSelection.capture();
+          Object.assign(value.options, picked);
           item = ctx.turnQueue.add(value);
           return Boolean(item);
         });

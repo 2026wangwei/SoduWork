@@ -59,6 +59,9 @@ const conversationSession = {
   restoreHistory: (id) => ipcRenderer.invoke('pi-session-history-restore', String(id || '')),
   deleteHistory: (id, options) => ipcRenderer.invoke('pi-session-history-delete', String(id || ''), options || null),
   permanentDeleteHistory: (id) => ipcRenderer.invoke('pi-session-history-permanent-delete', String(id || '')),
+  // Conversation branching reuses the account conversation on the Hub; the
+  // branch request id is generated in the main process, never by the page.
+  branch: (sessionId, options) => ipcRenderer.invoke('pi-session-conversation-branch', String(sessionId || ''), options || null),
   memory: Object.assign(
     Object.fromEntries(['preview', 'cancel', 'confirm', 'list', 'get', 'options', 'update', 'archive', 'restore', 'delete']
       .map(name => [name, (...args) => ipcRenderer.invoke('session-memory-' + name, ...args)])),
@@ -88,7 +91,7 @@ const conversationSession = {
   updateQueue: (ref, id, action, value) => ipcRenderer.invoke('pi-session-queue-update', ref, id, action, value),
   selectAgent: (ref, agentId, selection) => ipcRenderer.invoke('pi-session-select-agent', ref, agentId, selection),
   conversationRuntimes: (ref, options) => ipcRenderer.invoke('pi-session-conversation-runtimes', ref, options || {}),
-  selectModel: (ref, name) => ipcRenderer.invoke('pi-session-select-model', ref, name),
+  selectModel: (ref, name, providerId) => ipcRenderer.invoke('pi-session-select-model', ref, name, providerId),
   setThinking: (ref, value) => ipcRenderer.invoke('pi-session-set-thinking', ref,
     typeof value === 'string' ? value : Boolean(value)),
   setAccessMode: (ref, mode, expectedRevision, options) => ipcRenderer.invoke('pi-session-set-access-mode', ref, mode, expectedRevision, options || {}),
@@ -381,6 +384,7 @@ const soduWorkBridge = {
   },
   /* Keep cloud-computer credentials in the main process; expose sanitized connection state only. */
   cloudComputer: {
+    recover: (args) => ipcRenderer.invoke('cloud-computer-recover', args || {}),
     get: (scope) => ipcRenderer.invoke('cloud-computer-get', scope || {}),
     status: (scope) => ipcRenderer.invoke('cloud-computer-status', scope || {}),
     save: (input) => ipcRenderer.invoke('cloud-computer-save', input || {}),

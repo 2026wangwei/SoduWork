@@ -53,6 +53,15 @@
     const raw = String(value || '').trim();
     if (!raw || raw[0] === '#' || explicitWeb(raw) ||
         (/^[a-z][\w+.-]*:/i.test(raw) && !/^(?:file:|sandbox:|[a-z]:[\\/])/i.test(raw))) return null;
+    if (/^sandbox:\/mnt\/data\//i.test(raw) && raw.includes('%')) {
+      // The legacy sandbox alias may name only a unique indexed file.
+      let name;
+      try { name = decodeURIComponent(raw.replace(/^sandbox:\/mnt\/data\//i, '')); }
+      catch (_) { return null; }
+      if (!name || name === '.' || name === '..' || /[/\\:\u0000-\u001f]/.test(name)) return null;
+      const matches = files.filter(file => (file.name || String(file.relative || file.path || '').split(/[\\/]/).pop()) === name);
+      return matches.length === 1 ? matches[0] : null;
+    }
     const target = normalize(raw);
     const exact = (files || []).filter(file => [file.relative, file.name, file.path]
       .filter(Boolean).some(label => normalize(label) === target));
@@ -204,7 +213,7 @@
     const doc=root.ownerDocument, filter=doc.defaultView.NodeFilter;
     let count=0;
     root.querySelectorAll('.ntext a,.nmd a').forEach(anchor => {
-      if (anchor.closest('.user,.ntool,.nthink,pre')) return;
+      if (anchor.closest('.user,.ntool,.nthink,pre,[data-media-candidate]')) return;
       const href = anchor.getAttribute('data-output-href') || anchor.getAttribute('href') || '';
       if (explicitWeb(href)) return;
       const file = fileTarget(href || anchor.textContent, scoped(anchor,files));
@@ -214,7 +223,7 @@
     const index = LEGACY ? null : buildLinkIndex(files);
     const walker=doc.createTreeWalker(root,filter.SHOW_TEXT,{acceptNode(node){
       const parent=node.parentElement;
-      return parent && !parent.closest('a,button,pre,textarea,input,[contenteditable="true"],.user,.ntool,.nthink,.ndelivery,.noutput-library,.noutput-image,.noutput-video,.nplugin-draft') &&
+      return parent && !parent.closest('a,button,pre,textarea,input,[contenteditable="true"],[data-media-candidate],.user,.ntool,.nthink,.ndelivery,.noutput-library,.noutput-image,.noutput-video,.nplugin-draft') &&
         String(node.nodeValue||'').trim() ? filter.FILTER_ACCEPT : filter.FILTER_REJECT;
     }});
     const nodes=[]; while(walker.nextNode())nodes.push(walker.currentNode);
@@ -290,7 +299,8 @@
     if (!LEGACY && decorateMemo && decorateMemo.ref === String(ref || '') && decorateMemo.html === html &&
         decorateMemo.filesSig === filesSig && decorateMemo.stateSig === stateSig && decorateMemo.carrySig === carrySig)
       return decorateMemo.decorated;
-    if (!files.length && !snapshot?.artifactUrl && !snapshot?.cloudHandoff?.artifactUrl && !snapshot?.execution?.artifactUrl && !carrySig) return html;
+    const hasMedia = html.includes('data-media-candidate=');
+    if (!files.length && !hasMedia && !snapshot?.artifactUrl && !snapshot?.cloudHandoff?.artifactUrl && !snapshot?.execution?.artifactUrl && !carrySig) return html;
     const root = document.createElement('div'); root.innerHTML = html;
     if (carrySig) {
       const messageKey = node => node.dataset.messageOwner != null
@@ -311,6 +321,7 @@
     // A cloud run may return a reachable URL (preview/deployment/PR) without
     // attachments. Still run the delivery decorator so that URL-only output
     // is visible and clickable in the conversation.
+    if (hasMedia) recoverMediaDeclarations(root, files, ref);
     if (files.length) {
       linkify(root,files,(ref || '') + '\u0000' + filesSig);inlineImages(root,files,ref);inlineVideos(root,files,ref);
       pluginDrafts(root,files,ref,snapshot);
@@ -466,23 +477,87 @@
     caption.append(name,hint); card.append(caption);
     return card;
   }
+  function localMediaFiles(source, files, types, limit) {
+    if (!source.startsWith('{') || source.length > limit) return null;
+    let value;
+    try { value = JSON.parse(source); } catch (_) { return null; }
+    if (!types.includes(value?.type) || Object.keys(value).some(name => !['type', 'items'].includes(name)) ||
+        !Array.isArray(value.items) || !value.items.length || value.items.length > 100 ||
+        (value.type !== 'gallery' && value.items.length !== 1)) return null;
+    const isMedia = value.type === 'video' ? isVideo : isImage;
+    const found = [];
+    for (const item of value.items) {
+      const url = item?.url;
+      if (typeof url !== 'string' || /[:\\?#\u0000-\u001f]/.test(url) ||
+          Object.keys(item).some(name => !['url', 'title'].includes(name))) return null;
+      const relative = url.replace(/^\.\//, '');
+      if (relative.split('/').some(part => !part || part === '.' || part === '..')) return null;
+      const matches = files.filter(file => file.artifactId && !file.deleted && isMedia(file) && file.relative === relative);
+      if (matches.length !== 1) return null;
+      found.push(matches[0]);
+    }
+    return { type: value.type, files: found };
+  }
   function localImageDeclaration(code, files) {
     if (code.className && !code.classList.contains('language-soduwork-media') &&
         !code.classList.contains('language-json')) return null;
-    const source = code.textContent.trim();
-    if (!source.startsWith('{') || source.length > 4096) return null;
-    let value;
-    try { value = JSON.parse(source); } catch (_) { return null; }
-    if (value?.type !== 'image' || Object.keys(value).some(name => !['type', 'items'].includes(name)) ||
-        !Array.isArray(value.items) || value.items.length !== 1) return null;
-    const item = value.items[0], url = item?.url;
-    if (typeof url !== 'string' || !url || /[:\\?#]/.test(url) ||
-        Object.keys(item).some(name => !['url', 'title'].includes(name))) return null;
-    const relative = url.replace(/^\.\//, '');
-    if (relative.split('/').some(part => !part || part === '.' || part === '..')) return null;
-    const matches = files.filter(file => file.artifactId && !file.deleted && isImage(file) &&
-      file.relative === relative);
-    return matches.length === 1 ? matches[0] : null;
+    return localMediaFiles(code.textContent.trim(), files, ['image'], 4096)?.files[0] || null;
+  }
+  function recoverMediaDeclarations(root, files, ref) {
+    const media = global.ChatMedia;
+    if (!media) return;
+    const doc = root.ownerDocument;
+    const shown = new Set([...root.querySelectorAll('[data-output-image],[data-output-video]')]
+      .map(node => node.dataset.outputImage || node.dataset.outputVideo));
+    for (const node of root.querySelectorAll('.nmsg.ai .nmd > p[data-media-candidate]')) {
+      const message = node.closest('.nmsg.ai');
+      if (message.dataset.deliveryFinal === 'false' || node.closest('.ntool,.nthink') ||
+          /(?:示例|样例|示范|example|sample json)[：:]\s*$/i.test(node.previousElementSibling?.textContent || '')) continue;
+      const text = node.textContent.trim();
+      const wrapper = /^\{soduwork-media\}\s*([\s\S]+?)\s*\{\/soduwork-media\}$/.exec(text);
+      const source = wrapper ? wrapper[1] : text;
+      if (node.dataset.mediaCandidate !== 'local') {
+        const data = media.declaration(source);
+        if (!data) continue;
+        if (node.dataset.mediaCandidate === 'remote' && wrapper) {
+          node.replaceWith(media.remoteGroup(doc, data, ref));
+        } else if (node.dataset.mediaCandidate === 'reference' && !wrapper) {
+          node.replaceChildren();
+          delete node.dataset.mediaCandidate;
+          for (const item of data.items) {
+            const link = doc.createElement('a');
+            const host = new URL(item.url).host;
+            link.href = item.url;
+            link.rel = 'noreferrer';
+            link.dataset.mediaReference = data.type === 'video' ? 'video' : 'image';
+            link.textContent = item.title ? item.title + ' · ' + host : host;
+            if (node.hasChildNodes()) node.append(doc.createElement('br'));
+            node.append(link);
+          }
+        }
+        continue;
+      }
+      // The live artifact index cannot establish which bytes an older reply named.
+      const available = message.dataset.deliveryCurrent === 'false'
+        ? [] : scoped(message, files).filter(file => file.changedInTurn && !file.processEvidence);
+      const match = localMediaFiles(source, available, ['image', 'gallery', 'video'], 16384);
+      if (!match) {
+        node.setAttribute('role', 'status');
+        node.textContent = global.SoduWorkI18n?.translateText('媒体加载失败') || '媒体加载失败';
+        continue;
+      }
+      const group = doc.createElement('div');
+      group.className = 'nmedia-group' + (match.type === 'gallery' && match.files.length > 1 ? ' nmedia-grid' : '');
+      group.dataset.chatMedia = JSON.stringify([ref, match.type, match.files.map(file => [key(file), file.at])]);
+      for (const file of match.files) {
+        if (shown.has(key(file))) group.append(button(doc, file, file.name));
+        else {
+          shown.add(key(file));
+          group.append((match.type === 'video' ? videoCard : imageCard)(doc, file, ref));
+        }
+      }
+      node.replaceWith(group);
+    }
   }
   function inlineImages(root, files, ref) {
     files = asFiles(files);

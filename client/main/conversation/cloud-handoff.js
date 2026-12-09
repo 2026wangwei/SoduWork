@@ -410,6 +410,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     assertPortable(handle);
     const current = await identity(null, handle);
     const origin = source(handle), cwd = handle.cwd, agentId = origin.adapterId || 'pi';
+    const originProvider = handle.snapshot().modelSelection?.providerId;
     const [snapshot, matching] = await Promise.all([
       workspace.scan(cwd), request(current, '/conversation-handoffs/targets?agentId=' + encodeURIComponent(agentId)),
     ]);
@@ -424,7 +425,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
       }
     }
     if (guard(handle) || handle.cwd !== cwd || source(handle).adapterId !== origin.adapterId ||
-        source(handle).modelName !== origin.modelName || scope(await identity(null, handle)) !== scope(current)) {
+        source(handle).modelName !== origin.modelName || handle.snapshot().modelSelection?.providerId !== originProvider || scope(await identity(null, handle)) !== scope(current)) {
       throw Error('会话或连接已变化，请重新检查交接');
     }
     assertPortable(handle);
@@ -434,7 +435,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     previews.set(handle.sessionId, { token, owner: scope(current), expires: Date.now() + 5 * 60000,
       files: digest(JSON.stringify(snapshot.files.map(x => [x.path, x.size]))),
       targets: targets.targets || [], agentId: fallback ? 'pi' : agentId,
-      origin: { adapterId: origin.adapterId, modelName: origin.modelName }, cwd, fallback, model });
+      origin: { adapterId: origin.adapterId, modelName: origin.modelName, providerId: originProvider }, cwd, fallback, model });
     return { ok: true, previewId: token, files: snapshot.files.map(x => ({ path: x.path, size: x.size })),
       excluded: snapshot.excluded, total: snapshot.total, targets: targets.targets || [],
       diagnostics: targets.diagnostics, selection: targets.selection, service: serviceInfo(current),
@@ -455,7 +456,8 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
         throw Error('交接预览已过期，请重新检查文件');
       }
       const origin = source(handle);
-      if (origin.adapterId !== reviewed.origin.adapterId || origin.modelName !== reviewed.origin.modelName || handle.cwd !== reviewed.cwd) {
+      if (origin.adapterId !== reviewed.origin.adapterId || origin.modelName !== reviewed.origin.modelName ||
+          handle.snapshot().modelSelection?.providerId !== reviewed.origin.providerId || handle.cwd !== reviewed.cwd) {
         throw Error('Agent、模型或工作目录已变化，请重新检查交接');
       }
       const consent = input.agentFallback;
@@ -475,6 +477,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
       let record = { sessionId: handle.sessionId, transferId: crypto.randomUUID(), owner: scope(current),
         phase: 'preparing', title: source(handle).title, target, ref: '', taskId: '',
         options: { ...(target ? { assigneeId: target.id } : { agentId: reviewed.agentId }), model: reviewed.model, instruction,
+          ...(reviewed.model && reviewed.origin.providerId ? { providerId: reviewed.origin.providerId } : {}),
           ...(reviewed.fallback ? { agentFallback: { ...reviewed.fallback, accepted: true } } : {}),
           requiredSkills: [], personalPlugins: [] } };
       let uploadIssued = false;
@@ -484,7 +487,8 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
         await stopLocal(handle);
         assertPortable(handle);
         const stopped = source(handle);
-        if (stopped.adapterId !== reviewed.origin.adapterId || stopped.modelName !== reviewed.origin.modelName || handle.cwd !== reviewed.cwd) {
+        if (stopped.adapterId !== reviewed.origin.adapterId || stopped.modelName !== reviewed.origin.modelName ||
+            handle.snapshot().modelSelection?.providerId !== reviewed.origin.providerId || handle.cwd !== reviewed.cwd) {
           throw Error('Agent、模型或工作目录已变化，请重新检查交接');
         }
         const snapshot = await workspace.create(handle.cwd, source(handle));
@@ -574,7 +578,9 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     const adapterId = executionSelection.active(record).agentId || snapshot?.adapterId;
     const target = require('../agent-runtime/runtime-catalog').runtime(adapterId);
     const selected = executionSelection.active(record);
-    const model = selected.modelName || '';
+    const model = selected.modelName || '', providerId = selected.providerId || '';
+    const picked = record.pickedModel;
+    const label = picked?.name === model && picked.providerId === providerId ? picked.label : '';
     const artifactUrl = String(record.artifactUrl || watch?.artifactUrl || snapshot?.execution?.artifactUrl || snapshot?.artifactUrl || '').trim();
     const cachedDelivery = record.syncState?.ref === record.ref && Number.isSafeInteger(remote?.persistedThrough) &&
       record.syncState.cursor >= remote.persistedThrough && record.syncArtifactsPending === false;
@@ -592,7 +598,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
           (!cachedDelivery && (!watch || watch.artifactsKey !== record.ref + ':' + remote.status + ':' + watch.cursor)),
         adapterId, displayName: target?.displayName || adapterId,
         executionSelectionPending: Boolean(record.pendingExecutionSelection),
-        modelSelection: { name: model, model: { id: model, name: model, label: model || '执行机默认模型' } },
+        modelSelection: { name: model, providerId, model: { id: model, name: model, label: label || model || '执行机默认模型' } },
         status: queued ? 'queued' : running ? 'streaming'
           : remote?.status === 'failed' ? 'error' : 'idle',
         statusText: watch?.error || (record.syncArtifactError ? require('./cloud-execution-sync').ARTIFACT_RETRY_MESSAGE : '') ||
@@ -849,7 +855,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     } catch (error) {
       // A proven pre-send refusal can be corrected and retried. Network or ACK
       // uncertainty must retain the original id so a retry cannot duplicate it.
-      if (error.delivery === 'rejected' && error.messageId === id) {
+      if ((error.delivery === 'rejected' && error.messageId === id) || (!record.pendingMessage && error.status === 422)) {
         const rejected = { ...read(handle.sessionId) }; delete rejected.pendingMessage; await save(rejected);
       }
       throw error;
@@ -880,6 +886,20 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
   function isRemote(sessionId) {
     try { const record = read(String(sessionId || '')); return Boolean(record && record.phase !== 'aborted'); }
     catch (_) { return false; }
+  }
+  // Conversations created on the Hub side (branch requests, mobile starts)
+  // have no local handoff receipt, so the local read cannot classify them.
+  // Fall through to the cloud directory (TTL-cached); the local answer stays
+  // authoritative whenever a record exists.
+  async function isRemoteKnown(sessionId) {
+    const id = String(sessionId || '');
+    try { const record = read(id); if (record) return record.phase !== 'aborted'; }
+    catch (_) { return false; }
+    try {
+      await refreshRemoteDirectory();
+      const record = remoteRecords.get(id);
+      return Boolean(record && record.phase !== 'aborted');
+    } catch (_) { return false; }
   }
   const executionSelection = require('./cloud-execution-selection').create({ app, read, save, guard, identity, request, view, notify, busy });
   // Directory aliases can reopen remote views, but only durable receipts can own a sync checkpoint.
@@ -917,7 +937,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     }
     return cloudStart.forget(id);
   }
-  return { reopen, refreshTaskExecution, start: cloudStart.start, history, historyEntry, forget, resolveDeleteAlias, isRemote,
+  return { reopen, refreshTaskExecution, start: cloudStart.start, history, historyEntry, forget, resolveDeleteAlias, isRemote, isRemoteKnown,
     synchronization, onSynchronized(listener) { syncListeners.add(listener); return () => syncListeners.delete(listener); },
     targets: async agentId => request(await identity(), '/conversation-handoffs/targets?agentId=' + encodeURIComponent(agentId || 'pi')),
     ...Object.fromEntries(Object.entries({ selectExecution: executionSelection.selectExecution, executionRuntimes: executionSelection.executionRuntimes, preview, confirm, recover, abort, guard, view, observe, send, stop, materialize, artifactSession,

@@ -272,7 +272,7 @@ test('foreground IPC redirects known app history without starting a runtime; tas
   vm.runInNewContext(source.slice(start, end), {
     ipcMain: { handle: (_name, fn) => { open = fn; } },
     applicationEntries: { navigate: async (_event, id) => { routed.push(id); return { ok: true, handled: id === 'app-chat' }; } },
-    openConversation: async (_event, raw) => { normal.push(raw); return { ok: true, ref: 'normal-ref' }; },
+    openFromRenderer: async (_event, raw) => { normal.push(raw); return { ok: true, ref: 'normal-ref' }; },
   });
   assert.equal((await open({}, { chatId: 'app-chat' })).applicationOpened, true);
   assert.equal(normal.length, 0);
@@ -281,4 +281,40 @@ test('foreground IPC redirects known app history without starting a runtime; tas
   }
   assert.equal((await open({}, { chatId: 'ordinary-chat' })).ref, 'normal-ref');
   assert.deepEqual(routed, ['app-chat', 'ordinary-chat']); assert.equal(normal.length, 5);
+});
+
+test('only matching in-flight archive opens from the same frame and history identity share a runtime', async t => {
+  const { pathToFileURL } = require('node:url');
+  const historyAccess = require('../main/conversation/history-access');
+  let actor = { owner: 'one', readScope: 'hub-one', epoch: 'login-1', identity: { clientId: 'desktop' } };
+  t.mock.method(historyAccess, 'actor', () => actor);
+  const frame = () => {
+    const mainFrame = {};
+    return { senderFrame: mainFrame, sender: { mainFrame, isDestroyed: () => false,
+      getURL: () => pathToFileURL(path.join(__dirname, '../desk.html')).href } };
+  };
+  const calls = [];
+  const open = require('../main/pi-session/archive-open-requests.cjs').create({}, () => {
+    const reply = Promise.withResolvers();
+    calls.push(reply);
+    return reply.promise;
+  });
+  const event = frame(), raw = { chatId: 'archive', taskRef: 'task', skills: ['one'] };
+  const first = open(event, raw);
+  assert.equal(open(event, structuredClone(raw)), first);
+  const otherFrame = open(frame(), raw);
+  const otherOptions = open(event, { ...raw, skills: ['two'] });
+  actor = { ...actor, epoch: 'login-2' };
+  const afterLogin = open(event, raw);
+  assert.equal(calls.length, 4);
+  calls[0].resolve('archive-ref');
+  assert.equal(await first, 'archive-ref');
+  calls[1].resolve('other-frame'); calls[2].resolve('other-options');
+  await Promise.all([otherFrame, otherOptions]);
+  calls[3].reject(Error('disconnected'));
+  await assert.rejects(afterLogin, /disconnected/);
+  const retry = open(event, raw);
+  assert.equal(calls.length, 5);
+  calls[4].resolve('retried');
+  assert.equal(await retry, 'retried');
 });

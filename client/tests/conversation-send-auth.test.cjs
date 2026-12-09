@@ -124,6 +124,7 @@ async function fixture(t, spec, legacySendIdentity = false, cloudBoundary) {
 
   const engine = {
     probe: () => ({ ok: true }),
+    isArchived: require('../main/pi-session/session').isArchived,
     async historyEntry(_app, id) {
       return piHistory.has(id) ? { ok: true, entry: { id, path: id, cwd: root, adapterId: 'pi' } }
         : { ok: false, notFound: true };
@@ -262,6 +263,19 @@ async function openCachedCopy(f) {
   assert.equal(handle.localReplica, true);
   return handle;
 }
+
+test('first-send unwraps only the automatic title and preserves the complete native prompt', async t => {
+  const f = await fixture(t, catalog.runtime('pi'));
+  const handle = await f.open();
+  const topic = '登录页面Web测试用例设计提示词';
+  const text = `<details>\n<summary>${topic}</summary>\n` + '合成提示词正文。\n'.repeat(100) + '</details>';
+  const result = await f.send(handle, text);
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(f.turns, [{ adapter: 'pi', text }]);
+  const title = require('../main/conversation/titles').read(f.app, handle.sessionId);
+  assert.equal(title?.title, topic);
+  assert.equal(title?.generatedTitle, topic);
+});
 
 test('confirmed task materials are rejected before issuing an existing cloud continuation', async t => {
   const cloudSends = [];
@@ -561,6 +575,9 @@ for (const spec of catalog.runtimes()) {
     assert.equal((await f.send(handle, 'First message')).ok, true);
     assert.equal(f.turns.length, 1, 'the actual selected adapter received the turn');
     assert.equal(f.enrollments(), 1, 'valid cached identity adds no enrollment request');
+    const savedTitle = require('../main/conversation/titles').read(f.app, handle.sessionId)?.title;
+    assert.equal(savedTitle, 'First message');
+    assert.equal(handle.historyRow().title, savedTitle);
     f.expire();
     assert.equal(f.sessionReady(), false);
     assert.equal((await f.send(handle, 'After expiry')).ok, true);
@@ -572,6 +589,7 @@ for (const spec of catalog.runtimes()) {
     assert.equal(f.bridge.get(handle.ref), null);
     const resumed = await f.open(sessionId);
     assert.equal(resumed.sessionId, sessionId);
+    assert.equal(resumed.historyRow().title, savedTitle);
     assert.equal((await f.send(resumed, 'Continue prior conversation')).ok, true);
     assert.equal(f.turns.length, 3);
     assert.equal(f.enrollments(), 2);

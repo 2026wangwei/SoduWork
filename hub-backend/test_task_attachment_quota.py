@@ -5,6 +5,7 @@ import hashlib
 import io
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -13,9 +14,10 @@ from fastapi import HTTPException, UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app import models
 from app.api import attachments
 from app.models import Attachment, User
-from app.services import artifact_staging, file_io, storage
+from app.services import agent_runner, artifact_staging, file_io, storage, task_attachment_uploads, workflow_inputs
 
 
 class TaskAttachmentQuotaTests(unittest.IsolatedAsyncioTestCase):
@@ -49,6 +51,59 @@ class TaskAttachmentQuotaTests(unittest.IsolatedAsyncioTestCase):
             return await attachments._save_attachment(
                 session, client, "task-" + device, UploadFile(filename="input.txt", file=io.BytesIO(data)),
             )
+
+    def freeze_attachment_clock(self):
+        now = datetime(2026, 1, 1, microsecond=123456, tzinfo=timezone.utc)
+        clock = self.enterContext(patch.object(models, "datetime", wraps=datetime))
+        clock.now.return_value = now
+        return now.replace(tzinfo=None)
+
+    async def test_workflow_uses_latest_same_second_upload(self):
+        now = self.freeze_attachment_clock()
+        self.settings.attach_owner_quota_bytes = None
+        self.settings.attach_org_quota_bytes = None
+        ids = iter(["ffffffff-ffff-4fff-8fff-ffffffffffff", "00000000-0000-4000-8000-000000000000"])
+        with patch.object(task_attachment_uploads, "uuid", SimpleNamespace(uuid4=ids.__next__)):
+            old = await self.upload("one", "u1", b"old requirements")
+            new = await self.upload("one", "u1", b"updated requirements")
+        async with self.sessions() as session:
+            files = await workflow_inputs.all_files(session, "task-one")
+        self.assertEqual(files, [("input.txt", b"updated requirements", "application/octet-stream")])
+        self.assertEqual([old.created_at, new.created_at], [now, now])
+
+    async def test_collected_outputs_keep_creation_order_and_explicit_timestamps(self):
+        now = self.freeze_attachment_clock()
+        workspace = self.root / "workspace"
+        nested = workspace / "nested"
+        nested.mkdir(parents=True)
+        # The collector visits the root first and stores both files under their basename.
+        (workspace / "report.txt").write_bytes(b"old output")
+        (nested / "report.txt").write_bytes(b"revised output")
+        ids = iter(["ffffffff-ffff-4fff-8fff-ffffffffffff", "00000000-0000-4000-8000-000000000000"])
+        async with self.sessions() as session:
+            with patch.object(models, "uuid", SimpleNamespace(uuid4=ids.__next__)):
+                await agent_runner._collect_files(session, "task-one", str(workspace))
+                await session.commit()
+            explicit = datetime(2025, 1, 1, 12, 0, 0, 123456)
+            historical = Attachment(
+                id="historical", task_id="task-one", filename="report.txt", size=10,
+                storage_key="ai/task-one/historical", content_type="text/plain",
+                backend=storage.put("ai/task-one/historical", b"historical", "text/plain"),
+                created_at=explicit,
+            )
+            session.add(historical)
+            await session.commit()
+            await session.refresh(historical)
+            files = await workflow_inputs.all_files(session, "task-one")
+            validation = await workflow_inputs.validate(session, SimpleNamespace(id="task-one"), {"config": {
+                "rules": [{"type": "file", "nameEquals": "report.txt", "minBytes": len(b"revised output")}],
+            }})
+            rows = (await session.scalars(select(Attachment).where(
+                Attachment.id != "historical").order_by(Attachment.created_at))).all()
+        self.assertEqual(files, [("report.txt", b"revised output", "text/plain")])
+        self.assertTrue(validation["checks"][0]["ok"])
+        self.assertEqual([row.created_at for row in rows], [now, now])
+        self.assertEqual(historical.created_at, explicit)
 
     async def test_sqlite_quota_is_shared_across_independent_engines(self):
         other = create_async_engine(self.url)

@@ -85,7 +85,8 @@ function responseError(res, data) {
   if (Array.isArray(detail)) detail = detail.map(validationMessage).filter(Boolean).join('；')
   else if (detail && typeof detail === 'object') detail = detail.message || ''
   if (typeof detail !== 'string' || /^\s*</.test(detail)) detail = ''
-  const code = res.headers.get('X-Error-Code') || ''
+  const bodyCode = data?.detail?.code
+  const code = res.headers.get('X-Error-Code') || (typeof bodyCode === 'string' ? bodyCode : '')
   if (code) detail = serverMessage({ key: code }, detail)
   const error = new Error(detail || tx("请求失败（HTTP {0}）", [res.status]))
   error.status = res.status
@@ -154,13 +155,15 @@ async function upload(path, file) {
 async function uploadForm(path, form, timeout = 120000) {
   return authenticatedData(path, { method: 'POST', body: form }, timeout)
 }
-async function download(path, filename, timeout = 120000) {
+async function download(path, filename, timeout = 120000, revokeDelay = 1000) {
+  const generation = authGeneration
   const data = await authenticatedData(path, {}, timeout,
     response => response.ok ? response.blob() : responseData(response))
+  if (generation !== authGeneration) throw authenticationChanged()
   const url = URL.createObjectURL(data)
   const link = document.createElement('a')
   link.href = url; link.download = filename; document.body.appendChild(link); link.click(); link.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  setTimeout(() => URL.revokeObjectURL(url), revokeDelay)
 }
 
 export const api = {
@@ -453,17 +456,10 @@ export const api = {
     new URLSearchParams({ checksum, path, offset })),
   reviewSkillSubmission: (id, body) => call('POST',
     '/admin/capabilities/skill-submissions/' + encodeURIComponent(id) + '/review', body),
-  downloadSkillSubmission: async (id, checksum, path, name) => {
-    const { res, data } = await fetchSafe('/api/v1/admin/capabilities/skill-submissions/' +
-      encodeURIComponent(id) + '/download?' + new URLSearchParams({ checksum, path: path || '' }),
-      { headers: { Authorization: 'Bearer ' + token } }, 60000,
-      response => response.ok ? response.blob() : responseData(response))
-    if (!res.ok) throw responseError(res, data)
-    const url = URL.createObjectURL(data)
-    const link = document.createElement('a')
-    link.href = url; link.download = path ? path.split('/').pop() : name + '.skill'; link.click()
-    setTimeout(() => URL.revokeObjectURL(url), 30000)
-  },
+  downloadSkillSubmission: (id, checksum, path, name) => download(
+    '/admin/capabilities/skill-submissions/' + encodeURIComponent(id) + '/download?' +
+    new URLSearchParams({ checksum, path: path || '' }),
+    path ? path.split('/').pop() : name + '.skill', 60000, 30000),
   capabilityCatalog: () => call('GET', '/admin/capabilities'),
   previewCapabilityPolicy: (cfg) => call('POST', '/admin/capabilities/policy/preview', { cfg }),
   saveCapabilityPolicy: (cfg) => call('PUT', '/admin/capabilities', { cfg }),
