@@ -329,6 +329,21 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
     recordedUntil: Math.max(window?.end || 0, prior?.recordedUntil || 0), turnId: journal?.turnId || prior?.turnId || '' };
 }
 
+// The ordinary and archived inventories can hold different receipts for the same
+// relative name. Select all competitors before applying the normal precedence.
+function artifactIndex(rows) {
+  const byId = new Map(), byName = new Map();
+  for (const row of rows || []) {
+    const { artifactId, relative } = row.metadata || {};
+    if (!artifactId || !relative) continue;
+    if (!byId.has(artifactId)) byId.set(artifactId, new Set());
+    byId.get(artifactId).add(relative);
+    if (!byName.has(relative)) byName.set(relative, []);
+    byName.get(relative).push(row);
+  }
+  return { names: id => byId.get(id) || [], rows: names => [...names].flatMap(name => byName.get(name) || []) };
+}
+
 function view(cwd, history, guard, authorize = guard, archivedMedia = []) {
   const byPath = new Map();
   const mediaOrigins = new Map(archivedMedia), relocated = new Map();
@@ -377,9 +392,18 @@ function view(cwd, history, guard, authorize = guard, archivedMedia = []) {
     if (ok) verified.set(entry, true); else verified.delete(entry);
     return ok && matches(target);
   }
-  function snapshot() {
+  function checkedFile(root, row, verifiedFiles) {
+    const target = path.resolve(root, row.metadata.relative), record = byPath.get(target);
+    if (root !== history.root || !record || !versions.same(record.stamp, row.stamp)) return false;
+    if (versions.same(verifiedFiles?.get(target), row.stamp)) return true;
+    const stat = stable(root, row.metadata.relative, namedOutput(record.metadata));
+    if (!stat || !versions.same(row.stamp, versions.stamp(stat))) return false;
+    verifiedFiles?.set(target, row.stamp);
+    return true;
+  }
+  function snapshot(inputs = history, verifiedFiles) {
     guard();
-    const items = versions.restore(cwd, history).filter(item => matches(item.path))
+    const items = versions.restore(cwd, inputs, [], (root, row) => checkedFile(root, row, verifiedFiles))
       .map(item => ({ ...item, primary: item.historicalPrimary, pluginDraft: false }));
     const candidates = items.filter(item => cards.get(item.relative)).map(item => {
       const card = cards.get(item.relative);
@@ -398,9 +422,9 @@ function view(cwd, history, guard, authorize = guard, archivedMedia = []) {
     const delivery = { schemaVersion: 1, source: 'history', items: items.filter(item => item.primary && !item.processEvidence) };
     return { got: { files: [], delivery }, items, delivery };
   }
-  async function snapshotAsync() {
+  async function snapshotAsync(verifiedFiles) {
     await authorize();
-    const initial = snapshot();
+    const initial = snapshot(history, verifiedFiles);
     const candidates = initial.items.filter(item => (drafts.SKILL_ARCHIVE.test(item.relative) || packages.candidate(item.relative)) && !cards.has(item.relative));
     const files = [];
     for (const item of candidates) {
@@ -425,7 +449,7 @@ function view(cwd, history, guard, authorize = guard, archivedMedia = []) {
     }
     await authorize();
     for (const [name, card] of checked) cards.set(name, card);
-    return snapshot();
+    return snapshot(history, verifiedFiles);
   }
   function readSkill(item) {
     guard();
@@ -471,12 +495,24 @@ function view(cwd, history, guard, authorize = guard, archivedMedia = []) {
     const file = path.resolve(origin.root, relative);
     if (relocated.has(file) && matches(file)) return {root:origin.root, file};
   }
+  const retainedItems = new Set(history?.items);
+  let index;
+  // The image action distinguishes a missing receipt from an existing unsupported MIME type.
+  const artifactNames = id => (index ||= artifactIndex(history?.items)).names(id);
+  const namedSnapshot = names => snapshot({ ...history, items: (index ||= artifactIndex(history?.items)).rows(names) });
   return { prepare, mediaSource, contains(target) { guard(); return matches(target); },
     verify(target, stat) {
       guard();
       const entry = byPath.get(target);
       return matches(target, stat) && (!entry.receiptHash || verified.get(entry) === true);
-    }, snapshot, snapshotAsync, readSkill, readPlugin, verifyPlugin, authorize };
+    }, snapshot: verifiedFiles => snapshot(history, verifiedFiles),
+    snapshotRows: items => snapshot({ ...history, items: items.filter(item => retainedItems.has(item)) }),
+    artifactNames, namedSnapshot,
+    async findImage(artifactId) {
+      await authorize();
+      return namedSnapshot(artifactNames(artifactId)).items.find(item => item.artifactId === artifactId);
+    },
+    snapshotAsync, readSkill, readPlugin, verifyPlugin, authorize };
 }
 
 function archivedView(profile, id, cwd, history, guard, authorize) {
@@ -484,10 +520,10 @@ function archivedView(profile, id, cwd, history, guard, authorize) {
   const saved = require('./device-artifact-archive.cjs').projection(profile, id, history);
   if (!saved?.items.length) return original;
   const archived = view(saved.root, saved, guard, authorize, saved.mediaOrigins);
+  const fallbackNames = new Set(history.items.filter(row => row.archiveOnly).map(row => row.metadata.relative));
   function combine(live, copy) {
     // A larger or unavailable replacement may have kept the prior archived
     // revision. Prefer the newer original only while its own receipt verifies.
-    const fallbackNames = new Set(history.items.filter(row => row.archiveOnly).map(row => row.metadata.relative));
     const liveReplacements = new Set(live.items.filter(row => fallbackNames.has(row.relative)).map(row => row.relative));
     const archivedItems = copy.items.filter(row => !liveReplacements.has(row.relative));
     const present = new Set(archivedItems.map(row => row.relative));
@@ -497,6 +533,12 @@ function archivedView(profile, id, cwd, history, guard, authorize) {
   }
   const owner = item => archived.verify(item.path) ? archived : original;
   return { authorize,
+    async findImage(artifactId) {
+      await authorize();
+      const names = original.artifactNames(artifactId);
+      const index = combine(original.namedSnapshot(names), archived.namedSnapshot(names));
+      return index.items.find(item => item.artifactId === artifactId);
+    },
     mediaSource: (draft, name) => owner(draft).mediaSource(draft, name),
     contains: file => archived.contains(file) || original.contains(file),
     prepare: file => archived.contains(file) ? archived.prepare(file) : original.prepare(file),
@@ -505,9 +547,9 @@ function archivedView(profile, id, cwd, history, guard, authorize) {
       const copy = archived.snapshot();
       return copy.items.length === history.items.length ? copy : combine(original.snapshot(), copy);
     },
-    async snapshotAsync() {
-      const copy = await archived.snapshotAsync();
-      return copy.items.length === history.items.length ? copy : combine(await original.snapshotAsync(), copy);
+    async snapshotAsync(verifiedFiles) {
+      const copy = await archived.snapshotAsync(verifiedFiles);
+      return copy.items.length === history.items.length ? copy : combine(await original.snapshotAsync(verifiedFiles), copy);
     },
     readSkill: item => owner(item).readSkill(item),
     readPlugin: (item, profile) => owner(item).readPlugin(item, profile),
