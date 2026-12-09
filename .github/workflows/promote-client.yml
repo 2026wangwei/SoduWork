@@ -5,6 +5,7 @@ on:
     inputs:
       target: {type: string, required: true}
       version: {type: string, required: true}
+      source_commit: {type: string}
       build_run_id: {type: string}
       previous: {type: string, required: true}
 
@@ -36,6 +37,7 @@ jobs:
           path: accepted
       - name: Verify, activate and probe the six accepted installers
         env:
+          PACKAGE_SOURCE_COMMIT: ${{ inputs.source_commit || github.sha }}
           ACCEPTED_RUN_ID: ${{ inputs.build_run_id || github.run_id }}
           TARGET: ${{ inputs.target }}
           VERSION: ${{ inputs.version }}

@@ -276,6 +276,34 @@ class ClientPackagesTests(unittest.TestCase):
                     patch.object(packages, "download", side_effect=download), self.assertRaisesRegex(ValueError, "digest"):
                 packages.fetch_published_notes(self.ctx, self.root / ("invalid-" + str(index)))
 
+    def test_draft_installer_keeps_original_acceptance_and_rejects_other_hubs(self):
+        import draft_packages
+        inputs = self.root / "draft-inputs"
+        inputs.mkdir()
+        asset = self.root / "SoduWork-1.14.2-Setup.exe"
+        asset.write_bytes(b"accepted installer")
+        item = packages.fingerprint(asset)
+        (inputs / "release-notes.json").write_bytes(b"draft notes")
+        sha, url = "c" * 40, "https://aws.example.test"
+        acceptance = {"ok": True, "sourceCommit": sha, "pipelineId": "111", "defaultHubUrl": url,
+                      "releaseNotesSha256": packages.fingerprint(inputs / "release-notes.json")["sha256"]}
+        receipt = {"shard": "windows", "commit": sha, "runId": "111", "acceptance": acceptance, "artifacts": [item]}
+        packages.write(inputs / "draft-assets.json", {asset.name: item})
+        manifest = {"version": "1.14.2", "repository": "org/repo", "commit": sha, "runId": "111",
+                    "assets": [item], "receipts": [receipt]}
+        packages.write(inputs / "release-manifest.json", manifest)
+        out = self.root / "restored"
+        with self.assertRaisesRegex(ValueError, "acceptance"):
+            draft_packages.reuse(inputs, out, "windows", "stage", "https://stage.example.test")
+        with patch.dict(os.environ, {"GITHUB_RUN_ID": "222"}), patch.object(draft_packages, "fetch_asset", return_value=item):
+            draft_packages.reuse(inputs, out, "windows", "aws", url)
+        record = packages.read(out / "client-packages.json")
+        self.assertEqual((record["runId"], record["draftRunId"]), ("222", "111"))
+        self.assertEqual(record["acceptance"], acceptance)
+        with patch.object(draft_packages, "fetch_asset", return_value={**item, "size": 0}):
+            with self.assertRaisesRegex(ValueError, "differs"):
+                draft_packages.reuse(inputs, self.root / "changed", "windows", "aws", url)
+
     def test_workflow_only_uploads_actions_artifacts_and_reuses_native_quality_gates(self):
         workflow = (packages.ROOT / ".github/workflows/client-packages.yml").read_text()
         native = (packages.ROOT / ".github/workflows/client-native.yml").read_text()

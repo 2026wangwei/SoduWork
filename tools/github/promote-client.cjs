@@ -20,7 +20,7 @@ async function inventory(root, ctx) {
     assert.ok(r.shard === shard && r.version === ctx.version && r.repository === ctx.repository &&
       r.commit === ctx.sha && r.runId === ctx.runId && r.artifactLabel === ctx.target &&
       r.defaultHubUrl === ctx.origin && check.ok === true && check.defaultHubUrl === ctx.origin &&
-      check.sourceCommit === ctx.sha && String(check.pipelineId) === ctx.runId, 'Package identity mismatch');
+      check.sourceCommit === ctx.sha && String(check.pipelineId) === (r.draftRunId || ctx.runId), 'Package identity mismatch');
     const expected = shard.startsWith('macos-') ? contract.expected('macos').filter(a => a.arch === shard.slice(6)) : contract.expected(shard);
     assert.deepEqual(check.artifacts.map(a => a.name).sort(), expected.map(a => a.name).sort());
     for (const item of expected) {
@@ -128,7 +128,7 @@ async function probe(ctx, item, devices, trustedKeys = trust) {
 
 async function main() {
   const e = process.env;
-  const ctx = { version: e.VERSION, previous: e.PREVIOUS, sha: e.GITHUB_SHA, repository: e.GITHUB_REPOSITORY,
+  const ctx = { version: e.VERSION, previous: e.PREVIOUS, sha: e.PACKAGE_SOURCE_COMMIT || e.GITHUB_SHA, workflowSha: e.GITHUB_SHA, repository: e.GITHUB_REPOSITORY,
     runId: e.ACCEPTED_RUN_ID || e.GITHUB_RUN_ID, target: e.TARGET, origin: new URL(e.SODUWORK_RELEASE_HUB_URL).origin };
   assert.ok(e.CI_COMMIT_REF_PROTECTED === 'true' && ['stage','aws','intranet'].includes(ctx.target));
   assert.ok(ctx.origin.startsWith('https://') && ctx.origin === e.SODUWORK_RELEASE_HUB_URL.replace(/\/$/, ''));

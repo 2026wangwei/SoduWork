@@ -206,9 +206,18 @@ def main():
             for target in ("stage", "aws", "intranet"):
                 require(api("/environments/client-release-" + target)["name"] == "client-release-" + target,
                         "Configure all three deployment environments before publishing")
-        prepare_notes(ctx, ROOT / "release-evidence/published-notes")
+        folder = ROOT / "release-evidence/published-notes"
+        draft_id = os.environ.get("SODUWORK_DRAFT_RELEASE_ID")
+        source, accepted_origin = ctx["commit"], ""
+        if draft_id:
+            import draft_packages
+            require(len(contexts) == 3 and "patchBaseVersion" not in ctx, "Select all targets and omit notes_baseline for a draft")
+            source, accepted_origin = draft_packages.prepare(ctx, folder, draft_id)
+        else:
+            prepare_notes(ctx, folder)
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+                print(f"package_commit={source}\naccepted_origin={accepted_origin}", file=stream)
                 targets = [{"label": c["artifactLabel"], "origin": c["defaultHubUrl"]} for c in contexts]
                 stream.write("targets=" + json.dumps(targets) + "\n")
                 stream.write(f"version={ctx['version']}\nlabel={ctx['artifactLabel']}\ndefault_hub_url={ctx['defaultHubUrl']}\n")

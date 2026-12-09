@@ -9,7 +9,7 @@ const { read, fingerprint } = require('../ci/release-artifacts.cjs');
 
 async function main() {
   const r = await read('release-evidence/publication.json');
-  assert.equal(r.sha, process.env.GITHUB_SHA);
+  assert.equal(r.sha, process.env.PACKAGE_SOURCE_COMMIT || process.env.GITHUB_SHA);
   assert.equal(r.runId, process.env.GITHUB_RUN_ID);
   assert.equal(r.target, 'stage');
   assert.equal(r.origin, new URL(process.env.SODUWORK_DEFAULT_HUB_URL).origin);
