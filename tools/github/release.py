@@ -10,6 +10,7 @@ import re
 import subprocess
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from linux_signing import asset_names, package_names, PUBLIC_KEY
 
@@ -44,6 +45,10 @@ def release_branch(version):
 def context(env=None):
     env = os.environ if env is None else env
     component, version = env.get("RELEASE_COMPONENT"), env.get("RELEASE_VERSION", "")
+    rolling = version == "rolling"
+    if rolling:
+        require(component == "all", "Rolling drafts require the combined build")
+        version = read(ROOT / "client/version.json")["version"]
     require(component in SHARDS and re.fullmatch(VERSION, version), "Invalid component/version")
     repo = env.get("GITHUB_REPOSITORY", "")
     require(re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo), "Invalid repository")
@@ -54,24 +59,27 @@ def context(env=None):
     require(env.get("PUBLIC_RELEASE_REPOSITORY") == repo, "Configure PUBLIC_RELEASE_REPOSITORY explicitly")
     sha, run = env.get("GITHUB_SHA", ""), env.get("GITHUB_RUN_ID", "")
     require(re.fullmatch(r"[a-f0-9]{40}", sha) and re.fullmatch(r"[1-9]\d*", run), "Missing GitHub identity")
-    return dict(schema=1, component=component, version=version, repository=repo,
-                commit=sha, runId=run, tag=f"v{version}")
+    series = release_branch(version).removeprefix("release/")
+    tag = f"rolling-{series}-{run}" if rolling else f"v{version}"
+    return dict(schema=1, component=component, version=version, repository=repo, commit=sha, runId=run, tag=tag)
 
 
-def api(route, optional=False, *, payload=None):
+def api(route, optional=False, *, payload=None, method=None):
     require(os.environ.get("GITHUB_API_URL") == "https://api.github.com", "Public GitHub API required")
     request = urllib.request.Request("https://api.github.com/repos/" + os.environ["GITHUB_REPOSITORY"] + route,
-        data=json.dumps(payload).encode("utf-8") if payload is not None else None,
+        method=method, data=json.dumps(payload).encode("utf-8") if payload is not None else None,
         headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"],
                  "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
                  **({"Content-Type": "application/json"} if payload is not None else {})})
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
-            return json.load(response)
+            return None if getattr(response, "status", None) == 204 else json.load(response)
     except urllib.error.HTTPError as error:
         if optional and error.code == 404:
+            error.close()
             return None
-        raise RuntimeError(f"GitHub API {route}: HTTP {error.code}") from None
+        raise RuntimeError(f"GitHub API {request.get_method()} {route}: HTTP {error.code}: "
+                           + error.read().decode("utf-8", errors="replace")) from error
 
 
 def first_release(ctx, key, baselines):
@@ -218,22 +226,77 @@ def authorize(ctx):
 
 
 def gh(*args):
-    return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
+    return subprocess.run(["gh", *args], check=True, stdout=subprocess.PIPE, text=True).stdout
+
+
+def api_items(route, key=None):
+    page = 1
+    separator = "&" if "?" in route else "?"
+    while True:
+        result = api(f"{route}{separator}per_page=100&page={page}")
+        items = result[key] if key else result
+        yield from items
+        if len(items) < 100:
+            return
+        page += 1
 
 
 def find_release_by_tag(tag):
-    # The tag endpoint only finds published releases. Authenticated listing also
-    # includes drafts whose pending tag has not been created yet.
-    found, page = None, 1
-    while True:
-        releases = api(f"/releases?per_page=100&page={page}")
-        for item in releases:
-            if item.get("tag_name") == tag:
-                require(found is None, "Multiple Releases use the requested tag")
-                found = item
-        if len(releases) < 100:
-            return found
-        page += 1
+    matches = [r for r in api_items("/releases") if r.get("tag_name") == tag]
+    require(len(matches) <= 1, "Multiple Releases use the requested tag")
+    return matches[0] if matches else None
+
+
+def rolling_run(item, branch, repo):
+    series = branch.removeprefix("release/")
+    tag = re.fullmatch(r"rolling-" + re.escape(series) + r"-([1-9]\d*)", item["tag_name"])
+    sha = item.get("target_commitish", "")
+    if (tag and item.get("draft") is True and item.get("author", {}).get("login") == "github-actions[bot]"
+            and re.fullmatch(r"[a-f0-9]{40}", sha)
+            and f"Candidate: {repo} / run {tag[1]} / {sha}" in (item.get("body") or "").splitlines()):
+        return int(tag[1])
+    return None
+
+
+def ready_title(branch, sha):
+    return f"SoduWork rolling draft · {branch} · {sha[:12]}"
+
+
+def scheduled_branches(repo):
+    releases = list(api_items("/releases"))
+    result = []
+    for item in api_items("/branches?protected=true"):
+        branch, sha = item["name"], item["commit"]["sha"]
+        if not re.fullmatch(r"release/(0|[1-9]\d*)\.(0|[1-9]\d*)\.x", branch):
+            continue
+        drafts = [r for r in releases if rolling_run(r, branch, repo)]
+        if (len(drafts) == 1 and drafts[0]["target_commitish"] == sha
+                and drafts[0]["name"] == ready_title(branch, sha)):
+            continue
+        query = urllib.parse.urlencode(dict(branch=branch, head_sha=sha, event="workflow_dispatch"))
+        runs = api_items("/actions/workflows/release.yml/runs?" + query, "workflow_runs")
+        if not any(run["status"] != "completed" for run in runs):
+            result.append(branch)
+    return result
+
+
+def finish_rolling(ctx, saved):
+    branch, repo = release_branch(ctx["version"]), ctx["repository"]
+    run = int(ctx["runId"])
+    require(rolling_run(saved, branch, repo) == run, "Rolling draft ownership changed")
+    preflight(ctx)
+    route = "/releases/" + str(saved["id"])
+    ready = api(route, method="PATCH", payload={"name": ready_title(branch, ctx["commit"])})
+    require(rolling_run(ready, branch, repo) == run and ready["target_commitish"] == ctx["commit"]
+            and ready["name"] == ready_title(branch, ctx["commit"]), "Rolling draft changed while marking it ready")
+    for item in list(api_items("/releases")):
+        old = rolling_run(item, branch, repo)
+        if old is None or old == run:
+            continue
+        old_route = "/releases/" + str(item["id"])
+        current = api(old_route, optional=True)
+        if current and rolling_run(current, branch, repo) == old:
+            api(old_route, method="DELETE")
 
 
 def draft(ctx, folder):
@@ -243,6 +306,7 @@ def draft(ctx, folder):
     if api("/git/ref/tags/" + ctx["tag"], optional=True):
         authorize(ctx)
     existing = find_release_by_tag(ctx["tag"])
+    rolling = ctx["tag"].startswith("rolling-")
     marker = f"Candidate: {ctx['repository']} / run {ctx['runId']} / {ctx['commit']}"
     body = marker + "\n\nDraft for internal testing only. See release-manifest.json for checksums and acceptance scope."
     if ctx["component"] in ("client", "all"):
@@ -256,7 +320,8 @@ def draft(ctx, folder):
         # Keep the identity returned by creation instead of rediscovering it.
         existing = api("/releases", payload={
             "tag_name": ctx["tag"], "target_commitish": ctx["commit"], "draft": True,
-            "name": "SoduWork " + ("Client + Hub" if ctx["component"] == "all" else ctx["component"]) + " " + ctx["version"],
+            "name": ("Uploading " + ctx["tag"] if rolling else
+                     "SoduWork " + ("Client + Hub" if ctx["component"] == "all" else ctx["component"]) + " " + ctx["version"]),
             "body": body,
         })
     require(isinstance(existing, dict) and type(existing.get("id")) is int and existing["id"] > 0,
@@ -268,6 +333,9 @@ def draft(ctx, folder):
     require(existing.get("draft") is True, "Refusing to modify a public Release")
     require(marker in existing.get("body", ""), "Release belongs to another candidate; refusing overwrite")
     require(existing.get("target_commitish") == ctx["commit"], "Draft target must identify the accepted commit")
+    if rolling:
+        require(rolling_run(existing, release_branch(ctx["version"]), ctx["repository"]) == int(ctx["runId"]),
+                "Rolling draft ownership changed")
     actual_names = {a["name"] for a in existing["assets"]}
     desired = {a["name"] for a in manifest["assets"]} | {"release-manifest.json"}
     require(actual_names <= desired, "Unexpected assets on existing Release")
@@ -281,13 +349,21 @@ def draft(ctx, folder):
     saved = api(release_route)
     require(saved["draft"] is True, "Release must remain a draft")
     require({a["name"] for a in saved["assets"]} == desired, "Draft assets differ")
+    if rolling:
+        finish_rolling(ctx, saved)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["preflight", "candidate", "verify", "draft"])
+    parser.add_argument("command", choices=["preflight", "candidate", "verify", "draft", "scheduled-branches"])
     parser.add_argument("--folder", type=Path)
     args = parser.parse_args()
+    if args.command == "scheduled-branches":
+        branches = scheduled_branches(os.environ["GITHUB_REPOSITORY"])
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print("branches=" + json.dumps(branches), file=output)
+        print("Branches due for a rolling draft:", branches)
+        return
     ctx = context()
     if args.command == "preflight":
         preflight(ctx)

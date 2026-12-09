@@ -53,6 +53,88 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(ctx["version"], version)
                 self.assertEqual(ctx["tag"], "v" + version)
 
+    def test_rolling_identity_uses_the_checked_out_version_and_protected_series(self):
+        env = {**self.env, "RELEASE_VERSION": "rolling", "RELEASE_COMPONENT": "all"}
+        release.write(self.root / "client/version.json", {"version": "1.2.7"})
+        with patch.object(release, "ROOT", self.root):
+            ctx = release.context(env)
+            self.assertEqual((ctx["version"], ctx["tag"]), ("1.2.7", "rolling-1.2.x-123"))
+            for fields in [{"RELEASE_COMPONENT": "source"}, {"GITHUB_REF_PROTECTED": "false"},
+                           {"GITHUB_REF": "refs/heads/release/1.3.x"}]:
+                with self.assertRaises(ValueError):
+                    release.context({**env, **fields})
+
+    def rolling_draft(self, run, series="1.2.x"):
+        sha = self.ctx["commit"]
+        return dict(id=run, tag_name=f"rolling-{series}-{run}", draft=True, target_commitish=sha,
+                    author={"login": "github-actions[bot]"}, assets=[],
+                    name=release.ready_title("release/" + series, sha),
+                    body=f"Candidate: {self.ctx['repository']} / run {run} / {sha}")
+
+    def test_schedule_reconciles_missing_partial_and_duplicate_drafts(self):
+        ready = self.rolling_draft(123)
+        branches = [dict(name=b, commit={"sha": self.ctx["commit"]}) for b in
+                    ["main", "release/1.2.x", "release/1.2.4"]]
+        branch = ["release/1.2.x"]
+        for drafts, statuses, expected in [
+                ([], [], branch), ([ready], [], []), ([{**ready, "name": "Uploading"}], [], branch),
+                ([{**ready, "draft": False}], [], branch), ([{**ready, "author": {"login": "user"}}], [], branch),
+                ([ready, self.rolling_draft(122)], [], branch), ([self.rolling_draft(123, "1.3.x")], [], branch),
+                ([], ["in_progress"], []), ([], ["queued"], []), ([], ["completed"], branch)]:
+            def api(route):
+                if route.startswith("/releases?"):
+                    return drafts
+                if route.startswith("/branches?protected=true&"):
+                    return branches
+                self.assertIn("branch=release%2F1.2.x", route)
+                return {"workflow_runs": [{"status": s} for s in statuses]}
+            with self.subTest(drafts=drafts, statuses=statuses), patch.object(release, "api", side_effect=api):
+                self.assertEqual(release.scheduled_branches(self.ctx["repository"]), expected)
+
+    def test_rolling_replacement_waits_for_verified_bytes_and_rechecks_old_drafts(self):
+        self.ctx["tag"] = "rolling-1.2.x-123"
+        self.bundle()
+        release.candidate(self.ctx, self.root)
+        current = {**self.rolling_draft(123), "name": "Uploading"}
+        old = self.rolling_draft(122)
+        promoted = self.rolling_draft(120)
+        drafts = [old, current, promoted, self.rolling_draft(100, "1.3.x"),
+                  {**self.rolling_draft(110), "tag_name": "v1.2.3"}]
+        writes = []
+        def api(route, method=None, payload=None, **kwargs):
+            if route.startswith("/git/ref/tags"):
+                return None
+            if route.startswith("/releases?"):
+                return drafts
+            if method:
+                writes.append((method, route))
+            if route == "/releases/123":
+                if method == "PATCH":
+                    self.assertEqual(set(payload), {"name"})
+                    current.update(payload)
+                return current
+            if route == "/releases/122":
+                return old
+            if route == "/releases/120" and method is None:
+                return {**promoted, "draft": False}
+            self.fail(route)
+        def gh(*args):
+            if args[1] == "upload":
+                current["assets"].append({"name": Path(args[3]).name})
+            else:
+                name = args[args.index("--pattern") + 1]
+                target = Path(args[args.index("--dir") + 1]) / name
+                target.write_bytes(b"bad upload" if corrupt else (self.root / name).read_bytes())
+        with patch.object(release, "preflight"), patch.object(release, "api", side_effect=api), \
+                patch.object(release, "gh", side_effect=gh):
+            corrupt = True
+            with self.assertRaisesRegex(ValueError, "Uploaded asset differs"):
+                release.draft(self.ctx, self.root)
+            self.assertEqual(writes, [])
+            corrupt = False
+            release.draft(self.ctx, self.root)
+            self.assertEqual(writes, [("PATCH", "/releases/123"), ("DELETE", "/releases/122")])
+
     def test_context_rejects_other_series_and_version_specific_branches(self):
         for ref in ["refs/heads/release/1.2.3", "refs/heads/release/1.3.x",
                     "refs/heads/release/2.2.x", "refs/heads/release/1.20.x",

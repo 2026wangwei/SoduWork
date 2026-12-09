@@ -10,7 +10,7 @@ on:
         default: all
         required: true
       version:
-        description: Unified version X.Y.Z from the protected release/X.Y.x maintenance branch
+        description: Unified version X.Y.Z, or rolling to refresh this branch's automatic draft
         type: string
         required: true
 
