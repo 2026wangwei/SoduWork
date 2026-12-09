@@ -10,7 +10,7 @@ on:
         default: all
         required: true
       version:
-        description: Unified version X.Y.Z, or rolling to refresh this branch's automatic draft
+        description: Release version X.Y.Z from the maintenance branch
         type: string
         required: true
 
@@ -29,7 +29,7 @@ env:
   PYTHONUTF8: '1'
 
 jobs:
-  rolling-check:
+  version-check:
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     permissions:
@@ -39,18 +39,18 @@ jobs:
       build: ${{ steps.check.outputs.build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: inputs.version == 'rolling'
+        if: inputs.component == 'all'
         with:
           persist-credentials: false
       - id: check
-        if: inputs.version == 'rolling'
-        run: python3 tools/github/release.py rolling-check
+        if: inputs.component == 'all'
+        run: python3 tools/github/release.py version-check
         env:
           GH_TOKEN: ${{ github.token }}
 
   preflight:
-    needs: rolling-check
-    if: inputs.version != 'rolling' || needs.rolling-check.outputs.build == 'true'
+    needs: version-check
+    if: inputs.component != 'all' || needs.version-check.outputs.build == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     permissions:
