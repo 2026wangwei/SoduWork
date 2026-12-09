@@ -139,8 +139,12 @@ test('a turn verifies in batches and named version reads touch only the selected
 
 test('only matching files from the same output request can stand for a version proof', async t => {
   const f = fixture(t);
-  await f.deliver('first', { 'report.md': 'first' });
+  const first = await f.deliver('first', { 'report.md': 'first' });
+  // Keep the first file alive so the equal-size replacement gets a distinct
+  // file identity even when both writes fall within the same filesystem tick.
+  fs.renameSync(path.join(f.cwd, 'report.md'), path.join(f.root, 'first-report.md'));
   const archive = await f.deliver('next', { 'report.md': 'later' });
+  assert.notEqual(archive.generation, first.generation);
   const current = history.archivedView(f.profile, f.id, f.cwd, f.saved, f.guard, f.guard);
   const verified = new Map();
   const snapshot = await current.snapshotAsync(verified);
