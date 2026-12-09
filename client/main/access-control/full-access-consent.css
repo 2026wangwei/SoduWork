@@ -6,7 +6,7 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent
 body{padding:2px;color:var(--ink);font-family:var(--font-ui);font-size:max(var(--font-min-readable, 14.5px), 12.5px);-webkit-font-smoothing:antialiased}
 button,input{font:inherit}button,summary{cursor:pointer}button:disabled{cursor:default}
 svg{display:block;width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
-.consent{height:100%;display:flex;flex-direction:column;background:var(--bg-0);border:1px solid var(--line-3);border-radius:var(--r-xl);overflow:hidden}
+.consent{height:100%;display:flex;flex-direction:column;background:var(--bg-0);border:1px solid transparent;border-radius:var(--r-xl);overflow:hidden}
 .consent-header{display:flex;align-items:center;gap:10px;padding:13px 16px 8px;flex-shrink:0}
 .soduwork-signature{display:flex;align-items:center;gap:5px;font-family:var(--font-display);font-size:15px;font-weight:700;letter-spacing:-.6px;line-height:19px}
 .soduwork-signature>span{width:4px;height:4px;background:var(--accent);border-radius:2px;margin-top:6px}
