@@ -262,6 +262,10 @@ def ready_title(branch, sha):
     return f"SoduWork rolling draft · {branch} · {sha[:12]}"
 
 
+def ready_for(item, branch, sha):
+    return item["target_commitish"] == sha and item["name"] == ready_title(branch, sha)
+
+
 def scheduled_branches(repo):
     releases = list(api_items("/releases"))
     result = []
@@ -270,14 +274,41 @@ def scheduled_branches(repo):
         if not re.fullmatch(r"release/(0|[1-9]\d*)\.(0|[1-9]\d*)\.x", branch):
             continue
         drafts = [r for r in releases if rolling_run(r, branch, repo)]
-        if (len(drafts) == 1 and drafts[0]["target_commitish"] == sha
-                and drafts[0]["name"] == ready_title(branch, sha)):
+        if len(drafts) == 1 and ready_for(drafts[0], branch, sha):
             continue
         query = urllib.parse.urlencode(dict(branch=branch, head_sha=sha, event="workflow_dispatch"))
         runs = api_items("/actions/workflows/release.yml/runs?" + query, "workflow_runs")
         if not any(run["status"] != "completed" for run in runs):
             result.append(branch)
     return result
+
+
+def prune_rolling(ctx, keep_id, drafts):
+    branch, repo = release_branch(ctx["version"]), ctx["repository"]
+    for item in drafts:
+        old = rolling_run(item, branch, repo)
+        if old is None or item["id"] == keep_id:
+            continue
+        old_route = "/releases/" + str(item["id"])
+        current = api(old_route, optional=True)
+        if current and rolling_run(current, branch, repo) == old:
+            api(old_route, method="DELETE")
+
+
+def rolling_build_needed(ctx):
+    branch, repo = release_branch(ctx["version"]), ctx["repository"]
+    drafts = [r for r in api_items("/releases") if rolling_run(r, branch, repo)]
+    # This check runs after acquiring the same branch lock as upload. Reuse a
+    # verified draft even when the previous run failed during cleanup.
+    for item in sorted(drafts, key=lambda r: r["id"], reverse=True):
+        if ready_for(item, branch, ctx["commit"]):
+            current = api("/releases/" + str(item["id"]), optional=True)
+            if current and rolling_run(current, branch, repo) and ready_for(current, branch, ctx["commit"]):
+                preflight(ctx)
+                prune_rolling(ctx, current["id"], drafts)
+                print("Reusing verified draft", current["tag_name"], "for", ctx["commit"])
+                return False
+    return True
 
 
 def finish_rolling(ctx, saved):
@@ -287,16 +318,9 @@ def finish_rolling(ctx, saved):
     preflight(ctx)
     route = "/releases/" + str(saved["id"])
     ready = api(route, method="PATCH", payload={"name": ready_title(branch, ctx["commit"])})
-    require(rolling_run(ready, branch, repo) == run and ready["target_commitish"] == ctx["commit"]
-            and ready["name"] == ready_title(branch, ctx["commit"]), "Rolling draft changed while marking it ready")
-    for item in list(api_items("/releases")):
-        old = rolling_run(item, branch, repo)
-        if old is None or old == run:
-            continue
-        old_route = "/releases/" + str(item["id"])
-        current = api(old_route, optional=True)
-        if current and rolling_run(current, branch, repo) == old:
-            api(old_route, method="DELETE")
+    require(rolling_run(ready, branch, repo) == run and ready_for(ready, branch, ctx["commit"]),
+            "Rolling draft changed while marking it ready")
+    prune_rolling(ctx, saved["id"], list(api_items("/releases")))
 
 
 def draft(ctx, folder):
@@ -355,7 +379,7 @@ def draft(ctx, folder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["preflight", "candidate", "verify", "draft", "scheduled-branches"])
+    parser.add_argument("command", choices=["preflight", "candidate", "verify", "draft", "scheduled-branches", "rolling-check"])
     parser.add_argument("--folder", type=Path)
     args = parser.parse_args()
     if args.command == "scheduled-branches":
@@ -365,7 +389,11 @@ def main():
         print("Branches due for a rolling draft:", branches)
         return
     ctx = context()
-    if args.command == "preflight":
+    if args.command == "rolling-check":
+        require(ctx["tag"].startswith("rolling-"), "Expected a rolling draft")
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print("build=" + json.dumps(rolling_build_needed(ctx)), file=output)
+    elif args.command == "preflight":
         preflight(ctx)
     else:
         require(args.folder is not None, "Specify --folder")

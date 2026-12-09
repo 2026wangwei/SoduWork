@@ -135,6 +135,20 @@ class ReleaseTests(unittest.TestCase):
             release.draft(self.ctx, self.root)
             self.assertEqual(writes, [("PATCH", "/releases/123"), ("DELETE", "/releases/122")])
 
+    def test_queued_build_reuses_verified_commit_and_finishes_interrupted_cleanup(self):
+        ready = self.rolling_draft(121)
+        partial = {**self.rolling_draft(122), "name": "Uploading"}
+        drafts = [ready, partial]
+        with patch.object(release, "api", side_effect=[drafts, ready, partial, None]) as api, \
+                patch.object(release, "preflight"):
+            self.assertFalse(release.rolling_build_needed(self.ctx))
+            api.assert_called_with("/releases/122", method="DELETE")
+        for rows in [[partial], [ready]]:
+            with patch.object(release, "api", return_value=rows):
+                self.assertTrue(release.rolling_build_needed({**self.ctx, "commit": "b" * 40}))
+        with patch.object(release, "api", side_effect=[drafts, {**ready, "draft": False}]):
+            self.assertTrue(release.rolling_build_needed(self.ctx))
+
     def test_context_rejects_other_series_and_version_specific_branches(self):
         for ref in ["refs/heads/release/1.2.3", "refs/heads/release/1.3.x",
                     "refs/heads/release/2.2.x", "refs/heads/release/1.20.x",

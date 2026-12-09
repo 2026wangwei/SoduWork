@@ -29,7 +29,28 @@ env:
   PYTHONUTF8: '1'
 
 jobs:
+  rolling-check:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.version == 'rolling'
+        with:
+          persist-credentials: false
+      - id: check
+        if: inputs.version == 'rolling'
+        run: python3 tools/github/release.py rolling-check
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   preflight:
+    needs: rolling-check
+    if: inputs.version != 'rolling' || needs.rolling-check.outputs.build == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     permissions:
