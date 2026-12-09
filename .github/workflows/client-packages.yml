@@ -4,6 +4,9 @@ run-name: Client packages (${{ inputs.artifact_label }}) from ${{ github.ref_nam
 on:
   workflow_dispatch:
     inputs:
+      draft_release_id:
+        description: Optional accepted Draft release ID for all environment packages
+        type: string
       notes_baseline:
         description: For all targets before tagging, the previous published stable notes version
         type: string
@@ -55,7 +58,8 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     outputs:
-      source_commit: ${{ steps.source.outputs.commit }}
+      source_commit: ${{ steps.check.outputs.package_commit }}
+      accepted_origin: ${{ steps.check.outputs.accepted_origin }}
       version: ${{ steps.check.outputs.version }}
       stage: ${{ steps.targets.outputs.stage }}
       other: ${{ steps.targets.outputs.other }}
@@ -102,6 +106,7 @@ jobs:
         run: GITHUB_SHA="$(git rev-parse HEAD)" python tools/github/client_packages.py preflight
         env:
           GH_TOKEN: ${{ github.token }}
+          SODUWORK_DRAFT_RELEASE_ID: ${{ inputs.draft_release_id }}
           RELEASE_NOTES_API_KEY: ${{ github.ref_protected && !inputs.patch_source && inputs.notes_baseline != '' && secrets[vars.RELEASE_NOTES_API_KEY_SECRET || 'RELEASE_NOTES_API_KEY'] || '' }}
           RELEASE_NOTES_API_KEY_SECRET: ${{ vars.RELEASE_NOTES_API_KEY_SECRET }}
           RELEASE_NOTES_API_URL: ${{ vars.RELEASE_NOTES_API_URL }}
@@ -158,6 +163,7 @@ jobs:
     uses: ./.github/workflows/client-native.yml
     secrets: inherit
     with:
+      reuse_installer: ${{ needs.preflight.outputs.accepted_origin == needs.preflight.outputs.stage }}
       label: stage
       origin: ${{ needs.preflight.outputs.stage }}
       source_commit: ${{ needs.preflight.outputs.source_commit }}
@@ -176,6 +182,7 @@ jobs:
     uses: ./.github/workflows/client-native.yml
     secrets: inherit
     with:
+      reuse_installer: ${{ needs.preflight.outputs.accepted_origin == matrix.target.origin }}
       label: ${{ matrix.target.label }}
       origin: ${{ matrix.target.origin }}
       source_commit: ${{ needs.preflight.outputs.source_commit }}
@@ -191,13 +198,14 @@ jobs:
     needs: [preflight, stage-build]
     uses: ./.github/workflows/promote-client.yml
     with:
+      source_commit: ${{ needs.preflight.outputs.source_commit }}
       target: stage
       version: ${{ needs.preflight.outputs.version }}
       previous: ${{ inputs.upgrade_from }}
 
   stage-upgrade:
     name: Stage upgrade verification
-    needs: stage
+    needs: [preflight, stage]
     runs-on: macos-26
     timeout-minutes: 25
     steps:
@@ -215,6 +223,7 @@ jobs:
       - name: Install both live stage versions using one isolated profile
         env:
           SODUWORK_DEFAULT_HUB_URL: ${{ vars.SODUWORK_STAGE_HUB_URL }}
+          PACKAGE_SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
           SODUWORK_MAC_RELEASE: '1'
         run: node tools/github/stage-upgrade.cjs
 
@@ -228,6 +237,7 @@ jobs:
       targets: ${{ steps.build.outputs.targets }}
       version: ${{ steps.receipt.outputs.version }}
       previous: ${{ steps.receipt.outputs.previous }}
+      source_commit: ${{ steps.receipt.outputs.source_commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -253,9 +263,11 @@ jobs:
           import json, os, re
           from pathlib import Path
           receipt = json.loads(Path('receipt/publication.json').read_text())
-          assert receipt['sha'] == os.environ['GITHUB_SHA'] and receipt['runId'] == os.environ['BUILD_RUN']
+          assert receipt.get('workflowSha', receipt['sha']) == os.environ['GITHUB_SHA'] and receipt['runId'] == os.environ['BUILD_RUN']
           assert receipt['repository'] == os.environ['GITHUB_REPOSITORY'] and receipt['target'] == 'stage'
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              assert re.fullmatch(r'[a-f0-9]{40}', receipt['sha'])
+              print('source_commit=' + receipt['sha'], file=output)
               for key in ('version', 'previous'):
                   assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', receipt[key])
                   print(f'{key}={receipt[key]}', file=output)
@@ -272,6 +284,7 @@ jobs:
         target: ${{ fromJSON(needs.promotion-inputs.outputs.targets) }}
     uses: ./.github/workflows/promote-client.yml
     with:
+      source_commit: ${{ needs.promotion-inputs.outputs.source_commit }}
       target: ${{ matrix.target }}
       version: ${{ needs.promotion-inputs.outputs.version }}
       previous: ${{ needs.promotion-inputs.outputs.previous }}
