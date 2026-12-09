@@ -35,7 +35,7 @@ function fixture(t) {
     saved = captured;
     return captured.archive;
   }
-  return { root, profile, id, workspace, workspaceKey, guard, cwd, deliver };
+  return { root, profile, id, workspace, workspaceKey, guard, cwd, deliver, get saved() { return saved; } };
 }
 
 test('explicit dependency rows cannot publish a pending resource under a completed page owner', async t => {
@@ -109,6 +109,148 @@ test('same-name originals from two turns survive later edits, restart and a copi
     assert.equal(turn.reader.verify(item.path), false);
   }
   assert.deepEqual(await versions.readers(restored, f.id, archive, f.guard), []);
+});
+
+test('a turn verifies in batches and named version reads touch only the selected original', async t => {
+  const f = fixture(t);
+  const files = Object.fromEntries(Array.from({ length: 40 }, (_, i) => ['asset-' + i + '.md', 'file ' + i]));
+  const archive = await f.deliver('one', files);
+  let guards = 0, allowed = true;
+  const guard = () => { guards++; if (!allowed) throw Error('closed'); };
+  const [{ reader }] = await versions.readers(f.profile, f.id, archive, guard);
+  assert.ok(guards < 20, 'An unchanged session does not recheck ownership for every file');
+  const target = archive.versions.find(file => file.relative === 'asset-20.md');
+  const original = storage.location(f.profile, f.id, { version: 1, generation: target.generation });
+  const unrelated = path.join(original, 'asset-0.md');
+  const stat = fs.lstatSync;
+  let unrelatedStats = 0;
+  t.mock.method(fs, 'lstatSync', function (file, ...args) {
+    if (file === unrelated) unrelatedStats++;
+    return stat.call(this, file, ...args);
+  });
+  const selected = new Set([target.versionId]);
+  assert.deepEqual(reader.findVersions(selected).map(item => item.relative), [target.relative]);
+  assert.equal(unrelatedStats, 0);
+  fs.unlinkSync(path.join(original, target.relative));
+  assert.deepEqual(reader.findVersions(selected), []);
+  allowed = false;
+  assert.throws(() => reader.findVersions(selected), /closed/);
+});
+
+test('only matching files from the same output request can stand for a version proof', async t => {
+  const f = fixture(t);
+  await f.deliver('first', { 'report.md': 'first' });
+  const archive = await f.deliver('next', { 'report.md': 'later' });
+  const current = history.archivedView(f.profile, f.id, f.cwd, f.saved, f.guard, f.guard);
+  const verified = new Map();
+  const snapshot = await current.snapshotAsync(verified);
+  const selected = snapshot.items.find(item => item.relative === 'report.md');
+  assert.ok(verified.has(selected.path));
+  const checked = [], original = storage.restoredStamp;
+  t.mock.method(storage, 'restoredStamp', async function (...args) {
+    checked.push(args[2].turnId);
+    return original.apply(this, args);
+  });
+  const readers = await versions.readers(f.profile, f.id, archive, f.guard, f.guard, verified);
+  assert.deepEqual(checked, ['first'], 'An older generation at the same relative path must be checked separately');
+  assert.deepEqual(readers.map(turn => turn.reader.snapshot(verified).items[0].versionId),
+    archive.versions.map(file => file.versionId));
+  // The workspace still has a current file. It cannot vouch for the removed private copy.
+  fs.unlinkSync(selected.path);
+  const fresh = new Map();
+  await current.snapshotAsync(fresh);
+  assert.ok(!fresh.has(selected.path));
+  const after = await versions.readers(f.profile, f.id, archive, f.guard, f.guard, fresh);
+  assert.deepEqual(after.map(turn => turn.turnId), ['first']);
+});
+
+test('an ordinary image ID checks both recorded locations without examining other outputs', async t => {
+  const f = fixture(t);
+  await f.deliver('turn', { 'one.png': 'one', 'other.png': 'two', 'page.md': 'text' });
+  let allowed = true;
+  const authorize = async () => { if (!allowed) throw Error('closed'); };
+  const view = history.archivedView(f.profile, f.id, f.cwd, f.saved, f.guard, authorize);
+  const entries = (await view.snapshotAsync()).items;
+  const original = entries.find(item => item.relative === 'one.png');
+  assert.ok(original);
+  const stat = fs.lstatSync;
+  let others = 0;
+  t.mock.method(fs, 'lstatSync', function (target, ...args) {
+    if (target.endsWith('other.png')) others++;
+    return stat.call(this, target, ...args);
+  });
+  assert.equal((await view.findImage(original.artifactId)).path, original.path);
+  fs.unlinkSync(original.path);
+  const workspaceCopy = await view.findImage(original.artifactId);
+  assert.equal(workspaceCopy.path, path.join(f.cwd, 'one.png'));
+  fs.writeFileSync(workspaceCopy.path, 'changed bytes');
+  assert.equal(await view.findImage(original.artifactId), undefined);
+  assert.equal(await view.findImage('unknown-id'), undefined);
+  const text = entries.find(item => item.relative === 'page.md');
+  const runtime = require('../main/conversation/artifact-runtime');
+  const result = await runtime.action({ historyArtifacts: view }, 'history', text.artifactId, 'image-full', {});
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, '这份成果不是支持内嵌预览的图片');
+  assert.equal(others, 0);
+  allowed = false;
+  await assert.rejects(view.findImage(original.artifactId), /closed/);
+});
+
+test('same-name replacement images and archive-only IDs match the complete visible list', async t => {
+  const f = fixture(t);
+  await f.deliver('turn', { 'shot.png': 'old archived bytes' });
+  const old = f.saved.items.find(item => item.metadata.relative === 'shot.png');
+  const replacement = path.join(f.cwd, 'shot.png');
+  fs.writeFileSync(replacement, 'new workspace image');
+  const stat = fs.lstatSync(replacement, { bigint: true });
+  const next = { ...old, stamp: require('../main/conversation/runtime-artifacts.cjs').stamp(stat),
+    metadata: { ...old.metadata, artifactId: 'replacement-id', size: Number(stat.size) } };
+  const retained = { ...f.saved, items: [next, { ...old, archiveOnly: true }] };
+  const view = history.archivedView(f.profile, f.id, f.cwd, retained, f.guard, f.guard);
+  async function check(visibleId) {
+    const list = (await view.snapshotAsync()).items;
+    assert.deepEqual(list.map(item => item.artifactId), [visibleId]);
+    for (const id of [old.metadata.artifactId, next.metadata.artifactId]) {
+      assert.equal((await view.findImage(id))?.path, list.find(item => item.artifactId === id)?.path);
+    }
+  }
+  await check(next.metadata.artifactId);
+  fs.unlinkSync(replacement);
+  await check(old.metadata.artifactId);
+});
+
+test('cold and warm gallery reads verify just the requested version while packages keep their resources', async t => {
+  const f = fixture(t);
+  await f.deliver('first', { 'first.md': 'earlier report' });
+  const archive = await f.deliver('second', { 'capture.png': 'archived image', 'page.html': '<link rel="stylesheet" href="style.css">', 'style.css': 'body{}' });
+  const target = archive.versions.find(row => row.relative === 'capture.png');
+  const ids = new Set([target.versionId]), checked = [];
+  const original = storage.restoredStamp;
+  t.mock.method(storage, 'restoredStamp', async (...args) => {
+    checked.push(args[2].relative);
+    return original(...args);
+  });
+  let allowed = true;
+  const guard = () => { if (!allowed) throw Error('closed'); };
+  const provider = versions.createReaderProvider(f.profile, f.id, archive, guard, guard);
+  const [cold] = await provider(ids);
+  assert.deepEqual(checked, ['capture.png']);
+  const [image] = cold.reader.findVersions(ids);
+  assert.equal(image.versionId, target.versionId);
+  checked.length = 0;
+  const gallery = await provider('list');
+  assert.ok(!checked.includes('style.css'));
+  assert.ok(gallery.some(turn => turn.turnId === 'first'));
+  checked.length = 0;
+  const [warm] = await provider(ids);
+  assert.deepEqual(checked, [], 'An existing reader can look up the ID without rebuilding');
+  assert.deepEqual(warm.reader.findVersions(ids), [image]);
+  const full = await provider();
+  assert.ok(full.find(turn => turn.turnId === 'second').reader.packageFiles().some(file => file.relative === 'style.css'));
+  fs.unlinkSync(image.path);
+  assert.deepEqual((await provider(ids))[0].reader.findVersions(ids), []);
+  allowed = false;
+  assert.throws(() => provider(ids), /closed/);
 });
 
 test('reopened cards reveal and package their own turn after the workspace is removed', async t => {

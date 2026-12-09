@@ -213,15 +213,15 @@ async function create({ app, row, captured, currentActor, store, cache, workRoot
     view.historyArtifacts = {
       authorize: verify, prepare: file => reader.prepare(file), contains: file => reader.contains(file),
       verify: (...args) => reader.verify(...args), snapshot: () => reader.snapshot(),
-      async snapshotAsync() { await load(); return reader.snapshotAsync(); },
+      async snapshotAsync(verified) { await load(); return reader.snapshotAsync(verified); },
+      async findImage(id) { await load(); return reader.findImage(id); },
       readSkill: item => reader.readSkill(item), readPlugin: (item, profile) => reader.readPlugin(item, profile),
       verifyPlugin: item => reader.verifyPlugin(item), deliveryLink: (...args) => reader.deliveryLink?.(...args),
     };
-    require('./artifact-runtime').bindTurnArchives(view, async () => {
+    require('./artifact-runtime').bindTurnArchives(view, async (scope, verified) => {
       await load();
-      if (!versionReaders) versionReaders = require('./artifact-versions.cjs').readers(profile, row.id, archive, guard, verify)
-        .catch(error => { versionReaders = null; throw error; });
-      return versionReaders;
+      versionReaders ||= require('./artifact-versions.cjs').createReaderProvider(profile, row.id, archive, guard, verify);
+      return versionReaders(scope, verified);
     });
     const close = view.close;
     view.close = async () => { closed = true; return close(); };

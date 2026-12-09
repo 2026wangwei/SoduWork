@@ -103,6 +103,36 @@ test('mentions 索引化后与旧实现逐字节等价（语料矩阵：文件�
   assert.deepEqual(again, first);
 });
 
+test('building a large scoped output index reads each file a bounded number of times', () => {
+  let reads = 0;
+  const files = Array.from({length: 160}, (_, i) => ({
+    artifactId: 'artifact-' + i,
+    get relative() { reads++; return 'assets/' + i + '/icon.svg'; },
+  }));
+  const hits = links.mentions('assets/42/icon.svg and icon.svg', links._buildLinkIndex(files));
+  assert.deepEqual(hits.map(hit => hit.file.artifactId), ['artifact-42']);
+  assert.ok(reads < files.length * 20, 'the label index rescanned the files ' + reads + ' times');
+});
+
+test('prose links keep staged and evidence path rules when names collide', () => {
+  const staged = '.soduwork-drafts/target/report.png';
+  const pathOnly = { artifactId: 'path-spelling', relative: '././' + staged };
+  const receipt = { artifactId: 'delivered', relative: 'output.png', deliveryRelativePath: staged };
+  const shot = { artifactId: 'screenshot', relative: '././.soduwork/evidence/hero.png' };
+  const asset = { artifactId: 'other', relative: 'assets/hero.png' };
+  const duplicateA = { artifactId: 'same', relative: 'one/note.txt' };
+  const duplicateB = { artifactId: 'same', relative: 'two/note.txt' };
+  const invalid = { artifactId: 'remote', relative: 'ftp://remote/page.html' };
+  const index = rows => new Map(links._buildLinkIndex(rows).scope('').map(({ label, file }) => [label, file]));
+  const entries = index([pathOnly, receipt, shot, asset, duplicateA, duplicateB, invalid]);
+  assert.equal(entries.get('./' + staged), receipt);
+  assert.equal(index([pathOnly, receipt, receipt]).has('./' + staged), false);
+  assert.equal(entries.get('./.soduwork/evidence/hero.png'), shot);
+  assert.equal(entries.has('hero.png'), false);
+  assert.equal(entries.get('note.txt'), duplicateB);
+  assert.equal(entries.has(invalid.relative), false);
+});
+
 /* ---------- mini DOM for linkify / _syncMessage behavior ---------- */
 const NODE_FILTER = { FILTER_ACCEPT: 1, FILTER_REJECT: 2 };
 function textNode(value, parent) {

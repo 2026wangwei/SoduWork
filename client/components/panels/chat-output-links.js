@@ -266,15 +266,28 @@
      cost O(nodes × files). Build the resolved token list once per file set
      (per scope) and let each node do plain indexOf scans against it. */
   function tokensFor(files) {
-    files = asFiles(files);
-    const labels = new Set();
-    files.forEach(file => [file.relative, file.name, file.path, literalPath(file.relative || file.name || file.path).split('/').pop()]
-      .filter(Boolean).forEach(label => {
+    const labels = new Set(), exact = new Map(), byName = new Map();
+    function add(index, name, file) {
+      if (!index.has(name)) index.set(name, []);
+      index.get(name).push(file);
+    }
+    for (const file of asFiles(files)) {
+      const paths = [file.relative, file.name, file.path].filter(Boolean);
+      const aliases = new Set(paths.map(literalPath));
+      for (const alias of aliases) add(exact, alias, file);
+      // Fallback matching can use the evidence path or a staged receipt.
+      // Include all their basenames, but let fileTarget decide which can link.
+      if (file.deliveryRelativePath) aliases.add(literalPath(file.deliveryRelativePath));
+      for (const name of new Set([...aliases].map(alias => alias.split('/').pop()))) add(byName, name, file);
+      for (const label of [...paths, literalPath(paths[0]).split('/').pop()]) {
         if (String(label).length >= 3 && /\.[^./\\\s]{1,12}$/.test(label)) labels.add(literalPath(label));
-      }));
+      }
+    }
     const tokens = [];
     [...labels].sort((a,b) => b.length-a.length).forEach(label => {
-      const file = fileTarget(label, files, literalPath);
+      const target = literalPath(label);
+      const candidates = exact.get(target) || byName.get(target.split('/').pop());
+      const file = fileTarget(label, candidates, literalPath);
       if (!file) return;
       tokens.push({ label, token: label.toLocaleLowerCase(), file });
     });

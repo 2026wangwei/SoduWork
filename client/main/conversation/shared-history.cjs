@@ -25,6 +25,17 @@ function cloudCacheSourceId(row, identity) {
   return source.id;
 }
 
+function toolsForWindow(tools, start, end) {
+  const groups = new Map();
+  for (const tool of tools) {
+    const position = Number(tool.after || 0);
+    if (position < start || position >= end) continue;
+    if (!groups.has(position)) groups.set(position, []);
+    groups.get(position).push(tool);
+  }
+  return groups;
+}
+
 function create({ app, session, workRoot, identityOf = () => require('./requirement-context').cachedIdentity(app), store = require('./replica-store.cjs').createWorker(
   path.join(app.getPath('userData'), 'conversation-replicas', 'history.sqlite')) }) {
   const useTailIndex = process.env.SODUWORK_DISABLE_HISTORY_TAIL_INDEX !== '1';
@@ -327,10 +338,11 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     if (saved) {
       const limit = Math.min(200, Math.max(1, options.limit || 100));
       const messages = saved.snapshot.messages, end = Math.min(messages.length, after + limit);
+      const groups = toolsForWindow(saved.snapshot.tools, after, end);
       const items = await Promise.all(messages.slice(after, end).map(async (message, index) => ({ ...message,
         position: after + index, id: message.id || row.id + ':' + (after + index),
         ...(message.attachments?.length ? { attachments: await deviceHistory.attachments(message) } : {}),
-        historyTools: saved.snapshot.tools.filter(tool => Number(tool.after || 0) === after + index) })));
+        historyTools: groups.get(after + index) || [] })));
       scoped.guard(captured);
       await verifyCurrent();
       return { items, format: 'messages', cursor: end, nextCursor: end < messages.length ? end : null,
@@ -452,17 +464,10 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
   }
   function bindTurnArtifacts(handle, getId, captured, current) {
     const runtime = require('./artifact-runtime');
-    let lastDigest, readers;
-    runtime.bindTurnArchives(handle, async () => {
-      current();
-      const id = getId();
-      if (!id) return [];
-      scoped.guard(captured);
-      const version = await store.deviceHistoryVersion(id);
-      if (!version) return [];
-      if (version === lastDigest) return readers;
+    let generation;
+    async function load(id, version) {
       const row = await resolve(id, captured), content = await store.deviceHistory(id);
-      if (content?.digest !== version || !row) return [];
+      if (content?.digest !== version || !row) return null;
       let guards = artifactGuards(row, content, captured, current);
       if (!guards && content.historyProtection && !content.imported && content.localArtifactHistory &&
           require('./requirement-history-preview.cjs').eligible(row)) {
@@ -477,15 +482,28 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
         await authorize();
         guards = { guard, authorize, deliveryLink: require('./delivery-workspace.cjs').historyLinks(row, content.localArtifactHistory) };
       }
-      if (!guards) return [];
-      const result = await require('./artifact-versions.cjs').readers(app.getPath('userData'), row.id,
-        content.localArtifactHistory.archive, guards.guard, guards.authorize);
-      for (const { reader } of result) reader.deliveryLink = guards.deliveryLink;
+      if (!guards) return null;
+      return require('./artifact-versions.cjs').createReaderProvider(app.getPath('userData'), row.id,
+        content.localArtifactHistory.archive, guards.guard, guards.authorize, guards.deliveryLink);
+    }
+    runtime.bindTurnArchives(handle, async (scope, verified) => {
       current();
       scoped.guard(captured);
-      lastDigest = version;
-      readers = result;
-      return readers;
+      const id = getId();
+      if (!id) return [];
+      const version = await store.deviceHistoryVersion(id);
+      if (!version) return [];
+      if (generation?.id !== id || generation.version !== version)
+        generation = { id, version, loading: load(id, version) };
+      const selected = generation;
+      let provider;
+      try { provider = await selected.loading; }
+      finally { if (!provider && generation === selected) generation = null; }
+      const result = provider ? await provider(scope, verified) : [];
+      current();
+      scoped.guard(captured);
+      if (id !== getId() || provider && generation !== selected) throw Error('成果版本已变化，请重新打开会话');
+      return result;
     });
   }
   function bindContinuationArtifacts(handle, recovery, current) {
@@ -733,13 +751,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       else for (let i = start - 1; i >= 0; i--) {
         if (messages[i].role === 'user') { userIndex = i; break; }
       }
-      const groups = new Map();
-      for (const tool of tools) {
-        const pos = Number(tool.after || 0);
-        if (pos < start || pos >= end) continue;
-        if (!groups.has(pos)) groups.set(pos, []);
-        groups.get(pos).push(tool);
-      }
+      const groups = toolsForWindow(tools, start, end);
       const items = await Promise.all(messages.slice(start, end).map(async (message, i) => ({ ...message,
         position: start + i, id: message.id || row.id + ':' + (start + i), historyTools: groups.get(start + i) || [],
         ...(message.attachments?.length ? { attachments: await deviceHistory.attachments(message) } : {}) })));
@@ -871,8 +883,8 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
           app.getPath('userData'), row.id, nextRow.cwd, nextContent.localArtifactHistory, guards.guard, guards.authorize);
         const history = view.historyArtifacts;
         const list = history.snapshotAsync;
-        history.snapshotAsync = async () => {
-          const result = await list();
+        history.snapshotAsync = async verified => {
+          const result = await list(verified);
           for (const item of result.items) {
             const revision = item.pluginRevision || item.pluginManifestDigest;
             if (item.pluginDraft && revision) publications.set(item.artifactId, { revision, relative: item.relative });
