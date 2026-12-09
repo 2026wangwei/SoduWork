@@ -195,7 +195,8 @@ _attachmentFiles.install({ app, ipcMain, BrowserWindow, dialog, net, shell, iden
 require('./main/acceptance-summary-export.cjs').install({ app, ipcMain, BrowserWindow, dialog,
   identityOf: _deviceAuth.identity, authenticatedIdentityOf: _deviceAuth.authenticatedIdentity });
 _libraryExternal.install({ app, ipcMain, BrowserWindow, shell });
-require('./main/library-local.cjs').install({ app, ipcMain, BrowserWindow, shell, dialog, nativeImage });
+const _libraryDownload = require('./main/library-download.cjs').install({ app, ipcMain, BrowserWindow, shell, deviceAuth: _deviceAuth });
+require('./main/library-local.cjs').install({ app, ipcMain, BrowserWindow, shell, dialog, nativeImage, trackDownload: _libraryDownload.trackLocal });
 require('./main/pi-session/attachment-materialize').install({ app, ipcMain,
   identityOf: _deviceAuth.authenticatedIdentity, sessionOf: ref => _piSessions.get(String(ref || '')) });
 require('./main/file-type-icons.cjs').install({ app, ipcMain });

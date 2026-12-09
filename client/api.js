@@ -3424,9 +3424,19 @@
       try { var r = await jfetch('/library/trash' + (storage ? '?storage=' + encodeURIComponent(storage) : ''), { taskScope: taskStorageKey('ops'), method: 'DELETE' }); mark(true); return r; }
       catch (e) { markFromError(e); throw e; }
     },
-    async downloadLibraryItem(id, filename, member) {
+    async downloadLibraryItem(id, filename, member, options) {
       var requestScope = taskStorageKey('ops'), auth = requestAuth();
       try {
+        if (options?.requestId && typeof window.soduWorkAPI?.downloadLibraryRemote === 'function') {
+          await admitRequest('/library/items');
+          assertRequestAuth(auth, false);
+          var saved = await window.soduWorkAPI.downloadLibraryRemote({
+            ...domainScope(), id, filename, member, requestId: options.requestId
+          });
+          assertRequestAuth(auth, false);
+          if (saved?.ok) mark(true);
+          return saved;
+        }
         var memberBlob = member?.path ? await (member.archive === true ? this.readLibraryArchiveFile(id, member.path) : this.readDeliveryFile(id, member.path)) : null;
         var res = memberBlob ? new Response(memberBlob) : await hubFetch(apiUrl('/library/items/' + encodeURIComponent(id) + '/download'), {
           method: 'GET', headers: authHeaders(false), signal: _abortSignal(120000)
