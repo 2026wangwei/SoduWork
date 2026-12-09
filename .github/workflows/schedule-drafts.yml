@@ -37,10 +37,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        branch: ${{ fromJSON(needs.discover.outputs.branches) }}
+        include: ${{ fromJSON(needs.discover.outputs.branches) }}
     steps:
       - name: Start the combined build on the maintenance branch
-        run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH" -f component=all -f version=rolling
+        run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH" -f component=all -f version="$VERSION"
         env:
           BRANCH: ${{ matrix.branch }}
+          VERSION: ${{ matrix.version }}
           GH_TOKEN: ${{ github.token }}
