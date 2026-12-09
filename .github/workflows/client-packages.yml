@@ -4,8 +4,8 @@ run-name: Client packages (${{ inputs.artifact_label }}) from ${{ github.ref_nam
 on:
   workflow_dispatch:
     inputs:
-      draft_release_id:
-        description: Optional accepted Draft release ID for all environment packages
+      draft_run_id:
+        description: Optional successful Draft release workflow run ID for all environment packages
         type: string
       notes_baseline:
         description: For all targets before tagging, the previous published stable notes version
@@ -106,7 +106,7 @@ jobs:
         run: GITHUB_SHA="$(git rev-parse HEAD)" python tools/github/client_packages.py preflight
         env:
           GH_TOKEN: ${{ github.token }}
-          SODUWORK_DRAFT_RELEASE_ID: ${{ inputs.draft_release_id }}
+          SODUWORK_DRAFT_RUN_ID: ${{ inputs.draft_run_id }}
           RELEASE_NOTES_API_KEY: ${{ github.ref_protected && !inputs.patch_source && inputs.notes_baseline != '' && secrets[vars.RELEASE_NOTES_API_KEY_SECRET || 'RELEASE_NOTES_API_KEY'] || '' }}
           RELEASE_NOTES_API_KEY_SECRET: ${{ vars.RELEASE_NOTES_API_KEY_SECRET }}
           RELEASE_NOTES_API_URL: ${{ vars.RELEASE_NOTES_API_URL }}
