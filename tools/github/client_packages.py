@@ -207,7 +207,7 @@ def main():
                 require(api("/environments/client-release-" + target)["name"] == "client-release-" + target,
                         "Configure all three deployment environments before publishing")
         folder = ROOT / "release-evidence/published-notes"
-        draft_id = os.environ.get("SODUWORK_DRAFT_RELEASE_ID")
+        draft_id = os.environ.get("SODUWORK_DRAFT_RUN_ID")
         source, accepted_origin = ctx["commit"], ""
         if draft_id:
             import draft_packages

@@ -288,19 +288,22 @@ class ClientPackagesTests(unittest.TestCase):
         acceptance = {"ok": True, "sourceCommit": sha, "pipelineId": "111", "defaultHubUrl": url,
                       "releaseNotesSha256": packages.fingerprint(inputs / "release-notes.json")["sha256"]}
         receipt = {"shard": "windows", "commit": sha, "runId": "111", "acceptance": acceptance, "artifacts": [item]}
-        packages.write(inputs / "draft-assets.json", {asset.name: item})
+        packages.write(inputs / "draft-assets.json", {"windows": {"id": 123}})
         manifest = {"version": "1.14.2", "repository": "org/repo", "commit": sha, "runId": "111",
                     "assets": [item], "receipts": [receipt]}
         packages.write(inputs / "release-manifest.json", manifest)
         out = self.root / "restored"
         with self.assertRaisesRegex(ValueError, "acceptance"):
             draft_packages.reuse(inputs, out, "windows", "stage", "https://stage.example.test")
-        with patch.dict(os.environ, {"GITHUB_RUN_ID": "222"}), patch.object(draft_packages, "fetch_asset", return_value=item):
+        def restore(repo, artifact, names, folder):
+            shutil.copyfile(asset, folder / asset.name)
+        with patch.dict(os.environ, {"GITHUB_RUN_ID": "222"}), patch.object(draft_packages, "extract_artifact", side_effect=restore):
             draft_packages.reuse(inputs, out, "windows", "aws", url)
         record = packages.read(out / "client-packages.json")
         self.assertEqual((record["runId"], record["draftRunId"]), ("222", "111"))
         self.assertEqual(record["acceptance"], acceptance)
-        with patch.object(draft_packages, "fetch_asset", return_value={**item, "size": 0}):
+        asset.write_bytes(b"changed")
+        with patch.object(draft_packages, "extract_artifact", side_effect=restore):
             with self.assertRaisesRegex(ValueError, "differs"):
                 draft_packages.reuse(inputs, self.root / "changed", "windows", "aws", url)
 
