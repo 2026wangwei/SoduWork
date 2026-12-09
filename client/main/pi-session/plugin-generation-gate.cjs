@@ -173,10 +173,21 @@ async function begin({handle, app, identity, logicalOwner, outputSnapshot, selec
   const sameScope=()=>outputRoot(handle) === cwd && handle.sessionId === sessionId && scope() === originalScope;
   receiptScopes.set(handle,sameScope);
   const gateToken={};activeGates.set(handle,gateToken);
+  // Keep failed result cards tied to packages observed by this gate, even if their bytes change during the check.
+  const checkedDrafts = new Map();
   const put=(file,state,attempt,issue)=>{
     store.set(file.relative,{relative:file.relative,revision:file.pluginRevision,state,attempt,
       ...(issue ? {diagnostic:issue} : {})});
-    while(store.size>64)store.delete(store.keys().next().value);
+    if (file.pluginIdentity) {
+      // Anonymous candidates use a local path as their identity. Publish only their exact revision.
+      const identity = /^(?:key|name|skill):/.test(file.pluginIdentity) ? file.pluginIdentity : '';
+      checkedDrafts.set(file.relative, { relative: file.relative, identity, revision: file.pluginRevision,
+        previousRevision: baseline.get(file.path) || '' });
+    }
+    while(store.size>64) {
+      const oldest = store.keys().next().value;
+      store.delete(oldest); checkedDrafts.delete(oldest);
+    }
     changed();
   };
   const interrupt=()=>{
@@ -303,10 +314,20 @@ async function begin({handle, app, identity, logicalOwner, outputSnapshot, selec
           return { ...result, ok:false, retrySafe:false, failureKind:'plugin-validation',
             reason:issue.file + ': ' + issue.message };
         }
-        for (const file of targets) if (!latest.some(row => row.path === file.path)) store.delete(file.relative);
+        for (const file of targets) if (!latest.some(row => row.path === file.path)) {
+          store.delete(file.relative); checkedDrafts.delete(file.relative);
+        }
         targets = latest;
       }
-    })().finally(dispose);return finished;
+    })().catch(error => {
+      // A final scan can fail after preflight has already identified the draft.
+      // Leave stale controls and failures before discovery to the runtime.
+      if (!checkedDrafts.size || !current() || !repairAllowed()) throw error;
+      return { ...result, ok: false, retrySafe: false, failureKind: 'plugin-validation', reason: diagnostic({}, error).message };
+    }).then(outcome => {
+      if (!['plugin-validation', 'plugin-repair'].includes(outcome?.failureKind) || !current() || !checkedDrafts.size) return outcome;
+      return { ...outcome, checkedDrafts: [...checkedDrafts.values()] };
+    }).finally(dispose);return finished;
   }};
 }
 module.exports={begin,records,inspect,diagnostic,repairPrompt};

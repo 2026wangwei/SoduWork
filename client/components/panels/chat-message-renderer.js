@@ -1026,6 +1026,7 @@
     else list.innerHTML = messageHtml;
     ctx._workCards?.paint?.();
     if (carriedCards && global.ChatDecorateCarry) ChatDecorateCarry.reconcile(list, ctx._outs, carriedCards, deliverySnapshot);
+    if (!settledNow) global.ChatOutputLinks?.failedPluginDrafts?.(list, ctx._outs, ctx._ref, deliverySnapshot);
     if (!settledNow && !deliverySnapshot.cloudHandoff?.taskId && (publishedFiles.length || hadPublications)) {
       global.LibraryTransfer?.decorateOutputs(list, publishedFiles, ctx._ref, deliverySnapshot, publicationIndex || []);
     }

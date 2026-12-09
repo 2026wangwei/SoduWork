@@ -39,6 +39,7 @@ function createTurnQueue(now, onCompleted) {
     // Keep the failed submission distinct from the previous SDK transcript:
     // preflight can fail before a new user/assistant message is appended.
     turnFailure = { queueId: item.id,
+      ...(result?.checkedDrafts?.length ? { checkedDrafts: result.checkedDrafts, submissionId: item.options.submissionId || '' } : {}),
       reason: String(result?.reason || result?.failureKind || '本轮请求未完成') };
   }
 

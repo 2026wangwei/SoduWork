@@ -925,7 +925,28 @@
     const candidates = asFiles(files).filter(file => isPluginDraft(file) && !file.pluginSuperseded && pluginIdentityOf(file) === identity);
     return candidates.length > 0 && !candidates.some(file => key(file) === cardKey);
   }
-  function pluginDrafts(root, files, ref, snapshot = {}) {
+  function failedPluginDrafts(root, files, ref, snapshot) {
+    const failure = snapshot.execution?.turnQueue?.failure;
+    if (snapshot.status !== 'unreachable' || snapshot.deliveryPending || snapshot.execution?.running || !failure?.checkedDrafts?.length) return;
+    const checked = new Map(failure.checkedDrafts.map(row => [row.relative, row]));
+    const current = asFiles(files).filter(file => {
+      const row = checked.get(file.relative);
+      if (!row || !file.pluginDraft || file.versionId || !file.pluginRevision || file.pluginRevision === row.previousRevision) return false;
+      return row.identity ? file.pluginIdentity === row.identity : file.pluginRevision === row.revision;
+    });
+    if (!current.length) return;
+    // A failed turn has no successful delivery anchor. Its submission still owns its reply.
+    const messages = snapshot.messages || [];
+    const user = messages.findLastIndex(row => row.role === 'user');
+    const submission = user >= 0 ? messages[user].submissionId : snapshot.history?.leadingUserSubmissionId;
+    let owner = null;
+    if (submission && submission === failure.submissionId) {
+      const reply = messages.findLastIndex((row, index) => index > user && row.role === 'assistant' && !row.nativeStatusOnly && row.done !== false);
+      if (reply >= 0) owner = root.querySelector('.nmsg.ai[data-chat-node="message:' + reply + '"]');
+    }
+    pluginDrafts(root, current, ref, snapshot, owner);
+  }
+  function pluginDrafts(root, files, ref, snapshot = {}, failedOwner) {
     if (!ref) return;
     const messages = [...root.querySelectorAll('.nmsg.ai')], seen = new Set();
     const escapeSelector = value => global.CSS?.escape ? global.CSS.escape(value)
@@ -934,7 +955,7 @@
     for (const file of files.filter(file => isPluginDraft(file) && !file.pluginSuperseded &&
         (file.pluginIdentity || file.pluginName))) {
       const identity = pluginIdentityOf(file); if (seen.has(identity)) continue; seen.add(identity);
-      const owned = draftPlacement?.target(file, snapshot, messages);
+      const owned = failedOwner === undefined ? draftPlacement?.target(file, snapshot, messages) : failedOwner;
       const old = root.querySelector('[data-plugin-draft-identity="' + escapeSelector(identity) + '"]');
       const revision = String(file.pluginRevision || file.at || 0);
       const validation = file.pluginValidation || { state: 'pending' };
@@ -959,7 +980,7 @@
       if (old && sameRevision && (owned === undefined || old.dataset.pluginDraftHistorical !== 'true')) {
         if (owned) {
           target.appendChild(old);
-          old.dataset.pluginDraftOwner = draftPlacement.ownerIndex(target, snapshot);
+          if (draftPlacement) old.dataset.pluginDraftOwner = draftPlacement.ownerIndex(target, snapshot);
         }
         continue;
       }
@@ -971,7 +992,7 @@
       card.dataset.pluginDraftRevision = revision;
       card.dataset.pluginDraftValidation = validationKey;
       card.dataset.pluginDraftHistorical = String(owned === null);
-      if (owned) card.dataset.pluginDraftOwner = draftPlacement.ownerIndex(target, snapshot);
+      if (owned && draftPlacement) card.dataset.pluginDraftOwner = draftPlacement.ownerIndex(target, snapshot);
       const mark = root.ownerDocument.createElement('span'); mark.className = 'nplugin-draft-icon'; mark.setAttribute('aria-hidden', 'true');
       mark.innerHTML = file.skillPackage
         ? '<svg viewBox="0 0 24 24"><path d="m15 3 6 6-9 10-9 2 2-9zM3 21l7-7M13 5l6 6"/><circle cx="11" cy="13" r="2"/></svg>'
@@ -1820,7 +1841,7 @@
   }
   const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,markdownPath,packageLink,mergeFileChanges,archivedJournalWebsite,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,liveFilesChanged,
     isImage,isVideo,readPreview,imageUrl,videoUrl,hydrateImages,hydrateVideos,recoverMediaLines,restorePreviousImages,
-    isPluginDraft,pluginDrafts,mediaCarryCheck,_supersededDraftCard:supersededDraftCard,_claimInlineMedia:claimInlineMedia,
+    isPluginDraft,pluginDrafts,failedPluginDrafts,mediaCarryCheck,_supersededDraftCard:supersededDraftCard,_claimInlineMedia:claimInlineMedia,
     _buildLinkIndex:buildLinkIndex,_decorateStateSignature:decorateStateSignature,resetDecorateCache};
   global.ChatOutputLinks=api;
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
