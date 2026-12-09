@@ -29,6 +29,7 @@
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^5.2.0",
+    "esbuild": "0.28.2",
     "vite": "^8.4.0"
   }
 }
