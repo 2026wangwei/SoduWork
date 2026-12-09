@@ -74,7 +74,7 @@ class ReleaseTests(unittest.TestCase):
     def test_schedule_reconciles_missing_partial_and_duplicate_drafts(self):
         ready = self.rolling_draft(123)
         branches = [dict(name=b, commit={"sha": self.ctx["commit"]}) for b in
-                    ["main", "release/1.2.x", "release/1.2.4"]]
+                    ["main", "release/1.2.x", "release/1.2.4", "release/1.1.x"]]
         branch = ["release/1.2.x"]
         for drafts, statuses, expected in [
                 ([], [], branch), ([ready], [], []), ([{**ready, "name": "Uploading"}], [], branch),
@@ -89,7 +89,7 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn("branch=release%2F1.2.x", route)
                 return {"workflow_runs": [{"status": s} for s in statuses]}
             with self.subTest(drafts=drafts, statuses=statuses), patch.object(release, "api", side_effect=api):
-                self.assertEqual(release.scheduled_branches(self.ctx["repository"]), expected)
+                self.assertEqual(release.scheduled_branches(self.ctx["repository"], ["release/1.1.x"]), expected)
 
     def test_rolling_replacement_waits_for_verified_bytes_and_rechecks_old_drafts(self):
         self.ctx["tag"] = "rolling-1.2.x-123"

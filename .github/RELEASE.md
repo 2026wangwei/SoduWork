@@ -87,6 +87,8 @@ digests. Publication still requires the independent protected Release workflow.
 
 ## Rolling drafts for internal testing
 
+To stop automatic drafts for individual maintenance branches, set the repository Actions variable `ROLLING_DRAFT_EXCLUDED_BRANCHES` to their exact names, separated by whitespace. For example, `release/1.13.x` excludes that series from scheduled dispatch. Manual builds remain available.
+
 The default branch runs **Schedule rolling drafts** at minute 17 of every even UTC hour. Install the updated **Draft release** workflow and release script on each protected `release/X.Y.x` branch before enabling the scheduler on the default branch. The scheduler dispatches `component=all` and `version=rolling` on the branch. Each build reads the version from its checked-out commit and passes the same quality, signing and acceptance checks as a manual combined draft.
 
 The ready draft title identifies the branch and commit. Its pending tag includes the series and GitHub run ID, for example `rolling-1.13.x-12345`. The scheduler skips a branch with one ready automatic draft for its current commit, or an active release build for that commit. Before starting quality checks or packaging, the branch workflow checks again under its concurrency lock. If a verified draft already targets this commit, it reuses that draft and finishes any pending cleanup. During replacement, the previous draft stays available while the new one uploads. After verifying the downloaded assets, the workflow marks the new draft ready and removes other bot-owned rolling drafts for that branch. A failed upload can leave an **Uploading** draft for a retry. The next successful run clears it. Use the manual procedure below for a formal version tag.
