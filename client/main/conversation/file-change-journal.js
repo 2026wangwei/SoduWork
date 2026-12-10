@@ -10,6 +10,7 @@
  * it is not used to decide whether a turn succeeded.
  */
 const crypto = require('node:crypto');
+const { expandMacSystemAlias } = require('./directory-identity.cjs');
 const { mtimeMs } = require('../file-stat-time.cjs');
 const fs = require('node:fs');
 const fsp = fs.promises;
@@ -281,7 +282,7 @@ function matchesRoot(root, cwd) {
     const { assertNoLinks } = require('../plugin-resources');
     const realpath = fs.realpathSync.native || fs.realpathSync;
     const canonical = value => {
-      const supplied = path.resolve(value), volume = path.parse(supplied).root;
+      const supplied = expandMacSystemAlias(path.resolve(value)), volume = path.parse(supplied).root;
       if (supplied !== volume) assertNoLinks(volume, supplied);
       return realpath(supplied);
     };
