@@ -109,7 +109,7 @@ class RunnerPlatformContractTests(unittest.TestCase):
                                      for path in entry for part in Path(path).parts))
                 self.assertIn((str(backend / "app/agent_catalog.json"), "app"), captured["datas"])
                 original = project / "third-party/licenses/dnspython-LICENSE.txt"
-                self.assertIn((str(original), "third-party/python/dnspython-2.9.0"), captured["datas"])
+                self.assertIn((str(original), "third-party/python/dnspython-2.9.2"), captured["datas"])
 
 
 if __name__ == "__main__":
