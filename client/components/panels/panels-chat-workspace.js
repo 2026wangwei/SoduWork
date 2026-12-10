@@ -493,7 +493,8 @@
   function deferOutput(value, source) {
     const ctx = context(), reply = outputReply(source);
     if (ctx.openBlocked) return false;
-    if (reply && (reply.dataset.deliveryTurn || reply.dataset.deliveryArchiveIds || reply.dataset.deliveryRestored || String(value).startsWith('version:')))
+    if (reply && (reply.dataset.deliveryTurn || reply.dataset.deliveryArchiveIds || reply.dataset.deliveryRestored || String(value).startsWith('version:') ||
+        tools.hasExternalFileExtension(links.markdownPath(value))))
       return deferArchivedOutput(value, source);
     if (!ctx.sessionId || ctx.ref && ctx.outputsReady !== false ||
         !reply || !/^\d+$/.test(reply.dataset.messageOwner)) return false;
@@ -535,7 +536,7 @@
       ? indexed.filter(file => !ownerOf(file) && !file.attachmentId)
       : scoped;
     const file = links.workspaceFileTarget(request.target, candidates, ctx.cwd);
-    if (!file || (!canAutoPreview(file) && !isTaskPreview(file))) return false;
+    if (!file || (requiresExternalOpen(file, previewKind(file)) && !isTaskPreview(file))) return false;
     clearDeferredOutput();
     return openIndexedOutput(file);
   }

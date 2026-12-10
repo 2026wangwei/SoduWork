@@ -191,7 +191,6 @@ if (typeof electron === 'string') {
       });
     } };
     require('../main/pi-session/artifact-ipc').install({ app, ipcMain: artifactIpc, BrowserWindow, session: sessions, workDir: () => root });
-    ipcMain.handle('pi-session-snapshot', (_event, ref) => ({ ok: true, snapshot: snapshotOf(sessions.get(ref)) }));
     require('../main/work-preview').install({ app, ipcMain, BrowserWindow, WebContentsView, shell: { openExternal: async () => { throw Error('No external navigation in fixture'); } } });
     legacyHistory = await require('./fixtures/legacy-pi-website.cjs').create(app, root, sessions);
     const legacyId = legacyHistory.id;
@@ -215,13 +214,11 @@ if (typeof electron === 'string') {
         localReplica: Boolean(view.localReplica), snapshot: snapshotOf(view) };
     });
     ipcMain.handle('pi-session-history', () => ({ ok: true, chats: [] }));
-    ipcMain.handle('pi-session-runtimes', () => ({ ok: true, runtimes: catalog.runtimes() }));
     ipcMain.handle('pi-session-runtime-models', () => ({ ok: true, models: [{ id: 'fixture', label: 'Fixture model' }] }));
     ipcMain.handle('pi-session-snapshot', (_event, ref) => {
       const handle = sessions.get(ref);
-      return handle ? { ok: true, snapshot: handle.snapshot() } : { ok: false };
+      return handle ? { ok: true, snapshot: snapshotOf(handle) } : { ok: false };
     });
-    ipcMain.handle('access-preferences-get', () => ({ ok: true, mode: 'standard' }));
     ipcMain.handle('pi-session-select-model', (_event, _ref, name) => {
       assert.equal(name, 'fixture');
       return { ok: true, selection: { name, model: { id: name, label: 'Fixture model' } } };
@@ -236,12 +233,9 @@ if (typeof electron === 'string') {
     const html = fs.readFileSync(source, 'utf8').replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (_, attrs, body) => {
       const src = attrs.match(/src=["']([^"']+)/); scripts.push(src ? fs.readFileSync(path.resolve(path.dirname(source), src[1]), 'utf8') : body); return '';
     });
-    for (const file of ['compose-candidate-navigation.js', 'chat-plugin-mention-model.js', 'chat-plugin-mention.js'].reverse()) {
-      scripts.unshift(fs.readFileSync(path.join(client, 'components/panels', file), 'utf8'));
-    }
     scripts.unshift(fs.readFileSync(path.join(client, 'core/media-declaration.js'), 'utf8'),
-      ...['chat-media', 'chat-plugin-mention-model', 'chat-plugin-mention'].map(file =>
-      fs.readFileSync(path.join(client, 'components/panels', file + '.js'), 'utf8')));
+      ...['chat-media', 'compose-candidate-navigation', 'chat-plugin-mention-model', 'chat-plugin-mention'].map(file =>
+        fs.readFileSync(path.join(client, 'components/panels', file + '.js'), 'utf8')));
     const page = html.replace('<meta charset="utf-8">', '<meta charset="utf-8"><base href="' +
       pathToFileURL(path.dirname(source) + path.sep).href + '"><link rel="stylesheet" href="../../components/panels/chat-media.css">');
     win = new BrowserWindow({ show: false, width: 1280, height: 860, webPreferences: { preload: path.join(client, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });

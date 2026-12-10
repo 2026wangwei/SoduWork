@@ -1104,12 +1104,12 @@
       if (retrySource) failedDraft.firstSendRetry = { intentId: retrySource.intentId, attemptId: submissionId };
       if (currentSendView()) {
         ctx._retryDraft = null;
-        const displayPlugins = retrySource ? failedDraft : selectedPlugins.length ? selectedPlugins : resolvedPlugins;
+        const displayPlugins = selectedPlugins.length ? selectedPlugins : resolvedPlugins;
         ctx._rememberSubmission(submissionId, {
           ...failedDraft,
           files: sentFiles.slice(),
           // A queued requirement may need its confirmed inputs after acknowledgement.
-          plugins: sendTaskExecution?.assignmentPluginId ? failedDraft.plugins : displayPlugins.map(item => ({
+          plugins: retrySource || sendTaskExecution?.assignmentPluginId ? failedDraft.plugins : displayPlugins.map(item => ({
             pluginId: item.pluginId, name: item.name, version: item.version, scopeLabel: item.scopeLabel,
           })),
         });

@@ -1000,6 +1000,9 @@ function _bind(el) {
         return;
       }
       if (openMarkdownLink(e)) return;
+      const inlineFile = e.target.closest('.nmd code');
+      if (inlineFile && !inlineFile.closest('pre, [data-open-app]') &&
+          global.ChatWorkbench?.openLink?.(inlineFile.textContent, { source: inlineFile, deferredOnly: true })) return;
       if (handleDeliveryAction(e.target)) return;
       if (handleLibraryAction(e.target)) return;
       const preview = outputPreviewButton(e.target);
