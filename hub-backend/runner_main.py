@@ -1809,7 +1809,7 @@ class Runner:
                 queued_item and queued_item.state in runner_admission.ACTIVE_STATES)
             if not admission_key and not inflight and ref not in ai_local._RUNS:
                 # Recover historical execution refs from local archives even when only Hub restarted.
-                await runner_local_rpc.to_thread(ai_local.reclaim)
+                await runner_local_rpc.to_thread(ai_local.rehydrate, ref)
             persisted = queued_item is not None or (not admission_key and ref in ai_local._RUNS)
             data = {
                 "ref": ref,

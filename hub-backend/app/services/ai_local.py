@@ -61,9 +61,12 @@ from .local_base import (  # noqa: F401
     _save_meta,
     _store_dir,
     _workspace_root,
+    archive_directory,
     ctx_pct,
+    dispatch_archive_is_fresh,
     raw_tail_sync,
     reclaim,
+    rehydrate,
 )
 from .local_ctx import _note, _try_compact  # noqa: F401
 from .local_stream import (  # noqa: F401
@@ -475,13 +478,11 @@ def _stage_inputs(ref: str, files: list | None) -> list[dict]:
 def _existing_dispatch_receipt(sid: str, task, key: str, prof: dict,
                                assignee: dict | None) -> dict | None:
     """Return the original receipt when one dispatch RPC is delivered again."""
-    with _LOCK:
-        run = _RUNS.get(sid)
-    if run is None and os.path.isfile(os.path.join(_STORE, sid, "meta.json")):
-        reclaim()
-        with _LOCK:
-            run = _RUNS.get(sid)
+    run = rehydrate(sid)
     if run is None:
+        if not dispatch_archive_is_fresh(sid):
+            return {"ok": False, "code": "EXECUTION_ARCHIVE_UNAVAILABLE",
+                    "error": "本机无法恢复这个派活编号的执行存档，已阻止重复执行。"}
         return None
     task_id = str(getattr(task, "id", "") or "")
     existing_task = str(run.get("taskId") or "")
@@ -993,17 +994,7 @@ def session_sync(cfg: dict, ref: str, since: int = 0, limit: int = 400) -> dict:
     state. Use memory when available and archives for older or restarted sessions.
     """
     from . import local_task_goal
-    with _LOCK:
-        run = _RUNS.get(ref)
-    # A client can reconnect before the startup reclaim pass reaches this ref.
-    # Rehydrate the persisted snapshot so context tokens and model-window data
-    # are available immediately after a Hub restart.
-    if not run:
-        meta_path = os.path.join(_STORE, ref, "meta.json")
-        if os.path.isfile(meta_path):
-            reclaim()
-            with _LOCK:
-                run = _RUNS.get(ref)
+    run = rehydrate(ref)
     with _LOCK:
         if run:
             mem = list(run.get("lines") or [])
@@ -1038,7 +1029,8 @@ def session_sync(cfg: dict, ref: str, since: int = 0, limit: int = 400) -> dict:
             event_destination = ({"eventDestination": run["eventDestination"]}
                                  if "eventDestination" in run else {})
     if not run:
-        items = _read_events(ref, since, limit)
+        # Legacy runs may have surviving events even if their metadata was lost.
+        items = _read_events(ref, since, limit) if archive_directory(ref) else []
         if not items and since == 0:
             return {"ok": False, "items": [], "error": "本地会话不在了"}
         return {"ok": True, "items": items, "status": "unknown",
