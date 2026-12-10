@@ -27,6 +27,7 @@ function fixture(saved, clock) {
     dispatchEvent(event) { this.listeners.get(event.type)?.(event); }
   }
   const root = new Node(), rendered = [], stored = new Map([['account:requirement-view', JSON.stringify(saved)]]);
+  const windowListeners = new Map();
   let mounted = !clock;
   const context = { Requirements,
     RequirementsView: { labels: {phase: '', kind: '', priority: '', project: '', owner: '', tag: '', due: '', attention: ''},
@@ -44,7 +45,8 @@ function fixture(saved, clock) {
       {id: 'running', status: 'doing', title: '进行中的需求', myRoles: ['creator', 'executor']},
       {id: 'archived', status: 'done', archivedAt: 1, title: '归档需求', myRoles: ['creator']},
     ],
-    addEventListener() {},
+    addEventListener(type, listener) { windowListeners.set(type, listener); },
+    dispatchEvent(event) { windowListeners.get(event.type)?.(event); },
   };
   context.window = context;
   const sandbox = vm.createContext(context);
@@ -164,6 +166,35 @@ test('entering the pool reconciles a stale failure without rerunning the require
   assert.equal(refreshes, 1, 'rendering an already open pool does not poll');
   f.api.close(); f.api.open();
   assert.equal(refreshes, 2, 'a new navigation reconciles missed updates');
+});
+
+test('returning focus to the visible pool reconciles an Issue imported without a live event', async () => {
+  const f = fixture({}, {now: Date.now()});
+  let reads = 0, imported = false;
+  f.context.Store.refreshTasks = async () => {
+    reads++;
+    if (imported) f.context.tasks.push({id: 'github-issue-3', kind: 'requirement', status: 'todo', triageStage: 'intake',
+      origin: 'github_issue', readOnly: true, canClaim: true});
+  };
+  const focus = () => f.context.dispatchEvent({type: 'focus'});
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  focus();
+  assert.equal(reads, 0, 'inactive pool does not fetch tasks on focus');
+  f.api.open();
+  await settle();
+  assert.equal(reads, 1);
+  imported = true;
+  f.context.document.visibilityState = 'hidden';
+  focus();
+  assert.equal(reads, 1);
+  f.context.document.visibilityState = 'visible';
+  focus();
+  await settle();
+  assert.equal(reads, 2);
+  assert.match(f.root.querySelector('.hb-body').innerHTML, /data-hbid="github-issue-3"/);
+  f.api.close();
+  focus();
+  assert.equal(reads, 2);
 });
 
 test('a failed pool refresh preserves the last known execution state and view', async () => {

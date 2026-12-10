@@ -74,6 +74,89 @@ function fixture(t, { modelReady = Promise.resolve(true), openReady, send, first
 const oldPlugin = { pluginId: 'local:app-developer', name: '即用开发' };
 const newPlugin = { pluginId: 'local:new-plugin', name: 'New draft plugin' };
 
+test('the history send uses the ordinary starter and foreign prefills cannot submit', async t => {
+  const f = fixture(t);
+  const payload = { newSession: true, tab: 'chat', cwd: 'X:/project', historyDraftText: 'continue from history' };
+  f.g.WorkspaceHost = { open: (_route, draft) => f.g.openComposePanel(draft) };
+  assert.equal(f.g.openComposePanel({ ...payload, historySubmission: {} }), true);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.input.value, payload.historyDraftText);
+  assert.equal(f.g.submitHistoryContinuation(payload, () => false), false);
+  await f.g.submitHistoryContinuation(payload, () => true);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0][1], payload.historyDraftText);
+  assert.equal(f.opens.length, 1);
+  assert.equal(f.opens[0].cwd, payload.cwd);
+});
+
+test('a failed remote workflow routes composer text to the pinned attempt and keeps newer input', async t => {
+  const f = fixture(t);
+  const pending = deferred(), retries = [];
+  f.g.SoduWorkAPI.retryTaskPluginGate = (...args) => { retries.push(args); return pending.promise; };
+  const input = new El('textarea', 'nchatInput');
+  let renderCount = 0;
+  const context = {
+    _snap: { cloudHandoff: { workflow: true, workflowRecovery: {
+      runId: 'run', nodeKey: 'implement', ref: 'remote-ref', canRetry: true,
+    } } },
+    _ref: 'device-handle', _viewEpoch: 1, _draftScopeEpoch: 1, _sendState: 'idle',
+    _draftOwnerScope: () => 'owner',
+    _mount: () => ({ querySelector: () => input }),
+    _render() { renderCount++; },
+    _beginSendState() { this._sendState = 'sending'; return 1; },
+    _finishSendState() { this._sendState = 'idle'; },
+  };
+  const sender = f.g.ChatSessionController.create(context);
+  assert.equal(await sender._sendCore('ordinary text'), false);
+  assert.equal(await sender._send(), false);
+  input.value = 're-check the remote branch';
+  const attempt = sender._send();
+  assert.equal(await sender._send(), false);
+  assert.deepEqual(retries, [['run','implement',undefined,{sourceRef:'remote-ref',instruction:input.value}]]);
+  input.value = 'draft written while retry is starting';
+  pending.resolve({ ok: true });
+  assert.equal(await attempt, true);
+  assert.equal(context._snap.cloudHandoff.workflowRecovery.canRetry, false);
+  assert.equal(input.value, 'draft written while retry is starting');
+  assert.equal(renderCount, 1);
+  assert.equal(await sender._send(), false);
+  assert.equal(retries.length, 1);
+  assert.equal(f.calls.length, 0);
+});
+
+test('a paused local workflow uses normal send and preserves edits made while it resumes', async t => {
+  const pending = deferred();
+  const f = fixture(t, { send: () => pending.promise });
+  const input = new El('textarea', 'nchatInput');
+  input.value = '继续';
+  const reopened = [];
+  f.g.PluginDebugCard = { canContinue: ref => ref === 'paused-ref', open: options => reopened.push(options) };
+  const context = {
+    _ref: 'paused-ref', _snap: { status: 'running' }, _viewEpoch: 1, _draftScopeEpoch: 1,
+    _submissionSeq: 0, _sendState: 'idle', _draftOwnerScope: () => 'owner',
+    _mount: () => ({ querySelector: () => input }), _api: () => f.g.soduWorkAPI.piSession,
+    _composerControls: { modelCatalogState: () => ({ blocked: true }) },
+    _beginSendState() { this._sendState = 'sending'; return 1; },
+    _finishSendState() { this._sendState = 'idle'; },
+  };
+  const sender = f.g.ChatSessionController.create(context);
+  const attempt = sender._sendCore();
+  assert.equal(await sender._sendCore(), false);
+  assert.equal(f.calls.length, 1);
+  const [ref, text, attachments, options] = f.calls[0];
+  assert.equal(ref, 'paused-ref');
+  assert.equal(text, '继续');
+  assert.deepEqual(attachments, []);
+  assert.equal(options.workflowContinuation, true);
+  assert.match(options.submissionId, /^ui-/);
+  input.value = 'a new draft';
+  pending.resolve({ ok: true, workflowContinuation: { runId: 'workflow' }, snapshot: { status: 'queued' } });
+  assert.equal(await attempt, true);
+  assert.equal(input.value, 'a new draft');
+  assert.equal(context._snap.status, 'queued');
+  assert.deepEqual(reopened, [{ ref: 'paused-ref', mode: 'conversation' }]);
+});
+
 test('a pre-allocation draft opens an ordinary composer without allocating and consumes its original intent only on send', async t => {
   const calls = [];
   const row = { intentId: 'first-original', attemptId: 'first-attempt', status: 'failed', text: 'original text',

@@ -2685,10 +2685,23 @@ async def create_binding(body: BindingCreate,
     if client is None:
         raise HTTPException(status_code=404, detail="SoduWork 不存在")
     await _assert_client_in_scope(session, user, client)
+    integration = await session.get(models.Integration, body.integration_id)
+    if integration is None:
+        raise HTTPException(status_code=404, detail="集成源不存在")
+    actor = body.external_actor
+    if integration.type == "github":
+        org_id = require_integration_org(await rbac.scope_org_ids(session, user), (integration.config or {}).get("orgId"))
+        company = await rbac.company_org_ids_for_org(session, org_id)
+        target = await session.get(User, client.user_ref) if client.user_ref else None
+        if not integration.enabled or client.auth_state != "active" or client.revoked_at or not target or not target.is_active or target.account_deleted_at or target.org_id not in company:
+            raise HTTPException(status_code=422, detail="请选择 GitHub 集成所属公司内已登录并绑定的 SoduWork 终端")
+        actor = actor.strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,98}", actor):
+            raise HTTPException(status_code=422, detail="请填写 GitHub 用户名")
     result = await agg.create_binding(
-        session, body.integration_id, body.external_actor, body.client_id)
+        session, body.integration_id, actor, body.client_id)
     await audit.log(session, user, "binding.upsert", "integration_binding",
-                    result.get("id"), body.external_actor,
+                    result.get("id"), actor,
                     {"integrationId": body.integration_id,
                      "clientId": body.client_id})
     return result
@@ -2703,6 +2716,9 @@ async def delete_binding(bid: str,
         client = await session.get(Client, binding.client_id)
         if client is not None:
             await _assert_client_in_scope(session, user, client)
+        integration = await session.get(models.Integration, binding.integration_id)
+        if integration and integration.type == "github":
+            require_integration_org(await rbac.scope_org_ids(session, user), (integration.config or {}).get("orgId"))
     result = await agg.delete_binding(session, bid)
     if result.get("ok"):
         await audit.log(session, user, "binding.delete", "integration_binding",

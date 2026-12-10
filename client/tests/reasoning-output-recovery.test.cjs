@@ -200,6 +200,47 @@ test('repeated native reasoning truncation pauses queued work after one recovery
   assert.match(JSON.stringify(f.requests[3].messages.at(-1)), /Wait for the first request/);
 });
 
+test('explicitly resuming a reasoning-limited Pi turn immediately lowers effort and preserves only useful history on the wire', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t);
+  f.reply(() => ({ respond: reasoningLength }));
+  const first = f.handle.submit('Finish the isolated response.');
+  assert.equal((await first.completion).failureKind, 'output-incomplete');
+  await new Promise(resolve => setImmediate(resolve));
+  const retry = f.handle.snapshot().execution.modelRecovery;
+  assert.equal(retry.id, first.queueId);
+  f.reply(body => body.reasoning_effort === 'low' ? { text: 'Recovery answer.' } : { respond: reasoningLength });
+  assert.equal(f.handle.updateQueue(retry.id, 'retry-model').ok, true);
+  for (let i = 0; i < 160 && !JSON.stringify(f.handle.snapshot().messages).includes('Recovery answer.'); i++) {
+    await new Promise(resolve => setTimeout(resolve, 15));
+  }
+  assert.equal(f.requests.length, 3, 'the explicit retry should start with the lower effort');
+  assert.equal(f.requests[2].reasoning_effort, 'low');
+  assert.doesNotMatch(JSON.stringify(f.requests[2].messages), /Preserved reasoning checkpoint/);
+  assert.match(JSON.stringify(f.requests[2].messages), /Finish the isolated response/);
+  assert.match(JSON.stringify(f.handle.snapshot().messages), /Recovery answer/);
+});
+
+test('a model without thinking controls keeps its output budget and stops after an unsuccessful explicit recovery', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t, { reasoning: false, thinkingMode: 'none', thinkingFormat: '',
+    supportsReasoningEffort: false, maxOutputTokens: 16384 }, 'off');
+  f.reply(() => ({ respond: reasoningLength }));
+  const original = f.handle.submit('Draw the isolated landmark.');
+  assert.equal((await original.completion).failureKind, 'output-incomplete');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.handle.updateQueue(original.queueId, 'retry-model').ok, true);
+  for (let i = 0; i < 160 && (f.requests.length < 3 || !f.handle.snapshot().execution.modelRecovery); i++) {
+    await new Promise(resolve => setTimeout(resolve, 15));
+  }
+  assert.equal(f.requests.length, 3, 'the user-authorized recovery must not repeat an equally stalled request');
+  assert.ok(f.requests.every(body => (body.max_tokens ?? body.max_completion_tokens) === 16384 &&
+    body.reasoning_effort === undefined && body.thinking === undefined));
+  assert.equal(f.handle.snapshot().completion.incompleteReason, 'reasoning-limit');
+  assert.doesNotMatch(JSON.stringify(f.requests[2].messages), /Preserved reasoning checkpoint/);
+  assert.match(JSON.stringify(f.requests[2].messages), /Draw the isolated landmark/);
+  assert.equal(fs.existsSync(f.executed), false);
+});
+
 test('a new ordinary message can follow a reasoning limit without replaying the failed request', { timeout: 30000 }, async t => {
   const f = await nativeFixture(t);
   f.reply(() => ({ respond: reasoningLength }));
@@ -301,12 +342,13 @@ test('an auto-detected gateway alias can finish after a thinking-only length sto
   assert.ok(f.requests.every(body => body.reasoning_effort === undefined && body.thinking === undefined));
 });
 
-test('switching stop reasons cannot start a second reasoning-only recovery', async () => {
-  for (const [first, second] of [['length', 'stop'], ['stop', 'length']]) {
+test('terminal thinking stops keep a recoverable reason without starting another request', async () => {
+  for (const [first, second] of [['length', 'stop'], ['stop', 'length'], ['stop', 'stop']]) {
     const f = fixture([{stop:first}, {stop:second}]);
     const result = await continuation.complete(f.session, f.acc, 'Complete the request', {});
     assert.equal(result.continuations, 1);
     assert.equal(result.incomplete, true);
+    assert.equal(result.incompleteReason, second === 'stop' ? 'missing-answer' : 'reasoning-limit');
     assert.equal(f.calls.length, 2);
   }
 });

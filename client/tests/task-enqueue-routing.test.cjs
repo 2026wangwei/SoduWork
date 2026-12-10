@@ -337,8 +337,49 @@ test('controlled dispatch keeps the creation host and its separately selected ex
     repo:{id:'repo',path:'/synthetic/repo'},model:'executor-model'})).ok, true);
   assert.equal(f.nativeOpens.length, 1);
   assert.equal(f.ctx._sessionOptions.adapterId, 'pi');
+  assert.equal(f.nativeOpens[0].firstTaskHost.chatId, 'creation-chat');
+  assert.equal(f.nativeOpens[0].firstTaskHost.adapterId, 'qwen');
+  assert.equal(f.ctx._sessionOptions.firstTaskHost, undefined);
   assert.equal(f.sent[0].options.taskExecution.agentId, 'local:qwen');
   assert.equal(f.sent[0].options.taskExecution.model, 'executor-model');
+});
+
+for (const cli of ['codex', 'qwen', 'codex-harness']) {
+  for (const concrete of [false, true]) test(`new repository dispatch hosts ${cli} on the selected local runtime (concrete seat: ${concrete})`, async () => {
+    const task = {id:'repo-task', title:'Repository task', status:'todo'};
+    const f = nativeOpeningFixture(task, {open: opts => opts.adapterId === cli ? openedNative(opts) :
+      {ok:false, reason:'No shared model configured for the unrelated host'}});
+    f.window.SoduWorkAPI.clientId = 'current-device';
+    f.ctx._sessionOptions = {adapterId:'pi', modelName:'previous-choice', modelProviderId:'previous-provider'};
+    const agentId = concrete ? 'runner:local-seat:' + cli : 'local:' + cli;
+    const model = cli === 'codex' ? '' : 'selected-gateway-model';
+    const repo = {id:'mapped-repo', branch:'main'};
+    const result = await f.api.enqueueTask(task.id, {source:'task-dispatch',agentId,repo,model,
+      executionContext:{strategy:'direct', agent:{id:agentId,cli}, repo,
+        runner:{mode:'local',id:'local-seat',clientId:'current-device'}}});
+    assert.equal(result.ok, true);
+    assert.equal(f.nativeOpens.length, 1);
+    assert.equal(f.nativeOpens[0].adapterId, cli);
+    assert.equal(f.nativeOpens[0].modelName, model);
+    assert.equal(f.nativeOpens[0].modelProviderId, '');
+    assert.equal(f.sent.length, 1);
+    const spec = controlled.executionSpec(task, f.sent[0].options.taskExecution);
+    assert.equal(spec.mode, 'dispatch');
+    assert.equal(spec.agentId, agentId);
+    assert.equal(spec.repo.id, repo.id);
+  });
+}
+
+test('a Runner seat for another device cannot select a local account host', async () => {
+  const task = {id:'remote-task',status:'todo'};
+  const f = fixture(task);
+  f.window.SoduWorkAPI.clientId = 'current-device';
+  const id = 'runner:remote-seat:codex';
+  const result = await f.api.enqueueTask(task.id, {source:'task-dispatch',agentId:id,repo:{id:'repo'},
+    executionContext:{strategy:'direct',agent:{id,cli:'codex'},runner:{mode:'local',id:'remote-seat',clientId:'another-device'}}});
+  assert.equal(result.ok,true);
+  assert.notEqual(f.opened[0].options.adapterId,'codex');
+  assert.equal(f.sent[0].options.taskExecution.agentId,id);
 });
 
 for (const mode of ['explicit-chat','explicit-reuse']) {

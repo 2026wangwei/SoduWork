@@ -655,7 +655,7 @@ def git_merge_sync(route: dict, payload: dict) -> dict:
     if runner is None:
         return {"ok": False, "error": "执行开发需求的 Runner 不在线，无法合并私有仓库"}
     result = runner_hub.call_sync(
-        runner, "git.merge", {"payload": dict(payload or {})}, timeout=300)
+        runner, "git.merge-pinned", {"payload": dict(payload or {})}, timeout=300)
     if not result.get("ok"):
         data = dict(result.get("data") or {})
         return {**data, "ok": False,

@@ -865,7 +865,18 @@
       reset: () => { if (global.ComposeDraft) ComposeDraft.clear(); },
     });
   }
+  const historySubmissions = new WeakMap();
+  function submitHistoryContinuation(draft, isCurrent) {
+    if (typeof draft?.historyDraftText !== 'string' || !draft.historyDraftText.trim() ||
+        !global.WorkspaceHost?.open || !isCurrent?.()) return false;
+    // The in-memory identity comes only from an explicit send in the renderer.
+    const submission = {};
+    historySubmissions.set(submission, isCurrent);
+    return global.WorkspaceHost.open('create', { ...draft, historySubmission: submission });
+  }
   function openComposePanel(payload) {
+    const canSubmitHistory = historySubmissions.get(payload?.historySubmission);
+    if (canSubmitHistory && !canSubmitHistory()) return false;
     _closeRequirementPicker();
     const p = _panel();
     p.classList.add('show');
@@ -1080,6 +1091,7 @@
     }
     p.dataset.stage = 'compose';
     setTab();
+    if (historySubmissions.delete(q.historySubmission)) return submitStarter();
     return true;
   }
   function closeComposePanel() {
@@ -1120,6 +1132,7 @@
     if (_skillPicker) void _loadCapabilities(true, true);
   });
   global.openComposePanel = openComposePanel;
+  global.submitHistoryContinuation = submitHistoryContinuation;
   // Task dispatch can start before the conversation view has ever been opened.
   // Mount its host without navigating, resetting a draft, or opening a session.
   global.prepareComposePanel = _panel;

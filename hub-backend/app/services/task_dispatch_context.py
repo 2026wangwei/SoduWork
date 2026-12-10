@@ -175,7 +175,7 @@ def _fill_repo_wire(repo_ctx: dict, repo) -> None:
 
 
 async def _settle_work_dir(session, client, repo, repo_ctx: dict, task_id: str,
-                           remote: bool = False) -> dict:
+                           remote: bool = False, workspace_policy: dict | None = None) -> dict:
     """Behavior and constraints for this operation."""
     from ..services import code_creds, scm_support, workdirs
     scm_support.require_active(repo if repo is not None else repo_ctx)
@@ -193,8 +193,13 @@ async def _settle_work_dir(session, client, repo, repo_ctx: dict, task_id: str,
             creds = code_creds.for_repo(client, getattr(repo, "git_url", ""))
     except Exception:  # noqa: BLE001
         creds = None
-    r = await _aio_thread(workdirs.plan, root, repo,
-                          task_id, (repo_ctx or {}).get("path", ""), creds)
+    policy = workspace_policy or {}
+    r = await _aio_thread(
+        workdirs.plan, root, repo, task_id, (repo_ctx or {}).get("path", ""), creds,
+        execution_key=str(policy.get("isolationKey") or ""),
+        base_ref=str((repo_ctx or {}).get("branch") or ""),
+        require_fresh=bool(policy.get("requireFresh")),
+    )
     # Send the explicitly authorized work root with the execution directory.
     # Adapters must not infer broader permissions by walking parents with varying directory layouts.
     r["workRoot"] = root
@@ -207,9 +212,9 @@ async def _settle_work_dir(session, client, repo, repo_ctx: dict, task_id: str,
     return r
 
 
-async def _aio_thread(fn, *a):
+async def _aio_thread(fn, *a, **kw):
     import asyncio as _a
-    return await _a.to_thread(fn, *a)
+    return await _a.to_thread(fn, *a, **kw)
 
 
 def _link_task_repo(t, repo) -> None:

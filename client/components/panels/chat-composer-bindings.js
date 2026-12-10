@@ -234,6 +234,7 @@ function _mount() {
           '<div class="nchat-collab-slot" id="nchatCollab"></div>' +
         '</div>' +
         '<div class="nchat-foot"><div class="nchat-footin"><div class="nchat-entry-dock">' +
+          '<div class="nchat-workflow-actions" data-chat-workflow-actions></div>' +
           '<div class="nchat-queue" id="nchatQueue" aria-live="polite"></div>' +
           '<div class="nchat-rework-mode" data-chat-rework hidden><span data-i18n="返修中">返修中</span>' +
             '<span data-chat-rework-title></span><button type="button" data-chat-rework-exit data-i18n="返回普通对话">返回普通对话</button></div>' +
@@ -382,6 +383,7 @@ function _loadChatSkills(force) {
   }
 
 function _canStop() {
+    if (global.PluginDebugCard?.canContinue?.(ctx._ref)) return false;
     const snap = ctx._snap || {}, execution = snap.execution || {}, phase = execution.quality?.phase || '';
     return ['streaming', 'queued'].includes(snap.status) || execution.running === true || execution.waitingForStart === true ||
       ['executing', 'implementing', 'reviewing', 'repairing'].includes(phase);
@@ -514,6 +516,18 @@ function bindHistoryScroll(el) {
 function _bind(el) {
     bindHistoryScroll(el);
     const input = el.querySelector('#nchatInput');
+    // A recovered history only carries text to the fresh conversation.
+    const preventHistoryFilePaste = event => {
+      if (!global.ChatStatus?.canDraftUnresolvedHistory?.(ctx._snap) && !(ctx._snap?.cloudHandoff?.workflow === true)) return;
+      const transfer = event.clipboardData || event.dataTransfer;
+      if (Array.from(transfer?.types || []).includes('Files')) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
+    input.addEventListener('paste', preventHistoryFilePaste, true);
+    const composer = input.closest?.('.nbox');
+    for (const type of ['dragover', 'drop']) composer?.addEventListener(type, preventHistoryFilePaste, true);
     el.querySelector('[data-chat-rework-exit]')?.addEventListener('click', () => {
       ctx._discardComposerRework();
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -572,6 +586,9 @@ function _bind(el) {
       if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
           !e.isComposing && !e.defaultPrevented) {
         e.preventDefault();
+        if (global.ChatStatus?.canDraftUnresolvedHistory?.(ctx._snap) || (ctx._snap?.cloudHandoff?.workflow === true)) {
+          ctx._send(); return;
+        }
         const hasPayload = global.ChatTools?.composerHasPayload
           ? global.ChatTools.composerHasPayload(el, ctx._messageAttachments)
           : Boolean(String(input.value || '').trim());
@@ -595,6 +612,9 @@ function _bind(el) {
       input.focus();
     });
     el.querySelector('#nchatSend').addEventListener('click', () => {
+      if (global.ChatStatus?.canDraftUnresolvedHistory?.(ctx._snap) || ctx._snap?.cloudHandoff?.workflow === true) {
+        ctx._send(); return;
+      }
       if ((ctx._sendState === 'sending' && !_canStop()) || ctx._stopState === 'requested') return;
       if (ctx._stopState === 'timeout' && _canStop()) { ctx._cancel(); return; }
       if (_canStop()) { ctx._cancel(); return; }
@@ -949,38 +969,7 @@ function _bind(el) {
         return;
       }
       const newChat = e.target.closest('[data-new-chat-from-history]');
-      const historyDraft = ctx._snap?.localReplica &&
-        ['NATIVE_SEGMENT_UNAVAILABLE', 'HISTORY_UNRESOLVED_TOOLS'].includes(ctx._snap.historyRecovery?.reasonCode);
-      if (newChat && (ctx._snap?.sessionOpenCode === 'HISTORY_TOO_LARGE' ||
-          ctx._snap?.localReplica && ctx._snap.historyRecovery?.reasonCode === 'HISTORY_TOO_LARGE' || historyDraft)) {
-        if (newChat.disabled) return;
-        newChat.disabled = true;
-        const ref = ctx._ref, epoch = ctx._viewEpoch, owner = ctx._draftScopeEpoch;
-        const current = () => ref === ctx._ref && epoch === ctx._viewEpoch && owner === ctx._draftScopeEpoch;
-        void (async () => {
-          const folder = ref ? await ctx._api()?.newChatWorkdir?.(ref) : null;
-          if (!current()) return;
-          if ((ref || historyDraft) && !folder?.ok) throw Error(folder?.reason || '会话已变化，请重新打开');
-          // Only the current owner's verified workspace may carry over to a fresh draft.
-          const draft = { newSession: true, tab: 'chat' };
-          if (folder?.ok && folder.cwd) draft.cwd = folder.cwd;
-          if (folder?.reference) {
-            const tr = value => global.SoduWorkI18n?.translateText?.(value) || value;
-            const info = folder.reference;
-            const lines = [tr('历史参考（可编辑草稿）')];
-            if (info.title) lines.push(tr('原对话') + ' · ' + JSON.stringify(info.title));
-            lines.push(tr('历史消息数') + ' · ' + info.messageCount, tr('结果未确认的工具调用数') + ' · ' + info.unknownTools);
-            if (info.files.length) lines.push(tr('原对话中可查看的文件') + ' · ' + info.files.map(name => JSON.stringify(name)).join(', '));
-            if (folder.cwd) lines.push(tr('工作目录') + ' · ' + JSON.stringify(folder.cwd));
-            draft.historyDraftText = [input.value, lines.join('\n')].filter(Boolean).join('\n\n');
-          } else if (historyDraft) draft.historyDraftText = input.value;
-          else if (!ref) draft.historyDraftText = '';
-          if (!global.WorkspaceHost?.open || await global.WorkspaceHost.open('create', draft) === false)
-            throw Error('新建会话入口暂不可用，请重试');
-        })().catch(error => { if (current()) global.petSay?.(String(error.message || error)); })
-          .finally(() => { if (newChat.isConnected) newChat.disabled = false; });
-        return;
-      }
+      if (newChat) { void ctx._openHistoryDraft?.({ button: newChat }); return; }
       const pluginRetry = e.target.closest('[data-plugin-retry]');
       const pluginNewSession = e.target.closest('[data-plugin-new-session]');
       const sessionRetry = e.target.closest('[data-session-retry]');

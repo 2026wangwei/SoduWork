@@ -18,6 +18,7 @@ function fixture(t) {
     requirementVersion: 1, criteria: [{ id: 'c1', label: 'Meets the requirement' }], attachmentIds: [] };
   const app = { getPath: () => root }, calls = [], prompts = [], handlers = new Map();
   const handle = { sessionId: 'conversation', ref: 'native', cwd: root, taskIds: [],
+    attachedWindow: { webContents: { id: 1 } },
     async bindTask(id) { this.taskIds = [id]; calls.push('bound'); return { ok: true }; },
     async submit(text, files, options) {
       await options.beforeTurn();
@@ -70,7 +71,8 @@ function fixture(t) {
     _render() {}, _mount: () => ({ querySelector: () => input }),
     _api: () => ({ bindTask: (...args) => handlers.get('pi-session-bind-task')({}, ...args) }) };
   const controller = window.ChatTaskController.create(ctx);
-  const send = (taskId = task.id, extra = {}) => handlers.get('pi-session-send')({}, handle.ref, input.value, [], {
+  const send = (taskId = task.id, extra = {}) => handlers.get('pi-session-send')({ sender: handle.attachedWindow.webContents },
+    handle.ref, input.value, [], {
     taskId, taskExecution: { acceptanceOnly: true, acceptanceExecutionSession: true, approvalId: 'approval', ...extra },
   });
   return { task, context, calls, prompts, input, handle, ctx, send,

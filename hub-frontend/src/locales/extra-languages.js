@@ -19,6 +19,7 @@ import { ja as modelJa, ko as modelKo } from './model-capabilities.js'
 import { ja as quotaJa, ko as quotaKo } from './quota-management.js'
 import { ja as accessCatalogJa, ko as accessCatalogKo } from './access-catalog.js'
 import { ja as operationsJa, ko as operationsKo } from './operations-overview.js'
+import { ja as projectIssueDeliveryJa, ko as projectIssueDeliveryKo } from './project-issue-delivery.js'
 const ja = {
   '多语言更新内容暂时无法加载。': '現在、各言語のリリースノートを読み込めません。',
   '未配置拉取账号': '同期用アカウントが未設定',
@@ -188,6 +189,6 @@ const ko = {
 const shellMessages = locale => Object.fromEntries(Object.entries(dictionary['zh-CN']).map(([key, source]) => [source, dictionary[locale][key]]))
 
 export const messagesByLocale = Object.freeze({
-  'ja-JP': Object.freeze({ ...shellMessages('ja-JP'), ...firstChatJa, ...auditJa, ...automationTemplatesJa, ...ja, ...connectorJa, ...cloudRunnerJa, ...modelJa, ...quotaJa, ...accessCatalogJa, ...operationsJa, ...governanceJa, ...insightsMetricsJa, ...usageCenterJa, ...modelRuntimeOverviewJa, ...modelDiscoveryJa, ...modelProviderDeletionJa, ...capabilityCatalogJa, ...legalJa }),
-  'ko-KR': Object.freeze({ ...shellMessages('ko-KR'), ...firstChatKo, ...auditKo, ...automationTemplatesKo, ...ko, ...connectorKo, ...cloudRunnerKo, ...modelKo, ...quotaKo, ...accessCatalogKo, ...operationsKo, ...governanceKo, ...insightsMetricsKo, ...usageCenterKo, ...modelRuntimeOverviewKo, ...modelDiscoveryKo, ...modelProviderDeletionKo, ...capabilityCatalogKo, ...legalKo }),
+  'ja-JP': Object.freeze({ ...shellMessages('ja-JP'), ...firstChatJa, ...auditJa, ...automationTemplatesJa, ...ja, ...connectorJa, ...cloudRunnerJa, ...modelJa, ...quotaJa, ...accessCatalogJa, ...operationsJa, ...governanceJa, ...insightsMetricsJa, ...usageCenterJa, ...modelRuntimeOverviewJa, ...modelDiscoveryJa, ...modelProviderDeletionJa, ...capabilityCatalogJa, ...legalJa, ...projectIssueDeliveryJa }),
+  'ko-KR': Object.freeze({ ...shellMessages('ko-KR'), ...firstChatKo, ...auditKo, ...automationTemplatesKo, ...ko, ...connectorKo, ...cloudRunnerKo, ...modelKo, ...quotaKo, ...accessCatalogKo, ...operationsKo, ...governanceKo, ...insightsMetricsKo, ...usageCenterKo, ...modelRuntimeOverviewKo, ...modelDiscoveryKo, ...modelProviderDeletionKo, ...capabilityCatalogKo, ...legalKo, ...projectIssueDeliveryKo }),
 });

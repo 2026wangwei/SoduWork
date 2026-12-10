@@ -40,10 +40,16 @@ tasks.push({...tasks[0],id:'approval-only',title:'核对新的交付成果',stat
 tasks.push({...tasks[0],id:'ai-returned',title:'智能体返回内容尚未提交验收',status:'doing',triageStage:'ready',ai:{state:'done',name:'Pi'}});
 tasks.push({...tasks[0],id:'paused-work',title:'等待外部材料的进行中工作',status:'paused',triageStage:'ready'});
 tasks.push({...tasks[0],id:'shared-only',title:'团队共享的需求',myRoles:[],canEditRequirement:false,canViewExecution:false,readOnly:true});
+tasks.push({...tasks[0],id:'github-claim',title:'Imported GitHub issue',origin:'github_issue',assigneeName:'',
+  assigneeUserId:null,myRoles:[],canClaim:true,canEditRequirement:false,canViewExecution:false,readOnly:true});
 let fixtureApprovals=[{taskId:'approval-only',id:'review-1',action:'review'}];
 const Store={taskState:'ready',refreshTasks:async()=>{fixtureCalls.push(['refresh']);RequirementsBoard.render()}};
 const SoduWorkAPI={taskStorageKey:()=>fixtureIdentity,getProjects:async()=>[{id:'project-a',name:'业务协作'},{id:'project-b',name:'产品迭代'}],
  getTask:async id=>structuredClone(tasks.find(row=>row.id===id)),listAttachments:async()=>[],
+ claimInboxTask:async id=>{fixtureCalls.push(['claim',id]);const task=tasks.find(row=>row.id===id);
+  if (!task?.canClaim) throw new Error('Issue cannot be claimed');
+  Object.assign(task,{canClaim:false,canEditRequirement:true,canViewExecution:true,readOnly:false,triageStage:'ready',
+    requirementStage:'ready',myRoles:['executor'],assigneeUserId:'user-a'});return structuredClone(task);},
  approvalDetail:async id=>{fixtureCalls.push(['approval-detail',id]);const item=fixtureApprovals.find(row=>row.id===id);return {ok:true,item:{...structuredClone(item),status:'pending',assignment:{reasons:[{label:'需求验收人'}]}}}},
  patchTask:async(id,patch)=>{fixtureCalls.push(['patch',id,patch]);const task=tasks.find(row=>row.id===id);Object.assign(task,patch,{requirementVersion:task.requirementVersion+1});return structuredClone(task)},
  submitTaskReview:async id=>{fixtureCalls.push(['submit-review',id]);const task=tasks.find(row=>row.id===id);task.requirementStage='reviewing';return {ok:true,task:structuredClone(task)}},

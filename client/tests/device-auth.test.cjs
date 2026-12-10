@@ -1062,3 +1062,32 @@ test('Windows unreadable device rows without a usable backup re-enroll a fresh i
     'the fresh identity must be persisted for future launches');
   assert.equal(auth.identity(f.app).secret, fresh.key);
 });
+
+test('first-device personalization is reported once on a fresh authenticated profile', async t => {
+  const f = accountTransitionFixture(t);
+  const file = path.join(f.root, 'device-auth.json');
+  let allow = false;
+  t.mock.method(global, 'fetch', async url => {
+    if (!url.endsWith('/client-auth/login')) return f.enrolled();
+    if (allow) return f.session('fixture-session');
+    return { ok: false, status: 401, text: async () => '{}' };
+  });
+  await f.invoke('bootstrap');
+  assert.equal(Object.values(JSON.parse(fs.readFileSync(file)).profiles)[0].firstDeviceLoginPending, true);
+  assert.equal((await f.login()).ok, false);
+  allow = true;
+  assert.equal((await f.login()).firstDeviceLogin, true);
+  assert.equal((await f.login()).firstDeviceLogin, undefined);
+  assert.equal(Object.values(JSON.parse(fs.readFileSync(file)).profiles)[0].firstDeviceLoginPending, undefined);
+});
+
+test('an existing device profile without a first-device marker does not request onboarding', async t => {
+  const f = accountTransitionFixture(t);
+  t.mock.method(global, 'fetch', async url => url.endsWith('/client-auth/login') ? f.session('fixture-session') : f.enrolled());
+  await f.invoke('bootstrap');
+  const file = path.join(f.root, 'device-auth.json');
+  const existing = JSON.parse(fs.readFileSync(file));
+  delete Object.values(existing.profiles)[0].firstDeviceLoginPending;
+  fs.writeFileSync(file, JSON.stringify(existing));
+  assert.equal((await f.login()).firstDeviceLogin, undefined);
+});

@@ -886,11 +886,18 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
             live = null;
           }
         }
+        if (live && !deviceHistoryIntent) {
+          // Reopening a managed Issue checks for a newer authoritative attempt.
+          // Dispose only the passive view. The remote execution keeps running.
+          const checked = await _cloudHandoff.refreshTaskExecution?.(opts.chatId, true, true);
+          if (checked?.needsNewView && live.passiveCloudView) {
+            if (!await closeFailedOpen(live)) throw Error('原会话尚未完成关闭，请稍后重试');
+            await assertHistoryCurrent();
+            live = null;
+          }
+        }
         if (live) {
           try {
-          // Reattaching a requirement projection must recheck Hub ownership;
-          // an existing local view is not authority for remote access.
-          if (!deviceHistoryIntent) await _cloudHandoff.refreshTaskExecution?.(opts.chatId, true);
           // A live handle is already attached to this device and must keep the
           // strict memory binding check. Archived history is different: the
           // device session can be in the middle of renewal, so checking its
@@ -1453,11 +1460,19 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       };
     }
     if (recovery?.busy) return { ok: false, accepted: false, notSent: true, reason: '正在核对上一条消息的发送状态，请稍后再试。' };
+    const ordinaryWorkflowSend = options => !options?.taskId && !options?.taskExecution && options?.source !== 'automation' &&
+      desktopEvent?.sender && handle && !appRequest && !guardFirstSend && !recovery && session.get(ref) === handle &&
+      handle.attachedWindow?.webContents === desktopEvent.sender && !handle.detached &&
+      require('../access-control/preferences').isTrusted(desktopEvent) &&
+      !require('../work-preview').isAppComposer(desktopEvent.sender) &&
+      !require('../work-preview').appContextFor(desktopEvent.sender) &&
+      !require('../conversation/history-access').requestsAccountContext(options || {});
     try { release = session.deviceTransfer?.()?.admit(handle?.sessionId); }
     catch (error) { return { ok: false, accepted: false, notSent: true, reason: error.message }; }
     if (recovery) recovery.busy = true;
     try {
-      const result = await submitConversation(ref, text, rawAttachments, rawOptions, observe, appRequest, guardFirstSend, verifyRecovery);
+      const result = await submitConversation(ref, text, rawAttachments, rawOptions, observe, appRequest, guardFirstSend,
+        verifyRecovery, ordinaryWorkflowSend);
       if (recovery && result?.accepted && handle.verifyRecoverySend === recovery) {
         if (recovery.keepBackgroundProof) recovery.accepted = true;
         else handle.verifyRecoverySend = null;
@@ -1465,7 +1480,8 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       return result;
     } finally { if (recovery) recovery.busy = false; release?.(); }
   }
-  async function submitConversation(ref, text, rawAttachments, rawOptions, observe, appRequest, guardFirstSend, recovery) {
+  async function submitConversation(ref, text, rawAttachments, rawOptions, observe, appRequest, guardFirstSend, recovery,
+      ordinaryWorkflowSend) {
     appRequest?.assertActive();
     const skillTurn = require('./skill-turn');
     const maintenance = updateWorkloads.guard();
@@ -1536,6 +1552,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     try {
       if (session.get(ref) !== s) throw Error('账号已切换，请重新打开会话');
       if (_cloudHandoff.guard(s)) {
+        if (rawOptions?.workflowContinuation === true) return { ok: false, accepted: false, notSent: true,
+          code: 'WORKFLOW_CONTINUATION_NOT_SENT',
+          reason: '请重新打开原本机协作，再发送「继续」。' };
         if (recovery) return { ok: false, accepted: false, notSent: true, code: 'HISTORY_PENDING_USER_TAIL_CHANGED',
           reason: '最后一条消息的发送状态已变化，请重新打开会话后确认。' };
         // An existing cloud conversation accepts follow-up text, not task
@@ -1553,8 +1572,27 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     // the automation prompt into the AI execution/workflow path.  Keep that
     // bridge for user initiated plugin conversations only.
     const automationTurn = rawOptions?.source === 'automation';
+    const canContinueWorkflow = () => ordinaryWorkflowSend?.(rawOptions);
+    if (rawOptions?.workflowContinuation === true || canContinueWorkflow()) {
+      try {
+        const continued = await pluginDebug.submitContinuation(s, text, rawAttachments, rawOptions || {}, canContinueWorkflow);
+        if (continued) {
+          const { completion, ...accepted } = continued;
+          if (completion) {
+            const task = Promise.resolve(completion);
+            observe?.(task);
+            task.finally(() => { if (s.detached) _scheduleRelease(s); }).catch(() => {});
+          }
+          return { ...accepted, snapshot: _contextSnapshot(s, _uiWindow.snapshot(s)) };
+        }
+      } catch (error) {
+        return { ok: false, accepted: false, notSent: true, code: 'WORKFLOW_CONTINUATION_NOT_SENT',
+          reason: String(error.message || error) };
+      }
+    }
     const debugBlocked = automationTurn ? '' : pluginDebug.guard(s);
-    if (debugBlocked) return { ok: false, reason: debugBlocked };
+    if (debugBlocked) return { ok: false, accepted: false, notSent: true,
+      code: 'WORKFLOW_CONTINUATION_NOT_SENT', reason: debugBlocked };
     let taskTurn = null;
     const taskId = String(rawOptions && rawOptions.taskId || '').trim().slice(0, 120);
     require('../requirement-diagnostics.cjs').record('native.send', {taskId,conversationId:s.sessionId,

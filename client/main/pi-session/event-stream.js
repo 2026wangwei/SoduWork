@@ -489,6 +489,13 @@ function apply(state, ev, toolsById) {
       msg.afterToolResult = ev.afterToolResult === true;
       state.lastErrorAfterToolResult = msg.afterToolResult;
       state.lastStopReason = msg.stopReason;
+      // Archive entries retain the terminal message but predate the live
+      // incomplete status. Reclassify the final content during replay.
+      if (ev.replay) {
+        const from = state.messages.length - 1;
+        state.incompleteReason = outputContinuation.thinkingBudgetExhausted({ state }, from) ? 'reasoning-limit'
+          : outputContinuation.hasUnansweredThinking({ state }, from) ? 'missing-answer' : '';
+      }
       state.rawStopReason = msg.rawStopReason;
       state.lastAssistantError = msg.errorMessage;
       state.lastErrorLocalOnly = msg.usageLocalOnly;

@@ -154,7 +154,7 @@ export default function RepositoryIssueSync({ row, onClose, onUpdated }) {
       <button className="btn btn-primary" disabled={loading || !!busy || !data || !dirty} onClick={save}>{busy === 'save' ? tx('正在保存…') : tx('保存设置')}</button>
     </>}>
     <div className="rc-issue-dialog">
-      <p className="rc-issue-intro">{teamVisible ? tx('每 60 秒检查此仓库的新 Issue，自动进入收集箱，当前团队成员认领后移到待开始。') : tx('每 60 秒检查此仓库的新 Issue，自动进入收集箱，仓库成员认领后移到待开始。')}</p>
+      <p className="rc-issue-intro">{teamVisible ? tx('每 60 秒检查此仓库的新 Issue。匹配负责人绑定的 Issue 自动分配，其余进入收集箱。') : tx('每 60 秒检查此仓库的新 Issue，自动进入收集箱，仓库成员认领后移到待开始。')}</p>
       <p className="rc-issue-note">{tx('首次开启只同步此后新建的 Issue；暂停后重新开启会补拉暂停期间的新 Issue。')}</p>
       {error && <div className="rc-issue-error" role="alert">{error}</div>}
       {notice && <div className="rc-issue-notice" role="status">{notice}</div>}
@@ -207,7 +207,7 @@ export default function RepositoryIssueSync({ row, onClose, onUpdated }) {
         </section>}
         {teamVisible ? <section className="rc-issue-team" aria-label={tx('当前团队可见范围')}>
           <h4>{tx('当前团队全员')}</h4>
-          <p className="rc-issue-note">{tx('同步的 Issue 对当前团队全员可见，团队成员均可认领，无需关联 GitHub 成员。')}</p>
+          <p className="rc-issue-note">{tx('同步的 Issue 对当前团队全员可见，未分配的 Issue 可由团队成员认领。自动分配可在「系统集成 → 负责人绑定」配置。')}</p>
         </section> : <section className="rc-issue-members" aria-label={tx('仓库成员关联')}>
           <div className="rc-issue-members-title"><h4>{tx('仓库成员关联')}</h4><span>{tx('已关联 {0} / {1}', [data.mappedMembers || 0, data.totalMembers || 0])}</span></div>
           <p className="rc-issue-note">{tx('仅已验证身份或明确关联的仓库成员可查看并认领。同名不会自动授权；待关联成员需选择对应的 SoduWork 账号。')}</p>

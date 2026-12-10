@@ -269,6 +269,7 @@ async def decorate(session, client, task, api, *, context=None, prepared=None, e
                    "visibility", "sharedOrgId", "automationScheduleId", "requirementStage", "requirementVersion", "migratedRequirements", "reviewedAt"}
         allowed.update({"maintenanceBlocked", "maintenanceBlockReason", "projectionPending"})
         allowed.update({"hasExecutionHistory", "requirementEditBlocked", "requirementEditBlockReason"})
+        allowed.update({"issueDeliveryAwaitingMerge", "issueDeliveryCompleted"})
         api = {key: value for key, value in api.items() if key in allowed}
         snapshots = list(task.legacy_requirements or [])
         visible = await readable_sources(session, client, task, prepared=prepared) if snapshots else []

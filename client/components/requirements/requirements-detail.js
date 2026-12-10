@@ -244,6 +244,8 @@
           .finally(() => { if (request === seq) busy = false; });
         return;
       }
+      const claim = event.target.closest('[data-rq-claim]');
+      if (claim && task?.canClaim === true) { void claimRequirement(claim); return; }
       if (event.target.closest('[data-rq-ready]') && task && R.canTriage(task) &&
           ['intake', 'clarifying'].includes(R.stage(task))) {
         void save({triageStage: 'ready'}); return;
@@ -487,6 +489,28 @@
       if (request === seq) { loadController = null; loadTiming = null; }
     }
   }
+  async function claimRequirement(button) {
+    const request = seq, id = task.id;
+    busy = true; button.disabled = true; feedback('');
+    try {
+      await global.SoduWorkAPI.claimInboxTask(id);
+      if (request !== seq) return;
+      busy = false;
+      await refresh(id);
+      if (request === seq) global.petSay?.('已认领，需求移至待开始');
+    } catch (error) {
+      if (request !== seq) return;
+      busy = false;
+      await refresh(id);
+      if (request === seq) feedback(errorText(error));
+    } finally {
+      if (request === seq) {
+        busy = false;
+        if (button.isConnected) button.disabled = task.canClaim !== true;
+        resumePendingRefresh();
+      }
+    }
+  }
   function refresh(id) {
     // Background invalidation must retain drafts while still updating execution permissions.
     if (!root || String(task?.id) !== String(id)) return false;
@@ -676,7 +700,7 @@
     const reworkPending = task.workRouting && task.workRouting.reworkPending || null;
     const delivery = R.deliveryProgress(task, ctx);
     const chatAction = R.canOpenConversation(task, global.SoduWorkAPI?.clientId) && !reworkPending
-      ? '<button type="button" data-rq-chat>打开执行会话（仅本机）</button>' : '';
+      ? '<button type="button" data-rq-chat>' + esc(R.executionConversationLabel(task)) + '</button>' : '';
     const recoveryAction = delivery?.interrupted && task.canContinueExecution === true ? chatAction : '';
     const archive = R.maintenance(task, phase === 'closed' ? 'restore' : 'archive'), removal = R.maintenance(task, 'delete');
     const locked = permission => permission.disabled ? ' disabled data-rq-locked aria-disabled="true" title="' + esc(permission.reason) + '"' : '';
@@ -693,12 +717,10 @@
       (archive.visible ? '<button type="button" data-rq-archive' + locked(archive) + '>' + (phase === 'closed' ? '恢复需求' : '归档需求') + '</button>' : '') +
       (removal.visible ? '<button type="button" class="rq-danger" data-rq-delete' + locked(removal) + '>删除需求</button>' : '') +
       (maintenanceReason ? '<p class="rq-maintenance-reason" role="status">' + esc(maintenanceReason) + '</p>' : '');
-    /*
-     * Keep review decisions in the details card. Gate conversation links with
-     * canOpenConversation and label their local-device scope.
-     */
+    // Keep review decisions in the details card. Execution links use the authorized source.
     const actions = editing ? '<div class="rq-edit-actions"><button type="submit" form="rqEditForm" class="rq-primary" data-rq-save aria-live="polite">保存修改</button>' +
       '<button type="button" data-rq-edit-cancel>取消</button></div>' : '<div class="rq-detail-actions rq-detail-toolbar">' +
+      (task.canClaim === true ? '<button type="button" class="rq-primary" data-rq-claim>认领需求</button>' : '') +
       (R.canTriage(task) && ['intake', 'clarifying'].includes(phase) ? '<button type="button" class="rq-primary" data-rq-ready>移至待开始</button>' : '') +
       (canArrange ? '<button type="button" class="rq-primary" data-rq-assign>安排执行</button>' : '') +
       (recoveryAction ? '' : chatAction) +
@@ -810,13 +832,15 @@
       ['queued', 'starting', 'running', 'waiting'].includes(routing.conversationTurn?.state);
     const preparing = ['intake', 'clarifying', 'ready'].includes(phase) && !hasExecution && task.ai?.state !== 'failed';
     const awaitingReview = phase === 'reviewing' || R.approval(task, ctx)?.action === 'review' || R.waitingOn(task, ctx).length > 0;
-    const deliveryState = reviewed ? (closedDone ? '已验收'
+    const deliveryState = task.issueDeliveryCompleted && phase === 'delivered' ? '代码已合并'
+      : reviewed ? (closedDone ? '已验收'
         : hasEngineering ? '已验收 · 待合并' : '已验收 · 办结受阻')
       : phase === 'closed' ? '已归档' : delivery?.blocked ? delivery.text : awaitingReview ? '待验收'
       : delivery ? delivery.text
       : preparing ? '尚未开始' : task.status === 'paused' ? '已暂停' : task.ai?.state === 'failed' ? '执行异常'
       : '处理中';
-    const deliveryStateClass = reviewed ? (closedDone ? 'is-reviewed'
+    const deliveryStateClass = task.issueDeliveryCompleted && phase === 'delivered' ? 'is-reviewed'
+      : reviewed ? (closedDone ? 'is-reviewed'
         : hasEngineering ? 'is-reviewed' : 'is-reviewed is-stalled')
       : phase === 'closed' ? 'is-idle' : delivery ? delivery.className : awaitingReview ? 'is-ready' : preparing ? 'is-idle' : 'is-active';
     // Show persisted rework failures with their feedback and a retry action.
@@ -857,7 +881,7 @@
       : directItem && global.TaskTraceApproval
         ? global.TaskTraceApproval.html([directItem], cardOpts, directItem.id)
         : '';
-    const waitingOthers = !approvalCard && !reviewed && task.status === 'done'
+    const waitingOthers = !approvalCard && !reviewed && !task.issueDeliveryCompleted && task.status === 'done'
       ? (normalized?.myDecision
         ? '<p class="rq-acceptance-waiting">你的验收意见已提交，等待其余验收人确认；证据对相关人可见。</p>'
         : waitingNames.length

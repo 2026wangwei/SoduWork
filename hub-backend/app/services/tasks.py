@@ -337,6 +337,9 @@ async def ai_states(session: AsyncSession, task_ids: list[str]) -> dict:
                 out[task_id]["runnerKind"] = "work-computer"
             elif runner.get("mode") == "remote":
                 out[task_id]["runnerKind"] = "cloud"
+            if (context.get("strategy") == "workflow" and context["location"]["mode"] == "remote"
+                    and runner.get("runnerId") and runner["runnerId"] == row.runner_id and row.workflow_run_id):
+                out[task_id]["workflowRunId"] = row.workflow_run_id
             state = execution_sessions.canonical_state(row.state, "running")
             out[task_id]["executionState"] = state
             if state in {"done", "running", "queued", "dispatching", "working", "streaming"}:

@@ -91,6 +91,51 @@ test('reasoning closes when a later block starts despite a stale done flag', () 
   }
 });
 
+test('completed reasoning and consecutive commands preserve the expandable card and original timeline', () => {
+  const { renderer, sandbox, ctx } = setup();
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/panels-chat-tools.js'), 'utf8'), sandbox);
+  const sourceAgent = { agentId: 'pi', runId: 'work' };
+  const assistant = (kind, text, done = true) => ({ role: 'assistant', done, sourceAgent, blocks: [{ kind, text, done }] });
+  const messages = [assistant('thinking', 'First thought'), assistant('thinking', 'Second thought'),
+    assistant('text', 'Visible progress'), assistant('thinking', 'Third thought'), assistant('thinking', 'Still thinking', false)];
+  const tools = [0, 1, 3].map((after, index) => ({
+    after, id: 'command-' + index, name: 'bash', state: 'done', sourceAgent, args: { command: 'private command' },
+    get result() { throw Error('Command receipts must stay lazy'); },
+  }));
+  const snapshot = { status: 'streaming', messages };
+  const first = renderer._commandTimeline(snapshot, tools);
+  assert.deepEqual([...first.folded], [0, 1, 3]);
+  assert.deepEqual(Array.from(first.tools, tool => tool.after), [0, 0, 3]);
+  assert.deepEqual(tools.map(tool => tool.after), [0, 1, 3], 'underlying tool positions stay intact');
+  const lateReceipt = renderer._commandTimeline(snapshot, [tools[1], tools[0], tools[2]]);
+  assert.deepEqual(Array.from(lateReceipt.tools, tool => tool.id), ['command-0', 'command-1', 'command-2']);
+  const card = sandbox.ChatTools.batchHtml(first.tools.slice(0, 2), 'commands', false, renderer._toolHtml);
+  assert.match(card, /has-reasoning.*aria-expanded="false"/);
+  assert.match(card, /First thought.*data-tool-node="command-0".*Second thought.*data-tool-node="command-1"/s);
+  assert.doesNotMatch(card, /private command|Still thinking/);
+  assert.match(renderer._blockHtml(4, messages[4].blocks[0], 0, snapshot), /nthink open is-live/);
+  ctx._openThink.add('1:0');
+  assert.match(renderer._commandTimeline(snapshot, tools).tools[1].commandActivity.before, /aria-expanded="true"/);
+});
+
+test('command cards respect expanded standalone reasoning, source changes and transcript gaps', () => {
+  const { renderer, sandbox, ctx } = setup();
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/panels-chat-tools.js'), 'utf8'), sandbox);
+  const source = runId => ({ agentId: 'pi', runId });
+  const thought = (text, runId) => ({ role: 'assistant', sourceAgent: source(runId),
+    blocks: [{ kind: 'thinking', text, done: true }] });
+  const command = (id, after, runId) => ({ id, after, sourceAgent: source(runId), toolKind: 'command', state: 'done' });
+  const messages = [thought('Before first', 'first'), thought('Expanded', 'first'),
+    thought('Another agent', 'second'), thought('After page gap', 'second')];
+  const tools = [command('one', 0, 'first'), command('two', 1, 'first'),
+    command('three', 2, 'second'), command('four', 3, 'second')];
+  ctx._openThink.add('1:0');
+  const plan = renderer._commandTimeline({ messages, history: { messageIndices: [4, 5, 6, 8] } }, tools);
+  assert.deepEqual([...plan.folded], [0, 2, 3]);
+  assert.deepEqual(Array.from(plan.tools, tool => tool.after), [0, 1, 2, 3]);
+  assert.equal(plan.tools[1].commandActivity, undefined);
+});
+
 test('a reasoning-only length stop and the next response are distinguishable in live and saved turns', () => {
   const { renderer, ctx } = setup();
   const thought = { kind: 'thinking', text: 'Working', done: true };
@@ -131,6 +176,64 @@ test('merged Pi thinking blocks retain native response boundaries in live, paged
     assert.deepEqual(labels(acc.uiSnapshot({ messageLimit: 1 }), true), ['续接答复', '深度思考']);
     assert.deepEqual(labels(acc.snapshot(), true), ['深度思考', '思考已达到输出上限', '续接答复', '深度思考']);
   }
+});
+
+test('exhausted reasoning recovery closes its last disclosure and gives passive history an accurate outcome', () => {
+  const { renderer, ctx, list } = setupRender();
+  ctx._pending = '';
+  ctx._sessionOptions = {};
+  const first = { kind: 'thinking', text: 'Synthetic first step', done: true, reasoningPhase: 'limit' };
+  const recovery = { kind: 'thinking', text: 'Synthetic continuation', done: false, reasoningPhase: 'recovery' };
+  const last = { role: 'assistant', done: false, blocks: [first, recovery] };
+  ctx._snap = { status: 'streaming', messages: [{ role: 'user', text: 'Synthetic question' }, last],
+    tools: [], execution: { running: true } };
+  assert.match(renderer._blockHtml(1, recovery, 1), /nthink open is-live[\s\S]+续接答复/);
+  Object.assign(last, { done: true, stopReason: 'length' });
+  recovery.done = true;
+  ctx._snap.status = 'incomplete';
+  ctx._snap.execution.running = false;
+  for (const historicalPage of [false, true]) {
+    assert.match(renderer._blockHtml(1, recovery, 1, ctx._snap, historicalPage),
+      /aria-expanded="false"[\s\S]+续接结束，仍未生成答复/);
+  }
+  ctx._snap.localReplica = true;
+  ctx._snap.status = 'idle';
+  ctx._snap.execution = { readOnly: true };
+  const banner = () => {
+    renderer._render();
+    return list.innerHTML.match(/data-chat-node="runtime-error" class="nbad show">([\s\S]*?)<\/div>/)?.[1] || '';
+  };
+  assert.match(banner(), /两次输出都在思考时达到上限/);
+  assert.doesNotMatch(banner(), /发送|data-model-retry|<button/);
+  ctx._snap.execution.canContinueOnDevice = true;
+  assert.match(banner(), /可以换个模型，或把下一步单独发送/);
+  ctx._snap.tools = [{ after: 1, id: 'completed-command', state: 'done' }];
+  assert.equal(banner(), '', 'a separately projected tool receipt is progress');
+  ctx._snap.tools = [];
+  ctx._snap.history = { messageEnd: 2, totalMessages: 4 };
+  assert.equal(banner(), '', 'an older page has no authority over the current turn');
+  delete ctx._snap.history;
+  last.blocks.push({ kind: 'text', text: 'Recovered answer', done: true });
+  assert.equal(banner(), '');
+  assert.doesNotMatch(renderer._blockHtml(1, recovery, 1), /仍未生成答复/);
+});
+
+test('unmerged recovery requires contiguous assistant messages of the same run at a known turn boundary', () => {
+  const { renderer } = setup();
+  const thought = { kind: 'thinking', text: 'Synthetic step', done: true };
+  const sourceAgent = { agentId: 'pi', runId: 'test' };
+  const row = { role: 'assistant', done: true, stopReason: 'max_tokens', sourceAgent, blocks: [thought] };
+  const snapshot = { messages: [row, { ...row }], status: 'idle', history: { messageIndices: [8, 9] } };
+  const label = () => renderer._blockHtml(1, thought, 0, snapshot, true);
+  assert.match(label(), /续接结束，仍未生成答复/);
+  snapshot.history.messageIndices = [7, 9];
+  assert.doesNotMatch(label(), /续接结束/);
+  snapshot.history.messageIndices = [8, 9];
+  snapshot.messages[1].sourceAgent = { agentId: 'pi', runId: 'other' };
+  assert.doesNotMatch(label(), /续接结束/);
+  snapshot.messages[1].sourceAgent = sourceAgent;
+  snapshot.messages.push({ role: 'assistant', blocks: [{ kind: 'text', text: 'Final answer' }] });
+  assert.doesNotMatch(label(), /续接结束/);
 });
 
 test('manual acceptance analysis is shown as a pending human review result', () => {
@@ -674,7 +777,7 @@ test('assistant rows expose their absolute history owner even when projected ind
   assert.match(list.innerHTML, /data-message-owner="201"[^>]*data-chat-node="message:1"/);
 });
 
-test('workflow controls have trusted message slots and reconcile after transcript rendering', () => {
+test('workflow actions reconcile only against the composer ref while transcript output remains readable', () => {
   const { renderer, ctx, list, sandbox } = setupRender();
   const reconciled = [];
   sandbox.PluginDebugCard = { reconcile: value => reconciled.push(value) };
@@ -686,12 +789,16 @@ test('workflow controls have trusted message slots and reconcile after transcrip
   ctx._snap.history = { messageIndices: [100, 105, 107] };
   renderer._render();
   assert.match(list.innerHTML, /data-chat-node="message:0"[^>]*data-message-owner="100"/);
-  assert.match(list.innerHTML, /data-workflow-message-key="run-1:start"/);
-  assert.match(list.innerHTML, /data-workflow-message-key="plugin-debug:run-1:design:1:failed"/);
-  assert.equal((list.innerHTML.match(/class="nworkflow-message-slot"/g) || []).length, 2);
-  assert.match(list.innerHTML, /data-chat-node="workflow-history"[^>]*data-workflow-ref="render-test"/);
-  assert.equal(reconciled.at(-1).snapshot, ctx._snap);
-  assert.equal(reconciled.at(-1).list, list);
+  assert.match(list.innerHTML, /Paused/);
+  assert.doesNotMatch(list.innerHTML, /nworkflow-|data-workflow-message-key|data-chat-workflow-actions/);
+  const historical = renderer._historyMessageHtml(ctx._snap, 1, false, -1, []);
+  assert.match(historical, /Paused/);
+  assert.doesNotMatch(historical, /nworkflow-|data-workflow-message-key|data-chat-workflow-actions/);
+  assert.deepEqual(reconciled, ['render-test']);
+  ctx._ref = 'pending-conversation';
+  ctx._snap = null;
+  renderer._render();
+  assert.deepEqual(reconciled, ['render-test', 'pending-conversation'], 'navigation reconciles before the next transcript loads');
 });
 
 test('发送中与恢复历史消息的插件图标都位于正文下方并复用菜单图标', async () => {

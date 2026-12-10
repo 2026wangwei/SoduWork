@@ -49,10 +49,13 @@ function _setLoginState(app, id, signedOut, autoLogin, owner) {
       restoreAccount = '';
     }
   }
-  if (!!row.signedOut === signedOut && row.autoLoginAccountId === restoreAccount) return;
+  const firstDeviceLogin = !signedOut && Boolean(owner) && row.firstDeviceLoginPending === true;
+  if (!firstDeviceLogin && !!row.signedOut === signedOut && row.autoLoginAccountId === restoreAccount) return false;
+  if (firstDeviceLogin) delete row.firstDeviceLoginPending;
   if (signedOut) row.signedOut = true; else delete row.signedOut;
   if (restoreAccount !== undefined) row.autoLoginAccountId = restoreAccount;
   _writeDoc(app, doc);
+  return firstDeviceLogin;
 }
 
 function _needsLogin(row) {
@@ -342,6 +345,10 @@ function _ensure(app, raw, allowLegacy = false) {
     if (!DEVICE_ID.test(clientId)) throw new Error(TEXT.badDevice);
     secret = legacy || crypto.randomBytes(32).toString('base64url');
     row = credentialRow(hub, clientId, secret);
+    // Mark only a new local profile. Legacy, recovered and previously bound profiles keep their existing experience.
+    const file = _file(app);
+    if (!savedProfile && !Object.keys(doc.profiles).length && !legacy && !preserveLegacy &&
+        !fs.existsSync(file) && !fs.existsSync(file + '.bak')) row.firstDeviceLoginPending = true;
     if (savedProfile?.autoLoginAccountId !== undefined) row.autoLoginAccountId = '';
     if (savedProfile?.signedOut) row.signedOut = true;
     doc.profiles[key] = row;
@@ -700,7 +707,7 @@ async function login(app, raw = {}, action = 'legacy') {
       created: !!data.created, user: data.user || null, quota: data.quota || null,
     };
     if (!safe.session) return { ok: false, stored: true, error: TEXT.noSession };
-    _setLoginState(app, id, false, raw.autoLogin, safe.user?.id);
+    if (_setLoginState(app, id, false, raw.autoLogin, safe.user?.id)) safe.firstDeviceLogin = true;
     _sessions.set(_sessionSlot(id.hub, id.clientId), {
       token: safe.session, expiresAt: Date.now() + expiresIn * 1000,
       localOwner: _advanceOwner(app, _sessions.get(_sessionSlot(id.hub, id.clientId)), id, safe.session),

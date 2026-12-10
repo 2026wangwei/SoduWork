@@ -215,6 +215,12 @@ test('an unresolved Pi draft carries only verified file names and history counts
   assert.deepEqual(await f.draft('view'), { ok: true, cwd: f.dir,
     reference: { title: 'Agent delivery', messageCount: 2, unknownTools: 1, files: ['guide.md'] } });
   assert.deepEqual(f.opened, []);
+  f.handle.verifyHistoryDraft = async guard => {
+    guard();
+    f.sessions.indexedHistoryRow = async () => ({ ...f.row, revision: 2 });
+    return { messageCount: 2, unknownTools: 1 };
+  };
+  assert.equal((await f.draft('view')).ok, false, 'A separate catalog update invalidates the draft lookup');
 });
 
 test('a fresh draft can use only the verified folder of the current oversized preview', async t => {

@@ -34,6 +34,40 @@ async function host(t, methods = {}, props = {}) {
   return { page, changes, unmount }
 }
 
+test('GitHub binding requires an explicit device and saves the normalized actor once', async (t) => {
+  setLocale('zh-CN')
+  const write = deferred(), calls = []
+  let completed = false
+  const page = await createComponentHarness(new URL('../src/screens/Bindings.jsx', import.meta.url), {
+    exportName: 'GithubBindingModal', privateExports: ['GithubBindingModal'],
+    props: { sources: [{ id: 'github-a', name: 'GitHub A' }, { id: 'github-b', name: 'GitHub B' }],
+      clients: [{ id: 'desktop-a', name: 'Desktop A' }],
+      bindings: [{ integrationId: 'github-b', externalActor: 'Taken-User' }],
+      onClose() {}, onDone() { completed = true } },
+    dependencies: { '../api.js': { api: { createBinding: body => { calls.push(body); return write.promise } } }, '../ui.jsx': ui },
+  })
+  t.after(() => page.unmount())
+  const control = id => page.nodes(node => node.props.id === id)[0]
+  const submit = () => walk(page.render().props.foot, node => node.props.type === 'submit')[0]
+  const change = (id, value) => page.act(() => control(id).props.onChange({ target: { value } }))
+  assert.equal(submit().props.disabled, true)
+  change('github-binding-source', 'github-b')
+  change('github-binding-actor', ' Taken-User ')
+  change('github-binding-device', 'desktop-a')
+  assert.equal(submit().props.disabled, true, 'an existing actor binding is not silently overwritten')
+  change('github-binding-actor', ' New-User ')
+  assert.equal(submit().props.disabled, false)
+  const save = control('github-actor-binding').props.onSubmit
+  const event = { preventDefault() {} }
+  const result = save(event)
+  await save(event)
+  assert.deepEqual(calls, [{ integration_id: 'github-b', external_actor: 'new-user', client_id: 'desktop-a' }])
+  assert.equal(completed, false)
+  write.resolve({ id: 'new-binding' })
+  await result
+  assert.equal(completed, true)
+})
+
 test('enabling waits for the authoritative save, preserves failure details and prevents duplicate saves', async (t) => {
   const requests = []
   const { page, changes } = await host(t, { saveRepositoryIssueSync(id, body) {
@@ -417,8 +451,8 @@ test('GitHub Issues use shared settings without repository member mapping or mis
     mapRepositoryIssueMember: async () => {throw new Error('GitHub must not map repository members')},
   }, {row: github});
   const text = JSON.stringify(page.render());
-  assert.match(text, /自动进入收集箱，当前团队成员认领后移到待开始/);
-  assert.match(text, /对当前团队全员可见，团队成员均可认领/);
+  assert.match(text, /对当前团队全员可见，未分配的 Issue 可由团队成员认领/);
+  assert.match(text, /匹配负责人绑定的 Issue 自动分配，其余进入收集箱/);
   assert.doesNotMatch(text, /待关联|已关联|暂无仓库成员|仓库和成员读取权限/);
   assert.equal(page.nodes(node => node.type === 'select').length, 0);
   assert.equal(button(page, '保存关联'), undefined);
@@ -431,7 +465,7 @@ test('GitHub Issues use shared settings without repository member mapping or mis
   assert.equal(calls.length, 1);
   setLocale('en-US'); page.render({row: github, onClose() {}});
   assert.equal(page.nodes(node => node.type === 'a')[0].props['aria-label'], 'Open Issue #42 in GitHub');
-  assert.match(JSON.stringify(page.render()), /Any current team member can claim them and move them to Ready/);
+  assert.match(JSON.stringify(page.render()), /Team members can claim unassigned Issues/);
   setLocale('zh-CN');
 });
 

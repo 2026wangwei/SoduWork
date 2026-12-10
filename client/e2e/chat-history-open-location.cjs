@@ -34,6 +34,7 @@ if (typeof electron === 'string') {
   app.setPath('temp', profile);
   const root = path.join(profile, 'configured-root');
   const incomplete = 'partial-pi-history';
+  const unresolvedPi = 'unresolved-pi-history';
   const liveCwd = path.join(root, 'live-project');
   fs.mkdirSync(liveCwd, { recursive: true });
   const opened = [], requested = [], handles = new Map();
@@ -88,7 +89,7 @@ if (typeof electron === 'string') {
       requested.push(opts.chatId);
       if (opts.chatId === 'oversized-open-error') return { ok: false, code: 'HISTORY_TOO_LARGE', reason: '历史超过本机完整保存上限' };
       if (opts.chatId === 'delayed') await new Promise(resolve => { releaseOpen = resolve; });
-      const nativeHistory = [history.id, incomplete].includes(opts.chatId);
+      const nativeHistory = [history.id, incomplete, unresolvedPi].includes(opts.chatId);
       const handle = nativeHistory ? await history.preview(opts.chatId) : {
         ref: 'ref-' + opts.chatId, sessionId: opts.chatId, adapterId: 'pi', cwd: liveCwd,
         snapshot: () => ({ status: 'idle', tools: [], messages: [] }),
@@ -262,11 +263,54 @@ if (typeof electron === 'string') {
     await click('[data-new-chat-from-history]');
     await until(() => js('drafts.length === 6'), 'empty draft without private text');
     assert.deepEqual(await js('drafts.at(-1)'), { route: 'create', options: { newSession: true, tab: 'chat', historyDraftText: '' } });
+
+    currentIdentity = identity();
+    const unresolvedPath = path.join(path.dirname(archive), unresolvedPi + '.jsonl');
+    fs.writeFileSync(unresolvedPath, [
+      { type: 'session', id: unresolvedPi, cwd: project },
+      { type: 'custom', customType: 'soduwork.work-entry', data: { version: 1, owner: segments.scope(currentIdentity) } },
+      { type: 'message', message: { role: 'user', content: 'Read the project guide' } },
+      { type: 'message', id: 'unfinished-turn', message: { role: 'assistant', stopReason: 'toolUse',
+        content: [{ type: 'toolCall', id: 'unconfirmed', name: 'read', arguments: { path: 'guide.md' } }] } },
+    ].map(entry => JSON.stringify(entry)).join('\n'));
+    await history.register([{ id: unresolvedPi, path: unresolvedPath, cwd: project, count: 1, adapterId: 'pi',
+      workOwner: segments.scope(currentIdentity), creator: (await history.indexedRow(history.id)).creator }]);
+    binding.write(app, unresolvedPi, binding.capture(project), null);
+    await enter(unresolvedPi);
+    const view = [...handles.values()].find(handle => handle.sessionId === unresolvedPi);
+    assert.equal(view.snapshot().execution.canContinueOnDevice, false);
+    assert.equal(view.snapshot().historyRecovery.reasonCode, 'HISTORY_UNRESOLVED_TOOLS');
+    await js('window.submitHistoryContinuation=(draft, isCurrent)=>isCurrent() && WorkspaceHost.open("create",draft); void 0');
+    await until(() => js('!document.querySelector("#nchatInput").disabled'),
+      'unconfirmed Pi history uses the usual composer');
+    assert.equal(await js('document.querySelectorAll("[data-new-chat-from-history]").length'), 0);
+    assert.equal(await js('document.querySelector("#nchatInput").placeholder'), '发送后将在新对话中继续…');
+    assert.equal(await js('document.querySelector("#nchatSend").checkVisibility()'), true);
+    assert.equal(await js('document.querySelector("#nchatSend").disabled'), true);
+    await click('#nchatInput');
+    assert.equal(await js('document.activeElement.id'), 'nchatInput');
+    const typed = '继续检查说明文档\n保留这条补充 🙂';
+    await win.webContents.insertText(typed);
+    assert.equal(await js('document.querySelector("#nchatInput").value'), typed);
+    assert.equal(await js('drafts.length'), 6, 'Typing does not open or send anything');
+    await enter('live');
+    await enter(unresolvedPi);
+    await until(() => js('!document.querySelector("#nchatSend").disabled'), 'the draft and send button return');
+    assert.equal(await js('document.querySelector("#nchatInput").value'), typed, 'The draft survives navigating away');
+    await js('notices.length = 0; void 0');
+    await click('#nchatSend');
+    await until(() => js('drafts.length === 7 || notices.length > 0'), 'the standard send opens a fresh conversation');
+    assert.deepEqual(await js('notices'), []);
+    const { route, options: { historyDraftText, ...options } } = await js('drafts.at(-1)');
+    assert.deepEqual({ route, options }, { route: 'create', options: { newSession: true, tab: 'chat', cwd: project } });
+    assert.ok(historyDraftText.startsWith(typed + '\n\n'));
+    assert.match(historyDraftText, /结果未确认的工具调用数 · 1/);
+    assert.equal(await js('NativeChat.sessionInfo().sessionId'), unresolvedPi, 'The original session remains a history preview');
   }
   app.whenReady().then(async () => {
     try { await main(); }
     finally { await history?.close(); win?.destroy(); }
-    console.log('Verified live and archived directories, visible failures, oversized-history draft actions and pending navigation.');
+    console.log('Verified live and archived directories, oversized and unresolved history drafts, and navigation safeguards.');
     app.exit(0);
   }).catch(error => { console.error(error.stack); app.exit(1); });
 }

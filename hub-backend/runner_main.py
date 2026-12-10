@@ -1398,6 +1398,7 @@ class Runner:
                 "seq": seq, "items": items, "started": run.get("started") or 0,
                 "executionStartedAt": run.get("executionStartedAt") or 0,
                 "ended": run.get("ended") or 0, "workDir": run.get("workDir") or "",
+                "baseHead": run.get("baseHead") or "",
                 "segment": live.get("segment") or run.get("segment") or 1,
                 "round": live.get("round") or run.get("round") or 1,
                 "admissionKey": live.get("admissionKey") or "", "admissionStartSeq": live.get("admissionStartSeq"),
@@ -1554,7 +1555,7 @@ class Runner:
         background_ops = {
             "runner.probe", "job.dispatch", "job.has", "job.status",
             "job.info", "job.session", "job.file", "job.captureOutput", "job.open_dir",
-            "git.probe", "git.inspect", "git.merge",
+            "git.probe", "git.inspect", "git.merge-pinned",
         }
         if op in background_ops:
             self._dispatch_tasks.add(task)
@@ -1615,7 +1616,9 @@ class Runner:
             if llm.get("localOnly") is True or is_local_model_reference(llm.get("model")):
                 return {"ok": False, "code": "LOCAL_MODEL_REMOTE_FORBIDDEN",
                         "error": "本地模型只能通过本机 SoduWork 执行"}
-        if op in {"git.probe", "git.inspect", "git.merge"}:
+        if op == "git.merge":
+            return {"ok": False, "error": "合并操作需要绑定已审批的完整提交指纹，请更新 Hub"}
+        if op in {"git.probe", "git.inspect", "git.merge-pinned"}:
             blocked = await runner_local_rpc.to_thread(_capability_gate,
                 self.work_root, ["repository", "terminal"], self.capability_grants)
             if blocked:
@@ -1623,7 +1626,7 @@ class Runner:
             from app.services import runner_scm
             func = {"git.probe": runner_scm.probe_sync,
                     "git.inspect": runner_scm.inspect_sync,
-                    "git.merge": runner_scm.merge_sync}[op]
+                    "git.merge-pinned": runner_scm.merge_sync}[op]
             result = await runner_local_rpc.to_thread(func, dict(m.get("payload") or {}))
             return {"ok": bool(result.get("ok")), "data": result,
                     "error": str(result.get("error") or "")}
@@ -1757,7 +1760,8 @@ class Runner:
                         str(workspace.get("devicePath") or ""), cfg.get("git"),
                         execution_key=(str(workspace_policy.get("isolationKey") or "")
                                        if workspace_policy.get("isolated") else ""),
-                        base_ref=str(workspace_policy.get("baseRef") or ""))
+                        base_ref=str(workspace_policy.get("baseRef") or ""),
+                        require_fresh=bool(workspace_policy.get("requireFresh")))
                     if not prepared.get("ok"):
                         return {"ok": False, "error": prepared.get("detail") or "工作目录没准备好"}
                     ctx["workDir"] = prepared.get("dir") or ""

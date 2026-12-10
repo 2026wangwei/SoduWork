@@ -11,7 +11,7 @@
 }
 .agent-brand>img {display:block;width:64%;height:64%;object-fit:contain;scale:var(--agent-brand-mark-scale,1);pointer-events:none;user-select:none;}
 /* Solid block marks need a smaller optical size than the lighter line artwork. */
-.agent-brand-pi {--agent-brand-accent:#6b7280;--agent-brand-mark-scale:.84;}
+.agent-brand-pi {--agent-brand-accent:#6b7280;--agent-brand-mark-scale:.78;}
 .agent-brand-opencode {--agent-brand-accent:#111827;--agent-brand-mark-scale:.84;}
 .agent-brand-qwen {--agent-brand-accent:#6950ef;}
 .agent-brand-kimi {--agent-brand-accent:#111827;}

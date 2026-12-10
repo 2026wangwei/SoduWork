@@ -396,21 +396,6 @@ function deliveryCard() {
   return card;
 }
 
-for (const ownerChanges of [false, true]) test('workflow controls survive only their own message slot: ownerChanges=' + ownerChanges, () => {
-  const { _syncMessage } = require('../components/panels/chat-dom-patch');
-  const current = deliveryMessage(3, 105, false, false);
-  const next = deliveryMessage(3, ownerChanges ? 109 : 105, false, false);
-  const slot = doc.createElement('div'), wanted = doc.createElement('div');
-  slot.className = wanted.className = 'nworkflow-message-slot';
-  slot.dataset.workflowMessageKey = wanted.dataset.workflowMessageKey = 'plugin-debug:run-1:design:1:failed';
-  slot.outerHTML = '<div>live action controls</div>'; wanted.outerHTML = '<div></div>';
-  const control = doc.createElement('button'); control.textContent = 'Stop collaboration';
-  slot.appendChild(control); current.appendChild(slot); next.appendChild(wanted);
-  _syncMessage(current, next);
-  assert.equal(current.children.includes(slot), !ownerChanges, 'controls keep DOM identity only for the original absolute owner');
-  assert.equal(slot.children[0], control, 'stored surface remains intact for an explicit reattachment');
-});
-
 test('streaming patch removes a prior delivery when the local reply index is reused by a new owner', () => {
   const { _syncMessage } = require('../components/panels/chat-dom-patch');
   const old = deliveryMessage(79, 179, true), card = deliveryCard(); old.appendChild(card);

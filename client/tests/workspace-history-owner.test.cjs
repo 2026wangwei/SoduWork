@@ -37,6 +37,9 @@ function fixture(user = 'user-a', options = {}) {
   const api = window.WorkspaceChatList.create(ctx);
   if (options.realHistory) { ctx.setChats = api.setChats; ctx.upsertChat = api.upsertChat; ctx.updateChatState = api.updateChatState; }
   return { ctx, api, pending, subscriptions, renders, history: window.WorkspaceChatHistory, window,
+    taskChanged(task) {
+      for (const fn of events.get('soduwork-work-task-change') || []) fn({ detail: { taskId: task.id, task } });
+    },
     unload() { for (const fn of events.get('beforeunload') || []) fn(); },
     async switch(nextUser, name = 'soduwork-data-scope-changed', nextHub = hub, nextDevice = device) {
       user = nextUser; hub = nextHub; device = nextDevice;
@@ -45,6 +48,27 @@ function fixture(user = 'user-a', options = {}) {
   };
 }
 const row = (id = 'private-a') => ({ id, title: 'Private A', usedHarnesses: ['pi', 'qwen'] });
+
+test('an automatic Issue execution refreshes Recent once after a burst of task updates', async () => {
+  const timers = new Map();
+  let sequence = 0, reads = 0;
+  const execution = { id: 'task-execution:issue', title: 'Imported Issue', adapterId: 'codex', workflow: true };
+  const f = fixture('one', {
+    setTimeout: fn => (timers.set(++sequence, fn), sequence), clearTimeout: id => timers.delete(id),
+    history: async () => (reads++, { ok: true, chats: [execution] }),
+  });
+  const issue = { id: 'issue', workRouting: { issueDelivery: { state: 'started', runId: 'run' } } };
+  f.taskChanged({ id: 'manual' });
+  f.taskChanged({ ...issue, canViewExecution: false });
+  assert.equal(timers.size, 0);
+  f.taskChanged(issue);
+  f.taskChanged(issue);
+  assert.equal(timers.size, 1);
+  [...timers.values()][0]();
+  await f.ctx.historyLoad;
+  assert.equal(reads, 1);
+  assert.equal(f.ctx.chatItems[0].id, execution.id);
+});
 
 async function cloudCacheFixture(t) {
   const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'sw-cloud-cache-display-'));

@@ -14,7 +14,8 @@ import shutil
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
+import uuid
 
 _module_temp = tempfile.TemporaryDirectory(prefix="soduwork-repository-issues-import-")
 os.environ.update({
@@ -31,11 +32,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import automation_models as am, models
+from app import project_context_models  # noqa: F401 - register workflow context tables
 from app.auth import sign_token
 from app.db import Base, get_session
 from app.main import app
 from app.repository_issue_models import RepositoryIssueLink as Link, RepositoryIssueMember as Member, RepositoryIssueSync as Sync
 from app.services import aggregation, repository_issue_access as access, repository_issue_sync as sync, repository_issue_worker as worker, resource_leases
+from app.services import ai_exec, ai_remote, device_auth, dispatch_identity, runner_hub, workflow_engine, workflow_runs
 
 T0 = datetime(2026, 10, 23, 3, 0, tzinfo=timezone.utc)
 
@@ -136,6 +139,285 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
+    async def test_opted_in_gitlab_issue_waits_for_an_eligible_runner(self):
+        await self.configure()
+        async with self.sessions() as session:
+            session.add_all([
+                models.Project(id="issue-project", name="Delivery", org_id="org-a", owner_user_id="trusted"),
+                models.Repo(id="issue-repo", project_id="issue-project", org_id="org-a",
+                            source_repository_id="catalog", git_url="https://git.example/Industrialagents/soduwork.git",
+                            default_branch="main", merge_branch="main"),
+                am.ProjectAutomationProfile(project_id="issue-project", config={
+                    "issueDelivery": {"catalogId": "catalog", "repoId": "issue-repo",
+                                      "autoRun": True, "fallbackToOwner": False},
+                }),
+                models.Project(id="archived-project", name="Archived delivery", org_id="org-a",
+                               status="archived", is_archived=True),
+                am.ProjectAutomationProfile(project_id="archived-project", config={
+                    "issueDelivery": {"catalogId": "catalog", "autoRun": True},
+                }),
+            ])
+            await session.commit()
+        self.issues = [upstream(45, assignees=[{"id": 42, "username": "bound.actor"}]),
+                       upstream(46, assignees=[])]
+        imported = await self.run_once()
+        self.assertEqual(imported["created"], 2)
+        self.assertEqual(imported["autoDispatch"], {"started": 0, "pending": 2})
+        repeated = await self.run_once()
+        self.assertEqual(repeated["created"], 0)
+        self.assertEqual(repeated["autoDispatch"]["started"], 0)
+        response = await self.http.get("/api/v1/admin/projects/issue-project", headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        assigned, unassigned = sorted(response.json()["tasks"], key=lambda row: row["title"])
+        self.assertEqual(assigned["assigneeUserId"], "trusted")
+        self.assertEqual(assigned["ownerClientId"], "trusted-device")
+        self.assertEqual(assigned["workRouting"]["issueDelivery"]["reason"], "DEVICE_UNAVAILABLE")
+        self.assertIsNone(unassigned["assigneeUserId"])
+        self.assertEqual(unassigned["workRouting"]["issueDelivery"]["reason"], "ASSIGNEE_REQUIRED")
+
+    async def test_github_auto_delivery_retries_preflight_and_creates_only_one_workflow(self):
+        workflow = {"nodes": [
+            {"key": "implement", "type": "ai", "name": "Implement",
+             "outputs": [{"key": "change", "kind": "git", "required": True}],
+             "config": {"deliveryMode": "git"}},
+            {"key": "approval", "type": "human_review", "dependsOn": ["implement"],
+             "config": {"action": "merge", "requireCodeVersion": True}},
+            {"key": "merge", "type": "merge", "dependsOn": ["approval"]},
+            {"key": "receipt", "type": "publish", "dependsOn": ["merge"]},
+        ]}
+        async with self.sessions() as session:
+            session.add_all([
+                models.Client(id="busy-pi-device", name="Newer Pi device", user_ref="trusted",
+                              auth_state="active", last_seen_at=T0 + timedelta(seconds=20)),
+                models.Integration(id="github-integration", name="Fixture GitHub", type="github", enabled=True,
+                    config={"base_url": "https://github.com", "orgId": "org-a", "pullAuth": {
+                        "user": "github-account", "secret": "github-fixture-token", "kind": "token"}}),
+                am.ScmRepository(id="github-catalog", integration_id="github-integration", org_id="org-a",
+                    provider="github", external_id="149", full_name="example/soduwork",
+                    default_branch="main", active=True, archived=False),
+                models.Project(id="issue-project", name="Delivery", org_id="org-a", owner_user_id="trusted"),
+                models.Repo(id="issue-repo", name="fixture", project_id="issue-project", org_id="org-a",
+                    source_repository_id="github-catalog", git_url="https://github.com/example/soduwork.git",
+                    default_branch="main", merge_branch="main"),
+                am.Plugin(id="issue-plugin", key="issue-delivery-fixture", name="Issue delivery",
+                    enabled=True, org_id="org-a"),
+                am.PluginVersion(id="issue-version", plugin_id="issue-plugin", version="1.0.0",
+                    checksum="issue-delivery-fixture", workflow=workflow, trust_state="approved", enabled=True),
+                am.PluginBinding(id="issue-binding", plugin_id="issue-plugin", version_id="issue-version",
+                    org_id="org-a", project_id="issue-project"),
+                am.ProjectAutomationProfile(project_id="issue-project", enabled=False, config={
+                    "issueDelivery": {"catalogId": "github-catalog", "repoId": "issue-repo",
+                        "bindingId": "issue-binding", "agentKind": "local:codex",
+                        "autoRun": True, "fallbackToOwner": True},
+                }),
+            ])
+            await session.commit()
+        runner = runner_hub._Runner(None, {
+            "runnerId": "fixture-runner", "clientId": "trusted-device", "host": "isolated-device",
+            "version": "1.13.3", "bootId": "fixture-boot", "inventoryReady": True,
+            "agents": [{"key": "codex", "name": "Codex", "auth": "authed"}],
+            "tags": [runner_hub.CLIENT_TAG], "workRoot": "X:/isolated-workspace",
+            "capabilities": {"schemaVersion": 3, "available": ["files", "repository", "terminal"]},
+        })
+        runner.ready = True
+        runner.dispatch_mode = "accepting"
+        pi_runner = runner_hub._Runner(None, {
+            "runnerId": "fixture-pi-runner", "clientId": "busy-pi-device", "host": "newer-device",
+            "version": "1.13.3", "bootId": "fixture-pi-boot", "inventoryReady": True,
+            "agents": [{"key": "pi", "name": "Pi", "auth": "authed"}],
+            "tags": [runner_hub.CLIENT_TAG], "workRoot": "X:/isolated-pi-workspace",
+            "capabilities": {"schemaVersion": 3, "available": ["files", "repository", "terminal"]},
+        })
+        pi_runner.ready = True
+        pi_runner.dispatch_mode = "accepting"
+        source_ready = False
+        workflow_ready = False
+        dispatches = []
+        start_workflow = workflow_runs.start_with_id
+
+        async def start_with_id(*args, **kwargs):
+            if not workflow_ready:
+                raise ValueError("Fixture preflight failure")
+            return await start_workflow(*args, **kwargs)
+
+        def rpc(node, operation, data, **kwargs):
+            self.assertIs(node, runner)
+            if operation == "git.probe":
+                self.assertEqual(data["payload"]["target"], "main")
+                return {"ok": source_ready, "data": {"ok": source_ready}}
+            if operation == "job.dispatch":
+                dispatches.append(data)
+                return {"ok": True, "data": {"ref": dispatch_identity.execution_ref(data["dispatchId"]) or str(uuid.uuid4()),
+                    "identifier": "fixture-delivery", "state": "running", "dispatchId": data["dispatchId"]}}
+            if operation == "job.status":
+                return {"ok": True, "data": {"ref": data["ref"], "state": "running"}}
+            raise AssertionError("Unexpected Runner operation " + operation)
+
+        self.path = "/api/v1/admin/repository-catalog/github-catalog/issue-sync"
+        issues = []
+        with patch.object(sync.github_remote, "scan", side_effect=lambda *args: {
+                "issues": deepcopy(issues), "members": []}), \
+                patch.object(sync.github_remote, "started", return_value={"ok": True}), \
+                patch.object(runner_hub, "_RUNNERS", {runner.id: runner, pi_runner.id: pi_runner}), \
+                patch.object(runner_hub, "call_sync", side_effect=rpc), \
+                patch.object(workflow_runs, "start_with_id", side_effect=start_with_id):
+            await self.configure()
+            issues.append(upstream(46, assignees=[], web_url="https://github.com/example/soduwork/issues/46"))
+            first = await self.run_once()
+            self.assertEqual(first["created"], 1)
+            self.assertEqual(first["autoDispatch"], {"started": 0, "pending": 1})
+            self.assertEqual(dispatches, [])
+            source_ready = True
+            blocked = await self.run_once()
+            self.assertEqual(blocked["autoDispatch"], {"started": 0, "pending": 1})
+            async with self.sessions() as session:
+                logs = list(await session.scalars(select(models.AuditLog).where(
+                    models.AuditLog.action == "repository.issue_sync.run",
+                    models.AuditLog.target_id == "github-catalog")))
+            self.assertEqual([(row.actor_id, row.actor_org_id) for row in logs],
+                             [("manager", "org-a"), ("manager", "org-a")])
+            workflow_ready = True
+            resumed = await self.run_once()
+            self.assertEqual(resumed["created"], 0)
+            self.assertEqual(resumed["autoDispatch"], {"started": 1, "pending": 0})
+            repeated = await self.run_once()
+            self.assertEqual(repeated["created"], 0)
+            self.assertEqual(repeated["autoDispatch"], {"started": 0, "pending": 0})
+            async with self.sessions() as session:
+                await workflow_engine.tick(session)
+                run = await session.scalar(select(am.WorkflowRun))
+                run_status = await workflow_engine.run_api(session, run)
+                self.assertEqual(len(dispatches), 1, run_status.get("nodes"))
+                self.assertEqual(dispatches[0]["ctx"]["repo"]["id"], "issue-repo")
+                node = await session.scalar(select(am.NodeRun).where(am.NodeRun.run_id == run.id))
+                task = await session.get(models.Task, run.task_id)
+                ref, run_id, task_id = node.executor["ref"], run.id, task.id
+                self.assertTrue(ref, run_status.get("nodes"))
+                self.assertIsNotNone(await session.scalar(select(am.ExecutionSession).where(
+                    am.ExecutionSession.task_id == task_id, am.ExecutionSession.ref == ref)), run_status.get("nodes"))
+                run.state, node.state, task.status = "failed", "failed", "todo"
+                node.error = "fatal: Needed a single revision"
+                client = await session.get(models.Client, "trusted-device")
+                headers = {"Authorization": "Device " + device_auth.issue_session(client)[0]}
+                different_device = await session.get(models.Client, "busy-pi-device")
+                different_headers = {"Authorization": "Device " + device_auth.issue_session(different_device)[0]}
+                await session.commit()
+
+            session_route = f"/api/v1/tasks/{task_id}/ai-session?ref={ref}"
+            with patch.object(ai_remote, "read_session", return_value={"ok": False, "items": []}):
+                page = (await self.http.get(session_route, headers=headers)).json()
+            self.assertFalse(page["canSend"], {k: page.get(k) for k in (
+                "ok", "ref", "workflowRunId", "status", "error")})
+            self.assertEqual(page["workflowRecovery"]["runId"], run_id)
+            self.assertEqual(page["workflowRecovery"]["ref"], ref)
+            self.assertTrue(page["workflowRecovery"]["canRetry"])
+            self.assertNotIn("fatal:", page["workflowRecovery"]["reason"])
+            reply = await self.http.post(f"/api/v1/tasks/{task_id}/ai-say", headers=headers,
+                                         json={"expectedRef": ref, "text": "Cannot steer old evidence"})
+            self.assertEqual(reply.status_code, 409)
+            retry = f"/api/v1/plugin-runs/{run_id}/retry-gate"
+            payload = {"nodeKey": "implement", "sourceRef": ref, "instruction": "Run the repository tests."}
+            for denied_headers, denied_payload, status in (
+                (different_headers, payload, 404),
+                (headers, {**payload, "sourceRef": "different-attempt"}, 409),
+                (headers, {**payload, "execution": {"agentKind": "local:pi"}}, 409),
+            ):
+                response = await self.http.post(retry, headers=denied_headers, json=denied_payload)
+                self.assertEqual(response.status_code, status, response.text)
+            response = await self.http.post(retry, headers=headers, json=payload)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["node"]["attempt"], 2)
+            with patch.object(ai_remote, "read_session", return_value={"ok": False, "items": []}):
+                old_page = (await self.http.get(session_route, headers=headers)).json()
+            self.assertNotIn("workflowRecovery", old_page)
+            self.assertEqual(old_page["workflowAttempt"], {"attempt": 2, "state": "queued", "latestRef": ""})
+            replay = await self.http.post(retry, headers=headers, json=payload)
+            self.assertEqual(replay.status_code, 409, replay.text)
+            async with self.sessions() as session:
+                await workflow_engine.tick(session)
+            self.assertEqual(len(dispatches), 2)
+            self.assertIn(payload["instruction"], dispatches[-1]["ctx"]["brief"])
+            with patch.object(ai_remote, "read_session", return_value={"ok": False, "items": []}):
+                old_page = (await self.http.get(session_route, headers=headers)).json()
+                latest_page = (await self.http.get(f"/api/v1/tasks/{task_id}/ai-session", headers=headers)).json()
+            self.assertEqual(old_page["ref"], ref)
+            self.assertNotEqual(latest_page["ref"], ref)
+            self.assertEqual(old_page["workflowAttempt"]["latestRef"], latest_page["ref"])
+
+    async def test_recent_issue_executions_use_latest_receipt_and_owning_device(self):
+        run_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "soduwork:repository-issue:issue-12"))
+        legacy_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "soduwork:repository-issue:legacy-issue"))
+        context = {"strategy": "workflow", "location": {"mode": "remote"},
+                   "runner": {"mode": "remote", "runnerId": "runner-x", "clientId": "trusted-device"}}
+        async with self.sessions() as session:
+            session.add_all([
+                models.Client(id="same-account-device", user_ref="trusted", auth_state="active"),
+                models.Client(id="another-user-device", user_ref="same-name", auth_state="active"),
+                models.Task(id="issue-12", title="Issue 12 title", origin="gitlab_issue", status="doing",
+                    owner_client_id="trusted-device", project_id="p", repo_id="r",
+                    work_routing={"issueDelivery": {"state": "started", "runId": run_id}}),
+                models.Task(id="legacy-issue", title="Legacy Issue", origin="gitlab_issue", status="doing",
+                    owner_client_id="trusted-device", project_id="p", repo_id="r",
+                    work_routing={"issueDelivery": {"state": "started", "runId": legacy_id}}),
+                models.TaskEvent(task_id="issue-12", kind="issue.auto_dispatch_enrolled",
+                    detail={"catalogId": "catalog", "projectId": "p", "repoId": "r",
+                            "sourceAssigneeUserId": "trusted"}),
+                models.TaskEvent(task_id="issue-12", kind=ai_exec.EV_DISPATCHED, at=T0,
+                    detail={"ref": "first-attempt", "runnerId": "runner-x"}),
+                models.TaskEvent(task_id="issue-12", kind=ai_exec.EV_DISPATCHED, at=T0 + timedelta(seconds=1),
+                    detail={"ref": "second-attempt", "runnerId": "runner-x"}),
+                am.WorkflowRun(id=run_id, task_id="issue-12", plugin_id="plugin", plugin_version_id="version",
+                               binding_id="workflow", state="running"),
+                am.WorkflowRun(id=legacy_id, task_id="legacy-issue", plugin_id="plugin", plugin_version_id="version",
+                               binding_id="workflow", state="running"),
+                am.ExecutionSession(task_id="issue-12", workflow_run_id=run_id, ref="first-attempt",
+                    runner_id="runner-x", runner_client_id="trusted-device", engine="codex",
+                    host="Test PC", state="failed", started_at=T0),
+                am.ExecutionSession(task_id="issue-12", workflow_run_id=run_id, ref="second-attempt",
+                    runner_id="runner-x", runner_client_id="trusted-device", engine="codex",
+                    host="Test PC", state="running", started_at=T0 + timedelta(seconds=1),
+                    work_dir="/private/fixture/directory", metadata_={"executionContext": context}),
+                am.ExecutionSession(task_id="legacy-issue", workflow_run_id=legacy_id, ref="legacy-attempt",
+                    runner_id="runner-x", runner_client_id="trusted-device", engine="codex", state="running"),
+            ])
+            await session.flush()
+            session.add_all([
+                Link(catalog_id="catalog", issue_iid=12, issue_id="ext-12", task_id="issue-12"),
+                Link(catalog_id="catalog", issue_iid=13, issue_id="ext-13", task_id="legacy-issue"),
+            ])
+            await session.commit()
+            headers = {key: {"Authorization": "Device " + device_auth.issue_session(
+                await session.get(models.Client, key))[0]} for key in (
+                    "trusted-device", "same-account-device", "another-user-device")}
+        route = "/api/v1/cloud-conversations/issue-executions?limit=1"
+        response = await self.http.get(route, headers=headers["trusted-device"])
+        self.assertEqual(response.status_code, 200, response.text)
+        [row] = response.json()["chats"]
+        self.assertEqual(row["title"], "Issue 12 title")
+        self.assertEqual(row["id"], "task-execution:issue-12")
+        self.assertEqual(row["sessionId"], row["id"])
+        self.assertEqual(row["ref"], "second-attempt")
+        self.assertEqual(row["adapterId"], "codex")
+        self.assertEqual(row["target"]["runnerId"], "runner-x")
+        self.assertTrue(row["workflow"])
+        self.assertFalse(row["canSend"])
+        self.assertFalse(row["canContinue"])
+        self.assertNotIn("/private/fixture/directory", response.text)
+        for key in ("same-account-device", "another-user-device"):
+            response = await self.http.get(route, headers=headers[key])
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["chats"], [])
+        original = await self.http.get("/api/v1/cloud-conversations", headers=headers["trusted-device"])
+        self.assertEqual(original.json()["chats"], [])
+        with patch.object(ai_remote, "read_session", return_value={"ok": False, "items": []}):
+            response = await self.http.get("/api/v1/tasks/issue-12/ai-session?limit=1",
+                                           headers=headers["trusted-device"])
+        self.assertEqual(response.status_code, 200, response.text)
+        page = response.json()
+        self.assertEqual(page["workflowRunId"], run_id)
+        self.assertEqual(page["ref"], "second-attempt")
+        self.assertEqual(page["executionContext"]["runner"]["clientId"], "trusted-device")
+
     async def counts(self):
         async with self.sessions() as session:
             return (await session.scalar(select(func.count()).select_from(models.Task)),
@@ -148,6 +430,36 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
         await self.run_once()
         async with self.sessions() as session:
             return await session.scalar(select(Link.task_id))
+
+    async def test_github_recovers_issues_listed_after_their_first_scan(self):
+        async with self.sessions() as session:
+            session.add(models.Integration(id="github-late", name="GitHub Late List", type="github",
+                enabled=True, config={"orgId": "org-a", "pullAuth": {
+                    "user": "github-account", "secret": "github-fixture-token", "kind": "token"}}))
+            session.add(am.ScmRepository(id="github-late-repo", integration_id="github-late", org_id="org-a",
+                provider="github", external_id="149", full_name="example/late-list", active=True, archived=False))
+            await session.commit()
+
+        visible = []
+
+        def scan(_config, _repository, lower, upper):
+            return {"issues": [issue for issue in visible if lower <= sync.utc(issue["created_at"]) <= upper],
+                    "members": []}
+
+        with patch.object(sync.github_remote, "scan", side_effect=scan):
+            async with self.sessions() as session:
+                await sync.configure(session, "github-late-repo", enabled=True, started_label="started", user_id="admin")
+                self.clock = T0 + timedelta(seconds=10, milliseconds=750)
+                first = await sync.run(session, "github-late-repo", force=True)
+                self.assertEqual(first["created"], 0)
+                visible.extend([upstream(1, created=T0 - timedelta(seconds=1)),
+                                upstream(2, created=T0 + timedelta(seconds=7))])
+                self.clock += timedelta(minutes=1)
+                second = await sync.run(session, "github-late-repo", force=True)
+                self.assertEqual(second["created"], 1)
+                self.assertEqual((await session.scalars(select(Link.issue_iid))).all(), [2])
+                self.clock += timedelta(minutes=1)
+                self.assertEqual((await sync.run(session, "github-late-repo", force=True))["created"], 0)
 
     async def test_github_and_gitlab_subscriptions_keep_identity_members_and_outbox_separate(self):
         async with self.sessions() as session:
@@ -215,6 +527,148 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(failure.status_code, 409)
             self.assertIn("GitHub", failure.json()["detail"])
             self.assertNotIn("github-fixture-token", failure.text)
+
+    async def test_github_import_assigns_only_an_unambiguous_eligible_binding(self):
+        async with self.sessions() as session:
+            session.add_all([
+                models.Integration(id="github-integration", name="Fixture GitHub", type="github", enabled=True,
+                    config={"orgId": "org-a", "pullAuth": {
+                        "user": "github-account", "secret": "github-fixture-token", "kind": "token"}}),
+                am.ScmRepository(id="github-catalog", integration_id="github-integration", org_id="org-a",
+                    provider="github", external_id="149", full_name="example/soduwork", active=True, archived=False),
+                models.User(id="deleted", username="former.local", org_id="org-a", is_active=True,
+                    account_deleted_at=T0),
+                models.Client(id="second-device", user_ref="same-name", auth_state="active"),
+                models.Client(id="other-device", user_ref="other-manager", auth_state="active"),
+                models.Client(id="revoked-device", user_ref="trusted", auth_state="active", revoked_at=T0),
+                models.Client(id="pending-device", user_ref="trusted", auth_state="pending"),
+                models.Client(id="inactive-device", user_ref="inactive", auth_state="active"),
+                models.Client(id="deleted-device", user_ref="deleted", auth_state="active"),
+            ])
+            for login, client_id in {
+                "Bound-Login": "trusted-device", "second-login": "second-device", "other-login": "other-device",
+                "revoked-login": "revoked-device", "pending-login": "pending-device", "inactive-login": "inactive-device",
+                "deleted-login": "deleted-device", "Ambiguous-Login": "trusted-device", "ambiguous-login": "second-device",
+            }.items():
+                session.add(models.IntegrationBinding(integration_id="github-integration", external_actor=login,
+                    client_id=client_id))
+            await session.commit()
+
+        cases = [
+            (["bound-login"], "opened"),
+            (["bound-login", "second-login"], "opened"),
+            (["bound-login", "unbound-login"], "opened"),
+            (["other-login"], "opened"),
+            (["revoked-login"], "opened"),
+            (["pending-login"], "opened"),
+            (["inactive-login"], "opened"),
+            (["deleted-login"], "opened"),
+            (["external.same"], "opened"),  # Same-name SoduWork user.
+            (["bound.actor"], "opened"),  # Binding in another integration.
+            (["bound-login"], "closed"),
+            (["ambiguous-login"], "opened"),
+        ]
+        issues = [upstream(iid, state=state, assignees=[{"username": login} for login in logins])
+            for iid, (logins, state) in enumerate(cases, 1)]
+        async with self.sessions() as session:
+            with patch.object(sync.github_remote, "scan", return_value={"issues": [], "members": []}):
+                await sync.configure(session, "github-catalog", enabled=True, started_label="In progress", user_id="manager")
+            self.clock = T0 + timedelta(seconds=10)
+            with patch.object(sync.github_remote, "scan", return_value={"issues": issues, "members": []}), \
+                    patch("app.realtime.hub.publish", new_callable=AsyncMock) as publish:
+                result = await sync.run(session, "github-catalog", force=True)
+                self.assertEqual(result["created"], len(cases))
+                tasks = (await session.execute(select(Link.issue_iid, models.Task).join(
+                    models.Task, Link.task_id == models.Task.id).where(Link.catalog_id == "github-catalog"))).all()
+                for iid, task in tasks:
+                    expected = (("trusted-device", "trusted", "trusted", "ready") if iid == 1
+                        else (None, None, None, "intake"))
+                    self.assertEqual((task.owner_client_id, task.owner_user_id, task.assignee_user_id,
+                        task.triage_stage), expected, f"Issue {iid}")
+                    self.assertEqual(task.status, "todo")
+                    self.assertIsNone(task.actual_start_at)
+                self.assertEqual(await session.scalar(select(func.count()).select_from(am.ExecutionSession)), 0)
+                self.assertEqual(await session.scalar(select(func.count()).select_from(Link).where(
+                    Link.started_at.is_not(None))), 0)
+                events = [call.args[1] for call in publish.await_args_list if call.args[0] == "trusted-device"]
+                assigned = [event for event in events if event["task"].get("assigneeUserId") == "trusted"]
+                self.assertEqual(len(assigned), 1)
+                self.assertNotIn("arrival", assigned[0])
+
+                # Changed upstream assignees or a newly added binding must not move an existing requirement.
+                issues[0]["assignees"] = [{"username": "second-login"}]
+                session.add(models.IntegrationBinding(integration_id="github-integration", external_actor="external.same",
+                    client_id="trusted-device"))
+                await session.commit()
+                self.assertEqual((await sync.run(session, "github-catalog", force=True))["created"], 0)
+                for iid, task in tasks:
+                    await session.refresh(task)
+                    self.assertEqual(task.owner_client_id, "trusted-device" if iid == 1 else None)
+
+    async def test_github_unassigned_issue_routes_to_the_mapped_project_owner(self):
+        async with self.sessions() as session:
+            session.add_all([
+                models.Integration(id="github-integration", name="Fixture GitHub", type="github", enabled=True,
+                    config={"orgId": "org-a", "pullAuth": {
+                        "user": "github-account", "secret": "github-fixture-token", "kind": "token"}}),
+                am.ScmRepository(id="github-catalog", integration_id="github-integration", org_id="org-a",
+                    provider="github", external_id="149", full_name="example/soduwork", default_branch="main",
+                    active=True, archived=False),
+                models.Project(id="project-a", org_id="org-a", owner_user_id="trusted"),
+                models.Project(id="project-b", org_id="org-b", owner_user_id="other-manager"),
+                models.Project(id="project-c", org_id="org-a", owner_user_id="same-name"),
+                models.Repo(id="main", project_id="project-a", org_id="org-a", default_branch="main",
+                    source_repository_id="github-catalog"),
+                models.Repo(id="dev", project_id="project-c", org_id="org-a", default_branch="dev",
+                    source_repository_id="github-catalog"),
+                models.Repo(id="foreign", project_id="project-b", org_id="org-b", default_branch="main",
+                    source_repository_id="github-catalog"),
+                models.Repo(id="archived", project_id="project-a", org_id="org-a", default_branch="main",
+                    source_repository_id="github-catalog", is_archived=True),
+                models.Client(id="project-device", user_ref="trusted", auth_state="active"),
+                models.Client(id="other-assignee-device", user_ref="same-name", auth_state="active"),
+                am.ProjectAutomationProfile(project_id="project-a", enabled=True,
+                    config={"executionClientId": "project-device"}),
+                models.IntegrationBinding(integration_id="github-integration", external_actor="other-assignee",
+                    client_id="other-assignee-device"),
+            ])
+            await session.commit()
+            with patch.object(sync.github_remote, "scan", return_value={"issues": [], "members": []}):
+                await sync.configure(session, "github-catalog", enabled=True, started_label="In progress", user_id="manager")
+            self.clock = T0 + timedelta(seconds=10)
+            issues = [upstream(1, assignees=[]), upstream(2, assignees=[{"username": "unbound"}]),
+                upstream(3, assignees=[], state="closed"), upstream(4, assignees=[{"username": "other-assignee"}])]
+            with patch.object(sync.github_remote, "scan", return_value={"issues": issues, "members": []}):
+                self.assertEqual((await sync.run(session, "github-catalog", force=True))["created"], 4)
+                tasks = dict((await session.execute(select(Link.issue_iid, models.Task).join(
+                    models.Task, Link.task_id == models.Task.id).where(Link.catalog_id == "github-catalog"))).all())
+                for task in tasks.values():
+                    self.assertEqual((task.project_id, task.repo_id, task.status), ("project-a", "main", "todo"))
+                self.assertEqual((tasks[1].owner_client_id, tasks[1].assignee_user_id, tasks[1].triage_stage),
+                    ("project-device", "trusted", "ready"))
+                self.assertEqual((tasks[4].owner_client_id, tasks[4].assignee_user_id, tasks[4].triage_stage),
+                    ("other-assignee-device", "same-name", "ready"))
+                for iid in (2, 3):
+                    self.assertEqual((tasks[iid].owner_client_id, tasks[iid].triage_stage), (None, "intake"))
+                project = await session.get(models.Project, "project-a")
+                project.owner_user_id = "other-manager"
+                await session.commit()
+                issues.append(upstream(5, assignees=[]))
+                self.assertEqual((await sync.run(session, "github-catalog", force=True))["created"], 1)
+                link = await session.scalar(select(Link).where(Link.catalog_id == "github-catalog", Link.issue_iid == 5))
+                outside = await session.get(models.Task, link.task_id)
+                self.assertEqual((outside.project_id, outside.owner_client_id, outside.triage_stage),
+                    ("project-a", None, "intake"))
+                session.add(models.Repo(id="competing-main", project_id="project-c", org_id="org-a",
+                    default_branch="main", source_repository_id="github-catalog"))
+                await session.commit()
+                issues.append(upstream(6, assignees=[]))
+                self.assertEqual((await sync.run(session, "github-catalog", force=True))["created"], 1)
+                link = await session.scalar(select(Link).where(Link.catalog_id == "github-catalog", Link.issue_iid == 6))
+                ambiguous = await session.get(models.Task, link.task_id)
+                self.assertEqual((ambiguous.project_id, ambiguous.repo_id, ambiguous.owner_client_id, ambiguous.triage_stage),
+                    (None, "", None, "intake"))
+                self.assertEqual(tasks[1].owner_client_id, "project-device")
 
     async def test_github_catalog_requires_own_token_and_preserves_saved_probe_fields(self):
         from app.connectors import get_connector

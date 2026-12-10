@@ -356,6 +356,7 @@ async send(text, turnAttachments, sendOptions) {
           const drawingRequest = ordinaryChat && drawingDelivery.requested(inputPrepText);
           try {
             completion = await ctx._promptComplete(modelPrompt, { images: nativeImages ? visualInputs : [], drawingRequest,
+                reasoningRecovery: turn.reasoningRecovery,
                 workflowOutputFiles: ctx.opts.workflowOutputFiles });
             verifyDrawing = !completion?.incomplete && drawingRequest &&
               !stopped() && ctx.acc.status() === 'idle' && drawingDelivery.needsFile(ctx.acc.state, initialFromMessage);

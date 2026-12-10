@@ -109,6 +109,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
   const root = path.join(app.getPath('userData'), 'conversation-handoffs');
   const previews = new Map(), records = new Map(), remoteRecords = new Map(), watches = new WeakMap(), operations = new Map(), writes = new Map();
   const taskViews = new Map();
+  const issueViewReceipts = new WeakMap();
   const taskExecution = require('./task-execution-view');
   let remoteDirectoryPromise = null, remoteDirectoryAt = 0, remoteDirectoryScope = '';
   const remoteDirectoryTtl = 5000, remoteDirectoryPageSize = 100, remoteDirectoryMaxPages = 20;
@@ -137,8 +138,9 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
   }
   function read(id) {
     const record = readReceipt(id) || taskViews.get(id) || remoteRecords.get(id) || null;
-    if (!record) return null;
-    const aliases = [...remoteRecords.values()].filter(row => row.taskId === record.taskId && row.owner === record.owner);
+    if (!record || record.issueExecution) return record;
+    const aliases = [...remoteRecords.values()].filter(row =>
+      !row.issueExecution && row.taskId === record.taskId && row.owner === record.owner);
     const title = aliasTitle(record, aliases);
     return title ? { ...record, ...title } : record;
   }
@@ -232,6 +234,9 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     if (!record) return null;
     return { transferId: record.transferId, phase: record.phase, entryKind: record.entryKind || 'handoff', taskId: record.taskId || '',
       ref: record.ref || '', target: record.target || null, error: record.error || '',
+      ...(record.remoteProjection ? { canSend: record.canSend === true, workflow: record.workflow === true } : {}),
+      ...(record.workflowRecovery ? { workflowRecovery: record.workflowRecovery } : {}),
+      ...(record.workflowAttempt ? { workflowAttempt: record.workflowAttempt } : {}),
       accepted: Boolean(record.accepted), acceptedAt: record.acceptedAt || '',
       ...(record.cloudStart && record.phase === 'prepared' && !record.accepted && record.confirmationGeneration
         ? { confirmationGeneration: record.confirmationGeneration } : {}),
@@ -275,42 +280,66 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
       target: row.target || null, options: { model }, activeExecutionSelection: row.activeExecutionSelection || null,
       workflowKnown: row.workflow === false || row.workflow === true,
       workflow: row.workflow === true,
+      workflowRunId: row.workflowRunId || '', workflowRecovery: row.workflowRecovery || null,
+      workflowAttempt: row.workflowAttempt || null,
       canContinue: row.canContinue === true, canSend: row.canSend === true,
       saved: remoteSaved(row, adapterId, model) };
   }
+  async function ordinaryDirectory(current) {
+    const rows = [];
+    let cursor = '';
+    for (let page = 0; page < remoteDirectoryMaxPages; page += 1) {
+      const query = '?limit=' + remoteDirectoryPageSize + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
+      const reply = await request(current, '/cloud-conversations' + query);
+      if (Array.isArray(reply?.chats)) rows.push(...reply.chats);
+      const next = String(reply?.nextCursor || '');
+      if (!reply?.hasMore || !next || next === cursor) break;
+      cursor = next;
+    }
+    return rows;
+  }
+  async function issueDirectory(current) {
+    const reply = await request(current, '/cloud-conversations/issue-executions?limit=100');
+    return (Array.isArray(reply?.chats) ? reply.chats : []).filter(row =>
+      row?.taskId && row.sessionId === 'task-execution:' + row.taskId && row.id === row.sessionId &&
+      row.workflow === true && row.canSend === false && row.canContinue === false && row.ref &&
+      row.target?.runnerId && row.ownerClientId === current.clientId)
+      .map(row => ({ ...row, issueExecution: true }));
+  }
   async function refreshRemoteDirectory({ force = false } = {}) {
     if (!remoteDirectory) return [];
-    if (remoteDirectoryPromise) return remoteDirectoryPromise;
     const current = await identity();
     const currentScope = scope(current);
+    if (remoteDirectoryPromise?.owner === currentScope) return remoteDirectoryPromise.load;
     if (!force && currentScope === remoteDirectoryScope && Date.now() - remoteDirectoryAt < remoteDirectoryTtl) {
       return [...remoteRecords.values()];
     }
     const load = (async () => {
-      const rows = [];
-      let cursor = '';
-      for (let page = 0; page < remoteDirectoryMaxPages; page += 1) {
-        const query = '?limit=' + remoteDirectoryPageSize + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
-        const reply = await request(current, '/cloud-conversations' + query);
-        if (Array.isArray(reply?.chats)) rows.push(...reply.chats);
-        const next = String(reply?.nextCursor || '');
-        if (!reply?.hasMore || !next || next === cursor) break;
-        cursor = next;
-      }
+      // Old Hubs have only the ordinary directory. Either listing may remain usable
+      // while the other is unavailable; never reuse an earlier account's results.
+      const [ordinary, issues] = await Promise.allSettled([ordinaryDirectory(current), issueDirectory(current)]);
+      if (ordinary.status === 'rejected' && issues.status === 'rejected') throw ordinary.reason;
+      const managed = issues.status === 'fulfilled' ? issues.value : [];
+      const issueTasks = new Set(managed.map(row => row.taskId));
+      const rows = (ordinary.status === 'fulfilled' ? ordinary.value : []).filter(row =>
+        !String(row?.sessionId || row?.id || '').startsWith('task-execution:') &&
+        !(issueTasks.has(row.taskId) && !row.ref &&
+          (row.sessionId || row.id || 'cloud-task:' + row.taskId) === 'cloud-task:' + row.taskId));
       const nextRecords = new Map();
-      for (const row of rows) {
+      for (const row of [...rows, ...managed]) {
         const record = remoteRecord(row, current);
-        if (record && record.owner === scope(current)) nextRecords.set(record.sessionId, record);
+        if (record) nextRecords.set(record.sessionId, row.issueExecution ? { ...record, issueExecution: true } : record);
       }
+      await identity({ owner: currentScope });
       remoteRecords.clear();
       for (const [id, record] of nextRecords) remoteRecords.set(id, record);
       remoteDirectoryAt = Date.now();
       remoteDirectoryScope = currentScope;
       return [...nextRecords.values()];
     })();
-    remoteDirectoryPromise = load;
+    remoteDirectoryPromise = { owner: currentScope, load };
     try { return await load; }
-    finally { if (remoteDirectoryPromise === load) remoteDirectoryPromise = null; }
+    finally { if (remoteDirectoryPromise?.load === load) remoteDirectoryPromise = null; }
   }
   function remoteHistoryRow(record) {
     return { id: record.sessionId, title: record.title, titleFromContent: record.titleFromContent === true,
@@ -325,18 +354,32 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
       readOnly: record.canSend !== true };
   }
   async function history({ includeAliases = false } = {}) {
+    const owner = scope(await identity());
     const hiddenTasks = new Set();
     const local = await cloudStart.history(hiddenTasks);
     if (!remoteDirectory) return local;
     let remote;
     try { remote = await refreshRemoteDirectory(); }
-    catch (_) { return local; }
-    const seen = new Set((local.chats || []).map(row => row.id));
+    catch (_) { await identity({owner}); return local; }
+    await identity({owner});
+    const issueTasks = new Set(remote.filter(row => row.issueExecution).map(row => row.taskId));
+    const localRows = (local.chats || []).filter(row => {
+      if (!issueTasks.has(row.taskId) || !row.id.startsWith('cloud-sync-')) return true;
+      const receipt = readReceipt(row.id);
+      if (!receipt?.syncId || !receipt.syncOwner) return true;
+      const transferId = digest(receipt.syncOwner + '\0' + receipt.syncId);
+      return row.id !== 'cloud-sync-' + transferId.slice(0, 40) || receipt.transferId !== transferId ||
+        receipt.ref || receipt.syncState?.ref || receipt.syncState?.cursor !== 0 ||
+        receipt.syncState?.pages?.length || receipt.cloudStart || receipt.pendingMessage ||
+        receipt.cloudMessages?.length || receipt.cloudApprovals?.length || receipt.artifactUrl ||
+        receipt.syncSnapshot?.historyGap || receipt.syncRecovery?.historyGap;
+    });
+    const seen = new Set(localRows.map(row => row.id));
     // A persisted sync receipt has a device-local ID but represents the same
     // Hub task as the directory entry. Keep its replayable history entry.
-    const tasks = new Set((local.chats || []).map(row => row.taskId).filter(Boolean));
-    const cached = (local.chats || []).map(row => {
-      const aliases = remote.filter(alias => alias.taskId && alias.taskId === row.taskId);
+    const tasks = new Set(localRows.map(row => row.taskId).filter(Boolean));
+    const cached = localRows.map(row => {
+      const aliases = remote.filter(alias => !alias.issueExecution && alias.taskId === row.taskId && alias.owner === owner);
       const owned = aliases.find(alias => alias.ownerClientId);
       let title = aliases.find(alias => alias.conversationReview);
       if (!title && aliases.length && (row.titleFromContent || isDirectoryLabel(row.title))) {
@@ -350,7 +393,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
         historyAliasIds: aliases.filter(alias => alias.sessionId !== row.id).map(alias => alias.sessionId) };
     });
     return { ok: true, chats: [...cached, ...remote.filter(row =>
-      !hiddenTasks.has(row.taskId) && !seen.has(row.sessionId) && (includeAliases || !tasks.has(row.taskId))).map(remoteHistoryRow)] };
+      !hiddenTasks.has(row.taskId) && !seen.has(row.sessionId) && (row.issueExecution || includeAliases || !tasks.has(row.taskId))).map(remoteHistoryRow)] };
   }
   const json = body => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   async function cleanSnapshot(record) {
@@ -377,6 +420,8 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
   }
   function guard(handle) {
     const record = read(handle.sessionId);
+    const receipt = issueViewReceipts.get(native(handle));
+    if (receipt && record?.transferId !== receipt) return null;
     return record && record.phase !== 'aborted' ? record : null;
   }
   function protect(handle) {
@@ -640,15 +685,23 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
           cloud: true, taskId: record.taskId, runId: record.ref },
       } : {}) };
   }
-  async function refreshTaskExecution(sessionId, live = false) {
+  async function refreshTaskExecution(sessionId, live = false, reopen = false) {
     if (!taskExecution.taskId(sessionId)) return null;
     const previous = taskViews.get(sessionId);
-    const current = await identity(previous);
-    const row = await taskExecution.resolve(sessionId, current, request);
+    const directory = remoteRecords.get(sessionId);
+    const current = await identity(previous || directory);
+    const lastIssue = previous?.issueExecution ? previous : null;
+    const listedRef = directory?.issueExecution ? directory.ref : '';
+    const pinned = lastIssue && live && !reopen ? lastIssue.ref :
+      lastIssue?.workflowAttempt?.latestRef || listedRef || lastIssue?.ref || '';
+    const row = await taskExecution.resolve(sessionId, current, request, pinned);
+    const owner = scope(current);
     const record = { ...remoteRecord(row, current), taskExecutionView: true,
-      transferId: 'task-execution:' + row.taskId + ':' + row.ref };
+      ...(row.issueExecution ? { issueExecution: true } : {}),
+      transferId: 'task-execution:' + (row.issueExecution ? digest(owner) + ':' : '') + row.taskId + ':' + row.ref };
     await identity(record);
     if (live && previous && previous.ref !== record.ref) {
+      if (reopen && previous.issueExecution && row.issueExecution) return { ...record, needsNewView: true };
       throw Error('需求已有新的执行记录，请关闭原会话后重新打开');
     }
     // Directory refreshes cannot discard an explicitly opened requirement.
@@ -663,7 +716,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
   }
   async function reopen(sessionId, ref) {
     // A known task projection fails closed: never fall back to a local runtime.
-    await refreshTaskExecution(sessionId);
+    await refreshTaskExecution(sessionId, false, true);
     let record = read(sessionId);
     if (!record && remoteDirectory) {
       // Directory discovery is optional for an unknown local archive. Its
@@ -677,15 +730,20 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     await identity(record);
     if (record.remoteProjection) {
       const saved = record.saved || remoteSaved(record, record.adapterId, record.options?.model || '');
+      const recordOf = () => {
+        const current = read(record.sessionId);
+        return !record.issueExecution || current?.transferId === record.transferId ? current : record;
+      };
       let handle;
       handle = await require('./cloud-conversation-view').create({ app, ref, record, saved,
-        recordOf: () => read(record.sessionId), artifactDirectory: () => outputCache.directory(app, read(record.sessionId)),
+        recordOf, artifactDirectory: () => outputCache.directory(app, recordOf()),
         // The projection never executes locally. These callbacks append a
         // turn to the existing Hub task, so a desktop can continue a cloud
         // conversation started by mobile/Web while the Runner stays pinned.
         sendRemote: record.canSend === true
           ? (view, text, attachments, options) => send(view, text, attachments, options) : undefined,
         stopRemote: record.canSend === true ? view => stop(view) : undefined });
+      if (record.issueExecution) issueViewReceipts.set(handle, record.transferId);
       observe(handle); return handle;
     }
     // No upload can be issued before this durable phase advances. A crashed
@@ -770,6 +828,8 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
       let collected = false;
       try {
         const live = guard(handle), current = await identity(live);
+        if (record.issueExecution && live?.transferId !== record.transferId)
+          throw Error('需求已有新的执行记录，请关闭原会话后重新打开');
         watch.identity = current;
         watch.pushCapable = Boolean(live.syncId);
         const details = live.syncId ? await request(current, '/cloud-execution-sync/' + encodeURIComponent(live.syncId) +
@@ -779,20 +839,29 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
         await identity(live);
         if (!page) throw Error('云端执行记录尚未就绪，请稍后同步');
         if (page.ref && page.ref !== live.ref) throw Error('云端执行标识不一致，请核对任务');
+        if (record.issueExecution && (page.ref !== record.ref || page.taskId !== record.taskId ||
+            page.workflowRunId !== record.workflowRunId ||
+            read(handle.sessionId)?.transferId !== record.transferId))
+          throw Error('需求执行记录已变化，请重新打开');
         if (page.persistedThrough !== undefined && (!Number.isSafeInteger(page.last) || page.last > page.persistedThrough))
           throw Error('云端执行连续水位无效，请重新同步');
         if (watch.closed) return;
         watch.state = page; watch.error = '';
         const latest = read(handle.sessionId);
         const metadata = details?.conversation;
+        const recovery = latest.issueExecution ? taskExecution.workflowRecovery(page, latest.workflowRunId, latest.ref) : null;
+        const attempt = latest.issueExecution ? taskExecution.workflowAttempt(page) : null;
         const source = !latest.conversationReview && metadata?.titleFromContent === true &&
           metadata.id === latest.syncId && metadata.receipt?.taskId === latest.taskId
           ? directoryTitle(metadata, latest) : null;
         const title = !watch.sawFirstUser && pageTitle(source || latest, page.items);
         if (title || details || (live.entryKind === 'cloud' && live.remoteState !== page.status) ||
+            JSON.stringify(latest.workflowRecovery || null) !== JSON.stringify(recovery) ||
+            JSON.stringify(latest.workflowAttempt || null) !== JSON.stringify(attempt) ||
             (page.activeExecutionSelection && JSON.stringify(live.activeExecutionSelection) !== JSON.stringify(page.activeExecutionSelection))) {
           // Reading execution state is not new conversation activity.
           await save({ ...latest, ...source, ...title, remoteState: page.status,
+            ...(latest.issueExecution ? { workflowRecovery: recovery, workflowAttempt: attempt } : {}),
             ...(details ? { cloudApprovals: details.approvals || [], cloudMessages: details.messages || [] } : {}),
             ...(page.activeExecutionSelection ? { activeExecutionSelection: page.activeExecutionSelection } : {}) });
         }
@@ -850,7 +919,9 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
           const again = watch.more || watch.refreshRequested; watch.refreshRequested = false;
           armPoll(again ? 0 :
             pushConfirmed() ? 60000 :
-              Date.now() < watch.wakeUntil || ['running', 'queued'].includes(watch.state?.status) ? interval : 30000);
+              Date.now() < watch.wakeUntil || ['running', 'queued'].includes(watch.state?.status) ||
+                ['queued', 'dispatching', 'running'].includes(read(handle.sessionId)?.workflowAttempt?.state)
+                ? interval : read(handle.sessionId)?.workflowRecovery?.canRetry ? 5000 : 30000);
         }
       }
     }
@@ -869,6 +940,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
   function send(handle, text, attachments, options = {}) { return busy(handle, async () => {
     if (read(handle.sessionId)?.taskExecutionView) {
       const current = await refreshTaskExecution(handle.sessionId, true);
+      if (current.workflow) throw Error('此会话由需求工作流管理，请从原需求查看进度或重试失败阶段');
       if (!current.canSend) throw Error('当前账号暂不能继续这条远程需求');
     }
     const record = guard(handle);
@@ -892,6 +964,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     try {
       receipt = await request(current, '/tasks/' + encodeURIComponent(record.taskId) + '/ai-say',
         json({ text: message, messageId: id,
+          ...(record.taskExecutionView ? { expectedRef: record.ref } : {}),
           ...(files.length ? { files: files.map(file => ({ name: file.name, data: file.bytes.toString('base64'),
             contentType: file.type || 'application/octet-stream' })) } : {}), ...(selection ? { executionSelection: selection } : {}) }));
       if (!receipt?.ok || receipt.pending || receipt.uncertain) throw Object.assign(
@@ -965,7 +1038,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
   const syncListeners = new Set();
   async function resolveDeleteAlias(id) {
     const alias = remoteRecords.get(id);
-    if (!alias?.taskId || !alias.ref || readReceipt(id)) return null;
+    if (!alias?.taskId || !alias.ref || alias.issueExecution || readReceipt(id)) return null;
     await identity(alias);
     const { chats } = await cloudStart.history();
     const matches = chats.filter(row => row.taskId === alias.taskId);

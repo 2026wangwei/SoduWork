@@ -12,9 +12,11 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import automation_models as am, models
-from . import execution_event_policy
+from .. import automation_models as am
+from .. import models
 from ..timestamps import iso_utc
+from . import execution_event_policy
+from .repo_urls import valid_commit_oid
 
 _STATE_ALIASES = {
     "complete": "done", "completed": "done", "success": "done", "succeeded": "done",
@@ -310,9 +312,13 @@ def session_api(row: am.ExecutionSession, *, items: list | None = None) -> dict:
     meta = dict(row.metadata_ or {})
     settlement = dict(meta.get("terminalSettlement") or {})
     state = canonical_state(row.state, "running")
+    context = _public_execution_context(meta.get("executionContext"))
+    base_head = meta.get("baseHead") or ""
+    if base_head and context.get("repo"):
+        context["repo"]["baseHead"] = base_head
     return {
-        'executionContext': _public_execution_context(
-            meta.get('executionContext')),
+        'executionContext': context,
+        "baseHead": base_head,
         "id": row.id, "ref": row.ref, "taskId": row.task_id,
         "workflowRunId": row.workflow_run_id, "nodeRunId": row.node_run_id,
         "runnerId": row.runner_id, "runnerClientId": row.runner_client_id,
@@ -396,7 +402,7 @@ async def console_rows(session: AsyncSession, client_id: str,
             "error": str(meta.get("error") or ""),
             "usage": dict(meta.get("usage") or {}),
             "firstStarted": meta.get("firstStarted") or _epoch(row.started_at),
-            "workDir": row.work_dir or "", "local": False,
+            "workDir": row.work_dir or "", "baseHead": meta.get("baseHead") or "", "local": False,
             # Include Runner and host identity to distinguish similarly named seats.
             "runnerId": row.runner_id or "", "host": row.host or "", "model": row.model or "",
             "identity": dict(meta.get("executionIdentity") or {}),
@@ -653,6 +659,7 @@ async def reconcile_local_sessions(session: AsyncSession) -> int:
     if not candidates:
         return 0
     import asyncio
+
     from . import ai_local
     now = datetime.now(timezone.utc)
     changed = 0
@@ -671,6 +678,8 @@ async def reconcile_local_sessions(session: AsyncSession) -> int:
         if row.state in _TERMINAL:
             row.finished_at = row.finished_at or now
         meta = dict(row.metadata_ or {})
+        if info and valid_commit_oid(info.get("baseHead")) and not meta.get("baseHead"):
+            meta["baseHead"] = info["baseHead"]
         if error:
             meta["error"] = error
         row.metadata_ = meta
@@ -918,8 +927,9 @@ async def ingest_runner_snapshots(session: AsyncSession, runner, snapshots: list
                           ("failurePath", "failurePath")):
             if snap.get(src) is not None:
                 meta[dest] = snap[src]
-        from . import execution_identity
-        from . import turn_correlation
+        if valid_commit_oid(snap.get("baseHead")) and not meta.get("baseHead"):
+            meta["baseHead"] = snap["baseHead"]
+        from . import execution_identity, turn_correlation
         if snap.get("turnCorrelationVersion") == 1:
             meta["admissionKey"] = turn_correlation.key(snap.get("admissionKey"))
             meta["turnCorrelationVersion"] = 1
@@ -1014,6 +1024,7 @@ async def ingest_live_snapshot(session: AsyncSession, task: models.Task, ref: st
         "state": live.get("status") or live.get("state") or "running",
         "seq": live.get("seq") or live.get("last") or 0,
         "items": list(live.get("items") or []), "workDir": live.get("workDir") or "",
+        "baseHead": live.get("baseHead") or "",
         "started": live.get("started") or dispatch.get("at") or 0,
         "executionStartedAt": live.get("executionStartedAt") or 0,
         "ended": live.get("ended") or 0, "segment": live.get("segment") or 1,
