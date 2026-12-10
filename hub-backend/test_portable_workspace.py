@@ -9,10 +9,23 @@ import tempfile
 import tracemalloc
 import unittest
 import zipfile
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from app.services import portable_workspace as workspace
+
+
+def _measure_restore(data, digest, folder):
+    # The worker may inherit -X tracemalloc. Trace only the restore, after the ZIP is loaded.
+    tracemalloc.stop()
+    tracemalloc.start()
+    try:
+        result = workspace.restore(data, digest, Path(folder), "large-file")
+        return result["path"], tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
 
 
 class PortableWorkspaceTests(unittest.TestCase):
@@ -58,18 +71,14 @@ class PortableWorkspaceTests(unittest.TestCase):
             files["manifest.json"] = json.dumps(manifest).encode()
             files["workspace/large.bin"] = payload
 
-        for compression in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-            with self.subTest(compression=compression), tempfile.TemporaryDirectory() as folder:
-                data, digest = self.mutation(add_large_file, compression)
-                tracemalloc.start()
-                try:
-                    result = workspace.restore(data, digest, Path(folder), "large-file")
-                    _, peak = tracemalloc.get_traced_memory()
-                finally:
-                    tracemalloc.stop()
-                self.assertEqual((Path(result["path"]) / "large.bin").read_bytes(), payload)
-                self.assertLess(peak, 6 * 1024 * 1024,
-                                "Restoring a large entry must not materialize its whole body")
+        with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as worker:
+            for compression in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                with self.subTest(compression=compression), tempfile.TemporaryDirectory() as folder:
+                    data, digest = self.mutation(add_large_file, compression)
+                    path, peak = worker.submit(_measure_restore, data, digest, folder).result()
+                    self.assertEqual((Path(path) / "large.bin").read_bytes(), payload)
+                    self.assertLess(peak, 6 * 1024 * 1024,
+                                    "Restoring a large entry must not materialize its whole body")
 
     def test_real_desktop_archive_restores_files_and_context_and_retry_keeps_cloud_edits(self):
         with tempfile.TemporaryDirectory() as folder:
