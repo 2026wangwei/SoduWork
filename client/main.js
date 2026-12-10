@@ -862,6 +862,28 @@ ipcMain.on('soduwork-work-broadcast', (event, kind, payload) => {
   }
 });
 
+/* Route presentation only after the renderer has authorized and saved the notice. */
+const _noticeRouter = require('./main/notice-router.cjs').create({
+  // Phase names only: never log a notice body, account identifier or credential.
+  observe: stage => console.info('[notification-presentation]', stage),
+  getOverlay: () => _desktopOverlay.window,
+  getWorkWindows: () => [_workWindows.get('workspace'), ..._workWindows.values()].filter(Boolean),
+  petEnabled: () => _flags.all().pet,
+  petAvailable: () => _desktopOverlay.noticeAvailable,
+  overlayToastAvailable: () => _desktopOverlay.toastAvailable,
+  scopeMatches: (scope) => {
+    try {
+      const parts = scope.split('@').map(value => decodeURIComponent(value));
+      if (parts.length !== 4 || parts[0] !== 'soduwork_work_notices_v1' || !parts[3] || parts[3] === 'unbound') return false;
+      const identity = _deviceAuth.identity(app);
+      const owner = crypto.createHash('sha256').update('soduwork-account\0' + parts[3]).digest('hex').slice(0, 32);
+      return !!identity && identity.hub.replace(/\/+$/, '') === parts[1] && identity.clientId === parts[2] &&
+        _deviceAuth.localOwner(app) === owner;
+    } catch (_) { return false; }
+  },
+});
+ipcMain.handle('notification-present', (event, packet) => _noticeRouter.present(event, packet));
+
 /*
  * Update startup flags and tray state from renderer cfg without echoing the same values
  * back.

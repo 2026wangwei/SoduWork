@@ -96,6 +96,54 @@ test('a missing dock preference stays hidden until explicitly enabled', () => {
   assert.equal(h.calls.save, 0, 'visibility refresh must not rewrite the explicit preference');
 });
 
+test('a saved dock outside the primary viewport is displayed without rewriting preferences', () => {
+  const initial = { dockX: 2500, dockY: 900, petVisible: true, theme: 'dark' };
+  const expected = { dockVisible: true, tasksOn: true, dockX: null, dockY: 120, ...initial };
+  const h = boot(initial);
+  assert.deepEqual(h.sandbox.cfg, expected);
+  assert.equal(h.calls.save, 0, 'primary-screen fallback must not publish the full configuration');
+  assert.equal(h.dock.getBoundingClientRect().left, 964);
+  assert.equal(h.dock.getBoundingClientRect().top, 650);
+  for (let i = 0; i < 3; i++) {
+    h.sandbox._syncSidebar();
+    for (const cb of h.windowListeners.get('overlay-displays-changed')) cb();
+  }
+  assert.deepEqual(h.sandbox.cfg, expected);
+  assert.equal(h.calls.save, 0);
+
+  h.sandbox.innerWidth = 3200;
+  h.sandbox.innerHeight = 1400;
+  h.sandbox._syncSidebar();
+  assert.equal(h.dock.getBoundingClientRect().left, 2500);
+  assert.equal(h.dock.getBoundingClientRect().top, 900);
+  assert.deepEqual(h.sandbox.cfg, expected, 'the original floating position remains available');
+  assert.equal(h.calls.save, 0);
+});
+
+test('a valid saved dock position near the current right edge still snaps and saves once', () => {
+  const h = boot({ dockX: 950 });
+  assert.equal(h.sandbox.cfg.dockX, null);
+  assert.equal(h.dock.getBoundingClientRect().left, 964);
+  assert.equal(h.calls.save, 1);
+  h.sandbox._syncSidebar();
+  assert.equal(h.calls.save, 1);
+});
+
+test('dragging a dock after primary-screen fallback saves the new user position', () => {
+  const h = boot({ dockX: 2500, dockY: 900, theme: 'dark' });
+  assert.equal(h.calls.save, 0);
+  const origin = h.start();
+  h.fire('pointermove', origin.x - 120, origin.y - 30);
+  h.frame();
+  assert.equal(h.sandbox.cfg.dockX, 2500, 'drawing the drag must not replace the saved position');
+  h.fire('pointerup', origin.x - 120, origin.y - 30);
+  assert.equal(h.sandbox.cfg.dockX, 844);
+  assert.equal(h.sandbox.cfg.dockY, 620);
+  assert.equal(h.sandbox.cfg.theme, 'dark');
+  assert.equal(h.calls.save, 1);
+  assert.equal(h.calls.depth, 0);
+});
+
 test('task/config sidebar refresh preserves the in-flight drag position and floating shape', () => {
   for (const dockX of [null, 500]) {
     const h = boot({ dockX });
