@@ -293,6 +293,42 @@ test('cancelling a slow preview activation keeps the draft editable and permits 
   assert.deepEqual(f.sends, []);
 });
 
+test('cancelling workspace selection during send preserves the completed preview, draft and attachments', async () => {
+  const f = fixture((_options, index) => index === 1
+    ? { ok:false, code:'WORKSPACE_RELOCATION_CANCELLED', reason:'尚未选择工作目录，会话内容已保留' }
+    : opened('original'));
+  const preview = { status:'idle', localReplica:true, messages:[{role:'assistant', text:'Saved reply'}],
+    execution:{readOnly:true, canContinueOnDevice:true} };
+  const files = [{ name:'report.txt' }];
+  Object.assign(f.ctx, { _sessionId:'original', _ref:'reader', _snap:preview, _runtimeBusy:() => false,
+    _messageAttachments:{names:() => files.map(file => file.name), files:() => files, clear:assert.fail} });
+  assert.equal(await f.controller._sendCore(), false);
+  assert.equal(f.ctx._snap, preview);
+  assert.equal(f.ctx._ref, 'reader');
+  assert.equal(f.ctx._sendPreflight, null);
+  assert.equal(f.input.value, 'Retained review draft');
+  assert.deepEqual(f.failures, []);
+  assert.deepEqual(f.released, []);
+  assert.deepEqual(f.sends, []);
+  assert.equal(await f.controller._ensure('original', 'reader'), true);
+  assert.deepEqual(f.opens.map(options => options.historyIntent), ['continue','continue']);
+});
+
+test('cancelling workspace selection with no preview offers an archive retry', async () => {
+  const f = slowOpen(), opening = f.controller._ensure('original');
+  await tick();
+  f.requests[0].resolve({ok:false, code:'WORKSPACE_RELOCATION_CANCELLED'});
+  assert.equal(await opening, false);
+  assert.equal(f.notice().querySelector('[role=status]').textContent, '已取消打开对话');
+  assert.equal(f.ctx._snap.openBlocked, true);
+  assert.deepEqual(f.failures, []);
+  assert.equal(f.input.value, 'Retained review draft');
+  let target;
+  f.ctx.enter = (_first, id) => { target = id; };
+  f.click('retry');
+  assert.equal(target, 'original');
+});
+
 test('cancel keeps the selected archive, blocks send, and discards a late handle', async()=>{
   const f=slowOpen(),pending=f.controller._ensure('original');await tick();f.slow();f.click('cancel');
   assert.equal(await pending,false);assert.equal(f.ctx._sessionId,'original');assert.equal(f.ctx._openingTask,null);

@@ -518,6 +518,12 @@ test('only a newly allocated desktop scratch directory keeps its capture authori
   assert.ok(bindings.ownsScratch(bindings.read(app, 'local'), scratchWorkRoot, cwd));
   assert.throws(() => config._newSessionCwd(app, ref, {}), { code: 'EEXIST' });
 
+  if (process.platform === 'darwin') {
+    const dir = path.join(profile, 'conversation-workspaces'), file = path.join(dir, fs.readdirSync(dir)[0]);
+    const prior = bindings.read(app, 'local');
+    const [dev, ino, birth] = prior.identity.split(':');
+    fs.writeFileSync(file, JSON.stringify({ ...prior, identity: [BigInt(dev) + 1n, ino, birth].join(':') }));
+  }
   const identity = automationIdentity();
   const row = { id: 'local', cwd, adapterId: 'pi', localReplica: true, count: 2, creator: { account: 'owner', hub: identity.hub },
     workOwner: require('../main/platform-connections/runtime.cjs').scope(identity) };
@@ -526,6 +532,8 @@ test('only a newly allocated desktop scratch directory keeps its capture authori
   assert.equal(next.ok, true, next.reason);
   assert.notEqual(reopened.calls[0].ref, ref);
   assert.equal(reopened.calls[0].workspaceBinding.scratchRef, ref);
+  assert.equal(reopened.calls[0].cwd, cwd);
+  bindings.check(bindings.read(app, 'local'), cwd);
 
   const other = fixture({ ...options, openResult: { ok: true, session: { sessionId: 'other', close: async () => true } } });
   const selected = await other.open({ cwd, scratchWorkRoot, workspaceBinding: { scratchRef: ref } });
@@ -1359,6 +1367,27 @@ test('仅表单会话首次运行继承系统权限及显式选择，真实历�
   archive.workOnly = false;
   assert.equal((await f.open({ chatId: 'work', accessMode: 'full' })).ok, true);
   assert.equal(f.calls.at(-1).accessPolicy, null, '普通存档由底座恢复原权限，不用系统默认覆盖');
+});
+
+test('native directory picker cancellation returns to the archive before starting a runtime', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-cancel-relocation-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = { getPath: () => root }, owner = automationIdentity();
+  const archive = { id:'original', path:path.join(root, 'original.jsonl'), adapterId:'pi',
+    cwd:path.join(root, 'missing-project'), workOwner:require('../main/platform-connections/runtime.cjs').scope(owner) };
+  fs.writeFileSync(archive.path, JSON.stringify({type:'session', id:archive.id}) + '\n');
+  const workspace = require('../main/pi-session/resume-cwd');
+  const picker = t.mock.method(workspace, 'pick', async () => false);
+  const config = require('../main/pi-session/environment-ipc').createConfiguration(() => app);
+  config._saveConf({ workDir: archive.cwd });
+  const f = fixture({ app, archive, identityOf:async () => owner, workDir:config.workDir });
+  const reply = await f.open({ chatId:archive.id });
+  assert.equal(reply.ok, false);
+  assert.equal(reply.code, 'WORKSPACE_RELOCATION_CANCELLED', reply.reason);
+  assert.equal(picker.mock.callCount(), 1);
+  assert.equal(fs.existsSync(archive.cwd), false);
+  assert.equal(f.calls.length, 0);
+  assert.equal(workspace.read(app, archive.id), null);
 });
 
 test('仅表单会话可以主动选非 Pi 底座与模型，首次打开准备复用同一会话身份', async t => {
