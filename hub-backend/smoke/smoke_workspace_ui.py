@@ -105,19 +105,19 @@ chk("工作区导航具备任务和 AI 能力入口，审批不另开旧页面",
         "aidesk", "history", "add", "skills", "models", "agents"))
     and not (CLIENT / "components/panels/panels-approvals.js").exists())
 nav_css = shell_css[shell_css.index(".ws-nav{"):shell_css.index(".ws-recent{")]
-chk("左侧菜单使用高频优先的信息架构与克制字重",
-    all(label in shell_js for label in ("新对话", "自动化", "插件", "通知", "需求池", "团队", "AI 团队", "简报", "Agent 管理"))
-    and "['', ['schedules', 'skills', 'library', 'notices']]" in shell_js
-    and 'wsSideScroll' in shell_js and 'ws-new-chat' in shell_js
-    and "['协作', ['history'], 'collaboration']" in shell_js
-    and "['工作内容', ['archive']]" in shell_js
-    and "font-weight:700" not in nav_css and ".ws-nav-item.active" in nav_css
-    and "font-size:var(--ui-font-14-5, 14.5px)" in nav_css and "font-weight:420" in nav_css
-    and "width:15px;height:15px" in nav_css)
 navigation_groups = [
     shell_file.split(f"const {name} = [", 1)[1].split("\n  ];", 1)[0]
     for name in ("HOME_GROUPS", "SETTINGS_GROUPS", "RAIL_ITEMS", "RAIL_MORE_ITEMS")
 ]
+home_groups, settings_groups = navigation_groups[:2]
+chk("左侧菜单使用高频优先的信息架构与克制字重",
+    all(label in shell_js for label in ("新对话", "自动化", "插件", "通知", "需求池", "团队", "AI 团队", "简报"))
+    and "['', ['schedules', 'skills', 'library', 'notices']]" in home_groups
+    and 'wsSideScroll' in shell_js and 'ws-new-chat' in shell_js
+    and "['协作', ['history'], 'collaboration']" in home_groups
+    and "font-weight:700" not in nav_css and ".ws-nav-item.active" in nav_css
+    and "font-size:var(--ui-font-14-5, 14.5px)" in nav_css and "font-weight:420" in nav_css
+    and "width:15px;height:15px" in nav_css)
 chk("AI 团队暂时隐藏菜单并保留已有页面注册",
     all("'aidesk'" not in group for group in navigation_groups)
     and "['memory', '记忆', 'memory']" in navigation_groups[-1]
@@ -148,15 +148,15 @@ chk("Public identity preserves protocol and user-data compatibility",
     and not (CLIENT / "main/userdata-migrate.js").exists())
 # Assert the navigation intent: task creation must not become a left-navigation destination.
 # Avoid exact whole-list assertions that fail when unrelated navigation entries are added.
-_groups = shell_js[shell_js.index("const HOME_GROUPS = ["):]
-_groups = _groups[:_groups.index("];") + 2]
 chk("创建任务是任务页操作而非独立导航",
-    "'add'" not in _groups and "'history'" in _groups, _groups.replace("\n", " ")[:200])
-# Keep notifications prominent; account security joins the existing personal settings group.
-chk("通知在主菜单，AI 与账号配置收进我的",
-    "'notices'" in _groups and "'agents'" not in _groups
-    and "['AI 与账号', ['account', 'usage', 'agents', 'models', 'cloud', 'codeacct']]" in shell_js
-    and "['偏好', ['shortcuts', 'skin', 'settings']]" in shell_js)
+    "'add'" not in home_groups and "'history'" in home_groups, home_groups.replace("\n", " ")[:200])
+chk("通知在主菜单，我的按账号、AI 与工作区分组",
+    "'notices'" in home_groups and "'notices'" not in settings_groups
+    and all(f"'{key}'" not in home_groups for key in ("account", "usage", "agents", "models", "cloud", "codeacct"))
+    and "['账号与用量', ['account', 'usage'], 'accountUsage']" in settings_groups
+    and "['AI 与执行', ['agents', 'models', 'cloud', 'codeacct'], 'aiExecution']" in settings_groups
+    and "['工作区', ['archive', 'settings', 'skin', 'shortcuts'], 'workspace']" in settings_groups
+    and "agents: '引擎管理'" in shell_file)
 chk("工作区不再额外叠一层重复页头",
     "ws-context" not in shell_js and "top:68px!important" not in shell_css
     and "inset:68px 0 0" not in shell_css)

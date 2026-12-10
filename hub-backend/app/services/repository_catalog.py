@@ -430,6 +430,8 @@ async def create_mapping_uncommitted(session: AsyncSession, project: models.Proj
 
 async def create_mapping(session: AsyncSession, project: models.Project,
                          source: am.ScmRepository, body: dict, *, actor: models.User | None = None) -> models.Repo:
+    scm_support.require_active(source.provider)
+    scm_support.require_active(body)
     branch = _text(body.get("branch") or source.default_branch or "main", 120)
     lease = await resource_leases.acquire(
         session, "repository-mapping", f"{project.id}:{source.id}:{branch}",

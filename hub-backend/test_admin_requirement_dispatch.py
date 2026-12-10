@@ -591,7 +591,7 @@ class AdminRequirementDispatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_batch_without_assignee_selects_default_on_the_current_device(self):
         ids = [await self.create(tid) for tid in ("a", "b")]
         route = {"id": "runner:current:pi", "runnerId": "current", "clientId": "owner", "cli": "pi"}
-        with patch.object(runner_hub, "for_client", return_value=SimpleNamespace(id="current")), \
+        with patch.object(runner_hub, "for_client", return_value=SimpleNamespace(id="current", client_id="owner")), \
              patch.object(ai_exec, "resolve_default_sync", new=self.resolve_default), \
              patch.object(ai_exec, "list_assignees_sync", return_value={"agents": [route]}), \
              patch.object(ai_exec, "resolve_assignee_sync", return_value=route), \
