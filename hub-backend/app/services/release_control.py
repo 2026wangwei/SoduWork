@@ -281,10 +281,12 @@ async def _new_artifact(session: AsyncSession, task: models.Task, *, kind: str,
 async def ensure_code_candidate(session: AsyncSession, task: models.Task, state: dict,
                                 who: str = "SoduWork") -> tuple[am.ArtifactVersion, bool]:
     commits = state.get("commits") or []
-    commit = str((commits[0] or {}).get("sha") if commits else "")
+    first = str((commits[0] or {}).get("sha") if commits else "")
+    commit = str(state.get("head") or first)
     payload = {
         "commits": commits[:20], "files": (state.get("files") or [])[:200],
         "branch": state.get("branch") or "", "target": state.get("target") or "",
+        **({"head": commit} if commit != first else {}),
         # Retain Gerrit change identity with the artifact for merge tracking and audit.
         **({"gerrit": state["gerrit"]} if state.get("gerrit") else {}),
     }

@@ -843,7 +843,8 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       view.verifyHistoryDraft = async assertActive => {
         if (verifySegments) await verifySegments(assertActive);
         const latest = await resolve(row.id, captured);
-        const body = await deviceHistory.saved(row.id, { refresh: true, freshNativeRead: true, verify(source) {
+        // The workdir handler checks the catalog before and after verifying the native history.
+        const body = await deviceHistory.saved(row.id, { refresh: true, freshNativeRead: true, updateCatalog: false, verify(source) {
           assertActive();
           if (!ordinaryPi(source)) throw Error('会话已变化，请重新打开');
           access.assertOwner(app, row.id, currentActor(captured), source);

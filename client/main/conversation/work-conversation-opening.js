@@ -20,6 +20,15 @@ function prepare(app, options, resume, identity, interactive, historySource) {
       throw Error('这条会话已经初始化过执行底座，请先接回会话，再使用 Agent 选择器切换');
     return { first: false, accessOptions: options };
   }
+  // An empty work archive has Pi's file format, but no executing runtime yet.
+  // Apply the repository dispatch choice only at this first initialization.
+  const host = options.firstTaskHost;
+  if (host && host.chatId === resume.id && typeof host.adapterId === 'string' && host.adapterId) {
+    options.adapterId = host.adapterId;
+    options.modelName = typeof host.modelName === 'string' ? host.modelName : '';
+    options.modelProviderId = '';
+    options.reasoningEffort = typeof host.reasoningEffort === 'string' ? host.reasoningEffort : '';
+  }
   // Omit chatId only for new-execution defaults and one-time grants; the archive retains conversation identity.
   const accessOptions = preferences.forNewChat(app, { ...options, chatId: undefined }, interactive);
   const adapterId = String(options.adapterId || 'pi');

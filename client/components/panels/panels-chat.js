@@ -70,6 +70,7 @@
     get _earliestLiveIndex() { return _readingPosition?.earliestLiveIndex(); },
     get _toolHtml() { return _toolHtml; },
     get _historyMessageHtml() { return _historyMessageHtml; },
+    get _commandTimeline() { return _commandTimeline; },
     get _historyReviewCards() { return _historyReviewCards; },
     get _messageFooter() { return _messageFooter; },
     get _finalReplyIndexes() { return _finalReplyIndexes; },
@@ -123,7 +124,7 @@
     get _openTaskPicker() { return _openTaskPicker; },
     get _openThink() { return _openThink; },
     get _closedThink() { return _closedThink; },
-    get _turnMetricsHtml() { return busy => _chatStatus?.metricsHtml(busy) || ""; },
+    get _turnMetricsHtml() { return (busy, savedRecoveryEnded) => _chatStatus?.metricsHtml(busy, savedRecoveryEnded) || ""; },
     get _refreshTurnMetrics() { return () => _chatStatus?.refreshThinkingUi(); },
     get _openTool() { return _openTool; },
     get _openToolGroup() { return _openToolGroup; },
@@ -151,6 +152,8 @@
     get _pluginAuthorization() { return _pluginAuthorization; }, set _pluginAuthorization(value) { _pluginAuthorization = value; },
     get _openPluginAuthRecovery() { return _openPluginAuthRecovery; },
     get _send() { return _send; },
+    get _openHistoryDraft() { return _openHistoryDraft; },
+    get _retryRemoteWorkflow() { return _retryRemoteWorkflow; },
     get _sessionId() { return _sessionId; }, set _sessionId(value) { _sessionId = value; },
     get _sessionOpenedAt() { return _sessionOpenedAt; }, set _sessionOpenedAt(value) { _sessionOpenedAt = value; },
     get _sessionOptions() { return _sessionOptions; }, set _sessionOptions(value) { _sessionOptions = value; },
@@ -175,10 +178,10 @@
   };
   const _readingPosition = global.ChatReadingPosition?.create(context);
   const _workCards = global.ChatWorkCards?.create(context);
-  const { _dismissHistoryWait, _ensureOnce, _ensure, _retryOpenChat, _awaitBounded, _send, _sendCore, _paintOpening } = global.ChatSessionController.create(context);
+  const { _dismissHistoryWait, _ensureOnce, _ensure, _retryOpenChat, _openHistoryDraft, _retryRemoteWorkflow, _awaitBounded, _send, _sendCore, _paintOpening } = global.ChatSessionController.create(context);
   const { _bind, _mount, _loadChatSkills, _openPluginBuilder, _toggleChatMic } = global.ChatComposerBindings.create(context);
   const { _offerReworkDraft, _collabState, _ensureCollabView, _collabAction, _openTaskPicker, _selectCollabTask, _loadCollabTask, _clearFinishedAcceptanceContext, _loadCollabRun, _scheduleCollabPoll, _taskSnapshotIsStale, _isEmptyStalledSnapshot, _collabTerminal, _collabRunning, _collabStatus, _collabEntryStatus, _collabEntries, _collabQueueMode, _collabProjectId, _setCollabEntryStatus, _nextCollabEntry, _persistTaskBinding, _bindCollaborationTask, _restoreCollaboration, _openTask, _renderTaskStartPrompt, _startTask, _startTaskCommand, enqueueTask } = global.ChatTaskController.create(context);
-  const { reset: _resetMessageRenderer, _historyMessageHtml, _historyReviewCards, _messageFooter, _finalReplyIndexes, rich, _richPlain, CARET, _ensureHlCss, _inject, _blockHtml, _MCP_SAY, _friendlyTool, _toolHtml, _render, _ctxText, _tokenText, _ctxHtml, _uiHtml } = global.ChatMessageRenderer.create(context);
+  const { reset: _resetMessageRenderer, _historyMessageHtml, _historyReviewCards, _commandTimeline, _messageFooter, _finalReplyIndexes, rich, _richPlain, CARET, _ensureHlCss, _inject, _blockHtml, _MCP_SAY, _friendlyTool, _toolHtml, _render, _ctxText, _tokenText, _ctxHtml, _uiHtml } = global.ChatMessageRenderer.create(context);
   const { _queueRows, _renderQueue, _queueAction, _updateQueueOrder, _cancelQueued } = global.ChatSendQueue.create(context);
   const { _chatDraftBridge, _workModel, _workConversationContext, _openPluginDebug, _openWorkAction, _pickProposal, _maybeProposal, _renderProposal, _dismissProposal, _proposalAction } = global.ChatWorkIntent.create(context);
   const { firstSendEditState, restoreFirstSendForEdit, _hasConversationDraft, _composerRework, _setComposerRework, _discardComposerRework, _withConversationDraftRestore, _draftKeyForCurrentSession, _draftOwnerScope, _clearConversationDraftScope, _flushConversationDrafts, _rememberConversationText, _rememberConversationDraft, _conversationDraftText, _conversationDraftSkills, _clearConversationDraft, _moveConversationDraft, _restoreConversationDraft, _retainFailedConversationDraft, _restoreRetainedConversationFailure, _restoreRetryDraft, _openPluginAuthRecovery, _restoreFailedDraft } = global.ChatDraftRecovery.create(context);
@@ -565,6 +568,7 @@
     if (_stopTimer) { clearTimeout(_stopTimer); _stopTimer = null; }
   }
   function _stopCapable() {
+    if (global.PluginDebugCard?.canContinue?.(_ref)) return false;
     const execution = _snap?.execution || {}, phase = execution.quality?.phase || '';
     return ['streaming', 'queued'].includes(_snap?.status) || execution.running === true || execution.waitingForStart === true ||
       ['executing', 'implementing', 'reviewing', 'repairing'].includes(phase);
@@ -581,7 +585,7 @@
     if (global.ChatTools && typeof ChatTools.paintSendButton === 'function') {
       ChatTools.paintSendButton(root, _runtimeBusy(), _messageAttachments, _stopState, _stopCapable(), _sendState);
     }
-    if ((_snap?.modelSelection?.model || _model)?.unavailable && !_stopCapable()) {
+    if ((_snap?.modelSelection?.model || _model)?.unavailable && !_stopCapable() && !global.PluginDebugCard?.canContinue?.(_ref)) {
       const send = root.querySelector('#nchatSend');
       if (send) {
         send.disabled = true;
@@ -1181,6 +1185,7 @@
     runAppAutomation: (params,authorize)=>_workCards.runAutomation(params,authorize),
     bindTask: _bindCollaborationTask, openTask: _openTask, openTaskPicker,
     closeTaskPicker: host => { if (_collabPicker.host === host) _collabAction('picker-close'); },
+    refreshWorkflowComposer(ref) { if (ref && ref === _ref) _scheduleRender(); },
     isBusy: _runtimeBusy,
     hasSession, sessionInfo, refreshHistory, prepare,
     readingPosition: () => _readingPosition?.capture(),

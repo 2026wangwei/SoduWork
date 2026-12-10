@@ -1,6 +1,7 @@
 (function (global) {
   'use strict';
   const overlays = new WeakMap();
+  const chatViews = new WeakMap();
   const ANSWER_TIMEOUT_MS = 60000;
   function clean(value, key) {
     if (/token|secret|password|authorization|api[_-]?key/i.test(key || '')) return '••••';
@@ -28,7 +29,7 @@
         '<div><b>' + text('请选择') + '</b></div><span class="access-count" role="status"></span></header>' +
         '<div class="access-body"><p class="access-target" data-user-content>' + esc(request.title || '') + '</p>' +
         '<div class="nask-btns access-question-options" role="group" aria-label="' + attribute('请选择') + '">' +
-        choices.map(item => button('answer', esc(item.name), item.optionId)).join('') + '</div></div>' +
+        (request.reviewable === false ? [] : choices).map(item => button('answer', esc(item.name), item.optionId)).join('') + '</div></div>' +
         '<footer><div class="nask-btns">' + button('deny', text('取消')) +
         '</div><p class="access-error" role="alert" hidden></p></footer></section>';
     }
@@ -43,9 +44,9 @@
     const files = Array.isArray(payload.changes) ? payload.changes.filter(row => row && typeof row.path === 'string').map(row => row.path) : [];
     const target = commandPreview || (files.length ? [...new Set(files)].join('\n') : request.target) || '';
     const missingInput = payload.inputUnavailable === true || payload.input === null;
-    const detail = missingInput ? '' : typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2);
+    const detail = missingInput || !request.arguments ? '' : typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2);
     const previewScope = request.sessionScope?.kind === 'browser-preview';
-    const allowSession = request.allowSession === true && !missingInput && !payload.inputIncomplete &&
+    const allowSession = request.reviewable !== false && request.allowSession === true && !missingInput && !payload.inputIncomplete &&
       (!request.sessionScope || previewScope);
     const source = [request.agent === 'pi' ? 'Pi' : request.agent, request.tool].filter(Boolean).join(' · ');
     let scopeNote = text('仅允许这一次操作。');
@@ -73,16 +74,28 @@
       (request.tool || request.agent ? '<code data-user-content>' + esc(request.tool || request.agent) + '</code>' : '') +
       '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></summary><pre data-user-content>' + esc(detail.slice(0, 20000)) + '</pre></details>' : '') +
       '</div>' +
-      '<footer><div class="nask-btns" role="group" aria-label="' + attribute('权限确认') + '">' + button('deny', '拒绝') + button('once', '允许一次') +
+      '<footer><div class="nask-btns" role="group" aria-label="' + attribute('权限确认') + '">' + button('deny', '拒绝') +
+      (request.reviewable === false ? '' : button('once', '允许一次')) +
       (allowSession ? button('session', '本会话允许') : '') + '</div>' +
-      '<small>' + scopeNote + (allowSession && /^[a-f0-9]{64}$/.test(request.grantDigest || '') ? ' <code>#' + esc(request.grantDigest.slice(0, 8)) + '</code>' : '') + '</small><p class="access-error" role="alert" hidden></p></footer></section>';
+      '<small>' + (request.reviewable === false ? text('操作内容未完整提供。请拒绝本次操作，并让 Agent 提供明确、简短的操作。') : scopeNote) +
+      (allowSession && /^[a-f0-9]{64}$/.test(request.grantDigest || '') ? ' <code>#' + esc(request.grantDigest.slice(0, 8)) + '</code>' : '') + '</small><p class="access-error" role="alert" hidden></p></footer></section>';
   }
   function sync(el, ref, snapshot, escape, onAnswer) {
     if (!el) return;
     const requests = Array.isArray(snapshot?.pendingPermissions) ? snapshot.pendingPermissions
       : snapshot?.pendingUi?.method === 'permission' ? [snapshot.pendingUi] : [];
-    const request = ref && requests[0];
-    if (!request) { destroy(el); return; }
+    chatViews.set(el, { ref, requests, escape, onAnswer });
+    refresh(el);
+  }
+  function refresh(el) {
+    const view = chatViews.get(el);
+    if (!view) return;
+    const { ref, escape } = view;
+    const workflow = global.PluginDebugCard?.permissionPrompt?.(ref);
+    const native = view.requests[0];
+    const request = ref && (native || workflow?.requests[0]);
+    if (!request) { hide(el); return; }
+    const onAnswer = native ? view.onAnswer : button => answer(button, workflow, ref);
     let state = overlays.get(el);
     if (!state) {
       const dock = el.querySelector('.nchat-entry-dock'), composer = el.querySelector('.nbox');
@@ -175,14 +188,14 @@
       }
     };
     state.blockDock = blockDock;
-    const key = JSON.stringify([ref, request.requestId, request.policyRevision, request.action, request.tool,
+    const key = JSON.stringify([ref, native ? 'native' : workflow.owner, request.reviewable, request.requestId, request.policyRevision, request.action, request.tool,
       request.agent, request.target, request.arguments, request.title, request.options, request.allowSession, request.choices, request.sessionScope]);
     if (state.key !== key) {
       state.layer.innerHTML = render(request, escape, { ref }); state.key = key;
     }
     blockDock(true);
     const count = state.layer.querySelector('.access-count');
-    const extra = requests.length - 1;
+    const extra = view.requests.length + (workflow?.requests.length || 0) - 1;
     count.hidden = extra <= 0;
     if (count.dataset.count !== String(extra)) {
       count.textContent = '+' + extra;
@@ -193,6 +206,10 @@
     state.position();
   }
   function destroy(el) {
+    chatViews.delete(el);
+    hide(el);
+  }
+  function hide(el) {
     const state = el && overlays.get(el);
     if (!state) return;
     state.blockDock?.(false);
@@ -248,5 +265,5 @@
       }
     }
   }
-  global.AccessControls = { render, sync, destroy, answer };
+  global.AccessControls = { render, sync, refresh, destroy, answer };
 })(window);

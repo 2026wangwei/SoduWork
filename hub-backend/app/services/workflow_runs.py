@@ -307,7 +307,8 @@ async def _recover_quality_dependencies(
 async def _retry_failed_gate(session: AsyncSession, run: am.WorkflowRun, actor: str,
                              allowed: set[str], node_key: str = "",
                              execution: dict | None = None,
-                             resume_rework: bool = False, source_node_id: str = "") -> am.NodeRun:
+                             resume_rework: bool = False, source_node_id: str = "",
+                             issue_retry_runner_id: str = "", issue_retry_instruction: str = "") -> am.NodeRun:
     """Retry a technical gate without modifying previous evidence. Optional agentKind/model
     overrides apply only to that AI node and persist for its later retries, leaving other nodes
     unchanged.
@@ -500,6 +501,8 @@ async def _retry_failed_gate(session: AsyncSession, run: am.WorkflowRun, actor: 
             "dependencies": {dep.node_key: dep.output or {} for dep in deps},
             "manualRetry": {"sourceNodeId": source.id, "actor": actor,
                             "recoveredDependencies": recovered_dependencies},
+            **({"issueRetryRunnerId": issue_retry_runner_id} if issue_retry_runner_id else {}),
+            **({"issueRetryInstruction": issue_retry_instruction} if issue_retry_instruction else {}),
             **({"reworkFeedback": rework_feedback} if rework_feedback else {}),
         }, idempotency_key=f"{run.id}:{source.node_key}:manual:{attempt}")
     session.add(node)
@@ -545,10 +548,12 @@ RETRYABLE_GATE_TYPES = workflow_diagnostics.RETRYABLE_TYPES
 async def retry_failed_gate(
         session: AsyncSession, run: am.WorkflowRun, actor: str = "system",
         node_key: str = "", execution: dict | None = None,
-        resume_rework: bool = False, source_node_id: str = "") -> am.NodeRun:
+        resume_rework: bool = False, source_node_id: str = "", *,
+        issue_retry_runner_id: str = "", issue_retry_instruction: str = "") -> am.NodeRun:
     """Retry the failed technical gate in place; never replay audited ancestors."""
     return await _retry_failed_gate(session, run, actor, RETRYABLE_GATE_TYPES,
-                                    node_key, execution, resume_rework, source_node_id)
+                                    node_key, execution, resume_rework, source_node_id,
+                                    issue_retry_runner_id, issue_retry_instruction)
 
 
 async def redispatch_running_gate(
@@ -695,7 +700,8 @@ def _validate_workflow_inputs(manifest: dict, inputs: dict) -> dict:
 async def _ensure_start_ready(session: AsyncSession, task: models.Task,
                               binding: am.PluginBinding, version: am.PluginVersion,
                               execution: dict | None,
-                              node_keys: set[str] | None = None, *, repo=None) -> dict:
+                              node_keys: set[str] | None = None, *, repo=None,
+                              execution_overrides: dict | None = None) -> dict:
     from . import code_delivery, plugin_readiness, plugin_route_readiness
 
     needs_repo = plugin_readiness.repository_nodes(version.workflow or {}, node_keys)
@@ -711,20 +717,36 @@ async def _ensure_start_ready(session: AsyncSession, task: models.Task,
         session, version, project, binding.org_id,
         secret_refs=binding.secret_refs, binding_config=binding.config,
         ctx=ctx, client_id=str(task.owner_client_id or ""), task=task,
-        run_context={"execution": execution_preferences(execution)},
+        run_context={"execution": execution_preferences(execution),
+                     "executionOverrides": execution_overrides or {}},
         node_keys=node_keys)
     if not result["ok"]:
         raise ValueError("插件运行前检查未通过：" + "；".join(result["blockers"][:3]))
     return result
 
 
+def issue_execution_overrides(workflow: dict, binding_config: dict, execution: dict | None) -> dict:
+    """Apply the project Issue preference to nodes without a project override."""
+    agent = execution_preferences(execution).get("agentKind") or ""
+    if not agent:
+        return {}
+    binding_overrides = dict((binding_config or {}).get("nodeOverrides") or {})
+    return {key: {"agentKind": agent, "fallbackMode": "strict"}
+            for node in (workflow or {}).get("nodes") or []
+            if node.get("type") in {"ai", "ai_review"}
+            for key in (str(node.get("key") or ""),)
+            if not _execution_layer(binding_overrides.get(key)).get("agentKind")}
+
+
 async def _start_unlocked(session: AsyncSession, task: models.Task, binding: am.PluginBinding,
                 inputs: dict, actor_id: str = "", execution: dict | None = None,
                 instruction: str = "", repo_id: str = "", *,
                 notify: bool = True, entrypoint: str = "task", conversation_turn: dict | None = None,
-                run_id: str | None = None) -> am.WorkflowRun:
+                run_id: str | None = None, new_issue_delivery: bool = False) -> am.WorkflowRun:
     from .conversation_turns import execution_instruction
     instruction = execution_instruction(instruction, conversation_turn)
+    if new_issue_delivery:
+        await session.refresh(binding, with_for_update=True)
     if not binding.enabled:
         raise ValueError("插件绑定已停用")
     version = await session.get(am.PluginVersion, binding.version_id)
@@ -732,6 +754,11 @@ async def _start_unlocked(session: AsyncSession, task: models.Task, binding: am.
     if not version or not plugin or not plugin.enabled or not version.enabled \
             or version.trust_state != "approved":
         raise ValueError("插件版本尚未审批启用")
+    if new_issue_delivery:
+        from . import project_issue_contract
+        if (binding.project_id != task.project_id or version.plugin_id != binding.plugin_id
+                or not project_issue_contract.allows_issue_delivery(version.workflow)):
+            raise ValueError("Issue 自动交付需要本项目的人工验收合并流程")
     from . import plugin_access
     await plugin_access.assert_task_use(session, plugin.id, task)
     capability = dict(version.capability_report or {})
@@ -755,8 +782,11 @@ async def _start_unlocked(session: AsyncSession, task: models.Task, binding: am.
     ).limit(1))).scalar_one_or_none()
     if active is not None:
         raise ValueError("这条需求已经有一个插件流程在运行")
+    execution_overrides = (issue_execution_overrides(version.workflow, binding.config, execution)
+                           if new_issue_delivery else {})
     repo = await _bind_single_project_repo(session, task, repo_id)
-    await _ensure_start_ready(session, task, binding, version, execution, repo=repo)
+    await _ensure_start_ready(session, task, binding, version, execution, repo=repo,
+                              execution_overrides=execution_overrides)
     from . import managed_delivery_context
     delivery_readiness = await managed_delivery_context.capture(
         session, task, binding, plugin)
@@ -768,6 +798,12 @@ async def _start_unlocked(session: AsyncSession, task: models.Task, binding: am.
         run_context["instruction"] = instruction
     else:
         run_context["conversationTurn"] = {key: conversation_turn[key] for key in ("conversationId", "turnId")}
+    if new_issue_delivery:
+        run_context["issueDeliveryOwner"] = {
+            "userId": task.owner_user_id, "clientId": task.owner_client_id,
+        }
+    if execution_overrides:
+        run_context["executionOverrides"] = execution_overrides
     if delivery_readiness:
         run_context["deliveryReadiness"] = delivery_readiness
     run = am.WorkflowRun(
@@ -780,6 +816,10 @@ async def _start_unlocked(session: AsyncSession, task: models.Task, binding: am.
     if task.status == "todo":   # Retrying release stages must not reactivate done or cancelled tasks.
         from . import task_status
         await task_status.mark(session, task, "doing", engine=True, why="run.started")
+    if new_issue_delivery:
+        routing = dict(task.work_routing or {})
+        routing["issueDelivery"] = {"state": "started", "reason": "", "detail": "", "runId": run.id}
+        task.work_routing = routing
     await session.flush()
     if conversation_turn is not None and instruction:
         from . import conversation_content
@@ -837,16 +877,18 @@ async def start(session: AsyncSession, task: models.Task, binding: am.PluginBind
 async def start_with_id(session: AsyncSession, task: models.Task, binding: am.PluginBinding,
                         inputs: dict, *, run_id: str, actor_id: str = "", execution: dict | None = None,
                         instruction: str = "", repo_id: str = "",
-                        conversation_turn: dict | None = None) -> am.WorkflowRun:
+                        conversation_turn: dict | None = None,
+                        new_issue_delivery: bool = False) -> am.WorkflowRun:
     """Start or recover the same server-assigned workflow run for a task operation."""
     return await _start_locked(session, task, binding, inputs, actor_id, execution, instruction, repo_id,
-                               conversation_turn=conversation_turn, run_id=run_id)
+                               conversation_turn=conversation_turn, run_id=run_id,
+                               new_issue_delivery=new_issue_delivery)
 
 
 async def _start_locked(session: AsyncSession, task: models.Task, binding: am.PluginBinding,
                         inputs: dict, actor_id: str, execution: dict | None, instruction: str, repo_id: str, *,
                         notify: bool = True, entrypoint: str = "task", conversation_turn: dict | None = None,
-                        run_id: str | None = None) -> am.WorkflowRun:
+                        run_id: str | None = None, new_issue_delivery: bool = False) -> am.WorkflowRun:
     from .task_requirements import ensure_executable
     ensure_executable(task)
     expected_owner = task.owner_client_id
@@ -871,13 +913,24 @@ async def _start_locked(session: AsyncSession, task: models.Task, binding: am.Pl
                 if current.task_id != task.id or current.binding_id != binding.id:
                     raise ValueError("工作流运行标识已被其他操作使用")
                 return current
+        if new_issue_delivery:
+            prior = await session.scalar(select(am.WorkflowRun.id).where(
+                am.WorkflowRun.task_id == task.id).limit(1))
+            if task.status != "todo" or prior:
+                raise ValueError("这条 Issue 已开始交付")
+            profile = await session.get(am.ProjectAutomationProfile, task.project_id, populate_existing=True)
+            settings = dict((profile.config if profile else {}).get("issueDelivery") or {})
+            binding_id = str(settings.get("bindingId") or (profile.binding_id if profile else ""))
+            if (settings.get("autoRun") is not True or binding_id != binding.id
+                    or settings.get("repoId") not in (None, "", task.repo_id)):
+                raise ValueError("Issue 自动交付配置已更新")
         ensure_available(task, conversation_turn, "workflow")
         from .dispatch_instructions import confirmed_turn
         scope = confirmed_turn(task, conversation_turn, executor="workflow")
         return await _start_unlocked(
             session, task, binding, inputs, actor_id, execution, instruction,
             repo_id, notify=notify, entrypoint=entrypoint, conversation_turn=scope or None,
-            run_id=run_id)
+            run_id=run_id, new_issue_delivery=new_issue_delivery)
     except Exception:
         await session.rollback()
         # Rollback expires ORM objects in the caller's session.

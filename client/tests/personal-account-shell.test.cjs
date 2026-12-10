@@ -29,8 +29,8 @@ test('settings navigation distinguishes the personal information link from the a
   const source = read('components/workspace/workspace-shell.js');
   const groups = vm.runInNewContext(source.match(/const SETTINGS_GROUPS = (\[[\s\S]*?\n  \]);/)[1]);
   assert.equal(groups.some(group => group[0] === '个人账户'), false);
-  const aiGroup = groups.find(group => group[0] === 'AI 与账号');
-  assert.equal(JSON.stringify(aiGroup[1].slice(0, 2)), JSON.stringify(['account', 'usage']));
+  const accountGroup = groups.find(group => group[2] === 'accountUsage');
+  assert.equal(JSON.stringify(accountGroup[1]), JSON.stringify(['account', 'usage']));
   const keys = groups.flatMap(group => group[1]);
   assert.equal(keys.filter(key => key === 'account').length, 1);
   assert.equal(keys.filter(key => key === 'usage').length, 1);

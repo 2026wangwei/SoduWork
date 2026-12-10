@@ -234,12 +234,12 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       } else await archive.retire(profile, row.id, prior?.archive, backup?.archive, false).catch(() => {});
     }
   }
-  async function refresh(id, { verify, journal, allowOversizedPrefix = false } = {}, priorBody) {
+  async function refresh(id, { verify, journal, allowOversizedPrefix = false, updateCatalog = true } = {}, priorBody) {
     // A stricter caller must inspect its own native ownership receipt instead
     // of borrowing a background read authorized only for the local desktop.
     // A desktop preview may return an incomplete prefix. Never share that job
     // with callers reading a complete native history for export or transfer.
-    const key = verify || journal || allowOversizedPrefix ? Symbol(id) : id;
+    const key = verify || journal || allowOversizedPrefix || !updateCatalog ? Symbol(id) : id;
     if (pending.has(key)) return pending.get(key);
     const work = (async () => {
       // Preserve per-turn file receipts when an independent strict read overlaps a capture.
@@ -436,9 +436,12 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
           if (error.historyAccessFailure || error.code === 'HISTORY_CONCURRENT_UPDATE') throw error;
         }
       }
-      await register([{ ...current, deviceHistory: true, historyContentState: 'available',
-        ...replayedUsage(data.snapshot, current),
-        ...(data.historyProtection ? { historyProtection: data.historyProtection } : {}) }], { expectedRevision: current.revision }); check();
+      if (updateCatalog) {
+        await register([{ ...current, deviceHistory: true, historyContentState: 'available',
+          ...replayedUsage(data.snapshot, current),
+          ...(data.historyProtection ? { historyProtection: data.historyProtection } : {}) }], { expectedRevision: current.revision });
+        check();
+      }
       if (workspace?.firstTurnAt && !row.deliveryWorkspaceKey && !row.deviceTransferId && !data.imported &&
           !data.historyProtection && !manifest?.deviceShared && !data.nativeConflict && data.coverage.complete) {
         try {
@@ -466,7 +469,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
   }
   async function saved(id, { refresh: update = false, verify, preferRecorded = false, onlyUpgrade = false,
     continuationPreview = false, freshNativeRead = false, allowUndispatchedTail = continuationPreview,
-    onStoredBody, allowOversizedPrefix = false, recoveredInputs, piDisplayRanges } = {}) {
+    onStoredBody, allowOversizedPrefix = false, recoveredInputs, piDisplayRanges, updateCatalog = true } = {}) {
     const row = await resolve(id);
     if (!row || row.deleted || row.cached) return null;
     const check = readGuard(row, verify); check();
@@ -536,7 +539,9 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       try {
         // Continuation and export must sample admission after the user's request.
         // A shared background read can predate an Agent switch or a queued turn.
-        data = await refresh(row.id, { verify: freshNativeRead || checkTail || verifyReceipts ? check : verify, allowOversizedPrefix }, priorBody);
+        data = await refresh(row.id, {
+          verify: freshNativeRead || checkTail || verifyReceipts ? check : verify, allowOversizedPrefix, updateCatalog,
+        }, priorBody);
         refreshed = true;
         if (checkTail || continuationPreview) inspected = false;
       }
@@ -564,7 +569,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         }
         if (!data) await readDialogue();
         if (!data && transcriptError && error.code === 'NATIVE_HISTORY_MISSING') throw transcriptError;
-        if (!data && !dialogue.length && error.code === 'NATIVE_HISTORY_MISSING') {
+        if (updateCatalog && !data && !dialogue.length && error.code === 'NATIVE_HISTORY_MISSING') {
           await register([{ ...row, historyContentState: 'missing' }]); check();
         }
         if (!data && (!dialogue.length || !['NATIVE_HISTORY_MISSING', 'NATIVE_HISTORY_UNAVAILABLE',

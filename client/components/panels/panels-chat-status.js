@@ -12,6 +12,11 @@
     return i18n.translateText(value);
   }
 
+  function canDraftUnresolvedHistory(snapshot) {
+    return snapshot?.localReplica === true && snapshot.execution?.canContinueOnDevice !== true &&
+      snapshot.historyRecovery?.reasonCode === 'HISTORY_UNRESOLVED_TOOLS';
+  }
+
   function modelDiagnostic(value) {
     const source = String(value || '');
     const http = source.match(/^(.*)（HTTP ([45]\d{2})）( \[soduwork-trace:[a-f0-9]{32}\])?$/);
@@ -458,7 +463,7 @@
       copy.textContent = displayText(elapsedMs());
       copy.classList.remove('swap');
     }
-    function metricsHtml(busy) {
+    function metricsHtml(busy, savedRecoveryEnded = false) {
       const current = state();
       if (current.snap?.status === 'queued' || !current.pending && waitingForStart(current.snap)) {
         const label = current.snap.status === 'queued' ? '排队中' : '等待启动';
@@ -467,7 +472,7 @@
           '<b data-thinking-elapsed>' + elapsedText(queueElapsedMs(current)) + '</b></span></div>';
       }
       const tokens = tokenInfo();
-      const failed = ['failed', 'unreachable', 'no-output', 'incomplete'].includes(current.snap?.status);
+      const failed = savedRecoveryEnded || ['failed', 'unreachable', 'no-output', 'incomplete'].includes(current.snap?.status);
       const label = busy ? '处理中' : failed ? '执行失败' : '已处理';
       return '<div data-chat-node="turn-metrics" class="nturn-metrics" aria-label="' + escape(tx('当前工作统计')) + '">' +
         '<span class="nstatus-metric"><span data-thinking-label>' + tx(label) + '</span> ' +
@@ -489,10 +494,10 @@
       const notices = [];
       const reasonCode = current.snap?.historyRecovery?.reasonCode;
       const newChatLabel = current.snap?.localReplica && (reasonCode === 'HISTORY_TOO_LARGE' ? '新建对话' :
-        ['NATIVE_SEGMENT_UNAVAILABLE', 'HISTORY_UNRESOLVED_TOOLS'].includes(reasonCode) ? '在新对话中继续' : '');
-      if (current.snap?.historyRecovery?.bodyMissing || current.snap?.historyRecovery?.incomplete ||
-          reasonCode === 'HISTORY_RETIRED_TOOL_RECEIPT' ||
-          current.snap?.localReplica && !current.snap.execution?.canContinueOnDevice)
+        reasonCode === 'NATIVE_SEGMENT_UNAVAILABLE' ? '在新对话中继续' : '');
+      if (!canDraftUnresolvedHistory(current.snap) && (current.snap?.historyRecovery?.bodyMissing ||
+          current.snap?.historyRecovery?.incomplete || reasonCode === 'HISTORY_RETIRED_TOOL_RECEIPT' ||
+          current.snap?.localReplica && !current.snap.execution?.canContinueOnDevice))
         notices.push(current.snap.historyRecovery?.reason || '这条历史当前仅可查看');
       if (!busy && (current.snap?.artifactCaptureWarning || current.snap?.artifactBackupIncomplete))
         notices.push(current.snap.artifactCaptureWarning || '部分成果尚未保存到会话档案，请保留原工作目录');
@@ -620,7 +625,7 @@
     };
   }
 
-  const api = { notice, longWork, rotating, work, runtimeBusy, createThinking, outputTokens: usageValue, estimateOutput };
+  const api = { notice, longWork, rotating, work, runtimeBusy, canDraftUnresolvedHistory, createThinking, outputTokens: usageValue, estimateOutput };
   global.ChatStatus = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

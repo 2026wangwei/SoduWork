@@ -685,6 +685,26 @@ class RequirementRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status_code, 409, response.text)
         self.assertFalse(self.calls)
 
+    async def test_direct_dispatch_passes_a_fresh_repository_plan_even_without_dev_flow(self):
+        async with self.sessions() as session:
+            session.add_all([
+                models.Project(id="project", name="Project"),
+                models.Repo(id="repo", project_id="project", name="Repo",
+                            git_url="https://example.invalid/team/repo.git",
+                            default_branch="main", local_dir="project-source"),
+            ])
+            await session.commit()
+        response = await self.post({**self.body(), "repo": {"id": "repo", "branch": "release", "flow": False}})
+        self.assertEqual(response.status_code, 200, response.text)
+        cfg, picked, extra = self.calls[0]
+        self.assertEqual(extra["workspacePolicy"], {
+            "isolated": True, "isolationKey": extra["dispatchId"], "requireFresh": True,
+        })
+        repo = ai_remote._ctx_for_runner(extra, self.runner)["workspace"]["repo"]
+        self.assertEqual(repo["gitUrl"], "https://example.invalid/team/repo.git")
+        self.assertEqual(repo["branch"], "release")
+        self.assertFalse(repo["flow"])
+
     async def test_confirmed_attachment_identity_survives_same_name_and_bytes(self):
         digest = hashlib.sha256(b"good").hexdigest()
         async with self.sessions() as session:

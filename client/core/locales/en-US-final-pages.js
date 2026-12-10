@@ -235,6 +235,8 @@
     "需求已记录，正在等待第一个执行阶段。": "Issue recorded; waiting for the first execution stage.",
     "正在整理需求全链路…": "Preparing complete issue history…",
     "认领需求": "Claim issue",
+    "已认领，需求移至待开始": "Issue claimed and moved to Ready",
+    "已提交代码，等待确认合并": "Code submitted and awaiting merge confirmation",
     "分派需求": "Assign issue",
     "转派需求": "Reassign issue",
     "退回需求池": "Return to Issues",

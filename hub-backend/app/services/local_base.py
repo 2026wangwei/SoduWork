@@ -517,7 +517,7 @@ _PERSIST_KEYS: tuple[str, ...] = ("cli", "ws", "taskId", "state", "started", "en
                  "failureKind", "failurePath", "cliSid", "model", "pid", "seq", "segment", "round",
                  "tokens", "ctxWindow", "ctxWindowKnown", "usage", "firstStarted",
                  "detached", "mode", "title", "gitDelivery", "codeTask", "artifactMode",
-                 "workspaceGuard", "workspaceManaged", "executionPolicy", "turnCompleted",
+                 "workspaceGuard", "workspaceManaged", "baseHead", "executionPolicy", "turnCompleted",
                  "completionRetries", "expectedOutputPaths", "expectedOutputBaseline",
                  "executionPolicyState", "executionPolicyViolation")
 

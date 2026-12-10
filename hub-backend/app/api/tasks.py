@@ -1690,14 +1690,20 @@ async def ai_session_task(
     t = await _view_task(session, client, tid)
     from ..services import task_access
 
-    from ..services import cloud_acceptance
+    from ..services import cloud_acceptance, issue_execution_recovery
     acceptance = await cloud_acceptance.status(session, tid)
 
-    def with_conversation_access(page):
+    async def with_conversation_access(page):
         result = dict(page or {})
         if acceptance:
             result.update(mobileAcceptance=acceptance, canSend=False,
                           readOnlyReason="自动验收会话保留本轮报告；请回到原需求查看结果或重新发起验收")
+            return result
+        if issue_execution_recovery.linked(t, str(result.get("workflowRunId") or "")):
+            result.update(canSend=False, canStop=False)
+            result.update(await issue_execution_recovery.projection(session, t, client, result))
+            result["readOnlyReason"] = (result.get("workflowRecovery") or {}).get(
+                "reason") or "按需求流程查看执行、验收与交付"
             return result
         # Cloud execution is still pinned to its original Runner.  `canSend`
         # only means this account device may append a turn through Hub.
@@ -1737,13 +1743,13 @@ async def ai_session_task(
         await execution_sessions.ingest_live_snapshot(session, t, ref, live, d)
         await session.commit()
         cached = await execution_sessions.read_task(session, tid, ref, int(since or 0), limit=limit)
-        return with_conversation_access(cached or live)
+        return await with_conversation_access(cached or live)
     cached = await execution_sessions.read_task(session, tid, ref, int(since or 0), limit=limit)
     if cached is not None:
         cached["liveError"] = live.get("error") or "执行机当前不在线"
         cached["canStop"] = False
-        return with_conversation_access(cached)
-    return with_conversation_access(live)
+        return await with_conversation_access(cached)
+    return await with_conversation_access(live)
 
 
 @router.post("/tasks/{tid}/ai-say")
@@ -1774,6 +1780,10 @@ async def ai_say_task(
         t = await _view_task(session, client, tid)
     if not _task_access.can_continue_execution(t, client):
         raise HTTPException(403, "当前账号只能查看此执行会话")
+    from ..services import issue_execution_recovery
+    issue_run_id = str(((t.work_routing or {}).get("issueDelivery") or {}).get("runId") or "")
+    if issue_execution_recovery.linked(t, issue_run_id):
+        raise HTTPException(409, "这条需求由工作流管理，请在需求流程中重试失败阶段")
     ev_row = await ai_exec.last_dispatch_event(session, tid)
     if ev_row is None:
         raise HTTPException(status_code=400, detail="这条需求还没交给 AI")

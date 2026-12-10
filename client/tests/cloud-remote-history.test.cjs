@@ -95,10 +95,92 @@ test('unavailable cloud discovery leaves unknown archives to local ownership che
     identityOf: async () => current,
     request: async () => { requests++; throw Error('offline fixture'); } });
   assert.equal(await controller.reopen('local-archive', 'view'), null);
-  assert.equal(requests, 1);
+  assert.equal(requests, 2);
   current = { ...current, session: '' };
   assert.equal(await controller.reopen('local-archive', 'view-expired'), null);
-  assert.equal(requests, 1, 'invalid credentials never reach the cloud directory');
+  assert.equal(requests, 2, 'invalid credentials never reach either directory');
+});
+
+test('managed Issue history opens a read-only, device-owned execution with its listed ref', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'soduwork-issue-history-'));
+  let view, current = identity(), optionalMissing = false;
+  t.after(async () => { await view?.close(); await fs.rm(root, { recursive: true, force: true }); });
+  const seen = [];
+  const fixture = { sessionId: 'task-execution:req', id: 'task-execution:req', taskId: 'req',
+    ref: 'candidate', ownerClientId: 'desktop', workflow: true, canSend: false, canContinue: false,
+    adapterId: 'codex', target: { runnerId: 'runner', runnerKind: 'work-computer' }, title: 'Fix Issue', at: 100 };
+  const baseRow = { sessionId: 'actual-chat', taskId: 'req', ref: 'user-chat', title: 'User conversation' };
+  const request = async (_, route, options) => {
+    seen.push({route, options});
+    if (route.startsWith('/cloud-conversations/issue-executions?')) {
+      if (optionalMissing) throw Object.assign(Error('old Hub'), {status: 404});
+      return { chats: [fixture, { ...fixture, id:'task-execution:bad', sessionId:'task-execution:bad', taskId:'bad',
+        ownerClientId:'another-device' }] };
+    }
+    if (route.startsWith('/cloud-conversations?')) return { chats: [baseRow, {id: 'cloud-task:req', taskId:'req', ref:''}] };
+    if (route === '/tasks/req') return { id:'req', kind:'requirement', title:'Fix Issue',
+      workRouting:{issueDelivery:{state:'started',runId:'workflow'}} };
+    if (route.includes('/ai-session?')) {
+      assert.equal(new URL(route, 'https://test.invalid').searchParams.get('ref'), 'candidate');
+      return {ok:true,ref:'candidate',taskId:'req',runnerId:'runner',runnerClientId:'desktop',status:'done',
+        workflowRunId:'workflow',engine:'codex',canSend:true,executionContext:{strategy:'workflow',
+          location:{mode:'remote'},runner:{runnerId:'runner',clientId:'desktop'}}, last:1, persistedThrough:1,
+        items:[{seq:1,kind:'say',text:optionalMissing ? 'Other account result' : 'Fixture completed'}]};
+    }
+    if (route.endsWith('/attachments')) return [];
+    assert.fail(route);
+  };
+  const service = () => create({ app:{getPath:()=>root}, remoteDirectory:true, identityOf:async()=>current,
+    request, interval:60000 });
+  const controller = service();
+  const rows = (await controller.history()).chats;
+  assert.deepEqual(rows.map(row=>row.id).sort(), ['actual-chat','task-execution:req']);
+  assert.equal(rows.find(row=>row.id === fixture.id).readOnly, true);
+  assert.equal((await controller.historyEntry(fixture.id)).ownerClientId, 'desktop');
+  view = await controller.reopen(fixture.id, 'window');
+  assert.equal(view.snapshot().cloudHandoff.ref, 'candidate');
+  for(let i=0;i<50&&!view.snapshot().messages.length;i++) await new Promise(resolve=>setTimeout(resolve,10));
+  assert.ok(view.snapshot().messages.some(row=>row.blocks?.some(block=>block.text==='Fixture completed')));
+  assert.equal((await view.send('continue')).ok,false);
+  assert.equal((await view.cancel()).ok,false);
+  assert.equal(seen.some(({options})=>options?.method==='POST'),false);
+  assert.equal((await controller.forget(fixture.id)).ok,false);
+  await view.close(); view=null;
+  current=identity('bob');
+  await assert.rejects(controller.reopen(fixture.id, 'other-account'));
+  optionalMissing=true;
+  assert.deepEqual((await service().history()).chats.map(row=>row.id), ['actual-chat','cloud-task:req']);
+  // Even when two test Hubs have identical task/Runner IDs, replay journals are account-scoped.
+  const second=service();
+  optionalMissing=false;
+  await second.history();
+  optionalMissing=true;
+  view=await second.reopen(fixture.id,'other-profile-window');
+  for(let i=0;i<50&&!view.snapshot().messages.length;i++) await new Promise(resolve=>setTimeout(resolve,10));
+  assert.deepEqual(view.snapshot().messages.flatMap(row=>(row.blocks||[]).map(b=>b.text)), ['Other account result']);
+});
+
+test('only a proven empty sync placeholder yields to its Issue history entry', async t => {
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'soduwork-issue-shadow-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const current=identity();
+  const scope=require('../main/conversation/cloud-execution-sync').scope(current);
+  const owner=require('../main/platform-connections/runtime.cjs').connectionScope(current);
+  const hash=value=>require('node:crypto').createHash('sha256').update(value).digest('hex');
+  const receipts=path.join(root,'conversation-handoffs');
+  await fs.mkdir(receipts);
+  for(const [id,ref] of [['empty',''],['real','user-ref']]) {
+    const transferId=hash(scope+'\0'+id), sessionId='cloud-sync-'+transferId.slice(0,40);
+    await fs.writeFile(path.join(receipts,hash(sessionId)+'.json'),JSON.stringify({
+      taskId:'req', ref, owner, syncOwner:scope, syncId:id, transferId, sessionId,
+      phase:'committed',entryKind:'cloud',title:id,syncState:{ref,cursor:0,pages:[]}}));
+  }
+  const controller=create({app:{getPath:()=>root},identityOf:async()=>current,remoteDirectory:true,
+    request:async(_,url)=>({chats:url.includes('/issue-executions')?[{
+      id:'task-execution:req',sessionId:'task-execution:req',taskId:'req',ref:'actual',title:'Issue',
+      target:{runnerId:'runner'},ownerClientId:'desktop',workflow:true,canSend:false,canContinue:false}]:[]})});
+  assert.deepEqual((await controller.history()).chats.map(row=>row.title).sort(), ['Issue','real']);
+  assert.equal((await fs.readdir(receipts)).length,2);
 });
 
 test('a verified remote alias repairs the visible title of a legacy receipt for the same task', async t => {

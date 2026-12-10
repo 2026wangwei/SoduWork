@@ -46,6 +46,7 @@
 </script>
 <link rel="stylesheet" href="theme/variables.css">
 <link rel="stylesheet" href="components/client-auth/client-auth.css">
+<link rel="stylesheet" href="components/client-auth/first-run.css">
 <link rel="stylesheet" href="components/client-auth/quota-notice.css">
 <link rel="stylesheet" href="components/client-auth/account-center.css">
 <link rel="stylesheet" href="components/client-auth/device-direct.css">
@@ -268,6 +269,7 @@
   <div class="set-group"><div class="k">工作目录</div>
     <div class="hub-row"><input id="workRootInput" class="hub-input" type="text" readonly spellcheck="false" aria-label="工作目录"><button id="workRootSave" class="hub-save" type="button">选择文件夹</button></div>
     <div class="set-note" id="workRootNote" role="status">选择后自动保存，重启后继续使用所选目录。</div></div>
+  <div class="set-group"><button id="firstRunEdit" class="hub-save" type="button">个性化设置</button></div>
   <div class="set-group set-access-default"><div class="k">默认授权模式</div>
     <div id="defaultAccessModes" class="set-access-options" role="radiogroup" aria-label="默认授权模式" aria-busy="true">
       <button type="button" data-default-access="standard" role="radio" aria-checked="true" disabled><b>默认权限</b><small>工作区内处理文件，其他操作按需确认</small></button>
@@ -466,6 +468,8 @@
 <script src="components/client-auth/account-verification.js"></script>
 <script src="components/client-auth/account-center.js"></script>
 <script src="components/client-auth/device-direct.js"></script>
+<script src="components/client-auth/first-run-copy.js"></script>
+<script src="components/client-auth/first-run.js"></script>
 <script src="components/client-auth/client-auth.js"></script>
 <script src="components/client-auth/legal-updates.js"></script>
 <script src="components/panels/task-priority.js"></script>

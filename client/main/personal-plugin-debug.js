@@ -139,6 +139,7 @@ function create({ record, save, executeNode, stopNode, preflight, answerPermissi
           }
           if (node.status !== 'running') {
             node.attempt++; node.status = 'running'; node.reason = '';
+            delete node.failureCode;
             node.dispatchId = 'plugin-debug:' + record.id + ':' + node.key + ':' + node.attempt;
             node.startedAt = Date.now();
           }
@@ -149,8 +150,11 @@ function create({ record, save, executeNode, stopNode, preflight, answerPermissi
         } catch (error) {
           if (record.status === 'cancelled') return { ok: true, cancelled: true };
           node.status = 'failed'; node.reason = String(error.message || '节点执行失败');
+          if (error.code === 'WORKFLOW_DECISION_BLOCKED') node.failureCode = error.code;
           record.status = 'failed'; record.reason = node.reason; commit();
-          message((record.mode === 'conversation' ? '协作暂停：' : '插件调试暂停：') + node.reason + '。请在输入框上方处理，后续步骤尚未执行。',
+          const pause = record.mode === 'conversation' ? '协作暂停：' + node.reason :
+            '插件调试暂停：' + node.reason + '。请在输入框上方处理，后续步骤尚未执行。';
+          message(pause,
             record.id + ':' + node.key + ':' + node.attempt + ':failed');
         }
       }

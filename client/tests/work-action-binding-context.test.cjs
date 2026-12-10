@@ -173,7 +173,7 @@ test('new compose preserves an explicit repository and clears it on a later unbo
   };
   c.window = c; c.global = c; vm.createContext(c);
   vm.runInContext(read('compose-surface'), c);
-  const source = read('panels-compose'), start = source.indexOf('  function openComposePanel(payload)');
+  const source = read('panels-compose'), start = source.indexOf('  const historySubmissions = new WeakMap()');
   vm.runInContext(source.slice(source.indexOf('  function advanceStarterView()'), source.indexOf('  function _leaveStarterForHistory()')), c);
   const end = source.indexOf('  function closeComposePanel()', start);
   assert(start >= 0 && end > start); vm.runInContext(source.slice(start, end), c);

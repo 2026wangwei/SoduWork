@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "sourceHash": "c1caf9aaac45c8f1aae8ed98f0f09b39e2a6a91f1f1fc7272b34b2420c11401e",
-  "assetHash": "bf67b7f97bd40d96e978be9e475042a980d00d273e77ccdc6a3f06351905af7c",
+  "sourceHash": "5fa390885e19107378aa38f2b52c6d8b002279e61fd77decdda8b92a8d29f279",
+  "assetHash": "bcab98a9f81565988c1f65716ec6faa6a31f6c2d9a1f99206142219cc6a91ddf",
   "runtimeCatalogSha256": "c5b22865efd96603d5eeb4e0cdad72d9261af1d60e873fab0c9168468d420013",
   "files": [
     {
@@ -481,7 +481,7 @@
     },
     {
       "path": "components/panels/agent-brand.css",
-      "sha256": "6e91a5b9e18c1974dcd5fd87df5c6ebc5fc49ab7dbae533ab108b476f678aacd",
+      "sha256": "b873d3121635a733fd708a195d26da00f377fa20132446e08699b1e0569f0894",
       "bytes": 3655
     },
     {

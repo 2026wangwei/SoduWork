@@ -205,6 +205,7 @@
     // Fresh empty controls must not overwrite a pending new-conversation draft.
     if (global.NativeChat?.withDraftRestore) NativeChat.withDraftRestore(() => ctx._bind(p));
     else ctx._bind(p);
+    global.SoduWorkFirstRun?.mountStarter(p.querySelector('.cp-hero-note'), p.querySelector('#cpInput'));
     return p;
   }
     function _bind(p) {

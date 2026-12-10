@@ -204,6 +204,11 @@
   async function refresh() {
     await Promise.allSettled([typeof Store !== 'undefined' ? Store.refreshTasks?.({ reconnect: true }) : null, global.TaskApprovalInbox?.refresh(), loadProjects()]); render();
   }
+  async function refreshOnFocus() {
+    if (!panel()?.classList.contains('show') || document.visibilityState === 'hidden' || typeof Store === 'undefined') return;
+    // Reconcile missed task events when the user returns from another window.
+    try { await Store.refreshTasks?.(); render(); } catch (_) { /* Keep the last verified snapshot. */ }
+  }
   /* Stage changes that cross execution boundaries must go through Hub facts.
      The preparation helper only handles intake/clarifying/ready; reviewing is
      a pending review ApprovalRequest and delivered is status=done. */
@@ -507,6 +512,7 @@
   }
   global.addEventListener('soduwork-approvals-changed',() => render());
   global.addEventListener('soduwork-task-source',() => render());
+  global.addEventListener('focus', () => { void refreshOnFocus(); });
   global.addEventListener('soduwork-data-scope-changed',() => { identity = null; syncIdentity(); render(true); if (panel()?.classList.contains('show')) void loadProjects(); });
   global.RequirementsBoard = {open,close,refresh,render,move,maintain,context};
   global.openHistoryBoard = open; global.openTaskCenter = open; global.closeHistoryBoard = close; global._renderHistoryBoard = render;

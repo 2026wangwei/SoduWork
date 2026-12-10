@@ -470,6 +470,8 @@ async function open(opts) {
   const materializedMedia = new Set();
   const turnQueue = createTurnQueue(undefined, result => result?.summaryOnly ? undefined : handle.captureDelivery?.());
   const modelRecovery = require('./model-recovery').create({
+    getHistory: () => piSession.messages,
+    getTools: () => acc.state.tools,
     beforeRetry: async ({ authExpired, modelName, modelProviderId } = {}) => {
       if (!authExpired) return;
       // The queue applies a newly selected model before normal send preflight.
@@ -751,6 +753,7 @@ async function open(opts) {
       if (next.stopRequested) return { ok: true, cancelled: true, manualStop: true };
       if (next.options.summaryReceipt) return modelRecovery.summarize(state, next);
       next.messageFrom = piSession.messages?.length || 0;
+      next.toolFrom = acc.state.tools.length;
       const result = await handle.send(next.text, next.attachments, { ...next.options, fromQueue: true });
       return runControl.finishRecovery(run, result);
     });

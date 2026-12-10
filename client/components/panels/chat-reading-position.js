@@ -171,13 +171,21 @@
       const turns = summaries.prepare(snap, finals), shownTurns = new Set();
       const byMessage = new Map(), seenTools = [];
       const inRange = tools.filter(tool => history.messageIndices[tool.after] >= start && history.messageIndices[tool.after] < end);
-      for (const tool of global.ChatTools.groupConsecutiveCommands(inRange, snap.messages)) {
+      const reviewCards = ctx._historyReviewCards(snap);
+      const workCards = ctx._workCards?.timeline?.(snap.messages, 0, snap) || [];
+      const localBoundary = absolute => {
+        const index = history.messageIndices.findIndex(owner => owner >= absolute);
+        return index < 0 ? snap.messages.length : index;
+      };
+      const timeline = ctx._commandTimeline?.(snap, inRange, {
+        start: localBoundary(start), end: localBoundary(end), historicalPage: true,
+        boundaries: new Set([...reviewCards, ...workCards].map(card => card.index)),
+      }) || { tools: global.ChatTools.groupConsecutiveCommands(inRange, snap.messages), folded: new Set() };
+      for (const tool of timeline.tools) {
         if (!byMessage.has(tool.after)) byMessage.set(tool.after, []);
         byMessage.get(tool.after).push(tool);
       }
       const bodies = [], owners = new Map(), renderedMessages = new WeakMap();
-      const reviewCards = ctx._historyReviewCards(snap);
-      const workCards = ctx._workCards?.timeline?.(snap.messages, 0, snap) || [];
       let submission = history.leadingUserSubmissionId || '', turnPlugins;
       for (const [index, message] of snap.messages.entries()) {
         if (message.role === 'user') { submission = message.submissionId || ''; turnPlugins = message.plugins || []; }
@@ -194,7 +202,8 @@
         }
         if (user) agents?.breakRun?.();
         agents?.before(prefix, user ? null : message.sourceAgent, anchor, !user);
-        const source = ctx._historyMessageHtml(snap, index, finals.has(index) && !turn?.outcome, turn?.lastToolBlock ?? -1, turnPlugins);
+        const source = ctx._historyMessageHtml(snap, index, finals.has(index) && !turn?.outcome,
+          turn?.lastToolBlock ?? -1, turnPlugins, timeline.folded.has(index));
         bodies.push(source);
         owners.set(index, row);
         row.append(global.ChatDomPatch.htmlFragment(prefix.join('')));
@@ -274,7 +283,11 @@
           if (global.ChatTools.toggleGroup(event.target, ctx._openToolGroup)) return;
           const thought = event.target.closest('[data-think]');
           if (thought) {
-            thought.setAttribute('aria-expanded', String(thought.closest('.nthink').classList.toggle('open')));
+            const open = thought.closest('.nthink').classList.toggle('open');
+            const key = thought.getAttribute('data-think');
+            if (open) ctx._openThink.add(key);
+            else ctx._openThink.delete(key);
+            thought.setAttribute('aria-expanded', String(open));
             return;
           }
           const button = event.target.closest('[data-tool],[data-tool-detail-retry]');

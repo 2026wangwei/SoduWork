@@ -220,7 +220,7 @@ def _selected(item: dict | None, source: str, reason: str) -> dict | None:
 
 
 
-def with_client_runner_scope(ctx: dict, client_id: str) -> dict:
+def with_client_runner_scope(ctx: dict, client_id: str, *, runner_id: str = "") -> dict:
     """Employee AI dispatch is restricted to the current device's Runner, without cross-machine or
     Hub fallback.
     """
@@ -230,10 +230,12 @@ def with_client_runner_scope(ctx: dict, client_id: str) -> dict:
     out["_runnerAllowedOrgs"] = []
     out["_clientRunnerOnly"] = True
     out["_dispatchClientId"] = cid
+    if runner_id:
+        out["_pinnedClientRunnerId"] = runner_id
     try:
         from . import runner_hub
-        runner = runner_hub.for_client(cid)
-        out["_runnerAllowedRunners"] = [runner.id] if runner is not None else []
+        runner = runner_hub.get(runner_id) if runner_id else runner_hub.for_client(cid)
+        out["_runnerAllowedRunners"] = [runner.id] if runner is not None and runner.client_id == cid else []
     except Exception:
         out["_runnerAllowedRunners"] = []
     return out
@@ -257,8 +259,9 @@ def resolve_kind(ctx: dict, kind: str, client_id: str = "",
                 scoped_client = str((ctx or {}).get("_dispatchClientId") or client_id or "")
                 if not scoped_client or (client_id and str(client_id) != scoped_client):
                     return None
-                runner = runner_hub.for_client(scoped_client)
-                if runner is None or not runner_hub.can_dispatch(runner):
+                pinned_id = ctx.get("_pinnedClientRunnerId")
+                runner = runner_hub.get(pinned_id) if pinned_id else runner_hub.for_client(scoped_client)
+                if runner is None or runner.client_id != scoped_client or not runner_hub.can_dispatch(runner):
                     return None
                 if cli and not any(str(a.get("key") or "") == cli for a in runner.agents or []):
                     return None

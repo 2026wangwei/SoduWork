@@ -58,7 +58,8 @@ app.whenReady().then(async () => {
       // The initial window starts inside the last turn of the medium archive.
       // Its user's saved timestamp is needed to display the final reply duration.
       const longTurn = id === 'history-medium' && index >= 200;
-      const question = longTurn ? index === 200 : index % 2 === 0;
+      const commandTurn = id === 'history-long' && index >= 143 && index <= 145;
+      const question = !commandTurn && (longTurn ? index === 200 : index % 2 === 0);
       const turn = longTurn ? 100 : Math.floor(index / 2);
       const elapsedMs = longTurn ? Math.round(23000 * (index - 200) / (count - 201)) : question ? 0 : 23000;
       const timestamp = Date.UTC(2026, 0, 1) + turn * 60000 + elapsedMs;
@@ -69,9 +70,15 @@ app.whenReady().then(async () => {
       if (id === 'history-long' && index === 135) content = [{ type: 'thinking', thinking: 'Saved early reasoning' }];
       if (id === 'history-long' && index === 137)
         content.push({ type: 'toolCall', id: 'cancelled-edit', name: 'edit', arguments: { path: 'fixture.txt' } });
+      if (commandTurn) content = index === 144
+        ? [{ type: 'thinking', thinking: 'Archived command reasoning' }]
+        : [{ type: 'toolCall', id: 'command-' + index, name: 'bash', arguments: { command: 'fixture-command' } }];
       entries.push({ type: 'message', id: 'm' + index, parentId: index ? entries.at(-1).id : null,
         timestamp: new Date(timestamp).toISOString(), message: { role: question ? 'user' : 'assistant', timestamp,
           content, ...(question ? {} : { completedAt: timestamp, stopReason: 'stop' }) } });
+      if (commandTurn && index !== 144) entries.push({ type: 'message', id: 'result-' + index, parentId: 'm' + index,
+        message: { role: 'toolResult', toolName: 'bash', toolCallId: 'command-' + index, timestamp,
+          content: [{ type: 'text', text: 'Fixture command receipt' }], isError: false } });
       if (id === 'history-long' && index === 137) entries.push({ type: 'message', id: 'edit-result', parentId: 'm137',
         message: { role: 'toolResult', toolName: 'edit', toolCallId: 'cancelled-edit', timestamp, content: [], isError: false,
           details: { soduWorkAccessChange: { state: 'cancelled', cancelReason: 'access-change' } } } });
@@ -227,6 +234,20 @@ app.whenReady().then(async () => {
     await until(contains(first, marker(row.id, 104)), 'Nearest prior page is above the live transcript');
     assert.equal(await js(contains(region + ' > :last-child', '用时 23s')), true);
     assert.equal(await js(contains(region, 'Saved early reasoning')), true);
+    assert.deepEqual(await js(`(() => {
+      const page = document.querySelector('.nchat-archive');
+      const owners = [143, 144, 145].map(i => page.querySelector('[data-history-index="' + i + '"]'));
+      const card = owners[0]?.querySelector('.ntool-batch.has-reasoning');
+      const group = card?.querySelector('[data-tool-group]'), thought = card?.querySelector('[data-think]');
+      const collapsed = group?.getAttribute('aria-expanded') === 'false';
+      group?.click();
+      thought?.click();
+      return { owners: owners.filter(Boolean).length, collapsed, count: card?.querySelector('.ntool-batch-count')?.textContent,
+        opened: group?.getAttribute('aria-expanded') === 'true' && thought?.getAttribute('aria-expanded') === 'true',
+        thoughtInCard: card?.textContent.includes('Archived command reasoning'),
+        standalone: owners.some(row => row?.querySelector('.nmsg > .nthink')),
+        nextPrompt: page.querySelector('[data-history-index="146"] .nmsg.user')?.textContent.includes('history-long message 146.') };
+    })()`), { owners: 3, collapsed: true, count: '2 次调用', opened: true, thoughtInCard: true, standalone: false, nextPrompt: true });
     await js(node(region + ' [data-tool="history-long:cancelled-edit"]') + '.click()');
     await until(contains(region + ' .ntool.open pre', '此操作在执行前因权限调整而取消'), 'Read the archived tool receipt inline');
     const anchorSelector = '[data-history-index="104"]';

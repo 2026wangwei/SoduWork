@@ -7,8 +7,10 @@ from datetime import timedelta
 from sqlalchemy import or_, select
 
 from ..db import SessionLocal
-from ..repository_issue_models import RepositoryIssueLink as Link, RepositoryIssueSync as Sync
-from . import repository_issue_sync as sync, resource_leases
+from ..repository_issue_models import RepositoryIssueLink as Link
+from ..repository_issue_models import RepositoryIssueSync as Sync
+from . import issue_auto_dispatch, resource_leases
+from . import repository_issue_sync as sync
 
 log = logging.getLogger("uvicorn.error")
 
@@ -93,6 +95,11 @@ async def one(catalog_id, limit):
             return
         except Exception as exc:
             log.warning("repository issue scan failed repository=%s type=%s", catalog_id, type(exc).__name__)
+        try:
+            await issue_auto_dispatch.dispatch_for_catalog(session, catalog_id)
+        except Exception as exc:
+            await session.rollback()
+            log.warning("repository issue dispatch failed repository=%s type=%s", catalog_id, type(exc).__name__)
         try:
             await writebacks(session, catalog_id)
         except resource_leases.LeaseBusy:

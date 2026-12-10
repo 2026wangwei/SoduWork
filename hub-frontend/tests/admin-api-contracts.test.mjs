@@ -75,6 +75,31 @@ test('mail reauthentication exposes the structured 403 code and preserves the ac
   assert.ok(f.exports.getToken())
 })
 
+test('creating a GitHub actor binding posts the selected source and enrolled device', async t => {
+  const f = await fixture(t)
+  const body = { integration_id: 'github-source', external_actor: 'example-user', client_id: 'desktop-device' }
+  f.respond(200, { id: 'new-binding' })
+  assert.deepEqual(await f.api.createBinding(body), { id: 'new-binding' })
+  assert.equal(f.requests[0].method, 'POST')
+  assert.equal(f.requests[0].path, '/api/v1/admin/bindings')
+  assert.deepEqual(JSON.parse(f.requests[0].body), body)
+})
+
+test('project Issue delivery checks and saves the selected repository and opt-in policy', async t => {
+  const f = await fixture(t)
+  const checks = { sync: { state: 'ready' }, execution: { state: 'pending' }, delivery: { state: 'ready' } }
+  const body = { catalogId: 'catalog-1', repoId: 'repo-1', issueSyncEnabled: true,
+    autoRun: false, agentKind: '', bindingId: '', fallbackToOwner: false }
+  f.respond(200, { projectId: 'project/1', checks, ...body })
+  assert.deepEqual((await f.api.projectIssueDelivery('project/1')).checks, checks)
+  assert.equal((await f.api.saveProjectIssueDelivery('project/1', body)).autoRun, false)
+  assert.deepEqual(f.requests.map(({ method, path }) => [method, path]), [
+    ['GET', '/api/v1/admin/automation-projects/project%2F1/issue-delivery'],
+    ['PUT', '/api/v1/admin/automation-projects/project%2F1/issue-delivery'],
+  ])
+  assert.deepEqual(JSON.parse(f.requests[1].body), body)
+})
+
 test('client release upload sends one installer and channel without a signing manifest', async t => {
   const f = await fixture(t)
   f.respond(200, { ok: true, created: true })

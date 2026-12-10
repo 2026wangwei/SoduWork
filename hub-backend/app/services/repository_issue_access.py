@@ -146,7 +146,8 @@ async def claim(session, client, tid):
         return {"ok": False, "reason": "inactive"}
     task = await session.scalar(select(models.Task).where(models.Task.id == tid)
         .with_for_update().execution_options(populate_existing=True))
-    if task is None or not await linked(session, tid):
+    catalog_id = await session.scalar(select(Link.catalog_id).where(Link.task_id == tid)) if task is not None else None
+    if not catalog_id:
         return {"ok": False, "reason": "not_found"}
     if not await is_member(session, client, task):
         return {"ok": False, "reason": "out_of_scope"}
@@ -154,9 +155,17 @@ async def claim(session, client, tid):
         return {"ok": False, "reason": "already_claimed"}
     if not _claimable(task):
         return {"ok": False, "reason": "not_claimable"}
+    assignment = {"owner_client_id": client.id, "owner_user_id": uid, "assignee_user_id": uid,
+                  "pool_org_id": None, "triage_stage": "ready"}
+    if task.origin == "github_issue" and not (task.repo_id or task.project_id):
+        from .repository_issue_sync import github_project_mapping
+        catalog = await session.get(automation_models.ScmRepository, catalog_id)
+        mapping = await github_project_mapping(session, catalog) if catalog else None
+        if mapping:
+            repo, project = mapping
+            assignment.update(repo_id=repo.id, project_id=project.id)
     claimed = await session.execute(update(models.Task).where(models.Task.id == tid,
-        claimable_clause(), visible_clause(client)).values(owner_client_id=client.id, owner_user_id=uid,
-            assignee_user_id=uid, pool_org_id=None, triage_stage="ready")
+        claimable_clause(), visible_clause(client)).values(**assignment)
         .returning(models.Task.id).execution_options(synchronize_session=False))
     # SQLite reports rowcount=-1 for WITH ... UPDATE; RETURNING also keeps the
     # conditional ownership result reliable on PostgreSQL.

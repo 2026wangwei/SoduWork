@@ -273,13 +273,14 @@
     if (!items.length) return '';
     const summary = batchSummary(items);
     const id = String(key || (items[0] && items[0].id) || 'batch');
-    if (summary.commandsOnly) {
-      const endedWithErrors = summary.state === 'error';
-      const title = endedWithErrors
-        ? summary.total + ' 次命令调用，其中 ' + summary.errors + ' 次异常'
-        : summary.title;
-      const detail = endedWithErrors ? '' : summary.errors ? '其中 ' + summary.errors + ' 次异常'
-        : summary.state !== 'running' ? summary.detail : '';
+    const hasReasoning = summary.commandsOnly && items.some(tool => tool.commandActivity);
+    const endedWithErrors = summary.commandsOnly && summary.state === 'error';
+    const title = endedWithErrors
+      ? summary.total + ' 次命令调用，其中 ' + summary.errors + ' 次异常'
+      : summary.title;
+    const detail = !summary.commandsOnly ? summary.detail : endedWithErrors ? '' :
+      summary.errors ? '其中 ' + summary.errors + ' 次异常' : summary.state !== 'running' ? summary.detail : '';
+    if (summary.commandsOnly && !hasReasoning) {
       return '<div class="ntool-batch ' + summary.state +
         '" data-tool-node="batch:commands:' + esc(id) + '">' +
         '<div class="ntool-batch-head ntool-summary">' + icon(items[0]) +
@@ -288,15 +289,19 @@
           (detail ? '<span class="ntool-batch-detail">' + esc(detail) + '</span>' : '') +
         '</div></div>';
     }
-    const rows = typeof itemHtml === 'function' ? items.map(itemHtml).join('') : '';
-    return '<div class="ntool-batch ' + summary.state + (open ? ' open' : '') +
+    const rows = typeof itemHtml === 'function' ? items.map(item => {
+      const activity = item.commandActivity;
+      return (activity?.before || '') + itemHtml(item) + (activity?.after || '');
+    }).join('') : '';
+    const count = summary.total > 1 && !endedWithErrors ? summary.total + (summary.commandsOnly ? ' 次调用' : ' 项') : '';
+    return '<div class="ntool-batch ' + summary.state + (hasReasoning ? ' has-reasoning' : '') + (open ? ' open' : '') +
       '" data-tool-node="batch:' + esc(id) + '">' +
       '<button class="ntool-batch-head" type="button" data-tool-group="' + esc(id) +
         '" aria-expanded="' + (open ? 'true' : 'false') + '">' +
         icon(items[0]) +
-        "<span class=\"ntool-batch-copy\"><b class=\"ntool-batch-title\">" + esc(summary.title) + '</b>' +
-          (summary.detail ? '<span class="ntool-batch-detail">' + esc(summary.detail) + '</span>' : '') + '</span>' +
-        (summary.total > 1 ? '<span class="ntool-batch-count">' + summary.total + ' 项</span>' : '') +
+        "<span class=\"ntool-batch-copy\"><b class=\"ntool-batch-title\">" + esc(title) + '</b>' +
+          (detail ? '<span class="ntool-batch-detail">' + esc(detail) + '</span>' : '') + '</span>' +
+        (count ? '<span class="ntool-batch-count">' + esc(count) + '</span>' : '') +
         '<svg class="ntool-batch-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>' +
       '</button><div class="ntool-batch-body">' + rows + '</div></div>';
   }
@@ -515,7 +520,10 @@
     // runtime snapshots can briefly report idle while the active turn is still
     // settling, so busy alone must not clear this state.
     const stopping = state === 'requested';
-    const canStop = stoppable === undefined ? Boolean(busy) : Boolean(stoppable);
+    const chat = root.closest?.('.nchat') || root;
+    const textContinuation = root.dataset?.historyContinuation === 'true' ||
+      root.dataset?.remoteWorkflow === 'true' || chat.dataset?.workflowContinuation === 'true';
+    const canStop = !textContinuation && (stoppable === undefined ? Boolean(busy) : Boolean(stoppable));
     // Once the runtime has accepted the turn, the same submission may still
     // be awaiting its final IPC receipt. The visible action must already be
     // stop in that window; only a not-yet-stoppable submission shows sending.
@@ -524,12 +532,14 @@
     // the normal send/stop state instead of exposing a third retry action.
     const showStop = Boolean(canStop || stopping);
     const transient = Boolean(sending || stopping);
-    const modelBlocked = !showStop && root.dataset?.modelCatalogBlocked === 'true';
+    const modelBlocked = !showStop && !textContinuation && root.dataset?.modelCatalogBlocked === 'true';
     const title = stopping ? '\u505c\u6b62\u4e2d\u2026' : sending ? '\u53d1\u9001\u4e2d\u2026' :
       showStop ? '\u505c\u6b62\u751f\u6210' : modelBlocked ? root.dataset.modelCatalogReason : '\u53d1\u9001';
     send.classList.toggle('stop', showStop && !transient);
     send.classList.toggle('stop-pending', transient);
-    send.disabled = transient || modelBlocked || root.querySelector('#nchatInput')?.disabled === true;
+    const input = root.querySelector('#nchatInput');
+    send.disabled = transient || modelBlocked || input?.disabled === true ||
+      (textContinuation && !String(input?.value || '').trim());
     send.setAttribute('aria-busy', String(transient));
     send.title = title;
     send.setAttribute('aria-label', title);
@@ -582,7 +592,15 @@
     if (!input.length) return;
     const staged = narrated && Array.isArray(progressRows) && progressRows.length && progressState;
     if (!staged) {
-      const rows = narrated ? timeline(input, previous) : [{ tools: input, key: anchor }];
+      const rows = narrated ? timeline(input, previous) : [];
+      if (!narrated) {
+        for (const tool of input) {
+          const activity = tool.commandActivity?.key;
+          const tail = rows.at(-1);
+          if (tail && tail.activity === activity) tail.tools.push(tool);
+          else rows.push({ tools: [tool], activity, key: activity ? 'commands:' + activity : rows.length ? anchor + ':' + rows.length : anchor });
+        }
+      }
       rows.forEach((row) => {
         if (row.note) {
           parts.push('<div class="nprocess" data-chat-node="process:' + esc(anchor + ':' + row.key) + '">' +
@@ -590,7 +608,7 @@
         }
         if (row.tools && row.tools.length) {
           const groupKey = anchor + ':' + row.key;
-          const content = row.tools.length >= 2
+          const content = row.tools.length >= 2 || row.activity
             ? batchHtml(row.tools, groupKey, openGroups.has(groupKey), itemHtml)
             : row.tools.map(itemHtml).join('');
           parts.push('<div class="nmsg ai" data-chat-node="tools:' + esc(anchor + ':' + row.key) + '">' +

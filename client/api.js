@@ -499,7 +499,8 @@
       state: _deviceAuthState, activationRequired: _deviceAuthState === 'pending',
       user: _clientUser, quota: _clientQuota,
       code: String(row && row.code || ''), error: String(row && row.error || ''),
-      ...(options?.interactiveLogin === true && row?.ok && row.user?.id ? { interactiveLogin: true } : {})
+      ...(options?.interactiveLogin === true && row?.ok && row.user?.id
+        ? { interactiveLogin: true, ...(row.created === true || row.firstDeviceLogin === true ? { firstUse: true } : {}) } : {})
     } })); } catch (e) {}
   }
   function requestAuth() {
@@ -4006,8 +4007,9 @@
      * Open the workspace on the execution host. Use the returned dir and host to show a path
      * when that host differs from the client.
      */
-    async openWorkDir(tid) {
-      var r = await jfetch('/tasks/' + encodeURIComponent(tid) + '/open-dir', { method: 'POST', body: '{}' });
+    async openWorkDir(tid, ref) {
+      var query = ref ? '?ref=' + encodeURIComponent(ref) : '';
+      var r = await jfetch('/tasks/' + encodeURIComponent(tid) + '/open-dir' + query, { method: 'POST', body: '{}' });
       mark(true); return r;
     },
     /* Check terminal availability and explain failures before opening a WebSocket. */

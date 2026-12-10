@@ -951,6 +951,8 @@
       if (!Object.hasOwn(opts.sessionOptions || {}, 'modelName')) delete selection.modelName;
       if (!Object.hasOwn(opts.sessionOptions || {}, 'modelProviderId')) delete selection.modelProviderId;
       if (!Object.hasOwn(opts.sessionOptions || {}, 'reasoningEffort')) delete selection.reasoningEffort;
+    } else {
+      Object.assign(selection, opts.newSessionOptions);
     }
     // A reserved or released archive can retain its id without a live handle.
     // Explicit new execution must clear it before _ensure falls back to that id.
@@ -960,6 +962,7 @@
     // A task may already belong to this shared conversation. Its requested
     // runtime cannot relabel an existing native handle without opening it.
     const openingOptions = { ...(!ctx._ref ? selection : {}), taskRef: id, taskTitle: label, taskSession: true,
+      ...(mappedChatId && opts.newSessionOptions ? {firstTaskHost:{...opts.newSessionOptions, chatId:mappedChatId}} : {}),
       projectId: taskProjectId || (reuseCurrent ? currentProjectId : ''),
       repoId: taskRepoId || (reuseCurrent ? ctx._sessionOptions.repoId || '' : ''), queueMode, attachTask: true,
       acceptanceSession: opts.acceptanceSession === true,
@@ -998,7 +1001,14 @@
     }
     ctx._sessionOptions = { ...ctx._sessionOptions, ...openingOptions,
       ...(bindAfterDraftOpen ? {taskRef:'', taskTitle:'', taskSession:false, attachTask:false} : {}) };
-    let opened = await ctx._ensure(mappedChatId);
+    let opened;
+    try {
+      opened = await ctx._ensure(mappedChatId);
+    } finally {
+      if (openingOptions.firstTaskHost && ctx._sessionOptions.firstTaskHost === openingOptions.firstTaskHost)
+        delete ctx._sessionOptions.firstTaskHost;
+      delete openingOptions.firstTaskHost;
+    }
     if (seq !== ctx._taskOpenSeq || !current()) return false;
     // An unstarted task can outlive an empty local draft discarded at shutdown.
     // A stale collaboration mapping (a conversation the user already deleted, or
@@ -1063,7 +1073,7 @@
         openingOptions.acceptanceFallbackFrom = mappedChatId;
         opts = {...opts, acceptanceSession:true, acceptanceExecutionSession:false};
       }
-      ctx._sessionOptions = { ...openingOptions, ...(recoverDeletedRework ? {reworkSession: true} : {}) };
+      ctx._sessionOptions = { ...openingOptions, ...opts.newSessionOptions, ...(recoverDeletedRework ? {reworkSession: true} : {}) };
       ctx._taskOpenPending = true;
       opened = await ctx._ensure();
       if (seq !== ctx._taskOpenSeq || !current()) return false;

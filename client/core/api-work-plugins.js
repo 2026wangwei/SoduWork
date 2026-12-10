@@ -335,6 +335,8 @@
         if (nodeKey) body.nodeKey = nodeKey;
         if (execution && (execution.agentKind || execution.model)) body.execution = execution;
         if (options && options.resumeRework) body.resumeRework = true;
+        if (options && options.sourceRef) body.sourceRef = options.sourceRef;
+        if (options && options.instruction) body.instruction = options.instruction;
         var r = await jfetch('/plugin-runs/' + encodeURIComponent(runId) + '/retry-gate', {
           method: 'POST', body: JSON.stringify(body)
         });

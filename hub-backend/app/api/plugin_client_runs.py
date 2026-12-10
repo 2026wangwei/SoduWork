@@ -257,13 +257,37 @@ async def client_retry_gate(
     run = await session.get(am.WorkflowRun, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="插件运行不存在")
-    await _owned_task(session, client, run.task_id)
+    task = await _owned_task(session, client, run.task_id)
+    raw_ref = body.get("sourceRef")
+    raw_note = body.get("instruction")
+    if raw_ref is not None and (not isinstance(raw_ref, str) or not 1 <= len(raw_ref) <= 200):
+        raise HTTPException(422, "原执行记录标识无效")
+    if raw_note is not None and (not isinstance(raw_note, str) or len(raw_note) > 5000 or not raw_ref):
+        raise HTTPException(422, "重试说明需要原执行记录，且不能超过 5000 字")
+    execution = body.get("execution")
+    source_node_id = ""
+    issue_attempt = None
     try:
+        if raw_ref:
+            from ..services import issue_execution_recovery
+            await task_access.reserve_task_write(session, task.id, client.id)
+            locked_task = await session.get(Task, task.id, with_for_update=True, populate_existing=True)
+            run = await session.get(am.WorkflowRun, run_id, with_for_update=True, populate_existing=True)
+            if locked_task is None or run is None:
+                raise ValueError("需求或流程已变化，请刷新后重试")
+            issue_attempt, source = await issue_execution_recovery.latest_attempt(
+                session, locked_task, client, run, raw_ref)
+            if issue_attempt is None or source is None or body.get("nodeKey") != source.node_key:
+                raise ValueError("此会话已没有可重试的失败实施阶段，请刷新需求")
+            execution = issue_execution_recovery.retry_route(issue_attempt, client, execution)
+            source_node_id = source.id
         node = await workflow_engine.retry_failed_gate(
             session, run, actor=str(client.user_ref or client.id),
             node_key=str(body.get("nodeKey") or ""),
-            execution=dict(body.get("execution") or {}) or None,
-            resume_rework=bool(body.get("resumeRework")))
+            execution=dict(execution or {}) or None,
+            resume_rework=bool(body.get("resumeRework")), source_node_id=source_node_id,
+            issue_retry_runner_id=issue_attempt.runner_id if issue_attempt else "",
+            issue_retry_instruction=str(raw_note or "").strip())
     except ValueError as e:
         raise _conflict(e) from e
     return {"ok": True, "node": workflow_engine.node_api(node),

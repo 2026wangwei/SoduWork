@@ -56,6 +56,7 @@ test('formal remote requirement replays and continues its original task without 
  assert.equal((await view.send('Continue')).ok,true);
  assert.equal(requests.filter(row=>row.route.endsWith('/ai-say')).length,1);
  assert.equal(requests.find(row=>row.route.endsWith('/ai-say')).route,'/tasks/req/ai-say');
+ assert.equal(JSON.parse(requests.find(row=>row.route.endsWith('/ai-say')).options.body).expectedRef,'original-run');
  assert.equal(requests.filter(row=>row.options?.method==='POST').length,1,'opening never creates or dispatches work');
  await controller.refreshTaskExecution('task-execution:req',true);
  f.page.ref='new-run';
@@ -93,4 +94,86 @@ test('remote requirement machine kind comes from its frozen runner, not executio
  assert.equal((await resolver.resolve('task-execution:req',{},request)).target.runnerKind,'cloud');
  f.page.executionContext.runner.clientId='actual-pc-device';
  assert.equal((await resolver.resolve('task-execution:req',{},request)).target.runnerKind,'work-computer');
+});
+
+test('managed issue opens only the exact workflow execution selected by its directory', async () => {
+  const f = fixture();
+  f.task.workRouting = { issueDelivery: { state: 'started', runId: 'issue-workflow' } };
+  f.page.executionContext.strategy = 'workflow';
+  f.page.workflowRunId = 'issue-workflow';
+  f.page.runnerClientId = 'desktop';
+  f.page.workflowRecovery = { runId: 'issue-workflow', ref: 'original-run', nodeKey: 'implement',
+    canRetry: true, reason: 'The fixed commit is unavailable' };
+  const read = async (_, route) => {
+    if (route === '/tasks/req') return f.task;
+    assert.equal(new URL(route, 'https://test.invalid').searchParams.get('ref'), 'original-run');
+    return f.page;
+  };
+  const found = await resolver.resolve('task-execution:req', identity('alice'), read, 'original-run');
+  assert.equal(found.ref, 'original-run');
+  assert.equal(found.workflow, true);
+  assert.equal(found.canSend, false);
+  assert.equal(found.canContinue, false);
+  assert.deepEqual(found.workflowRecovery, f.page.workflowRecovery);
+  for (const change of [
+    { workflowRunId: 'unrelated' }, { ref: 'other' }, { taskId: 'unrelated' }, { runnerId: 'unrelated' },
+    { runnerClientId: 'different-device' },
+    { executionContext: { ...f.page.executionContext, strategy: 'direct' } },
+  ]) {
+    const original = f.page;
+    f.page = { ...original, ...change };
+    await assert.rejects(resolver.resolve('task-execution:req', identity('alice'), read, 'original-run'));
+    f.page = original;
+  }
+  for (const taskChange of [{ archivedAt: '2026-12-09T10:00:00Z' }, { status: 'cancel' }, { canViewExecution:false }]) {
+    const original = f.task;
+    f.task = { ...original, ...taskChange };
+    await assert.rejects(resolver.resolve('task-execution:req', identity('alice'), async (_, route) => {
+      assert.equal(route, '/tasks/req', 'archived and hidden tasks must be refused before requesting their transcript');
+      return f.task;
+    }, 'original-run'));
+    f.task = original;
+  }
+});
+
+test('an Issue retry reports progress on the old attempt and requires a new view for the latest receipt', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'soduwork-issue-retry-view-'));
+  t.after(() => fs.rm(root, {recursive:true, force:true, maxRetries:5, retryDelay:50}));
+  const f = fixture();
+  f.task.workRouting = { issueDelivery: { state: 'started', runId: 'issue-workflow' } };
+  f.page.executionContext.strategy = 'workflow';
+  f.page.workflowRunId = 'issue-workflow';
+  f.page.runnerClientId = 'desktop';
+  f.page.workflowRecovery = { runId: 'issue-workflow', ref: 'original-run', nodeKey: 'implement',
+    canRetry: true, reason: 'A commit must be pushed.' };
+  const pages = new Map([[f.page.ref, f.page]]);
+  let latestRef = f.page.ref;
+  const controller = create({ app: { getPath: () => root }, identityOf: async () => identity('alice'),
+    request: async (_, route) => {
+      if (route === '/tasks/req') return f.task;
+      if (route.endsWith('/attachments')) return [];
+      const ref = new URL(route, 'https://test.invalid').searchParams.get('ref');
+      return pages.get(ref || latestRef);
+    } });
+  const first = await controller.reopen('task-execution:req', 'first-view');
+  t.after(() => first.close());
+  assert.equal(first.snapshot().cloudHandoff.workflowRecovery.canRetry, true);
+  latestRef = 'retry-run';
+  pages.set(latestRef, { ...f.page, ref: latestRef, workflowRecovery: null, status: 'running', items: [] });
+  delete f.page.workflowRecovery;
+  f.page.workflowAttempt = { attempt: 2, state: 'running', latestRef };
+  controller.observe(first);
+  for (let i = 0; i < 50 && !first.snapshot().cloudHandoff.workflowAttempt; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(first.snapshot().cloudHandoff.workflowAttempt, f.page.workflowAttempt);
+  assert.equal(first.snapshot().cloudHandoff.ref, 'original-run');
+  const fresh = await controller.refreshTaskExecution('task-execution:req', true, true);
+  assert.equal(fresh.needsNewView, true);
+  assert.equal(first.snapshot().cloudHandoff.ref, 'original-run');
+  await first.close();
+  const second = await controller.reopen('task-execution:req', 'second-view');
+  t.after(() => second.close());
+  assert.equal(second.snapshot().cloudHandoff.ref, latestRef);
+  assert.equal(second.snapshot().cloudHandoff.workflowRecovery, undefined);
 });

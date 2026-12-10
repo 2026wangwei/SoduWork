@@ -22,6 +22,7 @@ from . import (
     declared_outputs,
     dispatch_identity,
     execution_policy,
+    git_ops,
     local_artifacts,
     runner_usage_receipts,
 )
@@ -639,7 +640,8 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
             root, repo_wire, getattr(t, "id", "") or "task", primary,
             dict((cfg or {}).get("git") or {}),
             execution_key=str(workspace_policy.get("isolationKey") or ""),
-            base_ref=str(workspace_policy.get("baseRef") or ""),
+            base_ref=str(workspace_policy.get("baseRef") or repo_ctx.get("branch") or ""),
+            require_fresh=bool(workspace_policy.get("requireFresh")),
         )
         if not prepared.get("ok"):
             return {"ok": False, "error": prepared.get("detail") or "隔离工作目录没准备好"}
@@ -651,6 +653,9 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
     # Prefer the dispatched repository directory, then the resolved workDir for temporary work.
     # Use the legacy default workspace only when neither explicit location is available.
     ws = (ctx.get("repo") or {}).get("path") or ctx.get("workDir") or ""
+    if workspace_policy.get("requireFresh") and not (ctx.get("workspacePrepared") and
+            ws and os.path.exists(os.path.join(ws, ".git"))):
+        return {"ok": False, "error": "工程工作区尚未检出，无法启动 Agent"}
     if not ws or not os.path.isdir(ws):
         ws = os.path.join(_workspace_root(cfg), f"{getattr(t,'id','task')}_{int(time.time())}")
         os.makedirs(ws, exist_ok=True)
@@ -769,6 +774,9 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
     guard = workspace_guard.capture(ws, workspace_policy, ctx.get("expectedOutputs") or [])
     if guard.get("enabled") and not guard.get("ok"):
         return {"ok": False, "error": guard.get("reason") or "仓库只读门禁初始化失败"}
+    base_head = ""
+    if ctx.get("workspaceManaged") and ctx.get("repo"):
+        base_head = guard.get("baselineHead") or git_ops.checked_out_commit(ws)
     win, win_known = _window_for(cfg)     # Use observed context limits when known, otherwise use estimates.
     if key == "codex":
         model = native_model or str(cfg.get("codex_model") or "")
@@ -797,6 +805,7 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
             "expectedOutputPaths": expected_output_paths,
             "expectedOutputBaseline": expected_output_baseline,
             "workspaceManaged": bool(ctx.get("workspaceManaged")),
+            "baseHead": base_head,
             "executionPolicy": execution_policy.normalize(ctx.get("executionPolicy")),
             "executionPolicyState": {},
             "skillSelection": scope_skills,
@@ -986,6 +995,7 @@ def status_sync(cfg: dict, ref: str, *, read_only: bool = False) -> dict:
         "artifactUrl": "",
         "deliveryKind": "code" if artifact_mode == "git" else artifact_mode,
         "workDirAbs": run["ws"],     # Local outputs are read directly from this location.
+        "baseHead": run.get("baseHead") or "",
         "gitBranch": git_delivery.get("branch") or "",
         "gitRemoteBranch": git_delivery.get("remoteBranch") or "",
         "gitHead": git_delivery.get("head") or "",
@@ -1002,7 +1012,7 @@ def runner_info_sync(cfg: dict, ref: str) -> dict:
         if not run:
             return {}
         prof = _PROFILES.get(run["cli"]) or {}
-        return {"workDir": run["ws"], "workDirAbs": run["ws"],
+        return {"workDir": run["ws"], "workDirAbs": run["ws"], "baseHead": run.get("baseHead") or "",
                 "taskStatus": run["state"],
                 "done": run["state"] not in ("running",),
                 "failed": run["state"] in ("failed", "interrupted"),
@@ -1076,6 +1086,7 @@ def session_sync(cfg: dict, ref: str, since: int = 0, limit: int = 400) -> dict:
             win, detached = run.get("ctxWindow"), bool(run.get("detached"))
             known = bool(run.get("ctxWindowKnown"))
             err, ws = run.get("error") or "", run.get("ws") or ""
+            base_head = run.get("baseHead") or ""
             failure_kind = run.get("failureKind") or ""
             failure_path = run.get("failurePath") or ""
             cli = run.get("cli") or ""
@@ -1145,7 +1156,7 @@ def session_sync(cfg: dict, ref: str, since: int = 0, limit: int = 400) -> dict:
             "seq": seq, "segment": seg, "round": round_no, "detached": detached,
             "admissionKey": admission_key, "admissionStartSeq": admission_start, "turnCorrelationVersion": 1,
             "tokens": tokens, "ctxPct": round(pct, 1), "ctxWindow": win,
-            "ctxWindowKnown": known, "error": err, "workDir": ws,
+            "ctxWindowKnown": known, "error": err, "workDir": ws, "baseHead": base_head,
             "failureKind": failure_kind, "failurePath": failure_path,
             "deviceTransfer": device_transfer,
             **goal,
@@ -1193,7 +1204,7 @@ def console_list_sync(cfg: dict, task_ids: list[str] | None = None) -> dict:
                 "queued": len(run.get("queue") or []), "error": run.get("error") or "",
                 "failureKind": run.get("failureKind") or "",
                 "failurePath": run.get("failurePath") or "",
-                "workDir": run.get("ws") or "", "local": True,
+                "workDir": run.get("ws") or "", "baseHead": run.get("baseHead") or "", "local": True,
             }
             out.append(item)
     out.sort(key=lambda x: (x["state"] != "running", -(x["started"] or 0)))

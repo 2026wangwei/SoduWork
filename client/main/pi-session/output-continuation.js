@@ -38,7 +38,7 @@ function hasUnansweredThinking(accumulator, messageFrom) {
   const state = accumulator?.state;
   if (state?.lastStopReason !== 'stop') return false;
   const messages = state.messages || [];
-  for (let i = messages.length - 1; i >= messageFrom; i--) {
+  for (let i = messages.length - 1; i >= Math.max(0, Number(messageFrom) || 0); i--) {
     if (messages[i]?.role !== 'assistant') continue;
     const blocks = messages[i].blocks || [];
     return blocks.some(block => block.kind === 'thinking' && String(block.text || '').trim()) &&
@@ -152,9 +152,12 @@ async function complete(session, accumulator, initialPrompt, initialOptions, hoo
     if (!cfg.drawingRequest && looksSemanticallyIncomplete(accumulator, messageFrom, toolFrom, cfg.userPrompt ?? initialPrompt)) return 'semantic';
     return '';
   };
-  await contextRecovery.prompt(session, accumulator, initialPrompt, initialOptions, cfg);
-  let continuations = 0, previousReceipts = null;
-  const recoveryPrompts = [];
+  const explicitRecovery = cfg.reasoningRecovery;
+  const recoveryPrompts = explicitRecovery ? [...(explicitRecovery.prompts || []), initialPrompt] : [];
+  const runInitial = () => contextRecovery.prompt(session, accumulator, initialPrompt, initialOptions, cfg);
+  if (explicitRecovery) await withReasoningRecovery(session, recoveryPrompts, runInitial);
+  else await runInitial();
+  let continuations = 0, previousReceipts = explicitRecovery ? new Set(explicitRecovery.receipts) : null;
   let why = reason();
   let loopDetected = looksLikeOutputLoop(accumulator, messageFrom, toolFrom, '');
   const reasoningOnly = value => value === 'reasoning-limit' || value === 'missing-answer';
@@ -181,7 +184,8 @@ async function complete(session, accumulator, initialPrompt, initialOptions, hoo
     const nextPrompt = continuationPrompt(continuations, why, cfg.workflowOutputFiles);
     const run = () => contextRecovery.prompt(session, accumulator, nextPrompt, { images: [] }, cfg);
     if (reasoningOnly(why)) {
-      previousReceipts = new Set((accumulator.state.tools || []).slice(toolFrom).map(tool => receipts.get(tool)));
+      previousReceipts ||= new Set();
+      for (const tool of (accumulator.state.tools || []).slice(toolFrom)) previousReceipts.add(receipts.get(tool));
       recoveryPrompts.push(nextPrompt);
       await withReasoningRecovery(session, recoveryPrompts, run);
     } else await run();
@@ -189,7 +193,7 @@ async function complete(session, accumulator, initialPrompt, initialOptions, hoo
     why = reason();
     // A second promise with no actual tool progress is enough. Rephrasing
     // "I'll do it now" must not earn another autonomous retry.
-    if (['semantic', 'missing-answer'].includes(previousWhy) && ['semantic', 'missing-answer'].includes(why) &&
+    if (['semantic', 'missing-answer'].includes(previousWhy) && why === 'semantic' &&
         accumulator.state.tools.length <= turnToolFrom) loopDetected = true;
   }
   const incomplete = Boolean(why || loopDetected);
@@ -209,6 +213,7 @@ function bind(session, accumulator, shouldStop, emit) {
   return (prompt, options) => complete(session, accumulator, prompt, options, {
     shouldStop,
     drawingRequest: options?.drawingRequest,
+    reasoningRecovery: options?.reasoningRecovery,
     workflowOutputFiles: options?.workflowOutputFiles,
     ...(options?.drawingCorrection ? { maxContinuations: 0 } : {}),
     onContext: () => { if (typeof emit === 'function') emit({ kind: 'compaction' }); },
@@ -226,5 +231,5 @@ function bind(session, accumulator, shouldStop, emit) {
 
 module.exports = {
   MARKER, MAX_CONTINUATIONS, continuationPrompt, isContinuationPrompt, lastAssistantText,
-  looksSemanticallyIncomplete, looksLikeOutputLoop, complete, bind,
+  looksSemanticallyIncomplete, looksLikeOutputLoop, thinkingBudgetExhausted, hasUnansweredThinking, complete, bind,
 };

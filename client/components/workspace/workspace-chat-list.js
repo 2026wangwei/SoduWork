@@ -113,6 +113,7 @@
   const cloudCacheKeys = new Map();
   let localError = '', accountError = '', nativeRefreshStarted = false;
   let localRefreshTimer = null, localRefreshPending = false, closed = false;
+  let issueHistoryTimer = null;
   const historyApi = () => global.soduWorkAPI && (global.soduWorkAPI.conversationSession || global.soduWorkAPI.piSession);
   function sidebarProjectContext(id, pendingProjectId) {
     const project = ctx.sidebarProjects?.projectForChat(id, pendingProjectId);
@@ -283,6 +284,10 @@
   }
   function resetHistoryView() {
     recoveringSelection = null;
+    if (issueHistoryTimer !== null) {
+      global.clearTimeout(issueHistoryTimer);
+      issueHistoryTimer = null;
+    }
     firstSends?.clear();
     accountDisplayLinks.clear();
     cloudCacheKeys.clear();
@@ -318,6 +323,20 @@
   global.addEventListener?.('soduwork-device-auth', refreshAccount);
   global.addEventListener?.('soduwork-client-auth-required', refreshAccount);
   global.addEventListener?.('soduwork-data-scope-changed', refreshAccount);
+  global.addEventListener?.('soduwork-work-task-change', event => {
+    if (closed || !ctx.root || !historyOwner || issueHistoryTimer !== null || !global.setTimeout) return;
+    const { taskId, task: eventTask } = event.detail || {};
+    if (!taskId) return;
+    const task = (typeof Store !== 'undefined' && Store.tasks?.find(item => String(item.id) === String(taskId))) || eventTask;
+    const delivery = task?.workRouting?.issueDelivery;
+    if (task?.canViewExecution === false || delivery?.state !== 'started' || !delivery.runId) return;
+    const epoch = historyEpoch;
+    // Allow the Runner session to be indexed and the account directory cache to expire.
+    issueHistoryTimer = global.setTimeout(() => {
+      issueHistoryTimer = null;
+      if (!closed && epoch === historyEpoch) void refreshAccountHistory();
+    }, 5500);
+  });
   global.addEventListener?.('soduwork-history-workspace-changed', event => {
     if (closed) return;
     const selection = { id: ctx.activeChatId, panel: ctx.active };
@@ -336,7 +355,9 @@
     closed = true; localRefreshPending = false;
     firstSends?.clear();
     if (localRefreshTimer !== null) global.clearTimeout(localRefreshTimer);
+    if (issueHistoryTimer !== null) global.clearTimeout(issueHistoryTimer);
     localRefreshTimer = null;
+    issueHistoryTimer = null;
   });
   function scheduleLocalHistoryRefresh() {
     if (!supportsLocalHistory() || closed || typeof global.setTimeout !== 'function') return;

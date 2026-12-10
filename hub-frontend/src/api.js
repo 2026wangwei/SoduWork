@@ -280,6 +280,8 @@ export const api = {
   addProjectTask: (id, b) => call('POST', '/admin/projects/' + id + '/tasks', b),
   deleteProject: (id) => call('DELETE', '/admin/projects/' + id),
   updateProject: (id, b) => call('PUT', '/admin/projects/' + id, b),
+  projectIssueDelivery: (id) => call('GET', '/admin/automation-projects/' + encodeURIComponent(id) + '/issue-delivery'),
+  saveProjectIssueDelivery: (id, body) => call('PUT', '/admin/automation-projects/' + encodeURIComponent(id) + '/issue-delivery', body, REPOSITORY_TIMEOUT),
   // Manage repositories within projects and associate them with execution-runtime projects.
   repos: (pid, includeManaged = false) => call('GET', '/admin/projects/' + pid + '/repos' + (includeManaged === true ? '?includeManaged=true' : '')),
   addRepo: (pid, b) => call('POST', '/admin/projects/' + pid + '/repos', b),
@@ -497,6 +499,7 @@ export const api = {
   // Execute only with run=true and the server AUTOBATCH_ENABLED switch enabled.
   autobatch: (run) => call('GET', '/admin/autobatch' + (run ? '?run=true' : '')),
   bindings: () => call('GET', '/admin/bindings'),
+  createBinding: (body) => call('POST', '/admin/bindings', body),
   deleteBinding: (id) => call('DELETE', '/admin/bindings/' + id),
   unassigned: () => call('GET', '/admin/unassigned'),
   assign: (id, b) => call('POST', '/admin/unassigned/' + id + '/assign', b),

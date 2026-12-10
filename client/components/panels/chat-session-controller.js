@@ -697,7 +697,151 @@
     return false;
   }
 
+  async function _openHistoryDraft({ button, submit = false } = {}) {
+    const snapshot = ctx._snap;
+    const reason = snapshot?.historyRecovery?.reasonCode;
+    const replicaDraft = snapshot?.localReplica &&
+      ['NATIVE_SEGMENT_UNAVAILABLE', 'HISTORY_UNRESOLVED_TOOLS'].includes(reason);
+    if (snapshot?.sessionOpenCode !== 'HISTORY_TOO_LARGE' &&
+        !(snapshot?.localReplica && reason === 'HISTORY_TOO_LARGE') && !replicaDraft) return false;
+    if (button?.disabled || (submit && ctx._sendState === 'sending')) return false;
+    const input = ctx._mount()?.querySelector('#nchatInput');
+    const text = input?.value || '';
+    if (submit && (!text.trim() || !global.ChatStatus?.canDraftUnresolvedHistory?.(snapshot))) return false;
+    const { _ref: ref, _viewEpoch: view, _draftScopeEpoch: scope } = ctx;
+    const owner = ctx._draftOwnerScope();
+    const revision = input?.dataset?.editRevision;
+    const current = () => ref === ctx._ref && view === ctx._viewEpoch && scope === ctx._draftScopeEpoch &&
+      owner === ctx._draftOwnerScope();
+    const currentDraft = () => current() && input?.value === text && input?.dataset?.editRevision === revision;
+    const token = submit ? ctx._beginSendState?.() : null;
+    if (button) button.disabled = true;
+    try {
+      const folder = ref ? await ctx._api()?.newChatWorkdir?.(ref) : null;
+      if (submit ? !currentDraft() : !current()) return false;
+      if ((ref || replicaDraft) && !folder?.ok) throw Error(folder?.reason || '会话已变化，请重新打开');
+
+      const draft = { newSession: true, tab: 'chat' };
+      if (folder?.cwd) draft.cwd = folder.cwd;
+      if (folder?.reference) {
+        const tr = value => global.SoduWorkI18n?.translateText?.(value) || value;
+        const info = folder.reference;
+        const lines = [tr('历史参考（可编辑草稿）')];
+        if (info.title) lines.push(tr('原对话') + ' · ' + JSON.stringify(info.title));
+        lines.push(tr('历史消息数') + ' · ' + info.messageCount, tr('结果未确认的工具调用数') + ' · ' + info.unknownTools);
+        if (info.files.length) lines.push(tr('原对话中可查看的文件') + ' · ' + info.files.map(name => JSON.stringify(name)).join(', '));
+        if (folder.cwd) lines.push(tr('工作目录') + ' · ' + JSON.stringify(folder.cwd));
+        draft.historyDraftText = [text, lines.join('\n')].filter(Boolean).join('\n\n');
+      } else if (replicaDraft) draft.historyDraftText = text;
+      else if (!ref) draft.historyDraftText = '';
+
+      const opened = submit
+        ? typeof global.submitHistoryContinuation === 'function' && await global.submitHistoryContinuation(draft, currentDraft)
+        : typeof global.WorkspaceHost?.open === 'function' && await global.WorkspaceHost.open('create', draft);
+      if (opened === false) throw Error('新建会话入口暂不可用，请重试');
+      return true;
+    } catch (error) {
+      if (current()) global.petSay?.(String(error?.message || error));
+      return false;
+    } finally {
+      if (button?.isConnected) button.disabled = false;
+      if (submit) ctx._finishSendState?.(token);
+    }
+  }
+
+  async function _retryRemoteWorkflow({ withoutText = false } = {}) {
+    const recovery = ctx._snap?.cloudHandoff?.workflowRecovery;
+    const api = global.SoduWorkAPI;
+    if (!recovery?.canRetry || !recovery.runId || !recovery.nodeKey || !recovery.ref ||
+        typeof api?.retryTaskPluginGate !== 'function' || ctx._sendState === 'sending') return false;
+    const input = ctx._mount()?.querySelector('#nchatInput');
+    const text = input?.value || '';
+    const instruction = text.trim();
+    if (!instruction && !withoutText) return false;
+    if (instruction.length > 5000) {
+      global.petSay?.(global.SoduWorkI18n?.translateText?.('补充说明最多 5000 字') || '补充说明最多 5000 字');
+      return false;
+    }
+    const { _ref: ref, _viewEpoch: view, _draftScopeEpoch: scope } = ctx;
+    const owner = ctx._draftOwnerScope();
+    const revision = input?.dataset?.editRevision;
+    const current = () => ref === ctx._ref && view === ctx._viewEpoch && scope === ctx._draftScopeEpoch &&
+      owner === ctx._draftOwnerScope();
+    const token = ctx._beginSendState?.();
+    try {
+      const result = await api.retryTaskPluginGate(recovery.runId, recovery.nodeKey, undefined,
+        { sourceRef: recovery.ref, instruction });
+      if (result?.ok !== true) throw Error(result?.reason || '未能重试远程执行，请重试');
+      if (current()) {
+        if (input && input.value === text && input.dataset?.editRevision === revision) {
+          input.value = '';
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        if (ctx._snap?.cloudHandoff?.workflowRecovery === recovery) {
+          ctx._snap = { ...ctx._snap, status: 'queued', statusText: '',
+            cloudHandoff: { ...ctx._snap.cloudHandoff, workflowRecovery: { ...recovery, canRetry: false, reason: '' } } };
+          ctx._retryDraft = null;
+          ctx._render?.();
+        }
+      }
+      return true;
+    } catch (error) {
+      if (current()) global.petSay?.(String(error?.message || error));
+      return false;
+    } finally {
+      ctx._finishSendState?.(token);
+    }
+  }
+
+  async function _sendPausedWorkflow(input, options) {
+    const text = String(input?.value || '');
+    const api = ctx._api();
+    if (!text.trim() || !api?.send || ctx._sendState === 'sending') return false;
+    const say = reason => global.petSay?.(global.SoduWorkI18n?.translateText?.(reason) || reason);
+    if (ctx._messageAttachments?.names?.().length || ctx._skillPicker?.selected?.().length ||
+        ctx._pluginMention?.selected?.().length || options?.annotationBatch?.notes?.length ||
+        options?.attachments?.length || options?.skills?.length || options?.plugins?.length) {
+      say('请只发送「继续」，当前草稿和附件已保留');
+      return false;
+    }
+
+    const { _ref: ref, _viewEpoch: view, _draftScopeEpoch: scope } = ctx;
+    const owner = ctx._draftOwnerScope();
+    const revision = input.dataset?.editRevision;
+    const snapshot = ctx._snap;
+    const current = () => ref === ctx._ref && view === ctx._viewEpoch &&
+      scope === ctx._draftScopeEpoch && owner === ctx._draftOwnerScope();
+    const submissionId = 'ui-' + Date.now().toString(36) + '-' + (++ctx._submissionSeq).toString(36);
+    const token = ctx._beginSendState?.();
+    try {
+      const result = await api.send(ref, text, [], { submissionId, workflowContinuation: true });
+      if (!current()) return result?.ok === true && Boolean(result.workflowContinuation);
+      if (!result?.ok || !result.workflowContinuation) {
+        say(result?.reason || '当前工作流暂时无法继续，请重试');
+        return false;
+      }
+      if (input.value === text && input.dataset?.editRevision === revision) {
+        input.value = '';
+        input.style.height = 'auto';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      if (result.snapshot && ctx._snap === snapshot) ctx._snap = result.snapshot;
+      void global.PluginDebugCard?.open?.({ ref, mode: 'conversation' });
+      return true;
+    } catch (error) {
+      if (current()) say(String(error?.message || error));
+      return false;
+    } finally {
+      ctx._finishSendState?.(token);
+      if (current()) ctx._render?.();
+    }
+  }
+
   async function _send(textOverride, sendOptions) {
+    if (textOverride == null && ctx._snap?.cloudHandoff?.workflow === true) return _retryRemoteWorkflow();
+    if (textOverride == null && global.ChatStatus?.canDraftUnresolvedHistory?.(ctx._snap)) {
+      return _openHistoryDraft({ submit: true });
+    }
     const options = {...sendOptions, requestedAt:sendOptions?.requestedAt ?? Date.now()};
     if (textOverride == null && global.ChatWorkbenchAnnotations) {
       return ChatWorkbenchAnnotations.submit(batch => _sendCore(textOverride, {
@@ -710,9 +854,14 @@
   async function _sendCore(textOverride, sendOptions) {
     // A refused archive may have no native id yet. Never turn its retained
     // input into a new conversation; reopen it after resolving the error.
-    if (ctx._snap?.openBlocked || ctx._snap?.localReplica && ctx._snap.execution?.canContinueOnDevice !== true) return false;
+    if (ctx._snap?.openBlocked || ctx._snap?.cloudHandoff?.workflow === true ||
+        ctx._snap?.cloudHandoff?.canSend === false ||
+        ctx._snap?.localReplica && ctx._snap.execution?.canContinueOnDevice !== true) return false;
     const el = ctx._mount();
     if (!el) return false;
+    const input = el.querySelector('#nchatInput');
+    if (textOverride == null && !sendOptions?.taskId && !sendOptions?.taskExecution &&
+        global.PluginDebugCard?.canContinue?.(ctx._ref)) return _sendPausedWorkflow(input, sendOptions);
     // Keyboard and shortcut submissions follow the same catalog gate as the button.
     // Programmatic tasks still use the authoritative preflight below.
     const catalog = ctx._composerControls?.modelCatalogState?.();
@@ -720,7 +869,6 @@
       global.petSay?.(catalog.reason);
       return false;
     }
-    const input = el.querySelector('#nchatInput');
     const entryInput = input?.value, entryRevision = input?.dataset?.editRevision;
     const accessEpoch = ctx._viewEpoch, sendScopeEpoch = ctx._draftScopeEpoch, sendOwnerScope = ctx._draftOwnerScope();
     const previousPreflight = ctx._sendPreflight;
@@ -1178,7 +1326,18 @@
       if (!r || !r.ok) {
         retainFailure(r && r.reason || '发送未能确认，请重试');
         ctx._submissionDrafts.delete(submissionId);
-        if (r?.notSent === true && r.accepted === false && ['HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED'].includes(r.code)) {
+        if (r?.code === 'WORKFLOW_CONTINUATION_NOT_SENT') {
+          if (ctx._pendingBaseline?.submissionId === submissionId) {
+            ctx._pending = ''; ctx._pendingAttachmentNames = []; ctx._pendingPlugins = []; ctx._pendingBaseline = null;
+          }
+          if (useComposer && input && input.dataset?.editRevision === entryRevision && !input.value &&
+              ctx._conversationDraftText(sendDraftKey) === draftText) {
+            ctx._restoreConversationDraft(sendDraftKey);
+            ctx._failedConversationDrafts.delete(sendDraftKey);
+          }
+          global.petSay?.(global.SoduWorkI18n?.translateText?.(r.reason) || r.reason);
+          void global.PluginDebugCard?.open?.({ ref: submissionRef, mode: 'conversation' });
+        } else if (r?.notSent === true && r.accepted === false && ['HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED'].includes(r.code)) {
           ctx._localQueue = ctx._localQueue.filter(row => row !== localQueue);
           retirePendingHistory(submissionRef, api, r.reason, r.code);
           ctx._fail('这一轮没发出去', r.reason, failedDraft, r);
@@ -1225,7 +1384,7 @@
             '<span class="nchat-opening-line"></span><span class="nchat-opening-line"></span>' +
             '<span class="nchat-opening-line"></span></div></div></div>';
   }
-  return { _dismissHistoryWait, _ensureOnce, _ensure, _retryOpenChat, _awaitBounded, _send, _sendCore, _paintOpening, _syncRunnerTaskGoal };
+  return { _dismissHistoryWait, _ensureOnce, _ensure, _retryOpenChat, _openHistoryDraft, _retryRemoteWorkflow, _awaitBounded, _send, _sendCore, _paintOpening, _syncRunnerTaskGoal };
   }
   function ordinaryFirstSend(ctx, turn = {}) {
     const options = ctx._sessionOptions || {};

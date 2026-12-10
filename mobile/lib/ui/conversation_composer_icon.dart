@@ -74,21 +74,24 @@ class ConversationComposerIcon extends StatelessWidget {
           ? 'assets/shared-conversation/native-agent-brands/$asset'
           : 'assets/shared-conversation/pc/assets/agent-brands/$asset';
       final monochrome = ['pi', 'codex', 'codex-harness'].contains(brand);
+      final artwork = asset.endsWith('.svg')
+          ? SvgPicture.asset(
+              path,
+              colorFilter: monochrome
+                  ? ColorFilter.mode(
+                      IconTheme.of(context).color ??
+                          Theme.of(context).colorScheme.onSurface,
+                      BlendMode.srcIn,
+                    )
+                  : null,
+            )
+          : Image.asset(path, fit: BoxFit.contain);
       return ExcludeSemantics(
         child: SizedBox.square(
           dimension: size,
-          child: asset.endsWith('.svg')
-              ? SvgPicture.asset(
-                  path,
-                  colorFilter: monochrome
-                      ? ColorFilter.mode(
-                          IconTheme.of(context).color ??
-                              Theme.of(context).colorScheme.onSurface,
-                          BlendMode.srcIn,
-                        )
-                      : null,
-                )
-              : Image.asset(path, fit: BoxFit.contain),
+          child: brand == 'pi'
+              ? Transform.scale(scale: 0.93, child: artwork)
+              : artwork,
         ),
       );
     }
