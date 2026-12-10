@@ -9,6 +9,7 @@ const { same, stamp, recordedEvidence } = require('./runtime-artifacts.cjs');
 const storage = () => require('./device-artifact-archive.cjs');
 const screenshots = require('./screenshot-evidence');
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
+const frozenManifest = /(?:^|\/)(?:soduwork-plugin-draft|plugin)\.json$/i;
 
 function versionId(turnId, relative, sha256) {
   return digest(JSON.stringify([turnId, relative, sha256]));
@@ -323,10 +324,21 @@ function list(archive) {
     size: row.metadata.size, sha256: row.sha256 }));
 }
 
-async function proof(profile, id, version) {
-  const root = storage().location(profile, id, { version: 1, generation: version.generation });
+async function proof(profile, id, version, roots, parents, verifiedFiles) {
+  let root = roots?.get(version.generation);
+  if (!root) {
+    root = storage().location(profile, id, { version: 1, generation: version.generation });
+    roots?.set(version.generation, root);
+  }
   if (!root || !/^[a-f0-9]{64}$/.test(version.sha256)) throw Error('成果原件无效');
-  const current = await storage().restoredStamp(profile, root, version, version.metadata.size);
+  // The output list may already have verified this private generation's exact file.
+  // Other generations and moved backups still need their own filesystem proof.
+  if (verifiedFiles) {
+    const checked = verifiedFiles.get(path.join(root, portablePath(version.relative)));
+    if (same(checked, version.stamp) && checked[2] === String(version.metadata.size))
+      return { root, stamp: checked };
+  }
+  const current = await storage().restoredStamp(profile, root, version, version.metadata.size, parents);
   if (!current) throw Error('成果原件已变化');
   return { root, stamp: current };
 }
@@ -334,6 +346,17 @@ async function proof(profile, id, version) {
 function mergedReader(groups, guard, authorize) {
   const ids = new Map(groups.flatMap(group => [...group.ids]));
   const owners = groups.map(group => group.reader);
+  const rowsByVersion = new Map(), manifests = [];
+  for (const group of groups) {
+    for (const row of group.items) {
+      const name = row.metadata.relative;
+      const version = typeof name === 'string' && group.ids.get(path.resolve(group.root, name));
+      if (!version) continue;
+      const entry = { group, row };
+      rowsByVersion.set(version.versionId, entry);
+      if (frozenManifest.test(name)) manifests.push(entry);
+    }
+  }
   function decorate(parts) {
     const items = parts.flatMap(part => part.items).map(item => ({ ...item, ...ids.get(item.path) }));
     const delivery = { schemaVersion: 1, source: 'history', items: items.filter(item => item.primary && !item.processEvidence) };
@@ -379,7 +402,25 @@ function mergedReader(groups, guard, authorize) {
       return groups.find(group => group.reader.verify(target))?.root;
     },
     verify(target, stat) { guard(); return owners.some(reader => reader.verify(target, stat)); },
-    snapshot() { guard(); return decorate(owners.map(reader => reader.snapshot())); },
+    hasVersion(id) { return rowsByVersion.has(id); },
+    findVersions(versionIds) {
+      guard();
+      const selected = new Set();
+      for (const id of versionIds) {
+        const entry = rowsByVersion.get(id);
+        if (entry) selected.add(entry);
+      }
+      if (!selected.size) return [];
+      // Annotation needs the manifests of this turn to resolve ambiguous loose resources.
+      for (const entry of manifests) selected.add(entry);
+      const rows = new Map();
+      for (const { group, row } of selected) {
+        if (!rows.has(group)) rows.set(group, []);
+        rows.get(group).push(row);
+      }
+      return decorate([...rows].map(([group, selectedRows]) => group.reader.snapshotRows(selectedRows))).items;
+    },
+    snapshot(verifiedFiles) { guard(); return decorate(owners.map(reader => reader.snapshot(verifiedFiles))); },
     async snapshotAsync() { await authorize(); return decorate(await Promise.all(owners.map(reader => reader.snapshotAsync()))); },
     readSkill(item) { return owner(item).readSkill(item); },
     readPlugin(item, profile) { return owner(item).readPlugin(item, profile); },
@@ -387,18 +428,14 @@ function mergedReader(groups, guard, authorize) {
   };
 }
 
-async function readers(profile, id, archive, guard, authorize = guard) {
+async function readers(profile, id, archive, guard, authorize = guard, verifiedFiles) {
   const entries = archive?.versions || [];
   if (!entries.length) return [];
   await authorize();
   if (!fs.lstatSync(profile).isDirectory()) throw Error('成果目录无效');
   profile = fs.realpathSync.native(profile);
   const byTurn = new Map();
-  for (const version of entries) {
-    guard();
-    let checked;
-    try { checked = await proof(profile, id, version); }
-    catch (_) { continue; }
+  function add(version, checked) {
     const { root } = checked;
     const turn = byTurn.get(version.turnId) || { groups: new Map(), userMessageIndex: version.source.userMessageIndex };
     byTurn.set(version.turnId, turn);
@@ -416,10 +453,19 @@ async function readers(profile, id, archive, guard, authorize = guard) {
       ...(version.supersededBy ? { supersededBy: version.supersededBy } : {}),
       ...(version.repairId ? { repairId: version.repairId } : {}) });
   }
+  // A list must omit changed files, including files from restored profiles.
+  // Check current access between bounded batches and before publishing the result.
+  for (let offset = 0; offset < entries.length; offset += 16) {
+    guard();
+    const batch = entries.slice(offset, offset + 16), roots = new Map(), parents = new Set();
+    const checked = await Promise.all(batch.map(version =>
+      proof(profile, id, version, roots, parents, verifiedFiles).catch(() => null)));
+    for (const [index, result] of checked.entries()) if (result) add(batch[index], result);
+  }
   await authorize();
   return [...byTurn].map(([turnId, turn]) => {
     const groups = [...turn.groups.values()].map(group => ({
-      root: group.root, ids: group.ids, proofs: group.proofs, reader: require('./device-history-artifacts.cjs').view(group.root, group, guard, authorize, turn.mediaOrigins) }));
+      root: group.root, ids: group.ids, items: group.items, proofs: group.proofs, reader: require('./device-history-artifacts.cjs').view(group.root, group, guard, authorize, turn.mediaOrigins) }));
     return { turnId, userMessageIndex: turn.userMessageIndex, reader: mergedReader(groups, guard, authorize) };
   });
 }
@@ -609,4 +655,63 @@ async function exportCopy(options) {
   return copies.find(copy => copy.versionId === version.versionId);
 }
 
-module.exports = { dependencies, record, pinLegacyDeliveries, repairEarlyPiVersions, list, readers, exportCopy, exportTurn, piTurnReceipt };
+// Bound to one authorized history generation. Keep its metadata index across
+// requests. A fresh image request still checks its file on disk.
+function createReaderProvider(profile, id, archive, guard, authorize, deliveryLink) {
+  const versions = archive?.versions || [], cached = new Map();
+  let byVersion, manifests, readyTurns;
+  function selectedImages(ids) {
+    if (!byVersion) {
+      byVersion = new Map();
+      manifests = new Map();
+      for (const file of versions) {
+        if (file.resource) continue;
+        byVersion.set(file.versionId, file);
+        if (frozenManifest.test(file.relative)) {
+          if (!manifests.has(file.turnId)) manifests.set(file.turnId, []);
+          manifests.get(file.turnId).push(file);
+        }
+      }
+    }
+    const selected = new Set();
+    for (const versionId of ids) {
+      const file = byVersion.get(versionId);
+      if (!file) continue;
+      selected.add(file);
+      for (const manifest of manifests.get(file.turnId) || []) selected.add(manifest);
+    }
+    return [...selected];
+  }
+  async function build(rows, verified) {
+    const result = await readers(profile, id, { versions: rows }, guard, authorize, verified);
+    if (deliveryLink) for (const { reader } of result) reader.deliveryLink = deliveryLink;
+    return result;
+  }
+  return (scope, verified) => {
+    guard();
+    if (scope instanceof Set) {
+      const rows = selectedImages(scope);
+      const turns = new Set();
+      for (const id of scope) {
+        const turn = readyTurns?.get(byVersion.get(id)?.turnId);
+        if (!turn?.reader.hasVersion(id)) return build(rows);
+        turns.add(turn);
+      }
+      // findVersions rechecks the requested files on every use. Reuse the
+      // address book when the gallery already opened this generation.
+      return [...turns];
+    }
+    if (!cached.has(scope)) {
+      // A package or website can need resources that have no standalone card.
+      const rows = scope === 'list' ? versions.filter(file => !file.resource &&
+        (!file.supersededBy || frozenManifest.test(file.relative))) : versions;
+      cached.set(scope, build(rows, verified).then(turns => {
+        readyTurns = new Map(turns.map(turn => [turn.turnId, turn]));
+        return turns;
+      }).catch(error => { cached.delete(scope); throw error; }));
+    }
+    return cached.get(scope);
+  };
+}
+
+module.exports = { dependencies, record, pinLegacyDeliveries, repairEarlyPiVersions, list, readers, createReaderProvider, exportCopy, exportTurn, piTurnReceipt };

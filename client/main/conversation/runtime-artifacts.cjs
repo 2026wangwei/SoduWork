@@ -60,7 +60,7 @@ function capture(cwd, snapshot, source, recordedPackages) {
   return { version: 1, root, items, ...(recordedPackages?.root === root ? { recordedPackages } : {}) };
 }
 
-function restore(cwd, history, current = []) {
+function restore(cwd, history, current = [], matchesReceipt) {
   if (history?.version !== 1 || !Array.isArray(history.items)) return [];
   let root;
   try { root = realpath(cwd); } catch (_) { return []; }
@@ -71,10 +71,14 @@ function restore(cwd, history, current = []) {
     const file = row?.metadata;
     if (row.archiveOnly || !file?.artifactId || indexed.has(file.artifactId)) continue;
     try {
-      const candidate = target(root, file.relative);
-      if (!candidate) continue;
-      const stat = fs.lstatSync(candidate, { bigint: true });
-      if (!stat.isFile() || stat.isSymbolicLink() || !same(row.stamp, stamp(stat))) continue;
+      if (matchesReceipt) {
+        if (!matchesReceipt(root, row)) continue;
+      } else {
+        const candidate = target(root, file.relative);
+        if (!candidate) continue;
+        const stat = fs.lstatSync(candidate, { bigint: true });
+        if (!stat.isFile() || stat.isSymbolicLink() || !same(row.stamp, stamp(stat))) continue;
+      }
       const evidence = recordedEvidence(file);
       files.push({ ...file, path: path.resolve(cwd, file.relative), primary: false, processEvidence: evidence,
         changedInTurn: false, historical: true, historicalPrimary: !evidence && file.primary !== false,

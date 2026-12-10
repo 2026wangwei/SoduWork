@@ -412,6 +412,27 @@ test('numbered verification shots stay evidence beside the HTML result, while de
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('opening a historical image by its ordinary ID avoids loading the entire output list', async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-old-image-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const file = path.join(cwd, 'screen.png'), artifactId = 'saved-screen';
+  fs.writeFileSync(file, 'image from the saved receipt');
+  let prepared = false;
+  const session = { cwd, historyArtifacts: {
+    authorize() {},
+    snapshotAsync() { throw Error('Unexpected full scan'); },
+    findImage(id) { return id === artifactId ? { artifactId, path: file } : null; },
+    prepare(target) { return prepared = target === file; },
+    verify(target, opened) { return prepared && target === file && (!opened || opened.isFile()); },
+  } };
+  const result = await runtime.action(session, 'historical', artifactId, 'image-full', {});
+  assert.equal(result.ok, true);
+  assert.equal(Buffer.from(result.data, 'base64').toString(), 'image from the saved receipt');
+  assert.equal((await runtime.action(session, 'historical', 'missing', 'image-full', {})).ok, false);
+  session.historyArtifacts.prepare = () => false;
+  assert.equal((await runtime.action(session, 'historical', artifactId, 'image-full', {})).ok, false);
+});
+
 test('the image index still rejects unlisted, deleted and out-of-workspace files', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-image-boundary-'));
   try {
@@ -451,9 +472,18 @@ test('two chats in one project open their own turn revisions after the working c
       const stat = fs.statSync(file);
       return [{ path: file, relative: 'report.md', name: 'report.md', size: stat.size, at: Math.round(stat.mtimeMs) }];
     } };
-    let saved, allowed = true;
+    let saved, allowed = true, turnSnapshots = 0;
+    const imageRequests = [];
     const guard = () => { if (!allowed) throw Error('Inactive conversation'); };
-    runtime.bindTurnArchives(handle, () => versions.readers(profile, id, saved?.archive, guard));
+    runtime.bindTurnArchives(handle, async requested => {
+      if (requested instanceof Set) imageRequests.push(...requested);
+      const turns = await versions.readers(profile, id, saved?.archive, guard);
+      for (const { reader } of turns) {
+        const snapshot = reader.snapshot;
+        reader.snapshot = () => { turnSnapshots++; return snapshot(); };
+      }
+      return turns;
+    });
     async function write(turnId, text) {
       const before = await journal.snapshot(cwd);
       const entries = typeof text === 'string' ? { 'report.md': text } : text;
@@ -466,7 +496,7 @@ test('two chats in one project open their own turn revisions after the working c
       const captured = await history.capture({ row: { id, cwd }, previous: saved, journal: change, verifiedTurn: true });
       saved = await storage.preserve(profile, id, captured, saved, guard);
     }
-    return { cwd, handle, write, revoke() { allowed = false; } };
+    return { cwd, handle, write, imageRequests, snapshotCount: () => turnSnapshots, revoke() { allowed = false; } };
   };
   const a = makeChat('chat-A'), b = makeChat('chat-B');
   await a.write('a-one', 'A / first');
@@ -484,6 +514,7 @@ test('two chats in one project open their own turn revisions after the working c
   assert.deepEqual(sibling.map(file => file.relative), ['report.md']);
   const ids = [first[0], next[0], sibling[0]].map(file => file.artifactId);
   assert.equal(new Set(ids).size, 3);
+  const initialSnapshots = [a.snapshotCount(), b.snapshotCount()];
   fs.unlinkSync(path.join(a.cwd, 'report.md'));
   fs.writeFileSync(path.join(b.cwd, 'report.md'), 'later edit');
   const read = (chat, id) => runtime.action(chat.handle, chat.handle.sessionId, id, 'read', {});
@@ -491,6 +522,16 @@ test('two chats in one project open their own turn revisions after the working c
   assert.equal((await read(a, ids[1])).text, 'A / next revision');
   assert.equal((await read(b, ids[2])).text, 'B / separate conversation');
   assert.equal((await read(b, ids[0])).ok, false);
+  await assert.rejects(runtime.resolveVersionGroup(a.handle, [ids[0], ids[1]]), /原件不可用/);
+  assert.deepEqual([a.snapshotCount(), b.snapshotCount()], initialSnapshots,
+    'Opening an issued version or checking selected versions must not enumerate whole turns again');
+  await b.write('photo', { 'screen.png': 'frozen screenshot' });
+  const image = (await cards(b)).find(row => row.turnId === 'photo' && row.relative === 'screen.png');
+  const photoSnapshots = b.snapshotCount();
+  const photo = await runtime.action(b.handle, b.handle.sessionId, image.artifactId, 'image-full', {});
+  assert.equal(Buffer.from(photo.data, 'base64').toString(), 'frozen screenshot');
+  assert.deepEqual(b.imageRequests, [image.versionId]);
+  assert.equal(b.snapshotCount(), photoSnapshots);
   const html = '<link rel="stylesheet" href="../theme.css"><h1>first</h1>';
   await b.write('web-first', { 'site/page/index.html': html, 'site/theme.css': 'body{color:red}' });
   await b.write('web-second', { 'site/page/index.html': html.replace('first', 'second'), 'site/theme.css': 'body{color:blue}' });
@@ -540,6 +581,21 @@ test('two chats in one project open their own turn revisions after the working c
   assert.equal((await request(preview.url)).status, 404);
   a.revoke();
   await assert.rejects(read(a, ids[0]), /Inactive conversation/);
+});
+
+test('snapshot-only readers keep previously issued single links and exclude replaced versions from bundles', async () => {
+  const rows = ['a', 'b', 'c'].map(key => ({ artifactId: key, relative: key + '.txt', path: key,
+    versionId: key.repeat(64) }));
+  rows[0].supersededBy = rows[1].versionId;
+  const ids = rows.map(row => 'version:' + row.versionId);
+  const handle = { historyArtifacts: { snapshotAsync: async () => ({ items: [] }) } };
+  const reader = { authorize() {}, snapshot: () => ({ items: rows }), verify: () => true };
+  runtime.bindTurnArchives(handle, () => [{ turnId: 'turn', reader }]);
+  const group = selected => runtime.resolveVersionGroup(handle, selected);
+  assert.deepEqual((await runtime.viewSnapshotAsync(handle)).items.map(row => row.artifactId), ids.slice(1));
+  assert.equal((await group([ids[0]])).items[0].artifactId, ids[0]);
+  assert.deepEqual((await group(ids.slice(1))).items.map(row => row.artifactId), ids.slice(1));
+  await assert.rejects(group([ids[0], ids[1]]), /原件不可用/);
 });
 
 test('legacy frozen aliases require a matching regular file receipt on the archive volume', t => {

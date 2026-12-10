@@ -80,9 +80,9 @@ function recoveredFiles(session) {
     typeof session.snapshot === 'function' ? session.snapshot()?.tools : []);
 }
 
-async function snapshotAsync(session) {
+async function snapshotAsync(session, verified) {
   if (!session) return null;
-  if (session.historyArtifacts) return session.historyArtifacts.snapshotAsync();
+  if (session.historyArtifacts) return session.historyArtifacts.snapshotAsync(verified);
   const cwd = deliveryRoot(session.cwd, session.deliveryWorkspace), sessionId = session.sessionId, owner = session.deliveryOwner, history = session.artifactHistory;
   const asynchronous = session.outputSnapshotAsync, synchronous = session.outputSnapshot, list = session.outputs;
   const recovered = recoveredFiles(session);
@@ -123,9 +123,12 @@ async function snapshotAsync(session) {
 
 // Only the interactive output index and its read actions consult archived bytes.
 async function viewSnapshotAsync(session) {
-  const current = await appendArchivedItems(session, await snapshotAsync(session));
+  // The current and per-turn inventories may describe the same archived
+  // files. A fresh list shares their checks only until its own reply.
+  const verified = session?.historyArtifacts ? new Map() : undefined;
+  const current = await appendArchivedItems(session, await snapshotAsync(session, verified));
   if (!turnArchives.has(archiveSource(session)) || !current) return current;
-  const archived = await turnArtifacts(session);
+  const archived = await turnArtifacts(session, { purpose: 'list', verified });
   const provisional = file => /^(?:legacy|pi)-archive:/.test(file.turnId);
   const revision = file => JSON.stringify([file.relative, file.at, file.versionHash]);
   // A later native replay can identify the turn that produced a previously
@@ -141,16 +144,25 @@ async function viewSnapshotAsync(session) {
   return { ...current, items: [...current.items, ...visible] };
 }
 
-async function turnArtifacts(session, requestedId) {
-  if (!turnArchives.has(archiveSource(session))) return [];
+async function turnArtifacts(session, { ids, purpose, verified }) {
+  const getTurns = turnArchives.get(archiveSource(session));
+  if (!getTurns) return [];
+  const requested = ids && new Set(ids.map(id => id.slice('version:'.length)));
   const versions = [], checked = new Set();
-  for (const { reader, turnId, userMessageIndex } of await turnArchives.get(archiveSource(session))()) {
+  // Inline images need only their own bytes. Websites and export groups also
+  // need the turn's dependency receipts when opening the selected version.
+  const turns = await getTurns(purpose === 'image' ? requested : purpose, verified);
+  for (const { reader, turnId, userMessageIndex } of turns) {
     if (!checked.has(reader.authorize)) { await reader.authorize(); checked.add(reader.authorize); }
-    const items = reader.snapshot().items;
+    // Targeted readers include this turn's manifests so loose app pages retain
+    // their resource scope. Older readers expose only the complete snapshot.
+    const items = requested && reader.findVersions ? reader.findVersions(requested) : reader.snapshot(verified).items;
     await draftPages.annotateFrozen(items, reader);
     for (const file of items) {
-      if (!requestedId && file.supersededBy || !/^[a-f0-9]{64}$/.test(file.versionId) ||
-          !turnId || requestedId && requestedId !== 'version:' + file.versionId) continue;
+      // An obsolete direct link stays readable. A list or multi-file package
+      // only contains the effective revisions, as when enumerating the turn.
+      if (file.supersededBy && requested?.size !== 1 || !/^[a-f0-9]{64}$/.test(file.versionId) ||
+          !turnId || requested && !requested.has(file.versionId)) continue;
       const item = { ...file, artifactId: 'version:' + file.versionId, originalArtifactId: file.artifactId,
         turnId, userMessageIndex, changedInTurn: false, pluginDraft: false, actions: ['open'] };
       archiveReaders.set(item, reader);
@@ -163,7 +175,7 @@ async function turnArtifacts(session, requestedId) {
 async function resolveVersionGroup(session, ids) {
   if (!Array.isArray(ids) || !ids.length || ids.length > 500 || new Set(ids).size !== ids.length ||
       !ids.every(id => typeof id === 'string' && /^version:[a-f0-9]{64}$/.test(id))) throw Error('请选择同一轮的成果版本');
-  const indexed = new Map((await turnArtifacts(session, ids.length === 1 ? ids[0] : undefined))
+  const indexed = new Map((await turnArtifacts(session, { ids }))
     .map(item => [item.artifactId, item]));
   const items = ids.map(id => indexed.get(id));
   const reader = archiveReaders.get(items[0]);
@@ -355,13 +367,30 @@ async function resolveAsync(session, artifactId) {
   return resolveSnapshot(session, artifactId, await snapshotAsync(session));
 }
 
-async function resolveView(session, artifactId) {
+async function resolveView(session, artifactId, actionName) {
   if (typeof artifactId === 'string' && artifactId.startsWith('version:')) {
-    const [item] = await turnArtifacts(session, artifactId);
+    const purpose = actionName === 'image' || actionName === 'image-full' ? 'image' : undefined;
+    const [item] = /^version:[a-f0-9]{64}$/.test(artifactId)
+      ? await turnArtifacts(session, { ids: [artifactId], purpose }) : [];
     const reader = archiveReaders.get(item);
     if (!reader || !reader.verify(item.path)) return { ok: false, reason: '成果文件已改变或无法读取' };
+    let snapshot;
     return { ok: true, item, path: item.path, stat: fs.statSync(item.path),
-      snapshot: reader.snapshot(), previewRoot: reader.rootFor?.(item) || reader.root, historyArtifacts: reader };
+      get snapshot() { return snapshot ||= reader.snapshot(); },
+      previewRoot: reader.rootFor?.(item) || reader.root, historyArtifacts: reader };
+  }
+  // Older saved links use the ordinary artifact ID. Resolve just that receipt
+  // even when the list has never been opened, and verify its bytes as usual.
+  const history = session?.historyArtifacts;
+  if (history?.findImage && (actionName === 'image' || actionName === 'image-full')) {
+    const item = await history.findImage(artifactId);
+    if (item) {
+      if (history.prepare && !await history.prepare(item.path))
+        return { ok: false, reason: '成果文件已改变或无法读取' };
+      return resolveSnapshot(session, artifactId, { items: [item] });
+    }
+    if (!continuationArchives.has(archiveSource(session)))
+      return { ok: false, reason: '这份成果已经更新，请刷新后重试' };
   }
   const current = await snapshotAsync(session);
   const selected = current?.items.find(row => row.artifactId === artifactId);
@@ -769,7 +798,7 @@ async function action(session, ref, artifactId, rawAction, deps) {
     stopRecord(RECORDS.get(key));
     return { ok: true, artifactId, status: 'stopped' };
   }
-  const found = await resolveView(session, artifactId);
+  const found = await resolveView(session, artifactId, actionName);
   if (!found.ok) return found;
   if (actionName === 'open' && found.historyArtifacts && !MIME[path.extname(found.path).toLowerCase()]) {
     if (needsArchiveDownload(found)) {

@@ -28,6 +28,137 @@ function _awaitBounded(promise, timeoutMs, label) {
     });
   }
 
+  let historyWait = null;
+  const abandonedHistoryOpen = Symbol();
+
+  function _dismissHistoryWait() {
+    historyWait?.dismiss();
+    historyWait = null;
+  }
+
+  // Option controls replace top-level selections. Compare their snapshot without
+  // copying attachment bytes or serializing structured-cloneable IPC values.
+  function sameArchiveOptions(snapshot, options = {}) {
+    const keys = Object.keys(snapshot);
+    return keys.length === Object.keys(options).length &&
+      keys.every(key => Object.hasOwn(options, key) && Object.is(snapshot[key], options[key]));
+  }
+
+  function _openHistory(api, options, owner, current, previewRef) {
+    _dismissHistoryWait();
+    return new Promise((resolve, reject) => {
+      let generation = 0, timer, notice;
+      const originalOptions = { ...ctx._sessionOptions };
+      const wait = { chatId: options.chatId, owner, pending: true, held: new Set(), dismiss };
+      historyWait = wait;
+      // A slow activation may outlast the selected model or access mode. In that
+      // case keep the current selection and unsent draft on the original preview.
+      function dismissIfStale() {
+        if (current() && (!previewRef || ctx._ref === previewRef)) {
+          if (!previewRef || sameArchiveOptions(originalOptions, ctx._sessionOptions)) return false;
+          const message = '会话设置已变化，请重新发送';
+          global.petSay?.(global.SoduWorkI18n?.translateText?.(message) || message);
+        }
+        dismiss();
+        return true;
+      }
+
+      function release(ref) {
+        if (ref) Promise.resolve().then(() => {
+          if (ref !== ctx._ref) return api.release?.(ref);
+        }).catch(() => {});
+      }
+      function discard(reply) {
+        if (!reply?.ok || !reply.ref || reply.ref === ctx._ref) return;
+        const next = historyWait;
+        // A retried IPC can receive the same main-process view handle. Let its
+        // current consumer claim the handle before releasing obsolete replies.
+        if (next?.owner === owner && next.chatId === options.chatId) {
+          if (next.pending) { next.held.add(reply.ref); return; }
+          if (reply.ref === next.acceptedRef) return;
+        }
+        release(reply.ref);
+      }
+      function finish(acceptedRef) {
+        wait.pending = false;
+        wait.acceptedRef = acceptedRef;
+        clearTimeout(timer);
+        for (const ref of wait.held) if (ref !== acceptedRef) release(ref);
+        wait.held.clear();
+        notice?.remove();
+        notice = null;
+      }
+      function dismiss() {
+        finish();
+        resolve(abandonedHistoryOpen);
+      }
+      function show(cancelled) {
+        const panel = ctx._mount?.();
+        const list = panel?.querySelector('#nchatList');
+        if (!list?.ownerDocument) return;
+        const doc = list.ownerDocument;
+        list.querySelector('.nchat-opening')?.remove();
+        const setLabel = (element, source, key = source) => {
+          element.setAttribute('data-i18n', key);
+          element.setAttribute('data-i18n-source', source);
+          element.textContent = global.SoduWorkI18n?.t?.(key, source) || source;
+        };
+        const label = cancelled ? '已取消打开对话' : '仍在打开对话…';
+        if (notice) { setLabel(notice.querySelector('[role=status]'), label); return; }
+        notice = doc.createElement('div');
+        notice.className = 'nchat-opening-status nchat-opening-actions';
+        notice.setAttribute('data-history-open-wait', '');
+        const status = doc.createElement('span');
+        status.setAttribute('role', 'status');
+        status.setAttribute('aria-live', 'polite');
+        const button = (attribute, label, action) => {
+          const element = doc.createElement('button');
+          element.type = 'button'; element.setAttribute(attribute, '');
+          setLabel(element, label); element.onclick = action;
+          notice.append(element);
+        };
+        setLabel(status, label);
+        notice.append(status);
+        if (!cancelled) button('data-history-open-cancel', '取消', () => {
+          if (historyWait !== wait || !current()) return;
+          dismiss();
+          // A cancelled activation leaves the existing preview and its composer usable.
+          if (previewRef) return;
+          ctx._snap = { ...ctx._snap, openBlocked: true };
+          show(true);
+          notice?.querySelector('[data-history-open-retry]')?.focus();
+        });
+        button('data-history-open-retry', '重试', () => {
+          if (historyWait !== wait || owner !== (ctx._draftOwnerScope?.() || '')) return;
+          if (!cancelled && dismissIfStale()) return;
+          if (cancelled || !sameArchiveOptions(originalOptions, ctx._sessionOptions)) {
+            if (ctx._sessionId === options.chatId) void ctx.enter('', options.chatId, {...ctx._sessionOptions});
+          } else if (current()) {
+            request();
+            setLabel(status, '正在打开对话…', 'chat.opening');
+          }
+        });
+        (panel.querySelector('.nchat-content-area') || list).before(notice);
+      }
+      function request() {
+        const turn = ++generation;
+        clearTimeout(timer);
+        timer = setTimeout(() => { if (wait.pending && current()) show(false); }, ctx.OPEN_TIMEOUT_MS);
+        Promise.resolve().then(() => api.open(options)).then(reply => {
+          if (!wait.pending || turn !== generation) { discard(reply); return; }
+          if (dismissIfStale()) { discard(reply); return; }
+          finish(reply?.ok && reply.ref);
+          resolve(reply);
+        }, error => {
+          if (!wait.pending || turn !== generation) return;
+          if (dismissIfStale()) return;
+          finish(); reject(error);
+        });
+      }
+      request();
+    });
+  }
+
 async function _ensure(chatId, previewRef = '', firstIntentId = '', firstAttemptId = firstIntentId) {
     // Form-only conversations have persistent archives; the first ordinary message continues that session.
     chatId = chatId || ctx._sessionId || undefined;
@@ -43,7 +174,10 @@ async function _ensure(chatId, previewRef = '', firstIntentId = '', firstAttempt
     const current = () => epoch === ctx._viewEpoch && owner === (ctx._draftOwnerScope?.() || '') &&
       (!task || ctx._openingTask === task);
     if (ctx._openingTask && ctx._openingEpoch === epoch &&
-        ctx._openingTask.archiveTarget === (chatId || '') && ctx._openingTask.ownerScope === owner) return ctx._openingTask;
+        ctx._openingTask.archiveTarget === (chatId || '') && ctx._openingTask.ownerScope === owner &&
+        ctx._openingTask.previewRef === previewRef && ctx._openingTask.firstIntentId === firstIntentId &&
+        ctx._openingTask.firstAttemptId === firstAttemptId &&
+        (!chatId || sameArchiveOptions(ctx._openingTask.archiveOptions, ctx._sessionOptions))) return ctx._openingTask;
     // Retain the requested archive even when its native handle cannot open.
     // A failed resume must never turn a later composer send into a fresh chat.
     if (chatId) {
@@ -74,6 +208,8 @@ async function _ensure(chatId, previewRef = '', firstIntentId = '', firstAttempt
       return _ensureOnce(chatId, epoch, owner, current, previewRef, firstIntentId, firstAttemptId);
     })();
     task.archiveTarget = chatId || ''; task.ownerScope = owner;
+    task.previewRef = previewRef; task.firstIntentId = firstIntentId; task.firstAttemptId = firstAttemptId;
+    if (chatId) task.archiveOptions = { ...ctx._sessionOptions };
     ctx._openingTask = task;
     try { return await task; }
     catch (error) {
@@ -165,23 +301,28 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
           requireTaskBinding: !resumeAsOrdinary && Boolean(selected.taskRef) }
         : { ...ctx._sessionOptions };
       delete openOptions.passiveHistory;
-      let openTimedOut = false;
-      const openPromise = Promise.resolve().then(() => firstIntentId ? api.attachFirstSend(firstIntentId, firstAttemptId) : api.open(openOptions));
-      // If the main process eventually finishes after the renderer has shown a
-      // timeout, release the late handle instead of leaking a detached runtime.
-      openPromise.then((late) => {
-        if (!openTimedOut || !late || !late.ok || !late.ref || late.ref === ctx._ref || typeof api.release !== 'function') return;
-        Promise.resolve(api.release(late.ref)).catch(() => {});
-      }).catch(() => {});
       let got;
-      try {
-        got = await _awaitBounded(openPromise, !chatId && openOptions.accessMode === 'full' ? 10 * 60 * 1000 : ctx.OPEN_TIMEOUT_MS, '执行底座响应超时');
-      } catch (error) {
-        openTimedOut = error && error.code === 'SODUWORK_OPEN_TIMEOUT';
-        if (openTimedOut) {
-          return failOpen('打开对话超时', '执行底座超过 30 秒没有响应，请重试', error);
+      if (chatId && !firstIntentId) {
+        got = await _openHistory(api, openOptions, ownerScope, current, previewRef);
+        if (got === abandonedHistoryOpen) return false;
+      } else {
+        let openTimedOut = false;
+        const openPromise = Promise.resolve().then(() => firstIntentId ? api.attachFirstSend(firstIntentId, firstAttemptId) : api.open(openOptions));
+        // If the main process eventually finishes after the renderer has shown a
+        // timeout, release the late handle instead of leaking a detached runtime.
+        openPromise.then((late) => {
+          if (!openTimedOut || !late || !late.ok || !late.ref || late.ref === ctx._ref || typeof api.release !== 'function') return;
+          Promise.resolve(api.release(late.ref)).catch(() => {});
+        }).catch(() => {});
+        try {
+          got = await _awaitBounded(openPromise, !chatId && openOptions.accessMode === 'full' ? 10 * 60 * 1000 : ctx.OPEN_TIMEOUT_MS, '执行底座响应超时');
+        } catch (error) {
+          openTimedOut = error && error.code === 'SODUWORK_OPEN_TIMEOUT';
+          if (openTimedOut) {
+            return failOpen('打开对话超时', '执行底座超过 30 秒没有响应，请重试', error);
+          }
+          throw error;
         }
-        throw error;
       }
       if (!current()) {
         if (got && got.ok && got.ref && got.ref !== ctx._ref && typeof api.release === 'function') await api.release(got.ref);
@@ -432,6 +573,9 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
           }
           if (p.submissionId) ctx._submissionDrafts.delete(p.submissionId);
           ctx._fail('这一轮没跑成', p.reason || '执行底座返回错误', retryDraft, p);
+          if (p.snapshot.execution?.turnQueue?.failure?.checkedDrafts?.length) {
+            if (effects) effects.outputs = true; else ctx._pullOuts();
+          }
           if (effects) effects.history = true; else ctx.refreshHistory();
           return;
         }
@@ -1052,7 +1196,7 @@ function _paintOpening() {
             '<span class="nchat-opening-line"></span><span class="nchat-opening-line"></span>' +
             '<span class="nchat-opening-line"></span></div></div></div>';
   }
-  return { _ensureOnce, _ensure, _retryOpenChat, _awaitBounded, _send, _sendCore, _paintOpening, _syncRunnerTaskGoal };
+  return { _dismissHistoryWait, _ensureOnce, _ensure, _retryOpenChat, _awaitBounded, _send, _sendCore, _paintOpening, _syncRunnerTaskGoal };
   }
   function ordinaryFirstSend(ctx, turn = {}) {
     const options = ctx._sessionOptions || {};
