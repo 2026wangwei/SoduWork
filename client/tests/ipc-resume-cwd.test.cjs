@@ -85,12 +85,52 @@ test('resuming with a managed workspace record still requires the original direc
   assert.throws(() => workspaces.check(resumed, original), { code: 'WORKSPACE_RELOCATION_REQUIRED' });
   await assert.rejects(workspaces.resolve(app, 'chat', original), { code: 'WORKSPACE_RELOCATION_REQUIRED' });
 });
+test('macOS resumes its own scratch allocation after a device renumber without prompting', async t => {
+  const { app, root } = fixture(t);
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' });
+  t.after(() => Object.defineProperty(process, 'platform', platform));
+  const workRoot = path.join(root, 'workspaces'), scratchRef = 'chat-retained-abcd';
+  const cwd = path.join(workRoot, 'temp', scratchRef);
+  fs.mkdirSync(cwd, { recursive: true });
+  const binding = { ...workspaces.capture(cwd), scratchRef };
+  workspaces.write(app, 'chat', binding, null);
+  const dir = path.join(root, 'conversation-workspaces'), file = path.join(dir, fs.readdirSync(dir)[0]);
+  const [dev, ino, birth] = binding.identity.split(':').map(BigInt);
+  const oldDevice = dev + 1n;
+  const prior = { ...binding, identity: [oldDevice, ino, birth].join(':') };
+  fs.writeFileSync(file, JSON.stringify(prior));
+  const options = { workRoot, choose: assert.fail, confirmReplacement: assert.fail };
+  await assert.rejects(workspaces.resolve(app, 'chat', cwd, { ...options,
+    validate: () => { throw Error('account changed'); } }), /account changed/);
+  assert.deepEqual(workspaces.read(app, 'chat'), prior);
+  assert.deepEqual(await workspaces.resolve(app, 'chat', cwd, options), binding);
+  assert.deepEqual(workspaces.read(app, 'chat'), binding);
+  workspaces.check(binding, cwd);
+  assert.equal(workspaces.ownsScratch(binding, workRoot, cwd), true);
+
+  for (const [record, archive, configuredRoot] of [
+    [{ ...prior, identity: [oldDevice, ino + 1n, birth].join(':') }, cwd, workRoot],
+    [{ ...prior, identity: [oldDevice, ino, birth + 1n].join(':') }, cwd, workRoot],
+    [{ ...prior, scratchRef: undefined }, cwd, workRoot],
+    [{ ...prior, scratchRef: 'chat-other-abcd' }, cwd, workRoot],
+    [prior, cwd, root],
+    [prior, root, workRoot],
+  ]) {
+    fs.writeFileSync(file, JSON.stringify(record));
+    await assert.rejects(workspaces.resolve(app, 'chat', archive, { workRoot: configuredRoot }),
+      { code: 'WORKSPACE_RELOCATION_REQUIRED' });
+    assert.equal(fs.readFileSync(file, 'utf8'), JSON.stringify(record));
+  }
+});
 test('manual relocation verifies the selected directory and awaiting it cannot bypass the account guard', async t => {
   const { app, root, original } = fixture(t), container = path.join(root, 'elsewhere'), moved = path.join(container, 'project');
   fs.mkdirSync(container);
   const active = workspaces.write(app, 'chat', workspaces.capture(original), null);
   fs.renameSync(original, moved);
   await assert.rejects(workspaces.resolve(app, 'chat', original, { fallback: assert.fail }), /来源电脑/);
+  await assert.rejects(workspaces.resolve(app, 'chat', original, { choose: () => false, validate: assert.fail }),
+    { code: 'WORKSPACE_RELOCATION_CANCELLED' });
   await assert.rejects(workspaces.resolve(app, 'chat', original, { choose: () => container }), /身份不符/);
   await assert.rejects(workspaces.resolve(app, 'chat', original, { choose: () => moved,
     validate: () => { throw Error('account changed'); } }), /account changed/);
@@ -114,7 +154,7 @@ test('replacing a verified workspace requires fresh consent and drops old aliase
   await assert.rejects(workspaces.resolve(app, 'chat', original, { choose: () => original,
     confirmReplacement: assert.fail }), /占用/);
   await assert.rejects(workspaces.resolve(app, 'chat', original, { choose,
-    confirmReplacement: () => false }), /尚未更换/);
+    confirmReplacement: () => false }), { code: 'WORKSPACE_RELOCATION_CANCELLED' });
   await assert.rejects(workspaces.resolve(app, 'chat', original, { choose,
     confirmReplacement: () => true, validate: () => { throw Error('account changed'); } }), /account changed/);
   assert.deepEqual(workspaces.read(app, 'chat'), prior);

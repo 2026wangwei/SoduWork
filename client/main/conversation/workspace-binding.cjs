@@ -8,6 +8,7 @@ const { assertNoLinks } = require('../plugin-resources');
 const metadata = require('./metadata-snapshot.cjs');
 
 const changed = reason => Object.assign(Error(reason), { code: 'WORKSPACE_RELOCATION_REQUIRED' });
+const cancelled = reason => Object.assign(Error(reason), { code: 'WORKSPACE_RELOCATION_CANCELLED' });
 const unavailableRecord = reason => Object.assign(Error(reason), { code: 'WORKSPACE_RECORD_UNAVAILABLE' });
 const samePath = (left, right) => Boolean(left && right && !path.relative(left, right));
 function observe(cwd) {
@@ -110,18 +111,39 @@ async function sibling(previous) {
     return match;
   } catch { return null; }
 }
-async function resolve(app, id, archivedCwd, { fallback, choose, confirmReplacement, validate } = {}) {
-  const previous = read(app, id);
+function remountedScratch(previous, current, archivedCwd, workRoot, recorded) {
+  if (process.platform !== 'darwin' || !previous?.scratchRef || !current || !workRoot ||
+      previous.replaced || previous.unverifiedAliases.length || recorded.nlink !== 1n ||
+      !samePath(current.cwd, previous.cwd) || !samePath(current.cwd, archivedCwd)) return null;
+  // macOS can renumber the device after a reboot. Only recover a recorded
+  // scratch allocation on the profile's local volume, with the same file ID
+  // and birth time. Ordinary project bindings still require the full identity.
+  const suffix = /^\d+:([1-9]\d*:[1-9]\d*)$/.exec(previous.identity)?.[1];
+  if (!suffix || current.identity !== recorded.dev + ':' + suffix) return null;
+  const refreshed = { ...previous, identity: current.identity };
+  try {
+    return fs.statSync(workRoot, { bigint: true }).dev === recorded.dev &&
+      ownsScratch(refreshed, workRoot, archivedCwd) ? refreshed : null;
+  } catch { return null; }
+}
+async function resolve(app, id, archivedCwd, { workRoot, fallback, choose, confirmReplacement, validate } = {}) {
+  let recorded;
+  const previous = read(app, id, stat => { recorded = stat; });
   const source = previous?.cwd || archivedCwd || fallback?.();
   if (!source || !path.isAbsolute(source)) throw changed('请在来源电脑重新定位工作目录');
   const current = available(source);
   if (previous && current?.identity === previous.identity && samePath(source, current.cwd)) return previous;
   if (!previous && current) return write(app, id, capture(source), null);
+  const refreshed = remountedScratch(previous, current, archivedCwd, workRoot, recorded);
+  if (refreshed) {
+    await validate?.();
+    return write(app, id, refreshed, previous);
+  }
   let next = previous && await sibling(previous);
   if (!next) {
     if (!choose) throw changed('原工作目录不可用，请在来源电脑重新定位工作目录');
     const selected = await choose(source, Boolean(previous?.identity));
-    if (!selected) throw changed('尚未选择工作目录，会话内容已保留');
+    if (!selected) throw cancelled('尚未选择工作目录，会话内容已保留');
     next = observe(selected);
     if (previous && next.identity !== previous.identity) {
       if (!confirmReplacement) throw changed('所选目录与原工作目录的身份不符，请选择改名或移动后的原目录');
@@ -133,7 +155,7 @@ async function resolve(app, id, archivedCwd, { fallback, choose, confirmReplacem
       // different folder at any old alias cannot disambiguate that policy.
       if (oldPaths.some(old => samePath(old, next.cwd)))
         throw changed('此路径已被其他目录占用。请选择原目录，或选择一个新路径并重新授权');
-      if (!await confirmReplacement(source, next.cwd)) throw changed('尚未更换工作目录，会话内容已保留');
+      if (!await confirmReplacement(source, next.cwd)) throw cancelled('尚未更换工作目录，会话内容已保留');
       await validate?.({ replacement: true });
       check(next);
       if (JSON.stringify(read(app, id)) !== JSON.stringify(previous)) throw changed('工作目录已变化，请重新打开会话');
@@ -186,7 +208,9 @@ function recoverScratch(app, row, workRoot, receipt, originAdapter) {
   if (originAdapter !== 'pi' && require('../agent-runtime/runner-adapter')
     .runnerRefForDispatch('chat:' + receipt.taskId + ':' + originAdapter) !== row.id) return;
   const owned = { ...binding, scratchRef: receipt.taskId };
-  if (ownsScratch(owned, workRoot, row.cwd)) write(app, row.id, owned, binding);
+  const verified = ownsScratch(owned, workRoot, row.cwd) ? owned :
+    remountedScratch(owned, available(row.cwd), row.cwd, workRoot, recorded);
+  if (verified) write(app, row.id, verified, binding);
 }
 async function runnerPolicy(app, resume, binding, rpc = require('../runner-runtime').rpc) {
   const segments = require('./runtime-segments');

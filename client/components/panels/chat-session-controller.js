@@ -92,6 +92,15 @@
         finish();
         resolve(abandonedHistoryOpen);
       }
+      function cancel() {
+        if (historyWait !== wait || !current()) return;
+        dismiss();
+        // A cancelled activation leaves the existing preview and its composer usable.
+        if (previewRef) return;
+        ctx._snap = { ...ctx._snap, openBlocked: true };
+        show(true);
+        notice?.querySelector('[data-history-open-retry]')?.focus();
+      }
       function show(cancelled) {
         const panel = ctx._mount?.();
         const list = panel?.querySelector('#nchatList');
@@ -119,15 +128,7 @@
         };
         setLabel(status, label);
         notice.append(status);
-        if (!cancelled) button('data-history-open-cancel', '取消', () => {
-          if (historyWait !== wait || !current()) return;
-          dismiss();
-          // A cancelled activation leaves the existing preview and its composer usable.
-          if (previewRef) return;
-          ctx._snap = { ...ctx._snap, openBlocked: true };
-          show(true);
-          notice?.querySelector('[data-history-open-retry]')?.focus();
-        });
+        if (!cancelled) button('data-history-open-cancel', '取消', cancel);
         button('data-history-open-retry', '重试', () => {
           if (historyWait !== wait || owner !== (ctx._draftOwnerScope?.() || '')) return;
           if (!cancelled && dismissIfStale()) return;
@@ -147,6 +148,7 @@
         Promise.resolve().then(() => api.open(options)).then(reply => {
           if (!wait.pending || turn !== generation) { discard(reply); return; }
           if (dismissIfStale()) { discard(reply); return; }
+          if (reply?.ok === false && reply.code === 'WORKSPACE_RELOCATION_CANCELLED') { cancel(); return; }
           finish(reply?.ok && reply.ref);
           resolve(reply);
         }, error => {
