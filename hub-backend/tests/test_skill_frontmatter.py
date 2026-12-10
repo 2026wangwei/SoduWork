@@ -5,6 +5,8 @@ import tempfile
 import tracemalloc
 import unittest
 import zipfile
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
 from pathlib import Path
 
 import yaml
@@ -23,25 +25,32 @@ def document(fields, body="Keep the full task body.\n"):
     return "---\n" + fields + "\n---\n\n" + body
 
 
+def _measure_scan(directory):
+    # The worker may inherit startup tracing. Measure only this scan.
+    tracemalloc.stop()
+    tracemalloc.start()
+    try:
+        rows = skills.scan_root(directory)
+        return rows, tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
 class SkillFrontmatterTests(unittest.TestCase):
     def test_scan_large_instruction_body_keeps_frontmatter_memory_bounded(self):
-        body = "Example output line.\n" * 400000
-        for bom in ("", "\ufeff"):
-            with self.subTest(bom=bool(bom)), tempfile.TemporaryDirectory() as directory:
-                content = bom + document("name: fixture\ndescription: Preserve instructions", body)
-                path = Path(directory) / "SKILL.md"
-                path.write_text(content, encoding="utf-8")
-                tracemalloc.start()
-                try:
-                    rows = skills.scan_root(directory)
-                    _, peak = tracemalloc.get_traced_memory()
-                finally:
-                    tracemalloc.stop()
-                self.assertEqual([(row["name"], row["description"]) for row in rows],
-                                 [("fixture", "Preserve instructions")])
-                self.assertEqual(path.read_text(encoding="utf-8"), content)
-                self.assertLess(peak, 34 * 1024 * 1024,
-                                "Metadata scanning must not split every instruction-body line")
+        text = document("name: fixture\ndescription: Preserve instructions", "Example output line.\n" * 400000)
+        with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as worker:
+            for bom in ("", "\ufeff"):
+                with self.subTest(bom=bool(bom)), tempfile.TemporaryDirectory() as directory:
+                    content = (bom + text).encode("utf-8")
+                    path = Path(directory) / "SKILL.md"
+                    path.write_bytes(content)
+                    rows, peak = worker.submit(_measure_scan, directory).result()
+                    self.assertEqual([(row["name"], row["description"]) for row in rows],
+                                     [("fixture", "Preserve instructions")])
+                    self.assertEqual(path.read_bytes(), content)
+                    self.assertLess(peak, 34 * 1024 * 1024,
+                                    "Metadata scanning must not split every instruction-body line")
 
     def test_header_byte_limit_preserves_delimiters_and_complete_utf8_validation(self):
         for newline in ("\n", "\r\n", "\r"):
