@@ -1,6 +1,7 @@
 """Standard-library HTTP business assertions shared by server verification and Runner deployment."""
 from __future__ import annotations
 
+import codecs
 import http.client
 import io
 import re
@@ -123,6 +124,14 @@ def once(spec: dict) -> dict:
         try:
             raw = _read_body(response, deadline)
             charset = response.headers.get_content_charset() or "utf-8"
+            if not raw:
+                # bytes.decode skips charset validation on empty input.
+                "".encode(charset)
+            elif codecs.lookup(charset).name == "utf-16" and not raw.startswith(
+                (codecs.BOM_UTF16_BE, codecs.BOM_UTF16_LE)
+            ):
+                # RFC 2781 section 4.3 uses big-endian when the BOM is absent.
+                charset = "utf-16-be"
             body = raw[:_BODY_LIMIT].decode(charset, "replace")
         except Exception as exc:  # noqa: BLE001
             return {"name": name, "ok": False,

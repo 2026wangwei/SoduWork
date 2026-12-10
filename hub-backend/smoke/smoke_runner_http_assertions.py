@@ -20,6 +20,12 @@ from app.services import runner_deploy  # noqa: E402
 ok = fail = 0
 flaky = {"left": 1}
 encoding_requests = []
+utf16_responses = {
+    "/utf16-be": ("ready", "utf-16-be", "UTF-16"),
+    "/utf16-be-bom": ("\ufeffready", "utf-16-be", "UTF-16"),
+    "/utf16-le-bom": ("\ufeffready", "utf-16-le", "UTF-16"),
+    "/utf16-le": ("ready", "utf-16-le", "UTF-16LE"),
+}
 
 
 def chk(name, condition, extra=""):
@@ -57,8 +63,14 @@ class Handler(BaseHTTPRequestHandler):
             text = "服务就绪" if self.path == "/gb18030" else "café"
             self.send(500 if self.path == "/latin-error" else 200, text,
                       encoding, "text/plain; charset=" + encoding)
-        elif self.path == "/unknown-charset":
-            self.send(200, "ready", content_type="text/plain; charset=unknown-encoding")
+        elif self.path in utf16_responses:
+            body, encoding, charset = utf16_responses[self.path]
+            self.send(200, body, encoding, "text/plain; charset=" + charset)
+        elif self.path in {"/unknown-charset", "/empty-unknown-charset"}:
+            body = "ready" if self.path == "/unknown-charset" else ""
+            self.send(200, body, content_type="text/plain; charset=unknown-encoding")
+        elif self.path == "/empty-utf8":
+            self.send(200, "", content_type="text/plain; charset=utf-8")
         elif self.path.startswith("/content-encoding/"):
             coding = self.path.rsplit("/", 1)[1]
             encoding_requests.append(self.headers.get("Accept-Encoding"))
@@ -176,11 +188,27 @@ try:
             chk("按响应 charset 判定 %s %s" % (path, field),
                 passed == (field == "contains"), detail)
 
+    for path in utf16_responses:
+        passed, detail = runner_deploy._check({
+            "type": "http", "url": base + path, "contains": "ready", "notContains": "\ufeff",
+        }, ROOT, dict(os.environ), run_id)
+        chk("UTF-16 断言按字节序读取正文并去除 BOM " + path, passed, detail)
     passed, detail = runner_deploy._check({
-        "type": "http", "url": base + "/unknown-charset", "notContains": "forbidden",
+        "type": "http", "url": base + "/utf16-be", "notContains": "ready",
     }, ROOT, dict(os.environ), run_id)
-    chk("无法解码的响应不能证明正文没有词语",
-        not passed and "读取响应失败" in detail, detail)
+    chk("无 BOM 的 UTF-16 大端正文命中禁用词", not passed and "不该有" in detail, detail)
+
+    for path in ("/unknown-charset", "/empty-unknown-charset"):
+        passed, detail = runner_deploy._check({
+            "type": "http", "url": base + path, "notContains": "forbidden",
+        }, ROOT, dict(os.environ), run_id)
+        chk("无法解码的响应不能证明正文没有词语 " + path,
+            not passed and "读取响应失败" in detail, detail)
+    for path, assertion in (("/empty-utf8", {"notContains": "forbidden"}), ("/empty-unknown-charset", {})):
+        passed, detail = runner_deploy._check({
+            "type": "http", "url": base + path, **assertion,
+        }, ROOT, dict(os.environ), run_id)
+        chk("空正文通过可执行的断言 " + path, passed, detail)
 
     for coding in ("gzip", "gzip-case", "gzip-error", "gzip-list", "gzip-repeat", "unknown"):
         for field in ("contains", "notContains"):
