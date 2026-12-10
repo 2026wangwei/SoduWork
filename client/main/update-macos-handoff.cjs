@@ -52,7 +52,7 @@ processes() {
         sub(/^[[:space:]]+/, "", command)
         if ($1 == old_pid) {
           started = $2 " " $3 " " $4 " " $5 " " $6
-          if (match(command, /\/Contents\/MacOS\/[^/]+$/)) observed = substr(command, 1, RSTART - 1)
+          if (match(command, /\/Contents\/MacOS\/[^\/]+$/)) observed = substr(command, 1, RSTART - 1)
         }
         for (entry in bundles) {
           if (bundles[entry] != "" && index(command, bundles[entry] "/") == 1) busy = "yes"

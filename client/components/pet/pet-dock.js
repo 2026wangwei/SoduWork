@@ -142,7 +142,8 @@
       const x = Math.max(0, Math.min(cfg.dockX, maxX));
       if (x >= maxX - DOCK_SNAP) {
         edge = true;
-        if (document.readyState === 'complete') {
+        // A smaller native host may only be showing a temporary primary-screen fallback.
+        if (document.readyState === 'complete' && x === cfg.dockX) {
           cfg.dockX = null;
           if (typeof saveCfg === 'function') saveCfg();
         }

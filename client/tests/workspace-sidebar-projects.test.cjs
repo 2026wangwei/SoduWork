@@ -334,6 +334,285 @@ test('first project drag preserves the visible order of the other conversations'
   assert.deepEqual(ids(s.view(rows).projects[0].items), ['300', '100', '200']);
   assert.deepEqual(ids(f.create().view(rows).projects[0].items), ['300', '100', '200']);
 });
+
+function recentOrderFixture() {
+  const f = fixture(), store = f.create(), at = Date.UTC(2026, 11, 9, 13);
+  const old = ['old-a', 'old-b', 'old-c'].map((id, index) => ({ id, title: id, createdAt: at - (index + 1) * 60000 }));
+  store.move(old[2], 'recent', old[0].id, old);
+  store.remember(old);
+  const fresh = ['fresh-older', 'fresh-newer'].map((id, index) => ({ id, title: id, createdAt: at + index * 60000 }));
+  return { ...f, store, old, fresh, rows: [...fresh, ...old], order: ['fresh-newer', 'fresh-older', 'old-c', 'old-a', 'old-b'] };
+}
+
+function automaticHistoryFixture() {
+  const f = fixture(), at = Date.UTC(2026, 11, 9, 13);
+  const row = (id, minutes) => ({ id, title: id, createdAt: at + minutes * 60000 });
+  const manual = [row('manual-first', 5), row('manual-second', 6)];
+  const automatic = [row('history-a', 30), row('history-b', 10)];
+  f.values.set('one', JSON.stringify({ version: 1, recent: ids(manual),
+    manualOrder: { recent: true }, rows: manual }));
+  return { ...f, store: f.create(), row, manual, automatic, rows: [...automatic, ...manual] };
+}
+
+test('pinning an unrelated chat keeps later-discovered automatic history in creation order', () => {
+  const f = automaticHistoryFixture(), s = f.store;
+  s.view(f.rows); s.togglePin(f.manual[0].id, f.manual[0], f.rows);
+  const middle = f.row('history-c', 20), rows = [middle, ...f.rows];
+  assert.deepEqual(ids(s.view(rows).recent).filter(id => id.startsWith('history-')), ['history-a', 'history-c', 'history-b']);
+  s.togglePin(f.manual[0].id, f.manual[0], rows);
+  assert.deepEqual(ids(s.view(rows).recent).filter(id => id.startsWith('manual-')), ids(f.manual));
+});
+
+test('loading an older automatic history page does not promote it above newer untouched chats', () => {
+  const f = automaticHistoryFixture(), s = f.store;
+  s.view(f.rows); s.togglePin(f.manual[0].id, f.manual[0], f.rows); s.togglePin(f.manual[0].id, f.manual[0], f.rows);
+  const ancient = f.row('history-ancient', 0), rows = [ancient, ...f.rows];
+  assert.deepEqual(ids(s.view(rows).recent).filter(id => id.startsWith('history-')), ['history-a', 'history-b', 'history-ancient']);
+  assert.deepEqual(ids(s.view(rows).recent).filter(id => id.startsWith('manual-')), ids(f.manual));
+});
+
+for (const target of ['history-a', 'history-b']) {
+  test('button pinning ' + target + ' does not turn its automatic order into a manual position after restart', () => {
+    const f = automaticHistoryFixture(), s = f.store, pinned = f.automatic.find(row => row.id === target);
+    s.view(f.rows); s.togglePin(pinned.id, pinned, f.rows);
+    const middle = f.row('history-c', 20), rows = [middle, ...f.rows], reopened = f.create();
+    reopened.view(rows); reopened.togglePin(pinned.id, pinned, rows);
+    assert.deepEqual(ids(reopened.view(rows).recent).filter(id => id.startsWith('history-')), ['history-a', 'history-c', 'history-b']);
+    assert.equal(reopened.view(rows).hasPlacement(pinned.id), true, 'the user pin choice still outranks delayed project association');
+    assert.deepEqual(ids(f.create().view(rows).recent).filter(id => id.startsWith('history-')), ['history-a', 'history-c', 'history-b']);
+  });
+}
+
+test('saved order-only history recovers creation order while genuine manual anchors retain their order', () => {
+  const f = automaticHistoryFixture(), middle = f.row('history-c', 20);
+  const automatic = [...f.automatic, middle].map(row => ({ ...row, sidebarOrderOnly: true }));
+  f.values.set('one', JSON.stringify({ version: 1,
+    recent: ['manual-first', 'history-b', 'history-a', 'manual-second', 'history-c'],
+    manualOrder: { recent: true }, rows: [...f.manual, ...automatic] }));
+  const reopened = f.create(), rows = [...automatic, ...f.manual], recent = ids(reopened.view(rows).recent);
+  assert.deepEqual(recent.filter(id => id.startsWith('history-')), ['history-a', 'history-c', 'history-b']);
+  assert.deepEqual(recent.filter(id => id.startsWith('manual-')), ids(f.manual));
+  assert.equal(recent[0], 'manual-first', 'sorting automatic history must not erase an explicit first position');
+});
+
+test('default automatic order remains stable through pinning, metadata refresh and later history discovery', () => {
+  const f = fixture(), at = Date.UTC(2026, 11, 9, 13);
+  const a = { id: 'history-a', createdAt: at + 30000, at: at + 30000 };
+  const b = { id: 'history-b', createdAt: at + 10000, at: at + 10000 };
+  const c = { id: 'history-c', createdAt: at + 20000, at: at + 20000 }, s = f.create();
+  s.view([a, b]); s.togglePin(a.id, a, [a, b]); s.togglePin(a.id, a, [a, b]);
+  const refreshed = [{ ...b, at: at + 90000 }, c, { ...a, at: at + 40000 }];
+  assert.deepEqual(ids(s.view(refreshed).recent), [a.id, c.id, b.id]);
+  assert.equal(s.get().manualOrder.recent, false);
+  assert.deepEqual(ids(f.create().view(refreshed).recent), [a.id, c.id, b.id]);
+});
+
+test('an explicitly dropped top chat stays above automatic history as later records are merged', () => {
+  const f = fixture(), at = Date.UTC(2026, 11, 9, 13);
+  const a = { id: 'history-a', createdAt: at + 30000 }, b = { id: 'history-b', createdAt: at + 10000 };
+  const manual = { id: 'manual-top', createdAt: at }, s = f.create(), initial = [a, b, manual];
+  s.move(manual, 'recent', a.id, initial);
+  assert.deepEqual(ids(s.view(initial).recent), [manual.id, a.id, b.id]);
+  const middle = { id: 'history-c', createdAt: at + 20000 }, rows = [middle, ...initial];
+  assert.deepEqual(ids(s.view(rows).recent), [manual.id, a.id, middle.id, b.id]);
+  assert.deepEqual(ids(f.create().view(rows).recent), [manual.id, a.id, middle.id, b.id]);
+});
+
+for (const target of ['fresh-newer', 'fresh-older', 'old-a']) {
+  test('pin button restores ' + target + ' without changing the other recent conversation positions', () => {
+    const f = recentOrderFixture(), row = f.rows.find(item => item.id === target), s = f.store;
+    assert.deepEqual(ids(s.view(f.rows).recent), f.order);
+    s.togglePin(target, row);
+    assert.deepEqual(ids(s.view(f.rows).recent), f.order.filter(id => id !== target));
+    s.togglePin(target, row);
+    assert.deepEqual(ids(s.view(f.rows).recent), f.order);
+    assert.deepEqual(ids(f.create().view(f.rows).recent), f.order);
+    assert.equal(s.get().manualOrder.recent, true);
+  });
+
+  test('moving ' + target + ' to pinned retains its recent position for later unpinning', () => {
+    const f = recentOrderFixture(), row = f.rows.find(item => item.id === target), s = f.store;
+    assert.deepEqual(ids(s.view(f.rows).recent), f.order);
+    // Dragging into Pinned and the Move to menu share this operation.
+    s.move(row, 'pinned', '', f.rows);
+    assert.deepEqual(ids(s.view(f.rows).pinned), [target]);
+    const reopened = f.create();
+    reopened.view(f.rows);
+    reopened.togglePin(target, row);
+    assert.deepEqual(ids(reopened.view(f.rows).recent), f.order);
+  });
+}
+
+test('new conversations created while one is pinned stay above its restored position across restart', () => {
+  const f = recentOrderFixture(), row = f.fresh[1], s = f.store;
+  s.view(f.rows); s.togglePin(row.id, row);
+  const later = { id: 'created-while-pinned', title: 'Later', createdAt: row.createdAt + 60000 };
+  const rows = [later, ...f.rows];
+  assert.deepEqual(ids(s.view(rows).recent), [later.id, ...f.order.filter(id => id !== row.id)]);
+  const reopened = f.create();
+  reopened.view(rows); reopened.togglePin(row.id, row);
+  assert.deepEqual(ids(reopened.view(rows).recent), [later.id, ...f.order]);
+});
+
+test('dragging a pinned conversation back to recent respects the explicit drop position', () => {
+  const f = recentOrderFixture(), row = f.fresh[1], s = f.store;
+  s.view(f.rows); s.togglePin(row.id, row);
+  s.move(row, 'recent', 'old-b', f.rows);
+  const expected = ['fresh-older', 'old-c', 'old-a', 'fresh-newer', 'old-b'];
+  assert.deepEqual(ids(s.view(f.rows).recent), expected);
+  assert.deepEqual(ids(s.view(f.rows).pinned), []);
+  assert.deepEqual(ids(f.create().view(f.rows).recent), expected);
+});
+
+test('reordering visible recent chats retains a hidden pinned chat before its surviving neighbor', () => {
+  const f = recentOrderFixture(), s = f.store, pinned = f.old[2];
+  s.view(f.old); s.togglePin(pinned.id, pinned);
+  s.move(f.old[1], 'recent', 'old-a', f.old);
+  const reopened = f.create();
+  reopened.view(f.old); reopened.togglePin(pinned.id, pinned);
+  const recent = ids(reopened.view(f.old).recent);
+  assert.deepEqual(recent.filter(id => id !== pinned.id), ['old-b', 'old-a']);
+  assert.ok(recent.indexOf(pinned.id) < recent.indexOf('old-a'), 'the hidden chat keeps its slot or its original next-neighbor anchor');
+});
+
+test('pin round trips preserve unloaded recent references and recover their order when their page arrives', () => {
+  const f = fixture(), at = Date.UTC(2026, 11, 9, 13);
+  const all = ['off-page-first', 'old-a', 'off-page-middle', 'old-b'].map((id, index) => ({ id, createdAt: at - (index + 1) * 60000 }));
+  f.values.set('one', JSON.stringify({ version: 1, recent: ids(all), manualOrder: { recent: true }, rows: [] }));
+  const s = f.create(), row = { id: 'new', title: 'New', createdAt: at };
+  const loaded = [row, all[1], all[3]];
+  s.view(loaded); s.togglePin(row.id, row);
+  const reopened = f.create();
+  reopened.view(loaded); reopened.togglePin(row.id, row);
+  assert.deepEqual(ids(reopened.view([row, ...all]).recent), [row.id, ...ids(all)]);
+  assert.deepEqual(Array.from(reopened.get().recent).filter(id => id.startsWith('off-page')), ['off-page-first', 'off-page-middle']);
+});
+
+test('pin round trips resolve a saved task alias without appending a duplicate recent reference', () => {
+  const f = fixture(), alias = 'cloud-task:task-one';
+  const row = { id: 'cloud-sync-one', title: 'Cloud', cloud: true, taskId: 'task-one', createdAt: 200 };
+  const rows = [{ id: 'before', createdAt: 100 }, row, { id: 'after', createdAt: 300 }];
+  const order = ['before', alias, 'after'];
+  f.values.set('one', JSON.stringify({ version: 1, recent: order, manualOrder: { recent: true }, rows: [] }));
+  const s = f.create(); s.view(rows); s.togglePin(row.id, row); s.togglePin(row.id, row);
+  assert.deepEqual(ids(s.view(rows).recent), ['before', row.id, 'after']);
+  assert.deepEqual(Array.from(s.get().recent), order);
+});
+
+test('button pins retain project order while moving a project member to pinned changes its membership', () => {
+  const f = recentOrderFixture(), s = f.store, project = s.saveProject({ name: 'Project' });
+  s.fileChat(f.fresh[0].id, project, f.fresh[0]);
+  s.fileChat(f.fresh[1].id, project, f.fresh[1]);
+  s.move(f.fresh[0], project, f.fresh[1].id, f.rows);
+  const order = ids(s.view(f.rows).projects[0].items), recent = ids(s.view(f.rows).recent);
+  s.togglePin(f.fresh[0].id, f.fresh[0]); s.togglePin(f.fresh[0].id, f.fresh[0]);
+  assert.deepEqual(ids(s.view(f.rows).projects[0].items), order);
+  assert.deepEqual(ids(s.view(f.rows).recent), recent);
+  s.move(f.fresh[0], 'pinned', '', f.rows);
+  assert.deepEqual(ids(s.view(f.rows).projects[0].items), [f.fresh[1].id]);
+  s.togglePin(f.fresh[0].id, f.fresh[0]);
+  assert.deepEqual(ids(s.view(f.rows).projects[0].items), [f.fresh[1].id]);
+  assert.equal(ids(s.view(f.rows).recent).filter(id => id === f.fresh[0].id).length, 1);
+});
+
+for (const operation of ['button', 'move']) for (const restart of [false, true]) {
+  test('an unrelated ' + operation + ' pin preserves a delayed project receipt' + (restart ? ' after restart' : ''), () => {
+    const f = recentOrderFixture(), project = f.store.saveProject({ name: 'First-send project' });
+    const incoming = { id: 'project-native', title: 'Project conversation', createdAt: f.fresh[1].createdAt + 60000 };
+    const rows = [incoming, ...f.rows], unrelated = f.old[0];
+    let s = f.store;
+    assert.equal(s.view(rows).hasPlacement(incoming.id), false);
+    if (operation === 'button') s.togglePin(unrelated.id, unrelated, rows);
+    else s.move(unrelated, 'pinned', '', rows);
+    // Routine history refresh must not turn a saved order slot into an explicit user move.
+    s.remember(rows);
+    if (restart) s = f.create();
+    assert.ok(s.get().recent.includes(incoming.id), 'the incoming conversation has an order slot');
+    assert.equal(s.view(rows).hasPlacement(incoming.id), false, 'saving an unrelated position is not a placement choice');
+    assert.equal(s.fileChat(incoming.id, project, incoming, { ifUnassigned: true }), true);
+    assert.deepEqual(Array.from(s.get().projects.find(item => item.id === project).chatIds), [incoming.id]);
+    assert.equal(ids(s.view(rows).recent).includes(incoming.id), false);
+  });
+}
+
+for (const operation of ['button', 'button round trip', 'move pinned', 'move recent', 'move project']) {
+  test('an explicit ' + operation + ' choice outranks a delayed project receipt after restart', () => {
+    const f = recentOrderFixture(), s = f.store, intended = s.saveProject({ name: 'Intended first-send project' });
+    const chosen = s.saveProject({ name: 'User-selected project' });
+    const incoming = { id: 'project-native', title: 'Project conversation', createdAt: f.fresh[1].createdAt + 60000 };
+    const rows = [incoming, ...f.rows], unrelated = f.old[0];
+    s.view(rows); s.togglePin(unrelated.id, unrelated, rows);
+    assert.equal(s.view(rows).hasPlacement(incoming.id), false);
+    if (operation.startsWith('button')) {
+      s.togglePin(incoming.id, incoming, rows);
+      if (operation === 'button round trip') s.togglePin(incoming.id, incoming, rows);
+    } else s.move(incoming, operation === 'move pinned' ? 'pinned' : operation === 'move recent' ? 'recent' : chosen, 'old-b', rows);
+    s.remember(rows);
+    const reopened = f.create();
+    assert.equal(reopened.view(rows).hasPlacement(incoming.id), true);
+    assert.equal(reopened.fileChat(incoming.id, intended, incoming, { ifUnassigned: true }), true);
+    assert.deepEqual(Array.from(reopened.get().projects.find(item => item.id === intended).chatIds), []);
+    if (operation === 'move project')
+      assert.deepEqual(Array.from(reopened.get().projects.find(item => item.id === chosen).chatIds), [incoming.id]);
+    else if (operation === 'button' || operation === 'move pinned')
+      assert.ok(reopened.get().pins.includes(incoming.id));
+    else assert.ok(reopened.get().recent.includes(incoming.id));
+  });
+}
+
+for (const grouping of ['application', 'remote project']) {
+  test('removing an explicitly chosen ' + grouping + ' keeps its former order-only member in recent', () => {
+    const f = recentOrderFixture(), s = f.store, incoming = f.fresh[1];
+    const intended = s.saveProject({ name: 'Delayed first-send project' });
+    s.view(f.rows); s.togglePin(f.old[0].id, f.old[0], f.rows);
+    assert.equal(s.view(f.rows).hasPlacement(incoming.id), false);
+    let chosen;
+    if (grouping === 'application') {
+      s.recordAppChat('local:chosen-app', 'Chosen application', incoming);
+      chosen = s.get().projects.find(item => item.appId === 'local:chosen-app').id;
+    } else {
+      chosen = 'project-remote-choice';
+      s.applyRemoteProject({ id: chosen, name: 'Remote project', chatIds: [incoming.id] });
+    }
+    assert.deepEqual(ids(s.view(f.rows).projects.find(item => item.id === chosen).items), [incoming.id]);
+    s.removeProject(chosen);
+    const reopened = f.create();
+    assert.equal(reopened.view(f.rows).hasPlacement(incoming.id), true);
+    assert.equal(reopened.fileChat(incoming.id, intended, incoming, { ifUnassigned: true }), true);
+    assert.deepEqual(Array.from(reopened.get().projects.find(item => item.id === intended).chatIds), []);
+    assert.equal(ids(reopened.view(f.rows).recent).filter(id => id === incoming.id).length, 1);
+  });
+}
+
+test('legacy pins without a saved recent position return first without reordering other rows', () => {
+  const f = fixture(), recent = ['old-c', 'old-a', 'old-b'];
+  const legacy = { id: 'legacy-pin', title: 'Legacy', createdAt: 500 };
+  const rows = [...recent.map((id, index) => ({ id, createdAt: 100 + index * 100 })), legacy];
+  f.values.set('one', JSON.stringify({ version: 1, pins: [legacy.id], recent,
+    manualOrder: { recent: true }, rows }));
+  const before = f.values.get('one'), s = f.create();
+  assert.deepEqual(ids(s.view(rows).recent), recent);
+  assert.equal(f.values.get('one'), before, 'opening legacy state does not rewrite its order');
+  s.togglePin(legacy.id, legacy);
+  assert.deepEqual(ids(s.view(rows).recent), [legacy.id, ...recent]);
+  assert.deepEqual(ids(f.create().view(rows).recent), [legacy.id, ...recent]);
+});
+
+test('menu moves default to recent first while an explicit drop tail appends across restart', () => {
+  const f = fixture(), s = f.create();
+  const rows = ['a', 'b', 'c'].map((id, index) => ({ id, title: id, createdAt: 300 - index * 100 }));
+  s.move(rows[2], 'recent', undefined, rows);
+  assert.deepEqual(ids(s.view(rows).recent), ['c', 'a', 'b'], 'a menu has no drop location');
+  s.move(rows[2], 'recent', '', rows);
+  assert.deepEqual(ids(s.view(rows).recent), ['a', 'b', 'c'], 'an empty drop location is the explicit tail');
+  const reopened = f.create();
+  assert.deepEqual(ids(reopened.view(rows).recent), ['a', 'b', 'c']);
+  reopened.move(rows[1], 'recent', undefined, rows);
+  assert.deepEqual(ids(reopened.view(rows).recent), ['b', 'a', 'c']);
+  reopened.move(rows[1], 'recent', 'c', rows);
+  assert.deepEqual(ids(f.create().view(rows).recent), ['a', 'b', 'c'], 'an explicit neighbor wins over menu defaults');
+});
+
 test('pin/unpin only toggles the flag: project membership survives, unpin returns to the project', () => {
   const f = fixture(), s = f.create(), project = s.saveProject({ name: '客户项目' });
   s.fileChat('a', project, a);

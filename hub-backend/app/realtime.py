@@ -1,6 +1,7 @@
 """WebSocket connections grouped by device for task update delivery."""
 import asyncio
 import logging
+import uuid
 from collections import defaultdict
 
 from fastapi import WebSocket
@@ -9,6 +10,14 @@ log = logging.getLogger("uvicorn.error")
 
 _MAX_PER_DEVICE = 3   # Limit each device to three WebSocket connections.
 _MAX_TOTAL = 500      # Global connection limit.
+
+
+def ensure_notice_event_id(event: dict) -> dict:
+    """Share one fallback identity across transports without coalescing new publishes."""
+    if event.get("type") == "notice" and not any(
+            event.get(key) for key in ("noticeEventId", "serverMessageId", "messageId")):
+        return {**event, "noticeEventId": "transport:" + str(uuid.uuid4())}
+    return event
 
 
 class Hub:
@@ -79,6 +88,7 @@ class Hub:
     async def publish(self, device: str, event: dict, *, _local: bool = False,
                       user_id: str | None = None) -> None:
         """Push an event to every live connection for a device and remove failed connections."""
+        event = ensure_notice_event_id(event)
         # Invalidate the short-lived task snapshot before clients react to this event.
         # Invalidate without connected sockets as well so the next view reads current state.
         try:

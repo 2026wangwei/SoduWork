@@ -162,7 +162,8 @@ async def deliver(job, sessions=SessionLocal):
                     and request.action == "review" and request.status == "pending"
                     and not task.archived_at and not task.reviewed_at):
                 await code_delivery.notify_reviewer(session, task, request.artifact_version_id,
-                                                    "交付成果", publish=publish_reliably)
+                                                    "交付成果", publish=publish_reliably,
+                                                    review_request_id=request.id)
     if metadata.get("notification_id"):
         from . import task_assignment_notifications
         async with sessions() as session:
@@ -182,8 +183,10 @@ async def deliver(job, sessions=SessionLocal):
 
 
 async def publish_reliably(device_id, event, *, user_id):
+    from ..realtime import ensure_notice_event_id
     from . import task_access
     from .cluster_bus import bus
+    event = ensure_notice_event_id(event)
     if bus.enabled:
         # The normal live broadcast is best effort. A durable job must retain
         # partial cross-node failures rather than acknowledging them as sent.

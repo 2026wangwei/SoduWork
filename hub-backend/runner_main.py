@@ -1954,7 +1954,6 @@ class Runner:
                 return {"ok": False, "error": "打不开目录（%s）" % type(e).__name__}
             return {"ok": True, "data": {"dir": path, "host": socket.gethostname()}}
         if op == "job.captureOutput":
-            import hashlib
             ref = str(m.get("ref") or "")
             run = await runner_local_rpc.to_thread(_run_snapshot, ai_local, ref) if ref else None
             root, rel = _artifact_location(run, m.get("fileId")) if run else ("", "")

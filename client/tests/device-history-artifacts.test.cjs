@@ -554,7 +554,12 @@ for (const adapterId of ['pi', 'opencode']) test(adapterId + ': a verified legac
   const row = { id, adapterId, cwd: f.cwd, ref: f.taskId };
   store = require('../main/conversation/replica-store.cjs').create(path.join(f.workRoot, 'history.sqlite'));
   store.register([row]);
-  bindings.write(app, id, bindings.capture(f.cwd), null);
+  const initial = bindings.write(app, id, bindings.capture(f.cwd), null);
+  if (process.platform === 'darwin' && adapterId === 'pi') {
+    const dir = path.join(f.workRoot, 'conversation-workspaces'), file = path.join(dir, fs.readdirSync(dir)[0]);
+    const [dev, ino, birth] = initial.identity.split(':');
+    fs.writeFileSync(file, JSON.stringify({ ...initial, identity: [BigInt(dev) + 1n, ino, birth].join(':') }));
+  }
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4kMIAAAOcAVU8rex0AAAAAElFTkSuQmCC', 'base64');
   f.write('index.html', '<title>Legacy page</title>');
   f.write('.soduwork/tmp/screen.png', png);
@@ -604,6 +609,7 @@ for (const adapterId of ['pi', 'opencode']) test(adapterId + ': a verified legac
   await history.refresh(id);
   const opts = { scratchWorkRoot: f.workRoot, workspaceBinding: bindings.read(app, id) };
   assert.equal(opts.workspaceBinding.scratchRef, f.taskId);
+  assert.equal(opts.workspaceBinding.identity, initial.identity);
   const before = await journal.snapshot(f.cwd, opts), shot = '.soduwork/evidence/screen.png';
   f.write(shot, png);
   const proof = journal.compare(before, await journal.snapshot(f.cwd, opts), { turnId: 'new-turn' });

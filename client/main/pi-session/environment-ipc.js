@@ -46,9 +46,10 @@ function createConfiguration(getApp) {
     try { fs.writeFileSync(CONF(), JSON.stringify(next, null, 2), 'utf8'); } catch (e) { /* Continue if optional persistence fails. */ }
     return next;
   }
-  function workDir(app) {
+  function workDir(app, { create = true } = {}) {
     const saved = String(_conf().workDir || '');
     const dir = saved || path.join(documents(app), 'SoduWork');
+    if (!create) return dir;
     try { fs.mkdirSync(dir, { recursive: true }); } catch (e) { /* Let the caller report directory-creation failure. */ }
     return dir;
   }

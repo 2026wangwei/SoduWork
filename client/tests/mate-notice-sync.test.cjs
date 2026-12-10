@@ -2,7 +2,7 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
-function fixture({ values = new Map(), received = [], sent = [] } = {}) {
+function fixture({ values = new Map(), received = [], sent = [], persistence } = {}) {
   const calls = [], events = {}, timers = [], bubbles = [], alerts = [];
   let scope = 'user-a', failStorage = false;
   const ctx = { window: null, console, TaskSync: require('../core/task-sync.js'),
@@ -30,6 +30,7 @@ function fixture({ values = new Map(), received = [], sent = [] } = {}) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../core/store-lifecycle.js'), 'utf8'), ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../core/store.js'), 'utf8'), ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../core/notice-persistence.js'), 'utf8'), ctx);
+  if (persistence) ctx.SoduWorkNoticePersistence = { create: () => persistence };
   const helper = path.join(__dirname, '../core/mate-notice-sync.js');
   if (fs.existsSync(helper)) vm.runInContext(fs.readFileSync(helper, 'utf8'), ctx);
   return { ctx, values, calls, events, timers, bubbles, alerts, api: ctx.SoduWorkAPI,
@@ -125,6 +126,65 @@ test('storage capability fallback keeps local notices and receipt acknowledgemen
   assert.equal(f.sync.rows('received').length, 1);
   assert.ok(f.values.get('user-a:notices').includes('server-1'));
   assert.ok(f.calls.some(call => call[0] === 'delivered' && call[1] === 'server-1'));
+});
+
+function localRecordPersistence() {
+  const snapshots = new Map();
+  let tail = Promise.resolve(), inChange = false;
+  return {
+    hold(promise) { tail = promise; },
+    reset() {},
+    update(scope, legacy, change) {
+      assert.equal(inChange, false, 'a local writer must not reacquire its account transaction');
+      const operation = tail.then(() => {
+        const input = legacy(), previous = snapshots.get(scope) || { version: 0, rows: [], meta: {} };
+        const state = structuredClone(previous);
+        let result;
+        inChange = true;
+        try { result = change(state); } finally { inChange = false; }
+        if (result?.stale) return result;
+        const next = { scope, version: previous.version + 1,
+          rows: state.rows.filter(row => row.serverMessageId), meta: state.meta };
+        snapshots.set(scope, structuredClone(next));
+        input.retire();
+        return { ...next, result, changed: true };
+      });
+      tail = operation.catch(() => {});
+      return operation;
+    },
+  };
+}
+
+test('a local record transaction observes another window dismissal before a late stable-ID replay', async () => {
+  const persistence = localRecordPersistence(), values = new Map();
+  const first = fixture({ persistence, values }), second = fixture({ persistence, values });
+  await Promise.all([first.sync.restore(), second.sync.restore()]);
+  const record = (view, id) => view.sync.withLocalNoticeRecord(() => {
+    return view.ctx.logNotice('成果已提交', 'task-1', 'notice', { noticeEventId: id }) ? id : false;
+  });
+  assert.equal(await record(first, 'review:first'), 'review:first');
+  await first.clear();
+  assert.equal(second.sync.dismissedId('review:first'), false, 'the second window still has its old cache');
+  assert.equal(await record(second, 'review:first'), false, 'the transaction reads the latest committed dismissal');
+  assert.equal(second.all().length, 0);
+  assert.equal(await record(second, 'review:next'), 'review:next', 'a new review remains eligible');
+  assert.deepEqual(Array.from(second.all(), row => row.id), ['review:next']);
+});
+
+test('a local record transaction waiting on persistence discards a changed account without running its writer', async () => {
+  const persistence = localRecordPersistence(), view = fixture({ persistence });
+  await view.sync.restore();
+  const waiting = deferred();
+  persistence.hold(waiting.promise);
+  let writes = 0;
+  const pending = view.sync.withLocalNoticeRecord(() => { writes++; return 'review:stale'; });
+  view.scope('user-c');
+  waiting.resolve();
+  assert.equal(await pending, false);
+  await view.sync.restore();
+  assert.equal(writes, 0);
+  assert.equal(view.values.has('user-a:notices'), false);
+  assert.equal(view.values.has('user-c:notices'), false);
 });
 
 test('publication notices survive reconnect and self-recipient delivery without duplicate sender receipts', async () => {

@@ -1,16 +1,17 @@
 """Database paging, data representation, and driver compatibility regressions."""
-from contextlib import closing
-from decimal import Decimal
 import json
-from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
+from decimal import Decimal, localcontext
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from app.services import connector_database as db, connector_database_extra as extra
+from app.services import connector_database as db
+from app.services import connector_database_extra as extra
 from app.services.connector_mysql_auth import CachingSha2Authentication
-from test_connector_database_extra import spec, result, http_server
+from test_connector_database_extra import http_server, result, spec
 
 
 class DatabaseRegressions(unittest.TestCase):
@@ -143,6 +144,35 @@ class DatabaseRegressions(unittest.TestCase):
                     db.execute(target, "call", "insert_row", {"table": "items", "values": {"name": "demo"}})
                 connect.assert_not_called()
 
+    def test_sqlite_decimal_inserts_accept_exact_trailing_zeros_without_rounding(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.db"
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute("CREATE TABLE amounts(id INTEGER PRIMARY KEY, value DECIMAL(6,2) NOT NULL)")
+            target = spec("sqlite", SQLITE_PATH=str(path), ALLOW_WRITES="true", SQLITE_INSERT_TABLES="amounts")
+            values = ["19.9000", "0.0000", "-0.0000", "9999.9900", "-9999.9900", "0001.20000", "1000.000"]
+            for value in values:
+                with self.subTest(value=value):
+                    receipt = result(target, "insert_row", {"table": "amounts", "values": {"value": value}})
+                    self.assertEqual(receipt["inserted"], 1)
+            for value in ("1.2340", "0.0001", "10000.0000", "-10000.0000"):
+                with self.subTest(rejected=value), self.assertRaisesRegex(ValueError, "精度"):
+                    result(target, "insert_row", {"table": "amounts", "values": {"value": value}})
+            rows = result(target, "read_rows", {"table": "amounts", "order_by": "id"})["rows"]
+            self.assertEqual([Decimal(str(row[1])) for row in rows], [Decimal(value) for value in values])
+
+    def test_decimal_scale_check_preserves_values_beyond_context_precision(self):
+        from app.services.connector_mysql_insert import insert_parameters
+        columns = [("value", "decimal", "NO", "decimal(38,2)", None, 38, 2, None, "")]
+        value = "123456789012345678901234567890123456.120000"
+        with localcontext() as context:
+            context.prec = 8
+            self.assertEqual(insert_parameters(columns, {"value": value}), {"value": Decimal(value)})
+        whole = [("value", "decimal", "NO", "decimal(4,0)", None, 4, 0, None, "")]
+        self.assertEqual(insert_parameters(whole, {"value": "1234.0000"}), {"value": Decimal("1234")})
+        with self.assertRaisesRegex(ValueError, "精度"):
+            insert_parameters(whole, {"value": "1234.0001"})
+
     def test_insert_shape_follows_metadata_and_preserves_server_defaults(self):
         from app.services.connector_mysql_insert import insert_parameters
         columns = [
@@ -192,6 +222,32 @@ class DatabaseRegressions(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "排序字段"):
                 result(target, "read_rows", {"table": "sample", "offset": 1})
             self.assertEqual(before, path.read_bytes())
+
+    def test_sqlite_sorting_requires_real_columns_and_preserves_identifier_semantics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sorting.db"
+            with closing(sqlite3.connect(path)) as conn, conn:
+                conn.execute('CREATE TABLE records (id INTEGER PRIMARY KEY, rank INTEGER, "select" INTEGER)')
+                conn.executemany("INSERT INTO records VALUES (?, ?, ?)", [(1, 30, 3), (2, 10, 1), (3, 20, 2)])
+                conn.execute("CREATE TABLE keyed (id TEXT PRIMARY KEY) WITHOUT ROWID")
+                conn.execute("INSERT INTO keyed VALUES ('fixture')")
+            before = path.read_bytes()
+            target = spec("sqlite", SQLITE_PATH=str(path))
+            for column in ("rank", "RANK", "select"):
+                with self.subTest(column=column):
+                    pages = [result(target, "read_rows", {
+                        "table": "records", "order_by": column, "limit": 1, "offset": offset,
+                    })["rows"] for offset in range(3)]
+                    self.assertEqual([page[0][0] for page in pages], [2, 3, 1])
+            for column in ("rowid", "_rowid_", "oid"):
+                with self.subTest(column=column):
+                    rows = result(target, "read_rows", {"table": "records", "order_by": column})["rows"]
+                    self.assertEqual([row[0] for row in rows], [1, 2, 3])
+            for table, column in (("records", "rnka"), ("records", "missing"), ("keyed", "rowid")):
+                for offset in (0, 1):
+                    with self.subTest(table=table, column=column, offset=offset), self.assertRaises(extra.InputError):
+                        result(target, "read_rows", {"table": table, "order_by": column, "offset": offset})
+            self.assertEqual(path.read_bytes(), before)
 
     def test_clickhouse_pages_reach_server_without_untrusted_sql(self):
         with http_server(lambda _: (200, {}, {"meta": [{"name": "id"}], "data": [{"id": 3}]})) as (url, calls):

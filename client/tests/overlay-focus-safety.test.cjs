@@ -52,7 +52,7 @@ test('桌宠和竖条单独或同时显示时，主进程按真实组件区域�
   assert.match(guard, /40/);
 });
 
-test('工作窗口覆盖桌宠位置时优先接收输入并压低透明覆盖窗', () => {
+test('工作窗口覆盖桌宠位置时优先接收输入，显示层级不随聚焦降下', () => {
   const sync = block(main, 'function _syncOverlayInputNow()', 'function _isPointOverWorkWindow');
   assert.match(sync, /_isPointOverWorkWindow\(point\)/);
   const overlap = block(main, 'function _isPointOverWorkWindow', 'function _startOverlayInputGuard');
@@ -60,7 +60,8 @@ test('工作窗口覆盖桌宠位置时优先接收输入并压低透明覆盖�
   assert.match(overlap, /getBounds/);
   const focus = block(main, 'function setWorkWindowFocused', 'function setWorkspaceMaximized');
   assert.match(focus, /_setOverlayInputIgnored\(true\)/);
-  assert.match(focus, /_setOverlayTopmost\(false\)/);
+  assert.match(focus, /_setOverlayTopmost\(true\)/);
+  assert.doesNotMatch(focus, /_setOverlayTopmost\(false\)/);
 });
 
 test('窗口销毁会停止输入守卫，避免后台残留轮询', () => {
@@ -77,7 +78,7 @@ test('repainting preserves the layered window; explicit shows restore its shape'
   assert.doesNotMatch(redraw, /mainWindow\.(?:hide|showInactive|setAlwaysOnTop)\(/);
   const create = block(main, 'function createWindow()', '/* ----- Overlay IPC ----- */');
   const show = block(create, "mainWindow.on('show'", '_setOverlayTopmost(');
-  assert.match(show, /applyOverlayShape\(_lastOverlayRects, false, _lastVisualRects\)/);
+  assert.match(show, /applyOverlayShape\(_lastOverlayRects, false, _lastVisualRects, _overlayPetPriorityRects\)/);
 });
 
 test('渲染层收到失焦通知后总会重新上报剩余桌面组件', () => {

@@ -502,18 +502,27 @@ async def settle_delivered(session: AsyncSession, t, state: dict, who: str = "So
     await notify_owner(session, t, what)
 
 
-async def notify_reviewer(session: AsyncSession, t, artifact_id: str, what: str, *, publish=None) -> None:
+async def notify_reviewer(session: AsyncSession, t, artifact_id: str, what: str, *, publish=None,
+                          review_request_id: str = "") -> None:
     """Deliver the invitation to the assignees of this version's pending review."""
     from . import requirement_review_access, task_access
     from .task_requirements import public_content
-    assignments = await requirement_review_access.pending_assignments(session, [t.id], artifact_id=artifact_id)
+    assignments = await requirement_review_access.pending_review_assignments(
+        session, [t.id], artifact_id=artifact_id, request_id=review_request_id or None)
     if not assignments:
         return
+    requests_by_user = {uid: request_id for _, request_id, uid in assignments}
     recipients = await session.execute(select(models.Client.id, models.Client.user_ref).where(
-        models.Client.user_ref.in_([uid for _, uid in assignments]), models.Client.auth_state == "active"))
+        models.Client.user_ref.in_(requests_by_user), models.Client.auth_state == "active",
+        models.Client.revoked_at.is_(None)))
     title = public_content(t)["title"]
     event = {"type": "notice", "text": f"AI 完成了「{title}」：{what}（可在需求详情里审核）", "taskId": t.id}
-    await task_access.publish_events([(device, event, uid) for device, uid in recipients], publish=publish)
+    # The same gate keeps its identity across jobs, direct delivery and devices;
+    # another version or a reopened gate has a distinct immutable request ID.
+    await task_access.publish_events([
+        (device, {**event, "noticeEventId": "review:" + requests_by_user[uid]}, uid)
+        for device, uid in recipients
+    ], publish=publish)
 
 
 # Background delivery discovery.

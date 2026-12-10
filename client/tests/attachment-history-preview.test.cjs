@@ -6,10 +6,10 @@ const os = require('node:os');
 const path = require('node:path');
 const contract = require('../main/pi-session/attachment-contract');
 
-function fixture(t, profilePath = value => value) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-history-image-'));
+function fixture(t, profilePath = value => value, parent = os.tmpdir()) {
+  const root = fs.mkdtempSync(path.join(parent, 'soduwork-history-image-'));
   t.after(() => {
-    assert.equal(path.dirname(fs.realpathSync(root)), fs.realpathSync(os.tmpdir()));
+    assert.equal(path.dirname(fs.realpathSync(root)), fs.realpathSync(parent));
     assert.ok(path.basename(root).startsWith('soduwork-history-image-'));
     fs.rmSync(root, {recursive: true, force: true});
   });
@@ -196,6 +196,29 @@ test('a canonical profile can reopen the original Runner attachment recorded thr
   const result = await f.read(file);
   assert.equal(result.ok, true, result.reason);
   assert.deepEqual(Buffer.from(result.data, 'base64'), f.bytes);
+});
+
+test('macOS Runner records under /var reopen under /private/var only for the recorded run and file', {
+  skip: process.platform !== 'darwin',
+}, async t => {
+  const f = fixture(t, fs.realpathSync.native, '/var/tmp');
+  assert.notEqual(f.root, fs.realpathSync.native(f.root));
+  Object.assign(f.handle, { localReplica: true, resolveInputDirectory: async () => '',
+    ownsRunnerInputs: run => run === 'own-run' });
+  const file = f.write('runner/data/local-runs/own-run/inputs/original.png');
+  f.record(file);
+  const reply = await f.read(file);
+  assert.equal(reply.ok, true, reply.reason);
+  assert.deepEqual(Buffer.from(reply.data, 'base64'), f.bytes);
+  assert.equal((await f.read(f.write('runner/data/local-runs/own-run/inputs/sibling.png'))).ok, false);
+  const foreign = f.write('runner/data/local-runs/other-run/inputs/other.png');
+  f.record(foreign);
+  assert.equal((await f.read(foreign)).ok, false);
+  const linked = path.join(f.root, 'alias');
+  fs.symlinkSync(f.root, linked);
+  const indirect = path.join(linked, path.relative(f.root, file));
+  f.record(indirect);
+  assert.equal((await f.read(indirect)).ok, false);
 });
 
 test('project directories that resemble Runner archives keep normal image previews', async t => {

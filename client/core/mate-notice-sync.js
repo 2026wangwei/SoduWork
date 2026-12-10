@@ -88,6 +88,11 @@
     if (!persistence || typeof notices === 'undefined') return Promise.resolve(true);
     return modify(capture(), () => { metadata(); return true; });
   }
+  // Local notice writers share the durable transaction's latest dismissal
+  // markers. Callers must not acquire the same account lock around this call.
+  function withLocalNoticeRecord(change) {
+    return modify(capture(), change);
+  }
   function metadata() {
     try { return migrateMetadata(working?.meta || (ready(scope()) ? durable.meta : JSON.parse(localStorage.getItem(metadataKey()) || '{}')) || {}); }
     catch (_) { return {}; }
@@ -494,7 +499,7 @@
       const text = descriptor && typeof descriptor === 'object'
         ? global.SoduWorkI18n?.t?.(String(descriptor.key || ''), String(descriptor.fallback || fallback), descriptor.params || {}) || fallback
         : fallback;
-      return { text, taskId: row.taskId || null, isCurrent: () => current(token) };
+      return { text, taskId: row.taskId || null, eventId: marker, isCurrent: () => current(token) };
     });
   }
   async function handle(event) {
@@ -528,7 +533,8 @@
     return refresh(folder, true);
   }
   global.MateNoticeSync = { rows, refresh, markRead, markLocalRead, clear, tick, handle, canPresent, present,
-    restore, cachedRows, ready, confirmedRead, persistent: Boolean(persistence), dismissedId: id => hasMarker(metadata().ids, id) };
+    restore, withLocalNoticeRecord, cachedRows, ready, confirmedRead,
+    persistent: Boolean(persistence), dismissedId: id => hasMarker(metadata().ids, id) };
   global.addEventListener?.('soduwork-work-task-change', repaint);
   global.addEventListener?.('soduwork-task-source', repaint);
   global.addEventListener?.('soduwork-device-auth', repaint);

@@ -115,9 +115,9 @@
     {
       "id": "dnspython",
       "name": "dnspython",
-      "version": "2.9.0",
+      "version": "2.9.2",
       "license": "ISC",
-      "source": "https://raw.githubusercontent.com/rthalley/dnspython/e790c8f20a67ad439c7aafef2321e161c6028eee/LICENSE",
+      "source": "https://raw.githubusercontent.com/rthalley/dnspython/854bedd6d641cb42785d26ca674ed2c0f20131e0/LICENSE",
       "path": "third-party/licenses/dnspython-LICENSE.txt",
       "sha256": "c3ea3ff5654b329c19d3bc5f7481af623c3dded4a6145585499f843ad3d741cd"
     },
@@ -1495,7 +1495,7 @@
   "pythonNoticeOverrides": [
     {
       "name": "dnspython",
-      "version": "2.9.0",
+      "version": "2.9.2",
       "notice": "dnspython"
     }
   ],
@@ -1503,17 +1503,17 @@
     {
       "lock": "hub-frontend/package-lock.json",
       "package": "node_modules/dompurify",
-      "version": "3.4.17",
+      "version": "3.5.1",
       "declaredLicense": "(MPL-2.0 OR Apache-2.0)",
-      "resolved": "https://registry.npmjs.org/dompurify/-/dompurify-3.4.17.tgz",
-      "integrity": "sha512-B/pSlYVHQ58kqISD/yDjuJ1yfzI34m1gF4lAod2bwSRhiN4K5Cl3H8Af7hqB2PmTL911tdEudnnXn5FnhRoz0w==",
+      "resolved": "https://registry.npmjs.org/dompurify/-/dompurify-3.5.1.tgz",
+      "integrity": "sha512-9fRTM0QJhaSDzR2y4Ym59AW3J3wvNIsQrFQmDilCsExEA/Daks2t5UXh75tE38PB7v8S2/3+JP1UT89Zo9YvEg==",
       "licenses": [
         "Apache-2.0"
       ],
       "reviewBasis": "The exact npm package declares (MPL-2.0 OR Apache-2.0). Its Apache LICENSE matches the retained original DOMPurify license; this record uses that option only for this locked package.",
       "metadata": {
-        "path": "third-party/licenses/dompurify-3.4.17-package.json",
-        "sha256": "e6235e2a233d3f5550e2be3bf826a39f4ff5180a710779c1e16dcdf4b9eb20b9"
+        "path": "third-party/licenses/dompurify-3.5.1-package.json",
+        "sha256": "051ee9a2986829d371b35baaf0a17aee647dfb43cc126ead0f8a67f6247028c0"
       },
       "notices": [
         {

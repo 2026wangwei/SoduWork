@@ -1068,6 +1068,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       const requestedCwd = resume?.cwd || (!resume ? _newSessionCwd(app, ref, opts) : null);
       const workspaceBinding = resume
         ? await workspaces.resolve(app, opts.chatId, resume.cwd, {
+          workRoot: workDir(app, { create: false }),
           fallback: opts.nativeRelay ? null : () => _defaultCwd(app),
           choose: desktopContinuation ? (old, known) => workspaces.pick(
             BrowserWindow.fromWebContents(event.sender), old, known) : null,
@@ -1364,7 +1365,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         throw error;
       }
     } catch (e) {
-      if (['HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED', 'WORKSPACE_RECORD_UNAVAILABLE', 'HISTORY_TOO_LARGE'].includes(e?.code)) return { ok: false, code: e.code, reason: e.message };
+      if (['HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED', 'WORKSPACE_RELOCATION_CANCELLED', 'WORKSPACE_RECORD_UNAVAILABLE', 'HISTORY_TOO_LARGE'].includes(e?.code)) return { ok: false, code: e.code, reason: e.message };
       return { ok: false, reason: '起会话失败：' + String((e && e.message) || e) };
     } finally {
       accessConsent?.finish();
