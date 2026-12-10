@@ -28,7 +28,7 @@ async send(text, turnAttachments, sendOptions) {
          Resolving before enqueue would mint a ticket and temp config that the
          queued turn never owns or cleans up. */
       if ((ctx.inFlight || ctx.turnQueue.size()) && !turn.internal && !turn.fromQueue) {
-        const item = ctx._enqueueTurn(rawText, turnAttachments, turn);
+        const item = ctx._enqueueTurn(rawText, turnAttachments, { ...turn, ...ctx.modelSelection.captureTurn(turn) });
         if (!item) return { ok: false, reason: '这条需求已有一轮在执行或排队中，请等它完成后再发送新消息' };
         return item.completion;
       }
@@ -574,7 +574,7 @@ async send(text, turnAttachments, sendOptions) {
             ctx._checkpoint('run.paused', { reason, cause: 'model-unavailable' });
           }
           return { ok: false, failureKind: 'model-unavailable', retrySafe: true,
-            requiresModelChange: true, failedModelName: ctx.modelSelection.capture(),
+            requiresModelChange: true, failedModelName: turn.modelName ?? ctx.modelSelection.capture(),
             reason, modelRecoveryGoal: runAsGoal, snapshot: ctx._snapshot() };
         }
         const protocolRecovering = ctx._scheduleProtocolRecovery({

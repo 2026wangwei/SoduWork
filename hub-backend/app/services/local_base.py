@@ -3,15 +3,19 @@ from __future__ import annotations
 
 import json
 import logging
+import ntpath
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
 from collections import deque
+from pathlib import PureWindowsPath
 
 from . import codex_runtime_home as _codex_runtime_home
 from . import opencode_model_selection
@@ -500,7 +504,7 @@ def _store_dir(ref: str) -> str:
     return d
 
 
-_PERSIST_KEYS = ("cli", "ws", "taskId", "state", "started", "ended", "exit", "error",
+_PERSIST_KEYS: tuple[str, ...] = ("cli", "ws", "taskId", "state", "started", "ended", "exit", "error",
                  "failureKind", "failurePath", "cliSid", "model", "pid", "seq", "segment", "round",
                  "tokens", "ctxWindow", "ctxWindowKnown", "usage", "firstStarted",
                  "detached", "mode", "title", "gitDelivery", "codeTask", "artifactMode",
@@ -514,7 +518,7 @@ _PERSIST_KEYS += ("accessPolicy", "nextAccessPolicy", "appliedAccessPolicy", "sk
 _PERSIST_KEYS += ("conversationMode", "turnStartSeq", "admissionKey", "reasoningEffort", "codexTransport")
 _PERSIST_KEYS += ("goalContract", "goalState", "goalUserPending", "goalTurnOwned")
 _PERSIST_KEYS += ("turnEndIdentity", "admissionStartSeq")
-_PERSIST_KEYS += ("usageReceipts", "modelLocalOnly", "activeUsageOwner")
+_PERSIST_KEYS += ("usageReceipts", "modelLocalOnly", "activeUsageOwner", "modelSelectionName", "providerId")
 _PERSIST_KEYS += ("eventDestination",)
 
 
@@ -620,26 +624,98 @@ def _record_terminal(ref: str, run: dict) -> None:
 
 
 
+def _events_after(stream, since: int):
+    # readline keeps text seek cookies available, including for CRLF and multibyte UTF-8.
+    for line in iter(stream.readline, ""):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if int(item.get("seq") or 0) > since:
+            yield item
+
+
+def _tail_signature(stream, since: int, limit: int) -> list[int]:
+    stat = os.fstat(stream.fileno())
+    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, since, limit]
+
+
+def _at_event_line_start(stream, offset: int) -> bool:
+    # A damaged line may end with valid JSON. Only seek past a whole LF, CRLF
+    # or legacy CR line ending so its suffix can never become a separate event.
+    stream.buffer.seek(offset - 1)
+    pair = stream.buffer.read(2)
+    return len(pair) == 2 and (pair.startswith(b"\n") or (pair.startswith(b"\r") and pair != b"\r\n"))
+
+
+def _read_event_tail(stream, directory: str, since: int, out: deque[dict]) -> None:
+    # A malformed event can end the valid prefix anywhere in a legacy archive.
+    # Only skip a prefix that a previous full scan validated for this exact file.
+    limit = out.maxlen
+    if not limit:
+        return
+    signature = _tail_signature(stream, since, limit)
+    cache_path = os.path.join(directory, "events.tail.json")
+    try:
+        with open(cache_path, encoding="utf-8") as cache:
+            cached_signature, offset = json.loads(cache.read(1024))
+        if (cached_signature == signature and type(offset) is int and 0 < offset < signature[2]
+                and _at_event_line_start(stream, offset)):
+            stream.seek(offset)
+            out.extend(_events_after(stream, since))
+            if len(out) == limit and _tail_signature(stream, since, limit) == signature:
+                return
+    except (OSError, ValueError, OverflowError, TypeError, AttributeError, RecursionError):
+        pass
+
+    stream.seek(0)
+    out.clear()
+    offsets: deque[int] = deque(maxlen=limit)
+    offset = 0
+    for count, item in enumerate(_events_after(stream, since), start=1):
+        out.append(item)
+        offsets.append(offset)
+        # Capture one cookie per block; the next restart decodes at most 127 extra events.
+        if count % 128 == 0:
+            offset = stream.tell()
+    if not offsets or not 0 < offsets[0] < signature[2] or _tail_signature(stream, since, limit) != signature:
+        return
+    # Replacing a new sibling also avoids truncating an existing link target.
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory,
+                                         prefix=".events.tail-", suffix=".tmp", delete=False) as cache:
+            temporary = cache.name
+            json.dump([signature, offsets[0]], cache)
+        os.replace(temporary, cache_path)
+        temporary = None
+    except OSError:
+        pass
+    finally:
+        if temporary:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+
+
 def _read_events(ref: str, since: int = 0, limit: int = 400, *, tail: bool = False) -> list[dict]:
-    """Read one history page, or retain a bounded tail while scanning for restart recovery."""
+    """Read a history page or recover a validated archive tail in file order."""
     out: list[dict] | deque[dict] = deque(maxlen=limit) if tail else []
     try:
-        with open(os.path.join(_store_dir(ref), "events.jsonl"), encoding="utf-8") as f:
-            for ln in f:
-                ln = ln.strip()
-                if not ln:
-                    continue
-                try:
-                    it = json.loads(ln)
-                except Exception:  # noqa: BLE001
-                    continue
-                if int(it.get("seq") or 0) > since:
-                    out.append(it)
-                    if not tail and limit > 0 and len(out) >= limit:
+        directory = _store_dir(ref)
+        with open(os.path.join(directory, "events.jsonl"), encoding="utf-8") as stream:
+            if isinstance(out, deque):
+                _read_event_tail(stream, directory, since, out)
+            else:
+                for item in _events_after(stream, since):
+                    out.append(item)
+                    if limit > 0 and len(out) >= limit:
                         break
-    except FileNotFoundError:
-        return []
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - Preserve the readable prefix of a missing or damaged archive.
         pass
     return list(out)[:limit]
 
@@ -743,24 +819,20 @@ def reclaim() -> dict:
     and recover the exit code; monitor live legacy processes without spools as detached. Mark
     missing processes interrupted rather than silently losing them.
     """
-    # `job.has` also uses this function to recover one historical ref after a Hub
-    # restart.  It may therefore run while this Runner is actively executing other
-    # refs.  Never replace an in-memory run with its throttled disk snapshot: doing
-    # so detaches the original process watcher and incorrectly turns an ordinary
-    # live run into a restart-recovery run whose exit code can no longer be polled.
-    # Serialising scans also prevents two simultaneous `job.has` calls from attaching
-    # duplicate recovery readers to the same spool.
     with _RECLAIM_LOCK:
         return _reclaim_missing()
 
 
-def _reclaim_missing() -> dict:
+def _reclaim_missing(only_ref: str | None = None) -> dict:
     n_live = n_dead = 0
-    try:
-        refs = [d for d in os.listdir(_STORE)
-                if os.path.isfile(os.path.join(_STORE, d, "meta.json"))]
-    except FileNotFoundError:
-        return {"live": 0, "ended": 0}
+    if only_ref is None:
+        try:
+            refs = [d for d in os.listdir(_STORE)
+                    if os.path.isfile(os.path.join(_STORE, d, "meta.json"))]
+        except FileNotFoundError:
+            return {"live": 0, "ended": 0}
+    else:
+        refs = [only_ref]
     for ref in refs:
         with _LOCK:
             if ref in _RUNS:
@@ -768,9 +840,11 @@ def _reclaim_missing() -> dict:
         try:
             with open(os.path.join(_STORE, ref, "meta.json"), encoding="utf-8") as f:
                 meta = json.load(f)
+            if not isinstance(meta, dict):
+                continue
         except Exception:  # noqa: BLE001
             continue
-        run = {k: meta.get(k) for k in _PERSIST_KEYS}
+        run: dict = {k: meta.get(k) for k in _PERSIST_KEYS}
         if "eventDestination" not in meta:
             run.pop("eventDestination", None)
         from .runner_event_scope import restore_destination
@@ -862,15 +936,80 @@ def _reclaim_missing() -> dict:
     return {"live": n_live, "ended": n_dead}
 
 
-def rehydrate(ref: str):
-    """On a memory miss, reclaim an existing archive before resuming or delivering feedback. Return
-    None when absent; _RECLAIM_LOCK serializes concurrent recovery.
-    """
-    if not os.path.isfile(os.path.join(_STORE, ref, "meta.json")):
+def _archive_link(info) -> bool:
+    # Python 3.11 also exposes Windows junctions through the lstat reparse tag.
+    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == getattr(
+        stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+
+
+_windows_reserved_name = getattr(ntpath, "isreserved", lambda name: PureWindowsPath(name).is_reserved())
+
+
+def archive_directory(ref: str) -> str | None:
+    """Locate an existing local execution directory without creating it."""
+    if not isinstance(ref, str) or ref in ("", ".", "..") or "/" in ref or "\x00" in ref:
         return None
-    reclaim()
+    win32_alias = False
+    if _WIN:
+        if re.search(r'[<>:"\\|?*\x00-\x1f]', ref):
+            return None
+        win32_alias = ref.endswith((" ", ".")) or _windows_reserved_name(ref)
+        if win32_alias and not os.fspath(_STORE).startswith("\\\\?\\"):
+            return None
+    try:
+        # A verbatim root can contain literal names which Win32 normally aliases.
+        # Resolve those only from directory entries, even for an existence check.
+        if not win32_alias and not os.path.isdir(os.path.join(_STORE, ref)):
+            return None
+        # On a case-insensitive volume the probe can match another spelling.
+        # Only the exact directory entry identifies the same ref as startup.
+        with os.scandir(_STORE) as entries:
+            for entry in entries:
+                if entry.name == ref and entry.is_dir():
+                    return entry.path
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def rehydrate(ref: str):
+    """Return the current execution, reclaiming only its archive on a memory miss."""
+    with _LOCK:
+        if ref in _RUNS:
+            return _RUNS[ref]
+    directory = archive_directory(ref)
+    if directory is None or not os.path.isfile(os.path.join(directory, "meta.json")):
+        return None
+    with _RECLAIM_LOCK:
+        _reclaim_missing(ref)
     with _LOCK:
         return _RUNS.get(ref)
+
+
+def dispatch_archive_is_fresh(ref: str) -> bool:
+    """Check a stable dispatch UUID whose archive could not supply an existing receipt."""
+    try:
+        if _archive_link(os.lstat(os.path.join(_STORE, ref))):
+            return False
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    directory = archive_directory(ref)
+    if directory is None:
+        return False
+    # Preflight can already have staged files before creating a run. An existing
+    # snapshot or event history belongs to a prior execution even if unreadable.
+    try:
+        for name in ("meta.json", "events.jsonl"):
+            try:
+                os.lstat(os.path.join(directory, name))
+            except FileNotFoundError:
+                continue
+            return False
+    except OSError:
+        return False
+    return True
 
 
 def _watch_detached(ref: str) -> None:

@@ -222,7 +222,9 @@ def _relay(ref: str, prompt: str) -> bool:
         if run.get("stopping") or _goal_recovery_blocked(run):
             return False
         old_sid = run.get("cliSid") or (ref if prof.get("own_session") else "")
-        run.setdefault("contextSegments", []).append({"sid": old_sid, "segment": run.get("segment", 1)})
+        if run.get("contextSegments") is None:
+            run["contextSegments"] = []
+        run["contextSegments"].append({"sid": old_sid, "segment": run.get("segment", 1)})
         run["segment"] = int(run.get("segment") or 1) + 1
         native_sid = str(uuid.uuid4())
         run["cliSid"] = native_sid if prof.get("own_session") else ""

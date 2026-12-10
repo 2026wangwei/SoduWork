@@ -348,6 +348,7 @@
       try {
         const result = await _awaitCapability(api.capabilities({ force: force === true,
           adapterId: global.ComposeRuntime?.value?.() || 'pi', modelName: _pickedModel,
+          modelProviderId: global.ComposeModelPicker?.value?.().providerId || '',
           executionLocation: global.ComposeExecution?.value?.() || 'local' }));
         if (requestEpoch !== _capabilityEpoch) return;
         if (!result || result.ok === false) {
@@ -562,6 +563,10 @@
     const accepted = global.NativeChat ? await NativeChat.enter(text || '', chatId || '', Object.assign({
       adapterId,
       modelName: modelSelection.modelName,
+      // Identical model names across providers are distinct rows: the picked
+      // row's providerId must reach the session so the Hub proxy resolves the
+      // exact provider instead of the first same-named one.
+      modelProviderId: modelSelection.providerId || '',
       reasoningEffort: modelSelection.reasoningEffort,
       thinkingLevel: modelSelection.thinkingLevel || '',
       capabilities: [..._pickedCapabilities],
@@ -625,7 +630,7 @@
         const model = global.ComposeModelPicker?.value?.() || { modelName: _pickedModel };
         const accessSupported = global.ComposeRuntime?.accessSupported?.();
         return {
-          adapterId: global.ComposeRuntime?.value?.() || 'pi', ...model,
+          adapterId: global.ComposeRuntime?.value?.() || 'pi', ...model, modelProviderId: model.providerId || '',
           modelLabel: global.ComposeModelPicker?.label?.() || model.modelName || '',
           cwd: _workspace.direct ? _workspace.dir : '', workspaceLabel: _workspace.name,
           projectId: _workspace.projectId || '', repoId: _workspace.repoId || '',
@@ -716,7 +721,11 @@
         const selection = global.ComposeModelPicker?.value?.() || { modelName: _pickedModel };
         return { adapterId: submitAdapter, modelName: selection.modelName || '',
           modelLabel: global.ComposeModelPicker?.label?.() || selection.modelName || '',
-          reasoningEffort: selection.reasoningEffort || '', thinkingLevel: selection.thinkingLevel || '' };
+          reasoningEffort: selection.reasoningEffort || '', thinkingLevel: selection.thinkingLevel || '',
+          // Identical model names across providers are distinct picker rows; carry
+          // the picked provider so the session opens the checked row, not a
+          // name-only match that can land on another provider's model.
+          modelProviderId: selection.providerId || '' };
       },
       isCurrent: currentWorkEntry,
     });

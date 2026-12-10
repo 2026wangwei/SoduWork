@@ -13,6 +13,7 @@ from app import models
 # Inbox ACL queries reference these tables before any repository model is loaded lazily.
 from app import automation_models, repository_issue_models  # noqa: F401
 from app.db import Base
+from app.permissions import ALL_KEYS
 from app.services import inbox
 
 
@@ -50,19 +51,43 @@ class InboxCountTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.engine.dispose()
 
-    async def test_count_matches_visible_unassigned_active_rows(self):
-        async with self.sessions() as session:
-            client = await session.get(models.Client, "active")
-            self.assertEqual(await inbox.inbox_count(session, client), 3)
-            _, scope = await inbox._me_scope(session, client)
-            rows = await inbox._pool_query(session, scope)
-            self.assertEqual({row.id for row in rows}, {"ancestor", "own", "descendant"})
+    async def test_inbox_lists_and_badge_match_department_membership_and_task_permissions(self):
+        hierarchy = {"ancestor", "own", "descendant"}
+        for role, permissions, expected in (
+            (None, [], {"own"}),
+            ("empty-role", [], {"own"}),
+            ("auditor", ["audit.view"], {"own"}),
+            ("viewer", ["task.view"], hierarchy),
+            ("dispatcher", ["task.dispatch"], hierarchy),
+            ("manager", ["user.manage"], hierarchy),
+            ("super", ALL_KEYS, hierarchy),
+        ):
+            with self.subTest(role=role):
+                async with self.sessions() as session:
+                    user = await session.get(models.User, "active")
+                    client = await session.get(models.Client, "active")
+                    if role == "super":
+                        user.is_super = True
+                    elif role is not None:
+                        session.add(models.Role(id=role, name=role, permissions=permissions))
+                        user.role_id = role
+                    await session.flush()
+
+                    desktop = await inbox.list_inbox(session, client)
+                    badge = await inbox.inbox_count(session, client)
+                    # Administrative authentication attaches permissions; device requests load the role.
+                    user._perms = set(permissions)
+                    personal = await inbox.list_for_user(session, user)
+                    for result in (desktop, personal):
+                        self.assertEqual({row["id"] for row in result["items"]}, expected)
+                        self.assertEqual(result["count"], len(expected))
+                    self.assertEqual(badge, len(expected))
 
     async def test_count_does_not_fetch_or_sort_task_payloads(self):
         async with self.sessions() as session:
             client = await session.get(models.Client, "active")
             self.statements.clear()
-            self.assertEqual(await inbox.inbox_count(session, client), 3)
+            self.assertEqual(await inbox.inbox_count(session, client), 1)
             queries = [sql for sql in self.statements if "from task" in sql]
             self.assertEqual(len(queries), 1)
             self.assertIn("count(", queries[0])

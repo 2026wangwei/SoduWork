@@ -1386,6 +1386,8 @@ class Runner:
                 "firstStarted": run.get("firstStarted") or run.get("started") or 0,
                 "model": "" if private_model else run.get("model") or "",
                 "reasoningEffort": "" if private_model else (live.get("activeExecutionSelection") or {}).get("reasoningEffort", ""),
+                "modelSelectionName": "" if private_model else (live.get("activeExecutionSelection") or {}).get("modelName", ""),
+                "providerId": "" if private_model else (live.get("activeExecutionSelection") or {}).get("providerId", ""),
                 "ctxWindow": 0 if private_model else run.get("ctxWindow") or 0,
                 "ctxWindowKnown": not private_model and bool(run.get("ctxWindowKnown")),
                 "error": live.get("error") or "",
@@ -1807,7 +1809,7 @@ class Runner:
                 queued_item and queued_item.state in runner_admission.ACTIVE_STATES)
             if not admission_key and not inflight and ref not in ai_local._RUNS:
                 # Recover historical execution refs from local archives even when only Hub restarted.
-                await runner_local_rpc.to_thread(ai_local.reclaim)
+                await runner_local_rpc.to_thread(ai_local.rehydrate, ref)
             persisted = queued_item is not None or (not admission_key and ref in ai_local._RUNS)
             data = {
                 "ref": ref,
