@@ -146,11 +146,17 @@ async function call(method, path, body, timeout = REQUEST_TIMEOUT) {
     body: body != null ? JSON.stringify(body) : undefined }, timeout)
 }
 
-async function upload(path, file) {
+async function upload(path, file, timeout = 90000) {
   const fd = new FormData(); fd.append('file', file)
-  return authenticatedData(path, { method: 'POST', body: fd }, 90000)
+  return authenticatedData(path, { method: 'POST', body: fd }, timeout)
 }
 
+
+function pluginUploadTimeout(files, minimum) {
+  // Allow for a 256 KiB/s upstream on media packages as well as server validation.
+  const bytes = Array.from(files || []).reduce((total, file) => total + (Number(file?.size) || 0), 0)
+  return Math.max(minimum, 60000 + Math.ceil(bytes / (256 * 1024)) * 1000)
+}
 
 async function uploadForm(path, form, timeout = 120000) {
   return authenticatedData(path, { method: 'POST', body: form }, timeout)
@@ -385,10 +391,10 @@ export const api = {
     Array.from(files || []).forEach((file) => form.append('files', file))
     form.append('rightsConfirmed', rightsConfirmed ? 'true' : 'false')
     form.append('sourceLabel', sourceLabel || '')
-    return uploadForm('/admin/plugins/bulk-import', form, 180000)
+    return uploadForm('/admin/plugins/bulk-import', form, pluginUploadTimeout(files, 180000))
   },
   pluginActivity: (id, limit = 40) => call('GET', '/admin/plugins/' + id + '/activity?limit=' + limit),
-  importPlugin: (file) => upload('/admin/plugins/import', file),
+  importPlugin: (file) => upload('/admin/plugins/import', file, pluginUploadTimeout([file], 90000)),
   downloadPluginStarter: () => download('/admin/plugins/starter', 'soduwork-workflow-starter.soduwork-plugin'),
   pluginPublishers: () => call('GET', '/admin/plugin-publishers'),
   pluginPublisherCandidate: (versionId) =>

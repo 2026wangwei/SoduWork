@@ -46,6 +46,26 @@ function mergedCatalog(locale) {
     require(path.join(LOCALES, locale + '-gap-pages.js')));
 }
 
+test('verified background cleanup stops have a localized explanation without model settings advice', () => {
+  const reason = '后台工具收尾超过时限，本轮已停止；工具回执已保存，可以继续对话。';
+  for (const locale of ['en-US', 'ja-JP', 'ko-KR']) {
+    const text = loadI18n(locale).translateText(reason);
+    assert.notEqual(text, reason);
+    assert.doesNotMatch(text, /check.*model.*settings|Local model request failed/i);
+  }
+});
+
+test('historical conversations localize delivery status and continuation notices', () => {
+  const keys = ['发送未确认',
+    '已保留最后一条用户消息，暂时无法确认执行底座是否收到。为避免重复执行，当前只能查看。', '最后一条消息的发送状态已变化，请重新打开会话后确认。',
+    '请在打开这条历史的桌面普通会话中发送。', '正在核对上一条消息的发送状态，请稍后再试。',
+    '本机执行机暂忙，未能核验历史。请稍后重新打开会话'];
+  for (const locale of ['en-US', 'ja-JP', 'ko-KR']) {
+    const i18n = loadI18n(locale);
+    for (const key of keys) assert.notEqual(i18n.translateText(key), key, locale + ': ' + key);
+  }
+});
+
 test('Runner admission positions and long startup diagnostics translate without model-work claims', () => {
   const status = require('../components/panels/panels-chat-status');
   for (const [locale, expected] of [['en-US','Queued · Position 2'],['ja-JP','待機中 · 順番 2'],['ko-KR','대기 중 · 순서 2']]) {
@@ -362,4 +382,26 @@ test('status catalogs still cover every static status phrase (ja/ko)', () => {
     const catalog = JSON.stringify(mergedCatalog(locale));
     for (const phrase of phrases) assert.ok(catalog.includes(phrase), locale + ' catalog missing: ' + phrase);
   }
+});
+
+
+test('incomplete archives and failed working copies show the applicable recovery in English', () => {
+  loadI18n('en-US');
+  const status = require('../components/panels/panels-chat-status.js');
+  const current = { ref: 'chat', snap: { status: 'idle', localReplica: true, execution: { canContinueOnDevice: false } } };
+  const view = status.createThinking(() => current);
+  const reasons = [
+    ['本轮成果未能完整核对，未自动归档。请在会话生成目录中查看原文件。', /verified/],
+    ['本轮有 2 个文件超过 32 MiB，未自动归档。请在会话生成目录中查看原文件。', /32 MiB.+2/],
+    ['本轮成果归档失败。请在会话生成目录中查看原文件。', /Archiving failed/],
+    ['部分会话成果未完成归档，请保留工作目录中的文件。', /Keep the files/],
+    ['已归档的原件可从历史成果卡另存。工作副本未能投递，请检查目录权限和可用空间。', /disk space/],
+    ['会话成果原件已保存。工作目录已有不同内容的同名副本，可从历史成果卡另存。', /different contents/],
+  ];
+  for (const [warning, expected] of reasons) {
+    current.snap.artifactCaptureWarning = warning;
+    assert.match(view.statusHtml(false), expected);
+    assert.doesNotMatch(view.statusHtml(false), /[\u4e00-\u9fff]/u);
+  }
+  view.stopThinkingClock();
 });

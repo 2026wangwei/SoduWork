@@ -52,6 +52,7 @@ class AdmissionHistoryTests(unittest.IsolatedAsyncioTestCase):
             for op in ("job.has", "job.session", "dispatch", "missing"):
                 with (self.subTest(op=op),
                       patch.object(local_base, "_read_events", wraps=local_base._read_events) as read,
+                      patch.object(local_base.local_history_tail, "restore", wraps=local_base.local_history_tail.restore) as restore,
                       patch.object(os, "scandir", wraps=os.scandir) as scan):
                     local_base._RUNS.clear()
                     ref = refs[0]
@@ -66,7 +67,9 @@ class AdmissionHistoryTests(unittest.IsolatedAsyncioTestCase):
                     else:
                         result = await self.runner._job({"op": op, "ref": ref})
                         self.assertTrue(result["data"]["has"] if op == "job.has" else result["data"]["ok"])
-                    self.assertEqual([call.args[0] for call in read.call_args_list], [] if op == "missing" else [ref])
+                    read_refs = [call.args[0] for call in read.call_args_list]
+                    read_refs.extend(Path(call.args[0]).parent.name for call in restore.call_args_list)
+                    self.assertEqual(read_refs, [] if op == "missing" else [ref])
                     root_scans = [call for call in scan.call_args_list if call.args == (self.temp.name,)]
                     self.assertEqual(len(root_scans), 0 if op == "missing" else 1)
             local_base._RUNS.clear()
@@ -287,8 +290,12 @@ class AdmissionHistoryTests(unittest.IsolatedAsyncioTestCase):
         item = self.queue.submit("turn-two", self.ref, admission.INTERACTIVE, "comment", {})[2]
         for state in ("queued", "starting"):
             item.state = state
+            if state == "starting":
+                item.started_at = item.accepted_at + 5
             result = await self.runner._job({"op": "job.session", "ref": self.ref})
             self.assertEqual(result["data"].get("executionStartedAt"), 0, state)
+            self.assertEqual(result["data"].get("queueAcceptedAt"), item.accepted_at)
+            self.assertEqual(result["data"].get("startupWaitSince"), item.started_at)
 
     async def test_refused_followup_cannot_reuse_a_warm_previous_turn_start_marker(self):
         for state in ("failed", "cancelled"):

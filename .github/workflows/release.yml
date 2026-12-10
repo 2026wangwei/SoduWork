@@ -108,7 +108,13 @@ jobs:
 
   quality:
     needs: preflight
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     uses: ./.github/workflows/ci.yml
+    with:
+      reuse_source: true
 
   security:
     needs: preflight

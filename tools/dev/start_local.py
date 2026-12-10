@@ -25,6 +25,7 @@ import webbrowser
 from .local_environment import (ROOT, StartupError, check_dependencies, check_desktop_session, dependency_report,
                                 prepare, prepare_desktop, source_copy_targets, spawn_options, stop_child, wait_child)
 from .local_path_check import check_windows_source_paths
+from .windows_known_folders import isolated_paths
 
 
 STATE_VERSION = 1
@@ -443,10 +444,31 @@ def launch_desktop(state: Path, client: Path, env: dict, base: str, output) -> s
             json.dump({'workDir': str(work)}, stream)
     desktop_env = {key: value for key, value in env.items()
                    if key not in {'ADMIN_USER', 'ADMIN_PASS', 'AUTH_SECRET', 'DATABASE_URL'}}
+    codex_home = os.environ.get('CODEX_HOME', '').strip()
+    if codex_home:
+        desktop_env['CODEX_HOME'] = os.path.abspath(os.path.expanduser(codex_home))
+    elif sys.platform == 'win32':
+        # Preserve explicit and older source logins when Runner restores its isolated profile.
+        legacy = state / 'home/.codex'
+        desktop_env['CODEX_HOME'] = str(legacy if (legacy / 'auth.json').is_file() else Path.home() / '.codex')
     # Explicit diagnostic output is desktop-only; do not broaden the Hub environment allowlist.
     if os.environ.get('SODUWORK_REQUIREMENT_DIAGNOSTICS_DIR'):
         desktop_env['SODUWORK_REQUIREMENT_DIAGNOSTICS_DIR'] = os.environ['SODUWORK_REQUIREMENT_DIAGNOSTICS_DIR']
-    if sys.platform == 'darwin':
+    if sys.platform == 'win32':
+        # The shell caches Known Folders per process. Capture the original application
+        # paths before Electron starts with the login session used by native file pickers.
+        paths = isolated_paths(desktop_env)
+        if paths.get('documents'):
+            desktop_env['SODUWORK_SOURCE_WINDOWS_PATHS'] = json.dumps(paths)
+            desktop_env['USERPROFILE'] = str(Path.home())
+            for key in ('HOMEDRIVE', 'HOMEPATH', 'HOMESHARE', 'APPDATA', 'LOCALAPPDATA',
+                        'OneDrive', 'OneDriveConsumer', 'OneDriveCommercial'):
+                if os.environ.get(key):
+                    desktop_env[key] = os.environ[key]
+        else:
+            print('Could not resolve the Windows source workspace folders. '
+                  'Starting with the existing isolated desktop profile.', file=sys.stderr)
+    elif sys.platform == 'darwin':
         # macOS resolves the user's default Keychain through HOME. Isolate the
         # application profile, not the native desktop's operating-system home.
         desktop_env['HOME'] = str(Path.home())

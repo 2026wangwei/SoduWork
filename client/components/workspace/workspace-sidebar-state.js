@@ -133,6 +133,16 @@
     const parsed = Date.parse(String(value || ''));
     return Number.isFinite(parsed) ? parsed : 0;
   }
+  function applyProjectUpdate(projects, project) {
+    const index = projects.findIndex(row => row.id === project.id);
+    if (project.deleted) {
+      if (index >= 0) projects.splice(index, 1);
+    } else if (index >= 0) {
+      projects[index] = { ...projects[index], ...project };
+    } else {
+      projects.push({ ...project });
+    }
+  }
   function createdAt(row) {
     return timestamp(row && (row.createdAt ?? row.created ?? row.at ?? row.updatedAt));
   }
@@ -207,7 +217,21 @@
     if (Array.isArray(row.usedHarnesses)) out.usedHarnesses = unique(row.usedHarnesses);
     if (typeof row.workOnly === 'boolean') out.workOnly = row.workOnly;
     if (typeof row.draftAdapterId === 'string') out.draftAdapterId = row.draftAdapterId.slice(0, 160);
+    if (typeof row.cloud === 'boolean') out.cloud = row.cloud;
+    if (typeof row.cached === 'boolean') out.cached = row.cached;
     return out;
+  }
+  const retiredRequirementView = id => typeof id === 'string' && id.startsWith('rq-view-');
+  function visibleSavedRow(row) {
+    if (retiredRequirementView(row.id)) return false;
+    const localDirectory = localHistory || global.soduWorkAPI?.conversationSession?.localHistorySupported === true;
+    const accountSnapshot = row.adapterId === 'account-sync' || /^(?:acct-|account:)/.test(row.id);
+    if (!accountSnapshot && (row.cloud && !row.cached || !localDirectory)) return true;
+    // Retired account snapshots are not history authority, including before
+    // async local discovery completes. Keep their bytes for recovery; only a
+    // currently authorized native/import record may make them visible again.
+    const id = localHistory?.aliases.get(row.id), record = localHistory?.records.get(id);
+    return Boolean(record && !record.archived && !record.deleted);
   }
   function sourceOwner(key) {
     if (key.startsWith(accountPrefix)) {
@@ -434,9 +458,8 @@
       return { account: normalized(privateState), raw: accountChanged ? accountValue : priorAccount };
     }
     function applyRemote(project, account) {
-      const nextAccount = copy(account), previous = nextAccount.projects.find(row => row.id === project.id);
-      nextAccount.projects = nextAccount.projects.filter(row => row.id !== project.id);
-      if (!project.deleted) nextAccount.projects.push({ ...previous, ...project });
+      const nextAccount = copy(account);
+      applyProjectUpdate(nextAccount.projects, project);
       if (shared.projectOwners[project.id] && !owns(project.id)) {
         // Matching IDs in another account's directory do not grant ownership
         // of this device's group or its native conversation membership.
@@ -444,9 +467,8 @@
         storage.setItem(key, raw);
         return { account: normalized(nextAccount), raw };
       }
-      const next = read(nextAccount), old = next.projects.find(row => row.id === project.id);
-      next.projects = next.projects.filter(row => row.id !== project.id);
-      if (!project.deleted) next.projects.push({ ...old, ...project });
+      const next = read(nextAccount);
+      applyProjectUpdate(next.projects, project);
       return write(next, nextAccount, { remoteProjectId: project.id });
     }
     return { enabled, read, write, accountState, applyRemote };
@@ -462,7 +484,7 @@
       const byId = new Map(rows.map(row => [String(row.id), row]));
       const tasks = new Map();
       for (const row of byId.values()) {
-        if (!String(row.id).startsWith('cloud-sync-')) continue;
+        if (row.cloud !== true && !String(row.id).startsWith('cloud-sync-')) continue;
         for (const task of unique([row.taskId, ...(Array.isArray(row.taskIds) ? row.taskIds : [])])) {
           const candidates = tasks.get(task) || new Set();
           candidates.add(row); tasks.set(task, candidates);
@@ -570,10 +592,11 @@
     }
     function view(items) {
       refresh();
-      items = (items || []).filter(Boolean);
+      items = (items || []).filter(row => row && !retiredRequirementView(row.id));
       sourceRows = items;
       const current = new Map((items || []).filter(row => row?.id).map(row => [String(row.id), row]));
-      let rows = [...(items || []).filter(Boolean), ...state.rows.filter(row => !current.has(row.id))];
+      let rows = [...(items || []).filter(Boolean), ...state.rows.filter(row =>
+        !current.has(row.id) && visibleSavedRow(row))];
       visibleRows = rows;
       const byId = referenceMap(rows);
       rows = [...new Map(rows.map(row => byId.get(String(row.id))).filter(Boolean).map(row => [row.id, row])).values()];
@@ -597,7 +620,11 @@
         return { ...copy(p), items: state.manualOrder.projects[p.id] ? items : stableNewestFirst(items) };
       }),
         pinned: resolve(state.pins),
-        recent: recentItems, collapsed: state.collapsed };
+        recent: recentItems, manualOrder: normalizedManualOrder(state.manualOrder), collapsed: state.collapsed,
+        hasPlacement(id) {
+          const currentId = localHistoryId(id) || id;
+          return allocated.has(currentId) || ordered.has(currentId);
+        } };
     }
     return {
       applyRemoteProject(project) {
@@ -609,16 +636,22 @@
             accountState = result.account; raw = result.raw; state = device.read(accountState);
             return;
           }
-          commit(next => {
-            const old = next.projects.find(p => p.id === project.id);
-            next.projects = next.projects.filter(p => p.id !== project.id);
-            if (!project.deleted) next.projects.push({...old, ...project});
-            // The re-push must not drop a dragged position: restore the persisted order.
-            next.projects = orderedProjects(next.projects, next.manualOrder.projectOrder);
-          }); } finally { onChange = callback; }
+          commit(next => applyProjectUpdate(next.projects, project));
+        } finally { onChange = callback; }
       },
       view, get: () => { refresh(); return copy(state); },
       getAccount: () => { refresh(); return copy(device.accountState(accountState)); },
+      cloudProjectMembers(ids, confirmed = []) {
+        refresh();
+        const known = new Map([...state.rows, ...visibleRows].map(row => [row.id, row]));
+        const accepted = new Set(confirmed);
+        return unique(ids.map(id => {
+          if (accepted.has(id)) return id;
+          const row = known.get(id);
+          if (row?.cloud !== true || row.cached || !row.taskId) return '';
+          return 'cloud-task:' + row.taskId;
+        }));
+      },
       remember: items => { if (writable || device.enabled()) commit(next => remember(next, items)); },
       recordAppChat(appId, name, row, appIcon) {
         appId = String(appId || '').trim();
@@ -717,13 +750,24 @@
         if (row?.id === id) remember(next, [row]);
       }); },
       /* Assign new conversations to projects before they appear in the list, preserving existing pins. */
-      fileChat(id, projectId, row) {
+      fileChat(id, projectId, row, { ifUnassigned = false } = {}) {
         id = String(id || '');
         if (!id) return false;
+        // Delayed native receipts can name a child that joined the public chat after its first send.
+        if (ifUnassigned) {
+          id = localHistoryId(id) || id;
+          if (row && row.id !== id) row = { ...row, id };
+        }
         let filed = false;
-        const same = references([id], row ? [row] : []);
         commit(next => {
+          const same = references([id], row ? [row] : []);
           const p = next.projects.find(item => item.id === projectId);
+          if (ifUnassigned) {
+            // Explicit moves to Recent or Pinned and archived memberships outrank a late receipt.
+            const assigned = [...next.pins, ...next.recent, ...next.projects.flatMap(q => q.chatIds),
+              ...next.archivedProjects.flatMap(q => q.chatIds)].some(value => same.has(value));
+            if (!p || assigned) { filed = true; return; }
+          }
           if (!p) throw Error('项目已被移除，请刷新后重试');
           if (p.chatIds.some(value => same.has(value))) { filed = true; return; }
           next.recent = next.recent.filter(value => !same.has(value));
@@ -795,7 +839,16 @@
   function projectSync({store, api, storage, key, current = () => true, changed = () => {}, error = () => {}}) {
     const checkpointKey = key + ':sync';
     let busy = false, pending = false, applying = false;
-    const shape = row => row ? {name: row.name, chatIds: row.chatIds, deleted: false} : null;
+    let confirmed = [];
+    // Only the authenticated cloud directory or a runtime cloud projection can
+    // establish a transferable member. Native IDs and group names stay local.
+    const members = ids => store.cloudProjectMembers?.(unique(ids), confirmed) || [];
+    const remoteShape = row => row && !row.deleted ? { ...row,
+      chatIds: unique(row.chatIds).filter(id => /^cloud-task:[^\s]+$/.test(id)) } : null;
+    const shape = row => {
+      const chatIds = row && !row.deleted ? members(row.chatIds) : [];
+      return chatIds.length ? {name: row.name, chatIds, deleted: false} : null;
+    };
     const digest = row => JSON.stringify(shape(row));
     async function run() {
       if (applying || !current() || !api.conversationProjects) return;
@@ -808,6 +861,9 @@
         const reply = await api.conversationProjects();
         if (!current()) return;
         const remote = new Map(reply.items.map(row => [row.id, row]));
+        confirmed = unique([...reply.items.flatMap(row => remoteShape(row)?.chatIds || []),
+          ...Object.values(checkpoints).filter(value => value.version === 2)
+            .flatMap(value => JSON.parse(value.hash)?.chatIds || [])]);
         const getAccount = () => store.getAccount ? store.getAccount() : store.get();
         const local = new Map(getAccount().projects.filter(row => !row.appId).map(row => [row.id, row]));
         const ids = [...new Set([...local.keys(), ...remote.keys(), ...Object.keys(checkpoints)])];
@@ -817,12 +873,15 @@
           const here = getAccount().projects.find(row => row.id === id && !row.appId);
           const there = remote.get(id), saved = checkpoints[id];
           const hash = digest(here);
-          const dirty = saved ? hash !== saved.hash : !!here && !there;
+          // Older checkpoints include native membership. Compare their cloud
+          // projection without erasing the recoverable local layout.
+          const savedHash = saved && saved.version !== 2 ? digest(JSON.parse(saved.hash)) : saved?.hash;
+          const dirty = saved ? hash !== savedHash : !!shape(here) && !there;
           let edit = null;
           if (dirty) {
-            const body = here ? shape(here) : {name: saved.name, deleted: true};
+            const body = shape(here) || {name: saved.name, chatIds: [], deleted: true};
             const revision = saved?.revision || 0;
-            // A previous batch may have committed even if we lost the response.
+            // A batch can commit before the caller loses its response.
             const alreadySaved = atomic && there?.revision > revision &&
               (body.deleted ? there.deleted : !there.deleted && body.name === there.name &&
                 JSON.stringify(body.chatIds) === JSON.stringify(there.chatIds));
@@ -833,21 +892,20 @@
         const edits = ids.map(plan).filter(entry => entry.edit);
         const committed = new Set();
         const confirm = ({edit: body, hash}, updated) => {
-          checkpoints[body.id] = {revision: updated.revision, hash, name: updated.name};
+          checkpoints[body.id] = {version: 2, revision: updated.revision, hash, name: updated.name || body.name};
           remote.set(body.id, updated);
         };
         if (atomic && edits.length) {
-          const reply = await api.saveConversationProjects(
-            directoryRevision, edits.map(entry => entry.edit));
+          const result = await api.saveConversationProjects(directoryRevision, edits.map(entry => entry.edit));
           if (!current()) return;
-          const rows = Array.isArray(reply?.items) ? reply.items : [];
-          const acknowledgements = new Map(rows.map(row => [row?.id, row]));
-          if (rows.length !== edits.length || edits.some(({edit}) =>
-            acknowledgements.get(edit.id)?.revision !== edit.revision + 1)) {
+          const items = Array.isArray(result?.items) ? result.items : [];
+          const replies = new Map(items.map(row => [row?.id, row]));
+          if (items.length !== edits.length || edits.some(({edit}) =>
+            replies.get(edit.id)?.revision !== edit.revision + 1)) {
             throw Error('项目同步结果不完整，请刷新后重试');
           }
           for (const entry of edits) {
-            confirm(entry, acknowledgements.get(entry.edit.id));
+            confirm(entry, replies.get(entry.edit.id));
             committed.add(entry.edit.id);
           }
           storage.setItem(checkpointKey, JSON.stringify(checkpoints));
@@ -868,13 +926,18 @@
             if (!current()) return;
             confirm(entry, updated);
           } else if (there) {
-            if (!saved && here && digest(here) !== digest(there)) {
+            const projected = remoteShape(there);
+            if (!saved && shape(here) && digest(here) !== digest(projected)) {
               throw Error('项目在另一台设备也有改动，原分组已保留，请在项目中确认后重试');
             }
+            const localIds = (here?.chatIds || []).filter(id => !members([id]).length);
+            const chatIds = unique([...localIds, ...(projected?.chatIds || [])]);
+            const retained = !projected?.chatIds.length && here && (!shape(here) || localIds.length);
             applying = true;
-            try { store.applyRemoteProject({...there, chatIds: shape(there).chatIds}); }
+            try { store.applyRemoteProject({...there, ...(retained ? {name: here.name} : {}),
+              chatIds, deleted: !projected?.chatIds.length && !retained}); }
             finally { applying = false; }
-            checkpoints[id] = {revision: there.revision, hash: digest(there.deleted ? null : there), name: there.name};
+            checkpoints[id] = {version: 2, revision: there.revision, hash: digest(projected), name: there.name};
             changed();
           }
           storage.setItem(checkpointKey, JSON.stringify(checkpoints));

@@ -269,7 +269,7 @@ class LocalSnapshotTests(unittest.TestCase):
     def read_during_change(self, reader, io_name, change):
         reading, release = threading.Event(), threading.Event()
 
-        def archive(*_args):
+        def archive(*_args, **_kwargs):
             reading.set()
             if not release.wait(5):
                 raise AssertionError("The archive read was not released")

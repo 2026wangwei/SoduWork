@@ -1032,7 +1032,7 @@ test('a failed manual installer launch reports failure and drops the pending mar
     platform: 'linux', arch: 'x64',
     linuxExec: async (file, args) => {
       packageProbes.push({ file, args });
-      return { error: new Error('fixture executable is not package-managed'), stdout: '' };
+      return { error: { code: 'ENOENT' } };
     },
     shell: { openPath: async () => 'boom' },
   });
@@ -1041,10 +1041,10 @@ test('a failed manual installer launch reports failure and drops the pending mar
       await updater.check({ testMode: true });
       await assert.rejects(updater.installDownloaded(), /无法打开安装包/);
     });
-    const packageName = require('../main/distribution.cjs').current().linuxPackageName;
+    const binary = await fsp.realpath(process.execPath);
     assert.deepEqual(packageProbes, [
-      { file: 'dpkg-query', args: ['-L', packageName] },
-      { file: 'rpm', args: ['-ql', packageName] },
+      { file: 'dpkg-query', args: ['-S', '--', binary.replace(/[\\*?[]/g, '\\$&')] },
+      { file: 'rpm', args: ['-qf', '--qf', '%{NAME}\\n', '--', binary] },
     ], 'package ownership queries must use the isolated executor');
     assert.equal(ctx.events.at(-1).state, 'failed');
     assert.ok(!ctx.events.some((event) => event.state === 'deferred'));
@@ -1088,7 +1088,8 @@ function fakeLinuxExec(over = {}) {
     calls.push({ file, args, options });
     if (file === 'dpkg-query') return { error: null,
       // Match the updater's native async realpath, including Windows temp casing.
-      stdout: args[0] === '-L' ? await fsp.realpath(process.execPath) + '\n' : 'install ok installed', stderr: '' };
+      stdout: args[0] === '-S' ? 'soduwork:amd64: ' + await fsp.realpath(process.execPath) : 'install ok installed', stderr: '' };
+    if (file === 'rpm') return { error: { code: 'ENOENT' } };
     if (file === 'which') return { error: null, stdout: '/usr/bin/' + args[0] + '\n', stderr: '' };
     if (file === '/usr/bin/pkexec') {
       if (over.pkexec) return over.pkexec(args);
@@ -1113,6 +1114,7 @@ test('linux deb 更新走与 Windows 相同的静默升级链路（pkexec+apt-ge
       const result = await updater.installDownloaded();
       assert.equal(result.state, 'installing');
       assert.equal(result.phase, 'restarting');
+      assert.equal(ctx.drains.at(-1), true, 'managed installation holds the gate through restart');
     });
     assert.deepEqual(ctx.scheduled.map(s => s.ms), [100, 5000]);
     assert.deepEqual(ctx.relaunches, [{ execPath: process.execPath, args: [] }]);
@@ -1173,11 +1175,14 @@ test('linux 无 pkexec 或包管理器未登记时回落人工安装链路', { t
       assert.equal(opens.length, 1);
       assert.ok(opens[0].endsWith('SoduWork-1.2.13-linux-x64.deb'));
       assert.equal(ctx.events.at(-1).detail.manualInstall, true);
+      assert.deepEqual(ctx.drains, [true, false], 'manual handoff releases the local work gate');
+      assert.equal(ctx.prompts(), 0, 'Linux handoff leaves the parent window interactive');
     } finally { await ctx.restore(); }
   }
-  /* Unregistered tarball installations select manual handling without probing managed installation. */
+  /* A portable installation can run on a system without either package manager. */
   const quietExec = async (file) => {
-    throw new Error('probe must not run for tar.gz: ' + file);
+    assert.ok(['rpm', 'dpkg-query'].includes(file));
+    return { error: { code: 'ENOENT' } };
   };
   const ctx = await fixture('1.2.12', {
     platform: 'linux', arch: 'x64',
@@ -1192,5 +1197,13 @@ test('linux 无 pkexec 或包管理器未登记时回落人工安装链路', { t
       assert.equal(result.state, 'deferred');
     });
     assert.equal(opens.length, 2);
+    assert.deepEqual(ctx.drains, [true, false]);
+    await fsp.unlink(path.join(ctx.updateRoot, ctx.manifest.artifact.name));
+    const start = ctx.states.length;
+    await withPlatform('linux', () => updater.check({ testMode: true }));
+    const download = ctx.states.slice(start).filter(s => s.state === 'downloading');
+    assert.ok(download.length > 0);
+    assert.ok(download.every(s => !s.actionMessage), 'a fresh download must not claim the previous installer is open');
+    assert.equal(ctx.drains.at(-1), false);
   } finally { await ctx.restore(); }
 });

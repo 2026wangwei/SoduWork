@@ -39,6 +39,7 @@ function createTurnQueue(now, onCompleted) {
     // Keep the failed submission distinct from the previous SDK transcript:
     // preflight can fail before a new user/assistant message is appended.
     turnFailure = { queueId: item.id,
+      ...(result?.checkedDrafts?.length ? { checkedDrafts: result.checkedDrafts, submissionId: item.options.submissionId || '' } : {}),
       reason: String(result?.reason || result?.failureKind || '本轮请求未完成') };
   }
 
@@ -143,19 +144,19 @@ function createTurnQueue(now, onCompleted) {
         queueId: item.id, status, reason, executor: item.options.executor || 'native', at: clock() });
       while (taskTurns.size > 100) taskTurns.delete(taskTurns.keys().next().value);
     };
-    let result;
-    let enteredSend = false;
+    let result, enteredSend = false;
     try {
       if (typeof item.options.beforeTurn === 'function') await item.options.beforeTurn({ modelName: item.options.modelName,
         ...(item.options.modelProviderId ? { modelProviderId: item.options.modelProviderId } : {}) });
       record('running');
+      const endTiming = item.options.observeDispatch?.();
       try {
         enteredSend = true;
         result = await send();
       } catch (error) {
         if (!item.stopRequested) throw error;
         result = { ok: true, cancelled: true, manualStop: true };
-      }
+      } finally { endTiming?.(); }
       let status = resultState(result);
       if (item.stopRequested && status !== 'completed') {
         status = 'stopped';
@@ -214,8 +215,14 @@ function createTurnQueue(now, onCompleted) {
 
   function edit(id, text) {
     const item = items.find(x => x.id === id);
-    if (!item || !String(text || '').trim()) return false;
-    item.text = String(text).trim();
+    const edited = String(text || '').trim();
+    if (!item || !edited) return false;
+    // A textarea normalizes line endings even when the user saves without typing.
+    if (edited.replace(/\r\n?/g, '\n') !== item.text.trim().replace(/\r\n?/g, '\n')) {
+      item.text = edited;
+      // Pi and Runner use the current message when no separate composer wording applies.
+      delete item.options.inputPreparation;
+    }
     return true;
   }
   function move(id, offset) {

@@ -274,6 +274,14 @@ test('legacy Hub capacity messages retain retryability without guessing unrelate
     assert.equal(errors.describe(raw).status, 429);
     assert.equal(errors.describe(raw).retryable, true);
   }
+  const trace = '0123456789abcdef0123456789abcdef';
+  const busy = '模型服务当前繁忙或额度受限，请稍后重试';
+  for (const suffix of ['', ' [soduwork-trace:' + trace + ']', ' Retry after 15 seconds.',
+    ' [soduwork-trace:' + trace + '] Retry after 2.5 seconds.']) {
+    assert.equal(errors.describe(busy + suffix).status, 429);
+    assert.equal(errors.describe(busy + suffix).retryable, true);
+  }
+  assert.equal(errors.describe(busy + ' (billing_required)').retryable, false);
   assert.equal(errors.describe('模型未授权，请稍后重试').retryable, false);
   assert.equal(errors.describe({status: 403, message: '模型并发调度连接中断，请稍后重试'}).retryable, false);
   const acc = stream.create();

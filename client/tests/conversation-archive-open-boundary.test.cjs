@@ -39,6 +39,112 @@ for(const code of ['ACCOUNT_HISTORY_UNAVAILABLE','SESSION_FORBIDDEN','OWNER_MISM
   });
 }
 
+test('desktop preview keeps its transcript, draft and handle across failed activation and only releases it after a writable reply', async () => {
+  const preview = { ...opened('original'), ref: 'preview-original', localReplica: true,
+    snapshot: { messages: [{ role: 'assistant', text: 'Retained reply' }], localReplica: true,
+      modelSelection: {name: 'glm', model: {id: 'glm', label: 'GLM'}},
+      execution: { readOnly: true, canContinueOnDevice: true } } };
+  const f = fixture((options, index) => index === 1 ? preview : index === 2 ? { ok: false, reason: 'Model unavailable' } : opened('original'));
+  assert.equal(await f.controller._ensure('original'), true);
+  assert.equal(f.opens[0].historyIntent, 'view');
+  f.ctx._sessionOptions.taskRef = 'old-draft-task';
+  assert.equal(await f.controller._ensure('original', preview.ref), false);
+  assert.equal(f.opens[1].historyIntent, 'continue');
+  assert.equal(f.opens[1].adapterId, 'qwen');
+  assert.equal(f.opens[1].modelName, 'glm');
+  assert.equal(Object.hasOwn(f.opens[1], 'accessDraftId'), false, 'An absent consent must not reserve a new-chat grant');
+  assert.equal(Object.hasOwn(f.opens[1], 'accessConsentId'), false);
+  assert.equal(f.opens[1].taskRef, undefined);
+  delete f.ctx._sessionOptions.taskRef;
+  assert.equal(f.ctx._ref, preview.ref);
+  assert.equal(f.ctx._snap.messages[0].text, 'Retained reply');
+  assert.equal(f.input.value, 'Retained review draft');
+  assert.deepEqual(f.released, []);
+  assert.equal(await f.controller._ensure('original', preview.ref), true);
+  assert.equal(f.ctx._ref, 'ref-original');
+  assert.deepEqual(f.released, [preview.ref]);
+  assert.equal(f.sends.length, 0);
+});
+
+test('sidebar requirement browsing paints the local snapshot once and activates its authorized binding only on continuation', async () => {
+  const preview = { ...opened('original'), ref: 'req-preview', localReplica: true,
+    taskBindings: [{taskId:'task', title:'Saved task'}], activeTaskId:'task',
+    acceptanceSession:{approvalId:'review', acceptanceMode:'manual'},
+    snapshot:{localReplica:true, messages:[{role:'assistant', text:'saved'}],
+      modelSelection:{name:'review-model'}, execution:{readOnly:true, canContinueOnDevice:true, requirementPreview:true}} };
+  const f = fixture((_options, n) => n === 1 ? preview : { ...opened('original'), taskBindings:preview.taskBindings });
+  let sidebarReads = 0, snapshotReads = 0;
+  f.ctx.refreshHistory = () => sidebarReads++;
+  f.native.snapshot = async () => { snapshotReads++; return {ok:false}; };
+  f.ctx._sessionOptions = {passiveHistory:true, taskSession:true, projectId:'sidebar-project'};
+  f.ctx._bindCollaborationTask = id => { f.ctx._sessionOptions.taskRef = id; };
+  assert.equal(await f.controller._ensure('original'), true);
+  assert.deepEqual(f.opens, [{chatId:'original', historyIntent:'view'}]);
+  assert.equal(f.ctx._snap.messages[0].text, 'saved');
+  assert.equal(sidebarReads, 0);
+  assert.equal(snapshotReads, 0);
+  assert.equal(await f.controller._ensure('original', 'req-preview'), true);
+  assert.equal(f.opens[1].chatId, 'original');
+  assert.equal(f.opens[1].taskRef, 'task');
+  assert.notEqual(f.opens[1].projectId, 'sidebar-project');
+  assert.equal(f.opens[1].approvalId, 'review');
+  assert.equal(f.opens[1].requireTaskBinding, true);
+  assert.equal(f.opens[1].historyIntent, undefined);
+  assert.equal(f.opens[1].passiveHistory, undefined);
+  assert.deepEqual(f.sends, []);
+});
+
+test('an account change during preview activation releases only the late writable handle', async () => {
+  const pending = deferred(), f = fixture(() => pending.promise), notices = [];
+  f.window.petSay = text => notices.push(text);
+  f.ctx._ref = 'preview-original'; f.ctx._sessionId = 'original';
+  f.ctx._snap = { localReplica: true, execution: { canContinueOnDevice: true } };
+  const changing = f.controller._ensure('original', 'preview-original');
+  await tick();
+  f.owner('account-b'); f.ctx._viewEpoch++; f.ctx._ref = 'unrelated-live'; f.ctx._sessionId = 'other';
+  f.ctx._sessionOptions.modelName = 'other-account-model';
+  pending.resolve(opened('original'));
+  assert.equal(await changing, false);
+  assert.deepEqual(notices, []);
+  assert.equal(f.ctx._ref, 'unrelated-live');
+  assert.deepEqual(f.released, ['ref-original']);
+  assert.equal(f.sends.length, 0);
+});
+
+test('continuing a recovered draft rechecks its receipt and keeps edits when the preview is stale', async () => {
+  const reason = '最后一条消息的发送状态已变化，请重新打开会话后确认。';
+  const f = fixture(async options => options.historyIntent === 'continue'
+    ? { ok: false, code: 'HISTORY_PENDING_USER_TAIL_CHANGED', reason } : opened('original'));
+  f.ctx._ref = 'preview-a'; f.ctx._sessionId = 'original';
+  f.ctx._snap = { localReplica: true, messages: [], historyRecovery: { reasonCode: 'HISTORY_UNDISPATCHED_USER_TAIL',
+    pendingUserDigest: 'receipt-a', pendingUserText: 'original text' }, execution: { canContinueOnDevice: true } };
+  f.input.value = 'user edits';
+  assert.equal(await f.controller._ensure('original', 'preview-a'), false);
+  await tick();
+  assert.equal(f.opens[0].expectedPendingUserDigest, 'receipt-a');
+  assert.equal(f.input.value, 'user edits'); assert.equal(f.sends.length, 0);
+  assert.equal(f.ctx._snap.sessionOpenCode, 'HISTORY_PENDING_USER_TAIL_CHANGED');
+  assert.equal(f.ctx._snap.execution.canContinueOnDevice, false);
+  assert.equal(f.ctx._snap.historyRecovery.pendingUserText, undefined);
+  assert.equal(f.ctx._ref, ''); assert.deepEqual(f.released, ['preview-a']);
+  assert.equal(await f.controller._retryOpenChat(), true);
+  assert.equal(f.opens[1].historyIntent, 'view'); assert.equal(f.opens[1].expectedPendingUserDigest, undefined);
+  assert.equal(f.input.value, 'user edits'); assert.equal(f.sends.length, 0);
+});
+
+test('a view-only history rejects typed and programmatic sends before composer or runtime work', async () => {
+  const f = fixture(() => { throw Error('must not execute'); });
+  f.ctx._ref = 'preview-original';
+  f.ctx._sessionId = 'original';
+  f.ctx._snap = { localReplica: true, execution: { readOnly: true, canContinueOnDevice: false },
+    historyRecovery: { incomplete: true, reason: 'A tool outcome is unknown' } };
+  f.ctx._mount = () => { throw Error('must not consume draft'); };
+  assert.equal(await f.controller._sendCore(), false);
+  assert.equal(await f.controller._sendCore('Retry tool'), false);
+  assert.equal(f.input.value, 'Retained review draft');
+  assert.equal(f.sends.length, 0);
+});
+
 test('a thrown native open is a blocked archive failure rather than permission to start a new chat',async()=>{
   const f=fixture(async()=>{throw Error('Synthetic IPC failure');});
   assert.equal(await f.controller._ensure('original'),false);
@@ -72,26 +178,6 @@ function slowOpen() {
     click:action=>notice.querySelector('[data-history-open-'+action+']').onclick()};
 }
 
-test('existing archive recovery controls retain localization sources as the status changes',async()=>{
-  const f=slowOpen(), pending=f.controller._ensure('original');await tick();f.slow();
-  function keyed(selector,source,key=source) {
-    const element=f.notice().querySelector(selector);
-    assert.equal(element.attrs['data-i18n'],key);
-    assert.equal(element.attrs['data-i18n-source'],source);
-    return element;
-  }
-  const status=keyed('[role=status]','仍在打开对话…');
-  keyed('[data-history-open-cancel]','取消');
-  const retry=keyed('[data-history-open-retry]','重试');
-  f.click('retry');await tick();
-  assert.equal(keyed('[role=status]','正在打开对话…','chat.opening'),status);
-  f.slow();
-  assert.equal(keyed('[role=status]','仍在打开对话…'),status);
-  assert.equal(keyed('[data-history-open-retry]','重试'),retry);
-  f.click('cancel');assert.equal(await pending,false);
-  keyed('[role=status]','已取消打开对话');keyed('[data-history-open-retry]','重试');
-});
-
 test('the slow archive notice accepts the authoritative success or timeout and removes the recovery controls',async()=>{
   for (const success of [true,false]) {
     const f=slowOpen(), pending=f.controller._ensure('original');
@@ -103,6 +189,108 @@ test('the slow archive notice accepts the authoritative success or timeout and r
     if(success) assert.equal(f.ctx._snap.messages[0].text,'original saved history');
     else assert.equal(f.failures[0].reason,'执行底座初始化超过 45 秒没有响应，请重试');
   }
+});
+
+test('a slow writable activation preserves the preview and draft until native success', async () => {
+  const f = slowOpen();
+  const preview = { localReplica:true, messages:[{ role:'user', text:'Prior message' }],
+    execution:{ readOnly:true, canContinueOnDevice:true } };
+  f.ctx._sessionId = 'original';
+  f.ctx._ref = 'reader';
+  f.ctx._snap = preview;
+  const activating = f.controller._ensure('original', 'reader');
+  await tick();
+  f.slow();
+  await tick();
+  assert.deepEqual(f.failures, [], 'Reaching the slow threshold must not fail the activation');
+  assert.equal(f.ctx._snap, preview);
+  assert.equal(f.ctx._ref, 'reader');
+  assert.equal(f.input.value, 'Retained review draft');
+  assert.deepEqual(f.opens.map(options => options.historyIntent), ['continue']);
+  f.requests[0].resolve(opened('original'));
+  assert.equal(await activating, true);
+  assert.equal(f.ctx._ref, 'ref-original');
+  assert.deepEqual(f.released, ['reader']);
+  assert.deepEqual(f.sends, []);
+});
+
+test('a changed preview selection discards the original writable reply and ignores its rejection', async () => {
+  for (const [field, before, after] of [['modelName', 'first-model', 'next-model'], ['accessMode', 'full', 'standard']]) {
+    for (const success of [true, false]) {
+      const reply = deferred(), f = fixture(() => reply.promise), notices = [];
+      f.window.petSay = text => notices.push(text);
+      f.ctx._sessionId = 'original';
+      f.ctx._ref = 'reader';
+      const preview = f.ctx._snap = { localReplica:true, messages:[], execution:{ readOnly:true, canContinueOnDevice:true } };
+      f.ctx._sessionOptions[field] = before;
+      const activating = f.controller._ensure('original', 'reader');
+      await tick();
+      assert.equal(f.opens[0][field], before);
+      f.ctx._sessionOptions[field] = after;
+      if (success) reply.resolve(opened('original'));
+      else reply.reject(Error('Original selection became unavailable'));
+      assert.equal(await activating, false);
+      await tick();
+      assert.equal(f.ctx._ref, 'reader');
+      assert.equal(f.ctx._snap, preview);
+      assert.equal(f.ctx._sessionOptions[field], after);
+      assert.deepEqual(notices, ['会话设置已变化，请重新发送']);
+      assert.equal(f.input.value, 'Retained review draft');
+      assert.deepEqual(f.failures, []);
+      assert.deepEqual(f.sends, []);
+      assert.deepEqual(f.released, success ? ['ref-original'] : []);
+    }
+  }
+});
+
+test('retrying a preview after its settings change keeps the draft and explains how to send it', async () => {
+  const f = slowOpen(), notices = [];
+  f.window.SoduWorkI18n = {translateText: text => 'translated ' + text};
+  f.window.petSay = text => notices.push(text);
+  f.ctx._sessionId = 'original';
+  f.ctx._ref = 'reader';
+  f.ctx._snap = {localReplica:true, execution:{canContinueOnDevice:true}};
+  f.ctx._sessionOptions.accessMode = 'full';
+  const opening = f.controller._ensure('original', 'reader');
+  await tick();
+  f.slow();
+  f.ctx._sessionOptions.accessMode = 'readonly';
+  f.click('retry');
+  assert.equal(await opening, false);
+  f.requests[0].resolve(opened('original'));
+  await tick();
+  assert.deepEqual(notices, ['translated 会话设置已变化，请重新发送']);
+  assert.deepEqual(f.released, ['ref-original']);
+  assert.equal(f.opens.length, 1);
+  assert.equal(f.ctx._ref, 'reader');
+  assert.equal(f.input.value, 'Retained review draft');
+  assert.deepEqual(f.sends, []);
+});
+
+test('cancelling a slow preview activation keeps the draft editable and permits another activation', async () => {
+  const f = slowOpen();
+  f.ctx._sessionId = 'original';
+  f.ctx._ref = 'reader';
+  f.ctx._snap = { localReplica:true, messages:[], execution:{ readOnly:true, canContinueOnDevice:true } };
+  const activating = f.controller._ensure('original', 'reader');
+  await tick();
+  f.slow();
+  f.click('cancel');
+  assert.equal(await activating, false);
+  assert.equal(f.ctx._ref, 'reader');
+  assert.notEqual(f.ctx._snap.openBlocked, true);
+  assert.equal(f.ctx._snap.execution.canContinueOnDevice, true);
+  assert.equal(f.input.value, 'Retained review draft');
+  assert.deepEqual(f.failures, []);
+  const again = f.controller._ensure('original', 'reader');
+  await tick();
+  f.requests[0].resolve({...opened('original'), ref:'cancelled-runtime'});
+  f.requests[1].resolve(opened('original'));
+  assert.equal(await again, true);
+  await tick();
+  assert.equal(f.ctx._ref, 'ref-original');
+  assert.deepEqual(f.released.sort(), ['cancelled-runtime', 'reader']);
+  assert.deepEqual(f.sends, []);
 });
 
 test('cancel keeps the selected archive, blocks send, and discards a late handle', async()=>{
@@ -285,4 +473,24 @@ test('task navigation from a pending archive A to exact archive B ignores and re
   assert.deepEqual(f.opens.map(row=>row.chatId),['archive-a','archive-b']);assert.equal(f.ctx._sessionId,'archive-b');
   assert.equal(f.ctx._draftKey,'archive-b');assert.equal(f.ctx._ref,'ref-archive-b');assert.equal(f.ctx._snap,snapshot);
   assert.deepEqual(f.released,['ref-archive-a']);assert.equal(f.sends.length,0);
+});
+
+test('existing archive recovery controls retain localization sources as the status changes',async()=>{
+  const f=slowOpen(), pending=f.controller._ensure('original');await tick();f.slow();
+  function keyed(selector,source,key=source) {
+    const element=f.notice().querySelector(selector);
+    assert.equal(element.attrs['data-i18n'],key);
+    assert.equal(element.attrs['data-i18n-source'],source);
+    return element;
+  }
+  const status=keyed('[role=status]','仍在打开对话…');
+  keyed('[data-history-open-cancel]','取消');
+  const retry=keyed('[data-history-open-retry]','重试');
+  f.click('retry');await tick();
+  assert.equal(keyed('[role=status]','正在打开对话…','chat.opening'),status);
+  f.slow();
+  assert.equal(keyed('[role=status]','仍在打开对话…'),status);
+  assert.equal(keyed('[data-history-open-retry]','重试'),retry);
+  f.click('cancel');assert.equal(await pending,false);
+  keyed('[role=status]','已取消打开对话');keyed('[data-history-open-retry]','重试');
 });
