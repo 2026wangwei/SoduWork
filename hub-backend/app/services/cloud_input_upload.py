@@ -37,8 +37,8 @@ class Upload(artifact_staging.ObjectList):
         record = input_record(self.row_id, self.batch, index)
         return await conversation_content.put(self.runner_id, self.owner, record, data, session=session, endpoint=self.endpoint)
 
-    async def _reconcile(self, session, handle):
-        await self._fence(session, handle)
+    async def _reconcile(self, session, handle, *, abandoned=False):
+        await self._fence(session, handle, abandoned=abandoned)
         persisted = await session.get(ConversationHandoff, self.row_id, populate_existing=True)
         winner = ((persisted.options or {}).get("inputBatch")
                   if persisted is not None and persisted.phase != "aborted" else None)
@@ -54,7 +54,7 @@ class Upload(artifact_staging.ObjectList):
                 await conversation_content.discard_upload(runner_id, self.owner, record, digest, session=session)
             except Exception:
                 # Retain this manifest for the next retry, even after Hub restart.
-                log.warning("Deferred cleanup of staged conversation inputs for %s", self.row_id)
+                log.warning("Deferred cleanup of staged conversation inputs for %s", self.row_id, exc_info=True)
                 return False
         return True
 

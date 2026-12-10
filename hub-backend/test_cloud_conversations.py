@@ -17,7 +17,7 @@ import test_conversation_handoffs as fixture
 from app import db, models
 from app.api import attachments, cloud_conversations, deliveries
 from app.conversation_handoff_models import ConversationHandoff
-from app.services import (ai_remote, cloud_conversations as svc, conversation_handoffs as handoffs,
+from app.services import (ai_remote, cloud_conversations as svc, conversation_content, conversation_handoffs as handoffs,
                           device_auth, execution_settlement, library_storage, model_catalog, runner_hub, storage)
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -88,9 +88,22 @@ class CloudConversationTests(unittest.IsolatedAsyncioTestCase):
     async def test_concurrent_submissions_keep_one_input_object(self):
         payload = b"same request bytes"
         files = (("one.txt", payload, "text/plain"),)
+        staged = []
+        both_uploaded = asyncio.Event()
+        put = svc.Upload.put
+
+        async def concurrent_put(upload, session, index, data):
+            pointer = await put(upload, session, index, data)
+            staged.append(pointer)
+            if len(staged) == 2:
+                both_uploaded.set()
+            await asyncio.wait_for(both_uploaded.wait(), 10)
+            return pointer
+
         with tempfile.TemporaryDirectory() as uploads, patch.object(storage, "_LOCAL_DIR", uploads):
-            replies = await asyncio.gather(self.create("double-submit", files=files),
-                                           self.create("double-submit", files=files))
+            with patch.object(svc.Upload, "put", concurrent_put):
+                replies = await asyncio.gather(self.create("double-submit", files=files),
+                                               self.create("double-submit", files=files))
             self.assertEqual([reply.status_code for reply in replies], [200, 200])
             ready = await self.create("double-submit", files=files)
             self.assertEqual(ready.json()["phase"], "committed", ready.text)
@@ -99,14 +112,20 @@ class CloudConversationTests(unittest.IsolatedAsyncioTestCase):
             row_id = handoffs.identity(self.fixture.client.id, "double-submit")
             async with db.SessionLocal() as session:
                 row = await session.get(ConversationHandoff, row_id)
-                inputs = list((await session.scalars(select(models.Attachment).where(
-                    models.Attachment.task_id == row.task_id, models.Attachment.role == "input"))).all())
-                self.assertEqual([item["id"] for item in row.options["inputs"]], [item.id for item in inputs])
-                self.assertEqual(len(inputs), 1)
-                self.assertEqual(storage.get(inputs[0].storage_key, inputs[0].backend), payload)
-            objects = [path for path in Path(uploads).rglob("*") if path.is_file()]
-            self.assertEqual(len(objects), 1)
-            self.assertEqual(objects[0].read_bytes(), payload)
+                options = await conversation_content.load_options(row.owner_user_id, "handoff:" + row_id,
+                                                                  row.options, session=session)
+                self.assertEqual(len(options["inputs"]), 1)
+                pointer = options["inputs"][0]["contentRef"]
+                self.assertIn(pointer, staged)
+                record = svc.input_record(row_id, options["inputBatch"], 0)
+                self.assertEqual(await conversation_content.get(pointer, row.owner_user_id, record, session=session), payload)
+                self.assertIsNone(await session.scalar(select(models.Attachment.id).where(
+                    models.Attachment.task_id == row.task_id, models.Attachment.role == "input")))
+            self.assertEqual(len({p["scope"] for p in staged}), 2)
+            for candidate in staged:
+                status = await self.fixture.runner.call("content.status", candidate)
+                self.assertEqual(status["data"]["durable"], candidate == pointer)
+            self.assertFalse(any(path.is_file() for path in Path(uploads).rglob("*")))
 
     async def test_mobile_automatic_review_real_report_transport_and_settlement(self):
         from app import automation_models as am
@@ -169,12 +188,13 @@ class CloudConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(Path(db.engine.url.database).resolve(), database.resolve())
         database.unlink(missing_ok=True)
 
-    async def create(self, request_id, *, files=(), options=None, **changes):
+    async def create(self, request_id, *, files=(), options=None, confirmation_generation=None, **changes):
         body = {"sessionId": "cloud-" + request_id, "agentId": "codex", "model": "",
                 "title": "Direct cloud verification", "text": "CLOUD_NEW_TEST: write a report",
                 "requiredSkills": [], **changes}
         return await self.http.post("/api/v1/cloud-conversations/" + request_id,
-            data={"options": json.dumps(body if options is None else options)},
+            data={"options": json.dumps(body if options is None else options),
+                  **({"confirmation_generation": confirmation_generation} if confirmation_generation else {})},
             files=[("files", item) for item in files])
 
     async def test_model_revision_conflict_requires_explicit_retry_and_allows_abort(self):
@@ -200,7 +220,11 @@ class CloudConversationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(aborted.json()["phase"], "aborted")
             else:
                 with patch.object(model_catalog, "resolve", return_value={**llm, "configRevision": "B"}):
-                    retry = await send(request)
+                    unchanged = await send(request)
+                    self.assertEqual(unchanged.json()["phase"], "prepared", unchanged.text)
+                    self.assertNotIn("job.dispatch", self.fixture.peer.calls)
+                    retry = await self.create(request, agentId="pi", model=llm["model"],
+                                              confirmation_generation=state["confirmationGeneration"])
                 self.assertEqual(retry.json()["phase"], "committed", retry.text)
                 self.assertEqual(self.fixture.peer.calls.count("job.dispatch"), 1)
                 await self.fixture.complete(retry.json()["ref"])
