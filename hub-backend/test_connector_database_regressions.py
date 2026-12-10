@@ -223,6 +223,32 @@ class DatabaseRegressions(unittest.TestCase):
                 result(target, "read_rows", {"table": "sample", "offset": 1})
             self.assertEqual(before, path.read_bytes())
 
+    def test_sqlite_sorting_requires_real_columns_and_preserves_identifier_semantics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sorting.db"
+            with closing(sqlite3.connect(path)) as conn, conn:
+                conn.execute('CREATE TABLE records (id INTEGER PRIMARY KEY, rank INTEGER, "select" INTEGER)')
+                conn.executemany("INSERT INTO records VALUES (?, ?, ?)", [(1, 30, 3), (2, 10, 1), (3, 20, 2)])
+                conn.execute("CREATE TABLE keyed (id TEXT PRIMARY KEY) WITHOUT ROWID")
+                conn.execute("INSERT INTO keyed VALUES ('fixture')")
+            before = path.read_bytes()
+            target = spec("sqlite", SQLITE_PATH=str(path))
+            for column in ("rank", "RANK", "select"):
+                with self.subTest(column=column):
+                    pages = [result(target, "read_rows", {
+                        "table": "records", "order_by": column, "limit": 1, "offset": offset,
+                    })["rows"] for offset in range(3)]
+                    self.assertEqual([page[0][0] for page in pages], [2, 3, 1])
+            for column in ("rowid", "_rowid_", "oid"):
+                with self.subTest(column=column):
+                    rows = result(target, "read_rows", {"table": "records", "order_by": column})["rows"]
+                    self.assertEqual([row[0] for row in rows], [1, 2, 3])
+            for table, column in (("records", "rnka"), ("records", "missing"), ("keyed", "rowid")):
+                for offset in (0, 1):
+                    with self.subTest(table=table, column=column, offset=offset), self.assertRaises(extra.InputError):
+                        result(target, "read_rows", {"table": table, "order_by": column, "offset": offset})
+            self.assertEqual(path.read_bytes(), before)
+
     def test_clickhouse_pages_reach_server_without_untrusted_sql(self):
         with http_server(lambda _: (200, {}, {"meta": [{"name": "id"}], "data": [{"id": 3}]})) as (url, calls):
             target = spec("clickhouse", CH_URL=url, CH_DATABASE="fixture", CH_PASSWORD="fixture")
