@@ -125,7 +125,7 @@ def run(jid: str, executable: str, data_root: str, *, publish, execute=None, iso
             # This path is reachable only from the user's explicit reuse action.
             # An already authenticated profile above keeps its own rotated token.
             from .codex_runtime_home import _sync_auth, login_source_home
-            _sync_auth(login_source_home(os.environ), env["CODEX_HOME"])
+            _sync_auth(login_source_home(dict(os.environ)), env["CODEX_HOME"])
             if cancelled.is_set():
                 return was_cancelled()
             state, _ = account.status(executable, env)

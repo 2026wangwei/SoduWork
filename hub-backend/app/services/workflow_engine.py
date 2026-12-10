@@ -2292,26 +2292,6 @@ async def _poll_candidates(session: AsyncSession, now: datetime) -> list[tuple[s
     return [(run_id, last_polled_at) for run_id, last_polled_at in candidates]
 
 
-async def _poll_candidates(session: AsyncSession, now: datetime) -> list[tuple[str, datetime | None]]:
-    run, lease = am.WorkflowRun, am.ResourceLease
-    query = (
-        select(run.id, run.last_polled_at)
-        .outerjoin(lease, and_(lease.resource_kind == "workflow-run", lease.resource_key == run.id))
-        .where(or_(lease.lease_until.is_(None), lease.lease_until <= now, lease.token == ""))
-        .order_by(func.coalesce(run.last_polled_at, run.created_at), run.created_at, run.id)
-    )
-    machine = (await session.execute(
-        query.where(run.state.in_(_MACHINE_POLL_STATES)).limit(_RUN_POLL_BATCH),
-    )).all()
-    # Give both queues service, and let either use the other's unused budget.
-    human_limit = max(_HUMAN_POLL_RESERVE, _RUN_POLL_BATCH - len(machine))
-    human = (await session.execute(
-        query.where(run.state == "waiting_human").limit(human_limit),
-    )).all()
-    candidates = [*machine[:_RUN_POLL_BATCH - len(human)], *human]
-    return [(run_id, last_polled_at) for run_id, last_polled_at in candidates]
-
-
 async def tick(session: AsyncSession) -> dict:
     async with workflow_control.LOCK:
         now = _now()

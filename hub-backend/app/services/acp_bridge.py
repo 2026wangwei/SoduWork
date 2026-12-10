@@ -20,9 +20,9 @@ import sys
 import threading
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-try:
+if TYPE_CHECKING or __package__:
     from . import (
         codex_acp_outcome,
         codex_generated_image,
@@ -36,7 +36,7 @@ try:
     from .acp_access import AccessError, BridgeAccess
     from .acp_process import OwnedProcessGroup, ProcessCleanupError, close_process
     from .acp_transition import Transition
-except ImportError:  # direct script entry used by source Runner
+else:  # direct script entry used by source Runner
     import codex_acp_outcome
     import codex_generated_image
     import opencode_model_selection
@@ -53,11 +53,6 @@ if __package__:
     from . import dialogue_delivery
 else:
     dialogue_delivery = importlib.import_module("dialogue_delivery")
-
-if __package__:
-    from . import codex_generated_image
-else:
-    codex_generated_image = importlib.import_module("codex_generated_image")
 
 _PROTOCOL = 1
 _CODEX_AGENTS = {"codex", "codex-harness"}
@@ -295,7 +290,7 @@ class AcpBridge:
         self.stderr_head: list[str] = []
         self.stderr_tail: list[str] = []
         self.transition = Transition(self)
-        self.outcome = None
+        self.outcome: opencode_turn_outcome.Observer | None = None
         self.dsh_can_compact = False
         self.dsh_compact_reply: list[str] | None = None
         # The Runner owns this flag. A managed task must not receive a fresh
@@ -828,8 +823,8 @@ class AcpBridge:
                     isinstance(update.get("title"), str) and update["title"].strip()):
                 return
         if kind in ("tool_call", "tool_call_update"):
-            tool_id = update.get("toolCallId")
-            if not isinstance(tool_id, str) or not tool_id or update.get("status") not in ("completed", "failed"):
+            completed_id = update.get("toolCallId")
+            if not isinstance(completed_id, str) or not completed_id or update.get("status") not in ("completed", "failed"):
                 return
             self._report_tool_result(update, same_session=same_session)
             return
@@ -1019,7 +1014,7 @@ class AcpBridge:
             if not self.transition.complete(result):
                 # One continuation in the live session. A managed goal, an
                 # access transition or a native exhausted recovery owns its own budget.
-                reason = result.get("stopReason")
+                reason = str(result.get("stopReason") or "")
                 answer_stop = reason == "end_turn" or (
                     (self.agent_name in {"dsh", "opencode"} or self.agent_name == "kimi" and self.answered_question)
                     and self._output_limited(result))

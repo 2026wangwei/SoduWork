@@ -769,19 +769,19 @@ async def conversation_task_delivery(
         # Legacy desktops may include a device-only reference on delivery receipts.
         # Keep the deliverable while excluding that reference from Hub persistence.
         provider = "" if is_local_model_reference(model) else model[:80]
-        index = [] if include_output_index else None
+        output_index: list | None = [] if include_output_index else None
         result = await conversation_turns.deliver_artifacts(
             session, task, conversation_id=conversation_id[:180],
             turn_id=turn_id[:120], submission_id=submission_id, provider=provider, files=prepared,
-            categories=prepared_categories, declared_paths=declared, replacements=replaced, output_index=index,
+            categories=prepared_categories, declared_paths=declared, replacements=replaced, output_index=output_index,
             outcome=normalized_outcome)
     except HTTPException:
         raise
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
-    if index is not None:
+    if output_index is not None:
         from ..schemas import conversation_output_receipt
-        result["outputIndex"] = [conversation_output_receipt(attachment) for attachment in index]
+        result["outputIndex"] = [conversation_output_receipt(attachment) for attachment in output_index]
     return result
 
 
@@ -2366,7 +2366,7 @@ async def submit_task_for_review(
         artifact, _ = await release_control.ensure_current_output(
             session, task, who=who,
             source_ref=review_delivery.source_ref(task), allow_empty=True,
-            delivery_selection=selection, selecting_account=client.user_ref)
+            delivery_selection=selection, selecting_account=client.user_ref or "")
         request = await release_control.ensure_request(session, task, artifact, "review", submission_note=note)
         if request.status != "pending":
             raise ValueError("本轮交付已验收或退回，请修改交付内容后重新提交")
@@ -2381,7 +2381,7 @@ async def submit_task_for_review(
         ev.record(session, tid, "ai.rework_taken", {
             "requestId": rework.get("requestId"), "by": "manual_submission",
         }, actor=who)
-    detail = {"requestId": request.id, "versionId": artifact.id, "note": note}
+    detail: dict = {"requestId": request.id, "versionId": artifact.id, "note": note}
     if receipt_id:
         detail.update(submissionId=body["submissionId"], requirementVersion=body.get("requirementVersion"))
     if selection:

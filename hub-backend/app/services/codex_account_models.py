@@ -41,7 +41,7 @@ def _upgrade_status(root, executable, reported, requested):
 
 def list_models(data_root: str, ref: str = "", *, ensure_compatible: bool = False) -> dict:
     from . import agent_setup
-    result = {"ok": True, "adapterId": "codex", "source": "", "catalogAvailable": False, "retryable": True, "models": []}
+    result: dict = {"ok": True, "adapterId": "codex", "source": "", "catalogAvailable": False, "retryable": True, "models": []}
     if not isinstance(ref, str) or len(ref) > 160:
         return result
     try:

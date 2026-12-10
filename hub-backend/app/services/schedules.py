@@ -543,9 +543,9 @@ async def execute_one(session: AsyncSession, s, trigger: str = "timer",
     if automatic_failure:
         # Serialize failure settlement with reset, including on SQLite. A
         # cancelled claim must never create a fresh retry after reinstallation.
-        receipt = models.AiScheduleRun
-        await session.execute(update(receipt).where(
-            receipt.id == run_id, receipt.state.in_(RUN_ACTIVE),
+        run_table = models.AiScheduleRun
+        await session.execute(update(run_table).where(
+            run_table.id == run_id, run_table.state.in_(RUN_ACTIVE),
         ).values(state="failed").execution_options(synchronize_session=False))
     try:
         await session.refresh(run)
@@ -844,12 +844,11 @@ async def run_one(session: AsyncSession, s, who: str = "SoduWork（定时）",
                 'requiredSkills': required_skill_names(required),
                 'targetRunnerId': runner.id, 'targetRunnerKind': runner_kind,
             }
-            routing = {"device_bound": bool(s.device_bound_runner)}
-            if legacy_handoff:
-                routing = {"pinned_desktop": s.target_desktop_id or runner.client_id}
+            device_bound = bool(s.device_bound_runner and not legacy_handoff)
+            pinned_desktop = (s.target_desktop_id or runner.client_id) if legacy_handoff else ""
             try:
                 result = await cloud_conversations.create(session, client, request_id, request, [],
-                                                          **routing)
+                                                          device_bound=device_bound, pinned_desktop=pinned_desktop)
             except HTTPException as exc:
                 if exc.status_code != 409 or exc.detail != (
                         '此云端会话请求编号已用于另一条消息或附件，请使用原请求重试'):
@@ -859,7 +858,7 @@ async def run_one(session: AsyncSession, s, who: str = "SoduWork（定时）",
                 legacy_instruction = instruction_prefix + _utc(run.started_at).astimezone(schedule_zone(s)).isoformat()
                 result = await cloud_conversations.create(session, client, request_id, {
                     **request, 'text': legacy_instruction, 'userText': legacy_instruction,
-                }, [], **routing)
+                }, [], device_bound=device_bound, pinned_desktop=pinned_desktop)
             await session.refresh(run)
             receipt = dict(run.receipt or {})
             receipt.update({

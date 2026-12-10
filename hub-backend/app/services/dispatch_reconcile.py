@@ -289,7 +289,7 @@ def _same_attempt(event, candidate: Candidate) -> bool:
     detail = dict(event.detail or {})
     return ((event.kind == ai_exec.EV_DISPATCH_UNCERTAIN or (
                 event.kind == ai_exec.EV_DISPATCH_STARTED and
-                (detail.get("awaitingDispatchReply") or detail.get("recoverReceipt"))))
+                bool(detail.get("awaitingDispatchReply") or detail.get("recoverReceipt"))))
             and detail.get("awaitingDispatchReply") == candidate.detail.get("awaitingDispatchReply")
             and str(detail.get("attemptId") or "") == candidate.attempt_id
             and str(detail.get("expectedRef") or "") == candidate.expected_ref)

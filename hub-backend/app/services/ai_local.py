@@ -674,9 +674,9 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
         names = required_skills | {row["name"] for row in eligible}
         scope_skills = [row for row in scope_skills if row.get("name") in names]
     scope_skills, pinned_scope = skill_read_scope.pin(scope_skills)
-    missing = required_skills - {row["name"] for row in scope_skills}
-    if missing:
-        return {"ok": False, "error": "必需技能在执行机上不可用：" + "、".join(sorted(missing))}
+    missing_skills = required_skills - {row["name"] for row in scope_skills}
+    if missing_skills:
+        return {"ok": False, "error": "必需技能在执行机上不可用：" + "、".join(sorted(str(name) for name in missing_skills))}
     cfg["skillPaths"] = [row["path"] for row in scope_skills] if key == "pi" else []
     cfg["skillSelection"] = scope_skills
     try:

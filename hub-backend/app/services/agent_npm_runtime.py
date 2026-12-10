@@ -152,8 +152,7 @@ def _run_probe(executable: str, args: list[str], timeout: int = 8) -> str:
                 [executable, *args], env=env, stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
                 text=True, encoding="utf-8", errors="replace",
-                **({"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
-                   if os.name == "nt" else {}))
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return result.stdout.strip()[:300] if result.returncode == 0 else ""
     except (OSError, subprocess.TimeoutExpired):
         return ""

@@ -448,7 +448,7 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         if current and revision.startswith("opaque-"):
             # Only a recent test can describe an account that may rotate outside the Runner.
             at = p.get("at")
-            current = type(at) in (int, float) and 0 <= time.time() - at < 60
+            current = isinstance(at, (int, float)) and not isinstance(at, bool) and 0 <= time.time() - at < 60
         p = {**p, "historical": not current}
         if current and setup_state == "ready" and p.get("ok") is False:
             setup_state, why = "bad", p.get("detail") or "已安装，实际测试未通过。"

@@ -281,7 +281,6 @@ def spawn(
 ) -> None:
     '''Start one turn through the durable output sidecar.'''
     owner = object()
-    original_finish = finish
     with _LOCK:
         from . import local_task_goal
         current = _RUNS.get(ref) or {}
@@ -300,11 +299,11 @@ def spawn(
             local_task_goal.begin_turn(_RUNS[ref])
             _RUNS[ref]['admissionKey'] = str((cfg or {}).get('_admissionKey') or '')
 
-    def finish(ref, code, term, hard_error):
+    def finish_owned(ref, code, term, hard_error):
         with _LOCK:
             if (_RUNS.get(ref) or {}).get('_workerIdentity') is not owner:
                 return
-        original_finish(ref, code, term, hard_error)
+        finish(ref, code, term, hard_error)
 
     def launch_cancelled(current) -> bool:
         return bool(current.get('_workerIdentity') is not owner
@@ -420,7 +419,7 @@ def spawn(
         gate_error = gate_check(prof or {}, cfg or {})
         if gate_error:
             _append_raw(ref, '\n[预检] ' + gate_error + '\n')
-            finish(ref, 1, {}, gate_error)
+            finish_owned(ref, 1, {}, gate_error)
             return
         try:
             env = _env_for(prof or {}, cfg or {}, runtime_ref=ref)
@@ -430,7 +429,7 @@ def spawn(
                 from .opencode_session_migration import migrate_session
                 migrate_session(env, execution['cliSid'], ws, exe)
             if preparation_cancelled():
-                finish(ref, 0, {}, '')
+                finish_owned(ref, 0, {}, '')
                 return
             # The task controller owns one durable output-recovery budget.
             # Never inherit this host-only switch from a shell or model config.
@@ -455,14 +454,14 @@ def spawn(
             # Recheck after command preparation without holding the run lock
             # across the broker's own condition locks and server lifecycle.
             if preparation_cancelled():
-                finish(ref, 0, {}, '')
+                finish_owned(ref, 0, {}, '')
                 return
             from . import runner_skill_catalog
             execution.pop("_skillCatalogScope", None)
             archive = _store_dir(ref)
             guide, index_scope = runner_skill_catalog.for_launch(execution, archive)
             with _LOCK:
-                current = _RUNS.get(ref)
+                current = _RUNS.get(ref) or {}
                 if not current or current.get('_workerIdentity') is not owner:
                     return
                 current['_skillCatalogScope'] = index_scope
@@ -485,11 +484,11 @@ def spawn(
             access_broker.attach(ref, cfg or {}, env)
         except Exception as exc:  # noqa: BLE001
             if preparation_cancelled():
-                finish(ref, 0, {}, '')
+                finish_owned(ref, 0, {}, '')
                 return
             reason = str(exc).strip() or type(exc).__name__
             _append_raw(ref, '\n[preflight] ' + reason + '\n')
-            finish(ref, 1, {}, reason)
+            finish_owned(ref, 1, {}, reason)
             return
 
         spool: dict = {}
@@ -505,7 +504,7 @@ def spawn(
             if cancelled:
                 close_broker()
                 local_spool.cleanup(_store_dir(ref), spool)
-                finish(ref, 0, {}, '')
+                finish_owned(ref, 0, {}, '')
                 return
             _save_meta(ref)
             # A durable sidecar outlives this Runner. Give a frozen child its
@@ -550,13 +549,13 @@ def spawn(
                         return
                     close_broker()
                     local_spool.cleanup(_store_dir(ref), spool)
-                    finish(ref, 0, {}, '')
+                    finish_owned(ref, 0, {}, '')
                     complete_launch(launch_state, stopped=True)
                     return
             if proc is None:
                 close_broker()
                 local_spool.cleanup(_store_dir(ref), spool)
-                finish(ref, 0, {}, '')
+                finish_owned(ref, 0, {}, '')
                 return
         except Exception as exc:  # noqa: BLE001
             close_broker()
@@ -564,7 +563,7 @@ def spawn(
                 local_spool.cleanup(_store_dir(ref), spool)
             with _LOCK:
                 cancelled = launch_cancelled(_RUNS.get(ref) or {})
-            finish(ref, 0 if cancelled else 1, {}, '' if cancelled else '跑不起来（%s）' % type(exc).__name__)
+            finish_owned(ref, 0 if cancelled else 1, {}, '' if cancelled else '跑不起来（%s）' % type(exc).__name__)
             if launch_state is not None:
                 complete_launch(launch_state, stopped=cancelled)
             return
@@ -597,7 +596,7 @@ def spawn(
         def consume(stream: str, line: str, end: int) -> None:
             _consume_stream(ref, spool, term, stream, line, end, on_line)
 
-        _watchdog(ref, proc, finish=finish, kill_tree=kill_tree)
+        _watchdog(ref, proc, finish=finish_owned, kill_tree=kill_tree)
         try:
             code, outcome = local_spool.follow(
                 _store_dir(ref),
@@ -628,7 +627,7 @@ def spawn(
             hard_error = join_error or hard_error
 
         try:
-            finish(ref, int(code if code is not None else 1), term, hard_error)
+            finish_owned(ref, int(code if code is not None else 1), term, hard_error)
         except HistoryWriteError:
             # A failed terminal marker retains the same evidence as a failed output event.
             return

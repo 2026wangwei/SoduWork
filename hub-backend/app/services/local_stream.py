@@ -816,9 +816,10 @@ def _on_line(ref: str, raw: str, term: dict, stream: str = "out",
         blocked = str(external.group(1) or "").rstrip("*").rstrip("\\/")[:700]
         with _LOCK:
             run = _RUNS.get(ref)
-            if run is not None:
-                run["failureKind"] = "workspace_permission"
-                run["failurePath"] = blocked
+            if run is None:
+                return
+            run["failureKind"] = "workspace_permission"
+            run["failurePath"] = blocked
     new: list[dict] = []
     m = None
     if ln.startswith("{"):
@@ -876,7 +877,7 @@ def _on_line(ref: str, raw: str, term: dict, stream: str = "out",
             err = m.get("error")
             if err:
                 txt = json.dumps(err, ensure_ascii=False) if isinstance(err, dict) else str(err)
-                if codex_acp_outcome.account_model_rejected(run.get("cli"), m):
+                if codex_acp_outcome.account_model_rejected(str(run.get("cli") or ""), m):
                     txt = codex_acp_outcome.ACCOUNT_MODEL_UNAVAILABLE
                     term.update(codexModelRejected=True, result=txt)
                 term["isError"] = True

@@ -184,7 +184,7 @@ def probe_revision(home: str, executable: str) -> str:
         return ""
     auth = os.path.join(home, "auth.json")
     prefix = ""
-    identity = []
+    identity: list[str | tuple[str, int, int, int, int, int]] = []
     for path in (auth, executable, codex_account_acp.adapter_bin()):
         try:
             info = os.stat(path)

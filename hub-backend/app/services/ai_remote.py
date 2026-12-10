@@ -369,9 +369,9 @@ def ensure_skill_packages(runner, rows, *, required_names=None):
             except (ValueError, OSError) as error:
                 skip(row, error)
                 continue
-            packet, error = _upload_inputs(runner, [("skill.zip", data, "application/zip")])
-            if error:
-                raise OSError(error)
+            packet, upload_error = _upload_inputs(runner, [("skill.zip", data, "application/zip")])
+            if upload_error:
+                raise OSError(upload_error)
             try:
                 receipt = runner_hub.call_sync(runner, "skill.install", {"packet": packet, "digest": digest}, timeout=60)
                 if not receipt.get("ok"):

@@ -33,7 +33,7 @@ class _CommandRejected(ValueError):
 def _cache(home: str) -> tuple[dict, tuple]:
     target = Path(home) / "models_cache.json"
     info = target.lstat()
-    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) or target.resolve(strict=True) != target:
+    if stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", None)) or target.resolve(strict=True) != target:
         raise ValueError("Unexpected Codex catalog location")
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > _MAX_CACHE_BYTES:
         raise ValueError("Unusable Codex catalog")
@@ -71,9 +71,9 @@ def _environment(scratch: str, home: str = "") -> dict[str, str]:
 def _run(executable: str, args: list[str], env: dict, deadline: float, limit: int, *, status_output=False) -> bytes:
     if time.monotonic() >= deadline:
         raise TimeoutError
-    flags = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True})
     proc = subprocess.Popen([executable, *args], cwd=env["TMPDIR"], env=env, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT if status_output else subprocess.DEVNULL, **flags)
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT if status_output else subprocess.DEVNULL,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), start_new_session=os.name != "nt")
     ownership = OwnedProcessGroup(proc.pid) if os.name != "nt" else None
     output = []
 
@@ -102,7 +102,7 @@ def _model_id(row: dict):
 
 
 def _index(rows: list) -> dict:
-    result = {}
+    result: dict[str, dict] = {}
     for row in rows:
         if isinstance(row, dict) and isinstance(model := _model_id(row), str):
             result.setdefault(model, row)

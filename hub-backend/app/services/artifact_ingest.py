@@ -154,7 +154,7 @@ async def _pull_artifacts(session: AsyncSession, tid: str, ctx: dict, s: dict, r
 
     received, valid, deliverables, evidence, ignored, invalid, known_urls = await receipts_now()
     got: list[str] = []
-    staged = []
+    staged: list[dict] = []
     oversized = {}
     # For local execution, prefer reading the original workspace file.
     # Process-specific transparent encryption can make another uploader read encrypted bytes.

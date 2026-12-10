@@ -116,7 +116,7 @@ async def _settle_terminal(session: AsyncSession, task_id: str, ref: str,
     route = dict(dispatch.detail or {}) if dispatch is not None else {}
     latest_ref = str(route.get("ref") or route.get("issueId") or "")
     if latest_ref and latest_ref != ref:
-        mark = {
+        mark: dict = {
             "state": "superseded",
             "round": int(meta.get("round") or 1), "executionState": state,
             "at": datetime.now(timezone.utc).isoformat(),

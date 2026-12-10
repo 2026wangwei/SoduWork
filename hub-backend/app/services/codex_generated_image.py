@@ -8,10 +8,11 @@ import re
 import stat
 import tempfile
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-try:
+if TYPE_CHECKING or __package__:
     from . import codex_image_pixels, delivery_manifest
-except ImportError:
+else:
     import codex_image_pixels
     import delivery_manifest
 

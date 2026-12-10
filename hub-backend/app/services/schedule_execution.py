@@ -452,23 +452,23 @@ async def _preflight_execution(session: AsyncSession, s,
     if aid.startswith("runner:") and target is None:
         return {"state": "waiting", "mode": mode,
                 "message": "所选执行机不在线，请保持本人电脑或云端执行机在线；不会自动改派"}
-    remote = bool(target and str(target.client_id or "") != str(client.id))
+    remote = target if target is not None and str(target.client_id or "") != str(client.id) else None
     if remote and personal_key:
         return {"state": "blocked", "mode": mode,
                 "message": "云端自动化当前只支持普通会话；个人插件请选择原执行设备"}
     try:
-        if remote and target.client_id and not mobile_origin(client):
-            await desktop_target(session, client, target, parts[2], required)
-            picked = {"runnerId": target.id, "host": target.host, "cli": parts[2]}
+        if remote and remote.client_id and not mobile_origin(client):
+            await desktop_target(session, client, remote, parts[2], required)
+            picked: dict | None = {"runnerId": remote.id, "host": remote.host, "cli": parts[2]}
         elif remote:
             # Use the same target authorization as the cloud run, without dispatching.
             picked = await conversation_handoffs.destination(session, client, {
                 "assigneeId": aid, "agentId": parts[2], "model": model_name,
                 "requiredSkills": required_skill_names(required),
-            }, device_bound=bool(getattr(s, "device_bound_runner", False) and not target.client_id))
-            verdict = runner_hub.capability_verdict(target, required)
+            }, device_bound=bool(getattr(s, "device_bound_runner", False) and not remote.client_id))
+            verdict = runner_hub.capability_verdict(remote, required)
             if not verdict.get("ok"):
-                remedy, message = _capability_remediation(target, verdict)
+                remedy, message = _capability_remediation(remote, verdict)
                 return {"state": "waiting", "mode": mode, "message": message,
                         "requiredCapabilities": required, "remedy": remedy}
         else:
@@ -515,7 +515,7 @@ async def _preflight_execution(session: AsyncSession, s,
                       if policy == "pinned" else "跟随本机当前版本")
     return {
         "state": "ready", "mode": mode,
-        **({"executionMode": ("soduwork.automation-conversation/v1" if target.client_id and not mobile_origin(client)
+        **({"executionMode": ("soduwork.automation-conversation/v1" if remote.client_id and not mobile_origin(client)
                               else "soduwork.cloud-automation/v1")} if remote else {}),
         "message": (("执行条件已就绪；个人插件" + plugin_message)
                     if personal_key else "执行条件已就绪"),

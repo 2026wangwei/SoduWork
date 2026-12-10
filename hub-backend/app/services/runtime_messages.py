@@ -234,7 +234,7 @@ def native_tool_results(run: dict, event: object) -> list[dict]:
         part = event.get("part")
         state = part.get("state") if isinstance(part, dict) else None
         identity = (part.get("callID") or part.get("callId") or part.get("id")) if isinstance(part, dict) else None
-        if isinstance(identity, str) and identity and isinstance(state, dict) and state.get("status") in {"completed", "error"}:
+        if isinstance(part, dict) and isinstance(identity, str) and identity and isinstance(state, dict) and state.get("status") in {"completed", "error"}:
             result.append({"kind": "out", "tool": part.get("tool"),
                            "callId": identity,
                            "isError": state["status"] != "completed" or bool(state.get("error")),
