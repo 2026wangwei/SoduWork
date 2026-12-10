@@ -543,6 +543,13 @@ const soduWorkBridge = {
   /* Open library bytes retrieved by the renderer through authenticated requests. */
   openLibraryExternally: (payload) => ipcRenderer.invoke('library-open-external', payload || {}),
   revealLibraryItem: (payload) => ipcRenderer.invoke('library-reveal', payload || {}),
+  downloadLibraryRemote: (payload) => ipcRenderer.invoke('library-download-remote', payload || {}),
+  onLibraryDownloadProgress: (listener) => {
+    const handler = (_event, payload) => listener(payload);
+    ipcRenderer.on('library-download-progress', handler);
+    return () => ipcRenderer.removeListener('library-download-progress', handler);
+  },
+  revealLibraryDownload: (payload) => ipcRenderer.invoke('library-download-reveal', payload || {}),
   localLibrary: {
     context: (payload) => ipcRenderer.invoke('library-local-context', payload || {}),
     call: (action, payload) => ipcRenderer.invoke('library-local-call', action, payload || {}),
