@@ -35,7 +35,8 @@ const sources = {
 };
 const checking = args.includes('--check');
 const mobileOnly = args.includes('--mobile');
-const desktopOnly = args.includes('--desktop');
+const mobilePresent = fs.existsSync(path.join(root, 'mobile', 'pubspec.yaml'));
+if (mobileOnly && !mobilePresent) throw new Error('The mobile icon target requires the mobile source tree.');
 const targets = new Map();
 const add = (file, size, artwork = 'tile') => targets.set(file, { file, size, artwork });
 const iconSizes = [16, 24, 32, 48, 64, 128, 256];
@@ -45,7 +46,7 @@ if (!mobileOnly) {
   for (const size of [...iconSizes, 512]) add(`client/build/icons/${size}x${size}.png`, size, 'desktop');
   add('hub-frontend/public/soduwork.png', 256, 'hub');
 }
-if (!desktopOnly) {
+if (mobilePresent && !args.includes('--desktop')) {
   add('mobile/assets/brand/soduwork.png', 256);
   add('mobile/web/favicon.png', 32);
   for (const size of [192, 512]) {
