@@ -231,6 +231,11 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: client/package-lock.json
+      - name: Prepare image validator for macOS drawing tests
+        if: runner.os == 'macOS'
+        run: |
+          python -m venv hub-backend/.venv
+          hub-backend/.venv/bin/python -m pip install -r hub-backend/requirements-image.txt
       - name: Prepare backend interpreter used by client contracts
         if: runner.os != 'macOS'
         shell: bash
