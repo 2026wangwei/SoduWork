@@ -2,7 +2,9 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:soduwork_mobile/core/soduwork_api.dart';
+import 'package:soduwork_mobile/models/account_conversation.dart';
 import 'package:soduwork_mobile/state/account_conversation_sync.dart';
+import 'package:soduwork_mobile/state/account_history_directory.dart';
 import 'package:soduwork_mobile/state/account_transcript_sync.dart';
 
 Map<String, dynamic> row(
@@ -124,10 +126,97 @@ void main() {
             page([row('one', 5, deleted: true)], 5),
       );
       expect(sync.find('one'), isNull);
-      expect(sync.directoryRecords.where((row) => row.deleted).single.id, 'one');
+      expect(sync.conversations.map((row) => row.id), ['two']);
       expect(sync.cursor, 5);
       sync.clear();
-      expect(sync.directoryRecords, isEmpty);
+      expect(sync.conversations, isEmpty);
+    },
+  );
+
+  test(
+    'a large deleted history keeps its cursor and suppresses stale originals',
+    () async {
+      final history = AccountHistoryDirectory();
+      final sync = history.originals;
+      const deleted = 10001;
+      final stale = AccountConversation.fromJson(row('old-1', 1));
+      Future<void> refresh() => sync.refresh(
+        maxPages: 100,
+        isCurrent: () => true,
+        load: ({required after, required limit}) async {
+          final next = (after + limit).clamp(after, deleted + 1);
+          return page(
+            [
+              for (var i = after + 1; i <= next; i++)
+                i <= deleted ? row('old-$i', i, deleted: true) : row('live', i),
+            ],
+            next,
+            more: next < deleted + 1,
+          );
+        },
+      );
+      await refresh();
+      expect(sync.hasMore, isTrue);
+      await refresh();
+      expect(sync.error, isEmpty);
+      expect(sync.cursor, deleted + 1);
+      expect(sync.hasMore, isFalse);
+      final desktopOnly = AccountConversation.fromJson(row('desktop', 1));
+      expect(history.visibleOriginals([stale, desktopOnly]).map((r) => r.id), [
+        'desktop',
+        'live',
+      ]);
+
+      await sync.refresh(
+        isCurrent: () => true,
+        load: ({required after, required limit}) async =>
+            page([row('old-1', after + 1)], after + 1),
+      );
+      expect(sync.isDeletedOriginal('old-1'), isFalse);
+      expect(sync.find('old-1'), isNotNull);
+      expect(sync.isDeletedOriginal('old-2'), isTrue);
+      sync.clear();
+      expect(sync.isDeletedOriginal('old-2'), isFalse);
+    },
+  );
+
+  test(
+    'the live limit counts final IDs and rejects a whole overflowing page',
+    () async {
+      final sync = AccountConversationSync(retainDeletedOriginalIds: true);
+      await sync.refresh(
+        maxPages: 100,
+        isCurrent: () => true,
+        load: ({required after, required limit}) async => page(
+          [for (var i = after + 1; i <= after + limit; i++) row('live-$i', i)],
+          after + limit,
+          more: after + limit < 10000,
+        ),
+      );
+      Future<void> apply(List<Map<String, dynamic>> updates) => sync.refresh(
+        isCurrent: () => true,
+        load: ({required after, required limit}) async =>
+            page(updates, updates.last['revision'] as int),
+      );
+      await apply([
+        row('next', 10001),
+        row('live-1', 10002, deleted: true),
+        row('next', 10003, archived: true),
+      ]);
+      expect(sync.error, isEmpty);
+      expect(sync.find('next')!.archived, isTrue);
+      expect(sync.conversations.length, 10000);
+
+      await apply([
+        row('next', 10004, deleted: true),
+        row('new', 10005),
+        row('extra', 10006),
+      ]);
+      expect(sync.error, contains('过大'));
+      expect(sync.cursor, 10003);
+      expect(sync.find('next'), isNotNull);
+      expect(sync.find('new'), isNull);
+      expect(sync.isDeletedOriginal('next'), isFalse);
     },
   );
 

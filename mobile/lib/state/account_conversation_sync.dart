@@ -11,6 +11,13 @@ typedef ConversationPageLoader =
 /// A missing item is not a deletion; only explicit tombstones remove an item.
 class AccountConversationSync {
   final Map<String, AccountConversation> _rows = {};
+  // Only the Hub directory overlays older originals from a second (desktop)
+  // catalog. Those deletions must survive later desktop refreshes, but their
+  // titles, source metadata and other payload fields can be discarded.
+  final Set<String>? _deletedOriginalIds;
+  AccountConversationSync({bool retainDeletedOriginalIds = false})
+    : _deletedOriginalIds = retainDeletedOriginalIds ? <String>{} : null;
+
   int _generation = 0;
   int cursor = 0;
   bool hasMore = false;
@@ -19,22 +26,21 @@ class AccountConversationSync {
   String error = '';
   String _workspace = '';
 
-  List<AccountConversation> get conversations =>
-      _rows.values.where((row) => !row.deleted).toList(growable: false)
-        ..sort((a, b) => b.revision.compareTo(a.revision));
-
-  /// Includes explicit PC tombstones so merged Hub rows cannot reappear.
   List<AccountConversation> get directoryRecords =>
       _rows.values.toList(growable: false);
 
-  AccountConversation? find(String id) {
-    final row = _rows[id];
-    return row?.deleted == true ? null : row;
-  }
+  List<AccountConversation> get conversations =>
+      directoryRecords..sort((a, b) => b.revision.compareTo(a.revision));
+
+  bool isDeletedOriginal(String id) =>
+      _deletedOriginalIds?.contains(id) ?? false;
+
+  AccountConversation? find(String id) => _rows[id];
 
   void clear() {
     _generation++;
     _rows.clear();
+    _deletedOriginalIds?.clear();
     cursor = 0;
     hasMore = false;
     loading = false;
@@ -62,6 +68,7 @@ class AccountConversationSync {
             workspace.isNotEmpty &&
             workspace != _workspace) {
           _rows.clear();
+          _deletedOriginalIds?.clear();
           cursor = 0;
           _workspace = workspace;
           // The old cursor belongs to another physical workspace; restart the
@@ -74,7 +81,7 @@ class AccountConversationSync {
         if (items is! List || next is! int || body['hasMore'] is! bool) {
           throw const ApiFailure('会话同步响应不完整，请重试。');
         }
-        final rows = <AccountConversation>[];
+        final rows = <String, AccountConversation>{};
         var previous = cursor;
         for (final value in items) {
           if (value is! Map<String, dynamic>) {
@@ -85,20 +92,31 @@ class AccountConversationSync {
             throw const ApiFailure('会话同步顺序异常，请刷新后重试。');
           }
           previous = row.revision;
-          rows.add(row);
+          rows[row.id] = row;
         }
         final more = body['hasMore'] == true;
         if (next != previous || (more && rows.isEmpty)) {
           throw const ApiFailure('会话同步游标异常，请重试。');
         }
-        final additions = rows
-            .where((row) => !_rows.containsKey(row.id))
-            .length;
-        if (_rows.length + additions > 10000) {
+        var liveCount = _rows.length;
+        for (final row in rows.values) {
+          if (_rows.containsKey(row.id)) liveCount--;
+          if (!row.deleted) liveCount++;
+        }
+        if (liveCount > 10000) {
           throw const ApiFailure('本次会话目录过大，请先在电脑端整理会话。');
         }
-        for (final row in rows) {
-          _rows[row.id] = row;
+        for (final row in rows.values) {
+          if (row.deleted) {
+            _rows.remove(row.id);
+          } else {
+            _rows[row.id] = row;
+          }
+          if (row.deleted && !row.localReplica) {
+            _deletedOriginalIds?.add(row.id);
+          } else {
+            _deletedOriginalIds?.remove(row.id);
+          }
         }
         cursor = next;
         hasMore = more;

@@ -180,10 +180,7 @@ class _ConversationSearchState extends State<ConversationSearch> {
     );
     final notes = {for (final task in state.tasks) task.id: task.note};
     final desktop = state.accountConversations.conversations;
-    final originals = conversationOriginals(
-      state.accountHistory.originals.directoryRecords,
-      desktop,
-    );
+    final originals = state.accountHistory.visibleOriginals(desktop);
     final accounts = [
       ...originals.where((r) => !representedByCloud(r, tasks)),
       ...desktop.where(

@@ -225,8 +225,7 @@ class _ConversationDrawerState extends State<ConversationDrawer> {
   }
 
   List<_DrawerChat> _chats(List<SessionFeedEntry> entries) {
-    final accounts = conversationOriginals(
-      widget.state.accountHistory.originals.directoryRecords,
+    final accounts = widget.state.accountHistory.visibleOriginals(
       widget.state.accountConversations.conversations,
     );
     final desktop = widget.state.accountConversations.conversations;

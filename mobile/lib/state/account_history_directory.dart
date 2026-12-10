@@ -1,13 +1,15 @@
 import 'dart:async';
 import '../core/soduwork_api.dart';
+import '../models/account_conversation.dart';
 import '../models/conversation_visible_text.dart';
 import '../models/work_models.dart';
 import 'account_conversation_sync.dart';
+import 'conversation_catalog.dart';
 import 'session_feed.dart';
 
 /// Account originals have no dependency on the selected desktop's local copies.
 class AccountHistoryDirectory {
-  final originals = AccountConversationSync();
+  final originals = AccountConversationSync(retainDeletedOriginalIds: true);
   List<SessionFeedEntry> clouds = [];
   String error = '';
   bool loading = false;
@@ -16,6 +18,13 @@ class AccountHistoryDirectory {
   bool hasResolvedTitle(String taskId) => _titles.containsKey(taskId);
   final _inFlight = <(String, String), Future<String>>{};
   int _snapshot = 0;
+
+  List<AccountConversation> visibleOriginals(
+    Iterable<AccountConversation> desktop,
+  ) => conversationOriginals(
+    originals.directoryRecords,
+    desktop.where((row) => !originals.isDeletedOriginal(row.id)),
+  );
 
   void clear() {
     _generation++;

@@ -6,6 +6,7 @@ const attachments = require('./attachments');
 const cacheAccess = require('./task-attachment-access.cjs');
 const attachmentContract = require('./attachment-contract');
 const inputAttachments = require('../conversation/presented-input-attachments.cjs');
+const { expandMacSystemAlias } = require('../conversation/directory-identity.cjs');
 const artifactRuntime = require('../conversation/artifact-runtime');
 const { root: deliveryRoot } = require('../conversation/delivery-workspace.cjs');
 const shareArchive = require('../conversation/zip-archive');
@@ -33,7 +34,13 @@ function inputError(error) {
 const runnerArchivePath = path.join('runner', 'data', 'local-runs');
 async function runnerArchiveProfile(profile, physicalProfile, target) {
   const known = [profile, physicalProfile].find(base => base && attachments.inside(path.join(base, runnerArchivePath), target));
-  if (known || !physicalProfile || process.platform !== 'win32') return known;
+  if (known || !physicalProfile) return known;
+  if (process.platform === 'darwin' && physicalProfile.startsWith('/private/')) {
+    const alias = physicalProfile.slice('/private'.length);
+    if (attachments.inside(path.join(alias, runnerArchivePath), target) &&
+        expandMacSystemAlias(alias) === physicalProfile) return alias;
+  }
+  if (process.platform !== 'win32') return;
   // A historical path can use DOS short names even if today's profile does not.
   // Only examine a matching archive on the same volume with plausible alias components.
   const root = path.parse(physicalProfile).root;

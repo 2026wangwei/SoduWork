@@ -28,6 +28,23 @@ test('workspace receipts accept both native path spellings and reject links and 
   }
 });
 
+test('macOS journal roots accept system aliases in both directions and reject links below them', {
+  skip: process.platform !== 'darwin',
+}, async t => {
+  for (const parent of ['/var/tmp', '/tmp']) {
+    const root = await fs.mkdtemp(path.join(parent, 'soduwork-journal-alias-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const real = await fs.realpath(root);
+    assert.notEqual(root, real);
+    assert.equal(journal.matchesRoot(root, real), true);
+    assert.equal(journal.matchesRoot(real, root), true);
+    const workspace = path.join(root, 'workspace'), alias = path.join(root, 'alias');
+    await fs.mkdir(workspace);
+    await fs.symlink(workspace, alias);
+    assert.equal(journal.matchesRoot(alias, await fs.realpath(workspace)), false);
+  }
+});
+
 test('compare reports created, modified and deleted files with bounded content', async () => {
   const cwd = await tempDir();
   await fs.writeFile(path.join(cwd, 'changed.md'), 'before\n', 'utf8');
