@@ -1688,9 +1688,7 @@ async def ai_session_task(
     if not isinstance(limit, int):
         limit = 400
     t = await _view_task(session, client, tid)
-    from ..services import task_access
-
-    from ..services import cloud_acceptance, issue_execution_recovery
+    from ..services import cloud_acceptance, issue_execution_recovery, task_access
     acceptance = await cloud_acceptance.status(session, tid)
 
     async def with_conversation_access(page):

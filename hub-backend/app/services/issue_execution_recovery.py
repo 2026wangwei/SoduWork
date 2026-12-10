@@ -2,7 +2,14 @@
 from sqlalchemy import select
 
 from .. import automation_models as am
-from . import issue_auto_dispatch, runner_hub, task_access, workflow_contracts, workflow_diagnostics, workflow_route_policy
+from . import (
+    issue_auto_dispatch,
+    runner_hub,
+    task_access,
+    workflow_contracts,
+    workflow_diagnostics,
+    workflow_route_policy,
+)
 from .repository_issue_access import ISSUE_ORIGINS
 
 
