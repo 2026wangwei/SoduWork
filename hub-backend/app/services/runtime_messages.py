@@ -1,5 +1,6 @@
 """Normalize only explicitly exposed native thought/text and settled token data."""
 from __future__ import annotations
+
 import json
 import math
 

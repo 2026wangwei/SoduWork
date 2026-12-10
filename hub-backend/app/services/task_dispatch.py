@@ -221,6 +221,7 @@ async def dispatch(tid, body, client, session, *, actor=None, handoff_claim=None
     stable_id = conversation_handoffs.dispatch_id(handoff) if handoff else stable_dispatch_id
     if instruction_scope:
         from uuid import uuid4
+
         from .dispatch_identity import execution_ref
         stable_id = stable_id or uuid4().hex
         routing = dict(t.work_routing or {})

@@ -3,9 +3,10 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Body, Depends, HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import update
 
-from ..account_conversation_models import AccountConversation, PersonalConversationRelay as Relay
+from ..account_conversation_models import AccountConversation
+from ..account_conversation_models import PersonalConversationRelay as Relay
 from ..db import get_session
 from ..deps import current_client, identity_only
 from ..models import Client

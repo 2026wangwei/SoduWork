@@ -5,10 +5,10 @@ import hashlib
 import json
 import logging
 import os
-from pathlib import Path
 import re
 import tempfile
 import uuid
+from pathlib import Path
 
 from . import runtime_images
 from .runtime_defaults import DEFAULT_OUTPUT

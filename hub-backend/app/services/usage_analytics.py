@@ -7,8 +7,8 @@ from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models
-from ..agent_catalog import AGENTS
 from ..account_conversation_models import AccountConversation
+from ..agent_catalog import AGENTS
 from ..timestamps import iso_utc
 from .usage_ledger import chat_source_match, source_reference
 from .usage_values import MAX_REPORTED_COUNTER

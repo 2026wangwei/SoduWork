@@ -15,7 +15,8 @@ import zipfile
 
 from fastapi import HTTPException
 
-from . import cloud_output_content, delivery_collections as collections, delivery_manifest
+from . import cloud_output_content, delivery_manifest
+from . import delivery_collections as collections
 
 
 def archive_filename(title):

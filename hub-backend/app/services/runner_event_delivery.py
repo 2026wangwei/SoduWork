@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from sqlalchemy import select, update
 
-from .. import automation_models as am, models
+from .. import automation_models as am
+from .. import models
 from . import execution_sessions, task_notifications
 from .runner_event_outbox import MAX_PACKET_BYTES, snapshot_bytes, snapshot_digest
 

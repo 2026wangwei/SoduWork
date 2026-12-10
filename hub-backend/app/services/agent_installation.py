@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from functools import lru_cache
 import os
 import plistlib
 import re
+import subprocess
 import sys
+from functools import lru_cache
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
@@ -39,7 +40,6 @@ def dsh_desktop_detected() -> bool:
         except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
             continue
     return False
-import subprocess
 
 
 _MACOS_CODEX_CLI = (

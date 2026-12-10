@@ -3,16 +3,16 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import re
 import stat
 import subprocess
 import tempfile
 import threading
 import time
+from pathlib import Path
 
-from .acp_process import OwnedProcessGroup, close_process
 from . import cli_account_auth
+from .acp_process import OwnedProcessGroup, close_process
 from .native_history_archive import stamp
 
 _TIMEOUT = 5.0

@@ -23,28 +23,31 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from .acp_access import BridgeAccess, AccessError
+    from . import (
+        codex_acp_outcome,
+        codex_generated_image,
+        opencode_model_selection,
+        opencode_runtime_config,
+        opencode_session_migration,
+        opencode_turn_outcome,
+        qwen_runtime,
+        runtime_images,
+    )
+    from .acp_access import AccessError, BridgeAccess
+    from .acp_process import OwnedProcessGroup, ProcessCleanupError, close_process
     from .acp_transition import Transition
-    from .acp_process import close_process, ProcessCleanupError, OwnedProcessGroup
-    from . import runtime_images
-    from . import opencode_runtime_config
-    from . import opencode_session_migration
-    from . import opencode_turn_outcome
-    from . import qwen_runtime
-    from . import opencode_model_selection
-    from . import codex_acp_outcome, codex_generated_image
 except ImportError:  # direct script entry used by source Runner
-    from acp_access import BridgeAccess, AccessError
-    from acp_transition import Transition
-    from acp_process import close_process, ProcessCleanupError, OwnedProcessGroup
-    import runtime_images
+    import codex_acp_outcome
+    import codex_generated_image
+    import opencode_model_selection
     import opencode_runtime_config
     import opencode_session_migration
     import opencode_turn_outcome
     import qwen_runtime
-    import opencode_model_selection
-    import codex_acp_outcome
-    import codex_generated_image
+    import runtime_images
+    from acp_access import AccessError, BridgeAccess
+    from acp_process import OwnedProcessGroup, ProcessCleanupError, close_process
+    from acp_transition import Transition
 
 if __package__:
     from . import dialogue_delivery

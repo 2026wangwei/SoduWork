@@ -103,7 +103,9 @@ async def issue(session, client, body):
             .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, False, False), critical=True)
             .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH, ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
             .sign(ca_key, None))
-    pem = lambda value: value.public_bytes(serialization.Encoding.PEM).decode()
+    def pem(value):
+        return value.public_bytes(serialization.Encoding.PEM).decode()
+
     return {"certificate": pem(cert), "authority": pem(ca), "expiresAt": int((now + timedelta(seconds=TTL_SECONDS)).timestamp() * 1000),
             "deviceId": client.id, "accountId": client.user_ref, "role": row.role,
             "keyFingerprint": hashlib.sha256(canonical).hexdigest()}

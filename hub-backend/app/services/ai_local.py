@@ -44,12 +44,12 @@ from .local_artifacts import (
 # ai_exec uses ai_local._RUNS for routing, so object identity must be preserved.
 # Audit scripts use overflow detection, and stream controls are part of the provider contract.
 from .local_base import (  # noqa: F401
-    HistoryWriteError,
     _CTX_WINDOW_DEFAULT,
     _LOCK,
     _PROFILES,
     _RUNS,
     _STORE,
+    HistoryWriteError,
     _cfg_profile,
     _data_root,
     _env_for,

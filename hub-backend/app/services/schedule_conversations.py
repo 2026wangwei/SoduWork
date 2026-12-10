@@ -4,20 +4,22 @@ Every automation occurrence is represented by its conversation and run receipt;
 it never creates a Task or requirement record.
 """
 from datetime import datetime, timezone
-from sqlalchemy import select, func, update
+
 from fastapi import HTTPException
+from sqlalchemy import func, select, update
+
 from .. import models
 from ..agent_catalog import AGENTS
 from . import schedule_access
 from .schedule_execution import required_skill_names
 from .schedule_run_contracts import (
     automation_conversation_title,
-    clean_schedule_model_reference,
-    schedule_model_source,
-    sanitize_schedule_model_payload,
     clean_required_capabilities,
+    clean_schedule_model_reference,
     is_local_model_reference,
     personal_plugin_spec,
+    sanitize_schedule_model_payload,
+    schedule_model_source,
 )
 
 PROTOCOL = 'soduwork.automation-conversation/v1'

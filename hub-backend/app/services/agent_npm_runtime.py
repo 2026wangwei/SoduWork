@@ -5,21 +5,20 @@ Node executable or permissions; its prefix/cache live beside the Runner data.
 """
 from __future__ import annotations
 
-import json
 import functools
+import json
 import os
 import platform
-from contextlib import nullcontext
-from pathlib import Path
 import re
 import shutil
 import subprocess
-import tempfile
 import sys
+import tempfile
 import threading
+from contextlib import nullcontext
+from pathlib import Path
 
 from .agent_version_probe import probe as cached_probe
-
 
 NODE_MINIMUMS = {
     "pi": (22, 19, 0),

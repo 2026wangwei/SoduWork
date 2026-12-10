@@ -67,6 +67,57 @@ from ..services.task_dispatch_context import (
 from ..timestamps import iso_utc
 from . import conversation_upload
 from .attachments import _upload_size
+from .personal_schedules import (
+    _my_sch as _my_sch,
+)
+from .personal_schedules import (
+    _my_sch_api as _my_sch_api,
+)
+from .personal_schedules import (
+    acknowledge_automation_conversation as acknowledge_automation_conversation,
+)
+from .personal_schedules import (
+    automation_conversation_inbox as automation_conversation_inbox,
+)
+from .personal_schedules import (
+    automation_installation_clock as automation_installation_clock,
+)
+from .personal_schedules import (
+    claim_automation_conversation as claim_automation_conversation,
+)
+from .personal_schedules import (
+    create_my_schedule as create_my_schedule,
+)
+from .personal_schedules import (
+    delete_my_schedule as delete_my_schedule,
+)
+from .personal_schedules import (
+    my_schedule_runs as my_schedule_runs,
+)
+from .personal_schedules import (
+    my_schedule_templates as my_schedule_templates,
+)
+from .personal_schedules import (
+    my_schedules as my_schedules,
+)
+from .personal_schedules import (
+    preflight_my_schedule as preflight_my_schedule,
+)
+from .personal_schedules import (
+    reset_automation_installation as reset_automation_installation,
+)
+from .personal_schedules import (
+    router as personal_schedule_router,
+)
+from .personal_schedules import (
+    run_my_schedule as run_my_schedule,
+)
+from .personal_schedules import (
+    schedule_desktop_targets as schedule_desktop_targets,
+)
+from .personal_schedules import (
+    update_my_schedule as update_my_schedule,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["tasks"])
 log = logging.getLogger("uvicorn.error")
@@ -135,14 +186,7 @@ async def set_my_skills(body: dict = Body(default_factory=dict),
 
 
 # Personal schedules.
-from .personal_schedules import (
-    _my_sch, _my_sch_api,
-    acknowledge_automation_conversation, automation_conversation_inbox, automation_installation_clock,
-    claim_automation_conversation, create_my_schedule, delete_my_schedule,
-    my_schedule_runs, my_schedule_templates, my_schedules, schedule_desktop_targets,
-    preflight_my_schedule, reset_automation_installation, run_my_schedule, update_my_schedule,
-    router as personal_schedule_router,
-)
+
 
 router.include_router(personal_schedule_router)
 
@@ -2184,7 +2228,12 @@ def _review_receipt_id(client: Client, tid: str, submission_id: str) -> str:
 async def preview_review_delivery(
     tid: str, client: Client = Depends(current_client), session: AsyncSession = Depends(get_session),
 ):
-    from ..services import delivery_validation, release_control, review_delivery, task_requirements
+    from ..services import (
+        delivery_validation,
+        release_control,
+        review_delivery,
+        task_requirements,
+    )
     task = await _view_task(session, client, tid)
     if not task_requirements.is_review_submitter(task, client):
         raise HTTPException(status_code=403, detail="只有执行者可以选择交付成果")
@@ -2236,13 +2285,15 @@ async def submit_task_for_review(
     review request.  Completion remains a separate decision through
     ``/review`` or the approval inbox.
     """
-    from ..services import release_control, review_delivery
-    from ..services import task_requirements
-    from ..services import task_notifications
-    from ..services import task_events as ev
-
     # Keep a concurrent device login, task edit, or approval from changing the actor or target.
-    from ..services import artifact_version_guard
+    from ..services import (
+        artifact_version_guard,
+        release_control,
+        review_delivery,
+        task_notifications,
+        task_requirements,
+    )
+    from ..services import task_events as ev
     account, auth_version = client.user_ref, client.auth_version
     if not account:
         raise HTTPException(status_code=403, detail="请登录执行者账号后提交验收")
@@ -2288,6 +2339,7 @@ async def submit_task_for_review(
             raise HTTPException(status_code=409, detail="这条需求已有待验收的交付，请查看验收单")
         if receipt_id:
             from sqlalchemy import select
+
             from ..automation_models import ApprovalRequest
             request = await session.scalar(select(ApprovalRequest).where(
                 ApprovalRequest.task_id == tid, ApprovalRequest.action == "review", ApprovalRequest.status == "pending"

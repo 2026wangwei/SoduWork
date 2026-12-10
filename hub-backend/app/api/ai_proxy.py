@@ -6,9 +6,9 @@ explicit migration support. Forward streaming and non-streaming responses with u
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
-import inspect
 import re
 import time
 from urllib.parse import quote
@@ -16,26 +16,26 @@ from urllib.parse import quote
 import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from starlette.background import BackgroundTask
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.background import BackgroundTask
 
-from ..db import get_session
 from ..config import get_settings
+from ..db import get_session
 from ..deps import current_ai_client, current_model_client, enforce_client_quota
 from ..models import Client
-from ..services.proxy_usage_shadow import ProxyObservation
 from ..services import (
     device_auth,
     local_context_policy,
+    model_capabilities,
     model_catalog,
+    model_errors,
     model_runtime,
     model_transport,
-    model_errors,
     multimodal_proxy,
-    vision_router,
-    model_capabilities,
     runtime_telemetry,
+    vision_router,
 )
+from ..services.proxy_usage_shadow import ProxyObservation
 
 log = logging.getLogger("uvicorn.error")
 

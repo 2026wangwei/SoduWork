@@ -1,11 +1,18 @@
 """Metadata-only inventory for resumable transcript migration."""
 from fastapi import HTTPException
-from sqlalchemy import select, func, or_, cast, String
+from sqlalchemy import String, cast, func, or_, select
 
-from ..account_conversation_models import AccountConversation, AccountConversationMessage, PersonalConversationRelay
-from ..conversation_handoff_models import ConversationHandoff, ConversationMessageReceipt
-from ..automation_models import ExecutionSession, ExecutionEvent
-from ..models import Task, TaskEvent, Attachment, User, AiScheduleRun, AIUsageEvent
+from ..account_conversation_models import (
+    AccountConversation,
+    AccountConversationMessage,
+    PersonalConversationRelay,
+)
+from ..automation_models import ExecutionEvent, ExecutionSession
+from ..conversation_handoff_models import (
+    ConversationHandoff,
+    ConversationMessageReceipt,
+)
+from ..models import AiScheduleRun, AIUsageEvent, Attachment, Task, TaskEvent, User
 from .conversation_content import CLOUD_ORIGINS, CLOUD_TITLE
 
 KINDS = ("account", "handoff", "message", "relay", "execution", "schedule")

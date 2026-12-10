@@ -13,15 +13,28 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import automation_models as am
 from .. import models
 from ..log_safety import redact_log_text
+from . import (
+    plugin_ui_contracts,
+    release_control,
+    resource_leases,
+    task_code_targets,
+    task_events,
+    workflow_context,
+    workflow_contracts,
+    workflow_diagnostics,
+)
 from .task_access import publish_owner
-from . import (release_control, resource_leases, task_code_targets, task_events,
-               workflow_context, workflow_contracts, workflow_diagnostics,
-               plugin_ui_contracts)
 from .workflow_contracts import stored_rework_policy
 from .workflow_route_policy import (
-    execution_preferences, _execution_layer, normalize_binding_execution, execution_route,
+    _execution_layer,
+    execution_preferences,
 )
-
+from .workflow_route_policy import (
+    execution_route as execution_route,
+)
+from .workflow_route_policy import (
+    normalize_binding_execution as normalize_binding_execution,
+)
 
 _ACTIVE_NODE_STATES = {"queued", "dispatching", "running", "waiting_human", "waiting_external"}
 
@@ -683,7 +696,7 @@ async def _ensure_start_ready(session: AsyncSession, task: models.Task,
                               binding: am.PluginBinding, version: am.PluginVersion,
                               execution: dict | None,
                               node_keys: set[str] | None = None, *, repo=None) -> dict:
-    from . import plugin_route_readiness, plugin_readiness, code_delivery
+    from . import code_delivery, plugin_readiness, plugin_route_readiness
 
     needs_repo = plugin_readiness.repository_nodes(version.workflow or {}, node_keys)
     if needs_repo:

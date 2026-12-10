@@ -35,6 +35,7 @@ async def externalize(session, execution, values, *, task=None):
         # Pre-account-index cloud tasks can still prove their original owner
         # from the immutable handoff and its active source device.
         from sqlalchemy import or_
+
         from ..conversation_handoff_models import ConversationHandoff as Handoff
         from ..models import Client
         owner = await session.scalar(select(Handoff.owner_user_id).join(Task, Task.id == Handoff.task_id)

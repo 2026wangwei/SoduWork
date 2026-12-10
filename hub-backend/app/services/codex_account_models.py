@@ -1,10 +1,11 @@
 """Project the model catalog observed by the executing account Codex CLI."""
-from pathlib import Path
 import re
 import threading
+from pathlib import Path
 from typing import NamedTuple
 
-from . import agent_execution_options as options, codex_account_home, codex_model_catalog
+from . import agent_execution_options as options
+from . import codex_account_home, codex_model_catalog
 
 
 class _Upgrade(NamedTuple):

@@ -16,9 +16,8 @@ from collections.abc import Callable
 
 from . import local_spool
 from .local_base import (
-    HistoryWriteError,
-    _HISTORY_FAILURE,
     _HARD_LIMIT_S,
+    _HISTORY_FAILURE,
     _IDLE_LIMIT_S,
     _LAUNCH_TREE_UNCONFIRMED,
     _LAUNCH_TREE_UNCONFIRMED_ERROR,
@@ -26,6 +25,7 @@ from .local_base import (
     _RUNS,
     _THREADS,
     _WIN,
+    HistoryWriteError,
     _append_raw,
     _command_argv,
     _env_for,

@@ -14,9 +14,9 @@ import uuid
 import zipfile
 from collections import OrderedDict
 
+from . import skill_frontmatter
 from .immutable_cache import publish_immutable_tree
 from .local_base import _data_root
-from . import skill_frontmatter
 
 _MAX_FILES = 300
 _MAX_BYTES = 30 * 1024 * 1024

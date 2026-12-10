@@ -20,11 +20,20 @@ from ..agent_catalog import AGENTS
 from ..automation_models import RunnerNode
 from ..conversation_handoff_models import ConversationHandoff as Handoff
 from ..models import Client, OrgUnit, Task, User
-from . import ai_exec, ai_remote, dispatch_identity, portable_workspace, rbac, runner_hub, storage
+from ..timestamps import iso_utc
+from . import (
+    ai_exec,
+    ai_remote,
+    conversation_content,
+    dispatch_identity,
+    handoff_agent_policy,
+    portable_workspace,
+    rbac,
+    runner_hub,
+    storage,
+)
 from .execution_host_policy import cloud_runner_allowed
 from .schedule_run_contracts import is_local_model_reference
-from . import conversation_content, handoff_agent_policy
-from ..timestamps import iso_utc
 
 CAPABILITY = "handoff1"
 ARCHIVE_NAME = "soduwork-workspace-handoff.zip"

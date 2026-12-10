@@ -6,7 +6,6 @@ import re
 
 from . import native_history_archive as archive
 
-
 _HEADER = re.compile(r"===== 第 ([1-9][0-9]*) 段 · [0-9]{2}:[0-9]{2}:[0-9]{2} · "
                      r"--soduwork-session [^\s]* --soduwork-mode [^\s]+ =====")
 

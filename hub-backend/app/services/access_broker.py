@@ -7,8 +7,8 @@ transport, not an OS boundary against an already compromised same-user process.
 """
 from __future__ import annotations
 
-import hmac
 import hashlib
+import hmac
 import json
 import re
 import secrets
@@ -344,6 +344,7 @@ def respond(ref: str, request_id: str, decision: str, revision, option_id=None) 
 def manage_grants(ref: str, revision, key=None) -> dict:
     """Only called by the local parent after authenticating its conversation window."""
     from contextlib import nullcontext
+
     from .local_base import _LOCK, _RUNS
     if type(revision) is not int or key is not None and (
             not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}", key)):

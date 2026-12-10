@@ -48,8 +48,9 @@ def required_skill_names(raw) -> list[str]:
 async def validate_desktop_binding(session, source, pinned, runner_id):
     """Recheck the account and exact Runner enrollment, also when the PC is offline."""
     from sqlalchemy import select
-    from ..automation_models import RunnerNode
+
     from ..api.desktop_capabilities import is_desktop
+    from ..automation_models import RunnerNode
     row = (await session.execute(select(models.Client, RunnerNode).join(RunnerNode,
         RunnerNode.client_id == models.Client.id).where(models.Client.id == pinned,
         RunnerNode.id == runner_id).execution_options(populate_existing=True))).first()
@@ -97,6 +98,7 @@ async def validate_device_runner(session, s, client=None):
 
 async def resolve_desktop_runner(session, client, client_id, runner_id):
     from fastapi import HTTPException
+
     from ..api import desktop_capabilities
     from ..automation_models import RunnerNode
     from .runner_access_policy import denial
@@ -130,6 +132,7 @@ def pin_mobile_selection(schedule, client):
 
 async def desktop_target(session, client, runner, agent, required):
     from fastapi import HTTPException
+
     from . import runner_hub
     from .schedule_device_liveness import device_available
     target = await resolve_desktop_runner(session, client, runner.client_id, runner.id)

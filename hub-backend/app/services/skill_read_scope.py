@@ -5,10 +5,11 @@ ACP channel transports pinned roots; model arguments and JSON paths cannot
 create a TrustedSkill or ReadScope in the Runner process.
 """
 from __future__ import annotations
+
 import json
-from functools import lru_cache
 import os
 import re
+from functools import lru_cache
 from pathlib import Path
 
 try:

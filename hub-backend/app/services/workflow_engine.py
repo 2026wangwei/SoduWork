@@ -44,9 +44,11 @@ from .workflow_runs import (
     WorkflowInstructionUnavailable,
     _event,
     _now,
-    execution_preferences,
     execution_route,
     node_instruction,
+)
+from .workflow_runs import (
+    execution_preferences as execution_preferences,
 )
 
 log = logging.getLogger("uvicorn.error")

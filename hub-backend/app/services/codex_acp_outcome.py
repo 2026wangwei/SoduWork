@@ -5,9 +5,10 @@ sessionFailure extension carries the authoritative current-turn failure in
 the prompt result; prose and asynchronous session notices are not evidence.
 """
 from __future__ import annotations
-from collections import OrderedDict
+
 import json
 import re
+from collections import OrderedDict
 
 _AGENTS = {"codex", "codex-harness"}
 _VERSION = 1

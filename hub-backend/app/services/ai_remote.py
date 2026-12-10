@@ -8,10 +8,10 @@ import threading
 import uuid
 from collections import OrderedDict
 
-from . import artifact_bytes
 from ..agent_catalog import AGENTS
 from . import (
     agent_naming,
+    artifact_bytes,
     dispatch_identity,
     execution_capabilities,
     runner_hub,

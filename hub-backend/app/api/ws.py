@@ -9,11 +9,10 @@ from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
 from starlette.websockets import WebSocketState
 
-from ..db import SessionLocal
 from ..config import get_settings
+from ..db import SessionLocal
 from ..realtime import hub
-from ..services import device_auth
-from ..services import native_discovery
+from ..services import device_auth, native_discovery
 
 router = APIRouter()
 settings = get_settings()

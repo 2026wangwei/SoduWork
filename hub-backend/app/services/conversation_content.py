@@ -5,8 +5,8 @@ bound to an owner, endpoint and logical record; no caller-selected paths exist.
 """
 from __future__ import annotations
 
-import base64
 import asyncio
+import base64
 import hashlib
 import json
 import math
@@ -16,7 +16,6 @@ from fastapi import HTTPException
 
 from . import runner_hub
 from .runner_content_store import CHUNK, MAX_OBJECT
-
 
 CLOUD_TITLE = "云端会话"
 CLOUD_ORIGINS = {"cloud-conversation", "conversation-handoff"}

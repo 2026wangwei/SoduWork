@@ -5,7 +5,6 @@ import re
 
 from fastapi import HTTPException
 
-
 CATEGORIES = ("primary", "supporting", "evidence")
 
 

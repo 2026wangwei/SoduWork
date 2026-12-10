@@ -6,9 +6,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from types import SimpleNamespace
 
 from sqlalchemy import select
-from types import SimpleNamespace
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import automation_models as am
@@ -66,7 +66,13 @@ async def _pull_artifacts(session: AsyncSession, tid: str, ctx: dict, s: dict, r
     from datetime import datetime, timezone
 
     from ..models import Attachment, Task, TaskEvent
-    from . import cloud_output_content, conversation_content, delivery_manifest, storage, task_events
+    from . import (
+        cloud_output_content,
+        conversation_content,
+        delivery_manifest,
+        storage,
+        task_events,
+    )
     from .runner_access_policy import content_transaction
     t = await session.get(Task, tid)
     if t is None:

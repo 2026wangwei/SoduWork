@@ -189,10 +189,11 @@ async def deliver_artifacts(session, task, *, conversation_id: str, turn_id: str
 async def _ingest_artifacts(session, task, *, conversation_id, turn_id, provider, files,
                             categories, declared_paths, replacements, outcome, written, submission_id, output_index):
 
-    from datetime import datetime, timezone
     import uuid as _uuid
+    from datetime import datetime, timezone
 
     from sqlalchemy import select
+
     from ..models import Attachment, TaskEvent
     from . import delivery_manifest, storage, turn_correlation
     from .ai_exec import EV_ARTIFACTS

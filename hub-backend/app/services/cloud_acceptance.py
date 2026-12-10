@@ -5,7 +5,6 @@ existing acceptance service owns authorization, version checks and rework.
 """
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import re
@@ -13,8 +12,9 @@ import re
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from .. import models, automation_models as am
-from . import storage, task_acceptance_review as review
+from .. import automation_models as am
+from .. import models
+from . import task_acceptance_review as review
 
 
 def clean(value):

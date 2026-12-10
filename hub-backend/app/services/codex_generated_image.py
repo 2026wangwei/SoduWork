@@ -4,10 +4,10 @@ import binascii
 import errno
 import hashlib
 import os
-from pathlib import Path
 import re
 import stat
 import tempfile
+from pathlib import Path
 
 try:
     from . import codex_image_pixels, delivery_manifest
