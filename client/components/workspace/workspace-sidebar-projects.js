@@ -368,7 +368,7 @@
         const item = allItems().find(row => String(row.id) === wanted);
         if (!item) throw Error('会话已不在列表中，请刷新后重试');
         if (item.pending) throw Error('会话建立后即可置顶');
-        state().togglePin(wanted, item);
+        state().togglePin(wanted, item, getItems());
         const pinned = state().view(getItems()).pinned.some(row => row.id === wanted);
         if (pinned) {
           const body = root.querySelector('#wsPinnedChats');

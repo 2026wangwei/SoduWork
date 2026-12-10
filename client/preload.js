@@ -279,6 +279,7 @@ const workPreviewAppHost = {
 let overlayShapeRevision = 0;
 let lastOverlayShapeRects = null;
 let lastOverlayVisualRects;
+let lastOverlayPetPriorityRects = [];
 let pendingOverlayBlur = false;
 let deliveredOverlayBlurRevision = -1;
 const overlayBlurConsumers = new Set();
@@ -316,19 +317,21 @@ function observeOverlayShapeState(info) {
      * revision query returns. Main correctly rejects that revision-zero packet;
      * replay the cached geometry once the current main-process revision is known.
      */
-    ipcRenderer.send('window-set-overlay-shape', lastOverlayShapeRects, overlayShapeRevision, lastOverlayVisualRects);
+    ipcRenderer.send('window-set-overlay-shape', lastOverlayShapeRects, overlayShapeRevision, lastOverlayVisualRects, lastOverlayPetPriorityRects);
   }
   return info;
 }
 
-function sendOverlayShape(rects, visualRects) {
+function sendOverlayShape(rects, visualRects, petPriorityRects = []) {
   lastOverlayShapeRects = Array.isArray(rects)
     ? rects.map(rect => rect && typeof rect === 'object' ? { ...rect } : rect)
     : rects;
   lastOverlayVisualRects = Array.isArray(visualRects)
     ? visualRects.map(rect => rect && typeof rect === 'object' ? { ...rect } : rect)
     : undefined;
-  ipcRenderer.send('window-set-overlay-shape', lastOverlayShapeRects, overlayShapeRevision, lastOverlayVisualRects);
+  lastOverlayPetPriorityRects = Array.isArray(petPriorityRects)
+    ? petPriorityRects.map(rect => rect && typeof rect === 'object' ? { ...rect } : rect) : [];
+  ipcRenderer.send('window-set-overlay-shape', lastOverlayShapeRects, overlayShapeRevision, lastOverlayVisualRects, lastOverlayPetPriorityRects);
 }
 
 ipcRenderer.on('overlay-window-blur', (_event, revision) => {
@@ -355,6 +358,11 @@ const soduWorkBridge = {
   setOverlayShape: sendOverlayShape,
   setOverlayDragging: (dragging) => ipcRenderer.send('window-set-overlay-dragging', !!dragging),
   getOverlayShape: () => Promise.resolve(ipcRenderer.invoke('window-get-overlay-shape')).then(observeOverlayShapeState),
+  onOverlayDisplaysChanged: callback => {
+    const handler = (_event, info) => { try { callback(info); } catch (_) { /* Listener isolation. */ } };
+    ipcRenderer.on('overlay-displays-changed', handler);
+    return () => ipcRenderer.removeListener('overlay-displays-changed', handler);
+  },
   getWindowBounds: () => ipcRenderer.invoke('window-get-bounds'),
   getScreenSize: () => ipcRenderer.invoke('screen-get-size'),
 
@@ -626,6 +634,7 @@ const soduWorkBridge = {
    * excluding the sender to avoid echoes.
    */
   broadcast: (kind, payload) => ipcRenderer.send('soduwork-work-broadcast', String(kind || ''), payload || null),
+  presentNotification: packet => ipcRenderer.invoke('notification-present', packet),
   onBroadcast: (cb) => ipcRenderer.on('soduwork-work-broadcast', (_e, kind, payload) => {
     try { cb(kind, payload); } catch (e) { /* Contain callback exceptions. */ }
   }),

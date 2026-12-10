@@ -219,6 +219,9 @@
     if (typeof row.draftAdapterId === 'string') out.draftAdapterId = row.draftAdapterId.slice(0, 160);
     if (typeof row.cloud === 'boolean') out.cloud = row.cloud;
     if (typeof row.cached === 'boolean') out.cached = row.cached;
+    if (row.sidebarOrderOnly === true) out.sidebarOrderOnly = true;
+    if (row.sidebarPlacementExplicit === true) out.sidebarPlacementExplicit = true;
+    if (Number.isFinite(row.sidebarOrderAt) && row.sidebarOrderAt > 0) out.sidebarOrderAt = row.sidebarOrderAt;
     return out;
   }
   const retiredRequirementView = id => typeof id === 'string' && id.startsWith('rq-view-');
@@ -374,7 +377,12 @@
         storage.setItem(sharedKey, canonicalValue); sharedRaw = canonicalValue;
       }
       const rows = new Map(shared.rows.map(row => [row.id, row]));
-      for (const [id, row] of localHistory.rows) if (rows.has(id)) rows.set(id, row);
+      for (const [id, row] of localHistory.rows) if (rows.has(id)) {
+        const layout = rows.get(id);
+        rows.set(id, { ...row, ...(layout.sidebarOrderOnly ? { sidebarOrderOnly: true } : {}),
+          ...(layout.sidebarPlacementExplicit ? { sidebarPlacementExplicit: true } : {}),
+          ...(layout.sidebarOrderAt ? { sidebarOrderAt: layout.sidebarOrderAt } : {}) });
+      }
       const visibleRows = [...rows.values()].filter(row => {
         const record = localHistory.records.get(row.id);
         return record && !record.archived && !record.deleted;
@@ -505,17 +513,16 @@
       return result;
     }
     const observedTimes = new Map();
+    function observedAt(row) {
+      const key = row._uiKey || row.id || row.localId, value = createdAt(row);
+      if (!observedTimes.has(key) && value > 0) observedTimes.set(key, value);
+      return observedTimes.get(key) || 0;
+    }
     function stableNewestFirst(rows) {
-      const time = row => {
-        const key = row._uiKey || row.id || row.localId;
-        const value = createdAt(row);
-        if (!observedTimes.has(key) && value > 0) observedTimes.set(key, value);
-        return observedTimes.get(key) || 0;
-      };
       // Capture before sorting: comparator invocation order must not determine
       // where aliases or equal-time rows appear. Metadata refresh is not creation.
-      rows.forEach(time);
-      return rows.slice().sort((a, b) => time(b) - time(a));
+      rows.forEach(observedAt);
+      return rows.slice().sort((a, b) => observedAt(b) - observedAt(a));
     }
     function refresh() {
       try {
@@ -566,6 +573,87 @@
       }
       onChange?.();
     }
+    function recentOrder(rows, previous) {
+      const ids = unique(rows.filter(row => row.id && !row.pending).map(row => String(row.id)));
+      const visible = new Set(ids), map = referenceMap(visibleRows), stored = new Map();
+      const identity = id => map.get(id)?.id || id;
+      for (const id of previous) {
+        const key = identity(id);
+        if (!stored.has(key)) stored.set(key, []);
+        stored.get(key).push(id);
+      }
+      const hidden = new Map();
+      let anchor = '';
+      for (const id of previous) {
+        const key = identity(id);
+        if (visible.has(key)) anchor = key;
+        else {
+          if (!hidden.has(anchor)) hidden.set(anchor, []);
+          hidden.get(anchor).push(id);
+        }
+      }
+      // Keep the displayed order, including history inserted between known rows.
+      // New leading rows precede unloaded older references; hidden pins keep an anchor.
+      const firstKnown = ids.findIndex(id => stored.has(id)), head = firstKnown < 0 ? ids.length : firstKnown;
+      const result = ids.slice(0, head);
+      result.push(...(hidden.get('') || []));
+      for (const id of ids.slice(head)) result.push(...(stored.get(id) || [id]), ...(hidden.get(id) || []));
+      return unique(result);
+    }
+    function orderOnlyReferences(next) {
+      return references(next.rows.filter(row => row.sidebarOrderOnly).map(row => row.id), next.rows);
+    }
+    function placementReferences(next) {
+      const orderOnly = orderOnlyReferences(next);
+      const explicit = references(next.rows.filter(row => row.sidebarPlacementExplicit).map(row => row.id), next.rows);
+      return references(next.recent.filter(id => !orderOnly.has(id) || explicit.has(id)), next.rows);
+    }
+    function recentItems(rows, saved, orderOnly) {
+      const known = new Set(saved.map(row => row.id)), visible = new Set(rows.map(row => row.id));
+      const undated = new Set(rows.filter(row => !known.has(row.id) && !observedAt(row)));
+      // A saved return position must not freeze untouched history or promote a late page.
+      const automatic = stableNewestFirst(rows.filter(row => !undated.has(row) && (!known.has(row.id) || orderOnly.has(row.id))));
+      const positions = new Map(automatic.map((row, index) => [row.id, index]));
+      const metadata = referenceMap(state.rows), buckets = new Map();
+      const legacyAt = Math.max(0, ...saved.map(observedAt));
+      const lastAutomatic = saved.findLastIndex(row => positions.has(row.id));
+      let anchor = -1, previous = -1;
+      for (const [index, row] of saved.entries()) {
+        if (orderOnly.has(row.id)) {
+          if (positions.has(row.id)) anchor = positions.get(row.id);
+        } else if (visible.has(row.id)) {
+          const cutoff = metadata.get(row.id)?.sidebarOrderAt || legacyAt;
+          // New creations after the manual choice can still enter ahead of its anchor.
+          let low = 0, high = automatic.length;
+          while (low < high) {
+            const middle = (low + high) >>> 1;
+            if (observedAt(automatic[middle]) > cutoff) low = middle + 1;
+            else high = middle;
+          }
+          // A manual tail stays at the tail even if its former automatic neighbor moves.
+          const tail = lastAutomatic >= 0 && index > lastAutomatic ? automatic.length - 1 : anchor;
+          const at = Math.max(tail, low - 1, previous);
+          if (!buckets.has(at)) buckets.set(at, []);
+          buckets.get(at).push(row); previous = at;
+        }
+      }
+      return [...undated, ...(buckets.get(-1) || []), ...automatic.flatMap((row, index) => [row, ...(buckets.get(index) || [])])];
+    }
+    function saveRecentOrder(next, rows) {
+      const known = references(next.recent, rows);
+      next.recent = recentOrder(rows, next.recent);
+      // Capturing a neighbor's order is not an explicit choice of its project.
+      remember(next, rows.map(row => known.has(row.id) ? row : { ...row, sidebarOrderOnly: true }));
+    }
+    function explicitPlacement(next, same, order = true) {
+      const cutoff = order ? Math.max(0, ...visibleRows.map(observedAt), ...next.rows.map(observedAt)) : 0;
+      for (const row of next.rows) if (same.has(row.id)) {
+        if (order) {
+          delete row.sidebarOrderOnly; delete row.sidebarPlacementExplicit;
+          if (cutoff > 0) row.sidebarOrderAt = cutoff;
+        } else row.sidebarPlacementExplicit = true;
+      }
+    }
     function remember(next, items) {
       const rows = new Map(next.rows.map(row => [row.id, row]));
       const held = new Set([...next.pins, ...next.recent, ...next.projects.flatMap(p => p.chatIds),
@@ -609,21 +697,20 @@
       const allocated = references([...state.pins, ...state.projects.flatMap(p => p.chatIds),
         ...state.archivedProjects.flatMap(p => p.chatIds)]);
       const recent = rows.filter(row => !allocated.has(String(row.id)));
-      const ordered = references(state.recent);
-      const recentFresh = recent.filter(row => !ordered.has(String(row.id)));
-      const recentKnown = resolve(state.recent).filter(row => !allocated.has(String(row.id)));
-      const recentItems = state.manualOrder.recent
-        ? [...stableNewestFirst(recentFresh), ...recentKnown]
+      const orderOnly = orderOnlyReferences(state);
+      const placed = placementReferences(state);
+      const displayedRecent = state.manualOrder.recent
+        ? recentItems(recent, resolve(state.recent), orderOnly)
         : stableNewestFirst(recent);
       return { projects: state.projects.map(p => {
         const items = resolve(p.chatIds).filter(row => projectOwners.get(row.id) === p.id);
         return { ...copy(p), items: state.manualOrder.projects[p.id] ? items : stableNewestFirst(items) };
       }),
         pinned: resolve(state.pins),
-        recent: recentItems, manualOrder: normalizedManualOrder(state.manualOrder), collapsed: state.collapsed,
+        recent: displayedRecent, manualOrder: normalizedManualOrder(state.manualOrder), collapsed: state.collapsed,
         hasPlacement(id) {
           const currentId = localHistoryId(id) || id;
-          return allocated.has(currentId) || ordered.has(currentId);
+          return allocated.has(currentId) || placed.has(currentId);
         } };
     }
     return {
@@ -675,6 +762,7 @@
           p.lastChatId = id;
           const previous = next.rows.find(item => item.id === id);
           remember(next, [{ ...row, createdAt: previous?.createdAt || row.createdAt || Date.now() }]);
+          explicitPlacement(next, references([id], [row]));
         });
       },
       saveProject({ id, name, folders = [], businessProjectId }) {
@@ -718,6 +806,7 @@
         const p = next.projects.find(p => p.id === id);
         if (!p) return;
         next.recent = unique([...p.chatIds, ...next.recent]);
+        explicitPlacement(next, references(p.chatIds));
         next.projects = next.projects.filter(p => p.id !== id);
       }); },
       restoreChat(id) { commit(next => {
@@ -728,6 +817,7 @@
         next.projects.forEach(p => { p.chatIds = p.chatIds.filter(value => !same.has(value)); });
         next.archivedProjects.forEach(p => { p.chatIds = p.chatIds.filter(value => !same.has(value)); });
         next.recent = unique([wanted, ...next.recent]);
+        explicitPlacement(next, same);
       }); },
       collapse(id) { commit(next => {
         if (!id) next.collapsed = !next.collapsed;
@@ -737,18 +827,28 @@
        * Toggle pins without changing project ownership. Unowned conversations return to recent
        * ordering while preserving snapshot retention rules.
        */
-      togglePin(id, row) { commit(next => {
-        id = String(id || '');
-        if (!id) return;
-        const same = references([id], row ? [row] : []);
-        if (next.pins.some(value => same.has(value))) {
-          next.pins = next.pins.filter(value => !same.has(value));
-          // An unpinned conversation returns to the top of a manually ordered recent list.
-          if (![...next.projects, ...next.archivedProjects].some(p => p.chatIds.some(value => same.has(value))))
-            next.recent = unique([id, ...next.recent]);
-        } else next.pins = unique([...next.pins, id]);
-        if (row?.id === id) remember(next, [row]);
-      }); },
+      togglePin(id, row, items) {
+        const visible = view(items || (row ? [...sourceRows.filter(item => item.id !== row.id), row] : sourceRows));
+        commit(next => {
+          id = String(id || '');
+          if (!id) return;
+          const same = references([id], row ? [row] : []);
+          const inProject = [...next.projects, ...next.archivedProjects].some(p => p.chatIds.some(value => same.has(value)));
+          if (next.pins.some(value => same.has(value))) {
+            next.pins = next.pins.filter(value => !same.has(value));
+            // Legacy pins may have no return slot; keep other rows in order.
+            if (!inProject && !next.recent.some(value => same.has(value)))
+              next.recent = unique([id, ...next.recent]);
+          } else {
+            if (!inProject && visible.recent.some(item => same.has(item.id))) {
+              saveRecentOrder(next, visible.recent);
+            }
+            next.pins = unique([...next.pins, id]);
+          }
+          if (row?.id === id) remember(next, [row]);
+          explicitPlacement(next, same, false);
+        });
+      },
       /* Assign new conversations to projects before they appear in the list, preserving existing pins. */
       fileChat(id, projectId, row, { ifUnassigned = false } = {}) {
         id = String(id || '');
@@ -764,7 +864,8 @@
           const p = next.projects.find(item => item.id === projectId);
           if (ifUnassigned) {
             // Explicit moves to Recent or Pinned and archived memberships outrank a late receipt.
-            const assigned = [...next.pins, ...next.recent, ...next.projects.flatMap(q => q.chatIds),
+            const placed = placementReferences(next);
+            const assigned = [...next.pins, ...placed, ...next.projects.flatMap(q => q.chatIds),
               ...next.archivedProjects.flatMap(q => q.chatIds)].some(value => same.has(value));
             if (!p || assigned) { filed = true; return; }
           }
@@ -776,6 +877,7 @@
           p.chatIds.push(id);
           p.collapsed = false;
           if (row && row.id) remember(next, [row]);
+          explicitPlacement(next, same);
           filed = true;
         });
         return filed;
@@ -794,9 +896,9 @@
           projectOrder: [...ordered.map(p => p.id), ...rest.map(p => p.id)] });
       }); },
       /*
-       * Without a neighbor, recent places the conversation first: the list reads newest
-       * first, and an appended row lands behind every older conversation. Projects and
-       * pinned keep appending.
+       * Menus omit beforeId: Recent defaults to the front, other groups to the end.
+       * Drops always supply a position: an ID means before that row, and an empty
+       * string explicitly means the tail. Keep those two no-neighbor intents distinct.
        */
       move(item, target, beforeId, items) {
         if (!item?.id || item.pending) throw Error('会话建立后即可移动');
@@ -804,7 +906,6 @@
         if (id === beforeId) return;
         const visible = view(items);
         const same = references([id], [item]);
-        const recentIds = visible.recent.filter(row => row.id).map(row => String(row.id));
         const projectIds = visible.projects.find(p => p.id === target)?.items.map(row => String(row.id)) || [];
         const map = referenceMap(visibleRows), before = references([beforeId]);
         // Sorting a neighbor must not persist a source's display identity into an account group.
@@ -815,7 +916,8 @@
         commit(next => {
           if (!['recent', 'pinned'].includes(target) && !next.projects.some(p => p.id === target)) throw Error('项目已移除，请重新选择');
           next.pins = next.pins.filter(v => !same.has(v));
-          next.recent = unique([...storedOrder(recentIds, next.recent), ...next.recent]).filter(v => !same.has(v));
+          saveRecentOrder(next, visible.recent);
+          if (target !== 'pinned') next.recent = next.recent.filter(v => !same.has(v));
           next.projects.forEach(p => { p.chatIds = p.chatIds.filter(v => !same.has(v)); });
           const p = next.projects.find(p => p.id === target);
           // The first drag starts from the creation-sorted view, not the older
@@ -823,12 +925,13 @@
           if (p) p.chatIds = unique([...storedOrder(projectIds, p.chatIds), ...p.chatIds]).filter(v => !same.has(v));
           const list = p ? p.chatIds : target === 'pinned' ? next.pins : next.recent;
           const at = list.findIndex(value => before.has(value));
-          list.splice(at >= 0 ? at : target === 'recent' ? 0 : list.length, 0, id);
+          list.splice(at >= 0 ? at : target === 'recent' && beforeId == null ? 0 : list.length, 0, id);
           next.manualOrder = normalizedManualOrder(next.manualOrder);
           if (target === 'recent') next.manualOrder.recent = true;
           else if (p) next.manualOrder.projects[p.id] = true;
           if (p) { p.collapsed = false; next.collapsed = false; }
           remember(next, [item]);
+          explicitPlacement(next, same, target !== 'pinned');
         });
       },
       forget(id) { return forgetMany([id]); },

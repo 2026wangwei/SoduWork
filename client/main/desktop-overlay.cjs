@@ -82,8 +82,8 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       if (win && win === mainWindow) return;
       /*
        * A work window can lose focus to another application without a corresponding
-       * browser-window-focus event. Restore the desktop layer in that case, while leaving
-       * it underneath another SoduWork window during an internal focus hand-off.
+       * browser-window-focus event. Refresh the desktop layer in that case; input
+       * ownership remains guarded separately during an internal focus hand-off.
        */
       const focused = typeof BrowserWindow.getFocusedWindow === 'function'
         ? BrowserWindow.getFocusedWindow() : null;
@@ -126,6 +126,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
   let _overlayShapeRevision = 0;
   let _overlayAwaitingShape = true;
   let _overlayInputRects = [];
+  let _overlayPetPriorityRects = [];
   let _overlayInputIgnored = null;
   let _overlayDragging = false;
   let _overlayInputGuardTimer = null;
@@ -139,6 +140,18 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     if (!mainWindow || mainWindow.isDestroyed()) return { width: 1, height: 1 };
     const b = mainWindow.getContentBounds();
     return { width: b.width, height: b.height };
+  }
+
+  let _displayGeometryKey = '';
+  let _displayGeometryRevision = 0;
+  function _overlayDisplayInfo() {
+    const displays = _overlayGeometry.localDisplays(screen, mainWindow);
+    const key = JSON.stringify(displays);
+    if (key !== _displayGeometryKey) {
+      _displayGeometryKey = key;
+      _displayGeometryRevision++;
+    }
+    return { displays, displayRevision: _displayGeometryRevision };
   }
 
   function _setOverlayInputIgnored(ignore) {
@@ -201,11 +214,12 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       }
       /*
        * The desktop overlay is a full-screen transparent window. If a normal SoduWork
-       * window is under the cursor outside a captured gesture, its controls must
-       * win. This closes the first-click race before the work window emits its native
-       * focus event and applies on Windows, Linux and macOS alike.
+       * window is under the cursor outside a captured gesture, its controls win
+       * except at exact pet/ring targets. Drawing padding, gaps and passive bubbles
+       * never gain that exception, including before native focus events arrive.
        */
-      if (_isPointOverWorkWindow(point)) {
+      const onPet = _overlayShape.containsPoint(_overlayPetPriorityRects, local.x, local.y);
+      if (_isPointOverWorkWindow(point) && !onPet) {
         _setOverlayInputIgnored(true);
         return;
       }
@@ -241,11 +255,26 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     if (typeof _overlayInputGuardTimer.unref === 'function') _overlayInputGuardTimer.unref();
   }
 
-  function applyOverlayShape(rects, remember = true, visualRects = rects) {
+  function applyOverlayShape(rects, remember = true, visualRects = rects, petPriorityRects = []) {
     if (!mainWindow || mainWindow.isDestroyed()) return false;
     const bounds = _overlayContentSize();
     const normalized = _overlayShape.normalize(rects, bounds);
     const visual = _overlayShape.normalize(visualRects, bounds);
+    // Keep priority hit regions exact: native drawing padding must not reserve
+    // adjacent work controls. Intersect them with accepted input regions.
+    const priority = [];
+    for (const rect of Array.isArray(petPriorityRects) ? petPriorityRects.slice(0, _overlayShape.MAX_RECTS) : []) {
+      if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) ||
+          rect.width <= 0 || rect.height <= 0) continue;
+      for (const input of normalized) {
+        const x = Math.max(rect.x, input.x), y = Math.max(rect.y, input.y);
+        const right = Math.min(rect.x + rect.width, input.x + input.width);
+        const bottom = Math.min(rect.y + rect.height, input.y + input.height);
+        if (right > x && bottom > y) priority.push({ x, y, width: right - x, height: bottom - y });
+        if (priority.length >= _overlayShape.MAX_RECTS) break;
+      }
+      if (priority.length >= _overlayShape.MAX_RECTS) break;
+    }
     if (!NATIVE_SHAPE) {
       /*
        * Dynamic passthrough stores component rectangles without applying a native shape. Report
@@ -254,6 +283,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       _overlayShapeEnabled = true;
       if (remember) { _lastOverlayRects = normalized; _lastVisualRects = visual; }
       _overlayInputRects = normalized;
+      _overlayPetPriorityRects = priority;
       _startOverlayInputGuard();
       _syncOverlayInputNow();
       return true;
@@ -270,12 +300,14 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       if (remember) { _lastOverlayRects = normalized; _lastVisualRects = visual; }
       _appliedOverlayShape = applied;
       _overlayInputRects = normalized;
+      _overlayPetPriorityRects = priority;
       _startOverlayInputGuard();
       _syncOverlayInputNow();
       return true;
     } catch (e) {
       _overlayShapeEnabled = false;
       _overlayInputRects = [];
+      _overlayPetPriorityRects = [];
       _setOverlayInputIgnored(true);
       console.error('[overlay] 原生区域裁剪失败:', e && e.message || e);
       return false;
@@ -317,7 +349,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
   let _workWindowFocused = false;
   function _setOverlayTopmost(flag) {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    mainWindow.setAlwaysOnTop(_overlayDragging ? true : (_workWindowFocused ? false : !!flag), overlayTopLevel());
+    mainWindow.setAlwaysOnTop(_overlayDragging ? true : !!flag, overlayTopLevel());
   }
   function setWorkWindowFocused(focused) {
     const next = !!focused;
@@ -325,10 +357,10 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     _workWindowFocused = next;
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (next) {
-      /* Keep the workspace above the transparent desktop layer while it owns focus.
-         An active drag keeps the overlay on top so the pet remains visible while crossing. */
+      /* Keep desktop widgets visible above an ordinary workspace without taking its
+         input. The cursor guard still gives overlapping work windows priority. */
       if (!_overlayDragging) _setOverlayInputIgnored(true);
-      _setOverlayTopmost(false);
+      _setOverlayTopmost(true);
     } else if (!_overlayHiddenByWorkspace && !_emergencyMode) {
       _setOverlayTopmost(true);
       _syncOverlayInputNow();
@@ -380,6 +412,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
         _lastOverlayRects = [];
         _lastVisualRects = [];
         _overlayInputRects = [];
+        _overlayPetPriorityRects = [];
         _overlayShapeReported = false;
         // Force passthrough immediately.
         _setOverlayInputIgnored(true);
@@ -516,7 +549,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     if (!mainWindow.isVisible()) return;             // Preserve explicit user hiding.
     // Repaint the existing surface. Repeated hide/show and topmost changes
     // can invalidate desktop watermark layers on managed Windows computers.
-    applyOverlayShape(_lastOverlayRects, true, _lastVisualRects);
+    applyOverlayShape(_lastOverlayRects, true, _lastVisualRects, _overlayPetPriorityRects);
     mainWindow.webContents.invalidate?.();
     setOverlayIdleInput();
   }
@@ -579,23 +612,20 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     }).catch(() => { /* Retry after renderer readiness. */ });
   }
 
-  /*
-   * Cover every connected display so the pet can be dragged across monitors.
-   * Negative origins (monitors left of/above the primary) are preserved.
-   */
-  function _allDisplaysBounds() {
-    return _overlayGeometry.desktop(screen).bounds;
+  /* macOS with separate Spaces only paints a spanning NSWindow on one display.
+     Keep its desktop widgets on the primary display; other platforms keep their
+     existing virtual-desktop coverage. Display metadata remains complete. */
+  function _overlayDesktop() {
+    if (process.platform === 'darwin') return { bounds: { ...screen.getPrimaryDisplay().bounds } };
+    return _overlayGeometry.desktop(screen);
   }
 
   function createWindow() {
     if (_disposed) throw new Error('Desktop overlay controller is disposed');
     if (isCurrent(mainWindow)) return mainWindow;
     _initialPaintReady = false;
-    /*
-     * Use the bounding box of all displays, including the taskbar, so edge-aligned
-     * components reach the physical display edge and the pet can cross monitors.
-     */
-    const { x: dispX, y: dispY, width: screenWidth, height: screenHeight } = _allDisplaysBounds();
+    // Include system bars; renderer work areas keep the pet clear of them.
+    const { x: dispX, y: dispY, width: screenWidth, height: screenHeight } = _overlayDesktop().bounds;
 
     mainWindow = new BrowserWindow({
       width: screenWidth,
@@ -617,6 +647,8 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       resizable: false,
       maximizable: false,
       fullscreenable: false,
+      enableLargerThanScreen: true,
+      acceptFirstMouse: true,
       skipTaskbar: true,
       // Windows uses WS_EX_TOOLWINDOW; X11 uses an auxiliary window type.
       // Native Wayland ignores these hints, so empty surfaces must stay hidden.
@@ -690,7 +722,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     mainWindow.on('show', () => {
       later(() => {
         if (!isCurrent(owner) || _emergencyMode) return;
-        if (!applyOverlayShape(_lastOverlayRects, false, _lastVisualRects)) setOverlayIdleInput();
+        if (!applyOverlayShape(_lastOverlayRects, false, _lastVisualRects, _overlayPetPriorityRects)) setOverlayIdleInput();
         syncOverlayVisibility();
       }, 0, owner);
     });
@@ -709,9 +741,27 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
      * Recheck overlay bounds after display changes and startup so resolution or DPI
      * transitions cannot leave edge-aligned components off screen.
      */
+    const publishOverlayDisplays = () => {
+      if (!isCurrent(owner)) return;
+      try { owner.webContents.send('overlay-displays-changed', _overlayDisplayInfo()); }
+      catch (_e) { /* The renderer may have closed during a display transition. */ }
+    };
+    let lastNativeGeometryKey = JSON.stringify(owner.getContentBounds());
+    const nativeGeometryChanged = () => {
+      if (!isCurrent(owner)) return;
+      const key = JSON.stringify(owner.getContentBounds());
+      if (key === lastNativeGeometryKey) return;
+      lastNativeGeometryKey = key;
+      // macOS can adjust a shown window's origin without a screen metrics event.
+      // Park stale hit regions until the renderer acknowledges the new geometry.
+      if (_overlayShapeReported) notifyOverlayBlur();
+      publishOverlayDisplays();
+    };
+    owner.on('move', nativeGeometryChanged);
+    owner.on('resize', nativeGeometryChanged);
     const fitToScreen = () => {
       if (!isCurrent(owner)) return;
-      const desktop = _overlayGeometry.desktop(screen);
+      const desktop = _overlayDesktop();
       const b = desktop.pixels || desktop.bounds;
       const w = desktop.pixels ? screen.dipToScreenRect(mainWindow, mainWindow.getBounds()) : mainWindow.getBounds();
       if (['x', 'y', 'width', 'height'].some(key => Math.abs(w[key] - b[key]) > 3)) {
@@ -721,6 +771,8 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       }
       /* Recheck mixed-DPI state after display or scale changes. */
       fixOverlayZoom('display-metrics');
+      /* Dock/taskbar and primary-display changes need not resize the spanning window. */
+      publishOverlayDisplays();
     };
     screen.on('display-metrics-changed', fitToScreen);
     screen.on('display-added', fitToScreen);
@@ -753,6 +805,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       _lastVisualRects = [];
       _appliedOverlayShape = [];
       _overlayInputRects = [];
+      _overlayPetPriorityRects = [];
       _overlayInputIgnored = null;
       _overlayDragging = false;
       _overlayShapeEnabled = false;
@@ -875,13 +928,13 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
    * Validate visible interactive rectangles from the trusted overlay sender before applying
    * native regions; workspace windows cannot change the overlay shape.
    */
-  onIpc('window-set-overlay-shape', (event, rects, revision, visualRects = rects) => {
+  onIpc('window-set-overlay-shape', (event, rects, revision, visualRects = rects, petPriorityRects = []) => {
     if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return;
     if (_emergencyMode) return;
     // Only the first navigation accepts legacy reports without a revision.
     if (revision === undefined && _overlayShapeRevision === 0) revision = 0;
     if (revision !== _overlayShapeRevision) return;
-    if (applyOverlayShape(rects, true, visualRects)) {
+    if (applyOverlayShape(rects, true, visualRects, petPriorityRects)) {
       _overlayShapeReported = true;
       if (_rendererReady) clearReadyWatchdog();
       if (revision === _overlayShapeRevision) _overlayAwaitingShape = false;
@@ -900,10 +953,11 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       revision: _overlayShapeRevision,
       awaitingShape: _overlayAwaitingShape,
       requested: _lastOverlayRects,
+      petPriorityRects: _overlayPetPriorityRects,
       visual: _lastVisualRects,
       applied: _appliedOverlayShape,
       bounds: _overlayContentSize(),
-      displays: _overlayGeometry.localDisplays(screen, mainWindow),
+      ..._overlayDisplayInfo(),
     };
   });
 
@@ -947,6 +1001,15 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
   return Object.freeze({
     get window() { return mainWindow; },
     get emergency() { return _emergencyMode; },
+    get noticeAvailable() {
+      return isCurrent(mainWindow) && _rendererReady && !_overlayAwaitingShape &&
+        !_emergencyMode && !_overlayHiddenByUser && !_overlayHiddenByWorkspace && mainWindow.isVisible();
+    },
+    get toastAvailable() {
+      // A toast's first visual report may reveal an otherwise empty overlay.
+      return isCurrent(mainWindow) && _rendererReady && !_overlayAwaitingShape &&
+        !_emergencyMode && !_overlayHiddenByUser && !_overlayHiddenByWorkspace;
+    },
     start, createWindow, reload, show, hide, emergencyPassthrough, recoverFromEmergency,
     notifyBlur: notifyOverlayBlur, setWorkspaceMaximized, setWorkWindowFocused, dispose,
   });

@@ -169,19 +169,12 @@
     padding:6px 12px;border:1px solid var(--line);border-radius:6px;
     background:var(--bg-1);color:var(--ink);font:inherit;cursor:pointer;
   }
-  /* Show bubble feedback as a bottom-right toast in this window. */
-  .desk-toast{
-    /* Match the pet bubble feedback layer so dialog backdrops do not hide status/error text. */
-    position:fixed;right:18px;bottom:16px;z-index:10070;max-width:460px;
-    background:var(--ink);color:#fff;border-radius:var(--r-md);padding:9px 14px;
-    line-height:1.6;font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));
-    box-shadow:var(--shadow-xl);opacity:0;transition:opacity .18s ease;pointer-events:none;
-  }
-  .desk-toast.show{opacity:.94}
+  /* Feedback styles are shared with the desktop overlay in feedback-toast.css. */
   .ctx-menu{z-index:130}
 </style>
 <link rel="stylesheet" href="components/panels/automation-surface.css">
 <link rel="stylesheet" href="components/panels/notice-surface.css">
+<link rel="stylesheet" href="components/panels/feedback-toast.css">
 <link rel="stylesheet" href="components/panels/library-transfer.css">
 <link rel="stylesheet" href="components/panels/chat-deliveries.css">
 <link rel="stylesheet" href="components/workspace/window-menu.css">
@@ -519,6 +512,7 @@
 <script src="core/drag.js"></script>
 <!-- Cross-window bridge: Entry routes open locally here; settings, skins, notices and requirements remain synchronized. -->
 <script src="core/win-bridge.js"></script>
+<script src="core/notifications.js"></script>
 <script src="core/task-conversation-navigation.js"></script>
 <script src="components/gantt/gantt.js"></script>
 <!-- Load the extracted panel modules together because they reference each other. Loading defines functions without rendering. -->
