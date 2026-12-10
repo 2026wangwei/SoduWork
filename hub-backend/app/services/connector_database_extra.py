@@ -196,7 +196,8 @@ def _sqlite(values, name, args, timeout):
                 cursor = conn.execute('SELECT name,type,"notnull" AS required,pk,dflt_value,hidden '
                                       'FROM pragma_table_xinfo(?) LIMIT 100', (table,))
             else:
-                order = _row_order(args, '"')
+                # Double quotes can turn a missing column into a string literal in SQLite.
+                order = _row_order(args, "`")
                 cursor = conn.execute('SELECT * FROM "' + table + '"' + order + ' LIMIT ? OFFSET ?', (limit, offset))
         columns = [c[0] for c in cursor.description]
         rows, total = [], 0
