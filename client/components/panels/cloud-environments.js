@@ -1,4 +1,4 @@
-﻿/* Personal cloud execution environments. */
+﻿﻿/* Personal cloud execution environments. */
 (function (global) {
   'use strict';
   const esc = value => String(value ?? '').replace(/[&<>"']/g, x => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[x]));

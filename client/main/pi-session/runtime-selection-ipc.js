@@ -9,10 +9,24 @@ function install({ app, ipcMain, session, identityOf, memories, cloud, publish }
     const identity = await identityOf(app);
     if (!identity) throw Error('请先登录');
     if (session.get(ref) !== handle) throw Error('会话已关闭，请重新打开');
-    memories.assertOwner(identity, handle.sessionId);
+    if (!require('../conversation/device-local-continuation.cjs').guard(handle, identity))
+      memories.assertOwner(identity, handle.sessionId);
     require('../conversation/requirement-context').identityMatches(handle, identity);
     return handle;
   }
+  ipcMain.handle('pi-session-runtime-models', async (event, adapterId, ref, ensureCompatible) => {
+    try {
+      const upgrade = ensureCompatible === true && trusted(event);
+      if (!ref || adapterId !== 'codex') return await require('../agent-runtime/native-model-catalog').list(adapterId, undefined, undefined, upgrade);
+      const handle = await current(event, ref);
+      if (handle.adapterId !== adapterId || !handle.accountCatalog || cloud.guard(handle))
+        return { ok: false, models: [] };
+      const catalog = await handle.accountCatalog(upgrade);
+      if (await current(event, ref) !== handle || handle.adapterId !== adapterId || cloud.guard(handle))
+        return { ok: false, models: [] };
+      return catalog;
+    } catch (_) { return { ok: false, models: [] }; }
+  });
   ipcMain.handle('pi-session-select-agent', async (event, ref, agentId, rawSelection) => {
     try {
       const handle = await current(event, ref);

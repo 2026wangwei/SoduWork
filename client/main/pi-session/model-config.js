@@ -185,7 +185,7 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
       baseUrl: local.baseUrl, key: local.key, id: local.runtimeId || local.modelRef,
       wireModelId: local.name, label: local.label || local.name,
       provider: local.provider, providerName: local.providerName, authMode: local.authMode,
-      keyFrom: 'local', modelRef: local.modelRef,
+      keyFrom: 'local', modelRef: local.modelRef, imageGeneration: local.imageGeneration,
       configRevision: local.configRevision, runtimeRevision: local.runtimeRevision,
       ...capabilities, modality: local.modality || 'chat',
       ...contextWindow.resolveContextWindow({ contextWindow: local.ctxWindow, advertisedContextWindow: local.advertisedContextWindow,
@@ -314,6 +314,7 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
         // Image forwarding is an explicit server-side opt-in.  Older servers
         // advertised every model as image-capable, which made text-only
         // gateways reject an attached image with an opaque HTTP 400.
+        imageGeneration: require('../conversation/chat-image-generation.cjs').managedRoute(d.mediaModels?.image),
         imageRouting: d.imageRouting === 'native' ? 'native' : 'vision-fallback',
         visionFallbackAvailable: d.visionFallbackAvailable === true,
         input: d.imageRouting === 'native' && Array.isArray(d.input) && d.input.includes('image')

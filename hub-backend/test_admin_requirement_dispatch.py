@@ -7,6 +7,7 @@ import asyncio
 import importlib
 import os
 import tempfile
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,6 +28,7 @@ from app.deps import current_client
 from app.services import (
     ai_exec, autobatch, dispatch_identity, dispatch_reconcile, runner_hub, task_dispatch, task_events, task_status,
 )
+from app.services import dispatch_reconcile, task_status
 
 for model_file in (Path(__file__).parent / "app").glob("*models.py"):
     importlib.import_module("app." + model_file.stem)
@@ -147,23 +149,43 @@ class AdminRequirementDispatchTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_runner_dispatch_correlates_only_the_authorized_queue_turn(self):
         scope = {"conversationId": "chat", "turnId": "turn"}
+        brief = "Private conversation instruction for the Runner"
         tid = await self.create(work_routing={"conversationTurn": {
             **scope, "executor": "dispatch", "state": "running"}})
         response = await self.http.post(f"/api/v1/tasks/{tid}/ai-dispatch", json={
             "conversationTurn": {**scope, "note": "Never copy arbitrary fields"},
+            "brief": brief,
             "executionContext": {"strategy": "direct"}})
         self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.calls[0]["extra"]["brief"], brief)
+        self.assertTrue(self.calls[0]["ctx"]["_desktopConversation"])
         async with self.sessions() as session:
             events = (await session.scalars(select(models.TaskEvent).where(
                 models.TaskEvent.task_id == tid, models.TaskEvent.kind == "ai.dispatched"))).all()
             self.assertEqual(len(events), 1)
             self.assertEqual(events[0].detail["conversationTurn"], scope)
+            self.assertEqual(events[0].detail["carried"]["brief"], "")
+            self.assertNotIn(brief, str(events[0].detail))
         from app.services.dispatch_instructions import confirmed_turn
         task = models.Task(work_routing={"conversationTurn": {**scope, "executor": "dispatch", "state": "running"}})
         for claimed in (None, {**scope, "turnId": "stale"}, {**scope, "conversationId": "other"}):
             self.assertEqual(confirmed_turn(task, claimed), {})
         task.work_routing = {"conversationTurn": {**scope, "executor": "dispatch", "state": "completed"}}
         self.assertEqual(confirmed_turn(task, scope), {})
+
+    async def test_unconfirmed_turn_marker_preserves_ordinary_business_brief(self):
+        tid = await self.create()
+        brief = "Explicit business dispatch note. " * 12
+        response = await self.http.post(f"/api/v1/tasks/{tid}/ai-dispatch", json={
+            "brief": brief, "conversationTurn": {"conversationId": "unregistered", "turnId": "turn"},
+            "executionContext": {"strategy": "direct"}})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.calls[0]["extra"]["brief"], brief.strip())
+        async with self.sessions() as session:
+            event = (await session.scalars(select(models.TaskEvent).where(
+                models.TaskEvent.task_id == tid, models.TaskEvent.kind == ai_exec.EV_DISPATCHED))).one()
+            self.assertNotIn("conversationTurn", event.detail)
+            self.assertEqual(event.detail["carried"]["brief"], brief[:300])
 
     async def test_terminal_unclarified_and_active_conversation_are_not_dispatched(self):
         cases = [dict(archived_at=datetime.now(timezone.utc)), dict(triage_stage="intake"),
@@ -284,6 +306,198 @@ class AdminRequirementDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(result.json()["triageStage"], "intake")
         self.assertEqual((await self.post(result.json()["id"])).status_code, 409)
+        self.assertFalse(self.calls)
+
+    async def test_batch_lost_receipt_reuses_committed_admission_and_reconciles(self):
+        ids = [await self.create("first"), await self.create("second")]
+        body = {"taskIds": ids, "assigneeId": "runner:remote:pi"}
+        loop = asyncio.get_running_loop()
+        received = loop.create_future()
+        release_reply = threading.Event()
+        accepted = []
+
+        def lose_reply(ctx, task, files, picked, extra):
+            accepted.append((task.id, extra["dispatchId"]))
+            loop.call_soon_threadsafe(received.set_result, True)
+            release_reply.wait()
+            return {"ok": False, "uncertain": True, "error": "lost ACK",
+                    "runnerId": "remote", "runnerBootId": "boot"}
+
+        with patch.object(ai_exec, "dispatch_sync", side_effect=lose_reply), \
+             patch.object(ai_exec, "resolve_requested_sync", return_value={
+                 "id": body["assigneeId"], "runnerId": "remote", "runnerBootId": "boot"}), \
+             patch.object(tasks, "_push_task", new=AsyncMock()), \
+             patch.object(tasks, "_settle_work_dir", new=AsyncMock(return_value={"ok": True})), \
+             patch.object(tasks, "_attach_skills", new=AsyncMock()):
+            pending = asyncio.create_task(self.http.post("/api/v1/tasks/batch-dispatch", json=body))
+            try:
+                await asyncio.wait({received, pending}, return_when=asyncio.FIRST_COMPLETED)
+                if pending.done():
+                    self.fail(f"Transport was not reached: {pending.result().text}")
+                batch_id, attempt_id = accepted[0]
+                async with self.sessions() as session:
+                    self.assertIsNotNone(await session.get(models.Task, batch_id))
+                    milestones = list(await session.scalars(select(models.Milestone).where(
+                        models.Milestone.task_id == batch_id).order_by(models.Milestone.seq)))
+                    self.assertEqual([m.src_task_id for m in milestones], ids)
+                    stale = await dispatch_reconcile.candidates(
+                        session, now=datetime.now(timezone.utc) + timedelta(minutes=11))
+                    self.assertEqual([(c.attempt_id, c.runner_boot_id) for c in stale], [(attempt_id, "")])
+                overlap = await self.http.post("/api/v1/tasks/batch-dispatch", json=body)
+                self.assertEqual(overlap.status_code, 200, overlap.text)
+                self.assertTrue(overlap.json()["pending"])
+            finally:
+                release_reply.set()
+                first = await pending
+            self.assertEqual(first.status_code, 200, first.text)
+            self.assertTrue(first.json()["pending"])
+            self.assertEqual(first.json()["batchId"], overlap.json()["batchId"])
+            later = datetime.now(timezone.utc) + timedelta(minutes=2)
+            async with self.sessions() as session:
+                candidate, = await dispatch_reconcile.candidates(session, now=later)
+                self.assertEqual(candidate.runner_boot_id, "boot")
+                self.assertEqual(candidate.expected_ref, dispatch_identity.execution_ref(attempt_id))
+                state, _ = await dispatch_reconcile.apply_probe(
+                    session, candidate, {"state": "confirmed", "runnerOnline": True}, now=later)
+                self.assertEqual(state, "confirmed")
+                await session.commit()
+            replay = await self.http.post("/api/v1/tasks/batch-dispatch", json=body)
+            self.assertEqual(replay.status_code, 200, replay.text)
+            self.assertEqual(replay.json()["batchId"], batch_id)
+            self.assertFalse(replay.json()["pending"])
+            self.assertEqual(accepted, [(batch_id, attempt_id)])
+
+    async def test_batch_nonstart_releases_only_owned_transitions_and_unblocks_repo(self):
+        from app.services import autobatch
+        async with self.sessions() as session:
+            session.add(models.Repo(id="repo", project_id="project", ai_work_dir="work"))
+            await session.commit()
+        common = dict(repo_id="repo", integration_id="import")
+        ids = [await self.create(tid, **common) for tid in ("one", "two", "changed")]
+        await self.create("collecting", triage_stage="intake", **common)
+        await self.create("clarifying", triage_stage="clarifying", **common)
+        await self.create("archived", archived_at=datetime.now(timezone.utc), **common)
+        async with self.sessions() as session:
+            group, = await autobatch.group(session)
+            self.assertEqual(set(group["taskIds"]), set(ids))
+        body = {"taskIds": ids, "assigneeId": "runner:remote:pi"}
+        route = {"id": body["assigneeId"], "runnerId": "remote", "runnerBootId": "boot"}
+        with patch.object(ai_exec, "dispatch_sync", return_value={
+                **route, "ok": False, "uncertain": True, "error": "lost ACK"}), \
+             patch.object(ai_exec, "resolve_requested_sync", return_value=route), \
+             patch.object(tasks, "_push_task", new=AsyncMock()), \
+             patch.object(tasks, "_settle_work_dir", new=AsyncMock(return_value={"ok": True})), \
+             patch.object(tasks, "_attach_skills", new=AsyncMock()):
+            first = await self.http.post("/api/v1/tasks/batch-dispatch", json=body)
+            self.assertTrue(first.json()["pending"], first.text)
+            async with self.sessions() as session:
+                changed = await session.get(models.Task, "changed")
+                await task_status.mark(session, changed, "todo")
+                await task_status.mark(session, changed, "doing")
+                await session.commit()
+                candidate, = await dispatch_reconcile.candidates(
+                    session, now=datetime.now(timezone.utc) + timedelta(minutes=2))
+                state, shell = await dispatch_reconcile.apply_probe(session, candidate, {"state": "not-started"})
+                await session.commit()
+                self.assertEqual((state, shell.status), ("released", "cancel"))
+                self.assertEqual(changed.status, "doing")
+                self.assertNotIn("repo", await autobatch._busy_repos(session))
+                group, = await autobatch.group(session)
+                self.assertEqual(set(group["taskIds"]), {"one", "two"})
+                state, _ = await dispatch_reconcile.apply_probe(session, candidate, {"state": "not-started"})
+                self.assertEqual(state, "stale")
+
+    async def test_recovery_releases_legacy_batch_with_persisted_nonstart(self):
+        from app.services import task_events
+        await self.create("shell", status="doing")
+        await self.create("member")
+        async with self.sessions() as session:
+            shell = await session.get(models.Task, "shell")
+            member = await session.get(models.Task, "member")
+            session.add(models.Milestone(task_id=shell.id, src_task_id=member.id, seq=0, title="one"))
+            receipt = {"attemptId": shell.id, "batchId": shell.id}
+            task_events.record(session, member.id, "ai.batch_requested", receipt)
+            task_events.record(session, member.id, "ai.batched", receipt)
+            await task_status.mark(session, member, "doing")
+            await task_status.mark(session, shell, "todo")
+            task_events.record(session, shell.id, ai_exec.EV_DISPATCH_FAILED,
+                               {**receipt, "confirmedNotStarted": True, "expectedRef": "old"})
+            await session.commit()
+            later = datetime.now(timezone.utc) + timedelta(minutes=2)
+            old, = await dispatch_reconcile.candidates(session, now=later)
+            result = await dispatch_reconcile.probe(old)
+            action, _ = await dispatch_reconcile.apply_probe(session, old, result)
+            await session.commit()
+            self.assertEqual((action, shell.status, member.status), ("released", "cancel", "todo"))
+            self.assertEqual(await dispatch_reconcile.candidates(session, now=later), [])
+
+    async def test_rejected_batch_leaves_sources_available_for_a_new_attempt(self):
+        ids = [await self.create("a"), await self.create("b")]
+        body = {"taskIds": ids, "assigneeId": "runner:remote:pi"}
+        accepted = []
+
+        def dispatch(ctx, task, files, picked, extra):
+            accepted.append(extra["dispatchId"])
+            if len(accepted) == 1:
+                return {"ok": False, "error": "Runner declined"}
+            return {"ok": True, "issueId": dispatch_identity.execution_ref(extra["dispatchId"]),
+                    "runnerId": "remote", "assigneeCli": "pi", "provider": "runner"}
+
+        with patch.object(ai_exec, "dispatch_sync", side_effect=dispatch), \
+             patch.object(ai_exec, "resolve_requested_sync", return_value={"id": body["assigneeId"]}), \
+             patch.object(tasks, "_push_task", new=AsyncMock()), \
+             patch.object(tasks, "_settle_work_dir", new=AsyncMock(return_value={"ok": True})), \
+             patch.object(tasks, "_attach_skills", new=AsyncMock()):
+            rejected = await self.http.post("/api/v1/tasks/batch-dispatch", json=body)
+            self.assertEqual(rejected.status_code, 502, rejected.text)
+            async with self.sessions() as session:
+                self.assertEqual((await session.get(models.Task, ids[0])).status, "todo")
+                shell = await session.get(models.Task, rejected.json()["detail"]["batchId"])
+                self.assertEqual(shell.status, "cancel")
+            retry = await self.http.post("/api/v1/tasks/batch-dispatch", json=body)
+            self.assertEqual(retry.status_code, 200, retry.text)
+            replay = await self.http.post("/api/v1/tasks/batch-dispatch", json=body)
+            self.assertEqual(replay.json()["attemptId"], retry.json()["attemptId"])
+            self.assertEqual(len(set(accepted)), 2)
+            self.assertEqual(len(accepted), 2)
+
+            # Complete the real batch lifecycle. An HTTP replay after terminal
+            # settlement and a new round after an explicit reopen are distinct.
+            async with self.sessions() as session:
+                batch = await session.get(models.Task, retry.json()["batchId"])
+                await task_status.mark(session, batch, "done", engine=True, allow_incomplete=True)
+                await session.commit()
+            completed = await self.http.post("/api/v1/tasks/batch-dispatch", json=body)
+            self.assertEqual(completed.json()["batchId"], retry.json()["batchId"])
+            for tid in ids:
+                reopened = await self.http.patch(f"/api/v1/tasks/{tid}", json={"status": "todo"})
+                self.assertEqual(reopened.status_code, 200, reopened.text)
+            new_round = await self.http.post("/api/v1/tasks/batch-dispatch", json=body)
+            self.assertEqual(new_round.status_code, 200, new_round.text)
+            self.assertNotEqual(new_round.json()["batchId"], completed.json()["batchId"])
+            repeated = await self.http.post("/api/v1/tasks/batch-dispatch", json=body)
+            self.assertEqual(repeated.json()["batchId"], new_round.json()["batchId"])
+            self.assertEqual(len(accepted), 3)
+
+    async def test_ineligible_batch_member_rejects_whole_plan_and_survives_late_completion(self):
+        await self.create("ready")
+        for tid, state in (("archived", {"archived_at": datetime.now(timezone.utc)}),
+                           ("intake", {"triage_stage": "intake"}),
+                           ("clarifying", {"triage_stage": "clarifying"})):
+            await self.create(tid, **state)
+            result = await self.http.post("/api/v1/tasks/batch-dispatch", json={"taskIds": ["ready", tid]})
+            self.assertEqual(result.status_code, 409, result.text)
+        async with self.sessions() as session:
+            self.assertEqual(list(await session.scalars(select(models.Milestone))), [])
+            self.assertEqual(list(await session.scalars(select(models.TaskEvent))), [])
+            batch = models.Task(id="older-batch", title="Earlier batch", owner_client_id="owner", status="doing")
+            session.add(batch)
+            session.add(models.Milestone(task_id=batch.id, seq=0, title="Archived source", src_task_id="archived"))
+            await session.flush()
+            await task_status._close_batch_members(session, batch, engine=False)
+            archived = await session.get(models.Task, "archived")
+            self.assertEqual(archived.status, "todo")
+            self.assertIsNotNone(archived.archived_at)
         self.assertFalse(self.calls)
 
     async def test_batch_lost_receipt_reuses_committed_admission_and_reconciles(self):

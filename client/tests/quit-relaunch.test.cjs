@@ -77,6 +77,21 @@ test('a link received during shutdown replaces the original launch destination',
   assert.deepEqual(links, ['soduwork://first-chat/model']);
 });
 
+test('a macOS update quit suppresses relaunch and releases the guard on cancellation', () => {
+  const app = fakeApp();
+  const state = quitRelaunch.create(app);
+  state.setUpdateQuit(true);
+  assert.equal(state.quitting, true);
+  assert.equal(state.deferLaunch(), true);
+  state.setUpdateQuit(false);
+  assert.equal(state.deferLaunch(), false);
+  state.markQuitting();
+  state.deferLaunch();
+  state.setUpdateQuit(true);
+  app.emit('will-quit');
+  assert.deepEqual(app.relaunches, []);
+});
+
 test('multiple launches retain distinct files once and preserve source/profile arguments', () => {
   const app = fakeApp();
   const oldFile = path.resolve('old.txt'), a = path.resolve('space 中文.txt'), b = path.resolve('second.txt');

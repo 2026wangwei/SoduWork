@@ -138,6 +138,16 @@ test('invalid model configuration is rejected in each selected language', async 
   assert.ok(f.requests.every(request => request.method === 'PUT' && request.path === '/api/v1/admin/model-defs'))
 })
 
+test('client release upload sends one installer and channel without a signing manifest', async t => {
+  const f = await fixture(t)
+  f.respond(200, { ok: true, created: true })
+  await f.api.uploadClientRelease(new Blob(['synthetic installer']), { channel: 'beta' })
+  assert.equal(f.requests[0].path, '/api/v1/admin/client-releases/upload')
+  assert.match(f.requests[0].body, /name="installer"/)
+  assert.match(f.requests[0].body, /name="channel"\r\n\r\nbeta/)
+  assert.doesNotMatch(f.requests[0].body, /name="bundle"/)
+})
+
 for (const [kind, operation] of Object.entries(authenticatedOperations)) {
   test(`${kind}: a previous session's 401 preserves the new session`, async t => {
     const f = await fixture(t)

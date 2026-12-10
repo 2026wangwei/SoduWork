@@ -53,6 +53,14 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(ctx["version"], version)
                 self.assertEqual(ctx["tag"], "v" + version)
 
+    def test_slashless_maintenance_branch_verifies_its_own_head(self):
+        ctx = release.context({**self.env, "GITHUB_REF": "refs/heads/release1.2.x"})
+        gate = {"protection_rules": [{"type": "required_reviewers", "reviewers": [{"id": 1}]}]}
+        with patch.object(release, "api", side_effect=[{"private": False}, gate,
+                          {"object": {"sha": ctx["commit"]}}]) as api:
+            release.preflight(ctx)
+            api.assert_called_with("/git/ref/heads/release1.2.x")
+
     def test_rolling_identity_uses_the_checked_out_version_and_protected_series(self):
         env = {**self.env, "RELEASE_VERSION": "rolling", "RELEASE_COMPONENT": "all"}
         release.write(self.root / "client/version.json", {"version": "1.2.7"})
@@ -60,7 +68,7 @@ class ReleaseTests(unittest.TestCase):
             ctx = release.context(env)
             self.assertEqual((ctx["version"], ctx["tag"]), ("1.2.7", "v1.2.7"))
             for fields in [{"RELEASE_COMPONENT": "source"}, {"GITHUB_REF_PROTECTED": "false"},
-                           {"GITHUB_REF": "refs/heads/release/1.3.x"}]:
+                           {"GITHUB_REF": "refs/heads/release/1.3.x"}, {"GITHUB_REF": "refs/heads/release1.2.x"}]:
                 with self.assertRaises(ValueError):
                     release.context({**env, **fields})
 

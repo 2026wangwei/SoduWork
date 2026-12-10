@@ -154,7 +154,7 @@ class LocalEventArchiveBoundsTests(unittest.TestCase):
             nonlocal signature_calls
             signature_calls += 1
             if signature_calls == 2:
-                local_base._append_events(self.ref, [{"seq": 601}])
+                local_base._write_event_batch(self.ref, [{"seq": 601}])
             return signature_for(stream, since, limit)
 
         with patch.object(local_base, "_tail_signature", side_effect=append_at_validation):

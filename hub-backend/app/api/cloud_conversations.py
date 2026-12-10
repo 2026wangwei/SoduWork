@@ -11,7 +11,7 @@ from ..db import get_session
 from ..deps import current_ai_client
 from ..models import Task, TaskEvent
 from ..services import ai_exec, cloud_conversations as svc
-from ..services import conversation_handoffs, task_access
+from ..services import conversation_handoffs, conversation_content, task_access
 from ..services import tasks as task_svc
 
 router = APIRouter(prefix="/api/v1/cloud-conversations", tags=["cloud-conversations"])
@@ -127,8 +127,8 @@ async def directory(
             "taskId": str(task["id"]),
             "transferId": str(handoff.transfer_id or ""),
             "ref": ref,
-            "title": str((task.get("title") if task.get("conversationReview") else source.get("title"))
-                         or task.get("title") or "Cloud conversation")[:200],
+            "title": task["title"] if task.get("conversationReview") else conversation_content.CLOUD_TITLE,
+            "titleFromContent": not bool(task.get("conversationReview")),
             "conversationReview": task.get("conversationReview"),
             "at": task.get("updatedAt") or task.get("created"),
             "state": state,
@@ -218,7 +218,7 @@ async def branch(task_id: str, body: dict = Body(default_factory=dict),
         provider = current_choice.get("providerId", "")
     if not agent_id:
         raise HTTPException(status_code=409, detail="current Agent is unavailable")
-    if (handoff.options or {}).get("inputs"):
+    if (handoff.options or {}).get("inputCount") or (handoff.options or {}).get("inputs"):
         raise HTTPException(status_code=409, detail="conversation attachments must be attached again on the new Runner")
 
     event = await ai_exec.last_dispatch_event(session, task_id)

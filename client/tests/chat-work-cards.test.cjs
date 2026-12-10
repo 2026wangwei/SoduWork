@@ -195,6 +195,51 @@ test('多张需求卡使用原生消息索引，历史分页加载后回到各�
     [{id:first.cardId,index:2},{id:second.cardId,index:3},{id:third.cardId,index:3}]);
 });
 
+test('mounted earlier pages use their own absolute indices and retain interactive creation receipts', async () => {
+  const h = boot();
+  h.ctx._sessionId = 'paged'; h.ctx._ref = 'native-ref';
+  const page = {messages:[{role:'user'},{role:'assistant'}], history:{messageIndices:[12,13]}};
+  h.ctx._snap = {messages:page.messages.slice(0,1), history:{messageIndices:[12]}};
+  const requirement = await h.cards.prepare(command);
+  requirement.onCardState({phase:'succeeded',receipt:{id:'created',title:'已创建的需求'}});
+  requirement.onCardClose();
+  const automation = await h.cards.prepare({id:'work.automation.create',text:'每天提醒'});
+  automation.onCardState({phase:'succeeded',receipt:{id:'scheduled',title:'已设置的提醒'}});
+  automation.onCardClose();
+  await h.cards.flush();
+  const reopened = boot(h.shared);
+  reopened.ctx._ref = 'native-ref'; reopened.ctx._snap = {messages:[{role:'user'}],history:{messageIndices:[240]}};
+  reopened.ctx._mount = () => ({querySelector:selector => selector === '#nchatList' ? {children:[]} : null});
+  await reopened.cards.restore('paged');
+  const ids = [requirement.cardId, automation.cardId];
+  assert.deepEqual([...reopened.cards.timeline(reopened.ctx._snap.messages)], []);
+  assert.deepEqual(JSON.parse(JSON.stringify(reopened.cards.timeline(page.messages, 0, page))),
+    ids.map(id => ({id,index:1})));
+
+  const element = () => ({
+    isConnected:true, dataset:{}, children:[],
+    append(...nodes) { this.children.push(...nodes); },
+    appendChild(node) { this.append(node); },
+    replaceChildren() { this.children.length = 0; },
+    querySelector(selector) { return this.children.find(node => selector === '.nchat-work-record' && node.className.includes('nchat-work-record')); },
+  });
+  reopened.g.document.createElement = element;
+  const slots = ids.map(id => { const node = element(); node.dataset.workCardSlot = id; return node; });
+  const container = {querySelectorAll:() => slots};
+  reopened.cards.paintPage(container);
+  const firstPaint = slots.map(slot => slot.children[0]);
+  reopened.cards.paintPage(container);
+  for (const [index, slot] of slots.entries()) {
+    assert.equal(slot.children.length, 1);
+    assert.equal(slot.children[0], firstPaint[index], 'the original DOM node is retained');
+    slot.children[0].children.at(-1).onclick();
+  }
+  assert.deepEqual(reopened.calls.opened.map(call => call.command.id), ['work.requirement.create','work.automation.create']);
+  slots[1].isConnected = false;
+  firstPaint[1].children.at(-1).onclick();
+  assert.equal(reopened.calls.opened.length, 2, 'an evicted page can no longer activate a card');
+});
+
 test('已启动会话先恢复消息再激活卡片，读取卡片不会提前重建表单', async () => {
   const h=boot(), seed=await h.cards.prepare(command); await h.cards.flush();
   h.cards.detach(); h.ctx._ref='native-ref'; h.calls.opened.length=0;

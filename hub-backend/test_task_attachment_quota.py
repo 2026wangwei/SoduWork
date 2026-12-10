@@ -45,12 +45,80 @@ class TaskAttachmentQuotaTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(storage, "get_settings", return_value=self.settings))
         self.enterContext(patch.object(storage, "_LOCAL_DIR", str(self.root / "objects")))
 
-    async def upload(self, device, user, data, sessions=None):
+    async def upload(self, device, user, data, sessions=None, *, upload_id=None):
         client = SimpleNamespace(id=device, user_ref=user)
         async with (sessions or self.sessions)() as session:
             return await attachments._save_attachment(
-                session, client, "task-" + device, UploadFile(filename="input.txt", file=io.BytesIO(data)),
+                session, client, "task-" + device, UploadFile(filename="input.txt", file=io.BytesIO(data)), upload_id=upload_id,
             )
+
+    async def test_retried_uploads_reuse_committed_object_before_charging_quota(self):
+        with patch.object(attachments.storage, "put_stream", wraps=attachments.storage.put_stream) as put:
+            rows = await asyncio.gather(*(self.upload("one", "u1", b"1234", upload_id="same") for _ in range(2)))
+            replay = await self.upload("one", "u1", b"1234", upload_id="same")
+            self.assertEqual([row.id for row in rows], [replay.id, replay.id])
+            put.assert_called_once()
+            with self.assertRaises(HTTPException) as conflict:
+                await self.upload("one", "u1", b"4321", upload_id="same")
+            self.assertEqual(conflict.exception.status_code, 409)
+            self.settings.attach_owner_quota_bytes = self.settings.attach_org_quota_bytes = None
+            distinct = await self.upload("one", "u1", b"1234", upload_id="new")
+            self.assertNotEqual(distinct.id, replay.id)
+            self.assertEqual(put.call_count, 2)
+
+    async def test_minio_staging_uses_configured_volume_and_fails_early_if_unwritable(self):
+        from app.services import artifact_staging
+        volume = self.root / "volume"
+        settings = SimpleNamespace(artifact_staging_dir=str(volume), minio_endpoint="synthetic")
+        with patch.object(attachments.storage, "get_settings", return_value=settings), \
+             patch.object(attachments.storage, "_LOCAL_DIR", str(volume / "unused")), \
+             patch.object(attachments.storage, "put_stream", return_value="minio") as put:
+            artifact_staging.validate_directory()
+            row = await self.upload("one", "u1", b"abc")
+            self.assertEqual(row.backend, "minio")
+            put.assert_called_once()
+            put.side_effect = OSError("interrupted object upload")
+            with patch.object(attachments.storage, "delete", return_value=True) as remove:
+                with self.assertRaises(OSError):
+                    await self.upload("two", "u2", b"x")
+                remove.assert_called_once()
+                self.assertEqual(remove.call_args.args[1], "minio")
+            self.assertEqual(list(volume.iterdir()), [])
+            blocker = volume / "file"
+            blocker.touch()
+            settings.artifact_staging_dir = str(blocker / "dir")
+            with self.assertRaisesRegex(RuntimeError, "ARTIFACT_STAGING_DIR"):
+                artifact_staging.validate_directory()
+
+    async def test_simultaneous_devices_share_owner_quota_and_org_caps_other_owners(self):
+        results = await asyncio.gather(self.upload("one", "u1", b"1234"),
+                                       self.upload("two", "u1", b"1234"), return_exceptions=True)
+        errors = [item for item in results if isinstance(item, HTTPException)]
+        self.assertEqual([(item.status_code, item.detail) for item in errors], [(413, "attachment_owner_quota_exceeded")])
+        async with self.sessions() as db:
+            row = (await db.scalars(select(Attachment))).one()
+            self.assertEqual(row.evidence_meta["sha256"], hashlib.sha256(b"1234").hexdigest())
+        with self.assertRaises(HTTPException) as error:
+            await self.upload("three", "u2", b"123")
+        self.assertEqual(error.exception.detail, "attachment_org_quota_exceeded")
+        self.assertEqual((await self.upload("three", "u2", b"12")).size, 2)
+
+    async def test_legacy_charges_storage_failure_and_deletion_release_the_reservation(self):
+        async with self.sessions() as db:
+            legacy = Attachment(id="legacy", task_id="existing", uploaded_by="user:u1",
+                                size=4, role="input", filename="old", storage_key="att/existing/old")
+            db.add(legacy)
+            await db.commit()
+        with self.assertRaises(HTTPException) as error:
+            await self.upload("current", "u1", b"x")
+        self.assertEqual(error.exception.detail, "attachment_owner_quota_exceeded")
+        async with self.sessions() as db:
+            await db.delete(await db.get(Attachment, "legacy"))
+            await db.commit()
+        with patch.object(attachments.storage, "put_stream", side_effect=OSError("Unavailable")):
+            with self.assertRaises(OSError):
+                await self.upload("current", "u1", b"1234")
+        self.assertEqual((await self.upload("current", "u1", b"1234")).size, 4)
 
     def freeze_attachment_clock(self):
         now = datetime(2026, 1, 1, microsecond=123456, tzinfo=timezone.utc)

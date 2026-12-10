@@ -54,19 +54,23 @@ def context(env=None):
     repo = env.get("GITHUB_REPOSITORY", "")
     require(re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo), "Invalid repository")
     require(env.get("GITHUB_EVENT_NAME") == "workflow_dispatch", "Release requires workflow_dispatch")
-    require(env.get("GITHUB_REF") == f"refs/heads/{release_branch(version)}",
+    branch = env.get("GITHUB_REF", "").removeprefix("refs/heads/")
+    canonical = release_branch(version)
+    require(env.get("GITHUB_REF") in ("refs/heads/" + canonical, "refs/heads/" + canonical.replace("/", "")),
             "Use the matching release/X.Y.x maintenance branch")
     require(env.get("GITHUB_REF_PROTECTED") == "true", "Release branch must be protected")
     require(env.get("PUBLIC_RELEASE_REPOSITORY") == repo, "Configure PUBLIC_RELEASE_REPOSITORY explicitly")
     sha, run = env.get("GITHUB_SHA", ""), env.get("GITHUB_RUN_ID", "")
     require(re.fullmatch(r"[a-f0-9]{40}", sha) and re.fullmatch(r"[1-9]\d*", run), "Missing GitHub identity")
+    require(not rolling or branch == canonical, "Rolling drafts require the canonical maintenance branch")
     tag = f"v{version}"
-    return dict(schema=1, component=component, version=version, repository=repo, commit=sha, runId=run, tag=tag)
+    return dict(schema=1, component=component, version=version, repository=repo,
+                commit=sha, runId=run, tag=tag, **({"releaseBranch": branch} if branch != canonical else {}))
 
 
-def api(route, optional=False, *, payload=None, method=None):
+def api(route, optional=False, *, payload=None, repository=None, method=None):
     require(os.environ.get("GITHUB_API_URL") == "https://api.github.com", "Public GitHub API required")
-    request = urllib.request.Request("https://api.github.com/repos/" + os.environ["GITHUB_REPOSITORY"] + route,
+    request = urllib.request.Request("https://api.github.com/repos/" + (repository or os.environ["GITHUB_REPOSITORY"]) + route,
         method=method, data=json.dumps(payload).encode("utf-8") if payload is not None else None,
         headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"],
                  "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
@@ -125,7 +129,7 @@ def preflight(ctx):
     environment = api("/environments/public-release")
     require(any(rule.get("type") == "required_reviewers" and rule.get("reviewers")
                 for rule in environment.get("protection_rules", [])), "Configure required reviewers on public-release")
-    require(api("/git/ref/heads/" + release_branch(ctx["version"]))["object"]["sha"] == ctx["commit"], "Release branch moved")
+    require(api("/git/ref/heads/" + ctx.get("releaseBranch", release_branch(ctx["version"])))["object"]["sha"] == ctx["commit"], "Release branch moved")
 
 
 def fingerprint(file):

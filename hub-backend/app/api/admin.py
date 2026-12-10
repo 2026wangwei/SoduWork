@@ -3,8 +3,8 @@ device management. Superusers see all records; other users see their department 
 unassigned devices. Client.user_ref determines device ownership.
 """
 import logging
-import re
 import uuid
+import re
 from datetime import date as calendar_date
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
