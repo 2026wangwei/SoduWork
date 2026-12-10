@@ -154,7 +154,7 @@ async def _collect(session, task, handoff, execution):
         raise HTTPException(409, "本轮仍有成果文件未收齐，不能保存不完整成果")
     rows = list((await session.scalars(select(Attachment).where(
         Attachment.task_id == task.id, Attachment.source_ref == execution.ref)
-        .order_by(Attachment.created_at, Attachment.id))).all())
+        .order_by(*Attachment.chronological_order()))).all())
     manifest = delivery_manifest.build(rows, source_ref=execution.ref)
     current = list(manifest.get("primary") or []) + list(manifest.get("supporting") or [])
     if not current:

@@ -84,6 +84,20 @@ app.whenReady().then(async () => {
     assert.equal(await js('homeSends.at(-1)[2].modelName'), name);
     mark(source + ' sole model replaces an inherited invalid default on a genuinely new homepage and reaches first send explicitly');
   }
+  const twins = ['a', 'b'].map(providerId => ({ name: 'shared', label: 'Account ' + providerId,
+    providerName: 'Gateway', providerId }));
+  assert.equal(await fresh({usable: twins}), true);
+  await click('#cpModelBtn'); await click('[data-model-provider="b"]');
+  await click('#cpModelBtn');
+  assert.deepEqual(await js(`Array.from(document.querySelectorAll('[data-model][aria-pressed="true"]'), e => e.dataset.modelProvider)`), ['b']);
+  await click('[data-model-close]');
+  await click('#cpInput');
+  await win.webContents.debugger.sendCommand('Input.insertText', {text: 'First turn with Account b.'});
+  const sentBefore = await js('homeSends.length'); await click('#cpGo');
+  await until('homeSends.length===' + (sentBefore + 1));
+  assert.equal(await js('homeSends.at(-1)[2].modelName'), 'shared');
+  assert.equal(await js('homeSends.at(-1)[2].modelProviderId'), 'b');
+  mark('Selecting the second same-named model reaches first send with the exact provider');
   assert.equal(await fresh(catalog(local, '本机手动选择', true)), true);
   await click('#cpModelBtn'); await until('!!document.querySelector(' + JSON.stringify('[data-model="' + local + '"]') + ')');
   await click('[data-model="' + local + '"]');

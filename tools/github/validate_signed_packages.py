@@ -1,4 +1,4 @@
-"""Build signed Linux installers and run native acceptance without creating a Release."""
+"""Build signed installers and run native acceptance without creating a Release."""
 from __future__ import annotations
 
 import argparse
@@ -10,7 +10,7 @@ from release import ROOT, expected, fingerprint, read, require, write
 from validate_packages import validation_context
 
 
-def validate(folder, *, ctx=None, root=ROOT):
+def validate(folder, *, shard="linux", ctx=None, root=ROOT):
     ctx = validation_context() if ctx is None else ctx
     # Signed downloads still require the reviewed binary distribution scope.
     require(read(root / "tools/distribution/PUBLIC-SOURCE.json").get("sourceOnly") is False,
@@ -20,21 +20,26 @@ def validate(folder, *, ctx=None, root=ROOT):
             "Signed validation requires completed third-party review")
     folder = Path(folder).resolve()
     folder.mkdir(parents=True, exist_ok=False)
-    with tempfile.TemporaryDirectory(prefix="soduwork-signed-linux-validation-") as temporary:
-        checks = native(ctx, "linux", folder, Path(temporary))
-    require(checks.get("ok") is True, "Native Linux acceptance did not pass")
+    with tempfile.TemporaryDirectory(prefix=f"soduwork-signed-{shard}-validation-") as temporary:
+        if shard == "windows":
+            checks = native(ctx, shard, folder, Path(temporary), preserve_release_history=True)
+        else:
+            checks = native(ctx, shard, folder, Path(temporary))
+    require(checks.get("ok") is True, f"Native {shard} acceptance did not pass")
     from release import validate_linux_signing
-    validate_linux_signing(ctx, checks)
-    report = {**ctx, "shard": "linux", "validationOnly": True, "publicDistributionAllowed": False,
-              "acceptance": checks, "files": [fingerprint(folder / name) for name in expected(ctx, "linux")]}
+    if shard == "linux":
+        validate_linux_signing(ctx, checks)
+    report = {**ctx, "shard": shard, "validationOnly": True, "publicDistributionAllowed": False,
+              "acceptance": checks, "files": [fingerprint(folder / name) for name in expected(ctx, shard)]}
     # Deliberately not a linux-receipt.json: these artifacts cannot enter the
     # protected Release pipeline or substitute for another run's candidate.
-    write(folder / "signed-linux-validation.json", report)
+    write(folder / f"signed-{shard}-validation.json", report)
     return report
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--shard", choices=("windows", "linux"), default="linux")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    validate(args.output)
+    validate(args.output, shard=args.shard)

@@ -218,6 +218,8 @@ sh start.sh --desktop
 
 首次下载较慢时可以超过五分钟。安装包每新增 64 KiB，启动器就会重新计算五分钟时限。如果服务器连续 60 秒没有发送数据，下载会超时。可在 `startup.log` 查看已接收的字节数。
 
+遇到临时连接故障、传输中途断开或 HTTP 503 时，下载器会在原有时限内向同一来源再试一次。如果服务器支持字节范围请求，下一次请求可以从已保存的位置续传。更换下载源或指定离线归档后，可运行 `.\start.cmd --prepare-runtime portablegit` 单独准备 PortableGit，并沿用桌面实例的 `--data-dir`。
+
 PortableGit 默认从官方 Git for Windows 发布地址下载。需要镜像时，设置 `SODUWORK_PORTABLE_GIT_MIRROR` 为镜像根地址，文件按 `<mirrorRoot>/v2.55.0.windows.4/<官方原文件名>` 提供。x64 文件名为 `PortableGit-2.55.0.4-64-bit.7z.exe`，arm64 为 `PortableGit-2.55.0.4-arm64.7z.exe`。请先确认镜像提供固定版本和当前架构的文件；项目不预设 PortableGit 镜像。
 
 将下面的示例地址替换成自己可用的镜像地址：
@@ -256,7 +258,9 @@ sh start.sh --desktop --port 18990
 
 ### 浏览器能打开，桌面端打不开
 
-Electron 二进制文件的下载有十分钟超时限制。超时后，按上面的代理说明配置，或为 Electron 单独指定能访问的镜像，再运行同一个启动命令。npm 注册表镜像不控制这次二进制下载。例如，按终端类型设置 Electron 镜像。
+Electron 二进制文件默认下载时限为十分钟。遇到临时连接故障或 HTTP 503 且仍有剩余时间时，启动器会自动重试一次。如果仍然失败，可配置代理或 Electron 镜像，再用相同的 `--data-dir` 和 `--prepare-runtime electron` 单独准备 Electron 及其所需的 npm 包，全程无需启动 Hub。若已有 Electron 下载缓存，可将 `electron_config_cache` 指向缓存根目录，保留子目录结构，并使用与缓存相同的版本、平台、架构和下载源。
+
+使用 Electron 镜像时，在运行启动器的终端中设置镜像地址。
 
 macOS/Linux：
 
@@ -292,6 +296,8 @@ start.cmd --desktop
 
 源码启动器的 Linux 桌面模式会提前拒绝 root 用户（包括通过 `sudo` 启动），在创建实例数据或安装依赖前给出提示；`--check --desktop` 和 `--prepare-only --desktop` 也会执行此检查。请在普通用户的图形会话中运行 `sh start.sh --desktop`；服务器只需运行 `sh start.sh`。
 
+普通用户可在图形会话启动前运行 `sh start.sh --prepare-runtime electron` 提前准备 Electron。
+
 Linux 安装验收先检查 `.deb` / `.rpm` 的首次安装是否已提供密钥服务依赖，再使用隔离的真实 GNOME 密钥环检查首次启动、重启和升级后的密文读取。当前升级场景复用首次安装的依赖，不证明旧环境升级时能自动补齐新增依赖；容器验收也不替代 GNOME/KDE、Wayland/X11 的真实桌面登录与解锁验证。
 
 需要先看管理端时，Windows 双击 `start.cmd`，macOS 双击 `start.command`，Linux 运行 `sh start.sh`。浏览器管理端用于管理配置，不是桌面的 AI 对话工作区。
@@ -320,6 +326,8 @@ macOS 桌面进程保留当前用户的系统主目录，以便访问默认钥�
 | 只启动浏览器管理端 | `sh start.sh` |
 | 只检查环境 | `sh start.sh --check --desktop` |
 | 提前下载和构建，暂不启动 | `sh start.sh --prepare-only --desktop` |
+| 单独准备 Electron | `sh start.sh --prepare-runtime electron` |
+| 单独准备 PortableGit（Windows PowerShell） | `.\start.cmd --prepare-runtime portablegit` |
 | 不自动打开浏览器 | `sh start.sh --desktop --no-browser` |
 | 指定独立的数据目录 | `sh start.sh --desktop --data-dir "D:/SoduWork-data"` |
 

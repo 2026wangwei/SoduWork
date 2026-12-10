@@ -264,6 +264,19 @@ async function openCachedCopy(f) {
   return handle;
 }
 
+test('first-send unwraps only the automatic title and preserves the complete native prompt', async t => {
+  const f = await fixture(t, catalog.runtime('pi'));
+  const handle = await f.open();
+  const topic = '登录页面Web测试用例设计提示词';
+  const text = `<details>\n<summary>${topic}</summary>\n` + '合成提示词正文。\n'.repeat(100) + '</details>';
+  const result = await f.send(handle, text);
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(f.turns, [{ adapter: 'pi', text }]);
+  const title = require('../main/conversation/titles').read(f.app, handle.sessionId);
+  assert.equal(title?.title, topic);
+  assert.equal(title?.generatedTitle, topic);
+});
+
 test('confirmed task materials are rejected before issuing an existing cloud continuation', async t => {
   const cloudSends = [];
   let cloudSessionId;
@@ -563,7 +576,7 @@ for (const spec of catalog.runtimes()) {
     assert.equal(f.turns.length, 1, 'the actual selected adapter received the turn');
     assert.equal(f.enrollments(), 1, 'valid cached identity adds no enrollment request');
     const savedTitle = require('../main/conversation/titles').read(f.app, handle.sessionId)?.title;
-    assert.match(savedTitle, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}｜First message$/);
+    assert.equal(savedTitle, 'First message');
     assert.equal(handle.historyRow().title, savedTitle);
     f.expire();
     assert.equal(f.sessionReady(), false);

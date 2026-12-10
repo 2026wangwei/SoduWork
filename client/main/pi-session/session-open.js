@@ -156,6 +156,9 @@ async function open(opts) {
     }
   }
   let modelName = explicitModel ? opts.modelName : savedModel?.data?.name || archivedLocalModel;
+  // 持久化的选择带 providerId：同名模型（不同 provider 或显示名）时恢复态需要它做精确匹配，
+  // 旧 entry 没有该字段时保持空串并回退既有行为。
+  const savedProviderId = String(savedModel?.data?.providerId || '').trim();
   const localChoice = name => String(name || '').startsWith('local:') ||
     require('./image-model').imageChoice(name)?.name.startsWith('local:');
   if (require('./image-model').imageChoice(modelName) && ((goal.intent === 'goal' && restoredMode.visible) || opts.taskRef)) {
@@ -163,20 +166,27 @@ async function open(opts) {
   }
   let resetSavedModel = false;
   const allowHistoricalModel = Boolean(opts.resumePath || opts.resumedConversation);
-  let prep = await modelConfig.prepare(app, identity, modelName, { allowHistorical: allowHistoricalModel, resumePath: opts.resumePath });
+  // Identical model names across providers are distinct picker rows. An explicit
+  // composer pick carries the picked provider id; a resumed selection reuses its
+  // persisted provider so the restore matches the same row instead of a
+  // name-only lookup that can land on another provider's model.
+  const prepProviderId = explicitModel ? String(opts.modelProviderId || '').trim() : savedProviderId;
+  let prep = await modelConfig.prepare(app, identity, modelName, {
+    allowHistorical: allowHistoricalModel, providerId: prepProviderId, resumePath: opts.resumePath,
+  });
   _openTiming('model-prepared', openStarted);
   // A conversation can outlive a personal model.  Its historical selection
   // must not make the whole conversation unopenable after that model is
   // removed from the personal model catalog; retry once with the current default and clear
   // the stale selection for future resumes.
   const canRecoverStaleModel = Boolean(opts.resumePath || opts.resumedConversation) &&
-    !prep?.providerPinned && prep?.code !== 'LOCAL_AGENT_DEFAULT_UNAVAILABLE';
+    !prepProviderId && !prep?.providerPinned && prep?.code !== 'LOCAL_AGENT_DEFAULT_UNAVAILABLE';
   // Some older Hub releases returned a successful default configuration even
   // when the requested historical model had already been retired. Treat a
   // different returned model as stale in a resumed conversation so the same
   // recovery path is used instead of letting the SDK fail later with a vague
   // "model unavailable" error.
-  const returnedModel = String(prep?.model?.id || '').trim();
+  const returnedModel = String(prep?.model?.selectionName || prep?.model?.id || '').trim();
   const returnedDifferentModel = Boolean(prep.ok && !prep.model?.localOnly && modelName && returnedModel && returnedModel !== modelName);
   // A historical archive may predate the durable model-selection entry. In
   // that case `modelName` is empty, but the Hub can still reject its own stale
@@ -307,8 +317,13 @@ async function open(opts) {
   if (access && (!savedAccess || savedAccess.data?.mode !== access.policy.mode)) {
     piSession.sessionManager.appendCustomEntry('soduwork.access.policy', access.policy);
   }
-  if (resetSavedModel || ((explicitModel || prep.model.localOnly) && savedModel?.data?.name !== modelName)) {
-    piSession.sessionManager.appendCustomEntry('soduwork.model.selection', { name: modelName });
+  if (resetSavedModel || ((explicitModel || prep.model.localOnly) &&
+      (savedModel?.data?.name !== modelName || savedProviderId !== prepProviderId))) {
+    // An explicit picker pick persists its provider as a pair; identical model
+    // names across providers would restore as name-only rows otherwise.
+    piSession.sessionManager.appendCustomEntry('soduwork.model.selection', { name: modelName,
+      ...(explicitModel && modelName && !prep.model.localOnly && prepProviderId
+        ? { providerId: prepProviderId } : {}) });
   } else if (require('./image-model').imageChoice(modelName) && !savedModel) {
     piSession.sessionManager.appendCustomEntry('soduwork.model.selection', { name: modelName });
   }
@@ -443,10 +458,10 @@ async function open(opts) {
   const materializedMedia = new Set();
   const turnQueue = createTurnQueue(undefined, result => result?.summaryOnly ? undefined : handle.captureDelivery?.());
   const modelRecovery = require('./model-recovery').create({
-    beforeRetry: async ({ authExpired, modelName } = {}) => {
+    beforeRetry: async ({ authExpired, modelName, modelProviderId } = {}) => {
       if (!authExpired) return;
       // The queue applies a newly selected model before normal send preflight.
-      if (typeof modelName === 'string' && modelName !== modelSelection.view().activeName) return;
+      if (typeof modelName === 'string' && modelSelection.needsApply(modelName, modelProviderId)) return;
       const refreshed = await refreshModelTicketIfNeeded(true);
       if (!refreshed.ok) throw Object.assign(new Error(refreshed.reason || '模型会话凭据刷新失败'), {
         failureKind: 'model-ticket-renewal', retrySafe: refreshed.retryable === true,
@@ -540,9 +555,9 @@ async function open(opts) {
     }
   }
   const modelSelection = require('../conversation/model-selection').create({
-    name: modelName, model: prep.model,
+    name: modelName, model: prep.model, providerId: prepProviderId,
     generation: modelConfig.generation,
-    resolve: async name => {
+    resolve: async (name, providerId) => {
       // Keep strict Hub deployments usable after the 30-minute device session
       // expires.  The fallback request still handles older compatibility
       // deployments, but renewing here avoids sending a stale session at all.
@@ -552,9 +567,10 @@ async function open(opts) {
           if (fresh) identity.session = fresh;
         } catch (_) { /* fetchSelection will perform the bounded secret fallback */ }
       }
-      return modelConfig.fetchSelection(identity, name, 8000, global.fetch, false, 'pi', { app });
+      return modelConfig.fetchSelection(identity, name, 8000, global.fetch, false, 'pi', { app, providerId });
     },
-    persist: name => piSession.sessionManager.appendCustomEntry('soduwork.model.selection', { name }),
+    persist: (name, providerId) => piSession.sessionManager.appendCustomEntry('soduwork.model.selection',
+      { name, ...(String(providerId || '').trim() ? { providerId: String(providerId).trim() } : {}) }),
     changed: () => _emit({ kind: 'model-selection' }),
     async apply(next) {
       if (next.modality === 'image') {
@@ -586,7 +602,7 @@ async function open(opts) {
       // A queued task may use a different model from the composer's future
       // selection. Renew the model already applied to this turn, never swap it.
       const name = prep.model.localOnly ? prep.model.modelRef || modelSelection.view().activeName || ''
-        : prep.model.id || modelSelection.view().activeName || '';
+        : prep.model.selectionName || prep.model.id || modelSelection.view().activeName || '';
       if (prep.model.localOnly && !String(name).startsWith('local:')) {
         return { ok: false, reason: 'Local model reference is unavailable; select the local model again.' };
       }
@@ -596,7 +612,8 @@ async function open(opts) {
           if (fresh) identity.session = fresh;
         } catch (_) { /* the request helper can still use the compatibility bridge */ }
       }
-      const next = await modelConfig.fetchSelection(identity, name, 8000, global.fetch, true, 'pi', { app });
+      const next = await modelConfig.fetchSelection(identity, name, 8000, global.fetch, true, 'pi',
+        { app, providerId: prep.model.quotaProvider || '' });
       if (!next || !next.ok || !next.model) {
         return { ok: false, reason: (next && next.reason) || '模型对话凭据刷新失败，请重试',
           retryable: !prep.model.localOnly && (['MODEL_CONFIG_TIMEOUT', 'MODEL_CONFIG_NETWORK_ERROR',
@@ -715,7 +732,7 @@ async function open(opts) {
     modelRecovery.clear();
     const completion = turnQueue.run(next, async () => {
       if (next.options.controlled) return next.options.controlled.execute(handle, next.text, next.attachments);
-      await modelSelection.applyForTurn(next.options.modelName);
+      await modelSelection.applyForTurn(next.options.modelName, next.options.modelProviderId);
       if (next.stopRequested) return { ok: true, cancelled: true, manualStop: true };
       if (next.options.summaryReceipt) return modelRecovery.summarize(state, next);
       next.messageFrom = piSession.messages?.length || 0;

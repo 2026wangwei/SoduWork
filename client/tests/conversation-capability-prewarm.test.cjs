@@ -124,7 +124,7 @@ test('cloud or non-Pi capability menus do not wait for local Pi warmup', async (
 });
 
 const sessionSource = fs.readFileSync(path.resolve(__dirname, '../main/pi-session/session.js'), 'utf8');
-assert.match(sessionSource, /async function prewarm[\s\S]*?modelConfig\.prepare\(app, identity, modelName\)/,
+assert.match(sessionSource, /async function prewarm[\s\S]*?modelConfig\.prepare\(app, identity, modelName, \{providerId\}\)/,
   'Pi warmup must prepare the same model environment that session.open consumes');
 assert.match(sessionSource, /async function prewarmResources[\s\S]*?sessionResources\(/,
   'Pi warmup must prime extension/resource discovery before the first local send');

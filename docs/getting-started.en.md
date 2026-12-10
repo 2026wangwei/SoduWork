@@ -217,6 +217,8 @@ When `HTTP_PROXY` or `HTTPS_PROXY` is present, the launcher automatically enable
 
 A slow first download can take more than five minutes. Each additional 64 KiB of the expected archive renews the five-minute timeout. If the server sends no data for 60 seconds, the transfer times out. You can check the byte count in `startup.log`.
 
+After a temporary connection failure, a truncated transfer, or an HTTP 503, the downloader retries the same source once within its existing time budget. If the server supports byte ranges, the next request can resume from the saved partial file. To prepare just PortableGit after fixing the source or supplying an offline archive, run `.\start.cmd --prepare-runtime portablegit` with the same `--data-dir` as your desktop instance.
+
 PortableGit downloads from the official Git for Windows release by default. To use a mirror, set `SODUWORK_PORTABLE_GIT_MIRROR` to its root URL. It must serve `<mirrorRoot>/v2.55.0.windows.4/<original-official-filename>`. The x64 filename is `PortableGit-2.55.0.4-64-bit.7z.exe`; arm64 uses `PortableGit-2.55.0.4-arm64.7z.exe`. Confirm that your mirror provides the pinned version and target architecture; no default PortableGit mirror is configured.
 
 Replace the example URL below with a mirror you can access:
@@ -255,7 +257,9 @@ The browser address becomes `http://127.0.0.1:18990`, and the linked desktop cli
 
 ### Browser works but desktop does not
 
-The Electron binary download has a ten-minute limit. If it times out, configure a proxy as described above or choose a reachable mirror specifically for Electron, then rerun the same launcher. The npm registry mirror does not control this binary download. For example, set the Electron mirror for your shell before starting.
+The Electron binary download has a ten-minute limit by default. A temporary connection error or HTTP 503 triggers one retry if time remains. After a persistent failure, configure a proxy or Electron mirror and run the launcher with `--prepare-runtime electron` and the same `--data-dir`. This prepares Electron and its required npm packages without starting the Hub. If you have a populated Electron download cache, point `electron_config_cache` at its root, keeping its subdirectories and the same version, platform, architecture and download source.
+
+To use an Electron mirror, set it in the shell that runs the launcher.
 
 macOS/Linux:
 
@@ -291,6 +295,8 @@ On a profile without existing device credentials, if the system keyring is unava
 
 The source launcher's Linux desktop mode rejects root users (including launches through `sudo`) before creating instance data or installing dependencies. This check also applies to `--check --desktop` and `--prepare-only --desktop`. Run `sh start.sh --desktop` in an ordinary user's graphical session; use `sh start.sh` for a headless server.
 
+An ordinary user can run `sh start.sh --prepare-runtime electron` before the graphical session is available.
+
 Linux installation acceptance first checks that a fresh `.deb` / `.rpm` installation supplies its credential-service dependencies, then uses an isolated real GNOME keyring to check ciphertext after first launch, restart, and upgrade. The current upgrade scenario reuses dependencies from the initial installation and does not certify that upgrading an older environment resolves newly added dependencies. Container acceptance also does not replace interactive GNOME/KDE and Wayland/X11 sign-in and unlock verification.
 
 To use management while resolving desktop setup, double-click `start.cmd` on Windows or `start.command` on macOS, or run `sh start.sh` on Linux. The browser management UI is for configuration; it is not the desktop AI conversation workspace.
@@ -319,6 +325,8 @@ Run these from the source root. The table uses the macOS/Linux wrapper. Windows 
 | Management service only | `sh start.sh` |
 | Check prerequisites only | `sh start.sh --check --desktop` |
 | Download and build without starting | `sh start.sh --prepare-only --desktop` |
+| Prepare only Electron | `sh start.sh --prepare-runtime electron` |
+| Prepare only PortableGit (Windows PowerShell) | `.\start.cmd --prepare-runtime portablegit` |
 | Do not open a browser automatically | `sh start.sh --desktop --no-browser` |
 | Use a dedicated data directory | `sh start.sh --desktop --data-dir "D:/SoduWork-data"` |
 

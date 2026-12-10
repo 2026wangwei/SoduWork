@@ -60,6 +60,14 @@ Installers stay on the ephemeral runner while binary distribution review remains
 pending. This workflow neither creates a Release nor supplies
 upgrade-acceptance receipts to `Draft release`.
 
+For Windows, configure the repository Actions secrets `SSLTRUS_ACCESS_KEY`,
+`SSLTRUS_ACCESS_SECRET` and `SSLTRUS_CERT_CODE` for the signing subscription.
+Select `signed_windows` in **Native package validation** to build the Windows
+x64 installer, verify timestamped Authenticode signatures and run native
+installation acceptance. Download the installer and its validation receipt
+from the `signed-windows-validation` artifact. The Windows jobs in **Draft
+release** and **On-demand client packages** use the same signing path.
+
 To exercise Linux signing with repository secrets before a Release, enable
 `signed_linux` in **Native package validation**. This runs only the Linux build,
 signs the actual installers, verifies the committed upgrade baselines and runs
@@ -74,8 +82,16 @@ digests. Publication still requires the independent protected Release workflow.
 1. Set the repository variable `PUBLIC_RELEASE_REPOSITORY` to the final public repository's `owner/name`. The workflow must exist on the default branch before its manual entry appears in Actions.
 2. Protect every maintained `release/X.Y.x` branch, prohibit force pushes and restrict updates to maintainers. Protect `v*`; prohibit moving or deleting published tags. A new maintenance branch must be protected before its first release workflow run.
 3. Create the `public-release` Environment in advance, configure **Required reviewers**, restrict deployment to protected release branches and disable administrator bypass. Configure self-review according to team responsibilities. Preflight checks the actual reviewer gate through the GitHub API and fails if it is missing; it does not rely on YAML to create the environment automatically.
-4. Keep `GITHUB_TOKEN` read-only by default. Only the draft upload job receives `contents: write` and `actions: read`. Do not configure company credentials, cluster addresses, private registries, upload tokens or SSH keys. PR jobs receive no release credentials; these workflows do not use `pull_request_target` or self-hosted runners.
+4. Keep `GITHUB_TOKEN` read-only by default. Draft upload, rolling draft reconciliation and scheduled draft discovery receive `contents: write`. GitHub requires push access to list drafts. Only the scheduler's dispatch job receives `actions: write`. Do not configure company credentials, cluster addresses, private registries, upload tokens or SSH keys. PR jobs receive no release credentials; these workflows do not use `pull_request_target` or self-hosted runners.
 5. Allow the official checkout/setup/artifact actions pinned to commit SHAs. Artifacts are downloaded from the current run; final publication uses the candidate's immutable artifact ID. Candidates are retained for 30 days and must be approved before expiry. Expired or missing artifacts require a new candidate, not receipts borrowed from another run.
+
+## Rolling drafts for internal testing
+
+To stop automatic drafts for individual maintenance branches, set the repository Actions variable `ROLLING_DRAFT_EXCLUDED_BRANCHES` to their exact names, separated by whitespace. For example, `release/1.13.x` excludes that series from scheduled dispatch. Manual builds remain available.
+
+At minute 17 of every even UTC hour, the scheduler reads `client/version.json` at each protected maintenance branch head and dispatches the combined build with that version. Manual and scheduled combined builds share one draft with pending tag `vX.Y.Z`. A published version is skipped. A draft whose complete accepted manifest matches the version and commit is reused. The scheduler also skips a commit with an active build. The branch workflow repeats the draft check before packaging.
+
+For a newer commit the worker builds and accepts the packages first. It uploads changed files under temporary asset names on the existing draft, verifies their bytes, installs their final names and updates the release manifest last. Wait for the draft job to succeed before clicking **Publish release**. The draft then targets the accepted commit with the intended version tag. Retries can finish an interrupted asset update or restore the draft metadata from a complete manifest. A previous rolling build baked a different tag into its Hub image. The first versioned candidate replaces that legacy draft after verification.
 
 ## Release procedure
 
@@ -83,7 +99,7 @@ digests. Publication still requires the independent protected Release workflow.
 2. Manually run **Draft release** on that branch with the matching component and full version. The version's major and minor numbers must match the branch; version-specific branches and tag refs are rejected. Runs are serialized per maintenance branch. Keep the branch at the candidate SHA until draft upload finishes. Build and accept each candidate once; a source fix creates a new SHA and requires a new candidate.
 3. The final job creates a **Draft Release only**, targeting the accepted SHA. It downloads every uploaded asset with authentication and verifies its digest. It never publishes the draft and does not require creating a formal tag first. An existing tag must point to the accepted SHA.
 4. Maintainers with access to draft releases download and test the candidate internally. Draft assets are not anonymous public downloads. The workflow contains no public-publish command; publishing later requires an explicit, separate maintainer action after internal testing.
-5. Keep the current version number until its Release is public. Source fixes or new mainline changes require a new candidate SHA and build for that same version; they do not advance the patch number. Never overwrite accepted assets. Retry the draft job after a network failure: a draft from the same run can resume, while another candidate or an already public Release is rejected. To replace an unpublished candidate, explicitly review and remove its obsolete draft before creating the replacement, and preserve the old candidate's recovery records and artifacts.
+5. Keep the current version number until its Release is public. Source fixes or new mainline changes require a new candidate SHA and build for that same version; they do not advance the patch number. Combined builds refresh the version draft after acceptance. Diagnostic component drafts retain their original same-run retry rules.
 6. Use `component: all` to build Client and Hub together with one shared quality/security gate and one manifest. Individual components are diagnostic subsets and cannot be merged into another run's draft. Preserve the accepted SHA for the eventual `vX.Y.Z` tag.
 7. Keep using the same maintenance branch after publication. Develop new features on `main`, fix bugs there first where applicable, and backport selected fixes into the supported maintenance branches. Forward-port any release-only fixes to `main`; once the branches diverge, do not merge unrelated mainline features or older release version files wholesale between them. Only after the current Release is public, bump the Client package, lockfile and renderer versions together for the next patch release. Pin the six desktop upgrade baselines to the previous public release's original asset URLs, sizes and SHA-256 digests; the baseline version must be strictly older than the new candidate.
 
@@ -142,6 +158,19 @@ do not trigger an automatic upgrade. Old separate CN/Global installation identit
 still require the previously documented manual migration.
 
 ## User-facing release notes
+
+For the first release that includes the macOS upgrade handoff fix, include this
+instruction in the release notes for users upgrading from an earlier client.
+
+**English**
+
+> If SoduWork is running, switch to it and press ⌘Q to quit. Drag the new
+> SoduWork.app into Applications and choose Replace when Finder prompts you.
+> Once the copy finishes, open SoduWork from Applications.
+
+**简体中文**
+
+> 如果 SoduWork 正在运行，请切回 SoduWork 并按 ⌘Q 退出。将新版 SoduWork.app 拖入「应用程序」，在访达提示时选择「替换」。复制完成后，从「应用程序」打开 SoduWork。
 
 For `client` and `all`, the `release-notes` job runs after preflight and before
 native builds. It compares the last published desktop ancestor release with the

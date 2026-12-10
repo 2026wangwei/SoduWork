@@ -493,7 +493,7 @@ test('恢复身份末检等待期间已启动会话不能返回草稿执行选�
 });
 
 test('仅表单会话独立保存执行选择，跨实例恢复且不读取表单 seed', async t => {
-  const f = await fixture(t), selection = draftSelection();
+  const f = await fixture(t), selection = draftSelection({modelProviderId: 'provider-b'});
   const made = await f.store.reserve({ title: '保存执行选择', draftSelection: selection });
   assert.equal(made.ok, true, made.reason);
   assert.deepEqual(made.draftSelection, selection);
