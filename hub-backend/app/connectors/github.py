@@ -16,11 +16,19 @@ _MAX_PAGES = 200
 
 
 class GitHubHTTPError(ValueError):
-    """Retain only status, never an upstream URL, token, headers or response body."""
+    """Keep the HTTP status and a rate-limit flag without persisting upstream details."""
 
-    def __init__(self, code: int, method: str):
+    rate_limited = False
+
+    def __init__(self, code: int, method: str, *, rate_limited: bool = False):
         self.code = int(code)
+        if rate_limited:
+            self.rate_limited = True
         super().__init__(f"GitHub {method} failed (HTTP {self.code})")
+
+
+class GitHubConnectionError(ValueError):
+    """A request may have reached the provider even though its reply was lost."""
 
 
 def _positive_id(value, field: str) -> int:
@@ -95,7 +103,7 @@ class _Client:
     def __init__(self, config: dict):
         self.base = _api_base(config)
         token = _token(config)
-        handlers = [_SameOriginRedirect(self.base)]
+        handlers: list[urllib.request.BaseHandler] = [_SameOriginRedirect(self.base)]
         if not config.get("use_proxy"):
             handlers.append(urllib.request.ProxyHandler({}))
         if config.get("verify_tls", True) is False:
@@ -110,18 +118,30 @@ class _Client:
     def json(self, endpoint: str, *, method="GET", data=None):
         if not endpoint.startswith("/") or endpoint.startswith("//"):
             raise ValueError("GitHub request must stay within the configured API")
+        return self._request(self.base + endpoint, method, data)
+
+    def graphql(self, query: str, variables: dict):
+        # GitHub Enterprise Server serves GraphQL next to its versioned REST API.
+        url = self.base.removesuffix("/api/v3") + "/api/graphql" if self.base.endswith("/api/v3") else self.base + "/graphql"
+        result, _ = self._request(url, "POST", {"query": query, "variables": variables})
+        if not isinstance(result, dict) or result.get("errors") or not isinstance(result.get("data"), dict):
+            raise ValueError("GitHub could not verify pull request checks and review requirements")
+        return result["data"]
+
+    def _request(self, url, method, data):
         payload = json.dumps(data).encode("utf-8") if data is not None else None
         headers = {**self.auth, **({"Content-Type": "application/json"} if payload is not None else {})}
-        request = urllib.request.Request(self.base + endpoint, method=method, data=payload, headers=headers)
+        request = urllib.request.Request(url, method=method, data=payload, headers=headers)
         try:
             with self.opener.open(request, timeout=25) as response:
                 body, result_headers = response.read(), response.headers
         except urllib.error.HTTPError as exc:
             status = exc.code
+            limited = bool(exc.headers.get("Retry-After") or exc.headers.get("X-RateLimit-Remaining") == "0")
             exc.close()
-            raise GitHubHTTPError(status, method) from None
+            raise GitHubHTTPError(status, method, rate_limited=limited) from None
         except (urllib.error.URLError, TimeoutError, OSError):
-            raise ValueError(f"GitHub {method} could not reach the configured server") from None
+            raise GitHubConnectionError(f"GitHub {method} could not reach the configured server") from None
         try:
             return json.loads(body), result_headers
         except (ValueError, UnicodeDecodeError):

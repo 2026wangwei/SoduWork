@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, patch
 
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app import automation_models as am, models
+from app.connectors.github import GitHubConnectionError
+from app.services import github_issue_completion, issue_auto_dispatch
 from app.services import code_delivery, plugin_access, workflow_contracts, workflow_engine as workflow
 
 
@@ -21,23 +23,24 @@ class PublishMergeTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(plugin_access, "assert_task_use", AsyncMock()))
         self.merge = self.enterContext(patch("app.services.code_delivery.merge_approved", new_callable=AsyncMock))
 
-    async def seed(self, action="merge", code=True, merge_commit="", merge_node=None, merge_after_gate=True):
+    async def seed(self, action="merge", code=True, merge_commit="", merge_node=None, merge_after_gate=True,
+                   run_id="run"):
         gate = {"key": "gate", "type": "human_review", "config": {"action": action, "requireCodeVersion": code}}
         publish = {"key": "release", "type": "publish", "dependsOn": ["gate"], "config": {"message": "Delivered"}}
         nodes = [gate, publish]
         if merge_node is not None:
             nodes.insert(1, {"key": "git", "type": "merge", "dependsOn": ["gate"] if merge_after_gate else []})
             publish["dependsOn"] = ["git", "gate"]
-            self.db.add(am.NodeRun(id="git", run_id="run", node_key="git", node_type="merge", state="succeeded",
+            self.db.add(am.NodeRun(id="git", run_id=run_id, node_key="git", node_type="merge", state="succeeded",
                                    idempotency_key="run:git", output=merge_node))
         self.task = models.Task(id="task", title="Fixture", status="doing", result="")
-        self.publish = am.NodeRun(id="release", run_id="run", node_key="release", node_type="publish",
+        self.publish = am.NodeRun(id="release", run_id=run_id, node_key="release", node_type="publish",
                                   state="queued", idempotency_key="run:release")
-        self.outbox = am.WorkflowOutbox(id="outbox", run_id="run", node_run_id="release", topic="node.execute")
+        self.outbox = am.WorkflowOutbox(id="outbox", run_id=run_id, node_run_id="release", topic="node.execute")
         self.db.add_all([self.task, self.publish, self.outbox,
             am.PluginVersion(id="version", plugin_id="plugin", version="1", checksum="fixture", workflow={"nodes": nodes}),
-            am.WorkflowRun(id="run", task_id="task", plugin_id="plugin", plugin_version_id="version", state="running"),
-            am.NodeRun(id="gate", run_id="run", node_key="gate", node_type="human_review", state="succeeded",
+            am.WorkflowRun(id=run_id, task_id="task", plugin_id="plugin", plugin_version_id="version", state="running"),
+            am.NodeRun(id="gate", run_id=run_id, node_key="gate", node_type="human_review", state="succeeded",
                        idempotency_key="run:gate", output={"requestId": "approved", "artifactVersionId": "candidate"}),
             am.ArtifactVersion(id="candidate", task_id="task", kind="code" if code else "files", checksum="fixture",
                                commit_sha="a"*40 if code else "", state="merged" if merge_commit else "approved",
@@ -64,6 +67,48 @@ class PublishMergeTests(unittest.IsolatedAsyncioTestCase):
         await self.seed(merge_node={"ok": True, "stage": "merged", "commit": "d"*12})
         await workflow._execute_node(self.db, self.outbox)
         self.assertEqual(self.publish.state, "succeeded")
+
+    async def test_github_issue_publish_retries_only_the_closure_and_persists_its_receipt(self):
+        pull = {"repositoryId": "149", "number": 11, "head": "a"*40, "mergeCommit": "b"*40,
+                "branch": "fix/task", "target": "main", "merged": True}
+        await self.seed(run_id=issue_auto_dispatch.execution_run_id("task"), merge_node={
+            "ok": True, "stage": "merged", "commit": pull["mergeCommit"], "pullRequest": pull})
+        self.task.origin = "github_issue"
+        await self.db.commit()
+        self.enterContext(patch.object(github_issue_completion.task_code_targets, "repo_view",
+                                       AsyncMock(return_value=SimpleNamespace(merge_branch="main"))))
+        self.enterContext(patch("app.services.github_issue_pull_requests.source", AsyncMock(return_value=(
+            SimpleNamespace(external_id="149"), {}, SimpleNamespace(issue_iid=2, issue_id="77")))))
+        issue = {"state": "closed", "repositoryId": "149", "number": 2, "issueId": "77"}
+        complete = self.enterContext(patch.object(github_issue_completion.github_repository_issues, "complete",
+                                                  side_effect=[GitHubConnectionError(), issue]))
+        await workflow._claim_outbox(self.db, self.outbox.id)
+        await workflow._execute_node(self.db, self.outbox)
+        self.assertEqual((self.publish.state, self.outbox.status, self.outbox.attempts), ("queued", "pending", 1))
+        self.assertEqual(self.publish.output["scheduling"]["state"], "waiting_issue_closure")
+        self.assertEqual(self.task.result, "")
+        self.outbox.available_at = workflow._now()
+        await self.db.commit()
+        await workflow._claim_outbox(self.db, self.outbox.id)
+        await workflow._execute_node(self.db, self.outbox)
+        self.assertEqual(self.publish.state, "succeeded")
+        self.assertEqual(self.task.result, "GitHub Issue #2 已关闭，PR #11 已合并（bbbbbbbbbbbb）。\nDelivered")
+        self.assertEqual(self.publish.output["sourceIssue"], {
+            **issue, "pullNumber": pull["number"], "mergeCommit": pull["mergeCommit"]})
+        self.assertEqual(complete.call_count, 2)
+        self.merge.assert_not_awaited()
+
+    async def test_github_issue_publish_requires_a_merged_pr_from_this_workflow(self):
+        await self.seed(run_id=issue_auto_dispatch.execution_run_id("task"),
+                        merge_node={"ok": True, "stage": "merged", "commit": "d"*40})
+        self.task.origin = "github_issue"
+        await self.db.commit()
+        await workflow._claim_outbox(self.db, self.outbox.id)
+        with patch.object(github_issue_completion.github_repository_issues, "complete") as close_issue:
+            with self.assertRaisesRegex(ValueError, "PR"):
+                await workflow._execute_node(self.db, self.outbox)
+            close_issue.assert_not_called()
+        self.assertEqual(self.task.result, "")
 
     async def test_parallel_branch_merge_does_not_satisfy_another_branches_approval(self):
         await self.seed(merge_node={"ok": True, "stage": "merged", "commit": "d"*12}, merge_after_gate=False)

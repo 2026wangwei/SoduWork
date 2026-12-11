@@ -30,4 +30,5 @@ def allows_issue_delivery(workflow: dict) -> bool:
         for node in nodes
     )
     return (human_gate and not (merge.get("config") or {}).get("when")
+            and any(not (node.get("config") or {}).get("when") for node in receipts)
             and all(merge["key"] in dependency_keys(workflow, node) for node in receipts))

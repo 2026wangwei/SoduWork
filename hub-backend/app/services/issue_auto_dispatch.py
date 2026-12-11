@@ -167,10 +167,11 @@ async def _pending(session: AsyncSession, task: models.Task, reason: str) -> str
     return "pending"
 
 
-async def _device(session: AsyncSession, task: models.Task, mapping: IssueProject,
-                  user_id: str, routes: list[dict]) -> tuple[models.Client | None, runner_hub._Runner | None]:
+async def _devices(session: AsyncSession, task: models.Task, mapping: IssueProject,
+                   user_id: str, routes: list[dict]) -> list[tuple[models.Client, runner_hub._Runner]]:
     issue_device = str(mapping.settings.get("executionClientId") or mapping.config.get("executionClientId") or "")
     pinned_id = task.owner_client_id or (issue_device if user_id == mapping.owner_id else "")
+    candidates = []
     for client in await task_assignment.active_devices(session, user_id):
         if pinned_id and client.id != pinned_id:
             continue
@@ -183,8 +184,8 @@ async def _device(session: AsyncSession, task: models.Task, mapping: IssueProjec
         if all(route["agentKind"].removeprefix("local:") in usable_agents
                and tags.issuperset(tag.lower() for tag in route["runnerTags"])
                for route in routes):
-            return client, runner
-    return None, None
+            candidates.append((client, runner))
+    return candidates
 
 
 async def import_devices(session: AsyncSession, mapping: IssueProject, assignees: dict[int, str]) -> dict[str, str]:
@@ -222,8 +223,18 @@ async def _probe_source(mapping: IssueProject, client: models.Client, runner) ->
     return True
 
 
+def _enabled_catalog(catalog_id: str):
+    return select(am.ScmRepository).join(
+        models.Integration, models.Integration.id == am.ScmRepository.integration_id).join(
+        RepositoryIssueSync, RepositoryIssueSync.catalog_id == am.ScmRepository.id).where(
+        am.ScmRepository.id == catalog_id, am.ScmRepository.active.is_(True),
+        am.ScmRepository.archived.is_(False), models.Integration.enabled.is_(True),
+        models.Integration.type == am.ScmRepository.provider, RepositoryIssueSync.enabled.is_(True))
+
+
 async def _dispatch_one(session: AsyncSession, task: models.Task, mapping: IssueProject, catalog_id: str,
-                        allowed: set[str], probes: dict[tuple[str, str], bool]) -> str:
+                        allowed: set[str], probes: dict[tuple[str, str], bool],
+                        lease: resource_leases.LeaseHandle) -> str:
     if task.status != "todo" or task.archived_at:
         return "skipped"
     if task.project_id != mapping.project_id or task.repo_id != mapping.repo_id:
@@ -245,7 +256,7 @@ async def _dispatch_one(session: AsyncSession, task: models.Task, mapping: Issue
         RepositoryIssueLink.catalog_id == catalog_id, RepositoryIssueLink.task_id == task.id))
     if issue_number is None:
         return "skipped"
-    source = await session.get(am.ScmRepository, catalog_id)
+    source = await session.scalar(_enabled_catalog(catalog_id))
     if source is None:
         return "skipped"
     user_id = str(task.assignee_user_id or task.owner_user_id or evidence.get("sourceAssigneeUserId") or "")
@@ -256,8 +267,8 @@ async def _dispatch_one(session: AsyncSession, task: models.Task, mapping: Issue
     if (binding is None or not binding.enabled or binding.project_id != task.project_id
             or version is None or not version.enabled or version.trust_state != "approved"
             or not project_issue_contract.allows_issue_delivery(version.workflow)):
-        client, _ = await _device(session, task, mapping, user_id, [])
-        return await _pending(session, task, "WORKFLOW_UNAVAILABLE" if client else "DEVICE_UNAVAILABLE")
+        devices = await _devices(session, task, mapping, user_id, [])
+        return await _pending(session, task, "WORKFLOW_UNAVAILABLE" if devices else "DEVICE_UNAVAILABLE")
     agent = str(mapping.settings.get("agentKind") or mapping.config.get("agentKind") or "")
     execution = {"agentKind": agent} if agent else None
     try:
@@ -271,15 +282,22 @@ async def _dispatch_one(session: AsyncSession, task: models.Task, mapping: Issue
         return await _pending(session, task, "PREFLIGHT_FAILED")
     strict_local_routes = [route for route in routes if route["fallbackMode"] == "strict"
                            and route["agentKind"].startswith("local:")]
-    client, runner = await _device(session, task, mapping, user_id, strict_local_routes)
-    if client is None or runner is None:
+    devices = await _devices(session, task, mapping, user_id, strict_local_routes)
+    if not devices:
         return await _pending(session, task, "DEVICE_UNAVAILABLE")
-    probe_key = (client.id, runner.id)
-    if probe_key not in probes:
-        probes[probe_key] = await _probe_source(mapping, client, runner)
-    if not probes[probe_key]:
+    for client, runner in devices:
+        probe_key = (client.id, runner.id)
+        if probe_key not in probes:
+            # Each remote branch probe can wait up to 45 seconds. Renew between devices.
+            if not await resource_leases.heartbeat(session, lease, ttl_seconds=180):
+                return "skipped"
+            probes[probe_key] = await _probe_source(mapping, client, runner)
+        if probes[probe_key]:
+            break
+    else:
         return await _pending(session, task, "SOURCE_UNAVAILABLE")
     result = await session.execute(update(models.Task).where(
+        _enabled_catalog(catalog_id).exists(),
         models.Task.id == task.id, models.Task.status == "todo", models.Task.archived_at.is_(None),
         models.Task.triage_stage.in_(("intake", "ready")),
         models.Task.owner_client_id == task.owner_client_id,
@@ -317,9 +335,8 @@ async def _dispatch_one(session: AsyncSession, task: models.Task, mapping: Issue
 async def dispatch_for_catalog(session: AsyncSession, catalog_id: str) -> dict:
     """Retry the persisted pending queue independently of the provider's poll cursor."""
     counts = {"started": 0, "pending": 0}
-    catalog = await session.get(am.ScmRepository, catalog_id)
-    subscription = await session.get(RepositoryIssueSync, catalog_id)
-    if catalog is None or not catalog.active or catalog.archived or not subscription or not subscription.enabled:
+    catalog = await session.scalar(_enabled_catalog(catalog_id))
+    if catalog is None:
         return counts
     mapping, _ = await project_mapping(session, catalog)
     if mapping is None or not mapping.auto_run:
@@ -345,7 +362,7 @@ async def dispatch_for_catalog(session: AsyncSession, catalog_id: str) -> dict:
             task = await session.get(models.Task, tid, populate_existing=True)
             if task is None:
                 continue
-            outcome = await _dispatch_one(session, task, mapping, catalog_id, allowed, probes)
+            outcome = await _dispatch_one(session, task, mapping, catalog_id, allowed, probes, lease)
             if outcome in counts:
                 counts[outcome] += 1
         except Exception:
