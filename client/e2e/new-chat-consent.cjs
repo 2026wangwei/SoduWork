@@ -45,7 +45,22 @@ async function dialog() {
   assert.equal(child.isModal(), true); assert.equal(child.isVisible(), false); return child;
 }
 async function confirmDialog(child) {
-  await click('.acknowledgement', child);
+  // The ready marker precedes the font-driven native resize. Hidden offscreen
+  // macOS windows can still be applying it when the first mouse input arrives.
+  await child.webContents.executeJavaScript('document.fonts.ready.then(() => null)');
+  let previous;
+  await until(async () => {
+    const size = child.getContentSize();
+    const layout = await child.webContents.executeJavaScript(`(() => {
+      const rect = document.querySelector('#consentAcknowledged').getBoundingClientRect();
+      return { width: innerWidth, height: innerHeight, x: rect.x, y: rect.y };
+    })()`);
+    const current = JSON.stringify([size, layout]);
+    const settled = layout.width === size[0] && layout.height === size[1] && current === previous;
+    previous = current;
+    return settled;
+  }, 'native confirmation layout settled');
+  await click('#consentAcknowledged', child);
   await until(() => child.webContents.executeJavaScript(
     "document.querySelector('#consentAcknowledged').checked && !document.querySelector('#consentAllow').disabled"
   ), 'native acknowledgement enabled the Allow button');
