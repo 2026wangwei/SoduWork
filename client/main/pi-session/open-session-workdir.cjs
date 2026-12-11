@@ -91,7 +91,54 @@ async function openArchive(app, session, id, actor, assertActive, openDirectory,
   return deliver(observed);
 }
 
-function create({ app, session, shell, isRemote = () => false }) {
+async function settledHistoryCopy(app, handle, actor, history, assertActive) {
+  const source = handle.historyRow();
+  const liveOwner = require('../platform-connections/runtime.cjs').connectionScope(actor.identity);
+  if (!history || !actor.authenticated || !handle.passiveCloudView || !source.workflow ||
+      source.owner !== liveOwner || !actor.identity.clientId || actor.identity.clientId !== source.ownerClientId ||
+      !source.ref || source.id !== 'task-execution:' + source.taskId) throw unavailable();
+  // Verify this exact Hub run before reading its full journal. A selected
+  // sidebar title, a cached status, or a transcript excerpt cannot prove it.
+  await handle.verifyIndependentDraft('settled-history');
+  assertActive();
+  const snapshot = handle.snapshot();
+  const handoff = snapshot.cloudHandoff;
+  if (handle.historyRow().ref !== source.ref || snapshot.history?.truncated || !snapshot.messages?.length ||
+      !handoff || handoff.historyGap || handoff.pendingApprovals || handoff.pendingMessages ||
+      handoff.outputError || handoff.outputPending || snapshot.deliveryPending) throw unavailable();
+  const account = require('../device-auth-request').accountId(actor.identity);
+  const id = require('../conversation/history-cache-policy.cjs').capturedCopyId(actor.identity.hub, account, source.id);
+  const existing = await history.indexedRow(id);
+  assertActive();
+  if (existing?.archived || existing?.deleted) throw unavailable();
+  if (existing?.continuedSavedCopy) {
+    const segments = require('../conversation/runtime-segments'), record = segments.read(app, id, true);
+    if (!record || record.savedCopyRunRef !== source.ref || !require('node:util').isDeepStrictEqual(record.savedCopy, existing.source) ||
+        existing.importedHistory || existing.importDigest || existing.id !== id ||
+        existing.source?.hub !== actor.identity.hub || existing.source?.account !== account ||
+        existing.source?.id !== source.id || existing.savedCopyRunRef !== source.ref || handle.historyRow().ref !== source.ref)
+      throw unavailable();
+    segments.assertOwner(app, record, actor.identity);
+    return { ok: true, chatId: id };
+  }
+  const receipt = await history.capture(handle, actor.identity);
+  assertActive();
+  if (receipt?.id !== id) throw unavailable();
+  const row = await history.indexedRow(id);
+  assertActive();
+  if (!row || row.archived || row.deleted || row.capturedRunRef !== source.ref || row.source?.id !== source.id ||
+      row.revision !== receipt.revision || !require('../conversation/shared-history.cjs').canFollowSavedExecution(row, actor.identity))
+    throw unavailable();
+  await handle.verifyIndependentDraft('settled-history');
+  assertActive();
+  const current = handle.snapshot(), { isDeepStrictEqual } = require('node:util');
+  if (handle.historyRow().ref !== source.ref || !isDeepStrictEqual(snapshot.messages, current.messages) ||
+      !isDeepStrictEqual(snapshot.tools, current.tools) || current.cloudHandoff?.pendingApprovals ||
+      current.cloudHandoff?.historyGap || current.deliveryPending) throw unavailable();
+  return { ok: true, chatId: row.id };
+}
+
+function create({ app, session, sharedHistory, shell, isRemote = () => false }) {
   return async (event, ref, purpose) => {
     try {
       const handle = session.get(ref);
@@ -102,22 +149,34 @@ function create({ app, session, shell, isRemote = () => false }) {
             event.sender?.isDestroyed?.() || !event.sender?.mainFrame || event.senderFrame !== event.sender.mainFrame ||
             handle.attachedWindow?.webContents !== event.sender) throw Error('会话已变化，请重新打开');
         access.assertLocalCurrent(app, actor);
-        if (handle.passiveCloudView || handle.adapterId === 'account-sync' || isRemote(handle) || session.deviceTransfer?.()?.blocked(id))
+        const settledWorkflow = handle.passiveCloudView && typeof handle.verifyIndependentDraft === 'function' &&
+          (purpose === 'settled-history' ? handle.snapshot().cloudHandoff?.canOpenHistoryCopy === true :
+            purpose === 'new-chat' && handle.snapshot().historyRecovery?.reasonCode === 'HISTORY_CACHED_TASK_COPY');
+        if ((!settledWorkflow && (handle.passiveCloudView || handle.adapterId === 'account-sync' || isRemote(handle))) ||
+            session.deviceTransfer?.()?.blocked(id))
           throw Error('此会话没有可打开的本机工作目录');
       }
       assertActive();
+      if (purpose === 'settled-history') {
+        if (typeof handle.verifyIndependentDraft !== 'function') throw unavailable();
+        return await settledHistoryCopy(app, handle, actor, sharedHistory, assertActive);
+      }
       const draft = purpose === 'new-chat';
-      const reasonCode = draft && handle.localReplica && handle.snapshot().historyRecovery?.reasonCode;
+      const reasonCode = draft && (handle.localReplica || handle.passiveCloudView) && handle.snapshot().historyRecovery?.reasonCode;
       const piDraft = reasonCode === 'HISTORY_UNRESOLVED_TOOLS';
-      if (draft && (!actor.readScope || !handle.localReplica ||
-          !['HISTORY_TOO_LARGE', 'NATIVE_SEGMENT_UNAVAILABLE', 'HISTORY_UNRESOLVED_TOOLS'].includes(reasonCode) ||
-          piDraft && typeof handle.verifyHistoryDraft !== 'function')) throw unavailable();
-      if (draft && handle.verifyIndependentDraft) {
-        // A retired enrollment proves the original text, not control over its workspace.
+      const cachedTaskDraft = reasonCode === 'HISTORY_CACHED_TASK_COPY';
+      if (draft && (!actor.readScope || !handle.localReplica && !(handle.passiveCloudView && cachedTaskDraft) ||
+          !['HISTORY_TOO_LARGE', 'NATIVE_SEGMENT_UNAVAILABLE', 'HISTORY_UNRESOLVED_TOOLS', 'HISTORY_CACHED_TASK_COPY'].includes(reasonCode) ||
+          piDraft && typeof handle.verifyHistoryDraft !== 'function' ||
+          cachedTaskDraft && typeof handle.verifyIndependentDraft !== 'function')) throw unavailable();
+      if (draft && typeof handle.verifyIndependentDraft === 'function') {
+        // A saved task copy or retired enrollment can only authorize a fresh workspace.
         await handle.verifyHistoryDraft?.(assertActive);
-        await handle.verifyIndependentDraft();
+        const continuation = await handle.verifyIndependentDraft();
         assertActive();
-        return { ok: true };
+        if (!cachedTaskDraft) return { ok: true };
+        if (!continuation?.adapterId || !continuation.contextPrompt?.trim()) throw unavailable();
+        return { ok: true, continuation: { adapterId: continuation.adapterId, contextPrompt: continuation.contextPrompt } };
       }
       async function openDirectory(binding, cwd = binding.cwd) {
         assertActive();

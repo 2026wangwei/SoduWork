@@ -25,6 +25,38 @@ function cloudCacheSourceId(row, identity) {
   return source.id;
 }
 
+function isCachedTaskHistory(row, identity) {
+  return row?.historyProtection === 'account' && row.adapterId !== 'account-sync' &&
+    !row.cloud && !row.remoteProjection && !row.accountProjection && !row.accountConversation &&
+    typeof row.taskId === 'string' && row.taskId.length > 0 &&
+    cloudCacheSourceId(row, identity) === 'task-execution:' + row.taskId;
+}
+function canFollowSavedExecution(row, identity) {
+  if (row?.readOnly !== true || row.canSend !== false) return false;
+  if (isCachedTaskHistory(row, identity)) return true;
+  // Direct cloud chats also have a Hub task. A cache's creator identifies its
+  // reader; only the original connection and explicit ordinary-chat kind prove
+  // who can carry a retired direct chat into a private local follow-up.
+  const source = cloudCacheSourceId(row, identity);
+  if (!source || source.startsWith('task-execution:') || row.historyProtection !== 'account' ||
+      row.adapterId === 'account-sync' || row.cloud || row.remoteProjection || row.accountProjection || row.accountConversation ||
+      !row.taskId || !identity?.clientId || row.ownerClientId !== identity.clientId ||
+      row.workflowKnown !== true || row.workflow !== false) return false;
+  try { return row.owner === require('../platform-connections/runtime.cjs').connectionScope(identity); }
+  catch (_) { return false; }
+}
+
+// Cloud views expose the picker choice separately from the provider's wire
+// model and credentials. Only the public selection can seed a local composer.
+function savedCloudModelChoice(selection) {
+  const publicText = value => typeof value === 'string' && value.length <= 300 && !/[\u0000-\u001f\u007f]/.test(value) ? value.trim() : '';
+  const name = publicText(selection?.name);
+  const image = require('../../core/model-choice').imageChoice(name);
+  if (!name || selection.model?.localOnly || selection.model?.historicalLocal || publicText(selection.model?.id).startsWith('local:') ||
+      name.startsWith('local:') || image?.name.trim().startsWith('local:')) return null;
+  return { name, providerId: publicText(selection.providerId), label: publicText(selection.model?.label) };
+}
+
 function toolsForWindow(tools, start, end) {
   const groups = new Map();
   for (const tool of tools) {
@@ -36,7 +68,18 @@ function toolsForWindow(tools, start, end) {
   return groups;
 }
 
-function create({ app, session, workRoot, identityOf = () => require('./requirement-context').cachedIdentity(app), store = require('./replica-store.cjs').createWorker(
+// Keep the tool timeline anchored to the same message when a remote view is cached.
+function cachedProjectionMessages(snapshot) {
+  const messages = snapshot.messages || [];
+  const tools = toolsForWindow(snapshot.tools || [], 0, messages.length);
+  return messages.flatMap((message, index) => {
+    if (!['user', 'assistant'].includes(message.role)) return [];
+    const receipts = tools.get(index);
+    return [receipts ? { ...message, historyTools: receipts.map(require('../pi-session/tool-detail').project) } : message];
+  });
+}
+
+function create({ app, session, workRoot, replayTaskCopy, identityOf = () => require('./requirement-context').cachedIdentity(app), store = require('./replica-store.cjs').createWorker(
   path.join(app.getPath('userData'), 'conversation-replicas', 'history.sqlite')) }) {
   const useTailIndex = process.env.SODUWORK_DISABLE_HISTORY_TAIL_INDEX !== '1';
   const observed = new Map();
@@ -186,11 +229,45 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     if (!isNative(native)) return null;
     return (await register([native]))[0];
   }
+  async function promoteSavedCopy(record, identity) {
+    const captured = scoped.actor(), { id, savedCopy } = record;
+    const segments = require('./runtime-segments');
+    if (!captured.authenticated || segments.scope(identity) !== captured.owner) throw Error('请重新登录后打开会话');
+    segments.assertOwner(app, record, identity);
+    const row = await store.get(id);
+    access.assertReadable(app, id, currentActor(captured), row);
+    if (row.id !== id || row.deleted || !isDeepStrictEqual(row.source, savedCopy))
+      throw Error('这条会话的来源已变化，请重新打开');
+    if (row.continuedSavedCopy) return row;
+    if (!canFollowSavedExecution(row, identity)) throw Error('无法确认历史会话来源');
+    const [updated] = await register([{ ...segments.row(record), id, cached: false, continuedSavedCopy: true,
+      historyProtection: 'account', creator: row.creator, source: row.source, savedCopyRunRef: record.savedCopyRunRef, locationMode: 'local', location: 'local',
+      historyAliasIds: [record.active.sessionId] }], { continueSavedCopy: true });
+    if (!updated?.continuedSavedCopy || updated.deleted) throw Error('历史记录已变化，请重新打开');
+    scoped.guard(captured);
+    return updated;
+  }
+  async function prepareSavedContinuation(id) {
+    const captured = scoped.actor(), row = await resolve(id, captured);
+    const current = currentActor(captured);
+    if (!row || row.deleted || row.id !== id || !current.authenticated || !canFollowSavedExecution(row, current.identity))
+      throw Error('无法确认历史会话来源，请重新打开');
+    access.assertReadable(app, id, current, row);
+    const { prefix, runRef } = await store.savedCopyPrefix(id, row.revision);
+    scoped.guard(captured);
+    return { row: { id, adapterId: row.adapterId, title: row.title }, prefix, savedCopy: row.source, savedCopyRunRef: runRef };
+  }
   async function resolve(id, captured = scoped.actor()) {
     await require('./legacy-history-devices.cjs').prepare(app, captured, store);
     const row = await resolveRaw(id);
     const current = currentActor(captured);
-    return row && scoped.readable(row, current) ? row : null;
+    if (!row || !scoped.readable(row, current)) return null;
+    // A crash after the manifest commit can precede the catalog transaction.
+    if (current.authenticated && canFollowSavedExecution(row, current.identity)) {
+      const record = require('./runtime-segments').read(app, row.id, true);
+      if (record?.savedCopy) return promoteSavedCopy(record, current.identity);
+    }
+    return row;
   }
   async function lifecycle(id, action, identity, options) {
     const captured = scoped.actor();
@@ -373,19 +450,22 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     const { historyModel } = require('../local-model-store.cjs');
     const live = session.findBySessionId?.(row.id);
     if (live && !live.localReplica && live.usageIdentity?.accountScope === actor.owner) {
-      const selection = live.snapshot().modelSelection;
+      const snapshot = live.snapshot(), selection = snapshot.modelSelection;
       if (selection?.name) {
         return { adapterId: live.adapterId, name: selection.name, label: selection.model?.label || selection.name,
+          providerId: selection.providerId, reasoningEffort: snapshot.thinking?.level,
           ...(selection.model?.unavailable ? { unavailable: true } : historyModel(selection.name)) };
       }
     }
     const active = record?.active;
     const adapterId = active?.adapterId || row.adapterId || 'pi';
     const nativeId = active?.sessionId || row.id;
-    const name = active?.modelName || (adapterId === 'pi'
-      ? await require('../pi-session/session').archivedModelName(app, nativeId)
-      : require('./model-selection').preference(app, nativeId).read());
-    return { adapterId, name, label: name, ...historyModel(name) };
+    if (adapterId === 'pi') {
+      const name = active?.modelName || await require('../pi-session/session').archivedModelName(app, nativeId);
+      return { adapterId, name, label: name, ...historyModel(name) };
+    }
+    const selection = require('./model-selection').savedRunnerChoice(app, nativeId, active);
+    return { adapterId, ...selection, label: selection.name, ...historyModel(selection.name) };
   }
   function artifactGuards(row, content, captured, current) {
     if (!row || row.deleted || row.cached || !content?.localArtifactHistory || content.historyProtection) return null;
@@ -677,6 +757,26 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
   async function open(id, { historyPreview = false, allowContinuation = false, previewReason = '' } = {}, followReceipts = true) {
     const captured = scoped.actor(), row = await resolve(id, captured);
     if (!row || row.deleted) return null;
+    if (replayTaskCopy && captured.authenticated && isCachedTaskHistory(row, captured.identity) &&
+        !(await store.messages(row.id, { limit: 1 })).items.length) {
+      const guard = () => access.assertReadable(app, row.id, currentActor(captured), row);
+      guard();
+      // An offline owner may still open local history if the remote source was
+      // retired. Only a complete, currently authorized replay fills the cache.
+      const raw = await replayTaskCopy(row.source.id, captured.identity, guard).catch(() => null);
+      guard();
+      if (raw) {
+        const { display, MAX_MESSAGE_BYTES, MAX_REPLAY_BYTES } = require('./history-message.cjs');
+        const messages = cachedProjectionMessages(raw).map(message =>
+          Buffer.byteLength(JSON.stringify(message)) > MAX_MESSAGE_BYTES ? display(message).row : message);
+        if (messages.length && Buffer.byteLength(JSON.stringify(messages)) <= MAX_REPLAY_BYTES)
+          await store.cache(row.id, messages, { expectedRevision: row.replicaRevision, onlyIfEmpty: true });
+      }
+      const latest = await resolve(row.id, captured);
+      if (!latest || latest.deleted || !isCachedTaskHistory(latest, currentActor(captured).identity))
+        throw Error('这条需求记录已变化，请重新打开会话');
+      guard();
+    }
     let content = null, bodyMissing = false;
     if (!row.cached) {
       try { content = await previewBody(row, captured, historyPreview, allowContinuation); }
@@ -699,14 +799,16 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     let openingBody = content && !row.cached && !content.historyProtection && !shared ? content : null;
     const localArtifacts = content?.localArtifactHistory;
     let retired, busyReason;
-    if (historyPreview && allowContinuation && !shared) {
+    if (historyPreview && allowContinuation && !shared && !row.cached) {
       try { retired = await deviceHistory.retiredToolSources(row, content); }
       catch (error) {
         if (error.code !== 'RUNNER_HISTORY_BUSY') throw error;
         busyReason = error.message;
       }
     }
-    const previewRow = { ...row,
+    const canContinueCopy = Boolean(historyPreview && allowContinuation && actor.authenticated && !shared &&
+      canFollowSavedExecution(row, actor.identity) && (await store.messages(row.id, { limit: 1 })).items.length);
+    const previewRow = { ...row, ...(canContinueCopy ? { historyContentState: 'available' } : {}),
       hasArchivedOutputs: !shared && !content?.historyProtection && Boolean(localArtifacts?.items?.length || localArtifacts?.archive?.versions?.length),
       ...(localArtifacts && !content.historyProtection &&
         (localArtifacts.archivePending || localArtifacts.archive?.omitted > 0) ? { artifactBackupIncomplete: true } : {}),
@@ -717,11 +819,13 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     const canContinue = allowContinuation && Boolean(actor.readScope) && previewRow.historyContentState === 'available' &&
       !row.cached && !content?.historyProtection && !nativeUnavailable &&
       access.usesDeviceChatContext(app, { chatId: row.id }, row);
-    const choice = historyPreview && canContinue ? await previewChoice(row, actor, shared) : null;
-    if (choice && !shared) {
+    const choice = canContinueCopy ? { adapterId: row.adapterId, accessMode: 'standard',
+      ...savedCloudModelChoice({ name: row.modelName, providerId: row.modelProviderId, model: { label: row.modelLabel } }) }
+      : historyPreview && canContinue ? await previewChoice(row, actor, shared) : null;
+    if (choice && !shared && !canContinueCopy) {
       // Failure to validate native permission metadata must not prevent browsing.
       const policy = await require('./device-local-continuation.cjs')
-        .nativeAccessPolicy(app, row, actor, session, choice.adapterId, row.cwd).catch(() => null);
+        .nativeAccessPolicy(app, row, actor, session, choice.adapterId, row.cwd, { preview: true }).catch(() => null);
       if (policy) choice.accessMode = policy.mode;
     }
     // A materialized native snapshot already has final stream positions. Read a single
@@ -824,7 +928,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       const record = require('./runtime-segments').read(app, source.id, true);
       return Boolean(require('./retired-pi-continuation.cjs').sourcesFor(record, body, source));
     }
-    const view = await require('./local-history-view.cjs').create({ historyPreview, allowContinuation: canContinue, choice,
+    const view = await require('./local-history-view.cjs').create({ historyPreview, allowContinuation: canContinue || canContinueCopy, choice,
       deriveInputRefs: historyPreview && !shared && !content?.historyProtection && require('./requirement-history-preview.cjs').localRow(row),
       historyOutputTaskIds,
       pendingUserTail: canContinue && !shared ? content?.pendingUserTail : null, retiredTools: Boolean(retired),
@@ -837,6 +941,8 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       row: previewRow, readWindow,
       read: bodyMissing ? async () => ({ items: [], nextCursor: null }) :
         (id, options) => read(id, options, captured, openingBody, historyPreview) });
+    if (canContinue && !shared && require('node:path').isAbsolute(row.cwd || ''))
+      view.workspaceName = require('node:path').basename(row.cwd);
     if (oversizedReplica || unavailableSegment) require('./oversized-runner-history.cjs').bindDraft(view, app, row);
     if (unresolvedPiDraft) {
       const verifySegments = require('./oversized-runner-history.cjs').bindDraft(view, app, row).verifyHistoryDraft;
@@ -857,9 +963,39 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     }
     openingBody = null;
     scoped.guard(captured);
+    const emptyCopy = row.cached && view.snapshot().history.totalMessages === 0;
+    const independentDraft = !canContinueCopy && !emptyCopy && canFollowSavedExecution(row, actor.identity);
+    const historyRecovery = emptyCopy
+      ? { mode: 'metadata-only', bodyMissing: true, incomplete: true, reason: '这条历史副本没有保存正文。' }
+      : independentDraft ? { mode: 'device-history', reasonCode: 'HISTORY_CACHED_TASK_COPY' } : null;
+    const present = snapshot => historyRecovery && snapshot ? { ...snapshot, historyRecovery } : snapshot;
+    if (independentDraft) {
+      // The owner may open a fresh chat from the saved transcript. The archived
+      // task and its workspace remain governed by the separate Hub execution.
+      const assertSavedCopy = async () => {
+        const latest = await resolve(row.id, captured);
+        const current = currentActor(captured);
+        if (!latest || latest.id !== row.id || latest.adapterId !== row.adapterId || latest.deleted ||
+            !canFollowSavedExecution(latest, current.identity))
+          throw Error('这条需求记录已变化，请重新打开会话');
+        access.assertReadable(app, latest.id, current, latest);
+      };
+      view.verifyIndependentDraft = async () => {
+        await assertSavedCopy();
+        const page = await store.messages(row.id);
+        if (!page.items.length) throw Error('这条需求记录当前没有可查看的消息');
+        const tail = view.snapshot();
+        const first = tail.history.totalMessages > tail.messages.length
+          ? (await view.loadHistory({ messageEnd: 16 }))?.messages.find(message => message.role === 'user') : null;
+        await assertSavedCopy();
+        const messages = first && !tail.messages.some(message => message.id === first.id) ? [first, ...tail.messages] : tail.messages;
+        return { adapterId: row.adapterId, contextPrompt: require('./device-history-handover.cjs').brief({ messages }) };
+      };
+    }
     for (const name of ['snapshot', 'uiSnapshot', 'historyRow', 'hasPresentedInputAttachment']) {
       const original = view[name];
-      view[name] = (...args) => { access.assertDeviceReadable(app, row.id, currentActor(captured), row); return original(...args); };
+      const get = name === 'snapshot' || name === 'uiSnapshot' ? (...args) => present(original(...args)) : original;
+      view[name] = (...args) => { access.assertDeviceReadable(app, row.id, currentActor(captured), row); return get(...args); };
     }
     if (historyPreview) {
       let disposed = false;
@@ -972,7 +1108,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       scoped.guard(captured);
       const page = await load(...args);
       scoped.guard(captured);
-      return page;
+      return present(page);
     };
     if (followReceipts && historyPreview && allowContinuation && !shared &&
         previewRow.historyContentState === 'unresolved-tools') {
@@ -1091,6 +1227,12 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     // A cache has its own identity so deleting it cannot delete or hide the
     // account-authorized cloud original in the cloud directory.
     const remote = original.cloud || original.accountProjection;
+    const remoteMessages = remote ? cachedProjectionMessages(snapshot) : [];
+    // A cloud projection opens before its first event page arrives. An empty
+    // view cannot establish that the previously cached transcript is gone.
+    if (remote && !remoteMessages.some(message => message.text?.trim() ||
+        message.blocks?.some(block => block.kind !== 'text' || block.text?.trim()) ||
+        message.attachments?.length || message.historyTools?.length)) return;
     if (!remote && !handle.deliveryWorkspace && original.nativeSessionStarted === false && !String(original.title || '').trim() &&
         !(Number(original.count) > 0) && !(snapshot?.messages || []).length &&
         (!handle.inFlight?.() || (snapshot.runtimeSwitching && original.state === 'idle')) &&
@@ -1128,15 +1270,26 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       if (previousImport?.deliveryWorkspaceKey && previousImport.deliveryWorkspaceKey !== workspace.key)
         throw Error('已记录的会话成果目录与当前运行不一致');
     }
-    const [row] = await register([{ ...displayed, id, cloud: false, accountProjection: false,
+    const metadata = { ...displayed, id, cloud: false, accountProjection: false,
       ...(workspace ? { deliveryWorkspaceKey: workspace.key } : {}),
       accountConversation: false,
       ...(protection ? { historyProtection: protection } : {}),
       ...(original.taskProjectionId && !original.taskId ? { taskId: original.taskProjectionId } : {}),
       remoteProjection: false, cached: !!remote, source: remote ? { hub: identity?.hub, id: original.id, account: accountId(identity) } : null,
-      creator: { account: accountId(identity), hub: identity?.hub }, historyAliasIds: remote ? [] : original.historyAliasIds || [] }]);
+      creator: { account: accountId(identity), hub: identity?.hub }, historyAliasIds: remote ? [] : original.historyAliasIds || [] };
+    if (remote) delete metadata.modelSelection;
+    if (remote && canFollowSavedExecution(metadata, identity)) {
+      const rowSelection = { name: original.modelName, providerId: original.modelProviderId, model: { label: original.modelLabel } };
+      const currentSelection = (!snapshot.adapterId || snapshot.adapterId === metadata.adapterId) && !snapshot.executionSelectionPending
+        ? (Object.hasOwn(snapshot, 'modelSelection') ? snapshot.modelSelection : rowSelection) : null;
+      const choice = savedCloudModelChoice(currentSelection);
+      metadata.modelName = choice?.name || '';
+      metadata.modelProviderId = choice?.providerId || '';
+      metadata.modelLabel = choice?.label || '';
+    }
+    const [row] = await register([metadata]);
     onRegistered?.(row);
-    if (row.deleted) return;
+    if (row.deleted || remote && !row.cached) return;
     if (!remote) {
       // Commit user-visible dialogue before any potentially slow native replay.
       if (!initialReplay && !onRegistered) {
@@ -1167,22 +1320,37 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
       }
       return;
     }
-    const messages = (snapshot.messages || []).filter(message => ['user', 'assistant'].includes(message.role));
+    const { display, MAX_MESSAGE_BYTES } = require('./history-message.cjs');
     const offset = Number(snapshot.history?.messageStart || 0);
     const complete = !snapshot.history?.truncated && offset === 0;
-    for (let start = 0; start < Math.max(1, messages.length);) {
+    let excerpted = false;
+    const runDigest = complete && original.ref && isCachedTaskHistory(row, identity) ? crypto.createHash('sha256') : null;
+    for (let start = 0; start < remoteMessages.length;) {
       let end = start, bytes = 0;
-      while (end < messages.length && end - start < 100) {
-        const size = Buffer.byteLength(JSON.stringify(messages[end]));
+      while (end < remoteMessages.length && end - start < 100) {
+        let size = Buffer.byteLength(JSON.stringify(remoteMessages[end]));
+        if (size > MAX_MESSAGE_BYTES) {
+          // Shorten only the oversized cached reply. The cloud journal retains
+          // its full message and the display marker explains the excerpt.
+          const excerpt = display(remoteMessages[end]);
+          excerpted = true;
+          remoteMessages[end] = excerpt.row;
+          size = excerpt.size;
+        }
         if (end > start && bytes + size > 8 * 1024 * 1024) break;
         bytes += size; end++;
       }
-      const result = await store.cache(id, messages.slice(start, end), {
-        start: offset + start, expectedRevision: row.replicaRevision, complete: complete && end >= messages.length });
-      if (!result.ok) break;
-      if (end === start) break;
+      const batch = remoteMessages.slice(start, end);
+      if (runDigest && !excerpted) for (const item of batch)
+        runDigest.update(crypto.createHash('sha256').update(JSON.stringify(item)).digest('hex'));
+      const last = complete && end >= remoteMessages.length;
+      const result = await store.cache(id, batch, {
+        start: offset + start, expectedRevision: row.replicaRevision, complete: last,
+        ...(last && runDigest && !excerpted ? { runSnapshot: { ref: original.ref, count: remoteMessages.length, digest: runDigest.digest('hex') } } : {}) });
+      if (!result.ok) return;
       start = end;
     }
+    if (complete && !excerpted) return { id, revision: row.revision };
   }
   function observe(handle, identity) {
     if (!handle || observed.has(handle) || handle.localReplica) return;
@@ -1293,7 +1461,7 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
     scoped.guard(captured);
     return scoped.directory(after, limit, captured);
   }
-  return { resolve, read, open, openRequirementPreview, register, projectRows, lifecycle, deleteCloudCaches, remoteLifecycle, accountDisplayLinks, capture, observe, store, directory, preserveLegacyOutbox,
+  return { resolve, read, open, openRequirementPreview, prepareSavedContinuation, promoteSavedCopy, register, projectRows, lifecycle, deleteCloudCaches, remoteLifecycle, accountDisplayLinks, capture, observe, store, directory, preserveLegacyOutbox,
     transferSources: deviceHistory.transferSources, exportPortable: deviceHistory.exportPortable, importPortable: deviceHistory.importPortable,
     deliveryWorkspaceReady(handle) {
       if (!observed.has(handle)) throw Error('本机会话尚未登记');
@@ -1346,4 +1514,4 @@ function create({ app, session, workRoot, identityOf = () => require('./requirem
 function isLocalIdentity(row, id) {
   return !!row && (row.id === id || Array.isArray(row.historyAliasIds) && row.historyAliasIds.includes(id));
 }
-module.exports = { create, isLocalIdentity };
+module.exports = { create, isLocalIdentity, canFollowSavedExecution };

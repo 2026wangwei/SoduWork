@@ -53,7 +53,8 @@ if (typeof electron === 'string') {
       void 0`);
     const ownerOpened = await js("NativeChat.enter('','owner',{passiveHistory:true})");
     assert.ok(ownerOpened, await js('JSON.stringify([errors,notices,document.body.innerText])'));
-    assert.match(await js("document.querySelector('#nchatList').innerText"), /主人历史/);
+    // Chromium can skip layout for content-visibility:auto inside a hidden window.
+    assert.match(await js("document.querySelector('#nchatList').textContent"), /主人历史/);
     assert.equal(await js('typeof window.finishReceipt'), 'function');
     const card = '[data-tfd-approval-id="pending-review"]';
     const afterReview = () => js(`new Promise(resolve=>requestAnimationFrame(()=>resolve(document.querySelector('#nchatList').textContent)))`);

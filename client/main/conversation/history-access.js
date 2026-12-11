@@ -109,6 +109,8 @@ function classify(app, id, row, metadata) {
         }
       const record = metadata('conversation-runtime-segments', current);
       if (record) {
+        // A continued cloud transcript remains private on every native alias.
+        if (record.savedCopy) { protectedData = true; authority.push(record.owner); }
         if (record.version !== 1 || record.id !== current || !Array.isArray(record.segments) || !record.active?.sessionId)
           return result('unknown', true);
         for (const part of [...record.segments, record.active]) {
@@ -289,6 +291,12 @@ function isOwnerlessNativeArchive(row) {
     path.isAbsolute(row.path) && path.extname(row.path).toLowerCase() === '.jsonl' &&
     Number.isSafeInteger(Number(row.count)) && Number(row.count) > 0;
 }
+function ownsHandoff(cloud, identity) {
+  if (!cloud.owner) return false;
+  if (cloud.owner === runtime.connectionScope(identity)) return true;
+  // A synchronized receipt may predate the current device enrollment.
+  return Boolean(cloud.syncOwner) && cloud.syncOwner === require('./cloud-execution-sync').scope(identity);
+}
 function assertOwner(app, id, captured = actor(app), row = {}, options = {}) {
   return assertClassifiedOwner(app, id, captured, row, options, null);
 }
@@ -343,8 +351,7 @@ function assertClassifiedOwner(app, id, captured, row, options, classified) {
   if (local.kind === 'protected' && (local.authority.length || local.clouds.length)) {
     if (local.authority.some(owner => !runtime.scopeMatches(owner, captured.identity, captured.candidates)))
       throw Error('无法确认这条会话属于当前账号，请切回原账号');
-    const syncOwner = require('./cloud-execution-sync').scope(captured.identity);
-    if (local.clouds.some(cloud => cloud.owner !== runtime.connectionScope(captured.identity) && (!syncOwner || cloud.syncOwner !== syncOwner)))
+    if (local.clouds.some(cloud => !ownsHandoff(cloud, captured.identity)))
       throw Error('这条云端会话属于其他账号或服务，请切回原连接');
     if (row.workOwner && !runtime.scopeMatches(row.workOwner, captured.identity, captured.candidates)) {
       // Adding a requirement to a shared ordinary draft does not transfer its
@@ -366,9 +373,7 @@ function assertClassifiedOwner(app, id, captured, row, options, classified) {
   if (legacy) owners.push(legacy.owner);
   const cloud = captured.readMetadata ? captured.readMetadata('conversation-handoffs', id) : saved(app, 'conversation-handoffs', id);
   if (cloud) {
-    const syncOwner = require('./cloud-execution-sync').scope(captured.identity);
-    if (cloud.sessionId !== id || !cloud.owner || (cloud.owner !== runtime.connectionScope(captured.identity) &&
-        (!syncOwner || cloud.syncOwner !== syncOwner)))
+    if (cloud.sessionId !== id || !ownsHandoff(cloud, captured.identity))
       throw Error('这条云端会话属于其他账号或服务，请切回原连接');
     // A verified cloud receipt also owns a remote-only conversation.
     if (!owners.length) return;
@@ -489,12 +494,12 @@ function assertClassifiedReadable(app, id, captured, row, classified, desktop = 
         require('./legacy-history-devices.cjs').verified(app, captured, unmatched))
       return { retiredRegistration: true };
     if (deviceChat && creatorOwner === captured.owner && recordHubs.size === 1 && recordHubs.has(hub)) {
-      const retired = require('./legacy-history-devices.cjs').owners(app, captured);
-      if (retired?.size && unmatched.every(value => retired.has(value))) {
-        const sameHub = captured.candidates.filter(candidate => origin(candidate.hub) === hub);
-        if (owners.every(value => retired.has(value) || runtime.scopeMatches(value, captured.identity, sameHub)))
-          return { sharedOnDevice: true, originalOwner: creatorOwner };
-      }
+      const sameHub = captured.candidates.filter(candidate => origin(candidate.hub) === hub);
+      const retired = owners.filter(owner => !runtime.scopeMatches(owner, captured.identity, sameHub));
+      // An already-open native view can outlive a registration backup or its
+      // directory record. Revalidate the evidence before releasing its page.
+      if (require('./legacy-history-devices.cjs').verified(app, captured, retired))
+        return { sharedOnDevice: true, originalOwner: creatorOwner };
     }
     throw Error('这条会话属于另一个账号或服务，请切回原账号');
   }
@@ -586,7 +591,7 @@ function assertSameActor(captured, current) {
       captured.epoch !== undefined && current.epoch !== captured.epoch)
     throw Error('账号已切换，请在当前账号重新打开会话');
 }
-module.exports = { assertLocalCurrent, assertLocalMutation, actor, assertOwner, assertReadable, assertCurrent, assertSameActor,
+module.exports = { ownsHandoff, assertLocalCurrent, assertLocalMutation, actor, assertOwner, assertReadable, assertCurrent, assertSameActor,
   assertHistoryViewer, signedOutActor, assertDeviceReadable, assertOriginalPreviewReadable,
   usesDeviceChatContext, requestsAccountContext, visible, visibleOnDevice,
   authorizedRows, visibleAsync, isOwnerlessNativeArchive, classifyLocal, catalogChecker, readScope };

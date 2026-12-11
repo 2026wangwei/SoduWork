@@ -94,6 +94,25 @@ test('sidebar requirement browsing paints the local snapshot once and activates 
   assert.deepEqual(f.sends, []);
 });
 
+test('a Codex history continues with the provider and reasoning level shown in its composer', async () => {
+  const preview = { ...opened('original'), adapterId: 'codex', ref: 'codex-preview', localReplica: true,
+    snapshot: { localReplica: true, messages: [{ role: 'assistant', text: 'Earlier reply' }], tools: [],
+      modelSelection: { name: 'shared-model', providerId: 'first-provider', model: { label: 'My model' } },
+      thinking: { level: 'high' }, execution: { readOnly: true, canContinueOnDevice: true } } };
+  const f = fixture((_opts, n) => n === 1 ? preview : n === 2 ? { ok: false, reason: 'Retry' } : opened('original'));
+  assert.equal(await f.controller._ensure('original'), true);
+  assert.equal(f.ctx._sessionOptions.modelProviderId, 'first-provider');
+  assert.equal(f.ctx._sessionOptions.reasoningEffort, 'high');
+  assert.equal(await f.controller._ensure('original', preview.ref), false);
+  assert.equal(f.opens[1].modelProviderId, 'first-provider');
+  assert.equal(f.opens[1].reasoningEffort, 'high');
+  Object.assign(f.ctx._sessionOptions, { modelProviderId: 'second-provider', reasoningEffort: 'medium' });
+  assert.equal(await f.controller._ensure('original', preview.ref), true);
+  assert.equal(f.opens[2].modelName, 'shared-model');
+  assert.equal(f.opens[2].modelProviderId, 'second-provider');
+  assert.equal(f.opens[2].reasoningEffort, 'medium');
+});
+
 test('an account change during preview activation releases only the late writable handle', async () => {
   const pending = deferred(), f = fixture(() => pending.promise), notices = [];
   f.window.petSay = text => notices.push(text);
@@ -109,6 +128,39 @@ test('an account change during preview activation releases only the late writabl
   assert.equal(f.ctx._ref, 'unrelated-live');
   assert.deepEqual(f.released, ['ref-original']);
   assert.equal(f.sends.length, 0);
+});
+
+test('Recent follows a verified settled Issue copy only while the original empty composer is still selected', async () => {
+  for (const action of ['open', 'edit', 'switch', 'account', 'refused', 'formal', 'approval', 'restore', 'running', 'noMount', 'replacedInput']) {
+    const gate = deferred(), navigations = [], checks = [];
+    const remote = opened('remote-issue');
+    remote.snapshot.codeDelivery = { state: 'committed', prUrl: 'https://github.com/example/docs/pull/2' };
+    remote.snapshot.cloudHandoff = { workflow: true, canSend: false, canOpenHistoryCopy: action !== 'running',
+      pendingApprovals: action === 'approval' ? 1 : 0 };
+    const f = fixture(() => remote);
+    f.window.ChatStatus = require('../components/panels/panels-chat-status.js');
+    f.window.WorkspaceHost = { open(...args) { navigations.push(args); } };
+    f.native.settledHistoryCopy = async ref => { checks.push(ref); return gate.promise; };
+    if (action === 'noMount') delete f.ctx._mount;
+    if (action === 'formal') f.ctx._mount = () => { throw Error('Formal receipt open should not inspect the composer'); };
+    f.input.value = '';
+    f.ctx._sessionOptions = { passiveHistory: action !== 'formal', ...(action === 'restore' ? { restoreRef: remote.ref } : {}) };
+    assert.equal(await f.controller._ensure('remote-issue'), true);
+    await tick();
+    if (['formal', 'approval', 'restore', 'running', 'noMount'].includes(action)) {
+      assert.deepEqual(checks, []);
+      assert.equal(f.ctx._snap.codeDelivery.prUrl, remote.snapshot.codeDelivery.prUrl);
+      continue;
+    }
+    assert.deepEqual(checks, [remote.ref]);
+    if (action === 'edit') f.input.value = 'Draft';
+    if (action === 'replacedInput') f.ctx._mount = () => ({ querySelector: () => ({ value: '' }) });
+    if (action === 'switch') f.ctx._viewEpoch++;
+    if (action === 'account') f.owner('account-b');
+    gate.resolve(action === 'refused' ? {ok:false} : {ok:true, chatId:'verified-copy'});
+    await tick();
+    assert.deepEqual(navigations.map(args => [args[0], args[1].chatId]), action === 'open' ? [['create','verified-copy']] : []);
+  }
 });
 
 test('continuing a recovered draft rechecks its receipt and keeps edits when the preview is stale', async () => {

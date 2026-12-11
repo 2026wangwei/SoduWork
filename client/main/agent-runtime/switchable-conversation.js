@@ -84,6 +84,7 @@ function resumeOptions(options) {
     // treating the stale selection as a new-chat explicit choice.
     resumedConversation: true, sessionTitle: segments.title(row),
     modelName: row.active.adapterId === 'codex' ? row.active.modelName : row.active.modelName || undefined,
+    modelProviderId: row.active.modelProviderId,
     reasoningEffort: row.active.reasoningEffort ?? options.reasoningEffort,
     accessPolicy: row.accessPolicy, readOnly: row.readOnly, activePluginIds: row.activePluginIds,
     contextPrompts: [...(options.contextPrompts || []), row.deviceHistoryComplete
@@ -217,7 +218,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
         const next = { ...record, title: segments.title(record) || current?.title || '', accessPolicy: snap.nextAccessPolicy || snap.accessPolicy || record.accessPolicy,
           activePluginIds: snap.activePlugins || record.activePluginIds,
           active: { ...record.active, ...descriptor(raw, current),
-            modelName: snap.modelSelection?.name ?? record.active.modelName,
+            ...segments.modelChoice(snap.modelSelection, record.active),
             ...(raw.adapterId === 'codex' ? { reasoningEffort: snap.thinking?.level || '' } : {}),
             usedHarnesses: harnesses.merge(record.active.usedHarnesses,
               current?.usedHarnesses || harnesses.fromSnapshot(snap, raw.adapterId)),
@@ -303,7 +304,10 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
       const nextOptions = { ...options, ref: 'chat-' + crypto.randomUUID(), cwd: raw.cwd, adapterId: agentId,
         accessConversationId: publicId,
         sessionTitle: segments.title(record) || raw.historyRow?.()?.title || '',
-        modelName, reasoningEffort: '', resumePath: '', resumeCwd: '', runtimeConversationId: '',
+        modelName, modelProviderId: modelName && target.modelMode === 'managed' &&
+          catalog.runtime(raw.adapterId)?.modelMode === 'managed' && before.modelSelection?.name === modelName
+          ? before.modelSelection.providerId || '' : '',
+        reasoningEffort: '', resumePath: '', resumeCwd: '', runtimeConversationId: '',
         nativeDispatchId: '', nativeSessionStarted: undefined, verifyLegacySegment: false,
         // A fresh native segment does not replay the original archive's failure receipt.
         retainedHistoryId: '', retainedExecutionFailure: false,
@@ -341,6 +345,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
         usageReceipts: [...(prefix.usageReceipts || []), ...clone((before.usageReceipts || []).slice(prefix.usageReceipts?.length || 0))],
         turnMetrics: [...(prefix.turnMetrics || []), ...clone((before.turnMetrics || []).slice(prefix.turnMetrics?.length || 0))] };
       const nextRecord = { version: 1, id: publicId, owner: record?.deviceShared ? record.owner : owner,
+        ...(record?.savedCopy ? { savedCopy: record.savedCopy, savedCopyRunRef: record.savedCopyRunRef, hub: record.savedCopy.hub } : {}),
         ...(record?.deviceShared ? { deviceShared: true, executionOwner: owner } : {}),
         ...(record?.deviceHistoryComplete ? { deviceHistoryComplete: true, usedHarnesses: record.usedHarnesses, deviceTransferId: record.deviceTransferId || '',
           deviceHistoryContext: record.deviceHistoryContext, historyRecovery: recovery } : {}),
@@ -349,7 +354,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
         accessPolicy: policy, readOnly: options.readOnly,
         activePluginIds: before.activePlugins || [],
         segments: [...(record?.segments || []), oldDescriptor],
-        active: { ...descriptor(next), modelName: next.snapshot()?.modelSelection?.name ?? modelName,
+        active: { ...descriptor(next), ...segments.modelChoice(next.snapshot()?.modelSelection, nextOptions),
           ...(record?.deviceShared ? { executionOwner: owner } : {}),
           ...(record?.deviceHistoryComplete && agentId === 'pi' ? { piAdmissionVersion: 1 } : {}),
           ...(agentId === 'codex' ? { reasoningEffort: next.snapshot()?.thinking?.level || '' } : {}),

@@ -474,6 +474,10 @@
   background:var(--bg-0);box-shadow:0 1px 2px rgba(16,24,40,.035),0 0 24px -18px rgba(16,24,40,.24);
   transition:border-color .16s ease,box-shadow .16s ease}
 .nbox[hidden]{display:none}
+.nchat[data-empty-history-composer="true"] .nbox{display:none}
+.nchat[data-empty-history-composer="true"] .nchat-main{--task-dock-overlap:0px}
+.nchat[data-show-composer-placeholder="true"] .wc-placeholder-rail{display:none}
+.nchat[data-show-composer-placeholder="true"] .wc-input::placeholder{color:var(--ink-5)}
 .nchat:is([data-history-continuation="true"],[data-remote-workflow="true"]) :is(#nchatIntentRail,.wc-tools,.wc-context,.nbar-left),
 .nchat:is([data-history-continuation="true"],[data-remote-workflow="true"]) .nbox :is(#nchatAtts,.wc-actions>:not(.nsend)){
   display:none
@@ -929,7 +933,7 @@
 /* Let the transcript continue behind the transparent shoulders, not end in a
    blank footer band. Equal scroll padding keeps the final line above controls.
    Only the transparent cap overlaps; goal and task rows keep their full space. */
-.nchat-main:has(>.nchat-foot .nchat-entry-dock){--task-dock-overlap:calc(var(--task-dock-rise,30px) + 10px)}
+.nchat:not([data-empty-history-composer="true"]) .nchat-main:has(>.nchat-foot .nchat-entry-dock){--task-dock-overlap:calc(var(--task-dock-rise,30px) + 10px)}
 .nchat-main>.nchat-content-area{margin-bottom:calc(0px - var(--task-dock-overlap,0px))}
 .nchat-main>.nchat-content-area>.nchat-scroll{box-sizing:border-box;padding-bottom:var(--task-dock-overlap,0px);scroll-padding-bottom:var(--task-dock-overlap,0px)}
 .nchat-main>.nchat-content-area>.nchat-collab-slot{bottom:var(--task-dock-overlap,0px)}

@@ -323,7 +323,8 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
   });
   if (app.isReady?.()) _cloudHandoff.synchronization.start();
   else app.on('ready', () => _cloudHandoff.synchronization.start());
-  _sharedHistory = require('../conversation/shared-history.cjs').create({ app, session, workRoot: () => workDir(app) });
+  _sharedHistory = require('../conversation/shared-history.cjs').create({ app, session, workRoot: () => workDir(app),
+    replayTaskCopy: _cloudHandoff.replayTaskCopy });
   session.setReplicaHistory?.(_sharedHistory);
   // Native conversations stay on this device, including their directory metadata.
   // Do not open the legacy outbox: startup replay would publish old PC history.
@@ -459,6 +460,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
   });
   require('./environment-ipc').install({
     app, ipcMain, session, identityOf, capabilityGrantsOf, _skillDirs, workDir, _saveConf, _conf,
+    sharedHistory: _sharedHistory,
     isRemote: handle => Boolean(_cloudHandoff.guard(handle)),
   });
   const historyActions = require('./history-ipc').install({ app, ipcMain, session, BrowserWindow, dialog, shell,
@@ -560,13 +562,19 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         ? resolvedLocal : null;
       const desktopContinuation = Boolean(event && preferences.isTrusted(event) && !opts.nativeRelay &&
         !automationContext && !expectedIdentity && !appPluginId);
-      const deviceContinuation = desktopContinuation && local && !local.cached
+      const savedCopy = Boolean(desktopContinuation && local?.cached && requestActor.authenticated &&
+        !historyAccess.requestsAccountContext(opts) &&
+        require('../conversation/shared-history.cjs').canFollowSavedExecution(local, requestActor.identity));
+      // A second window can still hold the old preview after the first local turn.
+      if (desktopContinuation && local?.continuedSavedCopy && opts.historyIntent === 'continue' &&
+          !historyAccess.requestsAccountContext(opts)) delete opts.historyIntent;
+      const deviceContinuation = desktopContinuation && local && (!local.cached || savedCopy)
         ? require('../conversation/device-local-continuation.cjs') : null;
       const ownerRequirementView = desktopContinuation && opts.historyIntent === 'view' &&
         !historyAccess.requestsAccountContext(opts) && require('../conversation/requirement-history-preview.cjs').eligible(local);
       const ordinaryDeviceHistory = desktopContinuation && local && !local.cached && !ownerRequirementView &&
         historyAccess.usesDeviceChatContext(app, { chatId: local.id }, local);
-      const deviceHistoryIntent = ordinaryDeviceHistory && !historyAccess.requestsAccountContext(opts) &&
+      const deviceHistoryIntent = (savedCopy || ordinaryDeviceHistory) && !historyAccess.requestsAccountContext(opts) &&
         ['view', 'continue'].includes(opts.historyIntent)
         ? opts.historyIntent : '';
       // Native execution retains its authenticated scope. Only the explicit device
@@ -576,6 +584,8 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           historyAccess.assertDeviceReadable(app, local.id, requestActor, local)?.sharedOnDevice)
         return { ok: false, reason: '这条会话属于另一个账号或服务，请从本机历史查看或继续' };
       const startDeviceSegment = deviceHistoryIntent === 'continue';
+      const startSavedCopy = savedCopy && startDeviceSegment;
+      if (startSavedCopy && !opts.accessMode) opts.accessMode = 'standard';
       if (opts.historyIntent === 'continue' && (!startDeviceSegment || !_sharedHistory?.prepareContinuation))
         return { ok: false, reason: '当前会话不支持从本机历史继续，请重新打开会话' };
       // resolve() and isLocalIdentity() validated this native alias. Subsequent
@@ -656,6 +666,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
             if (projection) return await openLocalHistory(true, false, '', projection);
           }
         }
+        if (savedCopy && !startSavedCopy) return await openLocalHistory(true, executable && !blocked);
         if (deviceHistoryIntent === 'view') {
           const live = session.findBySessionId(local.id);
           // Restoring the same desktop view between turns must preserve its execution handle.
@@ -682,11 +693,11 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
               (!switching.busy(live) && !switching.goalSwitchBlocked(live.snapshot())))
             return await openLocalHistory(true, executable && !blocked);
         }
-        if (local.deleted || local.cached || !executable || blocked ||
+        if (local.deleted || (local.cached && !startSavedCopy) || !executable || blocked ||
             (!startDeviceSegment && ['claude', 'harness2'].includes(local.adapterId))) return await openLocalHistory();
         // Canonical local identity wins over stale renderer projection flags.
         nativeLocal = true;
-        Object.assign(opts, { adapterId: startDeviceSegment ? raw.adapterId || 'pi' : local.adapterId || 'pi',
+        Object.assign(opts, { adapterId: startDeviceSegment ? raw.adapterId || local.adapterId || 'pi' : local.adapterId || 'pi',
           accountConversation: false, accountProjection: false });
       }
       let identity;
@@ -704,6 +715,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         continuationGrant = deviceContinuation.grant(app, local, identity, opts);
       const assertContinuationOwner = (row = local) => continuationGrant
         ? deviceContinuation.assert(continuationGrant, app, identity, opts.chatId)
+        : startSavedCopy ? historyAccess.assertReadable(app, local.id, historyActor, local)
         : historyAccess.assertOwner(app, opts.chatId, historyActor, row);
       const savedFullAccess = async cwd => {
         const policy = !continuationGrant && await deviceContinuation.nativeAccessPolicy(
@@ -1008,10 +1020,11 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       // The native consent dialog can outlive capability discovery. Observe a
       // rejection now; the awaited original promise still reports it below.
       capabilityPromise.catch(() => {});
-      let resume = null, deviceHistoryRecovery = null;
+      let resume = null, deviceHistoryRecovery = null, dormantRunner;
       if (opts.chatId) {
         // Opening one identity must not refresh every adapter's sidebar first.
         try {
+          if (startSavedCopy) deviceHistoryRecovery = await _sharedHistory.prepareSavedContinuation(local.id);
           if (continuationGrant && !startDeviceSegment)
             deviceHistoryRecovery = await deviceContinuation.prepare(continuationGrant, _sharedHistory, identity, session);
           // A desktop caller omitting the navigation intent cannot bypass the
@@ -1026,12 +1039,12 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           throw error;
         }
         if (deviceHistoryRecovery) {
-          resume = { ...local, path: '', runtimeConversationId: '' };
+          resume = { ...(startSavedCopy ? deviceHistoryRecovery.row : local), path: '', runtimeConversationId: '' };
         } else if (local && !local.cached && _sharedHistory?.prepareContinuation) {
           const restored = await require('../conversation/native-history-opening.cjs').resolve({ app, session,
-            history: _sharedHistory, row: local });
+            history: _sharedHistory, row: local, actor: historyActor });
           if (restored.readOnly) return await openLocalHistory();
-          resume = restored.resume; deviceHistoryRecovery = restored.recovery;
+          resume = restored.resume; deviceHistoryRecovery = restored.recovery; dormantRunner = restored.dormantRunner;
         } else if (typeof session.archivedConversation === 'function') {
           resume = await session.archivedConversation(app, opts.chatId, { strict: true });
         } else {
@@ -1065,8 +1078,8 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       }
       const ref = 'chat-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
       const workspaces = require('./resume-cwd');
-      const requestedCwd = resume?.cwd || (!resume ? _newSessionCwd(app, ref, opts) : null);
-      const workspaceBinding = resume
+      const requestedCwd = resume?.cwd || (!resume || startSavedCopy ? _newSessionCwd(app, ref, opts) : null);
+      const workspaceBinding = resume && !startSavedCopy
         ? await workspaces.resolve(app, opts.chatId, resume.cwd, {
           workRoot: workDir(app, { create: false }),
           fallback: opts.nativeRelay ? null : () => _defaultCwd(app),
@@ -1103,12 +1116,12 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           resume = { ...resume, path: '', runtimeConversationId: '' };
         }
       }
-      const permitted = await workOpening.applyPolicy({ app, event, options: opts, resume, work, cwd,
+      const permitted = await workOpening.applyPolicy({ app, event, options: opts, resume: startSavedCopy ? null : resume, work, cwd,
         automationContext, accessConsent, BrowserWindow, confirmFullAccess });
       if (!permitted.ok) { await capabilityPromise.catch(() => {}); return permitted; }
       const replacedWorkspace = workspaceBinding.replaced && !continuationGrant && resume &&
         workspaceBinding.unverifiedAliases.some(old => workspaces.samePath(old, resume.cwd));
-      if ((continuationGrant || startDeviceSegment || replacedWorkspace) && deviceHistoryRecovery) {
+      if (!startSavedCopy && (continuationGrant || startDeviceSegment || replacedWorkspace) && deviceHistoryRecovery) {
         const rules = require('../access-control/policy');
         const readOnly = opts.mode === 'readonly' || opts.accessMode === 'readonly';
         if (replacedWorkspace && !readOnly) {
@@ -1189,7 +1202,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         if (opts.chatId) {
           assertContinuationOwner(resume);
         }
-        if (startDeviceSegment && opts.accessPolicy?.mode === 'full') await savedFullAccess(cwd);
+        if (!startSavedCopy && startDeviceSegment && opts.accessPolicy?.mode === 'full') await savedFullAccess(cwd);
         accessConsent?.assertValid();
         workspaces.check(workspaceBinding, cwd);
         return session.open({
@@ -1261,6 +1274,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           ...(memoryContext.prompt ? [memoryContext.prompt] : []),
           ...(staged.files.length ? [attachments.prompt(staged.files)] : []),
         ],
+        ...dormantRunner,
         resumePath: resume && !work.bootstrap ? resume.path : '',
         /*
          * Track whether opening resumes a conversation even without a native archive path; output
@@ -1268,8 +1282,8 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
          */
         resumedConversation: Boolean(resume && !work.bootstrap),
         // Replaying an archive is not evidence that a later failed attempt succeeded.
-        retainedHistoryId: local?.id,
-        retainedExecutionFailure: (require('../conversation/execution-outcome.cjs').recover(local) || local)?.state === 'failed',
+        retainedHistoryId: startSavedCopy ? undefined : local?.id,
+        retainedExecutionFailure: !startSavedCopy && (require('../conversation/execution-outcome.cjs').recover(local) || local)?.state === 'failed',
         /* SDK uses the validated directory; the archive path remains separate. */
         resumeCwd: resume && !startDeviceSegment ? cwd : '',
         resumeAt: resume ? resume.at : 0,
@@ -1316,7 +1330,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           assertContinuationOwner(resume);
         }
         workspaces.check(workspaceBinding, cwd);
-        if (!resume) workspaces.write(app, opened.session.sessionId, workspaceBinding, null);
+        if (!resume || startSavedCopy) workspaces.write(app, opened.session.sessionId, workspaceBinding, null);
         opened.session.workspaceBinding = workspaceBinding;
         if (staged.files.length) await require('./paired-history-inputs.cjs').remember(app, opened.session.sessionId, ref);
         await require('../conversation/acceptance-session').attach(app, opened.session,

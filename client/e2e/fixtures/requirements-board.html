@@ -1,17 +1,18 @@
 <!doctype html><html lang="zh-CN" data-theme="vivid" data-desk-panel="workspace" data-workspace-view="history">
-<head><meta charset="utf-8"><title>统一需求池 · 隔离交互验证</title>
-<link rel="stylesheet" href="../../theme/variables.css">
-<link rel="stylesheet" href="../../components/panels/panels-base.css">
-<link rel="stylesheet" href="../../components/panels/panels-desk.css">
-<link rel="stylesheet" href="../../components/requirements/requirements-board.css">
-<link rel="stylesheet" href="../../components/requirements/requirement-dispatch-instructions.css">
-<link rel="stylesheet" href="../../components/requirements/requirement-confirm.css">
-<link rel="stylesheet" href="../../components/panels/task-trace-view.css">
-<link rel="stylesheet" href="../../components/gantt/gantt.css">
-<link rel="stylesheet" href="../../components/workspace/workspace-shell.css">
-<link rel="stylesheet" href="../../components/workspace/workspace-page-layout.css">
-<link rel="stylesheet" href="../../theme/workspace-experience.css">
-<link rel="stylesheet" href="../../theme/workspace-page-heads.css">
+<head><meta charset="utf-8"><title>统一需求池 · 隔离交互验证</title><base href="../../">
+<link rel="stylesheet" href="theme/variables.css">
+<link rel="stylesheet" href="components/panels/panels-base.css">
+<link rel="stylesheet" href="components/panels/panels-desk.css">
+<link rel="stylesheet" href="components/panels/agent-brand.css">
+<link rel="stylesheet" href="components/requirements/requirements-board.css">
+<link rel="stylesheet" href="components/requirements/requirement-dispatch-instructions.css">
+<link rel="stylesheet" href="components/requirements/requirement-confirm.css">
+<link rel="stylesheet" href="components/panels/task-trace-view.css">
+<link rel="stylesheet" href="components/gantt/gantt.css">
+<link rel="stylesheet" href="components/workspace/workspace-shell.css">
+<link rel="stylesheet" href="components/workspace/workspace-page-layout.css">
+<link rel="stylesheet" href="theme/workspace-experience.css">
+<link rel="stylesheet" href="theme/workspace-page-heads.css">
 <style>html{--ws-side-w:60px;--ws-main-left:60px}body{margin:0;background:var(--bg-1);font-family:var(--font-ui)}</style>
 </head><body>
 <script>
@@ -62,17 +63,18 @@ window.petSay=text=>fixtureCalls.push(['notice',text]);
 window.openDetailEntry=id=>fixtureCalls.push(['journey',id]);
 window.openTaskConversation=async (id,title,options)=>fixtureCalls.push(['chat',id,options]);
 </script>
-<script src="../../components/panels/task-priority.js"></script>
-<script src="../../core/requirements.js"></script>
-<script src="../../components/panels/chat-task-start.js"></script>
-<script src="../../components/panels/chat-task-controller.js"></script>
-<script src="../../components/gantt/gantt.js"></script>
-<script src="../../components/requirements/requirements-view.js"></script>
-<script src="../../components/requirements/requirements-board.js"></script>
-<script src="../../components/requirements/requirement-confirm.js"></script>
-<script src="../../components/panels/task-trace-approval.js"></script>
-<script src="../../components/requirements/requirements-detail.js"></script>
-<script src="../../components/requirements/requirement-dispatch-instructions.js"></script>
-<script src="../../components/requirements/requirement-fields.js"></script>
+<script src="components/panels/task-priority.js"></script>
+<script src="components/panels/agent-brand.js"></script>
+<script src="core/requirements.js"></script>
+<script src="components/panels/chat-task-start.js"></script>
+<script src="components/panels/chat-task-controller.js"></script>
+<script src="components/gantt/gantt.js"></script>
+<script src="components/requirements/requirements-view.js"></script>
+<script src="components/requirements/requirements-board.js"></script>
+<script src="components/requirements/requirement-confirm.js"></script>
+<script src="components/panels/task-trace-approval.js"></script>
+<script src="components/requirements/requirements-detail.js"></script>
+<script src="components/requirements/requirement-dispatch-instructions.js"></script>
+<script src="components/requirements/requirement-fields.js"></script>
 <script>openTaskCenter();</script>
 </body></html>

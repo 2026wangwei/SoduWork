@@ -171,7 +171,8 @@ async function open(opts) {
   // composer pick carries the picked provider id; a resumed selection reuses its
   // persisted provider so the restore matches the same row instead of a
   // name-only lookup that can land on another provider's model.
-  const prepProviderId = explicitModel ? String(opts.modelProviderId || '').trim() : savedProviderId;
+  const restoreNativeProvider = opts.runtimeConversationId && opts.modelProviderId === undefined && savedModel?.data?.name === modelName;
+  const prepProviderId = explicitModel && !restoreNativeProvider ? String(opts.modelProviderId || '').trim() : savedProviderId;
   let prep = await modelConfig.prepare(app, identity, modelName, {
     allowHistorical: allowHistoricalModel, providerId: prepProviderId, resumePath: opts.resumePath,
   });
@@ -744,10 +745,20 @@ async function open(opts) {
     const next = turnQueue.take();
     if (!next) return;
     modelRecovery.clear();
+    if (next.options.controlled && next.options.taskId) taskExecutions.delete(next.options.taskId);
     if (!goalVisible && !taskBinding.taskId && !next.options.controlled && !next.options.taskId && !next.options.internal)
       next.preparingAt = Date.now();
     const completion = turnQueue.run(next, async () => {
-      if (next.options.controlled) return next.options.controlled.execute(handle, next.text, next.attachments);
+      if (next.options.controlled) {
+        const result = await next.options.controlled.execute(handle, next.text, next.attachments);
+        if (require('./task-turn').resultState(result) === 'completed') {
+          // Delegated output opens a turn in the host's transcript without
+          // running its Pi agent. Settle it before the queue releases the
+          // controller that was supplying the real execution status.
+          acc.push({ type: 'agent_settled' });
+        }
+        return result;
+      }
       await modelSelection.applyForTurn(next.options.modelName, next.options.modelProviderId);
       next.preparingAt = 0;
       if (next.stopRequested) return { ok: true, cancelled: true, manualStop: true };

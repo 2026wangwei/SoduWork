@@ -77,12 +77,14 @@ async function create({ app, row, captured, currentActor, store, cache, workRoot
   authorize();
   const profile = app.getPath('userData');
   const record = require('./runtime-segments').read(app, row.id, true);
+  const hostHistory = row.deviceHistory ? null :
+    require('./controlled-only-requirement-history.cjs').open({ app, row, record, captured, currentActor });
   const segments = record ? [...record.segments, record.active] : [{ adapterId: row.adapterId, sessionId: row.id }];
   const refs = [...new Set(segments.filter(part => part?.adapterId && part.adapterId !== 'pi').map(part => part.sessionId))];
   const generationOf = () => store.previewGeneration(row.id, profile, refs);
-  let firstVersion = await generationOf();
+  let firstVersion = hostHistory ? null : await generationOf();
   let unavailable = false;
-  if (!firstVersion && materialize) {
+  if (!hostHistory && !firstVersion && materialize) {
     // Older sessions can have just their original journal. Materialization is
     // needed only once and cannot start a model or acquire business authority.
     try { await materialize(row.id); }
@@ -95,11 +97,33 @@ async function create({ app, row, captured, currentActor, store, cache, workRoot
     authorize();
     firstVersion = await generationOf();
   }
-  const bodyMissing = !firstVersion;
-  let openedDigest, openedJournals, partial = false, snapshotModel;
+  const bodyMissing = !hostHistory && !firstVersion;
+  let openedDigest, openedJournals, partial = false, snapshotModel, hostClosed = false;
   const scope = captured.historyEpoch;
+  async function verifyHostHistory() {
+    const latest = await store.get(row.id);
+    if (hostClosed || latest?.id !== row.id || !eligible(latest) || latest.revision !== row.revision ||
+        latest.replicaRevision !== row.replicaRevision) throw changed();
+    access.assertReadable(app, latest.id, currentActor(captured), latest);
+    await hostHistory.verify();
+    authorize();
+  }
+  const visibleItems = items => Promise.all(items.map(async item => {
+    if (!item.attachments?.length) return item;
+    const files = await attachments(item);
+    const visible = require('../pi-session/attachment-contract').publicFiles(files);
+    return { ...item, attachments: visible.map((file, index) => ({ ...file, availability: files[index].availability })) };
+  }));
   async function readWindow(limit, before, toolBefore) {
     if (bodyMissing) return { items: [], start: 0, end: 0, total: 0 };
+    if (hostHistory) {
+      await verifyHostHistory();
+      const page = window(hostHistory.body, limit, before, toolBefore);
+      const items = await visibleItems(page.items);
+      await verifyHostHistory();
+      partial = page.partial;
+      return { ...page, items };
+    }
     const version = firstVersion || await generationOf();
     firstVersion = null;
     if (!version || openedDigest && version.digest !== openedDigest || version.catalog !== row.revision)
@@ -121,12 +145,7 @@ async function create({ app, row, captured, currentActor, store, cache, workRoot
     openedJournals = journals;
     partial = page.partial;
     snapshotModel = page.modelName;
-    const items = await Promise.all(page.items.map(async item => {
-      if (!item.attachments?.length) return item;
-      const files = await attachments(item);
-      const visible = require('../pi-session/attachment-contract').publicFiles(files);
-      return { ...item, attachments: visible.map((file, index) => ({ ...file, availability: files[index].availability })) };
-    }));
+    const items = await visibleItems(page.items);
     const latest = await generationOf();
     if (JSON.stringify(latest?.taskJournals || []) !== journals || latest?.catalog !== version.catalog || latest?.digest !== version.digest || latest.external !== version.external)
       throw changed();
@@ -135,8 +154,9 @@ async function create({ app, row, captured, currentActor, store, cache, workRoot
   }
   const ids = taskIds(row);
   const active = record?.active;
-  const name = active?.modelName || require('./model-selection').preference(app, active?.sessionId || row.id).read() || row.modelName;
   const adapterId = active?.adapterId || row.adapterId || 'pi';
+  const selection = require('./model-selection').savedRunnerChoice(app, active?.sessionId || row.id, active);
+  const name = selection.name || row.modelName;
   let accessMode;
   if (row.cwd && (record?.accessPolicy || adapterId === 'pi')) {
     try {
@@ -150,12 +170,17 @@ async function create({ app, row, captured, currentActor, store, cache, workRoot
   }
   const canContinue = !['claude', 'harness2'].includes(adapterId);
   const [view, requirementDeliveryReceipts] = await Promise.all([require('./local-history-view.cjs').create({
-    row: { ...row, deviceHistory: true, historyContentState: bodyMissing ? 'missing' : 'available' },
+    row: { ...row, ...(hostHistory && !row.title ? { title: row.taskTitle } : {}),
+      deviceHistory: true, historyContentState: bodyMissing ? 'missing' : 'available' },
     readWindow, historyPreview: true, allowContinuation: canContinue, requirementPreview: true,
-    choice: { adapterId, name, label: name, accessMode }, historyOutputTaskIds: ids }),
+    choice: { ...selection, adapterId, name, label: name, accessMode }, historyOutputTaskIds: ids }),
     store.requirementOutputReceipts(app.getPath('userData'), captured.identity?.hub, captured.owner, row.id)]);
   view.toolDetail = async id => {
     authorize();
+    if (hostHistory) {
+      await verifyHostHistory();
+      return require('../pi-session/tool-detail').find(hostHistory.body.snapshot.tools, id);
+    }
     const before = await generationOf();
     if (!before || before.catalog !== row.revision || before.digest !== openedDigest || JSON.stringify(before.taskJournals || []) !== openedJournals)
       throw changed();
@@ -165,7 +190,11 @@ async function create({ app, row, captured, currentActor, store, cache, workRoot
     authorize();
     return detail?.tool || null;
   };
-  if (row.cwd && (!bodyMissing || record?.artifactHistory?.items?.length)) {
+  if (hostHistory) {
+    const close = view.close;
+    view.close = async () => { hostClosed = true; return close(); };
+  }
+  if (!hostHistory && row.cwd && (!bodyMissing || record?.artifactHistory?.items?.length)) {
     let closed = false, loading, versionReaders, archive, checking;
     const guard = () => {
       if (closed) throw Error('会话已关闭，请重新打开成果');

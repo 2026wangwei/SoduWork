@@ -282,6 +282,7 @@ async def ai_states(session: AsyncSession, task_ids: list[str]) -> dict:
     refs: dict[str, str] = {}
     for e in rows:
         detail = e.detail or {}
+        engine = detail.get("agentCli") or detail.get("assigneeCli")
         if e.kind == ai_exec.EV_DISPATCH_STARTED:
             refs.pop(e.task_id, None)
             out[e.task_id] = {"state": "dispatching",
@@ -318,8 +319,12 @@ async def ai_states(session: AsyncSession, task_ids: list[str]) -> dict:
                 refs[e.task_id] = ref
             out[e.task_id] = {"state": "running",
                               "name": detail.get("assigneeName") or "AI"}
-        elif e.task_id in out:
-            out[e.task_id]["state"] = "done"
+        else:
+            if e.task_id in out:
+                out[e.task_id]["state"] = "done"
+            continue
+        if engine:
+            out[e.task_id]["engine"] = engine
     if refs:
         session_rows = list((await session.execute(select(am.ExecutionSession).where(
             am.ExecutionSession.ref.in_(set(refs.values()))))).scalars().all())
@@ -332,6 +337,9 @@ async def ai_states(session: AsyncSession, task_ids: list[str]) -> dict:
             # the actual execution location with list/realtime metadata so a
             # sidebar does not need to load each transcript to identify it.
             context = execution_context.public((row.metadata_ or {}).get("executionContext"))
+            engine = row.engine or (context.get("agent") or {}).get("cli")
+            if engine:
+                out[task_id]["engine"] = engine
             runner = context.get("runner") or {}
             if runner.get("clientId"):
                 out[task_id]["runnerKind"] = "work-computer"

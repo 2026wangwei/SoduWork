@@ -82,6 +82,7 @@ test('reasoning recovery respects the total continuation cap and unsettled contr
 });
 
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { resultState } = require('../main/pi-session/task-turn');
 async function nativeFixture(t, opts = {}, thinkingLevel = 'medium') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-reasoning-recovery-'));
@@ -340,6 +341,130 @@ test('an auto-detected gateway alias can finish after a thinking-only length sto
   assert.equal(resultState(result), 'completed', result.reason);
   assert.deepEqual(f.requests.map(body => body.max_tokens ?? body.max_completion_tokens), [16384, 16384]);
   assert.ok(f.requests.every(body => body.reasoning_effort === undefined && body.thinking === undefined));
+});
+
+test('Pi recovers a truncated page update with a targeted edit and returns to its ordinary toolset', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t, { id: 'gateway-chat-large', thinkingMode: 'auto',
+    reasoning: undefined, thinkingFormat: undefined, supportsReasoningEffort: undefined, maxOutputTokens: 16384 });
+  const file = path.join(f.cwd, 'scene.html'), before = '<main>Old scene</main>', after = '<main>Updated scene</main>';
+  fs.writeFileSync(file, before);
+  const guide = path.join(f.cwd, 'SKILL.md');
+  fs.writeFileSync(guide, 'Keep the existing page layout.');
+  const names = body => body.tools.map(tool => tool.function.name);
+  f.reply((body, count) => {
+    if (count === 1) return { tool: 'read', args: { path: file } };
+    if (count === 2) return { tool: 'read', args: { path: guide } };
+    if (count === 3 || (count === 4 && names(body).includes('write'))) return { respond: reasoningLength };
+    if (count === 4) {
+      return { tool: 'edit', args: { path: file, edits: [{ oldText: before, newText: after }] } };
+    }
+    return { text: 'Updated scene.html.' };
+  });
+
+  const fileUrl = pathToFileURL(file).href;
+  const result = await f.handle.submit(fileUrl + '请把这个页面继续完善，让长城更逼真。').completion;
+  assert.equal(resultState(result), 'completed', result.reason);
+  assert.equal(fs.readFileSync(file, 'utf8'), after);
+  assert.deepEqual(f.handle.snapshot().tools.map(tool => [tool.name, tool.state]), [['read', 'done'], ['read', 'done'], ['edit', 'done']]);
+  assert.equal(f.requests.length, 5);
+  assert.ok(names(f.requests[0]).includes('write'));
+  const recovery = f.requests[3], instruction = JSON.stringify(recovery.messages.at(-1).content);
+  assert.ok(names(recovery).includes('edit'));
+  assert.ok(!names(recovery).includes('write'));
+  assert.equal(recovery.max_tokens ?? recovery.max_completion_tokens, 16384);
+  assert.match(instruction, /scene\.html/);
+  assert.doesNotMatch(instruction, /SKILL\.md/);
+  const toolResults = recovery.messages.filter(row => row.role === 'tool');
+  assert.equal(toolResults.length, 2);
+  assert.match(JSON.stringify(toolResults[0].content), /Old scene/);
+  assert.match(JSON.stringify(toolResults[1].content), /Keep the existing page layout/);
+  assert.deepEqual(names(f.requests[4]), names(f.requests[0]));
+  assert.match(JSON.stringify(f.handle.snapshot().messages), /Updated scene\.html/);
+});
+
+test('recovering an explanation about an existing file preserves the original tools and does not suggest an edit', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t);
+  const source = path.join(f.cwd, 'guide.html');
+  fs.writeFileSync(source, '<main>Guide</main>');
+  f.reply((_body, count) => {
+    if (count === 1) return { tool: 'read', args: { path: source } };
+    if (count === 2) return { respond: reasoningLength };
+    return { text: 'The page contains a main element.' };
+  });
+  const url = pathToFileURL(source).href;
+  const result = await f.handle.submit(url + '请解释这个页面，先不要修改。').completion;
+  assert.equal(resultState(result), 'completed', result.reason);
+  assert.equal(f.requests.length, 3);
+  assert.deepEqual(f.requests[2].tools, f.requests[0].tools);
+  assert.doesNotMatch(JSON.stringify(f.requests[2].messages.at(-1).content), /guide\.html/);
+  assert.equal(fs.readFileSync(source, 'utf8'), '<main>Guide</main>');
+  assert.deepEqual(f.handle.snapshot().tools.map(row => row.name), ['read']);
+});
+
+for (const followup of ['继续', 'Explain the difference between two colors.']) {
+  test('a reopened truncated file edit respects the new user message: ' + followup, { timeout: 30000 }, async t => {
+    const f = await nativeFixture(t);
+    const file = path.join(f.cwd, 'scene.html'), before = '<p>draft</p>', after = '<p>ready</p>';
+    fs.writeFileSync(file, before);
+    f.reply((_body, count) => count === 1 ? { tool: 'read', args: { path: file } } : { respond: reasoningLength });
+    const original = pathToFileURL(file).href + '请继续完善这个文件。';
+    assert.equal((await f.handle.submit(original).completion).failureKind, 'output-incomplete');
+    assert.equal(f.requests.length, 3);
+    const sessionId = f.handle.sessionId;
+    f.handle.close();
+    await f.open();
+
+    f.reply((body, count) => {
+      if (count === 4 && followup === '继续') {
+        if (body.tools.some(tool => tool.function.name === 'write')) return { respond: reasoningLength };
+        return { tool: 'edit', args: { path: file, edits: [{ oldText: before, newText: after }] } };
+      }
+      return { text: followup === '继续' ? 'Applied the change.' : 'The colors have different hues.' };
+    });
+    const result = await f.handle.submit(followup).completion;
+    assert.equal(resultState(result), 'completed', result.reason);
+    assert.equal(f.handle.sessionId, sessionId);
+    const wire = f.requests[3];
+    if (followup === '继续') {
+      assert.equal(f.requests.length, 5);
+      assert.match(JSON.stringify(wire.messages.at(-1).content), /scene\.html/);
+      assert.ok(!wire.tools.some(tool => tool.function.name === 'write'));
+      assert.ok(wire.messages.some(row => row.role === 'tool' && JSON.stringify(row.content).includes(before)));
+      assert.doesNotMatch(JSON.stringify(wire.messages), /Preserved reasoning checkpoint/);
+      assert.equal(wire.messages.filter(row => row.role === 'user' && JSON.stringify(row.content).includes(original)).length, 1);
+      assert.equal(fs.readFileSync(file, 'utf8'), after);
+    } else {
+      assert.equal(f.requests.length, 4);
+      assert.deepEqual(wire.tools, f.requests[0].tools);
+      assert.doesNotMatch(JSON.stringify(wire.messages.at(-1).content), /scene\.html/);
+      assert.equal(resultState(await f.handle.submit('继续').completion), 'completed');
+      assert.equal(f.requests.length, 5);
+      assert.deepEqual(f.requests[4].tools, f.requests[0].tools);
+      assert.doesNotMatch(JSON.stringify(f.requests[4].messages.at(-1).content), /scene\.html/);
+      assert.equal(fs.readFileSync(file, 'utf8'), before);
+    }
+  });
+}
+
+test('a partial edit must be supported by the current request, its own read result and available tools', () => {
+  const { forReadFile } = require('../main/pi-session/edit-recovery.cjs');
+  for (const [why, options] of [
+    ['full rewrite requested', { request: 'Update scene.html with a full rewrite.' }],
+    ['write explicitly requested', { request: 'Update scene.html now. Use write for the change.' }],
+    ['read failed', { isError: true }],
+    ['other directory', { request: 'Update other/scene.html now.' }],
+    ['different read receipt', { resultId: 'unrelated' }],
+    ['edit is not enabled', { tools: ['read', 'write'] }],
+  ]) {
+    const context = { messages: [
+      { role: 'user', content: options.request || 'Update scene.html now.' },
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'read-1', name: 'read', arguments: { path: 'scene.html' } }] },
+      { role: 'toolResult', toolName: 'read', toolCallId: options.resultId || 'read-1', isError: !!options.isError,
+        content: [{ type: 'text', text: options.isError ? 'Access denied.' : '<p>Old scene</p>' }] },
+      { role: 'user', content: continuation.continuationPrompt(1, 'reasoning-limit') },
+    ] };
+    assert.equal(forReadFile(context, 0, options.tools || ['edit', 'read', 'write']), context, why);
+  }
 });
 
 test('terminal thinking stops keep a recoverable reason without starting another request', async () => {

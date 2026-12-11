@@ -367,6 +367,7 @@ function createPiSessionBridge(options) {
           legacyOptions.deviceContinuationGrant, legacyOptions.app, legacyOptions.identity, row.id);
         const manifest = runtimeSegments.read(legacyOptions.app, row.id);
         const previous = manifest && (manifest.deviceTransferId || '') === (row.deviceTransferId || '') ? manifest : null;
+        if (historyRecovery.savedCopy && manifest) throw Error('会话已接入本机，请重新打开');
         if (previous && !deviceContinuation) runtimeSegments.assertOwner(legacyOptions.app, previous, legacyOptions.identity);
         for (const binding of row.taskBindings || (row.taskId ? [{ taskId: row.taskId, title: row.taskTitle }] : [])) {
           const bound = await raw.bindTask?.(binding.taskId, binding.title || binding.taskTitle || '');
@@ -379,6 +380,7 @@ function createPiSessionBridge(options) {
           legacySegments.push({ sessionId: row.id, adapterId: row.adapterId || adapterId, path: row.path || row.id,
             ...(deviceContinuation ? { executionOwner: deviceContinuation.original } : { started: true }) });
         }
+        const savedCopy = historyRecovery.savedCopy || previous?.savedCopy;
         restored = { version: 1, id: row.id, owner: deviceContinuation?.original || runtimeSegments.scope(legacyOptions.identity),
           ...(deviceContinuation ? { deviceShared: true, executionOwner: deviceContinuation.executionOwner } : {}),
           title: row.title || '', cwd: legacyOptions.cwd, originAdapter: previous?.originAdapter || row.adapterId || adapterId,
@@ -387,6 +389,7 @@ function createPiSessionBridge(options) {
             require('../conversation/delivery-workspace.cjs').root(legacyOptions.cwd, legacyOptions.deliveryWorkspace),
             row.deviceTransferId ? undefined : historyRecovery.artifactHistory, previous?.artifactHistory),
           segments: await require('../conversation/unstarted-pi-recovery.cjs').retire(previous, historyRecovery, legacySegments),
+          ...(savedCopy ? { savedCopy, hub: savedCopy.hub, savedCopyRunRef: historyRecovery.savedCopyRunRef || previous?.savedCopyRunRef } : {}),
           deviceHistoryComplete: true,
           deviceTransferId: row.deviceTransferId || '',
           deviceHistoryContext: require('../conversation/device-history-handover.cjs').context(row, historyRecovery.historyRecovery?.attachments || []),
@@ -395,9 +398,12 @@ function createPiSessionBridge(options) {
           active: { sessionId: raw.sessionId, adapterId, ref: raw.ref,
             ...(deviceContinuation ? { executionOwner: deviceContinuation.executionOwner } : {}),
             ...(adapterId === 'pi' ? { piAdmissionVersion: 1 } : {}),
-            path: raw.resumeLocation?.() || raw.sessionId, modelName: raw.snapshot()?.modelSelection?.name || '',
+            path: raw.resumeLocation?.() || raw.sessionId, ...runtimeSegments.modelChoice(raw.snapshot()?.modelSelection, legacyOptions),
             nativeDispatchId: raw.historyRow?.()?.nativeDispatchId, started: false } };
-        await runtimeSegments.save(legacyOptions.app, restored);
+        await runtimeSegments.save(legacyOptions.app, restored, undefined, historyRecovery.savedCopy ? current => {
+          if (current) throw Error('会话已接入本机，请重新打开');
+        } : undefined);
+        if (historyRecovery.savedCopy) await replicaHistory.promoteSavedCopy(restored, legacyOptions.identity);
       }
       await legacyOptions.validateWorkConversation?.();
       if (legacyOptions.workConversation) {
@@ -410,9 +416,9 @@ function createPiSessionBridge(options) {
       // with the live native segment so the next reopen does not keep offering
       // the dead model name.
       if (restored && raw.adapterId !== 'pi' && typeof raw.snapshot === 'function') {
-        const selected = raw.snapshot()?.modelSelection?.name;
-        if (typeof selected === 'string' && restored.active?.modelName !== selected) {
-          restored = { ...restored, active: { ...restored.active, modelName: selected } };
+        const selected = runtimeSegments.modelChoice(raw.snapshot()?.modelSelection, restored.active);
+        if (selected.modelName !== restored.active?.modelName || selected.modelProviderId !== restored.active?.modelProviderId) {
+          restored = { ...restored, active: { ...restored.active, ...selected } };
           void runtimeSegments.save(legacyOptions.app, restored).catch(() => {});
         }
       }

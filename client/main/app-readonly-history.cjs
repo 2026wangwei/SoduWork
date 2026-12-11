@@ -58,7 +58,7 @@ function create({app,session=require('./agent-runtime/pi-session-bridge'),access
   if(!localOnly&&fs.existsSync(cloudFile)){
    require('./plugin-resources').assertNoLinks(app.getPath('userData'),cloudFile);
    const cloud=JSON.parse(await fs.promises.readFile(cloudFile,'utf8'));guard();
-   if(cloud.sessionId!==p.id||cloud.owner!==require('./platform-connections/runtime.cjs').connectionScope(captured.identity))throw Error('云端会话归属记录无效');
+   if(cloud.sessionId!==p.id||!defaultAccess.ownsHandoff(cloud,captured.identity))throw Error('云端会话归属记录无效');
    if(cloud.phase!=='aborted'){
     if(!cloud.taskId||!cloud.ref)throw Error('云端会话尚未接收，暂无正文');
     if(p.segmentId&&p.segmentId!==p.id)throw Error('云端会话不接受其他本地分段');
