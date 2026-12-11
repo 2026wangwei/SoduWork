@@ -1,12 +1,11 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
-const { localDisplays } = require('../main/overlay-geometry.cjs');
 const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 
 function fixture(config = {}, initialDisplays) {
-  const events = new Map(), documentEvents = new Map(), timers = new Map();
-  let timerId = 0, saves = 0;
+  const events = new Map(), documentEvents = new Map(), timers = new Map(), frames = new Map();
+  let timerId = 0, frameId = 0, saves = 0;
   const state = { scale: 1 };
   const style = () => ({ setProperty(key, value) { this[key] = value; }, getPropertyValue(key) { return this[key] || ''; } });
   function node(kind) {
@@ -45,18 +44,22 @@ function fixture(config = {}, initialDisplays) {
     right: parseFloat(bubble.style.left) + bubbleWidth(), bottom: parseFloat(bubble.style.top) + bubbleHeight(),
     width: bubbleWidth(), height: bubbleHeight() });
   const add = map => (name, handler) => { const list = map.get(name) || []; list.push(handler); map.set(name, list); };
+  const remove = map => (name, handler) => map.set(name, (map.get(name) || []).filter(item => item !== handler));
   const root = { style: style() };
   const context = { cfg: { petVisible: true, ...config }, pet, console, Math, Date,
     document: { readyState: 'loading', documentElement: root,
       getElementById: id => id === 'pet' ? pet : id === 'petBubble' ? bubble : null,
-      createElement: () => node('text'), querySelectorAll: () => [], addEventListener: add(documentEvents) },
+      createElement: () => node('text'), querySelectorAll: () => [], addEventListener: add(documentEvents), removeEventListener: remove(documentEvents) },
     innerWidth: 2200, innerHeight: 1000,
-    addEventListener: add(events), dispatchEvent: event => (events.get(event.type) || []).forEach(handler => handler(event)),
+    addEventListener: add(events), removeEventListener: remove(events), dispatchEvent: event => (events.get(event.type) || []).forEach(handler => handler(event)),
     CustomEvent: class { constructor(type) { this.type = type; } },
     getComputedStyle: element => element === root ? { getPropertyValue: () => String(state.scale) }
       : { width: '72px', height: '72px', display: 'block', visibility: 'visible', opacity: '1', maxWidth: '220px',
         paddingTop: '10px', paddingBottom: '10px', borderTopWidth: '0px', borderBottomWidth: '0px', ...element.style },
     saveCfg: () => saves++,
+    expandForOverlay() {}, shrinkFromOverlay() {},
+    requestAnimationFrame: callback => { const id = ++frameId; frames.set(id, callback); return id; },
+    cancelAnimationFrame: id => frames.delete(id),
     setTimeout: (callback, duration) => { const id = ++timerId; timers.set(id, { callback, duration }); return id; },
     clearTimeout: id => timers.delete(id),
   };
@@ -67,7 +70,8 @@ function fixture(config = {}, initialDisplays) {
   vm.runInContext(read('components/pet/pet-ui.js'), context);
   const displays = values => context.rememberOverlayDisplays({ displays: values });
   if (initialDisplays) displays(initialDisplays);
-  return { context, pet, bubble, state, timers, events, config: context.cfg, saves: () => saves, displays,
+  return { context, pet, bubble, state, timers, frames, events, config: context.cfg, saves: () => saves, displays,
+    flushFrames() { const pending = [...frames.values()]; frames.clear(); pending.forEach(callback => callback()); },
     restore: () => context.restorePetPos(), move: (x, y) => context.setPetPos(x, y),
     show: text => context.showPetNotice(text, 5000), rect: () => pet.getBoundingClientRect(), bubbleRect: () => bubble.getBoundingClientRect() };
 }
@@ -99,63 +103,61 @@ test('hidden startup initializes a real position and enabling the pet preserves 
   inside(f.rect(), primary().workArea);
 });
 
-function clampedNativeDisplays(width = 1512, height = 982) {
-  const screens = [
-    { id: 1, bounds: { x: 0, y: 0, width: 1512, height: 982 },
-      workArea: { x: 0, y: 38, width: 1512, height: 862 } },
-    { id: 2, bounds: { x: -1920, y: 0, width: 1920, height: 1080 },
-      workArea: { x: -1920, y: 24, width: 1920, height: 1016 } },
-  ];
-  return localDisplays({ getAllDisplays: () => screens, getPrimaryDisplay: () => screens[0] },
-    { getContentBounds: () => ({ x: -1920, y: 0, width, height }) }, 'darwin');
-}
-
-test('a native surface temporarily clamped to one screen cannot place a new pet outside its viewport', () => {
+test('native primary coverage chooses the primary default even when secondary metadata arrives first', () => {
   const f = fixture();
-  f.context.innerWidth = 1512; f.context.innerHeight = 982;
-  f.displays(clampedNativeDisplays());
-  inside(f.rect(), { x: 0, y: 0, width: 1512, height: 982 });
-  assert.equal(f.config.hubX, undefined); assert.equal(f.config.petAnchor, undefined);
-  assert.equal(f.saves(), 0, 'temporary surface constraints must not become saved screen choices');
-  f.context.innerWidth = 3432; f.context.innerHeight = 1080;
-  f.displays(clampedNativeDisplays(3432, 1080));
+  f.context.innerWidth = 800; f.context.innerHeight = 600;
+  f.displays([secondary(), primary()]);
+  assert.equal(f.config.hubX, 704); assert.equal(f.config.hubY, 474);
   assert.equal(f.config.petAnchor.displayId, 1);
-  assert.equal(f.config.hubX, 3336); assert.equal(f.config.hubY, 804);
+  inside(f.rect(), primary().workArea);
 });
 
-test('temporary native surface clipping preserves an unreachable saved monitor anchor until coverage returns', () => {
-  const saved = { hubX: 3336, hubY: 804, petAnchor: { displayId: 1, offsetX: 1416, offsetY: 766,
-    displayX: 1920, displayY: 0, scaleX: 1, scaleY: 1, savedX: 3336, savedY: 804 } };
-  const f = fixture(JSON.parse(JSON.stringify(saved)));
-  f.context.innerWidth = 1512; f.context.innerHeight = 982;
-  f.displays(clampedNativeDisplays());
-  inside(f.rect(), { x: 0, y: 0, width: 1512, height: 982 });
-  assert.deepEqual(JSON.parse(JSON.stringify(f.config.petAnchor)), saved.petAnchor);
-  assert.equal(f.config.hubX, 3336); assert.equal(f.config.hubY, 804);
-  f.context.innerWidth = 3432; f.context.innerHeight = 1080;
-  f.displays(clampedNativeDisplays(3432, 1080));
-  assert.equal(f.pet.style.left, '3336px'); assert.equal(f.pet.style.top, '804px');
-});
-
-test('partially visible work areas constrain pet and bubble without replacing valid saved coordinates', () => {
-  const f = fixture({ hubX: 1600, hubY: 400 }, [primary(), secondary()]);
+test('temporary primary viewport clipping keeps pet and bubble visible without replacing saved coordinates', () => {
+  const f = fixture({ hubX: 650, hubY: 400 }, [primary(), secondary()]);
   const anchor = JSON.parse(JSON.stringify(f.config.petAnchor));
-  f.context.innerWidth = 1080; f.context.innerHeight = 600;
+  f.context.innerWidth = 400; f.context.innerHeight = 300;
   f.context.dispatchEvent(new f.context.CustomEvent('resize'));
-  inside(f.rect(), { x: 1000, y: 320, width: 80, height: 280 });
-  f.show('A message constrained by the real renderer viewport');
-  inside(f.bubbleRect(), { x: 1000, y: 320, width: 80, height: 280 });
-  assert.equal(f.config.hubX, 1600); assert.equal(f.config.hubY, 400);
+  inside(f.rect(), { x: 0, y: 20, width: 400, height: 280 });
+  f.show('A message constrained by the real primary viewport');
+  inside(f.bubbleRect(), { x: 0, y: 20, width: 400, height: 280 });
+  assert.equal(f.config.hubX, 650); assert.equal(f.config.hubY, 400);
   assert.deepEqual(JSON.parse(JSON.stringify(f.config.petAnchor)), anchor);
+  f.context.innerWidth = 800; f.context.innerHeight = 600;
+  f.restore();
+  assert.equal(f.pet.style.left, '650px'); assert.equal(f.pet.style.top, '400px');
 });
 
-test('a reachable saved secondary position is retained while another monitor is outside the native surface', () => {
-  const f = fixture({ hubX: 1000, hubY: 400 });
-  f.context.innerWidth = 1512; f.context.innerHeight = 982;
-  f.displays(clampedNativeDisplays());
-  assert.equal(f.config.hubX, 1000); assert.equal(f.config.hubY, 400);
-  assert.equal(f.config.petAnchor.displayId, 2);
-  inside(f.rect(), { x: 0, y: 24, width: 1512, height: 958 });
+test('a delayed native primary resize never paints a saved primary pet on the visible secondary screen', () => {
+  const screen = primary({ x: 1000, workArea: { x: 1000, y: 20, width: 800, height: 550 } });
+  const saved = { hubX: 1200, hubY: 200, petAnchor: { displayId: 1, offsetX: 200, offsetY: 180,
+    displayX: 1000, displayY: 0, scaleX: 1, scaleY: 1, savedX: 1200, savedY: 200 } };
+  const f = fixture(JSON.parse(JSON.stringify(saved)));
+  f.context.innerWidth = 800; f.context.innerHeight = 600;
+  f.displays([{ ...primary(), id: 2, primary: false }, screen]);
+  inside(f.rect(), screen.workArea);
+  assert.equal(f.show('This must not appear on the secondary screen'), false);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.config)), { petVisible: true, ...saved });
+  f.context.innerWidth = 1800;
+  f.restore();
+  assert.equal(f.pet.style.left, '1200px'); assert.equal(f.pet.style.top, '200px');
+});
+
+test('saved secondary coordinates and anchors migrate to the primary default and never jump back', () => {
+  const f = fixture({ hubX: 1200, hubY: 400, petAnchor: { displayId: 2, offsetX: 200, offsetY: 80,
+    displayX: 1000, displayY: 300, scaleX: 1, scaleY: 1, savedX: 1200, savedY: 400 } }, [primary(), secondary()]);
+  assert.equal(f.config.hubX, 704); assert.equal(f.config.hubY, 474);
+  assert.equal(f.config.petAnchor.displayId, 1);
+  f.displays([primary()]); f.displays([primary(), secondary()]);
+  inside(f.rect(), primary().workArea);
+  assert.equal(f.config.hubX, 704); assert.equal(f.config.hubY, 474);
+  assert.equal(f.saves(), 0);
+});
+
+test('a secondary anchor cannot claim an overlapping primary point after the native origin changes', () => {
+  const f = fixture({ hubX: 300, hubY: 200, petAnchor: { displayId: 2, offsetX: 300, offsetY: 180,
+    displayX: 0, displayY: 0, savedX: 300, savedY: 200 } }, [primary(), secondary()]);
+  assert.equal(f.config.hubX, 704); assert.equal(f.config.hubY, 474);
+  assert.equal(f.config.petAnchor.displayId, 1);
 });
 
 test('missing or invalid saved coordinates always start on primary even with a valid secondary anchor', () => {
@@ -182,22 +184,49 @@ test('valid legacy positions stay unchanged and routine restores do not rewrite 
   assert.equal(f.saves(), saved);
 });
 
-test('dragged and restored coordinates are corrected out of gaps, taskbars and disconnected screens', () => {
+test('restore defaults and every requested drag point stay in the primary work area', () => {
   const screens = [primary(), secondary()], f = fixture({ hubX: 7999, hubY: 7999 }, screens);
-  inside(f.rect(), screens[1].workArea);
+  inside(f.rect(), screens[0].workArea);
+  assert.equal(f.config.hubX, 704); assert.equal(f.config.hubY, 474);
   f.move(850, 100); inside(f.rect(), screens[0].workArea);
   f.move(400, 590); inside(f.rect(), screens[0].workArea);
   assert.equal(f.config.hubY, 498);
-  f.move(1200, 400); assert.equal(f.config.petAnchor.displayId, 2);
+  f.move(1200, 400); assert.equal(f.config.petAnchor.displayId, 1);
+  assert.equal(f.config.hubX, 728); inside(f.rect(), screens[0].workArea);
   f.displays([primary()]); inside(f.rect(), primary().workArea);
   assert.equal(f.config.petAnchor.displayId, 1);
 });
 
-test('display identity preserves work-area offset after the overlay origin moves', () => {
-  const f = fixture({}, [primary(), secondary()]); f.move(1200, 400);
-  f.displays([{ ...primary(), id: 2 }]);
-  assert.equal(f.config.hubX, 200); assert.equal(f.config.hubY, 100);
+test('scaled pointer drag frames and a release before the final frame remain inside the primary work area', () => {
+  const f = fixture({}, [primary(), secondary()]); f.state.scale = 1.22; f.move(300, 200);
+  const pointer = (x, y) => ({ button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse', clientX: x, clientY: y,
+    target: { closest: () => false }, preventDefault() {} });
+  f.context._onPetPointerDown(pointer(320, 220));
+  f.context._onPetPointerMove(pointer(1400, 1000));
+  f.flushFrames(); inside(f.rect(), primary().workArea);
+  assert.equal(f.config.petAnchor.displayId, 1);
+  assert.ok(Math.abs(f.rect().right - 800) < .51 && Math.abs(f.rect().bottom - 570) < .51);
+  f.context._onPetPointerMove(pointer(-500, -500));
+  f.context._onPetPointerUp(pointer(-500, -500));
   inside(f.rect(), primary().workArea);
+  assert.ok(Math.abs(f.rect().left) < .51 && Math.abs(f.rect().top - 20) < .51);
+  assert.equal(f.frames.size, 0);
+});
+
+test('display identity preserves a primary work-area offset after the overlay origin moves', () => {
+  const f = fixture({}, [primary(), secondary()]); f.move(300, 200);
+  const screen = primary({ x: 200, y: 100, workArea: { x: 200, y: 120, width: 800, height: 550 } });
+  f.displays([screen]);
+  assert.equal(f.config.hubX, 500); assert.equal(f.config.hubY, 300);
+  inside(f.rect(), screen.workArea);
+});
+
+test('changing the primary display uses its lower-right default instead of the old screen anchor', () => {
+  const f = fixture({}, [primary(), secondary()]); f.move(300, 200);
+  const screen = { ...secondary(), primary: true };
+  f.displays([{ ...primary(), primary: false }, screen]);
+  assert.equal(f.config.hubX, 1704); assert.equal(f.config.hubY, 774);
+  assert.equal(f.config.petAnchor.displayId, 2); inside(f.rect(), screen.workArea);
 });
 
 test('coordinate-scale changes convert the anchor while a work-area resize preserves valid positions', () => {
@@ -207,6 +236,20 @@ test('coordinate-scale changes convert the anchor while a work-area resize prese
   const g = fixture({ hubX: 300, hubY: 200 }, [primary()]);
   g.displays([primary({ workArea: { x: 30, y: 60, width: 740, height: 480 } })]);
   assert.equal(g.config.hubX, 300); assert.equal(g.config.hubY, 200);
+});
+
+test('work-area and UI-scale changes use the lower-right default when the saved body no longer fits', () => {
+  const f = fixture({ petVisible: false, hubX: 710, hubY: 490 }, [primary()]);
+  f.pet.style.display = 'none';
+  const screen = primary({ workArea: { x: 50, y: 40, width: 600, height: 400 } });
+  f.displays([screen]);
+  assert.equal(f.config.hubX, 554); assert.equal(f.config.hubY, 344);
+  f.config.petVisible = true; f.pet.style.display = ''; f.restore();
+  inside(f.rect(), screen.workArea);
+  f.move(578, 368); f.state.scale = 1.22; f.restore();
+  inside(f.rect(), screen.workArea);
+  assert.ok(Math.abs(screen.workArea.x + screen.workArea.width - f.rect().right - 24) < .51);
+  assert.ok(Math.abs(screen.workArea.y + screen.workArea.height - f.rect().bottom - 24) < .51);
 });
 
 test('UI scale uses full rendered body size, including hidden elements', () => {
@@ -232,7 +275,7 @@ test('shown bubble follows pet moves and display changes without recurring timer
   const f = fixture({}, [primary(), secondary()]); f.move(300, 300); f.show('Ready to review');
   const before = f.bubbleRect(), originalTimers = [...f.timers.keys()];
   f.move(1200, 400);
-  assert.notEqual(f.bubbleRect().left, before.left); inside(f.bubbleRect(), secondary().workArea);
+  assert.notEqual(f.bubbleRect().left, before.left); inside(f.bubbleRect(), primary().workArea);
   f.displays([{ ...primary(), id: 2 }]); inside(f.bubbleRect(), primary().workArea);
   assert.deepEqual([...f.timers.keys()], originalTimers);
   const [id, timer] = f.timers.entries().next().value; f.timers.delete(id); timer.callback();
@@ -249,16 +292,16 @@ test('very long unbroken text is constrained to the owning work area including p
   assert.equal(f.timers.size, 1);
 });
 
-test('invalid anchor metadata never discards valid saved coordinates or moves them onto a different screen', () => {
+test('invalid anchor metadata never discards valid primary coordinates', () => {
   const anchor = { displayId: 1, offsetX: 1200, offsetY: 380, displayX: 0, displayY: 0, scaleX: 1, scaleY: 1 };
   const invalid = ['bad', Infinity, -1, 0, null];
   const anchors = invalid.flatMap(value => [{ ...anchor, scaleX: value }, { ...anchor, scaleY: value }]);
   anchors.push({ ...anchor, offsetX: NaN }, { ...anchor, offsetY: '100' }, { ...anchor, displayX: undefined },
     { ...anchor, displayId: '' }, []);
   for (const petAnchor of anchors) {
-    const f = fixture({ hubX: 1200, hubY: 400, petAnchor }, [primary(), secondary()]);
-    assert.equal(f.config.hubX, 1200); assert.equal(f.config.hubY, 400);
-    assert.equal(f.config.petAnchor.displayId, 2, 'invalid anchors are rebuilt from the valid saved location');
+    const f = fixture({ hubX: 300, hubY: 200, petAnchor }, [primary(), secondary()]);
+    assert.equal(f.config.hubX, 300); assert.equal(f.config.hubY, 200);
+    assert.equal(f.config.petAnchor.displayId, 1, 'invalid anchors are rebuilt from the valid primary location');
     assert.equal(f.config.petAnchor.scaleX, 1);
     assert.equal(f.config.petAnchor.scaleY, 1);
   }
@@ -274,19 +317,19 @@ test('legacy anchor scales default to one without moving a valid point when only
 
 test('legacy anchors without a point snapshot are ignored when their unchanged frame describes another point', () => {
   const petAnchor = { displayId: 1, offsetX: 200, offsetY: 180, displayX: 0, displayY: 0, scaleX: 1, scaleY: 1 };
-  const f = fixture({ hubX: 1200, hubY: 400, petAnchor }, [primary(), secondary()]);
-  assert.equal(f.config.hubX, 1200); assert.equal(f.config.hubY, 400);
-  assert.equal(f.config.petAnchor.displayId, 2);
-  assert.equal(f.config.petAnchor.savedX, 1200); assert.equal(f.config.petAnchor.savedY, 400);
+  const f = fixture({ hubX: 300, hubY: 200, petAnchor }, [primary(), secondary()]);
+  assert.equal(f.config.hubX, 300); assert.equal(f.config.hubY, 200);
+  assert.equal(f.config.petAnchor.displayId, 1);
+  assert.equal(f.config.petAnchor.savedX, 300); assert.equal(f.config.petAnchor.savedY, 200);
 });
 
 test('unpaired snapshot anchors cannot override saved coordinates even when display metadata changes', () => {
   const f = fixture({}, [primary(), secondary()]);
   assert.equal(f.config.petAnchor.savedX, 704);
-  f.config.hubX = 1200; f.config.hubY = 400;
+  f.config.hubX = 300; f.config.hubY = 200;
   f.displays([primary({ x: 200, workArea: { x: 200, y: 20, width: 800, height: 550 } }), secondary()]);
-  assert.equal(f.config.hubX, 1200); assert.equal(f.config.hubY, 400);
-  assert.equal(f.config.petAnchor.displayId, 2);
+  assert.equal(f.config.hubX, 300); assert.equal(f.config.hubY, 200);
+  assert.equal(f.config.petAnchor.displayId, 1);
 });
 
 test('automatic placement merges only position fields into the newest mirror and safely tolerates unavailable storage', () => {
@@ -354,7 +397,7 @@ test('automatic startup geometry leaves a pending real Store config GET free to 
   assert.equal(f.syncs.length, 0); assert.equal(f.broadcasts(), 0);
 });
 
-test('a late real Store config with secondary coordinates and no anchor replaces an automatic primary point in DOM', async () => {
+test('late Hub secondary coordinates use the primary default without publishing unrelated config', async () => {
   const f = lifecycleFixture(), key = 'soduwork_work_cfg_v5';
   f.store._loadConfig(f.store._cfgRevision);
   const pending = f.store._configPromise; await Promise.resolve();
@@ -362,10 +405,10 @@ test('a late real Store config with secondary coordinates and no anchor replaces
   assert.equal(f.config.petAnchor.displayId, 1); assert.equal(f.config.petAnchor.savedX, 704);
   f.finishConfig({ hubX: 1200, hubY: 400, theme: 'remote-secondary-theme' });
   await pending; await Promise.resolve();
-  assert.equal(f.config.hubX, 1200); assert.equal(f.config.hubY, 400);
-  assert.equal(f.pet.style.left, '1200px'); assert.equal(f.pet.style.top, '400px');
-  assert.equal(f.config.petAnchor.displayId, 2);
-  assert.equal(f.config.petAnchor.savedX, 1200); assert.equal(f.config.petAnchor.savedY, 400);
+  assert.equal(f.config.hubX, 704); assert.equal(f.config.hubY, 474);
+  assert.equal(f.pet.style.left, '704px'); assert.equal(f.pet.style.top, '474px');
+  assert.equal(f.config.petAnchor.displayId, 1);
+  assert.equal(f.config.petAnchor.savedX, 704); assert.equal(f.config.petAnchor.savedY, 474);
   assert.equal(f.config.theme, 'remote-secondary-theme');
   assert.equal(f.store._cfgRevision, 0); assert.equal(f.values.has(key + '_sync_pending'), false);
   assert.equal(f.syncs.length, 0); assert.equal(f.broadcasts(), 0);
