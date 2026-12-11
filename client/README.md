@@ -10,6 +10,8 @@ Before your first message, the composer checks the selected runtime and chat mod
 
 The chat model picker retries a timed-out catalog read once and shows a reload action if loading fails or no models are available. A send timeout preserves your input; a later catalog response can update the picker but never sends the message automatically. Reload the list, select an available model, and send again.
 
+The first Pi message in a selected project directory prepares its delivery directory before sending. An unused project draft stays out of conversation history; its private directory binding retains the same delivery namespace until the first message creates the history entry. Reopening or relocating the project preserves that binding and rechecks the directory identity.
+
 ## Build a different default Hub
 
 Normal builds still default to `https://service.soduwork.ai`. To build for another
@@ -145,7 +147,9 @@ Remote notice history and receipt markers use account-scoped IndexedDB transacti
 
 Business alerts use one presentation: a bubble when the desktop pet is enabled and visible, otherwise a bottom-right toast. Ordinary operation feedback uses toasts. Disabling the pet immediately dismisses its bubble; startup no longer shows the requirement-pool greeting. Notification history and unread records remain independent of this presentation choice.
 
-The pet initially appears near the bottom-right of the primary display's work area, clear of the Dock, menu bar and taskbar. On macOS, the pet and shortcut dock stay on the primary display and can be moved within it, avoiding disappearing content when displays use separate Spaces. A saved pet position on another display temporarily falls back to the primary work area without replacing its saved screen position. Windows and Linux retain their existing multi-display coverage. Display and resolution changes bring out-of-bounds positions back into a work area. A visible speech bubble follows the pet and fits within that display's work area. Ordinary workspace focus keeps desktop widgets above the workspace without activating the overlay. The pet body and visible ring controls remain interactive above ordinary workspace windows. Transparent gaps, passive bubbles and drawing padding pass input through to the workspace. Maximized and fullscreen workspaces continue to hide the desktop overlay.
+On Windows, Linux and macOS, the pet and shortcut dock stay on the primary display and can be dragged within its work area, clear of the Dock, menu bar and taskbar. On first display, the pet sits at the bottom-right with a 24 px margin from the right and bottom edges; the shortcut dock sits at the right edge, vertically centered. Valid saved positions on the primary display are restored. Legacy positions on another display and out-of-bounds positions fall back inside the primary work area. Display and resolution changes keep both widgets within that area; automatic position corrections preserve unrelated preferences.
+
+A visible speech bubble follows the pet and fits within the primary display's work area. Ordinary workspace focus keeps desktop widgets above the workspace without activating the overlay. The pet body and visible ring controls remain interactive above ordinary workspace windows. Transparent gaps, passive bubbles and drawing padding pass input through to the workspace. Maximized and fullscreen workspaces continue to hide the desktop overlay.
 
 Colleague message delivery/read receipts retain the original attachment list for the sender. Opening an attachment resolves its current authorized metadata for the signed-in sender or recipient. Supported text, bitmap and PDF files sent with a generic binary content type use the existing restricted native preview; text remains literal, and executable formats are not added to the system-open allowlist. Receiving or opening a file does not automatically save it to the library.
 

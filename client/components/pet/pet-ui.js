@@ -85,8 +85,9 @@ function positionPetBubble() {
   const pr = pet.getBoundingClientRect();
   const fallback = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
   const candidate = typeof getOverlayWorkArea === 'function'
-    ? getOverlayWorkArea(pr.left, pr.top, pr.width, pr.height) : fallback;
-  const area = _petViewportIntersection(candidate) || fallback;
+    ? getOverlayWorkArea(pr.left, pr.top, pr.width, pr.height, true) : fallback;
+  const area = _petViewportIntersection(candidate);
+  if (!area) { hidePetBubble(); return; }
   const margin = Math.min(8, area.width / 4, area.height / 4), gap = 12;
   const maxWidth = Math.max(1, area.width - margin * 2), maxHeight = Math.max(1, area.height - margin * 2);
   // Reset a previous small-display constraint before measuring on another screen.
@@ -284,10 +285,10 @@ function _petPositionSize() {
     insetX: (baseWidth - baseWidth * scale) / 2, insetY: (baseHeight - baseHeight * scale) / 2 };
 }
 
-function _petPositionDisplay(x, y, size, primary = false) {
-  if (typeof getOverlayDisplay === 'function') return getOverlayDisplay(x + size.insetX, y + size.insetY, size.width, size.height, primary);
+function _petPositionDisplay(x, y, size) {
+  if (typeof getOverlayDisplay === 'function') return getOverlayDisplay(x + size.insetX, y + size.insetY, size.width, size.height, true);
   const area = typeof getOverlayWorkArea === 'function'
-    ? getOverlayWorkArea(x, y, size.width, size.height, primary)
+    ? getOverlayWorkArea(x, y, size.width, size.height, true)
     : { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
   return { ...area, workArea: area, id: null, scaleX: 1, scaleY: 1 };
 }
@@ -334,12 +335,13 @@ function _placePetPosition(x, y, display, size, persist) {
   const rounding = 0.51;
   if (point.x + size.insetX < -rounding || point.y + size.insetY < -rounding ||
       point.x + size.insetX + size.width > window.innerWidth + rounding || point.y + size.insetY + size.height > window.innerHeight + rounding) {
-    const visible = typeof getOverlayVisibleDisplay === 'function'
-      ? getOverlayVisibleDisplay(point.x + size.insetX, point.y + size.insetY, size.width, size.height) : null;
-    area = visible?.workArea || _petViewportIntersection(area);
-    if (!area || area.width < size.width || area.height < size.height) { hidePetBubble(); return; }
-    point = clamped(area);
-    // This is a native-surface fallback, not a replacement for the user's saved screen.
+    const visible = _petViewportIntersection(area);
+    if (visible && visible.width >= size.width && visible.height >= size.height) {
+      area = visible;
+      point = clamped(area);
+    } else hidePetBubble();
+    // A delayed native resize must never move the pet onto another display or
+    // turn temporary viewport clipping into a saved position.
     persist = false;
   }
   const nx = point.x, ny = point.y;
@@ -361,7 +363,7 @@ function _placePetPosition(x, y, display, size, persist) {
   positionPetBubble();
 }
 
-/* Save only valid work-area positions; pointer capture and drag thresholds stay
+/* Save only primary work-area positions; pointer capture and drag thresholds stay
    with the existing gesture handlers. Gaps and taskbars are not resting places. */
 function setPetPos(x, y) {
   if (!pet || !Number.isFinite(x) || !Number.isFinite(y)) return;
@@ -472,10 +474,7 @@ function _onPetPointerMove(e) {
   if (_dragFrame) return;
   _dragFrame = requestAnimationFrame(() => {
     _dragFrame = null;
-    /* Constrain movement to the viewport. */
-    const w = pet.offsetWidth, h = pet.offsetHeight;
-    _pendX = Math.max(0, Math.min(_pendX, window.innerWidth - w));
-    _pendY = Math.max(0, Math.min(_pendY, window.innerHeight - h));
+    /* Use the same scaled primary-work-area constraint during every drag frame. */
     setPetPos(_pendX, _pendY);
     /* Move the task area with the pet without moving the pet back from task layout. */
 
@@ -494,10 +493,7 @@ function _onPetPointerUp(e) {
   const wasDragging = dragging;
   // A release can arrive before the next animation frame; retain its last move.
   if (wasDragging) {
-    let x = Math.max(0, Math.min(_pendX, window.innerWidth - pet.offsetWidth));
-    let y = Math.max(0, Math.min(_pendY, window.innerHeight - pet.offsetHeight));
-    if (typeof clampOverlayPosition === 'function') ({ x, y } = clampOverlayPosition(x, y, pet.offsetWidth, pet.offsetHeight));
-    setPetPos(x, y);
+    setPetPos(_pendX, _pendY);
   }
   dragging = false;
   dragOX = dragOY = 0;
@@ -591,22 +587,27 @@ function restorePetPos() {
   // A late Hub config can replace coordinates without carrying an anchor. The
   // local anchor must describe this same point before it can select a display.
   if (anchor && anchor.savedX !== undefined && (anchor.savedX !== x || anchor.savedY !== y)) anchor = null;
-  let display = anchor && typeof getOverlayDisplayById === 'function' ? getOverlayDisplayById(anchor.displayId) : null;
-  if (saved && display && Number.isFinite(anchor.offsetX) && Number.isFinite(anchor.offsetY)) {
+  const display = _petPositionDisplay(x, y, size), area = display.workArea || display;
+  const sameDisplay = anchor && display.id != null && String(anchor.displayId) === String(display.id);
+  if (saved && sameDisplay) {
     const sx = display.scaleX || 1, sy = display.scaleY || 1;
     const oldSx = anchor.scaleX ?? 1, oldSy = anchor.scaleY ?? 1;
     const frameChanged = display.x !== anchor.displayX || display.y !== anchor.displayY || sx !== oldSx || sy !== oldSy;
     if (anchor.savedX === undefined && !frameChanged &&
         (Math.abs(display.workArea.x + anchor.offsetX - x) > .001 || Math.abs(display.workArea.y + anchor.offsetY - y) > .001)) {
-      anchor = null; display = null;
+      anchor = null;
     } else if (frameChanged) {
       x = display.workArea.x + anchor.offsetX * sx / oldSx;
       y = display.workArea.y + anchor.offsetY * sy / oldSy;
     }
   }
-  if (!display) display = _petPositionDisplay(x, y, size, !saved || Boolean(anchor));
-  if (!saved) {
-    const area = display.workArea || display;
+  const rounding = 0.51;
+  const inside = x + size.insetX >= area.x - rounding && y + size.insetY >= area.y - rounding &&
+    x + size.insetX + size.width <= area.x + area.width + rounding &&
+    y + size.insetY + size.height <= area.y + area.height + rounding;
+  // Legacy secondary-screen locations and invalid points use the same friendly
+  // primary-screen default as first launch. Valid primary positions stay put.
+  if (!saved || anchor && !sameDisplay || !inside) {
     x = area.x + area.width - 24 - size.width - size.insetX;
     y = area.y + area.height - 24 - size.height - size.insetY;
   }

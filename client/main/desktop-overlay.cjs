@@ -601,23 +601,19 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       if (!isCurrent(owner) || navigation !== _navigationId || wc.isDestroyed()) return;
       const cur = wc.getZoomFactor() || 1;
       // Shape rectangles and pointer events must share the renderer's DIP space.
-      // Applying the primary monitor's scale to a spanning window breaks that
-      // relationship when the HWND is associated with a different monitor.
-      const spanning = (screen.getAllDisplays?.() || []).length > 1;
+      // The host stays on the primary monitor even when other displays exist.
       const sf = (screen.getPrimaryDisplay() || {}).scaleFactor || 1;
-      const want = spanning ? 1 : ((dpr || 1) / cur) / sf;
+      const want = ((dpr || 1) / cur) / sf;
       if (Math.abs(want - cur) > 0.05) {
         wc.setZoomFactor(want);
       }
     }).catch(() => { /* Retry after renderer readiness. */ });
   }
 
-  /* macOS with separate Spaces only paints a spanning NSWindow on one display.
-     Keep its desktop widgets on the primary display; other platforms keep their
-     existing virtual-desktop coverage. Display metadata remains complete. */
+  /* Keep desktop widgets on the primary display on every platform. Complete
+     display metadata remains available to recognize legacy saved positions. */
   function _overlayDesktop() {
-    if (process.platform === 'darwin') return { bounds: { ...screen.getPrimaryDisplay().bounds } };
-    return _overlayGeometry.desktop(screen);
+    return _overlayGeometry.primaryDesktop(screen);
   }
 
   function createWindow() {
@@ -771,7 +767,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       }
       /* Recheck mixed-DPI state after display or scale changes. */
       fixOverlayZoom('display-metrics');
-      /* Dock/taskbar and primary-display changes need not resize the spanning window. */
+      /* Dock/taskbar and primary-display changes need not resize the host. */
       publishOverlayDisplays();
     };
     screen.on('display-metrics-changed', fitToScreen);

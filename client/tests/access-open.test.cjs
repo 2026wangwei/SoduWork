@@ -1447,6 +1447,33 @@ test('生产 IPC 只给通过回执和 Hub 校验的 Pi 首次草稿传递首次
   assert.equal(f.calls.length, before, '其他账号的草稿仍拒绝启动');
 });
 
+test('project opening persists its namespace and passes real readiness before a first history row exists', async t => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'sw-project-open-')));
+  const cwd = path.join(root, 'project'); fs.mkdirSync(cwd);
+  const app = { getPath: () => root }, actor = automationIdentity();
+  const store = require('../main/conversation/replica-store.cjs').create(path.join(root, 'history.sqlite'));
+  const history = require('../main/conversation/shared-history.cjs').create({ app, store, identityOf: () => actor,
+    session: { archivedConversation: async () => null } });
+  t.after(async () => { await history.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  let opened;
+  const f = fixture({ app, identity: actor, cachedIdentity: () => actor, sharedHistory: history, newCwd: () => cwd,
+    deliveryWorkspaceReady: handle => history.deliveryWorkspaceReady(handle),
+    wire(_windows, handle) { history.observe(handle, actor); },
+    session: { open: async opts => {
+      opened = { ref: opts.ref, sessionId: 'project-open', adapterId: 'pi', cwd: opts.cwd,
+        deliveryWorkspace: opts.deliveryWorkspace, snapshot: () => ({ status: 'idle', messages: [], tools: [] }),
+        historyRow: () => null, inFlight: () => false, close: async () => true };
+      return { ok: true, session: opened };
+    } } });
+  const result = await f.open({ cwd, adapterId: 'pi', accessMode: 'standard' });
+  assert.equal(result.ok, true, result.reason);
+  const binding = require('../main/conversation/workspace-binding.cjs').read(app, opened.sessionId);
+  assert.equal(binding.cwd, fs.realpathSync.native(cwd));
+  assert.equal(binding.deliveryWorkspaceKey, opened.deliveryWorkspace.key);
+  assert.equal(store.get(opened.sessionId), null);
+  assert.deepEqual((await history.page()).chats, []);
+});
+
 test('opening a selected project waits for durable ownership and closes a failed registration', async t => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-workspace-ready-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));

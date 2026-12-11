@@ -217,10 +217,12 @@ class LocalRequirementDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 files={"files": ("index.html", b"<!doctype html><html><body>Hello</body></html>", "text/html")})
             self.assertEqual(delivered.status_code, 200, delivered.text)
             self.assertEqual(delivered.json()["submissionMode"], "auto")
+            self.assertFalse(delivered.json().get("deliveryBlocked"), delivered.text)
             completed = await self.call("POST", f"tasks/{tid}/conversation-turn", json={**turn, "action": "complete"})
             self.assertEqual(completed.status_code, 200, completed.text)
             async with self.sessions() as session:
                 request = await session.scalar(select(am.ApprovalRequest).where(am.ApprovalRequest.task_id == tid))
+                self.assertIsNotNone(request, {"delivery": delivered.json(), "turn": completed.json().get("turn")})
                 self.assertEqual(request.status, "pending")
                 jobs = list(await session.scalars(select(models.TaskNotificationOutbox).where(
                     models.TaskNotificationOutbox.task_id == tid)))

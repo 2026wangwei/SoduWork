@@ -123,8 +123,12 @@ async function click(selector) {
   await until('document.querySelector(' + JSON.stringify(selector) + ')?.checkVisibility()');
   const point = await js(`(async()=>{const node=document.querySelector(${JSON.stringify(selector)});node.scrollIntoView({block:'nearest'});
     await new Promise(resolve=>requestAnimationFrame(resolve));const r=node.getBoundingClientRect();
-    const x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);if(!node.contains(document.elementFromPoint(x,y)))throw Error('Occluded control: '+${JSON.stringify(selector)});return{x,y};})()`);
+    const x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);if(!node.contains(document.elementFromPoint(x,y)))throw Error('Occluded control: '+${JSON.stringify(selector)});
+    window.fixtureClickObserved=false;node.addEventListener('click',()=>{window.fixtureClickObserved=true;},{once:true,capture:true});return{x,y};})()`);
   for (const type of ['mouseDown','mouseUp']) win.webContents.sendInputEvent({type,...point,button:'left',clickCount:1});
+  // sendInputEvent can return before the renderer handles mouseUp. A later
+  // mouseUp would undo the textarea selection used by the next insertText.
+  await until('window.fixtureClickObserved');
 }
 async function shoot(name) {
   await js('document.fonts.ready.then(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))');
@@ -225,6 +229,7 @@ app.whenReady().then(async () => {
   await click('#nchatInput');
   await js('document.getElementById("nchatInput").select()');
   await win.webContents.insertText(laterDraft);
+  await until('document.querySelector("#nchatInput")?.value === '+JSON.stringify(laterDraft));
   await click(unknown);
   await until('NativeChat.sessionInfo()?.sessionId==="uncertain-history" && document.querySelector("#cpChat")?.innerText.includes('+JSON.stringify(uncertainText)+')');
   assert.equal(await js('[...document.querySelectorAll("#cpChat button")].some(node=>node.checkVisibility() && /移除发送记录|重试发送|编辑后发送/.test(node.textContent))'),false);

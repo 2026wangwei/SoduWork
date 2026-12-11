@@ -26,6 +26,27 @@ async function waitFor(check, description) {
   }
 }
 
+function beforeInitialWindow(t, beforeCreate) {
+  const localView = require('../main/conversation/local-history-view.cjs');
+  const createView = localView.create, preparations = [];
+  t.mock.method(localView, 'create', async options => {
+    preparations.push(options);
+    // Content, continuation state and artifact metadata have already been
+    // prepared. The first window has not sampled its final generation yet.
+    await beforeCreate(options, preparations.length);
+    return createView(options);
+  });
+  return preparations;
+}
+
+async function publishScheduledArtifacts(f) {
+  f.release.resolve();
+  await f.replayStarted();
+  // Join the actual scheduled native replay, including its final commit.
+  await f.history.backfill(f.id);
+  await f.indexed();
+}
+
 async function fixture(t, { pendingArchive = false, incompleteBackup = false } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'history-artifact-refresh-')));
   const cwd = path.join(root, 'temp', 'chat-abcdef-1234');
@@ -119,6 +140,15 @@ async function fixture(t, { pendingArchive = false, incompleteBackup = false } =
       ];
       fs.appendFileSync(file, '\n' + more.map(entry => JSON.stringify(entry)).join('\n'));
     },
+    appendUnresolvedTurn() {
+      const more = [
+        { type: 'message', message: { role: 'user', content: 'inspect the next result' } },
+        { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [
+          { type: 'toolCall', id: 'unconfirmed-read', name: 'read', arguments: { path: 'index.html' } },
+        ] } },
+      ];
+      fs.appendFileSync(file, '\n' + more.map(entry => JSON.stringify(entry)).join('\n'));
+    },
     async open() {
       const view = await history.open(id, { historyPreview: true, allowContinuation: true });
       views.push(view);
@@ -132,6 +162,135 @@ async function fixture(t, { pendingArchive = false, incompleteBackup = false } =
     },
   };
 }
+
+test('an artifact commit during the first window retries the complete preview and authorizes its results', async t => {
+  const f = await fixture(t), before = f.readBody(f.id);
+  const preparations = beforeInitialWindow(t, async (_options, attempt) => {
+    if (attempt === 1) await publishScheduledArtifacts(f);
+  });
+  const view = await f.open();
+  assert.equal(preparations.length, 2, 'The full preview is prepared again, not only its message page');
+  assert.equal(view.sessionId, f.id);
+  const after = f.readBody(f.id);
+  assert.notEqual(after.digest, before.digest);
+  assert.deepEqual(after.snapshot.messages, before.snapshot.messages);
+  assert.deepEqual(after.snapshot.tools, before.snapshot.tools);
+  assert.equal(view.snapshot().hasArchivedOutputs, true);
+  assert.ok(view.historyArtifacts);
+  await view.historyArtifacts.authorize();
+  const index = await runtime.viewSnapshotAsync(view);
+  assert.ok(index.items.some(item => item.relative === 'index.html' && item.versionId));
+});
+
+test('two committed generations during first-window preparation stop after one preview retry', async t => {
+  const f = await fixture(t), versions = [f.readBody(f.id).digest];
+  const preparations = beforeInitialWindow(t, async (_options, attempt) => {
+    assert.ok(attempt <= 2, 'Opening must not spin while history keeps changing');
+    if (attempt === 1) await publishScheduledArtifacts(f);
+    else {
+      // A replay scheduled by the new preparation may already have sampled
+      // the previous native bytes. Finish it before publishing another turn.
+      await f.history.backfill(f.id);
+      f.appendTurn('later.html');
+      await f.history.backfill(f.id);
+      await f.indexed('later.html');
+    }
+    versions.push(f.readBody(f.id).digest);
+  });
+  await assert.rejects(f.open(), error => {
+    assert.equal(error.code, 'HISTORY_PREVIEW_VERSION_CHANGED');
+    assert.match(error.message, /会话正文已变化，请重新打开历史/);
+    return true;
+  });
+  assert.equal(preparations.length, 2);
+  assert.equal(new Set(versions).size, 3, 'Both conflicts come from distinct committed history generations');
+});
+
+for (const switched of ['account', 'Hub']) {
+  test(`${switched === 'account' ? 'an' : 'a'} ${switched} switch at the first-window conflict cannot retry under the new identity`, async t => {
+    const f = await fixture(t);
+    const version = f.store.deviceHistoryVersion.bind(f.store);
+    let changed = false;
+    const preparations = beforeInitialWindow(t, async (_options, attempt) => {
+      assert.equal(attempt, 1, 'The captured owner must be checked before preparing another view');
+      await publishScheduledArtifacts(f);
+      t.mock.method(f.store, 'deviceHistoryVersion', id => {
+        const committed = version(id);
+        if (!changed) {
+          changed = true;
+          f.setIdentity(switched === 'account' ? identity('two') : { ...identity(), hub: 'https://other-fixture.invalid' });
+        }
+        return committed;
+      });
+    });
+    await assert.rejects(f.open(), /账号|服务|连接/);
+    assert.equal(changed, true);
+    assert.equal(preparations.length, 1);
+  });
+}
+
+test('a first-window generation conflict outside history preview is not retried', async t => {
+  const f = await fixture(t);
+  const preparations = beforeInitialWindow(t, async () => publishScheduledArtifacts(f));
+  await assert.rejects(f.history.open(f.id, { historyPreview: false }), error => {
+    assert.match(error.message, /会话正文已变化，请重新打开历史/);
+    assert.equal(error.code, undefined);
+    return true;
+  });
+  assert.equal(preparations.length, 1);
+});
+
+test('a later history page does not silently replace the already-open generation', async t => {
+  const f = await fixture(t);
+  const preparations = beforeInitialWindow(t, async () => {});
+  const view = await f.open(), initial = view.snapshot();
+  await f.replayStarted();
+  // Let the initial artifact reconciliation settle before arming a page read.
+  await new Promise(resolve => setImmediate(resolve));
+  const version = f.store.deviceHistoryVersion.bind(f.store);
+  let checks = 0, committed = false;
+  t.mock.method(f.store, 'deviceHistoryVersion', async id => {
+    if (!committed && ++checks === 2) {
+      // The first check admitted the old borrowed page. Commit before its
+      // final generation check, as an asynchronous worker response can do.
+      committed = true;
+      await publishScheduledArtifacts(f);
+    }
+    return version(id);
+  });
+  await assert.rejects(view.loadHistory({ messageLimit: 200, messageEnd: initial.history.messageEnd }), error => {
+    assert.match(error.message, /会话正文已变化，请重新打开历史/);
+    assert.equal(error.code, undefined);
+    return true;
+  });
+  assert.equal(committed, true);
+  assert.equal(preparations.length, 1);
+  assert.deepEqual(view.snapshot().messages, initial.messages);
+  assert.deepEqual(view.snapshot().history, initial.history);
+});
+
+test('a retried preview recalculates continuation when the new generation has unresolved tools', async t => {
+  const f = await fixture(t);
+  const preparations = beforeInitialWindow(t, async (_options, attempt) => {
+    if (attempt !== 1) return;
+    f.appendUnresolvedTurn();
+    await publishScheduledArtifacts(f);
+  });
+  // Unlike fixture.open(), this deliberately expects a readable view that
+  // cannot advertise continuation from its previously settled generation.
+  const view = await f.history.open(f.id, { historyPreview: true, allowContinuation: true });
+  try {
+    assert.equal(preparations.length, 2);
+    assert.equal(preparations[0].allowContinuation, true);
+    assert.equal(preparations[1].allowContinuation, false);
+    assert.equal(view.sessionId, f.id);
+    assert.equal(view.snapshot().execution.canContinueOnDevice, false);
+    assert.equal(view.snapshot().historyRecovery.reasonCode, 'HISTORY_UNRESOLVED_TOOLS');
+    assert.ok(view.snapshot().tools.some(tool => tool.callId === 'unconfirmed-read' && tool.state === 'unknown'));
+  } finally {
+    await view.close();
+  }
+});
 
 test('background artifact indexing refreshes the same ordinary preview without reopening', async t => {
   const f = await fixture(t), view = await f.open();

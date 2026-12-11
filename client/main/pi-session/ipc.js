@@ -1175,9 +1175,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         !memoryContext?.ids?.length && !String(memoryContext?.prompt || '').trim() &&
         Boolean(deviceChatContext || legacyChat || receivedChat);
       const explicitProject = resume ? resume.cwd &&
-        (Boolean(local?.deliveryWorkspaceKey) || !scratchCwd) : Boolean(opts.cwd);
+        (Boolean(local?.deliveryWorkspaceKey || workspaceBinding.deliveryWorkspaceKey) || !scratchCwd) : Boolean(opts.cwd);
       const deliveryWorkspace = localChat && explicitProject
-        ? deliveryWorkspaces.allocate(cwd, local?.deliveryWorkspaceKey ?? undefined) : null;
+        ? deliveryWorkspaces.allocate(cwd, local?.deliveryWorkspaceKey ?? workspaceBinding.deliveryWorkspaceKey) : null;
       // Keep the original desktop allocation across new runtime handles on resume.
       // Explicitly selected folders never receive another chat's scratch ownership.
       const scratchWorkRoot = localChat && !explicitProject ? workDir(app) : undefined;
@@ -1317,7 +1317,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         }
         workspaces.check(workspaceBinding, cwd);
         if (!resume) workspaces.write(app, opened.session.sessionId, workspaceBinding, null);
-        opened.session.workspaceBinding = workspaceBinding;
+        opened.session.workspaceBinding = deliveryWorkspace && !resume
+          ? workspaces.bindDelivery(app, opened.session.sessionId, workspaceBinding, deliveryWorkspace)
+          : workspaceBinding;
         if (staged.files.length) await require('./paired-history-inputs.cjs').remember(app, opened.session.sessionId, ref);
         await require('../conversation/acceptance-session').attach(app, opened.session,
           resume ? { resumed: true } : { ...opts, resumed: false }, identity);
