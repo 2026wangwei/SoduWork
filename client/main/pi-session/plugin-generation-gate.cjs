@@ -7,6 +7,7 @@ const outputRoot = handle => deliveryWorkspaces.root(handle.cwd, handle.delivery
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const SETTLE_DELAYS_MS = [50, 150, 450];
+const PERMISSION_CHANGE_MESSAGE = '会话权限已变更，插件自动修复已停止。要继续，请在原对话发送「修复现有插件草稿」。';
 const candidates = require('./plugin-draft-candidates');
 const receipts = new WeakMap(), activeGates = new WeakMap(), receiptScopes = new WeakMap(), inspections = new WeakMap(), logicalTurns = new WeakMap();
 const completed = result => result?.ok === true && require('./task-turn').resultState(result) === 'completed';
@@ -205,7 +206,7 @@ async function begin({handle, app, identity, logicalOwner, outputSnapshot, selec
   const stopped=()=>{
     interrupt();changed();
     if(owned() && !cancelled() && !validationAllowed() && !repairAllowed())
-      return {ok:false,retrySafe:false,failureKind:'plugin-repair',reason:'会话权限已变更，插件自动修复已中断。请在当前权限下重新检查插件。'};
+      return {ok:false,retrySafe:false,failureKind:'plugin-repair',reason:PERMISSION_CHANGE_MESSAGE};
     return {ok:true,cancelled:true,manualStop:true};
   };
   let finished;
@@ -221,7 +222,7 @@ async function begin({handle, app, identity, logicalOwner, outputSnapshot, selec
       if(!targets.length)return result;
       if(!validationAllowed())return stopped();
       const repairInterrupted = () => ({ ...result, ok:false, retrySafe:false, failureKind:'plugin-repair',
-        reason:'会话权限已变更，插件自动修复已中断。请在当前权限下重新检查插件。' });
+        reason:PERMISSION_CHANGE_MESSAGE });
       for(let attempt=logical.repairs;attempt<=2;attempt++) {
       let failed=[];
       const checked=new Map();
