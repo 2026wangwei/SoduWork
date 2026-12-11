@@ -450,6 +450,7 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_builtin_github_delivery_completes_after_approved_pull_and_source_closure(self):
         from app.connectors import github_pull_requests
+        from app.connectors.github import _Client
         from app.services import release_control
         from test_github_pull_requests import GitHub
 
@@ -531,6 +532,19 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
                 remote.gates["potentialMergeCommit"]["statusCheckRollup"]["state"] = "SUCCESS"
                 # Advance just this delayed outbox message to its next poll.
                 retry = await session.scalar(select(am.WorkflowOutbox).where(am.WorkflowOutbox.node_run_id == merge_node.id))
+                # GitHub can return GraphQL rate limits with HTTP 200 and a retry deadline.
+                transport = _Client({"token": "fixture"})
+                limited = {"errors": [{"type": "RATE_LIMITED"}], "data": {"node": None}}
+                retry.available_at = before_limit = workflow_engine._now()
+                await session.commit()
+                with patch.object(remote, "graphql", transport.graphql), patch.object(
+                        transport, "_request", return_value=(limited, {"Retry-After": "180"})):
+                    await workflow_engine.tick(session)
+                await session.refresh(retry)
+                self.assertEqual(retry.status, "pending")
+                self.assertGreaterEqual(retry.available_at.replace(tzinfo=timezone.utc),
+                                        before_limit + timedelta(seconds=180))
+                self.assertEqual([method for method, *_ in remote.writes], ["POST"])
                 retry.available_at = workflow_engine._now()
                 await session.commit()
                 for _ in range(8):
@@ -669,6 +683,38 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await session.scalars(select(Link.issue_iid))).all(), [2])
                 self.clock += timedelta(minutes=1)
                 self.assertEqual((await sync.run(session, "github-late-repo", force=True))["created"], 0)
+
+    async def test_github_poll_rolls_back_snapshot_when_integration_disabled_during_scan(self):
+        await self.github_delivery_project({"nodes": []})
+        cid = "github-catalog"
+        self.path = f"/api/v1/admin/repository-catalog/{cid}/issue-sync"
+        visible = []
+        with patch.object(sync.github_remote, "scan", side_effect=lambda *args: {"issues": visible, "members": []}):
+            await self.configure()
+            self.clock += timedelta(seconds=10)
+            visible.append(upstream(1, created=self.clock))
+            original = sync.call_remote
+
+            async def disabled_before_return(*args):
+                result = await original(*args)
+                async with self.sessions() as other:
+                    integration = await other.get(models.Integration, "github-integration")
+                    integration.enabled = False
+                    await other.commit()
+                return result
+
+            async with self.sessions() as session:
+                with patch.object(sync, "call_remote", side_effect=disabled_before_return), self.assertRaises(ValueError):
+                    await sync.run(session, cid, force=True)
+                self.assertEqual(await self.counts(), (0, 0))
+                setting = await session.get(Sync, cid, populate_existing=True)
+                self.assertEqual(sync.utc(setting.cursor_at), T0)
+                self.assertIsNone(setting.last_success_at)
+                integration = await session.get(models.Integration, "github-integration")
+                integration.enabled = True
+                await session.commit()
+                self.assertEqual((await sync.run(session, cid, force=True))["created"], 1)
+                self.assertEqual((await sync.run(session, cid, force=True))["created"], 0)
 
     async def test_github_and_gitlab_subscriptions_keep_identity_members_and_outbox_separate(self):
         async with self.sessions() as session:
@@ -1232,6 +1278,47 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(sync.utc(row.cursor_at), T0)
                     self.assertIsNone(row.last_success_at)
         self.assertEqual(await self.counts(), (0, 0))
+
+    async def test_github_rate_limit_defers_poll_and_queued_first_starts_until_reset(self):
+        await self.github_delivery_project({"nodes": []})
+        cid = "github-catalog"
+        visible = []
+        throttle = sync.github_remote.GitHubHTTPError(403, "GET", rate_limited=True, retry_after=900)
+        with patch.object(sync.github_remote, "scan", return_value={"issues": visible, "members": []}) as scan, \
+                patch.object(sync.github_remote, "started", return_value={"ok": True}) as started:
+            async with self.sessions() as session:
+                await sync.configure(session, cid, enabled=True, started_label="started", user_id="manager")
+                self.clock += timedelta(seconds=10)
+                visible.extend([upstream(1), upstream(2)])
+                await sync.run(session, cid, force=True)
+                for task in (await session.scalars(select(models.Task))).all():
+                    await access.record_started(session, task)
+                await session.execute(update(Link).values(next_retry_at=self.clock))
+                await session.commit()
+
+                scan.side_effect = throttle
+                with self.assertRaises(sync.github_remote.GitHubHTTPError):
+                    await sync.run(session, cid, force=True)
+                setting = await session.get(Sync, cid)
+                self.assertEqual(sync.utc(setting.next_poll_at), self.clock + timedelta(seconds=900))
+                self.assertIn("限流", setting.last_error)
+                self.clock += timedelta(seconds=899)
+                self.assertEqual((await sync.run(session, cid))["skipped"], "not_due")
+                self.assertEqual(await worker.writebacks(session, cid), 0)
+                started.assert_not_called()
+
+                self.clock += timedelta(seconds=1)
+                scan.side_effect = None
+                self.assertEqual((await sync.run(session, cid))["created"], 0)
+                started.side_effect = throttle
+                self.assertEqual(await worker.writebacks(session, cid), 0)
+                started.assert_called_once()
+                links = (await session.scalars(select(Link))).all()
+                self.assertTrue(all(sync.utc(link.next_retry_at) == self.clock + timedelta(seconds=900) for link in links))
+                self.assertEqual(sync.utc(setting.next_poll_at), self.clock + timedelta(seconds=900))
+                self.clock += timedelta(seconds=900)
+                started.side_effect = None
+                self.assertEqual(await worker.writebacks(session, cid), 2)
 
     async def test_writeback_http_failure_retains_permission_hint_and_retry_state(self):
         task_id = await self.first_import()

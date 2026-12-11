@@ -176,7 +176,7 @@ async def _devices(session: AsyncSession, task: models.Task, mapping: IssueProje
         if pinned_id and client.id != pinned_id:
             continue
         runner = runner_hub.for_client(client.id)
-        if (runner is None or not runner_hub.can_dispatch(runner)
+        if (runner is None or not runner_hub.can_dispatch(runner) or not runner_hub.has_capacity(runner)
                 or not runner_hub.supports_capabilities(runner, ["repository", "terminal"])):
             continue
         usable_agents = {item.get("key") for item in runner.agents if ai_remote._agent_usable(item)}

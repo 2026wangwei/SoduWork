@@ -488,6 +488,7 @@ RELEASE_SMOKES = tuple(sorted((
     "test_repository_issue_access.py",
     "test_repository_issue_migration.py",
     "test_repository_issue_sync.py",
+    "test_issue_dispatch_queue.py",
     "test_project_issue_contract.py",
     "test_project_issue_delivery_setup.py",
     "test_pinned_git_merge.py",

@@ -6,6 +6,7 @@ from .. import automation_models as am
 from .. import models
 from . import (
     ai_exec,
+    ai_remote,
     plugin_service,
     project_issue_contract,
     rbac,
@@ -118,22 +119,23 @@ async def status(session, project) -> dict:
         "executionClientId") or "")
     runners = [runner for device in devices if not device_id or device.id == device_id
                if (runner := runner_hub.for_client(device.id)) is not None and runner_hub.can_dispatch(runner)]
-    online = bool(runners)
-    supported = any(runner_hub.supports_capabilities(runner, ["repository", "terminal"])
-                    and (not agent_kind or any(item.get("key") == agent_kind.removeprefix("local:")
-                                              for item in runner.agents)) for runner in runners)
+    supported = [runner for runner in runners if runner_hub.supports_capabilities(runner, ["repository", "terminal"])
+                 and (not agent_kind or any(item.get("key") == agent_kind.removeprefix("local:")
+                                            and ai_remote._agent_usable(item) for item in runner.agents))]
     if not issue_sync.get("enabled"):
         sync_check = _check("disabled", "Issue 同步未开启")
     elif issue_sync.get("lastError"):
         sync_check = _check("blocked", str(issue_sync["lastError"]))
     else:
         sync_check = _check("ready", "Issue 同步已开启")
-    if online and not supported:
-        execution = _check("pending", "项目负责人的执行机尚未启用所选底座")
-    elif online:
-        execution = _check("ready", "项目负责人的执行机在线")
-    else:
+    if not runners:
         execution = _check("pending", "等待项目负责人的执行机上线")
+    elif not supported:
+        execution = _check("pending", "项目负责人的执行机尚未启用所选底座")
+    elif not any(runner_hub.has_capacity(runner) for runner in supported):
+        execution = _check("pending", "等待项目负责人的执行机有空闲容量")
+    else:
+        execution = _check("ready", "项目负责人的执行机在线")
     delivery = (
         _check("ready", f"已配置验收后合并至 {repo.merge_branch or repo.default_branch}，写入权限由实际交付验证")
         if repo and selected else _check("pending", "请选择仓库并保存代码验收流程")

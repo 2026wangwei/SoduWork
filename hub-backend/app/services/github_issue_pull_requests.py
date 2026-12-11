@@ -101,7 +101,10 @@ async def merge(session, task, repo, artifact):
             await asyncio.gather(work, return_exceptions=True)
             raise
     except GitHubHTTPError as exc:
-        if exc.code not in {408, 429} and exc.code < 500 and not exc.rate_limited:
+        if exc.code == 429 or exc.rate_limited:
+            return {**receipt, "ok": False, "stage": "waiting_pull_request", "retryAfterSeconds": exc.retry_after,
+                    "error": "等待 GitHub API 限流解除，再核验 PR 状态"}
+        if exc.code != 408 and exc.code < 500:
             raise
         return {**receipt, "ok": False, "stage": "waiting_pull_request", "error": f"等待 GitHub 恢复（HTTP {exc.code}）"}
     except GitHubConnectionError:

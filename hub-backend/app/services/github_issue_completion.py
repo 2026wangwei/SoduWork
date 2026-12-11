@@ -13,6 +13,10 @@ from .workflow_contracts import dependency_keys
 class RetryableIssueClosure(ValueError):
     """The Issue state could not be confirmed and can be checked again."""
 
+    def __init__(self, message: str, *, retry_after: int = 0):
+        super().__init__(message)
+        self.retry_after = retry_after
+
 
 async def complete(session, task, workflow, publish, latest):
     from . import github_issue_pull_requests
@@ -46,7 +50,8 @@ async def complete(session, task, workflow, publish, latest):
     except GitHubHTTPError as exc:
         if exc.code not in {408, 429} and exc.code < 500 and not (exc.code == 403 and exc.rate_limited):
             raise
-        raise RetryableIssueClosure(f"GitHub 暂未确认来源 Issue 已关闭（HTTP {exc.code}）") from exc
+        raise RetryableIssueClosure(f"GitHub 暂未确认来源 Issue 已关闭（HTTP {exc.code}）",
+                                    retry_after=exc.retry_after if exc.code == 429 or exc.rate_limited else 0) from exc
     except GitHubConnectionError as exc:
         raise RetryableIssueClosure("连接 GitHub 失败，暂未确认来源 Issue 已关闭") from exc
     return {**issue, "pullNumber": pull["number"], "mergeCommit": pull["mergeCommit"]}

@@ -53,12 +53,12 @@ def scan(config: dict, external_id, since: datetime, until: datetime) -> dict:
     if start > end:
         raise ValueError("GitHub Issue scan has an inverted time window")
     client = _Client(config or {})
-    _, prefix = client.repository(external_id)
+    repo, prefix = client.repository(external_id)
     # GitHub 'since' means updated-after, not created-after. Overlap by a second
     # for its strict timestamp boundary; filter the requested creation window here.
     lower = (start - timedelta(seconds=1)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     rows = client.pages(prefix + "/issues", {"state": "all", "since": lower,
-        "sort": "created", "direction": "asc"})
+        "sort": "created", "direction": "asc"}, canonical_endpoint=f"/repositories/{repo['id']}/issues")
     issues, seen = [], set()
     for row in rows:
         if "pull_request" in row:

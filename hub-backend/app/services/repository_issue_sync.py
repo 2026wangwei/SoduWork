@@ -73,6 +73,8 @@ def safe_error(exc):
             404: "仓库或 Issue 不存在，或当前账号不可见",
             429: f"{provider} 请求限流，请稍后重试",
         }.get(code, f"{provider} 服务暂时异常，请稍后重试" if code >= 500 else "请检查账号权限或服务状态")
+        if isinstance(exc, github_remote.GitHubHTTPError) and (exc.code == 429 or exc.rate_limited):
+            hint = "GitHub 请求限流，等待配额恢复"
         return f"{provider} 请求失败（HTTP {code}），{hint}；游标未推进"
     return f"Issue 同步未完成（{type(exc).__name__}），游标未推进，请检查连接与账号配置"
 
@@ -116,17 +118,20 @@ async def owns_envelope(session, integration, env):
         Sync.catalog_id == repo.id, Sync.enabled_at.isnot(None))))
 
 
-async def source(session, catalog_id, *, require_enabled=False):
+async def source(session, catalog_id, *, require_enabled=False, lock_for_import=False):
     # Resolve the current authorization snapshot in one query before each side
     # effect. Identity-map hits must not hide revocation between HTTP calls.
-    result = (await session.execute(select(am.ScmRepository, models.Integration,
+    query = (select(am.ScmRepository, models.Integration,
         models.OrgUnit.id, Sync.enabled)
         .select_from(am.ScmRepository)
-        .outerjoin(models.Integration, models.Integration.id == am.ScmRepository.integration_id)
+        .join(models.Integration, models.Integration.id == am.ScmRepository.integration_id, isouter=not lock_for_import)
         .outerjoin(models.OrgUnit, models.OrgUnit.id == am.ScmRepository.org_id)
-        .outerjoin(Sync, Sync.catalog_id == am.ScmRepository.id)
+        .join(Sync, Sync.catalog_id == am.ScmRepository.id, isouter=not lock_for_import)
         .where(am.ScmRepository.id == catalog_id)
-        .execution_options(populate_existing=True))).first()
+        .execution_options(populate_existing=True))
+    if lock_for_import:
+        query = query.with_for_update(read=True, of=(am.ScmRepository, models.Integration, Sync))
+    result = (await session.execute(query)).first()
     repo, integration, org_id, enabled = result if result else (None, None, None, None)
     if repo is None or repo.provider not in PROVIDERS or not repo.active or repo.archived:
         raise ValueError("仅支持有效且未归档的 GitLab 或 GitHub 仓库")
@@ -170,6 +175,21 @@ async def fence(session, lease):
         ).values(heartbeat_at=moment, lease_until=moment + timedelta(seconds=120)))
     if result.rowcount != 1:
         raise resource_leases.LeaseBusy("Issue synchronization lease expired")
+
+
+async def defer_github_quota(session, setting, exc):
+    """Use GitHub's deadline for polling and for first-start writes already in the queue."""
+    if not isinstance(exc, github_remote.GitHubHTTPError) or (exc.code != 429 and not exc.rate_limited):
+        return False
+    deadline = now() + timedelta(seconds=exc.retry_after)
+    if setting.next_poll_at:
+        deadline = max(deadline, utc(setting.next_poll_at))
+    setting.next_poll_at = deadline
+    await session.execute(update(Link).where(
+        Link.catalog_id == setting.catalog_id, Link.writeback_state.in_(("pending", "error")),
+        Link.next_retry_at.is_(None) | (Link.next_retry_at < deadline),
+    ).values(next_retry_at=deadline).execution_options(synchronize_session="fetch"))
+    return True
 
 
 async def refresh_members(session, repo, items):
@@ -392,6 +412,7 @@ async def run(session: AsyncSession, catalog_id: str, *, force=False):
         if not force and setting.next_poll_at and utc(setting.next_poll_at) > now():
             return {"ok": True, "skipped": "not_due", "created": 0}
         repo, cfg = await source(session, catalog_id)
+        source_identity = (repo.provider, repo.external_id, repo.integration_id, repo.org_id, repo.full_name)
         upper = now()
         # GitHub may list a new Issue after the scan that first covered its
         # creation time. Re-read recent Issues and deduplicate by their source IDs.
@@ -477,6 +498,14 @@ async def run(session: AsyncSession, catalog_id: str, *, force=False):
         setting.skipped_confidential = skipped
         setting.last_error = ""
         await fence(session, lease)
+        # An administrator can disable or reconfigure the source while its HTTP
+        # request is in flight. Keep only the original, still-authorized snapshot.
+        # The fence holds SQLite's writer lock. PostgreSQL locks the source rows
+        # for the remaining local transaction, after all network reads have ended.
+        current, current_cfg = await source(session, catalog_id, require_enabled=True, lock_for_import=True)
+        current_identity = (current.provider, current.external_id, current.integration_id, current.org_id, current.full_name)
+        if current_identity != source_identity or current_cfg != cfg:
+            raise ValueError("Issue 同步期间仓库配置已变化，请重新拉取")
         await session.commit()
         # A transport failure after commit must never roll the cursor backwards.
         from . import task_access
@@ -496,7 +525,8 @@ async def run(session: AsyncSession, catalog_id: str, *, force=False):
         setting = await session.get(Sync, catalog_id, populate_existing=True)
         if setting and setting.enabled:
             setting.last_polled_at = now()
-            setting.next_poll_at = next_poll(now())
+            if not await defer_github_quota(session, setting, exc):
+                setting.next_poll_at = next_poll(setting.last_polled_at)
             setting.last_error = safe_error(exc)
             try:
                 await fence(session, lease)
