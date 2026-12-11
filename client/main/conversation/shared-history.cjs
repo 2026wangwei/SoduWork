@@ -755,7 +755,18 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     }
   }
   async function open(id, { historyPreview = false, allowContinuation = false, previewReason = '' } = {}, followReceipts = true) {
-    const captured = scoped.actor(), row = await resolve(id, captured);
+    const captured = scoped.actor(), options = { historyPreview, allowContinuation, previewReason };
+    try { return await prepareOpen(id, options, followReceipts, captured); }
+    catch (error) {
+      if (error.code !== 'HISTORY_PREVIEW_VERSION_CHANGED') throw error;
+      // The first window was never published. Rebuild all derived state once,
+      // keeping the original account/connection rather than capturing a new one.
+      currentActor(captured);
+      return prepareOpen(id, options, followReceipts, captured);
+    }
+  }
+  async function prepareOpen(id, { historyPreview, allowContinuation, previewReason }, followReceipts, captured) {
+    const row = await resolve(id, captured);
     if (!row || row.deleted) return null;
     if (replayTaskCopy && captured.authenticated && isCachedTaskHistory(row, captured.identity) &&
         !(await store.messages(row.id, { limit: 1 })).items.length) {
@@ -831,6 +842,9 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     // A materialized native snapshot already has final stream positions. Read a single
     // window from it. Unmaterialized event logs still use the delta-aware replay reader.
     const native = require('./device-history-native.cjs');
+    const requirements = require('./requirement-history-preview.cjs');
+    const canRetryPreview = historyPreview && Boolean(captured.readScope) && !shared && row.adapterId === 'pi' &&
+      requirements.localRow(row) && !requirements.eligible(row) && ordinaryDeviceChat(row) && !content?.imported;
     const reusable = body => store.deviceHistoryVersion && body?.digest && !body.historyProtection && !body.imported && !body.nativeReadError &&
       body.coverage?.complete && body.coverage.sources?.length && body.coverage.sources.every(source => source.adapterId === 'pi' && /^[a-f0-9]{64}$/.test(source.revision)) &&
       deviceHistory.indexVersion(body.snapshot?.messages) === body.digest;
@@ -886,7 +900,11 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
           }
         } else confirmed = native.matchesPiWindow(app, latest, body.coverage.sources);
         if (!confirmed && borrowed) throw Error('会话底座已变化，请重新打开历史');
-        if (await store.deviceHistoryVersion(row.id) !== body.digest) throw Error('会话正文已变化，请重新打开历史');
+        if (await store.deviceHistoryVersion(row.id) !== body.digest) {
+          const error = Error('会话正文已变化，请重新打开历史');
+          if (canRetryPreview && body === openingBody) error.code = 'HISTORY_PREVIEW_VERSION_CHANGED';
+          throw error;
+        }
         if (borrowed && !native.matchesPiWindow(app, latest, body.coverage.sources)) throw Error('会话底座已变化，请重新打开历史');
         access.assertLocalCurrent(app, captured, latest, identityOf());
         access.assertDeviceReadable(app, row.id, currentActor(captured), evidence);
@@ -915,7 +933,6 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     const unavailableSegment = mayStartDraft && allowContinuation && actor.readScope && !shared &&
       content?.nativeReadError?.code === 'NATIVE_SEGMENT_UNAVAILABLE' &&
       !content.historyProtection && !content.imported && require('./requirement-history-preview.cjs').localRow(row) && ordinaryDeviceChat(row);
-    const requirements = require('./requirement-history-preview.cjs');
     const unresolvedPiDraft = mayStartDraft && allowContinuation && actor.readScope && !shared && !busyReason &&
       previewRow.historyContentState === 'unresolved-tools' && eligiblePiDraft(row, content);
     function ordinaryPi(source) {
@@ -1401,6 +1418,38 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       // native replay is waiting. Persist the latest display independently.
       checkpoint();
     };
+    const confirmDraftWorkspace = async () => {
+      // Pi has an identity before its first turn, but intentionally has no
+      // history row. Its private directory binding must be durable without
+      // publishing an unused draft to the conversation catalog.
+      const snapshot = handle.snapshot();
+      if (handle.adapterId !== 'pi' || handle.historyRow?.(snapshot) ||
+          snapshot.messages?.length || handle.inFlight?.() || handle.taskRef || handle.taskIds?.length)
+        throw Error('无法确认本机会话标识');
+      currentActor(captured);
+      const workspaces = require('./workspace-binding.cjs');
+      const binding = workspaces.read(app, handle.sessionId);
+      if (!binding || binding.deliveryWorkspaceKey !== handle.deliveryWorkspace.key)
+        throw Error('无法保存本机会话成果目录');
+      workspaces.check(binding, handle.cwd);
+      require('./delivery-workspace.cjs').root(handle.cwd, handle.deliveryWorkspace);
+      const previous = await store.get(handle.sessionId);
+      current();
+      currentActor(captured);
+      if (!isDeepStrictEqual(binding, workspaces.read(app, handle.sessionId)))
+        throw Error('会话工作目录记录已变化，请重新打开会话');
+      workspaces.check(binding, handle.cwd);
+      require('./delivery-workspace.cjs').root(handle.cwd, handle.deliveryWorkspace);
+      if (previous) {
+        if (previous.deleted || previous.cached || previous.historyProtection || previous.deviceTransferId ||
+            !ordinaryDeviceChat(previous)) throw Error('无法保存本机会话成果目录');
+        access.assertDeviceReadable(app, previous.id, currentActor(captured), previous);
+        onRegistered(previous);
+      } else {
+        confirmWorkspace();
+        confirmWorkspace = null;
+      }
+    };
     const flush = () => {
       if (timer) clearTimeout(timer); timer = null;
       dirty = true;
@@ -1410,7 +1459,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
           dirty = false;
           try {
             await capture(handle, identity, { initialReplay: !executionObserved, onRegistered, openingActor });
-            if (confirmWorkspace) failWorkspace(Error('无法确认本机会话标识'));
+            if (confirmWorkspace) await confirmDraftWorkspace();
             error = '';
           } catch (failure) {
             failWorkspace?.(failure);

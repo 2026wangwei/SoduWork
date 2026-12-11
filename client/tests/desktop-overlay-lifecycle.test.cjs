@@ -769,10 +769,12 @@ test('new navigation invalidates delayed shape checks and in-flight DPI correcti
   assert.equal(h.controller.emergency, false);
 });
 
-test('valid DPI correction uses the current renderer ratio and display scale', async (t) => {
+test('primary-host DPI correction uses its own display scale even with other monitors', async (t) => {
   const h = harness(t);
-  const win = h.controller.createWindow();
   h.screen.display.scaleFactor = 1.5;
+  h.screen.getAllDisplays = () => [h.screen.display,
+    { bounds: { x: -1280, y: 0, width: 1280, height: 1440 }, scaleFactor: 2 }];
+  const win = h.controller.createWindow();
   win.webContents.executeJavaScript = () => Promise.resolve(3);
   win.webContents.emit('dom-ready');
   await Promise.resolve();
@@ -820,19 +822,18 @@ test('display changes follow primary monitor bounds and dispose releases every r
   assert.throws(() => h.controller.createWindow(), /disposed/);
 });
 
-test('multi-display startup and delayed checks keep the macOS host on the primary display', t => {
+test('multi-display startup and delayed checks keep the desktop host on the primary display', t => {
   const h = harness(t);
   const primary = h.screen.display;
   primary.id = 1;
   const secondary = { id: 2, bounds: { x: -1280, y: -200, width: 1280, height: 1440 }, scaleFactor: 2 };
   h.screen.getAllDisplays = () => [secondary, primary];
   const win = h.controller.createWindow();
-  const expected = process.platform === 'darwin' ? primary.bounds :
-    { x: -1280, y: -200, width: 3200, height: 1440 };
+  const expected = primary.bounds;
   assert.deepEqual(win.bounds, expected);
   h.ready(win);
   h.timers.tick(3000);
-  assert.deepEqual(win.bounds, expected, 'startup verification must not restore a spanning macOS window');
+  assert.deepEqual(win.bounds, expected, 'startup verification must not restore a spanning desktop window');
   const displays = h.query('window-get-overlay-shape', win).displays;
   assert.equal(displays.length, 2, 'off-host displays remain available for saved-position recovery');
   assert.equal(displays.find(display => display.primary).id, 1);
@@ -849,11 +850,10 @@ test('display hotplug and primary changes keep the desktop host aligned without 
   const secondary = { id: 2, bounds: { x: 1920, y: 0, width: 2560, height: 1440 }, scaleFactor: 2 };
   displays = [primary, secondary];
   h.screen.emit('display-added');
-  const union = { x: 0, y: 0, width: 4480, height: 1440 };
-  assert.deepEqual(win.bounds, process.platform === 'darwin' ? primary.bounds : union);
+  assert.deepEqual(win.bounds, primary.bounds);
   h.screen.display = secondary;
   h.screen.emit('display-metrics-changed');
-  assert.deepEqual(win.bounds, process.platform === 'darwin' ? secondary.bounds : union);
+  assert.deepEqual(win.bounds, secondary.bounds);
   assert.equal(h.query('window-get-overlay-shape', win).displays.find(display => display.primary).id, 2);
   displays = [secondary];
   h.screen.emit('display-removed');

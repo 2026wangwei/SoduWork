@@ -6234,6 +6234,7 @@
     '刷新本机技能': '로컬 Skill 새로 고치기',
     '编辑 {value1}': '{value1} 편집',
     '查看 {value1} 完整内容': '{value1} 전체 내용 보기',
+    '查看 {value1} 本机说明': '{value1} 로컬 설명 보기',
     '启用 {value1}': '{value1} 켜기',
     '删除 {value1}': '{value1} 삭제',
     '删除{value1}': '{value1} 삭제',

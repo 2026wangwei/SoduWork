@@ -2537,6 +2537,11 @@
       var r = await uploadFile('/skills/preflight', file, false, null, scope.key);
       mark(true); return r;
     },
+    localSkillPreview(name, sourceKey) {
+      const bridge = global.soduWorkAPI?.conversationSession;
+      return bridge?.localSkillPreview ? bridge.localSkillPreview(name, sourceKey) :
+        Promise.resolve({ ok: false, code: 'LOCAL_SKILL_PREVIEW_UNSUPPORTED' });
+    },
     skillDetails(name) { return jfetch('/skills/' + encodeURIComponent(name) + '/details'); },
     skillContent(name, checksum, path, offset) {
       return jfetch('/skills/' + encodeURIComponent(name) + '/content?' +

@@ -602,6 +602,13 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
         const at = Math.max(Date.now(), Number(before?.updatedAt || 0) + 1);
         const saved = { ...card, revision: (before?.revision || 0) + 1, createdAt: before?.createdAt || at, updatedAt: at };
         if (index < 0) cards.push(saved); else cards[index] = saved;
+        if (row.workOnly && row.workOwner && !row.cloud && sharedHistory?.register) {
+          // The native archive already exists. Index it before advancing the card
+          // revision so a failed index write can retry the same save.
+          const [indexed] = await sharedHistory.register([{ ...row, adapterId: 'pi',
+            archived: row.archived === true || session.isArchived?.(app, id) === true }], { onlyIfMissing: true });
+          if (indexed.deleted) throw Error('这条会话已经不存在，工作表单未保存');
+        }
         await writeRecord(id, captured, { version: 1, sessionId: id, owner: captured.owner, cards,
           ...(previous ? { protection: protectionSummary(previous) } : {}),
           ...(previous?.draftSelection ? { draftSelection: previous.draftSelection,

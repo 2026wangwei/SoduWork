@@ -123,6 +123,7 @@
     "刷新本机技能": "Refresh local skills",
     "编辑 {value1}": "Edit {value1}",
     "查看 {value1} 完整内容": "View full content of {value1}",
+    "查看 {value1} 本机说明": "View local instructions for {value1}",
     "启用 {value1}": "Enable {value1}",
     "删除 {value1}": "Delete {value1}",
     "删除{value1}": "Delete {value1}",

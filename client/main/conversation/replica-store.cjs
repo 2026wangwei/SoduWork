@@ -126,7 +126,7 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
     for (const position of positions) remove.run(id, position);
     db.prepare('INSERT OR REPLACE INTO history_turn_version VALUES(?,?)').run(id, digest);
   }
-  function register(rows, { expectedRevision, expectedAbsent = false, expectedHistoryDigest, continueSavedCopy = false } = {}) {
+  function register(rows, { expectedRevision, expectedAbsent = false, expectedHistoryDigest, continueSavedCopy = false, onlyIfMissing = false } = {}) {
     if (!Array.isArray(rows) || rows.length > 500) throw Error('Invalid local history batch');
     if (expectedRevision !== undefined && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0))
       throw Error('Invalid local history revision');
@@ -143,6 +143,9 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
         .get(canonical)?.digest !== expectedHistoryDigest) throw Error('目标会话正文在接收期间已变化');
       // A background repair cannot overwrite a more recent execution receipt.
       if (expectedRevision !== undefined && old?.catalog_revision !== expectedRevision) return project(old);
+      // A card save only fills a gap. Keep a newer execution or lifecycle
+      // record even if another window indexed it while the save was pending.
+      if (onlyIfMissing && old) return project(old);
       if (old && id !== canonical) return project(old);
       // Provenance is immutable. Registering a refreshed snapshot cannot revive
       // a deleted replica, change local lifecycle intent, or claim another user.

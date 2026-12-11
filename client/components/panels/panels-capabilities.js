@@ -858,6 +858,7 @@
       api: SoduWorkAPI, h, say, errorText, openModal, closeModal, load, render, viewRevision: () => viewRevision,
       openMcpEditor: openMcpEditor,
       warnIcon: ICON.warn, skillIcon: ICON.skill, mcp, companyMcp, data,
+      skillForName: name => data?.skills?.find(item => item.name === name),
       beforeDelete: async function () {
         if (!await connectorController().flush()) throw new Error('请先重试保存连接器选择');
         const controller = skillController();

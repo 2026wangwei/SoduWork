@@ -44,6 +44,7 @@ const conversationSession = {
   },
   runtimeModels: (adapterId, ref, ensureCompatible = false) => ipcRenderer.invoke('pi-session-runtime-models', String(adapterId || ''), ref, ensureCompatible === true),
   capabilities: (options) => timedPageInvoke('conversation-capabilities', options || {}),
+  localSkillPreview: (name, sourceKey) => timedPageInvoke('conversation-local-skill-preview', name, sourceKey),
   localRequirementParse: params => ipcRenderer.invoke('pi-session-local-requirement-parse', params || {}),
   localUsage: days => ipcRenderer.invoke('pi-session-local-usage', days),
   pathForFile: (file) => {

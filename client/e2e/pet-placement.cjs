@@ -37,8 +37,8 @@ const report = { ok: false, platform: process.platform, electron: process.versio
   skipped: hostOnly ? ['Existing captured pointer-drag placement scenario',
     'Existing native workspace focus, overlap, capture-cancellation and maximized-window scenarios'] : [],
   isolated: true, production: ['main/desktop-overlay.cjs', 'main/overlay-geometry.cjs', 'preload.js',
-    'core/electron.js', 'components/pet/pet-ui.js', 'components/pet/pet.css'], cases: [],
-  boundary: 'Real native window focus/topmost/passthrough state; Chromium sendInputEvent and a synthetic cursor drive production pointer handlers. Display changes use synthetic metadata derived from the native primary display, including the macOS primary-only host and a temporarily moved native viewport narrower than its retained display metadata. These temporary bounds only exercise fallback and do not promise cross-display migration. Physical OS click passthrough, first-click delivery, cross-Spaces painting, and physical keyboard ownership are not asserted. No accounts, HTTP, WebSocket, Hub, models, or production boot.',
+    'core/electron.js', 'components/pet/pet-ui.js', 'components/pet/pet-dock.js', 'components/pet/pet.css'], cases: [],
+  boundary: 'Real native window focus/topmost/passthrough state; Chromium sendInputEvent and a synthetic cursor drive production pointer handlers. Display changes use synthetic metadata derived from the native primary display, with a primary-only host on every platform. Legacy secondary-screen coordinates and out-of-bounds positions are seeded into the isolated configuration to verify primary-screen recovery. Physical OS click passthrough, first-click delivery, cross-Spaces painting, and physical keyboard ownership are not asserted. No accounts, HTTP, WebSocket, Hub, models, or production boot.',
   blockedNetworkRequests: [], rendererErrors: [] };
 const sourceHashes = () => Object.fromEntries(report.production.map(relative => [relative,
   require('node:crypto').createHash('sha256').update(fs.readFileSync(path.resolve(__dirname, '..', relative))).digest('hex')]));
@@ -100,13 +100,14 @@ function html() {
   <link rel="stylesheet" href="${asset('components/pet/pet.css')}">
   <style>html,body{margin:0;background:transparent;overflow:hidden}#pet{background:#5173aa;border-radius:50%}</style>
   </head><body><div id="pet" class="pet awake"></div><div id="petBubble" class="pet-bubble"></div>
+  <div id="edgeDock" class="edge-dock"></div>
   <script>
     window.fixtureErrors=[];window.fixtureKeys=[];window.fixturePointer=[];window.fixtureSaved=[];
     addEventListener('error',e=>fixtureErrors.push(e.message));
     addEventListener('unhandledrejection',e=>fixtureErrors.push(String(e.reason)));
     addEventListener('keydown',e=>fixtureKeys.push(e.key));
     window.pet=document.getElementById('pet');window.tasks=[];
-    window.cfg={petVisible:true,hubX:null,hubY:null,mute:true,dockVisible:false,gender:'boy'};
+    window.cfg={petVisible:true,hubX:null,hubY:null,mute:true,dockVisible:false,tasksOn:true,dockX:null,dockY:null,gender:'boy'};
     window.saveCfg=()=>fixtureSaved.push(JSON.parse(JSON.stringify(cfg)));
     window._syncSidebar=()=>{};window.closeDockMore=()=>{};window.renderPetSVG=()=>{};
     window.getPetShadowColor=()=>'';window.armGrabCursor=()=>{};window.disarmGrabCursor=()=>{};
@@ -116,10 +117,13 @@ function html() {
   </script>
   <script src="${asset('core/electron.js')}"></script>
   <script src="${asset('components/pet/pet-ui.js')}"></script>
+  <script src="${asset('components/pet/pet-dock.js')}"></script>
   <script>
     window.fixtureState=()=>({pet:pet.getBoundingClientRect().toJSON(),
       bubble:document.getElementById('petBubble').getBoundingClientRect().toJSON(),
       bubbleVisible:document.getElementById('petBubble').classList.contains('show'),
+      dock:document.getElementById('edgeDock').getBoundingClientRect().toJSON(),
+      dockVisible:document.getElementById('edgeDock').classList.contains('show'),
       cfg:JSON.parse(JSON.stringify(cfg)),display:getOverlayDisplay(0,0,0,0,true),
       selected:getOverlayDisplay(pet.offsetLeft,pet.offsetTop,pet.offsetWidth,pet.offsetHeight),
       metadataReady:hasOverlayDisplayInfo(),isMainFrame:window.top===window,viewport:{width:innerWidth,height:innerHeight},
@@ -141,6 +145,7 @@ async function placement(name, expectBubble = true) {
   const state = await js('fixtureState()');
   assert.deepEqual(state.errors, [], name + ': renderer errors');
   assert.equal(state.isMainFrame, true, name + ': production renderer runs in the main frame');
+  assert.equal(state.selected.primary, true, name + ': the pet remains on the primary display');
   inside(state.pet, state.selected.workArea, name + ': pet remains in work area');
   inside(state.pet, { x: 0, y: 0, ...state.viewport }, name + ': pet remains inside actual native viewport');
   if (expectBubble) {
@@ -150,6 +155,26 @@ async function placement(name, expectBubble = true) {
   }
   report.cases.push({ name, pet: state.pet, bubble: expectBubble ? state.bubble : null,
     displayId: state.selected.id, workArea: state.selected.workArea });
+  return state;
+}
+function petDefault(state, name) {
+  const area = state.display.workArea;
+  assert.ok(Math.abs(area.x + area.width - state.pet.right - 24) <= 1.5,
+    name + ': pet leaves 24 px at the primary work-area right edge');
+  assert.ok(Math.abs(area.y + area.height - state.pet.bottom - 24) <= 1.5,
+    name + ': pet leaves 24 px at the primary work-area bottom edge');
+}
+async function dockDefault(name) {
+  const state = await js('fixtureState()'), area = state.display.workArea;
+  assert.deepEqual(state.errors, [], name + ': renderer errors');
+  assert.equal(state.dockVisible, true, name + ': dock visible');
+  inside(state.dock, area, name + ': dock remains in primary work area');
+  inside(state.dock, { x: 0, y: 0, ...state.viewport }, name + ': dock remains inside native viewport');
+  assert.ok(Math.abs(area.x + area.width - state.dock.right) <= 1.5,
+    name + ': dock sits at the primary work-area right edge');
+  assert.ok(Math.abs(state.dock.y + state.dock.height / 2 - area.y - area.height / 2) <= 1.5,
+    name + ': dock is vertically centered');
+  report.cases.push({ name, dock: state.dock, displayId: state.display.id, workArea: area });
   return state;
 }
 function boundsMatch(actual, expected) {
@@ -250,12 +275,20 @@ app.whenReady().then(async () => {
   await until(() => controller.noticeAvailable, 'visible native pet');
   await delay(1700);
   await hostMetadata('the native host retains all display metadata in the local main frame', originalDisplays, primaryId,
-    process.platform === 'darwin' ? fixtureScreen.getPrimaryDisplay().bounds : null);
-  await js('cfg.hubX=null;cfg.hubY=null;restorePetPos()');
+    fixtureScreen.getPrimaryDisplay().bounds);
+  await js(`cfg.hubX=null;cfg.hubY=null;delete cfg.petAnchor;
+    fixtureSaved.length=0;localStorage.setItem('soduwork_work_cfg_v5',JSON.stringify({theme:'newer-local-theme',remind:'strong'}));
+    restorePetPos()`);
   const first = await placement('native primary work area provides a bottom-right default', false);
-  assert.equal(first.selected.primary, true);
-  assert.ok(first.pet.x > first.display.workArea.x + first.display.workArea.width * 0.65);
-  assert.ok(first.pet.y > first.display.workArea.y + first.display.workArea.height * 0.65);
+  petDefault(first, 'first pet placement');
+  assert.equal(await js('fixtureSaved.length'), 0, 'automatic first placement does not publish configuration');
+  assert.deepEqual(await js(`(()=>{const saved=JSON.parse(localStorage.getItem('soduwork_work_cfg_v5'));
+    return {theme:saved.theme,remind:saved.remind}})()`), {theme:'newer-local-theme',remind:'strong'},
+    'automatic first placement preserves newer unrelated local preferences');
+  await js('cfg.dockVisible=true;cfg.dockX=null;cfg.dockY=null;_syncSidebar()');
+  await dockDefault('first shortcut dock placement uses the primary right edge and vertical center');
+  assert.equal(await js('fixtureSaved.length'), 0, 'automatic dock placement does not publish configuration');
+  await js('cfg.dockVisible=false;_syncSidebar()');
 
   const area = first.display.workArea;
   const edges = [
@@ -303,10 +336,10 @@ app.whenReady().then(async () => {
   await until(() => js('getOverlayDisplay(0,0,0,0,true).id === ' + JSON.stringify(primaryId)), 'original display metadata restored');
   await placement('restored native display metadata retains visible pet and bubble');
 
-  // Deliberately put the primary second in the list. macOS hosts only this
-  // primary while the other platforms retain the full synthetic desktop.
-  // Then temporarily move the real native viewport to the secondary half to
-  // exercise fallback; this is not an application cross-display drag feature.
+  // Deliberately put the primary second in the list. Every platform hosts only
+  // this display, while retaining secondary metadata to recognize legacy saved
+  // positions. Seed those positions directly instead of moving the native host
+  // onto a secondary display, which is no longer a supported resting place.
   const split = Math.floor(primary.bounds.width / 2);
   const leftDisplay = { id: 'synthetic-left-secondary', scaleFactor: primary.scaleFactor,
     bounds: { ...primary.bounds, width: split },
@@ -318,51 +351,59 @@ app.whenReady().then(async () => {
       width: primary.bounds.width - split - 24, height: primary.bounds.height - 72 } };
   displayState.displays = [leftDisplay, rightDisplay]; displayState.primaryId = rightDisplay.id; metricsChanged();
   await until(() => js('getOverlayDisplay(0,0,0,0,true).id === "synthetic-right-primary"'), 'non-first synthetic primary metadata');
-  const restoredHostBounds = process.platform === 'darwin' ? rightDisplay.bounds : primary.bounds;
-  await hostMetadata('a non-first primary determines the macOS host without hiding secondary metadata',
+  const restoredHostBounds = rightDisplay.bounds;
+  await hostMetadata('a non-first primary determines the host on every platform without hiding secondary metadata',
     displayState.displays, rightDisplay.id, restoredHostBounds);
   await js('cfg.hubX=null;cfg.hubY=null;delete cfg.petAnchor;restorePetPos();showPetNotice("Synthetic multi-display primary.",10000)');
   const splitPrimary = await placement('a non-first synthetic primary supplies the default on the native host');
   assert.equal(splitPrimary.selected.id, rightDisplay.id);
-  const savedRight = JSON.stringify(splitPrimary.cfg);
-  overlay.setBounds(leftDisplay.bounds);
-  await until(() => boundsMatch(overlay.getContentBounds(), leftDisplay.bounds), 'the temporary native viewport occupies the secondary display');
-  await js('soduWorkAPI.getOverlayShape().then(rememberOverlayDisplays)');
-  await delay(100);
-  const visibleFallback = await placement('a clipped saved primary falls back inside the actual native secondary viewport');
-  assert.equal(visibleFallback.selected.id, leftDisplay.id);
-  assert.equal(JSON.stringify(visibleFallback.cfg), savedRight, 'temporary surface fallback preserves the saved primary anchor');
-  report.cases.at(-1).nativeBounds = overlay.getContentBounds();
-  report.cases.at(-1).savedPrimaryAnchor = visibleFallback.cfg.petAnchor;
-  metricsChanged();
-  await until(() => boundsMatch(overlay.getContentBounds(), restoredHostBounds), 'the platform-specific native host is restored');
-  await js('soduWorkAPI.getOverlayShape().then(rememberOverlayDisplays)');
-  await delay(100);
-  const restoredPrimary = await placement('restoring the native host returns the pet to its saved primary');
-  assert.equal(restoredPrimary.selected.id, rightDisplay.id);
-  if (process.platform === 'darwin') {
-    overlay.setBounds(leftDisplay.bounds);
-    await until(() => boundsMatch(overlay.getContentBounds(), leftDisplay.bounds), 'temporary secondary host for a genuine saved anchor');
-    await js('soduWorkAPI.getOverlayShape().then(rememberOverlayDisplays)');
-    await js(`(()=>{const area=getOverlayDisplayById(${JSON.stringify(leftDisplay.id)}).workArea;
-      setPetPos(area.x+40,area.y+80);showPetNotice('Synthetic saved secondary position.',10000)})()`);
-    const savedSecondary = await placement('a temporary secondary viewport captures a production saved secondary anchor');
-    assert.equal(savedSecondary.selected.id, leftDisplay.id);
-    assert.equal(savedSecondary.cfg.petAnchor.displayId, leftDisplay.id);
-    const savedSecondaryCfg = JSON.stringify(savedSecondary.cfg);
-    metricsChanged();
-    await hostMetadata('macOS returns to its primary host while retaining secondary metadata',
-      displayState.displays, rightDisplay.id, rightDisplay.bounds);
-    await js('soduWorkAPI.getOverlayShape().then(rememberOverlayDisplays)');
-    await delay(100);
-    const primaryFallback = await placement('a saved secondary anchor stays intact while macOS presents the pet and bubble on the primary host');
-    assert.equal(primaryFallback.selected.id, rightDisplay.id);
-    assert.equal(JSON.stringify(primaryFallback.cfg), savedSecondaryCfg,
-      'the fixed primary host must not replace the saved secondary point or anchor');
-    report.cases.at(-1).savedSecondaryAnchor = primaryFallback.cfg.petAnchor;
+  petDefault(splitPrimary, 'non-first primary default');
+  await js(`(()=>{const display=getOverlayDisplayById(${JSON.stringify(leftDisplay.id)}),area=display.workArea;
+    cfg.hubX=area.x+40;cfg.hubY=area.y+80;
+    cfg.petAnchor={displayId:display.id,offsetX:40,offsetY:80,displayX:display.x,displayY:display.y,
+      scaleX:display.scaleX,scaleY:display.scaleY,savedX:cfg.hubX,savedY:cfg.hubY};
+    fixtureSaved.length=0;restorePetPos();showPetNotice('Synthetic legacy secondary position recovered.',10000)})()`);
+  const primaryFallback = await placement('a legacy saved secondary anchor recovers to the primary bottom-right on every platform');
+  petDefault(primaryFallback, 'legacy secondary pet recovery');
+  assert.equal(primaryFallback.cfg.petAnchor.displayId, rightDisplay.id,
+    'recovered placement records the primary display');
+  assert.equal(await js('fixtureSaved.length'), 0, 'automatic legacy pet recovery does not publish configuration');
+  assert.deepEqual(await js(`(()=>{const saved=JSON.parse(localStorage.getItem('soduwork_work_cfg_v5'));
+    return {theme:saved.theme,remind:saved.remind}})()`), {theme:'newer-local-theme',remind:'strong'},
+    'automatic legacy recovery preserves unrelated local preferences');
+  report.cases.at(-1).recoveredPrimaryAnchor = primaryFallback.cfg.petAnchor;
+
+  await js(`(()=>{const area=getOverlayDisplay(0,0,0,0,true).workArea;
+    cfg.hubX=area.x+area.width+1000;cfg.hubY=area.y-1000;delete cfg.petAnchor;
+    restorePetPos();showPetNotice('Synthetic out-of-bounds position recovered.',10000)})()`);
+  const offscreenFallback = await placement('an out-of-bounds pet position recovers to the primary bottom-right');
+  petDefault(offscreenFallback, 'out-of-bounds pet recovery');
+  assert.equal(await js('fixtureSaved.length'), 0, 'automatic out-of-bounds recovery does not publish configuration');
+
+  await js(`(()=>{const area=getOverlayDisplay(0,0,0,0,true).workArea;
+    setPetPos(area.x+60,area.y+80);fixtureSaved.length=0;restorePetPos()})()`);
+  const validPrimary = await placement('a valid saved primary pet position survives restoration');
+  assert.ok(Math.abs(validPrimary.pet.x - validPrimary.display.workArea.x - 60) <= 1.5);
+  assert.ok(Math.abs(validPrimary.pet.y - validPrimary.display.workArea.y - 80) <= 1.5);
+  assert.equal(await js('fixtureSaved.length'), 0, 'restoring a valid saved pet point does not republish configuration');
+
+  await js(`cfg.dockVisible=true;cfg.dockX=null;cfg.dockY=null;_syncSidebar()`);
+  await dockDefault('a non-first primary supplies the shortcut dock default');
+  for (const [name, point] of [
+    ['legacy secondary', await js(`(()=>{const area=getOverlayDisplayById(${JSON.stringify(leftDisplay.id)}).workArea;
+      return {x:area.x+40,y:area.y+80}})()`)],
+    ['out-of-bounds', { x: 100000, y: -100000 }],
+  ]) {
+    await js(`cfg.dockX=${point.x};cfg.dockY=${point.y};fixtureSaved.length=0;
+      window.dockCfgBeforeAutomatic=JSON.stringify(cfg);_syncSidebar()`);
+    await dockDefault('a ' + name + ' shortcut dock position recovers to the primary right-center');
+    assert.equal(await js('JSON.stringify(cfg) === dockCfgBeforeAutomatic'), true,
+      'automatic dock recovery leaves configuration intact');
+    assert.equal(await js('fixtureSaved.length'), 0, 'automatic dock recovery does not publish configuration');
   }
+  await js('cfg.dockVisible=false;_syncSidebar()');
   displayState.displays = originalDisplays; displayState.primaryId = primaryId; metricsChanged();
-  await until(() => js('getOverlayDisplay(0,0,0,0,true).id === ' + JSON.stringify(primaryId)), 'native display metadata after viewport intersection');
+  await until(() => js('getOverlayDisplay(0,0,0,0,true).id === ' + JSON.stringify(primaryId)), 'native display metadata after primary-only recovery');
 
   await js(`document.documentElement.style.setProperty('--ui-scale','1.22');
     hidePetBubble();pet.style.display='none';pet.classList.add('awake');
