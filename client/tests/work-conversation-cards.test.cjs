@@ -48,6 +48,61 @@ test('creation lookup uses owned durable receipts and ignores deleted or unrelat
   assert.deepEqual(await f.store.findTaskCreation('task'),{ok:true,sessionId:''});
 });
 
+test('saving only a requirement card publishes its native conversation in ordinary local history', async t => {
+  const f = await fixture(t);
+  const shared = require('../main/conversation/shared-history.cjs').create({
+    app: f.app, session: f.dependencies.session, identityOf: f.current,
+  });
+  try {
+    const controller = f.module.create({ ...f.dependencies, sharedHistory: shared });
+    assert.deepEqual((await shared.page({})).chats, []);
+    const made = await controller.reserve({ title: 'Card-only requirement' });
+    assert.equal(made.ok, true, made.reason);
+    const saved = await controller.save(made.sessionId, card({
+      state: { phase: 'succeeded', receipt: { id: 'task' } }, files: [],
+    }));
+    assert.equal(saved.ok, true, saved.reason);
+    assert.equal((await controller.read(made.sessionId)).cards[0].state.phase, 'succeeded');
+    const page = await shared.page({});
+    assert.deepEqual(page.chats.map(row => row.id), [made.sessionId]);
+    assert.equal(page.chats[0].workOnly, true);
+    assert.equal(page.chats[0].count, 0);
+    f.changeIdentity(identity('account-b'));
+    assert.deepEqual((await shared.page({})).chats, []);
+  } finally { await shared.close(); }
+});
+
+test('an older card retries a missing index write without losing its revision or undoing a later archive or deletion', async t => {
+  const f = await fixture(t), made = await f.store.reserve({ title: 'Legacy card' });
+  const legacy = await f.store.save(made.sessionId, card());
+  assert.equal(legacy.ok, true, legacy.reason);
+  const shared = require('../main/conversation/shared-history.cjs').create({
+    app: f.app, session: f.dependencies.session, identityOf: f.current,
+  });
+  try {
+    const controller = f.module.create({ ...f.dependencies, sharedHistory: shared });
+    t.mock.method(shared, 'register', async () => { throw Error('temporary index failure'); }, { times: 1 });
+    const next = { ...legacy.card, state: { phase: 'succeeded', receipt: { id: 'task' } } };
+    const failed = await controller.save(made.sessionId, next);
+    assert.equal(failed.ok, false);
+    assert.match(failed.reason, /temporary index failure/);
+    assert.deepEqual((await controller.read(made.sessionId)).cards, [legacy.card]);
+    const saved = await controller.save(made.sessionId, next);
+    assert.equal(saved.ok, true, saved.reason);
+    assert.deepEqual((await shared.page({})).chats.map(row => row.id), [made.sessionId]);
+
+    await shared.store.lifecycle(made.sessionId, 'archive');
+    const archived = await shared.store.get(made.sessionId);
+    const edited = await controller.save(made.sessionId, { ...saved.card, closed: true });
+    assert.equal(edited.ok, true, edited.reason);
+    assert.deepEqual(await shared.store.get(made.sessionId), archived);
+    assert.deepEqual((await shared.page({})).chats, []);
+    await shared.store.lifecycle(made.sessionId, 'delete');
+    assert.equal((await controller.save(made.sessionId, edited.card)).ok, false);
+    assert.equal((await shared.store.get(made.sessionId)).deleted, true);
+  } finally { await shared.close(); }
+});
+
 test('work cards use the logical size when reopening a form or looking up its task receipt', async t => {
   const f = await fixture(t), made = await f.store.reserve({ title: 'Managed work card' });
   const saved = await f.store.save(made.sessionId, card({ state: { phase: 'succeeded', receipt: { id: 'task' } } }));
