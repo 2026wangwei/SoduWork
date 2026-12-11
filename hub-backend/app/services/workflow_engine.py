@@ -1530,7 +1530,7 @@ async def _execute_node(session: AsyncSession, outbox: am.WorkflowOutbox) -> Non
                     nr.state, nr.started_at, nr.error = "queued", None, ""
                     nr.output = {"pullRequest": result.get("pullRequest") or (nr.output or {}).get("pullRequest"), "scheduling": {
                         "state": "waiting_pull_request", "message": result["error"]}}
-                    await _requeue_claimed_outbox(session, outbox.id, delay_seconds=30)
+                    await _requeue_claimed_outbox(session, outbox.id, delay_seconds=result.get("retryAfterSeconds", 30))
                     return
                 if result.get("stage") == "busy":
                     # Another approved delivery holds the target-branch lease.
@@ -1600,10 +1600,11 @@ async def _execute_node(session: AsyncSession, outbox: am.WorkflowOutbox) -> Non
                 source_issue = await github_issue_completion.complete(
                     session, task, version.workflow, node, await _latest_nodes(session, run.id))
             except github_issue_completion.RetryableIssueClosure as exc:
-                if (outbox.attempts or 0) >= 5:
+                if not exc.retry_after and (outbox.attempts or 0) >= 5:
                     raise
                 await _requeue_dispatch_wait(session, outbox.id, nr.id, run.id,
-                    state="waiting_issue_closure", reason="github_issue_closure", message=str(exc))
+                    state="waiting_issue_closure", reason="github_issue_closure", message=str(exc),
+                    provider_retry_after=exc.retry_after)
                 return
         if _wants_cicd(node):
             from . import cicd_workflow
@@ -2357,7 +2358,8 @@ async def _requeue_claimed_outbox(session: AsyncSession, outbox_id: str,
 
 async def _requeue_dispatch_wait(session: AsyncSession, outbox_id: str,
                                  node_run_id: str, run_id: str, *,
-                                 state: str, reason: str, message: str, details: dict | None = None) -> bool:
+                                 state: str, reason: str, message: str, details: dict | None = None,
+                                 provider_retry_after: int = 0) -> bool:
     """Keep the same workflow attempt queued until a pre-dispatch dependency is ready."""
     current = await _current_dispatch(session, outbox_id, node_run_id, run_id)
     if current is None or current[1].state not in ("queued", "dispatching"):
@@ -2365,7 +2367,7 @@ async def _requeue_dispatch_wait(session: AsyncSession, outbox_id: str,
     _, nr, outbox = current
 
     attempts = int(outbox.attempts or 0)
-    retry_at = _now() + timedelta(seconds=_dispatch_retry_delay(attempts))
+    retry_at = _now() + timedelta(seconds=max(provider_retry_after, _dispatch_retry_delay(attempts)))
     output = dict(nr.output or {})
     previous = dict(output.get("scheduling") or {})
     scheduling = {
@@ -2381,7 +2383,9 @@ async def _requeue_dispatch_wait(session: AsyncSession, outbox_id: str,
     nr.output = output
     outbox.status = "pending"
     outbox.error = scheduling["message"]
-    outbox.attempts = attempts + 1
+    # An explicit provider cooldown leaves the delivery failure budget intact.
+    if not provider_retry_after:
+        outbox.attempts = attempts + 1
     outbox.lease_owner = ""
     outbox.lease_until = None
     outbox.available_at = retry_at

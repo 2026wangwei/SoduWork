@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app import automation_models as am, models
-from app.connectors.github import GitHubConnectionError
+from app.connectors.github import GitHubConnectionError, GitHubHTTPError
 from app.services import github_issue_completion, issue_auto_dispatch
 from app.services import code_delivery, plugin_access, workflow_contracts, workflow_engine as workflow
 
@@ -80,12 +80,21 @@ class PublishMergeTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch("app.services.github_issue_pull_requests.source", AsyncMock(return_value=(
             SimpleNamespace(external_id="149"), {}, SimpleNamespace(issue_iid=2, issue_id="77")))))
         issue = {"state": "closed", "repositoryId": "149", "number": 2, "issueId": "77"}
+        limit = GitHubHTTPError(403, "PATCH", rate_limited=True, retry_after=1800)
         complete = self.enterContext(patch.object(github_issue_completion.github_repository_issues, "complete",
-                                                  side_effect=[GitHubConnectionError(), issue]))
+                                                  side_effect=[GitHubConnectionError(), limit, issue]))
         await workflow._claim_outbox(self.db, self.outbox.id)
         await workflow._execute_node(self.db, self.outbox)
         self.assertEqual((self.publish.state, self.outbox.status, self.outbox.attempts), ("queued", "pending", 1))
         self.assertEqual(self.publish.output["scheduling"]["state"], "waiting_issue_closure")
+        self.assertEqual(self.task.result, "")
+        self.outbox.available_at = workflow._now()
+        await self.db.commit()
+        await workflow._claim_outbox(self.db, self.outbox.id)
+        wait_started = workflow._now()
+        await workflow._execute_node(self.db, self.outbox)
+        self.assertEqual((self.publish.state, self.outbox.status, self.outbox.attempts), ("queued", "pending", 1))
+        self.assertGreaterEqual((self.outbox.available_at - wait_started).total_seconds(), 1800)
         self.assertEqual(self.task.result, "")
         self.outbox.available_at = workflow._now()
         await self.db.commit()
@@ -95,7 +104,7 @@ class PublishMergeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.task.result, "GitHub Issue #2 已关闭，PR #11 已合并（bbbbbbbbbbbb）。\nDelivered")
         self.assertEqual(self.publish.output["sourceIssue"], {
             **issue, "pullNumber": pull["number"], "mergeCommit": pull["mergeCommit"]})
-        self.assertEqual(complete.call_count, 2)
+        self.assertEqual(complete.call_count, 3)
         self.merge.assert_not_awaited()
 
     async def test_github_issue_publish_requires_a_merged_pr_from_this_workflow(self):

@@ -35,8 +35,9 @@ class GitHub:
         assert external_id == str(self.repo["id"])
         return self.repo, self.prefix
 
-    def pages(self, endpoint, params):
+    def pages(self, endpoint, params, *, canonical_endpoint):
         assert endpoint == self.prefix + "/pulls"
+        assert canonical_endpoint == f"/repositories/{self.repo['id']}/pulls"
         assert params == {"state": "all", "head": self.repo["full_name"].split("/")[0] + ":" + self.branch,
                           "base": self.target}
         return [deepcopy(self.pr)] if self.pr else []
@@ -146,6 +147,37 @@ class GitHubPullRequestTests(unittest.TestCase):
         self.assertEqual(self.merge(github)["stage"], "waiting_pull_request")
         self.assertEqual([op[0] for op in github.writes], ["POST"])
 
+    def test_graphql_reset_deadline_and_unrelated_errors_are_distinguished(self):
+        from app.connectors.github import GitHubHTTPError, _Client
+
+        client = _Client({"token": "fixture"})
+        headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "4600"}
+        with patch("app.connectors.github.time.time", return_value=1000), patch.object(
+                client, "_request", return_value=({"errors": [{"type": "RATE_LIMITED"}]}, headers)):
+            with self.assertRaises(GitHubHTTPError) as error:
+                client.graphql("query", {})
+            self.assertEqual(error.exception.retry_after, 3600)
+        with patch.object(client, "_request", return_value=({"data": {"node": "ok"}}, headers)):
+            self.assertEqual(client.graphql("query", {}), {"node": "ok"})
+        with patch.object(client, "_request", return_value=({"errors": [{"type": "FORBIDDEN"}]}, headers)):
+            with self.assertRaises(ValueError) as error:
+                client.graphql("query", {})
+            self.assertNotIsInstance(error.exception, GitHubHTTPError)
+
+    def test_rate_limited_merge_waits_before_reconciling_with_github(self):
+        from app.connectors.github import GitHubHTTPError
+
+        github = GitHub()
+        with patch.object(pulls, "_Client", return_value=github):
+            plan = pulls.prepare({}, "90", 2, BRANCH, TARGET, HEAD, issue_id="101")
+            with patch.object(github, "json", side_effect=[(deepcopy(github.pr), {}),
+                              GitHubHTTPError(429, "PUT", rate_limited=True, retry_after=180)]) as requests:
+                with self.assertRaises(GitHubHTTPError) as limited:
+                    pulls.submit({}, plan)
+                self.assertEqual(limited.exception.retry_after, 180)
+                self.assertEqual(requests.call_count, 2)
+            self.assertTrue(self.merge(github)["ok"])
+
     def test_durable_validation_recovers_after_test_merge_ref_disappears(self):
         github = GitHub()
         github.gates["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = None
@@ -156,6 +188,24 @@ class GitHubPullRequestTests(unittest.TestCase):
             github.gates["potentialMergeCommit"] = None
             self.assertEqual(pulls.prepare(*args, issue_id="101")["stage"], "waiting_pull_request")
             self.assertTrue(pulls.prepare(*args, issue_id="101", validation=plan["validation"])["ok"])
+        self.assertEqual([op[0] for op in github.writes], ["POST", "PUT"])
+
+    def test_replacement_pull_is_reused_after_original_was_closed_unmerged(self):
+        github = GitHub()
+        with patch.dict(github.gates, {"isDraft": True}):
+            self.merge(github)
+        old = {**deepcopy(github.pr), "number": 4, "state": "closed", "merged": False, "merged_at": None}
+        direct = github.json
+
+        def read(endpoint, **kwargs):
+            if endpoint == github.prefix + "/pulls/4":
+                return deepcopy(old), {}
+            return direct(endpoint, **kwargs)
+
+        with patch.object(github, "pages", side_effect=lambda *_, **kw: [deepcopy(old), deepcopy(github.pr)]), patch.object(
+                github, "json", side_effect=read):
+            self.assertTrue(self.merge(github)["ok"])
+            self.assertTrue(self.merge(github)["ok"])
         self.assertEqual([op[0] for op in github.writes], ["POST", "PUT"])
 
     def test_base_tip_advance_between_check_and_submit_never_merges(self):

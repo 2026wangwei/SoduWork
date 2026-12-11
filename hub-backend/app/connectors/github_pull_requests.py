@@ -32,7 +32,7 @@ def _read(client, endpoint, number, rid, branch, target, head):
 
 def _find(client, endpoint, repo, branch, target, head):
     rows = client.pages(endpoint, {"state": "all", "head": repo["full_name"].split("/")[0] + ":" + branch,
-                                   "base": target})
+                                   "base": target}, canonical_endpoint=f"/repositories/{repo['id']}/pulls")
     matches = []
     for row in rows:
         if not _same_refs(row, repo["id"], branch, target):
@@ -41,9 +41,18 @@ def _find(client, endpoint, repo, branch, target, head):
             matches.append(row["number"])
         elif row.get("state") == "open":
             raise ValueError("GitHub task branch changed after validation; review the new commit")
-    if len(matches) > 1:
+    if not matches:
+        return None
+    exact = [_read(client, endpoint, number, repo["id"], branch, target, head)
+             for number in dict.fromkeys(matches)]
+    if len(exact) == 1:
+        return exact[0]
+    # Maintainers can close an unmerged PR and open its replacement at the same SHA.
+    # Discard only confirmed, closed-unmerged attempts when choosing between exact matches.
+    candidates = [pr for pr in exact if not (pr.get("state") == "closed" and pr.get("merged") is False)]
+    if len(candidates) != 1:
         raise ValueError("Multiple GitHub pull requests match the approved candidate")
-    return _read(client, endpoint, matches[0], repo["id"], branch, target, head) if matches else None
+    return candidates[0]
 
 
 def _merged(client, prefix, pr, receipt):
@@ -171,6 +180,8 @@ def submit(config, plan):
     try:
         client.json(f"{endpoint}/{number}/merge", method="PUT", data=merge_input)
     except ValueError as exc:
+        if isinstance(exc, GitHubHTTPError) and (exc.code == 429 or exc.rate_limited):
+            raise  # Reconcile the PR on the next scheduled poll after the limit resets.
         observed = _read(client, endpoint, number, rid, branch, target, head)
         if observed.get("merged") is True:
             return _merged(client, prefix, observed, receipt)
