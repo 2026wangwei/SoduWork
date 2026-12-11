@@ -15,7 +15,7 @@ const { create: createStore } = require('../main/conversation/replica-store.cjs'
 const { identity } = require('./helpers/platform-session-fixture.cjs');
 
 function fixture(t, { bind = true, ephemeral = false } = {}) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'project-first-send-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'project-first-send-')));
   const cwd = path.join(root, 'project'), app = { getPath: () => root };
   fs.mkdirSync(cwd);
   let actor = identity();
@@ -138,22 +138,32 @@ for (const change of ['account', 'Hub', 'binding', 'directory', 'namespace', 'cl
 }
 
 test('a real Pi first turn uses the prepared project namespace and creates history only after sending', async t => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'project-first-send-sdk-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'project-first-send-sdk-')));
+  const runtimeCleanups = [];
+  let history;
+  t.after(async () => {
+    const errors = [];
+    // Close SQLite, the SDK and its server before removing files locked on Windows.
+    for (const cleanup of [() => history?.close(), ...[...runtimeCleanups].reverse(),
+      () => fs.rmSync(root, { recursive: true, force: true })]) {
+      try { await cleanup(); } catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors, 'Project first-send fixture cleanup failed');
+  });
   const cwd = path.join(root, 'project'); fs.mkdirSync(cwd);
   const app = { getPath: () => root }, actor = identity(), deliveryWorkspace = deliveries.allocate(cwd);
   let binding = workspaces.capture(cwd);
   const { open } = require('./fixture/pi-skill-model.cjs');
-  const { session: native, received } = await open(t, root, { cwd, ephemeral: false, identity: actor,
-    deliveryWorkspace, workspaceBinding: binding, skillDirs: [] });
+  const { session: native, received } = await open({ after: cleanup => runtimeCleanups.push(cleanup) }, root,
+    { cwd, ephemeral: false, identity: actor,
+      deliveryWorkspace, workspaceBinding: binding, skillDirs: [] });
   workspaces.write(app, native.sessionId, binding, null);
   binding = workspaces.bindDelivery(app, native.sessionId, binding, deliveryWorkspace);
   const handle = switchable.create({ raw: native, options: { app, identity: actor, ref: native.ref } });
   handle.workspaceBinding = binding;
   const store = createStore(path.join(root, 'history.sqlite'));
-  const history = createHistory({ app, store, identityOf: () => actor,
+  history = createHistory({ app, store, identityOf: () => actor,
     session: { archivedConversation: async () => null, historyEntry: async () => ({ ok: false, notFound: true }) } });
-  t.after(() => history.close());
   assert.equal(handle.historyRow(), null);
   history.observe(handle, actor);
   await history.deliveryWorkspaceReady(handle);

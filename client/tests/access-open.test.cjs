@@ -1448,7 +1448,7 @@ test('生产 IPC 只给通过回执和 Hub 校验的 Pi 首次草稿传递首次
 });
 
 test('project opening persists its namespace and passes real readiness before a first history row exists', async t => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sw-project-open-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'sw-project-open-')));
   const cwd = path.join(root, 'project'); fs.mkdirSync(cwd);
   const app = { getPath: () => root }, actor = automationIdentity();
   const store = require('../main/conversation/replica-store.cjs').create(path.join(root, 'history.sqlite'));
@@ -1468,7 +1468,7 @@ test('project opening persists its namespace and passes real readiness before a 
   const result = await f.open({ cwd, adapterId: 'pi', accessMode: 'standard' });
   assert.equal(result.ok, true, result.reason);
   const binding = require('../main/conversation/workspace-binding.cjs').read(app, opened.sessionId);
-  assert.equal(binding.cwd, cwd);
+  assert.equal(binding.cwd, fs.realpathSync.native(cwd));
   assert.equal(binding.deliveryWorkspaceKey, opened.deliveryWorkspace.key);
   assert.equal(store.get(opened.sessionId), null);
   assert.deepEqual((await history.page()).chats, []);
