@@ -224,7 +224,8 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
         pi_runner = runner_hub._Runner(None, {
             "runnerId": "fixture-pi-runner", "clientId": "busy-pi-device", "host": "newer-device",
             "version": "1.13.3", "bootId": "fixture-pi-boot", "inventoryReady": True,
-            "agents": [{"key": "pi", "name": "Pi", "auth": "authed"}],
+            "agents": [{"key": "pi", "name": "Pi", "auth": "authed"},
+                       {"key": "codex", "name": "Codex", "auth": "unauthed"}],
             "tags": [runner_hub.CLIENT_TAG], "workRoot": "X:/isolated-pi-workspace",
             "capabilities": {"schemaVersion": 3, "available": ["files", "repository", "terminal"]},
         })

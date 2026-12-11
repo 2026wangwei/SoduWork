@@ -8,6 +8,7 @@ import importlib
 import os
 import tempfile
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +19,7 @@ from unittest.mock import AsyncMock, patch
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 import httpx
 from fastapi import FastAPI, Request
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app import models, automation_models as am
 from app.api import admin, tasks
@@ -32,6 +33,30 @@ from app.services import dispatch_reconcile, task_status
 
 for model_file in (Path(__file__).parent / "app").glob("*models.py"):
     importlib.import_module("app." + model_file.stem)
+
+
+@contextmanager
+def tied_batch_events(task_ids, *, include_rejection=False):
+    at = datetime.now(timezone.utc)
+    member_ranks = {"ai.batch_requested": 3, "ai.batched": 2, "task.execution_started": 1}
+    batch_ranks = {ai_exec.EV_DISPATCH_STARTED: 2, ai_exec.EV_DISPATCH_FAILED: 1}
+
+    def pin_time(_mapper, _connection, row):
+        rank = None
+        if row.task_id in task_ids:
+            if row.kind != "task.execution_started" or row.detail.get("to") == "doing":
+                rank = member_ranks.get(row.kind)
+        elif include_rejection:
+            rank = batch_ranks.get(row.kind)
+        if rank is not None:
+            row.at = at
+            row.id = f"{row.task_id[:32]}-{rank}"
+
+    event.listen(models.TaskEvent, "before_insert", pin_time)
+    try:
+        yield
+    finally:
+        event.remove(models.TaskEvent, "before_insert", pin_time)
 
 
 class AdminRequirementDispatchTests(unittest.IsolatedAsyncioTestCase):
@@ -780,13 +805,14 @@ class AdminRequirementDispatchTests(unittest.IsolatedAsyncioTestCase):
             await session.commit()
         common = dict(repo_id="repo", integration_id="import")
         ids = [await self.create(tid, **common) for tid in ("one", "two", "changed")]
+        already_doing = await self.create("already-doing", status="doing", **common)
         await self.create("collecting", triage_stage="intake", **common)
         await self.create("clarifying", triage_stage="clarifying", **common)
         await self.create("archived", archived_at=datetime.now(timezone.utc), **common)
         async with self.sessions() as session:
             group, = await autobatch.group(session)
             self.assertEqual(set(group["taskIds"]), set(ids))
-        body = {"taskIds": ids, "assigneeId": "runner:remote:pi"}
+        body = {"taskIds": [*ids, already_doing], "assigneeId": "runner:remote:pi"}
         route = {"id": body["assigneeId"], "runnerId": "remote", "runnerBootId": "boot"}
         with patch.object(ai_exec, "dispatch_sync", return_value={
                 **route, "ok": False, "uncertain": True, "error": "lost ACK"}), \
@@ -794,7 +820,8 @@ class AdminRequirementDispatchTests(unittest.IsolatedAsyncioTestCase):
              patch.object(tasks, "_push_task", new=AsyncMock()), \
              patch.object(tasks, "_settle_work_dir", new=AsyncMock(return_value={"ok": True})), \
              patch.object(tasks, "_attach_skills", new=AsyncMock()):
-            first = await self.http.post("/api/v1/tasks/batch-dispatch", json=body)
+            with tied_batch_events(body["taskIds"]):
+                first = await self.http.post("/api/v1/tasks/batch-dispatch", json=body)
             self.assertTrue(first.json()["pending"], first.text)
             async with self.sessions() as session:
                 changed = await session.get(models.Task, "changed")
@@ -808,6 +835,7 @@ class AdminRequirementDispatchTests(unittest.IsolatedAsyncioTestCase):
                 await session.commit()
                 self.assertEqual((state, shell.status), ("released", "cancel"))
                 self.assertEqual(changed.status, "doing")
+                self.assertEqual((await session.get(models.Task, already_doing)).status, "doing")
                 self.assertNotIn("repo", await autobatch._busy_repos(session))
                 group, = await autobatch.group(session)
                 self.assertEqual(set(group["taskIds"]), {"one", "two"})
@@ -816,15 +844,24 @@ class AdminRequirementDispatchTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_recovery_releases_legacy_batch_with_persisted_nonstart(self):
         await self.create("shell", status="doing")
-        await self.create("member")
+        await self.create("member", status="doing")
+        await self.create("ambiguous", status="doing")
         async with self.sessions() as session:
             shell = await session.get(models.Task, "shell")
             member = await session.get(models.Task, "member")
-            session.add(models.Milestone(task_id=shell.id, src_task_id=member.id, seq=0, title="one"))
             receipt = {"attemptId": shell.id, "batchId": shell.id}
-            task_events.record(session, member.id, "ai.batch_requested", receipt)
-            task_events.record(session, member.id, "ai.batched", receipt)
-            await task_status.mark(session, member, "doing")
+            started_at = datetime.now(timezone.utc)
+            for seq, tid in enumerate(("member", "ambiguous")):
+                session.add(models.Milestone(task_id=shell.id, src_task_id=tid, seq=seq, title=tid))
+                requested_at = started_at - timedelta(microseconds=1) if tid == "member" else started_at
+                session.add_all([
+                    models.TaskEvent(task_id=tid, id=f"{tid}-3", kind="ai.batch_requested",
+                                     detail=receipt, at=requested_at),
+                    models.TaskEvent(task_id=tid, id=f"{tid}-2", kind="ai.batched",
+                                     detail=receipt, at=started_at),
+                    models.TaskEvent(task_id=tid, id=f"{tid}-1", kind="task.execution_started",
+                                     detail={"from": "todo", "to": "doing"}, at=started_at),
+                ])
             await task_status.mark(session, shell, "todo")
             task_events.record(session, shell.id, ai_exec.EV_DISPATCH_FAILED,
                                {**receipt, "confirmedNotStarted": True, "expectedRef": "old"})
@@ -835,6 +872,7 @@ class AdminRequirementDispatchTests(unittest.IsolatedAsyncioTestCase):
             action, _ = await dispatch_reconcile.apply_probe(session, old, result)
             await session.commit()
             self.assertEqual((action, shell.status, member.status), ("released", "cancel", "todo"))
+            self.assertEqual((await session.get(models.Task, "ambiguous")).status, "doing")
             self.assertEqual(await dispatch_reconcile.candidates(session, now=later), [])
 
     async def test_failed_legacy_shell_without_admission_does_not_use_a_recovery_slot(self):
@@ -867,7 +905,8 @@ class AdminRequirementDispatchTests(unittest.IsolatedAsyncioTestCase):
              patch.object(tasks, "_push_task", new=AsyncMock()), \
              patch.object(tasks, "_settle_work_dir", new=AsyncMock(return_value={"ok": True})), \
              patch.object(tasks, "_attach_skills", new=AsyncMock()):
-            rejected = await self.http.post("/api/v1/tasks/batch-dispatch", json=body)
+            with tied_batch_events(ids, include_rejection=True):
+                rejected = await self.http.post("/api/v1/tasks/batch-dispatch", json=body)
             self.assertEqual(rejected.status_code, 502, rejected.text)
             async with self.sessions() as session:
                 self.assertEqual((await session.get(models.Task, ids[0])).status, "todo")
@@ -875,6 +914,7 @@ class AdminRequirementDispatchTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(shell.status, "cancel")
             retry = await self.http.post("/api/v1/tasks/batch-dispatch", json=body)
             self.assertEqual(retry.status_code, 200, retry.text)
+            self.assertNotEqual(retry.json()["batchId"], shell.id)
             replay = await self.http.post("/api/v1/tasks/batch-dispatch", json=body)
             self.assertEqual(replay.json()["attemptId"], retry.json()["attemptId"])
             self.assertEqual(len(set(accepted)), 2)
