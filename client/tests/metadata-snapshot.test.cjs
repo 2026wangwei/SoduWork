@@ -52,6 +52,7 @@ test('stable path overhead permits bounded reads and hashes and preserves the re
   const limit = bytes.length;
   const recorded = versions.stamp(fs.lstatSync(file, { bigint: true }));
   for (const result of [snapshots.read(root, file, { maxBytes: limit }),
+    await snapshots.readAsync(root, file, { maxBytes: limit }),
     snapshots.readRecorded(root, 'owner.json', recorded, limit),
     snapshots.digest(root, file, limit), await snapshots.digestAsync(root, file, limit)]) {
     assert.equal(result.revision, hash(bytes));
@@ -62,6 +63,11 @@ test('stable path overhead permits bounded reads and hashes and preserves the re
   assert.deepEqual(prefix.bytes, bytes.subarray(0, 5));
   assert.equal(prefix.byteLength, limit);
   assert.equal(prefix.revision, hash(prefix.bytes));
+  const asyncPrefix = await snapshots.readAsync(root, file, { prefix: true, maxBytes: 5, maxFileBytes: limit });
+  assert.deepEqual(asyncPrefix.bytes, prefix.bytes);
+  assert.equal(asyncPrefix.byteLength, prefix.byteLength);
+  assert.equal(asyncPrefix.revision, prefix.revision);
+  assert.deepEqual(versions.stamp(asyncPrefix.stat), recorded);
   assert.throws(() => snapshots.readRecorded(root, 'owner.json', recorded, limit - 1), { code: 'PACKAGE_TOO_LARGE' });
   assert.throws(() => snapshots.readRecorded(root, 'owner.json', recorded.map(() => '0'), limit), /成果文件已改变/);
 });
@@ -69,6 +75,8 @@ test('stable path overhead permits bounded reads and hashes and preserves the re
 const readers = {
   read: (root, file, maxBytes) => snapshots.read(root, file, { maxBytes }),
   prefix: (root, file, maxBytes) => snapshots.read(root, file, { maxBytes: 2, maxFileBytes: maxBytes, prefix: true }),
+  readAsync: (root, file, maxBytes) => snapshots.readAsync(root, file, { maxBytes }),
+  prefixAsync: (root, file, maxBytes) => snapshots.readAsync(root, file, { maxBytes: 2, maxFileBytes: maxBytes, prefix: true }),
   digest: snapshots.digest,
   digestAsync: snapshots.digestAsync,
   readText: snapshots.readText,
@@ -105,6 +113,7 @@ test('short reads cannot certify the handle length of a complete snapshot', asyn
     await assert.rejects(async () => reader(root, file, 8192), { code: 'CONVERSATION_METADATA_CHANGED' });
   }
   assert.throws(() => snapshots.read(root, file), { code: 'CONVERSATION_METADATA_CHANGED' });
+  await assert.rejects(snapshots.readAsync(root, file), { code: 'CONVERSATION_METADATA_CHANGED' });
 });
 
 test('asynchronous text reads keep a UTF-8 character split across stream chunks intact', async t => {
