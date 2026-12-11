@@ -154,7 +154,7 @@ if (typeof electron === 'string') {
           const hold=navigator.locks.request('soduwork-notices:'+SoduWorkAPI.taskStorageKey('notices'),()=>{entered();return new Promise(r=>unlock=r)});await started;
           const later=MateNoticeSync.handle({...event,type:'mate_message_delivered',status:'delivered',deliveredAt:500});
           const read=MateNoticeSync.markLocalRead('mate_receipt_phase-receipt');unlock();await Promise.all([hold,later,read]);
-          const row=MateNoticeSync.rows('received').find(r=>r.id==='mate_receipt_phase-receipt');return {status:row.receiptStatus,read:row.read};})()`);
+          const row=MateNoticeSync.rows('received',true).find(r=>r.id==='mate_receipt_phase-receipt');return {status:row.receiptStatus,read:row.read};})()`);
         assert.deepEqual(result, { status: 'delivered', read: false });
       });
       await check('large-history-exceeds-localStorage-with-responsive-incremental-writes', async () => {

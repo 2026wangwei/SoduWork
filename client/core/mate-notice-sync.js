@@ -149,10 +149,13 @@
     return !Array.isArray(task?.myRoles) ||
       task.myRoles.some(role => role === 'creator' || role === 'requester');
   }
-  function rows(folder) {
+  function rows(folder, includeReceipts = false) {
     const meta = metadata();
     return (typeof notices === 'undefined' ? [] : notices)
-      .filter(row => folderOf(row) === (folder === 'sent' ? 'sent' : 'received') && visibleRow(row) && !dismissed(row, meta))
+      // Keep cached sender receipts for phase deduplication and local dismissal,
+      // but expose their status through the sent message instead of the inbox.
+      .filter(row => (includeReceipts || row.kind !== 'mate_receipt') &&
+        folderOf(row) === (folder === 'sent' ? 'sent' : 'received') && visibleRow(row) && !dismissed(row, meta))
       .slice().sort((a, b) => Number(b.at || 0) - Number(a.at || 0));
   }
   function repaint() {
@@ -278,7 +281,15 @@
     }
     for (const row of changedSent.values()) {
       const indexes = receiptIndexes.get(row.serverMessageId) || [];
-      const receipt = receiptFor(row, indexes.map(index => list[index]), meta);
+      const receipt = receiptFor(row, indexes.map(index => list[index]).filter(item => belongsToAccount(item, 'received')), meta);
+      // A legacy receipt can be newer than the cached or incoming sent row.
+      // Replace the row so durable storage also retains that confirmed phase.
+      if (receipt) {
+        const state = receipt.receiptStatus;
+        const field = state === 'read' ? 'readAt' : state === 'delivered' ? 'deliveredAt' : '';
+        list[server.get('sent:' + row.serverMessageId)] = { ...row, status: state, sentStatus: state,
+          ...(field ? { [field]: Math.max(stamp(row[field]), stamp(receipt.at)) || null } : {}) };
+      }
       if (indexes.length) { list[indexes[0]] = receipt; for (const index of indexes.slice(1)) list[index] = null; }
       else if (receipt) list.push(receipt);
     }
@@ -427,7 +438,7 @@
   }
   function clear() {
     const token = capture();
-    const selected = rows('received');
+    const selected = rows('received', true);
     const localIds = new Set(_readNotices().filter(row => !row.serverMessageId && folderOf(row) === 'received').map(row => row.id));
     const cleared = selected.flatMap(row => row.kind === 'mate_receipt' ? receiptMarkers(row)
       : row.serverMessageId ? [row.id, 'mate_' + row.serverMessageId] : [row.id]);
@@ -442,7 +453,7 @@
   }
   function markLocalRead(id) {
     const token = capture();
-    const selected = rows('received').find(row => row.id === id);
+    const selected = rows('received', true).find(row => row.id === id);
     return modify(token, () => {
       const meta = metadata(), list = readRows().slice();
       const row = list.find(item => item.id === id);
