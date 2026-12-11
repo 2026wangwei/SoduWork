@@ -126,3 +126,64 @@ test('task viewers without monitoring access only see issue risks', async t => {
   const list = host.nodes(node => node.props.className === 'gov-attention-list')[0]
   assert.deepEqual(list.props.children.filter(Boolean).map(row => row.props.label), ['逾期需求', '执行异常'])
 })
+
+test('department counts keep issues assigned before dispatch and rank by distinct issues at risk', async t => {
+  setLocale('zh-CN')
+  const data = {
+    operationsOverview: {}, integrations: [], unassigned: [],
+    orgs: [{ id: 'project', name: '项目组' }, { id: 'support', name: '支持组' }],
+    users: [{ id: 'lead', orgId: 'project' }, { id: 'supporter', orgId: 'support' }],
+    clients: [{ id: 'device', ownerUserId: 'lead', online: true }],
+    tasks: [
+      { id: 'overlap', ownerClientId: 'device', due: 1, ai: { state: 'failed' } },
+      { id: 'delivered', ownerClientId: 'device', status: 'done' },
+      { id: 'assigned-before-dispatch', assigneeUserId: 'supporter', due: 1 },
+      { id: 'execution-only', assigneeUserId: 'supporter', ai: { attentionRaised: true } },
+      { id: 'in-department-inbox', poolOrgId: 'support' },
+      { id: 'unassigned' },
+      { id: 'unknown-department', poolOrgId: 'not-visible' },
+    ],
+  }
+  const host = await createComponentHarness(file, { dependencies: {
+    ...dependencies,
+    '../api.js': { api: Object.fromEntries(Object.entries(data).map(([key, value]) => [key, () => value])), can: () => true },
+    '../ui.jsx': { Icon: 'svg', useAsync: read => ({ data: read(), loading: false }), AUTO: 5000 },
+  } })
+  t.after(() => host.unmount())
+  const table = host.nodes(node => node.props.className === 'gov-dept-table')[0]
+  const rows = table.props.children[1].map(row => {
+    const [name, , count, risk] = row.props.children
+    return [name.props.children[0].props.children, count.props.children[0].props.children,
+      risk.props.children[0].props.children, risk.props.children[1].props.children]
+  })
+  assert.deepEqual(rows, [
+    ['支持组', 3, 2, '逾期 1 · 执行异常 1'],
+    ['项目组', 2, 1, '逾期 1 · 执行异常 1'],
+    ['未归属 SoduWork', 2, 0, '逾期 0 · 执行异常 0'],
+  ])
+})
+
+test('task viewers without device access see their work and approvals without a false online rate or device link', async t => {
+  setLocale('zh-CN')
+  const host = await createComponentHarness(file, { dependencies: {
+    ...dependencies,
+    '../api.js': {
+      api: { tasks: () => [{ id: 'issue', due: 1 }], operationsOverview: () => ({ work: { pendingApprovals: 3 } }),
+        integrations: () => [{ id: 'repo', name: 'Issue source', enabled: true, taskCount: 1 }],
+        clients: () => assert.fail('unauthorized client request') },
+      can: permission => ['task.view', 'operations.view', 'integration.manage'].includes(permission),
+    },
+    '../ui.jsx': { Icon: 'svg', useAsync: read => {
+      const value = read()
+      return { data: value instanceof Promise ? null : value }
+    } },
+  } })
+  t.after(host.unmount)
+  const metrics = host.nodes(node => node.type.name === 'Metric').map(node => [node.props.label, node.props.value])
+  assert.deepEqual(metrics, [['需求池', 1], ['需求交付率', '0%'], ['需求风险', 1]])
+  const network = host.nodes(node => node.props.className === 'gov-section gov-network')[0]
+  assert.equal(host.nodes(node => node.type === 'button', network).length, 0)
+  assert.ok(host.nodes(node => node.props.title === 'Issue source', network).length)
+  const approvals = host.nodes(node => node.props.label === '等待人审')[0]
+  assert.equal(approvals.props.value, 3)
+})

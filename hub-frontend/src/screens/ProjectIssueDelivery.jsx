@@ -1,7 +1,7 @@
-import React, { useEffect, useId, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { api, can } from '../api.js'
 import { getLocale, translateText as tx, useLocale } from '../i18n.js'
-import { ErrorState, Loading, SelectMenu, useAsync } from '../ui.jsx'
+import { ErrorState, Loading, SelectMenu } from '../ui.jsx'
 import './project-issue-delivery.css'
 
 export function canConfigureIssueDelivery() {
@@ -135,6 +135,14 @@ export function IssueDeliveryFields({ draft, onChange, disabled, optional = fals
   function setSync(enabled) {
     onChange({ ...draft, issueSyncEnabled: enabled, autoRun: enabled && draft.autoRun })
   }
+  function setMembers(memberUserIds) {
+    const original = settings.memberUserIds || []
+    const next = { ...draft, memberUserIds }
+    if (original.length === memberUserIds.length && original.every((id) => memberUserIds.includes(id))) {
+      delete next.memberUserIds
+    }
+    onChange(next)
+  }
   return <div className="pid-fields">
     <RepositoryPicker draft={draft} settings={settings} onChange={onChange} disabled={disabled} optional={optional} />
     {draft.catalogId && <>
@@ -187,7 +195,7 @@ export function IssueDeliveryFields({ draft, onChange, disabled, optional = fals
         </p>}
         {(people.length > 0 || settings.memberUserIds?.length > 0) && <ProjectParticipants
           selected={draft.memberUserIds || settings.memberUserIds || []} people={people} ownerId={ownerId}
-          disabled={disabled} onChange={(memberUserIds) => onChange({ ...draft, memberUserIds })} />}
+          disabled={disabled} onChange={setMembers} />}
       </details>
     </>}
   </div>
@@ -209,21 +217,30 @@ function Readiness({ checks = {} }) {
 export default function ProjectIssueDelivery({ project, initial, onSaved, children, people }) {
   useLocale()
   const [draft, setDraft] = useState(initial?.draft || null)
-  const [saved, setSaved] = useState(initial?.settings || null)
+  const [status, setStatus] = useState({ settings: initial?.settings, loading: true, error: null })
   const [busy, setBusy] = useState('')
   const [error, setError] = useState(initial?.error || '')
   const [notice, setNotice] = useState('')
-  const status = useAsync(() => api.projectIssueDelivery(project.id))
-  const { reload } = status
   const pending = useRef(false)
-  const previousOwner = useRef(project.ownerUserId)
-  useEffect(() => {
-    if (previousOwner.current !== project.ownerUserId) {
-      previousOwner.current = project.ownerUserId
-      reload().then((ok) => { if (ok) setSaved(null) })
+  const mounted = useRef(false)
+  const statusVersion = useRef(0)
+  const refresh = useCallback(async () => {
+    if (!mounted.current) return
+    const version = ++statusVersion.current
+    setStatus(current => ({ ...current, loading: true }))
+    try {
+      const settings = await api.projectIssueDelivery(project.id)
+      if (version === statusVersion.current) setStatus({ settings, loading: false, error: null })
+    } catch (cause) {
+      if (version === statusVersion.current) setStatus(current => ({ ...current, loading: false, error: cause }))
     }
-  }, [project.ownerUserId, reload])
-  const settings = saved || status.data
+  }, [project.id])
+  useEffect(() => {
+    mounted.current = true
+    refresh()
+    return () => { mounted.current = false; statusVersion.current += 1 }
+  }, [project.ownerUserId, refresh])
+  const { settings } = status
   const editable = canConfigureIssueDelivery() && !project.isArchived && project.status === 'active'
   const data = draft || issueDeliveryDraft(settings || {})
   const mappings = (settings?.repositories || []).filter((repo) => repo.catalogId === data.catalogId)
@@ -236,7 +253,8 @@ export default function ProjectIssueDelivery({ project, initial, onSaved, childr
     setBusy('save'); setError(''); setNotice('')
     try {
       const value = await api.saveProjectIssueDelivery(project.id, data)
-      setSaved(value); setDraft(null)
+      statusVersion.current += 1
+      setStatus({ settings: value, loading: false, error: null }); setDraft(null)
       setNotice(tx('自动化交付已保存。'))
       onSaved?.()
     } catch (cause) {
@@ -258,18 +276,18 @@ export default function ProjectIssueDelivery({ project, initial, onSaved, childr
     } catch (cause) {
       setError(cause.message)
     } finally {
-      if (await status.reload()) setSaved(null)
+      await refresh()
       pending.current = false
       setBusy('')
     }
   }
 
   if (!settings && status.loading) return <Loading />
-  if (!settings) return <ErrorState onRetry={status.reload} />
+  if (!settings) return <ErrorState onRetry={refresh} />
   return <section className="pid-panel">
     <header className="pid-heading"><h3>{tx('自动化交付')}</h3>
-      <button className="btn btn-ghost btn-sm" type="button" disabled={!!busy}
-        onClick={async () => { if (!pending.current && await status.reload()) setSaved(null) }}>{tx('刷新状态')}</button>
+      <button className="btn btn-ghost btn-sm" type="button" disabled={!!busy || status.loading}
+        onClick={() => { if (!pending.current) return refresh() }}>{tx('刷新状态')}</button>
     </header>
     <Readiness checks={hasChanges ? {} : settings?.checks} />
     {children}
