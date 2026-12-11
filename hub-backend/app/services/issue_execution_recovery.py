@@ -63,6 +63,19 @@ async def latest_attempt(session, task, client, run, ref: str):
     return execution, node
 
 
+async def _waiting_for_review(session, run) -> bool:
+    if run.state not in ("running", "waiting_human") or not run.current_nodes:
+        return False
+    current = set(run.current_nodes)
+    rows = await session.execute(select(am.NodeRun.node_key, am.NodeRun.state).where(
+        am.NodeRun.run_id == run.id, am.NodeRun.node_key.in_(current),
+    ).order_by(am.NodeRun.attempt))
+    # Like the engine, use the latest attempt for each current node. Keep
+    # Recent on the live run if a parallel machine step still has work to do.
+    states = dict(rows.all())
+    return states.keys() == current and all(state == "waiting_human" for state in states.values())
+
+
 async def projection(session, task, client, page: dict) -> dict:
     run_id, ref = str(page.get("workflowRunId") or ""), str(page.get("ref") or "")
     if not linked(task, run_id) or not ref or not task_access.is_owner(task, client):
@@ -80,11 +93,20 @@ async def projection(session, task, client, page: dict) -> dict:
             am.ExecutionSession.runner_client_id == client.id,
         ).order_by(am.ExecutionSession.started_at.desc(), am.ExecutionSession.created_at.desc()).limit(1))
         return {"workflowAttempt": {"state": node.state, "attempt": node.attempt, "latestRef": latest_ref or ""}}
+    # The owner may discuss a finished run in a fresh desktop chat. Direct
+    # messages and retries still belong to the existing workflow endpoints.
+    followup = {"canStartFollowup": True} if run.state in ("succeeded", "failed", "cancelled") else {}
+    # A completed implementation has its own immutable conversation while the
+    # parent workflow is waiting for review. Recent chats can open that copy
+    # without authorizing a message, retry, or approval on the live task.
+    if (not followup and node.state == "succeeded" and execution.state in ("done", "completed")
+            and await _waiting_for_review(session, run)):
+        followup["canOpenHistoryCopy"] = True
     if run.state != "failed" or task.status == "done":
-        return {}
+        return followup
     diagnosis = workflow_diagnostics.diagnose(node, can_retry=True)
     if not diagnosis.get("retryable"):
-        return {}
+        return followup
     reason = " ".join((diagnosis["title"] + "。", diagnosis["action"]))
     error = str(node.error or "").lower()
     if "needed a single revision" in error or "远端任务分支不存在或不可读取" in error:

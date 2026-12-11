@@ -12,9 +12,13 @@
     return i18n.translateText(value);
   }
 
-  function canDraftUnresolvedHistory(snapshot) {
-    return snapshot?.localReplica === true && snapshot.execution?.canContinueOnDevice !== true &&
-      snapshot.historyRecovery?.reasonCode === 'HISTORY_UNRESOLVED_TOOLS';
+  function canSendHistoryDraft(snapshot) {
+    if (!snapshot || snapshot.openBlocked || snapshot.historyRecovery?.bodyMissing) return false;
+    const reason = snapshot.historyRecovery?.reasonCode;
+    if (snapshot.cloudHandoff) return reason === 'HISTORY_CACHED_TASK_COPY' && snapshot.cloudHandoff.workflow === true &&
+      snapshot.cloudHandoff.workflowRecovery?.canRetry !== true;
+    return snapshot.localReplica === true && snapshot.execution?.canContinueOnDevice !== true &&
+      ['HISTORY_UNRESOLVED_TOOLS', 'HISTORY_CACHED_TASK_COPY'].includes(reason);
   }
 
   function modelDiagnostic(value) {
@@ -195,6 +199,24 @@
     return snapshot?.status === 'queued' || snapshot?.execution?.waitingForStart === true;
   }
 
+  function activeCompletion(snapshot) {
+    const execution = snapshot?.execution;
+    const queue = execution?.turnQueue;
+    if (!queue?.activeQueueId) return null;
+    const receipt = queue.tasks?.find(task => task.queueId === queue.activeQueueId && task.status === 'completed');
+    if (receipt) return Number(receipt.at) || 0;
+    if (execution.timingTurn === queue.activeQueueId && execution.controlled?.status === 'completed')
+      return Number(execution.terminalAt) || 0;
+    return null;
+  }
+
+  function canStopGeneration(snapshot) {
+    const execution = snapshot?.execution || {};
+    return activeCompletion(snapshot) === null &&
+      (['streaming', 'queued'].includes(snapshot?.status) || execution.running === true || execution.waitingForStart === true ||
+        ['executing', 'implementing', 'reviewing', 'repairing'].includes(execution.quality?.phase));
+  }
+
   function runtimeBusy(snapshot, pending, pendingSentAt) {
     const snap = snapshot || {};
     // An occupied queue is not evidence of model execution while it waits.
@@ -204,6 +226,9 @@
     const queue = execution.turnQueue || {};
     const terminalAt = Number(execution.terminalAt || 0);
     const sentAt = Number(pendingSentAt || 0);
+    const completedAt = activeCompletion(snap);
+    // The finished turn can still own the queue while its output is saved.
+    if (completedAt !== null) return Boolean(pending && completedAt > 0 && sentAt > completedAt);
     const pendingAfterTerminal = Boolean(pending && terminalAt > 0 &&
       Number.isFinite(sentAt) && sentAt >= terminalAt);
     const queuedAfterTerminal = Number(execution.queued || 0) > 0;
@@ -495,7 +520,7 @@
       const reasonCode = current.snap?.historyRecovery?.reasonCode;
       const newChatLabel = current.snap?.localReplica && (reasonCode === 'HISTORY_TOO_LARGE' ? '新建对话' :
         reasonCode === 'NATIVE_SEGMENT_UNAVAILABLE' ? '在新对话中继续' : '');
-      if (!canDraftUnresolvedHistory(current.snap) && (current.snap?.historyRecovery?.bodyMissing ||
+      if (!canSendHistoryDraft(current.snap) && (current.snap?.historyRecovery?.bodyMissing ||
           current.snap?.historyRecovery?.incomplete || reasonCode === 'HISTORY_RETIRED_TOOL_RECEIPT' ||
           current.snap?.localReplica && !current.snap.execution?.canContinueOnDevice))
         notices.push(current.snap.historyRecovery?.reason || '这条历史当前仅可查看');
@@ -625,7 +650,8 @@
     };
   }
 
-  const api = { notice, longWork, rotating, work, runtimeBusy, canDraftUnresolvedHistory, createThinking, outputTokens: usageValue, estimateOutput };
+  const api = { notice, longWork, rotating, work, runtimeBusy, canStopGeneration, canSendHistoryDraft, createThinking,
+    outputTokens: usageValue, estimateOutput };
   global.ChatStatus = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -101,9 +101,10 @@ test('unavailable cloud discovery leaves unknown archives to local ownership che
   assert.equal(requests, 2, 'invalid credentials never reach either directory');
 });
 
-test('managed Issue history opens a read-only, device-owned execution with its listed ref', async t => {
+for (const waitingForReview of [false, true]) test(
+  `managed Issue history opens the owning device's exact execution (waiting for review: ${waitingForReview})`, async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'soduwork-issue-history-'));
-  let view, current = identity(), optionalMissing = false;
+  let view, current = identity(), optionalMissing = false, authorized = true;
   t.after(async () => { await view?.close(); await fs.rm(root, { recursive: true, force: true }); });
   const seen = [];
   const fixture = { sessionId: 'task-execution:req', id: 'task-execution:req', taskId: 'req',
@@ -123,7 +124,8 @@ test('managed Issue history opens a read-only, device-owned execution with its l
     if (route.includes('/ai-session?')) {
       assert.equal(new URL(route, 'https://test.invalid').searchParams.get('ref'), 'candidate');
       return {ok:true,ref:'candidate',taskId:'req',runnerId:'runner',runnerClientId:'desktop',status:'done',
-        workflowRunId:'workflow',engine:'codex',canSend:true,executionContext:{strategy:'workflow',
+        workflowRunId:'workflow',engine:'codex',canSend:false,canStartFollowup:authorized && !waitingForReview,
+        canOpenHistoryCopy:authorized && waitingForReview,executionContext:{strategy:'workflow',
           location:{mode:'remote'},runner:{runnerId:'runner',clientId:'desktop'}}, last:1, persistedThrough:1,
         items:[{seq:1,kind:'say',text:optionalMissing ? 'Other account result' : 'Fixture completed'}]};
     }
@@ -139,8 +141,75 @@ test('managed Issue history opens a read-only, device-owned execution with its l
   assert.equal((await controller.historyEntry(fixture.id)).ownerClientId, 'desktop');
   view = await controller.reopen(fixture.id, 'window');
   assert.equal(view.snapshot().cloudHandoff.ref, 'candidate');
-  for(let i=0;i<50&&!view.snapshot().messages.length;i++) await new Promise(resolve=>setTimeout(resolve,10));
+  // The second open restores forms from the already attached desktop handle.
+  const app = { getPath: () => root };
+  const access = require('../main/conversation/history-access');
+  const cardStore = require('../main/conversation/work-conversation-cards').create({
+    app, identityOf: () => current, session: { findBySessionId: id => id === fixture.id ? view : null },
+  });
+  const forms = await cardStore.read(fixture.id);
+  assert.equal(forms.ok, true, forms.reason);
+  assert.equal(view.ref, 'window');
+  assert.equal(view.historyRow().ref, 'candidate');
+  assert.equal(view.historyRow().ownerClientId, current.clientId);
+  assert.throws(() => access.assertReadable(app, fixture.id, access.actor(app, identity('bob')), view.historyRow()));
+
+  for (let i = 0; i < 100 && !view.snapshot().cloudHandoff.canOpenHistoryCopy; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(view.snapshot().cloudHandoff.canOpenHistoryCopy, true);
   assert.ok(view.snapshot().messages.some(row=>row.blocks?.some(block=>block.text==='Fixture completed')));
+  assert.equal(view.snapshot().historyRecovery?.reasonCode, waitingForReview ? undefined : 'HISTORY_CACHED_TASK_COPY');
+  t.mock.method(require('../main/conversation/requirement-context'), 'cachedIdentity', () => current);
+  const sender = { mainFrame: {} }, event = { sender, senderFrame: sender.mainFrame };
+  view.attachedWindow = { webContents: sender };
+  const sharedHistory = require('../main/conversation/shared-history.cjs').create({
+    app, identityOf: () => current, session: { findBySessionId: () => null },
+    store: require('../main/conversation/replica-store.cjs').create(':memory:'),
+  });
+  t.after(() => sharedHistory.close());
+  const broker = require('../main/pi-session/open-session-workdir.cjs').create({
+    app, session: { get: ref => ref === view.ref ? view : null }, sharedHistory, isRemote: () => true,
+    shell: { openPath: () => assert.fail('A remote view cannot authorize opening a directory') },
+  });
+  const draft = () => broker(event, view.ref, 'new-chat');
+  const settledCopy = () => broker(event, view.ref, 'settled-history');
+  const copy = await settledCopy();
+  assert.equal(copy.ok, true, copy.reason);
+  const copied = await sharedHistory.indexedRow(copy.chatId);
+  assert.equal(copied.source.id, fixture.id);
+  assert.equal(copied.ref, 'candidate');
+  assert.equal(copied.capturedRunRef, 'candidate');
+  const { prefix, savedCopy, savedCopyRunRef } = await sharedHistory.prepareSavedContinuation(copy.chatId);
+  assert.ok(prefix.messages.some(row => row.blocks?.some(block => block.text === 'Fixture completed')));
+  const segments = require('../main/conversation/runtime-segments');
+  const manifest = { version: 1, id: copy.chatId, owner: segments.scope(current), savedCopy, savedCopyRunRef,
+    active: { adapterId: 'codex', sessionId: 'continued-locally' }, prefix, segments: [], cwd: root, at: Date.now() };
+  await segments.save(app, manifest);
+  await sharedHistory.promoteSavedCopy(manifest, current);
+  t.mock.method(sharedHistory, 'capture', () => assert.fail('A continued conversation cannot be replaced'));
+  assert.deepEqual(await settledCopy(), copy, 'The same verified run returns to its existing continuation');
+  for (const savedCopyRunRef of ['', 'other-run']) {
+    await segments.save(app, { ...manifest, savedCopyRunRef });
+    assert.equal((await settledCopy()).ok, false);
+  }
+  await segments.save(app, manifest);
+  const followup = await draft();
+  assert.equal(followup.ok, !waitingForReview, 'Only a finished workflow grants the separate follow-up action');
+  if (!waitingForReview) {
+    assert.equal(followup.cwd, undefined);
+    assert.equal(followup.continuation.adapterId, 'codex');
+    assert.match(followup.continuation.contextPrompt, /Fixture completed/);
+  }
+  assert.equal((await broker(event, view.ref)).ok, false);
+  authorized = false;
+  assert.equal((await settledCopy()).ok, false);
+  assert.equal((await draft()).ok, false, 'refreshed Hub authorization wins over a visible composer');
+  assert.equal(view.snapshot().historyRecovery, undefined);
+  authorized = true;
+  await controller.refreshTaskExecution(fixture.id, true);
+  current = identity('bob');
+  assert.equal((await settledCopy()).ok, false);
+  assert.equal((await draft()).ok, false);
+  current = identity();
   assert.equal((await view.send('continue')).ok,false);
   assert.equal((await view.cancel()).ok,false);
   assert.equal(seen.some(({options})=>options?.method==='POST'),false);

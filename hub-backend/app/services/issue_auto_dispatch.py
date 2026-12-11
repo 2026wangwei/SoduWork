@@ -17,6 +17,7 @@ from ..repository_issue_models import (
     RepositoryIssueSync,
 )
 from . import (
+    ai_remote,
     code_creds,
     plugin_bindings,
     project_issue_contract,
@@ -177,9 +178,9 @@ async def _device(session: AsyncSession, task: models.Task, mapping: IssueProjec
         if (runner is None or not runner_hub.can_dispatch(runner)
                 or not runner_hub.supports_capabilities(runner, ["repository", "terminal"])):
             continue
-        installed = {item.get("key") for item in runner.agents}
+        usable_agents = {item.get("key") for item in runner.agents if ai_remote._agent_usable(item)}
         tags = set(runner.tags)
-        if all(route["agentKind"].removeprefix("local:") in installed
+        if all(route["agentKind"].removeprefix("local:") in usable_agents
                and tags.issuperset(tag.lower() for tag in route["runnerTags"])
                for route in routes):
             return client, runner

@@ -145,6 +145,8 @@ function save(app, row, previousPrefix, validate, admit) {
 async function flush(app, id) { await writes.get(location(app, id)); }
 function assertOwner(app, row, identity) {
   if (!row) return;
+  if (row.savedCopy && new URL(row.savedCopy.hub).origin !== new URL(identity.hub).origin)
+    throw Error('这条会话属于另一个服务，请切回原连接');
   const auth = require('../device-auth');
   let owner = '';
   try {
@@ -170,7 +172,7 @@ function list(app, metadataOnly = false) {
 }
 function manifestIdentity(record) {
   const { version, id, owner, hub, segments, active } = record;
-  return { version, id, owner, hub,
+  return { version, id, owner, hub, ...(record.savedCopy ? { savedCopy: record.savedCopy } : {}),
     segments: segments.map(part => ({ sessionId: part.sessionId })), active: { sessionId: active.sessionId } };
 }
 function identities(app) {
@@ -183,6 +185,13 @@ function hasHistory(record) {
   // A manifest records the Agent selection even when neither Agent has run yet.
   return Boolean(record && (record.prefix?.messages?.length || record.prefix?.tools?.length ||
     record.active.started || title(record) || harnesses.fromRecord(record).length));
+}
+// The selected provider belongs to this exact model. A name change without
+// a provider explicitly clears the old route.
+function modelChoice(selection, previous = {}) {
+  const modelName = selection?.name ?? previous.modelName ?? '';
+  const modelProviderId = selection?.providerId ?? (modelName === previous.modelName ? previous.modelProviderId : '');
+  return { modelName, ...(typeof modelProviderId === 'string' ? { modelProviderId } : {}) };
 }
 function row(record) {
   return { id: record.id, title: title(record), cwd: record.cwd, adapterId: record.active.adapterId,
@@ -241,4 +250,4 @@ function brief(snapshot) {
     'Verify current files when needed; this bounded transcript may omit older details.\n' +
     excerpt + '\nRecent operations:\n' + tools.join('\n').slice(-6000) + '\n[End handover]';
 }
-module.exports = { read, snapshot, save, flush, assertOwner, list, identities, manifestIdentity, row, title, hasHistory, mergeHistory, remove, brief, scope, rowHistoryIds };
+module.exports = { read, snapshot, save, flush, assertOwner, list, identities, manifestIdentity, row, modelChoice, title, hasHistory, mergeHistory, remove, brief, scope, rowHistoryIds };

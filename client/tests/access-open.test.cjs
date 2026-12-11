@@ -106,6 +106,38 @@ function automationIdentity(uid = 'owner') {
   return { hub: 'http://fixture.invalid', clientId: 'fixture', session: claims + '.' + 'a'.repeat(64) };
 }
 
+test('opening a saved Codex task on the desktop uses the ordinary composer and an explicit new local turn', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-saved-execution-'));
+  const app = { getPath: () => root }, actor = automationIdentity();
+  const source = { id: 'task-execution:retired', account: 'owner', hub: actor.hub };
+  const id = require('../main/conversation/history-cache-policy.cjs').capturedCopyId(source.hub, source.account, source.id);
+  const history = require('../main/conversation/shared-history.cjs').create({ app, session: {}, identityOf: () => actor });
+  t.after(async () => { await history.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  await history.register([{ id, source, adapterId: 'codex', cached: true, readOnly: true, canSend: false,
+    title: 'Archived issue', historyProtection: 'account', taskId: 'retired', locationMode: 'remote', cwd: '/old-remote' }]);
+  await history.store.cache(id, [{ role: 'assistant', text: 'Old completed task' }], { expectedRevision: 0 });
+  const f = fixture({ app, sharedHistory: history, identity: actor, newCwd: () => root,
+    openReply: handle => ({ ok: true, sessionId: handle.sessionId, snapshot: handle.uiSnapshot?.() }),
+    session: { archivedConversation: () => assert.fail('Must not resume the old native task ID') } });
+  const viewed = await f.open({ chatId: id, historyIntent: 'view' });
+  assert.equal(viewed.ok, true, viewed.reason);
+  assert.equal(viewed.snapshot.execution.canContinueOnDevice, true);
+  assert.equal(viewed.snapshot.adapterId, 'codex');
+  assert.equal(viewed.snapshot.messages[0].text, 'Old completed task');
+  assert.equal(f.calls.length, 0);
+  const activated = await f.open({ chatId: id, historyIntent: 'continue', adapterId: 'codex',
+    modelName: 'current-model', accessMode: 'standard' });
+  assert.equal(activated.ok, true, activated.reason);
+  const opened = f.calls.at(-1);
+  assert.equal(opened.adapterId, 'codex');
+  assert.equal(opened.modelName, 'current-model');
+  assert.equal(opened.cwd, root);
+  assert.equal(opened.accessPolicy.mode, 'standard');
+  assert.equal(opened.deviceHistoryRecovery.row.id, id);
+  assert.deepEqual(opened.deviceHistoryRecovery.savedCopy, source);
+  assert.ok(!opened.taskRef && !opened.requireTaskBinding && !opened.resumePath && !opened.runtimeConversationId);
+});
+
 test('history navigation reads the authorized transcript before credentials and an explicit continuation honors a new runtime', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-device-preview-'));
   const app = { getPath: () => root }, a = automationIdentity(), b = automationIdentity('second');
@@ -291,6 +323,61 @@ test('sidebar previews restore the owner’s model from the selected Pi branch a
   assert.equal(shared.snapshot.modelSelection.name, undefined);
   assert.equal(vaultReads, beforeShared, 'A shared history preview never reads the model vault');
   assert.equal(f.calls.length, 0);
+});
+
+test('an owner reopening a native Runner chat sees the saved model route and reasoning effort', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-cold-runner-choice-'));
+  const app = { getPath: () => root }, owner = automationIdentity();
+  const row = { id: 'native-codex-choice', adapterId: 'codex', cwd: root, title: 'Example',
+    creator: { account: 'owner', hub: owner.hub }, workOwner: require('../main/platform-connections/runtime.cjs').scope(owner) };
+  const session = { findBySessionId: () => null, archivedConversation: async () => row,
+    historyEntry: async () => ({ ok: true, entry: row }) };
+  const history = require('../main/conversation/shared-history.cjs').create({ app, session, identityOf: () => owner });
+  t.after(async () => { await history.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.mock.method(require('../main/conversation/requirement-context'), 'cachedIdentity', () => owner);
+  const policy = require('../main/access-control/policy').create('full', root);
+  const folder = path.join(root, 'runner', 'data', 'local-runs', row.id);
+  fs.mkdirSync(folder, { recursive: true });
+  const archive = { ref: row.id, cli: row.adapterId, ws: root, taskId: 'chat-example', eventDestination: 'local',
+    state: 'done', accessPolicy: policy };
+  const saveArchive = () => fs.writeFileSync(path.join(folder, 'meta.json'), JSON.stringify(archive));
+  saveArchive();
+  let currentPolicy = policy;
+  t.mock.method(require('../main/runner-runtime'), 'rpc', async (_method, { ref, since }) => ({
+    ok: true, data: { ok: true, ref, cli: row.adapterId, workDir: root, accessPolicy: currentPolicy,
+      deviceTransfer: { schemaVersion: 1, quiescent: true }, seq: 2, items: [
+      { seq: 1, kind: 'user', text: 'Hello' },
+      { seq: 2, kind: 'say', streamId: 'reply', text: 'Saved answer', done: true }].filter(item => item.seq > since) } }));
+  await history.register([row]);
+  await history.backfill(row.id);
+  const models = require('../main/conversation/model-selection');
+  models.preference(app, row.id).write('test-model', 'high', 'test-provider');
+  const opened = await history.open(row.id, { historyPreview: true, allowContinuation: true });
+  const snapshot = opened.uiSnapshot();
+  const transcript = require('../main/conversation/conversation-transcript.cjs').conversationTranscriptMessages(snapshot.messages);
+  assert.equal(transcript.at(-1).text, 'Saved answer');
+  assert.equal(snapshot.modelSelection.name, 'test-model');
+  assert.equal(snapshot.modelSelection.providerId, 'test-provider');
+  assert.equal(snapshot.thinking.level, 'high');
+  assert.equal(snapshot.execution.continuationAccess.mode, 'full');
+  const reply = require('../main/pi-session/open-reply').openReply(app, opened);
+  assert.equal(reply.workspaceName, path.basename(root));
+  assert.equal(reply.cwd, undefined);
+  assert.equal(snapshot.execution.canContinueOnDevice, true);
+  const switched = models.savedRunnerChoice(app, row.id, { modelName: 'changed' });
+  assert.equal(switched.providerId, undefined);
+  assert.equal(switched.reasoningEffort, undefined);
+  const actor = require('../main/conversation/history-access').actor(app, owner);
+  const local = await history.resolve(row.id);
+  const access = () => require('../main/conversation/device-local-continuation.cjs')
+    .nativeAccessPolicy(app, local, actor, session, row.adapterId, root);
+  assert.deepEqual(await access(), policy);
+  currentPolicy = { ...policy, mode: 'standard', revision: 2 };
+  assert.equal(await access(), null, 'A stale preview cannot restore a revoked privilege');
+  archive.eventDestination = 'hub';
+  saveArchive();
+  assert.equal(await access(), null, 'A Hub task cannot supply the permissions of a local chat');
+  await opened.close();
 });
 
 test('a Pi preview and its next turn retain only the original owner’s native workspace permission', async t => {
@@ -1570,6 +1657,61 @@ test('owner sidebar opens the saved requirement page without Hub or Runner and r
   assert.throws(() => cold.handle.snapshot(), /切换/);
   assert.throws(() => warm.handle.historyRow(), /切换/);
   await cold.handle.close(); await warm.handle.close();
+});
+
+test('cold sidebar open restores a delegated requirement journal before its host has a native session', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-delegated-preview-')), app = { getPath: () => root };
+  const owner = automationIdentity(), taskId = 'finished-task', ref = 'chat-journal-only';
+  const nativeDispatchId = 'chat:' + ref + ':codex';
+  const id = require('../main/agent-runtime/runner-adapter').runnerRefForDispatch(nativeDispatchId);
+  let current = owner;
+  const session = { findBySessionId: () => null, archivedConversation: async () => null };
+  const history = require('../main/conversation/shared-history.cjs').create({ app, session, identityOf: () => current });
+  t.after(async () => { await history.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.mock.method(require('../main/conversation/requirement-context'), 'cachedIdentity', () => current);
+  const bindings = require('../main/conversation/task-bindings').createBindings(app, id);
+  assert.equal(bindings.bind(taskId, 'Finished requirement').ok, true);
+  const row = { id, ref, adapterId: 'codex', cwd: root, ...bindings.view(), nativeDispatchId,
+    nativeSessionStarted: false, count: 103, state: 'idle', historyProtection: 'account',
+    creator: { account: 'owner', hub: owner.hub } };
+  require('../main/conversation/session-memory').bind(app, id, owner, [], true);
+  await require('../main/conversation/requirement-partitions.cjs').ensure({ app, identity: owner,
+    handle: { sessionId: id, historyRow: () => row }, assertCurrent() {} });
+  const workspace = require('../main/conversation/workspace-binding.cjs');
+  workspace.write(app, id, workspace.capture(root), null);
+  const [saved] = await history.register([row]);
+  const journal = await require('../main/conversation/task-output-journal').create(app, id);
+  journal.append(0, { kind: 'message', role: 'user', text: 'Delegated question', taskId });
+  for (let index = 1; index <= 102; index++)
+    journal.append(0, { kind: 'message', role: 'assistant', text: 'Delegated answer ' + index, taskId,
+      taskOutputKey: 'answer-' + index });
+  journal.close();
+  await history.store.saveDeviceHistory(id, { snapshot: { messages: [], tools: [] },
+    coverage: { complete: false, sources: [], unresolvedTools: [] }, historyProtection: 'account',
+    nativeReadError: { code: 'NATIVE_HISTORY_MISSING' } }, { expectedRevision: saved.replicaRevision });
+  const f = fixture({ app, session, identity: owner, cachedIdentity: () => current, sharedHistory: history,
+    attachView: projection => projection,
+    openReply: handle => ({ ok: true, handle, snapshot: handle.uiSnapshot?.() }) });
+  const opened = await f.open({ chatId: id, historyIntent: 'view' });
+  assert.equal(opened.ok, true, opened.reason);
+  assert.equal(opened.snapshot.history.totalMessages, 103);
+  assert.match(JSON.stringify(opened.snapshot.messages.at(-1)), /Delegated answer 102/);
+  assert.equal(opened.snapshot.execution.canContinueOnDevice, true);
+  assert.equal(f.calls.length, 0, 'opening the sidebar entry only displays its journal');
+  assert.equal((await opened.handle.send('Try to replay')).accepted, false);
+  const active = await f.open({ chatId: id, taskSession: true, taskRef: taskId, requireTaskBinding: true });
+  assert.equal(active.ok, true, active.reason);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].resumePath, id);
+  assert.equal(f.calls[0].nativeDispatchId, nativeDispatchId);
+  assert.equal(f.calls[0].nativeSessionStarted, false);
+  assert.equal(f.calls[0].taskRef, taskId);
+  assert.equal(f.calls[0].requireTaskBinding, true);
+  const page = await opened.handle.loadHistory({ messageEnd: 3 });
+  assert.equal(page.messages[0].text, 'Delegated question');
+  current = automationIdentity('other');
+  await assert.rejects(opened.handle.loadHistory({ messageEnd: 2 }), /切换/);
+  await opened.handle.close();
 });
 
 test('an older owner requirement with no SQLite snapshot materializes its local journal, then resumes with its native task binding', async t => {

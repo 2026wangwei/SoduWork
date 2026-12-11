@@ -224,7 +224,8 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
         pi_runner = runner_hub._Runner(None, {
             "runnerId": "fixture-pi-runner", "clientId": "busy-pi-device", "host": "newer-device",
             "version": "1.13.3", "bootId": "fixture-pi-boot", "inventoryReady": True,
-            "agents": [{"key": "pi", "name": "Pi", "auth": "authed"}],
+            "agents": [{"key": "pi", "name": "Pi", "auth": "authed"},
+                       {"key": "codex", "name": "Codex", "auth": "unauthed"}],
             "tags": [runner_hub.CLIENT_TAG], "workRoot": "X:/isolated-pi-workspace",
             "capabilities": {"schemaVersion": 3, "available": ["files", "repository", "terminal"]},
         })
@@ -312,6 +313,53 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(page["workflowRecovery"]["ref"], ref)
             self.assertTrue(page["workflowRecovery"]["canRetry"])
             self.assertNotIn("fatal:", page["workflowRecovery"]["reason"])
+            self.assertFalse(page.get("canStartFollowup"))
+            # Recent can read the owner's finished implementation while the parent
+            # workflow waits at a later review gate. Neither permits steering the task.
+            with patch.object(ai_remote, "read_session", return_value={"ok": False, "items": []}):
+                async with self.sessions() as session:
+                    run = await session.get(am.WorkflowRun, run_id)
+                    execution = await session.scalar(select(am.ExecutionSession).where(
+                        am.ExecutionSession.task_id == task_id, am.ExecutionSession.ref == ref))
+                    node = await session.get(am.NodeRun, execution.node_run_id)
+                    original = run.state, run.current_nodes, node.state, execution.state
+                    run.state = "running"
+                    review = am.NodeRun(run_id=run_id, node_key="approval", node_type="human_review",
+                        state="waiting_human", idempotency_key="fixture-pending-review")
+                    session.add(review)
+                    run.current_nodes = ["approval"]
+                    for node_state, execution_state, readable in (
+                        ("running", "done", False), ("succeeded", "running", False), ("succeeded", "done", True),
+                    ):
+                        node.state, execution.state = node_state, execution_state
+                        await session.commit()
+                        checked = (await self.http.get(session_route, headers=headers)).json()
+                        self.assertEqual(bool(checked.get("canOpenHistoryCopy")), readable)
+                        self.assertFalse(checked.get("canStartFollowup"))
+                        self.assertFalse(checked["canSend"])
+                    other = (await self.http.get(session_route, headers=different_headers)).json()
+                    self.assertFalse(other.get("canOpenHistoryCopy"))
+                    parallel = am.NodeRun(run_id=run_id, node_key="validation", node_type="ai",
+                        state="running", idempotency_key="fixture-parallel-validation")
+                    session.add(parallel)
+                    run.current_nodes = ["approval", "validation"]
+                    await session.commit()
+                    active = (await self.http.get(session_route, headers=headers)).json()
+                    self.assertFalse(active.get("canOpenHistoryCopy"))
+                    await session.delete(parallel)
+                    await session.delete(review)
+                    run.state, run.current_nodes, node.state, execution.state = original
+                    await session.commit()
+                for state in ("succeeded", "waiting_human", "failed"):
+                    async with self.sessions() as session:
+                        (await session.get(am.WorkflowRun, run_id)).state = state
+                        await session.commit()
+                    checked = (await self.http.get(session_route, headers=headers)).json()
+                    self.assertEqual(bool(checked.get("canStartFollowup")), state == "succeeded")
+                    self.assertFalse(checked["canSend"])
+                    if state == "succeeded":
+                        other_page = (await self.http.get(session_route, headers=different_headers)).json()
+                        self.assertFalse(other_page.get("canStartFollowup"))
             reply = await self.http.post(f"/api/v1/tasks/{task_id}/ai-say", headers=headers,
                                          json={"expectedRef": ref, "text": "Cannot steer old evidence"})
             self.assertEqual(reply.status_code, 409)
@@ -329,6 +377,8 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.json()["node"]["attempt"], 2)
             with patch.object(ai_remote, "read_session", return_value={"ok": False, "items": []}):
                 old_page = (await self.http.get(session_route, headers=headers)).json()
+            self.assertFalse(old_page.get("canStartFollowup"))
+            self.assertFalse(old_page.get("canOpenHistoryCopy"))
             self.assertNotIn("workflowRecovery", old_page)
             self.assertEqual(old_page["workflowAttempt"], {"attempt": 2, "state": "queued", "latestRef": ""})
             replay = await self.http.post(retry, headers=headers, json=payload)

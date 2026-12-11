@@ -203,10 +203,13 @@ test('exhausted reasoning recovery closes its last disclosure and gives passive 
     renderer._render();
     return list.innerHTML.match(/data-chat-node="runtime-error" class="nbad show">([\s\S]*?)<\/div>/)?.[1] || '';
   };
-  assert.match(banner(), /两次输出都在思考时达到上限/);
+  assert.match(banner(), /自动续接也达到了上限/);
+  assert.doesNotMatch(banner(), /末次响应的输出用量/);
+  last.usage = { output: 16384, input: 19484 };
+  assert.match(banner(), /末次响应的输出用量 16,?384 tokens/);
   assert.doesNotMatch(banner(), /发送|data-model-retry|<button/);
   ctx._snap.execution.canContinueOnDevice = true;
-  assert.match(banner(), /可以换个模型，或把下一步单独发送/);
+  assert.match(banner(), /可以在当前对话接着说/);
   ctx._snap.tools = [{ after: 1, id: 'completed-command', state: 'done' }];
   assert.equal(banner(), '', 'a separately projected tool receipt is progress');
   ctx._snap.tools = [];
@@ -594,17 +597,21 @@ function setupPickerRender(getTasksSnapshot) {
   return { ...harness, controller, views, transcriptWrites: () => transcriptWrites };
 }
 
-test('read-only history keeps the draft in a visible disabled composer and releases it on navigation', () => {
+test('read-only history hides an empty composer and keeps an existing draft visible', () => {
   const { ctx, renderer } = setupRender();
   const el = ctx._mount(), query = el.querySelector.bind(el);
-  const input = { value: 'Unsent draft', placeholder: '接着说…', disabled: false, hidden: false };
+  el.dataset = {};
+  const input = { value: '', placeholder: '接着说…', disabled: false };
   el.querySelector = selector => selector === '#nchatInput' ? input : query(selector);
   ctx._snap = { status: 'idle', messages: [], tools: [], localReplica: true,
     execution: { readOnly: true, canContinueOnDevice: false } };
   renderer._render();
   assert.equal(input.disabled, true);
-  assert.equal(input.hidden, false);
-  assert.equal(input.placeholder, '这条历史当前仅可查看');
+  assert.equal(el.dataset.emptyHistoryComposer, 'true');
+  assert.equal(input.placeholder, '');
+  input.value = 'Unsent draft';
+  renderer._render();
+  assert.equal(el.dataset.emptyHistoryComposer, 'false');
   assert.equal(input.value, 'Unsent draft');
 
   ctx._snap.execution.canContinueOnDevice = true;
@@ -619,6 +626,80 @@ test('read-only history keeps the draft in a visible disabled composer and relea
   ctx._snap = { ...ctx._snap, localReplica: false, accessPolicy: { mode: 'readonly' } };
   renderer._render();
   assert.equal(input.disabled, false, 'A read-only tool permission still allows chatting');
+});
+
+test('an owned requirement execution copy offers text send with an explicit new-chat hint', () => {
+  const { ctx, renderer, sandbox } = setupRender();
+  sandbox.ChatStatus = require('../components/panels/panels-chat-status.js');
+  const el = ctx._mount(), query = el.querySelector.bind(el);
+  el.dataset = {};
+  const input = { value: '', disabled: true };
+  el.querySelector = selector => selector === '#nchatInput' ? input : query(selector);
+  ctx._snap = { status: 'idle', messages: [], tools: [], localReplica: true,
+    execution: { readOnly: true }, historyRecovery: { reasonCode: 'HISTORY_CACHED_TASK_COPY' } };
+  renderer._render();
+  assert.equal(input.disabled, false);
+  assert.equal(input.placeholder, '发送后将新建对话…');
+  assert.equal(el.dataset.historyContinuation, 'true');
+  assert.equal(el.dataset.showComposerPlaceholder, 'true');
+  assert.equal(el.dataset.emptyHistoryComposer, 'false');
+
+  ctx._snap.cloudHandoff = { canSend: false, workflow: true, workflowRecovery: { canRetry: false } };
+  renderer._render();
+  assert.equal(input.disabled, false);
+  assert.equal(el.dataset.historyContinuation, 'true');
+  ctx._snap.cloudHandoff = { canSend: false };
+  renderer._render();
+  assert.equal(input.disabled, true);
+  assert.equal(el.dataset.historyContinuation, 'false');
+});
+
+test('a writable Codex archive uses the ordinary conversation composer with its saved transcript', () => {
+  const { ctx, renderer, sandbox, list } = setupRender();
+  sandbox.ChatStatus = require('../components/panels/panels-chat-status.js');
+  const el = ctx._mount(), query = el.querySelector.bind(el);
+  el.dataset = {};
+  const input = { value: '', disabled: true };
+  el.querySelector = selector => selector === '#nchatInput' ? input : query(selector);
+  ctx._snap = { status: 'idle', adapterId: 'codex', localReplica: true,
+    messages: [{ role: 'assistant', done: true, blocks: [{ kind: 'text', text: 'Earlier reply' }] }], tools: [],
+    execution: { readOnly: true, canContinueOnDevice: true },
+    historyRecovery: { reasonCode: 'HISTORY_CACHED_TASK_COPY' } };
+  renderer._render();
+  assert.match(list.innerHTML, /Earlier reply/);
+  assert.equal(input.disabled, false);
+  assert.equal(input.placeholder, '接着说…');
+  assert.equal(el.dataset.historyContinuation, 'false');
+  assert.equal(el.dataset.emptyHistoryComposer, 'false');
+  assert.equal(el.dataset.remoteWorkflow, 'false');
+  assert.equal(el.dataset.showComposerPlaceholder, 'true');
+});
+
+test('a completed requirement shows the answer and restores Send while its results settle', () => {
+  const { ctx, renderer, sandbox, list } = setupRender();
+  const status = sandbox.ChatStatus = require('../components/panels/panels-chat-status.js');
+  const thinking = status.createThinking(() => ({ snap: ctx._snap }));
+  const controls = [];
+  sandbox.ChatTools.paintSendButton = (_el, busy, _attachments, _stopState, canStop) => controls.push({ busy, canStop });
+  ctx._thinkingStatusHtml = thinking.statusHtml;
+  ctx._pending = '';
+  ctx._sessionOptions = {};
+  ctx._snap = { status: 'streaming', tools: [],
+    messages: [{ role: 'assistant', done: true, blocks: [{ kind: 'text', text: 'Verified delivery report' }] }],
+    execution: { running: true, turnQueue: {
+      activeQueueId: 'original-turn', activeTaskId: 'requirement',
+      tasks: [{ queueId: 'original-turn', taskId: 'requirement', status: 'completed', at: 500 }],
+    } } };
+
+  renderer._render();
+  assert.match(list.innerHTML, /Verified delivery report/);
+  assert.doesNotMatch(list.innerHTML, /class="nstatus show"/);
+  assert.deepEqual(controls.at(-1), { busy: false, canStop: false });
+
+  ctx._snap.execution.turnQueue.activeQueueId = 'next-turn';
+  renderer._render();
+  assert.match(list.innerHTML, /class="nstatus show"/);
+  assert.deepEqual(controls.at(-1), { busy: true, canStop: true });
 });
 
 test('the undispatched tail appears once as a copyable user bubble without changing history or drafts', () => {

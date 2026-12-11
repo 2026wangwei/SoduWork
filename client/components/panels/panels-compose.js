@@ -1091,7 +1091,28 @@
     }
     p.dataset.stage = 'compose';
     setTab();
-    if (historySubmissions.delete(q.historySubmission)) return submitStarter();
+    if (historySubmissions.delete(q.historySubmission)) {
+      if (!q.historyAdapterId) return submitStarter();
+      const owner = global.SoduWorkAPI?.taskStorageKey?.('ops');
+      const input = p.querySelector('#cpInput'), revision = input?.dataset?.editRevision;
+      const current = () => chatOpenSeq === _chatOpenSeq && p.dataset.stage === 'compose' &&
+        owner === global.SoduWorkAPI?.taskStorageKey?.('ops') && input?.value === q.historyDraftText &&
+        revision === input?.dataset?.editRevision;
+      return (async () => {
+        await global.ComposeDirectoryPreferences?.sync();
+        if (!current()) return false;
+        if (global.ComposeRuntime?.value?.() !== q.historyAdapterId) {
+          const restored = await global.ComposeRuntime?.restoreSelection?.(q.historyAdapterId, current);
+          if (!current()) return false;
+          if (!restored || global.ComposeRuntime.value() !== q.historyAdapterId) {
+            global.petSay?.('这个执行底座暂时不可用');
+            return false;
+          }
+          global.ComposeDirectoryPreferences?.selectionCommitted();
+        }
+        return submitStarter();
+      })();
+    }
     return true;
   }
   function closeComposePanel() {

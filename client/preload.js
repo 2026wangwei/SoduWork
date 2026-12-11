@@ -151,6 +151,7 @@ const conversationSession = {
   openWorkdir: () => ipcRenderer.invoke('pi-session-open-workdir'),
   openSessionWorkdir: (ref) => ipcRenderer.invoke('pi-session-open-session-workdir', ref),
   newChatWorkdir: (ref) => ipcRenderer.invoke('pi-session-open-session-workdir', ref, 'new-chat'),
+  settledHistoryCopy: (ref) => ipcRenderer.invoke('pi-session-open-session-workdir', ref, 'settled-history'),
   setMode: (m) => ipcRenderer.invoke('pi-session-mode', m),
   // Return a stop receipt so the renderer can enter a pending state once and
   // wait for the main process to acknowledge the request.  The main process

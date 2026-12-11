@@ -47,7 +47,8 @@ function fixture(t, { modelReady = Promise.resolve(true), openReady, send, first
     compose = context;
     return { ...create(context), _panel: () => panel, _paintSetup() {}, refreshComposeRecommendations() {} };
   };
-  f.g.ComposeRuntime = { value: () => runtime, ready: async () => true, accessSupported: () => false };
+  f.g.ComposeRuntime = { value: () => runtime, ready: async () => true, accessSupported: () => false,
+    restoreSelection: async (id, current) => { if (!current()) return false; runtime = id; return true; } };
   f.g.ComposeExecution = { value: () => location, revision: () => executionRevision,
     reset() { location = 'local'; executionRevision++; }, bind() {}, paint() {} };
   f.g.ComposeModelPicker = { ready: () => { modelRequests++; return modelReady; },
@@ -76,7 +77,8 @@ const newPlugin = { pluginId: 'local:new-plugin', name: 'New draft plugin' };
 
 test('the history send uses the ordinary starter and foreign prefills cannot submit', async t => {
   const f = fixture(t);
-  const payload = { newSession: true, tab: 'chat', cwd: 'X:/project', historyDraftText: 'continue from history' };
+  const payload = { newSession: true, tab: 'chat', historyAdapterId: 'codex', contextPrompts: ['Prior dialogue'],
+    historyDraftText: 'continue from history' };
   f.g.WorkspaceHost = { open: (_route, draft) => f.g.openComposePanel(draft) };
   assert.equal(f.g.openComposePanel({ ...payload, historySubmission: {} }), true);
   assert.equal(f.calls.length, 0);
@@ -86,7 +88,20 @@ test('the history send uses the ordinary starter and foreign prefills cannot sub
   assert.equal(f.calls.length, 1);
   assert.equal(f.calls[0][1], payload.historyDraftText);
   assert.equal(f.opens.length, 1);
-  assert.equal(f.opens[0].cwd, payload.cwd);
+  assert.equal(f.opens[0].cwd, '');
+  assert.equal(f.opens[0].adapterId, 'codex');
+  assert.deepEqual(f.opens[0].contextPrompts, payload.contextPrompts);
+});
+
+test('an unavailable archived harness keeps the follow-up unsent', async t => {
+  const f = fixture(t);
+  f.g.WorkspaceHost = { open: (_route, draft) => f.g.openComposePanel(draft) };
+  f.g.ComposeRuntime.restoreSelection = async () => false;
+  const draft = { newSession: true, tab: 'chat', historyAdapterId: 'codex', contextPrompts: ['Prior dialogue'],
+    historyDraftText: 'Current request' };
+  assert.equal(await f.g.submitHistoryContinuation(draft, () => true), false);
+  assert.equal(f.input.value, 'Current request');
+  assert.equal(f.calls.length, 0);
 });
 
 test('a failed remote workflow routes composer text to the pinned attempt and keeps newer input', async t => {

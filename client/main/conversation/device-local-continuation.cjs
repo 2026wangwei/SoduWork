@@ -51,7 +51,7 @@ function guard(handle, identity, options = {}) {
 }
 // A portable transcript carries content only. Restore permissions exclusively from
 // this account's original native runtime, for the same adapter and workspace.
-async function nativeAccessPolicy(app, row, actor, session, adapterId, cwd) {
+async function nativeAccessPolicy(app, row, actor, session, adapterId, cwd, { preview = false } = {}) {
   if (!cwd || !access.usesDeviceChatContext(app, { chatId: row.id }, row) ||
       access.assertDeviceReadable(app, row.id, actor, row)?.sharedOnDevice) return null;
   const record = segments.read(app, row.id);
@@ -60,6 +60,7 @@ async function nativeAccessPolicy(app, row, actor, session, adapterId, cwd) {
   const workspaces = require('./workspace-binding.cjs');
   const stored = workspaces.read(app, row.id);
   const binding = stored && workspaces.at(stored, cwd) ? stored : null;
+  if (stored && !binding) return null;
   const live = session.findBySessionId(row.id);
   if (live && !live.localReplica) {
     const owner = live.usageIdentity;
@@ -70,7 +71,25 @@ async function nativeAccessPolicy(app, row, actor, session, adapterId, cwd) {
   }
   if ((record?.active.adapterId || row.adapterId || 'pi') !== adapterId) return null;
   if (adapterId === 'pi') return require('../pi-session/session').archivedAccessPolicy(app, record?.active.sessionId || row.id, cwd, binding);
-  return rules.normalize(workspaces.rebasePolicy(record?.accessPolicy, binding), cwd);
+  if (record?.accessPolicy) return rules.normalize(workspaces.rebasePolicy(record.accessPolicy, binding), cwd);
+  // Older Runner chats have no switch manifest. Use their original local
+  // archive for display. The Runner revalidates the policy before execution.
+  const ref = record?.active.sessionId || row.id;
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(ref)) return null;
+  const path = require('node:path'), root = app.getPath('userData');
+  let metadata;
+  try { metadata = require('./metadata-snapshot.cjs').read(root, path.join(root, 'runner', 'data', 'local-runs', ref, 'meta.json')); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  const native = JSON.parse(metadata.bytes);
+  if (metadata.stat.nlink !== 1n || native.ref !== ref || native.cli !== adapterId || native.eventDestination !== 'local' ||
+      !native.taskId?.startsWith('chat-') || !path.isAbsolute(native.ws || '') || !workspaces.samePath(native.ws, cwd) ||
+      !['done', 'failed', 'stopped', 'interrupted'].includes(native.state) || native.detached) return null;
+  const restore = policy => policy?.schema ? workspaces.rebasePolicy(policy, binding) : null;
+  const state = rules.restoreState(restore(native.accessPolicy), restore(native.nextAccessPolicy), cwd);
+  const policy = state.nextAccessPolicy || state.accessPolicy;
+  if (preview || !policy) return policy;
+  const confirmed = await workspaces.runnerPolicy(app, { id: row.id, path: ref, adapterId, cwd }, binding || workspaces.capture(cwd));
+  return confirmed?.mode === policy.mode && confirmed.revision === policy.revision ? confirmed : null;
 }
 function matchesLiveSelection(handle, options, identity, owner) {
   const actor = handle.usageIdentity;

@@ -93,9 +93,13 @@ test('automation timing uses the send click before asynchronous access checks', 
 });
 
 test('activating a desktop preview keeps the draft until a writable handle exists and sends the new turn once', async () => {
-  const f = fixture(), activating = deferred(), attempts = [];
+  const attachment = { name: 'only-a.txt', sourceRef: 'new-staged-file', size: 12 };
+  const f = fixture({ attachments: [attachment] }), activating = deferred(), attempts = [];
+  vm.runInContext(require('./renderer-source.cjs').factoryFunction('chat-session-controller.js', 'ChatSessionController', '_send'), f.ctx);
+  f.ctx.global.ChatStatus = require('../components/panels/panels-chat-status.js');
   f.input.value = 'Only this new message';
-  f.ctx._snap = { ...f.ctx._snap, localReplica: true, messages: [{ role: 'user', text: 'Historical tool request' }],
+  f.ctx._snap = { ...f.ctx._snap, localReplica: true, adapterId: 'codex',
+    messages: [{ role: 'user', text: 'Historical tool request' }], historyRecovery: { reasonCode: 'HISTORY_CACHED_TASK_COPY' },
     execution: { readOnly: true, canContinueOnDevice: true } };
   f.ctx._ensure = async (id, previewRef) => {
     attempts.push([id, previewRef]);
@@ -104,7 +108,7 @@ test('activating a desktop preview keeps the draft until a writable handle exist
     f.ctx._snap = { status: 'idle', messages: f.ctx._snap.messages };
     return true;
   };
-  const sending = f.ctx._sendCore();
+  const sending = f.ctx._send();
   await flush();
   assert.equal(await f.ctx._sendCore(), false);
   assert.equal(f.ctx._sendPreflight.historyMessage.text, 'Only this new message');
@@ -118,7 +122,36 @@ test('activating a desktop preview keeps the draft until a writable handle exist
   assert.equal(f.requests.length, 1);
   assert.equal(f.requests[0][0], 'new-runtime');
   assert.equal(f.requests[0][1], 'Only this new message');
+  assert.deepEqual(f.requests[0][2], [attachment]);
   assert.equal(f.ctx._sendPreflight, null);
+});
+
+test('normal send from a saved task execution copy carries verified dialogue to the original harness', async () => {
+  const f = fixture(), submitted = [];
+  const { factoryFunction } = require('./renderer-source.cjs');
+  const sessionMethod = name => factoryFunction('chat-session-controller.js', 'ChatSessionController', name);
+  vm.runInContext(sessionMethod('_send') + sessionMethod('_openHistoryDraft'), f.ctx);
+  f.ctx.global.ChatStatus = require('../components/panels/panels-chat-status.js');
+  f.ctx.global.submitHistoryContinuation = (draft, current) => {
+    assert.equal(current(), true);
+    submitted.push(structuredClone(draft));
+    return true;
+  };
+  f.ctx._sessionOptions = { adapterId: 'codex', cwd: 'old-workspace', taskRef: 'retired-task' };
+  f.ctx._snap = { localReplica: true, execution: { readOnly: true },
+    historyRecovery: { reasonCode: 'HISTORY_CACHED_TASK_COPY' },
+    messages: [{ role: 'assistant', text: 'Saved work output' }] };
+  f.bridge.newChatWorkdir = async ref => {
+    assert.equal(ref, 'ref-a');
+    return { ok: true, cwd: 'old-workspace', reference: { title: 'Old task' },
+      continuation: { adapterId: 'codex', contextPrompt: 'Verified source dialogue' } };
+  };
+  f.input.value = 'New question';
+  assert.equal(await f.ctx._send(), true);
+  assert.deepEqual(submitted, [{ newSession: true, tab: 'chat', historyDraftText: 'New question',
+    historyAdapterId: 'codex', contextPrompts: ['Verified source dialogue'] }]);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.ctx._snap.messages.length, 1);
 });
 
 for (const action of ['refused', 'navigate', 'edit', 'replace-file', 'account']) {

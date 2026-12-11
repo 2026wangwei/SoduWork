@@ -17,7 +17,7 @@
     arrow: '<path d="M4 12h15m-6-6 6 6-6 6"/>',
     check: '<path d="m5 12 4 4L19 6"/>',
     clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/>',
-    flag: '<path d="M5 21V4m0 0c5-4 9 4 14 0v10c-5 4-9-4-14 0Z"/>',
+    flag: '<path d="M6 21V4"/><path d="M6 5c4-3 8 3 12 0v9c-4 3-8-3-12 0Z"/>',
     archive: '<rect x="3" y="3" width="18" height="5" rx="1"/><path d="M5 8v13h14V8M9 12h6"/>',
     intake: '<path d="M5 4h14l2 12v4H3v-4L5 4Z"/><path d="M3 15h5l2 3h4l2-3h5"/>',
     ready: '<circle cx="12" cy="12" r="8"/><path d="m10 8 5 4-5 4V8Z"/>',
@@ -33,8 +33,12 @@
   function human(task) { return task.assigneeName || (task.assigneeUserId ? '成员 ' + String(task.assigneeUserId).slice(0, 6) : '未指定负责人'); }
   function owner(task) {
     const value = R.owner(task);
+    const brand = global.AgentBrand;
+    const engine = value.kind === 'agent' && brand?.canonical(
+      task.ai.engine || {displayName: String(value.name).split(' · ').at(-1), name: value.name});
     const avatar = value.kind === 'person'
       ? '<span class="rq-owner-avatar" aria-hidden="true">' + esc(Array.from(value.name.trim())[0] || '人') + '</span>'
+      : engine && engine !== 'custom' ? brand.html(engine, {className: 'rq-owner-brand'})
       : '<span class="rq-owner-avatar is-' + esc(value.kind) + '" aria-hidden="true">' + icon(value.kind) + '</span>';
     return '<span class="rq-owner" title="' + esc((value.kind === 'agent' ? '执行智能体：' : '负责人：') + value.name) + '">' +
       avatar + '<span' + (value.kind === 'unassigned' ? '' : ' data-user-content') + '>' + esc(value.name) + '</span></span>';
@@ -50,7 +54,8 @@
       R.columns.find(row => row[0] === R.column(task))?.[1] || '待开始') + '</span>';
   }
   function cardLabels(task, ctx) {
-    return '<span class="rq-card-labels"><span class="rq-kind" data-kind="' + esc(task.kind || 'other') + '">' + esc(R.kinds[task.kind] || R.kinds.other) + '</span>' +
+    const kind = Object.hasOwn(R.kinds, task.kind) ? task.kind : 'other';
+    return '<span class="rq-card-labels"><span class="rq-kind" data-kind="' + kind + '">' + R.kinds[kind] + '</span>' +
       (R.stage(task) === 'clarifying' ? '<span class="rq-flag">待补充</span>' : '') +
       (R.blocked(task, ctx) ? '<span class="rq-flag">' + (R.deliveryProgress(task, ctx)?.text || (task.status === 'paused' ? '已暂停' : '执行异常')) + '</span>' : '') + '</span>';
   }
@@ -65,8 +70,10 @@
   }
   function priorityFlag(task) {
     const priority = Object.hasOwn(R.priorities, task.priority) ? task.priority : 'normal';
-    const label = '优先级：' + R.priorities[priority];
-    return '<span class="rq-priority-flag is-' + priority + '" role="img" aria-label="' + label + '" title="' + label + '">' + icon('flag') + '</span>';
+    const label = R.priorities[priority];
+    const description = '优先级：' + label;
+    return '<span class="rq-priority-flag is-' + priority + '" role="img" aria-label="' + description + '" title="' + description + '">' +
+      icon('flag') + '<span aria-hidden="true">' + label + '</span></span>';
   }
   function due(task) {
     const value = R.day(task.due); if (!value) return '';
@@ -87,14 +94,18 @@
   function card(task, state, ctx) {
     const id = esc(task.id);
     const moving = state.movingId === String(task.id);
+    const date = due(task);
+    const projectName = task.projectId || task.projectName ? esc(project(task, ctx)) : '';
+    const projectMarkup = projectName ? '<span class="rq-project">' + icon('project') +
+      '<span data-user-content title="' + projectName + '">' + projectName + '</span></span>' : '';
     return '<article class="rq-card" data-hbid="' + id + '" aria-busy="' + moving + '" draggable="' + (!moving && state.group === 'stage' && R.canTriage(task)) + '">' +
       '<div class="rq-card-top">' + cardLabels(task, ctx) + priorityFlag(task) + menuButton(task) + '</div>' +
       '<button type="button" class="rq-card-open" data-rq-open="' + id + '"><span class="rq-card-title" data-user-content title="' +
       esc(R.content(task).title) + '">' + esc(R.content(task).title || '未命名需求') + '</span>' +
       tags(task) +
       (state.group !== 'stage' ? stageBadge(task) : '') +
-      (task.projectId || task.projectName ? '<span class="rq-project">' + icon('project') + '<span data-user-content>' + esc(project(task, ctx)) + '</span></span>' : '') +
-      (due(task) ? '<span class="rq-card-due">' + due(task) + '</span>' : '') +
+      (projectMarkup || date ? '<span class="rq-card-context">' + projectMarkup +
+        (date ? '<span class="rq-card-due">' + date + '</span>' : '') + '</span>' : '') +
       '<span class="rq-card-meta">' + owner(task) + '<span class="rq-card-trailing">' + timestamp(task, true) + '</span></span></button>' +
       (moving ? '<div class="rq-card-moving" role="status"><span class="rq-moving-spinner" aria-hidden="true"></span>正在变更状态…</div>' : '') + '</article>';
   }

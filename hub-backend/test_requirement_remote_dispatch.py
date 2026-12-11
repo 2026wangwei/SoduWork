@@ -307,6 +307,9 @@ class RequirementRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
             executions = list((await session.scalars(select(am.ExecutionSession))).all())
             self.assertEqual([row.runner_id for row in executions], ["cloud"])
             self.assertEqual((await session.get(models.Task, "r3")).status, "doing")
+        detail = await self.http.get("/api/v1/tasks/r3")
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertEqual(detail.json()["ai"]["engine"], "pi")
 
     async def test_default_device_scope_is_unchanged_without_remote_choice(self):
         response = await self.post({"assigneeId": "local:pi", "assigneeType": "agent"})

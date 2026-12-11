@@ -266,6 +266,95 @@ test('switching an unused Qwen draft to Pi keeps its public ID out of local hist
     assert.equal(archived.count, 2);
   } finally { await history.close(); }
 });
+test('a saved Codex execution opens, accepts one new turn and reopens under the same sidebar id', async t => {
+  const f = fixture(t), actor = options(f).identity;
+  const store = require('../main/conversation/replica-store.cjs').create(path.join(f.root, 'replicas.sqlite'));
+  let current = actor;
+  const history = require('../main/conversation/shared-history.cjs').create({
+    app: f.app, session: f.bridge, store, identityOf: () => current });
+  f.bridge.setReplicaHistory(history);
+  const source = { hub: actor.hub, account: require('../main/device-auth-request').accountId(actor), id: 'task-execution:retired' };
+  const id = require('../main/conversation/history-cache-policy.cjs').capturedCopyId(source.hub, source.account, source.id);
+  const row = { id, title: 'Saved issue', adapterId: 'codex', cached: true, historyProtection: 'account',
+    source, creator: { hub: source.hub, account: source.account }, taskId: 'retired', taskBindings: [{ taskId: 'retired' }],
+    cwd: 'old-remote-workspace', locationMode: 'remote', state: 'completed', readOnly: true, canSend: false };
+  try {
+    const messages = [{ role: 'user', text: 'Earlier question' }, { role: 'assistant', text: 'Earlier reply' }];
+    const runRef = 'source-run';
+    await history.capture({ historyRow: () => ({ ...row, id: source.id, ref: runRef, cloud: true }),
+      snapshot: () => ({ messages }) }, actor);
+    const preview = await history.open(id, { historyPreview: true, allowContinuation: true });
+    assert.equal(preview.snapshot().execution.canContinueOnDevice, true);
+    assert.equal(f.requests.filter(x => x.op === 'job.dispatch').length, 0);
+    await preview.close();
+    const recovery = await history.prepareSavedContinuation(id);
+    assert.deepEqual(recovery.row, { id, title: row.title, adapterId: 'codex' });
+    assert.equal(recovery.savedCopyRunRef, runRef);
+    const opened = await f.bridge.open({ ...options(f), adapterId: 'codex', modelName: 'native-model', deviceHistoryRecovery: recovery });
+    assert.equal(opened.ok, true, opened.reason);
+    assert.equal(opened.session.sessionId, id);
+    assert.deepEqual(opened.session.snapshot().messages.map(m => m.text), ['Earlier question', 'Earlier reply']);
+    assert.equal(f.requests.filter(x => x.op === 'job.dispatch').length, 0);
+    await send(opened.session, 'One new question');
+    const dispatches = f.requests.filter(x => x.op === 'job.dispatch');
+    assert.equal(dispatches.length, 1);
+    assert.equal(dispatches[0].input.ctx.conversationUserText, 'One new question');
+    await history.capture(opened.session, actor);
+    await f.restart();
+    f.bridge.setReplicaHistory(history);
+    const native = await history.resolve(id);
+    assert.equal(native.continuedSavedCopy, true);
+    assert.equal(native.savedCopyRunRef, runRef);
+    assert.equal(native.cached, false);
+    assert.ok(!native.taskId);
+    assert.equal(native.cwd, f.root);
+    const again = await f.bridge.open({ ...options(f), runtimeConversationId: native.id });
+    assert.equal(again.ok, true, again.reason);
+    assert.equal(again.session.sessionId, id);
+    await waitIdle(again.session);
+    assert.ok(again.session.snapshot().messages.some(m => m.text === 'Earlier question'));
+    assert.ok(again.session.snapshot().messages.some(m => m.text === 'One new question'));
+    assert.equal(f.requests.filter(x => x.op === 'job.dispatch').length, 1);
+    await store.register([row]);
+    assert.equal((await history.resolve(id)).cached, false, 'remote refresh cannot restore a retired execution binding');
+    assert.equal(store.cache(id, [{ role: 'assistant', text: 'Stale remote update' }], { expectedRevision: native.replicaRevision }).ok, false);
+    current = identity('another');
+    assert.equal(await history.resolve(id), null);
+    assert.equal(await history.resolve(segments.read(f.app, id).active.sessionId), null);
+    current = { ...actor, hub: 'https://another-service.invalid' };
+    assert.equal(await history.resolve(id), null);
+    assert.equal(await history.resolve(segments.read(f.app, id).active.sessionId), null);
+  } finally { await history.close(); }
+});
+test('a cold Runner segment restores the picked provider only for its saved model', async t => {
+  const routes = [];
+  const f = fixture(t, { modelConfig: { async fetchModel(_identity, name, _timeout, _fetch, _force, adapter, config) {
+    routes.push({ name, adapter, provider: config.providerId });
+    return { ok: true, model: { id: name, key: 'fixture-secret', baseUrl: 'http://fixture.invalid' } };
+  } } });
+  const id = 'original-provider-conversation';
+  const opened = await f.bridge.open({ ...options(f), adapterId: 'qwen', modelName: 'shared-model', modelProviderId: 'first',
+    deviceHistoryRecovery: { row: { id, title: 'Saved', adapterId: 'qwen' }, prefix: { messages: [], tools: [] } } });
+  assert.equal(opened.ok, true, opened.reason);
+  assert.equal((await opened.session.selectModel('shared-model', 'picked')).ok, true);
+  await send(opened.session, 'Start the active segment');
+  await f.restart();
+  const active = segments.read(f.app, id).active;
+  assert.equal(active.modelProviderId, 'picked');
+  for (const [legacy, changed, expected] of [[false, false, 'picked'], [true, false, 'picked'], [true, true, '']]) {
+    if (legacy) {
+      const row = segments.read(f.app, id);
+      const { modelProviderId, ...old } = row.active;
+      await segments.save(f.app, { ...row, active: { ...old, modelName: changed ? 'different' : 'shared-model' } });
+    }
+    const again = await f.bridge.open({ ...options(f), ref: 'provider-reopen', runtimeConversationId: id, modelProviderId: 'stale-picker' });
+    assert.equal(again.ok, true, again.reason);
+    await waitIdle(again.session);
+    assert.equal(again.session.snapshot().modelSelection.providerId, expected);
+    assert.equal(routes.filter(row => row.adapter === 'qwen').at(-1).provider, expected);
+    await f.restart();
+  }
+});
 test('retiring a recovered segment waits for its actual user receipt before freezing the changed prompt', async t => {
   const f = fixture(t);
   const prefix = { messages: [{ role: 'user', text: 'earlier' }, { role: 'assistant', text: 'done' }], tools: [] };
@@ -878,6 +967,37 @@ for (const spec of catalog.runnerRuntimes()) test(spec.id + ': controlled receip
   const refused = again.session.submit(review.displayText, [], { beforeTurn: review.beforeTurn, promptText: review.text });
   assert.equal((await refused.completion).ok, false);
   assert.equal(f.requests.filter(row => row.op === 'job.comment').length, 1, 'revocation cannot start another review');
+});
+
+test('a journal-only Codex host opens and sends the next ordinary message under its original identity', async t => {
+  const f = fixture(t); f.strictMissing = true;
+  const nativeDispatchId = 'chat:chat-requirement:codex';
+  const id = require('../main/agent-runtime/runner-adapter').runnerRefForDispatch(nativeDispatchId);
+  const journal = await require('../main/conversation/task-output-journal').create(f.app, id);
+  journal.append(0, { kind: 'message', role: 'user', text: 'Original request', taskId: 'requirement' });
+  journal.append(0, { kind: 'message', role: 'assistant', text: 'Prior delivery', taskId: 'requirement' });
+  journal.close();
+  const native = { ...options(f), adapterId: 'codex', modelName: 'native-model', resumePath: id,
+    nativeDispatchId, nativeSessionStarted: false, ref: 'chat-followup' };
+  const opened = await f.bridge.open(native);
+  assert.equal(opened.ok, true, opened.reason);
+  assert.equal(opened.session.sessionId, id);
+  assert.match(JSON.stringify(opened.session.snapshot().messages), /Prior delivery/);
+  assert.equal(f.requests.filter(req => req.op === 'job.dispatch').length, 0);
+  await send(opened.session, 'Explain the last result');
+  const dispatched = f.requests.filter(req => req.op === 'job.dispatch');
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].input.ctx.conversationUserText, 'Explain the last result');
+  assert.match(dispatched[0].input.task.note, /Prior delivery/);
+  assert.equal(dispatched[0].input.dispatchId, nativeDispatchId);
+  await f.restart();
+  const again = await f.bridge.open({ ...native, nativeSessionStarted: true });
+  assert.equal(again.ok, true, again.reason);
+  await waitIdle(again.session);
+  assert.match(JSON.stringify(again.session.snapshot().messages), /Prior delivery/);
+  await send(again.session, 'Follow up again');
+  assert.equal(f.requests.filter(req => req.op === 'job.dispatch').length, 1);
+  assert.equal(f.requests.filter(req => req.op === 'job.comment').length, 1);
 });
 
 test('legacy message-count admission is repaired only with durable Runner absence proof', async t => {

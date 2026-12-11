@@ -100,6 +100,6 @@ function bootstrapRecord(work, raw, options) {
     segments: [{ sessionId: work.id, adapterId: 'pi', path: work.path }],
     active: { sessionId: raw.sessionId, adapterId: raw.adapterId, ref: raw.ref,
       ...(nativeDispatchId ? { nativeDispatchId } : {}),
-      path: raw.resumeLocation?.() || raw.sessionId, modelName: snapshot.modelSelection?.name || options.modelName || '', started: false } };
+      path: raw.resumeLocation?.() || raw.sessionId, ...segments.modelChoice(snapshot.modelSelection, options), started: false } };
 }
 module.exports = { prepare, applyPolicy, bootstrapRecord };

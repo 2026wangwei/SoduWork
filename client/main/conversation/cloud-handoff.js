@@ -17,6 +17,7 @@ const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const outputCache = require('./cloud-output-cache');
+const { remoteHistoryRow } = require('./cloud-conversation-view');
 const { directoryTitle, isDirectoryLabel, pageTitle } = require('./cloud-title.cjs');
 const safeOutputName = outputCache.safeName;
 const outputAttachmentRows = outputCache.rows;
@@ -280,7 +281,9 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
       target: row.target || null, options: { model }, activeExecutionSelection: row.activeExecutionSelection || null,
       workflowKnown: row.workflow === false || row.workflow === true,
       workflow: row.workflow === true,
-      workflowRunId: row.workflowRunId || '', workflowRecovery: row.workflowRecovery || null,
+      workflowRunId: row.workflowRunId || '', canStartFollowup: row.canStartFollowup === true,
+      canOpenHistoryCopy: row.canOpenHistoryCopy === true,
+      workflowRecovery: row.workflowRecovery || null,
       workflowAttempt: row.workflowAttempt || null,
       canContinue: row.canContinue === true, canSend: row.canSend === true,
       saved: remoteSaved(row, adapterId, model) };
@@ -340,18 +343,6 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     remoteDirectoryPromise = { owner: currentScope, load };
     try { return await load; }
     finally { if (remoteDirectoryPromise?.load === load) remoteDirectoryPromise = null; }
-  }
-  function remoteHistoryRow(record) {
-    return { id: record.sessionId, title: record.title, titleFromContent: record.titleFromContent === true,
-      at: record.at, cwd: '',
-      workspaceName: record.target?.runnerKind === 'work-computer' ? 'work computer' : 'cloud',
-      workspaceLabel: record.target?.runnerName || record.target?.host || 'cloud',
-      locationMode: 'remote', location: record.target?.runnerKind || 'cloud',
-      adapterId: record.adapterId, taskId: record.taskId, state: record.remoteState,
-      ref: record.ref, owner: record.owner, ownerClientId: record.ownerClientId || '', workflowKnown: record.workflowKnown,
-      workflow: record.workflow,
-      cloud: true, remoteProjection: true, canSend: record.canSend === true,
-      readOnly: record.canSend !== true };
   }
   async function history({ includeAliases = false } = {}) {
     const owner = scope(await identity());
@@ -631,10 +622,17 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     return { ok: true, handoff: await abortRecord(handle, record) };
   }); }
 
+  function issueHistoryReady(record, watch, copyOnly = false) {
+    const permitted = row => row?.canStartFollowup === true || (copyOnly && row?.canOpenHistoryCopy === true);
+    return record?.issueExecution && permitted(record) && !record.workflowRecovery?.canRetry && !record.workflowAttempt &&
+      permitted(watch?.state) && !watch.closed && executionProjection.outputDrained(watch.state, watch.cursor, watch.more) &&
+      watch.outputFinished === record.ref + ':' + watch.cursor;
+  }
   function view(handle, snapshot) {
     const record = guard(handle); if (!record) return snapshot;
     const watch = watches.get(handle), remote = watch?.state || record.syncSnapshot;
     const handoff = publicRecord(record);
+    if (snapshot.messages?.length && issueHistoryReady(record, watch, true)) handoff.canOpenHistoryCopy = true;
     // Older handoff records predate the reachable-host field. The session API
     // still carries the runner host, so enrich the live view without rewriting
     // the durable handoff record.
@@ -655,6 +653,8 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     const queuePosition = Number(remote?.queuePosition);
     const queueUnconfirmed = queued && remote?.queueLeaseStatus === 'unconfirmed';
     return { ...snapshot, ...(artifactUrl ? { artifactUrl } : {}),
+      ...(issueHistoryReady(record, watch) && snapshot.messages?.length
+        ? { historyRecovery: { mode: 'device-history', reasonCode: 'HISTORY_CACHED_TASK_COPY' } } : {}),
       ...(record.codeDelivery ? { codeDelivery: record.codeDelivery, deliveryMode: 'git' } : {}), cloudHandoff: handoff,
       ...(record.phase === 'committed' ? {
         // A remote final message precedes attachment collection and local
@@ -743,7 +743,19 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
         sendRemote: record.canSend === true
           ? (view, text, attachments, options) => send(view, text, attachments, options) : undefined,
         stopRemote: record.canSend === true ? view => stop(view) : undefined });
-      if (record.issueExecution) issueViewReceipts.set(handle, record.transferId);
+      if (record.issueExecution) {
+        issueViewReceipts.set(handle, record.transferId);
+        handle.verifyIndependentDraft = async purpose => {
+          const latest = await refreshTaskExecution(sessionId, true);
+          await identity(record);
+          if (latest?.transferId !== record.transferId ||
+              !issueHistoryReady(latest, watches.get(handle), purpose === 'settled-history')) throw Error('需求会话状态已变化，请重新打开');
+          const snapshot = handle.snapshot();
+          if (!snapshot.messages.length) throw Error('需求会话尚未收到正文');
+          return { adapterId: latest.adapterId, contextPrompt: require('./device-history-handover.cjs').brief(
+            snapshot, { row: handle.historyRow() }) };
+        };
+      }
       observe(handle); return handle;
     }
     // No upload can be issued before this durable phase advances. A crashed
@@ -851,17 +863,20 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
         const metadata = details?.conversation;
         const recovery = latest.issueExecution ? taskExecution.workflowRecovery(page, latest.workflowRunId, latest.ref) : null;
         const attempt = latest.issueExecution ? taskExecution.workflowAttempt(page) : null;
+        const followup = latest.issueExecution && page.canStartFollowup === true;
+        const historyCopy = latest.issueExecution && page.canOpenHistoryCopy === true;
         const source = !latest.conversationReview && metadata?.titleFromContent === true &&
           metadata.id === latest.syncId && metadata.receipt?.taskId === latest.taskId
           ? directoryTitle(metadata, latest) : null;
         const title = !watch.sawFirstUser && pageTitle(source || latest, page.items);
         if (title || details || (live.entryKind === 'cloud' && live.remoteState !== page.status) ||
+            (latest.issueExecution && (latest.canStartFollowup !== followup || latest.canOpenHistoryCopy !== historyCopy)) ||
             JSON.stringify(latest.workflowRecovery || null) !== JSON.stringify(recovery) ||
             JSON.stringify(latest.workflowAttempt || null) !== JSON.stringify(attempt) ||
             (page.activeExecutionSelection && JSON.stringify(live.activeExecutionSelection) !== JSON.stringify(page.activeExecutionSelection))) {
           // Reading execution state is not new conversation activity.
           await save({ ...latest, ...source, ...title, remoteState: page.status,
-            ...(latest.issueExecution ? { workflowRecovery: recovery, workflowAttempt: attempt } : {}),
+            ...(latest.issueExecution ? { workflowRecovery: recovery, workflowAttempt: attempt, canStartFollowup: followup, canOpenHistoryCopy: historyCopy } : {}),
             ...(details ? { cloudApprovals: details.approvals || [], cloudMessages: details.messages || [] } : {}),
             ...(page.activeExecutionSelection ? { activeExecutionSelection: page.activeExecutionSelection } : {}) });
         }
@@ -1057,6 +1072,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     return cloudStart.forget(id);
   }
   return { reopen, refreshTaskExecution, start: cloudStart.start, history, historyEntry, forget, resolveDeleteAlias, isRemote, isRemoteKnown,
+    replayTaskCopy: (id, actor, verify) => taskExecution.replay(id, actor, request, verify),
     synchronization, onSynchronized(listener) { syncListeners.add(listener); return () => syncListeners.delete(listener); },
     targets: async agentId => request(await identity(), '/conversation-handoffs/targets?agentId=' + encodeURIComponent(agentId || 'pi')),
     ...Object.fromEntries(Object.entries({ selectExecution: executionSelection.selectExecution, executionRuntimes: executionSelection.executionRuntimes, preview, confirm, recover, abort, guard, view, observe, send, stop, materialize, artifactSession,

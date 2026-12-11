@@ -156,6 +156,15 @@ function preference(app, ref) {
   };
 }
 
+// Runner writes the full provider/effort choice here even for sessions that
+// predate runtime segments. A different archived model cannot inherit its route.
+function savedRunnerChoice(app, nativeId, active) {
+  const saved = preference(app, nativeId).readSelection();
+  const name = active?.modelName ?? saved.name;
+  return { name, providerId: active?.modelProviderId ?? (name === saved.name ? saved.providerId : undefined),
+    reasoningEffort: active?.reasoningEffort ?? (name === saved.name ? saved.reasoningEffort : undefined) };
+}
+
 function piProvider(next) {
   require('../model-capability-contract.cjs').assertRequired(next, ['streaming']);
   const thinking = thinkingCapabilities.profile(next);
@@ -185,4 +194,4 @@ function outputLimit(model) {
   const context = Number(model?.contextWindow);
   return Number.isInteger(context) && context >= 1024 ? Math.min(limit, context) : limit;
 }
-module.exports = { create, publicModel, preference, piProvider, outputLimit, DEFAULT_OUTPUT_TOKENS };
+module.exports = { create, publicModel, preference, savedRunnerChoice, piProvider, outputLimit, DEFAULT_OUTPUT_TOKENS };
