@@ -375,6 +375,15 @@ test('receipt lookup verifies the precise native header and user submission in t
   write(row.sessionId, { role: 'user', text: row.intentId }, { role: 'assistant', submissionId: row.intentId });
   assert.equal(await received(options), false);
   write(row.sessionId, real); assert.equal(await received(options), true);
+  const imageUser = { role: 'user', taskOutputKey: 'image-user:' + row.intentId };
+  write(row.sessionId, { role: 'user', text: imageUser.taskOutputKey },
+    { ...imageUser, role: 'assistant' }, { ...imageUser, submissionId: 'another-attempt' },
+    { role: 'user', taskOutputKey: 'image-result:' + row.intentId });
+  assert.equal(await received(options), false);
+  write('wrong-session', imageUser); assert.equal(await received(options), false);
+  write(row.sessionId, imageUser, { role: 'user', submissionId: 'ui-later-turn' });
+  assert.equal(await received(options), true, 'A direct image turn records its generation ID on the native user message');
+  assert.equal(await received({ ...options, row: { ...row, attemptId: 'ui-edited-image' } }), false);
   let result = { ref: row.sessionId, items: [{ kind: 'say', submissionId: row.intentId }] };
   const runner = { rpc: async () => ({ ok: true, data: result }) };
   row.adapterId = 'opencode'; assert.equal(await received({ ...options, runner }), false);

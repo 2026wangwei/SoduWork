@@ -80,6 +80,45 @@ test('a failed first send with incomplete inputs shows selectable text and filen
   assert.equal(f.pane.querySelector('[data-send-title]').textContent, '');
   assert.equal(f.pane.querySelector('[role="status"]').textContent, '这条发送记录已不可用');
 });
+test('an established conversation keeps its saved title, actions and placement while the first receipt is uncertain', async () => {
+  const f = fixture(), intent = { intentId: 'first', sessionId: 'segment', sidebarProjectId: 'origin',
+    status: 'uncertain', title: 'Original request', at: 1 };
+  const native = { id: 'public', historyAliasIds: ['segment'], adapterId: 'pi', count: 4, at: 4,
+    title: 'User chosen name', customTitle: 'User chosen name' };
+  const unrelated = { id: 'another-chat', title: intent.title, count: 20 };
+  await f.render([intent]);
+  for (const placement of ['recent', 'pinned', 'moved']) {
+    const recent = [unrelated], pinned = [], projects = new Map([['origin', []], ['moved', []]]);
+    (placement === 'recent' ? recent : placement === 'pinned' ? pinned : projects.get('moved')).push(native);
+    f.place(f.list([native, unrelated]), { recent, pinned, projects,
+      hasPlacement: id => id === native.id && placement !== 'recent' }, row => row.at);
+    assert.deepEqual(recent, [unrelated]);
+    assert.deepEqual(projects.get('origin'), placement === 'recent' ? [native] : []);
+    assert.deepEqual(pinned, placement === 'pinned' ? [native] : []);
+    assert.deepEqual(projects.get('moved'), placement === 'moved' ? [native] : []);
+  }
+  // Presentation must not change the first request or mark it delivered.
+  assert.equal(f.list()[0].firstSend.status, 'uncertain');
+  assert.equal(f.list()[0].firstSend.title, 'Original request');
+});
+test('a renamed allocation keeps an unresolved request visible until the conversation has substantive history', async () => {
+  const f = fixture(), native = { id: 'native', adapterId: 'pi', title: 'Saved title', customTitle: 'Saved title', count: 4 };
+  for (const [status, extra, showRequest] of [
+    ['uncertain', { count: 0 }, true], ['uncertain', { count: 1 }, true],
+    ['uncertain', { pending: true }, true], ['uncertain', { historyContentState: 'missing' }, true],
+    ['uncertain', { adapterId: 'codex', count: 20 }, true],
+    ['uncertain', { adapterId: undefined }, false],
+    ['uncertain', { adapterId: 'codex', nativeSessionStarted: true }, false],
+    ['uncertain', { adapterId: 'codex', historyContentState: 'available' }, false],
+    ['sending', {}, true], ['failed', {}, true],
+  ]) {
+    const recent = [{ ...native, ...extra }];
+    await f.render([{ intentId: 'first', sessionId: native.id, adapterId: 'pi', title: 'Original text', status }]);
+    f.place(f.list(recent), { recent, pinned: [], projects: new Map() }, row => row.at);
+    assert.equal(recent[0].title, native.customTitle);
+    assert.equal(Boolean(recent[0].firstSend), showRequest);
+  }
+});
 test('a delivery without a receipt merges only by native id and opens its original session without sending', async () => {
   const f = fixture(), a = { intentId: 'a', title: 'Same title', at: 1, status: 'opening', text: 'A' },
     b = { ...a, intentId: 'b', at: 2, status: 'uncertain', text: 'B' };
