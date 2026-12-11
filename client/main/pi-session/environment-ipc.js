@@ -72,6 +72,9 @@ function createConfiguration(getApp) {
 }
 
 function install({ app, ipcMain, session, isRemote, identityOf, capabilityGrantsOf, _skillDirs, workDir, _saveConf, _conf }) {
+  ipcMain.handle('conversation-local-skill-preview',
+    require('../conversation/local-skill-preview.cjs').create({ app, identityOf }));
+
   /*
    * Probe policy and actual machine capability in the main process before opening a new
    * conversation; keep executable discovery and device identity out of the renderer.

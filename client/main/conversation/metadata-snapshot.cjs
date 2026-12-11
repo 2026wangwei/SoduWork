@@ -97,26 +97,52 @@ function digest(root, file, maxBytes = Infinity) {
   });
 }
 
-async function readChunks(root, file, maxBytes, consume) {
+async function readHandleAsync(root, file, maxBytes, consume, singleLink = false) {
   assertNoLinks(root, file);
   const before = await fs.promises.lstat(file, { bigint: true });
   if (!before.isFile()) throw Error('Invalid conversation metadata');
+  if (singleLink && before.nlink !== 1n) throw changed();
   let handle;
   try {
     handle = await fs.promises.open(file, READ_FLAGS);
     const opened = await handle.stat({ bigint: true });
     const byteLength = openedLength(before, opened, maxBytes);
+    if (singleLink && opened.nlink !== 1n) throw changed();
+    const result = await consume(handle, byteLength);
+    assertNoLinks(root, file);
+    const after = await fs.promises.lstat(file, { bigint: true }), closed = await handle.stat({ bigint: true });
+    if (singleLink && (after.nlink !== 1n || closed.nlink !== 1n)) throw changed();
+    return { ...result, ...finish(before, after, opened, closed, byteLength) };
+  } catch (error) { throw afterObservation(error); }
+  finally { if (handle) await handle.close(); }
+}
+
+function readAsync(root, file, { maxBytes = MAX_BYTES, prefix = false, maxFileBytes = maxBytes, singleLink = false } = {}) {
+  const limit = prefix ? maxFileBytes : Math.min(maxBytes, maxFileBytes);
+  return readHandleAsync(root, file, limit, async (handle, byteLength) => {
+    const capacity = prefix ? Math.min(maxBytes, byteLength) : byteLength + 1;
+    const buffer = Buffer.alloc(capacity);
+    let size = 0;
+    while (size < capacity) {
+      const { bytesRead } = await handle.read(buffer, size, Math.min(64 * 1024, capacity - size), size);
+      if (!bytesRead) break;
+      size += bytesRead;
+    }
+    if (size !== (prefix ? capacity : byteLength)) throw changed();
+    const bytes = buffer.subarray(0, size);
+    return { bytes, revision: crypto.createHash('sha256').update(bytes).digest('hex') };
+  }, singleLink);
+}
+
+function readChunks(root, file, maxBytes, consume) {
+  return readHandleAsync(root, file, maxBytes, async (handle, byteLength) => {
     let size = 0;
     for await (const chunk of handle.createReadStream({ autoClose: false, end: byteLength })) {
       size += chunk.length;
       consume(chunk);
     }
     if (size !== byteLength) throw changed();
-    assertNoLinks(root, file);
-    const after = await fs.promises.lstat(file, { bigint: true }), closed = await handle.stat({ bigint: true });
-    return finish(before, after, opened, closed, byteLength);
-  } catch (error) { throw afterObservation(error); }
-  finally { if (handle) await handle.close(); }
+  });
 }
 
 async function digestAsync(root, file, maxBytes = Infinity) {
@@ -132,4 +158,4 @@ async function readText(root, file, maxBytes) {
   return text + decoder.end();
 }
 
-module.exports = { read, readRecorded, digest, digestAsync, readText, MAX_BYTES };
+module.exports = { read, readAsync, readRecorded, digest, digestAsync, readText, MAX_BYTES };

@@ -536,6 +536,9 @@ function updateChatState(event) {
       return;
     }
     const previous = ctx.chatItems.find(item => String(item.id || '') === id);
+    const newlySavedWork = event.kind === 'work-card-saved' && row.workOnly && !isLocalId(id);
+    // A gap observed before the save cannot expire the row while the catalog reloads.
+    if (newlySavedWork && previous) delete previous._missingAt;
     if (!row.workOnly && Array.isArray(row.usedHarnesses) && Array.isArray(previous?.usedHarnesses))
       row = { ...row, usedHarnesses: mergeUsage(previous.usedHarnesses, row.usedHarnesses) };
     if (Object.hasOwn(row, 'state') || Object.hasOwn(row, 'status') || Object.hasOwn(row, 'draftAdapterId') ||
@@ -556,6 +559,7 @@ function updateChatState(event) {
     }
     if (!row.emptyPlaceholder && !row.accountConversation && !row.remoteProjection &&
         (event.kind === 'renamed' || event.kind === 'history-lifecycle' ||
+        newlySavedWork ||
         !previous || ctx.chatState(previous) !== ctx.chatState(row) &&
         ['completed', 'failed', 'stopped'].includes(ctx.chatState(row)))) scheduleLocalHistoryRefresh();
     if (row.emptyPlaceholder) { ctx.upsertChat({ ...row, id }); return; }
@@ -1174,6 +1178,7 @@ function refreshAccountHistory() {
     }).then((got) => {
       if (!current()) return false;
       if (got && got.ok) {
+        const rowsBefore = ctx.chatItems.length;
         accountError = '';
         accountDisplayLinks = new Map((got.chats || []).filter(row => row.accountProjection === true &&
           typeof row.displayNativeId === 'string' && row.displayNativeId).map(row => [String(row.id), row.displayNativeId]));
@@ -1196,6 +1201,7 @@ function refreshAccountHistory() {
         forgetPinned([...deleted]);
         const incoming = preserveNewerPresence(got.chats, presenceAtStart);
         ctx.setChats(supportsLocalHistory() ? [...localRows, ...incoming.filter(row => !isLocalId(row.id))] : incoming);
+        global.RequirementDiagnostics?.historyMerge?.('account', got.chats?.length || 0, rowsBefore, ctx.chatItems.length);
       }
       else { accountError = 'unavailable'; ctx.chatsLoading = false; ctx.renderChats(); }
       return Boolean(got && got.ok);
@@ -1238,6 +1244,7 @@ function refreshAccountHistory() {
       if (!got?.ok || !got.localCatalog || workspace && got.localCatalog.workspace !== workspace ||
           !global.WorkspaceSidebarState?.setLocalHistory(got.localCatalog, got.chats || [])) throw Error('Local history unavailable');
       const catalog = got.localCatalog;
+      const rowsBefore = ctx.chatItems.length;
       let addedLocalIds = [];
       if (Array.isArray(catalog.items)) {
         const previousAliases = localAliases;
@@ -1277,6 +1284,7 @@ function refreshAccountHistory() {
       else if (refresh || localError !== 'refresh') localError = '';
       const remote = ctx.chatItems.filter(row => !isLocalId(row.id));
       ctx.setChats([...localRows, ...remote]);
+      global.RequirementDiagnostics?.historyMerge?.('local', got.chats?.length || 0, rowsBefore, ctx.chatItems.length);
       if (recoveringSelection) {
         const selection = recoveringSelection;
         recoveringSelection = null;

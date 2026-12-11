@@ -1,6 +1,12 @@
 /* System-authored capability and requirement copy, shared by renderer and main process. */
 (function (global) {
   const rows = {
+    '正在读取本机技能说明…': ['Reading local skill instructions…', 'ローカルスキルの説明を読み込み中…', '로컬 스킬 설명을 읽는 중…'],
+    '本机技能说明 · 只读预览': ['Local skill instructions · Read-only preview', 'ローカルスキルの説明 · 読み取り専用プレビュー', '로컬 스킬 설명 · 읽기 전용 미리보기'],
+    '当前设备没有可预览的技能说明。请刷新本机技能，或在安装该技能的设备上查看。': ['This device has no skill instructions available to preview. Refresh local skills or open them on the device where the skill is installed.', 'このデバイスにはプレビューできるスキルの説明がありません。ローカルスキルを更新するか、スキルがインストールされているデバイスで確認してください。', '이 기기에서 미리 볼 수 있는 스킬 설명이 없습니다. 로컬 스킬을 새로 고치거나 스킬이 설치된 기기에서 확인하세요.'],
+    '本机技能说明超过预览大小限制。': ['The local skill instructions exceed the preview size limit.', 'ローカルスキルの説明がプレビューのサイズ上限を超えています。', '로컬 스킬 설명이 미리보기 크기 제한을 초과했습니다.'],
+    '本机技能或当前账号已发生变化，请刷新后重试。': ['The local skill or your account has changed. Refresh and try again.', 'ローカルスキルまたは現在のアカウントが変更されました。更新してから再試行してください。', '로컬 스킬이나 현재 계정이 변경되었습니다. 새로 고친 후 다시 시도하세요.'],
+    '请使用 SoduWork 桌面端查看本机技能说明。': ['Open the SoduWork desktop app to view local skill instructions.', 'ローカルスキルの説明は SoduWork デスクトップアプリで確認してください。', 'SoduWork 데스크톱 앱에서 로컬 스킬 설명을 확인하세요.'],
     '原运行仍可能执行。': ['The original run may still execute.', '元の実行はまだ処理される可能性があります。', '원래 실행이 계속 진행될 수 있습니다.'],
     '原运行仍可能执行。下次运行将独立提交，可能重复执行相同工作。': ['The original run may still execute. A new submission may repeat the same work.', '元の実行はまだ処理される可能性があります。新しく送信すると同じ作業が繰り返される可能性があります。', '원래 실행이 계속 진행될 수 있습니다. 새로 제출하면 같은 작업을 반복할 수 있습니다.'],
     '查询原运行': ['Check original run', '元の実行を確認', '원래 실행 확인'],

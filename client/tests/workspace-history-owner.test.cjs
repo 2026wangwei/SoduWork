@@ -18,7 +18,8 @@ function fixture(user = 'user-a', options = {}) {
       onEventBatch(fn) { const sub = { fn, closed: false }; subscriptions.push(sub); return () => { sub.closed = true; }; },
     } },
   };
-  const sandbox = vm.createContext({ window, URL, Event, document: options.document });
+  const sandbox = vm.createContext({ window, URL, Event, document: options.document,
+    ...(options.now && { Date: class extends Date { static now() { return options.now(); } } }) });
   for (const name of ['workspace-chat-history', 'workspace-sidebar-state', 'workspace-chat-list']) {
     let source = fs.readFileSync(path.join(__dirname, '../components/workspace', name + '.js'), 'utf8');
     if (options.realHistory && name === 'workspace-chat-list') {
@@ -845,6 +846,57 @@ test('meaningful native presence coalesces one delayed durable read and retains 
   assert.equal(f.ctx.chatItems[0].title, 'Renamed');
   f.api.updateChatState({ kind: 'renamed', presence: { id: 'native-new', title: 'Closing', state: 'completed' } });
   assert.equal(timers.size, 1); f.unload(); assert.equal(timers.size, 0);
+});
+
+test('a saved work-only conversation survives account-only refreshes and either directory completion order', async () => {
+  const card = { id: 'work-only', title: 'Requirement', workOnly: true, state: 'idle', count: 0 };
+  const timers = new Map();
+  let now = 100000, saved = false, hold = null;
+  const f = fixture('user-a', { local: true, realHistory: true, now: () => now,
+    setTimeout(fn, delay) { timers.set(delay, fn); return delay; }, clearTimeout: delay => timers.delete(delay),
+    async history({ source }) {
+      if (hold) await hold[source].promise;
+      if (source === 'account') return { ok: true, chats: [] };
+      return { ok: true, chats: saved ? [card] : [], localCatalog: { workspace: 'work-cards',
+        revision: saved ? 1 : 0, items: saved ? [{ id: card.id }] : [] } };
+    },
+  });
+  const fire = async delay => {
+    const fn = timers.get(delay);
+    timers.delete(delay);
+    if (fn) fn();
+    await tick();
+  };
+  const accountOnly = async () => {
+    f.taskChanged({ id: 'an-issue', workRouting: { issueDelivery: { state: 'started', runId: 'run' } } });
+    await fire(5500);
+    await f.ctx.historyLoad;
+  };
+  const visible = () => Array.from(f.ctx.paintedRows, row => row.id);
+  await f.api.refreshConversationHistory(); await tick();
+  f.api.updateChatState({ kind: 'work-conversation-created', presence: card });
+  await fire(1200); // The initial presence read finishes before the user saves the card.
+  await accountOnly();
+  now += 31000;
+  saved = true;
+  f.api.updateChatState({ kind: 'work-card-saved', presence: card });
+  await accountOnly();
+  assert.deepEqual(visible(), [card.id], 'A late account reply cannot use a gap observed before the save');
+  await fire(1200);
+  now += 31000;
+  await accountOnly();
+  assert.deepEqual(visible(), [card.id], 'An empty account directory cannot expire a successfully saved card');
+  assert.equal(f.window.WorkspaceSidebarState.localHistoryId(card.id), card.id);
+
+  for (const first of ['local', 'account']) {
+    hold = { local: Promise.withResolvers(), account: Promise.withResolvers() };
+    const pending = f.api.refreshConversationHistory(); await tick();
+    hold[first].resolve(); await tick();
+    assert.deepEqual(visible(), [card.id]);
+    hold[first === 'local' ? 'account' : 'local'].resolve();
+    await pending; await tick();
+    assert.deepEqual(visible(), [card.id]);
+  }
 });
 
 test('verified account display links suppress only loaded native duplicates without changing either lifecycle identity', async () => {

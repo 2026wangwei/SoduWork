@@ -10,12 +10,24 @@
     return row.reason || status(row);
   }
 
+  function displayRow(request, chat) {
+    if (!chat) return request;
+    if (request.firstSend.status === 'accepted') return chat;
+    // A lone user echo or a Runner journal sequence alone does not establish
+    // a conversation. Prefer its normal sidebar actions once it has history.
+    const adapter = chat.adapterId || request.firstSend.adapterId;
+    if (request.firstSend.status === 'uncertain' && !chat.pending && chat.count > 1 &&
+        chat.historyContentState !== 'missing' && (adapter === 'pi' ||
+        chat.nativeSessionStarted === true || chat.historyContentState === 'available')) return chat;
+    return chat.customTitle ? { ...request, title: chat.customTitle } : request;
+  }
+
   // Paint the intent before native allocation and keep its slot until the
   // durable membership arrives. A manual move always owns the destination.
   function place(pending, { recent, pinned, projects, hasPlacement }, createdAt) {
     const sections = [recent, pinned, ...projects.values()];
     for (const item of pending) {
-      const { sessionId, sidebarProjectId, status } = item.firstSend;
+      const { sessionId, sidebarProjectId } = item.firstSend;
       const target = projects.get(sidebarProjectId) || recent;
       let displayed = false, nativeRow;
       const assigned = sessionId && hasPlacement?.(sessionId);
@@ -26,12 +38,12 @@
         if (section === recent && target !== recent && !assigned && !hasPlacement?.(nativeRow.id)) {
           section.splice(index, 1);
         } else {
-          if (status !== 'accepted') section[index] = item;
+          section[index] = displayRow(item, nativeRow);
           displayed = true;
         }
       }
       if (displayed || assigned) continue;
-      const row = status === 'accepted' && nativeRow ? nativeRow : item;
+      const row = displayRow(item, nativeRow);
       const index = target.findIndex(existing => createdAt(existing) < createdAt(row));
       target.splice(index < 0 ? target.length : index, 0, row);
     }
