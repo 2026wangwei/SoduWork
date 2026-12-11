@@ -154,7 +154,7 @@ export default function RepositoryIssueSync({ row, onClose, onUpdated }) {
       <button className="btn btn-primary" disabled={loading || !!busy || !data || !dirty} onClick={save}>{busy === 'save' ? tx('正在保存…') : tx('保存设置')}</button>
     </>}>
     <div className="rc-issue-dialog">
-      <p className="rc-issue-intro">{teamVisible ? tx('每 60 秒检查此仓库的新 Issue。匹配负责人绑定的 Issue 自动分配，其余进入收集箱。') : tx('每 60 秒检查此仓库的新 Issue，自动进入收集箱，仓库成员认领后移到待开始。')}</p>
+      <p className="rc-issue-intro">{teamVisible ? tx('每 60 秒检查此仓库的新 Issue。匹配负责人绑定的 Issue 自动分配。项目也可指定负责人接手未指派的 Issue。其余需求进入收集箱。') : tx('每 60 秒检查此仓库的新 Issue。未分配的需求进入收集箱，关联的仓库成员可以认领。')}</p>
       <p className="rc-issue-note">{tx('首次开启只同步此后新建的 Issue；暂停后重新开启会补拉暂停期间的新 Issue。')}</p>
       {error && <div className="rc-issue-error" role="alert">{error}</div>}
       {notice && <div className="rc-issue-notice" role="status">{notice}</div>}
@@ -166,7 +166,8 @@ export default function RepositoryIssueSync({ row, onClose, onUpdated }) {
         <label className="rc-issue-field"><span>{tx('开始处理时添加的标签')}</span>
           <input className="f-in" value={draft.startedLabel} maxLength={providerName === 'GitHub' ? 50 : 120} disabled={!!busy} onChange={(event) => setDraft({ ...draft, startedLabel: event.target.value })} />
         </label>
-        <p className="rc-issue-note">{tx('认领后移到待开始，不启动执行或修改标签；真正开始后才添加此标签。后续状态由成员手动维护，不自动关闭源 Issue。')}</p>
+        <p className="rc-issue-note">{tx('认领后移到待开始，开始执行时才添加此标签。')}{' '}
+          {teamVisible ? tx('启用 GitHub Issue 自动交付后，交付流程在验证通过并确认 PR 已合并后关闭来源 Issue。') : tx('GitLab 来源 Issue 由成员在源站关闭。')}</p>
         <div className="rc-issue-health">
           <RepositoryIssueSyncStatus value={data} />
           <dl>

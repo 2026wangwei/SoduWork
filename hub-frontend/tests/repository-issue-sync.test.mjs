@@ -243,8 +243,9 @@ test('switching repositories ignores the previous request and resets unsaved sta
   assert.equal(checkbox(page).props.checked, false)
 })
 
-async function catalogHost(t, manage, methods, navTo = () => {}) {
+async function catalogHost(t, manage, methods, navTo = () => {}, component = {}) {
   const page = await createComponentHarness(new URL('../src/screens/Repositories.jsx', import.meta.url), {
+    ...component,
     dependencies: { '../api.js': { api: methods, can: (permission) => permission === 'integration.manage' && manage },
       '../ui.jsx': { ...ui, navTo }, '../FilterControls.jsx': { FilterInput: 'filter-input' },
       './repository-catalog-search.js': catalogSearch, './project-governance.css': {}, './repositories.css': {},
@@ -452,7 +453,9 @@ test('GitHub Issues use shared settings without repository member mapping or mis
   }, {row: github});
   const text = JSON.stringify(page.render());
   assert.match(text, /对当前团队全员可见，未分配的 Issue 可由团队成员认领/);
-  assert.match(text, /匹配负责人绑定的 Issue 自动分配，其余进入收集箱/);
+  assert.match(text, /匹配负责人绑定的 Issue 自动分配/);
+  assert.match(text, /未指派的 Issue/);
+  assert.match(text, /确认 PR 已合并后关闭来源 Issue/);
   assert.doesNotMatch(text, /待关联|已关联|暂无仓库成员|仓库和成员读取权限/);
   assert.equal(page.nodes(node => node.type === 'select').length, 0);
   assert.equal(button(page, '保存关联'), undefined);
@@ -466,6 +469,7 @@ test('GitHub Issues use shared settings without repository member mapping or mis
   setLocale('en-US'); page.render({row: github, onClose() {}});
   assert.equal(page.nodes(node => node.type === 'a')[0].props['aria-label'], 'Open Issue #42 in GitHub');
   assert.match(JSON.stringify(page.render()), /Team members can claim unassigned Issues/);
+  assert.match(JSON.stringify(page.render()), /GitHub confirms the PR has merged/);
   setLocale('zh-CN');
 });
 
@@ -518,6 +522,72 @@ test('members with an empty catalog see an explanation without requesting integr
   const empty = page.nodes(node => node.props.title === '目录里还没有仓库')[0]
   assert.ok(empty)
   assert.equal(empty.props.text, '请联系管理员同步仓库目录。')
+})
+
+for (const manage of [true, false]) {
+  test(`a failed initial ${manage ? 'integration' : 'shared catalog'} read offers a working retry`, async (t) => {
+    let failing = true
+    const page = await catalogHost(t, manage, {
+      integrations: async () => {
+        if (failing) throw new Error('source list offline')
+        return [{ id: 'source-a', type: 'github' }]
+      },
+      repositoryCatalog: async () => {
+        if (failing) throw new Error('shared catalog offline')
+        return { items: [row] }
+      },
+    })
+    assert.match(JSON.stringify(page.nodes(node => node.props.role === 'alert')), /offline/)
+    assert.equal(page.nodes(node => node.props.title === '目录里还没有仓库').length, 0)
+    failing = false
+    await button(page, '重新加载').props.onClick()
+    assert.equal(page.nodes(node => node.props.role === 'alert').length, 0)
+    assert.deepEqual(page.nodes(node => node.props.className === 'rc-row').map(node => node.key), [row.id])
+  })
+}
+
+async function mappingHost(t, lookup) {
+  const writes = []
+  const page = await catalogHost(t, true, {
+    projects: async () => [{ id: 'project', name: 'Test project' }],
+    repositoryBranches: lookup,
+    addRepoFromCatalog: async (id, body) => { writes.push({ id, ...body }) },
+  }, undefined, {
+    exportName: 'MapToProjectModal', privateExports: ['MapToProjectModal'],
+    props: { row: { ...row, defaultBranch: 'main' }, onClose() {}, onDone() {} },
+  })
+  return { page, writes }
+}
+
+test('catalog attachment waits for remote branches and requires a valid selection after a rename', async (t) => {
+  const read = deferred()
+  const { page, writes } = await mappingHost(t, () => read.promise)
+  const save = () => button(page, '挂进项目')
+  assert.equal(save().props.disabled, true)
+  read.resolve({ items: ['feature', 'trunk'], default: 'main' })
+  await page.flush()
+  const selects = () => page.nodes(node => node.type === 'select')
+  assert.deepEqual(selects().slice(1).map(select => select.props.value), ['', ''])
+  assert.equal(save().props.disabled, true)
+  await save().props.onClick()
+  assert.deepEqual(writes, [])
+  page.act(() => selects()[1].props.onChange({ target: { value: 'feature' } }))
+  assert.equal(selects()[2].props.value, 'feature')
+  page.act(() => selects()[2].props.onChange({ target: { value: 'trunk' } }))
+  await save().props.onClick()
+  assert.deepEqual(writes.map(({ id, catalogId, branch, mergeBranch }) => [id, catalogId, branch, mergeBranch]),
+    [['project', row.id, 'feature', 'trunk']])
+})
+
+test('a verified empty branch list blocks attachment and a failed lookup explains the cached default', async (t) => {
+  const empty = await mappingHost(t, async () => ({ items: [] }))
+  assert.equal(button(empty.page, '挂进项目').props.disabled, true)
+  assert.match(JSON.stringify(empty.page.nodes(node => node.props.role === 'status')), /暂无分支/)
+  const offline = await mappingHost(t, async () => { throw new Error('branch lookup offline') })
+  assert.equal(button(offline.page, '挂进项目').props.disabled, false)
+  assert.match(JSON.stringify(offline.page.nodes(node => node.props.role === 'alert')), /branch lookup offline/)
+  await button(offline.page, '挂进项目').props.onClick()
+  assert.deepEqual(offline.writes.map(({ branch, mergeBranch }) => [branch, mergeBranch]), [['main', 'main']])
 })
 
 

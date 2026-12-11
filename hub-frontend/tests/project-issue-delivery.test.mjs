@@ -25,6 +25,7 @@ test('project delivery serializes settings and manual synchronization through th
       '../api.js': {
         can: () => true,
         api: {
+          async projectIssueDelivery() { return settings },
           saveProjectIssueDelivery(id, body) {
             calls.push(['save', id, body])
             return pendingSave.promise
@@ -38,13 +39,14 @@ test('project delivery serializes settings and manual synchronization through th
       '../ui.jsx': {
         ErrorState: () => null,
         Loading: () => null,
-        useAsync: () => ({ data: settings, async reload() { return true } }),
       },
       './project-issue-delivery.css': {},
     },
   })
   t.after(() => page.unmount())
 
+  page.render()
+  await page.flush()
   const save = button(page, '检查并保存').props.onClick
   const sync = button(page, '立即同步 Issue').props.onClick
   const saving = save()
@@ -64,7 +66,7 @@ test('project delivery serializes settings and manual synchronization through th
     pendingSave.resolve(settings)
     await Promise.all([saving, duplicateSave, overlappingSync])
   }
-  await page.act(sync)
+  await sync()
   assert.deepEqual(calls[1], ['sync', 'fixture-repository'])
   assert.match(JSON.stringify(page.render()), /本次已同步 2 条新需求/)
 })

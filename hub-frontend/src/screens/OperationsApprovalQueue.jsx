@@ -37,7 +37,11 @@ export default function OperationsApprovalQueue({ onClose, onChanged, formatAge 
         setNotice(result.status === 'pending' ? tx('已记录你的决定，正在等待其他审批人。') : tx('审批已更新'))
         setSelection(null)
         refresh()
-      }} onConflict={refresh} />}
+      }} onConflict={message => {
+        setNotice(message)
+        setSelection(null)
+        refresh()
+      }} />}
   </Modal>
 }
 
@@ -95,9 +99,12 @@ function ApprovalEditor({ row, action, onClose, onSaved, onConflict }) {
       const result = await api.updateOperationsApproval(row.id, isDecision ? 'decision' : action, body)
       onSaved(result)
     } catch (err) {
+      if ([403, 404, 409].includes(err.status)) {
+        onConflict(err.message)
+        return
+      }
       setError(err.message)
       setBusy(false)
-      if ([403, 404, 409].includes(err.status)) onConflict()
     }
   }
   return <Modal title={actionNames[action]} icon="shield" size="compact" busy={busy} onClose={onClose}
