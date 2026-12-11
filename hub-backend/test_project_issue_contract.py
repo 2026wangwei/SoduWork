@@ -19,6 +19,12 @@ class IssueDeliveryContractTests(unittest.TestCase):
             {"nodes": [implementation, review, {**merge, "dependsOn": ["write"]}, receipt]}))
         self.assertFalse(project_issue_contract.allows_issue_delivery(
             {"nodes": [implementation, review, merge, {**receipt, "dependsOn": ["review"]}]}))
+        optional_receipt = {**receipt, "key": "optional",
+                            "config": {"when": {"node": "merge", "equals": True}}}
+        self.assertFalse(project_issue_contract.allows_issue_delivery(
+            {"nodes": [implementation, review, merge, optional_receipt]}))
+        self.assertTrue(project_issue_contract.allows_issue_delivery(
+            {"nodes": [implementation, review, merge, receipt, optional_receipt]}))
         self.assertFalse(project_issue_contract.allows_issue_delivery({"nodes": [
             implementation, {**review, "config": {**review["config"], "when": {"node": "write"}}},
             merge, receipt,

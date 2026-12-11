@@ -95,6 +95,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, f.current["labels"])
             return
         if parsed.path == "/repos/acme/widget/issues/1":
+            if self.command == "PATCH" and not f.ignore_close:
+                f.current["state"] = body["state"]
+                f.current["state_reason"] = body["state_reason"]
+                if f.lose_close_reply:
+                    self.send(503, {})
+                    return
             self.send(200, f.current)
             return
         self.send(404, {"message": "unknown fixture path"})
@@ -135,6 +141,7 @@ class GitHubRepositoryIssuesTests(unittest.TestCase):
         self.since = datetime(2026, 10, 23, 0, tzinfo=timezone.utc)
         self.until = datetime(2026, 10, 24, 0, tzinfo=timezone.utc)
         self.current = self.issue()
+        self.ignore_close = self.lose_close_reply = False
         self.repository = {"id": 149, "name": "widget", "full_name": "acme/widget",
             "clone_url": "https://github.com/acme/widget.git", "ssh_url": "git@github.com:acme/widget.git",
             "html_url": "https://github.com/acme/widget", "default_branch": "main", "private": True,
@@ -225,6 +232,41 @@ class GitHubRepositoryIssuesTests(unittest.TestCase):
                 self.assertTrue(all(row["method"] == "GET" for row in self.requests))
                 self.assertEqual({row["path"] for row in self.requests},
                     {"/repositories/149", "/repos/acme/widget/issues"})
+
+    def test_complete_reads_back_only_the_linked_issue_and_retries_without_another_write(self):
+        closed = adapter.complete(self.config, "149", 1, "1001")
+        self.assertEqual(closed, {"repositoryId": "149", "issueId": "1001", "number": 1, "state": "closed"})
+        self.assertEqual([r["method"] for r in self.requests], ["GET", "GET", "PATCH", "GET"])
+        self.assertEqual(self.requests[2]["body"], {"state": "closed", "state_reason": "completed"})
+        self.requests.clear()
+        self.assertEqual(adapter.complete(self.config, "149", 1, "1001"), closed)
+        self.assertEqual([r["method"] for r in self.requests], ["GET", "GET"])
+
+    def test_complete_rejects_an_unconfirmed_close_and_another_issue_id(self):
+        self.ignore_close = True
+        with self.assertRaisesRegex(ValueError, "confirm closure"):
+            adapter.complete(self.config, "149", 1, "1001")
+        for changed in ({"id": 1002}, {"pull_request": {}}, {"repository_url": self.base + "/repos/other/project"}):
+            self.current = self.issue(**changed)
+            self.requests.clear()
+            with self.assertRaises(ValueError):
+                adapter.complete(self.config, "149", 1, "1001")
+            self.assertEqual([r["method"] for r in self.requests], ["GET", "GET"])
+
+    def test_complete_reconciles_lost_patch_response_without_writing_twice(self):
+        self.lose_close_reply = True
+        with self.assertRaises(github.GitHubHTTPError):
+            adapter.complete(self.config, "149", 1, "1001")
+        self.assertEqual(adapter.complete(self.config, "149", 1, "1001")["state"], "closed")
+        self.assertEqual([r["method"] for r in self.requests].count("PATCH"), 1)
+
+    def test_manual_closure_without_completed_reason_is_preserved(self):
+        for reason in ("not_planned", "duplicate", None):
+            self.current = self.issue(state="closed", state_reason=reason)
+            self.requests.clear()
+            with self.assertRaisesRegex(ValueError, "人工核对"):
+                adapter.complete(self.config, "149", 1, "1001")
+            self.assertEqual([r["method"] for r in self.requests], ["GET", "GET"])
 
     def test_start_only_adds_label_and_verifies_without_replacing_existing(self):
         result = adapter.started(self.config, 149, 1, "soduwork::started")

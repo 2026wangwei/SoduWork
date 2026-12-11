@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import shutil
@@ -139,6 +140,31 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
+    async def test_legacy_github_workflow_with_skipped_receipt_cannot_finish_the_task(self):
+        from app.services.issue_auto_dispatch import execution_run_id
+
+        workflow = {"nodes": [{"key": "merge", "type": "merge"},
+                              {"key": "receipt", "type": "publish", "dependsOn": ["merge"],
+                               "config": {"when": {"node": "merge", "equals": True}}}]}
+        await self.github_delivery_project(workflow)
+        task_id = "legacy-conditional-receipt"
+        run_id = execution_run_id(task_id)
+        async with self.sessions() as session:
+            session.add_all([
+                models.Task(id=task_id, title="Synthetic issue", origin="github_issue", status="doing"),
+                am.WorkflowRun(id=run_id, task_id=task_id, state="running", plugin_id="issue-plugin",
+                               plugin_version_id="issue-version"),
+                am.NodeRun(run_id=run_id, node_key="merge", node_type="merge", state="succeeded",
+                           idempotency_key=run_id + ":merge", output={"ok": True, "stage": "merged"}),
+            ])
+            await session.commit()
+            await workflow_engine._schedule_locked(session, run_id)
+            self.assertEqual((await session.get(am.WorkflowRun, run_id)).state, "failed")
+            self.assertNotEqual((await session.get(models.Task, task_id)).status, "done")
+            receipt = await session.scalar(select(am.NodeRun).where(
+                am.NodeRun.run_id == run_id, am.NodeRun.node_key == "receipt"))
+            self.assertEqual((receipt.state, receipt.output["failureKind"]), ("failed", "contract"))
+
     async def test_opted_in_gitlab_issue_waits_for_an_eligible_runner(self):
         await self.configure()
         async with self.sessions() as session:
@@ -175,16 +201,7 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(unassigned["assigneeUserId"])
         self.assertEqual(unassigned["workRouting"]["issueDelivery"]["reason"], "ASSIGNEE_REQUIRED")
 
-    async def test_github_auto_delivery_retries_preflight_and_creates_only_one_workflow(self):
-        workflow = {"nodes": [
-            {"key": "implement", "type": "ai", "name": "Implement",
-             "outputs": [{"key": "change", "kind": "git", "required": True}],
-             "config": {"deliveryMode": "git"}},
-            {"key": "approval", "type": "human_review", "dependsOn": ["implement"],
-             "config": {"action": "merge", "requireCodeVersion": True}},
-            {"key": "merge", "type": "merge", "dependsOn": ["approval"]},
-            {"key": "receipt", "type": "publish", "dependsOn": ["merge"]},
-        ]}
+    async def github_delivery_project(self, workflow):
         async with self.sessions() as session:
             session.add_all([
                 models.Client(id="busy-pi-device", name="Newer Pi device", user_ref="trusted",
@@ -221,6 +238,18 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
         })
         runner.ready = True
         runner.dispatch_mode = "accepting"
+        return runner
+
+    async def test_github_auto_delivery_retries_preflight_and_creates_only_one_workflow(self):
+        runner = await self.github_delivery_project({"nodes": [
+            {"key": "implement", "type": "ai", "name": "Implement",
+             "outputs": [{"key": "change", "kind": "git", "required": True}],
+             "config": {"deliveryMode": "git"}},
+            {"key": "approval", "type": "human_review", "dependsOn": ["implement"],
+             "config": {"action": "merge", "requireCodeVersion": True}},
+            {"key": "merge", "type": "merge", "dependsOn": ["approval"]},
+            {"key": "receipt", "type": "publish", "dependsOn": ["merge"]},
+        ]})
         pi_runner = runner_hub._Runner(None, {
             "runnerId": "fixture-pi-runner", "clientId": "busy-pi-device", "host": "newer-device",
             "version": "1.13.3", "bootId": "fixture-pi-boot", "inventoryReady": True,
@@ -233,6 +262,7 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
         pi_runner.dispatch_mode = "accepting"
         source_ready = False
         workflow_ready = False
+        source_probes = []
         dispatches = []
         start_workflow = workflow_runs.start_with_id
 
@@ -242,10 +272,12 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
             return await start_workflow(*args, **kwargs)
 
         def rpc(node, operation, data, **kwargs):
-            self.assertIs(node, runner)
             if operation == "git.probe":
                 self.assertEqual(data["payload"]["target"], "main")
-                return {"ok": source_ready, "data": {"ok": source_ready}}
+                source_probes.append(node.id)
+                readable = source_ready and node is runner
+                return {"ok": readable, "data": {"ok": readable}}
+            self.assertIs(node, runner)
             if operation == "job.dispatch":
                 dispatches.append(data)
                 return {"ok": True, "data": {"ref": dispatch_identity.execution_ref(data["dispatchId"]) or str(uuid.uuid4()),
@@ -268,6 +300,7 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(first["created"], 1)
             self.assertEqual(first["autoDispatch"], {"started": 0, "pending": 1})
             self.assertEqual(dispatches, [])
+            self.assertEqual(source_probes, [runner.id])
             source_ready = True
             blocked = await self.run_once()
             self.assertEqual(blocked["autoDispatch"], {"started": 0, "pending": 1})
@@ -278,9 +311,30 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([(row.actor_id, row.actor_org_id) for row in logs],
                              [("manager", "org-a"), ("manager", "org-a")])
             workflow_ready = True
+            # A configured device is binding even when another one can read the branch.
+            pi_runner.agents[1]["auth"] = "authed"
+            async with self.sessions() as session:
+                task = await session.scalar(select(models.Task))
+                task.owner_client_id = pi_runner.client_id
+                await session.commit()
+                source_probes.clear()
+                self.assertEqual(await worker.issue_auto_dispatch.dispatch_for_catalog(session, "github-catalog"),
+                                 {"started": 0, "pending": 1})
+                self.assertEqual(source_probes, [pi_runner.id])
+                task.owner_client_id = None
+                integration = await session.get(models.Integration, "github-integration")
+                integration.enabled = False
+                await session.commit()
+                self.assertEqual(await worker.issue_auto_dispatch.dispatch_for_catalog(session, "github-catalog"),
+                                 {"started": 0, "pending": 0})
+                self.assertEqual(source_probes, [pi_runner.id])
+                integration.enabled = True
+                await session.commit()
+            source_probes.clear()
             resumed = await self.run_once()
             self.assertEqual(resumed["created"], 0)
             self.assertEqual(resumed["autoDispatch"], {"started": 1, "pending": 0})
+            self.assertEqual(source_probes, [pi_runner.id, runner.id])
             repeated = await self.run_once()
             self.assertEqual(repeated["created"], 0)
             self.assertEqual(repeated["autoDispatch"], {"started": 0, "pending": 0})
@@ -393,6 +447,111 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(old_page["ref"], ref)
             self.assertNotEqual(latest_page["ref"], ref)
             self.assertEqual(old_page["workflowAttempt"]["latestRef"], latest_page["ref"])
+
+    async def test_builtin_github_delivery_completes_after_approved_pull_and_source_closure(self):
+        from app.connectors import github_pull_requests
+        from app.services import release_control
+        from test_github_pull_requests import GitHub
+
+        manifest = Path(__file__).parent / "plugins" / "issue-code-delivery.json"
+        runner = await self.github_delivery_project(json.loads(manifest.read_text(encoding="utf-8"))["workflow"])
+        async with self.sessions() as session:
+            manager_role = await session.get(models.Role, "role-manage")
+            manager_role.permissions = [*manager_role.permissions, "delivery.merge"]
+            catalog = await session.get(am.ScmRepository, "github-catalog")
+            catalog.clone_url = "https://github.com/example/soduwork.git"
+            await session.commit()
+
+        head, merged = "a"*40, "b"*40
+        branch = ""
+        operations = []
+
+        def rpc(device, operation, data, **kwargs):
+            self.assertIs(device, runner)
+            operations.append(operation)
+            if operation == "git.probe":
+                result = {"ok": True}
+            elif operation == "job.dispatch":
+                result = {"ref": str(uuid.uuid5(uuid.NAMESPACE_URL, data["dispatchId"])), "state": "running",
+                          "identifier": "synthetic-delivery", "dispatchId": data["dispatchId"]}
+            elif operation == "job.status":
+                result = {"ok": True, "done": True, "state": "completed", "gitHead": head,
+                          "gitRemoteBranch": branch, "baseHead": "c"*40, "finalText": "Fixture change tested."}
+            elif operation == "git.inspect":
+                self.assertEqual((data["payload"]["branch"], data["payload"]["target"]), (branch, "main"))
+                result = {"ok": True, "head": head, "commits": [{"sha": head, "subject": "Fixture change"}],
+                          "files": ["fixture.txt"], "containsTarget": True, "changesFromWorkBase": True}
+            else:
+                self.fail("Unexpected Runner operation: " + operation)
+            return {"ok": True, "data": result}
+
+        issue = upstream(47, assignees=[], web_url="https://github.com/example/soduwork/issues/47")
+        confirmation = {"repositoryId": "149", "number": 47, "issueId": "1047", "state": "closed"}
+        self.path = "/api/v1/admin/repository-catalog/github-catalog/issue-sync"
+        issues = []
+        with patch.object(sync.github_remote, "scan", side_effect=lambda *args: {"issues": issues, "members": []}), \
+                patch.object(sync.github_remote, "started", return_value={"ok": True}), \
+                patch.object(runner_hub, "_RUNNERS", {runner.id: runner}), \
+                patch.object(runner_hub, "call_sync", side_effect=rpc):
+            await self.configure()
+            issues.append(issue)
+            imported = await self.run_once()
+            self.assertEqual(imported["autoDispatch"], {"started": 1, "pending": 0})
+            async with self.sessions() as session:
+                task = await session.scalar(select(models.Task))
+                branch = "fix/" + task.id
+                remote = GitHub(rid=149, name="example/soduwork", issue_id=1047, number=47, branch=branch, target="main")
+                self.enterContext(patch.object(github_pull_requests, "_Client", return_value=remote))
+                self.enterContext(patch.object(sync.github_remote, "_Client", return_value=remote))
+                for _ in range(5):
+                    await workflow_engine.tick(session)
+                    gate = await session.scalar(select(am.ApprovalRequest).where(am.ApprovalRequest.action == "merge"))
+                    if gate:
+                        break
+                run = await session.scalar(select(am.WorkflowRun))
+                self.assertIsNotNone(gate, await workflow_engine.run_api(session, run))
+                self.assertNotEqual(task.status, "done")
+                self.assertEqual(remote.writes, [])
+                reviewer = await session.get(models.User, "manager")
+                self.assertNotEqual(reviewer.id, task.assignee_user_id)
+                approved = await release_control.decide(session, task, reviewer, action="merge", decision="approve",
+                    artifact_version_id=gate.artifact_version_id, request_id=gate.id)
+                self.assertTrue(approved.get("ok"), approved)
+                remote.gates["potentialMergeCommit"]["statusCheckRollup"]["state"] = "PENDING"
+                for _ in range(5):
+                    await workflow_engine.tick(session)
+                    if remote.pr:
+                        break
+                self.assertEqual([method for method, *_ in remote.writes], ["POST"])
+                self.assertEqual(remote.issue["state"], "open")
+                merge_node = await session.scalar(select(am.NodeRun).where(am.NodeRun.node_key == "merge"))
+                self.assertEqual(merge_node.output["scheduling"]["state"], "waiting_pull_request")
+                await session.refresh(task)
+                self.assertNotEqual(task.status, "done")
+                remote.gates["potentialMergeCommit"]["statusCheckRollup"]["state"] = "SUCCESS"
+                # Advance just this delayed outbox message to its next poll.
+                retry = await session.scalar(select(am.WorkflowOutbox).where(am.WorkflowOutbox.node_run_id == merge_node.id))
+                retry.available_at = workflow_engine._now()
+                await session.commit()
+                for _ in range(8):
+                    await workflow_engine.tick(session)
+                    await session.refresh(run)
+                    if run.state in ("succeeded", "failed"):
+                        break
+                self.assertEqual(run.state, "succeeded", await workflow_engine.run_api(session, run))
+                await session.refresh(task)
+                self.assertEqual(task.status, "done")
+                receipt = await session.scalar(select(am.NodeRun).where(am.NodeRun.node_key == "receipt"))
+                self.assertEqual(receipt.output["sourceIssue"], {**confirmation, "pullNumber": 5, "mergeCommit": merged})
+                self.assertEqual((await self.run_once())["created"], 0)
+                await workflow_engine.tick(session)
+                self.assertEqual(await session.scalar(select(func.count()).select_from(am.WorkflowRun)), 1)
+                self.assertEqual(await session.scalar(select(func.count()).select_from(Link)), 1)
+            self.assertEqual(operations.count("job.dispatch"), 1)
+            self.assertIn("git.inspect", operations)
+            self.assertEqual([(method, path) for method, path, _ in remote.writes], [
+                ("POST", "/repos/example/soduwork/pulls"), ("PUT", "/repos/example/soduwork/pulls/5/merge"),
+                ("PATCH", "/repos/example/soduwork/issues/47")])
 
     async def test_recent_issue_executions_use_latest_receipt_and_owning_device(self):
         run_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "soduwork:repository-issue:issue-12"))
