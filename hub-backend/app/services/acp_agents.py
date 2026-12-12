@@ -29,11 +29,15 @@ def find_bin(key: str) -> str | None:
     if override:
         path = os.path.abspath(os.path.expanduser(override))
         return path if os.path.isfile(path) else None
+    if spec.get("pythonPackage"):
+        from . import agent_python_packages
+        if python_install := agent_python_packages.current(key, spec):
+            return python_install[0]
     if spec.get("nativeRelease"):
         from .acp_native_packages import current
         if installed := current(key, spec):
             return installed[0]
-    private = agent_npm_runtime.private_bin(spec.get("bins") or ())
+    private = agent_npm_runtime.private_bin(spec.get("bins") or (), key=key)
     if private:
         return private
     if spec.get("launch") == "node":
@@ -127,10 +131,15 @@ def executable_command(key: str, executable: str) -> list[str]:
                 else str(Path(__file__).with_name("museapp_acp.py"))]
     from .agent_installation import selected_node_entry
     spec = CATALOG.get(key) or {}
-    entry, engine = selected_node_entry(spec.get('pkg', ''), executable)
+    package = spec.get('pkg', '')
+    if key == "codex":
+        from . import codex_account_acp
+        package = codex_account_acp.PACKAGE
+        key = codex_account_acp.adapter_owner(executable)
+    entry, engine = selected_node_entry(package, executable)
     if not entry:
         return [executable]
-    node = agent_npm_runtime.node_env(key, engine=engine)
+    node = agent_npm_runtime.node_env(key, engine=engine, executable=executable)
     if not node.get('ok'):
         raise RuntimeError(node.get('why') or 'Agent Node runtime is unavailable')
     return [node['nodePath'], entry]
