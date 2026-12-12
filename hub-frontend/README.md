@@ -68,7 +68,9 @@ the [backend guide](../hub-backend/README.md#register-client-installers).
 
 ## Automation template dates
 
-Templates default to **No date limits**. Clear this option to set a start date, an end date, or both. Dates are inclusive and use the template's time zone (Asia/Shanghai by default); the existing hourly, daily or weekly rhythm determines execution times within that range. Invalid dates and reversed ranges are rejected before saving.
+Hourly, daily, weekly and monthly templates default to **No date limits**. Clear this option to set a start date, an end date, or both. Dates are inclusive and use the template's time zone (Asia/Shanghai by default). Weekly templates accept multiple weekdays. Monthly templates accept multiple calendar days and can skip a missing date or run on the last day of a shorter month.
+
+For a one-time template, enter the execution date and time in UTC. The desktop displays that instant in the automation's time zone. For a custom template, enter an iCalendar `DTSTART` and `RRULE`. You can bound the rule with `UNTIL` or `COUNT`.
 
 The desktop copies these defaults into a new automation, where the user can adjust them before creation. Updating a template does not change existing automations. After the end date, no further recurring occurrences or retries are scheduled; the final eligible occurrence retains the scheduler's existing one-poll grace period. Existing tasks and records are retained. Extend an automation's own date range to resume future runs; extend the template separately for future users. Templates remain available until explicitly disabled.
 
