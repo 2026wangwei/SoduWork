@@ -118,7 +118,7 @@ function classify(root, files, window, snapshot, executionCwd, turnWindow, journ
       primary = new Map((parsed.presentation === 'summary' ? [] : parsed.deliverables)
         .filter(spec => spec && byPath.has(spec.path || spec.entry) && spec.primary !== false &&
           spec.role !== 'supporting' && !require('./delivery-selection').processRoles.has(spec.role))
-        .map(spec => [spec.path || spec.entry, { title: String(spec.title || '').slice(0, 160) }]));
+        .map(spec => [spec.path || spec.entry, { title: String(spec.title || '').slice(0, 160), ...contract.handoffGroup(spec) }]));
       if (turnWindow && current) manifestPrimary = primary;
     }
   } catch (_) { /* Legacy workspaces may have no manifest. */ }
@@ -500,7 +500,22 @@ function view(cwd, history, guard, authorize = guard, archivedMedia = []) {
   // The image action distinguishes a missing receipt from an existing unsupported MIME type.
   const artifactNames = id => (index ||= artifactIndex(history?.items)).names(id);
   const namedSnapshot = names => snapshot({ ...history, items: (index ||= artifactIndex(history?.items)).rows(names) });
-  return { prepare, mediaSource, contains(target) { guard(); return matches(target); },
+  // Export only the files in this reader's receipt set. The packaging worker
+  // rechecks the opened descriptor and any recorded digest before using bytes.
+  function packageFiles() {
+    guard();
+    return [...byPath].filter(([file, row]) => file === path.join(relocated.get(file) || history.root, row.metadata.relative))
+      .map(([file, row]) => ({ relative: row.metadata.relative, root: relocated.get(file) || history.root,
+        stamp: row.stamp, sha256: row.receiptHash, recordedStamp: true }));
+  }
+  function missingOutputs(items) {
+    guard();
+    const present = new Set(items.map(item => item.originalArtifactId || item.artifactId));
+    return (history?.items || []).map(row => row.metadata).filter(file => file?.primary !== false &&
+      eligible(file.relative, false, namedOutput(file)) && !present.has(file.artifactId))
+      .map(file => ({ artifactId: file.artifactId, name: path.basename(file.relative) }));
+  }
+  return { prepare, mediaSource, packageFiles, missingOutputs, contains(target) { guard(); return matches(target); },
     verify(target, stat) {
       guard();
       const entry = byPath.get(target);
@@ -539,6 +554,8 @@ function archivedView(profile, id, cwd, history, guard, authorize) {
       const index = combine(original.namedSnapshot(names), archived.namedSnapshot(names));
       return index.items.find(item => item.artifactId === artifactId);
     },
+    missingOutputs: items => original.missingOutputs(items),
+    packageFiles: item => owner(item).packageFiles(item),
     mediaSource: (draft, name) => owner(draft).mediaSource(draft, name),
     contains: file => archived.contains(file) || original.contains(file),
     prepare: file => archived.contains(file) ? archived.prepare(file) : original.prepare(file),

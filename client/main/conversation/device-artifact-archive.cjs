@@ -306,8 +306,10 @@ async function preserveGeneration(profile, id, history, previous, guard, { readW
         throw Error('Artifact archive file changed after writing');
       for (let directory = path.dirname(target); !directories.has(directory); directory = path.dirname(directory))
         directories.add(directory);
-      const dependencies = largeDigest || !entry.source?.turnId ? [] : old?.sha256 === sha256 && old.dependencies
-        ? old.dependencies : require('./artifact-versions.cjs').dependencies(relative, bytes);
+      // Older HTML/JS receipts did not distinguish document URLs from module imports.
+      const reusable = old?.sha256 === sha256 && !/\.(?:html?|m?js)$/i.test(relative) && old.dependencies;
+      const dependencies = largeDigest || !entry.source?.turnId ? [] :
+        reusable || require('./artifact-versions.cjs').dependencies(relative, bytes);
       files.push({ relative, sha256, sourceStamp: entry.stamp, stamp: closed, ...(largeDigest ? {sharedMedia:true, generation} : {}),
         ...(dependencies.length ? { dependencies } : {}) });
     }
