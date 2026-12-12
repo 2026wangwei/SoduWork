@@ -292,6 +292,7 @@ jobs:
           launcher=()
           if [ "$RUNNER_OS" = "Linux" ]; then launcher=(xvfb-run -a); fi
           "${launcher[@]}" node e2e/output-reopen.cjs
+          "${launcher[@]}" node e2e/agent-install-conversation.cjs
           "${launcher[@]}" node e2e/chat-generated-files-lifecycle.cjs --scenario media-declarations
           "${launcher[@]}" node e2e/legacy-runner-plugin-history.cjs
           "${launcher[@]}" node e2e/cloud-delivery-preview.cjs

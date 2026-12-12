@@ -13,7 +13,7 @@ function fixture() {
 const broken = { key: 'dsh', name: 'DeepSeek Harness', state: 'missing', installed: false,
   bin: 'dsh-acp.cmd', warnNow: 'Runtime missing', why: 'Runtime missing' };
 
-test('account runtime setup offers a local install and then a real execution test in the same drawer', () => {
+test('account runtimes expose installation and a separate execution test once detected', () => {
   const f = fixture();
   for (const installer of ['npm', 'managed']) {
     const agent = { key: 'fixture', name: 'Fixture ACP', state: 'missing', installed: false, installer,

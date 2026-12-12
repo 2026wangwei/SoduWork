@@ -2,11 +2,12 @@
 
 [简体中文](acp-runtimes.md) · **English** · [Documentation](README.md)
 
-In **Settings → Engine Management → Agent**, select the machine that will run the task. Each card installs, configures and tests the runtime on that machine. A remote Runner uses its own operating-system account for vendor configuration.
+In **Settings → Engine Management → Agent**, open the card for the runtime on the machine that will execute the task.
 
-1. When the card offers **Install**, click it and wait for the download and installation to finish. SoduWork keeps the pinned release in its own installation directory. If the card shows installation instructions or platform information, follow the vendor guide for the selected machine and make the ACP executable discoverable by the Runner. If you change the Runner’s startup environment, restart that Runner and refresh detection. MuseApp offers service configuration instructions.
-2. Open **Details** for the account or model setup. If a terminal command is shown, run it on the selected machine as the same operating-system user as the Runner. It uses the actual executable path, including for CLIs installed in a private directory. For an ACP-only bridge, authenticate through the underlying vendor CLI or service.
-3. Run the card’s test. It sends a short request to the vendor model and checks the reply, and may use vendor credits. Detection confirms that the executable was found. A successful test confirms that the selected machine completed a model turn.
+1. Click **Install**. SoduWork opens a new local Pi conversation and fills in the request with the selected runtime and Runner. Send that request to see the installation card. Ordinary chat messages about installation do not start a managed job.
+2. Check the machine, installation method and runtime version on the card. Click **Confirm installation** to start the download. The card reports progress and refreshes detection when installation finishes. For **Installation instructions** or **Platform details**, follow the provider guide and refresh detection on the selected Runner. MuseApp uses **Configure service**.
+3. If the runtime needs an account or model configuration, follow the card instructions on the selected machine using the operating-system account that runs the Runner. Copy the command from the card when provided. For an ACP bridge, complete sign-in in the underlying vendor CLI or service.
+4. Click **Run execution test** when ready. The test sends a short request and checks the reply, which may use vendor credits. The installation result and execution-test result are recorded separately. Opening a saved conversation shows the last recorded result. Click **Check again** to inspect the current installation.
 
 ## Providers and launch commands
 
@@ -29,21 +30,23 @@ The reference version of Multica registers 31 provider families and the Oh My Pi
 | Google Antigravity | `antigravity` | Native release | `agy acp --process-per-session` |
 | MiniMax Code | `mcode` | Private npm | `mcode acp` |
 | OpenClaw | `openclaw` | Private npm | `openclaw acp` |
-| Hermes Agent | `hermes` | Vendor installer | `hermes acp` |
+| Hermes Agent | `hermes` | Dedicated Python environment | `hermes acp` |
 | Reasonix | `reasonix` | Private npm | `reasonix acp` |
 | Qoder CLI CN | `qoderclicn` | Private npm | `qoderclicn --acp` |
 | TRAE CLI | `traecli` | Vendor installer | `traecli acp serve` |
-| QwenPaw | `qwenpaw` | Vendor installer | `qwenpaw acp` |
+| QwenPaw | `qwenpaw` | Dedicated Python environment | `qwenpaw acp` |
 | ZeroClaw | `zeroclaw` | Vendor installer | `zeroclaw acp` |
-| Oh My Pi | `omp` | Vendor installer | `omp acp` |
+| Oh My Pi | `omp` | Native release | `omp acp` |
 | CodeArts Agent | `codearts` | Vendor installer | `codearts acp` |
 | DevEco Code | `deveco` | Private npm | `deveco acp` |
 | ZCode | `zcode` | Vendor installer | `zcode-acp-server` |
 | MuseApp | `museapp` | Service setup | Bundled receptionist v1 bridge |
 
-Of these 26 adapters, 12 provide pinned npm installs, four offer native installs on platforms with a cataloged release, nine use vendor installation instructions, and MuseApp connects to an existing service. Native installation verifies the release SHA-256. Muse Code has native packages for macOS, Linux and Windows on x64 and arm64. Cursor Agent, Devin CLI and Google Antigravity have native packages for Windows x64 and arm64. Other platforms can open the vendor guide from the card.
+Of these 26 adapters, 12 use private npm packages, five use native releases on supported platforms, two use managed Python environments, six use vendor installation instructions, and MuseApp connects to an existing service. Each npm runtime has its own package directory. SoduWork provides Node.js 22.23.3 for these runtimes and Node.js 24.18.0 for OpenClaw. Hermes Agent and QwenPaw each get a separate virtual environment using Python 3.12.15. Runtimes with the same interpreter version can share the verified interpreter download. Packages and virtual environments stay with their runtime. A remote Runner prepares these files on its own machine.
 
-Among the platform-limited npm recipes, Copilot, Droid, Grok and Reasonix ship x64 and arm64 packages for all three systems. DimCode ships both architectures for macOS and Linux, and x64 for Windows. DevEco Code ships both architectures for macOS and x64 for Windows. Other recipes follow the publisher’s Node.js and host prerequisites. The source link in the card provides the installation requirements.
+Native installation verifies the release SHA-256. Muse Code and Oh My Pi have packages for macOS, Linux and Windows on x64 and arm64. Oh My Pi ships a standalone executable with Bun built in. Cursor Agent, Devin CLI and Google Antigravity have native packages for Windows x64 and arm64. Check the card for the supported release on the target machine. Vendor authentication, credentials and remote services remain under the control of the runtime provider and the Runner’s operating-system account.
+
+Among the platform-limited npm recipes, Copilot, Droid, Grok and Reasonix ship x64 and arm64 packages for all three systems. DimCode ships both architectures for macOS and Linux, and x64 for Windows. DevEco Code ships both architectures for macOS and x64 for Windows. Consult the card’s vendor link for additional platform requirements.
 
 Claude ACP uses the Claude Code login or API configuration and needs Git on Windows. The MiniMax npm package provides `code-acp` and may download `mcode` on first launch. The international and Chinese editions of Qoder use separate npm packages and accounts. Set up and start the Gateway before using OpenClaw. Amp and ZCode each require their own host program and an ACP bridge. Muse Code uses the vendor’s experimental ACP mode.
 

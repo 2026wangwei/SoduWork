@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TypeGuard
 
 CATALOG_PATH = Path(__file__).with_suffix('.json')
+PINNED_TOOLCHAINS = json.loads(CATALOG_PATH.with_name("agent_toolchains.json").read_text(encoding="utf8"))
 _ID = re.compile(r'[a-z][a-z0-9-]{0,39}')
 _ENV = re.compile(r'[A-Z_][A-Z0-9_]{0,127}')
 _VERSION = re.compile(r'\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?')
@@ -92,7 +93,12 @@ def validate_catalog(data: dict) -> dict[str, dict]:
         install = row.get('install')
         if not isinstance(install, dict) or install.get('installer') not in {'npm', 'managed', 'manual'}:
             raise ValueError(f'{key}: unsupported installer')
-        if install['installer'] == 'managed' and key != 'opencode':
+        if 'pythonPackage' in install:
+            from .services.agent_python_packages import validate_package
+            if install['installer'] != 'managed' or runner['adapter'] != 'acp' or install.get('probe') != 'acp':
+                raise ValueError(f'{key}: Python wheels require a managed ACP installer')
+            validate_package(install, runner['bins'])
+        if install['installer'] == 'managed' and key != 'opencode' and 'pythonPackage' not in install:
             raise ValueError(f'{key}: no reviewed managed installer is registered')
         if 'nativeRelease' in install:
             from .services.acp_native_packages import validate_release
@@ -117,6 +123,9 @@ def validate_catalog(data: dict) -> dict[str, dict]:
                 raise ValueError(f'{key}: invalid installation platforms')
         if install['installer'] == 'npm' and not re.fullmatch(r'(?:@[a-z0-9._-]+/)?[a-z0-9._-]+', str(install.get('pkg') or '')):
             raise ValueError(f'{key}: invalid npm package name')
+        for field, family in (("nodeVersion", "node"), ("pythonVersion", "python")):
+            if field in install and (not isinstance(install[field], str) or install[field] not in PINNED_TOOLCHAINS[family]):
+                raise ValueError(f'{key}: missing reviewed {family} distribution')
         if 'version' in install and (not isinstance(install['version'], str) or
                                      not _VERSION.fullmatch(install['version'].strip())):
             raise ValueError(f'{key}: invalid package version')

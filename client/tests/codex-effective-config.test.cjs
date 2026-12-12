@@ -80,7 +80,10 @@ import runner_main
 local_base._PROFILES['codex']['bin'] = lambda: sys.executable
 local_base._codex_bin = lambda: sys.executable
 codex_account_acp.adapter_bin = lambda: sys.executable
-codex_account_acp.runtime_issue = lambda: ''
+def fixture_adapter_issue(selected=None):
+    assert selected is None or selected == sys.executable, 'Unexpected ACP adapter selected'
+    return ''
+codex_account_acp.runtime_issue = fixture_adapter_issue
 original_argv = local_process._command_argv
 def argv(exe, args, ws, cfg, prof):
     actual = original_argv(exe, args, ws, cfg, prof)

@@ -141,29 +141,29 @@ def manage(key, spec, action, say, probe):
                 and not probe(str(active[0]))):
             return True, f"版本 {version} 已安装并通过 ACP 握手。"
         root.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="setup-", dir=root) as temp:
-            stage = Path(temp)
-            payload, contents = stage / "payload", stage / "contents"
-            contents.mkdir()
-            _download(asset["url"], payload, asset["sha256"], say, name=key, max_bytes=_DOWNLOAD_LIMIT)
-            exe = contents / asset["entry"]
-            if asset["format"] == "zip":
-                _unpack(payload, contents)
-            else:
-                exe.parent.mkdir(parents=True, exist_ok=True)
-                payload.replace(exe)
+        directory = root / ("release-" + uuid.uuid4().hex)
+        directory.mkdir()
+        published = False
+        try:
+            with tempfile.TemporaryDirectory(prefix="setup-", dir=root) as temp:
+                payload = Path(temp) / "payload"
+                _download(asset["url"], payload, asset["sha256"], say, name=key, max_bytes=_DOWNLOAD_LIMIT)
+                exe = directory / asset["entry"]
+                if asset["format"] == "zip":
+                    _unpack(payload, directory)
+                else:
+                    exe.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(payload, exe)
             if not exe.is_file():
                 raise ValueError("安装包缺少声明的 ACP 程序。")
             exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
             if issue := probe(str(exe)):
                 return False, issue
-            # Existing sessions can still use their original executable and its sidecar files.
-            directory = root / ("release-" + uuid.uuid4().hex)
-            contents.rename(directory)
-            try:
-                _atomic_json(root / "active.json", {"directory": directory.name, "entry": asset["entry"],
-                                                    "version": version, "sha256": asset["sha256"]})
-            except OSError:
+            # Publish the receipt without moving a directory containing recently used executables.
+            _atomic_json(root / "active.json", {"directory": directory.name, "entry": asset["entry"],
+                                                "version": version, "sha256": asset["sha256"]})
+            published = True
+        finally:
+            if not published:
                 shutil.rmtree(directory)
-                raise
     return True, f"已安装 {version} 并通过 ACP 握手。请按厂商要求登录，再测试对话。"

@@ -986,7 +986,8 @@
         "install_how": "由 SoduWork 在所选执行机安装 openclaw。",
         "config_how": "在执行机上运行 openclaw onboard，配置模型以及 Gateway 的连接和认证，启动 Gateway 后再测试。",
         "config_path": "",
-        "probe": "acp"
+        "probe": "acp",
+        "nodeVersion": "24.18.0"
       }
     },
     {
@@ -1015,13 +1016,21 @@
         ]
       },
       "install": {
-        "installer": "manual",
-        "accountArgs": [
-          "model"
-        ],
-        "source": "https://github.com/NousResearch/hermes-agent/blob/main/apps/docs/content/zh-Hans/user-guide/features/acp.md",
-        "blurb": "Hermes Agent · ACP",
-        "install_how": "按 Hermes Agent 文档安装 CLI，并在同一个 Python 环境安装 ACP 扩展依赖。将 hermes 加入执行机 PATH。",
+          "installer": "managed",
+          "pythonVersion": "3.12.15",
+          "pythonPackage": {
+            "name": "hermes-agent",
+            "version": "0.19.0",
+            "command": "hermes",
+            "extras": ["acp"],
+            "url": "https://files.pythonhosted.org/packages/e5/30/c85be8290e9565dc3c7a9720e93f3e59e09b1b163487be4946c3aa848f80/hermes_agent-0.19.0-py3-none-any.whl",
+            "sha256": "bd0bac012aee38a60894781f4597dc29ee7bedb3448540249921f10d3bef327f"
+          },
+          "platforms": ["win32-x64", "linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"],
+          "accountArgs": ["model"],
+          "source": "https://pypi.org/project/hermes-agent/0.19.0/",
+          "blurb": "Hermes Agent · ACP",
+          "install_how": "在所选执行机准备独立的 Python 环境，安装 Hermes Agent 及其 ACP 依赖，然后验证握手。",
         "config_how": "完成 Hermes 的模型提供方配置，再测试 hermes acp。",
         "config_path": "",
         "probe": "acp"
@@ -1175,13 +1184,20 @@
         ]
       },
       "install": {
-        "installer": "manual",
-        "accountArgs": [
-          "init"
-        ],
-        "source": "https://github.com/agentscope-ai/QwenPaw/blob/main/website/public/docs/quickstart.en.md",
-        "blurb": "QwenPaw · ACP",
-        "install_how": "按 QwenPaw 快速入门安装 CLI，将 qwenpaw 加入执行机 PATH。",
+          "installer": "managed",
+          "pythonVersion": "3.12.15",
+          "pythonPackage": {
+            "name": "qwenpaw",
+            "version": "2.3.0.post1",
+            "command": "qwenpaw",
+            "url": "https://files.pythonhosted.org/packages/81/92/9dde3fb2db4456cd24880965cbccd1f4f1b9500634274dc42cce410a6e44/qwenpaw-2.3.0.post1-py3-none-any.whl",
+            "sha256": "dffb8d4cd548eeea0e91fe9abaf761b8162bb94c95556659b4b91688409727ac"
+          },
+          "platforms": ["win32-x64", "linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"],
+          "accountArgs": ["init"],
+          "source": "https://pypi.org/project/qwenpaw/2.3.0.post1/",
+          "blurb": "QwenPaw · ACP",
+          "install_how": "在所选执行机准备独立的 Python 环境，安装 QwenPaw 及其依赖，然后验证握手。",
         "config_how": "完成 QwenPaw 的初始化和模型配置，再测试 qwenpaw acp。",
         "config_path": "",
         "probe": "acp"
@@ -1257,7 +1273,48 @@
         "install_how": "按 Oh My Pi 文档安装独立的 omp 程序，或通过厂商支持的 Bun 环境安装。",
         "config_how": "启动 omp，完成所选模型提供方的授权后测试 ACP 连接。",
         "config_path": "",
-        "probe": "acp"
+        "probe": "acp",
+        "nativeRelease": {
+          "version": "19.5.1",
+          "platforms": {
+            "linux-x64": {
+              "url": "https://github.com/can1357/oh-my-pi/releases/download/v19.5.1/omp-linux-x64",
+              "sha256": "c87d455208e2bb0787f5ede29384272aff0b1be833fe303cc53c0d494a893148",
+              "format": "file",
+              "entry": "omp"
+            },
+            "linux-arm64": {
+              "url": "https://github.com/can1357/oh-my-pi/releases/download/v19.5.1/omp-linux-arm64",
+              "sha256": "0ef2dd64f3e450be8bd8afaec574779296d7c38abff2cb43c393d434d6332dda",
+              "format": "file",
+              "entry": "omp"
+            },
+            "macos-x64": {
+              "url": "https://github.com/can1357/oh-my-pi/releases/download/v19.5.1/omp-darwin-x64",
+              "sha256": "8e1867dadaf86c2249ef1cf42455726f505d9208ca051396da17418013ac4298",
+              "format": "file",
+              "entry": "omp"
+            },
+            "macos-arm64": {
+              "url": "https://github.com/can1357/oh-my-pi/releases/download/v19.5.1/omp-darwin-arm64",
+              "sha256": "1aed978fbff8fe8e735f0be59574be14ed9731037dfce09c16c9470ca974401f",
+              "format": "file",
+              "entry": "omp"
+            },
+            "windows-x64": {
+              "url": "https://github.com/can1357/oh-my-pi/releases/download/v19.5.1/omp-windows-x64.exe",
+              "sha256": "7e95de8455a0b620ec7e4d4ca8eb5328b6c160cdbe00c1d72417788d8bcb9761",
+              "format": "file",
+              "entry": "omp.exe"
+            },
+            "windows-arm64": {
+              "url": "https://github.com/can1357/oh-my-pi/releases/download/v19.5.1/omp-windows-arm64.exe",
+              "sha256": "71dd51e45f275c7031cb21129cc4a8ca8b3fd633b6ffc9f12685daa539ec820a",
+              "format": "file",
+              "entry": "omp.exe"
+            }
+          }
+        }
       }
     },
     {

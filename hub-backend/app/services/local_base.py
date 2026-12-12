@@ -190,12 +190,12 @@ def _pi_cli_js() -> str | None:
     has no native executable; similarly named npm packages are unrelated.
     """
     bundled = _bundled_pi_cli_js()
-    if bundled:
+    if bundled and _bundled_pi_node():
         return bundled
     root = _npm_root()
     from . import agent_npm_runtime
     for candidate in dict.fromkeys([root, *_npm_roots()]):
-        entry = agent_npm_runtime.package_entry("@earendil-works/pi-coding-agent", "pi", candidate)
+        entry = agent_npm_runtime.package_entry("@earendil-works/pi-coding-agent", "pi", candidate, key="pi")
         if entry:
             return entry
     if not root:
@@ -212,7 +212,7 @@ def _pi_bin() -> str | None:
     if not entry:
         return None
     bundled = _bundled_pi_node()
-    if bundled:
+    if bundled and entry == _bundled_pi_cli_js():
         return bundled
     from . import agent_npm_runtime
     from .agent_installation import selected_manifest
@@ -224,19 +224,19 @@ def _pi_bin() -> str | None:
                 engine = str((json.load(stream).get("engines") or {}).get("node") or "")
         except (OSError, ValueError, TypeError, AttributeError):
             pass
-    node = agent_npm_runtime.node_env("pi", engine=engine)
+    node = agent_npm_runtime.node_env("pi", engine=engine, executable=entry)
     return node.get("nodePath") if node.get("ok") else None
 
 
 def _codex_bin() -> str | None:
     """Prefer owned packages and only execute a native Windows platform binary."""
     from .agent_npm_runtime import package_roots, private_bin, runtime_target
-    private = private_bin(["codex"]) if not _WIN else ""
+    private = private_bin(["codex"], key="codex") if not _WIN else ""
     if private:
         return private
     exe = "codex.exe" if _WIN else "codex"
     cands: list[str] = []
-    system, arch = runtime_target()
+    system, arch = runtime_target(key="codex")
     if system == "darwin" and not _WIN:
         from .agent_installation import macos_codex_cli
         desktop = macos_codex_cli()
@@ -245,7 +245,7 @@ def _codex_bin() -> str | None:
     suffix = {"win32": "-pc-windows-msvc", "linux": "-unknown-linux-musl", "darwin": "-apple-darwin"}.get(system)
     if arch and suffix:
         triple = ("x86_64" if arch == "x64" else "aarch64") + suffix
-        for root in dict.fromkeys([*package_roots(_npm_root()), *_npm_roots()]):
+        for root in dict.fromkeys([*package_roots(_npm_root(), key="codex"), *_npm_roots()]):
             package = os.path.join(root, "@openai", "codex")
             try:
                 with open(os.path.join(package, "package.json"), encoding="utf-8") as stream:
@@ -1188,7 +1188,7 @@ def _prepare_codex_home(env: dict) -> None:
 
 
 def bind_command_environment(env: dict, argv: list[str]) -> dict:
-    """Bind child Node lookup to this launch's command, without rediscovery."""
+    """Bind child interpreter lookup to this launch's command, without rediscovery."""
     from .agent_installation import prepend_node_path
     command = argv
     # Only unwrap our bridge. A custom wrapper may use the same option names
@@ -1196,7 +1196,13 @@ def bind_command_environment(env: dict, argv: list[str]) -> dict:
     if (len(argv) > 2 and argv[0] == sys.executable
             and argv[1] in ("--acp-bridge", _acp_agents._bridge_path())
             and "--" in argv):
-        command = argv[argv.index("--") + 1:]
+        separator = argv.index("--")
+        command = argv[separator + 1:]
+        if command and "--agent-name" in argv[:separator]:
+            key = argv[argv.index("--agent-name") + 1]
+            if (_acp_agents.CATALOG.get(key) or {}).get("pythonPackage"):
+                from . import agent_python_packages
+                agent_python_packages.bind_environment(env, key, command[0])
     if command and os.path.basename(command[0]).lower() in ("node", "node.exe"):
         prepend_node_path(env, command[0])
     return env
@@ -1228,7 +1234,14 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
     env.setdefault("PYTHONIOENCODING", "utf-8")
     for k in ("NODE_OPTIONS", "ELECTRON_RUN_AS_NODE"):
         env.pop(k, None)
-    if prof is _PROFILES.get("pi") and _bundled_pi_node():
+    agent_key = (prof.get("acp_key") or ("pi" if prof is _PROFILES.get("pi") else
+                 "codex" if prof is _PROFILES.get("codex") else cfg.get("local_cli")))
+    if agent_key and agent_key in _PROFILES:
+        from . import agent_environments, agent_npm_runtime
+        if agent_environments.installing_key() == agent_key or agent_environments.owns_npm(agent_key):
+            program = _pi_cli_js() if agent_key == "pi" else _PROFILES[agent_key]["bin"]()
+            agent_npm_runtime.bind_agent_environment(env, agent_key, program or "")
+    if prof is _PROFILES.get("pi") and _bundled_pi_cli_js() and _bundled_pi_node():
         env["ELECTRON_RUN_AS_NODE"] = "1"
     work_root = str((cfg or {}).get("local_workspace_root") or "").strip()
     if prof.get("acp_key") == "dsh":

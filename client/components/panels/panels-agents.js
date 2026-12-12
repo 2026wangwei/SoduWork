@@ -443,7 +443,7 @@ function _agMachineHtml(m) {
   const envCopy = env.ok
     ? '<span translate="no">Node ' + esc(env.node || '?') + ' · npm ' + esc(env.npm || '?') +
       '</span> · <span>账号型助手使用厂商账号，共享模型可在详情中选择。</span>'
-    : '<span>运行环境会由 SoduWork 自动准备；无需手动安装 Node/npm。</span>';
+    : '<span>安装时会检查所选底座需要的运行环境。</span>';
   return '<section class="rn-section ag-section">' +
     '<div class="rn-section-head"><div><span class="cfg-eyebrow" data-i18n="eyebrow.my_agents">MY AGENTS</span>' +
       '<h3>本机 AI 助手</h3><p>' +
@@ -860,7 +860,8 @@ async function _agRun(ak, action) {
   const { rid, key } = _agParse(ak);
   const scope = _agScopeEpoch;
   const ownerScope = _agScope;
-  const agent = (_agMachines().find(m => (m.runnerId || '') === rid)?.agents || []).find(a => a.key === key);
+  const machine = _agMachines().find(m => (m.runnerId || '') === rid);
+  const agent = (machine?.agents || []).find(a => a.key === key);
   if (!agent) return;
   if ((agent.installer === 'manual' || agent.installSupported === false) &&
       ['install', 'update', 'repair', 'check'].includes(action)) return;
@@ -869,6 +870,20 @@ async function _agRun(ak, action) {
     const status = _agPresentation(agent, ak);
     if (status.state === 'broken') action = 'repair';
     else if (status.installed) action = 'update';
+    else if (status.state === 'missing' || status.state === 'setup') {
+      if (!rid || typeof window.openCreateEntry !== 'function') {
+        window.petSay?.(_agTx('无法打开安装对话，请重新探测执行机后重试。'));
+        return;
+      }
+      const name = String(agent.name || key);
+      const runnerName = String(machine.label || rid);
+      const prefill = _agTx('请在「{runner}」安装 {agent}。请先检查运行环境和安装方式，安装后引导我配置并验证。')
+        .replace(/\{(runner|agent)\}/g, (_, field) => field === 'runner' ? runnerName : name);
+      closeAgentsPanel();
+      window.openCreateEntry({tab:'chat', newSession:true, adapterId:'pi', prefill, agentInstallOwner:ownerScope,
+        agentInstallRequest:{key, runnerId:rid, name, runnerName, machineScope:machine.scope || ''}});
+      return;
+    }
   }
   const previousJob = _agJobs[ak];
   if (previousJob?.state === 'running') return;

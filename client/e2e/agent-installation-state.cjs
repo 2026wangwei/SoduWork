@@ -44,7 +44,7 @@ if (typeof electron === 'string') {
     // Resolve the isolated Agent surface from the desktop entry's production declarations.
     const scripts = Array.from(fs.readFileSync(path.join(client,'desk.html'),'utf8')
       .matchAll(/<script\s+src=["']([^"']+)["']/g), match => match[1])
-      .filter(file => /\/(?:agent-brand|panels-agents|panels-runners|codex-auth-dialog)\.js$/.test(file));
+      .filter(file => /\/(?:agent-brand|panels-agents|panels-runners|codex-auth-dialog|agent-setup-chat|agent-install-controller)\.js$/.test(file));
     for (const file of scripts)
       await js(`new Promise((resolve,reject)=>{const e=document.createElement('script');e.src=${JSON.stringify(pathToFileURL(path.join(client,file)).href)};e.onload=()=>resolve(true);e.onerror=()=>reject(Error('Script failed'));document.body.appendChild(e)})`);
     const agents = [
@@ -101,11 +101,14 @@ if (typeof electron === 'string') {
       fixture.machines[0].agents.pop(); _agLoad(true)`);
     report.cases.push({decodedRuntimeIcons:decodedBrands.length, manualSetupReachable:true});
     await js(`window.provider={key:'codebuddy',name:'CodeBuddy Code',state:'missing',setupState:'missing',
-      installed:false,present:false,installer:'npm',modelPick:false};
+      installed:false,present:false,installer:'npm',modelPick:false,
+      dependencyEnvironment:{scope:'agent',runtime:'node',version:'22.23.3',supported:true}};
       fixture.machines[0].agents.push(provider,
         {key:'museapp',name:'MuseApp',state:'missing',installer:'manual',installHow:'Configure the receptionist endpoint.'},
         {key:'dim',name:'DimCode',state:'missing',installer:'npm',installSupported:false,source:'https://example.test/platforms'});
       window.beforeProvider={...SoduWorkAPI};
+      window.openCreateEntry=payload=>{window.installEntry=payload};
+      window.testScope='fixture-owner'; SoduWorkAPI.taskStorageKey=()=>testScope;
       SoduWorkAPI.agentInstall=async(key,action,runner)=>{requests.push({key,action,runner});return {jobId:'fixture-provider-install'}};
       SoduWorkAPI.agentProbe=async(key,model,runner)=>{requests.push({key,action:'probe',runner});return {jobId:'fixture-provider-probe'}};
       SoduWorkAPI.agentJob=async id=>{
@@ -124,25 +127,42 @@ if (typeof electron === 'string') {
       await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))`);
     }
     await js(`document.querySelector('[data-ak="fixture-runner~codebuddy"] [data-ainstall]').click()`);
-    const drawerProbe = `document.querySelector('.ag-drawer [data-aprobe="fixture-runner~codebuddy"]:enabled')`;
-    await waitDOM(drawerProbe);
-    assert.equal(await js("document.querySelector('.ag-drawer .cfg-state').textContent"),'待实测');
-    await js(`Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{window.copied=value}}});
-      document.querySelector('.ag-drawer [data-acopycmd]').click()`);
-    assert.equal(await js('window.copied'), "& 'C:/Fixture Agent/codebuddy.cmd'");
-    await js('delete navigator.clipboard');
-    await js(drawerProbe + '.click()');
-    await waitDOM(`document.querySelector('[data-ak="fixture-runner~codebuddy"]').dataset.agstate === 'ok'`);
-    assert.equal(await js("document.querySelector('.ag-drawer .cfg-state').textContent"),'测通了');
+    assert.equal(await js('installEntry.adapterId'),'pi');
+    assert.match(await js('installEntry.prefill'),/CodeBuddy Code/);
+    assert.equal(await js('installEntry.agentInstallRequest.runnerId'),'fixture-runner');
+    assert.deepEqual(await js('requests'),[]);
+    // The management fixture intercepts navigation; use the production installation card and Runner controller.
+    await js(`window.cardHost=document.body.appendChild(document.createElement('article'));
+      window.saved={}; window.cardContext={owner:'fixture-owner',sessionId:'fixture-chat',
+        isCurrent:()=>true,canAct:()=>true,onChange:progress=>{saved=progress}};
+      AgentSetupChat.render(cardHost,installEntry.agentInstallRequest,cardContext)`);
+    const cardState = `cardHost.querySelector('.agent-setup-chat')?.dataset.state`;
+    await waitDOM(cardState + "==='confirm'");
+    assert.deepEqual(await js('requests'),[]);
+    assert.match(await js('cardHost.textContent'),/Node.js 22.23.3/);
+    await js("cardHost.querySelector('button.primary').click()");
+    await waitDOM(cardState + "==='installed'");
+    assert.match(await js('cardHost.textContent'),/Fixture Agent\/codebuddy.cmd/);
+    assert.equal(await js('requests.length'),1);
+    await js("cardHost.querySelector('button.primary').click()");
+    await waitDOM(cardState + "==='done'");
+    assert.match(await js('cardHost.textContent'),/实测通过/);
+    await js(`AgentSetupChat.reset(); AgentSetupChat.render(cardHost,installEntry.agentInstallRequest,{...cardContext,state:saved});
+      openAgentsPanel(); void 0`);
+    assert.match(await js('cardHost.textContent'),/实测通过/);
+    await waitDOM(`document.querySelector('[data-atoggle="fixture-runner~codebuddy"]')`);
+    await js(`document.querySelector('[data-atoggle="fixture-runner~codebuddy"]').click()`);
     await js(`document.querySelector('.ag-drawer [data-ainstall="fixture-runner~codebuddy"]').click()`);
     await waitDOM(`document.querySelector('.ag-drawer [data-ainstall="fixture-runner~codebuddy"]:enabled')`);
     assert.deepEqual(await js('requests'),[{key:'codebuddy',action:'install',runner:'fixture-runner'},
       {key:'codebuddy',action:'probe',runner:'fixture-runner'}, {key:'codebuddy',action:'update',runner:'fixture-runner'}]);
     await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
-      fixture.machines[0].agents.splice(-3); requests.length=0; window.SoduWorkAPI=beforeProvider; _agLoad(true)`);
+      fixture.machines[0].agents.splice(-3); requests.length=0; window.SoduWorkAPI=beforeProvider;
+      fixture.machines[0].agents.find(a=>a.key==='kimi').setupState='broken';
+      cardHost.remove(); _agLoad(true)`);
     report.cases.push({accountAgentInstallAndProbe:true,remoteSetup:true,platformUnavailable:true});
     await js(`document.querySelector('[data-ainstall="fixture-runner~kimi"]').click()`);
-    assert.deepEqual(await js('requests'),[{key:'kimi',action:'install',runner:'fixture-runner'}]);
+    assert.deepEqual(await js('requests'),[{key:'kimi',action:'update',runner:'fixture-runner'}]);
     await js('closeAgentsPanel();openAgentsPanel();void 0;'); await delay(1100);
     assert.equal(await js(`_agJobs['fixture-runner~kimi'].state`),'done');
     await js(`dispatchEvent(new Event('soduwork-data-scope-changed'));void 0;`);
