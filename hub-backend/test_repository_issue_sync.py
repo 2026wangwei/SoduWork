@@ -1074,6 +1074,28 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
         await worker.tick()
         self.assertEqual(self.scanner.call_count, calls + 1)
 
+    async def test_generic_push_reports_indexed_rejections_and_idempotent_acceptance(self):
+        token = uuid.uuid4().hex
+        async with self.sessions() as session:
+            session.add(models.Integration(id="generic", name="Generic", ingest_token=token))
+            await session.commit()
+
+        async def push(body):
+            response = await self.http.post("/api/v1/ingest", json=body, headers={"X-Ingest-Token": token})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        invalid = {"title": "Missing ID"}
+        valid = {"external_id": "item", "title": "Ownerless"}
+        mixed = await push({"items": [invalid, valid, None]})
+        self.assertFalse(mixed["ok"])
+        self.assertEqual((mixed["count"], mixed["assigned"], mixed["unassigned"]), (3, 0, 1))
+        self.assertEqual(mixed["rejected"], [{"index": 0, "reason": "missing external_id"},
+                                             {"index": 2, "reason": "expected an object"}])
+        self.assertFalse((await push(invalid))["ok"])
+        self.assertTrue((await push(valid))["ok"])
+        self.assertEqual(await self.counts(), (1, 0))
+
     async def test_managed_repository_excludes_legacy_ingestion_even_while_paused(self):
         task_id = await self.first_import()
         async with self.sessions() as session:
@@ -1086,11 +1108,11 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
             async with self.sessions() as session:
                 integration = await session.get(models.Integration, "integration")
                 for iid in (1, 2):
-                    result = await aggregation.ingest_one(session, integration, {
+                    result = await aggregation.ingest_many(session, integration, [{
                         "external_id": str(iid), "title": "Legacy overwrite", "status": "done",
                         "external_url": "https://git.example/Industrialagents/soduwork/-/issues/" + str(iid),
-                    })
-                    self.assertEqual(result.get("skipped"), "repository_issue_subscription")
+                    }])
+                    self.assertEqual((result["skipped"], result["unassigned"], result["rejected"]), (1, 0, []))
                 task = await session.get(models.Task, task_id)
                 self.assertEqual((task.title, task.status), ("Local title", "doing"))
             self.assertEqual(await self.counts(), (1, 1))
