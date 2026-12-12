@@ -741,6 +741,35 @@ test('旧回执缺失阶段时间时只恢复状态，空同步和重开都不�
   }
 });
 
+test('legacy receipt display times do not become delivery or read timestamps on upgrade', async () => {
+  for (const [status, field] of [['delivered', 'deliveredAt'], ['read', 'readAt']]) {
+    for (const durable of [false, true]) {
+      const [sent, receipt] = cachedSenderRows();
+      sent.status = sent.sentStatus = status;
+      // Old clients displayed the send time when a phase timestamp was unknown.
+      receipt.id = 'mate_receipt_server-1';
+      receipt.receiptStatus = status;
+      receipt.at = sent.at;
+      const { view, persistence, values } = await cachedNoticeFixture([sent, receipt], durable);
+      await view.sync.restore();
+      assert.equal(view.sync.rows('sent')[0][field], null);
+      await view.sync.refresh('sent');
+      assert.equal(view.sync.rows('received', true)[0].at, null);
+      const reopened = fixture({ persistence, values });
+      await reopened.sync.restore();
+      const restored = reopened.sync.rows('sent')[0];
+      assert.equal(restored.status, status);
+      assert.equal(restored[field], null);
+      // A real server timestamp is authoritative even within the same millisecond.
+      reopened.api.mateMessages = async () => ({ ok: true, items: [
+        message({ senderId: 'user-a', recipientId: 'user-b', status, [field]: sent.at }),
+      ] });
+      await reopened.sync.refresh('sent');
+      assert.equal(reopened.sync.rows('sent')[0][field], sent.at);
+    }
+  }
+});
+
 test('启动身份未就绪时也不能将他人的已读回执重建为发送人自己的已读证明', async () => {
   const [sent, receipt] = cachedSenderRows();
   receipt.ownerId = 'user-c';

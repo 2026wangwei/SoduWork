@@ -180,6 +180,9 @@ async function prepare(session, ids, options = {}) {
   if (manifestRevision && verified?.revision !== manifestRevision) throw Error('本轮交付清单已经变化，请刷新后重新交付');
   const declared = verified?.manifest || (frozenFiles ? null : contract.readManifest(root));
   if (declared?.invalid) throw Error(declared.reason);
+  if (!frozenFiles && options.listedManifestRevision !== undefined &&
+      options.listedManifestRevision !== contract.handoffManifestRevision(declared))
+    throw Error('成果清单已更新，请重新打开发送卡');
   // Evidence can live in a reserved directory. Index its identity without
   // applying the stricter export-path policy to files that will not be exported.
   const evidencePath = value => String(value || '').replace(/\\/g, '/').normalize('NFC');

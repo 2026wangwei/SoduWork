@@ -799,6 +799,21 @@ test('output IPC preserves manifest exclusions on live versions and after reopen
   assert.deepEqual(reopened, live);
 });
 
+function handoffContext(f, session) {
+  const handlers = new Map();
+  const frame = {}, sender = { mainFrame: frame, isDestroyed: () => false,
+    getURL: () => require('node:url').pathToFileURL(require.resolve('../desk.html')).href };
+  const event = { sender, senderFrame: frame };
+  session.attachedWindow = { webContents: sender }; session.usageIdentity = {};
+  require('../main/pi-session/artifact-ipc').install({ app: { getPath: () => f.profile },
+    ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, BrowserWindow: {},
+    session: new Map([[f.id, session]]), workDir: () => f.root });
+  const api = { outputs: (ref, options) => handlers.get('pi-session-outputs')(event, ref, options),
+    checkMateOutput: (ref, id, expected) => handlers.get('mate-message-prepare-output')(event, ref, id, { ...expected, checkOnly: true }),
+    prepareMateOutput: (...args) => handlers.get('mate-message-prepare-output')(event, ...args) };
+  return { ref: f.id, api };
+}
+
 test('teammate handoff sends the chosen frozen plugin and its independent image after the workspace is gone', async t => {
   const f = fixture(t);
   const runtime = require('../main/conversation/artifact-runtime');
@@ -820,19 +835,9 @@ test('teammate handoff sends the chosen frozen plugin and its independent image 
   fs.rmSync(f.cwd, { recursive: true });
   const session = { sessionId: f.id, cwd: f.workspace };
   runtime.bindTurnArchives(session, () => versions.readers(f.profile, f.id, archive, f.guard));
-  const handlers = new Map();
-  const frame = {}, sender = { mainFrame: frame, isDestroyed: () => false,
-    getURL: () => require('node:url').pathToFileURL(require.resolve('../desk.html')).href };
-  const event = { sender, senderFrame: frame };
-  session.attachedWindow = { webContents: sender }; session.usageIdentity = {};
-  require('../main/pi-session/artifact-ipc').install({ app: { getPath: () => f.profile },
-    ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, BrowserWindow: {},
-    session: new Map([[f.id, session]]), workDir: () => f.root });
-  const api = { outputs: (ref, options) => handlers.get('pi-session-outputs')(event, ref, options),
-    checkMateOutput: (ref, id, expected) => handlers.get('mate-message-prepare-output')(event, ref, id, { ...expected, checkOnly: true }),
-    prepareMateOutput: (...args) => handlers.get('mate-message-prepare-output')(event, ...args) };
+  const context = handoffContext(f, session);
+  const { api } = context;
   const { artifacts } = await api.outputs(f.id);
-  const context = { ref: f.id, api };
   const rows = await mate.conversationOutputs(context);
   const incompleteDraft = artifacts.find(item => item.turnId === 'incomplete' && item.relative === 'soduwork-plugin-draft.json');
   assert.match(rows.find(row => row.artifactId === incompleteDraft.artifactId).shareError, /assets\/icon\.svg/);
@@ -886,6 +891,49 @@ test('live teammate handoff packages the selected website and detects edits to a
   await assert.rejects(exporter.prepare(session, web.artifactId, expected), /game\.css/);
 });
 
+test('a handoff cannot absorb a separately listed file between enumeration and preflight', async t => {
+  const f = fixture(t), outputs = require('../main/pi-session/outputs');
+  const mate = require('../components/panels/chat-mate-mention');
+  const context = handoffContext(f, { sessionId: f.id, cwd: f.cwd, outputSnapshot: () => outputs.scan(f.cwd, 0, 0) });
+  const manifest = { schemaVersion: 1, deliverables: [
+    { path: 'report.csv', files: ['legend.txt'] }, { path: 'extra.txt' },
+  ] };
+  const save = () => fs.writeFileSync(path.join(f.cwd, '.soduwork/delivery.json'), JSON.stringify(manifest));
+  fs.mkdirSync(path.join(f.cwd, '.soduwork'), { recursive: true });
+  for (const name of ['report.csv', 'legend.txt', 'extra.txt']) fs.writeFileSync(path.join(f.cwd, name), name);
+  save();
+  const check = context.api.checkMateOutput;
+  context.api.checkMateOutput = (...args) => {
+    manifest.deliverables[0].files.push('extra.txt');
+    save();
+    return check(...args);
+  };
+  const rows = await mate.conversationOutputs(context);
+  assert.ok(rows.some(row => row.name === 'extra.txt' && !row.shareError));
+  const report = rows.find(row => row.name === 'report.csv');
+  assert.match(report.shareError, /成果清单已更新/);
+  assert.equal((await mate.outputPayload(context, [report], 'report-only')).files.length, 0);
+
+  context.api.checkMateOutput = check;
+  const refreshed = await mate.conversationOutputs(context);
+  assert.deepEqual(refreshed.map(row => row.name), ['report.csv']);
+  const payload = await mate.outputPayload(context, refreshed, 'confirmed');
+  const entries = require('../main/plugin-package-reader.cjs')._readEntries(Buffer.from(payload.files[0].data, 'base64'));
+  assert.deepEqual([...entries.keys()].sort(), ['extra.txt', 'legend.txt', 'report.csv']);
+
+  // The entry's own list can stay unchanged while a nested group adds a file.
+  manifest.deliverables[0].files = ['legend.txt'];
+  manifest.deliverables.push({ path: 'legend.txt', files: [] });
+  save();
+  context.api.checkMateOutput = (...args) => {
+    manifest.deliverables[2].files = ['extra.txt'];
+    save();
+    return check(...args);
+  };
+  const nested = await mate.conversationOutputs(context);
+  assert.match(nested.find(row => row.name === 'report.csv').shareError, /成果清单已更新/);
+});
+
 test('a declared multi-file handoff preserves a supporting file and identifies a missing member', async t => {
   const f = fixture(t), runtime = require('../main/conversation/artifact-runtime');
   const outputs = require('../main/pi-session/outputs'), prepare = require('../main/conversation/mate-output.cjs').prepare;
@@ -913,7 +961,11 @@ test('a declared multi-file handoff preserves a supporting file and identifies a
   manifest.deliverables[0].files.push('extra.txt');
   fs.writeFileSync(path.join(f.cwd, '.soduwork/delivery.json'), JSON.stringify(manifest));
   await assert.rejects(prepare(session, report.artifactId, expected), /成果已更新/);
-  manifest.deliverables[0].files.pop();
+  manifest.deliverables[0].files = [];
+  fs.writeFileSync(path.join(f.cwd, '.soduwork/delivery.json'), JSON.stringify(manifest));
+  // A normal renderer clock must not let the single-file path bypass the checked package.
+  await assert.rejects(prepare(session, report.artifactId, { ...expected, listedAt: Math.ceil(Math.max(...fileTimes)) }), /成果已更新/);
+  manifest.deliverables[0].files = ['legend.txt'];
   fs.writeFileSync(path.join(f.cwd, '.soduwork/delivery.json'), JSON.stringify(manifest));
   fs.unlinkSync(path.join(f.cwd, 'legend.txt'));
   await assert.rejects(prepare(session, report.artifactId, expected), /成果依赖缺失：legend\.txt/);

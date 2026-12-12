@@ -243,8 +243,12 @@
       for (const receipt of previous) {
         if (receipt.ownerId && row.senderId && String(receipt.ownerId) !== String(row.senderId)) continue;
         if (statusOrder[receipt.receiptStatus] > statusOrder[status]) status = receipt.receiptStatus;
-        if (receipt.receiptStatus === 'delivered') deliveredAt = Math.max(deliveredAt, stamp(receipt.at));
-        if (receipt.receiptStatus === 'read') readAt = Math.max(readAt, stamp(receipt.at));
+        // Older clients used the send time for display when the phase time was
+        // unknown. Explicit timestamps on the message itself remain authoritative.
+        const at = stamp(receipt.at);
+        if (at === stamp(row.at)) continue;
+        if (receipt.receiptStatus === 'delivered') deliveredAt = Math.max(deliveredAt, at);
+        if (receipt.receiptStatus === 'read') readAt = Math.max(readAt, at);
       }
       if (status !== row.status || status !== row.sentStatus || deliveredAt !== stamp(row.deliveredAt) || readAt !== stamp(row.readAt)) {
         list[index] = { ...row, status, sentStatus: status, deliveredAt: deliveredAt || null, readAt: readAt || null };
@@ -261,9 +265,8 @@
     const state = old.reduce((value, item) => statusOrder[item.receiptStatus] > statusOrder[value] ? item.receiptStatus : value,
       row.status in statusOrder ? row.status : 'accepted');
     const id = 'mate_receipt_' + row.serverMessageId;
-    const prior = old.find(item => item.receiptStatus === state);
-    const at = (state === 'read' ? row.readAt : state === 'delivered' ? row.deliveredAt : row.at) ||
-      prior?.at || (state === 'accepted' ? row.at : null);
+    // The merged message already contains all supported receipt timestamps.
+    const at = (state === 'read' ? row.readAt : state === 'delivered' ? row.deliveredAt : row.at) || null;
     const who = row.recipientName || '对方';
     const original = String(row.text || '').replace(/\s+/g, ' ').trim();
     const assigned = row.kind === 'task_assignment' && original.match(/^.+?将需求「([\s\S]+)」交给你$/);
