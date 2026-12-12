@@ -78,6 +78,7 @@ async function prepare(session, id, expected, app) {
   } else if (item.kind === 'website' || item.handoffFiles?.length || /\.(?:md|markdown)$/i.test(item.relative)) {
     const website = item.kind === 'website';
     const options = { mateWebsite: website, listedAt: expected.listedAt, metadataOnly: checkOnly,
+      expectedRevision: expected.packageRevision,
       maxOutputBytes: limit };
     if (reader && !item.versionId) {
       const files = reader.packageFiles?.(item) || [];
