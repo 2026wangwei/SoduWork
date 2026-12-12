@@ -18,8 +18,9 @@ async function create({ row, read, readWindow, historyPreview = false, deriveInp
     ...(historyOutputTaskIds.length ? { historyOutputTaskIds } : {}),
     displayName: (adapterId === row.adapterId && row.displayName) ||
       require('../agent-runtime/runtime-catalog').runtime(adapterId)?.displayName || adapterId,
-    modelSelection: choice?.name ? { name: choice.name, model: { id: choice.name, label: choice.label,
+    modelSelection: choice?.name ? { name: choice.name, ...(choice.providerId ? { providerId: choice.providerId } : {}), model: { id: choice.name, label: choice.label,
       ...(choice.unavailable ? { unavailable: true } : {}) } } : {},
+    ...(choice?.reasoningEffort ? { thinking: { level: choice.reasoningEffort } } : {}),
     accessControl: { mode: 'readonly', capabilities: [] },
     execution: { readOnly: true, localReplica: true, ...(historyPreview ? {
       ...(requirementPreview ? { requirementPreview: true } : {}),
@@ -75,7 +76,7 @@ async function create({ row, read, readWindow, historyPreview = false, deriveInp
     return { apply, has: index => messages.has(index), snapshot(end = total(), pageRevision) {
       const indices = [...messages.keys()].sort((a, b) => a - b);
       const visible = indices.map(index => messages.get(index));
-      const tools = row.importedHistory || row.deviceHistory ? visible.flatMap((message, after) =>
+      const tools = row.importedHistory || row.deviceHistory || row.cached ? visible.flatMap((message, after) =>
         (Array.isArray(message.historyTools) ? message.historyTools : []).map(tool => ({ ...tool, after }))) : [];
       const first = entryAt(indices[0]), leadingUserSentAt = first?.turnStartedAt;
       const leadingUser = first && !first.isUser && Number.isSafeInteger(first.userIndex) && entryAt(first.userIndex);

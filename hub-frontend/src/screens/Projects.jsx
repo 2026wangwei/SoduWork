@@ -1,4 +1,5 @@
 import { catalogSearchView, scheduleCatalogSearch } from './repository-catalog-search.js'
+import { selectedRepositoryBranch } from './repository-branches.js'
 import { translateText as tx, localeMap, useLocale } from '../i18n.js'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { api, can } from '../api.js'
@@ -216,26 +217,45 @@ function CatalogRepoModal({ pid, clients, onClose, onDone }) {
   }, [sourceId, refresh])
 
   const branchRequest = useRef(0)
+  useEffect(() => () => { branchRequest.current += 1 }, [])
   function changeSource(id) {
     branchRequest.current += 1
     setSelected(null); setBranches([]); setQuery(''); setSourceId(id)
   }
 
-  async function choose(row) {
+  async function loadBranches(row, accountId) {
     const request = ++branchRequest.current
+    const branch = row.defaultBranch || 'main'
+    if (!accountId) { setBranches([branch]); return }
+    setBranches(null)
+    try {
+      const result = await api.repositoryBranches(row.id, accountId)
+      if (request !== branchRequest.current) return
+      const values = result.items || []
+      setBranches(values)
+      const validDefault = selectedRepositoryBranch(values, branch)
+      setForm(current => ({
+        ...current,
+        branch: current.branch === branch ? validDefault : current.branch,
+        mergeBranch: current.mergeBranch === branch ? validDefault : current.mergeBranch,
+      }))
+    } catch (e) {
+      if (request !== branchRequest.current) return
+      setBranches([branch])
+      toast(tx("分支列表暂不可用，可继续使用默认分支：") + e.message)
+    }
+  }
+
+  function choose(row) {
     setSelected(row)
     const branch = row.defaultBranch || 'main'
     setForm({ name: row.displayName || row.fullName, kind: 'other', branch, mergeBranch: branch, localDir: '' })
-    setBranches([branch])
-    if (!clientId) return
-    try {
-      const result = await api.repositoryBranches(row.id, clientId)
-      if (request !== branchRequest.current) return
-      const values = result.items || []
-      setBranches(values.length ? values : [branch])
-    } catch (e) {
-      if (request === branchRequest.current) toast(tx("分支列表暂不可用，可继续使用默认分支：") + e.message)
-    }
+    loadBranches(row, clientId)
+  }
+
+  function changeClient(id) {
+    setClientId(id)
+    if (selected) loadBranches(selected, id)
   }
 
   async function sync() {
@@ -251,7 +271,7 @@ function CatalogRepoModal({ pid, clients, onClose, onDone }) {
 
   async function save() {
     if (!selected) return toast(tx("请选择要加入项目的仓库"))
-    if (!form.branch.trim()) return toast(tx("请选择工作分支"))
+    if (!branches?.length || !form.branch.trim()) return toast(tx("请选择工作分支"))
     setBusy(true)
     try {
       await api.addRepoFromCatalog(pid, {
@@ -268,11 +288,11 @@ function CatalogRepoModal({ pid, clients, onClose, onDone }) {
   useEffect(() => scheduleCatalogSearch(pages, term, api.repositoryCatalog, setSearchResult), [pages, term])
   const search = catalogSearchView(pages, term, searchResult)
   const shown = search.rows
-  return <Modal scope="project-governance" title={tx("从远程仓库目录添加")} icon="box" wide draft={selected ? [selected.id, form] : null} busy={busy || syncing} onClose={onClose} foot={dismiss => <><button className="btn btn-ghost" disabled={busy || syncing} onClick={dismiss}>{tx("取消")}</button><button className="btn btn-primary" disabled={busy || syncing || !selected} onClick={save}>{busy ? tx("正在添加…") : tx("添加到项目")}</button></>}>
+  return <Modal scope="project-governance" title={tx("从远程仓库目录添加")} icon="box" wide draft={selected ? [selected.id, form] : null} busy={busy || syncing} onClose={onClose} foot={dismiss => <><button className="btn btn-ghost" disabled={busy || syncing} onClick={dismiss}>{tx("取消")}</button><button className="btn btn-primary" disabled={busy || syncing || !selected || !branches?.length || !form.branch.trim()} onClick={save}>{busy ? tx("正在添加…") : tx("添加到项目")}</button></>}>
     <div className="pg-catalog-lead"><div><b>{tx("选择真实代码资产，再指定这个项目使用的分支")}</b><span>{tx("同一个远程仓库可以服务多个项目；每个项目独立保存工作分支、合并目标与研发规则。")}</span></div>{canSync && <button className="btn btn-ghost btn-sm" disabled={busy || syncing || !sourceId} onClick={sync}><Icon name="refresh" />{syncing ? tx("同步中…") : tx("同步目录")}</button>}</div>
     <div className="pg-catalog-source">
       <Field label={tx("代码源")}><SelectMenu className="f-in" value={sourceId} onChange={(e) => changeSource(e.target.value)}><option value="">{tx("选择代码源…")}</option>{integrations.map((item) => <option key={item.id} value={item.id}>{item.name} · {String(item.type).toUpperCase()}</option>)}</SelectMenu></Field>
-      <Field label={tx("用于读取的代码账号")}><SelectMenu className="f-in" value={clientId} onChange={(e) => setClientId(e.target.value)}><option value="">{tx("选择 SoduWork…")}</option>{clients.map((client) => <option key={client.id} value={client.id}>{client.name || client.id}{client.online ? tx(" · 在线") : tx(" · 离线")}</option>)}</SelectMenu></Field>
+      <Field label={tx("用于读取的代码账号")}><SelectMenu className="f-in" value={clientId} onChange={(e) => changeClient(e.target.value)}><option value="">{tx("选择 SoduWork…")}</option>{clients.map((client) => <option key={client.id} value={client.id}>{client.name || client.id}{client.online ? tx(" · 在线") : tx(" · 离线")}</option>)}</SelectMenu></Field>
     </div>
     {!integrations.length ? <EmptyPanel icon="plug" title={tx("还没有可用代码源")} text={tx("请先在「系统集成」接入 GitLab 或 GitHub，然后回到这里同步仓库目录。")} /> : <div className="pg-catalog-layout">
       <section className="pg-catalog-browser">
@@ -284,7 +304,7 @@ function CatalogRepoModal({ pid, clients, onClose, onDone }) {
           <SourceField value={form.dataSource || ''} onChange={dataSource => setForm({ ...form, dataSource: dataSource || undefined })} />
           <Field label={tx("在项目中的名称")}><input className="f-in" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
           <Field label={tx("工程类型")}><SelectMenu className="f-in" value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })}>{Object.entries(REPO_KIND).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</SelectMenu></Field>
-          <Field label={tx("工作分支")}><input className="f-in" list="pg-catalog-branches" value={form.branch} onChange={(e) => setForm({ ...form, branch: e.target.value, mergeBranch: form.mergeBranch === form.branch ? e.target.value : form.mergeBranch })} /><datalist id="pg-catalog-branches">{branches.map((branch) => <option value={branch} key={branch} />)}</datalist></Field>
+          <Field label={tx("工作分支")} note={branches === null ? tx("读取中…") : !branches.length ? tx("远端仓库暂无分支。创建分支后再挂进项目。") : ''}><input className="f-in" list="pg-catalog-branches" value={form.branch} onChange={(e) => setForm({ ...form, branch: e.target.value, mergeBranch: form.mergeBranch === form.branch ? e.target.value : form.mergeBranch })} /><datalist id="pg-catalog-branches">{branches?.map((branch) => <option value={branch} key={branch} />)}</datalist></Field>
           <Field label={tx("合并目标")}><input className="f-in" list="pg-catalog-branches" value={form.mergeBranch} onChange={(e) => setForm({ ...form, mergeBranch: e.target.value })} /></Field>
           <Field label={tx("工作区相对子目录")} note={tx("留空时按仓库与分支自动生成")}><input className="f-in" value={form.localDir} onChange={(e) => setForm({ ...form, localDir: e.target.value })} placeholder={tx("例如 apps/web")} /></Field>
         </> : <div className="pg-catalog-prompt"><Icon name="box" /><b>{tx("先选择一个仓库")}</b><span>{tx("随后在这里确认项目分支和工程角色。")}</span></div>}

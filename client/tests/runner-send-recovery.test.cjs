@@ -8,6 +8,17 @@ const delay = require('node:timers/promises').setTimeout;
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 async function until(check) { for (let n = 0; n < 200; n++) { if (check()) return; await delay(5); } throw Error('Recovery condition timed out'); }
 
+test('Runner conversations opened in the same millisecond get distinct archive and dispatch identities', async t => {
+  t.mock.method(Date, 'now', () => 1730000000000);
+  const adapter = createRunnerRuntimeAdapter({ runtimeSpec: catalog.runtime('kimi'),
+    modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture-model', key: 'fixture' } }) } });
+  const open = () => adapter.createSession({ native: { runner: { openOptions: { cwd: os.tmpdir() } } } });
+  const sessions = await Promise.all([open(), open()]);
+  t.after(() => Promise.all(sessions.map(session => session.dispose())));
+  assert.notEqual(sessions[0].id, sessions[1].id);
+  assert.notEqual(getRunnerSessionDetails(sessions[0]).handle.ref, getRunnerSessionDetails(sessions[1]).handle.ref);
+});
+
 async function fixture(t, config = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-send-recovery-'));
   const app = config.persist ? { getPath: () => path.join(root, 'profile') } : undefined;

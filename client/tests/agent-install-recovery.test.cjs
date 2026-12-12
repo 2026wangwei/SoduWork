@@ -13,6 +13,97 @@ function fixture() {
 const broken = { key: 'dsh', name: 'DeepSeek Harness', state: 'missing', installed: false,
   bin: 'dsh-acp.cmd', warnNow: 'Runtime missing', why: 'Runtime missing' };
 
+test('account runtime setup offers a local install and then a real execution test in the same drawer', () => {
+  const f = fixture();
+  for (const installer of ['npm', 'managed']) {
+    const agent = { key: 'fixture', name: 'Fixture ACP', state: 'missing', installed: false, installer,
+      modelPick: false, installHow: 'Install the provider CLI and its adapter.', configHow: 'Sign in on this machine.' };
+    assert.match(f._agRowHtml(agent, { runnerId: 'office' }), /data-ainstall="office~fixture"/);
+    assert.ok(f._agBodyHtml(agent, '', 'office~fixture').includes(agent.installHow));
+    Object.assign(agent, { state: 'ready', installed: true });
+    const status = f._agPresentation(agent, 'office~fixture');
+    assert.equal(status.label, '待实测');
+    assert.equal(status.canProbe, true);
+    assert.match(f._agBodyHtml(agent, '', 'office~fixture'), /data-aprobe="office~fixture"/);
+    assert.equal(f._agPresentation({ ...agent, probe: { ok: true, at: 123 } }, 'office~fixture').label, '测通了');
+  }
+});
+
+test('platform-limited packages and the remote Muse bridge offer their applicable next step', async () => {
+  const f = fixture();
+  const agent = { key: 'fixture', installer: 'npm', installSupported: false, installed: false, state: 'missing',
+    source: 'https://example.test/installation', installHow: 'Check the platform requirements.' };
+  f.fixtureAgent = agent;
+  vm.runInContext('_agData.machines[0].agents=[fixtureAgent]', f);
+  assert.match(f._agRowHtml(agent, {runnerId:'office'}), /data-atoggle="office~fixture"[^>]*>平台说明/);
+  const details = f._agBodyHtml(agent, '', 'office~fixture');
+  assert.match(details, /data-aguide=/);
+  assert.doesNotMatch(details, /data-ainstall=|data-acheck=/);
+  f.SoduWorkAPI = { agentInstall: () => assert.fail('unsupported installation dispatched') };
+  for (const action of ['install','update','repair','check']) await f._agRun('office~fixture', action);
+  assert.equal(vm.runInContext('Object.keys(_agJobs).length', f), 0);
+  assert.match(f._agRowHtml({ ...agent, installed: true, state: 'ready' }, { runnerId:'office' }), /data-aprobe=/);
+  const muse = {key:'museapp', installer:'manual', state:'missing', installed:false};
+  assert.equal(f._agPresentation(muse).label, '待配置');
+  assert.equal(f._agPresentation(muse).primaryLabel, '配置服务');
+});
+
+test('historical account tests display their outcome and date without marking the installation verified', () => {
+  const f = fixture();
+  for (const ok of [true, false]) {
+    const agent = {key:'fixture', modelPick:false, installed:true, state:'ready', probe:{at:1700000000, ok, historical:true}};
+    assert.equal(f._agPresentation(agent).label, '待实测');
+    const detail = f._agBodyHtml(agent);
+    assert.ok(detail.includes(ok ? '上次测试通过' : '上次测试失败'));
+    assert.ok(detail.includes(f._agProbeTime(agent.probe.at)));
+  }
+});
+
+test('platform changes permit removing an explicitly Runner-owned copy but never a vendor installation', async () => {
+  for (const installer of ['manual', 'npm']) {
+    const f = fixture(), calls = [];
+    const ak = 'office~fixture';
+    f.agent = { key:'fixture', state:'missing', installer, installSupported:false, canUninstall:false };
+    vm.runInContext('_agData.machines[0].agents=[agent]', f);
+    f.SoduWorkAPI = {agentInstall: async (...args) => { calls.push(args); return {jobId:'removal'}; }};
+    f._agRender = () => {};
+    f._agPoll = () => {};
+    assert.doesNotMatch(f._agBodyHtml(f.agent, '', ak), /data-aunin=/);
+    await f._agRun(ak, 'uninstall');
+    assert.deepEqual(calls, []);
+    f.agent.canUninstall = true;
+    vm.runInContext("_agConfirm='office~fixture'", f);
+    const detail = f._agBodyHtml(f.agent, '', ak);
+    assert.match(detail, /data-aunin="office~fixture"/);
+    assert.match(detail, /data-adoun="office~fixture"/);
+    assert.doesNotMatch(detail, /data-ainstall=|data-acheck=|装回来只要点一次/);
+    await f._agRun(ak, 'uninstall');
+    assert.deepEqual(calls, [['fixture', 'uninstall', 'office']]);
+  }
+});
+
+test('vendor-managed runtimes show their setup guide and retain execution probing when installed', async () => {
+  const f = fixture();
+  const agent = { key: 'cursor', name: 'Cursor Agent', installer: 'manual', installed: false,
+    state: 'missing', installHow: 'Install the vendor CLI, then sign in on this machine.',
+    source: 'https://example.test/setup' };
+  f.fixtureAgent = agent;
+  vm.runInContext("_agData.machines[0].agents=[fixtureAgent]", f);
+  const machine = { runnerId: 'office' };
+  assert.match(f._agRowHtml(agent, machine), /data-atoggle="office~cursor"[^>]*>安装说明/);
+  const detail = f._agBodyHtml(agent, 'missing', 'office~cursor');
+  assert.ok(detail.includes(agent.installHow));
+  assert.ok(detail.includes('data-aguide="' + agent.source + '"'));
+  assert.match(detail, /data-arefresh/);
+  assert.doesNotMatch(detail, /data-ainstall=|data-aunin=|data-acheck=/);
+  agent.installed = true; agent.state = 'ready';
+  assert.match(f._agRowHtml(agent, machine), /data-aprobe="office~cursor"/);
+  assert.doesNotMatch(f._agBodyHtml(agent, 'ready', 'office~cursor'), /data-ainstall=|data-aunin=/);
+  f.SoduWorkAPI = { agentInstall: () => assert.fail('manual installer should not receive package operations') };
+  for (const action of ['install', 'update', 'repair', 'uninstall']) await f._agRun('office~cursor', action);
+  assert.equal(vm.runInContext('Object.keys(_agJobs).length', f), 0);
+});
+
 test('incomplete installations offer repair on both card and details, including old Runner responses', () => {
   const f = fixture();
   // Main now uses one canonical installation state across cards and drawers.
@@ -84,6 +175,29 @@ test('failed repair submission leaves an enabled retry without claiming success'
   await f._agRun('office~dsh', 'repair');
   assert.equal(vm.runInContext('_agJobs["office~dsh"].ok', f), false);
   assert.doesNotMatch(f._agRowHtml(broken, { runnerId: 'office' }), /data-ainstall="office~dsh" disabled/);
+});
+
+test('losing the Runner job record releases the install button while transient unavailability keeps polling', async () => {
+  const f = fixture();
+  let tick, status = 503, paints = 0;
+  f.setInterval = callback => { tick = callback; return 10; };
+  f.clearInterval = () => {};
+  f.document = { getElementById: () => ({ classList: { contains: () => true } }) };
+  f.SoduWorkAPI = { agentJob: async () => { throw Object.assign(new Error('fixture'), { status }); } };
+  f._agRender = () => { paints++; };
+  f._agLoad = async () => {}; // Refresh may fail while the host is restarting.
+  vm.runInContext("_agEnsureScope(); _agJobs['office~dsh']={key:'office~dsh',state:'running',action:'install',jobId:'job',lines:[]}", f);
+  f._agPoll();
+  await tick();
+  assert.equal(vm.runInContext("_agJobs['office~dsh'].state", f), 'running');
+  status = 410;
+  await tick();
+  const job = vm.runInContext("_agJobs['office~dsh']", f);
+  assert.notEqual(job.state, 'running');
+  assert.ok(paints > 0);
+  assert.match(f._agJobHtml(job), /作业记录已失效/);
+  assert.match(f._agJobHtml(job), /data-arefresh/);
+  assert.doesNotMatch(f._agRowHtml(broken, { runnerId:'office' }), /data-ainstall="office~dsh" disabled/);
 });
 
 test('reopening Agent management resumes the existing installation job without submitting another', () => {

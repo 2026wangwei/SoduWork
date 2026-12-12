@@ -250,7 +250,7 @@ async def overview(
                   & (daily.client_id == event.client_id)
                   & (daily.source_type == "chat")).
         outerjoin(models.User, models.User.id == daily.billing_user_id).
-        where(*detail_conditions).order_by(daily.day_key.desc(), daily.updated_at.desc(), daily.id.desc()).
+        where(*detail_conditions).order_by(daily.occurred_at.desc().nulls_last(), daily.id.desc()).
         offset((page - 1) * _PAGE_SIZE).limit(_PAGE_SIZE))).all()
 
     recent = []

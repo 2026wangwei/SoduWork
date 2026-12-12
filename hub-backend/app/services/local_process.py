@@ -464,6 +464,9 @@ def spawn(
                 current = _RUNS.get(ref) or {}
                 if not current or current.get('_workerIdentity') is not owner:
                     return
+                if execution.get("cli") == "museapp":
+                    from . import museapp_acp
+                    current["museappTurn"] = museapp_acp.prepare_turn(env, archive)
                 current['_skillCatalogScope'] = index_scope
             from . import acp_agents, skill_read_scope
             if (argv[:1] == [sys.executable] and len(argv) > 1

@@ -116,6 +116,9 @@ export default function ClientReleases() {
   const [attemptsError, setAttemptsError] = useState(null)
   const refreshAttempts = useRef(null)
   const [releaseFilter, setReleaseFilter] = useState('')
+  const [page, setPage] = useState(1)
+  const [attemptTotal, setAttemptTotal] = useState(0)
+  const [attemptLimit, setAttemptLimit] = useState(50)
   const [stateFilter, setStateFilter] = useState('all')
   const manage = can('client.update')
 
@@ -154,6 +157,7 @@ export default function ClientReleases() {
     let pending = false
     setAttempts([])
     setCounts({})
+    setAttemptTotal(0)
     setAttemptsError(null)
 
     async function refresh() {
@@ -161,10 +165,13 @@ export default function ClientReleases() {
       pending = true
       setAttemptsLoading(true)
       try {
-        const data = await api.clientUpdateAttempts({ releaseId: releaseFilter, state: stateFilter })
+        const data = await api.clientUpdateAttempts({ releaseId: releaseFilter, state: stateFilter, page })
         if (active) {
           setAttempts(Array.isArray(data?.attempts) ? data.attempts : [])
           setCounts(data?.counts || {})
+          setAttemptTotal(data?.total ?? null)
+          setAttemptLimit(data?.limit || 50)
+          if (data?.page && data.page !== page) setPage(data.page)
           setAttemptsError(null)
         }
       } catch (error) {
@@ -183,7 +190,7 @@ export default function ClientReleases() {
       clearInterval(timer)
       refreshAttempts.current = null
     }
-  }, [releaseFilter, stateFilter])
+  }, [releaseFilter, stateFilter, page])
 
   function refreshAfterReleaseChange() {
     load()
@@ -309,15 +316,17 @@ export default function ClientReleases() {
       error={attemptsError}
       releaseFilter={releaseFilter}
       stateFilter={stateFilter}
-      onReleaseFilter={setReleaseFilter}
-      onStateFilter={setStateFilter}
+      page={page} total={attemptTotal} limit={attemptLimit} onPage={setPage}
+      onReleaseFilter={value => { setPage(1); setReleaseFilter(value) }}
+      onStateFilter={value => { setPage(1); setStateFilter(value) }}
       onRefresh={() => refreshAttempts.current?.()} />
   </section>
 }
 
 /* Show per-device update activity after release dispatch. */
 function AttemptsPanel({ releases, attempts, counts, loading, error = null,
-                         releaseFilter, stateFilter, onReleaseFilter, onStateFilter, onRefresh }) {
+                         releaseFilter, stateFilter, onReleaseFilter, onStateFilter, onRefresh,
+                         page = 1, total = attempts.length, limit = 50, onPage }) {
   const orderedCounts = ATTEMPT_STATE_ORDER
     .filter((s) => (counts[s] || 0) > 0)
     .map((s) => ({ state: s, n: counts[s], ...(ATTEMPT_STATE_META[s] || { label: s, tone: 'wait' }) }))
@@ -392,6 +401,13 @@ function AttemptsPanel({ releases, attempts, counts, loading, error = null,
       <b>{tx("还没有升级任务")}</b>
       <p>{tx("设备在检查更新时会收到启用的版本；也可以在设备详情里手动下发升级。")}</p>
     </div>}
+    {attempts.length > 0 && total != null && <footer className="list-pager">
+      <span>{tx("第 {0}–{1} 条，共 {2} 条", [(page - 1) * limit + 1, (page - 1) * limit + attempts.length, total])}</span>
+      {total > limit && <div>
+        <button type="button" disabled={page <= 1} onClick={() => onPage(page - 1)}>{tx("上一页")}</button>
+        <button type="button" disabled={page * limit >= total} onClick={() => onPage(page + 1)}>{tx("下一页")}</button>
+      </div>}
+    </footer>}
   </div>
 }
 

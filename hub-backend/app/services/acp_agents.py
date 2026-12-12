@@ -21,11 +21,18 @@ CATALOG: dict[str, dict] = acp_specs()
 
 def find_bin(key: str) -> str | None:
     """Find an installed ACP agent without mistaking SoduWork itself for one."""
+    if key == "museapp":
+        from . import museapp_acp
+        return sys.executable if museapp_acp.configured() else None
     spec = CATALOG.get(key) or {}
     override = os.environ.get("SODUWORK_AGENT_%s_BIN" % key.upper().replace("-", "_"))
     if override:
         path = os.path.abspath(os.path.expanduser(override))
         return path if os.path.isfile(path) else None
+    if spec.get("nativeRelease"):
+        from .acp_native_packages import current
+        if installed := current(key, spec):
+            return installed[0]
     private = agent_npm_runtime.private_bin(spec.get("bins") or ())
     if private:
         return private
@@ -33,6 +40,25 @@ def find_bin(key: str) -> str | None:
         return None
     from .agent_installation import path_directories
     directories = path_directories(windows=sys.platform == 'win32')
+    if spec.get('probe') == 'acp':
+        # Desktop launchers may start before a user installer updates PATH.
+        # Check standard per-user locations without invoking a package manager.
+        directories.append(str(Path.home() / '.local' / 'bin'))
+        if sys.platform == 'win32':
+            appdata = os.environ.get('APPDATA')
+            if appdata:
+                directories.append(os.path.join(appdata, 'npm'))
+            for directory in dict.fromkeys(directories):
+                for name in spec['bins']:
+                    suffixes = ('',) if os.path.splitext(name)[1] else ('.exe', '.cmd', '.bat', '.com')
+                    for suffix in suffixes:
+                        win_command = os.path.join(directory, name + suffix)
+                        if os.path.isfile(win_command):
+                            return win_command
+            return None
+        directories.extend(['/usr/local/bin', '/opt/homebrew/bin'])
+        search_path = os.pathsep.join(dict.fromkeys(directories))
+        return next((hit for name in spec['bins'] if (hit := shutil.which(name, path=search_path))), None)
     for name in spec.get("bins") or ():
         found = (shutil.which(name, path=os.pathsep.join(directories))
                  if sys.platform == 'win32' else shutil.which(name))
@@ -44,11 +70,11 @@ def find_bin(key: str) -> str | None:
     from .local_base import _npm_roots
     from .agent_installation import selected_manifest
     for root in _npm_roots():
-        directory = Path(root).parent if sys.platform == 'win32' else Path(root).parent.parent / 'bin'
+        bin_directory = Path(root).parent if sys.platform == 'win32' else Path(root).parent.parent / 'bin'
         for name in spec.get('bins') or ():
             if sys.platform == 'win32' and not name.lower().endswith(('.cmd', '.exe')):
                 continue
-            candidate = directory / name
+            candidate = bin_directory / name
             if (candidate.is_file() and (sys.platform == 'win32' or os.access(candidate, os.X_OK))
                     and selected_manifest(spec.get('pkg', ''), str(candidate))):
                 return str(candidate)
@@ -96,6 +122,9 @@ def _agent_args(key: str, cfg: dict) -> list[str]:
 
 def executable_command(key: str, executable: str) -> list[str]:
     """Use one validated Node/entry pair for npm probes and actual ACP launches."""
+    if key == "museapp":
+        return [sys.executable, "--museapp-acp" if getattr(sys, "frozen", False)
+                else str(Path(__file__).with_name("museapp_acp.py"))]
     from .agent_installation import selected_node_entry
     spec = CATALOG.get(key) or {}
     entry, engine = selected_node_entry(spec.get('pkg', ''), executable)
@@ -113,11 +142,16 @@ def command_argv(key: str, exe: str, args: list[str], ws: str,
     session, mode = _metadata(args)
     policy = dict((cfg or {}).get("accessPolicy") or {})
     permission = "readonly" if policy.get("mode") == "readonly" or mode == "plan" else "workspace"
+    if key == "museapp" and permission == "readonly":
+        raise RuntimeError("Muse receptionist v1 cannot enforce read-only execution.")
     entry = ([sys.executable, "--acp-bridge"]
              if getattr(sys, "frozen", False)
              else [sys.executable, _bridge_path()])
     bridge = [*entry, "--cwd", os.path.abspath(ws),
               "--agent-name", key, "--permission", permission]
+    spec = CATALOG.get(key) or {}
+    if spec.get("probe") == "acp" and not spec.get("needs_llm"):
+        bridge.append("--vendor-account")
     required = {str(item or "").strip().lower()
                 for item in ((cfg or {}).get("requiredCapabilities") or [])}
     if permission != "readonly" and "terminal" in required:
@@ -148,7 +182,9 @@ def home_env(key: str, env: dict, work_root: str, *, installation_root: str | No
     merely relocating its home does not fix same-volume staging failures.
     Private probes relocate writable state, not the installed runtime code.
     """
-    declaration = (CATALOG.get(key) or {}).get("home") or {}
+    spec = CATALOG.get(key) or {}
+    env.update(spec.get("launchEnv") or {})
+    declaration = spec.get("home") or {}
     if not declaration or not work_root:
         return
     folder = declaration["folder"]

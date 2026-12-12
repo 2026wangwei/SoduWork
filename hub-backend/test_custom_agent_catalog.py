@@ -134,6 +134,10 @@ async def run_fixture(directory):
     work = Path(directory)
     workspace = work / "workspace"; workspace.mkdir()
     machine = runner_main.Runner("http://127.0.0.1:1", "fixture", "fixture", "custom-fixture", str(workspace))
+    # This fixture exercises registration and actual ACP I/O. Keep admission
+    # deterministic when another CI process puts the host under memory pressure.
+    machine._resource_budget.sampler = lambda: {
+        "cpuCount": 8, "cpuPercent": 20, "memoryTotalBytes": 16 << 30, "memoryAvailableBytes": 8 << 30}
     before = dict(local_base._PROFILES)
     before_ids = set(agent_catalog.AGENTS)
     bad = entry(); bad["id"] = "pi"

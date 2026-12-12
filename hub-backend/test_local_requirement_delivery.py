@@ -176,7 +176,11 @@ class LocalRequirementDeliveryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_self_assigned_default_native_delivery_notifies_the_creator_on_both_sockets(self):
         from app.realtime import Hub
-        from app.services import cluster_bus, task_access, task_notifications
+        from app.services import cloud_sync_notifications, cluster_bus, task_access, task_notifications
+
+        # The fixture shares one SQLite connection. A cloud-sync hint reader
+        # closing its session can roll back an in-flight review on that connection.
+        await cloud_sync_notifications.stop()
 
         class Socket:
             def __init__(self):

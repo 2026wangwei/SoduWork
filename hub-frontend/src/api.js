@@ -313,6 +313,7 @@ export const api = {
   clientUpdateAttempts: (filter = {}) => {
     const q = new URLSearchParams()
     if (filter.releaseId) q.set('releaseId', filter.releaseId)
+    if (filter.page) q.set('page', filter.page)
     if (filter.state && filter.state !== 'all') q.set('state', filter.state)
     const qs = q.toString()
     return call('GET', '/admin/client-update-attempts' + (qs ? '?' + qs : ''))
@@ -422,8 +423,12 @@ export const api = {
     'POST', '/admin/plugins/evaluation-runs/' + id + '/cancel', {}),
   bindPlugin: (id, b) => call('POST', '/admin/plugins/' + id + '/bindings', b),
   updatePluginBinding: (id, b) => call('PATCH', '/admin/plugins/bindings/' + id, b),
-  pluginRuns: (taskId = '') => call('GET', '/admin/plugin-runs' +
-    (taskId ? '?taskId=' + encodeURIComponent(taskId) : '')),
+  pluginRuns: (taskId = '', pluginId = '') => {
+    const q = new URLSearchParams()
+    if (taskId) q.set('taskId', taskId)
+    if (pluginId) q.set('pluginId', pluginId)
+    return call('GET', '/admin/plugin-runs' + (q.size ? '?' + q : ''))
+  },
   pluginRun: (id) => call('GET', '/admin/plugin-runs/' + id),
   startPluginRun: (taskId, b) => call('POST', '/admin/tasks/' + taskId + '/plugin-runs', b),
   // Delivery overview uses shared task-state semantics for attention, active work, and completion.

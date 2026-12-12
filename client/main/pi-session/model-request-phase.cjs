@@ -1,6 +1,7 @@
 'use strict';
 
 const { LEVELS } = require('../conversation/thinking-capabilities');
+const editRecovery = require('./edit-recovery.cjs');
 
 // Scope recovery settings to this foreground prompt and its tool-result requests.
 const recoveries = new WeakMap();
@@ -77,15 +78,25 @@ function subscribe(session, listener, getFailureTarget) {
         // response directly superseded by a recovery issued for this submission.
         const omitted = new Set();
         let attempt = recovery.length - 1;
+        let firstRecovery = index;
         for (let i = index; i > 0 && attempt >= 0; i--) {
           if (context.messages[i].role !== 'user') continue;
           if (!matches(context.messages[i], recovery[attempt--])) break;
+          firstRecovery = i;
           const previous = context.messages[i - 1];
           if (previous.role === 'assistant' && ['length', 'stop'].includes(previous.stopReason) &&
               Array.isArray(previous.content) && previous.content.every(block => block.type === 'thinking' ||
                 block.type === 'text' && !block.text?.trim())) omitted.add(i - 1);
         }
+        const original = context.messages.slice(0, firstRecovery).findLastIndex(message => message.role === 'user');
         if (omitted.size) context = { ...context, messages: context.messages.filter((_, i) => !omitted.has(i)) };
+        if (last.role === 'user') context = editRecovery.forReadFile(context, original, session.getActiveToolNames?.());
+      }
+    } else {
+      const resumed = editRecovery.resume(context, session);
+      if (resumed !== context) {
+        options = recoveryOptions(session, model, options);
+        context = resumed;
       }
     }
     request = current;

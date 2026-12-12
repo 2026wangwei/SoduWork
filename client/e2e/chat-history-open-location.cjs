@@ -35,9 +35,10 @@ if (typeof electron === 'string') {
   const root = path.join(profile, 'configured-root');
   const incomplete = 'partial-pi-history';
   const unresolvedPi = 'unresolved-pi-history';
+  let taskCopy, ordinaryCopy;
   const liveCwd = path.join(root, 'live-project');
   fs.mkdirSync(liveCwd, { recursive: true });
-  const opened = [], requested = [], handles = new Map();
+  const opened = [], requested = [], sends = [], handles = new Map();
   let win, history, shellError = '', releaseOpen, pauseDirectory = false, releaseDirectory;
   const js = expression => win.webContents.executeJavaScript(expression, true);
   const delay = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
@@ -58,6 +59,18 @@ if (typeof electron === 'string') {
     await js('NativeChat.enter("",' + JSON.stringify(id) + ',{adapterId:"pi"})');
     assert.equal(await js('NativeChat.sessionInfo().sessionId'), id);
   }
+  async function checkComposer() {
+    const selectors = ['#nchatMore', '[data-execution-menu]', '#nchatMode', '#nchatWd',
+      '#nchatModel .nmodel-button', '#nchatRuntime', '#nchatSend'];
+    const controls = await js(`(${JSON.stringify(selectors)}).map(selector => {
+      const el = document.querySelector(selector);
+      return { selector, visible: !!el?.checkVisibility(), x: el?.getBoundingClientRect().x };
+    })`);
+    assert.deepEqual(controls.filter(control => !control.visible), [], 'The complete chat toolbar is visible');
+    for (let i = 1; i < controls.length; i++)
+      assert.ok(controls[i].x > controls[i-1].x, 'Unexpected composer layout at ' + controls[i].selector);
+    assert.equal(await js('document.querySelector("#nchatInput").disabled'), false);
+  }
   async function verifyOpening(expected) {
     opened.length = 0;
     await click();
@@ -72,11 +85,17 @@ if (typeof electron === 'string') {
     // Substitute only the platform file manager; native path checks still run in main.
     shell.openPath = async dir => { opened.push(dir); return shellError; };
     history = await require('./fixtures/legacy-pi-website.cjs').create(app, profile, handles);
+    taskCopy = await history.cachedHistory({ id: 'task-execution:retired-fixture', taskId: 'retired-fixture',
+      adapterId: 'codex', title: '已保存的需求执行', readOnly: true, canSend: false }, '任务执行报告');
+    ordinaryCopy = await history.cachedHistory({ id: 'cloud-fixture', adapterId: 'codex', title: '云端历史副本' }, '云端历史正文');
     const binding = require('../main/conversation/workspace-binding.cjs');
+    const runtimes = ['pi', 'codex'].map(id => require('../main/agent-runtime/runtime-catalog').runtime(id));
     require('../main/pi-session/environment-ipc').install({
       app, ipcMain, workDir: () => root, _conf: () => ({}),
       session: {
         get: ref => handles.get(ref),
+        runtimes: () => runtimes,
+        availableRuntimes: async () => ({ ok: true, runtimes, availableRuntimes: runtimes }),
         async indexedHistoryRow(id) {
           if (pauseDirectory) await new Promise(resolve => { releaseDirectory = resolve; });
           return history.indexedRow(id);
@@ -90,7 +109,13 @@ if (typeof electron === 'string') {
       if (opts.chatId === 'oversized-open-error') return { ok: false, code: 'HISTORY_TOO_LARGE', reason: '历史超过本机完整保存上限' };
       if (opts.chatId === 'delayed') await new Promise(resolve => { releaseOpen = resolve; });
       const nativeHistory = [history.id, incomplete, unresolvedPi].includes(opts.chatId);
-      const handle = nativeHistory ? await history.preview(opts.chatId) : {
+      const copy = [taskCopy, ordinaryCopy].includes(opts.chatId);
+      const activating = opts.chatId === taskCopy && opts.historyIntent === 'continue';
+      if (activating) assert.equal(opts.adapterId, 'codex');
+      const handle = activating ? {
+        ref: 'continued-task-copy', sessionId: taskCopy, cwd: liveCwd, adapterId: opts.adapterId,
+        snapshot: () => ({ status: 'idle', tools: [], messages: [] }),
+      } : copy || nativeHistory ? await history.preview(opts.chatId) : {
         ref: 'ref-' + opts.chatId, sessionId: opts.chatId, adapterId: 'pi', cwd: liveCwd,
         snapshot: () => ({ status: 'idle', tools: [], messages: [] }),
       };
@@ -101,12 +126,16 @@ if (typeof electron === 'string') {
         assert.equal(handle.localReplica, true);
         assert.equal(handle.cwd, undefined, 'Fixture must reopen the passive local archive');
       }
-      return { ok: true, ref: handle.ref, sessionId: handle.sessionId, cwd: handle.cwd, adapterId: 'pi',
+      return { ok: true, ref: handle.ref, sessionId: handle.sessionId, cwd: handle.cwd, adapterId: handle.adapterId,
         localReplica: Boolean(handle.localReplica), snapshot: handle.snapshot() };
     });
     ipcMain.handle('pi-session-release', async (_event, ref) => {
       const handle = handles.get(ref);
       if (handle) { handle.detached = true; await handle.close?.(); handles.delete(ref); }
+      return { ok: true };
+    });
+    ipcMain.handle('pi-session-send', (_event, ref, text) => {
+      sends.push({ ref, text, sessionId: handles.get(ref)?.sessionId });
       return { ok: true };
     });
     ipcMain.handle('pi-session-snapshot', (_event, ref) => ({ ok: true, snapshot: handles.get(ref)?.snapshot() }));
@@ -115,8 +144,10 @@ if (typeof electron === 'string') {
     ipcMain.handle('access-preferences-get', () => ({ ok: true, mode: 'standard' }));
     ipcMain.handle('work-preview-reset-embedded', () => ({ ok: true }));
     const html = fs.readFileSync(path.join(fixtureDir, 'workbench-annotations.html'), 'utf8')
-      .replace('<meta charset="utf-8">','<meta charset="utf-8"><base href="'+pathToFileURL(fixtureDir+path.sep).href+'">')
-      .replace('<script>', ['chat-plugin-mention-model', 'chat-plugin-mention', 'panels-chat-chrome']
+      .replaceAll('="../../', '="')
+      .replace('</title>', '</title>' + ['agent-brand', 'chat-session-controls', 'panels-compose-model-picker', 'work-intent']
+        .map(file => '<link rel="stylesheet" href="'+href('components/panels/'+file+'.css')+'">').join(''))
+      .replace('<script>', ['agent-brand', 'chat-plugin-mention-model', 'chat-plugin-mention', 'panels-chat-chrome']
         .map(file => '<script src="'+href('components/panels/'+file+'.js')+'"></script>').join('')+'<script>');
     win = new BrowserWindow({ show: false, width: 1100, height: 760, webPreferences: {
       preload: path.join(client, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
@@ -130,6 +161,7 @@ if (typeof electron === 'string') {
     await js('NativeChat.prepare();void 0');
     await verifyOpening(root);
     await enter('live');
+    await checkComposer();
     await verifyOpening(liveCwd);
     await enter(history.id);
     assert.equal(binding.read(app, history.id), null);
@@ -287,7 +319,7 @@ if (typeof electron === 'string') {
     assert.equal(await js('document.querySelector("#nchatInput").placeholder'), '发送后将在新对话中继续…');
     assert.equal(await js('document.querySelector("#nchatSend").checkVisibility()'), true);
     assert.equal(await js('document.querySelector("#nchatSend").disabled'), true);
-    await click('#nchatInput');
+    await js('document.querySelector("#nchatInput").focus()');
     assert.equal(await js('document.activeElement.id'), 'nchatInput');
     const typed = '继续检查说明文档\n保留这条补充 🙂';
     await win.webContents.insertText(typed);
@@ -306,11 +338,43 @@ if (typeof electron === 'string') {
     assert.ok(historyDraftText.startsWith(typed + '\n\n'));
     assert.match(historyDraftText, /结果未确认的工具调用数 · 1/);
     assert.equal(await js('NativeChat.sessionInfo().sessionId'), unresolvedPi, 'The original session remains a history preview');
+
+    await enter(ordinaryCopy);
+    await until(() => js('document.querySelector("#nchatList").innerText.includes("云端历史正文")'), 'cloud copy transcript');
+    assert.equal(await js('document.querySelector(".nbox").checkVisibility()'), false);
+    assert.equal(await js('document.querySelectorAll("#nchatList .nstatus-copy").length'), 1);
+
+    await enter(taskCopy);
+    await until(() => js('document.querySelector("#nchatList").innerText.includes("任务执行报告")'), 'task copy transcript');
+    await checkComposer();
+    assert.match(await js('document.querySelector("#nchatRuntimeName").textContent'), /^codex$/i);
+    await until(() => js('document.querySelector("#nchatRuntimeIcon img")?.naturalWidth > 0'), 'Codex brand icon');
+    assert.equal(await js('document.querySelectorAll("[data-new-chat-from-history]").length'), 0);
+    if (process.env.SODUWORK_E2E_COMPOSER_SCREENSHOT) {
+      const rect = await js(`(() => {
+        const r = document.querySelector('.nbox').getBoundingClientRect();
+        return {x:Math.floor(r.x-8), y:Math.floor(r.y-26), width:Math.ceil(r.width+16), height:Math.ceil(r.height+34)};
+      })()`);
+      const shot = await win.webContents.capturePage(rect, {stayHidden:true});
+      fs.writeFileSync(process.env.SODUWORK_E2E_COMPOSER_SCREENSHOT, shot.toPNG());
+    }
+    await click('#nchatMore');
+    assert.equal(await js('document.querySelector("#nchatFilePick").checkVisibility()'), true);
+    await click('#nchatMore');
+    await js('document.querySelector("#nchatInput").focus()');
+    await win.webContents.insertText('继续讨论已交付的内容');
+    assert.equal(await js('document.querySelector("#nchatInput").value'), '继续讨论已交付的内容');
+    assert.equal(await js('document.querySelector("#nchatSend").disabled'), false);
+    await click('#nchatSend');
+    await until(() => sends.length, 'standard send in the existing task history');
+    assert.deepEqual(sends, [{ ref: 'continued-task-copy', text: '继续讨论已交付的内容', sessionId: taskCopy }]);
+    assert.equal(await js('drafts.length'), 7);
+    assert.equal(await js('NativeChat.sessionInfo().sessionId'), taskCopy);
   }
   app.whenReady().then(async () => {
     try { await main(); }
     finally { await history?.close(); win?.destroy(); }
-    console.log('Verified live and archived directories, oversized and unresolved history drafts, and navigation safeguards.');
+    console.log('Verified live and archived directories, history drafts, saved cloud and task copies, and navigation safeguards.');
     app.exit(0);
   }).catch(error => { console.error(error.stack); app.exit(1); });
 }

@@ -501,7 +501,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const accountModel = runtimeSpec && runtimeSpec.modelMode === 'account';
   const app = opts.app || defaults.app;
   const identity = opts.identity || request.identity;
-  const alias = String(opts.ref || 'chat-' + Date.now().toString(36));
+  const alias = String(opts.ref || 'chat-' + crypto.randomUUID());
   const dispatchId = String(opts.nativeDispatchId || 'chat:' + alias + ':' + adapterId);
   const predictedRef = runnerRefForDispatch(dispatchId);
   const resumedRef = String(opts.resumePath || '');
@@ -534,7 +534,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
   // The queued name alone cannot pick a catalog row: two rows can share a name
   // while pointing at different provider credentials. Carry the explicit turn's
   // provider id, or the saved picker choice, into the Hub resolution.
-  const selectionProviderId = explicitModel ? String(opts.modelProviderId || '').trim()
+  const restoreNativeProvider = opts.runtimeConversationId && opts.modelProviderId === undefined && savedSelection.name === modelName;
+  const selectionProviderId = explicitModel && !restoreNativeProvider ? String(opts.modelProviderId || '').trim()
     : String(savedSelection.providerId || '').trim();
   if (accountModel && (String(modelName).startsWith('local:') ||
       require('../../core/model-choice').imageChoice(modelName)?.name.startsWith('local:'))) {
@@ -1938,6 +1939,9 @@ async function createRunnerHandle(request, defaults, initialSession) {
         (state.started && !state.dispatchReady)) return;
     const next = turnQueue.take();
     if (!next) return;
+    if (next.options.controlled && next.options.taskId && state.taskExecutions) {
+      state.taskExecutions = state.taskExecutions.filter(run => run.taskId !== next.options.taskId);
+    }
     // Resolve the conversation's current selection at dequeue. Every turn
     // obtains its own grant; queued or cancelled drafts cannot change it early.
     const requested = pluginTurn.requestedIds(next.options);

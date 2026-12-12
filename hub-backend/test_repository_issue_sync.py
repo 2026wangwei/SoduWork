@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import shutil
@@ -139,6 +140,31 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
+    async def test_legacy_github_workflow_with_skipped_receipt_cannot_finish_the_task(self):
+        from app.services.issue_auto_dispatch import execution_run_id
+
+        workflow = {"nodes": [{"key": "merge", "type": "merge"},
+                              {"key": "receipt", "type": "publish", "dependsOn": ["merge"],
+                               "config": {"when": {"node": "merge", "equals": True}}}]}
+        await self.github_delivery_project(workflow)
+        task_id = "legacy-conditional-receipt"
+        run_id = execution_run_id(task_id)
+        async with self.sessions() as session:
+            session.add_all([
+                models.Task(id=task_id, title="Synthetic issue", origin="github_issue", status="doing"),
+                am.WorkflowRun(id=run_id, task_id=task_id, state="running", plugin_id="issue-plugin",
+                               plugin_version_id="issue-version"),
+                am.NodeRun(run_id=run_id, node_key="merge", node_type="merge", state="succeeded",
+                           idempotency_key=run_id + ":merge", output={"ok": True, "stage": "merged"}),
+            ])
+            await session.commit()
+            await workflow_engine._schedule_locked(session, run_id)
+            self.assertEqual((await session.get(am.WorkflowRun, run_id)).state, "failed")
+            self.assertNotEqual((await session.get(models.Task, task_id)).status, "done")
+            receipt = await session.scalar(select(am.NodeRun).where(
+                am.NodeRun.run_id == run_id, am.NodeRun.node_key == "receipt"))
+            self.assertEqual((receipt.state, receipt.output["failureKind"]), ("failed", "contract"))
+
     async def test_opted_in_gitlab_issue_waits_for_an_eligible_runner(self):
         await self.configure()
         async with self.sessions() as session:
@@ -175,16 +201,7 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(unassigned["assigneeUserId"])
         self.assertEqual(unassigned["workRouting"]["issueDelivery"]["reason"], "ASSIGNEE_REQUIRED")
 
-    async def test_github_auto_delivery_retries_preflight_and_creates_only_one_workflow(self):
-        workflow = {"nodes": [
-            {"key": "implement", "type": "ai", "name": "Implement",
-             "outputs": [{"key": "change", "kind": "git", "required": True}],
-             "config": {"deliveryMode": "git"}},
-            {"key": "approval", "type": "human_review", "dependsOn": ["implement"],
-             "config": {"action": "merge", "requireCodeVersion": True}},
-            {"key": "merge", "type": "merge", "dependsOn": ["approval"]},
-            {"key": "receipt", "type": "publish", "dependsOn": ["merge"]},
-        ]}
+    async def github_delivery_project(self, workflow):
         async with self.sessions() as session:
             session.add_all([
                 models.Client(id="busy-pi-device", name="Newer Pi device", user_ref="trusted",
@@ -221,10 +238,23 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
         })
         runner.ready = True
         runner.dispatch_mode = "accepting"
+        return runner
+
+    async def test_github_auto_delivery_retries_preflight_and_creates_only_one_workflow(self):
+        runner = await self.github_delivery_project({"nodes": [
+            {"key": "implement", "type": "ai", "name": "Implement",
+             "outputs": [{"key": "change", "kind": "git", "required": True}],
+             "config": {"deliveryMode": "git"}},
+            {"key": "approval", "type": "human_review", "dependsOn": ["implement"],
+             "config": {"action": "merge", "requireCodeVersion": True}},
+            {"key": "merge", "type": "merge", "dependsOn": ["approval"]},
+            {"key": "receipt", "type": "publish", "dependsOn": ["merge"]},
+        ]})
         pi_runner = runner_hub._Runner(None, {
             "runnerId": "fixture-pi-runner", "clientId": "busy-pi-device", "host": "newer-device",
             "version": "1.13.3", "bootId": "fixture-pi-boot", "inventoryReady": True,
-            "agents": [{"key": "pi", "name": "Pi", "auth": "authed"}],
+            "agents": [{"key": "pi", "name": "Pi", "auth": "authed"},
+                       {"key": "codex", "name": "Codex", "auth": "unauthed"}],
             "tags": [runner_hub.CLIENT_TAG], "workRoot": "X:/isolated-pi-workspace",
             "capabilities": {"schemaVersion": 3, "available": ["files", "repository", "terminal"]},
         })
@@ -232,6 +262,7 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
         pi_runner.dispatch_mode = "accepting"
         source_ready = False
         workflow_ready = False
+        source_probes = []
         dispatches = []
         start_workflow = workflow_runs.start_with_id
 
@@ -241,10 +272,12 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
             return await start_workflow(*args, **kwargs)
 
         def rpc(node, operation, data, **kwargs):
-            self.assertIs(node, runner)
             if operation == "git.probe":
                 self.assertEqual(data["payload"]["target"], "main")
-                return {"ok": source_ready, "data": {"ok": source_ready}}
+                source_probes.append(node.id)
+                readable = source_ready and node is runner
+                return {"ok": readable, "data": {"ok": readable}}
+            self.assertIs(node, runner)
             if operation == "job.dispatch":
                 dispatches.append(data)
                 return {"ok": True, "data": {"ref": dispatch_identity.execution_ref(data["dispatchId"]) or str(uuid.uuid4()),
@@ -267,6 +300,7 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(first["created"], 1)
             self.assertEqual(first["autoDispatch"], {"started": 0, "pending": 1})
             self.assertEqual(dispatches, [])
+            self.assertEqual(source_probes, [runner.id])
             source_ready = True
             blocked = await self.run_once()
             self.assertEqual(blocked["autoDispatch"], {"started": 0, "pending": 1})
@@ -277,9 +311,30 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([(row.actor_id, row.actor_org_id) for row in logs],
                              [("manager", "org-a"), ("manager", "org-a")])
             workflow_ready = True
+            # A configured device is binding even when another one can read the branch.
+            pi_runner.agents[1]["auth"] = "authed"
+            async with self.sessions() as session:
+                task = await session.scalar(select(models.Task))
+                task.owner_client_id = pi_runner.client_id
+                await session.commit()
+                source_probes.clear()
+                self.assertEqual(await worker.issue_auto_dispatch.dispatch_for_catalog(session, "github-catalog"),
+                                 {"started": 0, "pending": 1})
+                self.assertEqual(source_probes, [pi_runner.id])
+                task.owner_client_id = None
+                integration = await session.get(models.Integration, "github-integration")
+                integration.enabled = False
+                await session.commit()
+                self.assertEqual(await worker.issue_auto_dispatch.dispatch_for_catalog(session, "github-catalog"),
+                                 {"started": 0, "pending": 0})
+                self.assertEqual(source_probes, [pi_runner.id])
+                integration.enabled = True
+                await session.commit()
+            source_probes.clear()
             resumed = await self.run_once()
             self.assertEqual(resumed["created"], 0)
             self.assertEqual(resumed["autoDispatch"], {"started": 1, "pending": 0})
+            self.assertEqual(source_probes, [pi_runner.id, runner.id])
             repeated = await self.run_once()
             self.assertEqual(repeated["created"], 0)
             self.assertEqual(repeated["autoDispatch"], {"started": 0, "pending": 0})
@@ -312,6 +367,53 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(page["workflowRecovery"]["ref"], ref)
             self.assertTrue(page["workflowRecovery"]["canRetry"])
             self.assertNotIn("fatal:", page["workflowRecovery"]["reason"])
+            self.assertFalse(page.get("canStartFollowup"))
+            # Recent can read the owner's finished implementation while the parent
+            # workflow waits at a later review gate. Neither permits steering the task.
+            with patch.object(ai_remote, "read_session", return_value={"ok": False, "items": []}):
+                async with self.sessions() as session:
+                    run = await session.get(am.WorkflowRun, run_id)
+                    execution = await session.scalar(select(am.ExecutionSession).where(
+                        am.ExecutionSession.task_id == task_id, am.ExecutionSession.ref == ref))
+                    node = await session.get(am.NodeRun, execution.node_run_id)
+                    original = run.state, run.current_nodes, node.state, execution.state
+                    run.state = "running"
+                    review = am.NodeRun(run_id=run_id, node_key="approval", node_type="human_review",
+                        state="waiting_human", idempotency_key="fixture-pending-review")
+                    session.add(review)
+                    run.current_nodes = ["approval"]
+                    for node_state, execution_state, readable in (
+                        ("running", "done", False), ("succeeded", "running", False), ("succeeded", "done", True),
+                    ):
+                        node.state, execution.state = node_state, execution_state
+                        await session.commit()
+                        checked = (await self.http.get(session_route, headers=headers)).json()
+                        self.assertEqual(bool(checked.get("canOpenHistoryCopy")), readable)
+                        self.assertFalse(checked.get("canStartFollowup"))
+                        self.assertFalse(checked["canSend"])
+                    other = (await self.http.get(session_route, headers=different_headers)).json()
+                    self.assertFalse(other.get("canOpenHistoryCopy"))
+                    parallel = am.NodeRun(run_id=run_id, node_key="validation", node_type="ai",
+                        state="running", idempotency_key="fixture-parallel-validation")
+                    session.add(parallel)
+                    run.current_nodes = ["approval", "validation"]
+                    await session.commit()
+                    active = (await self.http.get(session_route, headers=headers)).json()
+                    self.assertFalse(active.get("canOpenHistoryCopy"))
+                    await session.delete(parallel)
+                    await session.delete(review)
+                    run.state, run.current_nodes, node.state, execution.state = original
+                    await session.commit()
+                for state in ("succeeded", "waiting_human", "failed"):
+                    async with self.sessions() as session:
+                        (await session.get(am.WorkflowRun, run_id)).state = state
+                        await session.commit()
+                    checked = (await self.http.get(session_route, headers=headers)).json()
+                    self.assertEqual(bool(checked.get("canStartFollowup")), state == "succeeded")
+                    self.assertFalse(checked["canSend"])
+                    if state == "succeeded":
+                        other_page = (await self.http.get(session_route, headers=different_headers)).json()
+                        self.assertFalse(other_page.get("canStartFollowup"))
             reply = await self.http.post(f"/api/v1/tasks/{task_id}/ai-say", headers=headers,
                                          json={"expectedRef": ref, "text": "Cannot steer old evidence"})
             self.assertEqual(reply.status_code, 409)
@@ -329,6 +431,8 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.json()["node"]["attempt"], 2)
             with patch.object(ai_remote, "read_session", return_value={"ok": False, "items": []}):
                 old_page = (await self.http.get(session_route, headers=headers)).json()
+            self.assertFalse(old_page.get("canStartFollowup"))
+            self.assertFalse(old_page.get("canOpenHistoryCopy"))
             self.assertNotIn("workflowRecovery", old_page)
             self.assertEqual(old_page["workflowAttempt"], {"attempt": 2, "state": "queued", "latestRef": ""})
             replay = await self.http.post(retry, headers=headers, json=payload)
@@ -343,6 +447,125 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(old_page["ref"], ref)
             self.assertNotEqual(latest_page["ref"], ref)
             self.assertEqual(old_page["workflowAttempt"]["latestRef"], latest_page["ref"])
+
+    async def test_builtin_github_delivery_completes_after_approved_pull_and_source_closure(self):
+        from app.connectors import github_pull_requests
+        from app.connectors.github import _Client
+        from app.services import release_control
+        from test_github_pull_requests import GitHub
+
+        manifest = Path(__file__).parent / "plugins" / "issue-code-delivery.json"
+        runner = await self.github_delivery_project(json.loads(manifest.read_text(encoding="utf-8"))["workflow"])
+        async with self.sessions() as session:
+            manager_role = await session.get(models.Role, "role-manage")
+            manager_role.permissions = [*manager_role.permissions, "delivery.merge"]
+            catalog = await session.get(am.ScmRepository, "github-catalog")
+            catalog.clone_url = "https://github.com/example/soduwork.git"
+            await session.commit()
+
+        head, merged = "a"*40, "b"*40
+        branch = ""
+        operations = []
+
+        def rpc(device, operation, data, **kwargs):
+            self.assertIs(device, runner)
+            operations.append(operation)
+            if operation == "git.probe":
+                result = {"ok": True}
+            elif operation == "job.dispatch":
+                result = {"ref": str(uuid.uuid5(uuid.NAMESPACE_URL, data["dispatchId"])), "state": "running",
+                          "identifier": "synthetic-delivery", "dispatchId": data["dispatchId"]}
+            elif operation == "job.status":
+                result = {"ok": True, "done": True, "state": "completed", "gitHead": head,
+                          "gitRemoteBranch": branch, "baseHead": "c"*40, "finalText": "Fixture change tested."}
+            elif operation == "git.inspect":
+                self.assertEqual((data["payload"]["branch"], data["payload"]["target"]), (branch, "main"))
+                result = {"ok": True, "head": head, "commits": [{"sha": head, "subject": "Fixture change"}],
+                          "files": ["fixture.txt"], "containsTarget": True, "changesFromWorkBase": True}
+            else:
+                self.fail("Unexpected Runner operation: " + operation)
+            return {"ok": True, "data": result}
+
+        issue = upstream(47, assignees=[], web_url="https://github.com/example/soduwork/issues/47")
+        confirmation = {"repositoryId": "149", "number": 47, "issueId": "1047", "state": "closed"}
+        self.path = "/api/v1/admin/repository-catalog/github-catalog/issue-sync"
+        issues = []
+        with patch.object(sync.github_remote, "scan", side_effect=lambda *args: {"issues": issues, "members": []}), \
+                patch.object(sync.github_remote, "started", return_value={"ok": True}), \
+                patch.object(runner_hub, "_RUNNERS", {runner.id: runner}), \
+                patch.object(runner_hub, "call_sync", side_effect=rpc):
+            await self.configure()
+            issues.append(issue)
+            imported = await self.run_once()
+            self.assertEqual(imported["autoDispatch"], {"started": 1, "pending": 0})
+            async with self.sessions() as session:
+                task = await session.scalar(select(models.Task))
+                branch = "fix/" + task.id
+                remote = GitHub(rid=149, name="example/soduwork", issue_id=1047, number=47, branch=branch, target="main")
+                self.enterContext(patch.object(github_pull_requests, "_Client", return_value=remote))
+                self.enterContext(patch.object(sync.github_remote, "_Client", return_value=remote))
+                for _ in range(5):
+                    await workflow_engine.tick(session)
+                    gate = await session.scalar(select(am.ApprovalRequest).where(am.ApprovalRequest.action == "merge"))
+                    if gate:
+                        break
+                run = await session.scalar(select(am.WorkflowRun))
+                self.assertIsNotNone(gate, await workflow_engine.run_api(session, run))
+                self.assertNotEqual(task.status, "done")
+                self.assertEqual(remote.writes, [])
+                reviewer = await session.get(models.User, "manager")
+                self.assertNotEqual(reviewer.id, task.assignee_user_id)
+                approved = await release_control.decide(session, task, reviewer, action="merge", decision="approve",
+                    artifact_version_id=gate.artifact_version_id, request_id=gate.id)
+                self.assertTrue(approved.get("ok"), approved)
+                remote.gates["potentialMergeCommit"]["statusCheckRollup"]["state"] = "PENDING"
+                for _ in range(5):
+                    await workflow_engine.tick(session)
+                    if remote.pr:
+                        break
+                self.assertEqual([method for method, *_ in remote.writes], ["POST"])
+                self.assertEqual(remote.issue["state"], "open")
+                merge_node = await session.scalar(select(am.NodeRun).where(am.NodeRun.node_key == "merge"))
+                self.assertEqual(merge_node.output["scheduling"]["state"], "waiting_pull_request")
+                await session.refresh(task)
+                self.assertNotEqual(task.status, "done")
+                remote.gates["potentialMergeCommit"]["statusCheckRollup"]["state"] = "SUCCESS"
+                # Advance just this delayed outbox message to its next poll.
+                retry = await session.scalar(select(am.WorkflowOutbox).where(am.WorkflowOutbox.node_run_id == merge_node.id))
+                # GitHub can return GraphQL rate limits with HTTP 200 and a retry deadline.
+                transport = _Client({"token": "fixture"})
+                limited = {"errors": [{"type": "RATE_LIMITED"}], "data": {"node": None}}
+                retry.available_at = before_limit = workflow_engine._now()
+                await session.commit()
+                with patch.object(remote, "graphql", transport.graphql), patch.object(
+                        transport, "_request", return_value=(limited, {"Retry-After": "180"})):
+                    await workflow_engine.tick(session)
+                await session.refresh(retry)
+                self.assertEqual(retry.status, "pending")
+                self.assertGreaterEqual(retry.available_at.replace(tzinfo=timezone.utc),
+                                        before_limit + timedelta(seconds=180))
+                self.assertEqual([method for method, *_ in remote.writes], ["POST"])
+                retry.available_at = workflow_engine._now()
+                await session.commit()
+                for _ in range(8):
+                    await workflow_engine.tick(session)
+                    await session.refresh(run)
+                    if run.state in ("succeeded", "failed"):
+                        break
+                self.assertEqual(run.state, "succeeded", await workflow_engine.run_api(session, run))
+                await session.refresh(task)
+                self.assertEqual(task.status, "done")
+                receipt = await session.scalar(select(am.NodeRun).where(am.NodeRun.node_key == "receipt"))
+                self.assertEqual(receipt.output["sourceIssue"], {**confirmation, "pullNumber": 5, "mergeCommit": merged})
+                self.assertEqual((await self.run_once())["created"], 0)
+                await workflow_engine.tick(session)
+                self.assertEqual(await session.scalar(select(func.count()).select_from(am.WorkflowRun)), 1)
+                self.assertEqual(await session.scalar(select(func.count()).select_from(Link)), 1)
+            self.assertEqual(operations.count("job.dispatch"), 1)
+            self.assertIn("git.inspect", operations)
+            self.assertEqual([(method, path) for method, path, _ in remote.writes], [
+                ("POST", "/repos/example/soduwork/pulls"), ("PUT", "/repos/example/soduwork/pulls/5/merge"),
+                ("PATCH", "/repos/example/soduwork/issues/47")])
 
     async def test_recent_issue_executions_use_latest_receipt_and_owning_device(self):
         run_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "soduwork:repository-issue:issue-12"))
@@ -460,6 +683,38 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await session.scalars(select(Link.issue_iid))).all(), [2])
                 self.clock += timedelta(minutes=1)
                 self.assertEqual((await sync.run(session, "github-late-repo", force=True))["created"], 0)
+
+    async def test_github_poll_rolls_back_snapshot_when_integration_disabled_during_scan(self):
+        await self.github_delivery_project({"nodes": []})
+        cid = "github-catalog"
+        self.path = f"/api/v1/admin/repository-catalog/{cid}/issue-sync"
+        visible = []
+        with patch.object(sync.github_remote, "scan", side_effect=lambda *args: {"issues": visible, "members": []}):
+            await self.configure()
+            self.clock += timedelta(seconds=10)
+            visible.append(upstream(1, created=self.clock))
+            original = sync.call_remote
+
+            async def disabled_before_return(*args):
+                result = await original(*args)
+                async with self.sessions() as other:
+                    integration = await other.get(models.Integration, "github-integration")
+                    integration.enabled = False
+                    await other.commit()
+                return result
+
+            async with self.sessions() as session:
+                with patch.object(sync, "call_remote", side_effect=disabled_before_return), self.assertRaises(ValueError):
+                    await sync.run(session, cid, force=True)
+                self.assertEqual(await self.counts(), (0, 0))
+                setting = await session.get(Sync, cid, populate_existing=True)
+                self.assertEqual(sync.utc(setting.cursor_at), T0)
+                self.assertIsNone(setting.last_success_at)
+                integration = await session.get(models.Integration, "github-integration")
+                integration.enabled = True
+                await session.commit()
+                self.assertEqual((await sync.run(session, cid, force=True))["created"], 1)
+                self.assertEqual((await sync.run(session, cid, force=True))["created"], 0)
 
     async def test_github_and_gitlab_subscriptions_keep_identity_members_and_outbox_separate(self):
         async with self.sessions() as session:
@@ -819,6 +1074,28 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
         await worker.tick()
         self.assertEqual(self.scanner.call_count, calls + 1)
 
+    async def test_generic_push_reports_indexed_rejections_and_idempotent_acceptance(self):
+        token = uuid.uuid4().hex
+        async with self.sessions() as session:
+            session.add(models.Integration(id="generic", name="Generic", ingest_token=token))
+            await session.commit()
+
+        async def push(body):
+            response = await self.http.post("/api/v1/ingest", json=body, headers={"X-Ingest-Token": token})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        invalid = {"title": "Missing ID"}
+        valid = {"external_id": "item", "title": "Ownerless"}
+        mixed = await push({"items": [invalid, valid, None]})
+        self.assertFalse(mixed["ok"])
+        self.assertEqual((mixed["count"], mixed["assigned"], mixed["unassigned"]), (3, 0, 1))
+        self.assertEqual(mixed["rejected"], [{"index": 0, "reason": "missing external_id"},
+                                             {"index": 2, "reason": "expected an object"}])
+        self.assertFalse((await push(invalid))["ok"])
+        self.assertTrue((await push(valid))["ok"])
+        self.assertEqual(await self.counts(), (1, 0))
+
     async def test_managed_repository_excludes_legacy_ingestion_even_while_paused(self):
         task_id = await self.first_import()
         async with self.sessions() as session:
@@ -831,11 +1108,11 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
             async with self.sessions() as session:
                 integration = await session.get(models.Integration, "integration")
                 for iid in (1, 2):
-                    result = await aggregation.ingest_one(session, integration, {
+                    result = await aggregation.ingest_many(session, integration, [{
                         "external_id": str(iid), "title": "Legacy overwrite", "status": "done",
                         "external_url": "https://git.example/Industrialagents/soduwork/-/issues/" + str(iid),
-                    })
-                    self.assertEqual(result.get("skipped"), "repository_issue_subscription")
+                    }])
+                    self.assertEqual((result["skipped"], result["unassigned"], result["rejected"]), (1, 0, []))
                 task = await session.get(models.Task, task_id)
                 self.assertEqual((task.title, task.status), ("Local title", "doing"))
             self.assertEqual(await self.counts(), (1, 1))
@@ -1023,6 +1300,47 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(sync.utc(row.cursor_at), T0)
                     self.assertIsNone(row.last_success_at)
         self.assertEqual(await self.counts(), (0, 0))
+
+    async def test_github_rate_limit_defers_poll_and_queued_first_starts_until_reset(self):
+        await self.github_delivery_project({"nodes": []})
+        cid = "github-catalog"
+        visible = []
+        throttle = sync.github_remote.GitHubHTTPError(403, "GET", rate_limited=True, retry_after=900)
+        with patch.object(sync.github_remote, "scan", return_value={"issues": visible, "members": []}) as scan, \
+                patch.object(sync.github_remote, "started", return_value={"ok": True}) as started:
+            async with self.sessions() as session:
+                await sync.configure(session, cid, enabled=True, started_label="started", user_id="manager")
+                self.clock += timedelta(seconds=10)
+                visible.extend([upstream(1), upstream(2)])
+                await sync.run(session, cid, force=True)
+                for task in (await session.scalars(select(models.Task))).all():
+                    await access.record_started(session, task)
+                await session.execute(update(Link).values(next_retry_at=self.clock))
+                await session.commit()
+
+                scan.side_effect = throttle
+                with self.assertRaises(sync.github_remote.GitHubHTTPError):
+                    await sync.run(session, cid, force=True)
+                setting = await session.get(Sync, cid)
+                self.assertEqual(sync.utc(setting.next_poll_at), self.clock + timedelta(seconds=900))
+                self.assertIn("限流", setting.last_error)
+                self.clock += timedelta(seconds=899)
+                self.assertEqual((await sync.run(session, cid))["skipped"], "not_due")
+                self.assertEqual(await worker.writebacks(session, cid), 0)
+                started.assert_not_called()
+
+                self.clock += timedelta(seconds=1)
+                scan.side_effect = None
+                self.assertEqual((await sync.run(session, cid))["created"], 0)
+                started.side_effect = throttle
+                self.assertEqual(await worker.writebacks(session, cid), 0)
+                started.assert_called_once()
+                links = (await session.scalars(select(Link))).all()
+                self.assertTrue(all(sync.utc(link.next_retry_at) == self.clock + timedelta(seconds=900) for link in links))
+                self.assertEqual(sync.utc(setting.next_poll_at), self.clock + timedelta(seconds=900))
+                self.clock += timedelta(seconds=900)
+                started.side_effect = None
+                self.assertEqual(await worker.writebacks(session, cid), 2)
 
     async def test_writeback_http_failure_retains_permission_hint_and_retry_state(self):
         task_id = await self.first_import()

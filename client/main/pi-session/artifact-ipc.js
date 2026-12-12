@@ -174,7 +174,7 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
     return result;
   }
 
-  ipcMain.handle('pi-session-outputs', async (event, ref) => {
+  ipcMain.handle('pi-session-outputs', async (event, ref, options) => {
     const original = session.get(ref);
     if (!original) return { ok: false, reason: '会话不在了' };
     try {
@@ -185,7 +185,8 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
         const primary = new Set(delivery.items.map(item => item.artifactId));
         const deliverables = artifacts.filter(item => primary.has(item.artifactId));
         await handle.historyArtifacts.authorize();
-        return { ok: true, files: [], deliverables, artifacts, delivery: { ...delivery, items: deliverables }, truncated: false };
+        const missing = options?.handoff === true ? handle.historyArtifacts.missingOutputs?.(items) : undefined;
+        return { ok: true, files: [], deliverables, artifacts, ...(missing?.length ? { missing } : {}), delivery: { ...delivery, items: deliverables }, truncated: false };
       }
       const artifacts = await artifactRuntime.decorateForSharing(ref, { items }, handle);
       return { ok: true, files: got.files || [], deliverables: delivery.items || [], artifacts, delivery,
@@ -193,6 +194,21 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
     } catch (error) { return { ok: false, reason: String(error.message || error) }; }
   });
 
+  ipcMain.handle('mate-message-prepare-output', async (event, ref, id, expected) => {
+    try {
+      if (!require('../access-control/preferences').isTrusted(event)) throw Error('请在 SoduWork 会话中操作成果');
+      const request = inputRequest(event, ref);
+      const handle = await resolveSession(request.handle);
+      request.assertActive();
+      const { cwd, sessionId, deliveryOwner } = handle;
+      const result = await require('../conversation/mate-output.cjs').prepare(handle, id, expected, app);
+      const current = await resolveSession(request.handle);
+      request.assertActive();
+      if (current.cwd !== cwd || current.sessionId !== sessionId || current.deliveryOwner !== deliveryOwner)
+        throw Error('账号或会话已变化，请重新打开成果');
+      return result;
+    } catch (error) { return { ok: false, reason: String(error.message || error) }; }
+  });
   ipcMain.handle('mate-message-pick-folder', mateMessageIpc.createPickFolderHandler({ BrowserWindow, dialog, shareArchive }));
   ipcMain.handle('pi-session-artifact-action', async (event, ref, artifactId, action) => {
     const s = session.get(ref);

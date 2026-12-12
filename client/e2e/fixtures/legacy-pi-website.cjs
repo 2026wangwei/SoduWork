@@ -91,8 +91,14 @@ async function create(app, root, sessions) {
   await segments.save(app, { version: 1, id: logicalId, owner, originAdapter: 'pi', cwd: active.cwd,
     deviceHistoryComplete: true, segments: [part(retired)], active: part(active), prefix, at: Date.now() });
   await saveLegacy({ ...active, id: logicalId, runtimeConversationId: logicalId });
+  async function cachedHistory(source, message) {
+    await history.capture({ snapshot: () => ({ messages: [{ role: 'assistant', blocks: [{ kind: 'text', text: message }] }] }),
+      historyRow: () => ({ cloud: true, remoteProjection: true, locationMode: 'remote', ...source }) }, identity);
+    return (await history.list()).items.find(row => row.source?.id === source.id).id;
+  }
   return { id: row.id, cwd: row.cwd, retiredId: logicalId, oldHeading, newHeading, retiredRoot, continued,
     indexedRow: id => history.indexedRow(id), register: rows => history.register(rows),
+    cachedHistory, open: id => history.open(id),
     preview: id => history.open(id, { historyPreview: true, allowContinuation: true }), close: () => history.close() };
 }
 module.exports = { create };

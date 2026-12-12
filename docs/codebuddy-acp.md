@@ -2,7 +2,11 @@
 
 **简体中文** · [English](codebuddy-acp.en.md) · [文档导航](README.zh-CN.md)
 
-可以通过 **Agent 管理 → 接入新底座**，自行接入腾讯 CodeBuddy Code。本说明使用已安装桌面客户端现有的自定义 ACP 能力，不新增内置底座，也不打包腾讯软件。
+在 **设置 → 引擎管理 → Agent** 选择执行机，找到 **CodeBuddy Code** 并点击 **装上**。SoduWork 在该执行机的私有目录安装固定版本 `@tencent-ai/codebuddy-code@2.191.0`。如果已检测到 CodeBuddy，直接打开 **详情**。
+
+在 **详情** 中复制账号授权命令，用运行 Runner 的系统账号在同一台机器的终端执行，按 CodeBuddy 提示完成登录。回到卡片点击 **测一下**。该测试通过 `codebuddy --acp` 发起真实请求并核对回复，可能消耗厂商额度。通过后可在本机对话或派发任务时选用 **CodeBuddy Code**。[CodeBuddy 登录指南](https://www.codebuddy.cn/docs/cli/quickstart) · [支持的 ACP 底座](acp-runtimes.md)
+
+以下自定义配方适用于希望给另一份 CodeBuddy 安装使用独立标识和配置的用户。
 
 请使用本人的 CodeBuddy 账号和额度，不要多人共用账号或通过此配置转售服务；团队应向厂商配置各自获授权的账号。该账号产生的调用不由 SoduWork 模型额度承担。使用前请查阅厂商当前的服务条款。
 

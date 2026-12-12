@@ -112,6 +112,9 @@ class AcpErrorMessagesTests(unittest.TestCase):
         self.assertIn("连接 Codex", result)
         self.assertNotIn("模型服务", result)
         self.assertIn("模型服务", bridge._friendly_bridge_error("codex-harness", "Authentication required"))
+        account = bridge._friendly_bridge_error("copilot", "Authentication required", vendor_account=True)
+        self.assertIn("厂商账号授权", account)
+        self.assertNotIn("模型服务", account)
 
     def test_unknown_error_is_unchanged(self):
         message = "Internal error: upstream unavailable"

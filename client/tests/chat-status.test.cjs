@@ -4,6 +4,51 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const status = require('../components/panels/panels-chat-status.js');
 
+test('a finished requirement does not keep showing generation while the queue saves its results', async () => {
+  const { createTurnQueue } = require('../main/pi-session/turn-queue');
+  const queue = createTurnQueue();
+  let release, startSaving;
+  const saving = new Promise(resolve => { startSaving = resolve; });
+  const saved = new Promise(resolve => { release = resolve; });
+  const item = queue.add({ text: 'Update a guide', options: {
+    taskId: 'issue', submissionId: 'submit-issue',
+    afterTurn() { startSaving(); return saved; },
+  } });
+  const turn = queue.run(queue.take(), async () => ({ ok: true }));
+  await saving;
+  try {
+    const snap = { status: 'idle', messages: [{ role: 'assistant', done: true, text: 'Guide updated' }],
+      execution: { running: false, turnQueue: queue.state() } };
+    assert.equal(queue.blocked(), true);
+    assert.equal(snap.execution.turnQueue.tasks[0].queueId, item.id);
+    assert.equal(snap.execution.turnQueue.tasks[0].status, 'completed');
+    assert.equal(status.runtimeBusy(snap, '', 0), false);
+    assert.doesNotMatch(status.createThinking(() => ({ snap })).statusHtml(status.runtimeBusy(snap)), /class="nstatus show"/);
+    const late = { ...snap, status: 'streaming', execution: { ...snap.execution, running: true } };
+    assert.equal(status.canStopGeneration(late), false);
+    const next = { ...snap, status: 'streaming',
+      execution: { running: true, turnQueue: { ...snap.execution.turnQueue, activeQueueId: 'new-turn' } } };
+    assert.equal(status.runtimeBusy(next, '', 0), true);
+    assert.equal(status.canStopGeneration(next), true);
+  } finally {
+    release();
+    await turn;
+  }
+});
+
+test('the delegated Runner final receipt ends generation before pending delivery checks return', () => {
+  const project = require('../main/pi-session/controlled-execution-snapshot.cjs').project;
+  const projection = project({ taskId: 'issue', status: 'completed', timing: { updatedAt: 500 } }, 'current');
+  const snap = { ...projection, execution: { ...projection.execution, turnQueue: {
+    activeQueueId: 'current', activeTaskId: 'issue', tasks: [{ queueId: 'current', taskId: 'issue', status: 'running' }],
+  } } };
+  assert.equal(status.runtimeBusy(snap, 'same request', 100), false);
+  assert.equal(status.runtimeBusy(snap, 'next request', 600), true);
+  assert.equal(status.canStopGeneration(snap), false);
+  snap.execution.turnQueue.activeQueueId = 'different';
+  assert.equal(status.runtimeBusy(snap, '', 0), true);
+});
+
 test('missing history content remains visible without implying active or successful execution', () => {
   const current = { ref: 'metadata-only', snap: { status: 'idle', historyRecovery: {
     bodyMissing: true, incomplete: true, reason: '仅剩会话标题，正文文件已丢失，无法恢复原会话内容' } } };

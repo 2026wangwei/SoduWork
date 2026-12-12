@@ -128,3 +128,47 @@ test('native form restore and its ownership checks are unchanged by cached trans
   f.setIdentity(null);
   assert.equal((await f.cards.read(f.native.id)).ok, false);
 });
+
+test('cold desktop opening admits an owned controlled-only requirement as passive history', async t => {
+  const f = await fixture(t);
+  const access = require('../main/conversation/history-access');
+  let actor = f.actor;
+  t.mock.method(require('../main/conversation/requirement-context'), 'cachedIdentity', () => actor);
+  const ref = 'chat-controlled-before-native';
+  const nativeDispatchId = 'chat:' + ref + ':codex';
+  const id = require('../main/agent-runtime/runner-adapter').runnerRefForDispatch(nativeDispatchId);
+  const taskId = 'isolated-controlled-requirement', cwd = f.app.getPath();
+  const bindings = require('../main/conversation/task-bindings').createBindings(f.app, id);
+  assert.equal(bindings.bind(taskId, 'Controlled requirement').ok, true);
+  const row = { id, ref, nativeDispatchId, adapterId: 'codex', cwd, count: 2, state: 'idle', nativeSessionStarted: false,
+    ...bindings.view(), historyProtection: 'account', creator: { account: 'one', hub: actor.hub } };
+  await f.shared.register([row]);
+  require('../main/conversation/session-memory').bind(f.app, id, actor, [], true);
+  const workspaces = require('../main/conversation/workspace-binding.cjs');
+  workspaces.write(f.app, id, workspaces.capture(cwd), null);
+  await require('../main/conversation/requirement-partitions.cjs').ensure({ app: f.app,
+    handle: { sessionId: id, historyRow: () => row }, identity: actor, assertCurrent() {} });
+  const open = () => f.cards.read(id, access.actor(f.app));
+  assert.equal((await open()).ok, false, 'An index entry without a local output journal does not prove a transcript');
+
+  const journal = await require('../main/conversation/task-output-journal').create(f.app, id);
+  journal.appendMany([
+    { after: 0, kind: 'message', role: 'user', taskId, text: 'Finish the requirement', sentAt: 1000 },
+    { after: 0, kind: 'message', role: 'assistant', taskId, text: 'Requirement delivered', completedAt: 2000 },
+  ]);
+  journal.close();
+  assert.equal(await f.bridge.archivedConversation(f.app, id), null);
+  assert.deepEqual(await open(), { ok: true, sessionId: id, cards: [], workOnly: false,
+    draftSelection: null, draftSelectionRevision: 0 });
+  assert.equal((await f.cards.save(id, { id: 'draft', actionId: 'work.requirement.create', prompt: 'New form',
+    seed: {}, state: {}, files: [], closed: false })).ok, false);
+  assert.equal((await f.cards.saveDraftSelection(id, { selection: { adapterId: 'pi' }, revision: 0 })).ok, false);
+  assert.equal(fs.existsSync(cardsModule.location(f.app, id)), false);
+  actor = identity('two'); f.setIdentity(actor);
+  const denied = await open();
+  assert.equal(denied.ok, false);
+  assert.equal(denied.cards, undefined);
+  actor = f.actor; f.setIdentity(actor);
+  await f.shared.store.lifecycle(id, 'delete');
+  assert.equal((await open()).ok, false);
+});

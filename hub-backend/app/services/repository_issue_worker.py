@@ -69,6 +69,15 @@ async def writebacks(session, catalog_id):
             except resource_leases.LeaseBusy:
                 raise
             except Exception as exc:
+                if await sync.defer_github_quota(session, setting, exc):
+                    # A quota wait is shared by these queued receipts. Leave the
+                    # retry budget for actual delivery failures after reset.
+                    link.writeback_state = "error"
+                    link.writeback_attempts -= 1
+                    link.last_error = sync.safe_error(exc).replace("游标未推进", "执行继续，回写等待重试")
+                    await sync.fence(session, lease)
+                    await session.commit()
+                    break
                 link.writeback_state = "manual" if link.writeback_attempts >= 5 else "error"
                 link.next_retry_at = (None if link.writeback_state == "manual" else
                     sync.now() + timedelta(seconds=60 * 2 ** (link.writeback_attempts - 1)))

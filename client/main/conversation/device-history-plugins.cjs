@@ -22,13 +22,17 @@ function resource(relative) {
   try { resources.resourcePath(match[1]); return true; } catch (_) { return false; }
 }
 
-async function load(root, relative, receipts, skillRuntimeEntry, profile, mediaOrigins) {
+async function load(root, relative, receipts, skillRuntimeEntry, profile, mediaOrigins, frozenFiles) {
+  const frozen = frozenFiles && require('./frozen-file-index.cjs').index(frozenFiles);
   const dependencies = new Set([relative]), signatures = [];
   function verified(name, limit) {
-    const stamp = receipts.get(name);
-    if (!stamp) throw Error('此草稿引用的文件缺少本会话的本机记录');
+    const record = frozen?.get(name);
+    const stamp = frozen ? record?.stamp : receipts.get(name);
+    if (!stamp) throw Error('缺少插件文件：' + name);
     dependencies.add(name);
-    return readRecorded(root, name, stamp, limit);
+    const file = readRecorded(record?.root || root, record?.relative || name, stamp, limit);
+    if (record && file.revision !== record.sha256) throw Error('插件文件已改变：' + name);
+    return file;
   }
   const disk = require('node:path'), fs = require('node:fs');
   const versions = require('./runtime-artifacts.cjs');

@@ -12,7 +12,7 @@ const { needsBackup } = require('./device-artifact-archive.cjs');
 
 const METHODS = ['register', 'join', 'importChunk', 'importPlan', 'importPage', 'sealImport', 'discardImport', 'get', 'sourceCopies', 'nativeRows', 'list', 'catalog', 'page', 'directory', 'lifecycleRows', 'remoteLifecycleRows', 'lifecycle', 'cache', 'messages', 'changes', 'ack', 'workspace', 'legacyHistoryDevices', 'close'];
 const REMOTE_LIFECYCLE = "deleted=0 AND revision>0 AND json_extract(data,'$.cached')=1 AND coalesce(json_extract(data,'$.taskId'),'')<>''";
-METHODS.push('legacyHistoryDevices', 'archiveUpgradePage', 'markArchiveReviewed', 'saveDeviceHistory', 'deviceHistory', 'deviceHistoryVersion', 'requirementHistoryWindow', 'requirementToolDetail', 'requirementOutputReceipts', 'requirementArtifactHistory', 'previewGeneration', 'deviceHistoryAnchor', 'saveConversationTranscript', 'conversationTranscript', 'conversationTranscriptDigest');
+METHODS.push('legacyHistoryDevices', 'savedCopyPrefix', 'archiveUpgradePage', 'markArchiveReviewed', 'saveDeviceHistory', 'deviceHistory', 'deviceHistoryVersion', 'requirementHistoryWindow', 'requirementToolDetail', 'requirementOutputReceipts', 'requirementArtifactHistory', 'previewGeneration', 'deviceHistoryAnchor', 'saveConversationTranscript', 'conversationTranscript', 'conversationTranscriptDigest');
 function key(value) {
   if (typeof value !== 'string' || !value.trim() || value.length > 512 || /[\x00-\x1f]/.test(value))
     throw Error('Invalid local conversation identity');
@@ -126,7 +126,7 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
     for (const position of positions) remove.run(id, position);
     db.prepare('INSERT OR REPLACE INTO history_turn_version VALUES(?,?)').run(id, digest);
   }
-  function register(rows, { expectedRevision, expectedAbsent = false, expectedHistoryDigest, onlyIfMissing = false } = {}) {
+  function register(rows, { expectedRevision, expectedAbsent = false, expectedHistoryDigest, continueSavedCopy = false, onlyIfMissing = false } = {}) {
     if (!Array.isArray(rows) || rows.length > 500) throw Error('Invalid local history batch');
     if (expectedRevision !== undefined && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0))
       throw Error('Invalid local history revision');
@@ -149,8 +149,28 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
       if (old && id !== canonical) return project(old);
       // Provenance is immutable. Registering a refreshed snapshot cannot revive
       // a deleted replica, change local lifecycle intent, or claim another user.
-      const data = { ...previous, ...raw, id: canonical,
+      // The first local continuation replaces execution metadata; the original
+      // capture's identity, lifecycle and creator stay with this sidebar row.
+      if (previous.continuedSavedCopy && raw.cached) return project(old);
+      if (!continueSavedCopy && automaticCloudCache(previous) && raw.runtimeConversationId === canonical) return project(old);
+      if (continueSavedCopy && (!automaticCloudCache(previous) || old.deleted)) return project(old);
+      const data = { ...(continueSavedCopy ? {} : previous), ...raw, id: canonical,
         creator: previous.creator || raw.creator || null, source: previous.source || raw.source || null };
+      // Only the committed runtime manifest can promote a captured copy.
+      // Subsequent native discovery and old imports cannot reassign its run.
+      if (!continueSavedCopy) {
+        if (previous.continuedSavedCopy) {
+          data.continuedSavedCopy = true;
+          data.savedCopyRunRef = previous.savedCopyRunRef;
+        } else {
+          delete data.continuedSavedCopy;
+          delete data.savedCopyRunRef;
+        }
+      }
+      // This receipt is issued only by cache() after verifying every message
+      // in the captured run. Directory metadata alone cannot mint one.
+      delete data.capturedRunRef;
+      if (!continueSavedCopy && previous.capturedRunRef && data.ref === previous.ref) data.capturedRunRef = previous.capturedRunRef;
       // Both capture keys bind this same ID to the account, Hub and source conversation.
       if (raw.titleFromContent === true && automaticCloudCache(raw) && automaticCloudCache(previous)) {
         Object.assign(data, data.customTitle ? { title: data.customTitle, titleFromContent: false }
@@ -592,13 +612,18 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
         throw Error('Device history checksum mismatch');
       return { ...JSON.parse(saved.data), digest: saved.digest, savedAt: saved.updated };
     },
-    cache(id, messages, { start = 0, expectedRevision, complete = false } = {}) {
+    cache(id, messages, { start = 0, expectedRevision, complete = false, onlyIfEmpty = false, runSnapshot } = {}) {
       bounded(start, 0, 1000000000);
-      if (!Array.isArray(messages) || messages.length > 200) throw Error('Invalid transcript batch');
-      if (Buffer.byteLength(JSON.stringify(messages)) > 16 * 1024 * 1024) throw Error('Transcript batch exceeds local cache limit');
+      if (!Array.isArray(messages) || (!onlyIfEmpty && messages.length > 200) || (onlyIfEmpty && start !== 0))
+        throw Error('Invalid transcript batch');
+      if (Buffer.byteLength(JSON.stringify(messages)) > (onlyIfEmpty ? require('./history-message.cjs').MAX_REPLAY_BYTES : 16 * 1024 * 1024))
+        throw Error('Transcript batch exceeds local cache limit');
       return transaction(() => {
         const row = resolve(id);
-        if (!row || row.deleted || row.revision !== expectedRevision) return { ok: false, stale: true };
+        if (!row || row.deleted || row.revision !== expectedRevision || JSON.parse(row.data).continuedSavedCopy)
+          return { ok: false, stale: true };
+        if (onlyIfEmpty && db.prepare('SELECT 1 FROM messages WHERE replica=? LIMIT 1').get(row.id))
+          return { ok: false, stale: true };
         for (let i = 0; i < messages.length; i++) {
           const message = messages[i];
           if (!message || !['user', 'assistant'].includes(message.role)) throw Error('Invalid conversation message');
@@ -610,8 +635,49 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
             .run(row.id, start + i, data, digest);
         }
         if (complete) db.prepare('DELETE FROM messages WHERE replica=? AND position>=?').run(row.id, start + messages.length);
+        const metadata = JSON.parse(row.data);
+        let capturedRunRef;
+        if (complete && runSnapshot?.ref && runSnapshot.ref === metadata.ref && automaticCloudCache(metadata)) {
+          const digest = crypto.createHash('sha256');
+          let count = 0;
+          for (const item of db.prepare('SELECT position,digest FROM messages WHERE replica=? ORDER BY position').iterate(row.id)) {
+            if (item.position !== count++) break;
+            digest.update(item.digest);
+          }
+          if (count === runSnapshot.count && digest.digest('hex') === runSnapshot.digest)
+            capturedRunRef = runSnapshot.ref;
+        }
+        if (metadata.capturedRunRef !== capturedRunRef) {
+          if (capturedRunRef) metadata.capturedRunRef = capturedRunRef;
+          else delete metadata.capturedRunRef;
+          db.prepare('UPDATE replicas SET data=? WHERE id=?').run(JSON.stringify(metadata), row.id);
+        }
         return { ok: true };
       });
+    },
+    savedCopyPrefix(id, revision) {
+      const row = exact(id);
+      if (!row || row.id !== id || row.deleted || row.catalog_revision !== revision ||
+          !automaticCloudCache(project(row))) throw Error('历史记录已变化，请重新打开');
+      const prefix = { messages: [], tools: [] };
+      const { project: projectMessage, MAX_REPLAY_BYTES } = require('./history-message.cjs');
+      let bytes = 0;
+      for (const entry of db.prepare('SELECT data FROM messages WHERE replica=? ORDER BY position').iterate(id)) {
+        bytes += Buffer.byteLength(entry.data);
+        if (bytes > MAX_REPLAY_BYTES) throw Error('这条历史超过可载入的大小');
+        const item = JSON.parse(entry.data);
+        if (item.deleted || !['user', 'assistant'].includes(item.role)) continue;
+        // Frozen transcript data cannot introduce local file handles, plugin
+        // enrollments, task bindings or pending native operations.
+        const { role, text, blocks, sentAt, id: messageId } = item;
+        const message = projectMessage({ id: messageId, role, text, blocks, sentAt, done: true });
+        for (const tool of item.historyTools || [])
+          prefix.tools.push({ ...require('../pi-session/tool-detail').project(tool), after: prefix.messages.length });
+        if (item.attachments?.length) message.attachments = item.attachments.map(file => ({ name: file.name, size: file.size }));
+        prefix.messages.push(message);
+      }
+      if (!prefix.messages.length) throw Error('这条历史还没有可读取的正文');
+      return { prefix, runRef: JSON.parse(row.data).capturedRunRef };
     },
     messages(id, { after = -1, limit = 100 } = {}) {
       if (!Number.isSafeInteger(after) || after < -1) throw Error('Invalid message cursor');

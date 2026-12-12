@@ -272,7 +272,8 @@
     ]));
     const execution = snap.execution || {};
     const queue = execution.turnQueue || {};
-    const queueShape = (queue.tasks || []).map((task) => [task.taskId, task.status].join(':'));
+    const queueShape = [queue.activeQueueId || '', execution.controlled?.status || '',
+      ...(queue.tasks || []).map(task => [task.queueId, task.taskId, task.status].join(':'))];
     return {
       ref: ctx._ref,
       status: snap.status || '',
@@ -663,22 +664,27 @@
     }
     const input = el.querySelector('#nchatInput');
     const viewOnly = ctx._snap?.localReplica === true && ctx._snap.execution?.canContinueOnDevice !== true;
-    const historyContinuation = global.ChatStatus?.canDraftUnresolvedHistory?.(ctx._snap) === true;
-    const remoteWorkflow = ctx._snap?.cloudHandoff?.workflow === true;
-    const remoteReadOnly = ctx._snap?.cloudHandoff?.canSend === false;
+    const historyContinuation = global.ChatStatus?.canSendHistoryDraft?.(ctx._snap) === true;
+    const remoteWorkflow = !historyContinuation && ctx._snap?.cloudHandoff?.workflow === true;
+    const remoteReadOnly = !historyContinuation && ctx._snap?.cloudHandoff?.canSend === false;
     const localWorkflowContinuation = !viewOnly && !remoteWorkflow && !remoteReadOnly &&
       global.PluginDebugCard?.canContinue?.(ctx._ref) === true;
     const remoteRetry = ctx._snap?.cloudHandoff?.workflowRecovery?.canRetry === true;
+    const archiveReadOnly = viewOnly && !historyContinuation && !remoteWorkflow && !remoteReadOnly;
     if (el.dataset) {
       el.dataset.historyContinuation = String(historyContinuation);
+      el.dataset.emptyHistoryComposer = String(archiveReadOnly && !input?.value && !ctx._messageAttachments?.names?.()?.length);
       el.dataset.remoteWorkflow = String(Boolean(remoteWorkflow));
       el.dataset.workflowContinuation = String(localWorkflowContinuation);
+      el.dataset.showComposerPlaceholder = String(Boolean(ctx._snap?.messages?.length || viewOnly ||
+        historyContinuation || remoteWorkflow || remoteReadOnly || localWorkflowContinuation));
     }
     if (input) {
       const disabled = remoteWorkflow ? !remoteRetry : remoteReadOnly || (viewOnly && !historyContinuation);
       const placeholder = uiText(remoteWorkflow || remoteReadOnly
         ? remoteRetry ? '补充说明后重试远程执行…' : '可在需求详情查看远程执行状态'
-        : disabled ? '这条历史当前仅可查看' : historyContinuation ? '发送后将在新对话中继续…'
+        : disabled ? '' : historyContinuation
+          ? ctx._snap.historyRecovery?.reasonCode === 'HISTORY_CACHED_TASK_COPY' ? '发送后将新建对话…' : '发送后将在新对话中继续…'
           : localWorkflowContinuation ? '发送「继续」接着执行…' : '接着说…');
       if (input.disabled !== disabled) input.disabled = disabled;
       if (input.placeholder !== placeholder) input.placeholder = placeholder;
@@ -1122,14 +1128,21 @@
     const sessionOpenFailure = !ctx._ref && Boolean(ctx._sessionId) &&
       Boolean(ctx._snap?.openBlocked || ctx._snap?.sessionOpenCode || ctx._snap?.sessionNotFound);
     const savedNotice = savedRecoveryEnded && (execution.canContinueOnDevice
-      ? '两次输出都在思考时达到上限，这一步没有生成答复。可以换个模型，或把下一步单独发送。'
-      : '两次输出都在思考时达到上限，这一步没有生成答复。');
+      ? '模型在生成答复前用完了单次输出额度，自动续接也达到了上限。你可以在当前对话接着说。'
+      : '模型在生成答复前用完了单次输出额度，自动续接也达到了上限。');
     const runtimeNotice = budgetStopped ? execution.reason : (pluginStatus || ctx._snap.statusText || savedNotice ||
       (runtimeFailed ? execution.reason || '本轮执行失败，请检查工作目录和执行底座后重试。' : ''));
+    const lastMessage = allMessages.at(-1);
+    const usage = lastMessage?.role === 'assistant' ? lastMessage.usage : null;
+    const outputTokens = usage?.output ?? usage?.outputTokens ?? usage?.output_tokens ?? usage?.completion_tokens;
+    const reasoningStopped = savedRecoveryEnded || ctx._snap.completion?.incompleteReason === 'reasoning-limit';
+    const usageNote = reasoningStopped && outputIncomplete && !busy && !budgetStopped && !pluginStatus &&
+      Number.isSafeInteger(outputTokens) && outputTokens > 0
+      ? ' <span>' + ctx.esc(uiText('末次响应的输出用量')) + ' ' + outputTokens.toLocaleString() + ' tokens</span>' : '';
     parts.push('<div data-chat-node="runtime-error" class="nbad' +
       (!remoteWorkflow && !quotaBlocked && (runtimeFailed || budgetStopped) ? ' show' : '') + '">' +
-      '<span class="nbad-copy" translate="no" data-runtime-notice="' + ctx.esc(runtimeNotice || '') + '">' +
-      ctx.esc((global.ChatStatus?.notice || uiText)(runtimeNotice)) + '</span>' +
+      '<span class="nbad-copy"><span translate="no" data-runtime-notice="' + ctx.esc(runtimeNotice || '') + '">' +
+      ctx.esc((global.ChatStatus?.notice || uiText)(runtimeNotice)) + '</span>' + usageNote + '</span>' +
       (sessionOpenFailure && ctx._snap.sessionOpenCode === 'HISTORY_TOO_LARGE' ?
         '<button type="button" data-new-chat-from-history>' + uiText('新建对话') + '</button>' : sessionOpenFailure ?
         '<button type="button" data-session-retry>' + uiText(ctx._snap?.sessionOpenCode === 'WORKSPACE_RELOCATION_REQUIRED' ? '重新定位工作目录' : '重新打开会话') + '</button>' :
@@ -1262,8 +1275,9 @@
     if (stick && scrollState) _followLatest(scrollState, false);
     else _updateScrollButton(scrollState);
 
-    ChatTools.paintSendButton(el, busy, ctx._messageAttachments, ctx._stopState,
-      ['streaming', 'queued'].includes(st) || execution.running === true || execution.waitingForStart === true || qualityBusy, ctx._sendState);
+    const canStop = global.ChatStatus?.canStopGeneration?.(ctx._snap) ??
+      (['streaming', 'queued'].includes(st) || execution.running === true || execution.waitingForStart === true || qualityBusy);
+    ChatTools.paintSendButton(el, busy, ctx._messageAttachments, ctx._stopState, canStop, ctx._sendState);
 
     if (ctx._snap.modelSelection) ctx._model = ctx._snap.modelSelection.activeModel;
     if (ctx._composerControls) ctx._composerControls.render();

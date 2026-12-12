@@ -41,12 +41,18 @@ async function shot(name, target = win) {
 }
 async function dialog() {
   const child = await until(() => BrowserWindow.getAllWindows().find(item => item.getParentWindow() === win), 'native dialog');
-  await until(() => !child.isDestroyed() && child.webContents.executeJavaScript("document.body.dataset.ready==='true'"), 'dialog presented');
+  await until(async () => {
+    if (child.isDestroyed()) return false;
+    const viewport = await child.webContents.executeJavaScript("document.body.dataset.ready==='true' && [innerWidth, innerHeight]");
+    const [width, height] = child.getContentSize();
+    // Chromium and Electron round fractional display scales independently.
+    return viewport && Math.abs(viewport[0] - width) <= 1 && Math.abs(viewport[1] - height) <= 1;
+  }, 'consent viewport matches its presented native window');
   assert.equal(child.isModal(), true); assert.equal(child.isVisible(), false); return child;
 }
 async function confirmDialog(child) {
-  // The ready marker precedes the font-driven native resize. Hidden offscreen
-  // macOS windows can still be applying it when the first mouse input arrives.
+  // Allow the native resize and checkbox geometry to settle before mouse input
+  // in hidden offscreen windows, including fractional display scales.
   await child.webContents.executeJavaScript('document.fonts.ready.then(() => null)');
   let previous;
   await until(async () => {
@@ -56,7 +62,7 @@ async function confirmDialog(child) {
       return { width: innerWidth, height: innerHeight, x: rect.x, y: rect.y };
     })()`);
     const current = JSON.stringify([size, layout]);
-    const settled = layout.width === size[0] && layout.height === size[1] && current === previous;
+    const settled = Math.abs(layout.width - size[0]) <= 1 && Math.abs(layout.height - size[1]) <= 1 && current === previous;
     previous = current;
     return settled;
   }, 'native confirmation layout settled');

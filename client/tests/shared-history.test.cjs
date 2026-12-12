@@ -174,7 +174,8 @@ test('retired account cache locators cannot shadow a cold native archive', async
 
 test('account switching during automatic cloud cache cleanup preserves both accounts data', async t => {
   const f = setup(t), original = { id: 'cloud-cleanup', cloud: true, locationMode: 'remote' };
-  await f.history.capture({ historyRow: () => original, snapshot: () => ({ messages: [] }) }, f.identityOf());
+  await f.history.capture({ historyRow: () => original,
+    snapshot: () => ({ messages: [{ role: 'assistant', text: 'Saved cloud reply' }] }) }, f.identityOf());
   const copy = (await f.history.page()).chats[0], sourceCopies = f.store.sourceCopies.bind(f.store);
   let entered, release;
   const waiting = new Promise(resolve => { entered = resolve; });
@@ -381,6 +382,18 @@ test('active local execution remains protected from archive or delete', async t 
   await assert.rejects(action('delete', 'one', { confirmed: true }), /还在执行/);
   assert.equal((await f.history.resolve('one')).deleted, false);
 });
+test('cached Runner conversations reopen with their tool timeline at the original message', async t => {
+  const f = setup(t);
+  const handle = { historyRow: () => ({ id: 'remote-codex', cloud: true, adapterId: 'codex' }),
+    snapshot: () => ({ messages: [{ role: 'user', text: 'Review the change' }, { role: 'assistant', text: 'Reviewed' }],
+      tools: [{ id: 'read-1', after: 1, name: 'read', state: 'done', result: 'ok' }] }) };
+  await f.history.capture(handle, identity());
+  const [copy] = (await f.history.list()).items;
+  const view = await f.history.open(copy.id);
+  assert.deepEqual(view.snapshot().tools.map(tool => [tool.id, tool.after, tool.result]), [['read-1', 1, 'ok']]);
+  await view.close();
+});
+
 test('downloaded cloud copy remains with its account and late refresh cannot revive its deletion', async t => {
   const f = setup(t);
   const handle = { snapshot: () => ({ messages: [{ role: 'assistant', text: 'saved cloud answer' }] }),
@@ -499,6 +512,46 @@ test('large cloud snapshots are cached in bounded batches without losing their t
   messages.splice(2);
   await f.history.capture(handle, identity());
   assert.equal((await f.history.read(copy.id)).items.length, 2);
+});
+
+test('one oversized cloud reply preserves the rest of the offline transcript', async t => {
+  const f = setup(t), who = identity();
+  const before = { role: 'user', text: 'First request' };
+  const after = { role: 'assistant', blocks: [{ kind: 'text', text: 'Last reply' }] };
+  const large = { role: 'assistant', taskOutputKey: 'oversized-reply', text: '',
+    blocks: [{ kind: 'text', text: 'Reply start ' + 'x'.repeat(2 * 1024 * 1024) + ' reply end' }] };
+  await f.history.capture({ snapshot: () => ({ messages: [before, large, after] }),
+    historyRow: () => ({ id: 'large-reply-cloud', cloud: true }) }, who);
+  const copy = (await f.history.list()).items[0];
+  const page = await f.history.read(copy.id);
+  assert.deepEqual(page.items[0], { ...before, position: 0 });
+  assert.deepEqual(page.items[2], { ...after, position: 2 });
+  assert.equal(page.items[1].taskOutputKey, large.taskOutputKey);
+  assert.equal(page.items[1].historyDisplayTruncated, true);
+  assert.match(page.items[1].text, /^Reply start .*\n…\n.* reply end$/s);
+  const view = await f.history.open(copy.id);
+  assert.equal(view.snapshot().messages[1].historyDisplayTruncated, true);
+  assert.equal(view.snapshot().messages[2].blocks[0].text, 'Last reply');
+  await view.close();
+});
+
+test('an empty cloud startup snapshot does not create a blank history entry', async t => {
+  const f = setup(t), who = identity();
+  await f.history.capture({ snapshot: () => ({ messages: [] }),
+    historyRow: () => ({ id: 'cloud-starting', cloud: true }) }, who);
+  assert.equal((await f.history.list()).items.length, 0);
+});
+
+test('an empty cloud startup snapshot does not erase a saved copy while reopening', async t => {
+  const f = setup(t), who = identity();
+  const origin = { id: 'cloud-starting', cloud: true };
+  const reply = { role: 'assistant', text: 'Saved reply' };
+  await f.history.capture({ snapshot: () => ({ messages: [reply] }), historyRow: () => origin }, who);
+  const copy = (await f.history.list()).items[0];
+  await f.history.capture({ snapshot: () => ({ messages: [] }), historyRow: () => ({ ...origin, at: 10 }) }, who);
+  await f.history.capture({ snapshot: () => ({ messages: [{ role: 'assistant', text: '',
+    blocks: [{ kind: 'text', text: '' }] }] }), historyRow: () => origin }, who);
+  assert.deepEqual((await f.history.read(copy.id)).items, [{ ...reply, position: 0 }]);
 });
 
 test('verified same-account native history remains readable and manageable offline without execution authority', async t => {

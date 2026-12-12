@@ -8,6 +8,7 @@ advertised when the task passed SoduWork's existing capability gate.
 from __future__ import annotations
 
 import argparse
+import codecs
 import hashlib
 import importlib
 import json
@@ -18,6 +19,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -170,7 +172,8 @@ def _safe_path(root: str, value: str) -> str:
 
 
 def _terminal_env(items: Any) -> dict[str, str]:
-    env = os.environ.copy()
+    env = {name: value for name, value in os.environ.items()
+           if not name.upper().startswith("SODUWORK_MUSEAPP_")}
     for item in items or []:
         if not isinstance(item, dict):
             raise BridgeError("Invalid terminal environment entry")
@@ -202,6 +205,9 @@ class _Terminal:
         self.lock = threading.Lock()
         self.buffer = bytearray()
         self.truncated = False
+        self.exit_notifier: threading.Thread | None = None
+        self.exit_response: dict | None = None
+        self.waiters: list[Any] = []
         flags = ({"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
                  if os.name == "nt" else {"start_new_session": True})
         try:
@@ -218,19 +224,22 @@ class _Terminal:
     def _read(self) -> None:
         assert self.proc.stdout
         while True:
-            chunk = self.proc.stdout.read(65536)
+            chunk = os.read(self.proc.stdout.fileno(), 65536)
             if not chunk:
                 return
             with self.lock:
                 self.buffer.extend(chunk)
-                if len(self.buffer) > self.limit:
-                    del self.buffer[:len(self.buffer) - self.limit]
+                start = max(0, len(self.buffer) - self.limit)
+                if start or self.truncated:
                     self.truncated = True
+                    while start < len(self.buffer) and self.buffer[start] & 0xc0 == 0x80:
+                        start += 1
+                    del self.buffer[:start]
 
     def output(self) -> tuple[str, bool]:
         with self.lock:
-            return (bytes(self.buffer).decode("utf-8", errors="replace"),
-                    self.truncated)
+            text, _ = codecs.utf_8_decode(self.buffer, "replace", not self.reader.is_alive())
+            return text, self.truncated
 
     def status(self) -> dict | None:
         code = self.proc.poll()
@@ -241,8 +250,23 @@ class _Terminal:
         self.reader.join(timeout=1)
         return {"exitCode": int(code), "signal": None}
 
+    def notify_exit(self, request_id: Any, inbox: queue.Queue) -> None:
+        def notify() -> None:
+            try:
+                response = {"result": self.wait()}
+            except (OSError, subprocess.SubprocessError) as exc:
+                response = {"error": {"code": -32000, "message": "Terminal wait failed: " + type(exc).__name__}}
+            inbox.put(("terminal_exit", (self, response)))
+
+        self.waiters.append(request_id)
+        if self.exit_notifier is None:
+            self.exit_notifier = threading.Thread(target=notify, name="acp-terminal-exit", daemon=True)
+            self.exit_notifier.start()
+
     def kill(self) -> None:
         _close_process(self.proc, [self.reader], self.process_group)
+        if self.exit_notifier:
+            self.exit_notifier.join(timeout=1)
 
 
 class AcpBridge:
@@ -258,6 +282,7 @@ class AcpBridge:
         self.permission = "readonly" if self.access.mode == "readonly" else permission
         self.session_id = session_id
         self.allow_terminal = bool(allow_terminal and self.permission != "readonly")
+        self.initialize_only = False
         self.proc: subprocess.Popen | None = None
         self.readers: list[threading.Thread] = []
         self.process_group: OwnedProcessGroup | None = None
@@ -387,7 +412,10 @@ class AcpBridge:
                    "method": method, "params": params})
         if request_id in self.pending:
             return self._unwrap(self.pending.pop(request_id))
+        deadline = time.monotonic() + 40 if self.initialize_only else None
         while True:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise BridgeError("ACP initialization timed out")
             self.transition.tick(method)
             try:
                 kind, value = self.inbox.get(timeout=.15)
@@ -401,7 +429,15 @@ class AcpBridge:
                     return self._unwrap(value)
                 if isinstance(value, dict) and "id" in value:
                     self.pending[value["id"]] = value
+            elif kind == "terminal_exit":
+                terminal, response = value
+                terminal.exit_response = response
+                for waiter in terminal.waiters:
+                    self.send({"jsonrpc": "2.0", "id": waiter, **response})
+                terminal.waiters.clear()
             elif kind == "noise":
+                if self.initialize_only:
+                    continue
                 _emit({"type": "item.completed", "item": {
                     "type": "error",
                     "message": "Invalid ACP stdout: " + str(value)}})
@@ -498,8 +534,8 @@ class AcpBridge:
         if not os.path.isdir(cwd):
             raise BridgeError("Terminal working directory does not exist")
         try:
-            limit = min(4 * 1024 * 1024,
-                        max(4096, int(params.get("outputByteLimit") or 1024 * 1024)))
+            requested = params.get("outputByteLimit")
+            limit = 1024 * 1024 if requested is None else min(4 * 1024 * 1024, max(0, int(requested)))
         except (TypeError, ValueError, OverflowError) as exc:
             raise BridgeError("Invalid terminal output limit") from exc
         terminal = _Terminal(
@@ -533,8 +569,6 @@ class AcpBridge:
             if status is not None:
                 result["exitStatus"] = status
             return result
-        if method == "terminal/wait_for_exit":
-            return self._terminal(params).wait()
         if method == "terminal/kill":
             self._terminal(params).kill()
             return {}
@@ -546,6 +580,11 @@ class AcpBridge:
         return None
 
     def _incoming(self, message: dict) -> None:
+        if self.initialize_only:
+            if "id" in message:
+                self.send({"jsonrpc": "2.0", "id": message["id"],
+                           "error": {"code": -32601, "message": "Client operations are unavailable during installation"}})
+            return
         method = str(message.get("method") or "")
         if method == "session/update":
             params = message.get("params") or {}
@@ -578,6 +617,13 @@ class AcpBridge:
             return
         params = message.get("params") or {}
         try:
+            if method == "terminal/wait_for_exit":
+                terminal = self._terminal(params)
+                if terminal.exit_response is None:
+                    terminal.notify_exit(message["id"], self.inbox)
+                else:
+                    self.send({"jsonrpc": "2.0", "id": message["id"], **terminal.exit_response})
+                return
             result = self._client_request(method, params)
         except (BridgeError, AccessError) as exc:
             self.send({"jsonrpc": "2.0", "id": message["id"], "error": {
@@ -916,12 +962,26 @@ class AcpBridge:
         self.start()
         init = self.request("initialize", {
             "protocolVersion": _PROTOCOL,
-            "clientCapabilities": self._client_capabilities(),
+            "clientCapabilities": {} if self.initialize_only else self._client_capabilities(),
             "clientInfo": {
                 "name": "soduwork-runner", "title": "SoduWork Runner", "version": "1"},
         })
+        if self.initialize_only:
+            if type(init.get("protocolVersion")) is not int or init["protocolVersion"] != _PROTOCOL:
+                raise BridgeError("ACP protocol version is incompatible")
+            return 0
         if int(init.get("protocolVersion") or 0) != _PROTOCOL:
             raise BridgeError("ACP protocol version is incompatible")
+        # Cursor reuses a prior CLI sign-in via ACP before opening or resuming a
+        # session. Other advertised methods can require interactive authorization.
+        methods = init.get("authMethods")
+        if self.agent_name == "cursor" and isinstance(methods, list):
+            matches = [m for m in methods if isinstance(m, dict) and m.get("id") == "cursor_login"]
+            if len(matches) == 1:
+                method = matches[0]
+                if (method.get("type", "agent") == "agent" and not method.get("_meta")
+                        and "args" not in method and "env" not in method):
+                    self.request("authenticate", {"methodId": "cursor_login"})
         capabilities = init.get("agentCapabilities") or {}
         try:
             content = runtime_images.prompt(prompt, capabilities, os.environ.get(runtime_images.ENV_KEY, ""))
@@ -1128,6 +1188,8 @@ def _parse() -> argparse.Namespace:
         "--permission", choices=("workspace", "readonly"), default="workspace")
     parser.add_argument("--session", default="")
     parser.add_argument("--terminal", action="store_true")
+    parser.add_argument("--initialize-only", action="store_true")
+    parser.add_argument("--vendor-account", action="store_true")
     parser.add_argument("--delivery-workspace-key", default="")
     parser.add_argument("--expected-chat-file", choices=tuple(dialogue_delivery.FORMATS), default="")
     parser.add_argument("--opencode-scratch", default="")
@@ -1140,7 +1202,7 @@ def _parse() -> argparse.Namespace:
     return args
 
 
-def _friendly_bridge_error(agent_name: str, message: str) -> str:
+def _friendly_bridge_error(agent_name: str, message: str, *, vendor_account: bool = False) -> str:
     if agent_name == "opencode":
         if safe := opencode_runtime_config.config_error_message(message):
             return safe
@@ -1155,6 +1217,8 @@ def _friendly_bridge_error(agent_name: str, message: str) -> str:
         if agent_name == "codex":
             return ("Codex 个人账号需要重新连接。请在 Agent 管理中打开「连接 Codex」，"
                     "选择复用本机登录或完成独立授权，再测试连接。")
+        if vendor_account:
+            return f"{agent_name} 需要厂商账号授权。请在所选执行机按底座详情中的配置说明完成登录，再点「测一下」。"
         return ("%s 缺少可用的模型凭据：通常是这台设备没有被授权模型"
                 "（请在管理端「模型服务」配置或授权后重试），或在执行机上"
                 "登录该 Agent 的个人账号。原始信息：%s"
@@ -1170,6 +1234,7 @@ def main() -> int:
         args.agent, args.cwd, args.agent_name, args.permission,
         args.session, allow_terminal=args.terminal)
     bridge.delivery_workspace_key = getattr(args, "delivery_workspace_key", "")
+    bridge.initialize_only = getattr(args, "initialize_only", False)
     bridge.expected_chat_file = getattr(args, "expected_chat_file", "")
     bridge.opencode_scratch = getattr(args, "opencode_scratch", "")
     try:
@@ -1178,7 +1243,7 @@ def main() -> int:
         _emit({"error": {"name": "AcpDeliveryMissing", "message": dialogue_delivery.MISSING}})
         code = 2
     except (BridgeError, AccessError, opencode_turn_outcome.OutcomeError) as exc:
-        message = _friendly_bridge_error(bridge.agent_name, str(exc))
+        message = _friendly_bridge_error(bridge.agent_name, str(exc), vendor_account=getattr(args, "vendor_account", False))
         _emit({"error": {"name": "AcpBridgeError", "message": message}})
         code = 2
     finally:

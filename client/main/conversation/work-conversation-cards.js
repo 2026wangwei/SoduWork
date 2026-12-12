@@ -527,6 +527,13 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
         return emptyCards(id);
       }
       let row = native || (retained ? indexed : null);
+      if (!row && indexed && require('./controlled-only-requirement-history.cjs').authorize(
+        app, indexed, deviceActor || access.actor(app, captured.identity))) {
+        // A delegated task can have saved output before its host engine has
+        // a native archive. Let the authorized history reader open the journal.
+        if (deviceActor) access.assertLocalCurrent(app, deviceActor);
+        return emptyCards(id);
+      }
       const evidence = native && indexed ? require('./history-evidence.cjs').mergeNativeEvidence(indexed, native) : row;
       if (evidence && !evidence.workOnly && !native?.workOnly && isLocalIdentity(evidence, id)) {
         const access = require('./history-access');

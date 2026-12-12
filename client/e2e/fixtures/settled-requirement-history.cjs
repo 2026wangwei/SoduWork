@@ -114,6 +114,7 @@ module.exports = async function settledRequirement(app, win) {
       execution:{turnQueue:{tasks:[{taskId,status:'completed'}]}}};
     async function loadView(value,handle,localReplica) {
       await win.loadFile(path.join(__dirname,'workbench-annotations.html'));
+      await js(fs.readFileSync(path.join(__dirname,'../../core/media-declaration.js'),'utf8')+'\nvoid 0');
       for (const script of ['chat-deliveries.js','task-trace-approval.js','chat-task-session.js']) {
         await js(fs.readFileSync(path.join(__dirname,'../../components/panels/',script),'utf8')+'\nvoid 0');
       }
@@ -142,6 +143,9 @@ module.exports = async function settledRequirement(app, win) {
       return controls;
     }
     const liveHandle={cwd,historyArtifacts:artifacts.view(cwd,collected,()=>{})};
+    // Live sessions expose per-turn versions as well as the current workspace.
+    runtime.bindTurnArchives(liveHandle, require(modules+'artifact-versions.cjs').createReaderProvider(
+      profile, id, archived.archive, () => {}, () => {}));
     const expected = await loadView(live,liveHandle,false);
     fs.unlinkSync(path.join(cwd,screenshot)); // A cold read must resolve the verified archived image.
     preview = await history.openRequirementPreview(await history.store.get(id));

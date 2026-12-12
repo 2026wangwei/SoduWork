@@ -10,12 +10,16 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-
+from typing import TypeGuard
 
 CATALOG_PATH = Path(__file__).with_suffix('.json')
 _ID = re.compile(r'[a-z][a-z0-9-]{0,39}')
 _ENV = re.compile(r'[A-Z_][A-Z0-9_]{0,127}')
 _VERSION = re.compile(r'\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?')
+
+
+def valid_runtime_id(value: object) -> TypeGuard[str]:
+    return isinstance(value, str) and bool(_ID.fullmatch(value))
 
 
 def load_catalog(path: Path = CATALOG_PATH) -> dict[str, dict]:
@@ -36,7 +40,7 @@ def validate_catalog(data: dict) -> dict[str, dict]:
         if not isinstance(row, dict):
             raise ValueError('Agent catalog entry must be an object')
         key = row.get('id')
-        if not isinstance(key, str) or not _ID.fullmatch(key) or key in result:
+        if not valid_runtime_id(key) or key in result:
             raise ValueError('Agent ids must be unique lowercase identifiers')
         if not isinstance(row.get('displayName'), str) or not row['displayName'].strip():
             raise ValueError(f'{key}: missing displayName')
@@ -74,6 +78,12 @@ def validate_catalog(data: dict) -> dict[str, dict]:
                 if not _ENV.fullmatch(str(home.get('env') or '')) or not re.fullmatch(r'\.[a-z0-9][a-z0-9-]*', str(folder)):
                     raise ValueError(f'{key}: invalid isolated home declaration')
             model_env = runner.get('modelEnv') or {}
+            launch_env = runner.get('launchEnv', {})
+            if not isinstance(launch_env, dict) or any(
+                not _ENV.fullmatch(str(name)) or not isinstance(value, str) or '\0' in value
+                for name, value in launch_env.items()
+            ):
+                raise ValueError(f'{key}: invalid ACP launch environment')
             if not isinstance(model_env, dict) or any(
                 not _ENV.fullmatch(str(name)) or source not in {'base', 'key', 'model'}
                 for name, source in model_env.items()
@@ -84,6 +94,27 @@ def validate_catalog(data: dict) -> dict[str, dict]:
             raise ValueError(f'{key}: unsupported installer')
         if install['installer'] == 'managed' and key != 'opencode':
             raise ValueError(f'{key}: no reviewed managed installer is registered')
+        if 'nativeRelease' in install:
+            from .services.acp_native_packages import validate_release
+            if runner['adapter'] != 'acp' or install['installer'] != 'manual':
+                raise ValueError(f'{key}: a native release needs an ACP adapter and a manual fallback')
+            validate_release(install['nativeRelease'])
+        if 'probe' in install and (install['probe'] != 'acp' or runner['adapter'] != 'acp'):
+            raise ValueError(f'{key}: ACP session probes require an ACP runtime')
+        if install.get('probe') == 'acp' and install['installer'] == 'npm' and not install.get('version'):
+            raise ValueError(f'{key}: managed ACP npm installs require a pinned version')
+        if 'accountArgs' in install:
+            args = install['accountArgs']
+            if (row['modelMode'] != 'account' or runner.get('home') or runner['adapter'] != 'acp'
+                    or not isinstance(args, list)
+                    or any(not isinstance(arg, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', arg) for arg in args)):
+                raise ValueError(f'{key}: invalid vendor account command')
+        if 'platforms' in install:
+            platforms = install['platforms']
+            if not isinstance(platforms, list) or not platforms or any(
+                    not isinstance(item, str) or not re.fullmatch(r'(win32|linux|darwin)-(x64|arm64|ia32|arm)', item)
+                    for item in platforms):
+                raise ValueError(f'{key}: invalid installation platforms')
         if install['installer'] == 'npm' and not re.fullmatch(r'(?:@[a-z0-9._-]+/)?[a-z0-9._-]+', str(install.get('pkg') or '')):
             raise ValueError(f'{key}: invalid npm package name')
         if 'version' in install and (not isinstance(install['version'], str) or

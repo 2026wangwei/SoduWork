@@ -24,7 +24,7 @@ const js = code => win.webContents.executeJavaScript(code, true);
 async function until(predicate, reason) {
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
-    if (await js(predicate)) return;
+    if (await (typeof predicate === 'function' ? predicate() : js(predicate))) return;
     await new Promise(resolve => setTimeout(resolve, 20));
   }
   throw Error(reason + ' · ' + await js("JSON.stringify({label:document.querySelector('.nmodel-button span')?.textContent,session:NativeChat.sessionInfo(),reads:directoryReads,errors})"));
@@ -77,13 +77,17 @@ app.whenReady().then(async () => {
       creator: { account: 'one', hub: actor.hub } };
   });
   const runnerId = 'runner-opencode';
-  const events = [{ seq: 1, kind: 'user', text: 'An OpenCode request' }, { seq: 2, kind: 'say', text: 'An OpenCode reply' }];
+  const runnerIds = ['opencode', 'codex', 'codex-harness'].map(adapterId => 'runner-' + adapterId);
   require('../main/runner-runtime').rpc = async (method, input) => {
-    assert.equal(method, 'job.session'); assert.equal(input.ref, runnerId); assert.equal(input.historyRead, true);
-    return { ok: true, data: { ref: runnerId, seq: events.length, items: events.filter(item => item.seq > input.since) } };
+    assert.equal(method, 'job.session'); assert.ok(runnerIds.includes(input.ref)); assert.equal(input.historyRead, true);
+    const events = [{ seq: 1, kind: 'user', text: 'Request for ' + input.ref }, { seq: 2, kind: 'say', text: 'Reply from ' + input.ref }];
+    return { ok: true, data: { ref: input.ref, seq: events.length, items: events.filter(item => item.seq > input.since) } };
   };
-  require('../main/conversation/model-selection').preference(app, runnerId).write(reference);
-  rows.push({ ...rows[0], id: runnerId, title: runnerId, path: '', adapterId: 'opencode' });
+  const runtimes = ['pi', 'opencode', 'codex', 'codex-harness'].map(id => require('../main/agent-runtime/runtime-catalog').runtime(id));
+  for (const id of runnerIds) {
+    require('../main/conversation/model-selection').preference(app, id).write(reference);
+    rows.push({ ...rows[0], id, title: id, path: '', adapterId: id.slice('runner-'.length) });
+  }
   const session = { findBySessionId: () => null, historyEntry: require('../main/pi-session/session').historyEntry,
     archivedConversation: async (_app, id) => rows.find(row => row.id === id) };
   require('../main/conversation/requirement-context').cachedIdentity = () => actor;
@@ -109,8 +113,7 @@ app.whenReady().then(async () => {
   for (const name of ['pi-session-select-model', 'pi-session-send']) ipcMain.handle(name, () => { writes.push(name); return { ok: false }; });
   for (const [name, result] of Object.entries({ 'pi-session-open-application': { ok: true, handled: false },
     'pi-session-history': { ok: true, chats: rows }, 'pi-session-outputs': { ok: true, items: [] },
-    'pi-session-runtimes': { ok: true, runtimes: [{ id: 'pi' }, { id: 'opencode' }],
-      availableRuntimes: [{ id: 'pi', modelMode: 'managed' }, { id: 'opencode', modelMode: 'managed' }] },
+    'pi-session-runtimes': { ok: true, runtimes, availableRuntimes: runtimes },
     'access-preferences-get': { ok: true, mode: 'standard' },
     'work-preview-hide': { ok: true }, 'work-preview-destroy': { ok: true }, 'work-preview-reset-embedded': { ok: true } }))
     ipcMain.handle(name, () => result);
@@ -161,6 +164,8 @@ app.whenReady().then(async () => {
   const reopening = hold('chat-b'), offlineReturn = enter('chat-b');
   await reopening.arrived.promise;
   await verifyLabel(hubLabel, 'The cached first paint preserves the known Hub label when returning offline');
+  assert.equal(await js("document.querySelector('#nchatList').textContent.includes('Finished chat-b')"), false);
+  assert.equal(await js("document.querySelector('.nmodel-button').disabled"), true);
   reopening.release.resolve(); assert.equal(await offlineReturn, true);
   await until('directoryReads > ' + beforeOfflineReturn, 'The reopened preview checked the offline directory');
   await verifyLabel(hubLabel, 'The reopened archive and failed refresh retain its last confirmed display name');
@@ -176,7 +181,7 @@ app.whenReady().then(async () => {
   await verifyLabel('GLM 本地', 'The cached archive paints the original label while its next IPC result is pending');
   assert.equal(await enter('chat-b'), true); await waitLabel(hubLabel, 'The active archive resolves its own label');
   delayed.release.resolve(); await older;
-  assert.ok(releases.includes(oldRef), 'Dispose the obsolete preview after switching');
+  await until(() => releases.includes(oldRef), 'Dispose the obsolete preview after switching');
   await verifyLabel(hubLabel, 'An older preview cannot replace the current model');
   assert.equal(await enter('chat-a'), true); await verifyLabel('GLM 本地');
   assert.equal(await enter(runnerId), true);
@@ -219,19 +224,28 @@ app.whenReady().then(async () => {
   const savedAgain = await history.open('chat-b', { historyPreview: true, allowContinuation: true });
   assert.equal(savedAgain.snapshot().modelSelection.name, 'deepseek-chat');
   await savedAgain.close();
+  for (const id of ['runner-codex', 'runner-codex-harness']) {
+    assert.equal(await enter(id), true);
+    assert.equal(await js('NativeChat.sessionInfo().sessionId'), id);
+    await waitLabel('GLM 本地', 'Reopening Codex restores the saved model');
+    assert.equal(await js('document.querySelector("#nchatRuntimeName").textContent'), id === 'runner-codex' ? 'Codex' : 'Codex Harness');
+    assert.ok((await js('document.querySelector("#nchatList").textContent')).includes('Reply from ' + id));
+    const controls = ['#nchatMore', '[data-execution-menu]', '#nchatMode', '#nchatWd', '.nmodel-button', '#nchatRuntime', '#nchatSend'];
+    assert.deepEqual(await js(`${JSON.stringify(controls)}.filter(key => !document.querySelector(key)?.checkVisibility())`), []);
+  }
   models.save({ models: [] });
   assert.equal(await enter(runnerId), true);
   assert.equal(replies.get(runnerId).snapshot.modelSelection.model.unavailable, true);
   await until("/不可用/.test(document.querySelector('.nmodel-button span').textContent)", 'The removed native model has a readable status');
   assert.equal(await js('NativeChat.sessionInfo().model'), reference);
   assert.doesNotMatch(await js("document.querySelector('.nmodel-button').title"), /local:model-/);
-  assert.ok(await js("document.querySelector('#nchatList').textContent.includes('An OpenCode reply')"));
+  assert.ok(await js("document.querySelector('#nchatList').textContent.includes('Reply from runner-opencode')"));
   await js("NativeChat.reset();NativeChat.prepare({adapterId:'pi'});void 0");
   await waitLabel(replacement.label, 'A fresh empty draft still selects its available default');
   assert.deepEqual(await js("(()=>{const state=NativeChat.sessionInfo();return [state.sessionId,state.ref,state.model]})()"),
     ['', '', replacement.name]);
   assert.deepEqual(writes, []);
   assert.deepEqual(await js('window.errors'), []);
-  console.log('PASS old Pi and OpenCode labels, automatic Hub rename, offline and stale catalogs, removed choice with preserved history/draft, explicit continuation and new-chat default.');
+  console.log('PASS native Codex and Codex Harness history controls, saved model labels, stale catalogs, continuation and new-chat default.');
 }).catch(error => { console.error(error); process.exitCode = 1; })
   .finally(async () => { await history?.close(); win?.destroy(); app.exit(process.exitCode || 0); });

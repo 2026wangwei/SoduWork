@@ -113,9 +113,11 @@ const conversationSession = {
   manageGrants: (ref, adapterId, revision, key) => ipcRenderer.invoke('pi-session-grants', ref, adapterId, revision, key),
   setAccessMode: (ref, mode, expectedRevision, options) => ipcRenderer.invoke('pi-session-set-access-mode', ref, mode, expectedRevision, options || {}),
   snapshot: (ref, options) => ipcRenderer.invoke('pi-session-snapshot', ref, options || {}),
-  outputs: (ref) => ipcRenderer.invoke('pi-session-outputs', ref),
+  outputs: (ref, options) => ipcRenderer.invoke('pi-session-outputs', ref, options),
   artifactAction: (ref, artifactId, action) =>
     ipcRenderer.invoke('pi-session-artifact-action', ref, artifactId, action),
+  prepareMateOutput: (ref, id, expected) => ipcRenderer.invoke('mate-message-prepare-output', ref, id, expected),
+  checkMateOutput: (ref, id, expected) => ipcRenderer.invoke('mate-message-prepare-output', ref, id, { ...expected, checkOnly: true }),
   pickShareFolder: () => ipcRenderer.invoke('mate-message-pick-folder'),
   attachmentImage: (ref, token, mode) =>
     ipcRenderer.invoke('pi-session-attachment-image', ref, token || '', mode || 'full'),
@@ -151,6 +153,7 @@ const conversationSession = {
   openWorkdir: () => ipcRenderer.invoke('pi-session-open-workdir'),
   openSessionWorkdir: (ref) => ipcRenderer.invoke('pi-session-open-session-workdir', ref),
   newChatWorkdir: (ref) => ipcRenderer.invoke('pi-session-open-session-workdir', ref, 'new-chat'),
+  settledHistoryCopy: (ref) => ipcRenderer.invoke('pi-session-open-session-workdir', ref, 'settled-history'),
   setMode: (m) => ipcRenderer.invoke('pi-session-mode', m),
   // Return a stop receipt so the renderer can enter a pending state once and
   // wait for the main process to acknowledge the request.  The main process

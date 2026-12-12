@@ -2116,7 +2116,7 @@ class Runner:
                 await self._refresh_agents(force=True)
                 await self._report_beat()
             return ({"ok": True, "data": job} if job is not None
-                    else {"ok": False, "error": "没有这个作业（runner 可能重启过）"})
+                    else {"ok": False, "code": "AGENT_JOB_NOT_FOUND", "error": "没有这个作业（runner 可能重启过）"})
         if key not in agent_setup._SPECS:
             return {"ok": False, "error": "没有这个 AI 助手"}
         llm = dict(m.get("llm") or {})
@@ -2485,6 +2485,9 @@ def _release(handle) -> None:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["--museapp-acp"]:
+        from app.services import museapp_acp
+        raise SystemExit(museapp_acp.main())
     if len(sys.argv) > 2 and sys.argv[1] == '--soduwork-spool-worker':
         from app.services import local_spool_worker
         raise SystemExit(local_spool_worker.main(sys.argv[2]))
@@ -2493,6 +2496,9 @@ def main() -> None:
         sys.argv = [sys.argv[0], *sys.argv[2:]]
         from app.services import acp_bridge
         raise SystemExit(acp_bridge.main())
+
+    from app.services import museapp_acp
+    museapp_acp.capture_host_account()
 
 
 

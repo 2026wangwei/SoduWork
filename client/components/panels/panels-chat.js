@@ -238,22 +238,28 @@
     const key = String(id || '').trim();
     if (!key || !snapshot || typeof snapshot !== 'object') return;
     const owner = _draftOwnerScope(), previous = _conversationSnapshots.get(key), selection = snapshot.modelSelection;
+    const providerId = selection?.providerId || selection?.model?.providerId || '';
     let hubLabel = '';
     if (owner && snapshot.execution?.canContinueOnDevice === true && selection?.name && !selection.model?.unavailable && !selection.model?.localOnly) {
       if (confirmedHubLabel) hubLabel = selection.model?.label || '';
       else if (previous?.owner === owner && previous.adapterId === snapshot.adapterId &&
-          previous.modelName === selection.name) hubLabel = previous.hubLabel;
+          previous.modelName === selection.name && previous.providerId === providerId) hubLabel = previous.hubLabel;
       // Native history can return only the saved ID. Reuse its verified display
       // name on this renderer snapshot until a successful directory read updates it.
       if (hubLabel && (!selection.model?.label || selection.model.label === selection.name))
         snapshot.modelSelection = { ...selection, model: { ...selection.model, label: hubLabel } };
     }
     _conversationSnapshots.delete(key);
-    // Reopened read-only history is admitted by the main process. Its pages
-    // have a separate byte budget; this LRU only needs its model identity.
+    // A passive history must be admitted again before showing its transcript
+    // or enabling its controls. Only its badge is needed for that first paint.
     const preview = snapshot.localReplica && snapshot.execution?.readOnly;
-    _conversationSnapshots.set(key, { owner, adapterId: snapshot.adapterId, modelName: selection?.name,
-      snapshot: preview ? null : snapshot, hubLabel });
+    const badge = preview && owner && snapshot.execution.canContinueOnDevice && selection?.name ? {
+      adapterId: snapshot.adapterId, modelSelection: { name: selection.name,
+        model: { id: selection.name, label: snapshot.modelSelection.model?.label || selection.name } },
+      messages: [], tools: []
+    } : null;
+    _conversationSnapshots.set(key, { owner, adapterId: snapshot.adapterId, modelName: selection?.name, providerId,
+      snapshot: preview ? badge : snapshot, hubLabel });
     while (_conversationSnapshots.size > MAX_CONVERSATION_SNAPSHOTS) {
       _conversationSnapshots.delete(_conversationSnapshots.keys().next().value);
     }
@@ -569,6 +575,7 @@
   }
   function _stopCapable() {
     if (global.PluginDebugCard?.canContinue?.(_ref)) return false;
+    if (global.ChatStatus?.canStopGeneration) return global.ChatStatus.canStopGeneration(_snap);
     const execution = _snap?.execution || {}, phase = execution.quality?.phase || '';
     return ['streaming', 'queued'].includes(_snap?.status) || execution.running === true || execution.waitingForStart === true ||
       ['executing', 'implementing', 'reviewing', 'repairing'].includes(phase);

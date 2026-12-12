@@ -9,8 +9,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import platform
 import re
+import shlex
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -18,7 +21,14 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from ..agent_catalog import install_specs
-from . import agent_npm_network, agent_npm_runtime, dsh_runtime, managed_agents
+from . import (
+    acp_agents,
+    acp_native_packages,
+    agent_npm_network,
+    agent_npm_runtime,
+    dsh_runtime,
+    managed_agents,
+)
 from .acp_agents import runtime_issue as _acp_runtime_issue
 from .agent_messages import decorate as _decorate_agent
 from .agent_npm_runtime import node_env
@@ -78,6 +88,7 @@ _SPECS: dict[str, dict] = install_specs()
 # Retain the previous successful probe across restarts.
 _PROBE_FILE = os.path.join(_data_root(), "agent-probe.json")
 _PROBE_LOCK = threading.Lock()
+_ACP_PROBE_GENERATION = uuid.uuid4()
 
 # Keep strong references to background jobs.
 _JOBS: dict[str, dict] = {}
@@ -88,6 +99,8 @@ _LOG_CAP = 400                      # Bound log history, including verbose npm o
 
 # Shared helpers.
 def _package_files(pkg: str) -> list[str]:
+    if not pkg:
+        return []
     files = []
     key = next((key for key, spec in _SPECS.items() if spec.get("pkg") == pkg), "")
     selected = _pi_cli_js() if key == "pi" else _bin_of(key)
@@ -105,9 +118,14 @@ def _package_files(pkg: str) -> list[str]:
     return files
 
 
-def _pkg_version(pkg: str, *, root: str | None = None) -> str:
+def _pkg_version(pkg: str, *, root: str | None = None, executable: str | None = None) -> str:
     """Read live package metadata without launching npm or caching availability."""
-    files = _package_files(pkg) if root is None else [os.path.join(root, *pkg.split("/"), "package.json")]
+    if executable is not None:
+        from .agent_installation import selected_manifest
+        selected = selected_manifest(pkg, executable)
+        files = [selected] if selected else []
+    else:
+        files = _package_files(pkg) if root is None else [os.path.join(root, *pkg.split("/"), "package.json")]
     for package_file in files:
         try:
             with open(package_file, encoding="utf-8") as f:
@@ -126,6 +144,57 @@ def _verified_version(key: str) -> str:
     # These host compatibility modules are reviewed against exact native source.
     # Other agents retain their existing installation and upgrade policy.
     return str((_SPECS.get(key) or {}).get("version") or "") if key in {"kimi", "qwen", "dsh"} else ""
+
+
+def _install_platform_issue(spec: dict) -> str:
+    platforms = spec.get("platforms") or []
+    if not platforms:
+        return ""
+    machine = platform.machine().lower()
+    arch = {"amd64": "x64", "x86_64": "x64", "aarch64": "arm64", "i386": "ia32",
+            "i686": "ia32", "x86": "ia32", "armv7l": "arm"}.get(machine, machine)
+    host = f"{sys.platform}-{arch}"
+    return "" if host in platforms else f"官方安装包不支持当前执行机（{host}）。"
+
+
+def _private_acp_package(key: str) -> bool:
+    spec = _SPECS[key]
+    directory = os.path.join(agent_npm_runtime.private_root(), *spec["pkg"].split("/"))
+    return os.path.isdir(directory)
+
+
+def _account_acp_probe_revision(key: str, executable: str) -> str:
+    """Bind a recent account probe to this Runner process and selected launch files."""
+    spec = _SPECS.get(key) or {}
+    if not executable or spec.get("probe") != "acp" or _PROFILES[key].get("needs_llm") or key == "museapp":
+        return ""
+    from .agent_installation import selected_node_entry
+    package = spec.get("pkg")
+    entry = selected_node_entry(package, executable)[0] if package else ""
+    stamps = []
+    for path in dict.fromkeys(filter(None, [executable, entry])):
+        try:
+            info = os.stat(path)
+        except OSError:
+            return ""
+        stamps.append((os.path.realpath(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+    # Most vendor accounts can rotate in a keychain or service outside the Runner.
+    # The common opaque-account freshness window also applies to these probes.
+    return "opaque-" + uuid.uuid5(_ACP_PROBE_GENERATION, repr((key, stamps))).hex
+
+
+def _account_setup(key: str, executable: str) -> dict:
+    spec = _SPECS.get(key) or {}
+    if "accountArgs" not in spec or not executable:
+        return {}
+    try:
+        command = [*acp_agents.executable_command(key, executable), *spec["accountArgs"]]
+    except RuntimeError:
+        return {}
+    if _WIN:
+        quoted = " ".join("'" + arg.replace("'", "''") + "'" for arg in command)
+        return {"shell": "PowerShell", "command": "& " + quoted}
+    return {"shell": "sh", "command": shlex.join(command)}
 
 
 def _verified_version_issue(key: str, actual: str) -> str:
@@ -336,15 +405,33 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
     pkg = spec.get("pkg", "")
     needs_llm = bool(prof.get("needs_llm"))
     bundled = is_bundled(key)
-    ver, ver_from, warn_now = _version_of(key)
+    ver, ver_from, warn_now = ("", "", "") if spec.get("probe") == "acp" else _version_of(key)
+    native_asset = acp_native_packages.asset_for(spec)
+    if (native_install := acp_native_packages.current(key, spec)) and native_install[0] == binp:
+        ver, ver_from = native_install[1], "managed"
+    npm_acp = spec.get("probe") == "acp" and spec.get("installer") == "npm"
+    private_command = (agent_npm_runtime.private_bin(acp_agents.CATALOG[key]["bins"]) if npm_acp else
+                       native_install[0] if native_install else "")
+    owns_install = (can_uninstall(key) if npm_acp or spec.get("nativeRelease") else False)
+    override = os.environ.get("SODUWORK_AGENT_" + key.upper().replace("-", "_") + "_BIN") if owns_install else ""
+    if npm_acp and binp:
+        ver = _pkg_version(pkg, executable=binp)
+        ver_from = "npm" if ver else ""
     # Runtimes can leave package metadata behind after an incomplete removal.
-    present = bool(binp or ver or bundled)
+    present = bool(binp or ver or bundled or owns_install)
     platform_issue = managed_agents._cpu_compatibility_issue() if key == "opencode" else ""
     runtime_issue = platform_issue or (_runtime_issue(key) if binp else "")
     # npm accepts unsupported engine versions with a warning. Treat an
     # installed CLI on an incompatible Node runtime as unavailable so the
     # Runner never advertises a seat that immediately crashes on dispatch.
-    if binp and not bundled and (spec.get("installer") == "npm"):
+    if binp and npm_acp:
+        from .agent_installation import selected_node_entry
+        entry, engine = selected_node_entry(pkg, binp)
+        if entry:
+            runtime_issue = node_env(key, engine=engine).get("why") or runtime_issue
+        if private_command and binp == private_command and ver != spec.get("version"):
+            runtime_issue = f"私有执行程序与管理页指定的 {pkg}@{spec['version']} 不匹配，请重新安装。"
+    elif binp and not bundled and (spec.get("installer") == "npm"):
         engine = ""
         for manifest in _package_files(pkg):
             try:
@@ -366,10 +453,12 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         if ver_from not in {"managed", "cli", "bundled"}:
             runtime_issue = "Agent 启动自检失败，请检查系统运行库、目录权限或重新安装。"
     if not binp and present and not platform_issue:
-        runtime_issue = "保留了安装记录，但找不到执行程序。请点「重装」补齐。"
+        runtime_issue = ("已安装私有底座，但执行机指定的覆盖路径无效。请修正或移除该路径，再重新探测。"
+                         if override else "保留了安装记录，但找不到执行程序。请点「重装」补齐。")
     installed = bool(binp) and not runtime_issue
     if runtime_issue:
         warn_now = runtime_issue
+    install_issue = _install_platform_issue(spec)
     # Installation alone does not imply readiness; preserve the four distinct states.
     if not installed:
         state = "missing"
@@ -382,19 +471,25 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
             why = install_how
         if runtime_issue:
             why = runtime_issue
+        elif install_issue:
+            why = install_issue
     elif needs_llm and not has_model:
         state, why = "nollm", "装好了，但 SoduWork 这边一个模型都用不了——去「我的模型」配一把 key。"
     elif bundled:
         name = str(prof.get("name") or key)
         state, why = "ready", (name + " 已随 SoduWork 内置，可以直接派活。"
                                "点「测一下」确认模型连接。")
+    elif spec.get("probe") == "acp":
+        state, why = "ready", ("当前使用执行机指定的外部程序。卸载只会移除 SoduWork 的私有安装。"
+                               if override and binp != private_command else
+                               "已找到执行程序。请点「测一下」验证 ACP 连接和底座账号。")
     else:
         state, why = "ready", ("装好了，可以派活。建议点一次「测一下」确认真能跑通。"
                                if needs_llm else
                                "装好了。它用自己的账号，没登录过的话第一次跑会让你登录。")
     auth, auth_detail = ("", "")
     auth_status = ""
-    if installed and not needs_llm and not bundled:
+    if installed and not needs_llm and not bundled and spec.get("probe") != "acp":
         auth, auth_detail = _auth_probe(key)
         auth_status = auth
         if key == "codex" and not auth:
@@ -437,6 +532,8 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
                     why = warn_now = runtime_issue = "暂时无法确认系统 Codex 的安装状态，请重新探测。"
     p = (probes if probes is not None else _load_probes()).get(key) or {}
     revision = ""
+    if installed:
+        revision = _account_acp_probe_revision(key, binp)
     if key == "codex" and installed:
         from . import codex_account_home, codex_login_flow
         try:
@@ -457,6 +554,9 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         "key": key,
         "name": prof.get("name") or key,
         "pkg": pkg,
+        "installer": "managed" if native_asset else spec.get("installer", ""),
+        **({"installSupported": False} if install_issue or (spec.get("nativeRelease") and not native_asset) else {}),
+        "installHow": install_issue or spec.get("install_how", ""),
         "source": spec.get("source", ""),
         "blurb": spec.get("blurb", ""),
         "warn": spec.get("warn", ""),
@@ -474,6 +574,7 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         "auth": auth,
         "authStatus": auth_status,
         "authDetail": auth_detail,
+        **({"accountSetup": account_setup} if installed and (account_setup := _account_setup(key, binp)) else {}),
         "loginAvailable": key == "codex" and bool(binp),
         "loginFlowVersion": 1 if key == "codex" and binp else 0,
         "isolatedLoginAvailable": key == "codex" and bool(binp),
@@ -663,7 +764,12 @@ def _stream(jid: str, argv: list[str], *, cwd: str | None = None, env: dict | No
 # ---- Install / uninstall / update ----
 def can_uninstall(key: str) -> bool:
     """Pi is required even when its bundled payload is absent or being repaired."""
-    return key in _SPECS and key != "pi" and not is_bundled(key)
+    spec = _SPECS.get(key) or {}
+    if spec.get("nativeRelease"):
+        return acp_native_packages.owns_install(key)
+    if spec.get("installer") == "npm" and spec.get("probe") == "acp":
+        return _private_acp_package(key)
+    return key in _SPECS and key != "pi" and spec.get("installer") != "manual" and not is_bundled(key)
 
 
 def start_install(key: str, action: str, *, owner_id: str = "") -> str:
@@ -675,8 +781,13 @@ def start_install(key: str, action: str, *, owner_id: str = "") -> str:
     if action.startswith("login") and key != "codex":
         raise ValueError("Account login is supported only for Codex")
     jid = _new_job(key, action)
+    if action in {"install", "update"} and (issue := _install_platform_issue(_SPECS[key])):
+        _done(jid, False, issue)
+        return jid
     if action == "uninstall" and not can_uninstall(key):
-        _done(jid, False, "该底座是 SoduWork 必需组件，不能单独卸载。")
+        detail = ("请通过原安装渠道卸载此外部底座。" if _SPECS[key].get("probe") == "acp"
+                  else "该底座是 SoduWork 必需组件，不能单独卸载。")
+        _done(jid, False, detail)
         return jid
     if action.startswith("login"):
         from . import codex_login_flow
@@ -700,6 +811,9 @@ def start_install(key: str, action: str, *, owner_id: str = "") -> str:
                   "无需单独安装，升级 SoduWork 时会一起升级。")
         return jid
     spec = _SPECS.get(key) or {}
+    if acp_native_packages.asset_for(spec) or (spec.get("nativeRelease") and action == "uninstall"):
+        _spawn(jid, _run_managed, key, action)
+        return jid
     if spec.get("installer") == "manual":
         _done(jid, False, str(spec.get("install_how") or
                               "Install this Agent in an isolated Runner environment, then retry detection."))
@@ -742,12 +856,43 @@ def cancel_login(jid: str, *, owner_id: str = "") -> dict:
 
 def _run_managed(jid: str, key: str, action: str) -> None:
     try:
-        ok, detail = managed_agents.install(action, lambda line: _say(jid, line))
+        def say(line):
+            _say(jid, line)
+        if _SPECS[key].get("nativeRelease"):
+            ok, detail = acp_native_packages.manage(key, _SPECS[key], action, say,
+                                                    lambda exe: _acp_install_issue(jid, key, exe))
+            if ok and action in {"install", "update"}:
+                active = acp_native_packages.current(key, _SPECS[key])
+                if not active or os.path.normcase(_bin_of(key)) != os.path.normcase(active[0]):
+                    ok, detail = False, "已安装私有底座，但执行机选中了其他路径。请检查底座路径覆盖配置。"
+        else:
+            ok, detail = managed_agents.install(action, say)
         _done(jid, ok, detail)
     except Exception as exc:  # noqa: BLE001
-        _done(jid, False, "OpenCode 安装失败：" + str(exc)[:220])
+        _done(jid, False, f"{(_PROFILES.get(key) or {}).get('name') or key} 安装失败：" + str(exc)[:220])
 
 
+
+
+def _acp_install_issue(jid: str, key: str, executable: str) -> str:
+    """Negotiate the actual ACP transport without opening a session or contacting a model."""
+    from .local_base import _env_for
+    _say(jid, "正在检查 ACP 初始化握手…")
+    try:
+        with tempfile.TemporaryDirectory(prefix="soduwork-acp-install-") as workspace:
+            prof = _PROFILES[key]
+            cfg = {"local_cli": key, "local_workspace_root": workspace}
+            args = prof["start"]("", "work", workspace, cfg)
+            env = _env_for(prof, cfg, require_model=False)
+            argv = _command_argv(executable, args, workspace, cfg, prof)
+            argv.insert(argv.index("--"), "--initialize-only")
+            code, _ = _stream(jid, argv, cwd=workspace, env=bind_command_environment(env, argv),
+                              timeout=60, quiet_re=r".")
+            if not code:
+                return ""
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return "ACP 初始化失败。请检查该执行机上的底座依赖、账号配置和启动路径后重试。"
 
 
 @agent_npm_runtime.serial_install
@@ -759,6 +904,7 @@ def _run_npm(jid: str, key: str, action: str) -> None:
     pkg = spec.get("pkg") or ""
     version = str(spec.get("version") or "").strip()
     verified = _verified_version(key)
+    npm_acp = spec.get("probe") == "acp"
     target_pkg = pkg + ("@" + version if version else "")
     if not pkg:
         _done(jid, False, "该 Agent 缺少安装包定义")
@@ -780,10 +926,19 @@ def _run_npm(jid: str, key: str, action: str) -> None:
         latest = (out.strip().splitlines() or [""])[-1].strip()
         # Use package metadata with CLI fallback, matching installation detection.
         # Executable-only installations remain valid.
-        cur = _version_of(key)[0]
         if code != 0 or not latest:
             _done(jid, False, "查不到版本（多半是这台机器连不上 npm registry）", code)
             return
+        if npm_acp:
+            exe = _bin_of(key) or ""
+            cur = _pkg_version(pkg, executable=exe)
+            if latest != version:
+                _done(jid, False, f"版本查询不一致：需要 {version}，实际返回 {latest}", 2)
+            else:
+                current = f"当前版本 {cur}" if cur else ("已找到外部执行程序" if exe else "尚未安装")
+                _done(jid, True, f"{current}。管理页安装版本为 {version}。", code)
+            return
+        cur = _version_of(key)[0]
         if verified:
             if latest != verified:
                 _done(jid, False, f"版本查询不一致：需要已验证版本 {verified}，实际返回 {latest}", 2)
@@ -812,6 +967,15 @@ def _run_npm(jid: str, key: str, action: str) -> None:
         # Codex's native package is shared with personal-account execution.
         # Removing an adapter must not remove another runtime's dependency.
         code, _ = run(["uninstall", "-g", *packages], timeout=300)
+        if npm_acp and code == 0:
+            if _private_acp_package(key) or agent_npm_runtime.private_bin(acp_agents.CATALOG[key]["bins"]):
+                _done(jid, False, "私有安装目录仍有此底座的文件，请重新卸载。", 2)
+            else:
+                detail = "已卸载私有安装。"
+                if _bin_of(key):
+                    detail += "这台执行机仍可使用外部安装的执行程序。"
+                _done(jid, True, detail, code)
+            return
         if code == 0 and key == "dsh":
             try:
                 dsh_runtime.remove_host(_data_root())
@@ -831,8 +995,27 @@ def _run_npm(jid: str, key: str, action: str) -> None:
     # Install and update use the catalog pin when one is declared; other
     # packages retain their existing latest-version behavior.
     runtime_detail = ""
-    code, _ = run(["install", "-g", "--include=optional", "--engine-strict", target_pkg], timeout=900)
+    options = ["--include=optional", "--engine-strict"]
+    if pkg == "openclaw" and agent_npm_runtime.version_tuple(env.get("npm", "")) >= (11, 16, 0):
+        # OpenClaw's published install recipe scopes lifecycle approval to its own package.
+        options.append("--allow-scripts=openclaw")
+    code, _ = run(["install", "-g", *options, target_pkg], timeout=900)
     agent_npm_runtime.activate_environment()
+    if npm_acp:
+        if code:
+            _done(jid, False, f"安装失败（npm 退出码 {code}），请查看安装日志。", code)
+            return
+        exe = agent_npm_runtime.private_bin(acp_agents.CATALOG[key]["bins"])
+        if not exe or _pkg_version(pkg, executable=exe) != version:
+            _done(jid, False, f"找不到 {target_pkg} 对应的私有执行程序，请重新安装。", 2)
+            return
+        selected = _bin_of(key)
+        if not selected or os.path.normcase(os.path.abspath(selected)) != os.path.normcase(os.path.abspath(exe)):
+            _done(jid, False, f"已安装 {target_pkg}，但当前执行程序路径被覆盖。请检查执行机的底座路径配置。", 2)
+            return
+        issue = _acp_install_issue(jid, key, exe)
+        _done(jid, not issue, issue or f"已安装 {target_pkg} 并通过 ACP 握手。请点「测一下」验证账号连接。", 2 if issue else 0)
+        return
     if code == 0 and verified:
         # Inspect the tree npm was asked to install. Legacy/global metadata
         # must not hide a missing or wrong private installation, particularly
@@ -988,19 +1171,22 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
     binp = _bin_of(key)
     if not binp:
         steps.append({"name": "装了吗", "ok": False, "detail": "找不到可执行文件"})
-        _fin(False, "还没装。先点「装上」。")
+        _fin(False, (_SPECS.get(key) or {}).get("install_how") or "还没装。先点「装上」。")
         return
 
     # First check process startup without spending model tokens.
-    argv0 = list((prof.get("argv_prefix") or (lambda: []))())      # Pi uses its cli.js entry point.
-    _say(jid, "① 先看它跑不跑得起来…")
-    ver = _short(binp, [*argv0, "--version"], timeout=25)
-    if not ver:
-        steps.append({"name": "跑得起来吗", "ok": False, "detail": "问它版本，没有回话"})
-        _fin(False, "装是装了，但它跑不起来（问版本都不吭声）。多半是装坏了——试试「重装」。")
-        return
-    steps.append({"name": "跑得起来吗", "ok": True, "detail": ver})
-    _say(jid, "   版本：" + ver)
+    revision = _account_acp_probe_revision(key, binp)
+    ver = ""
+    if (_SPECS.get(key) or {}).get("probe") != "acp":
+        argv0 = list((prof.get("argv_prefix") or (lambda: []))())      # Pi uses its cli.js entry point.
+        _say(jid, "① 先看它跑不跑得起来…")
+        ver = _short(binp, [*argv0, "--version"], timeout=25)
+        if not ver:
+            steps.append({"name": "跑得起来吗", "ok": False, "detail": "问它版本，没有回话"})
+            _fin(False, "装是装了，但它跑不起来（问版本都不吭声）。多半是装坏了——试试「重装」。")
+            return
+        steps.append({"name": "跑得起来吗", "ok": True, "detail": ver})
+        _say(jid, "   版本：" + ver)
 
     # Then perform a minimal model request.
     if prof.get("needs_llm") and not (llm.get("base") and llm.get("model") and
@@ -1077,7 +1263,8 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
     steps.append({"name": "能干活吗", "ok": hit,
                   "detail": ("通过" if hit else why)})
     if hit:
-        _fin(True, f"通了 —— {prof.get('name')} {ver} 真跑了一轮，口令对上了。")
+        label = " ".join(filter(None, (prof.get("name"), ver)))
+        _fin(True, f"通了 —— {label} 真跑了一轮，口令对上了。")
     else:
         # Include recognized failure reasons in the log.
         # Otherwise filtering JSON could hide the actual failure.

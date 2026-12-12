@@ -518,7 +518,7 @@ function _bind(el) {
     const input = el.querySelector('#nchatInput');
     // A recovered history only carries text to the fresh conversation.
     const preventHistoryFilePaste = event => {
-      if (!global.ChatStatus?.canDraftUnresolvedHistory?.(ctx._snap) && !(ctx._snap?.cloudHandoff?.workflow === true)) return;
+      if (!global.ChatStatus?.canSendHistoryDraft?.(ctx._snap) && !(ctx._snap?.cloudHandoff?.workflow === true)) return;
       const transfer = event.clipboardData || event.dataTransfer;
       if (Array.from(transfer?.types || []).includes('Files')) {
         event.preventDefault();
@@ -586,7 +586,7 @@ function _bind(el) {
       if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
           !e.isComposing && !e.defaultPrevented) {
         e.preventDefault();
-        if (global.ChatStatus?.canDraftUnresolvedHistory?.(ctx._snap) || (ctx._snap?.cloudHandoff?.workflow === true)) {
+        if (global.ChatStatus?.canSendHistoryDraft?.(ctx._snap) || (ctx._snap?.cloudHandoff?.workflow === true)) {
           ctx._send(); return;
         }
         const hasPayload = global.ChatTools?.composerHasPayload
@@ -612,7 +612,7 @@ function _bind(el) {
       input.focus();
     });
     el.querySelector('#nchatSend').addEventListener('click', () => {
-      if (global.ChatStatus?.canDraftUnresolvedHistory?.(ctx._snap) || ctx._snap?.cloudHandoff?.workflow === true) {
+      if (global.ChatStatus?.canSendHistoryDraft?.(ctx._snap) || ctx._snap?.cloudHandoff?.workflow === true) {
         ctx._send(); return;
       }
       if ((ctx._sendState === 'sending' && !_canStop()) || ctx._stopState === 'requested') return;

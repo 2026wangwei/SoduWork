@@ -294,6 +294,7 @@
         : passiveOpen ? { chatId, historyIntent: 'view', ...(selected.restoreRef ? { restoreRef: selected.restoreRef } : {}) }
         : previewRef
         ? { chatId, historyIntent: 'continue', adapterId: selected.adapterId, modelName: selected.modelName,
+          ...(selected.modelProviderId ? { modelProviderId: selected.modelProviderId } : {}),
           ...(expectedPendingUserDigest ? { expectedPendingUserDigest } : {}),
           ...(selected.reasoningEffort ? { reasoningEffort: selected.reasoningEffort } : {}),
           ...(selected.thinkingLevel ? { thinkingLevel: selected.thinkingLevel } : {}),
@@ -444,11 +445,15 @@
           acceptanceSession: Boolean(got.acceptanceSession), acceptanceMode: got.acceptanceSession?.acceptanceMode,
           approvalId: got.acceptanceSession?.approvalId || '', acceptanceAttachmentIds: got.acceptanceSession?.acceptanceAttachmentIds || [],
         } : {};
+        const modelSelection = openedSnapshot.modelSelection;
+        const effort = openedSnapshot.thinking?.level;
         ctx._sessionOptions = { ...taskOptions,
           adapterId: ctx._sessionOptions.adapterId,
-          archivedModelName: openedSnapshot.modelSelection?.name || '',
-          modelName: openedSnapshot.modelSelection?.name || '',
-          modelLabel: openedSnapshot.modelSelection?.model?.label || '' };
+          archivedModelName: modelSelection?.name || '',
+          modelName: modelSelection?.name || '',
+          modelLabel: modelSelection?.model?.label || '',
+          modelProviderId: modelSelection?.providerId || modelSelection?.model?.providerId || '',
+          ...(effort && ctx._sessionOptions.adapterId === 'codex' ? { reasoningEffort: effort } : {}) };
       }
       if (resumeAsOrdinary) {
         // The marker is renderer-only and must never leak into the persisted
@@ -485,6 +490,29 @@
       if (shouldRestoreCollaboration && !openedSnapshot.localReplica)
         ctx._restoreCollaboration(ctx._sessionId, expectedTaskId || serverActive);
       const activeRef = ctx._ref;
+      const readingRecent = passiveOpen && !selected.restoreRef && api.settledHistoryCopy && global.WorkspaceHost?.open;
+      const composerInput = () => ctx._mount?.()?.querySelector?.('#nchatInput');
+      const initialInput = readingRecent ? composerInput() : null;
+      const initialEdit = initialInput?.dataset?.editRevision;
+      let checkedSettledCopy = false;
+      function openSettledCopy() {
+        if (!initialInput || checkedSettledCopy) return;
+        const canNavigate = () => epoch === ctx._viewEpoch && ownerScope === (ctx._draftOwnerScope?.() || '') &&
+          ctx._ref === activeRef && ctx._sessionId === openedSessionId && composerInput() === initialInput &&
+          initialInput.checkVisibility?.() !== false &&
+          ctx._snap?.cloudHandoff?.workflow === true && ctx._snap.cloudHandoff.canOpenHistoryCopy === true &&
+          !ctx._snap.deliveryPending && !ctx._snap.cloudHandoff.pendingApprovals && !ctx._snap.cloudHandoff.pendingMessages &&
+          !initialInput?.value && initialInput?.dataset?.editRevision === initialEdit &&
+          !ctx._messageAttachments?.has?.() && ctx._sendState !== 'sending';
+        if (!canNavigate()) return;
+        checkedSettledCopy = true;
+        // Keep a formal task entry on its live receipt. From Recent, open the
+        // ordinary chat only after the main process has captured that exact run.
+        void Promise.resolve().then(() => api.settledHistoryCopy(activeRef)).then(reply => {
+          if (reply?.ok && reply.chatId && canNavigate())
+            return global.WorkspaceHost.open('create', { tab: 'chat', chatId: reply.chatId, chatTitle: got.title || '' });
+        }).catch(() => {});
+      }
       if (global.ChatChrome) {
         if (got.title) ChatChrome.resume(got.title);
         else if (ctx._pending && !firstIntentId) ChatChrome.begin(ctx._pending);
@@ -588,6 +616,7 @@
         const was = ctx._lastStatus;
         ctx._snap = p.snapshot;
         if (ctx._snap?.taskGoal) _syncRunnerTaskGoal();
+        openSettledCopy();
         ctx._rememberConversationSnapshot(ctx._sessionId, ctx._snap);
         ctx._lastStatus = ctx._snap && ctx._snap.status;
         if (p.kind === 'settled' || was === 'streaming' && ctx._lastStatus === 'idle') {
@@ -609,6 +638,7 @@
       };
       ctx._off = (api.onEventBatch || api.onEvent)(handleEvent);
       ctx._render();
+      openSettledCopy();
       if (!openedSnapshot.execution?.requirementPreview && typeof api.snapshot === 'function') {
         const initialSnapshot = ctx._snap;
         (async () => {
@@ -618,6 +648,7 @@
                 activeRef !== ctx._ref || ctx._snap !== initialSnapshot) return;
             if (latest && latest.ok && latest.snapshot) {
               ctx._snap = latest.snapshot;
+              openSettledCopy();
               if (chatId && !firstIntentId && !ctx._pending && !openedSnapshot.messages?.length && !openedSnapshot.history?.totalMessages)
                 global.ChatWorkbench?.restoreConversation?.(ctx._snap, Boolean(previewRef));
               if (ctx._snap?.taskGoal) _syncRunnerTaskGoal();
@@ -702,20 +733,21 @@
   async function _openHistoryDraft({ button, submit = false } = {}) {
     const snapshot = ctx._snap;
     const reason = snapshot?.historyRecovery?.reasonCode;
-    const replicaDraft = snapshot?.localReplica &&
-      ['NATIVE_SEGMENT_UNAVAILABLE', 'HISTORY_UNRESOLVED_TOOLS'].includes(reason);
+    const textContinuation = global.ChatStatus?.canSendHistoryDraft?.(snapshot) === true;
+    const replicaDraft = textContinuation || snapshot?.localReplica && reason === 'NATIVE_SEGMENT_UNAVAILABLE';
     if (snapshot?.sessionOpenCode !== 'HISTORY_TOO_LARGE' &&
         !(snapshot?.localReplica && reason === 'HISTORY_TOO_LARGE') && !replicaDraft) return false;
     if (button?.disabled || (submit && ctx._sendState === 'sending')) return false;
     const input = ctx._mount()?.querySelector('#nchatInput');
     const text = input?.value || '';
-    if (submit && (!text.trim() || !global.ChatStatus?.canDraftUnresolvedHistory?.(snapshot))) return false;
+    if (submit && (!text.trim() || !textContinuation)) return false;
     const { _ref: ref, _viewEpoch: view, _draftScopeEpoch: scope } = ctx;
     const owner = ctx._draftOwnerScope();
     const revision = input?.dataset?.editRevision;
     const current = () => ref === ctx._ref && view === ctx._viewEpoch && scope === ctx._draftScopeEpoch &&
       owner === ctx._draftOwnerScope();
-    const currentDraft = () => current() && input?.value === text && input?.dataset?.editRevision === revision;
+    const currentDraft = () => current() && input?.value === text && input?.dataset?.editRevision === revision &&
+      ctx._snap?.historyRecovery?.reasonCode === reason && global.ChatStatus?.canSendHistoryDraft?.(ctx._snap) === true;
     const token = submit ? ctx._beginSendState?.() : null;
     if (button) button.disabled = true;
     try {
@@ -724,8 +756,17 @@
       if ((ref || replicaDraft) && !folder?.ok) throw Error(folder?.reason || '会话已变化，请重新打开');
 
       const draft = { newSession: true, tab: 'chat' };
-      if (folder?.cwd) draft.cwd = folder.cwd;
-      if (folder?.reference) {
+      if (reason === 'HISTORY_CACHED_TASK_COPY') {
+        const continuation = folder?.continuation;
+        if (!continuation?.adapterId || !continuation.contextPrompt?.trim()) throw Error('这条需求记录已变化，请重新打开会话');
+        draft.historyAdapterId = continuation.adapterId;
+        // Entry context is limited to 16k code units per entry. A device handover
+        // is bounded to 24 KiB and its terminal receipts can extend past the first entry.
+        const context = continuation.contextPrompt;
+        const split = context.length > 16000 ? context.lastIndexOf('\n', 16000) : -1;
+        draft.contextPrompts = split > 0 ? [context.slice(0, split), context.slice(split + 1)] : [context];
+        draft.historyDraftText = text;
+      } else if (folder?.reference) {
         const tr = value => global.SoduWorkI18n?.translateText?.(value) || value;
         const info = folder.reference;
         const lines = [tr('历史参考（可编辑草稿）')];
@@ -736,6 +777,7 @@
         draft.historyDraftText = [text, lines.join('\n')].filter(Boolean).join('\n\n');
       } else if (replicaDraft) draft.historyDraftText = text;
       else if (!ref) draft.historyDraftText = '';
+      if (reason !== 'HISTORY_CACHED_TASK_COPY' && folder?.cwd) draft.cwd = folder.cwd;
 
       const opened = submit
         ? typeof global.submitHistoryContinuation === 'function' && await global.submitHistoryContinuation(draft, currentDraft)
@@ -840,10 +882,10 @@
   }
 
   async function _send(textOverride, sendOptions) {
-    if (textOverride == null && ctx._snap?.cloudHandoff?.workflow === true) return _retryRemoteWorkflow();
-    if (textOverride == null && global.ChatStatus?.canDraftUnresolvedHistory?.(ctx._snap)) {
+    if (textOverride == null && global.ChatStatus?.canSendHistoryDraft?.(ctx._snap)) {
       return _openHistoryDraft({ submit: true });
     }
+    if (textOverride == null && ctx._snap?.cloudHandoff?.workflow === true) return _retryRemoteWorkflow();
     const options = {...sendOptions, requestedAt:sendOptions?.requestedAt ?? Date.now()};
     if (textOverride == null && global.ChatWorkbenchAnnotations) {
       return ChatWorkbenchAnnotations.submit(batch => _sendCore(textOverride, {

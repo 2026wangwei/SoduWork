@@ -1,35 +1,46 @@
 /* Renderer behavior extracted without copying its owner's state. */
 (function (global) {
   'use strict';
-  const FALLBACK_HARNESS_NAMES = {
+  // A history-only renderer can load this module without the brand artwork.
+  const FALLBACK_HARNESS_NAMES = Object.freeze({
     pi:'Pi', codex:'Codex', 'codex-harness':'Codex Harness', opencode:'OpenCode',
     claude:'Claude Code', kimi:'Kimi Code', qwen:'Qwen Code', dsh:'DeepSeek Harness', harness2:'Google Harness²',
-  };
-  function harnessNames() { return { ...FALLBACK_HARNESS_NAMES, ...global.AgentBrand?.LABELS }; }
+    amp:'Amp', antigravity:'Google Antigravity', 'claude-acp':'Claude Code ACP', codearts:'CodeArts Agent',
+    codebuddy:'CodeBuddy Code', copilot:'GitHub Copilot CLI', cursor:'Cursor Agent', deveco:'DevEco Code',
+    devin:'Devin CLI', dim:'DimCode', droid:'Factory Droid', grok:'Grok Build', hermes:'Hermes Agent',
+    kiro:'Kiro CLI', mcode:'MiniMax Code', muse:'Muse Code', museapp:'MuseApp', omp:'Oh My Pi',
+    openclaw:'OpenClaw', qoder:'Qoder CLI', qoderclicn:'Qoder CLI CN', qwenpaw:'QwenPaw',
+    reasonix:'Reasonix', traecli:'TRAE CLI', zcode:'ZCode', zeroclaw:'ZeroClaw',
+  });
+  const historicalNames = new Map(Object.entries(FALLBACK_HARNESS_NAMES).map(([id, name]) => [name.toLowerCase(), id]));
+  function harnessName(id) {
+    if (id === 'custom') return '';
+    const labels = global.AgentBrand?.LABELS;
+    if (labels && Object.hasOwn(labels, id)) return labels[id];
+    return Object.hasOwn(FALLBACK_HARNESS_NAMES, id) ? FALLBACK_HARNESS_NAMES[id] : '';
+  }
   function historicalHarnessId(value) {
     if (typeof value !== 'string') return '';
-    const raw = value.toLowerCase();
+    const raw = value.trim().toLowerCase();
     // Retired runtime names remain provenance, never selectable capabilities.
-    if (Object.hasOwn(FALLBACK_HARNESS_NAMES, raw)) return raw;
-    const old = Object.entries(FALLBACK_HARNESS_NAMES).find(([, name]) => name.toLowerCase() === raw);
-    return old?.[0] || global.AgentBrand?.canonical(value) || raw;
+    const id = raw.startsWith('runner:') ? raw.split(':').at(-1) : raw;
+    if (Object.hasOwn(FALLBACK_HARNESS_NAMES, id)) return id;
+    return historicalNames.get(raw) || global.AgentBrand?.canonical(value) || raw;
   }
   function historyHarnesses(row) {
-    const labels = harnessNames();
     if (Array.isArray(row.usedHarnesses)) {
       // The main process supplies whole-conversation execution provenance. An
       // explicit empty set must never fall back to an unsent composer choice.
-      return [...new Set(row.usedHarnesses.map(historicalHarnessId)
-        .filter(id => id !== 'custom' && Object.hasOwn(labels, id)))];
+      return [...new Set(row.usedHarnesses.map(historicalHarnessId).filter(harnessName))];
     }
     if (row.pending || row.workOnly || row.count === 0) return [];
     const legacy = String(row.adapterId || row.runtime || '').toLowerCase();
-    return legacy !== 'custom' && Object.hasOwn(labels, legacy) ? [legacy] : [];
+    return harnessName(legacy) ? [legacy] : [];
   }
   function harnessIcon(id) {
     // Sidebar details are already in the row's accessible name. Nested brand
     // titles would otherwise restore a tooltip over the scrolling title.
-    if (global.AgentBrand?.html) return global.AgentBrand.html(id, { title: harnessNames()[id] }).replace(/ title="[^"]*"/g, '');
+    if (global.AgentBrand?.html) return global.AgentBrand.html(id, { title: harnessName(id) }).replace(/ title="[^"]*"/g, '');
     return '<span class="agent-brand" data-agent-brand="' + id + '"><svg viewBox="0 0 24 24" aria-hidden="true">' +
       '<path d="m12 3 8 4v10l-8 4-8-4V7zM4 7l8 4 8-4M12 11v10"/></svg></span>';
   }
@@ -37,7 +48,7 @@
     const ids = historyHarnesses(row);
     const selected = historicalHarnessId(row.draftAdapterId);
     const draft = !ids.length && row.workOnly === true && !row.live && !(row.count > 0) &&
-      selected !== 'custom' && Object.hasOwn(harnessNames(), selected);
+      Boolean(harnessName(selected));
     return { ids: draft ? [selected] : ids, draft };
   }
   // Fill gaps in the preferred timeline using the nearest shared runtime as an anchor.
@@ -942,7 +953,7 @@ function _paintChatRow(row, c, isPinned) {
     b.dataset.sidebarChatId = c.displaySlotId || id;
     b.setAttribute('aria-current', selected ? 'page' : 'false');
     const { ids: harnesses, draft } = displayedHarnesses(c);
-    const runtimeName = harnesses.map(id => harnessNames()[id]).join('、');
+    const runtimeName = harnesses.map(harnessName).join('、');
     b._localeChat = { title: c.title, state, harnesses: runtimeName, firstSend: c.firstSend,
       draftHarness: draft, offlineCloudCache: c.offlineCloudCache, historyContentState: c.historyContentState };
     _paintChatLocale(b);

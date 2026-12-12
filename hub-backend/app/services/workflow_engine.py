@@ -662,6 +662,24 @@ async def _schedule_locked(session: AsyncSession, run_id: str) -> None:
         except ValueError as error:
             failed = [node for node in nodes if node["key"] not in latest]
             failure_reason = str(error)
+    all_finished = bool(nodes) and all(latest.get(n["key"]) and latest[n["key"]].state in _DONE for n in nodes)
+    if all_finished and _is_issue_delivery(run):
+        # Runs started with older plugin versions can skip every publish node.
+        # Keep them recoverable at publication until the source closure is confirmed.
+        task = await session.get(models.Task, run.task_id)
+        if task and task.origin == "github_issue":
+            publications = [n for n in nodes if n["type"] == "publish"]
+            if publications and not any(
+                latest[n["key"]].state == "succeeded"
+                and ((latest[n["key"]].output or {}).get("sourceIssue") or {}).get("state") == "closed"
+                for n in publications
+            ):
+                failed = [publications[0]]
+                receipt = latest[failed[0]["key"]]
+                receipt.state = "failed"
+                receipt.error = "交付回执缺少 GitHub Issue 关闭确认，请核对合并记录后重试发布节点。"
+                receipt.output = {**(receipt.output or {}), "failureKind": "contract"}
+                failure_reason = receipt.error
     if failed:
         failed_node = failed[0]
         run.state, run.error, run.finished_at = (
@@ -685,8 +703,7 @@ async def _schedule_locked(session: AsyncSession, run_id: str) -> None:
                 notify_failed_task = failed_task
         notify_failed = failed_node
     notify_close = False
-    if not failed and nodes and all(
-            latest.get(n["key"]) and latest[n["key"]].state in _DONE for n in nodes):
+    if not failed and all_finished:
         run.state, run.finished_at, run.current_nodes = "succeeded", _now(), []
         _event(session, run.id, "run.succeeded")
         task_events.record(session, run.task_id, "plugin.completed",
@@ -1492,7 +1509,8 @@ async def _execute_node(session: AsyncSession, outbox: am.WorkflowOutbox) -> Non
         # Do not leave the merge node permanently blocked behind an already-completed authorization node.
         # Create a new authorization request for the new candidate and wait for human approval.
         # After approval, queue the actual merge without bypassing authorization.
-        artifact, authorized = await release_control.merge_authorization(session, task.id)
+        artifact, authorized = await release_control.merge_authorization(
+            session, task.id, require_human=task.origin == "github_issue" and _is_issue_delivery(run))
         if not authorized and artifact is not None:
             ensured = await release_control.ensure_request(session, task, artifact, "merge", context={
                 "workflowRunId": run.id, "nodeRunId": nr.id, "nodeKey": nr.node_key,
@@ -1508,6 +1526,12 @@ async def _execute_node(session: AsyncSession, outbox: am.WorkflowOutbox) -> Non
         else:
             result = await code_delivery.merge_approved(session, task, who="SoduWork")
             if not result.get("ok"):
+                if result.get("stage") == "waiting_pull_request":
+                    nr.state, nr.started_at, nr.error = "queued", None, ""
+                    nr.output = {"pullRequest": result.get("pullRequest") or (nr.output or {}).get("pullRequest"), "scheduling": {
+                        "state": "waiting_pull_request", "message": result["error"]}}
+                    await _requeue_claimed_outbox(session, outbox.id, delay_seconds=result.get("retryAfterSeconds", 30))
+                    return
                 if result.get("stage") == "busy":
                     # Another approved delivery holds the target-branch lease.
                     # Retry this same attempt after the other merge has had time to proceed.
@@ -1564,13 +1588,36 @@ async def _execute_node(session: AsyncSession, outbox: am.WorkflowOutbox) -> Non
         nr.output, nr.state, nr.finished_at = {"value": value == cfg.get("equals")}, "succeeded", _now()
     elif kind == "publish":
         await _require_publish_merge(session, run, version, node)
+        source_issue = None
+        if task.origin == "github_issue" and _is_issue_delivery(run):
+            from . import github_issue_completion
+            # Fence the write against workflow cancellation and a reclaimed
+            # outbox. Only this receipt is retried after an ambiguous response.
+            claim = await _current_dispatch(session, outbox.id, nr.id, run.id)
+            if claim is None or claim[1].state != "dispatching":
+                return
+            try:
+                source_issue = await github_issue_completion.complete(
+                    session, task, version.workflow, node, await _latest_nodes(session, run.id))
+            except github_issue_completion.RetryableIssueClosure as exc:
+                if not exc.retry_after and (outbox.attempts or 0) >= 5:
+                    raise
+                await _requeue_dispatch_wait(session, outbox.id, nr.id, run.id,
+                    state="waiting_issue_closure", reason="github_issue_closure", message=str(exc),
+                    provider_retry_after=exc.retry_after)
+                return
         if _wants_cicd(node):
             from . import cicd_workflow
             output = await cicd_workflow.publish_cicd(session, run, task, nr, node)
         else:
             message = str(dict(node.get("config") or {}).get("message") or "插件流程已完成")
+            if source_issue is not None:
+                message = (f"GitHub Issue #{source_issue['number']} 已关闭，PR #{source_issue['pullNumber']} "
+                           f"已合并（{source_issue['mergeCommit'][:12]}）。\n{message}")
             task.result = message[:2000]
             output = {"message": message}
+        if source_issue is not None:
+            output = {**output, "sourceIssue": source_issue}
         nr.output, nr.state, nr.finished_at = output, "succeeded", _now()
     else:
         raise ValueError(f"{kind} 节点需要相应的受信执行适配器，当前尚未安装")
@@ -2311,7 +2358,8 @@ async def _requeue_claimed_outbox(session: AsyncSession, outbox_id: str,
 
 async def _requeue_dispatch_wait(session: AsyncSession, outbox_id: str,
                                  node_run_id: str, run_id: str, *,
-                                 state: str, reason: str, message: str, details: dict | None = None) -> bool:
+                                 state: str, reason: str, message: str, details: dict | None = None,
+                                 provider_retry_after: int = 0) -> bool:
     """Keep the same workflow attempt queued until a pre-dispatch dependency is ready."""
     current = await _current_dispatch(session, outbox_id, node_run_id, run_id)
     if current is None or current[1].state not in ("queued", "dispatching"):
@@ -2319,7 +2367,7 @@ async def _requeue_dispatch_wait(session: AsyncSession, outbox_id: str,
     _, nr, outbox = current
 
     attempts = int(outbox.attempts or 0)
-    retry_at = _now() + timedelta(seconds=_dispatch_retry_delay(attempts))
+    retry_at = _now() + timedelta(seconds=max(provider_retry_after, _dispatch_retry_delay(attempts)))
     output = dict(nr.output or {})
     previous = dict(output.get("scheduling") or {})
     scheduling = {
@@ -2335,7 +2383,9 @@ async def _requeue_dispatch_wait(session: AsyncSession, outbox_id: str,
     nr.output = output
     outbox.status = "pending"
     outbox.error = scheduling["message"]
-    outbox.attempts = attempts + 1
+    # An explicit provider cooldown leaves the delivery failure budget intact.
+    if not provider_retry_after:
+        outbox.attempts = attempts + 1
     outbox.lease_owner = ""
     outbox.lease_until = None
     outbox.available_at = retry_at

@@ -338,7 +338,9 @@ async send(text, turnAttachments, sendOptions) {
             handle: ctx.handle, app: ctx.opts.app, identity: ctx.identity, logicalOwner: pluginGenerationTurn,
             selectedPluginIds: effectivePluginIds,
             cancelled: () => turnInterrupted() || Boolean(ctx.run.stopReason) || (!samePermissions() && !approvedInPlace()),
-            validationAllowed: samePermissions,
+            // A confirmed in-place upgrade preserves this session and workspace.
+            // Static draft inspection reads its outputs; a model repair uses the original policy.
+            validationAllowed: () => samePermissions() || approvedInPlace(),
           repairAllowed,
             pauseConfirmed: () => Boolean(ctx.limitRequest) && !turnCancelled() && repairAllowed(),
             changed: () => ctx._emit({ kind: 'plugin-validation' }),
@@ -356,7 +358,7 @@ async send(text, turnAttachments, sendOptions) {
                 } : {}) };
             },
           });
-          if (!pluginGate.canStart()) return { ok: true, cancelled: true, manualStop: true };
+          if (!samePermissions() || !pluginGate.canStart()) return { ok: true, cancelled: true, manualStop: true };
           let completion, verifyDrawing = false;
           const drawingRequest = ordinaryChat && drawingDelivery.requested(inputPrepText);
           try {

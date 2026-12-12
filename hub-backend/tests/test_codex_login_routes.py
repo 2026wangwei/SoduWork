@@ -155,6 +155,16 @@ class CodexLoginRouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(allowed["auth"]["userCode"], "ABCD-EFGH")
             self.assertNotIn("_owner", allowed)
 
+    async def test_runner_polling_distinguishes_missing_job_from_unavailable_runner(self):
+        with patch.object(agent_setup, "job", return_value=None):
+            missing = await runner_main.Runner._agent(SimpleNamespace(), {
+                "op": "agent.job", "jobId": "missing", "ownerId": "device"})
+        runner = SimpleNamespace(call=AsyncMock(side_effect=[missing, {"ok": False, "error": "offline"}]))
+        for status in (410, 503):
+            with self.assertRaises(HTTPException) as raised:
+                await agents._runner_call(runner, "agent.job", {})
+            self.assertEqual(raised.exception.status_code, status)
+
 
 if __name__ == "__main__":
     unittest.main()
