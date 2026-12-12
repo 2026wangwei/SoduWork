@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict')
 const { setTimeout: delay } = require('node:timers/promises')
 
-module.exports = async function verifyCadences({ js, click, fill, waitFor, clientJs, refreshClient, deviceGet }) {
+module.exports = async function verifyCadences({ js, click, fill, waitFor, clientJs, refreshClient, deviceGet, api }) {
   const year = new Date().getUTCFullYear() + 2
   const startDate = year + '-01-01', endDate = year + '-12-31'
   const instant = year + '-02-01T00:35'
@@ -33,6 +33,15 @@ module.exports = async function verifyCadences({ js, click, fill, waitFor, clien
     }
     assert.fail('Schedule creation failed: ' + every + ' ' + await clientJs('window.notice'))
   }
+  async function reloadAfterCompetingEdit(changes) {
+    const catalog = (await api('GET', '')).data
+    const items = catalog.items.map(item => item.id === 'quarterly-review' ? { ...item, ...changes } : item)
+    assert.equal((await api('PUT', '', { items, revision: catalog.revision })).status, 200)
+    await click('保存模板')
+    await waitFor('!!document.querySelector(".at-dialog [role=alert]")', 'revision conflict')
+    await click('加载最新目录，保留草稿')
+    await waitFor('!document.querySelector(".at-dialog [role=alert]")', 'reloaded draft')
+  }
   await edit('每周')
   await check('[name=weekdays][value="5"]')
   await fill('startDate', startDate)
@@ -41,6 +50,17 @@ module.exports = async function verifyCadences({ js, click, fill, waitFor, clien
   assert.deepEqual(weekly.weekdays, [1, 5])
   assert.equal(weekly.startDate, startDate)
   assert.equal(weekly.endDate, endDate)
+
+  await edit('每周')
+  await check('[name=weekdays][value="3"]')
+  const remoteDescription = 'Updated by a second administrator'
+  await reloadAfterCompetingEdit({ every: 'monthly', monthDays: [20], startDate: '', endDate: '', description: remoteDescription })
+  assert.deepEqual(await js('Array.from(document.querySelectorAll("input[name=weekdays]:checked"), input => Number(input.value))'), [1, 3, 5])
+  const retried = await saveAndCreate('weekly')
+  assert.deepEqual(retried.weekdays, [1, 3, 5])
+  assert.equal(retried.startDate, startDate)
+  assert.equal(retried.endDate, endDate)
+  assert.equal((await api('GET', '')).data.items.find(item => item.id === 'quarterly-review').description, remoteDescription)
 
   await edit('每月')
   await check('[name=monthDays][value="31"]')
@@ -86,6 +106,11 @@ module.exports = async function verifyCadences({ js, click, fill, waitFor, clien
   assert.equal(daily.atMinute, 25)
   assert.equal(daily.startDate, startDate)
   assert.equal(daily.endDate, '')
+  await edit('每天')
+  await fill('name', 'Revised report')
+  await reloadAfterCompetingEdit({ every: 'weekly', weekdays: [4] })
+  assert.deepEqual((await saveAndCreate('weekly')).weekdays, [4])
+  assert.equal((await api('GET', '')).data.items.find(item => item.id === 'quarterly-review').name, 'Revised report')
   const retained = (await deviceGet('schedules')).find(plan => plan.id === weekly.id)
   assert.deepEqual(retained.weekdays, weekly.weekdays)
   assert.equal(retained.endDate, weekly.endDate)

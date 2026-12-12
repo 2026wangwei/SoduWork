@@ -14,6 +14,8 @@ const rhythm = localeMap(() => ({ hourly: '每小时', daily: '每天', weekly: 
 const weekdayLabels = localeMap(() => ['周一', '周二', '周三', '周四', '周五', '周六', '周日'])
 const monthDays = Array.from({ length: 31 }, (_, index) => index + 1)
 const calendarField = { weekly: 'weekdays', monthly: 'monthDays' }
+const timingFields = ['every', 'timeZone', 'atHour', 'atMinute', 'weekday', 'weekdays',
+  'monthDays', 'monthDayPolicy', 'startDate', 'endDate', 'runAt', 'customRule']
 const supportsDateRange = every => every !== 'once' && every !== 'custom'
 
 function timingSummary(item) {
@@ -90,6 +92,15 @@ function rebaseTemplateDraft(previous, draft, latest) {
     if (previous[key] !== draft[key]) result[key] = applyChangedFields(previous[key] || {}, draft[key] || {}, latest[key])
   }
   result.requiredCapabilities = mergeSelections(previous.requiredCapabilities, draft.requiredCapabilities, latest.requiredCapabilities)
+  // A concurrent cadence change can hide the edited controls or discard their date range on save.
+  if (latest.every !== previous.every && latest.every !== draft.every &&
+      timingFields.some(key => JSON.stringify(previous[key]) !== JSON.stringify(draft[key]))) {
+    for (const key of timingFields) {
+      if (Object.hasOwn(draft, key)) result[key] = draft[key]
+      else delete result[key]
+    }
+    return result
+  }
   const daysKey = calendarField[draft.every]
   if (daysKey && previous.every === draft.every && latest.every === draft.every &&
       previous[daysKey] !== draft[daysKey] && Array.isArray(draft[daysKey])) {
