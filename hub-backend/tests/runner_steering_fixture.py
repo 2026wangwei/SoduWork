@@ -23,15 +23,16 @@ from app.services import local_base, local_stream, local_process, acp_agents
 import runner_main
 
 
-async def run():
+async def run(worker=None):
     workspace = work / "workspace"
     workspace.mkdir(parents=True)
     attachment = work / "note.txt"
     attachment.write_text("attached evidence", encoding="utf-8")
     profile = local_base._PROFILES[agent]
-    profile["bin"] = lambda: sys.executable
-    profile.pop("runtime_probe", None)
-    profile.pop("runtime_issue", None)
+    if worker is None:
+        profile["bin"] = lambda: sys.executable
+        profile.pop("runtime_probe", None)
+        profile.pop("runtime_issue", None)
     original_argv = local_base._command_argv
     peer = str(Path(__file__).with_name("steering_native_peer.py"))
     commands = []
@@ -52,6 +53,8 @@ async def run():
         else:
             actual = original_argv(exe, args, ws, cfg, prof)
         commands.append(actual)
+        if worker is not None:
+            return actual
         if agent == "opencode" or agent in acp_agents.CATALOG:
             split = actual.index("--")
             return [*actual[:split + 1], sys.executable, peer, agent, "--acp-fixture"]
@@ -66,7 +69,8 @@ async def run():
             return environment(work / "data")
         return dict(os.environ)
 
-    local_process._env_for = peer_environment
+    if worker is None:
+        local_process._env_for = peer_environment
     local_stream._llm_gate_check = lambda *_args: ""
     machine = runner_main.Runner("http://127.0.0.1:1", "fixture", "fixture", "fixture", str(workspace))
     # Exercise steering through real admission without depending on host load.
@@ -108,9 +112,16 @@ async def run():
         ref = started["data"]["ref"]
         refs.add(ref)
 
+        def ready_pid(label, marker):
+            if worker is None:
+                return read_pid(workspace / marker)
+            if any(label in request["prompt"] for request in worker.posts):
+                return local_base._RUNS[ref].get("pid")
+            return None
+
         async def ready():
             data = await session(ref)
-            pid = read_pid(workspace / "first-ready")
+            pid = ready_pid("STEER_FIRST", "first-ready")
             return (data, pid) if pid and data.get("cliSid") else None
         first, original_pid = await until(ready)
         sid = first["cliSid"]
@@ -124,6 +135,9 @@ async def run():
         assert ended["error"] == "你把它叫停了", ended
         assert not local_base._pid_alive(original_pid), "vendor process must exit before follow-up"
         for marker in ("STEER_NOW", "STEER_LATER"):
+            if worker is not None:
+                worker.hold = marker == "STEER_NOW" and "--stop-followup" in sys.argv
+                worker.answer = "Completed " + marker
             before = local_base._RUNS[ref]["round"]
             message = {"op": "job.comment", "ref": ref, "text": marker, "recordUser": True,
                        "turnId": marker + agent, "cfg": {}, "_localParent": True}
@@ -134,7 +148,7 @@ async def run():
             if marker == "STEER_NOW" and "--stop-followup" in sys.argv:
                 async def followup_ready():
                     data = await session(ref)
-                    pid = read_pid(workspace / "followup-ready")
+                    pid = ready_pid("STEER_NOW", "followup-ready")
                     return (data, pid) if pid and data.get("status") == "running" else None
                 _, followup_pid = await until(followup_ready)
                 assert (await machine._job({"op": "job.stop", "ref": ref}))["data"]["ok"]
@@ -152,11 +166,30 @@ async def run():
             latest = await until(complete)
             assert latest["cliSid"] == sid
             assert not latest["error"], latest
-        rows = [json.loads(x) for x in (workspace / "peer.jsonl").read_text(encoding="utf-8").splitlines()]
-        prompts = [x for x in rows if x["event"] == "prompt"]
-        assert [x["label"] for x in prompts] == ["STEER_FIRST", "STEER_NOW", "STEER_LATER"], prompts
-        assert len({x["sid"] for x in prompts}) == 1
-        assert (workspace / "once.txt").read_text() == "one operation\n"
+            if worker is not None:
+                assert any(worker.answer in item.get("text", "") for item in latest["items"]), latest
+        labels = ["STEER_FIRST", "STEER_NOW", "STEER_LATER"]
+        if worker is not None:
+            assert len(worker.posts) == len(labels), worker.posts
+            for label, request in zip(labels, worker.posts):
+                assert label in request["prompt"], request
+            assert [request.get("session_id") for request in worker.posts] == [None, "muse:job-1", "muse:job-2"]
+            cancelled = [task for task, status in worker.tasks.items() if status.get("execution_stopped") is True]
+            expected = ["job-1", "job-2"] if "--stop-followup" in sys.argv else ["job-1"]
+            assert cancelled == expected and set(worker.cancel_calls) == {f"/v1/tasks/{task}/cancel" for task in expected}
+            staged = worker.posts[1]["prompt"].rsplit("【本轮补充文件】", 1)[1].strip().split("：", 1)[1]
+            assert Path(staged).read_text(encoding="utf-8") == "attached evidence"
+            assert worker.tasks["job-3"]["status"] == "completed"
+            resume_evidence = {"remoteContinuations": [r["session_id"] for r in worker.posts[1:]],
+                               "confirmedRemoteStops": cancelled}
+        else:
+            rows = [json.loads(x) for x in (workspace / "peer.jsonl").read_text(encoding="utf-8").splitlines()]
+            prompts = [x for x in rows if x["event"] == "prompt"]
+            assert [x["label"] for x in prompts] == labels, prompts
+            assert len({x["sid"] for x in prompts}) == 1
+            assert (workspace / "once.txt").read_text() == "one operation\n"
+            resume_evidence = {"resumeMethods": [x["method"] for x in rows if x["event"] == "acp"
+                                                 and x["method"] in {"session/load", "session/resume"}]}
         assert len(commands) == 3, commands
         # A later admission failure must still win over the previous native
         # turn's done state. This fails before comment_sync/launch, for real.
@@ -176,11 +209,10 @@ async def run():
         assert "STEER_FIRST" in retained and "STEER_LATER" in retained, rejected
         assert "SHOULD_NOT_START" not in retained, rejected
         assert len(commands) == 3, "failed preflight must not start another process"
-        print(json.dumps({"ok": True, "agent": agent, "prompts": [x["label"] for x in prompts],
+        print(json.dumps({"ok": True, "agent": agent, "prompts": labels,
                           "terminal": ended["status"], "sameNativeSession": True,
                           "realAttachment": True, "processTreeStopped": True, "followupStopped": "--stop-followup" in sys.argv,
-                          "preflightFailureVisible": True,
-                          "resumeMethods": [x["method"] for x in rows if x["event"] == "acp" and x["method"] in {"session/load", "session/resume"}]}, ensure_ascii=False))
+                          "preflightFailureVisible": True, **resume_evidence}, ensure_ascii=False))
     finally:
         for ref in refs:
             if local_stream.is_running(ref):
@@ -195,4 +227,12 @@ async def run():
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    asyncio.run(run())
+    if agent == "museapp" and not {"--dialogue", "--drawings"}.intersection(sys.argv):
+        from tests.muse_receptionist import receptionist
+        from app.services import museapp_acp
+        with receptionist() as worker:
+            worker.hold = True
+            museapp_acp.capture_host_account()
+            asyncio.run(run(worker))
+    else:
+        asyncio.run(run())

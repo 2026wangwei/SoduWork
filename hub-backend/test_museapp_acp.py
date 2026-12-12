@@ -4,12 +4,11 @@ import os
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 from app.services import acp_agents, acp_bridge, local_base, local_stream, museapp_acp
+from tests.muse_receptionist import receptionist
 
 
 class MuseFixture(unittest.TestCase):
@@ -17,57 +16,7 @@ class MuseFixture(unittest.TestCase):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.work = work.name
-        self.posts = []
-        self.cancel_calls = []
-        self.started = threading.Event()
-        self.hold = False
-        self.confirm = True
-        self.passed_auth = []
-        fixture = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *_):
-                pass
-
-            def reply(self, result):
-                raw = json.dumps(result).encode()
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                self.wfile.write(raw)
-
-            def do_POST(self):
-                payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                fixture.passed_auth.append(self.headers.get("Authorization"))
-                if self.path == "/v1/execute":
-                    fixture.posts.append(payload)
-                    self.reply({"task_id": "job-" + str(len(fixture.posts))})
-                    fixture.started.set()
-                elif self.path.endswith("/cancel"):
-                    fixture.cancel_calls.append(self.path)
-                    self.reply({"execution_stopped": fixture.confirm})
-
-            def do_GET(self):
-                if self.path == "/v1/health":
-                    self.reply({"protocol_version": 1, "version": "fixture"})
-                elif "/events?" in self.path:
-                    self.reply({"events": [{"seq": 1, "type": "thinking", "content": "Inspecting"},
-                                           {"seq": 2, "type": "tool", "tool": "Lookup", "content": "Checked"},
-                                           {"seq": 3, "type": "text", "content": "Hello"}]})
-                else:
-                    self.reply({"status": "running"} if fixture.hold else
-                               {"status": "completed", "result": "Hello world"})
-
-        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=self.http.serve_forever, daemon=True).start()
-        self.addCleanup(self.http.server_close)
-        self.addCleanup(self.http.shutdown)
-        setting = patch.dict(os.environ, {
-            "SODUWORK_MUSEAPP_ENDPOINT": f"http://127.0.0.1:{self.http.server_port}",
-            "SODUWORK_MUSEAPP_TOKEN": "fixture-only",
-        })
-        setting.start()
-        self.addCleanup(setting.stop)
+        self.worker = self.enterContext(receptionist())
 
     def spawn(self, outer=False, session=""):
         env = os.environ.copy()
@@ -93,14 +42,14 @@ class MuseFixture(unittest.TestCase):
         proc.stdin.flush()
 
     def start_running(self):
-        self.hold = True
+        self.worker.hold = True
         proc, turn = self.spawn()
         self.send(proc, "initialize", {"protocolVersion": 1}, 1)
         self.assertIn("result", json.loads(proc.stdout.readline()))
         self.send(proc, "session/new", {"cwd": self.work, "mcpServers": []}, 2)
         sid = json.loads(proc.stdout.readline())["result"]["sessionId"]
         self.send(proc, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "fixture"}]}, 3)
-        self.assertTrue(self.started.wait(10))
+        self.assertTrue(self.worker.started.wait(10))
         return proc, turn, sid
 
     def test_outer_bridge_preserves_unicode_results_and_native_continuation(self):
@@ -115,8 +64,9 @@ class MuseFixture(unittest.TestCase):
             self.assertTrue(any("Lookup" in str(f) for f in frames))
             self.assertIn("Hello", output)
             self.assertIn("world", output)
-        self.assertEqual(self.posts, [{"prompt": "first 你好"}, {"prompt": "follow up", "session_id": "muse:job-1"}])
-        self.assertEqual(self.passed_auth, ["Bearer fixture-only"] * 2)
+        self.assertEqual(self.worker.posts, [{"prompt": "first 你好", "protocol_version": 1},
+            {"prompt": "follow up", "session_id": "muse:job-1", "protocol_version": 1}])
+        self.assertEqual(self.worker.passed_auth, ["Bearer fixture-only"] * 2)
 
     def test_cancel_notification_confirms_remote_stop(self):
         proc, _, sid = self.start_running()
@@ -126,7 +76,33 @@ class MuseFixture(unittest.TestCase):
             if frame.get("id") == 3:
                 break
         self.assertEqual(frame["result"]["stopReason"], "cancelled")
-        self.assertEqual(self.cancel_calls, ["/v1/tasks/job-1/cancel"])
+        self.assertEqual(self.worker.cancel_calls, ["/v1/tasks/job-1/cancel"])
+
+    def test_explicit_submission_refusal_releases_turn_but_an_uncertain_receipt_blocks_replay(self):
+        sid = ""
+        for status in (400, 401, 403):
+            self.worker.refusal = status
+            proc, _ = self.spawn(outer=True, session=sid)
+            output, error = proc.communicate("refused turn", timeout=15)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn(f"HTTP {status}", output + error)
+            sid = next(frame["sessionID"] for frame in map(json.loads, output.splitlines()) if frame["type"] == "session")
+        self.worker.refusal = None
+        proc, _ = self.spawn(outer=True, session=sid)
+        proc.communicate("accepted once", timeout=15)
+        self.assertEqual(proc.returncode, 0)
+
+        self.worker.refusal = 503
+        proc, _ = self.spawn(outer=True, session=sid)
+        output, error = proc.communicate("uncertain receipt", timeout=15)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("HTTP 503", output + error)
+        self.worker.refusal = None
+        proc, _ = self.spawn(outer=True, session=sid)
+        output, error = proc.communicate("prevent duplicate", timeout=15)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("unresolved", output + error)
+        self.assertEqual([row["prompt"] for row in self.worker.posts], ["accepted once"])
 
     def test_runner_stop_refuses_unconfirmed_worker_and_can_retry(self):
         proc, turn, _ = self.start_running()
@@ -135,21 +111,21 @@ class MuseFixture(unittest.TestCase):
         with patch.dict(local_stream._RUNS, {ref: run}), patch.object(
                 local_stream, "_STORE", os.path.dirname(self.work)), patch.object(
                 local_stream, "_kill_pid_tree", return_value=True) as kill:
-            self.confirm = False
+            self.worker.confirm = False
             self.assertFalse(local_stream.stop_sync({}, ref)["ok"])
             self.assertFalse(local_stream._kill_tree(ref, expected_pid=proc.pid, skip_host_cleanup=True))
             kill.assert_not_called()
-            self.confirm = True
-            before = list(self.cancel_calls)
+            self.worker.confirm = True
+            before = list(self.worker.cancel_calls)
             with patch.dict(os.environ, {"SODUWORK_MUSEAPP_TOKEN": "changed-fixture-account"}):
                 denied = local_stream.stop_sync({}, ref)
                 self.assertFalse(denied["ok"])
                 self.assertIn("account changed", denied["error"])
-            self.assertEqual(self.cancel_calls, before)
+            self.assertEqual(self.worker.cancel_calls, before)
             self.assertTrue(local_stream.stop_sync({}, ref)["stopped"])
             kill.assert_called_once_with(proc.pid, proc)
-        self.assertGreaterEqual(len(self.cancel_calls), 2)
-        self.assertEqual(set(self.cancel_calls), {"/v1/tasks/job-1/cancel"})
+        self.assertGreaterEqual(len(self.worker.cancel_calls), 2)
+        self.assertEqual(set(self.worker.cancel_calls), {"/v1/tasks/job-1/cancel"})
 
     def test_discovery_and_frozen_entry_require_operator_configuration(self):
         for value in ["", "http://example.org", "https://u:p@example.org"]:

@@ -23,6 +23,10 @@ class MuseError(RuntimeError):
     pass
 
 
+class SubmissionRejected(MuseError):
+    """Receptionist v1 refused the request before creating a task."""
+
+
 _HOST_ACCOUNT = None
 ACCOUNT_KEYS = ("SODUWORK_MUSEAPP_ENDPOINT", "SODUWORK_MUSEAPP_TOKEN")
 
@@ -90,6 +94,8 @@ class Receptionist:
                 raise MuseError("Muse receptionist returned invalid JSON data.")
             return document
         except HTTPError as exc:
+            if path == "/v1/execute" and payload is not None and exc.code in {400, 401, 403}:
+                raise SubmissionRejected(f"Muse receptionist refused the submission (HTTP {exc.code}).") from None
             raise MuseError(f"Muse receptionist returned HTTP {exc.code}.") from None
         except (URLError, OSError, ValueError) as exc:
             raise MuseError("Muse receptionist request failed (" + type(exc).__name__ + ").") from None
@@ -220,19 +226,28 @@ class Server:
                 return {"stopReason": "cancelled"}
             previous = db.execute("SELECT remote FROM sessions WHERE id=?", (self.session,)).fetchone()[0]
             db.execute("UPDATE turns SET state='sending',task='' WHERE id=?", (self.turn,))
-        payload = {"prompt": prompt}
+        payload = {"prompt": prompt, "protocol_version": 1}
         if previous:
             payload["session_id"] = previous
-        reply = self.account.request("/v1/execute", payload)
+        try:
+            reply = self.account.request("/v1/execute", payload)
+        except SubmissionRejected:
+            _done(self.path, self.turn)
+            raise
         task = reply.get("task_id")
         if not isinstance(task, str) or not task or task in {".", ".."}:
             raise MuseError("Muse returned no valid task receipt. Check the remote worker before retrying.")
         task_path = "/v1/tasks/" + quote(task, safe="")
+        compatible = reply.get("protocol_version", 1) == 1
         with _store(self.path) as db:
             db.execute("UPDATE turns SET state='running',task=? WHERE id=?", (task, self.turn))
+            if compatible:
+                # A cancelled task also has a remote continuation. Publish it atomically
+                # with the receipt so that Runner stop cannot race ahead of the session.
+                db.execute("UPDATE sessions SET remote=? WHERE id=?", ("muse:" + task, self.session))
         last, text = 0, io.StringIO()
         try:
-            if reply.get("protocol_version", 1) != 1:
+            if not compatible:
                 raise MuseError("Muse task receipt has an incompatible protocol version.")
             while True:
                 if self.cancelled.is_set():
@@ -254,8 +269,6 @@ class Server:
                     answer = status.get("result") or streamed
                     if not isinstance(answer, str) or not answer.strip():
                         raise MuseError("Muse completed without a text result.")
-                    with _store(self.path) as db:
-                        db.execute("UPDATE sessions SET remote=? WHERE id=?", ("muse:" + task, self.session))
                     tail = answer[len(streamed):] if answer.startswith(streamed) else "\n" + answer
                     if tail:
                         self.update("agent_message_chunk", tail)
