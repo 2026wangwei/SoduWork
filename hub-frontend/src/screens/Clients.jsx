@@ -507,7 +507,8 @@ function ClientDetail({ client, onClose, onChanged }) {
 
           {can('client.control') && (
             <div><label className="f-lbl">{tx("远程设提醒强度")}</label>
-              <div className="seg">{[['off', tx("关闭")], ['light', tx("轻柔")], ['strong', tx("明显")]].map(([v, l]) => (
+              <p className="muted">{tx("有待办或进行中的需求时，桌宠会闪动。轻柔闪动较慢，明显闪动较快。关闭可停止闪动，到点提醒仍会触发。")}</p>
+              <div className="seg">{[['off', tx("关闭闪动")], ['light', tx("轻柔")], ['strong', tx("明显")]].map(([v, l]) => (
                 <button type="button" key={v} disabled={busy || !d} aria-pressed={cfg.remind === v} className={'s' + (cfg.remind === v ? ' on' : '')} onClick={() => push({ type: 'config.patch', patch: { remind: v } }, 'remind')}>{l}</button>
               ))}</div>
             </div>
