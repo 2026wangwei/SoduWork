@@ -2,7 +2,7 @@
 
 [简体中文](codebuddy-acp.md) · **English** · [Documentation](README.md)
 
-You can opt in to Tencent CodeBuddy Code through **Agent Management → Connect a new Agent runtime** (`Agent 管理 → 接入新底座`). This recipe uses the installed desktop client's existing custom ACP support. It does not add a built-in runtime or bundle Tencent software.
+For a standard installation, select **CodeBuddy Code** in Agent Management after installing and signing in to the vendor CLI. This recipe uses **Connect a new Agent runtime** to give a separate CodeBuddy installation its own ID and configuration. [Supported ACP runtimes](acp-runtimes.en.md)
 
 Use your own CodeBuddy account and credits. Do not share an account between people or use this setup to resell access; teams should arrange their own authorized accounts with the vendor. SoduWork's model allowance does not cover calls made with that account. Review the vendor's current terms before use.
 

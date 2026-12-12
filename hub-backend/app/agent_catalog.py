@@ -74,6 +74,12 @@ def validate_catalog(data: dict) -> dict[str, dict]:
                 if not _ENV.fullmatch(str(home.get('env') or '')) or not re.fullmatch(r'\.[a-z0-9][a-z0-9-]*', str(folder)):
                     raise ValueError(f'{key}: invalid isolated home declaration')
             model_env = runner.get('modelEnv') or {}
+            launch_env = runner.get('launchEnv', {})
+            if not isinstance(launch_env, dict) or any(
+                not _ENV.fullmatch(str(name)) or not isinstance(value, str) or '\0' in value
+                for name, value in launch_env.items()
+            ):
+                raise ValueError(f'{key}: invalid ACP launch environment')
             if not isinstance(model_env, dict) or any(
                 not _ENV.fullmatch(str(name)) or source not in {'base', 'key', 'model'}
                 for name, source in model_env.items()
@@ -84,6 +90,9 @@ def validate_catalog(data: dict) -> dict[str, dict]:
             raise ValueError(f'{key}: unsupported installer')
         if install['installer'] == 'managed' and key != 'opencode':
             raise ValueError(f'{key}: no reviewed managed installer is registered')
+        if 'probe' in install and (install['probe'] != 'acp' or install['installer'] != 'manual'
+                                   or runner['adapter'] != 'acp'):
+            raise ValueError(f'{key}: ACP session probes require a manually installed ACP runtime')
         if install['installer'] == 'npm' and not re.fullmatch(r'(?:@[a-z0-9._-]+/)?[a-z0-9._-]+', str(install.get('pkg') or '')):
             raise ValueError(f'{key}: invalid npm package name')
         if 'version' in install and (not isinstance(install['version'], str) or

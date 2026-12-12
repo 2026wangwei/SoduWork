@@ -171,7 +171,8 @@ def _safe_path(root: str, value: str) -> str:
 
 
 def _terminal_env(items: Any) -> dict[str, str]:
-    env = os.environ.copy()
+    env = {name: value for name, value in os.environ.items()
+           if not name.upper().startswith("SODUWORK_MUSEAPP_")}
     for item in items or []:
         if not isinstance(item, dict):
             raise BridgeError("Invalid terminal environment entry")

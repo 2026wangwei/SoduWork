@@ -2,7 +2,7 @@
 
 **简体中文** · [English](codebuddy-acp.en.md) · [文档导航](README.zh-CN.md)
 
-可以通过 **Agent 管理 → 接入新底座**，自行接入腾讯 CodeBuddy Code。本说明使用已安装桌面客户端现有的自定义 ACP 能力，不新增内置底座，也不打包腾讯软件。
+常规安装可在登录厂商 CLI 后，直接在 **Agent 管理** 中选择 **CodeBuddy Code**。本说明介绍如何通过 **接入新底座** 为单独安装的 CodeBuddy 指定独立标识和配置。[支持的 ACP 底座](acp-runtimes.md)
 
 请使用本人的 CodeBuddy 账号和额度，不要多人共用账号或通过此配置转售服务；团队应向厂商配置各自获授权的账号。该账号产生的调用不由 SoduWork 模型额度承担。使用前请查阅厂商当前的服务条款。
 
