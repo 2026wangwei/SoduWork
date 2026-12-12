@@ -308,6 +308,12 @@ test('old Runner results recover from an allocated scratch window with no manife
   assert.equal((await runtime.action(session, 'history', image.artifactId, 'image-full', {})).data, 'iVBORw==');
   assert.equal((await runtime.action(session, 'history', artifact.artifactId, 'share-related', {})).ok, false);
   f.write('later.txt', 'unrelated');
+  const exportMate = require('../main/conversation/mate-output.cjs').prepare;
+  const expected = { listedAt: Date.now(), at: artifact.at };
+  const shared = await exportMate({ ...session, sessionId: 'old-run' }, artifact.artifactId, expected);
+  const entries = require('../main/plugin-package-reader.cjs')._readEntries(Buffer.from(shared.data, 'base64'));
+  assert.deepEqual([...entries.keys()].sort(), ['index.html', 'site.css']);
+
   const ref = 'device-history-artifacts-test'; t.after(() => runtime.closeRef(ref));
   const opened = await runtime.preview(session, ref, artifact.artifactId);
   assert.equal(opened.ok, true);

@@ -153,6 +153,8 @@ async function prepare(session, ids, options = {}) {
   const manifestRevision = indexed?.got?.verifiedManifestRevision;
   const verifiedFiles = new Set(indexed?.got?.verifiedManifestFiles || []);
   const turnManifest = () => contract.readTurnManifest(root, indexed.got.turnSince, indexed.got.fileChanges);
+  if (options.listedAt !== undefined && manifestBefore && Math.floor(manifestBefore.ctimeMs) > options.listedAt)
+    throw Error('成果清单已更新，请重新打开发送卡');
   const verified = manifestRevision ? turnManifest() : null;
   if (manifestRevision && verified?.revision !== manifestRevision) throw Error('本轮交付清单已经变化，请刷新后重新交付');
   const declared = verified?.manifest || (frozenFiles ? null : contract.readManifest(root));
@@ -194,17 +196,31 @@ async function prepare(session, ids, options = {}) {
       }
     }
     if (real !== filename && !equivalentSpelling || !(path.relative(fileRoot, real)) || path.relative(fileRoot, real).startsWith('..') || path.isAbsolute(path.relative(fileRoot, real))) throw Error('成果不支持链接到其他位置：' + name);
-    const handle = await fs.open(real, 'r');
-    let bytes, before, after;
-    try {
-      before = await handle.stat();
-      if (!before.isFile() || before.size + total > MAX_BYTES) throw Error('交付内容超过 64 MB 或不是普通文件');
-      bytes = await handle.readFile(); after = await handle.stat();
-    } finally { await handle.close(); }
-    if (before.mtimeMs !== after.mtimeMs || before.size !== bytes.length || after.size !== bytes.length) throw Error('成果正在更新，请稍后重试');
-    const digest = hash(bytes);
-    if (receipt && (digest !== receipt.sha256 || before.nlink !== 1 || after.nlink !== 1))
-      throw Error('该轮成果原件已变化');
+    let bytes, before, digest;
+    if (options.listedAt !== undefined) {
+      const file = await require('./metadata-snapshot.cjs').readAsync(fileRoot, real, { maxBytes: MAX_BYTES - total, singleLink: true });
+      if (receipt) {
+        const { same, stamp } = require('./runtime-artifacts.cjs');
+        const matches = receipt.recordedStamp ? same(receipt.stamp, stamp(file.stat)) &&
+          (!receipt.sha256 || file.revision === receipt.sha256) : file.revision === receipt.sha256;
+        if (!matches) throw Error('该轮成果原件已变化：' + name);
+      }
+      if (!receipt && Number(file.stat.ctimeNs / 1000000n) > options.listedAt) throw Error('成果已更新，请重新打开发送卡：' + name);
+      before = { ino: Number(file.stat.ino), size: file.byteLength, mtimeMs: require('../file-stat-time.cjs').mtimeMs(file.stat) };
+      bytes = file.bytes; digest = file.revision;
+    } else {
+      const handle = await fs.open(real, 'r');
+      let after;
+      try {
+        before = await handle.stat();
+        if (!before.isFile() || before.size + total > MAX_BYTES) throw Error('交付内容超过 64 MB 或不是普通文件');
+        bytes = await handle.readFile(); after = await handle.stat();
+      } finally { await handle.close(); }
+      if (before.mtimeMs !== after.mtimeMs || before.size !== bytes.length || after.size !== bytes.length) throw Error('成果正在更新，请稍后重试');
+      digest = hash(bytes);
+      if (receipt && (digest !== receipt.sha256 || before.nlink !== 1 || after.nlink !== 1))
+        throw Error('该轮成果原件已变化');
+    }
     const sourcePath = path.relative(fileRoot, real).split(path.sep).join('/');
     const change = indexed?.got?.fileChanges?.files?.find(row => row.path === sourcePath &&
       ['created', 'modified', 'renamed'].includes(row.action) && row.after?.exists);
@@ -241,7 +257,8 @@ async function prepare(session, ids, options = {}) {
     const relative = path.relative(root, found.path).split(path.sep).join('/');
     await add(relative, 'primary', path.posix.dirname(relative));
   }
-  for (const spec of declared?.deliverables || []) {
+  const members = frozenItems?.map(item => ({ path: item.relative, files: item.handoffFiles })) || declared?.deliverables || [];
+  for (const spec of members) {
     if (!entries.has(spec.path || spec.entry)) continue;
     if (spec.files != null && !Array.isArray(spec.files)) throw Error('交付文件清单必须是文件路径列表');
     for (const rel of spec.files || []) {
@@ -254,7 +271,8 @@ async function prepare(session, ids, options = {}) {
     }
   }
   const rows = [...entries.values()].sort((a, b) => a.name < b.name ? -1 : 1);
-  const zipEntries = rows.length > 1 && !options.metadataOnly ? zip.captureFileEntries(rows) : null;
+  const bundle = rows.length > 1 || options.mateWebsite;
+  const zipEntries = bundle && !options.metadataOnly ? zip.captureFileEntries(rows) : null;
   for (const row of rows) {
     const now = await fs.stat(row.filename);
     if (now.mtimeMs !== row.st.mtimeMs || now.size !== row.bytes.length || now.ino !== row.st.ino) throw Error('成果正在更新，请稍后重试');
@@ -270,7 +288,7 @@ async function prepare(session, ids, options = {}) {
   const title = rows.length === 1 ? selected[0].item.title || path.basename(entryPath)
     : deliveryTitle(session, entryPath);
   const manifest = { schemaVersion: 1, source: 'local', sessionId: session.sessionId, revision, title, entryPath,
-    kind: rows.length === 1 ? 'file' : 'bundle', files, externalDependencies };
+    kind: bundle ? 'bundle' : 'file', files, externalDependencies };
   // Provenance is a display label, so renaming the chat must not change the
   // immutable file revision (or create another library entry).
   const conversationTitle = String(session.sessionTitle || '').replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 240);
@@ -283,8 +301,10 @@ async function prepare(session, ids, options = {}) {
     Boolean(manifestStat && Math.round(manifestStat.mtimeMs) >= options.turnSince);
   if (options.completedTurn && !changedInTurn) return { manifest, changedInTurn: false };
   if (options.metadataOnly) return { manifest, changedInTurn };
-  const filename = rows.length === 1 ? path.basename(entryPath) : zipName(title);
-  const contentType = rows.length === 1 ? rows[0].contentType : 'application/zip';
+  const folder = path.posix.dirname(entryPath);
+  const bundleTitle = options.mateWebsite && folder !== '.' ? path.posix.basename(folder) : title;
+  const filename = bundle ? zipName(bundleTitle) : path.basename(entryPath);
+  const contentType = bundle ? 'application/zip' : rows[0].contentType;
   // The immutable bytes are now captured. Background ZIP encoding must not
   // keep the next instruction waiting or run checksums on Electron's loop.
   if (options.onCaptured) {

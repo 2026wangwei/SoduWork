@@ -77,7 +77,7 @@ async function sharingCard(t, fixture, folderOnly = false, fromApp = false) {
   const controller = browser.ChatMateMention.create({ input, host,
     mates: async () => ({ mates: [{ id: 'recipient', name: 'Recipient', hasBox: true }] }),
     context: () => ({ ref: 'fixture', api }), progress: async () => 'Fixture ready to share',
-    send: async (id, text, payload) => { sent.push(payload); return { ok: true, delivered: true }; },
+    send: fixture.send || (async (id, text, payload) => { sent.push(payload); return { ok: true, delivered: true }; }),
     say: message => messages.push(message) });
   t.after(() => controller.destroy());
   if (fromApp) {
@@ -196,9 +196,8 @@ for (const failedPosition of [3, 4]) {
       sites.map(site => site + '/index.html'));
     const ui = await sharingCard(t, { root, api });
     const failed = ui.results().children.find(row => row.tag === 'label' && row.children[1].textContent === 'index.html');
-    assert.ok(failed, 'The failed website must remain visible in the card');
-    assert.equal(failed.children[0].disabled, true);
-    assert.equal(failed.children[0].checked, false);
+    assert.equal(failed, undefined, 'Unavailable outputs have no attachment checkbox');
+    assert.ok(ui.results().children.some(row => row.textContent.startsWith('index.html · ')));
     assert.match(ui.results().children.map(row => row.textContent).join('\n'), /nested more than 12 levels/);
     await ui.send.dispatchEvent({ type: 'click' });
     assert.equal(ui.sent.length, 1, 'One default send must deliver one message without manual deselection');
@@ -281,8 +280,7 @@ for (const entry of ['conversation', 'folder']) {
     const errors = ui.messages.join('\n') + ui.results().children.map(c => c.textContent).join('\n');
     assert.match(errors, /nested more than 12 levels/);
     const rows = ui.results().children.filter(c => c.tag === 'label');
-    assert.equal(rows.length, entry === 'conversation' ? 1 : 0);
-    if (entry === 'conversation') { assert.equal(rows[0].children[0].disabled, true); assert.equal(rows[0].children[0].checked, false); }
+    assert.equal(rows.length, 0);
     await ui.send.dispatchEvent({ type: 'click' });
     assert.ok(ui.sent.every(payload => payload.files.length === 0), 'No partial ZIP or standalone HTML may be sent');
   });
@@ -341,4 +339,64 @@ test('depth errors in both sharing entry points follow every existing native loc
     assert.equal(related.reason, catalogs[id][key], id);
   }
   await assert.rejects(archive.createZipAsync(fixture.root), error => error.code === 'ZIP_DEPTH_LIMIT');
+});
+
+test('handoff keeps unavailable plugins out of selection, then retries the same prepared message', async t => {
+  let broken = true, offline = true;
+  const prepared = [], attempts = [];
+  const fixture = { api: {
+    outputs: async () => ({ artifacts: [
+      { artifactId: 'plugin', name: 'soduwork-plugin-draft.json', relative: 'game/soduwork-plugin-draft.json',
+        pluginDraft: true, pluginName: 'Turbo Racer', pluginDeliveryPaths: ['game/ui/index.html'], at: 1,
+        pluginValidation: broken ? { state: 'invalid', diagnostic: { message: 'missing assets/icon.png' } } : { state: 'ready' } },
+      { artifactId: 'entry', name: 'index.html', relative: 'game/ui/index.html', kind: 'website' },
+      { artifactId: 'shot', name: 'shot.png', relative: 'shot.png', at: 2 },
+    ] }),
+    prepareMateOutput: async (_ref, id) => {
+      prepared.push(id);
+      return { ok: true, name: id === 'plugin' ? 'race.soduwork-plugin' : 'shot.png', data: 'YQ==', size: 1, at: id === 'plugin' ? 1 : 2 };
+    },
+  }, send: async (_id, _text, payload) => {
+    attempts.push(payload);
+    if (offline) throw Error('offline');
+    return { ok: true, delivered: true };
+  } };
+  const ui = await sharingCard(t, fixture);
+  const rows = () => ui.results().children.filter(c => c.tag === 'label');
+  assert.deepEqual(rows().map(c => c.children[1].textContent), ['shot.png']);
+  assert.ok(ui.results().children.some(c => c.textContent.includes('missing assets/icon.png')));
+  assert.deepEqual(prepared, []);
+  broken = false;
+  await ui.results().children.find(c => c.textContent === '重新检查').dispatchEvent({ type: 'click' });
+  const plugin = rows().find(c => c.children[1].textContent === 'Turbo Racer');
+  assert.equal(plugin.children[0].checked, false);
+  plugin.children[0].checked = true;
+  await plugin.children[0].dispatchEvent({ type: 'change' });
+  await ui.send.dispatchEvent({ type: 'click' });
+  offline = false;
+  await ui.send.dispatchEvent({ type: 'click' });
+  assert.deepEqual(prepared.sort(), ['plugin', 'shot']);
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(attempts[0], attempts[1]);
+});
+
+test('a late missing dependency preserves the selection and prevents sending a partial notice', async t => {
+  const ui = await sharingCard(t, { api: {
+    outputs: async () => ({ artifacts: [
+      { artifactId:'report', relative:'report.pdf', name:'report.pdf', size:1, at:1 },
+      { artifactId:'page', relative:'site/index.html', name:'index.html', kind:'website', at:1 },
+    ] }),
+    prepareMateOutput: async (_ref, id) => id === 'page' ? { ok:false, reason:'missing site/style.css' }
+      : { ok:true, name:'report.pdf', size:1, data:'YQ==', at:1 },
+  } });
+  await ui.send.dispatchEvent({ type: 'click' });
+  assert.equal(ui.sent.length, 0);
+  assert.ok(ui.results().children.some(c => c.textContent.includes('missing site/style.css')));
+  const failed = ui.results().children.find(c => c.tag === 'label' && c.children[1].textContent === 'index.html');
+  assert.equal(failed.children[0].checked, true);
+  failed.children[0].checked = false;
+  await failed.children[0].dispatchEvent({ type: 'change' });
+  await ui.send.dispatchEvent({ type: 'click' });
+  assert.equal(ui.sent[0].files[0].name, 'report.pdf');
+  assert.equal(ui.sent[0].files.length, 1);
 });

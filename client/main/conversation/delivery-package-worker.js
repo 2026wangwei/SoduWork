@@ -20,10 +20,13 @@ if (!isMainThread && workerData?.kind === 'soduwork-delivery-package') {
 async function capture(session, ids, options = {}) {
   const runtime = require('./artifact-runtime');
   let frozenSource, cwd, indexed;
-  if (Array.isArray(ids) && ids.some(id => typeof id === 'string' && id.startsWith('version:'))) {
+  if (options.mateSource) {
+    frozenSource = options.mateSource;
+    cwd = options.mateRoot;
+  } else if (Array.isArray(ids) && ids.some(id => typeof id === 'string' && id.startsWith('version:'))) {
     const { items, reader, root } = await runtime.resolveVersionGroup(session, ids);
     cwd = root;
-    frozenSource = { items: items.map(({ relative, title }) => ({ relative, title })),
+    frozenSource = { items: items.map(({ relative, title, handoffFiles }) => ({ relative, title, handoffFiles })),
       files: reader.packageFiles(items.length === 1 ? items[0] : undefined) };
   } else {
     cwd = require('./delivery-workspace.cjs').root(session.cwd, session.deliveryWorkspace);
@@ -57,7 +60,7 @@ async function capture(session, ids, options = {}) {
       snapshot: { status: session.snapshot?.()?.status }, inFlight: Boolean(session.inFlight?.()),
       taskTitle: String(session.taskTitle || ''),
       sessionTitle: String(session.historyRow?.()?.title || ''),
-      options: { snapshot: indexed, frozen: frozenSource, completedTurn: Boolean(options.completedTurn), turnSince: options.turnSince || 0 } } });
+      options: { snapshot: indexed, frozen: frozenSource, mateWebsite: options.mateWebsite, listedAt: options.listedAt, completedTurn: Boolean(options.completedTurn), turnSince: options.turnSince || 0 } } });
     active.add(worker);
     timer = setTimeout(() => finish(Error('成果整理较慢，文件已保留，可稍后重试保存')), options.completedTurn ? 2000 : 120000);
     worker.on('message', message => {

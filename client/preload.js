@@ -113,9 +113,10 @@ const conversationSession = {
   manageGrants: (ref, adapterId, revision, key) => ipcRenderer.invoke('pi-session-grants', ref, adapterId, revision, key),
   setAccessMode: (ref, mode, expectedRevision, options) => ipcRenderer.invoke('pi-session-set-access-mode', ref, mode, expectedRevision, options || {}),
   snapshot: (ref, options) => ipcRenderer.invoke('pi-session-snapshot', ref, options || {}),
-  outputs: (ref) => ipcRenderer.invoke('pi-session-outputs', ref),
+  outputs: (ref, options) => ipcRenderer.invoke('pi-session-outputs', ref, options),
   artifactAction: (ref, artifactId, action) =>
     ipcRenderer.invoke('pi-session-artifact-action', ref, artifactId, action),
+  prepareMateOutput: (ref, id, expected) => ipcRenderer.invoke('mate-message-prepare-output', ref, id, expected),
   pickShareFolder: () => ipcRenderer.invoke('mate-message-pick-folder'),
   attachmentImage: (ref, token, mode) =>
     ipcRenderer.invoke('pi-session-attachment-image', ref, token || '', mode || 'full'),

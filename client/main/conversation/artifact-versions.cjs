@@ -123,7 +123,7 @@ function record(archive, prior, history, dependencyRows) {
       if (!file || indices.has(key) || !same(file.sourceStamp, row.stamp)) continue;
       indices.set(key, versions.length);
       const evidence = recordedEvidence(row.metadata);
-      if (!resource && !evidence) newDeliveries.push({ relative, source });
+      if (!resource && !evidence) newDeliveries.push({ relative, source, handoffFiles: row.metadata.handoffFiles });
       if (!resource && !dependencyRows && row.source?.sessionId)
         identifiedDeliveries.set(unassignedTurn(row), source);
       versions.push({ turnId, relative, versionId: versionId(turnId, relative, file.sha256),
@@ -137,14 +137,15 @@ function record(archive, prior, history, dependencyRows) {
   // A changed website can still depend on previously committed assets. Use only
   // this session's verified resources and freeze them beside its new entry.
   const lookup = newDeliveries.length && dependencyLookup(history.root, byName);
-  for (const { relative, source } of newDeliveries) {
+  for (const { relative, source, handoffFiles } of newDeliveries) {
     const webRoot = path.posix.dirname(relative), pending = [{ canonical: relative, requested: relative }];
     const queued = new Set([relative]);
     while (pending.length) {
       const node = pending.pop();
-      for (const ref of committed.get(node.canonical)?.dependencies || []) {
-        // Browsers resolve nested URLs relative to the requested spelling.
-        const target = dependencyTarget(webRoot, node.requested, ref);
+      // Manifest members are workspace relative; embedded URLs resolve against the requested spelling.
+      const targets = (committed.get(node.canonical)?.dependencies || []).map(ref => dependencyTarget(webRoot, node.requested, ref));
+      if (node.canonical === relative && Array.isArray(handoffFiles)) targets.push(...handoffFiles);
+      for (const target of targets) {
         const row = lookup(target);
         if (!row || row.source.sessionId !== source.sessionId) continue;
         add([row], true, source);

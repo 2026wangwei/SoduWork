@@ -778,3 +778,96 @@ test('output IPC preserves manifest exclusions on live versions and after reopen
     historyArtifacts: history.archivedView(f.profile, f.id, f.cwd, saved, f.guard, f.guard) });
   assert.deepEqual(reopened, live);
 });
+
+test('teammate handoff sends the chosen frozen plugin and its independent image after the workspace is gone', async t => {
+  const f = fixture(t);
+  const runtime = require('../main/conversation/artifact-runtime');
+  const mate = require('../components/panels/chat-mate-mention');
+  const draft = { key: 'race-track', name: 'Race track', version: '1.0.0', template: 'app',
+    description: 'Review the racing game.', instructions: 'Use the attached game.',
+    ui: { contributions: [{ id: 'race', title: 'Race', slot: 'workspace.navigation', source: { type: 'package', entry: 'ui/index.html' } }] },
+    resources: [{ kind: 'ui', path: 'ui/index.html' }, { kind: 'asset', path: 'assets/icon.svg' }] };
+  const files = version => ({
+    'soduwork-plugin-draft.json': JSON.stringify({ ...draft, description: 'Race ' + version }),
+    'ui/index.html': '<h1>game ' + version + '</h1>', 'assets/icon.svg': '<svg><title>' + version + '</title></svg>',
+    'shot.png': 'screenshot ' + version,
+  });
+  await f.deliver('first', files('first'));
+  const archive = await f.deliver('second', files('second'));
+  fs.rmSync(f.cwd, { recursive: true });
+  const session = { sessionId: f.id, cwd: f.workspace };
+  runtime.bindTurnArchives(session, () => versions.readers(f.profile, f.id, archive, f.guard));
+  const handlers = new Map();
+  const frame = {}, sender = { mainFrame: frame, isDestroyed: () => false,
+    getURL: () => require('node:url').pathToFileURL(require.resolve('../desk.html')).href };
+  const event = { sender, senderFrame: frame };
+  session.attachedWindow = { webContents: sender }; session.usageIdentity = {};
+  require('../main/pi-session/artifact-ipc').install({ app: { getPath: () => f.profile },
+    ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, BrowserWindow: {},
+    session: new Map([[f.id, session]]), workDir: () => f.root });
+  const api = { outputs: (ref, options) => handlers.get('pi-session-outputs')(event, ref, options),
+    prepareMateOutput: (...args) => handlers.get('mate-message-prepare-output')(event, ...args) };
+  const { artifacts } = await api.outputs(f.id);
+  const context = { ref: f.id, api };
+  const rows = await mate.conversationOutputs(context);
+  const selected = artifacts.filter(item => item.turnId === 'first' &&
+    ['soduwork-plugin-draft.json', 'shot.png'].includes(item.relative));
+  assert.equal(selected.length, 2);
+  assert.ok(rows.every(row => !['ui/index.html', 'assets/icon.svg'].includes(row.relative)));
+  const message = await mate.outputPayload(context, rows.filter(row => selected.some(item => item.artifactId === row.artifactId)), 'first-only');
+  session.detached = true;
+  const denied = await api.prepareMateOutput(f.id, selected[0].artifactId, { at: selected[0].at, listedAt: Date.now() });
+  assert.equal(denied.ok, false); assert.equal(denied.data, undefined);
+  const packageFile = message.files.find(file => file.name.endsWith('.soduwork-plugin'));
+  const imported = require('../main/plugin-package-reader.cjs').readPersonalArchive(Buffer.from(packageFile.data, 'base64'));
+  const recipient = { getPath: () => path.join(f.root, 'recipient') };
+  const personal = require('../main/personal-plugins');
+  const installed = personal.create(recipient, imported);
+  const restored = personal.exportDraft(recipient, installed.plugin.pluginId);
+  assert.equal(restored.description, 'Race first');
+  const asset = name => Buffer.from(restored.resources.find(row => row.path === name).content, 'base64').toString();
+  assert.equal(asset('ui/index.html'), '<h1>game first</h1>');
+  assert.equal(asset('assets/icon.svg'), '<svg><title>first</title></svg>');
+  assert.equal(Buffer.from(message.files.find(file => file.name.endsWith('.png')).data, 'base64').toString(), 'screenshot first');
+});
+
+test('live teammate handoff packages the selected website and detects edits to a dependency after listing', async t => {
+  const f = fixture(t), runtime = require('../main/conversation/artifact-runtime');
+  const outputs = require('../main/pi-session/outputs'), exporter = require('../main/conversation/mate-output.cjs');
+  const { _readEntries } = require('../main/plugin-package-reader.cjs');
+  fs.mkdirSync(path.join(f.cwd, 'site'));
+  fs.writeFileSync(path.join(f.cwd, 'site/index.html'), '<link rel="stylesheet" href="game.css">');
+  fs.writeFileSync(path.join(f.cwd, 'site/game.css'), 'body{color:red}');
+  fs.writeFileSync(path.join(f.cwd, 'site/unrelated.txt'), 'another deliverable');
+  const session = { sessionId: f.id, cwd: f.cwd, outputSnapshot: () => outputs.scan(f.cwd, 0, 0) };
+  const web = (await runtime.snapshotAsync(session)).items.find(file => file.kind === 'website');
+  const expected = { listedAt: Date.now(), at: web.at };
+  const shared = await exporter.prepare(session, web.artifactId, expected);
+  const bundle = _readEntries(Buffer.from(shared.data, 'base64'));
+  assert.deepEqual([...bundle.keys()].sort(), ['site/game.css', 'site/index.html']);
+  assert.equal(shared.preview.entry, 'site/index.html');
+  fs.writeFileSync(path.join(f.cwd, 'site/game.css'), 'body{color:blue}');
+  await assert.rejects(exporter.prepare(session, web.artifactId, expected), /成果已更新/);
+  fs.unlinkSync(path.join(f.cwd, 'site/game.css'));
+  await assert.rejects(exporter.prepare(session, web.artifactId, expected), /game\.css/);
+});
+
+test('a declared multi-file handoff preserves a supporting file and identifies a missing member', async t => {
+  const f = fixture(t), runtime = require('../main/conversation/artifact-runtime');
+  const outputs = require('../main/pi-session/outputs'), prepare = require('../main/conversation/mate-output.cjs').prepare;
+  const manifest = { schemaVersion: 1, deliverables: [{ path: 'report.csv', files: ['legend.txt'] }] };
+  fs.mkdirSync(path.join(f.cwd, '.soduwork'), { recursive: true });
+  fs.writeFileSync(path.join(f.cwd, '.soduwork/delivery.json'), JSON.stringify(manifest));
+  fs.writeFileSync(path.join(f.cwd, 'report.csv'), 'id,color');
+  fs.writeFileSync(path.join(f.cwd, 'legend.txt'), 'color legend');
+  const session = { sessionId: f.id, cwd: f.cwd, outputSnapshot: () => outputs.scan(f.cwd, 0, 0) };
+  const rows = runtime.decorate(f.id, await runtime.snapshotAsync(session));
+  const report = rows.find(row => row.name === 'report.csv');
+  assert.deepEqual(report.handoffFiles, ['legend.txt']);
+  const expected = { at: report.at, listedAt: Date.now() };
+  const result = await prepare(session, report.artifactId, expected);
+  const entries = require('../main/plugin-package-reader.cjs')._readEntries(Buffer.from(result.data, 'base64'));
+  assert.equal(entries.get('legend.txt').toString(), 'color legend');
+  fs.unlinkSync(path.join(f.cwd, 'legend.txt'));
+  await assert.rejects(prepare(session, report.artifactId, expected), /legend.txt/);
+});

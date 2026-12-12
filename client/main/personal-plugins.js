@@ -593,6 +593,20 @@ async function writeArchive(app, destination, draft, sign) {
   if (draft.sharedMedia || sign) return require('./personal-media-archive.cjs').write(app, destination, draft, ordinary, sign);
   await fs.promises.writeFile(destination, ordinary, { mode: 0o600 });
 }
+async function archiveDraftForSharing(app, raw, limit, readOriginal) {
+  const access = sourceAccess.authorizer({ app, identityOf: require('./device-auth').identity, read, normalizeBody });
+  const body = await access.body(raw);
+  const name = exportName(body);
+  if (readOriginal) return { name, bytes: await readOriginal() };
+  if (!body.sharedMedia) return { name, bytes: buildPluginArchive(body) };
+  const dir = await fs.promises.mkdtemp(path.join(require('node:os').tmpdir(), 'soduwork-handoff-'));
+  try {
+    const target = path.join(dir, 'plugin.soduwork-plugin');
+    await writeArchive(app, target, body);
+    if ((await fs.promises.stat(target)).size > limit) throw Error('单份成果不能超过 20 MB');
+    return { name, bytes: await fs.promises.readFile(target) };
+  } finally { await fs.promises.rm(dir, { recursive: true, force: true }); }
+}
 async function exportToFile(app, dialog, pluginId) {
   if (!dialog || typeof dialog.showSaveDialog !== 'function') {
     throw new Error('系统文件保存窗口不可用');
@@ -905,7 +919,7 @@ function install({ app, ipcMain, dialog, safeStorage, identityOf, fetchImpl }) {
 
 module.exports = {
   BUILDER_ID, APP_DEVELOPER_ID, SKILL_STUDIO_ID, MCP_STUDIO_ID, PRODUCT_INCUBATOR_ID, build, catalog, get, create, preflight, resolve, setVersion,
-  resolveForUse, exportDraft, exportToFile, writeArchive, install, publisherIdentity, signPayload, normalizeInstallSetup, configure, pruneUnavailableInherited,
+  resolveForUse, exportDraft, exportToFile, writeArchive, archiveDraftForSharing, install, publisherIdentity, signPayload, normalizeInstallSetup, configure, pruneUnavailableInherited,
   preflightArchive, preflightCandidate, service,
   _canonicalBytes: canonicalBytes, _read: read, _publicPlugin: publicPlugin,
 };
