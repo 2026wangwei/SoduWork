@@ -150,6 +150,19 @@ function _fatalHarnessText(value) {
     ? clean : '';
 }
 
+// A harness can emit a request error as assistant text and then retry. A
+// successful terminal alone (or progress before another error) is insufficient.
+function answeredAfterDiagnostic(messages, from) {
+  for (let i = messages.length - 1; i >= from; i--) {
+    const message = messages[i];
+    if (message.role === 'user') break;
+    if (message.role !== 'assistant' || message.taskId || message.taskOutputKey) continue;
+    const answer = message.blocks?.findLast(block => block.kind === 'text' && block.text?.trim());
+    if (answer) return message.done === true && !_fatalHarnessText(answer.text);
+  }
+  return false;
+}
+
 const ACCOUNT_MODEL_UNAVAILABLE = '当前 Codex 账号无法使用所选模型。请在此会话中选择其他可用模型，再发送消息。';
 
 function rejectedAccountModel(adapterId, data) {
@@ -933,6 +946,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
   }
 
   const messageStream = require('./runner-messages').create(state, redact);
+  let harnessDiagnostic = null;
   const toolsByCall = new Map();
   let legacyToolTurn = 0;
   function toolCallKey(item) {
@@ -987,7 +1001,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     if (kind === 'say') {
       const fatal = _fatalHarnessText(text);
       if (fatal) {
-        state.runtimeError = fatal;
+        harnessDiagnostic = { reason: fatal, from: state.messages.length };
         state.statusText = fatal;
         return;
       }
@@ -1464,9 +1478,15 @@ async function createRunnerHandle(request, defaults, initialSession) {
         data.failureKind === 'tool_cleanup_deadline' && data.error === TOOL_CLEANUP_STOPPED;
       const stopped = state.status === 'aborted' && (!data.failureKind || toolCleanupStopped);
       const goalPaused = state.goalPaused && observedGoal && (!data.error || data.failureKind === 'task_goal');
+      if (harnessDiagnostic && ['done', 'completed'].includes(data.status) && !data.error && !data.failureKind &&
+          answeredAfterDiagnostic(state.messages, harnessDiagnostic.from)) {
+        if (state.statusText === harnessDiagnostic.reason) state.statusText = '';
+        harnessDiagnostic = null;
+      }
       if (goalPaused) {
         state.status = 'idle';
         state.runtimeError = '';
+        harnessDiagnostic = null;
         state.statusText = state.goalLimit.reason;
       } else if (data.error && !stopped) {
         const rejected = rejectedAccountModel(adapterId, data);
@@ -1485,6 +1505,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       } else if (stopped) {
         if (toolCleanupStopped) {
           state.runtimeError = '';
+          harnessDiagnostic = null;
           state.completion = { reason: 'cancelled' };
         }
         state.statusText = toolCleanupStopped ? TOOL_CLEANUP_STOPPED : '已停止';
@@ -1494,9 +1515,9 @@ async function createRunnerHandle(request, defaults, initialSession) {
         state.statusText = state.queuePosition > 0
           ? '\u6392\u961f\u4e2d \u00b7 \u7b2c ' + state.queuePosition + ' \u9879'
           : '\u6392\u961f\u4e2d';
-      } else if (state.runtimeError && state.status !== 'streaming') {
+      } else if ((state.runtimeError || harnessDiagnostic) && state.status !== 'streaming') {
         state.status = 'unreachable';
-        state.statusText = state.runtimeError;
+        state.statusText = state.runtimeError || harnessDiagnostic.reason;
       } else if (observedGoal?.reason) {
         state.statusText = observedGoal.reason;
       }
@@ -1640,6 +1661,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     state.queuePosition = 0;
     state.turnEndedAt = 0;
     state.runtimeError = '';
+    harnessDiagnostic = null;
     state.protocolIssue = null;
     state.reconnectSince = 0;
     state.reconnectAttempts = 0;
@@ -1776,6 +1798,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     state.turnEndedAt = 0;
     emit('started');
     state.runtimeError = '';
+    harnessDiagnostic = null;
     state.protocolIssue = null;
     state.reconnectSince = 0;
     state.reconnectAttempts = 0;

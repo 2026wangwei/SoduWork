@@ -393,3 +393,29 @@ test('a local index read started after completion cannot restore a stale spinner
   assert.equal(await read(running), 'completed');
   assert.equal(await read({ ...running, at:120 }), 'running');
 });
+
+test('a recovered local turn stays completed across repeated reads of its earlier failure', async () => {
+  const { ctx, api, finish } = sidebarFixture(true);
+  const failure = { id: 'chat', ref: 'native', title: 'Build a plugin', at: 100, count: 2,
+    state: 'failed', status: 'unreachable', localReplica: true };
+  api.setChats([failure]);
+  const completed = { id: 'chat', ref: 'native', title: failure.title, at: 100, count: 3,
+    state: 'completed', status: 'idle', live: true };
+  api.updateChatState({ sessionId: 'chat', presence: completed });
+  const read = async row => {
+    const loading = api.refreshLocalHistory();
+    await Promise.resolve();
+    finish({ ok: true, chats: [row], localCatalog: { workspace: 'fixture:one', revision: 1, items: [{ id: 'chat' }] } });
+    assert.equal(await loading, true);
+    return ctx.chatItems[0];
+  };
+  for (const old of [failure, failure, { ...failure, at: 90, count: 3 }]) {
+    const row = await read(old);
+    assert.equal(chatState(row), 'completed');
+    assert.equal(row.status, 'idle');
+  }
+  for (const fresh of [{ ...failure, count: 3 }, { ...failure, at: 120 }, { ...failure, ref: 'different' }]) {
+    api.updateChatState({ sessionId: 'chat', presence: completed });
+    assert.equal(chatState(await read(fresh)), 'failed');
+  }
+});

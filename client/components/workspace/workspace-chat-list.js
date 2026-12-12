@@ -92,15 +92,22 @@
       // A page requested after completion can still read the preceding SQLite
       // snapshot. Compare activity from the same native run, not the page time.
       const terminal = presenceVersions.get(id);
-      const staleActive = row.localReplica && terminal?.settledAt > 0 && terminal.ref === row.ref &&
+      const sameRun = row.localReplica && terminal?.settledAt > 0 && terminal.ref === row.ref;
+      const staleActive = sameRun &&
         Number(row.at) <= terminal.settledAt && ['running', 'starting', 'waiting'].includes(ctx.chatState(row)) &&
         ['completed', 'failed', 'stopped'].includes(ctx.chatState(current));
+      // An internal retry keeps the original submission time. A shorter
+      // transcript can still describe the failure before the recovered answer.
+      const staleFailure = sameRun && current.ref === row.ref && ctx.chatState(current) === 'completed' &&
+        ctx.chatState(row) === 'failed' && Number(row.at) > 0 &&
+        (Number(row.at) < terminal.settledAt || (Number(row.at) === terminal.settledAt &&
+          Number.isInteger(row.count) && row.count < terminal.count));
       // A still-unused draft cannot gain usage from a trailing draft index.
       // Real execution clears workOnly and may introduce its first runtime.
       const staleDraftUsage = Array.isArray(current.usedHarnesses) && !current.usedHarnesses.length &&
         current.workOnly === true && row.workOnly === true && !row.live && !(row.count > 0) &&
         Array.isArray(row.usedHarnesses) && row.usedHarnesses.length > 0;
-      const preserve = newer || staleDraftUsage || staleActive;
+      const preserve = newer || staleDraftUsage || staleActive || staleFailure;
       // Durable indexing trails live presence. Execution provenance grows for
       // this identity even when a read starts after the event but before its write.
       // Never infer usage from an unexecuted runtime selection or another row.
@@ -726,7 +733,8 @@ function updateChatState(event) {
       const settled = row.live && row.ref && !row.cloud && !row.accountConversation &&
         ['completed', 'failed', 'stopped'].includes(ctx.chatState(row));
       presenceVersions.delete(canonical);
-      presenceVersions.set(canonical, { sequence: ++presenceSequence, ref: row.ref, settledAt: settled ? Number(row.at) : 0 });
+      presenceVersions.set(canonical, { sequence: ++presenceSequence, ref: row.ref,
+        settledAt: settled ? Number(row.at) : 0, count: row.count });
       if (presenceVersions.size > 1024) {
         const oldest = presenceVersions.keys().next().value;
         presenceFloor = Math.max(presenceFloor, presenceVersions.get(oldest).sequence);
