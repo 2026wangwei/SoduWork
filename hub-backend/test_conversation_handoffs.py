@@ -207,26 +207,36 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(field=field, value=value):
                 response = await self.prepare("rejected-" + str(len(str(value))), **{field: value})
                 self.assertIn(response.status_code, [400, 409], response.text)
-        with self.subTest("unknown abort does not reserve an identifier"):
-            unknown = await self.http.post("/api/v1/conversation-handoffs/late/abort")
-            self.assertEqual(unknown.status_code, 404, unknown.text)
-            self.assertEqual((await self.prepare("late")).json()["phase"], "prepared")
-            async with db.SessionLocal() as session:
-                draft = await session.get(ConversationHandoff, svc.identity(self.client.id, "late"))
-                archive_pointer = draft.options["archiveRef"]
+        with self.subTest("abort before upload reserves the transfer for this device"):
             async with db.SessionLocal() as session:
                 before = set((await session.scalars(select(models.Task.id))).all())
             path = "/api/v1/conversation-handoffs/late"
+            first = await self.http.post(path + "/abort")
+            self.assertEqual(first.status_code, 200, first.text)
+            other = await self.http.get(path, headers={"Authorization": "Device " + self.other_token})
+            self.assertEqual(other.status_code, 404, other.text)
             retries = await asyncio.gather(self.http.post(path + "/abort"), self.http.post(path + "/abort"))
-            for response in [*retries, await self.prepare("late"), await self.http.get(path)]:
+            for response in [first, *retries, await self.prepare("late"), await self.http.get(path)]:
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(response.json()["phase"], "aborted")
                 self.assertEqual(response.json()["taskId"], "")
             async with db.SessionLocal() as session:
                 self.assertEqual(set((await session.scalars(select(models.Task.id))).all()), before)
+        with self.subTest("abort of a prepared handoff releases the archive"):
+            draft = (await self.prepare("prepared-abort")).json()
+            self.assertEqual(draft["phase"], "prepared", draft)
+            async with db.SessionLocal() as session:
+                row = await session.get(ConversationHandoff, svc.identity(self.client.id, "prepared-abort"))
+                archive_pointer = row.options["archiveRef"]
+            path = "/api/v1/conversation-handoffs/prepared-abort/abort"
+            for _ in range(2):
+                stopped = await self.http.post(path)
+                self.assertEqual(stopped.status_code, 200, stopped.text)
+                self.assertEqual(stopped.json()["phase"], "aborted")
+                self.assertEqual(stopped.json()["taskId"], draft["taskId"])
             status = await self.runner.call("content.status", archive_pointer)
             self.assertFalse(status["data"]["durable"])
-        with self.subTest("only a durable upload can be cancelled"):
+        with self.subTest("abort fences an in-flight first upload"):
             entered, release = asyncio.Event(), asyncio.Event()
             actual_destination = svc.destination
             async def pause_destination(*args, **kwargs):
@@ -238,11 +248,15 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
                 inflight = asyncio.create_task(self.prepare("abort-race"))
                 try:
                     await asyncio.wait_for(entered.wait(), 5)
-                    unknown = await self.http.post("/api/v1/conversation-handoffs/abort-race/abort")
-                    self.assertEqual(unknown.status_code, 404, unknown.text)
+                    cancelled = await self.http.post("/api/v1/conversation-handoffs/abort-race/abort")
+                    self.assertEqual(cancelled.status_code, 200, cancelled.text)
+                    self.assertEqual(cancelled.json()["phase"], "aborted")
                 finally:
                     release.set()
-                self.assertEqual((await inflight).json()["phase"], "prepared")
+                late = await inflight
+                self.assertEqual(late.status_code, 200, late.text)
+                self.assertEqual(late.json()["phase"], "aborted")
+                self.assertEqual(late.json()["taskId"], "")
             aborted = await self.http.post("/api/v1/conversation-handoffs/abort-race/abort")
             self.assertEqual(aborted.json()["phase"], "aborted", aborted.text)
         prepared = await self.prepare("transfer-1")
@@ -390,17 +404,32 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(agent=agent), patch.object(model_catalog, "resolve", AsyncMock(return_value={
                     "base": "http://127.0.0.1:1/v1", "key": "fixture-only", "model": "fixture-model"})):
                 selected_model = "fixture-model" if declaration["modelMode"] == "managed" else ""
+                input_text = "workspace-file-not-sent-to-muse" if agent == "museapp" else "portable input"
                 prepared_agent = await self.prepare("agent-" + agent, assigneeId="runner:cloud:" + agent,
-                    snapshot=archive(agent=agent), model=selected_model, instruction="Continue the report")
+                    snapshot=archive(text=input_text, agent=agent), model=selected_model,
+                    instruction="Continue the report")
                 self.assertEqual(prepared_agent.status_code, 200, prepared_agent.text)
                 launch = await self.http.post("/api/v1/conversation-handoffs/agent-" + agent + "/commit",
                                                json={"sha256": prepared_agent.json()["sha256"]})
                 self.assertEqual(launch.json()["phase"], "committed", launch.text)
-                await self.complete(launch.json()["ref"])
+                completed = await self.complete(launch.json()["ref"])
                 destination = WORK / "workspace" / ("handoff-" + svc.identity(self.client.id, "agent-" + agent))
+                if agent == "museapp":
+                    requests = (await self.runner.call("fixture.museRequests", {}))["data"]
+                    self.assertEqual(len(requests), 1)
+                    self.assertEqual(set(requests[0]), {"prompt", "protocol_version"})
+                    self.assertIn("Keep the report title unchanged.", requests[0]["prompt"])
+                    self.assertNotIn(input_text, requests[0]["prompt"])
+                    self.assertIn("Hello world", "".join(x.get("text", "") for x in completed["items"]
+                                                         if x.get("kind") == "say"))
+                    self.assertEqual((destination / "input.txt").read_text(encoding="utf-8"), input_text)
+                    self.assertFalse((destination / "delivery.md").exists())
+                    continue
                 self.assertTrue((destination / "delivery.md").is_file(), agent)
                 history = (destination / ".cache/prompts.jsonl").read_text(encoding="utf-8")
                 self.assertIn("Keep the report title unchanged.", history, agent)
+                if declaration["runner"]["adapter"] == "acp":
+                    self.assertTrue(json.loads(history.splitlines()[0])["acp"], agent)
         long_history = "HISTORY_START:" + "h" * 1900000 + ":HISTORY_END"
         for agent in ("codex", "qwen"):
             with self.subTest(largeHistory=agent), patch.object(model_catalog, "resolve", AsyncMock(return_value={
