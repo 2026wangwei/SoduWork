@@ -13,6 +13,28 @@ function fixture() {
 const broken = { key: 'dsh', name: 'DeepSeek Harness', state: 'missing', installed: false,
   bin: 'dsh-acp.cmd', warnNow: 'Runtime missing', why: 'Runtime missing' };
 
+test('vendor-managed runtimes show their setup guide and retain execution probing when installed', async () => {
+  const f = fixture();
+  const agent = { key: 'cursor', name: 'Cursor Agent', installer: 'manual', installed: false,
+    state: 'missing', installHow: 'Install the vendor CLI, then sign in on this machine.',
+    source: 'https://example.test/setup' };
+  f.fixtureAgent = agent;
+  vm.runInContext("_agData.machines[0].agents=[fixtureAgent]", f);
+  const machine = { runnerId: 'office' };
+  assert.match(f._agRowHtml(agent, machine), /data-atoggle="office~cursor"[^>]*>安装说明/);
+  const detail = f._agBodyHtml(agent, 'missing', 'office~cursor');
+  assert.ok(detail.includes(agent.installHow));
+  assert.ok(detail.includes('data-aguide="' + agent.source + '"'));
+  assert.match(detail, /data-arefresh/);
+  assert.doesNotMatch(detail, /data-ainstall=|data-aunin=|data-acheck=/);
+  agent.installed = true; agent.state = 'ready';
+  assert.match(f._agRowHtml(agent, machine), /data-aprobe="office~cursor"/);
+  assert.doesNotMatch(f._agBodyHtml(agent, 'ready', 'office~cursor'), /data-ainstall=|data-aunin=/);
+  f.SoduWorkAPI = { agentInstall: () => assert.fail('manual installer should not receive package operations') };
+  for (const action of ['install', 'update', 'repair', 'uninstall']) await f._agRun('office~cursor', action);
+  assert.equal(vm.runInContext('Object.keys(_agJobs).length', f), 0);
+});
+
 test('incomplete installations offer repair on both card and details, including old Runner responses', () => {
   const f = fixture();
   // Main now uses one canonical installation state across cards and drawers.

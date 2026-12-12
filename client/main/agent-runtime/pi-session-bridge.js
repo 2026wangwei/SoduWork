@@ -3,6 +3,7 @@
 const path = require('path');
 const { CAPABILITIES, RuntimeContractError } = require('./contract');
 const { AgentRuntimeRegistry } = require('./registry');
+const { createCordisHost } = require('./cordis-host');
 const defaultRuntimeCatalog = require('./runtime-catalog');
 const {
   createPiRuntimeAdapter,
@@ -60,8 +61,9 @@ function createPiSessionBridge(options) {
     : opts.runnerAdapter ? [opts.runnerAdapter]
       : runtimeCatalog.runnerRuntimes().map((runtimeSpec) =>
         createRunnerRuntimeAdapter({ app: opts.app, runtimeSpec }));
-  registry.register(piAdapter);
-  runnerAdapters.forEach((adapter) => registry.register(adapter));
+  const runtimeHost = createCordisHost(registry);
+  runtimeHost.register(piAdapter);
+  runnerAdapters.forEach((adapter) => runtimeHost.register(adapter));
 
   // Archive providers survive catalog removal without registering execution.
   const retiredHistory = Array.isArray(opts.historyAdapters) ? opts.historyAdapters
@@ -1064,6 +1066,7 @@ function createPiSessionBridge(options) {
   // pickers must use a health-checked projection so an installed-but-offline
   // Runner cannot be selected and leave the conversation on a dead path.
   const availabilityCache = { app: null, at: 0, value: null, flight: null, generation: 0 };
+  const activeRunnerProbes = new Set();
   function invalidateRuntimes() {
     availabilityCache.generation++; availabilityCache.value = null; availabilityCache.at = 0; availabilityCache.flight = null;
   }
@@ -1071,16 +1074,16 @@ function createPiSessionBridge(options) {
   async function availableRuntimes(app, options = {}) {
     const owner = app || opts.app || null;
     const force = options && options.force === true;
+    if (availabilityCache.flight && availabilityCache.app === owner) {
+      return availabilityCache.flight;
+    }
     if (!force && availabilityCache.value && availabilityCache.app === owner &&
         Date.now() - availabilityCache.at < AVAILABILITY_TTL_MS) {
       return availabilityCache.value;
     }
-    if (!force && availabilityCache.flight && availabilityCache.app === owner) {
-      return availabilityCache.flight;
-    }
     const generation = ++availabilityCache.generation;
     const catalogRows = runtimes();
-    const job = Promise.all(catalogRows.map(async (row) => {
+    async function check(row) {
       let health;
       try {
         health = await registry.detect(row.id, { app: owner });
@@ -1092,7 +1095,28 @@ function createPiSessionBridge(options) {
       // recovery path even while its optional probe is warming up or fails.
       const ready = row.id === 'pi' || value.ok === true;
       return { row, health: value, ready };
-    })).then(results => {
+    }
+    // Runner accepts two discovery requests, including probes still finishing
+    // for an invalidated catalog. Pi checks run locally.
+    const results = new Array(catalogRows.length);
+    const queue = catalogRows.entries();
+    async function worker() {
+      for (const [index, row] of queue) {
+        const runner = row.transport === 'runner';
+        while (runner && generation === availabilityCache.generation && activeRunnerProbes.size >= 2) {
+          await Promise.race(activeRunnerProbes);
+        }
+        if (generation !== availabilityCache.generation) return;
+        const pending = check(row);
+        if (runner) activeRunnerProbes.add(pending);
+        try { results[index] = await pending; }
+        finally { if (runner) activeRunnerProbes.delete(pending); }
+      }
+    }
+    const job = Promise.all([worker(), worker()]).then(() => {
+      if (generation !== availabilityCache.generation) {
+        return { ok: false, reason: 'Agent catalog changed during discovery', runtimes: [], availableRuntimes: [], missing: [] };
+      }
       const ready = results.filter(item => item.ready).map(item => ({
         ...item.row, availability: { ...item.health, ok: true },
       }));
@@ -1101,9 +1125,7 @@ function createPiSessionBridge(options) {
       }));
       const value = { ok: true, runtimes: catalogRows, availableRuntimes: ready, missing,
         checkedAt: Date.now() };
-      if (generation === availabilityCache.generation) {
-        availabilityCache.app = owner; availabilityCache.at = Date.now(); availabilityCache.value = value;
-      }
+      availabilityCache.app = owner; availabilityCache.at = Date.now(); availabilityCache.value = value;
       return value;
     }).catch(error => ({ ok: false, reason: _reason(error), runtimes: [], availableRuntimes: [], missing: catalogRows }));
     availabilityCache.app = owner; availabilityCache.flight = job;
@@ -1120,7 +1142,7 @@ function createPiSessionBridge(options) {
     }
     if (typeof runtimeCatalog.addRuntime !== 'function') throw new RuntimeContractError('INVALID_RUNTIME_CATALOG', 'Runtime catalog is read-only');
     const adapter = createRunnerRuntimeAdapter({ app: opts.app, runtimeSpec: spec, ...(opts.dynamicRunnerOptions || {}) });
-    const unregister = registry.register(adapter);
+    const unregister = runtimeHost.register(adapter);
     try { runtimeCatalog.addRuntime(spec); }
     catch (error) { unregister(); throw error; }
     runnerAdapters.push(adapter);
@@ -1179,7 +1201,7 @@ function createPiSessionBridge(options) {
   async function dispose() {
     closeAll();
     await Promise.allSettled([...pendingDisposals]);
-    await registry.dispose();
+    await runtimeHost.dispose();
   }
 
   const api = {

@@ -71,6 +71,7 @@ hidden = [
     "app.services.opencode_access",
     "app.services.acp_agents",
     "app.services.acp_bridge",
+    "app.services.museapp_acp",
     "app.services.runtime_images",
     "app.services.ai_local",
     "app.services.local_base",

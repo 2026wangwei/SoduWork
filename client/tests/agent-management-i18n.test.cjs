@@ -8,6 +8,10 @@ const vm = require('node:vm');
 
 const root = path.join(__dirname, '..');
 const sources = [
+  '安装说明',
+  ...require('../../hub-backend/app/agent_catalog.json').agents
+    .filter(row => row.install?.installer === 'manual')
+    .flatMap(row => [row.install.install_how, row.install.config_how]).filter(Boolean),
   '所选 Linux 执行机的 CPU 缺少 sse4_2 指令集，无法运行 OpenCode。请选择兼容的执行机，或由管理员调整该虚拟机的 CPU 配置。',
   '模型上下文超限；完整历史已保留，将通过现有会话接续机制恢复。',
   '轻快，原生支持技能（Agent Skills，和 Claude Code 同一套标准）。',

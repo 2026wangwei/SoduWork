@@ -41,7 +41,8 @@ def work(prompt):
         assert Path("input.txt").read_text(encoding="utf-8") == "portable input", os.getcwd()
     with Path(".cache/prompts.jsonl").open("a", encoding="utf-8") as output:
         output.write(json.dumps({"prompt": prompt, "pid": os.getpid(), "agent": agent,
-                                 "sid": sid, "resumed": resumed}, ensure_ascii=False) + "\n")
+                                 "sid": sid, "resumed": resumed, "acp": "--acp-fixture" in sys.argv},
+                                ensure_ascii=False) + "\n")
     while Path("hold-process").exists():
         time.sleep(.02)
     if "WAIT_FOR_DISCONNECT" in prompt:
@@ -54,7 +55,7 @@ agent = sys.argv[1]
 sid = "fixture-" + uuid.uuid4().hex
 resumed = False
 thought = "Inspect restored workspace before delivering."
-if agent in {"codex-harness", "qwen", "opencode", "dsh"}:
+if "--acp-fixture" in sys.argv:
     native_outcome = NativeOutcome()
     for raw in sys.stdin:
         message = json.loads(raw)
@@ -95,15 +96,6 @@ else:
         elif "--session-id" in sys.argv:
             flag = "--session-id"
             sid = sys.argv[sys.argv.index(flag) + 1]
-        elif "--soduwork-session" in sys.argv:
-            # Generic ACP profiles keep the provider session behind the bridge.
-            # The fixture bypasses that bridge, so use its opaque session marker
-            # to exercise initial and resumed turns without an installed Agent.
-            marker = sys.argv[sys.argv.index("--soduwork-session") + 1]
-            sid = marker or sid
-            resumed = bool(marker)
-        else:
-            sid = sid
     elif "resume" in sys.argv:
         sid, resumed = sys.argv[sys.argv.index("resume") + 1], True
     text = work(sys.stdin.read())

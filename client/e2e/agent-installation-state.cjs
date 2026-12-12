@@ -78,6 +78,28 @@ if (typeof electron === 'string') {
       await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))`);
       assert.equal(await js(`!!document.getElementById('agDrawerWrap')`),false);
     }
+    const decodedBrands = await js(`Promise.all(Object.keys(AgentBrand.ICONS).map(async id => {
+      const image = AgentBrand.element(id).querySelector('img');
+      await image.decode();
+      if (!image.naturalWidth || !image.naturalHeight) throw Error('Empty runtime icon ' + id);
+      return id;
+    }))`);
+    await js(`fixture.machines[0].agents.push({key:'cursor',name:'Cursor Agent',state:'missing',
+      setupState:'missing',installed:false,present:false,installer:'manual',
+      installHow:'Install Cursor Agent on this machine.',source:'https://example.test/setup'});
+      _agLoad(true)`);
+    await waitDOM(`document.querySelector('[data-ak="fixture-runner~cursor"] .ag-quick button')`);
+    await js(`document.querySelector('[data-ak="fixture-runner~cursor"] .ag-quick button').click()`);
+    assert.match(await js("document.querySelector('.ag-drawer').textContent"), /Install Cursor Agent on this machine/);
+    assert.equal(await js("document.querySelector('.ag-drawer [data-aguide]').dataset.aguide"), 'https://example.test/setup');
+    await js(`window.soduWorkAPI ||= {};
+      window.soduWorkAPI.openExternal = url => { window.openedVendorGuide = url; };
+      document.querySelector('.ag-drawer [data-aguide]').click()`);
+    assert.equal(await js('window.openedVendorGuide'), 'https://example.test/setup');
+    assert.equal(await js("!!document.querySelector('.ag-drawer [data-ainstall]')"), false);
+    await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+      fixture.machines[0].agents.pop(); _agLoad(true)`);
+    report.cases.push({decodedRuntimeIcons:decodedBrands.length, manualSetupReachable:true});
     await js(`document.querySelector('[data-ainstall="fixture-runner~kimi"]').click()`);
     assert.deepEqual(await js('requests'),[{key:'kimi',action:'install',runner:'fixture-runner'}]);
     await js('closeAgentsPanel();openAgentsPanel();void 0;'); await delay(1100);
@@ -190,7 +212,15 @@ if (typeof electron === 'string') {
     assert.match(await js(`document.querySelector('#agBody').textContent`),/1 个节点在线，1 个可接单/);
     assert.equal(await js('_agData.runners[0].agents.length'),6);
     assert.equal(await js(`document.querySelector('#rn-card-fixture-local .rn-state').textContent`),'可接任务');
-    assert.equal(await js(`document.querySelector('#rn-card-fixture-local .rn-chips em').textContent`),'+'+(managed.length-5));
+    const preview = await js(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+      const list = document.querySelector('#rn-card-fixture-local .rn-agent-tag-list');
+      const tags = [...list.querySelectorAll('span')], marker = list.querySelector('em');
+      resolve({ total: tags.length, hidden: tags.filter(tag => tag.hidden).length,
+        marker: marker.hidden ? '' : marker.textContent });
+    })))`);
+    assert.equal(preview.total, managed.length);
+    assert.ok(preview.hidden < preview.total);
+    assert.equal(preview.marker, preview.hidden ? '+' + preview.hidden : '');
     fs.writeFileSync(path.join(out,'local-only-runner.png'),(await win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());
     const hubCalls = await js('hubCalls');
     assert(hubCalls.every(call=>call.method==='GET'));

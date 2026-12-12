@@ -354,10 +354,12 @@ function _agPresentation(a, ak) {
   const info = _AG_ST[state];
   const login = (state === 'unauthed' || (state === 'unknown' && a.authStatus === 'unknown'))
     && a.key === 'codex' && a.loginAvailable === true;
-  const primaryAction = login ? 'login' : ['missing', 'setup', 'disabled', 'broken'].includes(state) ? 'install'
+  const needsSetup = ['missing', 'setup', 'disabled', 'broken'].includes(state);
+  const manualSetup = needsSetup && a.installer === 'manual';
+  const primaryAction = login ? 'login' : manualSetup ? 'details' : needsSetup ? 'install'
     : canProbe ? 'probe' : state === 'unknown' ? 'refresh' : 'details';
   const missingAdapter = state === 'missing' && a.key === 'dsh';
-  const primaryLabel = { missing: missingAdapter ? '安装适配器' : '装上', setup: '准备组件', disabled: '启用', broken: '修复安装',
+  const primaryLabel = manualSetup ? _agTx('安装说明') : { missing: missingAdapter ? '安装适配器' : '装上', setup: '准备组件', disabled: '启用', broken: '修复安装',
     nollm: '选择模型', unauthed: login ? '连接 Codex' : '查看登录说明', unknown: '重新探测' }[state] || '测一下';
   const reason = missingAdapter ? _agTx(a.desktopAppDetected === true
     ? '已检测到 DeepSeek Harness App。安装 dsh-acp 适配器后即可配置执行。' : '未找到命令行适配器 dsh-acp。')
@@ -416,7 +418,7 @@ function _agEnvironmentLabel(m) {
 }
 
 function _agCanUninstall(a) {
-  return !!a && a.key !== 'pi' && a.canUninstall !== false && !a.bundled;
+  return !!a && a.key !== 'pi' && a.installer !== 'manual' && a.canUninstall !== false && !a.bundled;
 }
 
 function _agMachineHtml(m) {
@@ -639,7 +641,8 @@ function _agBodyHtml(a, s, ak) {
             esc(_agTx(st.detail || '')) + '</span></div>').join('') + '</div>'
         : '')
       : '') +
-    '<div class="ag-cfg"><b>配置方式</b><span>' + esc(a.configHow || '') + '</span></div>' +
+    (a.configHow && (a.installer !== 'manual' || a.configHow !== a.installHow)
+      ? '<div class="ag-cfg"><b>配置方式</b><span>' + esc(_agTx(a.configHow)) + '</span></div>' : '') +
     (a.accountSetup?.command && a.auth !== 'authed'
       ? '<div class="ag-cfg"><b>官方账号授权</b><span>在此执行机的终端运行以下命令，按官方页面完成登录，再刷新状态。</span>' +
         '<small translate="no">' + esc(a.accountSetup.shell) + '</small><pre class="ag-log" translate="no">' + esc(a.accountSetup.command) + '</pre></div>' : '') +
@@ -653,7 +656,12 @@ function _agBodyHtml(a, s, ak) {
      * Tailor actions to installation state. Keep primary test/install actions on the card and
      * secondary actions in details without duplicates.
      */
-    (bundled ? '' : '<div class="ag-ops">' +
+    (a.installer === 'manual' ? '<div class="ag-cfg"><b>' + _agTx('安装说明') + '</b>' +
+      (a.installHow ? '<span>' + esc(_agTx(a.installHow)) + '</span>' : '') +
+      (/^https:\/\//i.test(a.source || '') ? '<button class="btn-mini" data-aguide="' +
+        esc(a.source) + '">' + esc(a.source) + '</button>' : '') +
+      '<button class="btn-mini" data-arefresh' + dis + '>重新探测</button></div>'
+    : bundled ? '' : '<div class="ag-ops">' +
       (status.installed || s === 'broken'
         ? '<button class="btn-mini" data-acheck="' + esc(ak) + '"' + dis + '>看看有没有新版</button>' +
           '<button class="btn-mini" data-ainstall="' + esc(ak) + '"' + dis + '>' +
@@ -787,6 +795,10 @@ function _agBind(box) {
   box.querySelectorAll('[data-alogin]').forEach(el => el.addEventListener('click',
     () => _agRun(el.getAttribute('data-alogin'), 'login')));
   box.querySelectorAll('[data-arefresh]').forEach(el => el.addEventListener('click', () => _agLoad(true)));
+  box.querySelectorAll('[data-aguide]').forEach(el => el.addEventListener('click', () => {
+    const url = el.getAttribute('data-aguide');
+    if (/^https:\/\//i.test(url)) void window.soduWorkAPI?.openExternal?.(url);
+  }));
   box.querySelectorAll('[data-aunin]').forEach(el => el.addEventListener('click', () => {
     _agConfirm = el.getAttribute('data-aunin');
     _agRender();
@@ -826,6 +838,7 @@ async function _agRun(ak, action) {
   const ownerScope = _agScope;
   const agent = (_agMachines().find(m => (m.runnerId || '') === rid)?.agents || []).find(a => a.key === key);
   if (!agent) return;
+  if (agent.installer === 'manual' && ['install', 'update', 'repair', 'uninstall', 'check'].includes(action)) return;
   if (action === 'uninstall' && !_agCanUninstall(agent)) return;
   const previousJob = _agJobs[ak];
   if (previousJob?.state === 'running') return;

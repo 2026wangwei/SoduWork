@@ -88,6 +88,8 @@ _LOG_CAP = 400                      # Bound log history, including verbose npm o
 
 # Shared helpers.
 def _package_files(pkg: str) -> list[str]:
+    if not pkg:
+        return []
     files = []
     key = next((key for key, spec in _SPECS.items() if spec.get("pkg") == pkg), "")
     selected = _pi_cli_js() if key == "pi" else _bin_of(key)
@@ -336,7 +338,7 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
     pkg = spec.get("pkg", "")
     needs_llm = bool(prof.get("needs_llm"))
     bundled = is_bundled(key)
-    ver, ver_from, warn_now = _version_of(key)
+    ver, ver_from, warn_now = ("", "", "") if spec.get("probe") == "acp" else _version_of(key)
     # Runtimes can leave package metadata behind after an incomplete removal.
     present = bool(binp or ver or bundled)
     platform_issue = managed_agents._cpu_compatibility_issue() if key == "opencode" else ""
@@ -388,13 +390,15 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         name = str(prof.get("name") or key)
         state, why = "ready", (name + " 已随 SoduWork 内置，可以直接派活。"
                                "点「测一下」确认模型连接。")
+    elif spec.get("probe") == "acp":
+        state, why = "ready", "已找到执行程序。请点「测一下」验证 ACP 连接和底座账号。"
     else:
         state, why = "ready", ("装好了，可以派活。建议点一次「测一下」确认真能跑通。"
                                if needs_llm else
                                "装好了。它用自己的账号，没登录过的话第一次跑会让你登录。")
     auth, auth_detail = ("", "")
     auth_status = ""
-    if installed and not needs_llm and not bundled:
+    if installed and not needs_llm and not bundled and spec.get("probe") != "acp":
         auth, auth_detail = _auth_probe(key)
         auth_status = auth
         if key == "codex" and not auth:
@@ -457,6 +461,8 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         "key": key,
         "name": prof.get("name") or key,
         "pkg": pkg,
+        "installer": spec.get("installer", ""),
+        "installHow": spec.get("install_how", ""),
         "source": spec.get("source", ""),
         "blurb": spec.get("blurb", ""),
         "warn": spec.get("warn", ""),
@@ -663,7 +669,7 @@ def _stream(jid: str, argv: list[str], *, cwd: str | None = None, env: dict | No
 # ---- Install / uninstall / update ----
 def can_uninstall(key: str) -> bool:
     """Pi is required even when its bundled payload is absent or being repaired."""
-    return key in _SPECS and key != "pi" and not is_bundled(key)
+    return key in _SPECS and key != "pi" and _SPECS[key].get("installer") != "manual" and not is_bundled(key)
 
 
 def start_install(key: str, action: str, *, owner_id: str = "") -> str:
@@ -676,7 +682,9 @@ def start_install(key: str, action: str, *, owner_id: str = "") -> str:
         raise ValueError("Account login is supported only for Codex")
     jid = _new_job(key, action)
     if action == "uninstall" and not can_uninstall(key):
-        _done(jid, False, "该底座是 SoduWork 必需组件，不能单独卸载。")
+        detail = ("请通过原安装渠道卸载此外部底座。" if _SPECS[key].get("installer") == "manual"
+                  else "该底座是 SoduWork 必需组件，不能单独卸载。")
+        _done(jid, False, detail)
         return jid
     if action.startswith("login"):
         from . import codex_login_flow
@@ -988,19 +996,21 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
     binp = _bin_of(key)
     if not binp:
         steps.append({"name": "装了吗", "ok": False, "detail": "找不到可执行文件"})
-        _fin(False, "还没装。先点「装上」。")
+        _fin(False, (_SPECS.get(key) or {}).get("install_how") or "还没装。先点「装上」。")
         return
 
     # First check process startup without spending model tokens.
-    argv0 = list((prof.get("argv_prefix") or (lambda: []))())      # Pi uses its cli.js entry point.
-    _say(jid, "① 先看它跑不跑得起来…")
-    ver = _short(binp, [*argv0, "--version"], timeout=25)
-    if not ver:
-        steps.append({"name": "跑得起来吗", "ok": False, "detail": "问它版本，没有回话"})
-        _fin(False, "装是装了，但它跑不起来（问版本都不吭声）。多半是装坏了——试试「重装」。")
-        return
-    steps.append({"name": "跑得起来吗", "ok": True, "detail": ver})
-    _say(jid, "   版本：" + ver)
+    ver = ""
+    if (_SPECS.get(key) or {}).get("probe") != "acp":
+        argv0 = list((prof.get("argv_prefix") or (lambda: []))())      # Pi uses its cli.js entry point.
+        _say(jid, "① 先看它跑不跑得起来…")
+        ver = _short(binp, [*argv0, "--version"], timeout=25)
+        if not ver:
+            steps.append({"name": "跑得起来吗", "ok": False, "detail": "问它版本，没有回话"})
+            _fin(False, "装是装了，但它跑不起来（问版本都不吭声）。多半是装坏了——试试「重装」。")
+            return
+        steps.append({"name": "跑得起来吗", "ok": True, "detail": ver})
+        _say(jid, "   版本：" + ver)
 
     # Then perform a minimal model request.
     if prof.get("needs_llm") and not (llm.get("base") and llm.get("model") and
@@ -1077,7 +1087,8 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
     steps.append({"name": "能干活吗", "ok": hit,
                   "detail": ("通过" if hit else why)})
     if hit:
-        _fin(True, f"通了 —— {prof.get('name')} {ver} 真跑了一轮，口令对上了。")
+        label = " ".join(filter(None, (prof.get("name"), ver)))
+        _fin(True, f"通了 —— {label} 真跑了一轮，口令对上了。")
     else:
         # Include recognized failure reasons in the log.
         # Otherwise filtering JSON could hide the actual failure.

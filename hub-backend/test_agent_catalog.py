@@ -31,6 +31,113 @@ def fixture_entry():
 
 
 class CatalogTest(unittest.TestCase):
+    def test_external_account_commands_route_through_acp_without_version_or_shared_model(self):
+        import shlex
+        from app import agent_catalog
+        from app.services import agent_setup, agent_execution_options, acp_agents
+        commands = {
+            'claude-acp': 'claude-agent-acp',
+            'codebuddy': 'codebuddy --acp',
+            'copilot': 'copilot --acp',
+            'cursor': 'cursor-agent acp',
+            'devin': 'devin acp',
+            'dim': 'dim acp',
+            'droid': 'droid exec --output-format acp-daemon',
+            'grok': 'grok agent stdio',
+            'kiro': 'kiro-cli acp',
+            'muse': 'muse acp',
+            'qoder': 'qodercli --acp',
+            'amp': 'amp-acp',
+            'antigravity': 'agy acp --process-per-session',
+            'mcode': 'mcode acp',
+            'openclaw': 'openclaw acp',
+            'hermes': 'hermes acp',
+            'reasonix': 'reasonix acp',
+            'qoderclicn': 'qoderclicn --acp',
+            'traecli': 'traecli acp serve',
+            'qwenpaw': 'qwenpaw acp',
+            'zeroclaw': 'zeroclaw acp',
+            'omp': 'omp acp',
+            'codearts': 'codearts acp',
+            'deveco': 'deveco acp',
+            'zcode': 'zcode-acp-server',
+        }
+        with tempfile.TemporaryDirectory(prefix='external-acp-') as temporary:
+            root = Path(temporary)
+            fixture = Path(__file__).resolve()
+            if os.name == 'nt':
+                executable = root / 'account-fixture.cmd'
+                executable.write_text(f'@"{sys.executable}" "{fixture}" --external-fixture %*\n', encoding='utf-8')
+            else:
+                executable = root / 'account-fixture'
+                executable.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} '
+                                      f'{shlex.quote(str(fixture))} --external-fixture "$@"\n', encoding='utf-8')
+                executable.chmod(0o700)
+            for key, command in commands.items():
+                bin_name, *args = command.split()
+                spec = agent_catalog.AGENTS[key]
+                self.assertEqual(spec['runner']['bins'][0], bin_name, key)
+                self.assertEqual(spec['modelMode'], 'account', key)
+                self.assertFalse(agent_execution_options.supports_soduwork_model_kind('local:' + key), key)
+                env = {'SODUWORK_AGENT_' + key.upper().replace('-', '_') + '_BIN': str(executable),
+                       'SODUWORK_DATA_ROOT': temporary, 'EXPECTED_ACP_ARGS': json.dumps(args),
+                       'EXPECTED_ACP_NAME': key}
+                with self.subTest(key=key), patch.dict(os.environ, env), \
+                        patch.object(agent_setup, '_short', side_effect=AssertionError('unexpected --version')), \
+                        patch.object(agent_setup, '_auth_probe', side_effect=AssertionError('unexpected login probe')), \
+                        patch.object(agent_setup, '_save_probe') as save:
+                    status = agent_setup.detect(key, has_model=False, probes={})
+                    self.assertTrue(status['installed'])
+                    self.assertFalse(status['canUninstall'])
+                    self.assertEqual(status['installer'], 'manual')
+                    job = agent_setup._new_job(key, 'probe')
+                    try:
+                        agent_setup._run_probe_once(job, key, {'base': 'https://example.invalid',
+                                                   'model': 'unused', 'key': 'synthetic-shared-gateway-key'},
+                                                   workspace=temporary)
+                        self.assertTrue(save.call_args.args[1]['ok'], save.call_args)
+                    finally:
+                        agent_setup._JOBS.pop(job, None)
+        declared = {key for key, spec in acp_agents.CATALOG.items() if spec.get('probe') == 'acp'}
+        self.assertLessEqual(set(commands) | {'museapp'}, declared)
+
+    def test_missing_external_agents_never_scan_npm_installations(self):
+        from app.services import acp_agents, agent_setup, local_base
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'PATH': folder}, clear=True), \
+                patch.object(acp_agents.agent_npm_runtime, 'private_bin', return_value=''), \
+                patch.object(local_base, '_npm_roots', side_effect=AssertionError('unexpected npm scan')), \
+                patch.object(agent_setup, '_version_of', side_effect=AssertionError('unexpected version probe')):
+            for key, spec in acp_agents.CATALOG.items():
+                if spec.get('probe') != 'acp' or key == 'museapp':
+                    continue
+                with self.subTest(key=key):
+                    self.assertEqual(agent_setup.detect(key, probes={})['setupState'], 'missing')
+
+    def test_runner_inventory_keeps_all_builtins_and_registered_agents(self):
+        from app import agent_catalog
+        from app.services import runner_registry
+        rows = [{'key': key, 'name': spec['displayName']} for key, spec in agent_catalog.AGENTS.items()]
+        rows += [{'key': f'custom-example-{i}'} for i in range(16)]
+        self.assertEqual([item['key'] for item in runner_registry._clean_agents(rows)],
+                         [item['key'] for item in rows])
+
+    def test_managed_delivery_snapshot_and_prompt_preserve_all_workflow_routes(self):
+        from app.agent_catalog import AGENTS
+        from app.services import managed_delivery_context, plugin_manifest, project_setup
+
+        kinds = ['local:' + key for key in AGENTS]
+        nodes = [{'key': f'step-{i}', 'type': 'ai', 'name': kind,
+                  'config': {'agentKind': kind, 'prompt': 'Review the plan.'}}
+                 for i, kind in enumerate(kinds)]
+        manifest = {'schemaVersion': 1, 'key': 'engineering-delivery',
+                    'name': 'Governed ACP workflow', 'version': '1.0.0'}
+        _, workflow, _ = plugin_manifest.normalize(manifest, {'nodes': nodes})
+        assignment = {'clientId': 'fixture', 'agentKinds': project_setup._workflow_agent_kinds(workflow, None)}
+        frozen = managed_delivery_context._projection({'ready': True, 'assignment': assignment})
+        self.assertEqual(frozen['execution']['agentKinds'], kinds)
+        prompt = json.loads(managed_delivery_context.prompt(frozen).splitlines()[-1])
+        self.assertEqual(prompt['deliveryReadiness']['execution']['agentKinds'], kinds)
+
     def test_catalog_drives_profiles_installs_models_and_names(self):
         from app import agent_catalog
         from app.services import local_base, agent_setup, agent_execution_options, agent_naming
@@ -54,6 +161,9 @@ class CatalogTest(unittest.TestCase):
             lambda row: row['runner'].update(args='shell command'),
             lambda row: row['runner']['home'].update(folder='../outside'),
             lambda row: row['runner']['modelEnv'].update(FIXTURE_KEY='file:/secret'),
+            lambda row: row['runner'].update(launchEnv={'INVALID NAME': 'on'}),
+            lambda row: row['runner'].update(launchEnv={'FEATURE': 'on\0off'}),
+            lambda row: row['install'].update(probe='inline-script'),
             lambda row: row['install'].update(installer='managed'),
             lambda row: row['install'].update(installer='npm', pkg='pkg && command'),
             lambda row: row['install'].update(installer='npm', pkg='fixture-agent', version='latest'),
@@ -205,8 +315,33 @@ def run_fixture(catalog_path, directory):
     print('CATALOG_DISPATCH_RESUME_OK')
 
 
+def external_account_fixture():
+    assert sys.argv[2:] == json.loads(os.environ['EXPECTED_ACP_ARGS'])
+    assert 'synthetic-shared-gateway-key' not in os.environ.values()
+    if os.environ['EXPECTED_ACP_NAME'] == 'muse':
+        assert os.environ['MUSE_EXPERIMENTAL_ACP'] == 'on'
+    if os.environ['EXPECTED_ACP_NAME'] == 'droid':
+        assert os.environ['DROID_DISABLE_AUTO_UPDATE'] == 'true'
+    for line in sys.stdin:
+        message = json.loads(line)
+        if message['method'] == 'initialize':
+            result = {'protocolVersion': 1, 'agentCapabilities': {}}
+        elif message['method'] == 'session/new':
+            result = {'sessionId': 'fixture-session'}
+        elif message['method'] == 'session/prompt':
+            print(json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {
+                'sessionId': 'fixture-session', 'update': {'sessionUpdate': 'agent_message_chunk',
+                    'content': {'type': 'text', 'text': 'SODUWORK_AGENT_OK'}}}}), flush=True)
+            result = {'stopReason': 'end_turn'}
+        else:
+            raise AssertionError(message['method'])
+        print(json.dumps({'jsonrpc': '2.0', 'id': message['id'], 'result': result}), flush=True)
+
+
 if __name__ == '__main__':
-    if '--fixture' in sys.argv:
+    if '--external-fixture' in sys.argv:
+        external_account_fixture()
+    elif '--fixture' in sys.argv:
         run_fixture(sys.argv[2], sys.argv[3])
     else:
         unittest.main()

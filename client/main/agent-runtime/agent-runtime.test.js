@@ -284,6 +284,25 @@ test('Cordis plugin owns only assembly and unwinds its service', () => {
   assert.equal('soduWorkAgentRuntime' in context, false);
 });
 
+test('Cordis scopes install and unload real runtime adapters without invalidating active sessions', async () => {
+  const host = await startCordisHost();
+  const adapter = { id: 'fixture-acp', displayName: 'Fixture ACP', capabilities: [], detect() {},
+    createSession: () => fakeSession('active') };
+  const remove = host.register(adapter);
+  assert.equal(host.registry.get(adapter.id), adapter);
+  assert.throws(() => host.register(adapter), { code: 'DUPLICATE_ADAPTER' });
+  await host.registry.createSession({ adapterId: adapter.id, consumer: 'task' });
+  assert.throws(remove, { code: 'ADAPTER_IN_USE' });
+  await host.registry.disposeSession(adapter.id, 'active');
+  assert.equal(remove(), true);
+  assert.equal(remove(), false);
+  assert.equal(host.registry.get(adapter.id), null);
+  host.register(adapter);
+  await host.dispose();
+  assert.equal(host.registry.get(adapter.id), null);
+  assert.throws(() => host.register(adapter), { code: 'RUNTIME_DISPOSED' });
+});
+
 test('Cordis host can be loaded behind the stable runtime contract', async () => {
   class FakeContext {
     plugin(plugin) {

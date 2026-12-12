@@ -101,6 +101,7 @@ function _runnerEnv(base, deviceSecret, app, resourceRoot) {
   const env = require('./source-windows-profile.cjs').childEnvironment(app, base, { ...(base || {}) });
   const denied = new Set([...RUNNER_ENV_DENY, ...RUNNER_INSTANCE_ENV_DENY]);
   Object.keys(env).forEach(key => { if (denied.has(key.toUpperCase())) delete env[key]; });
+  require('./runner-museapp-environment.cjs').applyToRunner(env);
   env.SODUWORK_DEVICE_SECRET = String(deviceSecret || '');
   /*
    * Expose the local personal-plugin store for read-only current-version resolution by

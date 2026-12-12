@@ -1,5 +1,18 @@
 (function (global) {
   const messages = {
+  "在受支持的执行机上安装 Kiro CLI 并登录。官方 ACP 发行版目前提供 macOS 和 Linux 构建。": "지원되는 실행 기기에 Kiro CLI를 설치하고 로그인하세요. 공식 ACP 빌드는 현재 macOS 및 Linux용으로 제공됩니다.",
+  "安装 Muse Code 并完成账号配置。Runner 启动时会开启其 ACP 模式。": "Muse Code를 설치하고 계정을 설정하세요. Runner가 Muse Code를 시작할 때 ACP 모드를 켭니다.",
+  "安装支持 ACP 的 Antigravity CLI，并将其命令加入 Runner 的 PATH。": "ACP를 지원하는 Antigravity CLI를 설치하고 Runner의 PATH에 실행 파일 경로를 추가하세요.",
+  "在执行机配置 {product} 使用的模型和账号，再点击「测一下」验证连接。": "실행 기기에서 {product}의 모델과 계정을 설정한 후 연결을 테스트하세요.",
+  "在 Runner 进程环境中配置 SODUWORK_MUSEAPP_ENDPOINT；连接需要令牌时设置 SODUWORK_MUSEAPP_TOKEN。": "Runner 프로세스 환경에서 SODUWORK_MUSEAPP_ENDPOINT를 설정하세요. 연결에 토큰이 필요한 경우 SODUWORK_MUSEAPP_TOKEN도 설정하세요.",
+  "在执行机安装 {command}，完成账号配置后重新探测。": "실행 기기에 {command}을(를) 설치하고 계정을 설정한 후 다시 확인하세요.",
+  "安装 Claude Code 与 claude-agent-acp，并在执行机登录 Claude Code。": "Claude Code와 claude-agent-acp를 설치한 후 실행 기기에서 Claude Code에 로그인하세요.",
+  "安装 Amp 及 amp-acp 社区适配器，并完成 Amp CLI 登录。": "Amp와 커뮤니티 amp-acp 어댑터를 설치한 후 Amp CLI에 로그인하세요.",
+  "安装 MiniMax Code 的 mcode 或官方 code-acp 启动器，并完成 MiniMax 账号配置。": "MiniMax Code의 mcode 또는 공식 code-acp 실행기를 설치하고 MiniMax 계정을 설정하세요.",
+  "在执行机安装 OpenClaw，配置并启动可访问的 OpenClaw Gateway。": "실행 기기에 OpenClaw를 설치하고 연결 가능한 OpenClaw Gateway를 설정한 후 시작하세요.",
+  "安装包含 ACP 依赖的 Hermes Agent 并配置模型提供方。": "ACP 의존성을 포함한 Hermes Agent를 설치한 후 모델 공급자를 설정하세요.",
+  "安装 ZCode CLI 及 zcode-acp-server 社区适配器，并完成 ZCode 账号配置。": "ZCode CLI와 커뮤니티 zcode-acp-server 어댑터를 설치한 후 ZCode 계정을 설정하세요.",
+  "在执行机配置 SODUWORK_MUSEAPP_ENDPOINT 并重新探测。": "실행 기기에 SODUWORK_MUSEAPP_ENDPOINT를 설정한 후 다시 확인하세요.",
     "正在重试读取模型列表…": "모델 목록을 다시 불러오는 중…",
     "模型列表暂时无法读取，请检查连接或模型配置后重试；输入已保留。": "모델 목록을 불러올 수 없습니다. 연결 또는 모델 설정을 확인한 후 다시 시도하세요. 입력 내용은 유지됩니다.",
     "读取模型列表超时，请检查连接后重试；输入已保留。": "모델 목록을 불러오는 시간이 초과되었습니다. 연결을 확인한 후 다시 시도하세요. 입력 내용은 유지됩니다.",

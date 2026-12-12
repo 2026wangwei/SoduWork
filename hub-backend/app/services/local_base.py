@@ -523,6 +523,7 @@ _PERSIST_KEYS: tuple[str, ...] = ("cli", "ws", "taskId", "state", "started", "en
 
 _PERSIST_KEYS += ("stream", "terminal", "contextSegments", "compacted", "contextRequest", "overflowTried")
 _PERSIST_KEYS += ("executionStartedAt",)
+_PERSIST_KEYS += ("museappTurn",)
 _PERSIST_KEYS += ("accessPolicy", "nextAccessPolicy", "appliedAccessPolicy", "skillSelection", "terminalCapability")
 _PERSIST_KEYS += ("conversationMode", "turnStartSeq", "admissionKey", "reasoningEffort", "codexTransport")
 _PERSIST_KEYS += ("goalContract", "goalState", "goalUserPending", "goalTurnOwned")
@@ -1248,8 +1249,16 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
         env["SODUWORK_MCP_SERVERS_JSON"] = json.dumps(cfg["mcpConfig"], ensure_ascii=False)
     # Resolve plugin secrets only on the execution machine; plaintext enters only that subprocess environment.
     for target, source in dict((cfg or {}).get("runtimeSecrets") or {}).items():
+        if any(str(key).upper().startswith("SODUWORK_MUSEAPP_") for key in (target, source)):
+            continue
         if str(target).upper() != "SODUWORK_HUB_ORIGIN" and source in os.environ:
             env[str(target)] = os.environ[str(source)]
+    for name in list(env):
+        if name.upper().startswith("SODUWORK_MUSEAPP_"):
+            del env[name]
+    if prof.get("acp_key") == "museapp":
+        from . import museapp_acp
+        env.update(museapp_acp.host_account())
     if (cfg.get("llm") or {}).get("localOnly") is True:
         env.pop("SODUWORK_HUB_ORIGIN", None)
     # Only the finalized host launch can provide permission and read-scope channels.
