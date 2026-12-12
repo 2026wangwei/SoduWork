@@ -77,7 +77,8 @@ app.whenReady().then(async () => {
     assert.ok(current, agent.id + ': archived cloud session reopens without a local SDK');
     if (agent.id === 'museapp') {
       const replies = () => current.snapshot().messages.filter(row =>
-        row.role === 'assistant' && row.text?.includes('Hello world')).length;
+        row.role === 'assistant' && row.blocks?.some(block =>
+          block.kind === 'text' && block.done && block.text === 'Hello world')).length;
       await until(() => replies() === 1, 'text returned by the target receptionist');
       assert.ok(current.snapshot().messages.some(row => row.text === 'Keep the report title unchanged.'));
       const files = await request('/tasks/' + taskId + '/attachments');

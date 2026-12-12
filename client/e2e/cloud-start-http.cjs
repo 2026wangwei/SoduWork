@@ -41,7 +41,8 @@ async function until(fn, label, timeout = 30000) {
     view = await restarted.reopen(first.sessionId, 'view-' + agent.id);
     await until(() => view.snapshot().messages.some(row => row.role === 'assistant'), agent.id + ' cloud output');
     const receipts = () => view.snapshot().messages.filter(row =>
-      row.role === 'assistant' && row.text?.includes('Hello world')).length;
+      row.role === 'assistant' && row.blocks?.some(block =>
+        block.kind === 'text' && block.done && block.text === 'Hello world')).length;
     let files;
     await until(async () => { files = await api('/tasks/' + first.handoff.taskId + '/attachments');
       return remoteText ? receipts() === 1 : files.some(row => row.role === 'output' && row.filename === 'delivery.md');
