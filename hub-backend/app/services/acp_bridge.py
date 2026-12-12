@@ -222,7 +222,7 @@ class _Terminal:
     def _read(self) -> None:
         assert self.proc.stdout
         while True:
-            chunk = self.proc.stdout.read1(65536)
+            chunk = os.read(self.proc.stdout.fileno(), 65536)
             if not chunk:
                 return
             with self.lock:
