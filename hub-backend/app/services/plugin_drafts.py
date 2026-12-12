@@ -202,8 +202,9 @@ def _workflow_nodes(body: dict, template: str, instructions: str, own_skill: str
             raise ValueError(
                 f"节点 {_text(node.get('key'), 64) or index + 1} 不能绑定具体机器："
                 + "、".join(concrete))
-        nested = config.get("execution") if isinstance(config.get("execution"), dict) else {}
-        kind = _text(nested.get("agentKind") or config.get("agentKind"), 40).lower()
+        execution = config.get("execution")
+        nested = execution if isinstance(execution, dict) else {}
+        kind = nested.get("agentKind") or config.get("agentKind")
         fallback = _text(
             nested.get("fallbackMode") or config.get("fallbackMode"), 20).lower()
         if not plugin_route_contracts.valid_agent_kind(kind):

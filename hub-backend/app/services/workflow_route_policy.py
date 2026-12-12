@@ -4,7 +4,7 @@ Pure policy: no sessions, workflow lifecycle, credentials or concrete Runner own
 """
 from __future__ import annotations
 
-import re
+from ..agent_catalog import valid_runtime_id
 
 
 def execution_preferences(raw) -> dict:
@@ -18,7 +18,7 @@ def execution_preferences(raw) -> dict:
     out = {}
     kind = str(raw.get("agentKind") or "").strip().lower()
     if kind:
-        if kind != "hosted" and not re.fullmatch(r"local:[a-z][a-z0-9-]{0,31}", kind):
+        if kind != "hosted" and not (kind.startswith("local:") and valid_runtime_id(kind.removeprefix("local:"))):
             raise ValueError("执行底座不合法")
         out["agentKind"] = kind
     model = str(raw.get("model") or "").strip()

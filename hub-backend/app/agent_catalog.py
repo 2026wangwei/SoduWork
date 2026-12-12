@@ -10,12 +10,16 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-
+from typing import TypeGuard
 
 CATALOG_PATH = Path(__file__).with_suffix('.json')
 _ID = re.compile(r'[a-z][a-z0-9-]{0,39}')
 _ENV = re.compile(r'[A-Z_][A-Z0-9_]{0,127}')
 _VERSION = re.compile(r'\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?')
+
+
+def valid_runtime_id(value: object) -> TypeGuard[str]:
+    return isinstance(value, str) and bool(_ID.fullmatch(value))
 
 
 def load_catalog(path: Path = CATALOG_PATH) -> dict[str, dict]:
@@ -36,7 +40,7 @@ def validate_catalog(data: dict) -> dict[str, dict]:
         if not isinstance(row, dict):
             raise ValueError('Agent catalog entry must be an object')
         key = row.get('id')
-        if not isinstance(key, str) or not _ID.fullmatch(key) or key in result:
+        if not valid_runtime_id(key) or key in result:
             raise ValueError('Agent ids must be unique lowercase identifiers')
         if not isinstance(row.get('displayName'), str) or not row['displayName'].strip():
             raise ValueError(f'{key}: missing displayName')

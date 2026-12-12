@@ -51,6 +51,36 @@ test('previously installed Qwen Code aliases resolve to Qwen without rewriting t
   }
 });
 
+test('registered 32 to 40 character IDs survive the workflow chooser, install, export and local routing', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-workflow-route-id-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = { getPath: () => root };
+  const chooser = require('../components/panels/plugin-route-directory');
+  const ids = [32, 33, 40].map(size => 'a'.repeat(size));
+  const newAgent = id => ({ ...catalog.runtime('qwen'), id, displayName: 'ACP ' + id });
+  const registered = catalog.createRuntimeCatalog({
+    schemaVersion: 1, agents: [...catalog.runtimes(), ...ids.map(newAgent)],
+  });
+  t.mock.method(catalog, 'runtime', registered.runtime);
+  t.mock.method(catalog, 'runtimes', registered.runtimes);
+  for (const id of ids) {
+    const kind = 'local:' + id;
+    const directory = chooser.normalize({ agents: [{ id: 'runner:r:' + id, cli: id, online: true }] });
+    assert.equal(directory.kinds.find(item => item.key === kind).onlineSeats, 1);
+    const installed = personal.create(app, { ...draft('local:pi', kind), key: 'route-size-' + id.length }).plugin;
+    const exported = personal.exportDraft(app, installed.pluginId);
+    assert.equal(exported.workflow.nodes[1].config.agentKind, kind);
+    assert.equal(preflight.select(exported.workflow.nodes[1], { adapterId: 'pi' }, installed).agent, id);
+  }
+  for (const invalid of ['a'.repeat(41), 'a'.repeat(40) + '-']) {
+    assert.throws(() => catalog.createRuntimeCatalog({ schemaVersion: 1, agents: [newAgent(invalid)] }));
+    assert.equal(chooser.isPortableAgentKind('local:' + invalid), false);
+    assert.throws(() => personal.preflight(draft('local:pi', 'local:' + invalid)), /不支持的 Agent/);
+  }
+  assert.equal(personal.preflight(draft('local:pi', 'local:' + '9'.repeat(32))).ok, true);
+  assert.throws(() => personal.preflight(draft('local:pi', 'local:' + '9'.repeat(33))), /不支持的 Agent/);
+});
+
 test('unknown and machine-bound routes still fail closed; portable future kinds remain portable', () => {
   for (const route of ['qwen-cloud', 'runner:someone:qwen', 'https://example.invalid/qwen']) {
     assert.throws(() => personal.preflight(draft('local:pi', route)), /不支持的 Agent/);
