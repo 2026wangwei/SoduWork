@@ -7,7 +7,7 @@ const path = require('node:path');
 const { mtimeMs } = require('../file-stat-time.cjs');
 const realpath = fs.realpathSync.native || fs.realpathSync;
 const metadataKeys = ['artifactId', 'kind', 'name', 'title', 'summary', 'relative',
-  'size', 'at', 'preview', 'primary', 'role', 'processEvidence', 'evidenceSource', 'evidenceToolId', 'actions',
+  'handoffFiles', 'handoffIssue', 'size', 'at', 'preview', 'primary', 'role', 'processEvidence', 'evidenceSource', 'evidenceToolId', 'actions',
   'pluginDraft', 'pluginPackage', 'skillPackage', 'pluginName', 'pluginVersion',
   'pluginRelativePath', 'pluginPageEntry', 'pluginDeliveryPaths', 'pluginIdentity', 'pluginSuperseded', 'pluginRevision', 'pluginRevisionAt'];
 function recordedEvidence(file) {

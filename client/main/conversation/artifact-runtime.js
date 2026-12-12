@@ -191,7 +191,7 @@ async function turnArtifacts(session, { ids, purpose, verified }) {
       if (file.supersededBy && requested?.size !== 1 || !/^[a-f0-9]{64}$/.test(file.versionId) ||
           !turnId || requested && !requested.has(file.versionId)) continue;
       const item = { ...file, artifactId: 'version:' + file.versionId, originalArtifactId: file.artifactId,
-        turnId, userMessageIndex, changedInTurn: false, pluginDraft: false, actions: ['open'] };
+        turnId, userMessageIndex, changedInTurn: false, matePlugin: file.matePlugin || file.pluginDraft, pluginDraft: false, actions: ['open'] };
       archiveReaders.set(item, reader);
       versions.push(item);
     }
@@ -220,7 +220,7 @@ async function appendArchivedItems(session, current) {
   const relative = new Set(current.items.map(item => item.relative));
   for (const item of reader.snapshot().items) {
     if (ids.has(item.artifactId) || relative.has(item.relative)) continue;
-    const historical = { ...item, primary: false, changedInTurn: false, pluginDraft: false, actions: ['open'] };
+    const historical = { ...item, primary: false, changedInTurn: false, matePlugin: item.pluginDraft, pluginDraft: false, actions: ['open'] };
     archiveReaders.set(historical, reader);
     current.items.push(historical);
   }
@@ -500,6 +500,8 @@ function publicArtifact(ref, item, link) {
     preview: Boolean(item && item.preview),
     primary: item ? item.primary !== false : true,
     ...(role ? { role } : {}),
+    ...(item.handoffFiles?.length ? { handoffFiles: item.handoffFiles } : {}),
+    ...(item.handoffIssue ? { handoffIssue: item.handoffIssue } : {}),
     ...(archiveReaders.has(item) ? { archivedReadOnly: true } : {}),
     ...(archiveReaders.has(item) && item.versionId && item.previewOf ? { previewOf: item.previewOf } : {}),
     ...(item?.versionId && item.turnId && archiveReaders.has(item) ?
@@ -507,6 +509,8 @@ function publicArtifact(ref, item, link) {
         ...(/^(?:legacy|pi)-archive:/.test(item.turnId) ? { versionHash: item.versionHash } : {}) } : {}),
     processEvidence: Boolean(item && item.processEvidence),
     changedInTurn: Boolean(item && item.changedInTurn),
+    ...(item.matePlugin ? { matePlugin: true, pluginName: item.pluginName, pluginRevision: item.pluginRevision,
+      pluginDeliveryPaths: item.pluginDeliveryPaths, pluginValidation: item.pluginValidation } : {}),
     ...(item && item.pluginDraft ? { pluginDraft: true, pluginPackage: Boolean(item.pluginPackage), skillPackage: Boolean(item.skillPackage),
       pluginName: safeText(item.pluginName, 120), pluginVersion: safeText(item.pluginVersion, 40),
       pluginDeliveryPaths: item.pluginDeliveryPaths,

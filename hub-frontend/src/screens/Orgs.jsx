@@ -228,7 +228,7 @@ export default function Orgs() {
 
           <section className="og-section">
             <header><div><h3>{tx("下属部门")}</h3><p>{tx("选择部门继续向下查看组织和成员。")}</p></div><span>{children.length}</span></header>
-            {children.length === 0 ? <div className="og-section-empty"><Icon name="tree" /><div><b>{tx("暂无下属部门")}</b></div>{can('org.manage') && !selected.isArchived && <button onClick={() => setModal({ parentId: selected.id })}>{tx("新建下属部门")}</button>}</div>
+            {children.length === 0 ? <div className="og-section-empty"><Icon name="tree" /><div><b>{tx("暂无下属部门")}</b></div></div>
               : <div className="og-dept-list">{children.map((child) => {
                 const childMembers = memberCounts.get(child.id) || 0
                 const childBranches = descendantIds(child.id, byParent).size

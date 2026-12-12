@@ -141,7 +141,8 @@ export default function WorkCatalog({ me }) {
   )
   const visibleProfessions = matchingProfessions.filter(records.matches)
   const visibleScenarios = scenarios.filter((item) => !keyword ||
-    [item.name, item.category, item.description, ...(item.intentHints || [])]
+    [item.name, item.category, item.description, ...(item.intentHints || []),
+      ...(item.requiredCapabilities || []).flatMap(key => [key, CAP_LABEL[key] || key])]
       .join(' ').toLowerCase().includes(keyword))
 
   async function remove() {
@@ -221,7 +222,9 @@ export default function WorkCatalog({ me }) {
           <div className="wc-list-head wc-scenario-grid">
             <span>{tx("工作类型")}</span><span>{tx("适用职业")}</span><span>{tx("能力与流程")}</span><span>{tx("交付标准")}</span><span>{tx("操作")}</span>
           </div>
-          {visibleScenarios.length === 0 && <Empty tab="scenarios" />}
+          {visibleScenarios.length === 0 && (scenarios.length
+            ? <div className="wc-empty" role="status">{tx("没有匹配的结果")}</div>
+            : <Empty tab="scenarios" />)}
           {visibleScenarios.map((item) => {
             const source = sourceLabel(item, orgId)
             const flow = workflows.find((row) => row.key === item.defaultPluginKey)

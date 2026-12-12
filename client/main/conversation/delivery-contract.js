@@ -50,6 +50,18 @@ function hasWord(value, words) {
   return words.some((word) => text.includes(word));
 }
 
+// Retain explicit group membership with the immutable entry. Only portable
+// delivery paths can become members of a shareable package.
+function handoffGroup(spec) {
+  if (spec?.files == null) return {};
+  if (!Array.isArray(spec.files) || spec.files.length > MAX_ITEMS || spec.files.some(name => typeof name !== 'string')) return { handoffIssue: '交付文件清单无效' };
+  try {
+    const files = spec.files.filter(name => !require('./screenshot-evidence').isReserved(name))
+      .map(name => require('./delivery-package').safeRelative(name));
+    return files.length ? { handoffFiles: [...new Set(files)] } : {};
+  } catch { return { handoffIssue: '交付文件清单无效' }; }
+}
+
 function publicFile(file, spec, cwd) {
   const requestedKind = clean(spec && spec.kind, 32);
   const inferredKind = kindOf(file.name || file.path);
@@ -63,6 +75,7 @@ function publicFile(file, spec, cwd) {
   return {
     ...file,
     artifactId: artifactId(kind, rel),
+    ...handoffGroup(spec),
     relative: rel,
     kind,
     title: requestedTitle || artifactTitle.fromFile(cwd, file) || String(file.name || '\u672a\u547d\u540d\u6210\u679c'),
@@ -595,7 +608,7 @@ module.exports = {
   MANIFEST_RELATIVE,
   classify,
   infer,
-  readManifest,
+  readManifest, handoffGroup,
   readTurnManifest,
   simpleManifest,
   instructions,

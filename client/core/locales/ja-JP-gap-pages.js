@@ -4,6 +4,13 @@
    the target-language catalog by the same key after template matching). */
 (function (global) {
   const messages = {
+    "未包含的成果": "含まれていない成果",
+    "历史版本": "過去のバージョン",
+    "历史版本（{value1}）": "過去のバージョン（{value1}）",
+    "成果原件已不可用": "成果の元ファイルを利用できません",
+    "插件文件不完整": "プラグインのファイルが不足しています",
+    "缺少插件文件：{value1}": "プラグインファイルがありません：{value1}",
+    "缺少成果的历史文件记录": "保存された成果のファイル記録がありません",
     "models.pi.hubOffline": "Hub のモデル一覧を取得できません",
     "models.pi.unknown": "選択できるチャットモデルを確認できません",
     "models.pi.retry": "モデル一覧を再読み込み",

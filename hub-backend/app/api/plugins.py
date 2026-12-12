@@ -776,18 +776,19 @@ async def _binding_readiness(session: AsyncSession, binding: am.PluginBinding) -
 @run_router.get("/plugin-runs")
 async def runs(
     taskId: str = "",
+    pluginId: str = "",
     user: User = Depends(require_any_perm("plugin.manage", "plugin.run")),
     session: AsyncSession = Depends(get_session),
 ):
     if taskId:
         await task_or_404(session, user, taskId)
-        return {"items": await workflow_engine.list_runs(session, taskId)}
+        return {"items": await workflow_engine.list_runs(session, taskId, plugin_id=pluginId)}
     visible = await visible_clients(session, user)
     if visible is None:
-        return {"items": await workflow_engine.list_runs(session)}
+        return {"items": await workflow_engine.list_runs(session, plugin_id=pluginId)}
     task_ids = set((await session.execute(select(Task.id).where(
         Task.owner_client_id.in_(visible or {"__none__"})))).scalars().all())
-    return {"items": await workflow_engine.list_runs(session, task_ids=task_ids)}
+    return {"items": await workflow_engine.list_runs(session, task_ids=task_ids, plugin_id=pluginId)}
 
 
 @run_router.get("/plugin-runs/{run_id}")

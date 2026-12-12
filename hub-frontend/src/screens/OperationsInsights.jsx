@@ -21,21 +21,25 @@ const CATEGORY = localeMap(() => ({
 }))
 const AGENT_NAME = { pi: 'Pi', opencode: 'OpenCode', codex: 'Codex', qwen: 'Qwen', dsh: 'DSH' }
 
+const localDayNumber = date => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000
+const daysAgo = date => localDayNumber(new Date()) - localDayNumber(date)
+
 const dayLabel = (iso) => {
-  if (!iso) return '—'
-  const diff = (Date.now() - new Date(iso).getTime()) / 86400000
-  if (diff < 1) return tx("今天")
-  if (diff < 2) return tx("昨天")
-  return tx("{0} 天前", [Math.floor(diff)])
+  const date = new Date(iso)
+  if (!iso || Number.isNaN(date.getTime())) return '—'
+  const diff = daysAgo(date)
+  if (diff === 0) return tx("今天")
+  if (diff === 1) return tx("昨天")
+  return diff > 1 ? tx("{0} 天前", [diff]) : date.toLocaleDateString(getLocale())
 }
 const timeLabel = (iso) => {
   if (!iso) return ''
   const t = new Date(iso)
   if (Number.isNaN(t.getTime())) return ''
   const hm = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`
-  const diff = (Date.now() - t.getTime()) / 86400000
-  if (diff < 1) return tx("今天 {0}", [hm])
-  if (diff < 2) return tx("昨天 {0}", [hm])
+  const diff = daysAgo(t)
+  if (diff === 0) return tx("今天 {0}", [hm])
+  if (diff === 1) return tx("昨天 {0}", [hm])
   return tx("{0}月{1}日", [t.getMonth() + 1, t.getDate()])
 }
 const fullTimeLabel = (iso) => {

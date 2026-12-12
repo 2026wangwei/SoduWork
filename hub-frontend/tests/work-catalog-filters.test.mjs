@@ -43,6 +43,23 @@ async function mountCatalog(me = { orgId: 'org-home' }) {
   }
 }
 
+test('capability labels and keys find scenarios and a miss keeps the search empty state', async t => {
+  const page = await mountCatalog()
+  t.after(() => page.unmount())
+  const data = catalog('org-home', 'Build')
+  data.scenarios[0].requiredCapabilities = ['terminal']
+  data.scenarios.push({ id: 'other', name: 'Review', requiredCapabilities: ['repository'] })
+  page.calls[0].resolve(data)
+  await page.flush()
+  for (const [keyword, names] of [['命令与构建', ['Build']], ['terminal', ['Build']],
+    ['代码仓库', ['Review']], ['unmatched', []], ['', ['Build', 'Review']]]) {
+    const input = page.nodes(n => n.type === 'FilterInput')[0]
+    page.act(() => input.props.onChange({ target: { value: keyword } }))
+    assert.deepEqual(page.names(), names)
+    assert.equal(page.nodes(n => n.props.children === '没有匹配的结果').length, names.length ? 0 : 1)
+  }
+})
+
 const workflowGuide = (node) => node.type?.name === 'WorkflowGuide'
 
 test('empty catalog offers setup only after loading and unavailable rows identify their own workflow', async () => {
