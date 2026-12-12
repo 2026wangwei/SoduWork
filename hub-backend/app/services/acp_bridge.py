@@ -8,6 +8,7 @@ advertised when the task passed SoduWork's existing capability gate.
 from __future__ import annotations
 
 import argparse
+import codecs
 import hashlib
 import importlib
 import json
@@ -202,6 +203,9 @@ class _Terminal:
         self.lock = threading.Lock()
         self.buffer = bytearray()
         self.truncated = False
+        self.exit_notifier: threading.Thread | None = None
+        self.exit_response: dict | None = None
+        self.waiters: list[Any] = []
         flags = ({"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
                  if os.name == "nt" else {"start_new_session": True})
         try:
@@ -218,19 +222,22 @@ class _Terminal:
     def _read(self) -> None:
         assert self.proc.stdout
         while True:
-            chunk = self.proc.stdout.read(65536)
+            chunk = os.read(self.proc.stdout.fileno(), 65536)
             if not chunk:
                 return
             with self.lock:
                 self.buffer.extend(chunk)
-                if len(self.buffer) > self.limit:
-                    del self.buffer[:len(self.buffer) - self.limit]
+                start = max(0, len(self.buffer) - self.limit)
+                if start or self.truncated:
                     self.truncated = True
+                    while start < len(self.buffer) and self.buffer[start] & 0xc0 == 0x80:
+                        start += 1
+                    del self.buffer[:start]
 
     def output(self) -> tuple[str, bool]:
         with self.lock:
-            return (bytes(self.buffer).decode("utf-8", errors="replace"),
-                    self.truncated)
+            text, _ = codecs.utf_8_decode(self.buffer, "replace", not self.reader.is_alive())
+            return text, self.truncated
 
     def status(self) -> dict | None:
         code = self.proc.poll()
@@ -241,8 +248,23 @@ class _Terminal:
         self.reader.join(timeout=1)
         return {"exitCode": int(code), "signal": None}
 
+    def notify_exit(self, request_id: Any, inbox: queue.Queue) -> None:
+        def notify() -> None:
+            try:
+                response = {"result": self.wait()}
+            except (OSError, subprocess.SubprocessError) as exc:
+                response = {"error": {"code": -32000, "message": "Terminal wait failed: " + type(exc).__name__}}
+            inbox.put(("terminal_exit", (self, response)))
+
+        self.waiters.append(request_id)
+        if self.exit_notifier is None:
+            self.exit_notifier = threading.Thread(target=notify, name="acp-terminal-exit", daemon=True)
+            self.exit_notifier.start()
+
     def kill(self) -> None:
         _close_process(self.proc, [self.reader], self.process_group)
+        if self.exit_notifier:
+            self.exit_notifier.join(timeout=1)
 
 
 class AcpBridge:
@@ -401,6 +423,12 @@ class AcpBridge:
                     return self._unwrap(value)
                 if isinstance(value, dict) and "id" in value:
                     self.pending[value["id"]] = value
+            elif kind == "terminal_exit":
+                terminal, response = value
+                terminal.exit_response = response
+                for waiter in terminal.waiters:
+                    self.send({"jsonrpc": "2.0", "id": waiter, **response})
+                terminal.waiters.clear()
             elif kind == "noise":
                 _emit({"type": "item.completed", "item": {
                     "type": "error",
@@ -498,8 +526,8 @@ class AcpBridge:
         if not os.path.isdir(cwd):
             raise BridgeError("Terminal working directory does not exist")
         try:
-            limit = min(4 * 1024 * 1024,
-                        max(4096, int(params.get("outputByteLimit") or 1024 * 1024)))
+            requested = params.get("outputByteLimit")
+            limit = 1024 * 1024 if requested is None else min(4 * 1024 * 1024, max(0, int(requested)))
         except (TypeError, ValueError, OverflowError) as exc:
             raise BridgeError("Invalid terminal output limit") from exc
         terminal = _Terminal(
@@ -533,8 +561,6 @@ class AcpBridge:
             if status is not None:
                 result["exitStatus"] = status
             return result
-        if method == "terminal/wait_for_exit":
-            return self._terminal(params).wait()
         if method == "terminal/kill":
             self._terminal(params).kill()
             return {}
@@ -578,6 +604,13 @@ class AcpBridge:
             return
         params = message.get("params") or {}
         try:
+            if method == "terminal/wait_for_exit":
+                terminal = self._terminal(params)
+                if terminal.exit_response is None:
+                    terminal.notify_exit(message["id"], self.inbox)
+                else:
+                    self.send({"jsonrpc": "2.0", "id": message["id"], **terminal.exit_response})
+                return
             result = self._client_request(method, params)
         except (BridgeError, AccessError) as exc:
             self.send({"jsonrpc": "2.0", "id": message["id"], "error": {
