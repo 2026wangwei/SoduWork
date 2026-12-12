@@ -145,6 +145,14 @@ test('the complete builder contract survives schema validation and local install
   assert.equal(personal.preflight(body).manifest.instructions, body.instructions);
   const installed = personal.create(app, { ...body, key: 'builder-contract-fixture' }).plugin;
   assert.equal(personal.exportDraft(app, installed.pluginId).instructions, body.instructions);
+
+  const resolved = personal.resolve(app, [personal.BUILDER_ID], { cwd: root });
+  const [turn] = require('../main/pi-session/plugin-context').compact(resolved.items);
+  const connectionGuide = 'references/plugin-connections.md';
+  assert.ok(turn.context.includes(body.instructions), 'the conversation receives the complete authoring instructions');
+  assert.ok(body.instructions.includes(connectionGuide));
+  assert.equal(fs.readFileSync(path.join(resolved.readRoots[0], connectionGuide), 'utf8'),
+    require('../main/plugin-connection-authoring.cjs'));
 });
 
 test('the shipped builder separates select labels from values and checks the final on-disk revision', () => {

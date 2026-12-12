@@ -19,12 +19,16 @@ function body() {
       'en-US': { name: 'Plugin Developer', description: 'Turn your working methods into installable, publishable SoduWork plugins' },
     },
     description: '把你的工作方法整理成可安装、可发布的 SoduWork 插件',
-    resources: [{ path: 'references/plugin-locales.md', kind: 'reference', encoding: 'utf8', content: require('./plugin-locale-authoring.cjs') }],
+    resources: [
+      { path: 'references/plugin-locales.md', kind: 'reference', encoding: 'utf8', content: require('./plugin-locale-authoring.cjs') },
+      { path: 'references/plugin-connections.md', kind: 'reference', encoding: 'utf8', content: require('./plugin-connection-authoring.cjs') },
+    ],
     instructions: [
       '插件制作：正文是功能规格，不是本轮业务任务。变化的业务参数放 inputs，仅澄清影响插件行为或安全的作者决策，不索取运行参数。HTML可作制作预览，最终交付可安装插件。',
       '新创作与改进的应用/插件最低支持中英双语；先读随包 references/plugin-locales.md，按 locales 配置翻译并验证回退。',
       'SoduWork 内置 soduwork-media 生成图片/视频。图片插件在 mcpServers 声明 soduwork-media，调用 generate_image（prompt，可选 model、providerId、size、filename）。视频先脚本与分镜再 generate_video。每次生成唯一 generationId，同次重试不变，避免重复扣费。模型与密钥沿用「我的模型」，不索要或保存，不另配外部 MCP；展示真实返回文件。',
-      '最终在工作目录生成 soduwork-plugin-draft.json，字段必须包含 template、name、version、description、instructions、inputs、setup、mcpServers、runtimeCapabilities、evaluationInstruction、evaluationCriteria。' + '\n' + require('./plugin-connection-authoring.cjs'),
+      '最终在工作目录生成 soduwork-plugin-draft.json，字段必须包含 template、name、version、description、instructions、inputs、setup、mcpServers、runtimeCapabilities、evaluationInstruction、evaluationCriteria。',
+      '制作连接器、调用媒体工具或对接 REST API 时，先读随包资源根目录下的 references/plugin-connections.md。新建 MCP 连接按官方契约生成 references/connections/<连接名>.mcp.json 并列入 resources，所有 headers/env 值必须为空。通过客户端授权并测试；静态预检通过不等于真实连接或业务验证通过。',
       'inputs 是任务或自动化启动时填写的公开参数，只允许 text、textarea、boolean、number、select；不得收集账号、密码、Token 或密钥。',
       'inputs 的 select.options 支持字符串或 {value,label} 对象；default 必须精确等于某个 options 的 value（字符串选项则等于字符串本身），不能填 label 或删去 value 中的“（默认）”后缀。默认标记应只写在 label 中，value 保持稳定。',
       '公开参数示例：' + JSON.stringify({ key: 'run_mode', label: '运行模式', type: 'select',
