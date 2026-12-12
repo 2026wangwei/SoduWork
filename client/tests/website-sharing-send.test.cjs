@@ -342,7 +342,7 @@ test('depth errors in both sharing entry points follow every existing native loc
 });
 
 test('handoff keeps unavailable plugins out of selection, then retries the same prepared message', async t => {
-  let broken = true, offline = true;
+  let broken = true, offline = true, refresh = false;
   const prepared = [], attempts = [];
   const fixture = { api: {
     outputs: async () => ({ artifacts: [
@@ -351,6 +351,8 @@ test('handoff keeps unavailable plugins out of selection, then retries the same 
         pluginValidation: broken ? { state: 'invalid', diagnostic: { message: 'missing assets/icon.png' } } : { state: 'ready' } },
       { artifactId: 'entry', name: 'index.html', relative: 'game/ui/index.html', kind: 'website' },
       { artifactId: 'shot', name: 'shot.png', relative: 'shot.png', at: 2 },
+      ...(refresh ? [{ artifactId: 'new', name: 'new.pdf', relative: 'new.pdf', at: 3 }] : []),
+      { artifactId: 'large', name: 'large.pdf', size: 21 * 1024 * 1024 },
     ] }),
     prepareMateOutput: async (_ref, id) => {
       prepared.push(id);
@@ -373,6 +375,9 @@ test('handoff keeps unavailable plugins out of selection, then retries the same 
   plugin.children[0].checked = true;
   await plugin.children[0].dispatchEvent({ type: 'change' });
   await ui.send.dispatchEvent({ type: 'click' });
+  refresh = true;
+  await ui.results().children.find(c => c.textContent === '重新检查').dispatchEvent({ type: 'click' });
+  assert.equal(rows().find(c => c.children[1].textContent === 'new.pdf').children[0].checked, false);
   offline = false;
   await ui.send.dispatchEvent({ type: 'click' });
   assert.deepEqual(prepared.sort(), ['plugin', 'shot']);
@@ -380,23 +385,50 @@ test('handoff keeps unavailable plugins out of selection, then retries the same 
   assert.deepEqual(attempts[0], attempts[1]);
 });
 
-test('a late missing dependency preserves the selection and prevents sending a partial notice', async t => {
+test('an unavailable dependency is excluded, a repaired output requires selection, and late failure sends no partial notice', async t => {
+  let available = false;
   const ui = await sharingCard(t, { api: {
     outputs: async () => ({ artifacts: [
       { artifactId:'report', relative:'report.pdf', name:'report.pdf', size:1, at:1 },
       { artifactId:'page', relative:'site/index.html', name:'index.html', kind:'website', at:1 },
     ] }),
+    checkMateOutput: async () => available ? { ok:true } : { ok:false, reason:'missing site/style.css' },
     prepareMateOutput: async (_ref, id) => id === 'page' ? { ok:false, reason:'missing site/style.css' }
       : { ok:true, name:'report.pdf', size:1, data:'YQ==', at:1 },
   } });
+  const row = () => ui.results().children.find(c => c.tag === 'label' && c.children[1].textContent === 'index.html');
+  assert.equal(row(), undefined);
+  available = true;
+  await ui.results().children.find(c => c.textContent === '重新检查').dispatchEvent({ type: 'click' });
+  assert.equal(row().children[0].checked, false);
+  row().children[0].checked = true;
+  await row().children[0].dispatchEvent({ type:'change' });
   await ui.send.dispatchEvent({ type: 'click' });
   assert.equal(ui.sent.length, 0);
   assert.ok(ui.results().children.some(c => c.textContent.includes('missing site/style.css')));
-  const failed = ui.results().children.find(c => c.tag === 'label' && c.children[1].textContent === 'index.html');
-  assert.equal(failed.children[0].checked, true);
-  failed.children[0].checked = false;
-  await failed.children[0].dispatchEvent({ type: 'change' });
+  assert.equal(row(), undefined);
   await ui.send.dispatchEvent({ type: 'click' });
   assert.equal(ui.sent[0].files[0].name, 'report.pdf');
   assert.equal(ui.sent[0].files.length, 1);
+});
+
+test('rechecking a previously unreadable plain file verifies it before restoring its checkbox', async t => {
+  let readable = false;
+  const checks = [];
+  const ui = await sharingCard(t, { api: {
+    outputs: async () => ({ artifacts: [{ artifactId: 'shot', name: 'shot.png', relative: 'shot.png', size: 1, at: 1 }] }),
+    prepareMateOutput: async () => ({ ok: false, reason: '无法读取成果' }),
+    checkMateOutput: async (_ref, id) => { checks.push(id); return { ok: readable }; },
+  } });
+  const row = () => ui.results().children.find(c => c.tag === 'label');
+  const recheck = () => ui.results().children.find(c => c.textContent === '重新检查').dispatchEvent({ type: 'click' });
+  assert.deepEqual(checks, []);
+  await ui.send.dispatchEvent({ type: 'click' });
+  assert.equal(row(), undefined);
+  await recheck();
+  assert.equal(row(), undefined);
+  readable = true;
+  await recheck();
+  assert.equal(row().children[0].checked, false);
+  assert.deepEqual(checks, ['shot', 'shot']);
 });

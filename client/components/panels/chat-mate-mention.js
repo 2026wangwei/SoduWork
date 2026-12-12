@@ -90,6 +90,7 @@
       newest.add(key);
       rows.push({ key: 'local:' + file.artifactId, artifactId: file.artifactId, name, kind: file.kind,
         relative: file.relative, at: file.at, listedAt, size: unpacked ? undefined : file.size,
+        checkDependencies: Boolean(unpacked || /\.(?:md|markdown)$/i.test(file.relative)),
         pluginRevision: file.pluginRevision, previous, versionId: file.versionId,
         revisionLabel: file.versionId ? (Number.isInteger(file.userMessageIndex) && file.userMessageIndex >= 0
           ? uiText('第 ' + (file.userMessageIndex + 1) + ' 轮') : uiText('历史版本') + ' ' + file.versionId.slice(0, 8)) : '', shareError });
@@ -97,13 +98,26 @@
     return rows;
   }
 
-  async function conversationOutputs(context) {
+  async function conversationOutputs(context, active = () => true, retryFiles = new Set()) {
     if (!context || !context.ref) return [];
     const listedAt = Date.now();
     const result = await context.api.outputs(context.ref, { handoff: true });
     if (!result || result.ok === false) throw Error('\u65e0\u6cd5\u8bfb\u53d6\u5f53\u524d\u4f1a\u8bdd\u6210\u679c\uff0c\u8bf7\u91cd\u8bd5');
     let files = typeof context.api.prepareMateOutput === 'function' ? handoffRows(result.artifacts || [], listedAt)
       : await legacyOutputs(context, result.artifacts || []);
+    if (typeof context.api.checkMateOutput === 'function') {
+      for (const file of files) {
+        if (!active()) return [];
+        if (file.shareError || !file.checkDependencies && !retryFiles.has(file.key)) continue;
+        const check = await context.api.checkMateOutput(context.ref, file.artifactId, {
+          at: Number(file.at || 0), pluginRevision: file.pluginRevision, listedAt });
+        if (!check?.ok) file.shareError = check?.reason || '无法读取成果';
+        else {
+          file.packageRevision = check.packageRevision;
+          if (Number.isSafeInteger(check.size)) file.size = check.size;
+        }
+      }
+    }
     for (const item of result.missing || []) files.push({ key: 'local:' + item.artifactId, artifactId: item.artifactId, name: item.name, shareError: '成果原件已不可用' });
     for (const taskId of [...new Set(context.taskIds || [])]) {
       const rows = await context.hub.listAttachments(taskId);
@@ -157,13 +171,11 @@
     return files;
   }
 
-  async function outputPayload(context, files, messageId, cache = new Map()) {
+  async function outputPayload(context, files, messageId) {
     files = files.filter(file => !file.shareError);
     if (files.length > 20) throw Error('一次最多发送 20 份成果，请移除部分文件');
     if (files.reduce((sum, f) => sum + Number(f.size || 0), 0) > 24 * 1024 * 1024)
       throw Error('成果合计不能超过 24 MB，请移除部分文件');
-    const selectedKeys = new Set(files.map(file => file.key));
-    for (const key of cache.keys()) if (!selectedKeys.has(key)) cache.delete(key);
     const prepared = [];
     let website = files.find(file => file.website)?.website;
     let bytes = 0;
@@ -177,20 +189,20 @@
       const action = websiteOutput(file) ? 'share-related' : 'share';
       let result;
       try {
-        result = cache.get(file.key) || (file.listedAt !== undefined
+        result = file.listedAt !== undefined
           ? await context.api.prepareMateOutput(context.ref, file.artifactId, {
-            at: Number(file.at || 0), pluginRevision: file.pluginRevision, listedAt: file.listedAt })
-          : await context.api.artifactAction(context.ref, file.artifactId, action));
+            at: Number(file.at || 0), pluginRevision: file.pluginRevision, packageRevision: file.packageRevision, listedAt: file.listedAt })
+          : await context.api.artifactAction(context.ref, file.artifactId, action);
         if (!result?.ok || typeof result.data !== 'string') throw Error(result?.reason || '无法读取成果');
         if (result.size > 20 * 1024 * 1024) throw Error('单份成果不能超过 20 MB');
         if (file.at && result.at !== file.at) throw Error('成果已更新，请重新打开发送卡');
       } catch (error) {
-        throw Object.assign(Error(file.name + ' · ' + (error.message || '无法读取成果')), { fileKey: file.key });
+        const reason = error.message || '无法读取成果';
+        throw Object.assign(Error(file.name + ' · ' + reason), { fileKey: file.key, reason });
       }
       if (result.website) website ||= result.preview;
       bytes += Number(result.size || 0);
       if (bytes > 24 * 1024 * 1024) throw Error('成果合计不能超过 24 MB');
-      if (file.key) cache.set(file.key, result);
       const versionedName = file.revisionLabel ? result.name.replace(/(\.[^.]+)?$/, ' (' + file.revisionLabel + ')$1') : result.name;
       prepared.push({ name: versionedName, data: result.data });
     }
@@ -408,11 +420,9 @@
       const epoch = ++cardEpoch;
       card.setAttribute('aria-label', '发给 ' + mate.name + ' 的工作进展');
       const context = typeof o.context === 'function' ? o.context() : null;
-      let files = [], loadingFiles = true, loadError = '', sending = false, picking = false, outputWarning = '';
-      let messageId = crypto.randomUUID();
+      let files = [], loadingFiles = false, filesLoaded = false, loadError = '', sending = false, picking = false, outputWarning = '';
       const excluded = new Set();
-      const preparedFiles = new Map();
-      let failedKey, failedReason, showHistory = false;
+      let lastAttempt, showHistory = false;
       card.replaceChildren();
       card.hidden = false;
       const head = document.createElement('div');
@@ -447,7 +457,7 @@
       blank.textContent = '手动填写';
       blank.addEventListener('click', () => {
         summaryStarted = true; summaryRequest++; summarizing = false;
-        box.value = uiText(GREETING) + '\n\n'; messageId = crypto.randomUUID();
+        box.value = uiText(GREETING) + '\n\n'; lastAttempt = undefined;
         summaryStatus.textContent = '手动填写工作进展，附件可按需勾选'; renderFiles(); box.focus();
       });
       const folder = document.createElement('button');
@@ -462,7 +472,7 @@
             files.push({ key: 'folder:' + crypto.randomUUID(), name: picked.name, size: picked.size,
               inlineData: picked.data, kind: picked.website ? 'website-bundle' : 'folder-bundle', website: picked.preview || null });
             outputWarning = picked.website ? '\u7f51\u9875\u5df2\u5b8c\u6574\u6253\u5305\uff0c\u63a5\u6536\u4eba\u65e0\u9700\u4f9d\u8d56\u4f60\u7684 localhost \u6216\u9632\u706b\u5899\u8bbe\u7f6e\u3002' : '';
-            messageId = crypto.randomUUID(); renderFiles();
+            lastAttempt = undefined; renderFiles();
           } else if (picked?.reason) say(picked.reason);
         } catch (error) { say(String(error?.message || '\u6587\u4ef6\u5939\u6253\u5305\u5931\u8d25')); }
         finally { picking = false; if (epoch === cardEpoch) renderFiles(); }
@@ -495,7 +505,7 @@
             if (epoch !== cardEpoch || (context?.ref && o.context?.().ref !== context.ref)) return;
             added.push({ key: 'picked:' + crypto.randomUUID(), name: file.name, size: file.size, inlineData: data });
           }
-          files.push(...added); messageId = crypto.randomUUID();
+          files.push(...added); lastAttempt = undefined;
         } catch (error) { if (epoch === cardEpoch) say(String(error.message || '无法读取文件')); }
         finally { picking = false; if (epoch === cardEpoch) renderFiles(); }
       });
@@ -519,7 +529,7 @@
           const text = typeof result === 'string' ? result : result?.text;
           if (!text || text.length > box.maxLength) throw Error('小结未能生成，请重试或手动填写');
           box.value = text;
-          messageId = crypto.randomUUID();
+          lastAttempt = undefined;
           summaryStatus.textContent = result?.source === 'empty' ? '暂无工作内容，请手动补充后发送' :
             result?.omittedMessages ? '已根据近期对话整理，请核对后发送' : '已整理为工作小结，可修改后发送';
         } catch (error) {
@@ -573,17 +583,11 @@
           check.type = 'checkbox'; check.checked = !excluded.has(file.key); check.disabled = sending || loadingFiles || picking;
           check.addEventListener('change', () => {
             check.checked ? excluded.delete(file.key) : excluded.add(file.key);
-            messageId = crypto.randomUUID(); renderFiles();
+            lastAttempt = undefined; renderFiles();
           });
           const name = document.createElement('span'); name.textContent = file.name + (file.revisionLabel ? ' · ' + file.revisionLabel : ''); name.title = file.relative || file.name;
           const size = document.createElement('small'); size.textContent = file.size == null ? '' : Math.max(1, Math.ceil(file.size / 1024)) + ' KB';
           row.append(check, name, size); list.appendChild(row);
-          if (file.key === failedKey && !excluded.has(file.key)) {
-            const warning = document.createElement('div');
-            warning.className = 'nmate-results-warning'; warning.setAttribute('role', 'alert');
-            warning.textContent = failedReason;
-            list.appendChild(warning);
-          }
         });
         if (historicalCount) results.appendChild(older);
         const unavailable = files.filter(file => file.shareError);
@@ -592,14 +596,15 @@
           results.appendChild(heading);
           for (const file of unavailable) {
             const warning = document.createElement('div'); warning.className = 'nmate-results-warning';
-            warning.textContent = file.name + ' · ' + uiText(file.shareError);
+            const label = file.revisionLabel ? file.name + ' · ' + file.revisionLabel : file.name;
+            warning.textContent = label + ' · ' + uiText(file.shareError);
             results.appendChild(warning);
           }
         }
-        if (unavailable.length || failedKey) {
+        if (unavailable.length) {
           const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = '重新检查';
           retry.disabled = loadingFiles || sending || picking;
-          retry.addEventListener('click', () => loadFiles(true)); results.appendChild(retry);
+          retry.addEventListener('click', loadFiles); results.appendChild(retry);
         }
         send.disabled = loadingFiles || Boolean(loadError) || sending || summarizing || picking;
         fill.disabled = loadingFiles || sending || summarizing;
@@ -607,15 +612,17 @@
         folder.disabled = addFile.disabled = sending || loadingFiles || Boolean(loadError) || picking;
         fill.textContent = summarizing ? '正在总结…' : '重新总结';
       }
-      async function loadFiles(recheck = false) {
-        if (recheck === true && (loadingFiles || sending || picking)) return;
+      async function loadFiles() {
+        if (loadingFiles || sending || picking) return;
         loadingFiles = true; loadError = ''; renderFiles();
         try {
-          const loaded = await conversationOutputs(context);
+          const retryFiles = new Set(files.filter(file => file.shareError).map(file => file.key));
+          const loaded = await conversationOutputs(context, () => epoch === cardEpoch, retryFiles);
           if (epoch !== cardEpoch) return;
           const picked = files.filter(file => /^(?:picked|folder):/.test(file.key));
-          const old = new Set(files.map(file => file.key));
-          if (recheck) {
+          const old = new Map(files.map(file => [file.key, file]));
+          const wasSelected = files.filter(file => !file.shareError && !excluded.has(file.key));
+          if (filesLoaded) {
             const visible = new Set(loaded.map(file => file.key));
             for (const file of files) {
               if (file.artifactId && !visible.has(file.key)) loaded.push({ ...file, shareError: '成果原件已不可用' });
@@ -624,11 +631,17 @@
           files = [...loaded, ...picked];
           let count = picked.filter(file => !excluded.has(file.key)).length;
           for (const file of loaded) {
-            if (file.shareError || (prefill?.fromApp || file.previous) && !old.has(file.key) ||
-                count >= 20 && !old.has(file.key)) excluded.add(file.key);
+            const prior = old.get(file.key);
+            const changed = filesLoaded && (!prior || prior.shareError || prior.at !== file.at || prior.size !== file.size ||
+              prior.pluginRevision !== file.pluginRevision || prior.packageRevision !== file.packageRevision);
+            if (file.shareError || changed || !filesLoaded && (prefill?.fromApp || file.previous || count >= 20)) excluded.add(file.key);
             if (!excluded.has(file.key)) count++;
           }
-          if (recheck) { messageId = crypto.randomUUID(); preparedFiles.clear(); failedKey = ''; }
+          if (filesLoaded) {
+            const kept = new Set(files.filter(file => !file.shareError && !excluded.has(file.key)).map(file => file.key));
+            if (wasSelected.some(file => !kept.has(file.key))) lastAttempt = undefined;
+          }
+          filesLoaded = true;
           outputWarning = '';
           if (loaded.truncated || files.filter(file => !file.shareError && !file.previous).length > 20) {
             outputWarning = prefill?.fromApp ? '请选择要发送的成果（最多20份）' : loaded.truncated
@@ -647,7 +660,7 @@
       box.addEventListener('input', () => {
         summaryStarted = true; summaryRequest++; summarizing = false;
         summaryStatus.textContent = '已手动编辑，发送前请确认内容';
-        messageId = crypto.randomUUID(); renderFiles();
+        lastAttempt = undefined; renderFiles();
       });
       send.addEventListener('click', async () => {
         if (sending || loadingFiles || loadError || summarizing || picking) return;
@@ -657,9 +670,11 @@
         sending = true; box.disabled = true; fill.disabled = blank.disabled = true; renderFiles();
         send.textContent = '正在发送…';
         try {
-          const outputs = await outputPayload(context, files.filter(file => !file.shareError && !excluded.has(file.key)),
-            messageId, preparedFiles);
+          // A transport error can follow a committed send. Replay its exact file order and bytes.
+          const outputs = lastAttempt || await outputPayload(context,
+            files.filter(file => !file.shareError && !excluded.has(file.key)), crypto.randomUUID());
           if (epoch !== cardEpoch || context?.ref && o.context?.().ref !== context.ref) throw Error('发送卡片或账号已变化，请重新选择同事');
+          lastAttempt = outputs;
           const result = typeof o.send === 'function' ? await o.send(mate.id, text, outputs) : null;
           if (result && result.ok === false) throw Error(result.reason || '消息没有发出去');
           if (epoch === cardEpoch) closeCard();
@@ -670,7 +685,12 @@
               : mate.name + ' 现在不在线，这条消息没能送达');
           input.focus();
         } catch (error) {
-          failedKey = error.fileKey; failedReason = error.message;
+          if (error.fileKey) {
+            const unavailable = files.find(file => file.key === error.fileKey);
+            if (unavailable) unavailable.shareError = error.reason;
+            excluded.add(error.fileKey);
+            lastAttempt = undefined;
+          }
           sending = false; box.disabled = false; fill.disabled = blank.disabled = false;
           if (epoch === cardEpoch) renderFiles();
           send.textContent = '发送通知';

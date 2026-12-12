@@ -86,9 +86,9 @@ function htmlDependencyText(text) {
   }
   return parts.length ? parts.join('') + text.slice(start) : text;
 }
-function references(text, extension, includeExternal = false) {
+function references(text, extension, includeExternal = false, withBases = false) {
   if (/^\.html?$/.test(extension)) text = htmlDependencyText(text);
-  const result = [];
+  const result = [], documentUrls = new Set(), workers = new Set();
   const collect = pattern => { for (const m of text.matchAll(pattern)) result.push(m[1]); };
   if (/^\.(?:html?|svg)$/.test(extension)) {
     // A video can need both src and poster. Consume complete attribute values
@@ -122,8 +122,16 @@ function references(text, extension, includeExternal = false) {
     for (const value of css) result.push(...require('./stylesheet-references').references(value));
   }
   if (/^\.(?:html?|m?js)$/.test(extension)) {
-    collect(/\b(?:import|export)\s+(?:[^;\n]*?\s+from\s*)?["']([^"']+)["']/g);
-    collect(/\b(?:import|fetch|Worker)\s*\(\s*["']([^"']+)["']/g);
+    const modules = /\b(?:(?:import|export)\s+(?:[^;\n]*?\s+from\s*)?|import\s*\(\s*)["']([^"']+)["']/g;
+    for (const [, url] of text.matchAll(modules)) {
+      // Bare module specifiers are resolved by the import map or bundler.
+      if (/^(?:\.\.?\/|\/|[a-z][\w+.-]*:)/i.test(url)) result.push(url);
+    }
+    for (const [, api, url] of text.matchAll(/\b(fetch|Worker)\s*\(\s*["']([^"']+)["']\s*(?=[,)])/g)) {
+      if (withBases && !/^(?:[a-z][\w+.-]*:|\/\/|#)/i.test(url)) {
+        (api === 'Worker' ? workers : documentUrls).add(url);
+      } else result.push(url);
+    }
   }
   if (/^\.(?:md|markdown)$/.test(extension)) {
     const markdown = require('../../core/markdown');
@@ -131,7 +139,15 @@ function references(text, extension, includeExternal = false) {
       if (token.type === 'link' || token.type === 'image') result.push(token.href);
     });
   }
-  return [...new Set(result)].filter(v => v && (includeExternal || !/^(?:[a-z][\w+.-]*:|\/\/|#)/i.test(v)));
+  return [...new Set(result)].filter(v => v && (includeExternal || !/^(?:[a-z][\w+.-]*:|\/\/|#)/i.test(v)))
+    .concat([...documentUrls].map(url => ({ url })), [...workers].map(url => ({ url, worker: true })));
+}
+// A fetch uses the active document (or worker) URL, even inside an imported script.
+// Strings in older archive receipts are paths relative to the referring file.
+function dependencyTarget(webRoot, requested, reference, documentDir) {
+  const url = typeof reference === 'string' ? reference : reference.url;
+  if (url.startsWith('/')) return path.posix.join(webRoot, url.slice(1));
+  return path.posix.join(typeof reference === 'string' ? path.posix.dirname(requested) : documentDir, url);
 }
 async function prepare(session, ids, options = {}) {
   if (!session?.cwd || !session.sessionId) throw Error('请重新打开会话后下载成果');
@@ -169,10 +185,14 @@ async function prepare(session, ids, options = {}) {
   if (!Array.isArray(external) || external.length > 50 || external.some(v => typeof v !== 'string' || !v.trim() || v.length > 500)) throw Error('在线依赖清单格式不正确');
   const dependencies = new Set(external);
   let total = 0;
-  async function add(raw, role, webRoot = '.') {
+  const traversed = new Set();
+  async function add(raw, role, webRoot = '.', documentDir = webRoot) {
     const name = safeRelative(raw), lower = name.normalize('NFC').toLowerCase();
     if (evidence.has(evidencePath(name))) throw Error('交付物引用了过程或验证文件：' + name + '，请将实际资源与验证材料分开');
-    if (entries.has(name)) { if (role === 'primary') entries.get(name).role = role; return; }
+    if (entries.has(name)) {
+      if (role === 'primary') entries.get(name).role = role;
+      return follow(name, entries.get(name).bytes, webRoot, documentDir);
+    }
     if (caseNames.has(lower)) throw Error('成果中有大小写或 Unicode 冲突的文件名，请先重命名');
     if (entries.size >= MAX_FILES) throw Error('一份交付最多包含 500 个文件，请精简交付目录');
     const selectedEvidence = evidenceImage && name === selectedName;
@@ -230,19 +250,26 @@ async function prepare(session, ids, options = {}) {
     total += bytes.length; if (total > MAX_BYTES) throw Error('交付内容超过 64 MB');
     const ext = path.extname(name).toLowerCase();
     entries.set(name, { name, sourcePath, bytes, role, st: before, filename: real, sha256: digest, contentType: MIME[ext] || 'application/octet-stream' }); caseNames.add(lower);
+    await follow(name, bytes, webRoot, documentDir);
+  }
+  async function follow(name, bytes, webRoot, documentDir) {
+    const ext = path.posix.extname(name).toLowerCase();
+    if (/^\.html?$/.test(ext)) documentDir = path.posix.dirname(name);
+    const context = JSON.stringify([name, webRoot, documentDir]);
+    if (traversed.has(context)) return;
+    traversed.add(context);
     if (/^\.(?:html?|css|m?js|svg|md|markdown)$/.test(ext) && bytes.length <= 4 * 1024 * 1024) {
       const text = dependencyText(bytes, name);
       if (!/^\.(?:md|markdown)$/.test(ext)) for (const ref of references(text, ext, true)) {
         if (/^(?:https?:)?\/\//i.test(ref) && dependencies.size < 50) dependencies.add(ref.slice(0, 500));
       }
-      for (const ref of references(text, ext)) {
-        let token; try { token = decodeURIComponent(ref.split(/[?#]/)[0]); } catch (_) { throw Error('成果依赖路径无法识别：' + name); }
+      for (const ref of references(text, ext, false, true)) {
+        const url = typeof ref === 'string' ? ref : ref.url;
+        let token; try { token = decodeURIComponent(url.split(/[?#]/)[0]); } catch (_) { throw Error('成果依赖路径无法识别：' + name); }
         if (!token) continue;
         if (external.some(route => typeof route === 'string' && route.startsWith('/') && !route.startsWith('//') && (token === route || token.startsWith(route.replace(/\/$/, '') + '/')))) continue;
-        const relative = token.startsWith('/') ? path.posix.join(webRoot, token.slice(1)) : path.posix.join(path.posix.dirname(name), token);
-        // Bare JS module names are supplied by the project's build/import map.
-        if (/^\.m?js$/.test(ext) && !token.startsWith('.') && !token.startsWith('/')) continue;
-        await add(relative, 'supporting', webRoot);
+        const relative = dependencyTarget(webRoot, name, typeof ref === 'string' ? token : { url: token }, documentDir);
+        await add(relative, 'supporting', webRoot, ref.worker ? path.posix.dirname(relative) : documentDir);
       }
     }
   }
@@ -267,7 +294,7 @@ async function prepare(session, ids, options = {}) {
       // Explicit lists often contain globbed test output. Required references
       // were already traversed above, so dropping optional evidence is safe.
       if (evidence.has(evidencePath(name)) || contract._isProcess({ relative: name, name: path.posix.basename(name) })) continue;
-      await add(name, 'supporting');
+      if (!entries.has(name)) await add(name, 'supporting', path.posix.dirname(spec.path || spec.entry));
     }
   }
   const rows = [...entries.values()].sort((a, b) => a.name < b.name ? -1 : 1);
@@ -300,7 +327,16 @@ async function prepare(session, ids, options = {}) {
       change.after?.exists && change.after.size === row.bytes.length && Math.round(change.after.mtimeMs) === Math.round(row.st.mtimeMs))) ||
     Boolean(manifestStat && Math.round(manifestStat.mtimeMs) >= options.turnSince);
   if (options.completedTurn && !changedInTurn) return { manifest, changedInTurn: false };
-  if (options.metadataOnly) return { manifest, changedInTurn };
+  if (options.metadataOnly) {
+    if (options.maxOutputBytes) {
+      // The ZIP writer stores incompressible entries verbatim. Only compress during
+      // preflight when even the stored form (headers, names, footer) could exceed the cap.
+      const upperBound = bundle ? rows.reduce((sum, row) => sum + 76 + 2 * Buffer.byteLength(row.name), total + 22) : total;
+      if (upperBound > options.maxOutputBytes && (!bundle || (await zip.createEntries(rows)).length > options.maxOutputBytes))
+        throw Error('单份成果不能超过 20 MB');
+    }
+    return { manifest, changedInTurn };
+  }
   const folder = path.posix.dirname(entryPath);
   const bundleTitle = options.mateWebsite && folder !== '.' ? path.posix.basename(folder) : title;
   const filename = bundle ? zipName(bundleTitle) : path.basename(entryPath);
@@ -316,4 +352,4 @@ async function prepare(session, ids, options = {}) {
   return { manifest, bytes, changedInTurn, filename, contentType,
     ...(options.includeEntries ? { entries: rows.map(row => ({ name: row.name, bytes: row.bytes, contentType: row.contentType, role: row.role })) } : {}) };
 }
-module.exports = { prepare, references, dependencyText, safeRelative, deliveryTitle, zipName, MAX_BYTES, MAX_FILES };
+module.exports = { prepare, references, dependencyText, dependencyTarget, safeRelative, deliveryTitle, zipName, MAX_BYTES, MAX_FILES };

@@ -7,8 +7,9 @@ const versions = require('./runtime-artifacts.cjs');
 const drafts = require('../pi-session/plugin-draft-candidates');
 const limit = 20 * 1024 * 1024;
 
-function payload(name, bytes, at) {
+function payload(name, bytes, at, checkOnly = false) {
   if (bytes.length > limit) throw Error('单份成果不能超过 20 MB');
+  if (checkOnly) return { ok: true, size: bytes.length };
   return { ok: true, name, size: bytes.length, at, data: bytes.toString('base64') };
 }
 
@@ -25,7 +26,7 @@ async function fileBytes(session, found, listedAt) {
   return file.bytes;
 }
 
-async function plugin(session, found, app, listedAt) {
+async function plugin(session, found, app, listedAt, checkOnly) {
   const { item, historyArtifacts: reader } = found;
   const identityOf = require('../device-auth').identity;
   let draft;
@@ -52,12 +53,12 @@ async function plugin(session, found, app, listedAt) {
     if (!draft.ok) throw Error(draft.reason);
     if (draft.source?.relative && draft.source.relative !== item.relative) throw Error('成果已更新，请重新打开发送卡');
   }
-  if (draft.kind === 'skill') return payload(draft.skillPackage.name, Buffer.from(draft.skillPackage.base64, 'base64'), item.at);
+  if (draft.kind === 'skill') return payload(draft.skillPackage.name, Buffer.from(draft.skillPackage.base64, 'base64'), item.at, checkOnly);
   // Keep signatures and the original archive encoding when the output was
   // already packaged. Source authorization still applies before releasing it.
   const originalBytes = drafts.ARCHIVE.test(item.relative) ? () => fileBytes(session, found, listedAt) : undefined;
   const exported = await require('../personal-plugins').archiveDraftForSharing(app, draft.body, limit, originalBytes);
-  return payload(exported.name, exported.bytes, item.at);
+  return payload(exported.name, exported.bytes, item.at, checkOnly);
 }
 
 async function prepare(session, id, expected, app) {
@@ -70,12 +71,14 @@ async function prepare(session, id, expected, app) {
   if (Number(item.at || 0) !== expected.at || expected.pluginRevision && item.pluginRevision !== expected.pluginRevision)
     throw Error('成果已更新，请重新打开发送卡');
   if (item.handoffIssue) throw Error(item.handoffIssue);
+  const checkOnly = expected.checkOnly === true;
   let result;
   if ((item.pluginDraft || item.matePlugin || item.name === drafts.DRAFT_NAME || drafts.ARCHIVE.test(item.relative)) && !drafts.SKILL_ARCHIVE.test(item.relative)) {
-    result = await plugin(session, found, app, expected.listedAt);
+    result = await plugin(session, found, app, expected.listedAt, checkOnly);
   } else if (item.kind === 'website' || item.handoffFiles?.length || /\.(?:md|markdown)$/i.test(item.relative)) {
     const website = item.kind === 'website';
-    const options = { mateWebsite: website, listedAt: expected.listedAt };
+    const options = { mateWebsite: website, listedAt: expected.listedAt, metadataOnly: checkOnly,
+      maxOutputBytes: limit };
     if (reader && !item.versionId) {
       const files = reader.packageFiles?.(item) || [];
       const entry = files.find(row => path.join(row.root, row.relative) === found.path);
@@ -89,9 +92,14 @@ async function prepare(session, id, expected, app) {
       options.mateSource = { items: [{ relative: item.relative, title: item.title, handoffFiles: item.handoffFiles }], files: [{ root, relative: item.relative, stamp: item.historicalVersion, recordedStamp: true }] };
     }
     const packaged = await require('./delivery-package-worker').prepare(session, [id], options);
-    result = payload(packaged.filename, packaged.bytes, item.at);
-    if (website) Object.assign(result, { website: true, preview: { status: 'zip_only', entry: packaged.manifest.entryPath } });
-  } else result = payload(path.basename(item.relative || found.path), await fileBytes(session, found, expected.listedAt), item.at);
+    if (expected.packageRevision && expected.packageRevision !== packaged.manifest.revision)
+      throw Error('成果已更新，请重新打开发送卡');
+    if (checkOnly) result = { ok: true, packageRevision: packaged.manifest.revision };
+    else {
+      result = payload(packaged.filename, packaged.bytes, item.at);
+      if (website) Object.assign(result, { website: true, preview: { status: 'zip_only', entry: packaged.manifest.entryPath } });
+    }
+  } else result = payload(path.basename(item.relative || found.path), await fileBytes(session, found, expected.listedAt), item.at, checkOnly);
   await reader?.authorize();
   return result;
 }

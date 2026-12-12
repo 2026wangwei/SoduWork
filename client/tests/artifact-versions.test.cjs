@@ -88,6 +88,26 @@ test('legacy working copies follow each turn’s archived HTML and CSS to its ow
   }
 });
 
+test('a later webpage version retains document-relative fetch data from a previous turn', async t => {
+  const f = fixture(t), runtime = require('../main/conversation/artifact-runtime');
+  const page = title => '<title>' + title + '</title><script src="scripts/game.js"></script>';
+  await f.deliver('first', { 'site/index.html': page('first'), 'site/scripts/game.js': "fetch('levels.json')", 'site/levels.json': '{"level":1}' });
+  const archive = await f.deliver('second', { 'site/index.html': page('second') });
+  fs.rmSync(f.cwd, { recursive: true });
+  const session = { sessionId:f.id, cwd:f.workspace };
+  runtime.bindTurnArchives(session, () => versions.readers(f.profile, f.id, JSON.parse(JSON.stringify(archive)), f.guard));
+  const item = archive.versions.find(row => row.turnId === 'second' && row.relative === 'site/index.html');
+  const prepare = require('../main/conversation/mate-output.cjs').prepare;
+  const id = 'version:' + item.versionId, expected = { listedAt: Date.now(), at: item.metadata.at };
+  const check = await prepare(session, id, { ...expected, checkOnly:true });
+  assert.equal(check.ok, true);
+  assert.equal(check.data, undefined);
+  const delivered = await prepare(session, id, { ...expected, packageRevision:check.packageRevision });
+  const entries = require('../main/plugin-package-reader.cjs')._readEntries(Buffer.from(delivered.data, 'base64'));
+  assert.equal(entries.get('site/levels.json').toString(), '{"level":1}');
+  assert.equal(entries.get('site/index.html').toString(), page('second'));
+});
+
 test('same-name originals from two turns survive later edits, restart and a copied profile', async t => {
   const f = fixture(t);
   await f.deliver('first', { 'report.md': 'A' });
@@ -792,6 +812,9 @@ test('teammate handoff sends the chosen frozen plugin and its independent image 
     'ui/index.html': '<h1>game ' + version + '</h1>', 'assets/icon.svg': '<svg><title>' + version + '</title></svg>',
     'shot.png': 'screenshot ' + version,
   });
+  const incomplete = files('incomplete');
+  delete incomplete['assets/icon.svg'];
+  await f.deliver('incomplete', incomplete);
   await f.deliver('first', files('first'));
   const archive = await f.deliver('second', files('second'));
   fs.rmSync(f.cwd, { recursive: true });
@@ -806,10 +829,13 @@ test('teammate handoff sends the chosen frozen plugin and its independent image 
     ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, BrowserWindow: {},
     session: new Map([[f.id, session]]), workDir: () => f.root });
   const api = { outputs: (ref, options) => handlers.get('pi-session-outputs')(event, ref, options),
+    checkMateOutput: (ref, id, expected) => handlers.get('mate-message-prepare-output')(event, ref, id, { ...expected, checkOnly: true }),
     prepareMateOutput: (...args) => handlers.get('mate-message-prepare-output')(event, ...args) };
   const { artifacts } = await api.outputs(f.id);
   const context = { ref: f.id, api };
   const rows = await mate.conversationOutputs(context);
+  const incompleteDraft = artifacts.find(item => item.turnId === 'incomplete' && item.relative === 'soduwork-plugin-draft.json');
+  assert.match(rows.find(row => row.artifactId === incompleteDraft.artifactId).shareError, /assets\/icon\.svg/);
   const selected = artifacts.filter(item => item.turnId === 'first' &&
     ['soduwork-plugin-draft.json', 'shot.png'].includes(item.relative));
   assert.equal(selected.length, 2);

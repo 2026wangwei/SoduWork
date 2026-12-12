@@ -36,27 +36,29 @@ function dependencies(name, bytes) {
   let refs;
   if (/^\.(?:html?|css|m?js|svg|md|markdown)$/.test(ext)) {
     const { dependencyText, references } = require('./delivery-package');
-    try { refs = references(dependencyText(bytes, name), ext); } catch (_) { return []; }
+    try { refs = references(dependencyText(bytes, name), ext, false, true); } catch (_) { return []; }
   } else if (require('./device-history-plugins.cjs').candidate(name) && ext === '.json') {
     try {
       const parsed = JSON.parse(bytes.toString('utf8'));
-      refs = [...(parsed.resources || []).filter(row => row && !Object.hasOwn(row, 'content')).map(row => row.path),
+      refs = [...(parsed.resources || []).filter(row => typeof row?.path === 'string' && !Object.hasOwn(row, 'content')).map(row => row.path),
         ...Object.keys(require('../../core/plugin-shared-media.cjs').normalize(parsed.sharedMedia))];
       const editRoot = /^(jiyong-development\/[^/]+)\//.exec(name)?.[1];
       if (editRoot && parsed.template === 'app')
         refs.push(path.posix.relative(path.posix.dirname(name), editRoot + '/baseline.json'));
     } catch (_) { return []; }
   } else return [];
-  const result = new Set();
+  const result = new Map();
   for (const ref of refs) {
-    if (typeof ref !== 'string') continue;
+    const url = typeof ref === 'string' ? ref : ref?.url;
+    if (typeof url !== 'string') continue;
     let token;
-    try { token = decodeURIComponent(ref.split(/[?#]/)[0]); } catch (_) { continue; }
-    if (!token || token.length > 500 || token.includes('\\') || /^\.m?js$/.test(ext) && !/^[./]/.test(token)) continue;
-    result.add(token);
+    try { token = decodeURIComponent(url.split(/[?#]/)[0]); } catch (_) { continue; }
+    if (!token || token.length > 500 || token.includes('\\')) continue;
+    const value = typeof ref === 'string' ? token : { ...ref, url: token };
+    result.set(JSON.stringify(value), value);
     if (result.size >= 4000) break;
   }
-  return [...result];
+  return [...result.values()];
 }
 
 // Filesystem case and Unicode rules depend on the source volume. A spelling
@@ -93,8 +95,13 @@ function dependencyLookup(root, byName) {
 }
 
 // Resolve URLs against the spelling used by the referring document, including its archived aliases.
-function dependencyTarget(webRoot, requested, ref) {
-  return ref.startsWith('/') ? path.posix.join(webRoot, ref.slice(1)) : path.posix.join(path.posix.dirname(requested), ref);
+function dependencyNodes(webRoot, requested, documentDir, refs) {
+  if (/\.html?$/i.test(requested)) documentDir = path.posix.dirname(requested);
+  const { dependencyTarget } = require('./delivery-package');
+  return refs.filter(ref => typeof ref === 'string' || typeof ref?.url === 'string').map(ref => {
+    const target = dependencyTarget(webRoot, requested, ref, documentDir);
+    return { target, documentDir: ref.worker ? path.posix.dirname(target) : documentDir };
+  });
 }
 
 // The archive receipt, not a filename supplied by the model, identifies the bytes.
@@ -138,14 +145,14 @@ function record(archive, prior, history, dependencyRows) {
   // this session's verified resources and freeze them beside its new entry.
   const lookup = newDeliveries.length && dependencyLookup(history.root, byName);
   for (const { relative, source, handoffFiles } of newDeliveries) {
-    const webRoot = path.posix.dirname(relative), pending = [{ canonical: relative, requested: relative }];
-    const queued = new Set([relative]);
+    const webRoot = path.posix.dirname(relative), pending = [{ canonical: relative, requested: relative, documentDir: webRoot }];
+    const queued = new Set([JSON.stringify([relative, webRoot])]);
     while (pending.length) {
       const node = pending.pop();
       // Manifest members are workspace relative; embedded URLs resolve against the requested spelling.
-      const targets = (committed.get(node.canonical)?.dependencies || []).map(ref => dependencyTarget(webRoot, node.requested, ref));
-      if (node.canonical === relative && Array.isArray(handoffFiles)) targets.push(...handoffFiles);
-      for (const target of targets) {
+      const targets = dependencyNodes(webRoot, node.requested, node.documentDir, committed.get(node.canonical)?.dependencies || []);
+      if (node.canonical === relative && Array.isArray(handoffFiles)) targets.push(...handoffFiles.map(target => ({ target, documentDir: webRoot })));
+      for (const { target, documentDir } of targets) {
         const row = lookup(target);
         if (!row || row.source.sessionId !== source.sessionId) continue;
         add([row], true, source);
@@ -169,9 +176,10 @@ function record(archive, prior, history, dependencyRows) {
           aliasCounts.set(turnId, count + 1);
           metadataChanged = true;
         }
-        if (!queued.has(target) && queued.size < MAX_FILES) {
-          queued.add(target);
-          pending.push({ canonical, requested: target });
+        const visit = JSON.stringify([target, documentDir]);
+        if (!queued.has(visit) && queued.size < MAX_FILES) {
+          queued.add(visit);
+          pending.push({ canonical, requested: target, documentDir });
         }
       }
     }
@@ -509,9 +517,10 @@ async function workingCopyVersions(profile, id, turn, requestedVersionId, author
   for (const row of turn) for (const alias of row.aliases || []) if (!byName.has(alias)) byName.set(alias, row);
   const refs = new Map();
   for (const entry of turn.filter(row => !row.resource && !recordedEvidence(row.metadata))) {
-    const webRoot = path.posix.dirname(entry.relative), pending = [entry.relative], seen = new Set(pending);
+    const webRoot = path.posix.dirname(entry.relative), pending = [{ target: entry.relative, documentDir: webRoot }];
+    const seen = new Set([JSON.stringify([entry.relative, webRoot])]);
     while (pending.length && unknown.size) {
-      const requested = pending.pop(), row = byName.get(requested);
+      const { target: requested, documentDir } = pending.pop(), row = byName.get(requested);
       if (row.metadata.size > 4 * 1024 * 1024 || !/\.(?:html?|css|m?js|svg|md|markdown|json)$/i.test(row.relative)) continue;
       if (!refs.has(row)) {
         await authorize();
@@ -520,12 +529,12 @@ async function workingCopyVersions(profile, id, turn, requestedVersionId, author
         if (!bytes || digest(bytes) !== row.sha256) throw Error('成果原件已变化');
         refs.set(row, dependencies(row.relative, bytes));
       }
-      for (const ref of refs.get(row)) {
-        const target = dependencyTarget(webRoot, requested, ref), dependency = byName.get(target);
-        if (!dependency || seen.has(target) || seen.size >= MAX_FILES || screenshots.isReserved(dependency.relative)) continue;
+      for (const node of dependencyNodes(webRoot, requested, documentDir, refs.get(row))) {
+        const dependency = byName.get(node.target), visit = JSON.stringify([node.target, node.documentDir]);
+        if (!dependency || seen.has(visit) || seen.size >= MAX_FILES || screenshots.isReserved(dependency.relative)) continue;
         if (unknown.delete(dependency)) included.add(dependency);
-        seen.add(target);
-        pending.push(target);
+        seen.add(visit);
+        pending.push(node);
       }
     }
   }

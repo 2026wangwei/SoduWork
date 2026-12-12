@@ -60,7 +60,9 @@ async function capture(session, ids, options = {}) {
       snapshot: { status: session.snapshot?.()?.status }, inFlight: Boolean(session.inFlight?.()),
       taskTitle: String(session.taskTitle || ''),
       sessionTitle: String(session.historyRow?.()?.title || ''),
-      options: { snapshot: indexed, frozen: frozenSource, mateWebsite: options.mateWebsite, listedAt: options.listedAt, completedTurn: Boolean(options.completedTurn), turnSince: options.turnSince || 0 } } });
+      options: { snapshot: indexed, frozen: frozenSource, mateWebsite: options.mateWebsite, listedAt: options.listedAt,
+        metadataOnly: options.metadataOnly, maxOutputBytes: options.maxOutputBytes,
+        completedTurn: Boolean(options.completedTurn), turnSince: options.turnSince || 0 } } });
     active.add(worker);
     timer = setTimeout(() => finish(Error('成果整理较慢，文件已保留，可稍后重试保存')), options.completedTurn ? 2000 : 120000);
     worker.on('message', message => {

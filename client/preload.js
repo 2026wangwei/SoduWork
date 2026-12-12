@@ -117,6 +117,7 @@ const conversationSession = {
   artifactAction: (ref, artifactId, action) =>
     ipcRenderer.invoke('pi-session-artifact-action', ref, artifactId, action),
   prepareMateOutput: (ref, id, expected) => ipcRenderer.invoke('mate-message-prepare-output', ref, id, expected),
+  checkMateOutput: (ref, id, expected) => ipcRenderer.invoke('mate-message-prepare-output', ref, id, { ...expected, checkOnly: true }),
   pickShareFolder: () => ipcRenderer.invoke('mate-message-pick-folder'),
   attachmentImage: (ref, token, mode) =>
     ipcRenderer.invoke('pi-session-attachment-image', ref, token || '', mode || 'full'),
