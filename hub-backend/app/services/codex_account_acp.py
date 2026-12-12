@@ -18,15 +18,23 @@ LEGACY_MESSAGE = ("这条 Codex 历史会话使用旧版权限通道。请先切
 
 
 def adapter_bin() -> str:
-    from . import acp_agents
+    from . import acp_agents, agent_npm_runtime
+    if own := agent_npm_runtime.isolated_bin("codex", acp_agents.CATALOG["codex-harness"]["bins"]):
+        return own
     return acp_agents.find_bin("codex-harness") or ""
 
 
-def runtime_issue() -> str:
-    if not adapter_bin():
+def adapter_owner(selected: str) -> str:
+    from . import agent_environments
+    return "codex" if agent_environments.under(selected, agent_environments.prefix("codex")) else "codex-harness"
+
+
+def runtime_issue(selected: str | None = None) -> str:
+    selected = adapter_bin() if selected is None else selected
+    if not selected:
         return MISSING_ADAPTER
     from . import agent_npm_runtime
-    issue = agent_npm_runtime.node_env("codex-harness")
+    issue = agent_npm_runtime.node_env(adapter_owner(selected), executable=selected)
     return str((issue or {}).get("why") or "")
 
 
@@ -59,11 +67,12 @@ def command_argv(exe: str, args: list, ws: str, cfg: dict) -> list:
         return [exe, *args]
     if not cfg.get("accessPolicy") or "--soduwork-session" not in args:
         raise ValueError("Codex 权限通道与会话启动参数不一致")
-    issue = runtime_issue()
+    selected = adapter_bin()
+    issue = runtime_issue(selected)
     if issue:
         raise RuntimeError(issue)
     from . import acp_agents
-    return acp_agents.command_argv("codex", adapter_bin(), args, ws, cfg)
+    return acp_agents.command_argv("codex", selected, args, ws, cfg)
 
 
 def prepare_env(env: dict, cfg: dict, native_bin: str, *, runtime_root: str = "") -> None:

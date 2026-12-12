@@ -427,6 +427,9 @@ function openDeskWindow(payload, sourceWin) {
   if (p.createRequirement === true) q.createRequirement = '1';
   if (p.approvalId) q.approvalId = String(p.approvalId);
   if (p.console) q.console = '1';
+  // A preferences window can open an install conversation before the workspace
+  // exists. Deliver its structured draft once the new renderer can receive IPC.
+  if (panel === 'workspace' && p.agentInstallRequest && p.newSession) win._pendingDeskTarget = p;
   win.loadFile(path.join(rendererDirectory, 'desk.html'), { query: q });
   attachWorkWindowRecovery(win, windowKey);
   /*

@@ -2,9 +2,9 @@
 
 **简体中文** · [English](codebuddy-acp.en.md) · [文档导航](README.zh-CN.md)
 
-在 **设置 → 引擎管理 → Agent** 选择执行机，找到 **CodeBuddy Code** 并点击 **装上**。SoduWork 在该执行机的私有目录安装固定版本 `@tencent-ai/codebuddy-code@2.191.0`。如果已检测到 CodeBuddy，直接打开 **详情**。
+在 **设置 → 引擎管理 → Agent** 找到 **CodeBuddy Code**，点击 **装上**。SoduWork 会打开新的 Pi 对话，并填入所选执行机与底座。发送提示词，核对安装卡，再点击 **确认安装**。所选 Runner 会准备 Node.js 22.23.3，将固定版本 `@tencent-ai/codebuddy-code@2.191.0` 安装至 CodeBuddy 的独立包目录。如果已经安装，可在管理卡上打开 **详情**。
 
-在 **详情** 中复制账号授权命令，用运行 Runner 的系统账号在同一台机器的终端执行，按 CodeBuddy 提示完成登录。回到卡片点击 **测一下**。该测试通过 `codebuddy --acp` 发起真实请求并核对回复，可能消耗厂商额度。通过后可在本机对话或派发任务时选用 **CodeBuddy Code**。[CodeBuddy 登录指南](https://www.codebuddy.cn/docs/cli/quickstart) · [支持的 ACP 底座](acp-runtimes.md)
+从安装会话或 **详情** 中复制账号命令，用运行目标 Runner 的系统账号打开终端，执行命令并完成厂商登录。回到会话点击 **运行实测**，或在管理页点击 **测一下**。测试通过 `codebuddy --acp` 发起真实请求并核对回复，可能消耗厂商额度。安装完成和执行测试分别记录。[CodeBuddy 登录指南](https://www.codebuddy.cn/docs/cli/quickstart) · [支持的 ACP 底座](acp-runtimes.md)
 
 以下自定义配方适用于希望给另一份 CodeBuddy 安装使用独立标识和配置的用户。
 

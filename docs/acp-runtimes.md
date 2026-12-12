@@ -2,11 +2,12 @@
 
 **简体中文** · [English](acp-runtimes.en.md) · [文档](README.zh-CN.md)
 
-在 **设置 → 引擎管理 → Agent** 选择要执行任务的机器，并在对应底座的卡片上操作。安装、登录和测试均针对这台执行机。远程 Runner 用自己的操作系统账号保存厂商配置。
+在 **设置 → 引擎管理 → Agent** 中，找到目标执行机上的底座卡片。
 
-1. 卡片显示 **装上** 时，点击后等待下载和安装结束。SoduWork 将固定版本写入自己的安装目录。显示 **安装说明** 或 **平台说明** 时，打开厂商指南，按该执行机的平台要求安装，并让 Runner 能找到 ACP 命令。若更改了 Runner 的启动环境，重启该 Runner 后点击 **重新探测**。MuseApp 使用 **配置服务**。
-2. 打开 **详情** 查看账号或模型配置要求。若提供终端命令，在所选执行机上使用运行 Runner 的系统账号执行它。命令已包含实际程序路径，可用于安装在私有目录中的 CLI。只提供 ACP 桥的底座需在对应厂商 CLI 或服务中完成登录。
-3. 点击 **测一下**。测试向厂商模型发出一个简短请求，并核对回复，可能消耗厂商额度。看到可执行文件路径说明 Runner 已找到安装。首次测试成功后，再用该执行机派发任务。
+1. 点击 **装上**，SoduWork 会打开新的本机 Pi 对话，并将所选执行机和底座填入提示词。发送这条提示词，查看会话中的安装卡。在普通对话中讨论安装不会触发托管安装作业。
+2. 核对安装卡上的机器、安装方式和运行时版本，点击 **确认安装** 才会开始下载。卡片显示进度，并在安装完成后重新探测。卡片显示 **安装说明** 或 **平台说明** 时，请按厂商指南安装，再在目标 Runner 上重新探测。MuseApp 使用 **配置服务**。
+3. 底座需要账号或模型配置时，在目标执行机上用运行 Runner 的系统账号操作。如果卡片提供终端命令，可直接复制。只提供 ACP 桥的底座通过对应厂商 CLI 或服务完成登录。
+4. 准备好后点击 **运行实测**。测试会发送简短请求并核对回复，可能消耗厂商额度。安装结果和实测结果分别记录。重开会话会显示上次记录的结果，可点击 **重新检查** 查看当前状态。
 
 ## 底座和启动命令
 
@@ -29,21 +30,23 @@
 | Google Antigravity | `antigravity` | 原生发行包 | `agy acp --process-per-session` |
 | MiniMax Code | `mcode` | 私有 npm | `mcode acp` |
 | OpenClaw | `openclaw` | 私有 npm | `openclaw acp` |
-| Hermes Agent | `hermes` | 厂商安装 | `hermes acp` |
+| Hermes Agent | `hermes` | 独立 Python 环境 | `hermes acp` |
 | Reasonix | `reasonix` | 私有 npm | `reasonix acp` |
 | Qoder CLI CN | `qoderclicn` | 私有 npm | `qoderclicn --acp` |
 | TRAE CLI | `traecli` | 厂商安装 | `traecli acp serve` |
-| QwenPaw | `qwenpaw` | 厂商安装 | `qwenpaw acp` |
+| QwenPaw | `qwenpaw` | 独立 Python 环境 | `qwenpaw acp` |
 | ZeroClaw | `zeroclaw` | 厂商安装 | `zeroclaw acp` |
-| Oh My Pi | `omp` | 厂商安装 | `omp acp` |
+| Oh My Pi | `omp` | 原生发行包 | `omp acp` |
 | CodeArts Agent | `codearts` | 厂商安装 | `codearts acp` |
 | DevEco Code | `deveco` | 私有 npm | `deveco acp` |
 | ZCode | `zcode` | 厂商安装 | `zcode-acp-server` |
 | MuseApp | `museapp` | 服务配置 | 内置 receptionist v1 协议桥 |
 
-在列出的 26 个底座中，12 个提供固定版本 npm 安装，4 个在有对应发行产物的平台提供原生安装，9 个使用厂商安装指南，MuseApp 连接已部署的服务。原生安装会核对发行包的 SHA-256。Muse Code 覆盖 macOS、Linux、Windows 的 x64 和 arm64，Cursor Agent、Devin CLI、Google Antigravity 覆盖 Windows x64 和 arm64。其他平台可从对应卡片打开厂商指南。
+这 26 个适配器中，12 个使用私有 npm 包，5 个在支持的平台使用原生发行包，2 个使用托管 Python 环境，6 个按厂商指南安装，MuseApp 连接已部署的服务。每个 npm 底座有独立包目录。SoduWork 为这些底座提供 Node.js 22.23.3，其中 OpenClaw 使用 Node.js 24.18.0。Hermes Agent 和 QwenPaw 各自使用基于 Python 3.12.15 的独立虚拟环境。同版本解释器可以复用经过校验的下载。包和虚拟环境归各底座所有。远程 Runner 在自己的机器上准备文件。
 
-在有平台限制的 npm 配方中，Copilot、Droid、Grok 和 Reasonix 提供上述三个系统的 x64 和 arm64 包。DimCode 提供 macOS 和 Linux 的两种架构及 Windows x64。DevEco Code 提供 macOS 两种架构及 Windows x64。其余配方沿用厂商的 Node.js 版本和主机依赖要求，详情中的来源链接列出安装前提。
+原生发行包在安装时校验 SHA-256。Muse Code 和 Oh My Pi 提供 macOS、Linux、Windows 的 x64 和 arm64 包，Oh My Pi 的独立程序自带 Bun。Cursor Agent、Devin CLI、Google Antigravity 提供 Windows x64 和 arm64 原生包。目标机器可用的发行包以卡片为准。厂商认证、凭据和远程服务仍由厂商程序及运行 Runner 的系统账号管理。
+
+在有平台限制的 npm 配方中，Copilot、Droid、Grok 和 Reasonix 提供上述三个系统的 x64 和 arm64 包。DimCode 提供 macOS 和 Linux 的两种架构及 Windows x64。DevEco Code 提供 macOS 两种架构及 Windows x64。其他平台依赖可从卡片的厂商来源链接查询。
 
 Claude ACP 在 Windows 上需要 Git，并沿用 Claude Code 登录或 API 配置。MiniMax 的 npm 包提供 `code-acp`，首次启动可能下载 `mcode`。Qoder 国际版与中国版使用独立的 npm 包和账号。OpenClaw 需先配置并启动 Gateway。Amp、ZCode 还需要各自的主程序和 ACP 桥。Muse Code 使用厂商实验性 ACP 模式。
 

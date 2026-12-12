@@ -18,6 +18,7 @@ import threading
 from contextlib import nullcontext
 from pathlib import Path
 
+from . import agent_environments
 from .agent_version_probe import probe as cached_probe
 
 NODE_MINIMUMS = {
@@ -28,7 +29,7 @@ NODE_MINIMUMS = {
     "codex": (20, 0, 0),
     "kimi": (22, 19, 0),
 }
-_INSTALL_LOCK = threading.Lock()
+_INSTALL_LOCK = threading.RLock()
 _NODE_IDENTITY = """(() => {
   const identity = {node:process.versions.node, electron:!!process.versions.electron,
                     platform:process.platform, arch:process.arch, libc:''};
@@ -59,15 +60,17 @@ def version_tuple(value: str) -> tuple[int, int, int]:
     return tuple(int(match.group(i) or 0) for i in (1, 2, 3)) if match else (0, 0, 0)
 
 
-def private_prefix(data_root: str = "") -> str:
+def private_prefix(data_root: str = "", *, key: str = "") -> str:
+    if owner := (key or (not data_root and agent_environments.installing_key())):
+        return str(agent_environments.prefix(owner))
     if not data_root:
         from .local_base import _data_root
         data_root = _data_root()
     return os.path.join(os.path.abspath(data_root), "agent-runtimes", "npm")
 
 
-def private_root() -> str:
-    prefix = private_prefix()
+def private_root(*, key: str = "") -> str:
+    prefix = private_prefix(key=key)
     if not prefix:
         return ""
     return os.path.join(prefix, *(('node_modules',) if sys.platform == 'win32' else ('lib', 'node_modules')))
@@ -78,12 +81,12 @@ def private_bin_dir(prefix: str = "") -> str:
     return (prefix if sys.platform == "win32" else os.path.join(prefix, "bin")) if prefix else ""
 
 
-def package_roots(legacy_root: str = "") -> list[str]:
-    return list(dict.fromkeys(p for p in (private_root(), legacy_root) if p))
+def package_roots(legacy_root: str = "", *, key: str = "") -> list[str]:
+    return list(dict.fromkeys(p for p in (private_root(key=key), private_root(), legacy_root) if p))
 
 
-def package_entry(package: str, command: str, legacy_root: str = "") -> str:
-    for root in package_roots(legacy_root):
+def package_entry(package: str, command: str, legacy_root: str = "", *, key: str = "") -> str:
+    for root in package_roots(legacy_root, key=key):
         directory = Path(root).joinpath(*package.split("/"))
         try:
             info = json.loads((directory / "package.json").read_text(encoding="utf-8"))
@@ -107,8 +110,18 @@ def package_engine(package: str, legacy_root: str = "") -> str:
     return ""
 
 
-def private_bin(names) -> str:
-    directory = private_bin_dir()
+def private_bin(names, *, key: str = "") -> str:
+    for directory in dict.fromkeys(filter(None, [private_bin_dir(private_prefix(key=key)), private_bin_dir()])):
+        if found := _in_bin(directory, names):
+            return found
+    return ""
+
+
+def isolated_bin(key, names):
+    return _in_bin(private_bin_dir(private_prefix(key=key)), names)
+
+
+def _in_bin(directory, names):
     if directory:
         for name in names:
             # npm's Windows shim without an extension is a POSIX shell script.
@@ -227,8 +240,11 @@ def resolve(*, minimum: tuple[int, int, int] = (22, 19, 0),
     return next(iter(compatible or [p for p in candidates if p["npm"]] or candidates), {})
 
 
-def runtime_target(pair: dict | None = None) -> tuple[str, str]:
+def runtime_target(pair: dict | None = None, *, key: str = "") -> tuple[str, str]:
     """Native npm dependencies must match Node, including Rosetta installations."""
+    if pair is None and key and (agent_environments.installing_key() == key or agent_environments.owns_npm(key)):
+        system, _, arch = agent_environments.target().partition("-")
+        return system, arch
     pair = resolve() if pair is None else pair
     system, arch = str(pair.get("platform") or ""), str(pair.get("arch") or "")
     if system == sys.platform and arch in {"x64", "arm64"}:
@@ -313,6 +329,9 @@ def environment(pair: dict, *, install: bool = False) -> dict:
 
 def activate_environment(data_root: str = "") -> None:
     """Restore installed CLI visibility on Runner startup; no IO mutations."""
+    if agent_environments.installing_key():
+        # Per-agent prefixes are selected at launch and never go on the Runner's PATH.
+        return
     prefix = private_prefix(data_root)
     if prefix:
         path = private_bin_dir(prefix)
@@ -323,7 +342,24 @@ def activate_environment(data_root: str = "") -> None:
         os.environ["PATH"] = environment(pair)["PATH"]
 
 
-def node_env(key: str = "", *, engine: str = "") -> dict:
+def bind_agent_environment(env: dict, key: str, executable: str) -> None:
+    if not key or not executable or agent_environments.recipe(key)[0] != "node":
+        return
+    prefix = agent_environments.prefix(key)
+    if not agent_environments.under(executable, prefix):
+        return
+    node, _npm = agent_environments.interpreter(key, installed=True)
+    if not node.is_file():
+        raise RuntimeError("此底座绑定的 Node.js 环境缺失，请修复安装。")
+    for name in list(env):
+        if name.upper() in {"NODE_PATH", "NPM_CONFIG_CACHE", "NPM_CONFIG_PREFIX"}:
+            env.pop(name)
+    paths = [str(node.parent), private_bin_dir(str(prefix)), *env.get("PATH", "").split(os.pathsep)]
+    env.update(PATH=os.pathsep.join(dict.fromkeys(paths)), NPM_CONFIG_PREFIX=str(prefix),
+               NPM_CONFIG_CACHE=str(prefix / "cache"))
+
+
+def node_env(key: str = "", *, engine: str = "", executable: str = "") -> dict:
     import socket
     required = NODE_MINIMUMS.get(key, (0, 0, 0))
     # Existing package versions can legitimately support an older runtime than
@@ -337,13 +373,23 @@ def node_env(key: str = "", *, engine: str = "") -> dict:
         required = max(required, NODE_MINIMUMS[key])
     # Preserve the resolver's modern-pair preference (also used for native
     # dependency architecture), while allowing a package to require a newer pair.
-    pair = resolve(minimum=max(required, (22, 19, 0)), fallback_minimum=required)
+    scoped = bool(key and agent_environments.recipe(key)[0] == "node" and (agent_environments.installing_key() == key or
+                           agent_environments.under(executable, agent_environments.prefix(key))))
+    if scoped:
+        node, npm = agent_environments.interpreter(key, installed=True)
+        version = agent_environments.version_for(key, installed=True)
+        pair = {"nodePath": str(node), "node": "v" + version, "npmPath": str(npm),
+                "platform": sys.platform, "arch": agent_environments.target().split("-")[-1],
+                "npm": _probe((str(node), str(npm), "--version"), (_stamp(str(node)), _stamp(str(npm)))) if node.is_file() and npm.is_file() else ""}
+    else:
+        pair = resolve(minimum=max(required, (22, 19, 0)), fallback_minimum=required)
     actual = version_tuple(pair.get("node", ""))
     has_runtime = bool(pair.get("nodePath") and pair.get("npm"))
     compatible = not any(required) or actual >= required
     why = ""
     if not has_runtime:
-        why = "Runner 需要可独立运行的 Node.js 和 npm；客户端内置 Electron 不能替代 npm 运行环境。"
+        why = ("独立 Node.js 环境缺失或损坏，请在底座管理中修复安装。" if scoped else
+               "Runner 需要可独立运行的 Node.js 和 npm；客户端内置 Electron 不能替代 npm 运行环境。")
     elif not compatible:
         why = f"Node.js {pair.get('node', 'unknown')} 不满足 {key} 要求，需要 >= {'.'.join(map(str, required))}。"
     from .local_base import _npm_root

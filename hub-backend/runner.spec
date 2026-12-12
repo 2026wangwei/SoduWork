@@ -71,6 +71,8 @@ hidden = [
     "app.services.opencode_access",
     "app.services.acp_agents",
     "app.services.acp_native_packages",
+    "app.services.agent_environments",
+    "app.services.agent_python_packages",
     "app.services.acp_bridge",
     "app.services.museapp_acp",
     "app.services.runtime_images",
@@ -108,6 +110,7 @@ a = Analysis(
     binaries=winpty_binaries,
     datas=(winpty_datas + [
         (os.path.join(backend, "app", "agent_catalog.json"), "app"),
+        (os.path.join(backend, "app", "agent_toolchains.json"), "app"),
         (os.path.join(backend, "app", "services", "dsh_session_storage.mjs"), "app/services"),
         (os.path.join(backend, "app", "services", "dsh_acp_settlement.mjs"), "app/services"),
         (os.path.join(backend, "app", "services", "kimi_acp_outcome.mjs"), "app/services"),

@@ -47,6 +47,32 @@ class AccountAcpTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Codex"):
             prof["resume"]("old-exec", "work", str(self.work), {"accessPolicy": self.policy})
 
+    def test_account_acp_uses_the_node_bound_to_the_selected_windows_bridge(self):
+        from app.services import agent_environments as environments, agent_npm_runtime as npm
+        template = json.loads((Path(__file__).parent / 'tests/fixtures/npm-node-shims.json').read_text())['cmd']
+        for owner in ('codex', 'codex-harness'):
+            with self.subTest(owner=owner):
+                prefix = self.root / owner
+                package = prefix / 'node_modules/@agentclientprotocol/codex-acp'
+                package.mkdir(parents=True)
+                entry = package / 'cli.js'
+                entry.write_text('// fixture', encoding='utf8')
+                (package / 'package.json').write_text(json.dumps({'name':account.PACKAGE,
+                    'bin':{'codex-acp':'cli.js'}, 'engines':{'node':'>=20'}}))
+                shim = prefix / 'codex-acp.cmd'
+                shim.write_text(template.replace('@fixture/agent','@agentclientprotocol/codex-acp')
+                                .replace('@fixture\\agent','@agentclientprotocol\\codex-acp'))
+                node = str(self.root / owner / 'private node.exe')
+                with patch.object(environments, 'prefix', side_effect=lambda key:self.root / key), \
+                        patch.object(npm, 'node_env', return_value={'ok':True,'nodePath':node}) as pair, \
+                        patch.object(account,'adapter_bin',return_value=str(shim)):
+                    args = account.start_args('new', 'work', str(self.work), {'accessPolicy':self.policy})
+                    command = account.command_argv('codex.exe', args, str(self.work), {
+                        account.TRANSPORT_KEY:account.TRANSPORT, 'accessPolicy':self.policy})
+                    self.assertEqual(command[-3:], ['--', node, str(entry)])
+                    self.assertEqual(pair.call_args.args, (owner,))
+                    self.assertEqual(pair.call_args.kwargs['executable'], str(shim))
+
     def test_account_environment_ignores_company_gateway_and_preserves_personal_login(self):
         cfg = {account.TRANSPORT_KEY: account.TRANSPORT, "accessPolicy": self.policy,
                "llm": {"key": "company-secret", "base": "https://company.invalid", "model": "managed"}}

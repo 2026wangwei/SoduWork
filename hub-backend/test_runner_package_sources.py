@@ -29,6 +29,7 @@ class RunnerPackageSourcesTest(unittest.TestCase):
         self.write("hub-backend/runner_main.py", "from app.services import root\n")
         self.write("hub-backend/app/__init__.py", "")
         self.write("hub-backend/app/agent_catalog.json", '{"schemaVersion":1,"agents":[]}')
+        self.write("hub-backend/app/agent_toolchains.json", '{}')
         self.write("hub-backend/app/services/__init__.py", "")
         self.write("hub-backend/app/services/root.py", "from . import child\nfrom .. import db\n")
         self.write("hub-backend/app/services/child.py", "value = 1\n")
@@ -70,13 +71,18 @@ class RunnerPackageSourcesTest(unittest.TestCase):
         self.write("hub-backend/app/services/child.py", "from .new_dependency import value\n")
         self.assertIn(added, runner_sources.build_inputs(self.backend, self.project))
 
-    def test_agent_declaration_changes_require_a_fresh_runner(self):
-        for source in runner_sources.build_inputs(self.backend, self.project):
-            os.utime(source, (1000, 1000))
-        os.utime(self.binary, (2000, 2000))
-        os.utime(self.backend / "app/agent_catalog.json", (3000, 3000))
-        runner_sources._STAMP_CACHE.clear()
-        self.assertTrue(runner_enroll.packages_info()["windows"]["stale"])
+    def test_agent_declarations_and_pinned_toolchains_ship_in_source_and_invalidate_the_runner(self):
+        for name in ("app/agent_catalog.json", "app/agent_toolchains.json"):
+            with self.subTest(resource=name):
+                for source in runner_sources.build_inputs(self.backend, self.project):
+                    os.utime(source, (1000, 1000))
+                os.utime(self.binary, (2000, 2000))
+                source = self.backend / name
+                os.utime(source, (3000, 3000))
+                runner_sources._STAMP_CACHE.clear()
+                self.assertTrue(runner_enroll.packages_info()["windows"]["stale"])
+                with tarfile.open(runner_enroll.source_package(), "r:gz") as archive:
+                    self.assertEqual(archive.extractfile("hub-backend/" + name).read(), source.read_bytes())
 
     def test_dsh_adapter_resources_require_a_fresh_runner(self):
         for name in ("dsh_session_storage.mjs", "dsh_acp_settlement.mjs",

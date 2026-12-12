@@ -898,7 +898,11 @@ test('a declared multi-file handoff preserves a supporting file and identifies a
   const rows = runtime.decorate(f.id, await runtime.snapshotAsync(session));
   const report = rows.find(row => row.name === 'report.csv');
   assert.deepEqual(report.handoffFiles, ['legend.txt']);
-  const expected = { at: report.at, listedAt: Date.now() - 60_000 };
+  // Windows file timestamps can be ahead of Date.now() just after the fixture writes.
+  const fileTimes = ['.soduwork/delivery.json', report.name, ...report.handoffFiles]
+    .map(relative => fs.statSync(path.join(f.cwd, relative)).ctimeMs);
+  // Keep the renderer clock behind every member to exercise content-based validation.
+  const expected = { at: report.at, listedAt: Math.floor(Math.min(...fileTimes)) - 60_000 };
   const check = await prepare(session, report.artifactId, { ...expected, checkOnly: true });
   assert.match(check.packageRevision, /^[a-f0-9]{64}$/);
   expected.packageRevision = check.packageRevision;
@@ -912,5 +916,5 @@ test('a declared multi-file handoff preserves a supporting file and identifies a
   manifest.deliverables[0].files.pop();
   fs.writeFileSync(path.join(f.cwd, '.soduwork/delivery.json'), JSON.stringify(manifest));
   fs.unlinkSync(path.join(f.cwd, 'legend.txt'));
-  await assert.rejects(prepare(session, report.artifactId, expected), /legend.txt/);
+  await assert.rejects(prepare(session, report.artifactId, expected), /成果依赖缺失：legend\.txt/);
 });
