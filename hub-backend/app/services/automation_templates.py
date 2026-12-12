@@ -15,10 +15,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import AppSetting
+from . import template_catalog_revision as catalog_revision
 from .localized_text import normalize_locales as _locales
 from .schedule_custom import parse_custom_rule
-from .schedule_timing import EVERY, clean_month_days, clean_weekdays, parse_run_at, parse_schedule_date
-from . import template_catalog_revision as catalog_revision
+from .schedule_timing import (
+    EVERY,
+    clean_month_days,
+    clean_weekdays,
+    parse_run_at,
+    parse_schedule_date,
+)
 
 SETTING_KEY = "automation_templates_v1"
 MAX_ITEMS = 100
@@ -56,14 +62,15 @@ def _timing(raw: dict) -> dict:
         timing["runAt"] = parse_run_at(raw.get("runAt")).isoformat()
         return timing
     if every == "custom":
-        rule = raw.get("customRule")
+        rule = raw.get("customRule", "")
         parsed = parse_custom_rule(rule, default_zone=timing["timeZone"])
         timing.update(customRule=rule.strip(), timeZone=parsed.zone_name)
         return timing
-    timing["startDate"] = parse_schedule_date(raw.get("startDate"), "开始日期") or ""
-    timing["endDate"] = parse_schedule_date(raw.get("endDate"), "结束日期") or ""
-    if timing["startDate"] and timing["endDate"] and timing["startDate"] > timing["endDate"]:
+    start_date = parse_schedule_date(raw.get("startDate"), "开始日期") or ""
+    end_date = parse_schedule_date(raw.get("endDate"), "结束日期") or ""
+    if start_date and end_date and start_date > end_date:
         raise ValueError("开始日期不能晚于结束日期")
+    timing.update(startDate=start_date, endDate=end_date)
     if every == "weekly":
         days = clean_weekdays(raw.get("weekdays", timing["weekday"]))
         if not days:
