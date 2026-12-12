@@ -4,6 +4,13 @@
    the target-language catalog by the same key after template matching). */
 (function (global) {
   const messages = {
+    "未包含的成果": "포함되지 않은 결과물",
+    "历史版本": "이전 버전",
+    "历史版本（{value1}）": "이전 버전 ({value1})",
+    "成果原件已不可用": "결과물 원본을 사용할 수 없습니다",
+    "插件文件不完整": "플러그인 파일이 누락되었습니다",
+    "缺少插件文件：{value1}": "플러그인 파일 누락: {value1}",
+    "缺少成果的历史文件记录": "저장된 결과물 파일 기록이 없습니다",
     "models.pi.hubOffline": "Hub 모델 목록을 불러올 수 없습니다",
     "models.pi.unknown": "선택할 수 있는 채팅 모델을 확인할 수 없습니다",
     "models.pi.retry": "모델 목록 다시 불러오기",

@@ -44,8 +44,7 @@ if (typeof electron === 'string') {
   }
   async function type(win, selector, value) {
     await click(win, selector);
-    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'A', modifiers: ['control'] });
-    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'A', modifiers: ['control'] });
+    win.webContents.selectAll();
     await win.webContents.insertText(value); await tick();
   }
   async function shot(win, name) {

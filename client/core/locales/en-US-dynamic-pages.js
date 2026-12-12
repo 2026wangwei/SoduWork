@@ -1,5 +1,14 @@
 (function (global) {
   const messages = {
+    "未包含的成果": "Outputs not included",
+    "重新检查": "Check again",
+    "历史版本": "Previous version",
+    "历史版本（{value1}）": "Previous versions ({value1})",
+    "第 {value1} 轮": "Turn {value1}",
+    "成果原件已不可用": "The original output is unavailable",
+    "插件文件不完整": "Plugin files are incomplete",
+    "缺少插件文件：{value1}": "Missing plugin file: {value1}",
+    "缺少成果的历史文件记录": "The saved output file record is missing",
     "{value1} · 例行": "{value1} · Recurring",
     "{value1} · 计划": "{value1} · Planned",
     "{value1} · 实际": "{value1} · Actual",

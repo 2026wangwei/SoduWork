@@ -245,6 +245,7 @@ async function create({ app, row, captured, currentActor, store, cache, workRoot
       async snapshotAsync(verified) { await load(); return reader.snapshotAsync(verified); },
       async findImage(id) { await load(); return reader.findImage(id); },
       readSkill: item => reader.readSkill(item), readPlugin: (item, profile) => reader.readPlugin(item, profile),
+      packageFiles: item => reader.packageFiles?.(item) || [], missingOutputs: items => reader.missingOutputs?.(items),
       verifyPlugin: item => reader.verifyPlugin(item), deliveryLink: (...args) => reader.deliveryLink?.(...args),
     };
     require('./artifact-runtime').bindTurnArchives(view, async (scope, verified) => {
