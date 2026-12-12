@@ -501,7 +501,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const accountModel = runtimeSpec && runtimeSpec.modelMode === 'account';
   const app = opts.app || defaults.app;
   const identity = opts.identity || request.identity;
-  const alias = String(opts.ref || 'chat-' + Date.now().toString(36));
+  const alias = String(opts.ref || 'chat-' + crypto.randomUUID());
   const dispatchId = String(opts.nativeDispatchId || 'chat:' + alias + ':' + adapterId);
   const predictedRef = runnerRefForDispatch(dispatchId);
   const resumedRef = String(opts.resumePath || '');
