@@ -13,7 +13,7 @@
   const capture = () => ({ key: scope(), epoch });
   const current = token => token.key === scope() && token.epoch === epoch;
   const folderOf = row => row.folder === 'sent' ? 'sent' : 'received';
-  const stamp = value => Number(value) || (Date.parse(value) || 0);
+  const stamp = value => Number.isFinite(Number(value)) ? Number(value) : (Date.parse(value) || 0);
   const metadataKey = () => scope() + ':sync';
   const ready = key => Boolean(persistence && durable?.scope === key);
   const cacheStamp = () => ready(scope()) ? durable.version + ':' + (localStorage.getItem(scope()) || '') : localStorage.getItem(scope());
@@ -84,9 +84,15 @@
       return value.result;
     }).catch(() => { throw new Error('通知无法保存到本机，请检查存储空间后重试。'); });
   }
-  function restore() {
-    if (!persistence || typeof notices === 'undefined') return Promise.resolve(true);
-    return modify(capture(), () => { metadata(); return true; });
+  async function restore() {
+    if (typeof notices === 'undefined') return true;
+    const token = capture();
+    return modify(token, () => restoreRows(token));
+  }
+  function restoreRows(token) {
+    metadata();
+    const list = readRows().slice();
+    return !preserveSentReceiptStates(list) || commit(list, token);
   }
   // Local notice writers share the durable transaction's latest dismissal
   // markers. Callers must not acquire the same account lock around this call.
@@ -217,6 +223,36 @@
       readAt: Math.max(stamp(item.readAt), stamp(old.readAt)) || null,
       read: folder === 'sent' || Boolean(old.read) || status === 'read' };
   }
+  function preserveSentReceiptStates(list) {
+    const receipts = new Map();
+    for (const row of list) {
+      if (row.kind !== 'mate_receipt' || !row.serverMessageId ||
+          !Object.hasOwn(statusOrder, row.receiptStatus) || !belongsToAccount(row, 'received')) continue;
+      const key = String(row.serverMessageId), previous = receipts.get(key) || [];
+      previous.push(row); receipts.set(key, previous);
+    }
+    let changed = false;
+    list.forEach((row, index) => {
+      if (folderOf(row) !== 'sent' || row.kind === 'mate_receipt' || row.kind === 'plugin_lifecycle' ||
+          !row.serverMessageId || !belongsToAccount(row, 'sent')) return;
+      const previous = receipts.get(String(row.serverMessageId));
+      if (!previous) return;
+      let status = Object.hasOwn(statusOrder, row.status) ? row.status : 'accepted';
+      if (statusOrder[row.sentStatus] > statusOrder[status]) status = row.sentStatus;
+      let deliveredAt = stamp(row.deliveredAt), readAt = stamp(row.readAt);
+      for (const receipt of previous) {
+        if (receipt.ownerId && row.senderId && String(receipt.ownerId) !== String(row.senderId)) continue;
+        if (statusOrder[receipt.receiptStatus] > statusOrder[status]) status = receipt.receiptStatus;
+        if (receipt.receiptStatus === 'delivered') deliveredAt = Math.max(deliveredAt, stamp(receipt.at));
+        if (receipt.receiptStatus === 'read') readAt = Math.max(readAt, stamp(receipt.at));
+      }
+      if (status !== row.status || status !== row.sentStatus || deliveredAt !== stamp(row.deliveredAt) || readAt !== stamp(row.readAt)) {
+        list[index] = { ...row, status, sentStatus: status, deliveredAt: deliveredAt || null, readAt: readAt || null };
+        changed = true;
+      }
+    });
+    return changed;
+  }
   function receiptFor(row, old, meta) {
     // Administrative publication notices keep their sent history without
     // producing a second inbox notification for each delivery/read receipt.
@@ -226,7 +262,8 @@
       row.status in statusOrder ? row.status : 'accepted');
     const id = 'mate_receipt_' + row.serverMessageId;
     const prior = old.find(item => item.receiptStatus === state);
-    const at = (state === 'read' ? row.readAt : state === 'delivered' ? row.deliveredAt : row.at) || prior?.at || row.at;
+    const at = (state === 'read' ? row.readAt : state === 'delivered' ? row.deliveredAt : row.at) ||
+      prior?.at || (state === 'accepted' ? row.at : null);
     const who = row.recipientName || '对方';
     const original = String(row.text || '').replace(/\s+/g, ' ').trim();
     const assigned = row.kind === 'task_assignment' && original.match(/^.+?将需求「([\s\S]+)」交给你$/);
@@ -250,8 +287,9 @@
   }
   function mergeRows(items, folder, token, complete) {
     if (!current(token)) return false;
-    const meta = metadata(), list = readRows().filter(row => !dismissed(row, meta));
-    const server = new Map(), legacy = new Map(), receiptIndexes = new Map(), changedSent = new Map();
+    // Dismissal controls reminders, not the delivery facts retained by a receipt.
+    const meta = metadata(), list = readRows().filter(row => row.kind === 'mate_receipt' || !dismissed(row, meta));
+    const server = new Map(), legacy = new Map(), receiptIndexes = new Map(), changedSent = new Set();
     const legacyKey = row => JSON.stringify([folderOf(row), String(row.messageId || ''), String(row.senderId || '')]);
     list.forEach((row, index) => {
       if (row.kind === 'mate_receipt') {
@@ -274,28 +312,22 @@
       const row = normalized(item, folder, list[index]);
       if (dismissed(row, meta)) continue;
       if (index < 0) { server.set(key, list.length); list.push(row); } else { list[index] = row; server.set(key, index); }
-      if (folder === 'sent') changedSent.set(serverId, row);
+      if (folder === 'sent') changedSent.add(serverId);
     }
     if (folder === 'sent' && complete) for (const row of list) {
-      if (row.kind !== 'mate_receipt' && folderOf(row) === 'sent' && row.serverMessageId && visibleRow(row)) changedSent.set(String(row.serverMessageId), row);
+      if (row.kind !== 'mate_receipt' && folderOf(row) === 'sent' && row.serverMessageId && visibleRow(row)) changedSent.add(String(row.serverMessageId));
     }
-    for (const row of changedSent.values()) {
+    preserveSentReceiptStates(list);
+    for (const serverId of changedSent) {
+      const row = list[server.get('sent:' + serverId)];
       const indexes = receiptIndexes.get(row.serverMessageId) || [];
-      const receipt = receiptFor(row, indexes.map(index => list[index]).filter(item => belongsToAccount(item, 'received')), meta);
-      // A legacy receipt can be newer than the cached or incoming sent row.
-      // Replace the row so durable storage also retains that confirmed phase.
-      if (receipt) {
-        const state = receipt.receiptStatus;
-        const field = state === 'read' ? 'readAt' : state === 'delivered' ? 'deliveredAt' : '';
-        list[server.get('sent:' + row.serverMessageId)] = { ...row, status: state, sentStatus: state,
-          ...(field ? { [field]: Math.max(stamp(row[field]), stamp(receipt.at)) || null } : {}) };
-      }
+      const receipt = receiptFor(row, indexes.map(index => list[index]).filter(item => belongsToAccount(item, 'received') &&
+        (!item.ownerId || !row.senderId || String(item.ownerId) === String(row.senderId))), meta);
       if (indexes.length) { list[indexes[0]] = receipt; for (const index of indexes.slice(1)) list[index] = null; }
       else if (receipt) list.push(receipt);
     }
-    // Retain legacy receipt state until all sent pages have arrived.
-    return commit(list.filter(row => row && (!(folder === 'sent' && complete) || row.kind !== 'mate_receipt' ||
-      (row.serverMessageId && row.id === 'mate_receipt_' + row.serverMessageId && !dismissed(row, meta)))), token);
+    // Missing sent rows may arrive later; keep their original receipt evidence.
+    return commit(list.filter(Boolean), token);
   }
   function updateReceipt(serverId, receipt, token) {
     return updateReceipts([{ serverId, receipt }], token);
@@ -347,7 +379,7 @@
       ? requests.get(key).catch(() => {}).then(() => current(token) ? refresh(target) : { ok: false, stale: true })
       : requests.get(key);
     const work = (async () => {
-      if (persistence) await restore();
+      if (persistence) await restore(); else restoreRows(token);
       if (!current(token)) return { ok: false, stale: true };
       if (!api().mateMessages) throw new Error('当前版本暂不支持通知同步');
       const cached = revisions.get(key);
@@ -362,7 +394,7 @@
         if (!current(token)) return { ok: false, stale: true };
         if (!result || result.ok === false || !Array.isArray(result.items)) throw new Error(result?.reason || '通知暂时无法加载，请重试');
         if (result.notModified) {
-          if (persistence) await restore();
+          if (persistence) await restore(); else restoreRows(token);
           if (!current(token)) return { ok: false, stale: true };
           // A revision is useful only with the exact durable cache that was
           // reconciled. Another window may clear/replace that cache in flight.
@@ -444,10 +476,12 @@
       : row.serverMessageId ? [row.id, 'mate_' + row.serverMessageId] : [row.id]);
     return modify(token, () => {
       const meta = metadata();
+      const list = readRows().slice();
+      preserveSentReceiptStates(list);
       const ids = [...new Set([...(meta.ids || []), ...cleared])];
       delete meta.clearedAt;
       saveMetadata({ ...meta, ids });
-      return commit(readRows().filter(row => folderOf(row) === 'sent' ||
+      return commit(list.filter(row => row.kind === 'mate_receipt' || folderOf(row) === 'sent' ||
         (row.serverMessageId ? !dismissed(row, { ...meta, ids }) : !localIds.has(row.id))), token);
     });
   }
@@ -560,5 +594,5 @@
     epoch++; requests = new Map(); revisions = new Map(); lastAttempt = 0; durable = null;
     persistence?.reset(); void restore().catch(() => {});
   });
-  if (persistence) void restore().catch(() => {});
+  void restore().catch(() => {});
 })(window);
