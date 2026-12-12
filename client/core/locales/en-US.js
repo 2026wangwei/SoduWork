@@ -276,7 +276,7 @@
     '看看有没有新版': 'Check for updates', '重装 / 升到最新': 'Reinstall / update', '看看是哪一版': 'Check version',
     '真的把': 'Remove', '从执行机上卸掉？': ' from this runner?', '这台机器上所有人都会少一个能派活的助手；手上正在跑的活会失败。': 'Everyone on this machine will lose this assistant; running work will fail.',
     '装回来只要点一次「装上」。': 'Click “Install” once to restore it.', '算了': 'Cancel', '确定卸载': 'Confirm uninstall',
-    '安装与配置信息': 'Installation and configuration', '可执行文件': 'Executable', '程序入口': 'Entry point', '程序来源': 'Source',
+    '安装说明': 'Installation guide', '安装与配置信息': 'Installation and configuration', '可执行文件': 'Executable', '程序入口': 'Entry point', '程序来源': 'Source',
     'npm 包': 'npm package', '配置文件': 'Configuration file', '测一次后自动创建': 'Created automatically after the first test',
     '正在安装': 'Installing', '正在卸载': 'Uninstalling', '正在查版本': 'Checking version', '正在测': 'Testing', '正在跑': 'Running',
     '没成功': 'Failed', '这一步可能要几十秒，日志在下面滚': 'This may take a few seconds; logs appear below',

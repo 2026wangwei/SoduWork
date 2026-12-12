@@ -21,6 +21,9 @@ CATALOG: dict[str, dict] = acp_specs()
 
 def find_bin(key: str) -> str | None:
     """Find an installed ACP agent without mistaking SoduWork itself for one."""
+    if key == "museapp":
+        from . import museapp_acp
+        return sys.executable if museapp_acp.configured() else None
     spec = CATALOG.get(key) or {}
     override = os.environ.get("SODUWORK_AGENT_%s_BIN" % key.upper().replace("-", "_"))
     if override:
@@ -33,6 +36,11 @@ def find_bin(key: str) -> str | None:
         return None
     from .agent_installation import path_directories
     directories = path_directories(windows=sys.platform == 'win32')
+    if spec.get('probe') == 'acp':
+        # Operator-installed ACP commands need no npm package or version lookup.
+        search_path = os.pathsep.join(directories)
+        return next((hit for name in spec['bins']
+                     if (hit := shutil.which(name, path=search_path))), None)
     for name in spec.get("bins") or ():
         found = (shutil.which(name, path=os.pathsep.join(directories))
                  if sys.platform == 'win32' else shutil.which(name))
@@ -96,6 +104,9 @@ def _agent_args(key: str, cfg: dict) -> list[str]:
 
 def executable_command(key: str, executable: str) -> list[str]:
     """Use one validated Node/entry pair for npm probes and actual ACP launches."""
+    if key == "museapp":
+        return [sys.executable, "--museapp-acp" if getattr(sys, "frozen", False)
+                else str(Path(__file__).with_name("museapp_acp.py"))]
     from .agent_installation import selected_node_entry
     spec = CATALOG.get(key) or {}
     entry, engine = selected_node_entry(spec.get('pkg', ''), executable)
@@ -113,6 +124,8 @@ def command_argv(key: str, exe: str, args: list[str], ws: str,
     session, mode = _metadata(args)
     policy = dict((cfg or {}).get("accessPolicy") or {})
     permission = "readonly" if policy.get("mode") == "readonly" or mode == "plan" else "workspace"
+    if key == "museapp" and permission == "readonly":
+        raise RuntimeError("Muse receptionist v1 cannot enforce read-only execution.")
     entry = ([sys.executable, "--acp-bridge"]
              if getattr(sys, "frozen", False)
              else [sys.executable, _bridge_path()])
@@ -148,7 +161,9 @@ def home_env(key: str, env: dict, work_root: str, *, installation_root: str | No
     merely relocating its home does not fix same-volume staging failures.
     Private probes relocate writable state, not the installed runtime code.
     """
-    declaration = (CATALOG.get(key) or {}).get("home") or {}
+    spec = CATALOG.get(key) or {}
+    env.update(spec.get("launchEnv") or {})
+    declaration = spec.get("home") or {}
     if not declaration or not work_root:
         return
     folder = declaration["folder"]

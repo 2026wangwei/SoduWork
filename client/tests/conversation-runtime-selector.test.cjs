@@ -19,7 +19,7 @@ assert.ok(descriptor.capabilities.some((item) => item.id === CAPABILITIES.SESSIO
 assert.ok(descriptor.capabilities.some((item) => item.id === CAPABILITIES.TURN_QUEUE));
 assert.ok(descriptor.capabilities.some((item) => item.id === CAPABILITIES.MODEL_SELECT));
 assert.ok(descriptor.capabilities.some((item) => item.id === CAPABILITIES.GOAL_CONTROL));
-assert.deepEqual(RUNTIMES.map((item) => item.id), [
+assert.deepEqual(RUNTIMES.slice(0, 7).map((item) => item.id), [
   'pi', 'codex-harness', 'opencode', 'codex', 'qwen', 'dsh', 'kimi',
 ]);
 RUNTIMES.filter((item) => item.transport === 'runner').forEach((runtimeSpec) => {
@@ -37,8 +37,7 @@ const compose = fs.readFileSync(path.join(__dirname,
   '../components/panels/panels-compose.js'), 'utf8');
 const runtime = fs.readFileSync(path.join(__dirname,
   '../components/panels/panels-compose-runtime.js'), 'utf8');
-const brand = fs.readFileSync(path.join(__dirname,
-  '../components/panels/agent-brand.js'), 'utf8');
+const brand = require('../components/panels/agent-brand');
 const composerCss = fs.readFileSync(path.join(__dirname,
   '../components/panels/work-composer.css'), 'utf8');
 const sessionControlsCss = fs.readFileSync(path.join(__dirname,
@@ -61,12 +60,9 @@ assert.match(runtime, /api\.runtimes/,
   'new conversation must load the authoritative runtime catalog over IPC');
 assert.match(runtime, /data-runtime=.*runtime\.id/,
   'runtime rows must be generated from the catalog rather than hard-coded');
-[
-  "pi: 'PI'",
-  "opencode: 'OC'",
-  "qwen: 'QW'",
-  "dsh: 'DS'",
-].forEach((entry) => assert.ok(brand.includes(entry), 'missing Agent monogram: ' + entry));
+for (const [id, mark] of Object.entries({ pi: 'PI', opencode: 'OC', qwen: 'QW', dsh: 'DS' })) {
+  assert.equal(brand.MONOGRAMS[id], mark, 'missing Agent monogram: ' + id);
+}
 assert.match(runtime, /iconHtml:\s*brandIcon\(current, 'cpRuntimeIcon'\)/,
   'selected runtime must use the same identity badge as the picker');
 assert.match(runtime, /AgentBrand\.html\(id, \{ className: 'runtime-brand'/,

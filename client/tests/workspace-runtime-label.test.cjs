@@ -98,11 +98,16 @@ test('minimal renderer boot preserves known provenance as labelled fallback icon
   const f = fixture(false);
   for (const [id, label] of Object.entries(brand.LABELS).filter(([id]) => id !== 'custom')) {
     f.api._paintChatRow(f.row, { id, runtime: id, title: 'Saved chat' }, false);
-    assert.ok(f.node('.ws-chat')['aria-label'].endsWith(label));
+    assert.ok(f.node('.ws-chat')['aria-label'].endsWith(label), id);
     assert.equal(f.node('.ws-chat-runtime').title, '');
     assert.match(f.node('.ws-chat-runtime').innerHTML, /<svg/);
     assert.doesNotMatch(f.node('.ws-chat-runtime').innerHTML, new RegExp('>'+label+'<'));
   }
+  f.api._paintChatRow(f.row, { id: 'mixed', usedHarnesses: ['Claude Code', 'CLAUDE CODE ACP', 'claude-acp',
+    'runner:local:qwenpaw', 'QwenPaw', 'Qwen Code', 'Google Harness²', 'unregistered-runtime', 'constructor'] }, false);
+  const marks = [...f.node('.ws-chat-runtime').innerHTML.matchAll(/data-agent-brand="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(marks, ['claude', 'claude-acp', 'qwenpaw', 'qwen', 'harness2']);
+  assert.ok(f.node('.ws-chat')['aria-label'].endsWith('Claude Code、Claude Code ACP、QwenPaw、Qwen Code、Google Harness²'));
 });
 
 test('work drafts display their persisted selection separately from execution provenance', () => {

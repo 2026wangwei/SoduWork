@@ -149,6 +149,14 @@ def _kill_tree(ref: str, *, expected_pid=None, expected_proc=None, skip_host_cle
         if ((expected_pid is not None and pid != expected_pid)
                 or (expected_proc is not None and proc is not expected_proc)):
             return False
+        muse_turn = run.get("museappTurn") if run.get("cli") == "museapp" else None
+    if muse_turn:
+        from . import museapp_acp
+        try:
+            museapp_acp.stop_turn(os.path.join(_STORE, ref), muse_turn)
+        except (ValueError, RuntimeError, OSError) as exc:
+            log.warning("Muse remote worker stop could not be confirmed: %s", exc)
+            return False
     # Resolve identity once; slow platform termination must not hold the global
     # session lock or look up a replacement execution by ref after yielding.
     return _kill_pid_tree(pid, proc)
@@ -195,9 +203,19 @@ def stop_sync(cfg: dict, ref: str) -> dict:
         run["queue"] = []          # Clear queued follow-ups when stopping so execution does not immediately restart.
         launch_pending = run.get('_launchPending')
         owner = run.get('_workerIdentity')
+        muse_turn = run.get("museappTurn") if run.get("cli") == "museapp" else None
         pid, proc = int(run.get('pid') or 0), run.get('proc')
     from . import access_broker
     access_broker.close(ref)
+    if muse_turn:
+        from . import museapp_acp
+        try:
+            museapp_acp.stop_turn(os.path.join(_STORE, ref), muse_turn)
+        except (ValueError, RuntimeError, OSError) as exc:
+            with _LOCK:
+                if _RUNS.get(ref) is run and run.get('_workerIdentity') is owner:
+                    run["stopping"] = False
+            return {"ok": False, "error": str(exc), **goal_receipt}
     if launch_pending:
         # The worker must observe any process returned by an in-flight Popen and
         # confirm its exit. An accepted cancellation is not a stop receipt.

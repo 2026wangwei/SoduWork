@@ -3,6 +3,15 @@
   "description": "审核过的原始许可快照；许可文件需随各自交付物分发，不能用此清单代替全文。",
   "notices": [
     {
+      "id": "cordis-core",
+      "name": "@cordisjs/core",
+      "version": "3.18.1",
+      "license": "MIT",
+      "source": "https://raw.githubusercontent.com/cordiverse/cordis/4658414e9414464ff1d08d076882fb66c1a3bb1c/LICENSE",
+      "path": "third-party/licenses/cordis-core-LICENSE.txt",
+      "sha256": "034fb52b1d57360ecbae6cb1632a88f86fd7c3d3f5631a5f082710203dda0be7"
+    },
+    {
       "id": "pi",
       "name": "@earendil-works/pi-*",
       "version": "1.7.0",
@@ -1421,6 +1430,11 @@
     "writing-skills"
   ],
   "runtimeNoticeOverrides": [
+    {
+      "name": "@cordisjs/core",
+      "version": "3.18.1",
+      "notice": "cordis-core"
+    },
     {
       "name": "@earendil-works/pi-*",
       "version": "1.7.0",

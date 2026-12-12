@@ -1,5 +1,18 @@
 (function (global) {
   const messages = {
+  "在受支持的执行机上安装 Kiro CLI 并登录。官方 ACP 发行版目前提供 macOS 和 Linux 构建。": "Install Kiro CLI and sign in on a supported machine. Official ACP builds are currently available for macOS and Linux.",
+  "安装 Muse Code 并完成账号配置。Runner 启动时会开启其 ACP 模式。": "Install Muse Code and configure your account. The Runner enables ACP mode when it starts Muse Code.",
+  "安装支持 ACP 的 Antigravity CLI，并将其命令加入 Runner 的 PATH。": "Install an ACP-compatible Antigravity CLI and add its executable to the Runner’s PATH.",
+  "在执行机配置 {product} 使用的模型和账号，再点击「测一下」验证连接。": "Configure the model and account for {product} on this machine, then run the connection test.",
+  "在 Runner 进程环境中配置 SODUWORK_MUSEAPP_ENDPOINT；连接需要令牌时设置 SODUWORK_MUSEAPP_TOKEN。": "Set SODUWORK_MUSEAPP_ENDPOINT in the Runner process environment. If the connection requires a token, set SODUWORK_MUSEAPP_TOKEN.",
+  "在执行机安装 {command}，完成账号配置后重新探测。": "Install {command} on this machine, set up your account, then check again.",
+  "安装 Claude Code 与 claude-agent-acp，并在执行机登录 Claude Code。": "Install Claude Code and claude-agent-acp, then sign in to Claude Code on this machine.",
+  "安装 Amp 及 amp-acp 社区适配器，并完成 Amp CLI 登录。": "Install Amp and the community amp-acp adapter, then sign in with the Amp CLI.",
+  "安装 MiniMax Code 的 mcode 或官方 code-acp 启动器，并完成 MiniMax 账号配置。": "Install MiniMax Code (mcode) or the official code-acp launcher, then configure your MiniMax account.",
+  "在执行机安装 OpenClaw，配置并启动可访问的 OpenClaw Gateway。": "Install OpenClaw on this machine, then configure and start an accessible OpenClaw Gateway.",
+  "安装包含 ACP 依赖的 Hermes Agent 并配置模型提供方。": "Install Hermes Agent with its ACP dependencies and configure a model provider.",
+  "安装 ZCode CLI 及 zcode-acp-server 社区适配器，并完成 ZCode 账号配置。": "Install ZCode CLI and the community zcode-acp-server adapter, then configure your ZCode account.",
+  "在执行机配置 SODUWORK_MUSEAPP_ENDPOINT 并重新探测。": "Set SODUWORK_MUSEAPP_ENDPOINT on this machine, then check again.",
     "正在重试读取模型列表…": "Retrying the model list…",
     "模型列表暂时无法读取，请检查连接或模型配置后重试；输入已保留。": "The model list is unavailable. Check the connection or model settings and retry. Your draft has been kept.",
     "读取模型列表超时，请检查连接后重试；输入已保留。": "Loading the model list timed out. Check the connection and retry. Your draft has been kept.",

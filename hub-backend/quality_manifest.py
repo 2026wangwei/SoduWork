@@ -20,6 +20,7 @@ RELEASE_SMOKES = tuple(sorted((
     "test_device_peer_identity.py",
     "test_template_catalog_revision.py",
     "test_local_process_cleanup.py",
+    "test_museapp_acp.py",
     "test_local_event_archive_bounds.py",
     "test_local_history_storage.py",
     "test_runner_reclaim_tail.py",

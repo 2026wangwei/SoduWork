@@ -357,7 +357,7 @@ test('a slow last ACP runtime cannot discard the ready OpenCode projection after
   const { createPiSessionBridge } = require('../main/agent-runtime/pi-session-bridge');
   const document = require('../../hub-backend/app/agent_catalog.json');
   const extension = { ...structuredClone(document.agents.find(row => row.id === 'dsh')),
-    id: 'atelier', displayName: 'Atelier', order: 95,
+    id: 'atelier', displayName: 'Atelier', order: Math.max(...document.agents.map(row => row.order)) + 1,
     runner: { adapter: 'acp', bins: ['atelier'], args: ['acp'] },
     install: { installer: 'manual', pkg: 'atelier', source: 'local build' } };
   const catalog = createRuntimeCatalog({ ...document, agents: [...document.agents, extension] });
@@ -384,6 +384,9 @@ test('a slow last ACP runtime cannot discard the ready OpenCode projection after
     }, { clock: time });
     f.api.probe = id => bridge.probe(null, id);
     await flush(); await time.advance(1);
+    // Let the bounded workers drain all immediately ready rows before advancing
+    // the fake clock. The number of Promise continuations grows with the catalog.
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(calls.at(-1), 'atelier');
     assert.ok(calls.indexOf('opencode') < calls.indexOf('atelier'));
     let ready;
