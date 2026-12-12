@@ -181,13 +181,16 @@ async def run_api(session: AsyncSession, run: am.WorkflowRun) -> dict:
 
 
 async def list_runs(session: AsyncSession, task_id: str = "", limit: int = 100,
-                    task_ids: set[str] | None = None) -> list[dict]:
-    q = select(am.WorkflowRun).order_by(am.WorkflowRun.created_at.desc()).limit(
-        min(300, max(1, int(limit))))
+                    task_ids: set[str] | None = None, plugin_id: str = "") -> list[dict]:
+    q = select(am.WorkflowRun)
+    if plugin_id:
+        q = q.where(am.WorkflowRun.plugin_id == plugin_id)
     if task_id:
         q = q.where(am.WorkflowRun.task_id == task_id)
     elif task_ids is not None:
         q = q.where(am.WorkflowRun.task_id.in_(task_ids or {"__none__"}))
+    q = q.order_by(am.WorkflowRun.created_at.desc(), am.WorkflowRun.id.desc()).limit(
+        min(300, max(1, int(limit))))
     rows = list((await session.execute(q)).scalars().all())
     # Return summaries for frequent list polling; load full nodes and events only when opening a run.
     return [run_summary(row) for row in rows]
