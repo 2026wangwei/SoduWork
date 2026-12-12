@@ -94,9 +94,11 @@
     for (const element of document.querySelectorAll('[data-text]')) element.textContent = data[element.dataset.text] || '';
     for (const element of document.querySelectorAll('[data-label]')) element.setAttribute('aria-label', data[element.dataset.label] || '');
     cancel.focus();
-    document.body.dataset.ready = 'true';
-    reportSize();
-    document.fonts?.ready?.then(reportSize);
     document.getElementById('permissionDetails').addEventListener('toggle', reportSize);
+    // Font metrics determine the footer position. Publish readiness after the
+    // main process has applied the initial size to the native window.
+    await document.fonts?.ready;
+    await reportSize();
+    document.body.dataset.ready = 'true';
   } catch (_) { /* No data means the confirmation remains disabled. */ }
 })();

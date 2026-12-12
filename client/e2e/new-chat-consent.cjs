@@ -41,11 +41,17 @@ async function shot(name, target = win) {
 }
 async function dialog() {
   const child = await until(() => BrowserWindow.getAllWindows().find(item => item.getParentWindow() === win), 'native dialog');
-  await until(() => !child.isDestroyed() && child.webContents.executeJavaScript("document.body.dataset.ready==='true'"), 'dialog presented');
+  await until(async () => {
+    if (child.isDestroyed()) return false;
+    const viewport = await child.webContents.executeJavaScript("document.body.dataset.ready==='true' && [innerWidth, innerHeight]");
+    const [width, height] = child.getContentSize();
+    // Chromium and Electron round fractional display scales independently.
+    return viewport && Math.abs(viewport[0] - width) <= 1 && Math.abs(viewport[1] - height) <= 1;
+  }, 'consent viewport matches its presented native window');
   assert.equal(child.isModal(), true); assert.equal(child.isVisible(), false); return child;
 }
 async function confirmDialog(child) {
-  await click('.acknowledgement', child);
+  await click('#consentAcknowledged', child);
   await until(() => child.webContents.executeJavaScript(
     "document.querySelector('#consentAcknowledged').checked && !document.querySelector('#consentAllow').disabled"
   ), 'native acknowledgement enabled the Allow button');
