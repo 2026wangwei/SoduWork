@@ -149,6 +149,9 @@ def command_argv(key: str, exe: str, args: list[str], ws: str,
              else [sys.executable, _bridge_path()])
     bridge = [*entry, "--cwd", os.path.abspath(ws),
               "--agent-name", key, "--permission", permission]
+    spec = CATALOG.get(key) or {}
+    if spec.get("probe") == "acp" and not spec.get("needs_llm"):
+        bridge.append("--vendor-account")
     required = {str(item or "").strip().lower()
                 for item in ((cfg or {}).get("requiredCapabilities") or [])}
     if permission != "readonly" and "terminal" in required:

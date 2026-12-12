@@ -995,7 +995,11 @@ def _run_npm(jid: str, key: str, action: str) -> None:
     # Install and update use the catalog pin when one is declared; other
     # packages retain their existing latest-version behavior.
     runtime_detail = ""
-    code, _ = run(["install", "-g", "--include=optional", "--engine-strict", target_pkg], timeout=900)
+    options = ["--include=optional", "--engine-strict"]
+    if pkg == "openclaw" and agent_npm_runtime.version_tuple(env.get("npm", "")) >= (11, 16, 0):
+        # OpenClaw's published install recipe scopes lifecycle approval to its own package.
+        options.append("--allow-scripts=openclaw")
+    code, _ = run(["install", "-g", *options, target_pkg], timeout=900)
     agent_npm_runtime.activate_environment()
     if npm_acp:
         if code:

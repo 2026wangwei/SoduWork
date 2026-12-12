@@ -1,5 +1,6 @@
 (function (global) {
   const messages = {
+    "将移除 SoduWork 管理的副本。此执行机目前无法一键重装。": "This removes the copy managed by SoduWork. One-click reinstallation is currently unavailable on this machine.",
     "上次测试通过": "Last test passed",
     "上次测试失败": "Last test failed",
     "检查版本": "Check version",

@@ -100,6 +100,46 @@ class CatalogTest(unittest.TestCase):
         declared = {key for key, spec in acp_agents.CATALOG.items() if spec.get('probe') == 'acp'}
         self.assertLessEqual(set(commands) | {'museapp'}, declared)
 
+    def test_cursor_reuses_only_its_advertised_existing_login_before_a_session(self):
+        from app.services.acp_bridge import AcpBridge, BridgeError
+        login = {'id': 'cursor_login'}
+        cases = [
+            ('cursor', [login], False, True),
+            ('cursor', [{**login, 'type': 'agent'}], False, True),
+            ('cursor', [login], True, False),
+            ('cursor', [], False, False),
+            ('cursor', [{'id': 'another_login'}], False, False),
+            ('cursor', [{**login, 'type': 'terminal'}], False, False),
+            ('cursor', [{**login, '_meta': {'terminal-auth': {}}}], False, False),
+            ('cursor', [{**login, 'args': ['login']}], False, False),
+            ('cursor', [login, {**login, 'type': 'terminal'}], False, False),
+            ('devin', [login], False, False),
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            for name, methods, install, reuse in cases:
+                with self.subTest(name=name, methods=methods, install=install):
+                    acp = AcpBridge([], folder, name, 'workspace', session_id='saved')
+                    acp.initialize_only = install
+
+                    def respond(method, params):
+                        if method == 'initialize':
+                            return {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True},
+                                    'authMethods': methods}
+                        if method == 'authenticate':
+                            self.assertEqual(params, {'methodId': 'cursor_login'})
+                            return {}
+                        self.assertEqual((method, params['sessionId']), ('session/load', 'saved'))
+                        raise BridgeError('fixture reached saved session')
+
+                    with patch.object(acp, 'start'), patch.object(acp, 'request', side_effect=respond) as rpc:
+                        if install:
+                            self.assertEqual(acp.run(''), 0)
+                        else:
+                            with self.assertRaisesRegex(BridgeError, 'fixture reached saved session'):
+                                acp.run('resume')
+                    calls = ['initialize'] + (['authenticate'] if reuse else []) + ([] if install else ['session/load'])
+                    self.assertEqual([call.args[0] for call in rpc.call_args_list], calls)
+
     def test_account_acp_npm_recipes_select_the_vendor_package_and_a_declared_bin(self):
         from app.agent_catalog import AGENTS
         packages = {
@@ -348,11 +388,20 @@ def external_account_fixture():
         assert os.environ['MUSE_EXPERIMENTAL_ACP'] == 'on'
     if os.environ['EXPECTED_ACP_NAME'] == 'droid':
         assert os.environ['DROID_DISABLE_AUTO_UPDATE'] == 'true'
+    cursor = os.environ['EXPECTED_ACP_NAME'] == 'cursor'
+    authorized = False
     for line in sys.stdin:
         message = json.loads(line)
         if message['method'] == 'initialize':
             result = {'protocolVersion': 1, 'agentCapabilities': {}}
+            if cursor:
+                result['authMethods'] = [{'id': 'cursor_login', 'name': 'Cursor Login'}]
+        elif message['method'] == 'authenticate':
+            assert cursor and message['params'] == {'methodId': 'cursor_login'}
+            authorized = True
+            result = {}
         elif message['method'] == 'session/new':
+            assert not cursor or authorized, 'Cursor requires authenticate before opening a session'
             result = {'sessionId': 'fixture-session'}
         elif message['method'] == 'session/prompt':
             print(json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {

@@ -972,6 +972,16 @@ class AcpBridge:
             return 0
         if int(init.get("protocolVersion") or 0) != _PROTOCOL:
             raise BridgeError("ACP protocol version is incompatible")
+        # Cursor reuses a prior CLI sign-in via ACP before opening or resuming a
+        # session. Other advertised methods can require interactive authorization.
+        methods = init.get("authMethods")
+        if self.agent_name == "cursor" and isinstance(methods, list):
+            matches = [m for m in methods if isinstance(m, dict) and m.get("id") == "cursor_login"]
+            if len(matches) == 1:
+                method = matches[0]
+                if (method.get("type", "agent") == "agent" and not method.get("_meta")
+                        and "args" not in method and "env" not in method):
+                    self.request("authenticate", {"methodId": "cursor_login"})
         capabilities = init.get("agentCapabilities") or {}
         try:
             content = runtime_images.prompt(prompt, capabilities, os.environ.get(runtime_images.ENV_KEY, ""))
@@ -1179,6 +1189,7 @@ def _parse() -> argparse.Namespace:
     parser.add_argument("--session", default="")
     parser.add_argument("--terminal", action="store_true")
     parser.add_argument("--initialize-only", action="store_true")
+    parser.add_argument("--vendor-account", action="store_true")
     parser.add_argument("--delivery-workspace-key", default="")
     parser.add_argument("--expected-chat-file", choices=tuple(dialogue_delivery.FORMATS), default="")
     parser.add_argument("--opencode-scratch", default="")
@@ -1191,7 +1202,7 @@ def _parse() -> argparse.Namespace:
     return args
 
 
-def _friendly_bridge_error(agent_name: str, message: str) -> str:
+def _friendly_bridge_error(agent_name: str, message: str, *, vendor_account: bool = False) -> str:
     if agent_name == "opencode":
         if safe := opencode_runtime_config.config_error_message(message):
             return safe
@@ -1206,6 +1217,8 @@ def _friendly_bridge_error(agent_name: str, message: str) -> str:
         if agent_name == "codex":
             return ("Codex 个人账号需要重新连接。请在 Agent 管理中打开「连接 Codex」，"
                     "选择复用本机登录或完成独立授权，再测试连接。")
+        if vendor_account:
+            return f"{agent_name} 需要厂商账号授权。请在所选执行机按底座详情中的配置说明完成登录，再点「测一下」。"
         return ("%s 缺少可用的模型凭据：通常是这台设备没有被授权模型"
                 "（请在管理端「模型服务」配置或授权后重试），或在执行机上"
                 "登录该 Agent 的个人账号。原始信息：%s"
@@ -1230,7 +1243,7 @@ def main() -> int:
         _emit({"error": {"name": "AcpDeliveryMissing", "message": dialogue_delivery.MISSING}})
         code = 2
     except (BridgeError, AccessError, opencode_turn_outcome.OutcomeError) as exc:
-        message = _friendly_bridge_error(bridge.agent_name, str(exc))
+        message = _friendly_bridge_error(bridge.agent_name, str(exc), vendor_account=getattr(args, "vendor_account", False))
         _emit({"error": {"name": "AcpBridgeError", "message": message}})
         code = 2
     finally:

@@ -47,6 +47,8 @@ Among the platform-limited npm recipes, Copilot, Droid, Grok and Reasonix ship x
 
 Claude ACP uses the Claude Code login or API configuration and needs Git on Windows. The MiniMax npm package provides `code-acp` and may download `mcode` on first launch. The international and Chinese editions of Qoder use separate npm packages and accounts. Set up and start the Gateway before using OpenClaw. Amp and ZCode each require their own host program and an ACP bridge. Muse Code uses the vendor’s experimental ACP mode.
 
+Sign in to Cursor in a terminal on the execution machine. When Cursor advertises `cursor_login`, the Runner reuses that sign-in through ACP before creating or resuming a session. [ACP authentication](https://agentclientprotocol.com/protocol/v1/authentication)
+
 MuseApp runs remotely. Set `SODUWORK_MUSEAPP_ENDPOINT` on the Runner host to the receptionist base URL and, when required, supply `SODUWORK_MUSEAPP_TOKEN` in that host's environment. The bridge checks protocol version 1, accepts HTTPS or loopback HTTP, and forwards text prompts. The remote service needs its own files and account access. The local working directory identifies the session for resume. Test first against a disposable remote task. [Receptionist protocol](https://github.com/multica-ai/multica/blob/3c698f62708d1da6329e763fc1d22a18655df57d/server/pkg/agent/museapp.go)
 
 ## Add a provider

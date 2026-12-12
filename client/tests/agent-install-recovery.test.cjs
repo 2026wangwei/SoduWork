@@ -59,6 +59,29 @@ test('historical account tests display their outcome and date without marking th
   }
 });
 
+test('platform changes permit removing an explicitly Runner-owned copy but never a vendor installation', async () => {
+  for (const installer of ['manual', 'npm']) {
+    const f = fixture(), calls = [];
+    const ak = 'office~fixture';
+    f.agent = { key:'fixture', state:'missing', installer, installSupported:false, canUninstall:false };
+    vm.runInContext('_agData.machines[0].agents=[agent]', f);
+    f.SoduWorkAPI = {agentInstall: async (...args) => { calls.push(args); return {jobId:'removal'}; }};
+    f._agRender = () => {};
+    f._agPoll = () => {};
+    assert.doesNotMatch(f._agBodyHtml(f.agent, '', ak), /data-aunin=/);
+    await f._agRun(ak, 'uninstall');
+    assert.deepEqual(calls, []);
+    f.agent.canUninstall = true;
+    vm.runInContext("_agConfirm='office~fixture'", f);
+    const detail = f._agBodyHtml(f.agent, '', ak);
+    assert.match(detail, /data-aunin="office~fixture"/);
+    assert.match(detail, /data-adoun="office~fixture"/);
+    assert.doesNotMatch(detail, /data-ainstall=|data-acheck=|装回来只要点一次/);
+    await f._agRun(ak, 'uninstall');
+    assert.deepEqual(calls, [['fixture', 'uninstall', 'office']]);
+  }
+});
+
 test('vendor-managed runtimes show their setup guide and retain execution probing when installed', async () => {
   const f = fixture();
   const agent = { key: 'cursor', name: 'Cursor Agent', installer: 'manual', installed: false,

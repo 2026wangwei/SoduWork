@@ -147,10 +147,10 @@ class AgentSetupInstallTests(unittest.TestCase):
                 self.assertEqual(original.read_text(encoding="utf-8"), "previous working runtime")
                 self.assertTrue((stage / "new.txt").exists())
 
-    def run_install(self, code=0, version=None, *, npm="fixture-npm", issue="", key="qwen", action="install", commands=None, reported=None):
+    def run_install(self, code=0, version=None, *, npm="fixture-npm", npm_version="", issue="", key="qwen", action="install", commands=None, reported=None):
         if version is None:
             version = agent_setup._SPECS[key].get("version") or "0.25.0"
-        runtime = {"ok": bool(npm), "nodePath": "fixture-node", "npmPath": npm,
+        runtime = {"ok": bool(npm), "nodePath": "fixture-node", "npmPath": npm, "npm": npm_version,
                    "why": "Runner 需要可独立运行的 Node.js 和 npm" if not npm else ""}
         def stream(_jid, argv, **_kwargs):
             if commands is not None:
@@ -192,6 +192,12 @@ class AgentSetupInstallTests(unittest.TestCase):
                     self.assertIn("ACP handshake timed out", done.call_args.args[2])
                     activate.assert_not_called()
                     discard.assert_called_once_with("fixture-stage")
+
+    def test_openclaw_scopes_lifecycle_approval_to_its_package_on_supported_npm(self):
+        for version, allowed in (("11.15.9", False), ("11.16.0", True), ("12.0.0", True)):
+            commands = []
+            self.run_install(code=1, key="openclaw", npm_version=version, commands=commands)
+            self.assertEqual("--allow-scripts=openclaw" in commands[0], allowed)
 
     def test_successful_install_does_not_consume_a_model_probe_failure(self):
         done = self.run_install()

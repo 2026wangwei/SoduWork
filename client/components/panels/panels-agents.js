@@ -426,7 +426,9 @@ function _agEnvironmentLabel(m) {
 }
 
 function _agCanUninstall(a) {
-  return !!a && a.key !== 'pi' && a.installer !== 'manual' && a.installSupported !== false && a.canUninstall !== false && !a.bundled;
+  if (!a || a.key === 'pi' || a.bundled) return false;
+  if (typeof a.canUninstall === 'boolean') return a.canUninstall;
+  return a.installer !== 'manual' && a.installSupported !== false;
 }
 
 function _agMachineHtml(m) {
@@ -626,6 +628,8 @@ function _agBodyHtml(a, s, ak) {
   const bundled = !!a.bundled;
   const dis = busy ? ' disabled' : '';
   const externalSetup = a.installer === 'manual' || a.installSupported === false;
+  const uninstall = _agCanUninstall(a)
+    ? '<button class="btn-mini danger" data-aunin="' + esc(ak) + '"' + dis + '>卸载</button>' : '';
   const why = status.reason;
   const warn = _agMessage(a.warnMessage || a.warn, '');
   return '<div class="ag-row-b" id="ag-body-' + esc(ak) + '" role="region">' +
@@ -669,15 +673,14 @@ function _agBodyHtml(a, s, ak) {
       (a.installHow ? '<span>' + esc(_agTx(a.installHow)) + '</span>' : '') +
       (/^https:\/\//i.test(a.source || '') ? '<button class="btn-mini" data-aguide="' +
         esc(a.source) + '">' + esc(a.source) + '</button>' : '') +
-      '<button class="btn-mini" data-arefresh' + dis + '>重新探测</button></div>'
+      '<button class="btn-mini" data-arefresh' + dis + '>重新探测</button>' + uninstall + '</div>'
     : bundled ? '' : (a.installHow && !status.installed ? '<div class="ag-cfg"><b>' + _agTx('安装说明') +
       '</b><span>' + esc(_agTx(a.installHow)) + '</span></div>' : '') + '<div class="ag-ops">' +
       (status.installed || s === 'broken'
         ? '<button class="btn-mini" data-acheck="' + esc(ak) + '"' + dis + '>检查版本</button>' +
           '<button class="btn-mini" data-ainstall="' + esc(ak) + '"' + dis + '>' +
             (status.installed ? '重新安装' : status.primaryLabel) + '</button>' +
-          (_agCanUninstall(a) ? '<span class="ag-spacer"></span>' +
-          '<button class="btn-mini danger" data-aunin="' + esc(ak) + '"' + dis + '>卸载</button>' : '')
+          (uninstall ? '<span class="ag-spacer"></span>' + uninstall : '')
         : a.key === 'codex' && status.primaryAction === 'refresh'
           ? '<button class="btn-mini primary" data-arefresh' + dis + '>' + status.primaryLabel + '</button>'
           : '<button class="btn-mini primary" data-ainstall="' + esc(ak) + '"' + dis + '>' + status.primaryLabel + '</button>' +
@@ -688,7 +691,8 @@ function _agBodyHtml(a, s, ak) {
      */
     (_agConfirm === ak && _agCanUninstall(a)
       ? '<div class="sch-confirm"><div>真的把 ' + esc(a.name) + ' 从执行机上卸掉？' +
-        '<i>' + '这台机器上所有人都会少一个能派活的助手；手上正在跑的活会失败。装回来只要点一次「装上」。' + '</i></div>' +
+        '<i>' + (externalSetup ? '将移除 SoduWork 管理的副本。此执行机目前无法一键重装。'
+          : '这台机器上所有人都会少一个能派活的助手；手上正在跑的活会失败。装回来只要点一次「装上」。') + '</i></div>' +
         '<div class="sch-c-ops">' +
         '<button class="btn-mini" data-acancel="1">算了</button>' +
         '<button class="btn-mini danger-solid" data-adoun="' + esc(ak) + '">确定卸载</button>' +
@@ -859,7 +863,7 @@ async function _agRun(ak, action) {
   const agent = (_agMachines().find(m => (m.runnerId || '') === rid)?.agents || []).find(a => a.key === key);
   if (!agent) return;
   if ((agent.installer === 'manual' || agent.installSupported === false) &&
-      ['install', 'update', 'repair', 'uninstall', 'check'].includes(action)) return;
+      ['install', 'update', 'repair', 'check'].includes(action)) return;
   if (action === 'uninstall' && !_agCanUninstall(agent)) return;
   if (action === 'install') {
     const status = _agPresentation(agent, ak);

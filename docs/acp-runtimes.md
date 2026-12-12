@@ -6,7 +6,7 @@
 
 1. 卡片显示 **装上** 时，点击后等待下载和安装结束。SoduWork 将固定版本写入自己的安装目录。显示 **安装说明** 或 **平台说明** 时，打开厂商指南，按该执行机的平台要求安装，并让 Runner 能找到 ACP 命令。若更改了 Runner 的启动环境，重启该 Runner 后点击 **重新探测**。MuseApp 使用 **配置服务**。
 2. 打开 **详情** 查看账号或模型配置要求。若提供终端命令，在所选执行机上使用运行 Runner 的系统账号执行它。命令已包含实际程序路径，可用于安装在私有目录中的 CLI。只提供 ACP 桥的底座需在对应厂商 CLI 或服务中完成登录。
-3. 点击 **测一下**。测试向厂商模型发出一个简短请求，并核对回复，可能消耗厂商额度。看到本机可执行文件说明已检测到安装；首次测试成功后，再用该执行机派发任务。
+3. 点击 **测一下**。测试向厂商模型发出一个简短请求，并核对回复，可能消耗厂商额度。看到可执行文件路径说明 Runner 已找到安装。首次测试成功后，再用该执行机派发任务。
 
 ## 底座和启动命令
 
@@ -46,6 +46,8 @@
 在有平台限制的 npm 配方中，Copilot、Droid、Grok 和 Reasonix 提供上述三个系统的 x64 和 arm64 包。DimCode 提供 macOS 和 Linux 的两种架构及 Windows x64。DevEco Code 提供 macOS 两种架构及 Windows x64。其余配方沿用厂商的 Node.js 版本和主机依赖要求，详情中的来源链接列出安装前提。
 
 Claude ACP 在 Windows 上需要 Git，并沿用 Claude Code 登录或 API 配置。MiniMax 的 npm 包提供 `code-acp`，首次启动可能下载 `mcode`。Qoder 国际版与中国版使用独立的 npm 包和账号。OpenClaw 需先配置并启动 Gateway。Amp、ZCode 还需要各自的主程序和 ACP 桥。Muse Code 使用厂商实验性 ACP 模式。
+
+Cursor 需要先在执行机终端完成登录。Cursor 宣告支持 `cursor_login` 时，Runner 会在创建或恢复会话前通过 ACP 复用这次登录。[ACP 认证协议](https://agentclientprotocol.com/protocol/v1/authentication)
 
 MuseApp 在远端执行。请在 Runner 主机环境中将 `SODUWORK_MUSEAPP_ENDPOINT` 指向 receptionist 服务地址，需要认证时再设置 `SODUWORK_MUSEAPP_TOKEN`。内置协议桥验证服务协议版本 1，支持 HTTPS 和仅限回环地址的 HTTP，向远端发送文本请求。远端服务需要准备自己的文件和账号权限。本地工作目录用于识别和恢复会话。首次连接时请使用可丢弃的远端任务验证。[Receptionist 协议](https://github.com/multica-ai/multica/blob/3c698f62708d1da6329e763fc1d22a18655df57d/server/pkg/agent/museapp.go)
 
