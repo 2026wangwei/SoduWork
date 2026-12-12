@@ -3,8 +3,10 @@
 const catalog = require('./agent-runtime/runtime-catalog');
 
 // Share runtime identifiers with the execution directory so authoring does not invent routes from display names.
-function instructions() {
-  const routes = catalog.runtimes().map(row => row.displayName + '=local:' + row.id).join('；');
+function runtimeRoutes() {
+  return catalog.runtimes().map(row => row.displayName + '=local:' + row.id);
+}
+function instructions(routes = runtimeRoutes().join('；')) {
   return [
     'JSON.stringify/json.dump 序列化草稿，写盘后重读解析。公开参数用 root inputs；node inputs 仅用于上游交接。宿主安装预检最终文件，同轮最多修复两次；不自动安装或执行资源脚本。',
     '草稿顶层 mcpServers、runtimeCapabilities、skills 必须是字符串数组。写本地文件用 runtimeCapabilities:["files"]，需要终端才追加 "terminal"；无连接器/额外技能分别用 mcpServers:[]、skills:[]。不能写 runtimeCapabilities:{"files":true} 或 mcpServers:{}。随包 .mcp.json 内的 mcpServers 配置对象不是草稿字段；草稿只填写连接器名称，不复制连接配置。随包参考文件写 resources，不把文件名或自创技能名放进 skills。',
@@ -43,4 +45,4 @@ function instructions() {
     : line).join('\n');
 }
 
-module.exports = { instructions };
+module.exports = { instructions, runtimeRoutes };

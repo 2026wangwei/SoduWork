@@ -74,11 +74,14 @@ test('misspelled route fields cannot silently execute the parent instead of the 
 });
 
 test('the installed builder supplies the actual runtime IDs and current collaboration entry', () => {
-  const instructions = personal.get({ getPath: () => os.tmpdir() }, personal.BUILDER_ID).localDraft.instructions;
+  const { instructions, resources } = personal.get({ getPath: () => os.tmpdir() }, personal.BUILDER_ID).localDraft;
+  const directory = resources.find(item => item.path === 'references/plugin-runtime-routes.json');
+  const routes = directory ? JSON.parse(Buffer.from(directory.content, 'base64').toString('utf8')) : instructions;
+  if (directory) assert.ok(instructions.includes(directory.path));
   for (const runtime of catalog.runtimes()) {
-    assert.ok(instructions.includes(runtime.displayName + '=local:' + runtime.id), runtime.displayName + ' route must come from the real catalog');
+    assert.ok(routes.includes(runtime.displayName + '=local:' + runtime.id), runtime.displayName + ' route must come from the real catalog');
   }
-  assert.match(instructions, /Qwen Code=local:qwen/);
+  assert.ok(routes.includes('Qwen Code=local:qwen'));
   assert.match(instructions, /template=workflow/);
   assert.match(instructions, /个人.*ai.*ai_review.*human_review.*publish/);
   assert.doesNotMatch(instructions, /普通 \/插件 仍只按工作方法执行/);
@@ -153,6 +156,46 @@ test('the complete builder contract survives schema validation and local install
   assert.ok(body.instructions.includes(connectionGuide));
   assert.equal(fs.readFileSync(path.join(resolved.readRoots[0], connectionGuide), 'utf8'),
     require('../main/plugin-connection-authoring.cjs'));
+});
+
+test('a large runtime catalog reaches a normal authoring turn without truncating the inline examples', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-builder-large-catalog-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = { getPath: () => root };
+  const original = catalog.runtimes();
+  const extra = Array.from({ length: 125 }, (_, index) => ({
+    ...catalog.runtime('qwen'), id: 'fixture-' + index, displayName: 'Fixture Agent ' + index,
+  }));
+  const rows = [...original, ...extra];
+  const routeResource = 'references/plugin-runtime-routes.json';
+  let activeRows = [original[0]];
+  t.mock.method(catalog, 'runtimes', () => activeRows);
+  const builder = require('../main/plugin-builder-plugin.cjs');
+  const small = builder.body();
+  assert.ok(small.instructions.includes(original[0].displayName + '=local:' + original[0].id));
+  assert.ok(!small.resources.some(item => item.path === routeResource));
+  activeRows = rows;
+
+  const body = builder.body();
+  assert.ok(body.instructions.includes(routeResource));
+  assert.equal(personal.preflight(body).manifest.instructions, body.instructions);
+  const turn = personal.resolve(app, [personal.BUILDER_ID], { cwd: root });
+  const [context] = require('../main/pi-session/plugin-context').compact(turn.items);
+  assert.ok(context.context.includes(body.instructions));
+  const routeFile = path.join(turn.readRoots[0], routeResource);
+  assert.deepEqual(JSON.parse(fs.readFileSync(routeFile, 'utf8')), rows.map(row => row.displayName + '=local:' + row.id));
+  const parseExample = prefix => {
+    const line = body.instructions.split('\n').find(item => item.startsWith(prefix));
+    return JSON.parse(line.slice(line.indexOf('{')));
+  };
+  assert.equal(personal.preflight(parseExample('最小双底座流程示例')).ok, true);
+  assert.equal(parseExample('公开参数示例').key, 'run_mode');
+  assert.ok(context.context.includes('最终回复示例'));
+
+  const appDeveloper = require('../main/app-developer-plugin.cjs').body(app);
+  const packagedGuide = appDeveloper.resources.find(item => item.path === 'references/developer/plugin-development.md');
+  assert.equal(Buffer.from(packagedGuide.content, 'base64').toString('utf8'), body.instructions);
+  assert.equal(appDeveloper.resources.find(item => item.path === routeResource).content, fs.readFileSync(routeFile, 'utf8'));
 });
 
 test('the shipped builder separates select labels from values and checks the final on-disk revision', () => {
