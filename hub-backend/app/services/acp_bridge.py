@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -281,6 +282,7 @@ class AcpBridge:
         self.permission = "readonly" if self.access.mode == "readonly" else permission
         self.session_id = session_id
         self.allow_terminal = bool(allow_terminal and self.permission != "readonly")
+        self.initialize_only = False
         self.proc: subprocess.Popen | None = None
         self.readers: list[threading.Thread] = []
         self.process_group: OwnedProcessGroup | None = None
@@ -410,7 +412,10 @@ class AcpBridge:
                    "method": method, "params": params})
         if request_id in self.pending:
             return self._unwrap(self.pending.pop(request_id))
+        deadline = time.monotonic() + 40 if self.initialize_only else None
         while True:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise BridgeError("ACP initialization timed out")
             self.transition.tick(method)
             try:
                 kind, value = self.inbox.get(timeout=.15)
@@ -431,6 +436,8 @@ class AcpBridge:
                     self.send({"jsonrpc": "2.0", "id": waiter, **response})
                 terminal.waiters.clear()
             elif kind == "noise":
+                if self.initialize_only:
+                    continue
                 _emit({"type": "item.completed", "item": {
                     "type": "error",
                     "message": "Invalid ACP stdout: " + str(value)}})
@@ -573,6 +580,11 @@ class AcpBridge:
         return None
 
     def _incoming(self, message: dict) -> None:
+        if self.initialize_only:
+            if "id" in message:
+                self.send({"jsonrpc": "2.0", "id": message["id"],
+                           "error": {"code": -32601, "message": "Client operations are unavailable during installation"}})
+            return
         method = str(message.get("method") or "")
         if method == "session/update":
             params = message.get("params") or {}
@@ -950,10 +962,14 @@ class AcpBridge:
         self.start()
         init = self.request("initialize", {
             "protocolVersion": _PROTOCOL,
-            "clientCapabilities": self._client_capabilities(),
+            "clientCapabilities": {} if self.initialize_only else self._client_capabilities(),
             "clientInfo": {
                 "name": "soduwork-runner", "title": "SoduWork Runner", "version": "1"},
         })
+        if self.initialize_only:
+            if type(init.get("protocolVersion")) is not int or init["protocolVersion"] != _PROTOCOL:
+                raise BridgeError("ACP protocol version is incompatible")
+            return 0
         if int(init.get("protocolVersion") or 0) != _PROTOCOL:
             raise BridgeError("ACP protocol version is incompatible")
         capabilities = init.get("agentCapabilities") or {}
@@ -1162,6 +1178,7 @@ def _parse() -> argparse.Namespace:
         "--permission", choices=("workspace", "readonly"), default="workspace")
     parser.add_argument("--session", default="")
     parser.add_argument("--terminal", action="store_true")
+    parser.add_argument("--initialize-only", action="store_true")
     parser.add_argument("--delivery-workspace-key", default="")
     parser.add_argument("--expected-chat-file", choices=tuple(dialogue_delivery.FORMATS), default="")
     parser.add_argument("--opencode-scratch", default="")
@@ -1204,6 +1221,7 @@ def main() -> int:
         args.agent, args.cwd, args.agent_name, args.permission,
         args.session, allow_terminal=args.terminal)
     bridge.delivery_workspace_key = getattr(args, "delivery_workspace_key", "")
+    bridge.initialize_only = getattr(args, "initialize_only", False)
     bridge.expected_chat_file = getattr(args, "expected_chat_file", "")
     bridge.opencode_scratch = getattr(args, "opencode_scratch", "")
     try:

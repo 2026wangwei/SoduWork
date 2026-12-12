@@ -89,7 +89,6 @@ class CatalogTest(unittest.TestCase):
                     status = agent_setup.detect(key, has_model=False, probes={})
                     self.assertTrue(status['installed'])
                     self.assertFalse(status['canUninstall'])
-                    self.assertEqual(status['installer'], 'manual')
                     job = agent_setup._new_job(key, 'probe')
                     try:
                         agent_setup._run_probe_once(job, key, {'base': 'https://example.invalid',
@@ -100,6 +99,33 @@ class CatalogTest(unittest.TestCase):
                         agent_setup._JOBS.pop(job, None)
         declared = {key for key, spec in acp_agents.CATALOG.items() if spec.get('probe') == 'acp'}
         self.assertLessEqual(set(commands) | {'museapp'}, declared)
+
+    def test_account_acp_npm_recipes_select_the_vendor_package_and_a_declared_bin(self):
+        from app.agent_catalog import AGENTS
+        packages = {
+            'claude-acp': ('@agentclientprotocol/claude-agent-acp', 'claude-agent-acp'),
+            'codebuddy': ('@tencent-ai/codebuddy-code', 'codebuddy'),
+            'copilot': ('@github/copilot', 'copilot'),
+            'dim': ('dimcode', 'dim'),
+            'droid': ('droid', 'droid'),
+            'grok': ('@xai-official/grok', 'grok'),
+            'mcode': ('@minimax-ai/code-acp', 'code-acp'),
+            'qoder': ('@qoder-ai/qodercli', 'qodercli'),
+            'qoderclicn': ('@qodercn-ai/qoderclicn', 'qoderclicn'),
+            'openclaw': ('openclaw', 'openclaw'),
+            'deveco': ('@deveco/deveco-code', 'deveco'),
+            'reasonix': ('reasonix', 'reasonix'),
+        }
+        for key, (package, command) in packages.items():
+            with self.subTest(key=key):
+                row = AGENTS[key]
+                recipe = row['install']
+                self.assertEqual(recipe['installer'], 'npm')
+                self.assertEqual(recipe['pkg'], package)
+                self.assertRegex(recipe['version'], r'^\d+\.\d+\.\d+(?:-[\w.-]+)?$')
+                self.assertIn(command, row['runner']['bins'])
+                self.assertEqual(recipe['probe'], 'acp')
+                self.assertEqual(row['modelMode'], 'account')
 
     def test_missing_external_agents_never_scan_npm_installations(self):
         from app.services import acp_agents, agent_setup, local_base

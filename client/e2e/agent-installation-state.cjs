@@ -100,6 +100,47 @@ if (typeof electron === 'string') {
     await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
       fixture.machines[0].agents.pop(); _agLoad(true)`);
     report.cases.push({decodedRuntimeIcons:decodedBrands.length, manualSetupReachable:true});
+    await js(`window.provider={key:'codebuddy',name:'CodeBuddy Code',state:'missing',setupState:'missing',
+      installed:false,present:false,installer:'npm',modelPick:false};
+      fixture.machines[0].agents.push(provider,
+        {key:'museapp',name:'MuseApp',state:'missing',installer:'manual',installHow:'Configure the receptionist endpoint.'},
+        {key:'dim',name:'DimCode',state:'missing',installer:'npm',installSupported:false,source:'https://example.test/platforms'});
+      window.beforeProvider={...SoduWorkAPI};
+      SoduWorkAPI.agentInstall=async(key,action,runner)=>{requests.push({key,action,runner});return {jobId:'fixture-provider-install'}};
+      SoduWorkAPI.agentProbe=async(key,model,runner)=>{requests.push({key,action:'probe',runner});return {jobId:'fixture-provider-probe'}};
+      SoduWorkAPI.agentJob=async id=>{
+        if(id==='fixture-provider-install') Object.assign(provider,{installed:true,present:true,state:'ready',setupState:'ready',version:'fixture',
+          accountSetup:{shell:'PowerShell',command:"& 'C:/Fixture Agent/codebuddy.cmd'"}});
+        return {state:'done',ok:true,detail:'Fixture completed'};
+      };
+      _agLoad(true)`);
+    for (const [key,action,hint] of [['museapp','配置服务','Configure the receptionist endpoint.'],['dim','平台说明','当前执行机没有适用的一键安装包。']]) {
+      const button = `document.querySelector('[data-ak="fixture-runner~${key}"] .ag-quick button')`;
+      await waitDOM(button);
+      assert.equal(await js(button + '.textContent'), action);
+      await js(button + '.click()');
+      assert.ok((await js("document.querySelector('.ag-drawer').textContent")).includes(hint));
+      assert.equal(await js("!!document.querySelector('.ag-drawer [data-ainstall]')"),false);
+      await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))`);
+    }
+    await js(`document.querySelector('[data-ak="fixture-runner~codebuddy"] [data-ainstall]').click()`);
+    const drawerProbe = `document.querySelector('.ag-drawer [data-aprobe="fixture-runner~codebuddy"]:enabled')`;
+    await waitDOM(drawerProbe);
+    assert.equal(await js("document.querySelector('.ag-drawer .cfg-state').textContent"),'待实测');
+    await js(`Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{window.copied=value}}});
+      document.querySelector('.ag-drawer [data-acopycmd]').click()`);
+    assert.equal(await js('window.copied'), "& 'C:/Fixture Agent/codebuddy.cmd'");
+    await js('delete navigator.clipboard');
+    await js(drawerProbe + '.click()');
+    await waitDOM(`document.querySelector('[data-ak="fixture-runner~codebuddy"]').dataset.agstate === 'ok'`);
+    assert.equal(await js("document.querySelector('.ag-drawer .cfg-state').textContent"),'测通了');
+    await js(`document.querySelector('.ag-drawer [data-ainstall="fixture-runner~codebuddy"]').click()`);
+    await waitDOM(`document.querySelector('.ag-drawer [data-ainstall="fixture-runner~codebuddy"]:enabled')`);
+    assert.deepEqual(await js('requests'),[{key:'codebuddy',action:'install',runner:'fixture-runner'},
+      {key:'codebuddy',action:'probe',runner:'fixture-runner'}, {key:'codebuddy',action:'update',runner:'fixture-runner'}]);
+    await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+      fixture.machines[0].agents.splice(-3); requests.length=0; window.SoduWorkAPI=beforeProvider; _agLoad(true)`);
+    report.cases.push({accountAgentInstallAndProbe:true,remoteSetup:true,platformUnavailable:true});
     await js(`document.querySelector('[data-ainstall="fixture-runner~kimi"]').click()`);
     assert.deepEqual(await js('requests'),[{key:'kimi',action:'install',runner:'fixture-runner'}]);
     await js('closeAgentsPanel();openAgentsPanel();void 0;'); await delay(1100);
