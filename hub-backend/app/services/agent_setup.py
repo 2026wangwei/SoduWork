@@ -601,6 +601,8 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         "needsLlm": needs_llm,
         **({"configurationRequirement": "gateway"} if key == "openclaw" else {}),
         **({"managedProvider": provider} if (provider := managed_provider(key)) else {}),
+        **{field: AGENTS[key]["runner"][field] for field in ("vendorModels", "managedReasoning", "managedReasoningModels")
+           if field in AGENTS.get(key, {}).get("runner", {})},
         "configHow": spec.get("config_how", ""),
         "configPath": spec.get("config_path", ""),
         "configReady": _config_ready(key),
@@ -984,7 +986,6 @@ def _openclaw_install_issue(jid: str, executable: str, version: str) -> str:
     return ""
 
 
-@agent_npm_runtime.serial_install
 def _run_npm_installation(jid: str, key: str, action: str) -> None:
     # Previous installations remain usable. Only explicit setup creates a new
     # toolchain and prefix; removing an old copy uses its original prefix.
@@ -994,8 +995,11 @@ def _run_npm_installation(jid: str, key: str, action: str) -> None:
                 agent_environments.ensure(key, lambda line: _say(jid, line))
                 with agent_environments.staging_npm(key) as publish:
                     _run_npm(jid, key, action, publish=publish)
-        elif action == "uninstall" and agent_environments.owns_npm(key):
+        elif action == "uninstall":
             with agent_environments.install_lock(key):
+                if not agent_environments.owns_npm(key):
+                    _run_npm(jid, key, action)
+                    return
                 agent_environments.remove_npm(key)
                 if _SPECS[key].get("previousPackages") and _private_acp_package(key):
                     # A Runner upgraded from the shared prefix can also own a legacy launcher.

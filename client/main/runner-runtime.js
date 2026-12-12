@@ -393,7 +393,7 @@ function _consumeRunnerLines(lines, logPath, child) {
   }
 }
 
-const managedProvidersByProcess = new WeakMap();
+const modelCapabilitiesByProcess = new WeakMap();
 async function rpc(op, payload = {}, timeoutMs = 30000) {
   const child = _proc;
   if (!child || child.killed || !child.stdin || !child.stdin.writable) {
@@ -401,20 +401,28 @@ async function rpc(op, payload = {}, timeoutMs = 30000) {
       code: 'RUNNER_NOT_RUNNING',
     }));
   }
-  if (payload?.llm || payload?.cfg?.llm) {
+  const vendor = payload.cfg?.agentModelSource === 'vendor', llm = payload?.cfg?.llm || payload?.llm;
+  if (vendor || llm) {
     const key = payload.cfg?.local_cli || payload.key || payload.cli;
-    const provider = require('./agent-runtime/runtime-catalog').runtime(key)?.managedProvider;
-    if (provider) {
-      let verified = managedProvidersByProcess.get(child);
-      if (!verified) managedProvidersByProcess.set(child, verified = new Set());
-      if (!verified.has(provider)) {
+    const spec = require('./agent-runtime/runtime-catalog').runtime(key);
+    if (vendor && (!spec?.vendorModels || llm))
+      return { ok: false, uncertain: false, error: '厂商模型请求包含无效的模型来源' };
+    if (vendor || spec?.managedProvider) {
+      let verified = modelCapabilitiesByProcess.get(child);
+      if (!verified) modelCapabilitiesByProcess.set(child, verified = new Map());
+      let capabilities = verified.get(key);
+      if (!capabilities) {
         const probe = await rpc('runtime.detect', { key, accessControlOnly: true }, 15000);
-        if (_proc !== child || !probe?.ok || probe.data?.managedProvider !== provider) {
-          return { ok: false, uncertain: false, code: 'MANAGED_PROVIDER_UNAVAILABLE',
-            error: '此执行机尚未支持所选底座的企业模型，请更新或重启执行机后重试。' };
-        }
-        verified.add(provider);
+        capabilities = _proc === child && probe?.ok ? probe.data : null;
       }
+      if (vendor && capabilities?.vendorModels !== true)
+        return { ok: false, uncertain: false, error: '此执行机尚未支持厂商模型，请更新并重启执行机后重试。' };
+      if (llm && capabilities?.managedProvider !== spec.managedProvider)
+        return { ok: false, uncertain: false, code: 'MANAGED_PROVIDER_UNAVAILABLE',
+          error: '此执行机尚未支持所选底座的企业模型，请更新或重启执行机后重试。' };
+      if (llm?.thinkingLevel && spec.managedReasoning?.length && !capabilities?.managedReasoning?.includes(llm.thinkingLevel))
+        return { ok: false, uncertain: false, error: '此执行机未声明支持所选思考强度，请更新执行机或重新选择。' };
+      verified.set(key, capabilities);
     }
   }
   const id = Date.now().toString(36) + '-' + (++_rpcSeq).toString(36);

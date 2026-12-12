@@ -112,7 +112,7 @@ test('completed goal conversations can switch while active goals remain protecte
   assert.equal(goalSwitchBlocked({ execution: { configured: true, harness: { state: 'completed' } } }), false);
 });
 
-function fixture(t, { nativeHistory = false, nativeOutputs = false, persistPiTurns = false, modelConfig } = {}) {
+function fixture(t, { nativeHistory = false, nativeOutputs = false, persistPiTurns = false, modelConfig, vendorOnly } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-agent-switch-')), app = { getPath: () => root };
   const archives = new Map(), runs = new Map(), openings = [], requests = [];
   let serial = 0, unavailable = '', busy = false, gate = null, strictMissing = false;
@@ -187,9 +187,12 @@ function fixture(t, { nativeHistory = false, nativeOutputs = false, persistPiTur
   };
   const runtime = { async rpc(op, input) {
     requests.push({ op, input });
-    if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: true, models: [{ id: 'native-model' }] } };
+    if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: true,
+      ...(vendorOnly === input.key ? { vendorModels: true, nativeDefaultAvailable: true } : {}),
+      models: [{ id: 'native-model' }] } };
     if (op === 'runtime.detect') { if (gate) await gate;
-      return { ok: true, data: { installed: input.key !== unavailable, state: input.key === unavailable ? 'missing' : 'ready',
+      return { ok: true, data: { installed: input.key !== unavailable, state: input.key === unavailable ? 'missing' : vendorOnly === input.key ? 'nollm' : 'ready',
+        ...(vendorOnly === input.key ? { vendorModels: true } : {}),
         accessControl: { ...catalog.runtime(input.key).accessControl, canChangeDuringSession: true } } }; }
     if (op === 'job.dispatch') {
       const ref = _uuidV5('9af442c8-cd1d-4b91-a668-22da2b2635bf', input.dispatchId || 'chat:' + input.task.id + ':' + input.cli);
@@ -697,6 +700,20 @@ test('leaving Codex for a managed runtime selects a compatible device model and 
     assert.ok(handle.snapshot().messages.some(message => message.text === 'Keep this earlier turn'));
   }
   assert.equal(hub.mock.callCount(), 0);
+});
+
+test('the live conversation can switch to its CLI account when the target has no enterprise model', async t => {
+  t.mock.method(require('../main/local-model-store.cjs'), 'get', () => ({ usable: [] }));
+  let enterpriseReads = 0;
+  const f = fixture(t, { vendorOnly: 'copilot', modelConfig: { async fetchModel(_identity, _name, _type, _opts, _b, agent) {
+    if (agent === 'pi') return { ok: true };
+    enterpriseReads++; return { ok: false };
+  } } });
+  const handle = (await f.bridge.open(options(f))).session;
+  const result = await handle.selectAgent('copilot');
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(handle.snapshot().modelSelection.name, 'vendor::copilot::');
+  assert.equal(enterpriseReads, 0);
 });
 
 test('implicit device selection respects the target preference and an explicit switch selection', async t => {

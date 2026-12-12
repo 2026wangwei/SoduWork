@@ -304,6 +304,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "claude-agent-acp"
@@ -347,6 +348,8 @@
         "args": [
           "--acp"
         ],
+        "vendorModels": true,
+        "managedReasoning": ["minimal", "low", "medium", "high", "xhigh", "max"],
         "managedProvider": "codebuddy-openai-completions"
       },
       "install": {
@@ -385,6 +388,20 @@
         "args": [
           "--acp"
         ],
+        "vendorModels": true,
+        "managedReasoning": ["low", "medium", "high", "xhigh", "max"],
+        "managedReasoningModels": {
+          "gpt-5": ["low", "medium", "high"],
+          "gpt-5.1": ["low", "medium", "high"],
+          "gpt-5.2": ["low", "medium", "high"],
+          "gpt-5.3-codex": ["low", "medium", "high", "xhigh"],
+          "gpt-5.4": ["low", "medium", "high", "xhigh"],
+          "gpt-5.5": ["low", "medium", "high", "xhigh"],
+          "gpt-5.6-luna": ["low", "medium", "high", "xhigh", "max"],
+          "o3": ["low", "medium", "high"],
+          "o4-mini": ["low", "medium", "high"],
+          "claude-opus-4.6": ["low", "medium", "high", "max"]
+        },
         "managedProvider": "copilot-openai-completions"
       },
       "install": {
@@ -424,6 +441,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "cursor-agent"
@@ -479,6 +497,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "devin"
@@ -534,6 +553,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "dim"
@@ -583,6 +603,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "droid"
@@ -636,6 +657,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "grok"
@@ -684,6 +706,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "muse"
@@ -765,6 +788,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "qodercli"
@@ -804,6 +828,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "agy",
@@ -871,6 +896,8 @@
         "args": [
           "acp"
         ],
+        "vendorModels": true,
+        "managedReasoning": ["minimal", "low", "medium", "high", "xhigh", "max"],
         "managedProvider": "mcode-openai-completions"
       },
       "install": {
@@ -903,6 +930,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "openclaw"
@@ -999,6 +1027,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "reasonix"
@@ -1048,6 +1077,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "qoderclicn"
@@ -1087,6 +1117,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "traecli"
@@ -1282,6 +1313,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "deveco"

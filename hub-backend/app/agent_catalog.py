@@ -70,6 +70,21 @@ def validate_catalog(data: dict) -> dict[str, dict]:
                     or not PROVIDERS.get(key) or runner['managedProvider'] != PROVIDERS[key]
                     or runner.get('modelEnv') or runner.get('home') or runner.get('launchEnv')):
                 raise ValueError(f'{key}: unsupported enterprise model adapter')
+        if 'vendorModels' in runner and (runner['vendorModels'] is not True or runner['adapter'] != 'acp'
+                                         or row['install'].get('probe') != 'acp'):
+            raise ValueError(f'{key}: vendor model selection requires a reviewed ACP installation')
+        if 'managedReasoning' in runner:
+            levels = runner['managedReasoning']
+            if (not runner.get('managedProvider') or not isinstance(levels, list) or not levels or
+                    any(level not in ('minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra') for level in levels)):
+                raise ValueError(f'{key}: invalid managed reasoning capability')
+        if 'managedReasoningModels' in runner:
+            models = runner['managedReasoningModels']
+            if (not isinstance(models, dict) or not models or any(
+                    not isinstance(levels, list) or not levels or
+                    any(level not in runner.get('managedReasoning', ()) for level in levels)
+                    for levels in models.values())):
+                raise ValueError(f'{key}: invalid managed model reasoning capabilities')
         if runner['adapter'] == 'acp':
             if runner.get('launch') not in {None, 'node'}:
                 raise ValueError(f'{key}: unsupported ACP launcher')

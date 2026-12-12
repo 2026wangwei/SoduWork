@@ -43,6 +43,8 @@ async def prepare(session, client, ctx: dict, assignee: dict,
             if config.get("llm"):
                 config["llm"]["quotaProvider"] = str(llm.get("provider") or "")
                 config["llm"]["selectionName"] = wanted or llm["model"]
+                if reasoning_effort:
+                    config["llm"]["thinkingLevel"] = native["reasoningEffort"]
         out["_managedModelSelection"] = {key: str(llm.get(key) or "") for key in
                                          ("provider", "model", "configRevision", "runtimeRevision")}
         return out, native

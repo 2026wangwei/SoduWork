@@ -65,6 +65,16 @@ function createForConversation(model, adapterId, capabilityIds, toolsRequired = 
   // Available desktop integrations place no tool requirement on ordinary text.
   const textOnly = model?.capabilityProfile?.toolCalling?.state === 'unsupported';
   const config = create(model, adapterId, textOnly ? [] : capabilityIds, toolsRequired);
+  const runtime = require('./runtime-catalog').runtime(adapterId);
+  if (model?.vendorAccount) {
+    const ref = require('../../core/model-choice').parseVendorModelRef(model.id);
+    if (!runtime?.vendorModels || ref?.agent !== adapterId || config.llm || model.key || model.baseUrl)
+      throw Error('无效的厂商账号模型配置');
+    config.agentModelSource = 'vendor';
+    config.agentExecution = { model: ref.id, ...(model.thinkingLevel ? { reasoningEffort: model.thinkingLevel } : {}) };
+  } else if (runtime?.vendorModels && config.llm) {
+    config.agentModelSource = 'managed';
+  }
   if (config.llm?.localOnly) {
     // The child can attribute receipts without receiving a selectable vault ID.
     const key = require('./local-usage.cjs').usageModelKey(model.modelRef || model.id);

@@ -88,11 +88,45 @@ class NpmEnterpriseAcpTest(unittest.TestCase):
                 "base": "https://gateway.example/v1", "model": "team-model", "key": "fixture",
             }, home)
             self.assertEqual(env, {
-                "PATH": "runtime-bin", "CODEBUDDY_CONFIG_DIR": directory, "DISABLE_AUTOUPDATER": "1",
+                "PATH": "runtime-bin", "CODEBUDDY_CONFIG_DIR": directory, "CODEBUDDY_PROJECT_CONFIG_DIR": str(home / "project"),
+                "DISABLE_AUTOUPDATER": "1",
                 "CODEBUDDY_BASE_URL": "https://gateway.example/v1", "CODEBUDDY_API_KEY": "fixture",
-                "CODEBUDDY_MODEL": "team-model",
+                "CODEBUDDY_MODEL": "team-model", "CODEBUDDY_SMALL_FAST_MODEL": "team-model",
+                "CODEBUDDY_BIG_SLOW_MODEL": "team-model", "CODEBUDDY_CODE_SUBAGENT_MODEL": "team-model",
             })
             self.assertEqual(list(home.iterdir()), [])
+
+    def test_account_environment_and_managed_model_reasoning_are_separate(self):
+        from app.services import agent_execution_options, enterprise_acp
+        env = enterprise_acp.vendor_environment({
+            "HOME": "/account", "COPILOT_GITHUB_TOKEN": "account-token",
+            "COPILOT_PROVIDER_API_KEY": "gateway-secret", "OPENAI_API_KEY": "external-key",
+            "SODUWORK_LLM_KEY": "session-key"}, "copilot")
+        self.assertEqual(env, {"HOME": "/account", "COPILOT_GITHUB_TOKEN": "account-token"})
+        with self.assertRaises(ValueError):
+            agent_execution_options.managed_effort("copilot", {"model": "private-alias", "thinkingLevel": "high"})
+        with self.assertRaises(ValueError):
+            agent_execution_options.managed_effort("copilot", {"model": "gpt-5.4", "thinkingLevel": "max"})
+        self.assertEqual(agent_execution_options.managed_effort("copilot", {
+            "model": "gpt-5.4", "thinkingLevel": "high"}), "high")
+
+    def test_alias_effort_reaches_private_cli_configuration_without_writing_credentials(self):
+        llm = {"model": "private-alias", "base": "https://gateway.example/v1", "key": "private-fixture",
+               "thinkingLevel": "medium", "thinkingLevelMap": {"medium": "high"}}
+        with tempfile.TemporaryDirectory() as directory:
+            for agent in ("codebuddy", "mcode"):
+                home = Path(directory) / agent
+                home.mkdir()
+                npm_enterprise_acp.configure(agent, {}, llm, home)
+                if agent == "codebuddy":
+                    raw = (home / "models.json").read_text(encoding="utf8")
+                    model = json.loads(raw)["models"][0]
+                    self.assertEqual(model["modelSettings"]["reasoning"]["effort"], "high")
+                else:
+                    raw = (home / ".minimax" / "config.yaml").read_text(encoding="utf8")
+                    model = json.loads(raw)["custom_provider"]["soduwork"]["models"]["private-alias"]
+                    self.assertEqual(model["thinking"]["effortOptions"], ["high"])
+                self.assertNotIn("private-fixture", raw)
 
     def test_copilot_uses_only_the_enterprise_provider_in_offline_mode(self):
         env = {

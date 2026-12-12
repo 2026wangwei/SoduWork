@@ -163,6 +163,20 @@ test('a persistently busy Runner returns a probe error after bounded retries', a
   assert.equal(result.state, 'error');
 });
 
+test('an installed dual-source CLI remains selectable without enterprise models when the Runner advertises its account route', async () => {
+  for (const [specSupported, detected, installed, expected] of [
+    [true, true, true, true], [false, true, true, false], [true, false, true, false], [true, true, false, false],
+  ]) {
+    const adapter = createRunnerRuntimeAdapter({
+      runtimeSpec: { ...runtimeCatalog.runtime('copilot'), vendorModels: specSupported },
+      runnerRuntime: { rpc: async () => ({ ok: true, data: { installed, state: 'nollm', vendorModels: detected } }) },
+    });
+    const result = await adapter.detect();
+    assert.equal(result.ok, expected);
+    assert.equal(Boolean(result.vendorAccountOnly), expected);
+  }
+});
+
 test('Runner substrate is selectable only when installation and authentication are ready', async () => {
   const states = [
     [{ installed: true, state: 'ready', version: '1.2.3', bin: 'agent.exe' }, true],

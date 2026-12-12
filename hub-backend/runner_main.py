@@ -759,8 +759,10 @@ class Runner:
                 return {"ok": False, "error": "\u4e0d\u8ba4\u8bc6\u7684\u6267\u884c\u5e95\u5ea7\uff1a" + key}
             if message.get("accessControlOnly") is True:
                 from app.agent_catalog import AGENTS
-                provider = AGENTS[key]["runner"].get("managedProvider")
+                spec = AGENTS[key]["runner"]
+                provider = spec.get("managedProvider")
                 return {"ok": True, "data": {"accessControl": access_policy.capability(key),
+                                            **{field: spec[field] for field in ("vendorModels", "managedReasoning", "managedReasoningModels") if field in spec},
                                             **({"managedProvider": provider} if provider else {})}}
             item = await runner_local_rpc.to_thread(agent_setup.detect, key, has_model=True)
             item["accessControl"] = access_policy.capability(key)
@@ -770,6 +772,11 @@ class Runner:
             data = await runner_local_rpc.to_thread(codex_account_models.list_models,
                                                     local_base._data_root(), message.get("ref", ""),
                                                     ensure_compatible=message.get("ensureCompatible") is True)
+            return {"ok": True, "data": data}
+        if op == "runtime.models":
+            from app.services import acp_account_models
+            data = await runner_local_rpc.to_thread(acp_account_models.list_models,
+                                                    message.get("key"), message.get("model", ""))
             return {"ok": True, "data": data}
         if op == "runtime.history.imageReceipts":
             from app.services import codex_image_history, local_base

@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from app.services import acp_agents, acp_native_packages, agent_setup, managed_agents
+from app.services import acp_agents, acp_native_packages, agent_environments, agent_setup, managed_agents
 
 _initialize_peer = agent_setup._acp_install_issue
 
@@ -41,6 +41,20 @@ class NativeAcpPackagesTests(unittest.TestCase):
 
     def perform(self, action):
         return agent_setup.job(agent_setup.start_install("devin", action))
+
+    def test_mutations_lock_the_selected_distribution_and_checks_stay_available(self):
+        spec = agent_setup._SPECS["devin"]
+        original = acp_native_packages._root("devin")
+        self.assertTrue(self.perform("check")["ok"])
+        self.assertFalse(original.exists())
+        with agent_environments.package_lock(original):
+            self.assertFalse(self.perform("install")["ok"])
+            self.assertTrue(self.perform("check")["ok"])
+            ok, _ = acp_native_packages.manage("cursor", spec, "install", lambda _: None, lambda _: "")
+            self.assertTrue(ok)
+            self.assertIsNotNone(acp_native_packages.current("cursor", spec))
+            self.assertIsNone(acp_native_packages.current("devin", spec))
+        self.assertTrue(self.perform("install")["ok"])
 
     def test_management_install_publishes_complete_verified_distribution_and_removes_only_owned_files(self):
         self.assertEqual(self.download.call_count, 0)

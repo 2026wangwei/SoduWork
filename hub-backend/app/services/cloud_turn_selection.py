@@ -37,6 +37,8 @@ async def prepare(session, client, ctx, handoff, raw=None):
         chosen = execution_selection.normalize(raw if raw is not None else previous)
     except execution_selection.SelectionError as exc:
         raise HTTPException(422, str(exc)) from exc
+    if chosen.get("agentModelSource") == "vendor":
+        raise HTTPException(422, "厂商账号模型需要在已登录该账号的本机执行。")
     runner_id = str((handoff.options.get("targetSnapshot") or {}).get("runnerId") or "")
     if not runner_id:
         from .ai_remote import _runner_of_ref

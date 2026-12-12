@@ -90,7 +90,12 @@ function beforeTurn(authorize, identity, previous, runtime) {
       return previous?.apply(this, args);
     }
     const agent = managedAgent(runtime?.agent);
-    const selection = agent && runtime.modelMode === 'managed' && !runtime.controlled &&
+    const vendor = require('../../core/model-choice').parseVendorModelRef(modelName);
+    const localAgent = String(runtime?.agent || '').replace(/^local:/, '').replace(/^runner:[^:]+:/, '');
+    if (modelName.startsWith(require('../../core/model-choice').VENDOR_PREFIX) &&
+        (!vendor || vendor.agent !== localAgent || !require('../agent-runtime/runtime-catalog').runtime(localAgent)?.vendorModels || turn?.modelProviderId))
+      throw Error('所选账号模型不属于当前底座');
+    const selection = !vendor && agent && runtime.modelMode === 'managed' && !runtime.controlled &&
       !require('../../core/model-choice').imageChoice(modelName) ? {
       model: modelName, agent, ...(turn?.modelProviderId ? { providerId: turn.modelProviderId } : {}),
     } : undefined;

@@ -17,7 +17,7 @@ function fixture() {
     const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
     requests.push({ kind, owner, agent, location, options, resolve, reject }); return promise;
   }
-  const bridge = { runtimeModels: () => request('native'), onModelsChanged: fn => { listeners.set('models-changed', fn); return () => listeners.delete('models-changed'); } };
+  const bridge = { runtimeModels: (agent, ref, compatible, model) => request('native', { model }), onModelsChanged: fn => { listeners.set('models-changed', fn); return () => listeners.delete('models-changed'); } };
   const context = vm.createContext({
     document: { getElementById: id => nodes[id] || null, querySelector: () => nodes.wrap },
     SoduWorkAPI: { taskStorageKey: () => owner, myModels: options => request('managed', options) },
@@ -25,6 +25,8 @@ function fixture() {
     ComposeRuntime: { value: () => agent, location: () => location, catalog: () => [
       { id: 'pi', modelMode: 'managed' }, { id: 'qwen', modelMode: 'managed' },
       { id: 'codex', modelMode: 'account' },
+      { id: 'hybrid', displayName: 'Hybrid CLI', modelMode: 'managed', vendorModels: true, managedReasoning: ['low', 'medium', 'high'] },
+      { id: 'vendor', displayName: 'Vendor CLI', modelMode: 'account', vendorModels: true },
     ] },
     SoduWorkI18n: {
       translateText(value) {
@@ -80,6 +82,66 @@ function fixture() {
     },
   };
 }
+
+test('dual-source picker separates identically named enterprise and vendor models and intersects their effort levels', async () => {
+  const f = fixture(); f.agent('hybrid'); f.start(); await tick();
+  f.requests.find(request => request.kind === 'managed').resolve({ usable: [
+    { name: 'shared', label: 'Enterprise', providerId: 'org', reasoning: true, thinkingLevels: ['low', 'high', 'ultra'] },
+    { name: 'plain', label: 'Plain', reasoning: false },
+  ] });
+  f.requests.find(request => request.kind === 'native').resolve({ ok: true, nativeDefaultAvailable: true, models: [
+    { id: 'shared', label: 'My account', reasoningLevels: ['medium', 'max'] },
+  ] });
+  assert.equal(await f.picker.ready(), true);
+  f.choose('shared', false, 'org'); f.effort(1);
+  assert.deepEqual({ ...f.picker.value() }, { modelName: 'shared', providerId: 'org', reasoningEffort: '', thinkingLevel: 'high' });
+  f.choose('vendor::hybrid::shared'); f.effort(1);
+  assert.equal(f.picker.label(), 'My account');
+  assert.deepEqual({ ...f.picker.value() }, { modelName: 'vendor::hybrid::shared', providerId: '', reasoningEffort: 'max', thinkingLevel: '' });
+  f.choose('vendor::hybrid::'); assert.equal(f.picker.value().reasoningEffort, '');
+  f.choose('plain'); assert.equal(f.picker.value().thinkingLevel, '');
+});
+
+test('model-specific account discovery uses the selected id and missing vendor access never reroutes its saved choice', async () => {
+  const f = fixture(); f.agent('hybrid'); f.start(); await tick();
+  const hub = { usable: [{ name: 'v', label: 'Hub', providerId: 'org' }] };
+  const first = f.requests.find(request => request.kind === 'native');
+  first.resolve({ ok: true, models: [{ id: 'v', label: 'Vendor v' }] });
+  f.requests.find(request => request.kind === 'managed').resolve(hub);
+  await f.picker.ready(); f.choose('vendor::hybrid::v'); await tick();
+  f.requests.at(-2).resolve(hub);
+  const specific = f.requests.at(-1); assert.equal(specific.options.model, 'v');
+  specific.resolve({ ok: true, models: [{ id: 'v', label: 'Vendor v', reasoningLevels: ['low', 'high'] }] });
+  assert.equal(await f.picker.ready(), true); f.effort(1);
+  assert.equal(f.picker.value().reasoningEffort, 'high');
+  const refresh = f.picker.refresh(true); await tick(); f.requests.at(-2).resolve(hub);
+  f.requests.at(-1).resolve({ ok: false, models: [] }); await refresh;
+  assert.equal(await f.picker.ready(), false);
+  assert.equal(f.picker.value().modelName, 'vendor::hybrid::v');
+});
+
+test('an account-only CLI offers only confirmed vendor models and never opens the enterprise directory', async () => {
+  const f = fixture(); f.agent('vendor'); f.start(); await tick();
+  assert.deepEqual(f.requests.map(item => item.kind), ['native']);
+  f.requests[0].resolve({ ok: true, catalogAvailable: false, nativeDefaultAvailable: true, models: [],
+    defaultModel: { reasoningLevels: ['auto', 'deep'], defaultReasoning: 'auto' } });
+  assert.equal(await f.picker.ready(), true);
+  assert.equal(f.picker.value().reasoningEffort, 'auto'); f.effort(1);
+  assert.equal(f.picker.value().reasoningEffort, 'deep');
+  assert.equal(f.picker.value().modelName, 'vendor::vendor::');
+  assert.equal(f.picker.label(), '使用底座账号默认模型');
+});
+
+test('enterprise catalog failure still allows a verified vendor account and cloud never requests a local account', async () => {
+  const f = fixture(); f.agent('hybrid'); f.start(); await tick();
+  f.requests[0].reject(Object.assign(Error('denied'), { status: 403 }));
+  f.requests[1].resolve({ ok: true, models: [{ id: 'v', label: 'Vendor' }] });
+  assert.equal(await f.picker.ready(), true); assert.equal(f.picker.value().modelName, 'vendor::hybrid::v');
+  f.location('cloud'); const pending = f.picker.refresh(true); await tick();
+  assert.equal(f.requests.length, 3); assert.equal(f.requests[2].kind, 'managed');
+  f.requests[2].resolve({ usable: [{ name: 'v', providerId: 'org' }] }); await pending;
+  assert.equal(f.picker.value().modelName, 'v'); assert.equal(f.picker.value().providerId, 'org');
+});
 
 test('same-named provider rows with identical provider labels select and restore the exact account', async () => {
   const f = fixture();
@@ -182,7 +244,9 @@ test('a failed catalog lookup, ambiguous provider, and stale switch preserve the
   const f = fixture(), row = { name: 'model', providerId: 'org' };
   f.start(); f.requests[0].resolve({ usable: [row] }); await f.picker.ready(); f.choose('model');
   for (const [target, reply, valid] of [
-    [{ id: 'codex', modelMode: 'account' }, { ok: false }, true],
+    [{ id: 'codex', modelMode: 'account' },
+      { id: 'hybrid', displayName: 'Hybrid CLI', modelMode: 'managed', vendorModels: true, managedReasoning: ['low', 'medium', 'high'] },
+      { id: 'vendor', displayName: 'Vendor CLI', modelMode: 'account', vendorModels: true }, { ok: false }, true],
     [{ id: 'qwen', modelMode: 'managed' }, { usable: [row, { ...row, providerId: 'other' }] }, true],
     [{ id: 'qwen', modelMode: 'managed' }, { usable: [row] }, false],
   ]) {
@@ -278,8 +342,9 @@ test('unknown alias thinking is service-controlled while explicit and canonical 
     await f.picker.ready(); f.choose(model.name);
     assert.equal(f.picker.value().thinkingLevel, expected, model.name);
     if (expected === 'low') {
-      assert.match(f.nodes.cpModelPop.innerHTML, /模型固定思考/);
-      assert.match(f.nodes.cpModelPop.innerHTML, /data-thinking-toggle disabled/);
+      assert.match(f.nodes.cpModelPop.innerHTML, /data-effort-slider/);
+      f.effort(1); assert.equal(f.picker.value().thinkingLevel, 'high');
+      f.effort(2); assert.equal(f.picker.value().thinkingLevel, 'max');
     } else if (model.config.thinkingMode === 'auto') {
       assert.match(f.nodes.cpModelPop.innerHTML, /由服务决定 · 未确认/);
       assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /不支持|已关闭|data-thinking-toggle/);

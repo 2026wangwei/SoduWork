@@ -126,6 +126,31 @@ class RunnerTurnSelectionTests(unittest.TestCase):
         self.assertNotIn("secret-only-memory", metadata)
         self.assertEqual(json.loads(metadata)["cli"], "qwen")
 
+    def test_switching_model_source_clears_previous_route_and_persists_account_selection(self):
+        self.row["cfg"]["llm"] = {"base": "https://example.invalid", "model": "a", "key": "old-grant"}
+        with patch.dict(local_base._PROFILES["copilot"], {"bin": lambda: sys.executable}):
+            cfg = {"agentModelSource": "vendor", "agentExecution": {"model": "team/gpt", "reasoningEffort": "high"},
+                   "_executionSelection": {"agentId": "copilot", "agentModelSource": "vendor",
+                                           "modelName": "team/gpt", "reasoningEffort": "high"}}
+            with self.assertRaises(ValueError):
+                switching.validate(self.ref, cfg["_executionSelection"], {**cfg, "llm": self.row["cfg"]["llm"]})
+            result = switching.resume(self.ref, "continue", cfg)
+            self.assertTrue(result["ok"], result)
+            self.assertNotIn("llm", self.row["cfg"])
+            self.assertNotIn("llm", local_stream._merge_runtime_cfg(self.row["cfg"], {"llm": {"key": "late-grant"}}))
+            self.assertEqual(execution_selection.current(self.row), cfg["_executionSelection"])
+            self.assertFalse(local_stream.authorization_required_sync(self.ref))
+            meta = json.loads((self.path / "archive" / self.ref / "meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["agentModelSource"], "vendor")
+            self.assertNotIn("old-grant", str(meta))
+            self.row["state"] = "done"
+            managed = self.cfg()
+            managed["agentModelSource"] = "managed"
+            result = switching.resume(self.ref, "switch back", managed)
+            self.assertTrue(result["ok"], result)
+            self.assertNotIn("agentExecution", self.row["cfg"])
+            self.assertNotIn("agentModelSource", execution_selection.current(self.row))
+
     def test_two_different_switches_cannot_launch_in_parallel(self):
         cfg1, cfg2 = self.cfg(), self.cfg()
         cfg2["_executionSelection"] = {"agentId": "qwen", "modelName": "c"}

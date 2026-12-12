@@ -60,10 +60,26 @@ def isolated_environment(host: Mapping[str, str], agent: str) -> dict:
     return {k: v for k, v in host.items() if k.upper() in keep or k.upper().startswith("LC_")}
 
 
+def vendor_environment(host: Mapping[str, str], agent: str) -> dict:
+    """Use the account profile selected by the CLI's login command."""
+    env = isolated_environment(host, agent)
+    keep = {"HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+            "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+            "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"}
+    keep.update({"copilot": {"GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR", "COPILOT_HOME", "COPILOT_GITHUB_TOKEN"},
+                 "codebuddy": {"CODEBUDDY_CONFIG_DIR", "CODEBUDDY_AUTH_TOKEN"},
+                 "mcode": {"MINIMAX_PROFILE"},
+                 "claude-acp": {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"}}.get(agent, ()))
+    env.update({name: value for name, value in host.items() if name.upper() in keep})
+    return env
+
+
 def _home(root: str, agent: str, ref: str, llm: dict) -> Path:
     # Scope native histories by execution and provider route. A resumed native
     # session must never recover another provider URL with the current credential.
     scope = [agent, ref, llm.get("base"), llm.get("model"), llm.get("provider")]
+    if llm.get("thinkingLevel") and agent in {"mcode", "codebuddy"}:
+        scope.append(llm["thinkingLevel"])
     base = Path(root).resolve()
     home = base / "agent-runtimes" / "models" / hashlib.sha256(json.dumps(scope).encode()).hexdigest()[:32]
     if home.resolve() != home:

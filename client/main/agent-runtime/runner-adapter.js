@@ -34,6 +34,10 @@ const agentSource = require('../conversation/agent-source.cjs');
 const _runnerConfig = require('./runner-config.cjs').createForConversation;
 const executionModelId = model => String(model?.localOnly ? model.wireModelId || '' : model?.selectionName || model?.id || '');
 const executionProviderId = model => model?.localOnly ? '' : model?.quotaProvider || '';
+const modelChoice = require('../../core/model-choice');
+function restoredModelName(agent, selection) {
+  return selection?.agentModelSource === 'vendor' ? modelChoice.vendorModelRef(agent, selection.modelName) : selection?.modelName;
+}
 const ADAPTER_ID = 'codex-harness';
 const EXECUTION_NAMESPACE = '9af442c8-cd1d-4b91-a668-22da2b2635bf';
 const POLL_MS = 420;
@@ -528,7 +532,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       .find(item => item.ref === resumedRef && item.cli === adapterId);
     if (row?._modelMetadataPrivate === false) {
       const choice = row.activeExecutionSelection;
-      modelName = (choice?.agentId === adapterId ? choice.modelName : row.model) || '';
+      modelName = (choice?.agentId === adapterId ? restoredModelName(adapterId, choice) : row.model) || '';
     }
   }
   // The queued name alone cannot pick a catalog row: two rows can share a name
@@ -543,7 +547,10 @@ async function createRunnerHandle(request, defaults, initialSession) {
   }
   let nativeModels = [], nativeDefaultAvailable = false, catalogRequest;
   const rejectedModels = new Set();
-  async function accountCatalog(ensureCompatible = false) {
+  let nativeSessionBound = resumeNative;
+  async function accountCatalog(ensureCompatible = false, model) {
+    if (adapterId !== 'codex')
+      return require('./native-model-catalog').list(adapterId, runtime, nativeSessionBound ? runnerRef : undefined, false, model);
     if (catalogRequest) {
       if (!ensureCompatible || catalogRequest.ensureCompatible) return catalogRequest.result;
       await catalogRequest.result;
@@ -606,17 +613,42 @@ async function createRunnerHandle(request, defaults, initialSession) {
     accessControl = capability;
   }
   const allowHistoricalModel = !opts.startDeviceSegment && Boolean(resumedRef || opts.resumedConversation);
-  let prepared = accountModel
+  async function resolveVendor(name, providerId) {
+    const ref = modelChoice.parseVendorModelRef(name);
+    if (!ref || ref.agent !== adapterId || !runtimeSpec.vendorModels || providerId)
+      return { ok: false, reason: '所选账号模型不属于当前底座' };
+    const catalog = await accountCatalog(false, ref.id);
+    const row = ref.id ? catalog.models?.find(item => item.id === ref.id) : catalog.defaultModel;
+    if (!catalog.ok || (ref.id ? !row : !catalog.nativeDefaultAvailable))
+      return { ok: false, reason: catalog.reason || '此账号模型当前不可用，请重新选择' };
+    return { ok: true, model: { id: name, label: row?.label || '厂商账号默认模型', vendorAccount: true,
+      reasoningLevels: row?.reasoningLevels || [], defaultReasoning: row?.defaultReasoning || '' } };
+  }
+  function thinkingFor(name, preferred, model) {
+    if (adapterId === 'codex') return accountThinking(name, preferred);
+    const levels = model?.vendorAccount ? model.reasoningLevels
+      : modelChoice.managedEfforts(model, runtimeSpec.managedReasoning, runtimeSpec.managedReasoningModels);
+    if (!levels?.length) return null;
+    const declared = model.defaultReasoning || model.thinkingLevel;
+    const defaultLevel = levels.includes(declared) ? declared : levels.includes('medium') ? 'medium' : levels[0];
+    return { supported: true, enabled: true, levels, defaultLevel, level: levels.includes(preferred) ? preferred : defaultLevel };
+  }
+  let prepared = modelName.startsWith(modelChoice.VENDOR_PREFIX) ? await resolveVendor(modelName, selectionProviderId) : accountModel
     ? { ok: !absentAccountModel, model: { id: modelName, name: modelName || displayName, baseUrl: '', key: '' },
       ...(absentAccountModel ? { reason: '当前 Codex 账号目录中没有所选模型，请选择其他可用模型' } : {}) }
     : await models.fetchModel(identity, modelName, undefined, undefined, false, adapterId,
       { app, allowLocal: true, allowHistorical: allowHistoricalModel,
         providerId: selectionProviderId });
+  const historicalVendor = modelChoice.parseVendorModelRef(modelName);
+  if (!prepared.ok && allowHistoricalModel && historicalVendor?.agent === adapterId && !selectionProviderId) {
+    prepared = { ok: true, model: { id: modelName, label: historicalVendor.id || '厂商账号默认模型',
+      vendorAccount: true, unavailable: true } };
+  }
   // A Runner archive can outlive the model catalog just like a native Pi archive.
   // Historical model names are hints, not a reason to make the whole conversation
   // unreadable. Retry only resumed conversations with the current default; new
   // chats keep an explicit model failure visible so a typo is not silently changed.
-  const canRecoverStaleModel = allowHistoricalModel && !modelName.startsWith('local:') &&
+  const canRecoverStaleModel = allowHistoricalModel && !modelName.startsWith('local:') && !modelName.startsWith(modelChoice.VENDOR_PREFIX) &&
     !selectionProviderId && !prepared?.providerPinned && prepared?.code !== 'LOCAL_AGENT_DEFAULT_UNAVAILABLE';
   const returnedModel = String(prepared?.model?.selectionName || prepared?.model?.id || '').trim();
   const returnedDifferentModel = Boolean(prepared?.ok && modelName && returnedModel && returnedModel !== modelName);
@@ -644,9 +676,10 @@ async function createRunnerHandle(request, defaults, initialSession) {
   // A default is resolved once for this conversation. Future chats still use their own default.
   if (prepared.model.localOnly) modelName = require('../pi-session/local-model-runtime-privacy.cjs').reference(prepared.model);
   else if (!modelName) modelName = prepared.model.id;
-  const initialThinking = adapterId === 'codex' ? accountThinking(modelName,
-    resumedRef && typeof savedSelection.reasoningEffort === 'string' ? savedSelection.reasoningEffort
-      : opts.reasoningEffort || savedSelection.reasoningEffort || '') : null;
+  let selectedThinkingModel = prepared.model;
+  const initialThinking = thinkingFor(modelName,
+    resumedRef && savedSelection.name === modelName && typeof savedSelection.reasoningEffort === 'string' ? savedSelection.reasoningEffort
+      : opts.reasoningEffort || opts.thinkingLevel || (savedSelection.name === modelName ? savedSelection.reasoningEffort : ''), prepared.model);
   if (explicitModel || resetSavedModel || modelName && savedSelection.name !== modelName) {
     const keepSavedEffort = modelName && savedSelection.name === modelName &&
       (initialCatalog?.ok === false || initialCatalog?.catalogAvailable === false);
@@ -711,6 +744,11 @@ async function createRunnerHandle(request, defaults, initialSession) {
     recoveryRequired: false, terminalConfirmed: false, recoveryAttempts: 0,
     initialSession: initialSession || null,
   };
+  function turnConfig(toolsRequired = false) {
+    const level = state.agentExecution?.reasoningEffort;
+    const model = runtimeSpec.managedReasoning || state.model.vendorAccount ? { ...state.model, thinkingLevel: level } : state.model;
+    return _runnerConfig(model, adapterId, state.capabilityIds, toolsRequired);
+  }
   const transferCloseToken = {};
   let transferClosePending = false;
 
@@ -718,6 +756,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     name: modelName, model: prepared.model, providerId: selectionProviderId,
     generation: accountModel ? undefined : models.generation,
     async resolve(name, providerId) {
+      if (name.startsWith(modelChoice.VENDOR_PREFIX)) return resolveVendor(name, providerId);
       if (!accountModel) return models.fetchModel(identity, name, undefined, undefined, false, adapterId,
         { app, allowLocal: true, providerId });
       if (adapterId !== 'codex') return { ok: false };
@@ -727,16 +766,14 @@ async function createRunnerHandle(request, defaults, initialSession) {
       if (!name && catalog.nativeDefaultAvailable) return { ok: true, model: { id: '', label: 'Codex 默认' } };
       return { ok: false };
     },
-    persist: (name, providerId) => {
+    persist: (name, providerId, model) => {
       if (state.disposed) throw Error('会话已关闭');
-      const next = adapterId === 'codex' ? accountThinking(name, state.thinking?.level) : null;
+      const next = thinkingFor(name, state.thinking?.level, model);
       modelPreference.write(name, next?.level, providerId);
+      selectedThinkingModel = model;
+      state.thinking = next;
     },
-    changed: () => {
-      if (adapterId === 'codex' && state.modelChoicePending)
-        state.thinking = accountThinking(state.modelSelection.capture(), state.thinking?.level);
-      emit('model-selection');
-    },
+    changed: () => emit('model-selection'),
     apply(next, name) {
       state.contextUsage = null;
       state.model = next; handle.model = next.id;
@@ -1198,7 +1235,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
       }, 15000);
       if (unavailable() || stalePoll()) return;
       const data = reply && reply.data || {};
-      if (typeof data.activeExecutionSelection?.modelName === 'string') state.lastExecutionModelId = data.activeExecutionSelection.modelName;
+      if (typeof data.activeExecutionSelection?.modelName === 'string')
+        state.lastExecutionModelId = restoredModelName(adapterId, data.activeExecutionSelection);
       if (typeof data.activeExecutionSelection?.providerId === 'string') state.lastExecutionProviderId = data.activeExecutionSelection.providerId;
       if (typeof data.activeExecutionSelection?.reasoningEffort === 'string') state.lastExecutionReasoningEffort = data.activeExecutionSelection.reasoningEffort;
       if (!reply || reply.ok === false || data.ok === false) {
@@ -1260,10 +1298,10 @@ async function createRunnerHandle(request, defaults, initialSession) {
           (state.status === 'queued' ? Date.now() : 0);
       }
       if (state.executionStartedAt > 0) void turnQueue.markStarted();
-      if (data.authorizationRequired && !readOnly) {
+      if (data.authorizationRequired && !readOnly && !state.model.unavailable) {
         const authorization = await runtime.rpc('job.authorize', {
           ref: state.runnerRef,
-          cfg: { ..._runnerConfig(state.model, adapterId, state.capabilityIds), ...(state.accessPolicy ? { accessPolicy: state.accessPolicy } : {}) },
+          cfg: { ...turnConfig(), ...(state.accessPolicy ? { accessPolicy: state.accessPolicy } : {}) },
         }, 15000);
         const authorized = authorization && authorization.data || {};
         if (!authorization || authorization.ok === false || authorized.ok === false) {
@@ -1542,7 +1580,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     const turnPolicy = state.nextAccessPolicy || state.accessPolicy;
     const next = turnOptions || {};
     const toolsRequired = Boolean(next.skills?.length || next.plugins?.length || state.intent === 'goal');
-    const runnerConfig = _runnerConfig(state.model, adapterId, state.capabilityIds, toolsRequired);
+    const runnerConfig = turnConfig(toolsRequired);
     const generation = beginSubmission();
     // Only a goal explicitly configured through session options may create a
     // persistent Runner loop. Ordinary task wording must remain ordinary chat.
@@ -1631,6 +1669,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       state.dispatchReady = true;
       state.recoveryRequired = false;
       state.unconfirmedAdmissionKey = '';
+      nativeSessionBound = true;
       state.lastExecutionModelId = dispatchedModelId;
       state.lastExecutionProviderId = dispatchedProviderId;
       state.lastExecutionReasoningEffort = dispatchedEffort;
@@ -1680,7 +1719,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     const turnPolicy = state.nextAccessPolicy || state.accessPolicy;
     const next = turnOptions || {};
     const toolsRequired = Boolean(next.skills?.length || next.plugins?.length || state.intent === 'goal');
-    const runnerConfig = _runnerConfig(state.model, adapterId, state.capabilityIds, toolsRequired);
+    const runnerConfig = turnConfig(toolsRequired);
     const generation = beginSubmission();
     state.status = 'streaming';
     state.cancelRequested = false;
@@ -1722,8 +1761,10 @@ async function createRunnerHandle(request, defaults, initialSession) {
       ...(next.recordUser !== false && next.submissionId ? { conversationSubmissionId: next.submissionId } : {}),
       ...(taskGoalSupported && !repairing && next.taskGoalControl ? { taskGoalControl: next.taskGoalControl } : {}),
       ...(dispatchedModelId !== state.lastExecutionModelId || dispatchedProviderId !== state.lastExecutionProviderId ||
-        adapterId === 'codex' && dispatchedEffort !== state.lastExecutionReasoningEffort
-        ? { executionSelection: { agentId: adapterId, modelName: dispatchedModelId,
+        dispatchedEffort !== state.lastExecutionReasoningEffort
+        ? { executionSelection: { agentId: adapterId, modelName: state.model.vendorAccount
+            ? modelChoice.parseVendorModelRef(dispatchedModelId).id : dispatchedModelId,
+          ...(runnerConfig.agentModelSource ? { agentModelSource: runnerConfig.agentModelSource } : {}),
           ...(dispatchedProviderId ? { providerId: dispatchedProviderId } : {}), reasoningEffort: dispatchedEffort } } : {}),
       sentAt: messageTime.epoch(next.sentAt),
       plugins: publicPluginBadges(next.plugins),
@@ -1751,9 +1792,9 @@ async function createRunnerHandle(request, defaults, initialSession) {
         }
         state.recoveryRequired = false;
         state.unconfirmedAdmissionKey = '';
-        if (typeof data.acceptedSelection?.modelName === 'string') state.lastExecutionModelId = data.acceptedSelection.modelName;
+        if (typeof data.acceptedSelection?.modelName === 'string') state.lastExecutionModelId = restoredModelName(adapterId, data.acceptedSelection);
         if (data.acceptedSelection) state.lastExecutionProviderId = data.acceptedSelection.providerId || '';
-        if (adapterId === 'codex') state.lastExecutionReasoningEffort = typeof data.acceptedSelection?.reasoningEffort === 'string'
+        state.lastExecutionReasoningEffort = typeof data.acceptedSelection?.reasoningEffort === 'string'
           ? data.acceptedSelection.reasoningEffort : dispatchedEffort;
         if (turnPolicy && !data.queued) {
           state.accessPolicy = turnPolicy;
@@ -1991,10 +2032,10 @@ async function createRunnerHandle(request, defaults, initialSession) {
             return send();
           });
         }
-        if (adapterId === 'codex') state.agentExecution = _nativeExecution(adapterId, {
-          modelName: state.model.id, reasoningEffort: accountThinking(
-            next.options.modelName, next.options.reasoningEffort).level,
-        });
+        const effort = thinkingFor(next.options.modelName, next.options.reasoningEffort, state.model)?.level;
+        state.agentExecution = adapterId === 'codex'
+          ? _nativeExecution(adapterId, { modelName: state.model.id, reasoningEffort: effort })
+          : { ...(effort ? { reasoningEffort: effort } : {}) };
         skillSelectionFailure = null;
         const materialUnderstanding = next.attachments?.length
           ? conversationInputPreparation.prepareSync({
@@ -2131,7 +2172,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     ref: alias,
     adapterId, displayName,
     sessionId: runnerRef,
-    ...(adapterId === 'codex' ? { accountCatalog } : {}),
+    ...(adapterId === 'codex' || runtimeSpec.vendorModels ? { accountCatalog } : {}),
     get desktopControlScope() { return 'runner:' + runnerRef + ':' + state.round; },
     ownsDesktopControlScope(scope) {
       const prefix = 'runner:' + runnerRef + ':';
@@ -2302,16 +2343,17 @@ async function createRunnerHandle(request, defaults, initialSession) {
       if (state.disposed || state.modelChoicePending) return { ok: false, reason: '会话已关闭或正在切换模型，请稍候' };
       state.modelChoicePending = true;
       try {
-        const result = await state.modelSelection.select(name, providerId);
+        const result = await state.modelSelection.select(name,
+          modelChoice.parseVendorModelRef(name) && providerId === undefined ? '' : providerId);
         return state.thinking && result.ok ? { ...result, thinking: { ...state.thinking, levels: state.thinking.levels.slice() } } : result;
       } finally { state.modelChoicePending = false; }
     },
     setThinkingLevel(level) {
-      if (adapterId !== 'codex') return { ok: false, reason: '当前 Agent 不支持此思考强度设置' };
+      if (!state.thinking?.supported) return { ok: false, reason: '当前模型不支持设置思考强度' };
       if (state.disposed || state.modelChoicePending) return { ok: false, reason: '会话已关闭或正在切换模型，请稍候' };
       if (typeof level !== 'string' || /[\r\n\0]/.test(level)) return { ok: false, reason: '思考强度无效' };
-      const name = state.modelSelection.capture(), next = accountThinking(name, level);
-      if (!next.supported || level && !next.levels.includes(level)) return { ok: false, reason: '当前模型不支持此思考强度，请刷新模型后重试' };
+      const name = state.modelSelection.capture(), next = thinkingFor(name, level, selectedThinkingModel);
+      if (!next?.supported || level && !next.levels.includes(level)) return { ok: false, reason: '当前模型不支持此思考强度，请刷新模型后重试' };
       try { modelPreference.write(name, next.level); }
       catch (_) { return { ok: false, reason: '思考强度未能保存，请重试；原设置已保留' }; }
       state.thinking = next;
@@ -2345,11 +2387,13 @@ async function createRunnerHandle(request, defaults, initialSession) {
       {
         const taskModelOverride = options?.taskId && !options.controlled && typeof options.modelName === 'string';
         const modelName = taskModelOverride ? options.modelName : state.modelSelection.capture();
+        if (selectedThinkingModel.unavailable && modelName === selectedThinkingModel.id && !options?.controlled)
+          return { accepted: false, result: { ok: false, reason: '此账号模型当前不可用，请登录后重新选择模型' } };
         if (adapterId === 'codex' && !modelName && !nativeDefaultAvailable && !options?.controlled) return { accepted: false, result: { ok: false,
           reason: initialCatalog?.reason || '请选择可用的 Codex 模型后再发送。' } };
         if (rejectedModels.has(modelName)) return { accepted: false, result: { ok: false, reason: ACCOUNT_MODEL_UNAVAILABLE } };
         const item = turnQueue.add({ text: value, attachments, options: { ...options, ...state.modelSelection.captureTurn(options), modelName,
-          ...(adapterId === 'codex' ? { reasoningEffort: taskModelOverride && typeof options.reasoningEffort === 'string'
+          ...(adapterId === 'codex' || runtimeSpec.vendorModels || runtimeSpec.managedReasoning ? { reasoningEffort: taskModelOverride && typeof options.reasoningEffort === 'string'
             ? options.reasoningEffort : state.thinking?.level || '' } : {}),
           sentAt: messageTime.epoch(options?.sentAt) || Date.now() } });
         if (item && Object.hasOwn(item.options, resumedUser)) turnQueue.prioritize(item.id);
@@ -2722,8 +2766,12 @@ function createRunnerRuntimeAdapter(options) {
         if (adapterId === 'codex' && item.setupState === 'bad' && item.probe?.historical === false && item.probe.ok === false) {
           return { ok: false, state: 'probeFailed', reason: item.why || item.probe.detail };
         }
-        return item.installed && !['unauthed', 'nollm', 'missing'].includes(item.state)
-          ? { ok: true, version: item.version || '', path: item.bin || '', state: item.state || 'ready',
+        // nollm describes the managed route. An updated Runner can still open the
+        // installed CLI with its account. Verify that account when choosing a model.
+        const vendorAccountOnly = item.state === 'nollm' && runtimeSpec.vendorModels === true && item.vendorModels === true;
+        return item.installed && (vendorAccountOnly || !['unauthed', 'nollm', 'missing'].includes(item.state))
+          ? { ok: true, version: item.version || '', path: item.bin || '', state: vendorAccountOnly ? 'ready' : item.state || 'ready',
+            ...(vendorAccountOnly ? { vendorAccountOnly: true } : {}),
             ...(item.accessControl ? { accessControl: item.accessControl } : {}) }
           : { ok: false, reason: item.why || '这台电脑还没安装 ' + displayName,
             state: item.state || 'missing',

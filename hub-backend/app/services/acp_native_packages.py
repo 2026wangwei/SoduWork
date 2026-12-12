@@ -10,7 +10,6 @@ import shutil
 import stat
 import sys
 import tempfile
-import threading
 import uuid
 import zipfile
 from pathlib import Path, PureWindowsPath
@@ -23,7 +22,6 @@ def _data_root():
     return runner_data_root()
 
 
-_LOCK = threading.RLock()
 _DOWNLOAD_LIMIT = 512 * 1024 * 1024
 _EXTRACT_LIMIT = 1024 * 1024 * 1024
 _SYSTEMS = {"win32": "windows", "linux": "linux", "darwin": "macos"}
@@ -170,16 +168,19 @@ def _unpack_gzip(archive, dest, size):
 
 
 def manage(key, spec, action, say, probe):
+    from .agent_environments import package_lock
     from .managed_agents import _atomic_json, _download
     asset = asset_for(spec)
     if not asset and action != "uninstall":
         return False, "当前执行机没有匹配的受管安装包。请查看厂商安装说明。"
     root = _root(key)
     version = spec["nativeRelease"]["version"]
-    with _LOCK:
-        if action == "check":
-            installed = current(key, spec)
-            return True, f"受管版本 {version}；当前安装版本 {installed[1] if installed else '未安装'}"
+    if action == "check":
+        installed = current(key, spec)
+        return True, f"受管版本 {version}；当前安装版本 {installed[1] if installed else '未安装'}"
+    if action not in {"install", "update", "uninstall"}:
+        raise ValueError("Unsupported ACP installation action")
+    with package_lock(root):
         if action == "uninstall":
             # Only these directories inside the Runner's own store belong to our installer.
             receipt = _receipt(root)
@@ -189,8 +190,6 @@ def manage(key, spec, action, say, probe):
                     shutil.rmtree(directory)
             (root / "active.json").unlink(missing_ok=True)
             return True, "已卸载 Runner 管理的程序。"
-        if action not in {"install", "update"}:
-            raise ValueError("Unsupported ACP installation action")
         active = _receipt(root)
         parts = [asset, *asset.get("resources", [])]
         # A helper can change even when the CLI binary and vendor version do not.
@@ -199,7 +198,6 @@ def manage(key, spec, action, say, probe):
         if (active and current(key, spec) and active[1].get("sha256") == digest and active[1].get("version") == version
                 and not probe(str(active[0]))):
             return True, f"版本 {version} 已安装并通过 ACP 握手。"
-        root.mkdir(parents=True, exist_ok=True)
         directory = root / ("release-" + uuid.uuid4().hex)
         directory.mkdir()
         published = False

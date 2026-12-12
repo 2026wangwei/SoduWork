@@ -9,6 +9,8 @@
 3. 打开 **详情**。标注 **支持企业模型** 的底座可以选择 SoduWork 已授权的 OpenAI Chat Completions 兼容模型。标注 **仅厂商账号模型** 的底座需要在执行机登录厂商账号。标注 **CLI 自行配置模型** 的底座使用 CLI 自己的模型配置。
 4. 点击 **测一下**，验证模型能否实际回复。测试使用所选账号或模型，可能消耗额度。
 
+在本机对话中，打开输入框旁的模型选择器。CodeBuddy Code、GitHub Copilot CLI 和 MiniMax Code 可以分别使用厂商账号或 SoduWork 企业模型。先在执行机登录厂商 CLI，即可读取该账号提供的模型。选择企业模型时，使用当前 SoduWork 账号已获授权的服务。同名模型按来源分开显示。选择支持思考强度的模型后，可在同一菜单选择档位。可选档位取决于当前模型和底座。
+
 ## 底座和启动命令
 
 下列可选 ACP 底座与 Pi、Codex、Codex Harness、OpenCode、Qwen Code、DeepSeek Harness 和 Kimi Code 一起使用。管理页按目标执行机的系统、架构和安装包显示可安装项。[底座目录与厂商来源](../hub-backend/app/agent_catalog.json)
@@ -16,8 +18,8 @@
 | 底座 | 固定版本 | 安装方式 | ACP 入口 | 在 SoduWork 中的模型来源 |
 | --- | --- | --- | --- | --- |
 | Claude Code ACP | `0.117.1` | 独立 npm 目录 | `claude-agent-acp` | CLI 自行配置模型 |
-| CodeBuddy Code | `2.191.0` | 独立 npm 目录 | `codebuddy --acp` | 支持企业模型 |
-| GitHub Copilot CLI | `1.0.125` | 独立 npm 目录 | `copilot --acp` | 支持企业模型 |
+| CodeBuddy Code | `2.191.0` | 独立 npm 目录 | `codebuddy --acp` | 厂商账号或企业模型 |
+| GitHub Copilot CLI | `1.0.125` | 独立 npm 目录 | `copilot --acp` | 厂商账号或企业模型 |
 | Cursor Agent | `2026.12.10` | 原生发行包 | `cursor-agent acp` | 仅厂商账号模型 |
 | Devin CLI | `3000.17.16` | 原生发行包 | `devin acp --process-model in-process` | 仅厂商账号模型 |
 | DimCode | `0.5.38` | 独立 npm 目录 | `dim acp` | CLI 自行配置模型 |
@@ -26,7 +28,7 @@
 | Muse Code | `1.4.28` | 原生发行包 | `muse acp` | CLI 自行配置模型 |
 | Qoder CLI | `1.1.111` | 独立 npm 目录 | `qodercli --acp` | CLI 自行配置模型（账号提供的 BYOK 目录） |
 | Google Antigravity | `1.5.29` | 原生发行包 | `agy acp --process-per-session` | 仅厂商账号模型 |
-| MiniMax Code | `0.8.8` | 独立 npm 目录 | `mcode acp` | 支持企业模型 |
+| MiniMax Code | `0.8.8` | 独立 npm 目录 | `mcode acp` | 厂商账号或企业模型 |
 | OpenClaw | `2026.12.10` | 独立 npm 目录 | `openclaw acp` | CLI 自行配置模型 |
 | Hermes Agent | `0.19.0` | 独立 Python 环境 | `hermes acp` | 支持企业模型 |
 | Reasonix | `2.61.0` | 独立 npm 目录 | `reasonix acp` | CLI 自行配置模型 |
