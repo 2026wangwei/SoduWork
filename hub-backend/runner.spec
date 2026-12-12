@@ -70,6 +70,7 @@ hidden = [
     "app.services.access_scope", "app.services.skill_read_scope", "app.services.runtime_messages", "app.services.runtime_claude_messages",
     "app.services.opencode_access",
     "app.services.acp_agents",
+    "app.services.acp_native_packages",
     "app.services.acp_bridge",
     "app.services.museapp_acp",
     "app.services.runtime_images",

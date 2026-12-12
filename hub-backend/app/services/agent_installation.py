@@ -196,7 +196,7 @@ def _plain_node_entry(target: Path) -> bool:
             raw_first = stream.readline(4097)
         first = raw_first.removeprefix(b'\xef\xbb\xbf')
         if not first.startswith(b'#!'):
-            return True
+            return target.suffix in {'.js', '.cjs', '.mjs'}
         return len(raw_first) <= 4096 and re.fullmatch(
             rb'#![ \t]*(?:/usr/bin/env[ \t]+node|(?:/[^\s]+/)?node(?:\.exe)?)[ \t]*(?:\r?\n)?',
             first) is not None
@@ -217,9 +217,9 @@ def selected_node_entry(package: str, executable: str) -> tuple[str, str]:
         raw = Path(executable).absolute()
         for entry in entries:
             target = (directory / str(entry)).resolve()
-            if (target.suffix in {'.js', '.mjs', '.cjs'} and target.is_relative_to(directory)
-                    and target.is_file() and
-                    (_plain_node_entry(target) if raw.resolve() == target else _standard_npm_shim(raw, target))):
+            if (target.suffix in {'', '.js', '.mjs', '.cjs'} and target.is_relative_to(directory)
+                    and target.is_file() and _plain_node_entry(target)
+                    and (raw.resolve() == target or _standard_npm_shim(raw, target))):
                 return str(target), str((info.get('engines') or {}).get('node') or '')
     except (OSError, ValueError, TypeError, AttributeError):
         pass

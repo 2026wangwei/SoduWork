@@ -94,9 +94,27 @@ def validate_catalog(data: dict) -> dict[str, dict]:
             raise ValueError(f'{key}: unsupported installer')
         if install['installer'] == 'managed' and key != 'opencode':
             raise ValueError(f'{key}: no reviewed managed installer is registered')
-        if 'probe' in install and (install['probe'] != 'acp' or install['installer'] != 'manual'
-                                   or runner['adapter'] != 'acp'):
-            raise ValueError(f'{key}: ACP session probes require a manually installed ACP runtime')
+        if 'nativeRelease' in install:
+            from .services.acp_native_packages import validate_release
+            if runner['adapter'] != 'acp' or install['installer'] != 'manual':
+                raise ValueError(f'{key}: a native release needs an ACP adapter and a manual fallback')
+            validate_release(install['nativeRelease'])
+        if 'probe' in install and (install['probe'] != 'acp' or runner['adapter'] != 'acp'):
+            raise ValueError(f'{key}: ACP session probes require an ACP runtime')
+        if install.get('probe') == 'acp' and install['installer'] == 'npm' and not install.get('version'):
+            raise ValueError(f'{key}: managed ACP npm installs require a pinned version')
+        if 'accountArgs' in install:
+            args = install['accountArgs']
+            if (row['modelMode'] != 'account' or runner.get('home') or runner['adapter'] != 'acp'
+                    or not isinstance(args, list)
+                    or any(not isinstance(arg, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', arg) for arg in args)):
+                raise ValueError(f'{key}: invalid vendor account command')
+        if 'platforms' in install:
+            platforms = install['platforms']
+            if not isinstance(platforms, list) or not platforms or any(
+                    not isinstance(item, str) or not re.fullmatch(r'(win32|linux|darwin)-(x64|arm64|ia32|arm)', item)
+                    for item in platforms):
+                raise ValueError(f'{key}: invalid installation platforms')
         if install['installer'] == 'npm' and not re.fullmatch(r'(?:@[a-z0-9._-]+/)?[a-z0-9._-]+', str(install.get('pkg') or '')):
             raise ValueError(f'{key}: invalid npm package name')
         if 'version' in install and (not isinstance(install['version'], str) or

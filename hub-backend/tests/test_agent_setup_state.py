@@ -4,9 +4,9 @@ from __future__ import annotations
 import copy
 import sys
 import tempfile
-from pathlib import Path
 import unittest
 from contextlib import ExitStack
+from pathlib import Path
 from unittest.mock import patch
 
 from app.services import agent_setup, local_base, managed_agents
@@ -209,6 +209,28 @@ class AgentSetupStateTests(unittest.TestCase):
             item = self.detect("codex")
         self.assertTrue(item["installed"])
         self.assertEqual(item["setupState"], "unauthed")
+
+    def test_explicit_account_acp_probe_survives_refresh_and_expires_on_time_or_replacement(self):
+        with tempfile.TemporaryDirectory() as root:
+            cli = Path(root, "agent")
+            cli.write_text("first")
+            self.bin.return_value = str(cli)
+            with (patch.object(agent_setup, "_probe_ws", return_value=root),
+                  patch.object(local_base, "_env_for", return_value={}),
+                  patch.object(agent_setup, "_command_argv", return_value=[sys.executable]),
+                  patch.object(agent_setup, "_stream", return_value=(2, "fixture connection failure")),
+                  patch.object(agent_setup, "_PROBE_FILE", str(Path(root, "probe.json"))),
+                  patch.object(agent_setup.time, "time", return_value=1000) as now):
+                agent_setup._run_probe("fixture", "amp", {})
+                saved = agent_setup._load_probes()
+                for elapsed, expected in ((5, "bad"), (61, "ready")):
+                    now.return_value = 1000 + elapsed
+                    current = self.detect("amp", probes=saved)
+                    self.assertEqual(current["setupState"], expected)
+                    self.assertEqual(current["probe"]["historical"], expected == "ready")
+                now.return_value = 1010
+                cli.write_text("second installation")
+                self.assertTrue(self.detect("amp", probes=saved)["probe"]["historical"])
 
     def test_saved_probe_is_historical_and_never_changes_installation_facts(self):
         for ok in (True, False):

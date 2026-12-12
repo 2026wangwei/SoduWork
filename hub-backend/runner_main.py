@@ -2116,7 +2116,7 @@ class Runner:
                 await self._refresh_agents(force=True)
                 await self._report_beat()
             return ({"ok": True, "data": job} if job is not None
-                    else {"ok": False, "error": "没有这个作业（runner 可能重启过）"})
+                    else {"ok": False, "code": "AGENT_JOB_NOT_FOUND", "error": "没有这个作业（runner 可能重启过）"})
         if key not in agent_setup._SPECS:
             return {"ok": False, "error": "没有这个 AI 助手"}
         llm = dict(m.get("llm") or {})

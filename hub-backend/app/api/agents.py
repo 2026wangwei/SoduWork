@@ -32,6 +32,8 @@ def _runner_job_parts(jid: str) -> tuple[str, str]:
 async def _runner_call(r, op: str, data: dict, timeout: int = 60) -> dict:
     res = await r.call(op, data, timeout=timeout)
     if not res.get("ok"):
+        if op == "agent.job" and res.get("code") == "AGENT_JOB_NOT_FOUND":
+            raise HTTPException(status_code=410, detail="没有这个作业（执行机可能重启过）")
         raise HTTPException(status_code=503, detail=res.get("error") or "桌宠执行机没有应答")
     return dict(res.get("data") or {})
 

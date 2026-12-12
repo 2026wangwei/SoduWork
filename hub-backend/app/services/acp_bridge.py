@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -281,6 +282,7 @@ class AcpBridge:
         self.permission = "readonly" if self.access.mode == "readonly" else permission
         self.session_id = session_id
         self.allow_terminal = bool(allow_terminal and self.permission != "readonly")
+        self.initialize_only = False
         self.proc: subprocess.Popen | None = None
         self.readers: list[threading.Thread] = []
         self.process_group: OwnedProcessGroup | None = None
@@ -410,7 +412,10 @@ class AcpBridge:
                    "method": method, "params": params})
         if request_id in self.pending:
             return self._unwrap(self.pending.pop(request_id))
+        deadline = time.monotonic() + 40 if self.initialize_only else None
         while True:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise BridgeError("ACP initialization timed out")
             self.transition.tick(method)
             try:
                 kind, value = self.inbox.get(timeout=.15)
@@ -431,6 +436,8 @@ class AcpBridge:
                     self.send({"jsonrpc": "2.0", "id": waiter, **response})
                 terminal.waiters.clear()
             elif kind == "noise":
+                if self.initialize_only:
+                    continue
                 _emit({"type": "item.completed", "item": {
                     "type": "error",
                     "message": "Invalid ACP stdout: " + str(value)}})
@@ -573,6 +580,11 @@ class AcpBridge:
         return None
 
     def _incoming(self, message: dict) -> None:
+        if self.initialize_only:
+            if "id" in message:
+                self.send({"jsonrpc": "2.0", "id": message["id"],
+                           "error": {"code": -32601, "message": "Client operations are unavailable during installation"}})
+            return
         method = str(message.get("method") or "")
         if method == "session/update":
             params = message.get("params") or {}
@@ -950,12 +962,26 @@ class AcpBridge:
         self.start()
         init = self.request("initialize", {
             "protocolVersion": _PROTOCOL,
-            "clientCapabilities": self._client_capabilities(),
+            "clientCapabilities": {} if self.initialize_only else self._client_capabilities(),
             "clientInfo": {
                 "name": "soduwork-runner", "title": "SoduWork Runner", "version": "1"},
         })
+        if self.initialize_only:
+            if type(init.get("protocolVersion")) is not int or init["protocolVersion"] != _PROTOCOL:
+                raise BridgeError("ACP protocol version is incompatible")
+            return 0
         if int(init.get("protocolVersion") or 0) != _PROTOCOL:
             raise BridgeError("ACP protocol version is incompatible")
+        # Cursor reuses a prior CLI sign-in via ACP before opening or resuming a
+        # session. Other advertised methods can require interactive authorization.
+        methods = init.get("authMethods")
+        if self.agent_name == "cursor" and isinstance(methods, list):
+            matches = [m for m in methods if isinstance(m, dict) and m.get("id") == "cursor_login"]
+            if len(matches) == 1:
+                method = matches[0]
+                if (method.get("type", "agent") == "agent" and not method.get("_meta")
+                        and "args" not in method and "env" not in method):
+                    self.request("authenticate", {"methodId": "cursor_login"})
         capabilities = init.get("agentCapabilities") or {}
         try:
             content = runtime_images.prompt(prompt, capabilities, os.environ.get(runtime_images.ENV_KEY, ""))
@@ -1162,6 +1188,8 @@ def _parse() -> argparse.Namespace:
         "--permission", choices=("workspace", "readonly"), default="workspace")
     parser.add_argument("--session", default="")
     parser.add_argument("--terminal", action="store_true")
+    parser.add_argument("--initialize-only", action="store_true")
+    parser.add_argument("--vendor-account", action="store_true")
     parser.add_argument("--delivery-workspace-key", default="")
     parser.add_argument("--expected-chat-file", choices=tuple(dialogue_delivery.FORMATS), default="")
     parser.add_argument("--opencode-scratch", default="")
@@ -1174,7 +1202,7 @@ def _parse() -> argparse.Namespace:
     return args
 
 
-def _friendly_bridge_error(agent_name: str, message: str) -> str:
+def _friendly_bridge_error(agent_name: str, message: str, *, vendor_account: bool = False) -> str:
     if agent_name == "opencode":
         if safe := opencode_runtime_config.config_error_message(message):
             return safe
@@ -1189,6 +1217,8 @@ def _friendly_bridge_error(agent_name: str, message: str) -> str:
         if agent_name == "codex":
             return ("Codex 个人账号需要重新连接。请在 Agent 管理中打开「连接 Codex」，"
                     "选择复用本机登录或完成独立授权，再测试连接。")
+        if vendor_account:
+            return f"{agent_name} 需要厂商账号授权。请在所选执行机按底座详情中的配置说明完成登录，再点「测一下」。"
         return ("%s 缺少可用的模型凭据：通常是这台设备没有被授权模型"
                 "（请在管理端「模型服务」配置或授权后重试），或在执行机上"
                 "登录该 Agent 的个人账号。原始信息：%s"
@@ -1204,6 +1234,7 @@ def main() -> int:
         args.agent, args.cwd, args.agent_name, args.permission,
         args.session, allow_terminal=args.terminal)
     bridge.delivery_workspace_key = getattr(args, "delivery_workspace_key", "")
+    bridge.initialize_only = getattr(args, "initialize_only", False)
     bridge.expected_chat_file = getattr(args, "expected_chat_file", "")
     bridge.opencode_scratch = getattr(args, "opencode_scratch", "")
     try:
@@ -1212,7 +1243,7 @@ def main() -> int:
         _emit({"error": {"name": "AcpDeliveryMissing", "message": dialogue_delivery.MISSING}})
         code = 2
     except (BridgeError, AccessError, opencode_turn_outcome.OutcomeError) as exc:
-        message = _friendly_bridge_error(bridge.agent_name, str(exc))
+        message = _friendly_bridge_error(bridge.agent_name, str(exc), vendor_account=getattr(args, "vendor_account", False))
         _emit({"error": {"name": "AcpBridgeError", "message": message}})
         code = 2
     finally:
