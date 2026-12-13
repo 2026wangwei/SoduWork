@@ -221,9 +221,21 @@ class FailCancelsAutoReviewTests(_Base):
                 self.assertEqual(api["workRouting"]["reworkPending"]["requestId"], request.id)
                 preparation = {"action": "prepare", "turnId": "turn-10", "conversationId": "conv-9",
                                "expectedReworkRequestId": request.id}
+                for mismatch in ({"expectedReworkRequestId": "previous-approval"},
+                                 {"conversationId": "other-conversation"}, {"executor": "workflow"}):
+                    with self.subTest(mismatch=mismatch), self.assertRaises(HTTPException) as stale:
+                        await conversation_turns.apply(session, task, {**preparation, **mismatch})
+                    self.assertEqual(stale.exception.status_code, 409)
+                    self.assertNotIn("reworkPending", task.work_routing)
+                    self.assertEqual(task.work_routing["conversationTurn"]["turnId"], "turn-9")
                 receipt = await conversation_turns.apply(session, task, preparation)
                 self.assertEqual(receipt["reworkRequestId"], request.id)
                 self.assertEqual(receipt["reworkContext"]["feedback"], "Change the report to HTML")
+                self.assertTrue(receipt["requiresReworkFiles"])
+                self.assertEqual(await conversation_turns.apply(session, task, preparation), receipt)
+                await session.commit()
+                self.assertEqual((await self._event_kinds(session)).count("ai.rework_taken"), 1)
+                self.assertNotIn("reworkPending", task.work_routing)
         finally:
             await self._dispose(engine, session)
 

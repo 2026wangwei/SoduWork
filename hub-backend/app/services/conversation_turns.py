@@ -575,7 +575,12 @@ async def apply(session, task, body, actor=""):
                 # the requirement page while its task row is still locked.
                 from .tasks import task_to_api_live
                 projected = await task_to_api_live(session, task)
-                pending = (projected.get("workRouting") or {}).get("reworkPending") or {}
+                recovered = (projected.get("workRouting") or {}).get("reworkPending") or {}
+                if (executor == "native" and recovered.get("requestId") == expected_rework
+                        and recovered.get("ref") == "conversation:" + conversation_id):
+                    # Keep the verified marker on this local routing copy so the
+                    # normal round checks and one-time consumption still apply.
+                    pending = routing["reworkPending"] = recovered
             valid_round = same_rework if same else retry or pending.get("requestId") == expected_rework
             if not valid_round:
                 raise HTTPException(409, "返修轮次已变化，请从当前需求重新选择继续修正")
