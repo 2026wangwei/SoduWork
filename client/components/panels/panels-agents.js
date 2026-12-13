@@ -376,10 +376,12 @@ function _agPresentation(a, ak) {
   const guideLabel = a.key === 'museapp' ? '配置服务' : a.installSupported === false ? '平台说明' : '安装说明';
   const primaryLabel = manualSetup ? _agTx(guideLabel) : { missing: missingAdapter ? '安装适配器' : '装上', setup: '准备组件', disabled: '启用', broken: '修复安装',
     nollm: '选择模型', unauthed: login ? '连接 Codex' : '查看登录说明', unknown: '重新探测', runnerUpdate: '查看更新说明' }[state] || '测一下';
+  const vendorAlternative = state === 'nollm' && a.vendorModels === true;
   const untestedAccount = state === 'ready' && a.modelPick === false && a.auth !== 'authed';
   const label = remoteSetup ? '待配置' : platformLimited ? '无适用安装包' : missingAdapter ? '缺少适配器'
-    : untestedAccount ? '待实测' : info.t;
+    : vendorAlternative ? '企业模型待配置' : untestedAccount ? '待实测' : info.t;
   const reason = remoteSetup ? _agTx(a.installHow || a.configHow) : platformLimited ? _agTx('当前执行机没有适用的一键安装包。')
+    : vendorAlternative ? _agTx('登录厂商 CLI 后，可在本机对话中选择账号模型。在此选择企业模型可测试企业连接。')
     : untestedAccount && (a.cliModelConfig || a.configurationRequirement === 'gateway') && a.configHow ? _agTx(a.configHow)
     : untestedAccount ? _agTx('已发现执行程序。在此执行机完成厂商账号配置后，点击「测一下」验证。')
     : missingAdapter ? _agTx(a.desktopAppDetected === true
@@ -396,6 +398,7 @@ function _agState(a, ak) { return _agPresentation(a, ak).state; }
 
 function _agModelSource(a) {
   if (a.modelMode === 'managed' && a.modelPick === false) return '请更新执行机以使用企业模型';
+  if (a.vendorModels && a.modelPick) return '厂商账号模型与企业模型';
   if (a.modelMode === 'managed' || a.modelPick) return '支持企业模型';
   return a.cliModelConfig ? 'CLI 自行配置模型' : '仅厂商账号模型';
 }
@@ -474,8 +477,7 @@ function _agMachineHtml(m) {
       '<span><b>' + okN + '</b> 测通</span><span><b>' + list.length + '</b> 可管理</span></div>' +
     '</div>' +
     (_agData?.modelCount === 0 && testN === 0 && list.some(a => presentation(a).state === 'nollm')
-      ? '<div class="ag-warn">你这台 SoduWork 现在一个模型都用不了，所以要模型的助手装了也派不了活。' +
-        '先去「我的模型」配一把 key，再回来测。</div>'
+      ? '<div class="ag-warn">' + _agTx('尚未配置 SoduWork 模型。需要企业模型的底座可在「我的模型」中配置。') + '</div>'
       : '') +
     (okN === 0 && testN > 0
       ? '<div class="cfg-notice"><b>还没有测通的助手</b><span>点任一已安装助手上的「测一下」，会真跑一轮最小的活。</span></div>'

@@ -16,7 +16,8 @@ from pathlib import Path
 
 from ..agent_catalog import PINNED_TOOLCHAINS, valid_runtime_id
 
-_PREPARE = threading.Lock()
+_PREPARE_LOCKS: dict[tuple[str, str, str], threading.Lock] = {}
+_PREPARE_GUARD = threading.Lock()
 _INSTALLING = ContextVar("agent_install_environment", default=None)
 
 
@@ -34,10 +35,13 @@ def agent_root(key):
     return directory
 
 
-@contextmanager
 def install_lock(key):
+    return package_lock(agent_root(key))
+
+
+@contextmanager
+def package_lock(root):
     from .runner_admission_journal import acquire_owner_lock, release_owner_lock
-    root = agent_root(key)
     root.mkdir(parents=True, exist_ok=True)
     try:
         handle = acquire_owner_lock(root / "install.lock", uuid.uuid4().hex)
@@ -99,7 +103,7 @@ def _release(family, version, host):
 
 
 def version_for(key, *, installed=False):
-    if installed and not installing_key() and (binding := _binding(key)):
+    if installed and installing_key() != key and (binding := _binding(key)):
         return binding["version"]
     return recipe(key)[1]
 
@@ -127,7 +131,11 @@ def ensure(key, say):
     host = target()
     url, digest, folder = _release(family, version, host)
     root = _base() / "toolchains" / family / version / host
-    with _PREPARE:
+    # Locks are scoped to a pinned distribution. A cold Python install must
+    # not stall another provider that needs Node, or another version of Node.
+    with _PREPARE_GUARD:
+        lock = _PREPARE_LOCKS.setdefault((family, version, host), threading.Lock())
+    with lock:
         existing = interpreter(key)
         if all(p.is_file() for p in existing):
             return existing

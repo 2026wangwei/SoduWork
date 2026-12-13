@@ -49,7 +49,7 @@ test('native effort rejects untrusted, signed-out, foreign-account and closed se
 test('cloud and other adapters cannot mutate a local Codex effort setting', async t => {
   const f = fixture(t);
   f.cloud(true); assert.equal((await f.send('high')).ok, false);
-  f.cloud(false); f.handle.adapterId = 'pi'; assert.equal((await f.send('high')).ok, false);
+  f.cloud(false); f.handle.adapterId = 'unknown'; assert.equal((await f.send('high')).ok, false);
   assert.deepEqual(f.calls, []);
   assert.equal((await f.send(true)).ok, true);
   assert.deepEqual(f.calls, [['boolean', true]]);

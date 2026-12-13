@@ -107,6 +107,7 @@
       attachFooter();
     }
     function renderPicker(result) {
+      const cloud = Boolean(options.state().cloudHandoff);
       const rows = rowsFrom(result);
       const heading = node('div', '', 'cp-runtime-heading');
       const title = node('span'); title.append(node('b', tx('选择执行底座')));
@@ -137,7 +138,7 @@
             const version = node('small', 'v' + runtimeVersion, 'cp-runtime-version');
             version.title = version.textContent; version.setAttribute('translate', 'no'); head.append(version);
           }
-          const mode = node('small', tx(runtime.modelMode === 'account' ? '个人账号' : '企业模型'), 'cp-runtime-mode');
+          const mode = node('small', runtime.vendorModels && runtime.modelMode === 'managed' && !cloud ? tx('个人账号') + ' / SoduWork' : tx(runtime.modelMode === 'account' ? '个人账号' : '企业模型'), 'cp-runtime-mode');
           mode.title = mode.textContent; head.append(mode);
           copy.append(head);
           const meta = node('span', '', 'cp-runtime-meta');

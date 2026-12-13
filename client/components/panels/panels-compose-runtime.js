@@ -97,6 +97,10 @@
         summary: String(item.summary || '').slice(0, 120),
         availability: item.availability && typeof item.availability === 'object' ? item.availability : null,
         modelMode: item.modelMode === 'account' ? 'account' : 'managed',
+        ...(item.vendorModels === true ? { vendorModels: true } : {}),
+        ...(Array.isArray(item.managedReasoning) ? { managedReasoning: item.managedReasoning } : {}),
+        ...(item.managedReasoningModels && typeof item.managedReasoningModels === 'object'
+          ? { managedReasoningModels: item.managedReasoningModels } : {}),
         goalMode: item.goalMode === 'native' ? 'native' : 'none',
         group: item.group === 'more' ? 'more' : 'recommended',
         order: Number(item.order || 999),
@@ -121,7 +125,7 @@
   }
 
   function rowHtml(runtime) {
-    const mode = _rtText(runtime.modelMode === 'account' ? '个人账号' : '企业模型');
+    const mode = runtime.vendorModels && runtime.modelMode === 'managed' && location !== 'cloud' ? _rtText('个人账号') + ' / SoduWork' : _rtText(runtime.modelMode === 'account' ? '个人账号' : '企业模型');
     return "<button type='button' class='wc-pop-row cp-runtime-row' data-runtime='" + runtime.id +
       "' aria-selected='false'>" + brandIcon(runtime.id) +
       "<span class='cp-runtime-copy'><span class='cp-runtime-head'><b data-user-content title=\"" + escapeText(runtime.displayName) + "\">" +

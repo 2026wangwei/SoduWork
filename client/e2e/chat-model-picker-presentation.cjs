@@ -146,6 +146,31 @@ if (typeof electron === 'string') {
     await until('document.querySelector(".nmodel-pop").hidden');
     assert.ok(await js('document.querySelector(".nmodel-pop").hidden'));
     report.checks.push('Provider search, selection, focus restoration and thinking switch preserve existing next-message semantics; fixed/unsupported thinking cannot be toggled');
+    await js(`state.adapterId='fixture-agent'; state.thinking={}; state.model=null;
+      state.selection={name:'same-id',providerId:'org',model:{id:'same-id',label:'SoduWork model'}};
+      fixtureRuntimes.push({id:state.adapterId,displayName:'Fixture',modelMode:'managed',vendorModels:true,
+        managedReasoning:['low','medium','high']});
+      const oldModels=SoduWorkAPI.myModels;
+      window.restoreModels=()=>{SoduWorkAPI.myModels=oldModels;};
+      SoduWorkAPI.myModels=async()=>({usable:[{name:'same-id',providerId:'org',label:'SoduWork model',
+        thinkingLevels:['low','high'],reasoning:true}]});
+      soduWorkAPI.conversationSession.runtimeModels=async(id,ref,compatible,model)=>({ok:true,catalogAvailable:true,
+        nativeDefaultAvailable:true,models:[{id:'same-id',label:'Account model',reasoningLevels:model?['auto','deep']:[],
+          defaultReasoning:'auto'}]});
+      controls.render()`);
+    await open();
+    await until('document.querySelector("[data-native-list]")');
+    await click('[data-native-list]');
+    const account = '[data-model-name="vendor::fixture-agent::same-id"]';
+    assert.ok(await js(`Boolean(document.querySelector('[data-model-name="same-id"][data-model-provider="org"]'))`));
+    await click(account);
+    await until('document.querySelector("[data-effort-slider]")?.max === "1" && document.querySelector("[data-effort-label]")?.textContent === "auto"');
+    await js('document.querySelector("[data-effort-slider]").focus()');
+    await key('End');
+    await until('thinkingCalls.at(-1)?.enabled === "deep"');
+    assert.equal(await js('state.selection.name'), 'vendor::fixture-agent::same-id');
+    await key('Escape'); await js('restoreModels()');
+    report.checks.push('Identically named vendor and enterprise models retain separate identities; the active account model exposes its own custom effort levels.');
     await js(`state.adapterId='codex';state.model=null;state.selection={name:'',model:{id:''}};window.nativeCalls=0;
       soduWorkAPI.conversationSession.runtimeModels=async()=>++nativeCalls===1 ? new Promise(resolve=>window.finishCold=resolve)
         : nativeCalls===2 ? {ok:false,catalogAvailable:false,models:[]}

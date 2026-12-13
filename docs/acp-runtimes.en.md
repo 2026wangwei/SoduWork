@@ -9,6 +9,8 @@ In **Settings → Engine Management → Agent**, open the card for the runtime o
 3. Open **Details**. For **Enterprise models supported**, select an authorized OpenAI Chat Completions model in SoduWork. For **Vendor account models only**, complete the vendor's sign-in on the execution machine. **Configure models in the CLI** identifies a provider with its own model configuration.
 4. Run **Test** to send a short request and check the model's reply. The test uses the selected account or model and may consume credits.
 
+In a local chat, open the model picker beside the message input. CodeBuddy Code, GitHub Copilot CLI and MiniMax Code support both vendor accounts and SoduWork enterprise models. Sign in to the vendor CLI on the execution machine to see the models available to that account. Enterprise selections use the services authorized for the current SoduWork account. The picker groups models by source, including models with identical names. When a model supports reasoning effort, choose an available level in the same menu. The available levels depend on the model and runtime.
+
 ## Providers and launch commands
 
 The following optional ACP runtimes extend Pi, Codex, Codex Harness, OpenCode, Qwen Code, DeepSeek Harness and Kimi Code. Installation availability follows the selected machine's OS, architecture and package recipe. [Runtime catalog and vendor sources](../hub-backend/app/agent_catalog.json)
@@ -16,8 +18,8 @@ The following optional ACP runtimes extend Pi, Codex, Codex Harness, OpenCode, Q
 | Runtime | Pinned version | Installation | ACP entry point | Model source in SoduWork |
 | --- | --- | --- | --- | --- |
 | Claude Code ACP | `0.117.1` | Private npm | `claude-agent-acp` | Configured in the CLI |
-| CodeBuddy Code | `2.191.0` | Private npm | `codebuddy --acp` | Enterprise model |
-| GitHub Copilot CLI | `1.0.125` | Private npm | `copilot --acp` | Enterprise model |
+| CodeBuddy Code | `2.191.0` | Private npm | `codebuddy --acp` | Vendor account or enterprise model |
+| GitHub Copilot CLI | `1.0.125` | Private npm | `copilot --acp` | Vendor account or enterprise model |
 | Cursor Agent | `2026.12.10` | Native release | `cursor-agent acp` | Vendor account models only |
 | Devin CLI | `3000.17.16` | Native release | `devin acp --process-model in-process` | Vendor account models only |
 | DimCode | `0.5.38` | Private npm | `dim acp` | Configured in the CLI |
@@ -26,7 +28,7 @@ The following optional ACP runtimes extend Pi, Codex, Codex Harness, OpenCode, Q
 | Muse Code | `1.4.28` | Native release | `muse acp` | Configured in the CLI |
 | Qoder CLI | `1.1.111` | Private npm | `qodercli --acp` | Configured in the CLI (account’s BYOK catalog) |
 | Google Antigravity | `1.5.29` | Native release | `agy acp --process-per-session` | Vendor account models only |
-| MiniMax Code | `0.8.8` | Private npm | `mcode acp` | Enterprise model |
+| MiniMax Code | `0.8.8` | Private npm | `mcode acp` | Vendor account or enterprise model |
 | OpenClaw | `2026.12.10` | Private npm | `openclaw acp` | Configured in the CLI |
 | Hermes Agent | `0.19.0` | Private Python environment | `hermes acp` | Enterprise model |
 | Reasonix | `2.61.0` | Private npm | `reasonix acp` | Configured in the CLI |
@@ -40,7 +42,7 @@ The enterprise adapters run in a dedicated configuration directory with the sele
 
 The Windows x64 enterprise checks used the pinned CLI, an empty user profile and a local Chat Completions test endpoint. Each check opened an ACP session and verified the requested model, authorization and returned text. Vendor subscriptions and production gateways require a test with the intended account. Factory Droid requires Factory authorization even when separately configured for a custom model. DevEco requires the user to complete its initial consent.
 
-Both Qoder editions require sign-in. Individual plans with BYOK can use the **Custom** tab in `/model` to select a provider and model available to that account. MiniMax Code installs the full `@minimax-ai/code` runtime. Machines with the older launcher can reinstall from Agent management. Its session database needs a short local data path on Windows and a filesystem that supports hard links. [Qoder CLI custom models](https://docs.qoder.com/cli/custom-models) · [Qoder CLI CN custom models](https://docs.qoder.cn/en/cli/custom-models)
+Both Qoder editions require sign-in. Individual plans with BYOK can use the **Custom** tab in `/model` to select a provider and model available to that account. MiniMax Code installs the full `@minimax-ai/code` runtime. Machines with the older launcher can reinstall from Agent management. On Windows, the Runner reserves space in the path for MiniMax database backup filenames. It prefers its own data directory. If a custom root is too deep, it creates a directory specific to the Runner and model configuration under the current user’s `LocalAppData/SoduWork/mcode`. If both locations are too deep, use a shorter Runner data directory. The filesystem must support hard links. [Qoder CLI custom models](https://docs.qoder.com/cli/custom-models) · [Qoder CLI CN custom models](https://docs.qoder.cn/en/cli/custom-models)
 
 After installing OpenClaw, use `openclaw onboard` to configure the Gateway and its model. Start the configured Gateway and click **Test** to verify the ACP session and model reply. [OpenClaw ACP bridge](https://docs.openclaw.ai/cli/acp)
 

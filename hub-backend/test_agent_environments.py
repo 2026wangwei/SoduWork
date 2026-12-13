@@ -2,7 +2,10 @@
 import json
 import os
 import tempfile
+import threading
 import unittest
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -58,6 +61,49 @@ class AgentEnvironmentTests(unittest.TestCase):
         self.assertEqual(environments.prefix(key), original)
         self.assertFalse(failed.exists())
         self.assertTrue(original.exists())
+
+    def test_foreign_stage_cannot_override_another_agents_command_package_or_node_version(self):
+        with environments.staging_npm("copilot") as publish:
+            publish()
+        old_version = environments.version_for("copilot", installed=True)
+        self.enterContext(patch.dict(AGENTS["copilot"]["install"], nodeVersion="99.0.0"))
+        with environments.staging_npm("codebuddy"):
+            exe = Path(agent_npm_runtime.private_bin_dir()) / ("tool.cmd" if os.name == "nt" else "tool")
+            exe.parent.mkdir(parents=True, exist_ok=True)
+            exe.touch()
+            exe.chmod(0o755)
+            package = Path(agent_npm_runtime.private_root()) / "fixture-tool"
+            package.mkdir(parents=True)
+            (package / "package.json").write_text(json.dumps({"bin": {"tool": "cli.js"}}))
+            (package / "cli.js").touch()
+            self.assertEqual(agent_npm_runtime.private_bin(["tool"], key="codebuddy"), str(exe))
+            self.assertEqual(agent_npm_runtime.private_bin(["tool"], key="copilot"), "")
+            self.assertEqual(agent_npm_runtime.package_entry("fixture-tool", "tool", key="copilot"), "")
+            self.assertEqual(environments.version_for("copilot", installed=True), old_version)
+            shared = Path(agent_npm_runtime.private_root(shared=True)) / "fixture-tool"
+            shared.mkdir(parents=True)
+            (shared / "package.json").write_text((package / "package.json").read_text())
+            (shared / "cli.js").touch()
+            self.assertEqual(agent_npm_runtime.package_entry("fixture-tool", "tool", key="copilot"),
+                             str(shared / "cli.js"))
+
+    def test_independent_python_and_node_distributions_prepare_concurrently(self):
+        from app.services import managed_agents
+        both_downloading = threading.Barrier(2)
+
+        def download(url, target, digest, say, *, name, max_bytes):
+            both_downloading.wait(timeout=10)
+            with zipfile.ZipFile(target, "w") as archive:
+                for path in environments._paths(Path("distribution"), name):
+                    archive.writestr(path.as_posix(), name)
+
+        with (patch.object(environments, "_release", return_value=("https://example.test/cli.zip", "", "distribution")),
+              patch.object(managed_agents, "_download", side_effect=download),
+              ThreadPoolExecutor(max_workers=2) as pool):
+            python = pool.submit(environments.ensure, "hermes", lambda _: None)
+            node = pool.submit(environments.ensure, "copilot", lambda _: None)
+            self.assertEqual(python.result()[0].read_text(), "python")
+            self.assertEqual(node.result()[0].read_text(), "node")
 
     def test_explicit_install_worker_publishes_only_after_protocol_validation(self):
         key = "codebuddy"

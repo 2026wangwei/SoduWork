@@ -528,7 +528,7 @@ _PERSIST_KEYS += ("accessPolicy", "nextAccessPolicy", "appliedAccessPolicy", "sk
 _PERSIST_KEYS += ("conversationMode", "turnStartSeq", "admissionKey", "reasoningEffort", "codexTransport")
 _PERSIST_KEYS += ("goalContract", "goalState", "goalUserPending", "goalTurnOwned")
 _PERSIST_KEYS += ("turnEndIdentity", "admissionStartSeq", "answerContinuationRound")
-_PERSIST_KEYS += ("usageReceipts", "modelLocalOnly", "activeUsageOwner", "modelSelectionName", "providerId")
+_PERSIST_KEYS += ("usageReceipts", "modelLocalOnly", "activeUsageOwner", "modelSelectionName", "providerId", "agentModelSource")
 _PERSIST_KEYS += ("eventDestination", "desktopDeliveryKey")
 
 
@@ -944,6 +944,9 @@ def _reclaim_missing(only_ref: str | None = None) -> dict:
         run["proc"] = None
         run["queue"] = []
         run["cfg"] = {}
+        if run.get("agentModelSource") == "vendor":
+            run["cfg"].update(agentModelSource="vendor", agentExecution={
+                "model": run.get("model") or "", "reasoningEffort": run.get("reasoningEffort") or ""})
         if run.get("cli") == "codex" and run.get("codexTransport") == _account_acp.TRANSPORT:
             run["cfg"][_account_acp.TRANSPORT_KEY] = _account_acp.TRANSPORT
         pending_policy = run.get("nextAccessPolicy")
@@ -1225,7 +1228,12 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
     """
     acp_key = str(prof.get("acp_key") or "")
     managed_provider = (_acp_agents.CATALOG.get(acp_key) or {}).get("managedProvider")
-    if managed_provider:
+    vendor = (cfg or {}).get("agentModelSource") == "vendor"
+    if vendor:
+        from . import agent_execution_options, enterprise_acp
+        agent_execution_options.vendor_options(acp_key, cfg)
+        env = enterprise_acp.vendor_environment(os.environ, acp_key)
+    elif managed_provider:
         from . import enterprise_acp
         env = enterprise_acp.isolated_environment(os.environ, acp_key)
     else:
@@ -1312,7 +1320,7 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
     # Add repository hosts to NO_PROXY while preserving system proxies for other requests.
     # Set this before the needs_llm early return so agents using native accounts also inherit it.
     _git_host_no_proxy(env, str((cfg or {}).get("repoGitUrl") or ""))
-    if not prof.get("needs_llm"):
+    if vendor or not prof.get("needs_llm"):
         if prof.get("acp_key"):
             _acp_agents.home_env(prof["acp_key"], env, runtime_root or _data_root())
         if prof is _PROFILES.get("codex"):

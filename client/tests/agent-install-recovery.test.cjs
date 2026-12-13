@@ -33,6 +33,17 @@ test('account runtimes expose installation and a separate execution test once de
   }
 });
 
+test('a dual-source runtime without an enterprise model explains the local vendor account route', () => {
+  const f = fixture();
+  const agent = { key: 'mcode', name: 'MiniMax Code', vendorModels: true, modelMode: 'managed',
+    modelPick: true, installed: true, setupState: 'nollm' };
+  assert.match(f._agRowHtml(agent, {}), /厂商账号模型与企业模型/);
+  const view = f._agPresentation(agent);
+  assert.equal(view.label, '企业模型待配置');
+  assert.match(view.reason, /本机对话中选择账号模型/);
+  assert.equal(view.canProbe, false);
+});
+
 test('an older Runner keeps installed packages manageable and explains the required model adapter update', () => {
   const f = fixture();
   const key = 'office~mcode', machine = { runnerId: 'office' };

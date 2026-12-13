@@ -82,6 +82,8 @@ async def get_agent_setup(
             declaration = {} if a.get("cleanupOnly") else AGENTS.get(str(a.get("key") or "")) or {}
             a["modelMode"] = declaration.get("modelMode", "account")
             a["cliModelConfig"] = declaration.get("cliModelConfig") is True
+            a["vendorModels"] = bool(m.get("isCurrentDevice") and a.get("vendorModels") is True and
+                                     (declaration.get("runner") or {}).get("vendorModels"))
             managed = declaration.get("modelMode") == "managed"
             adapter = (declaration.get("runner") or {}).get("managedProvider")
             reported_adapter = a.pop("managedProvider", "")

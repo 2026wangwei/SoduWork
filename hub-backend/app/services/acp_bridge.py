@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING or __package__:
     from . import (
+        acp_model_options,
         codex_acp_outcome,
         codex_generated_image,
         opencode_model_selection,
@@ -39,6 +40,7 @@ if TYPE_CHECKING or __package__:
     from .acp_process import OwnedProcessGroup, ProcessCleanupError, close_process
     from .acp_transition import Transition
 else:  # direct script entry used by source Runner
+    import acp_model_options
     import codex_acp_outcome
     import codex_generated_image
     import opencode_model_selection
@@ -283,6 +285,9 @@ class AcpBridge:
         self.session_id = session_id
         self.allow_terminal = bool(allow_terminal and self.permission != "readonly")
         self.initialize_only = False
+        self.catalog_only = False
+        self.selected_model = ""
+        self.reasoning_effort = ""
         self.proc: subprocess.Popen | None = None
         self.readers: list[threading.Thread] = []
         self.process_group: OwnedProcessGroup | None = None
@@ -412,7 +417,7 @@ class AcpBridge:
                    "method": method, "params": params})
         if request_id in self.pending:
             return self._unwrap(self.pending.pop(request_id))
-        deadline = time.monotonic() + 40 if self.initialize_only else None
+        deadline = time.monotonic() + 40 if self.initialize_only or self.catalog_only else None
         while True:
             if deadline is not None and time.monotonic() >= deadline:
                 raise BridgeError("ACP initialization timed out")
@@ -436,7 +441,7 @@ class AcpBridge:
                     self.send({"jsonrpc": "2.0", "id": waiter, **response})
                 terminal.waiters.clear()
             elif kind == "noise":
-                if self.initialize_only:
+                if self.initialize_only or self.catalog_only:
                     continue
                 _emit({"type": "item.completed", "item": {
                     "type": "error",
@@ -580,7 +585,7 @@ class AcpBridge:
         return None
 
     def _incoming(self, message: dict) -> None:
-        if self.initialize_only:
+        if self.initialize_only or self.catalog_only:
             if "id" in message:
                 self.send({"jsonrpc": "2.0", "id": message["id"],
                            "error": {"code": -32601, "message": "Client operations are unavailable during installation"}})
@@ -962,7 +967,7 @@ class AcpBridge:
         self.start()
         init = self.request("initialize", {
             "protocolVersion": _PROTOCOL,
-            "clientCapabilities": {} if self.initialize_only else self._client_capabilities(),
+            "clientCapabilities": {} if self.initialize_only or self.catalog_only else self._client_capabilities(),
             "clientInfo": {
                 "name": "soduwork-runner", "title": "SoduWork Runner", "version": "1"},
         })
@@ -1022,6 +1027,17 @@ class AcpBridge:
                 opencode_model_selection.apply_model(self, session_config)
             except RuntimeError as exc:
                 raise BridgeError(str(exc)) from exc
+        default_model = acp_model_options.reasoning(session_config) if self.catalog_only else None
+        try:
+            session_config = acp_model_options.apply(self, session_config, self.selected_model, self.reasoning_effort)
+            if self.catalog_only:
+                _emit({"type": "model_catalog", "defaultModel": default_model, **acp_model_options.catalog(session_config)})
+                return 0
+        except ValueError as exc:
+            raise BridgeError(str(exc)) from exc
+        finally:
+            if self.catalog_only and (capabilities.get("sessionCapabilities") or {}).get("delete") is not None:
+                self.request("session/delete", {"sessionId": self.session_id})
         self.access.apply(self, session_config)
         _emit({"type": "session", "sessionID": self.session_id})
         _emit({"type": "step_start"})
@@ -1189,6 +1205,9 @@ def _parse() -> argparse.Namespace:
     parser.add_argument("--session", default="")
     parser.add_argument("--terminal", action="store_true")
     parser.add_argument("--initialize-only", action="store_true")
+    parser.add_argument("--catalog-only", action="store_true")
+    parser.add_argument("--select-model", default="")
+    parser.add_argument("--reasoning-effort", default="")
     parser.add_argument("--vendor-account", action="store_true")
     parser.add_argument("--delivery-workspace-key", default="")
     parser.add_argument("--expected-chat-file", choices=tuple(dialogue_delivery.FORMATS), default="")
@@ -1235,6 +1254,9 @@ def main() -> int:
         args.session, allow_terminal=args.terminal)
     bridge.delivery_workspace_key = getattr(args, "delivery_workspace_key", "")
     bridge.initialize_only = getattr(args, "initialize_only", False)
+    bridge.catalog_only = getattr(args, "catalog_only", False)
+    bridge.selected_model = getattr(args, "select_model", "")
+    bridge.reasoning_effort = getattr(args, "reasoning_effort", "")
     bridge.expected_chat_file = getattr(args, "expected_chat_file", "")
     bridge.opencode_scratch = getattr(args, "opencode_scratch", "")
     try:

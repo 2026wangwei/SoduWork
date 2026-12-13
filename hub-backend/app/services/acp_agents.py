@@ -161,8 +161,19 @@ def command_argv(key: str, exe: str, args: list[str], ws: str,
     bridge = [*entry, "--cwd", os.path.abspath(ws),
               "--agent-name", key, "--permission", permission]
     spec = CATALOG.get(key) or {}
-    if spec.get("probe") == "acp" and not spec.get("needs_llm"):
+    source = (cfg or {}).get("agentModelSource")
+    if source == "vendor" or spec.get("probe") == "acp" and not spec.get("needs_llm"):
         bridge.append("--vendor-account")
+    if source == "vendor":
+        native = (cfg or {}).get("agentExecution") or {}
+        if native.get("model"):
+            bridge.extend(["--select-model", native["model"]])
+        effort = native.get("reasoningEffort")
+    else:
+        from .agent_execution_options import managed_effort
+        effort = managed_effort(key, (cfg or {}).get("llm") or {})
+    if effort:
+        bridge.extend(["--reasoning-effort", effort])
     required = {str(item or "").strip().lower()
                 for item in ((cfg or {}).get("requiredCapabilities") or [])}
     if permission != "readonly" and "terminal" in required:
