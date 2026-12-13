@@ -867,7 +867,10 @@ test('live teammate handoff packages the selected website and detects edits to a
   fs.writeFileSync(path.join(f.cwd, 'site/unrelated.txt'), 'another deliverable');
   const session = { sessionId: f.id, cwd: f.cwd, outputSnapshot: () => outputs.scan(f.cwd, 0, 0) };
   const web = (await runtime.snapshotAsync(session)).items.find(file => file.kind === 'website');
-  const expected = { listedAt: Date.now(), at: web.at };
+  // On Windows the filesystem clock can lead Date.now() after the fixture writes.
+  // Establish the listing from the original files, before editing the stylesheet.
+  const fileTimes = ['site/index.html', 'site/game.css'].map(name => fs.statSync(path.join(f.cwd, name)).ctimeMs);
+  const expected = { listedAt: Math.ceil(Math.max(...fileTimes)), at: web.at };
   const shared = await exporter.prepare(session, web.artifactId, expected);
   const bundle = _readEntries(Buffer.from(shared.data, 'base64'));
   assert.deepEqual([...bundle.keys()].sort(), ['site/game.css', 'site/index.html']);
