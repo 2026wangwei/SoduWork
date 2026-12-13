@@ -334,8 +334,6 @@ test('discarding cleanup and switch changes restores the saved policy without wr
 
 test('catalog descriptions follow the UI locale and keep original text independent of the access switch', async (t) => {
   // The desktop locale script exposes its browser registry globally and exports the same packs in Node.
-  globalThis.SoduWorkLocaleMessages = skillMessages
-  t.after(() => { delete globalThis.SoduWorkLocaleMessages })
   const original = 'Design enterprise agent products and interactive prototypes.'
   const name = 'agent-product-design'
   const builtin = { name, builtIn: true, sourceKey: 'builtin', description: original }
