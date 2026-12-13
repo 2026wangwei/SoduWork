@@ -20,6 +20,7 @@ import { ja as accessCatalogJa, ko as accessCatalogKo } from './access-catalog.j
 import { ja as operationsJa, ko as operationsKo } from './operations-overview.js'
 import { ja as projectIssueDeliveryJa, ko as projectIssueDeliveryKo } from './project-issue-delivery.js'
 const ja = {
+  '当前筛选范围没有匹配记录': '現在の絞り込み条件に一致するレコードはありません。',
   '多语言更新内容暂时无法加载。': '現在、各言語のリリースノートを読み込めません。',
   '未配置拉取账号': '同期用アカウントが未設定',
   '请先在上方代码源卡片保存拉取账号。': '上のソースカードで同期用アカウントを保存してください。',
@@ -102,6 +103,7 @@ const ja = {
 };
 
 const ko = {
+  '当前筛选范围没有匹配记录': '현재 필터와 일치하는 항목이 없습니다.',
   '多语言更新内容暂时无法加载。': '현재 다국어 릴리스 노트를 불러올 수 없습니다.',
   '未配置拉取账号': '동기화 계정 미설정',
   '请先在上方代码源卡片保存拉取账号。': '위의 소스 카드에서 동기화 계정을 저장하세요.',
