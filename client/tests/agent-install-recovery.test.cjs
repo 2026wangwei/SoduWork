@@ -44,6 +44,47 @@ test('a dual-source runtime without an enterprise model explains the local vendo
   assert.equal(view.canProbe, false);
 });
 
+test('vendor configuration opens the matching instructions for each dual-source CLI and Claude', () => {
+  const f = fixture();
+  const { agents } = require('../../hub-backend/app/agent_catalog.json');
+  const commands = { codebuddy: [], copilot: ['login'], mcode: [], 'claude-acp': ['--cli', 'auth', 'login'] };
+  for (const [key, args] of Object.entries(commands)) {
+    const { install, modelMode } = agents.find(row => row.id === key);
+    assert.deepEqual(install.accountArgs, args);
+    const agent = { key, modelPick: modelMode === 'managed', vendorModels: true, installed: true, state: 'ready',
+      accountSetup: { command: 'selected-cli ' + args.join(' '), shell: 'sh' }, accountGuide: install.accountGuide,
+      accountHow: install.accountHow, configHow: install.config_how };
+    const render = overrides => f._agBodyHtml({ ...agent, ...overrides }, '', 'office~' + key);
+    const html = render();
+    assert.match(html, /data-config-mode="account"/);
+    assert.ok(html.split('data-account-setup')[1].includes(install.accountHow), key);
+    assert.ok(html.includes('data-aguide="' + install.accountGuide + '"'), key);
+    assert.match(html, /data-acopycmd/);
+    const older = render({ accountSetup: null });
+    assert.match(older, /data-account-setup/);
+    assert.ok(older.includes(install.accountGuide));
+    assert.doesNotMatch(older, /data-acopycmd/);
+    if (agent.modelPick) assert.doesNotMatch(render({ vendorModels: false }), /data-account-setup|data-config-mode="account"/);
+  }
+});
+
+test('gateway and provider setup commands open CLI instructions and use one copyable command', () => {
+  const f = fixture();
+  const { agents } = require('../../hub-backend/app/agent_catalog.json');
+  for (const key of ['openclaw', 'reasonix']) {
+    const { install } = agents.find(row => row.id === key);
+    const agent = { key, modelPick: false, cliModelConfig: true, installed: true, state: 'ready',
+      accountSetup: { command: 'fixture ' + install.accountArgs.join(' '), shell: 'sh' },
+      accountHow: install.config_how, configHow: install.config_how, setupCommandKind: install.setupCommandKind };
+    const html = f._agBodyHtml(agent, '', 'office~' + key);
+    assert.match(html, /data-config-mode="cli"/);
+    assert.doesNotMatch(html, /data-config-mode="account"|官方账号授权/);
+    assert.match(html, /data-account-setup data-cli-config/);
+    assert.equal(html.split('data-acopycmd').length, 2);
+    assert.equal(html.split(install.config_how).length, 2);
+  }
+});
+
 test('an older Runner keeps installed packages manageable and explains the required model adapter update', () => {
   const f = fixture();
   const key = 'office~mcode', machine = { runnerId: 'office' };

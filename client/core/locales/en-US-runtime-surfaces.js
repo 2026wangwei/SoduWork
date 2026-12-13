@@ -1,5 +1,15 @@
 (function (global) {
   const messages = {
+    "企业模型和自己添加的模型可在管理页选择。要使用厂商账号，请在执行机登录，再到本机对话中选择该账号的模型。": "Select enterprise models and models you add in Agent Management. To use a vendor account, sign in on the execution machine, then choose an account model in a chat on that device.",
+    "在执行机终端运行下方命令，通过 Claude Code 完成授权，返回对话选择账号可用的模型。": "Run the command in a terminal on the execution machine to authorize Claude Code, then return to the chat and choose a model available to that account.",
+    "在执行机终端启动 CodeBuddy，按提示选择站点并登录。已进入 CodeBuddy 时，可输入 /login 切换账号。": "Start CodeBuddy in a terminal on the execution machine, choose your site, and sign in. Use /login inside CodeBuddy to switch accounts.",
+    "在执行机终端运行下方命令，用具有 Copilot 访问权限的 GitHub 账号完成浏览器或设备码授权。": "Run the command in a terminal on the execution machine. Authorize a GitHub account with Copilot access using the browser or device code.",
+    "在执行机终端启动 MiniMax Code，在 CLI 中输入 /login，选择中国大陆或国际站账号并完成浏览器授权。": "Start MiniMax Code in a terminal on the execution machine. Enter /login in the CLI, select the mainland China or global region, and authorize in your browser.",
+    "在执行机终端启动 Antigravity 登录，按提示选择个人 Google 账号或有权使用的 Google Cloud 项目并完成授权。": "Start Antigravity sign-in in a terminal on the execution machine, then authorize with your personal Google Account or an eligible Google Cloud project.",
+    "CLI 配置": "CLI configuration",
+    "在所选执行机的终端运行以下命令，并按 CLI 提示完成配置。": "Run this command in a terminal on the selected machine and follow the CLI prompts.",
+    "打开官方配置说明，在所选执行机完成配置。更新 Runner 后可复制此执行机的专用命令。": "Follow the official setup guide on the selected execution machine. Update the Runner to copy a command tailored to that machine.",
+    "官方配置说明": "Official setup guide",
     "本机模型": "Device model",
     "企业模型": "Enterprise model",
     "账号添加的模型": "Model added to this account",

@@ -25,7 +25,7 @@ const sources = [
   '已发现执行程序。在此执行机完成厂商账号配置后，点击「测一下」验证。',
   ...require('../../hub-backend/app/agent_catalog.json').agents
     .filter(row => row.install?.probe === 'acp' || row.install?.installer === 'manual')
-    .flatMap(row => [row.install.blurb, row.install.install_how, row.install.config_how])
+    .flatMap(row => [row.install.blurb, row.install.install_how, row.install.config_how, row.install.accountHow])
     .filter(text => /\p{Script=Han}/u.test(text || '')),
   '所选 Linux 执行机的 CPU 缺少 sse4_2 指令集，无法运行 OpenCode。请选择兼容的执行机，或由管理员调整该虚拟机的 CPU 配置。',
   '模型上下文超限；完整历史已保留，将通过现有会话接续机制恢复。',

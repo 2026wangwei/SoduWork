@@ -703,7 +703,13 @@ function _agBodyHtml(a, s, ak) {
   }
   const externalSetup = a.installer === 'manual' || a.installSupported === false;
   const cliConfig = a.cliModelConfig || a.configurationRequirement === 'gateway';
-  const accountConfig = a.accountSetup?.command || a.loginAvailable || !cliConfig && (a.vendorModels || a.modelPick === false);
+  const accountGuide = /^https:\/\//i.test(a.accountGuide || '') ? a.accountGuide : '';
+  const setupCommand = a.accountSetup?.command;
+  const terminalSetup = status.installed && (!a.modelPick || a.vendorModels) && (setupCommand || accountGuide);
+  const cliOnly = a.setupCommandKind === 'cli' || a.configurationRequirement === 'gateway';
+  const accountConfig = !cliOnly && (a.loginAvailable || (!a.modelPick || a.vendorModels) &&
+    (terminalSetup || !cliConfig && (a.vendorModels || a.modelPick === false)));
+  const sharesCliGuide = terminalSetup && a.accountHow === a.configHow;
   const upgrade = status.installed && !bundled && a.key !== 'pi' ? _agCanUpdate(a)
     ? '<button class="btn-mini" data-aupdate="' + esc(ak) + '"' + dis + '>升级底座</button>'
     : '<button class="btn-mini" data-aconfigure="' + esc(ak) + '" data-config-mode="upgradeGuide"' + dis + '>查看升级方式</button>' : '';
@@ -713,7 +719,8 @@ function _agBodyHtml(a, s, ak) {
   const warn = _agMessage(a.warnMessage || a.warn, '');
   return '<div class="ag-row-b" id="ag-body-' + esc(ak) + '" role="region">' +
     '<div class="cfg-result is-' + status.tone + '"><span class="cfg-result-dot"></span>' +
-      '<div><b>' + status.label + '</b><span>' + esc(why) + '</span></div></div>' +
+      '<div><b>' + status.label + '</b>' + (sharesCliGuide && why === _agTx(a.accountHow) ? '' :
+        '<span>' + esc(why) + '</span>') + '</div></div>' +
     (status.missingAdapter && a.desktopAppDetected !== true ? '<div class="ag-note">' +
       esc(_agTx('如果你已安装 DeepSeek Harness App，还需安装命令行适配器，SoduWork 才能调用它。')) + '</div>' : '') +
     (status.issue && status.issue !== why ? '<div class="ag-note">' + esc(status.issue) + '</div>' : '') +
@@ -739,12 +746,16 @@ function _agBodyHtml(a, s, ak) {
             esc(_agTx(st.detail || '')) + '</span></div>').join('') + '</div>'
         : '')
       : '') +
-    (a.configHow && (a.configHow !== a.installHow || (!externalSetup && status.installed))
+    (!sharesCliGuide && a.configHow && (a.configHow !== a.installHow || (!externalSetup && status.installed))
       ? '<div class="ag-cfg" data-cli-config tabindex="-1"><b>配置方式</b><span>' + esc(_agTx(a.configHow)) + '</span></div>' : '') +
-    (a.accountSetup?.command
-      ? '<div class="ag-cfg" data-account-setup tabindex="-1"><b>官方账号授权</b><span>在此执行机的终端运行以下命令，按官方页面完成登录，再刷新状态。</span>' +
-        '<small translate="no">' + esc(a.accountSetup.shell) + '</small><pre class="ag-log" translate="no">' + esc(a.accountSetup.command) + '</pre>' +
-        '<button class="btn-mini" data-acopycmd><em>复制</em></button></div>' : '') +
+    (terminalSetup
+      ? '<div class="ag-cfg" data-account-setup' + (sharesCliGuide ? ' data-cli-config' : '') + ' tabindex="-1"><b>' +
+        (cliOnly ? 'CLI 配置' : '官方账号授权') + '</b><span>' + esc(_agTx(setupCommand
+          ? a.accountHow || '在所选执行机的终端运行以下命令，并按 CLI 提示完成配置。'
+          : '打开官方配置说明，在所选执行机完成配置。更新 Runner 后可复制此执行机的专用命令。')) + '</span>' +
+        (setupCommand ? '<small translate="no">' + esc(a.accountSetup.shell) + '</small><pre class="ag-log" translate="no">' +
+          esc(setupCommand) + '</pre><button class="btn-mini" data-acopycmd><em>复制</em></button>' : '') +
+        (accountGuide ? '<button class="btn-mini" data-aguide="' + esc(accountGuide) + '">官方配置说明</button>' : '') + '</div>' : '') +
     (a.key === 'codex' && a.loginAvailable === true
       ? '<div class="ag-cfg"><b>Codex 账号</b><span>优先使用这台机器已有的 Codex 登录；未登录时再由官方页面完成授权。</span>' +
         '<button class="btn-mini" data-alogin="' + esc(ak) + '"' + dis + '>连接 Codex</button></div>' : '') +
@@ -871,7 +882,8 @@ function _agBind(box) {
       });
       if (hit) { hit.model = choice?.name || val; hit.modelProviderId = choice?.providerId || ''; hit.modelGone = false; }
       if (typeof petSay === 'function') {
-        petSay(val ? ('好，' + ((hit && hit.name) || key) + ' 以后用 ' + val)
+        const label = [choice?.label || choice?.name || val, choice?.provider].filter(Boolean).join(' · ');
+        petSay(val ? ('好，' + ((hit && hit.name) || key) + ' 以后用 ' + label)
           : (((hit && hit.name) || key) + ' 改回跟默认模型走'));
       }
       await _agLoad(true);                 /* Recheck readiness after a model change. */
@@ -882,6 +894,7 @@ function _agBind(box) {
       if (typeof petSay === 'function') {
         petSay(typeof _humanErr === 'function' ? _humanErr(e, '模型没存上') : '模型没存上');
       }
+      if (e?.code === 'LOCAL_AGENT_MODEL_CONFLICT') await _agLoad(true);
     }
   }));
   box.querySelectorAll('[data-ainstall]').forEach(el => el.addEventListener('click',
@@ -983,7 +996,9 @@ async function _agRun(ak, action) {
     if (action === 'repair' && status.state !== 'broken') return;
     if (['model', 'account', 'cli'].includes(action) && (!status.installed || status.state === 'runnerUpdate')) return;
     if (action === 'model' && !agent.modelPick) return;
-    if (action === 'account' && !(agent.accountSetup?.command || agent.vendorModels || agent.modelPick === false || agent.loginAvailable)) return;
+    if (action === 'account' && (agent.setupCommandKind === 'cli' || agent.configurationRequirement === 'gateway' ||
+        !(agent.loginAvailable || (!agent.modelPick || agent.vendorModels) &&
+          (agent.accountSetup?.command || agent.accountGuide || agent.vendorModels || agent.modelPick === false)))) return;
     if (action === 'cli' && !(agent.cliModelConfig || agent.configurationRequirement === 'gateway')) return;
     return _agOpenGuided(action, agent, machine);
   }

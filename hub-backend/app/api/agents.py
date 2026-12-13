@@ -84,6 +84,13 @@ async def get_agent_setup(
             declaration = {} if a.get("cleanupOnly") else AGENTS.get(str(a.get("key") or "")) or {}
             a["modelMode"] = declaration.get("modelMode", "account")
             a["cliModelConfig"] = declaration.get("cliModelConfig") is True
+            install = declaration.get("install") or {}
+            if "accountArgs" in install:
+                # Use the Hub's reviewed guidance even when an older Runner lacks a login command.
+                a["accountGuide"] = install.get("accountGuide") or install.get("source", "")
+                a["setupCommandKind"] = install.get("setupCommandKind", "account")
+                a["accountHow"] = install.get("accountHow") or install.get("config_how", "")
+                a["configHow"] = install.get("config_how", "")
             a["vendorModels"] = bool(m.get("isCurrentDevice") and a.get("vendorModels") is True and
                                      (declaration.get("runner") or {}).get("vendorModels"))
             managed = declaration.get("modelMode") == "managed"

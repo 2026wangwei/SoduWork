@@ -378,6 +378,23 @@ test('stale cloud actions cannot start jobs from the local Agent surface', async
   assert.equal(f.run(`_agJobs['cloud~opencode'].jobId`), 'previous-cloud-job');
 });
 
+test('management confirms the visible model and provider after saving the exact selection', async () => {
+  const f = fixture();
+  const selected = { name: 'private-alias', label: 'Shared model', providerId: 'provider-id', provider: 'Team' };
+  const value = JSON.stringify([selected.providerId, selected.name]);
+  let onChange, notice;
+  f.context.selected = selected;
+  f.run('_agData={agents:[],models:[selected]}');
+  f.context._agLoad = async () => {};
+  f.context.petSay = text => { notice = text; };
+  f.context.SoduWorkAPI.setAgentModel = async (...args) => assert.deepEqual(args, ['pi', selected.name, selected.providerId]);
+  const select = { value, getAttribute: () => 'pi', addEventListener: (_, fn) => { onChange = fn; } };
+  f.context._agBind({querySelectorAll: selector => selector === '[data-amodel]' ? [select] : []});
+  await onChange();
+  assert.match(notice, /Shared model · Team/);
+  assert.doesNotMatch(notice, /provider-id|private-alias/);
+});
+
 test('changing a model invalidates completed probe evidence while preserving every running job', async () => {
   const f = fixture(); let onChange;
   const select = { value: 'next-model', getAttribute: () => 'opencode', addEventListener: (_name, callback) => { onChange = callback; } };
