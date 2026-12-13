@@ -333,16 +333,14 @@ def inject_llm_env(key: str, env: dict, llm: dict, *, mode: str = "work") -> Non
             raise RuntimeError("Codex Harness gateway startup component is missing")
         # codex-acp gateway auth keeps credentials out of argv/config files.
         # The adapter maps this gateway to Codex's Responses wire protocol.
-        gateway = {
-            "methodId": "gateway",
-            "_meta": {"gateway": {
-                "baseUrl": base.rstrip("/"),
-                "headers": {"Authorization": "Bearer " + secret} if secret else {},
-                "providerName": "SoduWork 模型服务",
-            }},
-        }
+        gateway_meta: dict[str, object] = {"gateway": {
+            "baseUrl": base.rstrip("/"),
+            "headers": {"Authorization": "Bearer " + secret} if secret else {},
+            "providerName": "SoduWork 模型服务",
+        }}
         if local_only and not secret:
-            gateway["_meta"]["soduworkAnonymousLocal"] = True
+            gateway_meta["soduworkAnonymousLocal"] = True
+        gateway = {"methodId": "gateway", "_meta": gateway_meta}
         env.update(
             NODE_OPTIONS="--import=" + startup.resolve().as_uri(),
             NO_BROWSER="1",
