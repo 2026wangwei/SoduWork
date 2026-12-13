@@ -296,6 +296,27 @@
       anchor.left + anchor.width / 2 - left)) + 'px');
   }
 
+  function handleModelListKey(event, popup, rowSelector) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const key = event.key;
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter'].includes(key)) return;
+    const search = event.target.matches('input[type="search"]');
+    const row = event.target.closest(rowSelector);
+    if (event.target.matches('input[type="range"]') || (key === 'Enter' && !search) ||
+        ((key === 'Home' || key === 'End') && !row)) return;
+    const rows = Array.from(popup.querySelectorAll(rowSelector));
+    if (!rows.length && !search) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!rows.length) return;
+    if (key === 'Enter') { rows[0].click(); return; }
+    let index = rows.indexOf(row);
+    if (key === 'Home' || (index < 0 && key === 'ArrowDown')) index = 0;
+    else if (key === 'End' || (index < 0 && key === 'ArrowUp')) index = rows.length - 1;
+    else index = (index + (key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length;
+    rows[index].focus();
+  }
+
   function bindMoreKeyboard(button, popup, close) {
     if (!button || !popup) return;
     button.setAttribute('aria-haspopup', 'dialog');button.setAttribute('aria-controls', popup.id);
@@ -558,7 +579,7 @@
 
   global.WorkComposer = { html, replace, upgradeChat, contextButton, permissionLabel, permissionAppearance, syntaxHint, executionMode, syncExecutionMenu, closeExecutionMenu,
     openPlugins, pluginSection, pluginRows, loadMenuPlugins, peekMenuPlugins, menuPluginRevision,
-    bindMoreKeyboard, screenshotRow, bindScreenshot, placeMore, placeRuntime, bindPlaceholder, icons: ICONS };
+    bindMoreKeyboard, handleModelListKey, screenshotRow, bindScreenshot, placeMore, placeRuntime, bindPlaceholder, icons: ICONS };
   global.addEventListener('resize', () => {
     document.querySelectorAll('.cp-runtime-pop.show').forEach(popup =>
       placeRuntime(popup.parentElement.querySelector('#cpRuntime'), popup));

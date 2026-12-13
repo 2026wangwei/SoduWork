@@ -107,7 +107,8 @@ test('an account-only archive resolves its original bare model or CLI default on
       if (op === 'runtime.models') {
         requested.push(params.model || '');
         return { ok: true, data: { ok: true, vendorModels: true, catalogAvailable: true,
-          nativeDefaultAvailable: true, models: [{ id: 'native-model', label: 'My model' }] } };
+          nativeDefaultAvailable: true, models: [{ id: 'native-model', label: 'My model' },
+            { id: 'plain', label: 'No configurable effort', reasoningLevels: [] }] } };
       }
       return { ok: true, data: { ref: params.ref, cli: agent, status: 'done', items: [] } };
     } } });
@@ -126,6 +127,14 @@ test('an account-only archive resolves its original bare model or CLI default on
       assert.equal(requested.at(-1), modelName);
       assert.equal(Boolean(selection.model.unavailable), modelName === 'retired');
       if (modelName === 'retired') assert.equal(session.send({ text: 'Keep original choice' }).accepted, false);
+      if (modelName === 'native-model') {
+        const handle = getRunnerSessionDetails(session).handle;
+        const plain = await handle.selectModel(choice.vendorModelRef(agent, 'plain'));
+        assert.deepEqual(plain.thinking, { supported: false, enabled: false, level: '', defaultLevel: '', levels: [] });
+        const legacy = await handle.selectModel(choice.vendorModelRef(agent, modelName));
+        assert.equal(legacy.thinking.supported, false);
+        assert.equal(legacy.thinking.levelsKnown, false, 'an older catalog without an effort field can still be probed');
+      }
     } finally { await session.dispose(); }
   }
   assert.equal(enterpriseReads, 0);

@@ -65,6 +65,9 @@ async function open(opts) {
     get model() { return model; },
     get modelRecovery() { return modelRecovery; },
     get modelSelection() { return modelSelection; },
+    get thinkingChoice() { return thinkingChoice; },
+    get setThinkingChoice() { return setThinkingChoice; },
+    get captureTurn() { return captureTurn; },
     get openStarted() { return openStarted; },
     get opts() { return opts; },
     get persistedScope() { return persistedScope; }, set persistedScope(value) { persistedScope = value; },
@@ -311,7 +314,9 @@ async function open(opts) {
      * execution.
      */
     if (opts.readOnly) args.tools = ['read', 'list', 'glob', 'grep'];
-    const initialThinkingLevel = opts.thinkingLevel || (goal.intent === 'goal' || opts.resumePath ? '' : 'off');
+    const savedLevel = !resetSavedModel && savedModel?.data?.name === modelName && savedProviderId === prepProviderId
+      ? savedModel.data.thinkingLevel : undefined;
+    const initialThinkingLevel = opts.thinkingLevel || savedLevel || (goal.intent === 'goal' || opts.resumePath ? '' : 'off');
     if (initialThinkingLevel) args.thinkingLevel = initialThinkingLevel;
     /*
      * Resume the original archive and cwd so previously referenced files retain their meaning.
@@ -591,6 +596,32 @@ async function open(opts) {
       try { process.env.SODUWORK_HUB_ORIGIN = new URL(identity?.hub || '').origin; } catch (_) {}
     }
   }
+  const capabilities = require('../conversation/thinking-capabilities');
+  let thinkingChoice = capabilities.choice(prep.model, piSession.thinkingLevel, loaded.thinkingApi);
+  function saveChoice(name, providerId, thinkingLevel) {
+    piSession.sessionManager.appendCustomEntry('soduwork.model.selection',
+      { name, ...(providerId ? { providerId } : {}), thinkingLevel });
+  }
+  function setThinkingChoice(level) {
+    if (!thinkingChoice.supported || !thinkingChoice.levels.includes(level))
+      return { ok: false, reason: '当前模型不支持此思考强度', thinking: thinkingChoice };
+    if (level !== thinkingChoice.level) {
+      const selected = modelSelection.view();
+      try { saveChoice(selected.name, selected.providerId, level); }
+      catch (_) { return { ok: false, reason: '思考强度未能保存，请重试', thinking: thinkingChoice }; }
+      thinkingChoice = { ...thinkingChoice, level, enabled: level !== 'off' };
+      _emit({ kind: 'thinking-level', level });
+    }
+    return { ok: true, thinking: thinkingChoice };
+  }
+  function captureTurn(options) {
+    const picked = modelSelection.captureTurn(options);
+    if (options?.taskId && !options.controlled) {
+      const selected = modelSelection.captureTurn();
+      if (picked.modelName !== selected.modelName || picked.modelProviderId !== selected.modelProviderId) return { ...picked, thinkingLevel: undefined };
+    }
+    return { ...picked, thinkingLevel: thinkingChoice.level };
+  }
   const modelSelection = require('../conversation/model-selection').create({
     name: modelName, model: prep.model, providerId: prepProviderId,
     generation: modelConfig.generation,
@@ -606,8 +637,15 @@ async function open(opts) {
       }
       return modelConfig.fetchSelection(identity, name, 8000, global.fetch, false, 'pi', { app, providerId });
     },
-    persist: (name, providerId) => piSession.sessionManager.appendCustomEntry('soduwork.model.selection',
-      { name, ...(String(providerId || '').trim() ? { providerId: String(providerId).trim() } : {}) }),
+    persist(name, providerId, next) {
+      const selected = modelSelection.view();
+      const preference = name === selected.name && providerId === selected.providerId ? thinkingChoice.level
+        : next.thinkingLevel || resources.settingsManager.getModelThinkingLevel?.('soduwork', next.id)
+          || resources.settingsManager.getDefaultThinkingLevel?.() || thinkingChoice.level;
+      const choice = capabilities.choice(next, preference, loaded.thinkingApi);
+      saveChoice(name, providerId, choice.level);
+      thinkingChoice = choice;
+    },
     changed: () => _emit({ kind: 'model-selection' }),
     async apply(next) {
       if (next.modality === 'image') {
@@ -662,7 +700,12 @@ async function open(opts) {
       runtime.registerProvider('soduwork', require('../conversation/model-selection').piProvider(next.model));
       const target = configureLocalTransport(runtime.getModel('soduwork', next.model.id), next.model);
       if (!target) return { ok: false, reason: '模型对话凭据刷新后模型不可用，请重试' };
+      const turnLevel = piSession.thinkingLevel;
       await piSession.setModel(target);
+      if (piSession.thinkingLevel !== turnLevel) {
+        const restored = capabilities.setLevel(piSession, turnLevel);
+        if (!restored.ok) return { ok: false, reason: restored.reason };
+      }
       require('./context-recovery').configure(resources.settingsManager, target.contextWindow);
       model = target;
       prep.model = next.model;
@@ -784,6 +827,10 @@ async function open(opts) {
       await modelSelection.applyForTurn(next.options.modelName, next.options.modelProviderId);
       next.preparingAt = 0;
       if (next.stopRequested) return { ok: true, cancelled: true, manualStop: true };
+      if (next.options.thinkingLevel && prep.model.modality !== 'image' && piSession.thinkingLevel !== next.options.thinkingLevel) {
+        const applied = capabilities.setLevel(piSession, next.options.thinkingLevel);
+        if (!applied.ok) throw new Error(applied.reason);
+      }
       if (next.options.summaryReceipt) return modelRecovery.summarize(state, next);
       next.messageFrom = piSession.messages?.length || 0;
       next.toolFrom = acc.state.tools.length;

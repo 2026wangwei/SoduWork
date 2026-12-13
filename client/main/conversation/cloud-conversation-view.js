@@ -230,7 +230,7 @@ async function create({ app, ref, record, saved, recordOf = () => record, replay
     submit: () => ({ accepted: false, result: locked() }),
     send: typeof sendRemote === 'function' ? (...args) => sendRemote(handle, ...args) : locked,
     cancel: typeof stopRemote === 'function' ? (...args) => stopRemote(handle, ...args) : locked,
-    selectModel: locked, setAccessPolicy: locked, setThinkingMode: locked,
+    selectModel: locked, setAccessPolicy: locked, setThinkingMode: locked, setThinkingLevel: locked,
     continueGoal: locked, disableGoal: locked, updateQueue: locked,
     close() { closed = true; log?.close(); listeners.clear(); },
   };

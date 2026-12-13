@@ -10,16 +10,16 @@
     const button = wrap.querySelector('button'), pop = wrap.querySelector('.nmodel-pop');
     pop.setAttribute('popover', 'manual');
     const thinkingDot = wrap.querySelector('.nmodel-thinking-dot');
-    let drag = null, generation = 0, rows = [], selecting = false, thinkingBusy = false, lastAdapter = '', lastIdentity = '';
+    let drag = null, generation = 0, rows = [], selecting = false, lastAdapter = '', lastIdentity = '';
     let nativeModels = [], nativeView = 'effort', effortEpoch = 0, pendingEffort = null, effortPreview = null, effortRequest = null, modelRequest = null;
     let nativeReason = '', nativeRetryable = false, nativeDefaultAvailable = false;
     const effortView = () => global.ComposeModelPicker?.nativeEffort;
     let modelRuntime;
     const vendorRef = name => global.SoduWorkModelChoice?.parseVendorModelRef?.(name);
     const sharedMode = state => modelRuntime?.id === state.adapterId && !state.cloudHandoff &&
-      (modelRuntime.vendorModels === true || Array.isArray(modelRuntime.managedReasoning) ||
+      (modelRuntime.vendorModels === true || modelRuntime.managedProvider || Array.isArray(modelRuntime.managedReasoning) ||
         state.adapterId === 'pi' && (state.draftOnly ? pickedModelRow(state.selection || {}, state.model)?.reasoningLevels?.length :
-          state.thinking?.supported && state.thinking.levels?.length)) && Boolean(effortView());
+          state.thinking?.supported && state.thinking.adjustable !== false && state.thinking.levels?.length)) && Boolean(effortView());
     const usesCard = state => nativeMode(state) || sharedMode(state);
     const nativeMode = state => state.adapterId === 'codex' && !state.cloudHandoff && Boolean(effortView());
     let catalogScope = '', lastScope = '', catalogLoads = 0, catalogFlight = null, catalogVersion = 0;
@@ -78,6 +78,8 @@
       if (!listNode) return false;
       const loading = catalogState.status === 'loading';
       listNode.setAttribute('aria-busy', String(loading));
+      // Revalidating the same list should keep the user's scroll and keyboard focus.
+      if (loading && catalogScope === modelScope() && listNode.querySelector('[data-model-name]')) return true;
       listNode.innerHTML = '<p class="nmodel-message" role="status">' + esc(catalogState.reason) + '</p>' +
         (['empty', 'error'].includes(catalogState.status)
           ? '<button type="button" data-model-retry>' + esc(tx('重新加载')) + '</button>' : '');
@@ -159,7 +161,7 @@
       const hint = panel.querySelector('[data-thinking-hint]');
       if (toggle) {
         const hadFocus = document.activeElement === toggle;
-        toggle.disabled = !supported || !canDisable || thinkingBusy;
+        toggle.disabled = !supported || !canDisable || Boolean(effortRequest);
         // Keep keyboard focus in the picker when Chromium blurs a newly disabled control.
         if (hadFocus && toggle.disabled && !pop.hidden) pop.querySelector('[data-model-search], [data-model-close]')?.focus();
         toggle.setAttribute('aria-checked', enabled ? 'true' : 'false');
@@ -168,7 +170,7 @@
       if (label) label.textContent = !supported
         ? '当前模型不提供可控思考'
         : (!canDisable ? '已开启 · 模型固定思考'
-          : (enabled ? '已开启 · 中等强度' : '已关闭 · 更快响应'));
+          : (enabled ? tx('已开启') : '已关闭 · 更快响应'));
       if (hint) hint.textContent = !supported
         ? '切换到支持推理的模型后可使用'
         : (!canDisable ? '当前模型始终开启思考，不支持关闭'
@@ -238,7 +240,7 @@
       if (nativeMode(state)) return nativeModels.find(row => row.id === chosenName(state));
       const model = pickedModelRow(state.selection || {}, state.model);
       if (model && !state.draftOnly && state.adapterId === 'pi' && state.thinking?.supported)
-        return { ...model, reasoningLevels: state.thinking.levels, defaultReasoning: 'off' };
+        return { ...model, reasoningLevels: state.thinking.levels, defaultReasoning: state.thinking.defaultLevel || 'off' };
       return model;
     }
     function nativeSelection(state) {
@@ -438,17 +440,18 @@
           if (response?.ok === false || !Array.isArray(response?.usable)) throw new Error('Model catalog unavailable');
           nativeReason = response.vendorCatalogUnavailable && !response.usable.some(row => row.modelSource === 'vendor') ?
             tx('无法读取厂商账号模型，请检查 CLI 安装、登录状态和执行机版本。') : '';
-          const subtitle = row => [modelRuntime.vendorModels && !current.cloudHandoff && row.modelSource !== 'vendor' ? 'SoduWork' : '', row.providerName, row.keyFrom === 'mine' ? '自己的额度' : ''].filter(Boolean).join(' · ');
+          const subtitle = row => [...new Set([modelRuntime.vendorModels && !current.cloudHandoff && row.modelSource !== 'vendor' ? 'SoduWork' : '',
+            row.providerName, row.keyFrom === 'mine' ? '自己的额度' : ''].filter(Boolean))].join(' · ');
           const deviceLocal = row => row.localOnly === true || String(row.name || '').startsWith('local:');
-          const allowed = row => row && (!modelRuntime.vendorModels || current.cloudHandoff || row.modelSource === 'vendor' ||
-            !row.providerKind || row.providerKind === 'openai-compat' || deviceLocal(row)) && row.available !== false && row.unavailable !== true &&
+          const allowed = row => row && (row.modelSource === 'vendor' || global.ComposeModelPicker?.eligibleManagedRow?.(modelRuntime, row) !== false) &&
+            row.available !== false && row.unavailable !== true &&
             !/^(?:unavailable:|local:unavailable$)/.test(String(row.name || '')) &&
             (!String(row.name || '').startsWith('vendor::') || !current.cloudHandoff && row.modelSource === 'vendor' && vendorRef(row.name)?.agent === adapter) &&
             (!current.cloudHandoff || !deviceLocal(row));
           rows = (response.usable || []).filter(allowed)
             .sort((a, b) => Number(deviceLocal(b)) - Number(deviceLocal(a)))
             .map(row => ({
-              ...(!current.cloudHandoff && (modelRuntime.vendorModels || modelRuntime.managedReasoning || current.draftOnly && adapter === 'pi') ? global.ComposeModelPicker?.effortModel?.(modelRuntime, row) : {}),
+              ...(!current.cloudHandoff && (modelRuntime.vendorModels || modelRuntime.managedProvider || modelRuntime.managedReasoning || current.draftOnly && adapter === 'pi') ? global.ComposeModelPicker?.effortModel?.(modelRuntime, row) : {}),
               name: row.selectionName || row.name, rawName: row.name, providerId: row.providerId || '',
               label: row.label || row.name, subtitle: subtitle(row), localOnly: deviceLocal(row),
             }));
@@ -568,9 +571,10 @@
           paintCatalogStatus(); return native;
         }
         const listNode = pop.querySelector('.nmodel-options'), scroll = listNode?.scrollTop || 0;
-        const focusedName = pop.contains(document.activeElement) ? document.activeElement?.dataset?.modelName : '';
+        const focused = pop.contains(document.activeElement) ? document.activeElement?.dataset : null;
         list(pop.querySelector('input')?.value || '');
-        if (focusedName) Array.from(pop.querySelectorAll('[data-model-name]')).find(row => row.dataset.modelName === focusedName)?.focus({ preventScroll: true });
+        if (focused?.modelName) Array.from(pop.querySelectorAll('[data-model-name]')).find(row =>
+          row.dataset.modelName === focused.modelName && row.dataset.modelProvider === focused.modelProvider)?.focus({ preventScroll: true });
         if (listNode) listNode.scrollTop = scroll;
         renderThinking(options.state()); positionModels();
         return !managedChoiceBlocked;
@@ -624,22 +628,32 @@
       const thinkingToggle = event.target.closest('[data-thinking-toggle]');
       if (thinkingToggle) {
         const state = options.state(), thinking = state.thinking || {};
-        if (!state.ref || thinkingBusy || !thinking.supported || thinking.canDisable === false) return;
-        thinkingBusy = true; pop.setAttribute('aria-busy', 'true'); renderThinking(state);
-        try {
-          const result = await global.soduWorkAPI.conversationSession.setThinking(state.ref, !thinking.enabled);
-          if (state.ref !== options.state().ref) return;
-          if (!result || !result.ok) { options.say(result && result.reason || '\u601d\u8003\u6a21\u5f0f\u5207\u6362\u5931\u8d25'); return; }
-          if (typeof options.thinkingChanged === 'function') options.thinkingChanged(result.thinking);
+        if (!state.ref || selecting || effortRequest || !thinking.supported || thinking.canDisable === false) return;
+        const epoch = effortEpoch, name = chosenName(state), provider = chosenProvider(state);
+        const current = () => epoch === effortEpoch && name === chosenName(options.state()) && provider === chosenProvider(options.state());
+        const request = (async () => {
+          try {
+            const result = await global.soduWorkAPI.conversationSession.setThinking(state.ref, !thinking.enabled);
+            if (!current()) return false;
+            if (!result?.ok) { options.say(result?.reason || '思考模式切换失败'); return false; }
+            options.thinkingChanged?.(result.thinking);
+            return true;
+          } catch (_) { if (current()) options.say('思考模式更新未完成，请重试'); return false; }
+        })().finally(() => {
+          if (effortRequest !== request) return;
+          effortRequest = null;
+          if (!selecting) pop.removeAttribute('aria-busy');
           renderThinking(options.state());
-        } catch (_) { options.say('\u601d\u8003\u6a21\u5f0f\u66f4\u65b0\u672a\u5b8c\u6210\uff0c\u8bf7\u91cd\u8bd5'); }
-        finally { thinkingBusy = false; pop.removeAttribute('aria-busy'); renderThinking(options.state()); }
+        });
+        effortRequest = request; pop.setAttribute('aria-busy', 'true'); renderThinking(state);
+        await request;
         return;
       }
       const choice = event.target.closest('[data-model-name]');
       if (!choice || selecting) return;
       const ref = options.state().ref, adapterId = options.state().adapterId, name = choice.dataset.modelName, providerId = choice.dataset.modelProvider || '', epoch = effortEpoch;
       const current = () => epoch === effortEpoch && ref === options.state().ref && adapterId === options.state().adapterId;
+      const viewGeneration = generation;
       selecting = true; pop.setAttribute('aria-busy', 'true');
       const request = (async () => { try {
         if ((effortRequest && !await effortRequest) || !current()) return false;
@@ -648,6 +662,15 @@
           : await global.soduWorkAPI.conversationSession.selectModel(ref, name, providerId);
         if (!current()) return false;
         if (!result || !result.ok) { options.say(result && result.reason || '\u6a21\u578b\u5207\u6362\u5931\u8d25\uff0c\u5f53\u524d\u8bbe\u7f6e\u672a\u6539\u53d8'); return false; }
+        // Some account CLIs only report a model's effort options once it has been selected.
+        const levelsKnown = Array.isArray(result.thinking?.levels) && result.thinking.levelsKnown !== false;
+        if (vendorRef(name)?.id && levelsKnown) {
+          const row = rows.find(item => item.name === name && item.modelSource === 'vendor');
+          if (row) {
+            row.reasoningLevels = result.thinking.supported ? result.thinking.levels : [];
+            row.defaultReasoning = result.thinking.defaultLevel || row.defaultReasoning;
+          }
+        }
         options.modelSelected(result.selection);
         if (result.thinking) options.thinkingChanged?.(result.thinking);
         else if (options.state().draftOnly && usesCard(options.state())) {
@@ -655,11 +678,14 @@
           options.thinkingChanged?.({ supported: Boolean(levels.length), enabled: Boolean(levels.length),
             level: effortView().defaultLevel(model), levels, defaultLevel: effortView().defaultLevel(model) });
         }
-        if (usesCard(options.state())) {
-          nativeView = 'effort'; renderNativeEffort(); pop.querySelector('[data-native-list]')?.focus();
-        } else close(true);
+        const viewOpen = !pop.hidden && generation === viewGeneration;
+        if (viewOpen) {
+          if (usesCard(options.state())) {
+            nativeView = 'effort'; renderNativeEffort(); pop.querySelector('[data-native-list]')?.focus();
+          } else close(true);
+        }
         render();
-        if (vendorRef(name)?.id && !activeEffortModel()?.reasoningLevels?.length) void loadModels(true);
+        if (viewOpen && !pop.hidden && vendorRef(name)?.id && !levelsKnown && !activeEffortModel()?.reasoningLevels?.length) void loadModels(true);
         return true;
       } catch (_) { if (current()) options.say('\u6a21\u578b\u5207\u6362\u672a\u5b8c\u6210\uff0c\u8bf7\u91cd\u8bd5\uff1b\u4f1a\u8bdd\u5185\u5bb9\u5df2\u4fdd\u7559'); return false; }
       })().finally(() => {
@@ -670,16 +696,13 @@
     });
 
     on(el, 'keydown', event => {
+      if (pop.contains(event.target) && (event.isComposing || event.keyCode === 229)) { event.stopPropagation(); return; }
       if (event.key === 'Escape' && meta && meta.classList.contains('show-detail')) { event.stopPropagation(); closeContext(); }
       if (event.key === 'Escape' && !pop.hidden && usesCard(options.state()) && nativeView === 'models') {
         event.preventDefault(); event.stopPropagation(); nativeView = 'effort'; renderNativeEffort(); pop.querySelector('[data-native-list]')?.focus(); return;
       }
       if (event.key === 'Escape' && !pop.hidden) { event.stopPropagation(); close(wrap.contains(event.target)); }
-      if (event.target.matches('[data-effort-slider]')) return;
-      if (pop.contains(event.target) && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
-        const items = [...pop.querySelectorAll('[role="option"]')], index = items.indexOf(document.activeElement);
-        if (items.length) { event.preventDefault(); items[(index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus(); }
-      }
+      if (pop.contains(event.target)) global.WorkComposer.handleModelListKey(event, pop, '[role="option"]:enabled');
       const grip = event.target.closest('[data-queue-grip]');
       if (grip && event.altKey && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
         event.preventDefault(); void options.updateQueue(grip.dataset.queueGrip, event.key === 'ArrowUp' ? 'up' : 'down', '');

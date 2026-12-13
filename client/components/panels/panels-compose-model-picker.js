@@ -53,16 +53,25 @@
 
   const vendorRef = name => global.SoduWorkModelChoice?.parseVendorModelRef?.(name);
   const directoryMode = row => row.modelMode === 'managed' || !cloud() && row.vendorModels === true;
-  const sharedEffort = row => !cloud() && (row.vendorModels === true || Array.isArray(row.managedReasoning) ||
+  const sharedEffort = row => !cloud() && (row.vendorModels === true || row.managedProvider || Array.isArray(row.managedReasoning) ||
     row.id === 'pi' && Boolean(piEffortLevels(pickedModel(state(row.id))).length));
+
+  function eligibleManagedRow(row, item) {
+    return item && !String(item.name || '').startsWith('vendor::') &&
+      !String(item.selectionName || '').startsWith('vendor::') &&
+      (!(row.managedProvider || row.vendorModels) || !item.providerKind || item.providerKind === 'openai-compat');
+  }
+
+  const authorizationLost = issue => [401, 403].includes(issue?.status) || [
+    'DEVICE_AUTH_INIT_TIMEOUT', 'STALE_TASK_SCOPE', 'STALE_AUTH_OPERATION', 'LOCAL_AGENT_MODEL_SCOPE_CHANGED',
+    'CLIENT_AUTH_REQUIRED', 'DEVICE_AUTH_UNAVAILABLE',
+  ].includes(issue?.code);
 
   // Keep the two credential sources independent. A failed account catalog does not
   // invalidate enterprise models, and an unavailable enterprise catalog is not empty.
   async function combinedCatalog(row, readManaged, readVendor) {
     if (row.modelMode === 'account') readManaged = () => ({ usable: [] });
-    const enterpriseRow = item => item && !String(item.name || '').startsWith('vendor::') &&
-      !String(item.selectionName || '').startsWith('vendor::') &&
-      (!row.vendorModels || !readVendor || !item.providerKind || item.providerKind === 'openai-compat' || deviceLocal(item));
+    const enterpriseRow = item => eligibleManagedRow(row, item);
     if (row.vendorModels !== true || !readVendor) {
       const directory = await readManaged();
       return Array.isArray(directory?.usable) ? { ...directory, usable: directory.usable.filter(enterpriseRow) } : directory;
@@ -88,7 +97,8 @@
     if (!hasDirectory && !accountRows.length) {
       throw managed.reason || Object.assign(Error('模型目录暂时不可用'), { status: directory?.status, code: directory?.code });
     }
-    const base = hasDirectory ? directory : { managedCatalogUnavailable: true, localCatalogUnavailable: true };
+    const base = hasDirectory ? directory : { managedCatalogUnavailable: true, localCatalogUnavailable: true,
+      managedAuthorizationLost: authorizationLost(managed.reason || directory) };
     return { ...base, usable: [...(base.usable || []).filter(enterpriseRow), ...accountRows],
       vendorCatalogUnavailable: !native?.ok || native.catalogAvailable === false };
   }
@@ -116,6 +126,10 @@
     return { name: model.name, source: model.modelSource === 'vendor' ? 'vendor' : deviceLocal(model) ? 'local' : 'hub', provider: model.providerId || '' };
   }
 
+  function selectableModel(item) {
+    return item.selectionName ? { ...item, name: item.selectionName, wireModelId: item.wireModelId || item.name } : item;
+  }
+
   function matchesChoice(choice, candidate) {
     return choice.name === candidate.name && choice.source === candidate.source &&
       (!choice.provider || choice.provider === candidate.provider);
@@ -123,7 +137,12 @@
 
   function uniqueTextChoice(choice, models) {
     const matches = models.filter(model => matchesChoice(choice, textChoice(model)));
-    return matches.length === 1 && matchesChoice(choice, textChoice(matches[0]));
+    return matches.length === 1;
+  }
+
+  function switchMatch(choice, candidates) {
+    const matches = candidates.filter(candidate => matchesChoice(choice, candidate));
+    return matches.length === 1 ? matches[0] : null;
   }
 
   function supportsTextModel(target, model) {
@@ -476,10 +495,11 @@
   // Both composers use the same native account model and effort surface.
   function effortCard(selected, selectedModel, nativeDefault = false, pickerLabel = '选择 Codex 模型') {
     const efforts = effortChoices(selectedModel);
+    const modelLabel = selectedModel?.label || selected.modelName || tx(nativeDefault ? 'Codex 默认' : '选择模型');
     return '<div class="cp-effort-card' + (!efforts.length ? ' is-unavailable' : '') + '">' +
         '<div class="cp-effort-heading"><span aria-hidden="true"></span>' +
-          '<button type="button" class="cp-native-model-trigger" data-native-list aria-label="' + escape(tx(pickerLabel)) + '" aria-haspopup="dialog"><b data-effort-label>' + escape(effortLabel(selected.reasoningEffort) || tx('选择模型')) + '</b>' +
-          '<small>' + escape(selectedModel?.label || selected.modelName || tx(nativeDefault ? 'Codex 默认' : '选择模型')) + '<span aria-hidden="true"> ›</span></small></button>' +
+          '<button type="button" class="cp-native-model-trigger" data-native-list aria-label="' + escape(tx(pickerLabel)) + '" aria-description="' + escape(modelLabel) + '" title="' + escape(modelLabel) + '" aria-haspopup="dialog"><b data-effort-label>' + escape(effortLabel(selected.reasoningEffort) || tx('选择模型')) + '</b>' +
+          '<small><span class="cp-native-model-name">' + escape(modelLabel) + '</span><span aria-hidden="true"> ›</span></small></button>' +
           '<button type="button" data-effort-reset aria-label="重置推理强度" title="重置推理强度"' + (!efforts.length ? ' disabled' : '') + '><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 7a6.5 6.5 0 1 1-.3 5M4 3v4h4"/></svg></button></div>' +
         '<div class="cp-effort-track"><div class="cp-effort-fill" aria-hidden="true"><div class="cp-effort-sparks">' +
           [8, 22, 39, 55, 72, 88].map((left, index) => '<span style="--spark-x:' + left + '%;--spark-y:' + (index % 2 ? 68 : 30) + '%;--spark-delay:-' + (index * .21) + 's"></span>').join('') +
@@ -588,6 +608,7 @@
       search: active.matches('input[type="search"]'),
       start: active.selectionStart, end: active.selectionEnd,
       nativeModel: active.getAttribute('data-native-model'), model: active.getAttribute('data-model'),
+      provider: active.getAttribute('data-model-provider'),
       effort: active.matches('[data-effort-slider]'), reset: active.matches('[data-effort-reset]'), thinking: active.matches('[data-thinking-toggle]'),
       nativeList: active.matches('[data-native-list]'), back: active.matches('[data-native-back]'),
       close: active.matches('[data-model-close]'), retry: active.matches('[data-model-retry]'),
@@ -613,7 +634,8 @@
             : focused.close ? pop.querySelector('[data-model-close]')
               : Array.from(pop.querySelectorAll('.cp-mrow')).find((item) =>
                 focused.nativeModel !== null ? item.getAttribute('data-native-model') === focused.nativeModel
-                  : focused.model !== null && item.getAttribute('data-model') === focused.model);
+                  : focused.model !== null && item.getAttribute('data-model') === focused.model &&
+                    item.getAttribute('data-model-provider') === focused.provider);
       if (target && !target.hidden) {
         target.focus({ preventScroll: true });
         if (focused.search) target.setSelectionRange(focused.start, focused.end);
@@ -653,11 +675,9 @@
         }
         // Device-owned connections can be paired with any local managed
         // runtime. Cloud execution must never receive their private references.
-        enterpriseModels = response.usable.filter(usable);
+        enterpriseModels = response.usable.filter(usable).map(selectableModel);
         if (state(row.id).useSwitchDefault) enterpriseModels = compatibleTextModels(row, enterpriseModels);
-        enterpriseModels = enterpriseModels.map(item => item.selectionName ? { ...item, name: item.selectionName,
-            wireModelId: item.wireModelId || item.name } : item)
-          .sort((a, b) => Number(deviceLocal(b)) - Number(deviceLocal(a)));
+        enterpriseModels.sort((a, b) => Number(deviceLocal(b)) - Number(deviceLocal(a)));
         enterpriseDefaultErrors = response?.defaultModelErrors || {};
         managedCatalogUnavailable = response.managedCatalogUnavailable === true;
         localCatalogUnavailable = response.localCatalogUnavailable === true;
@@ -668,7 +688,8 @@
         managedLoadState = 'ready';
         enterpriseLoaded = true;
         discovery = 'loaded';
-        if (!managedCatalogUnavailable) managedAuthorizationLost = false;
+        if (response.managedAuthorizationLost) managedAuthorizationLost = true;
+        else if (row.modelMode === 'managed' && !managedCatalogUnavailable) managedAuthorizationLost = false;
       } catch (error) {
         if (!current()) return;
         discovery = 'unknown';
@@ -678,10 +699,7 @@
         if (vendorRef(state(row.id).modelName)) state(row.id).catalogUnavailable = true;
         const status = error?.status;
         managedHttpStatus = Number.isInteger(status) && status >= 400 && status < 600 ? status : 0;
-        managedAuthorizationLost ||= [401, 403].includes(status) || [
-          'DEVICE_AUTH_INIT_TIMEOUT', 'STALE_TASK_SCOPE', 'STALE_AUTH_OPERATION', 'LOCAL_AGENT_MODEL_SCOPE_CHANGED',
-          'CLIENT_AUTH_REQUIRED', 'DEVICE_AUTH_UNAVAILABLE',
-        ].includes(error?.code);
+        managedAuthorizationLost ||= authorizationLost(error);
       } finally {
         global.clearTimeout(timer);
       }
@@ -767,12 +785,15 @@
   }
 
   function compatibleTextModels(target, models) {
-    const names = new Set(), duplicates = new Set();
+    const identities = new Map(), names = new Map();
+    const identity = model => JSON.stringify([model.name, model.providerId || '']);
     for (const model of models) {
-      if (names.has(model.name)) duplicates.add(model.name);
-      names.add(model.name);
+      names.set(model.name, (names.get(model.name) || 0) + 1);
+      const key = identity(model);
+      identities.set(key, (identities.get(key) || 0) + 1);
     }
-    return models.filter(model => !duplicates.has(model.name) && supportsTextModel(target, model));
+    return models.filter(model => (model.providerId ? identities.get(identity(model)) : names.get(model.name)) === 1 &&
+      supportsTextModel(target, model));
   }
 
   async function switchCatalog(target, choice) {
@@ -785,7 +806,7 @@
           response.localCatalogUnavailable && localChoice(choice.name)) {
         return null;
       }
-      const models = response.usable.filter(usable);
+      const models = response.usable.filter(usable).map(selectableModel);
       candidates = compatibleTextModels(target, models).map(model => ({
         ...textChoice(model), label: model.label || model.name,
       }));
@@ -816,7 +837,7 @@
     if (!current()) return false;
     if (!catalog) { say(tx('模型目录暂时不可用')); return false; }
     const { candidates } = catalog;
-    let next = candidates.find(candidate => matchesChoice(choice, candidate));
+    let next = switchMatch(choice, candidates);
     const preservesModel = Boolean(next);
     if (!next && target.id === 'codex' && target.modelMode === 'account' && !cloud() &&
         (candidates.length || catalog.response?.catalogAvailable === true ||
@@ -832,7 +853,8 @@
       if (!next || !current()) return false;
       catalog = await switchCatalog(target, next);
       if (!current()) return false;
-      if (!catalog?.candidates.some(candidate => matchesChoice(next, candidate))) {
+      next = catalog && switchMatch(next, catalog.candidates);
+      if (!next) {
         say(tx('原模型已不可用，请重新选择')); return false;
       }
     }
@@ -1013,6 +1035,7 @@
     pop.addEventListener('pointercancel', finishEffortPointer);
     pop.addEventListener('lostpointercapture', finishEffortPointer);
     pop.addEventListener('keydown', (event) => {
+      if (event.isComposing || event.keyCode === 229) { event.stopPropagation(); return; }
       if (event.key === 'Escape') {
         if ((runtime().id === 'codex' || sharedEffort(runtime())) && nativeView === 'models') {
           event.preventDefault(); event.stopPropagation(); nativeView = 'effort'; searchQuery = ''; render();
@@ -1020,17 +1043,7 @@
         }
         event.preventDefault(); event.stopPropagation(); close(); button.focus?.(); return;
       }
-      if (event.target.matches('input[type="range"]')) return;
-      const rows = Array.from(pop.querySelectorAll('.cp-mrow:not([hidden])'));
-      const index = rows.indexOf(document.activeElement);
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        event.preventDefault();
-        const next = index < 0 ? (event.key === 'ArrowDown' ? 0 : rows.length - 1)
-          : (index + (event.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length;
-        rows[next]?.focus();
-      } else if (event.key === 'Enter' && event.target.matches('input') && rows.length) {
-        event.preventDefault(); rows[0].click();
-      }
+      global.WorkComposer.handleModelListKey(event, pop, '.cp-mrow:not([hidden]):enabled');
     });
     // Initial preference paint can already have started discovery before bind.
     // Reuse that request; a newly mounted draft with no pending load still
@@ -1206,7 +1219,7 @@
     return enterpriseModels.length || (!cloud() && row.id === 'pi' && imageModels.length) ? 'choose' : 'empty';
   }
 
-  global.ComposeModelPicker = { combinedCatalog, effortModel, bind, close, refresh, ready, retryUnavailableNativeCatalog, value, prepareRuntimeSwitch, modelReadiness, resetNewDraft, resetDirectory, restoreSelection, releasePreference,
+  global.ComposeModelPicker = { eligibleManagedRow, combinedCatalog, effortModel, bind, close, refresh, ready, retryUnavailableNativeCatalog, value, prepareRuntimeSwitch, modelReadiness, resetNewDraft, resetDirectory, restoreSelection, releasePreference,
     unavailableReason: () => {
       const row = runtime(), selected = state(row.id);
       if (row.id === 'codex' && !cloud()) return nativeReason;

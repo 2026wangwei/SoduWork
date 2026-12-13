@@ -628,7 +628,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
     if (!catalog.ok || (ref.id ? !row : !catalog.nativeDefaultAvailable))
       return { ok: false, reason: catalog.reason || '此账号模型当前不可用，请重新选择' };
     return { ok: true, model: { id: name, label: row?.label || '厂商账号默认模型', vendorAccount: true,
-      reasoningLevels: row?.reasoningLevels || [], defaultReasoning: row?.defaultReasoning || '' } };
+      reasoningLevels: row?.reasoningLevels || [], defaultReasoning: row?.defaultReasoning || '',
+      ...(row?.levelsKnown === false || !Array.isArray(row?.reasoningLevels) ? { levelsKnown: false } : {}) } };
   }
   function thinkingFor(name, preferred, model) {
     if (adapterId === 'codex') return accountThinking(name, preferred);
@@ -2352,7 +2353,11 @@ async function createRunnerHandle(request, defaults, initialSession) {
       try {
         const result = await state.modelSelection.select(name,
           modelChoice.parseVendorModelRef(name) && providerId === undefined ? '' : providerId);
-        return state.thinking && result.ok ? { ...result, thinking: { ...state.thinking, levels: state.thinking.levels.slice() } } : result;
+        if (!result.ok) return result;
+        const thinking = state.thinking ? { ...state.thinking, levels: state.thinking.levels.slice() } :
+          { supported: false, enabled: false, level: '', defaultLevel: '', levels: [],
+            ...(selectedThinkingModel.levelsKnown === false ? { levelsKnown: false } : {}) };
+        return { ...result, thinking };
       } finally { state.modelChoicePending = false; }
     },
     setThinkingLevel(level) {

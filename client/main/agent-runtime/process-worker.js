@@ -18,7 +18,7 @@ function grantOwner(id) {
   return grantOwners.get(id);
 }
 const METHODS = new Set(['submit', 'continueGoal', 'pauseGoal', 'disableGoal', 'cancel', 'cancelQueued', 'updateQueue',
-  'setAccessPolicy', 'manageGrants', 'selectModel', 'setThinkingMode', 'bindTask', 'answerUi', 'toolDetail', 'snapshot',
+  'setAccessPolicy', 'manageGrants', 'selectModel', 'setThinkingMode', 'setThinkingLevel', 'bindTask', 'answerUi', 'toolDetail', 'snapshot',
   'outputSnapshotAsync', 'outputs', 'outputSnapshot', 'appendTaskMessage', 'appendTaskTool',
   'appendTaskRuntimeEvent', 'appendTaskBatch', 'rememberWorkflowPlugin',
   'taskExecutionChanged', 'pluginDebugChanged', 'claimInterruptedTask', 'releaseInterruptedTask', 'close']);

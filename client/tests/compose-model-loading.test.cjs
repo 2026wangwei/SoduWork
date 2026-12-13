@@ -143,6 +143,26 @@ test('enterprise catalog failure still allows a verified vendor account and clou
   assert.equal(f.picker.value().modelName, 'v'); assert.equal(f.picker.value().providerId, 'org');
 });
 
+test('a successful CLI account lookup cannot clear the need to recheck denied enterprise access', async () => {
+  const f = fixture();
+  f.agent('hybrid'); f.start(); await tick();
+  f.requests[0].reject(Object.assign(Error('denied'), { status: 403 }));
+  f.requests[1].resolve({ ok: true, models: [{ id: 'personal' }] });
+  assert.equal(await f.picker.ready(), true);
+  f.agent('vendor');
+  const personal = f.picker.refresh(true); await tick();
+  f.requests.at(-1).resolve({ ok: true, models: [{ id: 'personal' }] }); await personal;
+  assert.equal(await f.picker.ready(), true);
+  f.agent('pi');
+  const managed = f.picker.refresh(true);
+  assert.equal(f.requests.at(-1).options.refreshManaged, true);
+  f.requests.at(-1).resolve({ usable: [{ name: 'local:cached', localOnly: true }], managedCatalogUnavailable: true });
+  await managed;
+  assert.equal(await f.picker.ready(), false);
+  const recovered = f.picker.refresh(true); f.reply(f.requests.length - 1, 'org');
+  await recovered; assert.equal(await f.picker.ready(), true);
+});
+
 test('same-named provider rows with identical provider labels select and restore the exact account', async () => {
   const f = fixture();
   f.start();
@@ -241,13 +261,11 @@ for (const [label, usable, expected] of [
 });
 
 test('a failed catalog lookup, ambiguous provider, and stale switch preserve the original pair', async () => {
-  const f = fixture(), row = { name: 'model', providerId: 'org' };
+  const f = fixture(), row = { name: 'model' };
   f.start(); f.requests[0].resolve({ usable: [row] }); await f.picker.ready(); f.choose('model');
   for (const [target, reply, valid] of [
-    [{ id: 'codex', modelMode: 'account' },
-      { id: 'hybrid', displayName: 'Hybrid CLI', modelMode: 'managed', vendorModels: true, managedReasoning: ['low', 'medium', 'high'] },
-      { id: 'vendor', displayName: 'Vendor CLI', modelMode: 'account', vendorModels: true }, { ok: false }, true],
-    [{ id: 'qwen', modelMode: 'managed' }, { usable: [row, { ...row, providerId: 'other' }] }, true],
+    [{ id: 'codex', modelMode: 'account' }, { ok: false }, true],
+    [{ id: 'qwen', modelMode: 'managed' }, { usable: [{ ...row, providerId: 'org' }, { ...row, providerId: 'other' }] }, true],
     [{ id: 'qwen', modelMode: 'managed' }, { usable: [row] }, false],
   ]) {
     const pending = f.picker.prepareRuntimeSwitch(target, () => valid);
@@ -255,6 +273,23 @@ test('a failed catalog lookup, ambiguous provider, and stale switch preserve the
     assert.equal(await pending, false);
     assert.equal(f.picker.value().modelName, 'model');
   }
+});
+
+for (const alias of [false, true]) test('switching Agents preserves the provider of a shared wire model ' +
+    (alias ? 'with distinct selection aliases' : 'with distinct provider IDs'), async () => {
+  const f = fixture(), catalog = { usable: ['first', 'second'].map(providerId => ({
+    name: 'wire-model', providerId, ...(alias ? { selectionName: 'choice-' + providerId } : {}),
+  })) };
+  const name = alias ? 'choice-second' : 'wire-model';
+  f.start(); f.requests[0].resolve(catalog); await f.picker.ready();
+  f.choose(name, false, 'second');
+  const pending = f.picker.prepareRuntimeSwitch({ id: 'qwen', modelMode: 'managed' }, () => true);
+  f.requests.at(-1).resolve(catalog);
+  const switchModel = await pending; assert.equal(switchModel.preservesModel, true);
+  switchModel.apply(); f.agent('qwen'); await f.picker.refresh();
+  assert.equal(await f.picker.ready(), true);
+  assert.equal(f.picker.value().modelName, name);
+  assert.equal(f.picker.value().providerId, 'second');
 });
 
 test('only explicit model choices transfer, with local and image references fenced by location and target mode', async () => {

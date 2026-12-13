@@ -107,7 +107,7 @@ async function createServer() {
           response.writeHead(200, { 'Content-Type': 'application/json' });
           response.end(JSON.stringify({ ok: true, key: 'loopback-only-model-ticket', model: 'runtime-fixture',
             label: 'Isolated local fixture', expiresIn: 3600, path: '/api/v1/ai-proxy/v1',
-            contextWindow: 128000, maxOutputTokens: 4096, input: ['text'], reasoning: false }));
+            contextWindow: 128000, maxOutputTokens: 4096, input: ['text'], reasoning: true, thinkingFormat: 'openai' }));
           return;
         }
         if (/^\/api\/v1\/conversations\/[^/]+\/media$/.test(url.pathname)) {
@@ -272,6 +272,9 @@ app.whenReady().then(async () => {
   assertMainHasNoSdk();
   report.cases.push('Real Pi SDK and session are created in a different utility-process PID; Electron main loads no SDK/execution module.');
 
+  const effort = await handle.setThinkingLevel('high');
+  assert.equal(effort.ok, true, effort.reason);
+  assert.equal(effort.thinking.level, 'high');
   stage('Stream response and execute the real write tool');
   const updates = [];
   const off = handle.on(event => updates.push({ event, text: text(handle.snapshot()) }));
@@ -299,6 +302,7 @@ app.whenReady().then(async () => {
   assert.equal(completionObserved, false, 'admission must not wait for model completion');
   const completed = await bounded(submitted.completion, 'real write turn');
   assert.equal(completed.ok, true, completed.reason);
+  assert.equal(requests[0].body.reasoning_effort, 'high', 'the worker sends the selected effort to the model');
   assert.equal(report.taskDeliveryCaptured, true, 'task settlement captures files through the real worker boundary');
   await until(() => !handle.inFlight(), 'write turn settles');
   assert.equal(handle.status(), 'idle');
