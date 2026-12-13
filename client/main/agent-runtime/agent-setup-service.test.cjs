@@ -45,10 +45,10 @@ test('normal SDK tool is available to writing Pi sessions and validated by the e
   const [tool] = definitions({ identity, policy, invoke: args => f.service.run(args) });
   assert.deepEqual(definitions({ identity, policy: { mode: 'readonly' } }), []);
   assert.deepEqual(definitions({ identity, policy: null }), []);
-  for (const action of ['list', 'inspect', 'status', 'install', 'probe']) {
+  for (const action of ['list', 'inspect', 'status', 'install', 'update', 'configure', 'probe']) {
     const args = action === 'list' ? { action } : { ...target, action };
     const verdict = policies.operation(policy, name, args);
-    assert.equal(verdict.verdict, ['install', 'probe'].includes(action) ? 'ask' : 'allow');
+    assert.equal(verdict.verdict, ['install', 'update', 'configure', 'probe'].includes(action) ? 'ask' : 'allow');
     assert.equal(policies.operation({ ...policy, mode: 'full' }, name, args).verdict, 'allow');
     assert.equal(policies.operation({ ...policy, mode: 'readonly' }, name, args).verdict, 'deny');
   }
@@ -84,6 +84,48 @@ test('exact Runner binding, private dependency plan and independent install/prob
   const checked = await f.run('status');
   assert.equal(checked.probeKind, 'agent-execution'); assert.equal(checked.ok, true);
   assert.ok(f.calls.some(c => c.path === 'agent-setup/job/runner%7Coffice-1%7Crun1'));
+});
+
+test('update targets the owned installation and is idempotent for an ordinary turn', async () => {
+  const f = fixture({ agent: { installed: true, setupState: 'ready', canUpdate: true, version: '1.0.0', catalogVersion: '1.0.1' },
+    job: { action: 'update' } });
+  const run = () => f.service.run({ ...target, action: 'update' }, undefined, undefined, 'same-turn');
+  assert.equal((await f.run('inspect')).canUpdate, true);
+  assert.equal((await run()).operation, 'update');
+  assert.deepEqual(f.calls.find(call => call.body), { path: 'agent-setup/install', method: 'POST', body: { runnerId: target.runnerId, key: target.agentKey, action: 'update' } });
+  f.job.state = 'done'; f.job.ok = true;
+  const result = await f.run('status');
+  assert.equal(result.operation, 'update'); assert.match(result.message, /版本/);
+  assert.deepEqual(await run(), result); assert.equal(f.submitted, 1);
+  f.agent.version = '1.0.1';
+  assert.equal((await f.run('update')).version, '1.0.1');
+  assert.equal(f.submitted, 1);
+});
+
+test('update gives guidance for external, bundled, absent and unsupported installations', async () => {
+  for (const row of [{ bundled: true }, { installSupported: false }, { canUpdate: false }, { installer: 'manual' }, { installed: false }]) {
+    const f = fixture({ agent: { installed: true, setupState: 'ready', canUninstall: true, ...row } });
+    assert.equal((await f.run('update')).state, 'guidance');
+    assert.equal(f.submitted, 0);
+  }
+});
+
+test('configuration retries reuse the latest acknowledged choice in the same turn without creating a Runner job', async t => {
+  const f = fixture({ agent: { installed: true, setupState: 'ready', modelPick: true } });
+  const choices = [];
+  t.mock.method(require('./agent-setup-configuration.cjs'), 'run', async ({ input }) => {
+    choices.push(input.modelName || 'open');
+    return { state: input.modelName ? 'configured' : 'awaiting-user' };
+  });
+  const configure = (turn, modelName) => f.service.run({ ...target, action: 'configure', modelSource: 'enterprise',
+    ...(modelName ? { modelName } : {}) }, undefined, undefined, turn);
+  assert.equal((await configure('first')).state, 'awaiting-user');
+  await configure('first');
+  for (const model of ['A', 'A', 'B', 'A']) assert.equal((await configure('first', model)).state, 'configured');
+  await configure('next', 'A');
+  assert.deepEqual(choices, ['open', 'A', 'B', 'A', 'A']);
+  assert.equal((await f.run('status')).state, 'no-job');
+  assert.equal(f.submitted, 0);
 });
 
 test('controlled work, isolated review and automation cannot reuse the preceding ordinary turn capability', () => {

@@ -200,7 +200,7 @@
       }
     },
     /* Install, configure, and test local CLI runtimes. */
-    agents: () => { if (typeof openAgentsPanel === 'function') openAgentsPanel(); },
+    agents: (p) => { if (typeof openAgentsPanel === 'function') openAgentsPanel(p); },
     cloud: () => window.openCloudEnvironmentsPanel?.(),
     /* Manage commit identity and push credentials. */
     codeacct: () => { if (typeof openCodeAcctPanel === 'function') openCodeAcctPanel(); },

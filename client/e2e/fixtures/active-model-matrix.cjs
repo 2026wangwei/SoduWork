@@ -13,6 +13,8 @@ async function verify({ js, click, until, key }) {
     models = [
       {name:'gpt-5.4',label:'Shared model',providerId:'org-a',providerName:'SoduWork',providerKind:'openai-compat',reasoning:true},
       {name:'gpt-5.4',label:'Shared model',providerId:'org-b',providerName:'Org B',providerKind:'openai-compat',reasoning:true},
+      {name:'personal-alias',label:'Shared model',providerId:'mine',providerName:'My account',own:true},
+      {name:'local:model-77777777777777777777777777777777',label:'Shared model',providerId:'device:mine',providerName:'My endpoint',localOnly:true},
       {name:'anthropic-only',label:'Messages model',providerId:'test',providerKind:'anthropic'},
       {name:'binary',label:'Binary model',providerId:'org-a',providerKind:'openai-compat',reasoning:true,supportsReasoningEffort:false},
     ];
@@ -67,6 +69,11 @@ async function verify({ js, click, until, key }) {
       matrixCalls.length=0;controls.render();void 0`);
     await openList();
     assert.equal(await js('Boolean(document.querySelector("[data-model-provider]"))'), isManaged, spec.id + ' managed source');
+    assert.equal(await js('Boolean(document.querySelector("[data-model-provider=\\"device:mine\\"]"))'), isManaged, spec.id + ' device model availability');
+    if (isManaged) {
+      const source = await js('document.querySelector("[data-model-provider=\\"device:mine\\"] small").textContent');
+      assert.match(source, /本机添加的模型/);
+    }
     if (spec.vendorModels && isManaged)
       assert.equal(await js('document.querySelector("[data-model-provider=org-a] small").textContent'), 'SoduWork', spec.id + ' enterprise source label');
     assert.equal(await js('Boolean(document.querySelector("[data-model-name=anthropic-only]"))'), isManaged && !spec.managedProvider,
@@ -100,7 +107,20 @@ async function verify({ js, click, until, key }) {
     assert.equal(await js('document.querySelectorAll("[role=option][aria-selected=true]").length'), 1, spec.id + ' unique check');
     assert.equal(await js('document.querySelector("[role=option][aria-selected=true]").dataset.modelProvider || ""'),
       spec.vendorModels && isManaged ? 'org-b' : provider, spec.id + ' checked provider');
-    await click('[data-model-close]');
+    if (isManaged) {
+      const personal = '[data-model-name="personal-alias"]';
+      assert.match(await js(`document.querySelector('${personal} small').textContent`), /账号添加的模型/);
+      await click(personal);
+      assert.deepEqual(await js('matrixCalls.at(-1)'), {ref,name:'personal-alias',providerId:'mine'});
+      if (await js('!document.querySelector(".nmodel-pop").hidden')) await key('Escape');
+      await openList();
+      await click('[data-model-name="local:model-77777777777777777777777777777777"]');
+      assert.deepEqual(await js('matrixCalls.at(-1)'), {ref,name:'local:model-77777777777777777777777777777777',providerId:'device:mine'});
+      if (await js('!document.querySelector(".nmodel-pop").hidden')) await key('Escape');
+    } else {
+      assert.equal(await js('Boolean(document.querySelector("[data-model-name=personal-alias]"))'), false);
+      await click('[data-model-close]');
+    }
     covered.push({ id:spec.id, source:spec.vendorModels && isManaged ? 'both' : isManaged ? 'enterprise' : 'account', effort });
   }
 

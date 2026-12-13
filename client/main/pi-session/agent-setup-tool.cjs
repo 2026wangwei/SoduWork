@@ -19,11 +19,14 @@ function prepare(session, ordinaryChat) {
 function definitions({ identity, policy, invoke }) {
   if (!identity?.hub || !identity.clientId || !policy || policy.mode === 'readonly') return [];
   return [{ [owned]: true, name, label: '管理执行机底座', defaultActive: false,
-    description: 'Manage SoduWork agent runtimes on an explicitly chosen Runner when the user asks. Use list to discover Runner IDs, scopes and catalog keys. Inspect the target first. Install only when requested. Use status until the submitted job finishes. Probe runs a real model task and may consume quota. Report installation, account setup and real probe results separately. Guide the user to Agent Management for vendor login or manual setup. Never substitute shell commands for this tool.',
+    description: 'Manage SoduWork agent runtimes on the Runner explicitly chosen by the user. Use list to discover IDs and inspect the target first. Install or update only when requested. Updates use the supported catalog release. Use status until the job finishes, then inspect the installed version. Configure opens trusted settings or returns account setup steps. Pass a model only when the user has chosen it. Never ask for passwords or API keys in chat. Probe runs a real model task and may consume quota. Report installation, account setup and real probe results separately. Never substitute shell commands for this tool.',
     parameters: { type: 'object', properties: {
       action: { type: 'string', enum: service.actions },
       runnerId: { type: 'string', description: 'Exact Runner ID from the user or inventory. Required except for list.' },
       agentKey: { type: 'string', description: 'Exact runtime catalog key. Required except for list.' },
+      modelSource: { type: 'string', enum: ['enterprise', 'personal', 'local', 'vendor'], description: 'Configure only. Use enterprise for organization models, personal for models added to the SoduWork account, local for device-only models, or vendor for the CLI account.' },
+      modelName: { type: 'string', maxLength: 300, description: 'Configure only. Model explicitly chosen by the user.' },
+      provider: { type: 'string', maxLength: 160, description: 'Configure only. Provider ID or label to disambiguate a chosen model.' },
     }, required: ['action'], additionalProperties: false },
     async execute(_id, args, signal) {
       if (!service.valid(args)) throw Error('底座工具的操作、执行机或底座标识无效。');

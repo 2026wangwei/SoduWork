@@ -56,6 +56,12 @@
   const sharedEffort = row => !cloud() && (row.vendorModels === true || row.managedProvider || Array.isArray(row.managedReasoning) ||
     row.id === 'pi' && Boolean(piEffortLevels(pickedModel(state(row.id))).length));
 
+  function sourceLabel(row, item, remote) {
+    if (deviceLocal(item)) return tx('本机添加的模型');
+    if (item.own === true) return tx('账号添加的模型');
+    return row.vendorModels && !remote && item.modelSource !== 'vendor' ? 'SoduWork' : '';
+  }
+
   function eligibleManagedRow(row, item) {
     return item && !String(item.name || '').startsWith('vendor::') &&
       !String(item.selectionName || '').startsWith('vendor::') &&
@@ -431,7 +437,7 @@
         providerId: item.providerId || '',
         provider: item.providerId || '',
         label: item.label || item.name,
-        sub: [...new Set([runtime().vendorModels && !cloud() && item.modelSource !== 'vendor' ? 'SoduWork' : '', item.providerName ? tx(item.providerName) : '', item.providerKind === 'anthropic' ? 'Anthropic' :
+        sub: [...new Set([sourceLabel(runtime(), item, cloud()), item.providerName ? tx(item.providerName) : '', item.providerKind === 'anthropic' ? 'Anthropic' :
           item.providerKind === 'openai-compat' ? tx('OpenAI 兼容') : '',
           item.keyFrom === 'mine' ? tx('自己的额度') : ''].filter(Boolean))].join(' \u00b7 '),
       }));
@@ -1219,7 +1225,7 @@
     return enterpriseModels.length || (!cloud() && row.id === 'pi' && imageModels.length) ? 'choose' : 'empty';
   }
 
-  global.ComposeModelPicker = { eligibleManagedRow, combinedCatalog, effortModel, bind, close, refresh, ready, retryUnavailableNativeCatalog, value, prepareRuntimeSwitch, modelReadiness, resetNewDraft, resetDirectory, restoreSelection, releasePreference,
+  global.ComposeModelPicker = { sourceLabel, eligibleManagedRow, combinedCatalog, effortModel, bind, close, refresh, ready, retryUnavailableNativeCatalog, value, prepareRuntimeSwitch, modelReadiness, resetNewDraft, resetDirectory, restoreSelection, releasePreference,
     unavailableReason: () => {
       const row = runtime(), selected = state(row.id);
       if (row.id === 'codex' && !cloud()) return nativeReason;

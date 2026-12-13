@@ -21,6 +21,8 @@ module.exports = async function verifyRuntimeMatrix({ js, click, until }) {
           providerName:providerId === 'team-b' ? 'SoduWork' : providerId,
           providerKind:'openai-compat',thinkingMode:'controllable',thinkingLevels:['off','low','high']})),
         {name:'plain-'+matrixRuntime,label:'Standard',providerId:'team-a',providerKind:'openai-compat',thinkingMode:'none'},
+        {name:'personal-alias',modelName:'gpt-5.4',label:'Shared model',providerId:'mine',providerName:'My account',own:true},
+        {name:'local:model-77777777777777777777777777777777',modelName:'gpt-5.4',label:'Shared model',providerId:'device:mine',providerName:'My endpoint',localOnly:true},
         {name:'other-protocol',providerId:'team-a',providerKind:'anthropic'},
       ]};
     };
@@ -55,6 +57,22 @@ module.exports = async function verifyRuntimeMatrix({ js, click, until }) {
       await list();
       const team = '[data-model="gpt-5.4"][data-model-provider="team-b"]';
       assert.equal(await present(team), managed);
+      const personal = '[data-model="local:model-77777777777777777777777777777777"]';
+      assert.equal(await present(personal), managed, id + ' device model availability');
+      const synced = '[data-model="personal-alias"]';
+      assert.equal(await present(synced), managed, id + ' account-added model availability');
+      if (managed) {
+        assert.match(await js(`document.querySelector(${JSON.stringify(synced)}).textContent`), /账号添加的模型/);
+        await click(synced);
+        assert.equal((await value()).providerId, 'mine');
+        assert.equal((await value()).modelName, 'personal-alias');
+        await list();
+        const item = await js(`document.querySelector(${JSON.stringify(personal)}).textContent`);
+        assert.match(item, /本机添加的模型/);
+        await click(personal);
+        assert.equal((await value()).modelName, 'local:model-77777777777777777777777777777777');
+        await list();
+      }
       if (managed && vendor) {
         const subtitle = await js(`document.querySelector(${JSON.stringify(team)}).textContent`);
         assert.equal(subtitle.split('SoduWork').length - 1, 1, 'the source and provider label are identical');

@@ -149,6 +149,24 @@ class AgentSetupInstallTests(unittest.TestCase):
                 self.assertEqual(original.read_text(encoding="utf-8"), "previous working runtime")
                 self.assertTrue((stage / "new.txt").exists())
 
+    def test_failed_adapter_publication_restores_the_previous_deepseek_host(self):
+        runtime = agent_setup.dsh_runtime
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(runtime.host_root(folder))
+            target.mkdir(parents=True)
+            (target / "version").write_text("working")
+            stage = Path(tempfile.mkdtemp(prefix=".dsh-host-stage-", dir=target.parent))
+            (stage / "version").write_text("candidate")
+            def reject():
+                self.assertEqual((target / "version").read_text(), "candidate")
+                raise OSError("failed to write adapter receipt")
+            with (patch.object(runtime, "_runtime_issue_at", return_value=""),
+                  patch.object(runtime, "_native_specs", return_value=[])):
+                with self.assertRaisesRegex(OSError, "receipt"):
+                    runtime.activate_stage(str(stage), folder, "fixture", commit=reject)
+            self.assertEqual((target / "version").read_text(), "working")
+            self.assertEqual((stage / "version").read_text(), "candidate")
+
     def run_install(self, code=0, version=None, *, npm="fixture-npm", npm_version="", issue="", key="qwen", action="install", commands=None, reported=None, publish=None):
         if version is None:
             version = agent_setup._SPECS[key].get("version") or "0.25.0"

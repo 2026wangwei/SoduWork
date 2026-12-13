@@ -205,36 +205,39 @@ test('only Codex present leaves the DeepSeek adapter and other assistants indepe
   }
 });
 
-test('repair routes to the selected machine and blocks duplicate actions while accepting the job', async () => {
-  const f = fixture(), calls = [];
-  let accept;
-  f.SoduWorkAPI = { agentInstall: (...args) => {
-    calls.push(args); return new Promise(resolve => { accept = resolve; });
-  } };
-  f._agRender = () => {};
-  f._agPoll = () => {};
-  const started = f._agRun('office~dsh', 'repair');
-  await f._agRun('office~dsh', 'repair');
+test('repair opens an ordinary Pi draft for the exact Runner, and a running job blocks duplicate requests', async () => {
+  const f = fixture(), opened = [];
+  f.closeAgentsPanel = () => {};
+  f.openCreateEntry = payload => opened.push(payload);
+  f.SoduWorkAPI = { agentInstall: () => assert.fail('Draft creation must not mutate the Runner') };
   await f._agRun('office~dsh', 'install');
-  assert.deepEqual(calls, [['dsh', 'update', 'office']]);
-  for (const html of [f._agRowHtml(broken, { runnerId: 'office' }),
-    f._agBodyHtml(broken, 'repair', 'office~dsh')]) {
-    assert.match(html, /data-ainstall="office~dsh" disabled/);
-  }
-  accept({ jobId: 'accepted' });
-  await started;
-  assert.equal(vm.runInContext('_agJobs["office~dsh"].jobId', f), 'accepted');
-  assert.match(f._agJobHtml({ key: 'office~dsh', action: 'repair', state: 'running' }), /正在修复安装/);
-  assert.match(f._agJobHtml({ key: 'office~dsh', action: 'repair', state: 'done', ok: false }), /修复未完成/);
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].adapterId, 'pi');
+  assert.match(opened[0].prefill, /修复.*DeepSeek Harness|DeepSeek Harness.*修复/s);
+  assert.match(opened[0].prefill, /执行机 ID：office/);
+  assert.match(opened[0].prefill, /底座 ID：dsh/);
+  vm.runInContext('_agJobs["office~dsh"]={state:"running"}', f);
+  await f._agRun('office~dsh', 'repair');
+  assert.equal(opened.length, 1);
+  assert.match(f._agRowHtml(broken, { runnerId: 'office' }), /data-ainstall="office~dsh" disabled/);
 });
 
-test('failed repair submission leaves an enabled retry without claiming success', async () => {
-  const f = fixture();
-  f.SoduWorkAPI = { agentInstall: async () => { throw Error('offline'); } };
-  f._agRender = () => {};
-  await f._agRun('office~dsh', 'repair');
-  assert.equal(vm.runInContext('_agJobs["office~dsh"].ok', f), false);
-  assert.doesNotMatch(f._agRowHtml(broken, { runnerId: 'office' }), /data-ainstall="office~dsh" disabled/);
+test('external copies are not upgraded in place, including on legacy Runners', async () => {
+  const f = fixture(), entries = [];
+  f.closeAgentsPanel = () => {};
+  f.openCreateEntry = payload => entries.push(payload);
+  f.fixtureAgent = { ...broken, key:'fixture', name:'Fixture', installer:'npm', installed:true, state:'ready',
+    warnNow:'', verFrom:'cli', canUninstall:false };
+  vm.runInContext('_agData.machines[0].agents=[fixtureAgent]', f);
+  for (const overrides of [{}, { canUpdate:false, canUninstall:true }, { canUpdate:true, bundled:true }]) {
+    const a = {...f.fixtureAgent, ...overrides};
+    assert.doesNotMatch(f._agBodyHtml(a,'ready','office~fixture'), /data-aupdate=/);
+  }
+  await f._agRun('office~fixture', 'update');
+  assert.equal(entries.length, 0);
+  f.fixtureAgent.canUpdate = true;
+  await f._agRun('office~fixture', 'update');
+  assert.match(entries[0].prefill, /升级/);
 });
 
 test('losing the Runner job record releases the install button while transient unavailability keeps polling', async () => {

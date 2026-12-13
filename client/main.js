@@ -187,6 +187,10 @@ const _linuxModelStorage = process.platform === 'linux'
   ? require('./main/linux-model-safe-storage.cjs').create(safeStorage) : null;
 const _modelSafeStorage = _linuxModelStorage || safeStorage;
 require('./main/local-model-ipc.cjs').install({ app, ipcMain, safeStorage: _modelSafeStorage, changed: _catalogChanges.changed });
+require('./main/agent-runtime/agent-setup-configuration.cjs').install({
+  open: target => openDeskWindow({ panel: 'workspace', view: 'agents', ...target }, null),
+  changed: _catalogChanges.changed,
+});
 require('./main/local-agent-model-ipc.cjs').install({ app, ipcMain, safeStorage: _modelSafeStorage, changed: _catalogChanges.changed,
   probeAgent: options => require('./main/local-agent-probe.cjs').run({ ...options, runner: _runnerRuntime }),
   scopeOf: () => {
@@ -428,7 +432,8 @@ function openDeskWindow(payload, sourceWin) {
   if (p.approvalId) q.approvalId = String(p.approvalId);
   if (p.console) q.console = '1';
   // Deliver a prefilled draft over IPC once the new workspace can receive it.
-  if (panel === 'workspace' && p.newSession && typeof p.prefill === 'string' && p.prefill) win._pendingDeskTarget = p;
+  if (panel === 'workspace' && ((p.newSession && typeof p.prefill === 'string' && p.prefill) ||
+      (p.view === 'agents' && p.runnerId && p.agentKey && ['model', 'account', 'cli'].includes(p.mode)))) win._pendingDeskTarget = p;
   win.loadFile(path.join(rendererDirectory, 'desk.html'), { query: q });
   attachWorkWindowRecovery(win, windowKey);
   /*

@@ -18,6 +18,22 @@ class AgentEnvironmentTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.dict(os.environ, SODUWORK_DATA_ROOT=str(self.root)))
 
+    def test_updater_only_claims_the_selected_managed_executable(self):
+        key = "copilot"
+        spec = {"installer": "npm"}
+        with environments.staging_npm(key) as publish:
+            current = environments.prefix(key) / "tool"
+            current.touch()
+            publish()
+        external = self.root / "system" / "tool"
+        legacy = Path(agent_npm_runtime.private_prefix(shared=True)) / "tool"
+        self.assertTrue(agent_setup._owns_update_target(key, spec, str(current), None))
+        self.assertTrue(agent_setup._owns_update_target(key, spec, str(legacy), None))
+        self.assertFalse(agent_setup._owns_update_target(key, spec, str(external), None))
+        self.assertFalse(agent_setup._owns_update_target("codebuddy", spec, str(current), None))
+        self.assertTrue(agent_setup._owns_update_target("devin", {}, str(current), (str(current), "1")))
+        self.assertFalse(agent_setup._owns_update_target("devin", {}, str(external), (str(current), "1")))
+
     def test_same_command_name_is_bound_to_its_agent_and_interpreter(self):
         self.enterContext(patch.dict(AGENTS["copilot"]["install"], nodeVersion="24.18.0"))
         for key in ("codebuddy", "copilot"):
