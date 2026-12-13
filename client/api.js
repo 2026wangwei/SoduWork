@@ -2320,6 +2320,15 @@
           ...(providerId ? { providerId } : {}) })
       });
       if (!sameDomainScope(scope)) throw staleTaskScope();
+      if (defaults && !defaults.selections?.[key]?.configured) {
+        var current = await localAgentDefaults(scope);
+        if (!current || current.scopeKey !== defaults.scopeKey) throw staleTaskScope();
+        if (current.selections?.[key]?.configured) {
+          await invalidateDomain('models', scope);
+          throw Object.assign(new Error('云端已保存模型，本机选择同时发生了变化，请核对当前底座的模型。'),
+            { code: 'LOCAL_AGENT_MODEL_CONFLICT' });
+        }
+      }
       if (defaults?.selections?.[key]?.configured) {
         await global.soduWorkAPI.localAgentModels.remove({ agentId: key, scopeKey: defaults.scopeKey,
           expectedRevision: defaults.revision });

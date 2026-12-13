@@ -366,6 +366,22 @@ test('saved local Agent defaults stay on the device while a deleted selection us
   assert.equal(mutations[1].scopeKey, 'scope-a');
 });
 
+test('saving from management preserves a device model selected while the Hub write is in flight', async () => {
+  const h = await fixture();
+  const started = deferred(), saved = deferred();
+  const selection = { configured: true, modelName: 'local:model-0123456789abcdef0123456789abcdef' };
+  let defaults = { ok:true, scopeKey:'scope-a', revision:1, selections:{} };
+  h.bridge.localAgentModels = { get: async () => defaults, remove: () => assert.fail('erased newer selection') };
+  h.fetch = async () => { started.resolve(); await saved.promise; return reply({ ok:true, key:'pi', model:'shared' }); };
+  const changing = h.api.setAgentModel('pi', 'shared', 'org');
+  await started.promise;
+  defaults = { ...defaults, revision:2, selections:{ pi:selection } };
+  saved.resolve();
+  await assert.rejects(changing, error => error.code === 'LOCAL_AGENT_MODEL_CONFLICT');
+  assert.equal(defaults.selections.pi, selection);
+  assert.doesNotMatch(JSON.stringify(h.calls), /local:model-/);
+});
+
 test('device default availability updates all Agent readiness fields without masking runtime or account failures', async () => {
   const managed = ['pi', 'qwen', 'opencode', 'dsh', 'kimi', 'codex-harness'];
   const model = 'local:model-0123456789abcdef0123456789abcdef';
