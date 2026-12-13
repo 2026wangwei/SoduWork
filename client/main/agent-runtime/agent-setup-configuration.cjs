@@ -61,8 +61,8 @@ async function run({ input, identity, machine, agent, models = [], currentIdenti
   if (!onDevice) return guide('远程执行机请在派发任务时选择模型。底座默认模型设置属于当前客户端。');
   const privateChoice = input.modelSource === 'local';
   if (!localDefaults.configured()) return guide('当前客户端的本机默认模型存储不可用，请重新打开客户端再配置。');
-  const scope = localDefaults.scopeFromIdentity(identity);
-  const saved = localDefaults.get({ ...scope, agentId: agent.key });
+  const target = { ...localDefaults.scopeFromIdentity(identity), agentId: agent.key };
+  const saved = localDefaults.get(target);
   // Older Hub inventories omit ownership. Ask the authorized model directory for the
   // same metadata the conversation picker uses before resolving a named cloud choice.
   if (!privateChoice && models.some(row => typeof row.own !== 'boolean')) {
@@ -80,16 +80,26 @@ async function run({ input, identity, machine, agent, models = [], currentIdenti
 
   const row = matches[0], model = row.selectionName || row.name;
   await currentIdentity(); check();
-  const write = { ...scope, agentId: agent.key, expectedRevision: saved?.revision };
-  if (privateChoice) {
-    localDefaults.set({ ...write, modelName: model });
-  } else {
+  const write = { ...target, expectedRevision: saved.revision };
+  const conflict = () => {
+    changed?.();
+    return { state: 'conflict', modelSources, message: privateChoice
+      ? '配置期间本机默认模型发生变化，请检查当前选择后再试。'
+      : '云端已保存所选模型，但本机默认设置同时发生了变化。请检查底座当前的模型选择后再试。' };
+  };
+  if (!privateChoice) {
     const reply = await json('agent-setup/model', { key: agent.key, model, ...(row.providerId ? { providerId: row.providerId } : {}) }, 'PUT');
     if (reply?.ok !== true || reply.key !== agent.key || reply.model !== model) return guide('未收到匹配的模型保存回执，请检查底座详情再继续。');
-    if (saved.configured) {
-      await currentIdentity(); check();
-      localDefaults.remove(write);
-    }
+    await currentIdentity(); check();
+    const current = localDefaults.get(target);
+    if (current.revision !== saved.revision && (current.configured || saved.configured)) return conflict();
+  }
+  try {
+    if (privateChoice) localDefaults.set({ ...write, modelName: model });
+    else if (saved.configured) localDefaults.remove(write);
+  } catch (error) {
+    if (error.code === 'LOCAL_AGENT_MODEL_CONFLICT') return conflict();
+    throw error;
   }
   changed?.();
   return { state: 'configured', source: input.modelSource, modelSources, message: '已保存这个底座的默认模型，后续新任务可使用该选择。' };

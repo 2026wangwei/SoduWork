@@ -58,6 +58,41 @@ test('a personal Hub model and a device-only model may share the same wire name 
   assert.equal(f.hub.length,1);
 });
 
+test('a Hub receipt cannot override a local choice added, removed or changed during the request', async () => {
+  for (const [before, after] of [['', 'new-local'], ['old-local', ''], ['old-local', 'new-local']]) {
+    const f = fixture();
+    const pair = { hub: 'local-test', agentId: f.agent.key };
+    let selection = before, revision = 4;
+    f.deps.localDefaults.get = input => {
+      assert.deepEqual(input, pair);
+      return { revision, configured: Boolean(selection), modelName: selection };
+    };
+    let received = 0;
+    const result = await f.configure({ modelSource:'enterprise', modelName:'alias-a' }, {
+      json: async (_path, body, method) => {
+        assert.equal(method, 'PUT');
+        selection = after; revision++; received++;
+        return { ok:true, key:body.key, model:body.model };
+      },
+    });
+    assert.equal(received, 1); assert.equal(result.state, 'conflict');
+    assert.deepEqual(f.writes, []); assert.equal(selection, after);
+    assert.equal(f.changed(), 1);
+    assert.doesNotMatch(JSON.stringify(result), /old-local|new-local/);
+  }
+});
+
+test('concurrent storage revisions return a conflict for both local and Hub choices', async () => {
+  for (const source of ['enterprise','local']) {
+    const f = fixture();
+    const stale = () => { throw Object.assign(Error('stale revision'), { code:'LOCAL_AGENT_MODEL_CONFLICT' }); };
+    f.deps.localDefaults.remove = stale; f.deps.localDefaults.set = stale;
+    const result = await f.configure({ modelSource:source, modelName:source === 'local' ? 'shared' : 'alias-a' });
+    assert.equal(result.state,'conflict');
+    assert.equal(f.hub.length,source === 'local' ? 0 : 1);
+  }
+});
+
 test('configuration without a named model targets the correct control and never selects a default automatically', async () => {
   const f = fixture(), account = fixture({key:'codex',modelPick:false,vendorModels:false});
   assert.equal((await f.configure({})).state,'awaiting-user');

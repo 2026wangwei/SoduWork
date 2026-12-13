@@ -185,14 +185,15 @@ function create({ identity, current, request = deviceAuth.fetchWithDeviceAuthRet
         if (turnId && turnId === previous?.turnId && choice === previous.choice) return previous.result;
         const result = await require('./agent-setup-configuration.cjs').run({
           input, identity, machine, agent, models: inventory.models || [], check, currentIdentity, json });
-        if (turnId && ['configured', 'awaiting-user'].includes(result.state)) configurations.set(target, { turnId, choice, result });
+        if (result.state === 'conflict') configurations.delete(target);
+        else if (turnId && ['configured', 'awaiting-user'].includes(result.state)) configurations.set(target, { turnId, choice, result });
         return result;
       }
       if (action === 'update') {
         if (!inspected.canUpdate) return { ...inspected, state: 'guidance', message: agent.bundled
           ? '此底座随 SoduWork 更新，请通过客户端更新获取新版本。'
           : !inspected.installed ? inspected.message : '此底座使用外部安装或当前平台不支持升级，请通过原安装渠道更新。' };
-        if (inspected.catalogVersion && inspected.version === inspected.catalogVersion)
+        if (inspected.runtimeState !== 'broken' && inspected.catalogVersion && inspected.version === inspected.catalogVersion)
           return { state: 'done', operation: 'update', ok: true, version: inspected.version,
             message: '当前已是 SoduWork 支持的目录版本。' };
       } else if (inspected.next !== action) return { state: 'guidance', ...inspected };

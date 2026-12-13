@@ -102,6 +102,12 @@ test('update targets the owned installation and is idempotent for an ordinary tu
   assert.equal(f.submitted, 1);
 });
 
+test('update repairs a damaged managed copy even when its version matches the catalog', async () => {
+  const f = fixture({ agent: { installed: true, setupState: 'broken', canUpdate: true, version: '1.0.1', catalogVersion: '1.0.1' } });
+  assert.equal((await f.run('update')).state, 'running');
+  assert.equal(f.calls.find(call => call.body)?.body.action, 'update');
+});
+
 test('update gives guidance for external, bundled, absent and unsupported installations', async () => {
   for (const row of [{ bundled: true }, { installSupported: false }, { canUpdate: false }, { installer: 'manual' }, { installed: false }]) {
     const f = fixture({ agent: { installed: true, setupState: 'ready', canUninstall: true, ...row } });
@@ -126,6 +132,21 @@ test('configuration retries reuse the latest acknowledged choice in the same tur
   assert.deepEqual(choices, ['open', 'A', 'B', 'A', 'A']);
   assert.equal((await f.run('status')).state, 'no-job');
   assert.equal(f.submitted, 0);
+});
+
+test('a concurrent configuration conflict is reported and invalidates previous choices for the same target', async t => {
+  const f = fixture({ agent: { installed: true, setupState: 'ready', modelPick: true } });
+  const results = ['configured', 'conflict', 'configured', 'conflict', 'configured'];
+  t.mock.method(require('./agent-setup-configuration.cjs'), 'run', async () => ({ state: results.shift() }));
+  const configure = modelName => f.service.run({ ...target, action: 'configure', modelSource: 'enterprise', modelName },
+    undefined, undefined, 'same-turn');
+  assert.equal((await configure('A')).state, 'configured');
+  assert.equal((await configure('B')).state, 'conflict');
+  assert.equal((await configure('A')).state, 'configured');
+  assert.equal((await configure('B')).state, 'conflict');
+  assert.equal((await configure('B')).state, 'configured');
+  assert.deepEqual(results, []);
+  assert.equal((await f.run('status')).state, 'no-job');
 });
 
 test('controlled work, isolated review and automation cannot reuse the preceding ordinary turn capability', () => {
