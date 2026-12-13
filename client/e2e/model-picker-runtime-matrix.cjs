@@ -17,7 +17,8 @@ module.exports = async function verifyRuntimeMatrix({ js, click, until }) {
       matrixReads.push('enterprise');
       if(matrixFailed==='enterprise')throw Object.assign(Error('Fixture directory denied'),{status:403});
       return { usable:[
-        ...['team-a','team-b'].map(providerId=>({name:'gpt-5.4',label:'Shared model',providerId,providerName:providerId,
+        ...['team-a','team-b'].map(providerId=>({name:'gpt-5.4',label:'Shared model',providerId,
+          providerName:providerId === 'team-b' ? 'SoduWork' : providerId,
           providerKind:'openai-compat',thinkingMode:'controllable',thinkingLevels:['off','low','high']})),
         {name:'plain-'+matrixRuntime,label:'Standard',providerId:'team-a',providerKind:'openai-compat',thinkingMode:'none'},
         {name:'other-protocol',providerId:'team-a',providerKind:'anthropic'},
@@ -54,6 +55,10 @@ module.exports = async function verifyRuntimeMatrix({ js, click, until }) {
       await list();
       const team = '[data-model="gpt-5.4"][data-model-provider="team-b"]';
       assert.equal(await present(team), managed);
+      if (managed && vendor) {
+        const subtitle = await js(`document.querySelector(${JSON.stringify(team)}).textContent`);
+        assert.equal(subtitle.split('SoduWork').length - 1, 1, 'the source and provider label are identical');
+      }
       if (runtime.managedProvider) assert.equal(await present('[data-model="other-protocol"]'), false);
       if (managed) {
         await js(`document.querySelector(${JSON.stringify(team)}).focus();ComposeModelPicker.refresh(true)`);

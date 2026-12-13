@@ -431,9 +431,9 @@
         providerId: item.providerId || '',
         provider: item.providerId || '',
         label: item.label || item.name,
-        sub: [runtime().vendorModels && !cloud() && item.modelSource !== 'vendor' ? 'SoduWork' : '', item.providerName ? tx(item.providerName) : '', item.providerKind === 'anthropic' ? 'Anthropic' :
+        sub: [...new Set([runtime().vendorModels && !cloud() && item.modelSource !== 'vendor' ? 'SoduWork' : '', item.providerName ? tx(item.providerName) : '', item.providerKind === 'anthropic' ? 'Anthropic' :
           item.providerKind === 'openai-compat' ? tx('OpenAI 兼容') : '',
-          item.keyFrom === 'mine' ? tx('自己的额度') : ''].filter(Boolean).join(' \u00b7 '),
+          item.keyFrom === 'mine' ? tx('自己的额度') : ''].filter(Boolean))].join(' \u00b7 '),
       }));
     if (!cloud() && runtime().id === 'pi' && global.SoduWorkModelChoice) rows.push(...imageModels.map(item => ({
       name: SoduWorkModelChoice.imageKey(item), label: item.label || item.name,
