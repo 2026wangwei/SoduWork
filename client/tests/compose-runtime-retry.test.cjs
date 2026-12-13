@@ -549,6 +549,38 @@ for (const [label, latest, ready, state] of [
   });
 }
 
+test('permission labels follow the execution receipt, including missing replies and remote execution', async () => {
+  const request = { schema: 'soduwork.access-policy/v1', supported: false, modes: [], approval: 'acp-request' };
+  const f = fixture(() => ({ ok: true, runtimes: [{ id: 'pi', accessControl: request }] }));
+  const ctx = f.context;
+  ctx.document.getElementById = id => ctx.document.querySelector('#' + id);
+  ctx.document.addEventListener = () => {};
+  ctx.ComposeCapabilities = { summary: () => '' };
+  for (const file of ['work-composer', 'compose-surface']) {
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/' + file + '.js'), 'utf8'), ctx);
+  }
+  const panel = ctx.ComposeSurface.create({ _workspace: {}, _mode: 'full' });
+  await f.runtime.ready();
+  for (const [reply, label] of [
+    [{ ok: false }, '检查失败'],
+    [{ ok: true }, '权限未确认'],
+    [{ ok: true, accessControl: { ...request, schema: 'future' } }, '权限未确认'],
+    [{ ok: true, accessControl: { ...request, approval: 'unsupported' } }, '底座管理'],
+    [{ ok: true, accessControl: request }, '按次确认'],
+  ]) {
+    f.api.probe = async () => reply;
+    await f.runtime.refreshAccess();
+    panel._paintSetup();
+    assert.equal(ctx.document.getElementById('cpPermissionName').textContent, label);
+    assert.equal(f.runtime.accessSupported(), false);
+  }
+  assert.match(ctx.document.getElementById('cpPermissionStatus').textContent, /SoduWork.*只读/);
+  f.api.cloud = { targets: async () => ({ ok: true, targets: [{ runnerId: 'fixture' }] }) };
+  f.runtime.setLocation('cloud'); await f.runtime.ready(); panel._paintSetup();
+  assert.equal(ctx.document.getElementById('cpPermissionName').textContent, '云端权限');
+  assert.equal(ctx.document.getElementById('cpPermissionRetry').hidden, true);
+});
+
 test('directory runtime restoration requires an installed available Agent and never substitutes Pi', async () => {
   const f = fixture(() => ({ ok: true, runtimes: fullCatalog })); await f.runtime.ready();
   assert.equal(await f.runtime.restoreSelection('qwen'), true);

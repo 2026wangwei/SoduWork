@@ -10,11 +10,15 @@ async function harness(t, spec, failStop = false) {
   const app = { getPath: () => root }, calls = [], rows = [], cleanups = [], resolutions = [];
   const attachment = path.join(root, 'note.txt'); fs.writeFileSync(attachment, 'keep attachment');
   let status = 'idle', acknowledge, stopped = false, session, failure = '', failureKind = '', executionStartedAt = 0;
+  let accessGate;
   const push = (kind, text) => rows.push({ seq: rows.length + 1, kind, text });
   const runtime = { async rpc(op, value) {
     calls.push({ op, value });
     if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: true, models: [{ id: 'account-model' }] } };
-    if (op === 'runtime.detect') return { ok: true, data: {} };
+    if (op === 'runtime.detect') {
+      if (accessGate) await accessGate;
+      return require('./fixture/runner-access.cjs').runnerDetected(spec.id);
+    }
     if (op === 'job.dispatch') {
       status = 'running'; push('user', value.ctx.conversationUserText);
       return { ok: true, data: { ref: _uuidV5('9af442c8-cd1d-4b91-a668-22da2b2635bf', value.dispatchId), ok: true } };
@@ -47,6 +51,11 @@ async function harness(t, spec, failStop = false) {
   const handle = getRunnerSessionDetails(session).handle;
   t.after(async () => { acknowledge?.(); await session.dispose(); fs.rmSync(root, { recursive: true, force: true }); });
   return { handle, calls, resolutions, cleanups, attachment,
+    holdAccessCheck() {
+      let release;
+      accessGate = new Promise(resolve => { release = resolve; });
+      return release;
+    },
     actualStart() { executionStartedAt = Date.now() / 1000; },
     ack() { acknowledge(); }, get askedStop() { return Boolean(acknowledge); },
     terminal() { status = 'stopped'; stopped = true; },
@@ -54,6 +63,25 @@ async function harness(t, spec, failStop = false) {
     fail(reason, kind = '') { status = 'failed'; failure = reason; failureKind = kind; },
   };
 }
+
+for (const id of ['codebuddy', 'copilot', 'omp']) test(id + ' immediate send remains unavailable during live permission checks', async t => {
+  const f = await harness(t, catalog.runtime(id));
+  const before = f.calls.length, release = f.holdAccessCheck();
+  const first = f.handle.submit('A', []);
+  try {
+    await until(() => f.calls.slice(before).some(row => row.op === 'runtime.detect'));
+    const queued = f.handle.submit('B', []);
+    assert.equal(queued.queued, true);
+    assert.equal(f.handle.snapshot().execution.queueImmediate.available, false);
+    assert.equal((await f.handle.updateQueue(queued.queueId, 'send-now')).ok, false);
+    assert.equal(f.calls.some(row => row.op.startsWith('job.')), false);
+    assert.equal(f.handle.cancelQueued(queued.queueId).ok, true);
+  } finally { release(); }
+  await until(() => f.calls.some(row => row.op === 'job.session'));
+  assert.equal(f.handle.snapshot().execution.queueImmediate.available, true);
+  f.complete();
+  assert.equal((await first.completion).ok, true);
+});
 
 test('Runner native task start waits for child launch acknowledgement, not running admission', async t => {
   const f = await harness(t, catalog.runnerRuntimes()[0]); let starts = 0;

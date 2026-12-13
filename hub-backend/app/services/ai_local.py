@@ -690,7 +690,9 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
         return {"ok": False, "error": str(exc)}
     cfg.pop("accessPolicy", None)  # dispatch policy comes from the validated context
     try:
-        policy = access_policy.prepare(key, ctx.get("accessPolicy"), ws)
+        policy = access_policy.prepare_turn(
+            key, ctx.get("accessPolicy"), ws, mode=ctx.get("mode"),
+            local_dialogue=cfg.get("_eventDestination") == "local" and ctx.get("conversationMode") == "adaptive")
     except access_policy.PolicyError as exc:
         return {"ok": False, "code": exc.code, "error": str(exc)}
     if policy:

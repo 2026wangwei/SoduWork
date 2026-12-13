@@ -300,7 +300,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -340,7 +340,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -381,9 +381,13 @@
       "summary": "GitHub Copilot CLI 通过 ACP 使用所选企业模型",
       "accessControl": {
         "schema": "soduwork.access-policy/v1",
-        "supported": false,
-        "modes": [],
-        "approval": "",
+        "supported": true,
+        "modes": [
+          "standard",
+          "readonly",
+          "full"
+        ],
+        "approval": "native-acp",
         "sandbox": false
       },
       "runner": {
@@ -446,7 +450,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -502,7 +506,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -558,7 +562,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -608,7 +612,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -662,7 +666,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -711,7 +715,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -793,7 +797,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -833,7 +837,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -895,7 +899,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -940,7 +944,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -984,7 +988,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -1038,7 +1042,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -1089,7 +1093,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -1129,7 +1133,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -1201,7 +1205,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -1246,9 +1250,13 @@
       "summary": "Oh My Pi 通过 ACP 使用所选企业模型",
       "accessControl": {
         "schema": "soduwork.access-policy/v1",
-        "supported": false,
-        "modes": [],
-        "approval": "",
+        "supported": true,
+        "modes": [
+          "standard",
+          "readonly",
+          "full"
+        ],
+        "approval": "native-acp",
         "sandbox": false
       },
       "runner": {
@@ -1325,7 +1333,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {

@@ -73,6 +73,15 @@
   global.AccessPreferences?.subscribe?.(value => {
     if (!_accessExplicit && !_accessConsent?.busy()) { _mode = value.mode; _paintSetup(); }
   });
+  function allowDraftAccess(adapterId) {
+    // Draft consent never authorizes a downgrade to a CLI's own permissions.
+    if (_accessConsent?.busy()) return false;
+    const mode = draftAccessMode() || _mode;
+    if (mode !== 'readonly' && !(mode === 'full' && _accessExplicit)) return true;
+    if (global.ComposeRuntime?.accessSupported?.(mode, adapterId)) return true;
+    global.petSay?.('该底座无法确认所选权限。请先调整权限，或选择支持该权限的底座。');
+    return false;
+  }
   function draftAccessMode() {
     if (_accessExplicit) return _mode;
     const preference = global.AccessPreferences?.snapshot?.();
@@ -162,7 +171,7 @@
     }, true);
     p.querySelectorAll('.wc-popover').forEach((pop) => pop.addEventListener('click', (event) => event.stopPropagation()));
     if (global.ComposeRuntime) ComposeRuntime.bind(p, {
-      api: _setupApi,
+      api: _setupApi, allowAccess: allowDraftAccess,
       say: (message) => { if (typeof petSay === 'function') petSay(message); },
       close: _closeSetupPops,
       refresh: _paintSetup,
@@ -187,7 +196,7 @@
     });
     p.querySelector('#cpPermissionPop').addEventListener('click', (event) => {
       const row = event.target.closest('[data-mode]');
-      if (!row || row.disabled || !global.ComposeRuntime?.accessSupported?.()) return;
+      if (!row || row.disabled || !global.ComposeRuntime?.accessSupported?.(row.dataset.mode)) return;
       _setupRevision += 1;
       _closeSetupPops();
       const mode = ['standard', 'readonly', 'full'].includes(row.dataset.mode) ? row.dataset.mode : 'standard';
@@ -593,6 +602,7 @@
       return false;
     }
     if (homeDraft && !homeDraft.isCurrent()) return false;
+    if (!allowDraftAccess(adapterId)) return false;
     p.dataset.stage = 'chat';
     // An unread device preference belongs to the main process; the paint fallback is not a user choice.
     const accessSupported = global.ComposeRuntime?.accessSupported?.();
@@ -666,7 +676,7 @@
       if (!ready()) return;
       if (modelReady === false) { global.petSay?.(global.ComposeModelPicker?.unavailableReason?.() || '默认模型暂不可用，请选择其他模型'); return; }
       if (_accessConsent && !await _accessConsent.ready()) return;
-      if (!ready()) return;
+      if (!ready() || !allowDraftAccess(adapterId)) return;
       _closeSetupPops(); _rememberComposeDraft();
       const supportsAccess = () => Boolean(global.ComposeRuntime?.accessSupported?.());
       const selection = accessSupported => {
@@ -772,6 +782,10 @@
       submitOwner === (global.SoduWorkAPI?.taskStorageKey?.('ops') || '') &&
       submitAdapter === (global.ComposeRuntime?.value?.() || 'pi') &&
       submitExecution === global.ComposeExecution?.revision?.() && global.ComposeExecution?.value?.() !== 'cloud';
+    if (_accessExplicit || draftAccessMode() === 'readonly') {
+      await global.ComposeRuntime?.ready?.();
+      if (!currentWorkEntry() || !allowDraftAccess(submitAdapter)) return;
+    }
     const submittedBridge = draftBridge(global.ComposeRuntime?.accessSupported?.() ? draftAccessMode() : undefined);
     global.ComposeModelPicker?.retryUnavailableNativeCatalog?.();
     const routed = await ComposeWorkActions.route({
@@ -783,7 +797,7 @@
         await global.ComposeRuntime?.ready?.();
         if (!currentWorkEntry()) return false;
         const ready = await global.ComposeModelPicker?.ready?.();
-        if (!currentWorkEntry()) return false;
+        if (!currentWorkEntry() || !allowDraftAccess(submitAdapter)) return false;
         if (ready === false) { global.petSay?.(global.ComposeModelPicker?.unavailableReason?.() || '默认模型暂不可用，请选择其他模型'); return false; }
         const selection = global.ComposeModelPicker?.value?.() || { modelName: _pickedModel };
         return { adapterId: submitAdapter, modelName: selection.modelName || '',
@@ -826,6 +840,7 @@
           return current.length === submittedIdentities.length && current.every((file, index) => fileIdentity(file) === submittedIdentities[index]); })()) });
       if (accepted && _intent) _intent.reset();
     } else if (intent.mode === 'task') {
+      if (!allowDraftAccess(submitAdapter)) return;
       const p = _panel();
       p.dataset.stage = 'chat';
       if (global.NativeChat && typeof NativeChat.prepare === 'function') NativeChat.prepare();

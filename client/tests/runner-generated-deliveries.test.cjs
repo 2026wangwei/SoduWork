@@ -27,6 +27,7 @@ test('Runner settlement retains backdated linked files in the chat artifact inde
       const app = { getPath: () => root };
       let runnerRef;
       const runnerRuntime = { async rpc(op) {
+        if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected(runtimeSpec.id);
         if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: false, nativeDefaultAvailable: true, models: [] } };
         if (op === 'job.dispatch') {
           for (const [name, text] of Object.entries(files)) {
@@ -96,6 +97,7 @@ test('Runner settlement keeps mixed final file references together in the chat a
       const app = { getPath: () => root };
       let duringFollowUp;
       const runnerRuntime = { async rpc(op, payload) {
+        if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected(runtimeSpec.id);
         if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: false, nativeDefaultAvailable: true, models: [] } };
         if (op === 'job.dispatch') {
           for (const [name, text] of Object.entries(files)) writeOld(name, text);

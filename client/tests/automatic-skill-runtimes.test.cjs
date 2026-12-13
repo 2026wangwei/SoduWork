@@ -105,6 +105,7 @@ test('every Runner substrate sends the original request and a live catalog witho
   for (const runtimeSpec of runtimeSpecs) await t.test(runtimeSpec.id, async () => {
     const requests = [];
     const runnerRuntime = { async rpc(op, payload) {
+      if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected(payload.key);
       if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: false, nativeDefaultAvailable: true, models: [] } };
       if (op === 'job.dispatch') {
         requests.push({ prompt: payload.task.note, skills: payload.ctx.skills, automatic: payload.ctx.automaticSkills });

@@ -35,7 +35,7 @@ function create({ BrowserWindow, confirmFullAccess }) {
     try {
       state = owner(event);
       if (!validDraft(input.draftId)) throw Error(INVALID);
-      if (!supported(input.adapterId)) throw Error('当前底座暂不支持新权限模式，请选择兼容权限或其他底座');
+      if (!supported(input.adapterId)) throw Error('该底座无法确认所选权限。请先调整权限，或选择支持该权限的底座。');
       if ([...state.drafts.values()].some(row => row.state === 'confirming' || row.state === 'reserved')) throw Error(BUSY);
       if (state.drafts.size >= 32 && !state.drafts.has(input.draftId)) throw Error(INVALID);
       record = { draftId: input.draftId, frame: event.sender.mainFrame, url: event.sender.getURL(), state: 'confirming' };

@@ -16,6 +16,10 @@ MODES = {"standard", "full", "readonly"}
 ACP_AGENTS = {key for key, row in AGENTS.items()
               if row["accessControl"]["supported"]
               and row["accessControl"].get("approval") == "native-acp"}
+REQUEST_AGENTS = frozenset(key for key, row in AGENTS.items()
+                           if row["runner"]["adapter"] == "acp" and not row["accessControl"]["supported"]
+                           and row["accessControl"].get("approval") == "acp-request")
+NATIVE_CONFIG_AGENTS = frozenset({"copilot", "omp"})
 
 
 class PolicyError(ValueError):
@@ -52,9 +56,16 @@ def normalize(value, workspace: str = "") -> dict | None:
     return policy
 
 
-def capability(agent: str) -> dict:
+def capability(agent: str, *, requests_available: bool = True) -> dict:
     supported = agent in ACP_AGENTS
+    if requests_available and agent in REQUEST_AGENTS:
+        return {"schema": SCHEMA, "supported": False, "modes": [],
+                "canChangeDuringSession": False, "changeTakesEffect": "unsupported",
+                "approval": "acp-request", "sandbox": False, "enforcement": "requests-and-host-tools",
+                "limitations": ["Only requests sent to the desktop and host tools are reviewed.",
+                                "The CLI controls its internal operations. No OS sandbox is provided."]}
     return {"schema": SCHEMA, "supported": supported,
+            **({"nativePermissionConfig": True} if supported and agent in NATIVE_CONFIG_AGENTS else {}),
             "canChangeDuringSession": supported,
             "changeTakesEffect": "current-turn" if supported else "unsupported",
             "modes": ["standard", "readonly", "full"] if supported else [],
@@ -71,6 +82,17 @@ def prepare(agent: str, value, workspace: str) -> dict | None:
     if policy and agent not in ACP_AGENTS:
         raise UnsupportedPolicyError("This Agent does not support the requested access contract")
     return policy
+
+
+def prepare_turn(agent: str, value, workspace: str, *, local_dialogue: bool, mode) -> dict | None:
+    """Bind old desktop turns to a safe default before reopening native state."""
+    if local_dialogue and value is None:
+        if agent in REQUEST_AGENTS and mode == "plan":
+            raise UnsupportedPolicyError("此底座无法保证只读，请选择支持只读的底座")
+        if agent in NATIVE_CONFIG_AGENTS:
+            value = {"schema": SCHEMA, "mode": "readonly" if mode == "plan" else "standard",
+                     "workspaceRoot": workspace, "revision": 1}
+    return prepare(agent, value, workspace)
 
 
 def operation_digest(operation: dict) -> str:
@@ -121,9 +143,12 @@ def snapshot(run: dict) -> dict:
                 "accessControl": capability(str(run.get("cli") or "")),
                 "appliedAccessPolicy": dict(applied) if applied.get("policyHash") == previous.get("policyHash") else {},
                 "pendingPermissions": []}
+    # A catalog entry alone is not proof that this particular session is
+    # connected to the desktop. Old archives and remote jobs have no receipt.
     return {"accessPolicy": dict(run.get("accessPolicy") or {}),
             "nextAccessPolicy": dict(run.get("nextAccessPolicy") or {}),
-            "accessControl": capability(str(run.get("cli") or "")),
+            "accessControl": capability(str(run.get("cli") or ""),
+                                        requests_available=bool(run.get("_acpRequestsApplied"))),
             "appliedAccessPolicy": dict(run.get("appliedAccessPolicy") or {}),
             "pendingPermissions": [dict(row) for row in run.get("pendingPermissions", [])]}
 

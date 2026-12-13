@@ -541,7 +541,8 @@ function _paintSetup() {
         : '本次会话会在工作根目录的 temp 下创建独立文件夹';
     }
     const accessSupported = Boolean(global.ComposeRuntime?.accessSupported?.());
-    const accessState = global.ComposeRuntime?.accessState?.() || 'unsupported';
+    const accessState = global.ComposeRuntime?.accessState?.() || (accessSupported ? 'supported' : 'unverified');
+    const access = global.WorkComposer?.permissionInfo?.(global.ComposeRuntime?.availability?.()?.accessControl, accessState);
     if (permissionButton) {
       permissionButton.disabled = false;
       permissionButton.setAttribute('aria-controls', 'cpPermissionPop');
@@ -551,14 +552,11 @@ function _paintSetup() {
     const statePanel = document.getElementById('cpPermissionState');
     const retry = document.getElementById('cpPermissionRetry');
     if (statePanel) statePanel.hidden = accessState === 'supported';
-    if (status) status.textContent = accessState === 'checking' ? '正在检查权限支持…'
-      : accessState === 'unavailable' ? '暂时无法检查此 Agent 的权限，请重新检查。'
-        : '当前 Agent 尚不支持切换权限。请更新并重启客户端或执行机，或选择其他 Agent。';
-    if (retry) retry.hidden = accessState === 'checking';
+    if (status) status.textContent = !accessSupported && access ? access.detail : '';
+    if (retry) retry.hidden = !['unverified', 'unavailable'].includes(accessState);
     const selectedMode = accessSupported ? ctx._mode : undefined;
     let permissionLabel = '使用设备设置';
-    if (accessState === 'checking') permissionLabel = '检查权限中';
-    else if (!accessSupported) permissionLabel = '兼容权限';
+    if (!accessSupported) permissionLabel = access?.label || '权限未确认';
     else if (selectedMode) permissionLabel = global.WorkComposer?.permissionLabel(selectedMode) ||
       (selectedMode === 'readonly' ? '只读' : '协作');
     if (permissionName) permissionName.textContent = permissionLabel;
@@ -577,7 +575,8 @@ function _paintSetup() {
     document.querySelectorAll('#cpWorkspacePop [data-workspace]').forEach((row) =>
       row.classList.toggle('on', (row.dataset.workspace === 'pick') === ctx._workspace.direct));
     document.querySelectorAll('#cpPermissionPop [data-mode]').forEach((row) => {
-      row.disabled = !accessSupported || Boolean(ctx._accessConsent?.busy());
+      row.hidden = !accessSupported && accessState !== 'checking';
+      row.disabled = !accessSupported || !global.ComposeRuntime.accessSupported(row.dataset.mode) || Boolean(ctx._accessConsent?.busy());
       row.classList.toggle('on', row.dataset.mode === selectedMode);
     });
     const permissionPop = document.getElementById('cpPermissionPop');

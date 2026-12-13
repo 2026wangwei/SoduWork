@@ -42,8 +42,7 @@ async function setup(t, fixture, cli, runtimeCatalog = catalog) {
     if (op === 'runtime.sessions') return { ok: true, data: { runs: [...runs.values()].map(({ items, ...row }) =>
       ({ ...row, seq: items.length })) } };
     if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: true, models: [{ id: 'fixture-model' }] } };
-    if (op === 'runtime.detect') return { ok: true, data: { installed: true, state: 'ready',
-      accessControl: runtimeCatalog.runtime(input.key)?.accessControl } };
+    if (op === 'runtime.detect') return require('./runner-access.cjs').runnerDetected(input.key, runtimeCatalog);
     if (op === 'job.has') return { ok: true, data: { has: Boolean(run), inflight: false, persisted: Boolean(run),
       localWorkPending: false, localAdmissionsPending: queued.has(input.ref),
       admissionDurable: true, bootId: 'fixture-boot', admissionKey: input.admissionKey } };

@@ -482,7 +482,8 @@
       el.setAttribute('aria-label', workspace.name || '工作位置');
     }
     const md = document.getElementById('nchatModeName');
-    if (md) md.textContent = _snap?.accessPolicy ? WorkComposer.permissionLabel(_snap.accessPolicy.mode) : (_mode === 'readonly' ? '只读' : '兼容权限');
+    if (md && !_composerControls) md.textContent = _snap?.accessPolicy?.mode ? WorkComposer.permissionLabel(_snap.accessPolicy.mode)
+      : global.WorkComposer?.permissionInfo?.(_snap?.accessControl, remote ? 'cloud' : '')?.label || '权限未确认';
     const ability = document.getElementById('nchatAbilityName');
     if (ability) {
       ability.textContent = _sessionCaps.length ? (_sessionCaps.length + ' 项能力') : '基础对话';

@@ -30,6 +30,7 @@ for (const agent of catalog.runnerRuntimes().filter(row => row.modelMode === 'ma
           quotaVersion: 2, quotaProvider: 'hub-provider', quotaUsageToken: 'signed-' + agent } };
       } }, runnerRuntime: { async rpc(op, input) {
         calls.push({ op, input });
+        if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected(input.key);
         if (op === 'job.dispatch' || op === 'job.comment') {
           turn++;
           accepted = { agentId: agent, modelName: input.cfg.llm.model };

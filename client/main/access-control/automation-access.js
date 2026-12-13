@@ -14,9 +14,14 @@ function matches(choice, identity) {
   try { return choice.owner === connectionScope(identity); } catch { return false; }
 }
 function capture(app, options, identity, runId, trigger) {
-  if (trigger !== 'manual' || options.chatId || options.taskRef || options.taskSession || !supported(options.adapterId)) return null;
-  if (!runIdValid(runId)) throw Error('自动化执行标识无效');
+  if (trigger !== 'manual' || options.chatId || options.taskRef || options.taskSession) return null;
   const value = preferences.snapshot(app);
+  if (!supported(options.adapterId)) {
+    // A null choice sends this run through the CLI's own permission path.
+    if (value.mode === 'readonly') throw Error('当前底座无法保证只读，请选择支持只读的底座');
+    return null;
+  }
+  if (!runIdValid(runId)) throw Error('自动化执行标识无效');
   return { schema: SCHEMA, trigger: 'manual', runId, adapterId: options.adapterId || 'pi',
     owner: connectionScope(identity), mode: value.mode, revision: value.revision,
     fullConsentVersion: value.mode === 'full' ? 1 : 0 };

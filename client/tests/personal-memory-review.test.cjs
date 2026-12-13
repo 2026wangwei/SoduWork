@@ -126,7 +126,7 @@ async function actualRunner(t, spec, mode = 'complete') {
   let round = 0;
   const runtime = { async rpc(op) {
     if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: true, models: [{ id: 'account-model' }] } };
-    if (op === 'runtime.detect') return { ok: true, data: { installed: true, state: 'ready' } };
+    if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected(spec.id);
     if (op === 'job.dispatch') { round++; return { ok: true, data: { ref } }; }
     if (op === 'job.comment') { round++; return { ok: true, data: { ok: true } }; }
     if (op === 'job.stop') return { ok: true, data: { ok: true } };

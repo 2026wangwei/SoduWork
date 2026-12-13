@@ -77,7 +77,9 @@ async function applyPolicy({ app, event, options, resume, work, cwd, automationC
   if ((resume && !work.first) || !options.accessMode) { delete options.accessPolicy; return { ok: true }; }
   const support = require('../agent-runtime/runtime-catalog').runtime(options.adapterId || 'pi')?.accessControl;
   if (!support?.supported || !support.modes.includes(options.accessMode))
-    return { ok: false, reason: '当前底座暂不支持新权限模式，请选择兼容权限或其他底座' };
+    return { ok: false, reason: options.accessMode === 'readonly'
+      ? '当前底座无法保证只读，请选择支持只读的底座'
+      : '该底座无法确认所选权限。请先调整权限，或选择支持该权限的底座。' };
   if (options.accessMode === 'full') {
     const allowed = await require('../access-control/automation-access').confirmFull({ app, event,
       options: work.accessOptions, context: automationContext, consent: accessConsent, BrowserWindow, confirm: confirmFullAccess });

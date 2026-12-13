@@ -601,17 +601,29 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const outputRoot = () => deliveryWorkspaces.root(cwd, deliveryWorkspace);
   const outputChanges = () => (deliveryWorkspace ? state.deliveryFileChanges : state.fileChanges) || null;
   let accessControl = { schema: 'soduwork.access-policy/v1', supported: false, modes: [], canChangeDuringSession: false };
-  if (opts.accessPolicy) {
+  const requestOnly = runtimeSpec.accessControl?.approval === 'acp-request';
+  const nativeConfig = adapterId === 'copilot' || adapterId === 'omp';
+  const accessRules = require('../access-control/policy');
+  const initialPolicy = opts.accessPolicy || (nativeConfig && !resumeNative
+    ? accessRules.create(opts.readOnly ? 'readonly' : 'standard', cwd) : null);
+  async function checkAccess(policy) {
     const probe = await detectAccessControl(runtime, adapterId, defaults.waitForDiscovery);
     if (!probe?.ok)
       throw new RuntimeContractError(probe?.code || 'RUNNER_PROBE_FAILED', (probe?.code ? '' : '执行机探测失败：') + String(probe?.error || probe?.reason || '请检查执行机状态后重试'));
     const capability = probe?.data?.accessControl;
-    if (capability?.supported !== true || capability.schema !== 'soduwork.access-policy/v1' ||
-        !Array.isArray(capability.modes) || !capability.modes.includes(opts.accessPolicy.mode)) {
+    if (requestOnly) {
+      if (policy || opts.readOnly || capability?.schema !== accessRules.SCHEMA || capability.supported !== false ||
+          capability.approval !== 'acp-request' || !Array.isArray(capability.modes) || capability.modes.length) {
+        throw new RuntimeContractError('ACCESS_POLICY_UNSUPPORTED', '此底座仅支持按次确认，请检查执行机版本或选择支持所选权限的底座');
+      }
+    } else if (capability?.supported !== true || capability.schema !== accessRules.SCHEMA ||
+        !Array.isArray(capability.modes) || !capability.modes.includes(policy?.mode) ||
+        nativeConfig && capability.nativePermissionConfig !== true) {
       throw new RuntimeContractError('ACCESS_POLICY_UNSUPPORTED', '执行机尚未支持此权限模式，请更新执行机或选择兼容底座');
     }
-    accessControl = capability;
+    return capability;
   }
+  if (initialPolicy || requestOnly && !resumeNative) accessControl = await checkAccess(initialPolicy);
   const allowHistoricalModel = !opts.startDeviceSegment && Boolean(resumedRef || opts.resumedConversation);
   // A bare wire id in an account-only archive belongs to the same CLI account.
   // An empty legacy choice stays unselected until the catalog confirms a model.
@@ -713,7 +725,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const selectedSkillRows = dirs => _skillRows(dirs, false, skillReadScope);
   const state = {
     alias, runnerRef, dispatchId, cwd, deliveryWorkspace, adapterId, displayName, taskBindings,
-    accessPolicy: require('../access-control/policy').normalize(opts.accessPolicy, cwd),
+    accessPolicy: accessRules.normalize(initialPolicy, cwd),
     accessControl,
     pendingPermissions: [],
     accessRestorePending: Boolean(resumeNative && !opts.accessPolicy),
@@ -2006,7 +2018,23 @@ async function createRunnerHandle(request, defaults, initialSession) {
     // Failed preflight must not poison an ordinary follow-up's selection.
     next.options = { ...next.options, pluginIds: next.options.clearPluginSelection === true
       ? [] : requested.length ? requested.slice() : state.activePluginIds.slice() };
-    const completion = turnQueue.run(next, () => {
+    // Keep historical sessions readable. Recheck the live channel before
+    // submitting a new turn, including the first turn after a resume.
+    const checkedTurn = async () => {
+      state.accessCheckPending = true;
+      try {
+        const fallback = nativeConfig && !state.accessPolicy && !state.nextAccessPolicy
+          ? accessRules.create(opts.readOnly ? 'readonly' : 'standard', cwd) : null;
+        const confirmed = await checkAccess(state.nextAccessPolicy || state.accessPolicy || fallback);
+        if (state.disposed || state.cancelRequested || next.stopRequested) return { ok: true, cancelled: true };
+        if (fallback && !state.accessPolicy && !state.nextAccessPolicy) state.accessPolicy = fallback;
+        state.accessControl = confirmed;
+      } finally {
+        state.accessCheckPending = false;
+      }
+      return startTurn();
+    };
+    const startTurn = () => {
       if (next.options.controlled) return next.options.controlled.execute(handle, next.text, next.attachments);
       const send = () => {
         if (state.disposed || state.cancelRequested || state.goalPaused || next.stopRequested) return { ok: true, cancelled: true };
@@ -2109,7 +2137,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
         emit('changed');
         return skillSelectionFailure;
       });
-    });
+    };
+    const completion = turnQueue.run(next, requestOnly || nativeConfig ? checkedTurn : startTurn);
     // beforeTurn and model selection can wait without producing a native
     // event. Publish the cancellable preparation to the original sender too.
     if (turnQueue.active() === next && !next.options.controlled && !next.nativeSubmissionStarted)
@@ -2208,7 +2237,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     async setAccessPolicy(value, expectedRevision) {
       const rules = require('../access-control/policy');
       if (state.disposed || state.accessRestorePending || !state.accessControl?.supported || !state.accessControl?.canChangeDuringSession) return { ok: false, reason: '执行机尚未支持会话权限切换，请更新执行机' };
-      if (state.accessChangePending) return { ok: false, reason: '正在保存权限，请稍候' };
+      if (state.accessChangePending || state.accessCheckPending) return { ok: false, reason: '正在核对权限，请稍候' };
       const policy = rules.next(value.mode, cwd, state.nextAccessPolicy || state.accessPolicy, expectedRevision);
       if (policy.revision !== value.revision) return { ok: false, reason: '权限状态已变化，请重新选择' };
       state.accessChangeGeneration = (state.accessChangeGeneration || 0) + 1;
@@ -2451,7 +2480,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       const question = request?.action === 'native.question';
       const validDecision = question ? value.decision === 'deny' || value.decision === 'answer' &&
         typeof value.optionId === 'string' && Array.isArray(request.options) && request.options.some(item => item?.optionId === value.optionId)
-        : ['once', 'session', 'deny'].includes(value.decision);
+        : ['once', 'deny'].includes(value.decision) || value.decision === 'session' && request?.allowSession !== false && !requestOnly;
       if (state.disposed || state.cancelRequested || state.stopSent || !request || request.policyRevision !== value.policyRevision || !validDecision) {
         return { ok: false, reason: '这条权限请求已失效，请使用当前请求' };
       }

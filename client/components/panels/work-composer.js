@@ -474,7 +474,7 @@
       '</div></span>';
     const context = `<div class='wc-context' id='nchatContext'>` +
       contextButton({ id: 'nchatMode', valueId: 'nchatModeName', icon: 'shield',
-        label: '权限', value: '兼容权限', title: '本次会话权限', popup: true, chevron: false }) +
+        label: '权限', value: '检查权限中', title: '本次会话权限', popup: true, chevron: false }) +
       contextButton({ id: 'nchatWd', valueId: 'nchatWdName', icon: 'folder',
         label: '工作位置', value: '准备工作区', title: '工作位置', readOnly: true }) +
       contextButton({ id: 'nchatAbility', valueId: 'nchatAbilityName', icon: 'ability',
@@ -545,7 +545,22 @@
     return next;
   }
 
-  function permissionLabel(mode) { return mode === 'standard' ? '默认权限' : mode === 'full' ? '完全访问' : mode === 'readonly' ? '只读' : '兼容权限'; }
+  function permissionLabel(mode) { return mode === 'standard' ? '默认权限' : mode === 'full' ? '完全访问' : mode === 'readonly' ? '只读' : '权限未确认'; }
+
+  // A live capability receipt describes what this execution path can actually enforce.
+  // An installed CLI or a catalog declaration alone never promises approvals.
+  function permissionInfo(control, state) {
+    if (state === 'cloud') return { label: '云端权限', detail: '权限由云端执行环境管理' };
+    if (state === 'checking') return { label: '检查权限中', detail: '正在检查权限支持…' };
+    if (state === 'unavailable') return { label: '检查失败', detail: '暂时无法检查此 Agent 的权限，请重新检查。' };
+    if (control?.schema !== 'soduwork.access-policy/v1' || typeof control.supported !== 'boolean') {
+      return { label: '权限未确认', detail: '执行机没有返回可识别的权限信息。请重新检查或更新执行机。' };
+    }
+    if (control.supported) return { label: '旧版权限', detail: '此会话尚未启用统一权限。' };
+    if (control.approval === 'acp-request') return { label: '按次确认',
+      detail: '仅在底座向 SoduWork 请求授权或调用受管工具时询问。底座自行控制内部操作，无法保证只读。' };
+    return { label: '底座管理', detail: '操作权限由底座自行管理。SoduWork 无法保证只读或逐次确认。' };
+  }
 
   function permissionAppearance(button, { selectedMode, currentMode, pending = false }) {
     if (!button) return;
@@ -577,7 +592,7 @@
     return next;
   }
 
-  global.WorkComposer = { html, replace, upgradeChat, contextButton, permissionLabel, permissionAppearance, syntaxHint, executionMode, syncExecutionMenu, closeExecutionMenu,
+  global.WorkComposer = { html, replace, upgradeChat, contextButton, permissionLabel, permissionInfo, permissionAppearance, syntaxHint, executionMode, syncExecutionMenu, closeExecutionMenu,
     openPlugins, pluginSection, pluginRows, loadMenuPlugins, peekMenuPlugins, menuPluginRevision,
     bindMoreKeyboard, handleModelListKey, screenshotRow, bindScreenshot, placeMore, placeRuntime, bindPlaceholder, icons: ICONS };
   global.addEventListener('resize', () => {

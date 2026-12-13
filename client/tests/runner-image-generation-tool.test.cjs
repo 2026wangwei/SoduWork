@@ -60,6 +60,7 @@ test('ordinary Runner turns can invoke the configured local generator through th
       const start = requests.length;
       const managed = runtimeSpec.modelMode === 'managed';
       const runnerRuntime = { async rpc(op, payload) {
+        if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected(payload.key);
         if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: false, nativeDefaultAvailable: true, models: [] } };
         if (op === 'job.dispatch' || op === 'job.comment') {
           const note = op === 'job.dispatch' ? payload.task.note : payload.promptText;

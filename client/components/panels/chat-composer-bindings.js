@@ -81,6 +81,13 @@
       return job;
     }
     const offRuntimes = api()?.onRuntimesChanged?.(() => { void load(true); });
+    function runtimeAccess(runtime) {
+      if (!loaded || error || !runtime) return null;
+      // Resident Pi runs in the desktop and is also available during Runner discovery.
+      const access = runtime.id === 'pi' && !runtime.availability && runtime.accessControl?.supported === true
+        ? runtime.accessControl : runtime.availability?.ok ? runtime.availability.accessControl : null;
+      return access?.schema === 'soduwork.access-policy/v1' ? access : null;
+    }
     function state() {
       discardStaleChoice();
       if (!active()) return {};
@@ -98,13 +105,13 @@
       const mode = ctx._sessionOptions.accessMode || (ctx._sessionOptions.mode === 'readonly' ? 'readonly' :
         devicePreview() ? previewMode() : defaultMode);
       const selection = ctx._snap?.modelSelection;
-      const access = runtime?.accessControl;
+      const access = runtimeAccess(runtime);
       const accessControl = devicePreview() && !continuationAccess() && Array.isArray(access?.modes)
         ? { ...access, modes: access.modes.filter(value => value === 'readonly' || value === 'standard') } : access;
       return {draftOnly:true, devicePreview:devicePreview(), archivedModelName:ctx._sessionOptions.archivedModelName,
         draftId:ctx._sessionId || 'new:' + ctx._viewEpoch, adapterId,
         displayName:runtime?.displayName || (previewAdapter && ctx._snap.displayName) || ctx._sessionOptions.displayName,
-        accessPolicy:accessControl?.supported && accessControl.modes?.includes(mode) ? {mode} : null,
+        accessPolicy:accessControl?.supported === true && accessControl.modes?.includes(mode) ? {mode} : null,
         nextAccessPolicy:null, accessControl:accessControl || null,
         draftAccessHint:ctx._workCards?.draftSelectionError?.() || error || (!loaded ? '正在读取执行选项…' : ''),
         selection:(selection && (!devicePreview() || selection.name || selection.model?.unavailable) ? selection : null) || {name:ctx._sessionOptions.modelName || '',
@@ -119,10 +126,12 @@
       selectRuntime(id) {
         const runtime = catalog.find(item => item.id === id);
         if (!active() || !runtime) return {ok:false, reason:'请选择当前可用的 Agent'};
-        const mode = ctx._sessionOptions.accessMode;
-        if (mode && !runtime.accessControl?.modes?.includes(mode)) return {ok:false, reason:'该 Agent 不支持所选权限，请先调整权限'};
+        const mode = ctx._sessionOptions.accessMode || (ctx._sessionOptions.mode === 'readonly' || defaultMode === 'readonly' ? 'readonly' : '');
+        const accessControl = runtimeAccess(runtime);
+        if (mode && (accessControl?.supported !== true || !accessControl.modes?.includes(mode)))
+          return {ok:false, reason:'该 Agent 不支持所选权限，请先调整权限'};
         return {ok:true, adapterId:id, displayName:runtime.displayName, snapshot:{...ctx._snap, adapterId:id,
-          displayName:runtime.displayName, modelSelection:null, accessControl:runtime.accessControl}};
+          displayName:runtime.displayName, modelSelection:null, accessControl}};
       },
       selectModel(name, label, providerId = '') { return active() ? {ok:true, selection:{name, providerId, model:{id:name, label:label || name}}}
         : {ok:false, reason:'会话已变化，请重新选择模型'}; },
@@ -630,7 +639,7 @@ function _bind(el) {
       state: () => ({ ref: ctx._ref, restoringHistory: Boolean(ctx._sessionId && !ctx._ref && !ctx._snap?.workOnly && !ctx._snap?.openBlocked),
         readOnlyHistory: !!ctx._snap?.localReplica && !ctx._snap.execution?.canContinueOnDevice,
         adapterId: ctx._snap?.adapterId || ctx._sessionOptions.adapterId || 'pi', displayName: ctx._snap?.displayName || ctx._sessionOptions.displayName, model: ctx._model,
-        mode: ctx._mode, accessPolicy: ctx._snap?.accessPolicy, nextAccessPolicy: ctx._snap?.nextAccessPolicy, accessControl: ctx._snap?.accessControl || ctx._sessionOptions.accessControl,
+        mode: ctx._mode, accessPolicy: ctx._snap?.accessPolicy, nextAccessPolicy: ctx._snap?.nextAccessPolicy, accessControl: ctx._snap?.accessControl,
         selection: ctx._snap && ctx._snap.modelSelection, thinking: ctx._snap && ctx._snap.thinking,
         taskRuntime: ctx._activeCollabTaskId && !(ctx._sessionOptions.acceptanceSession || ctx._sessionOptions.acceptanceExecutionSession) &&
           global.RequirementSessionContext?.executionRuntime(ctx._collabTasks?.get(ctx._activeCollabTaskId)?.task ||

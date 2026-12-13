@@ -1364,6 +1364,43 @@ test('本机新建需求继承系统权限，显式选择优先且后台派发�
   assert.equal(f.calls.at(-1).accessPolicy.mode, 'standard', '历史未确认的 full 不能提升权限');
 });
 
+test('a device readonly default cannot silently open a request-only Agent in legacy work mode', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-request-only-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = { getPath: () => root }, owner = automationIdentity(), file = path.join(root, 'work.jsonl');
+  const archive = { id: 'work', path: file, cwd: root, adapterId: 'pi', workOnly: true,
+    workOwner: require('../main/platform-connections/runtime.cjs').scope(owner) };
+  fs.writeFileSync(file, JSON.stringify({ type: 'session', id: 'work' }) + '\n');
+  const destination = path.join(root, 'access-preferences.json');
+  fs.writeFileSync(destination, JSON.stringify({ schema: 2, mode: 'readonly', revision: 1 }));
+  const f = fixture({ app, identityOf: async () => owner, archive });
+  for (const input of [{}, { taskRef: 'new-task', taskSession: true }, { chatId: 'work' }]) {
+    const result = await f.open({ adapterId: 'cursor', mode: 'full', ...input });
+    assert.equal(result.ok, false, JSON.stringify(input));
+    assert.match(result.reason, /只读/);
+  }
+  assert.equal(f.calls.length, 0);
+  fs.writeFileSync(destination, JSON.stringify({ schema: 2, mode: 'standard', revision: 2 }));
+  const allowed = await f.open({ adapterId: 'cursor', mode: 'full' });
+  assert.equal(allowed.ok, true, allowed.reason);
+  assert.equal(f.calls.at(-1).accessPolicy, null);
+  assert.equal(f.dialogs.length, 0);
+});
+
+test('headless tasks retain a readonly request or fail before opening an incompatible Agent', async () => {
+  const f = fixture(), request = { taskRef: 'new-task', taskSession: true, mode: 'readonly' };
+  for (const adapterId of ['pi', 'qwen']) {
+    const result = await f.open({ ...request, adapterId }, null);
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(f.calls.at(-1).accessPolicy.mode, 'readonly');
+    assert.equal(f.calls.at(-1).readOnly, true);
+  }
+  const rejected = await f.open({ ...request, adapterId: 'cursor' }, null);
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.reason, /只读/);
+  assert.equal(f.calls.length, 2);
+});
+
 test('a fresh interactive desktop chat inherits standard access while headless calls cannot inherit it', async () => {
   const fresh = fixture();
   assert.equal((await fresh.open({ adapterId: 'pi' })).ok, true);

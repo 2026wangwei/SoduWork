@@ -36,7 +36,10 @@ for (const { id } of catalog.runtimes()) test(id + ': delegated turn survives vi
       const adapter = createRunnerRuntimeAdapter({ runtimeSpec: catalog.runtime(id),
         app: { getPath: () => root },
         modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture', key: 'fixture' } }) },
-        runnerRuntime: { async rpc() { return { ok: true, data: {} }; } } });
+        runnerRuntime: { async rpc(op, payload) {
+          if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected(payload.key);
+          return { ok: true, data: {} };
+        } } });
       nativeSession = await adapter.createSession({ native: { runner: { openOptions: { cwd: root } } } });
       handle = getRunnerSessionDetails(nativeSession).handle;
     }

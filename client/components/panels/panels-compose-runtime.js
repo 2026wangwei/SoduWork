@@ -556,7 +556,7 @@
       const job = (async () => {
         if (!await probe(adapterId, opts, true) || !valid()) return false;
         const target = catalog.find(item => item.id === adapterId);
-        if (!target) return false;
+        if (!target || opts.allowAccess?.(adapterId) === false) return false;
         if (target.id === 'codex' && location === 'local' && current !== target.id &&
             global.ComposeModelPicker?.hasManualChoice?.()) {
           manualSelection.loadingModels = true;
@@ -564,7 +564,7 @@
         }
         const model = await global.ComposeModelPicker?.prepareRuntimeSwitch?.(target, valid, opts.say);
         if (model === false || !valid() || catalog.find(item => item.id === adapterId)?.modelMode !== target.modelMode) return false;
-        if (!selectCurrent(adapterId)) return false;
+        if (opts.allowAccess?.(adapterId) === false || !selectCurrent(adapterId)) return false;
         model?.apply();
         global.ComposeDirectoryPreferences?.selectionCommitted?.();
         changed();
@@ -612,7 +612,7 @@
     await catalogForSelection(boundOptions, adapterId);
     if (!valid() || !catalog.some(row => row.id === adapterId)) return false;
     const available = await probe(adapterId, boundOptions, false);
-    if (!valid() || !available) return false;
+    if (!valid() || !available || boundOptions.allowAccess?.(adapterId) === false) return false;
     selectCurrent(adapterId); changed();
     boundOptions.refresh(); paint(boundOptions.root);
     return true;
@@ -628,8 +628,12 @@
   }
 
   function accessState() {
-    if (pendingProbes.has(probeKey(current)) || !probes[probeKey(current)]) return 'checking';
-    if (!probes[probeKey(current)].ok) return 'unavailable';
+    if (location === 'cloud') return 'cloud';
+    const key = probeKey(current);
+    if (pendingProbes.has(key) || !probes[key]) return 'checking';
+    if (!probes[key].ok) return 'unavailable';
+    const control = probes[key].accessControl;
+    if (control?.schema !== 'soduwork.access-policy/v1' || typeof control.supported !== 'boolean') return 'unverified';
     return accessSupported() ? 'supported' : 'unsupported';
   }
 
@@ -642,14 +646,15 @@
     return accessProbePromise;
   }
 
-  function accessSupported() {
-    if (location === 'cloud' || pendingProbes.has(probeKey(current))) return false;
-    const result = probes[probeKey(current)];
+  function accessSupported(mode, adapterId = current) {
+    if (location === 'cloud' || pendingProbes.has(probeKey(adapterId))) return false;
+    const result = probes[probeKey(adapterId)];
     if (!result?.ok) return false;
     const capability = result.accessControl;
     // A Runner must report support itself. Catalog metadata alone cannot
     // authorize sending a policy to an old worker that would ignore it.
-    return Boolean(capability?.supported && capability.schema === 'soduwork.access-policy/v1');
+    return capability?.supported === true && capability.schema === 'soduwork.access-policy/v1' &&
+      (!mode || Array.isArray(capability.modes) && capability.modes.includes(mode));
   }
 
   function goalSupported() {

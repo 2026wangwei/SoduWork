@@ -283,8 +283,12 @@ class AcpBridge:
             raise BridgeError("Task workspace does not exist")
         self.agent_name = agent_name
         self.access = BridgeAccess(agent_name=agent_name)
+        # A probe or unattended job has no human to authorize host mutations.
+        if permission == "request":
+            permission = "workspace" if self.access.mode == "request" else "readonly"
         self.permission = "readonly" if self.access.mode == "readonly" else permission
         self.session_id = session_id
+        self._approved_write: tuple | None = None
         self.allow_terminal = bool(allow_terminal and self.permission != "readonly")
         self.initialize_only = False
         self.catalog_only = False
@@ -498,16 +502,40 @@ class AcpBridge:
         end = None if limit is None else first - 1 + limit
         return {"content": "".join(lines[first - 1:end])}
 
+    def _write_identity(self, params: dict, path, content) -> tuple | None:
+        # CodeBuddy requests an approval before delegating the same write to
+        # the host. A trace alone is not authority: bind the reviewed absolute
+        # path, resolved target and exact bytes to this prompt and session.
+        metadata = params.get("_meta")
+        trace = metadata.get("traceparent") if isinstance(metadata, dict) else None
+        if (not self.prompt_active or self.agent_name != "codebuddy" or self.access.mode != "request"
+                or not isinstance(trace, str) or not 1 <= len(trace) <= 256
+                or not isinstance(path, str) or not os.path.isabs(path) or "\0" in path
+                or not isinstance(content, str) or params.get("sessionId") != self.session_id):
+            return None
+        try:
+            target = _safe_path(self.cwd, path)
+        except (BridgeError, OSError, ValueError):
+            return None
+        if not self.access.automatic_path(self.cwd, path, write=True):
+            return None
+        return self.session_id, trace, path, target, hashlib.sha256(content.encode("utf8")).digest()
+
     def _write_text_file(self, params: dict) -> dict:
         if self.permission != "workspace":
             raise BridgeError("Read-only sessions cannot write files")
-        path = (self.access.path(self.cwd, str(params.get("path") or ""), write=True,
-                                      arguments={"contentDigest": hashlib.sha256(
-                                          str(params.get("content") or "").encode("utf-8")).hexdigest()})
-                if self.access.enabled else _safe_path(self.cwd, str(params.get("path") or "")))
+        approved, self._approved_write = self._approved_write, None
         content = str(params.get("content") or "")
         if len(content.encode("utf-8")) > _MAX_FILE_BYTES:
             raise BridgeError("A single file write cannot exceed 4 MB")
+        value = str(params.get("path") or "")
+        if approved and approved[1] == self._write_identity(params, value, params.get("content")):
+            path = approved[1][3]
+        elif self.access.enabled:
+            path = self.access.path(self.cwd, value, write=True,
+                                    arguments={"contentDigest": hashlib.sha256(content.encode("utf-8")).hexdigest()})
+        else:
+            path = _safe_path(self.cwd, value)
         parent = os.path.dirname(path)
         if not os.path.isdir(parent):
             raise BridgeError("Target directory does not exist")
@@ -562,6 +590,14 @@ class AcpBridge:
         return terminal
 
     def _client_request(self, method: str, params: dict) -> dict | None:
+        if self.access.mode == "request" and method in {"fs/write_text_file", "fs/read_text_file", "terminal/create"}:
+            if not self.session_id or params.get("sessionId") != self.session_id:
+                raise AccessError("This request does not belong to the active session")
+            # Approval of a new tool may not expand the previous workspace boundary.
+            if method == "terminal/create":
+                _safe_path(self.cwd, str(params.get("cwd") or self.cwd))
+            elif method == "fs/write_text_file" or not self.access.read_scope.allows(self.cwd, str(params.get("path") or "")):
+                _safe_path(self.cwd, str(params.get("path") or ""))
         if method == "fs/read_text_file":
             return self._read_text_file(params)
         if method in {"fs/write_text_file", "terminal/create"} and self.transition.requested:
@@ -646,8 +682,21 @@ class AcpBridge:
             "message": "Unsupported SoduWork Runner client method: " + method}})
 
     def _permission_result(self, params: dict) -> dict:
+        self._approved_write = None
+        cancelled = {"outcome": {"outcome": "cancelled"}}
+        if not isinstance(params, dict) or not isinstance(params.get("toolCall", {}), dict):
+            return cancelled
+        if (self.session_id and params.get("sessionId") is not None and params.get("sessionId") != self.session_id
+                or self.access.mode == "request" and (not self.session_id or params.get("sessionId") != self.session_id)):
+            return cancelled
         call = params.get("toolCall") or {}
         raw_options = params.get("options") or []
+        if (not isinstance(raw_options, list) or not 1 <= len(raw_options) <= 64
+                or any(not isinstance(item, dict) or not isinstance(item.get("optionId"), str)
+                       or not item["optionId"].strip() or len(item["optionId"]) > 1024
+                       for item in raw_options)
+                or len({item["optionId"] for item in raw_options}) != len(raw_options)):
+            return cancelled
         kimi_approval = {"approve_once": "allow_once", "approve_always": "allow_always",
                          "reject": "reject_once"}
         # Kimi can also request permission to *run* AskUserQuestion. Its
@@ -675,26 +724,29 @@ class AcpBridge:
                 self.answered_question = str(call["toolCallId"])
                 self.prompt_thought = self.prompt_activity = False
             return {"outcome": {"outcome": "selected", "optionId": choice}}
-        options = [item for item in (params.get("options") or [])
-                   if isinstance(item, dict) and item.get("optionId")]
-        approved = self.permission != "readonly"
-        if self.transition.permission_blocked(params):
-            approved = False
-        elif self.access.enabled:
+        # A workspace flag describes file capabilities, never consent. An
+        # ambiguous or permanent choice cannot represent a one-time grant.
+        allow = [item for item in raw_options if item.get("kind") == "allow_once"]
+        approved = False
+        if (not self.transition.permission_blocked(params) and self.access.enabled and len(allow) == 1
+                and (self.permission != "readonly" or self.access.mode == "readonly")):
+            write = None
+            meta, raw = call.get("_meta"), call.get("rawInput")
+            if (self.agent_name == "codebuddy" and isinstance(meta, dict)
+                    and meta.get("codebuddy.ai/toolName") == "Write" and call.get("toolCallId")
+                    and isinstance(raw, dict) and set(raw) == {"file_path", "content"}):
+                write = self._write_identity(params, raw["file_path"], raw["content"])
             approved = self.access.native_permission(params)
+            if approved and write:
+                self._approved_write = (call["toolCallId"], write)
             if not approved:
                 self.transition.next_poll = 0
                 self.transition.tick("permission")
                 self.transition.permission_blocked(params)
-        wanted = (("allow_once",) if approved else ("reject_once", "reject_always"))
-        selected = next((item for kind in wanted for item in options
-                         if item.get("kind") == kind), None)
+        selected = allow[0] if approved else next((item for item in raw_options
+                                                   if item.get("kind") == "reject_once"), None)
         if not selected:
-            selected = next((item for item in options
-                             if str(item.get("kind") or "").startswith("reject_")),
-                            None)
-        if not selected:
-            return {"outcome": {"outcome": "cancelled"}}
+            return cancelled
         return {"outcome": {"outcome": "selected",
                             "optionId": selected["optionId"]}}
 
@@ -772,6 +824,9 @@ class AcpBridge:
 
     def _update(self, update: dict, *, same_session: bool = False) -> None:
         kind = str(update.get("sessionUpdate") or "")
+        if (self._approved_write and update.get("toolCallId") == self._approved_write[0]
+                and update.get("status") in ("completed", "failed", "cancelled")):
+            self._approved_write = None
         if self.agent_name == "dsh" and kind == "available_commands_update":
             self.dsh_can_compact = any(
                 isinstance(command, dict) and command.get("name") == "compact"
@@ -950,6 +1005,7 @@ class AcpBridge:
             result = self.request("session/prompt", {"sessionId": self.session_id, "prompt": content})
         finally:
             self.prompt_active = False
+            self._approved_write = None
         # OpenCode returns only the last model message. It, Kimi and Qwen
         # already emit per-step receipts. Codex account mode uses its own model.
         if self.agent_name not in {"opencode", "kimi", "qwen", "codex"} and not self.dsh_root_usage_seen:
@@ -1176,6 +1232,9 @@ class AcpBridge:
         self._flush_message()
         if self._output_limited(result):
             return 2
+        if (self.agent_name == "codebuddy" and reason == "cancelled" and isinstance(result.get("_meta"), dict)
+                and result["_meta"].get("codebuddy.ai/outcome") == "PERMISSION_DENIED"):
+            raise BridgeError("本次操作未获授权，CodeBuddy 已停止这一轮。可在当前对话中继续。")
         raise BridgeError("Agent stopped this turn: " + reason)
 
     def close(self) -> None:
@@ -1205,7 +1264,7 @@ def _parse() -> argparse.Namespace:
     parser.add_argument("--cwd", required=True)
     parser.add_argument("--agent-name", default="acp")
     parser.add_argument(
-        "--permission", choices=("workspace", "readonly"), default="workspace")
+        "--permission", choices=("workspace", "readonly", "request"), default="workspace")
     parser.add_argument("--session", default="")
     parser.add_argument("--terminal", action="store_true")
     parser.add_argument("--initialize-only", action="store_true")

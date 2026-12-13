@@ -1650,8 +1650,16 @@ class Runner:
         def remote_snapshot(data, ref):
             if m.get("_localParent"):
                 return data
+            from app.services.runner_event_scope import is_local
             with ai_local._LOCK:
                 run = dict(ai_local._RUNS.get(ref) or {})
+            if is_local(run, ref):
+                # The local permission UI can include the exact command or
+                # proposed file contents. Keep those on the parent pipe.
+                if data.get("pendingPermissions"):
+                    data = {**data, "pendingPermissions": []}
+                if isinstance(data.get("access"), dict) and data["access"].get("pendingPermissions"):
+                    data = {**data, "access": {**data["access"], "pendingPermissions": []}}
             return runner_usage_receipts.public_snapshot(data, run)
 
         if not m.get("_localParent") and op == "job.comment":
@@ -1890,6 +1898,12 @@ class Runner:
             result = access_broker.manage_grants(str(m.get("ref") or ""), m.get("policyRevision"), m.get("key"))
             return {"ok": result["ok"], "data": result, "error": result.get("error", "")}
         if op == "job.permission":
+            if m.get("_localParent") is not True:
+                from app.services import runner_event_scope
+                ref = str(m.get("ref") or "")
+                with ai_local._LOCK:
+                    if runner_event_scope.is_local(ai_local._RUNS.get(ref) or {}, ref):
+                        return {"ok": False, "error": "Only the local desktop can answer this request"}
             from app.services import access_broker
             result = access_broker.respond(
                 str(m.get("ref") or ""), str(m.get("requestId") or ""),

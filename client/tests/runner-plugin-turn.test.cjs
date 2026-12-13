@@ -42,7 +42,7 @@ function harness(t, opts={}) {
     }
     if(op==='job.stop')return {ok:true,data:{ok:true}};
     if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: true, models: [{ id: 'account-model' }] } };
-    if(op==='runtime.detect')return {ok:true,data:{accessControl:{schema:'soduwork.access-policy/v1',supported:true,modes:['standard','readonly','full']}}};
+    if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected(payload.key);
     throw Error(op);
   }};
   const adapter=createRunnerRuntimeAdapter({app, runtimeSpec:spec, runnerRuntime:runtime,
