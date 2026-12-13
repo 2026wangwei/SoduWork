@@ -107,6 +107,23 @@ test('configuration without a named model targets the correct control and never 
   assert.equal((await fixture({installed:false}).configure({})).state,'guidance');
 });
 
+test('explicit vendor sign-in focuses the account control while provider-only wizards keep CLI focus', async () => {
+  const choose = { modelSource:'vendor' };
+  for (const guide of [{ accountSetup:{ command:'fixture login' } }, { accountGuide:'https://example.test/official' }]) {
+    const claude = fixture({ key:'claude-acp', modelPick:false, cliModelConfig:true, ...guide });
+    assert.equal((await claude.configure(choose)).mode, 'account');
+    assert.equal((await claude.configure({})).mode, 'cli');
+    assert.deepEqual(claude.writes, []);
+  }
+  for (const key of ['openclaw','reasonix']) {
+    for (const setupCommandKind of ['cli', undefined]) {
+      const agent = fixture({ key, modelPick:false, cliModelConfig:true, setupCommandKind,
+        setupState:'unauthed', accountSetup:{ command:'fixture setup' } });
+      assert.equal((await agent.configure(choose)).mode, 'cli');
+    }
+  }
+});
+
 test('remote execution machines cannot inspect device profiles or receive a local model', async () => {
   const f = fixture({},'bound-runner');
   f.deps.localModels.get = () => assert.fail('read local models for remote');

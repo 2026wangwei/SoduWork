@@ -45,8 +45,13 @@ async function run({ input, identity, machine, agent, models = [], currentIdenti
   const onDevice = modelSources.includes('local');
   if (!input.modelName) {
     const useAccount = input.modelSource === 'vendor' || !modelSources.includes('enterprise');
-    const needsLogin = agent.setupState === 'unauthed' || agent.loginAvailable === true;
-    const mode = useAccount ? (agent.cliModelConfig && !needsLogin ? 'cli' : 'account') : 'model';
+    // Older Runners omit the command kind. A provider or gateway wizard remains the
+    // correct entry even when the Runner reports that credentials are missing.
+    const cliOnly = agent.setupCommandKind === 'cli' || runtimes.runtime(agent.key)?.setupCommandKind === 'cli';
+    const needsLogin = agent.setupState === 'unauthed' || agent.loginAvailable === true ||
+      (input.modelSource === 'vendor' && (agent.accountSetup?.command || agent.accountGuide));
+    const showCli = cliOnly || agent.cliModelConfig && !needsLogin;
+    const mode = useAccount ? (showCli ? 'cli' : 'account') : 'model';
     if (!modelSources.length) return guide('当前 Runner 尚未报告可用的模型配置方式，请更新 Runner 后重新检查。');
     if (!open) return guide('请在所选执行机的底座管理页打开该底座详情，继续配置。');
     await currentIdentity(); check();
