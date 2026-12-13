@@ -1,0 +1,146 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { runtimes } = require('../main/agent-runtime/runtime-catalog');
+const { vendorModelRef } = require('../core/model-choice');
+
+// Each row comes from the production catalog. Only model discovery is simulated.
+module.exports = async function verifyRuntimeMatrix({ js, click, until }) {
+  const catalog = runtimes();
+  await js(`
+    window.matrixRows=${JSON.stringify(catalog)};
+    window.matrixReads=[];
+    window.matrixFailed='';
+    ComposeRuntime.catalog=()=>matrixRows;
+    ComposeRuntime.value=()=>window.matrixRuntime;
+    SoduWorkAPI.myModels=async()=>{
+      matrixReads.push('enterprise');
+      if(matrixFailed==='enterprise')throw Object.assign(Error('Fixture directory denied'),{status:403});
+      return { usable:[
+        ...['team-a','team-b'].map(providerId=>({name:'gpt-5.4',label:'Shared model',providerId,
+          providerName:providerId === 'team-b' ? 'SoduWork' : providerId,
+          providerKind:'openai-compat',thinkingMode:'controllable',thinkingLevels:['off','low','high']})),
+        {name:'plain-'+matrixRuntime,label:'Standard',providerId:'team-a',providerKind:'openai-compat',thinkingMode:'none'},
+        {name:'other-protocol',providerId:'team-a',providerKind:'anthropic'},
+      ]};
+    };
+    soduWorkAPI.conversationSession.runtimeModels=async id=>{
+      matrixReads.push('account:'+id);
+      if(matrixFailed==='account')return {ok:false,models:[]};
+      return {ok:true,nativeDefaultAvailable:true,models:[
+        {id:'gpt-5.4',label:'Shared model',reasoningLevels:['low','high'],defaultReasoning:'low'},
+        {id:'plain-'+id,label:'Standard',reasoningLevels:[]},
+      ]};
+    };
+    window.matrixRuntime=matrixRows[0].id;
+    ComposeModelPicker.resetNewDraft()`);
+  const present = selector => js(`Boolean(document.querySelector(${JSON.stringify(selector)}))`);
+  const value = () => js('ComposeModelPicker.value()');
+  async function list() {
+    if (!await present('#cpModelPop.show')) await click('#cpModelBtn');
+    if (await present('#cpModelPop.show [data-native-list]')) await click('[data-native-list]');
+  }
+  const rows = [];
+  for (const runtime of catalog) {
+    const { id } = runtime;
+    const managed = runtime.modelMode === 'managed';
+    const native = id === 'codex';
+    const vendor = native || runtime.vendorModels;
+    try {
+      await js(`ComposeModelPicker.close();window.matrixRuntime=${JSON.stringify(id)};matrixFailed='';matrixReads=[];ComposeModelPicker.refresh(true)`);
+      assert.equal(await js('ComposeModelPicker.ready()'), true);
+      const reads = await js('matrixReads');
+      assert.equal(reads.includes('enterprise'), managed);
+      assert.equal(reads.includes('account:' + id), Boolean(vendor));
+      await list();
+      const team = '[data-model="gpt-5.4"][data-model-provider="team-b"]';
+      assert.equal(await present(team), managed);
+      if (managed && vendor) {
+        const subtitle = await js(`document.querySelector(${JSON.stringify(team)}).textContent`);
+        assert.equal(subtitle.split('SoduWork').length - 1, 1, 'the source and provider label are identical');
+      }
+      if (runtime.managedProvider) assert.equal(await present('[data-model="other-protocol"]'), false);
+      if (managed) {
+        await js(`document.querySelector(${JSON.stringify(team)}).focus();ComposeModelPicker.refresh(true)`);
+        assert.equal(await js('document.activeElement.getAttribute("data-model-provider")'), 'team-b');
+        await click(team);
+        assert.equal((await value()).modelName, 'gpt-5.4');
+        assert.equal((await value()).providerId, 'team-b');
+        if (runtime.managedReasoning || id === 'pi') {
+          await click('[data-effort-slider]', .99);
+          assert.equal((await value()).thinkingLevel, 'high');
+          assert.equal((await value()).reasoningEffort, '');
+        } else if (runtime.managedProvider) {
+          assert.equal(await present('[data-effort-slider]:enabled, [data-thinking-toggle]:enabled'), false);
+          assert.equal((await value()).thinkingLevel, '');
+        }
+        await list();
+        await click('[data-model="plain-' + id + '"]');
+        assert.equal((await value()).modelName, 'plain-' + id);
+        assert.equal((await value()).thinkingLevel, '');
+        assert.equal(await present('[data-effort-slider]:enabled, [data-thinking-toggle]:enabled'), false);
+        await js("matrixFailed='enterprise';ComposeModelPicker.refresh(true)");
+        assert.equal(await js('ComposeModelPicker.ready()'), false);
+        assert.equal((await value()).modelName, 'plain-' + id);
+        if (!vendor) {
+          await js("matrixFailed='';ComposeModelPicker.refresh(true)");
+          assert.equal(await js('ComposeModelPicker.ready()'), true);
+          assert.equal((await value()).providerId, 'team-a');
+        }
+      }
+      if (vendor) {
+        const ref = name => native ? name : vendorModelRef(id, name);
+        const pick = name => '[' + (native ? 'data-native-model' : 'data-model') + '="' + ref(name) + '"]';
+        await list();
+        await click(pick('gpt-5.4'));
+        await click('[data-effort-slider]', .99);
+        assert.equal((await value()).modelName, ref('gpt-5.4'));
+        assert.equal((await value()).reasoningEffort, 'high');
+        assert.ok(!(await value()).providerId);
+        await list();
+        await click(pick('plain-' + id));
+        assert.equal(await js('ComposeModelPicker.ready()'), true);
+        assert.equal((await value()).modelName, ref('plain-' + id));
+        assert.equal((await value()).reasoningEffort, '');
+        assert.equal(await present('[data-effort-slider]:enabled'), false);
+        if (!native) {
+          await js("matrixFailed='account';ComposeModelPicker.refresh(true)");
+          assert.equal(await js('ComposeModelPicker.ready()'), false);
+          assert.equal((await value()).modelName, ref('plain-' + id));
+          if (managed) {
+            await list();
+            await click(team);
+            assert.equal(await js('ComposeModelPicker.ready()'), true);
+            assert.equal((await value()).providerId, 'team-b');
+          }
+          await js("matrixFailed='';ComposeModelPicker.refresh(true)");
+          assert.equal(await js('ComposeModelPicker.ready()'), true);
+          await list();
+          await click(pick(''));
+          assert.equal((await value()).modelName, ref(''));
+          assert.equal((await value()).reasoningEffort, '');
+        }
+      }
+      rows.push({ id, enterprise:managed, account:Boolean(vendor), managedEffort:Boolean(runtime.managedReasoning || id==='pi') });
+    } catch (cause) {
+      throw Error(id + ': ' + cause.stack, { cause });
+    }
+  }
+  // A replacement's display name can acquire multiple providers while its
+  // confirmation dialog is open. Revalidate it before changing the Agent.
+  const source = catalog.find(row => row.modelMode === 'managed').id;
+  const target = catalog.find(row => row.modelMode === 'managed' && row.id !== source);
+  await js(`matrixRuntime=${JSON.stringify(source)};matrixFailed='';ComposeModelPicker.resetNewDraft()`);
+  await list();
+  await click('[data-model="plain-' + source + '"]');
+  await js(`SoduWorkAPI.myModels=async()=>({usable:[{name:'replacement'}]});
+    window.matrixSwitch=ComposeModelPicker.prepareRuntimeSwitch(${JSON.stringify(target)},()=>true);
+    void 0`);
+  await until('document.querySelector(".cp-switch-model[open]")');
+  await js(`SoduWorkAPI.myModels=async()=>({usable:['team-a','team-b'].map(providerId=>({name:'replacement',providerId}))});void 0`);
+  await click('.cp-switch-model [type="submit"]');
+  assert.equal(await js('matrixSwitch'), false);
+  assert.equal((await value()).modelName, 'plain-' + source);
+  assert.deepEqual(await js('fixtureErrors'), []);
+  return rows;
+};

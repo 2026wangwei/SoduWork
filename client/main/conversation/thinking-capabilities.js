@@ -87,6 +87,22 @@ function profile(model) {
 }
 
 
+// Preview a future selection without changing the SDK session running the active turn.
+function choice(model, requested, api) {
+  const config = profile(model);
+  const supported = config.reasoning && model?.modality !== 'image';
+  const available = supported ? api.getSupportedThinkingLevels(config) : ['off'];
+  let level = supported ? api.clampThinkingLevel(config, requested) : 'off';
+  const adjustable = supported && config.supportsReasoningEffort;
+  let levels = available;
+  if (supported && !adjustable) {
+    const on = available.includes('medium') ? 'medium' : available.find(value => value !== 'off');
+    levels = available.filter(value => value === 'off' || value === on);
+    if (level !== 'off') level = on || 'off';
+  }
+  return { supported, adjustable, level, levels, canDisable: supported && levels.includes('off'), enabled: level !== 'off' };
+}
+
 function view(session) {
   const supported = typeof session.supportsThinking === 'function' && session.supportsThinking();
   const level = String(session.thinkingLevel || 'off');
@@ -117,4 +133,4 @@ function setLevel(session, level) {
   return { ok: true, thinking: view(session) };
 }
 
-module.exports = { LEVELS, profile, view, set, setLevel, conflict };
+module.exports = { LEVELS, profile, view, choice, set, setLevel, conflict };

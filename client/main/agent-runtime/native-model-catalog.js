@@ -6,7 +6,8 @@ const pendingVendorReads = new WeakMap();
 function vendorEfforts(row) {
   const levels = Array.isArray(row?.reasoningLevels) ? row.reasoningLevels : [];
   const reasoningLevels = [...new Set(levels.filter(level => typeof level === 'string' && /^[a-z][a-z0-9_-]{0,23}$/.test(level)))];
-  return { reasoningLevels, defaultReasoning: reasoningLevels.includes(row?.defaultReasoning) ? row.defaultReasoning : '' };
+  return { reasoningLevels, defaultReasoning: reasoningLevels.includes(row?.defaultReasoning) ? row.defaultReasoning : '',
+    ...(!Array.isArray(row?.reasoningLevels) ? { levelsKnown: false } : {}) };
 }
 
 async function readVendorCatalog(adapterId, runner, ref, model) {
