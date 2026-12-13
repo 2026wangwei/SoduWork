@@ -519,7 +519,7 @@
       },
       "install": {
         "installer": "manual",
-        "accountArgs": [],
+        "accountArgs": ["auth", "login"],
         "source": "https://docs.devin.ai/cli",
         "blurb": "Devin CLI · ACP",
         "install_how": "按 Devin CLI 文档安装与执行机平台匹配的 devin，并加入 PATH。",
@@ -688,7 +688,7 @@
           "win32-arm64",
           "win32-x64"
         ],
-        "accountArgs": [],
+        "accountArgs": ["login"],
         "source": "https://x.ai/cli",
         "blurb": "xAI Grok Build 官方 CLI。",
         "install_how": "由 SoduWork 在所选执行机安装 @xai-official/grok。",
@@ -729,7 +729,7 @@
       },
       "install": {
         "installer": "manual",
-        "accountArgs": [],
+        "accountArgs": ["login"],
         "source": "https://dev.meta.ai/docs/muse-code",
         "blurb": "Muse Code · ACP",
         "install_how": "在执行机安装 muse，完成账号配置后重新探测。",
