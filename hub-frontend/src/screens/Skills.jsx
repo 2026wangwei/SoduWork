@@ -377,7 +377,7 @@ function ImportPreview({ value, busy, existing, onClose, onImport }) {
       <div className="cap-admin-import">
         <span className="eyebrow">{tx("预检通过")}</span>
         <h3>{ready.length}{tx(" 个 Skill 可以进入公司能力库")}</h3>
-        <p>{tx("已完成包结构、SKILL.md 和路径安全检查。导入后仍保持未开放，由管理员统一发布。")}</p>
+        <p>{tx("已完成包结构、SKILL.md 和路径安全检查。相同版本保持原开放状态，新建或更新的 Skill 需由管理员开放。")}</p>
         <div className="cap-skill-import-list">
           {items.map((item, index) => {
             const skill = item.skill || {}

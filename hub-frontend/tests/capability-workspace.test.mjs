@@ -367,3 +367,26 @@ test('catalog descriptions follow the UI locale and keep original text independe
     assert.deepEqual(skillView(searchPage).props.rows.map(item => item.name), [name])
   }
 })
+
+test('a mixed import preview distinguishes same-content access from a paused update', async (t) => {
+  const { page } = await mount(t, {
+    privateExports: ['ImportPreview'], exportName: 'ImportPreview',
+    props: {
+      value: { items: [
+        { skill: { name: 'unchanged' }, sameVersion: true, willPause: false },
+        { skill: { name: 'updated' }, sameVersion: false, willPause: true },
+        { skill: { name: 'new' }, sameVersion: false, willPause: false },
+      ] },
+      existing: new Set(['unchanged', 'updated']),
+    },
+  })
+  const summary = textOf(page.nodes(node => node.type === 'p')[0])
+  assert.match(summary, /相同版本保持原开放状态/)
+  assert.match(summary, /新建或更新的 Skill 需由管理员开放/)
+  assert.doesNotMatch(summary, /仍保持未开放/)
+  const rows = page.nodes(node => hasClass(node, 'cap-skill-import-row')).map(textOf)
+  assert.match(rows[0], /内容与当前版本一致/)
+  assert.doesNotMatch(rows[0], /暂停开放/)
+  assert.match(rows[1], /更新后暂停开放/)
+  assert.doesNotMatch(rows[2], /暂停开放|内容与当前版本一致/)
+})
