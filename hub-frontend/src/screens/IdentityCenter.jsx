@@ -149,7 +149,9 @@ function ProviderEditor({ value, orgs, roles, onClose, onDone }) {
         issuer: issuerValue, clientId: clientId.value.trim(), scopes: configured,
         allowedDomains: Array.isArray(form.allowedDomains) ? form.allowedDomains : String(form.allowedDomains).split(/[\s,]+/).filter(Boolean) }
       const saved = original ? await api.updateIdentityProvider(original.id, body) : await api.createIdentityProvider(body)
+      // The save has committed. A failed probe must not invite a duplicate create.
       const checked = await api.probeIdentityProvider(saved.id)
+        .catch(error => ({ ready: false, probeMessage: error.message }))
       toast(checked.ready ? tx("已保存，连接测试通过；确认后即可启用") : tx("已保存，但测试没有通过：") + checked.probeMessage)
       onDone()
     } catch (e) { toast(tx("保存失败：") + e.message) }

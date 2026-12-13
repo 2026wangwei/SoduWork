@@ -13,14 +13,14 @@ const catalog = (orgId, name) => ({
   scenarios: [{ id: `${orgId}-scenario`, orgId, name, enabled: true }],
 })
 
-async function mountCatalog(me = { orgId: 'org-home' }) {
+async function mountCatalog(me = { orgId: 'org-home' }, fetchOrgs = async () => orgs) {
   const calls = [], notices = []
   const page = await createComponentHarness(new URL('../src/screens/WorkCatalog.jsx', import.meta.url), {
     props: { me },
     dependencies: {
-      '../BusinessRecords.jsx': { useBusinessRecords: () => ({ matches: () => true }) },
+      '../BusinessRecords.jsx': { RecordSource: 'RecordSource', useBusinessRecords: () => ({ matches: () => true, checkbox: () => null }) },
       '../api.js': { can: () => true, api: {
-        orgs: async () => orgs,
+        orgs: fetchOrgs,
         workCatalog(orgId) {
           let resolve, reject
           const promise = new Promise((yes, no) => { resolve = yes; reject = no })
@@ -29,7 +29,7 @@ async function mountCatalog(me = { orgId: 'org-home' }) {
         },
       } },
       '../FilterControls.jsx': { FilterInput: 'FilterInput', FilterSelect: 'FilterSelect' },
-      '../ui.jsx': { Confirm: 'Confirm', Icon: 'Icon', Loading: 'Loading', Modal: 'Modal', SelectMenu: 'SelectMenu', toast: (message) => notices.push(message) },
+      '../ui.jsx': { Confirm: 'Confirm', Icon: 'Icon', Loading: 'Loading', ErrorState: 'ErrorState', Modal: 'Modal', SelectMenu: 'SelectMenu', toast: (message) => notices.push(message) },
       './work-catalog.css': {},
     },
   })
@@ -42,6 +42,54 @@ async function mountCatalog(me = { orgId: 'org-home' }) {
     names() { return page.nodes((node) => node.type === 'div' && node.props.className === 'wc-primary').map((node) => node.props.children[0].props.children[0].props.children) },
   }
 }
+
+test('empty scope stops loading and an unavailable home organization is never queried', async t => {
+  const archived = { id: 'archived', name: 'Archived', isArchived: true }
+  const empty = await mountCatalog(null, async () => [archived])
+  t.after(() => empty.unmount())
+  assert.equal(empty.nodes(n => n.type === 'Loading').length, 0)
+  assert.ok(empty.nodes(n => n.props.role === 'status').length)
+  assert.deepEqual(empty.calls, [])
+  const page = await mountCatalog({ orgId: 'archived' }, async () => [archived, ...orgs])
+  t.after(() => page.unmount())
+  assert.deepEqual(page.calls.map(call => call.orgId), ['org-first'])
+  assert.equal(page.filter().props.value, 'org-first')
+})
+
+test('organization and catalog failures offer retry without presenting a new empty catalog', async t => {
+  let attempts = 0
+  const page = await mountCatalog(null, async () => {
+    if (++attempts === 1) throw Error('scope unavailable')
+    return orgs
+  })
+  t.after(() => page.unmount())
+  const error = () => page.nodes(n => n.type === 'ErrorState')[0]
+  assert.match(error().props.msg, /scope unavailable/)
+  page.act(error().props.onRetry)
+  await page.flush()
+  assert.deepEqual(page.calls.map(call => call.orgId), ['org-first'])
+  page.calls[0].reject(Error('catalog unavailable'))
+  await page.flush()
+  assert.match(error().props.msg, /catalog unavailable/)
+  assert.equal(page.nodes(n => n.type?.name === 'Empty').length, 0)
+  assert.ok(page.filter(), 'an administrator can also switch organizations')
+  page.act(error().props.onRetry)
+  page.calls[1].resolve(catalog('org-first', 'Restored'))
+  await page.flush()
+  assert.equal(error(), undefined)
+  assert.deepEqual(page.names(), ['Restored'])
+})
+
+test('an unmatched profession search is different from an unconfigured catalog', async t => {
+  const page = await mountCatalog()
+  t.after(() => page.unmount())
+  page.calls[0].resolve({ professions: [{ id: 'p', name: 'Designer' }] })
+  await page.flush()
+  page.act(() => page.nodes(n => n.props['aria-label'] === '工作目录类型')[0].props.children[1].props.onClick())
+  page.act(() => page.nodes(n => n.type === 'FilterInput')[0].props.onChange({ target: { value: 'no-match' } }))
+  assert.equal(page.nodes(n => n.props.children === '没有匹配的结果').length, 1)
+  assert.equal(page.nodes(n => n.type?.name === 'Empty').length, 0)
+})
 
 test('capability labels and keys find scenarios and a miss keeps the search empty state', async t => {
   const page = await mountCatalog()

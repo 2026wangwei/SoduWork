@@ -4,7 +4,7 @@ import { api, can } from '../api.js'
 import { FilterInput, FilterSelect } from '../FilterControls.jsx'
 import { RecordSource, SourceField, useBusinessRecords } from '../BusinessRecords.jsx'
 import { useViewportHeight } from '../viewport-height.js'
-import { Confirm, Icon, Loading, Modal, navTo, toast, SelectMenu } from '../ui.jsx'
+import { Confirm, ErrorState, Icon, Loading, Modal, navTo, toast, SelectMenu } from '../ui.jsx'
 import './work-catalog.css'
 
 const CAP_LABEL = localeMap(() => ({
@@ -84,9 +84,12 @@ function Empty({ tab }) {
 export default function WorkCatalog({ me }) {
   const listRef = useViewportHeight(180)
   const uiLocale = useLocale();
-  const [orgs, setOrgs] = useState([])
-  const [orgId, setOrgId] = useState((me && me.orgId) || '')
+  const [orgs, setOrgs] = useState(null)
+  const [orgError, setOrgError] = useState(null)
+  const [orgAttempt, setOrgAttempt] = useState(0)
+  const [orgId, setOrgId] = useState('')
   const [loadedCatalog, setCatalog] = useState(null)
+  const [catalogError, setCatalogError] = useState(null)
   const [tab, setTab] = useState('scenarios')
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(true)
@@ -95,22 +98,30 @@ export default function WorkCatalog({ me }) {
   const requestSeq = useRef(0)
 
   useEffect(() => {
+    let current = true
+    setOrgError(null)
     api.orgs(true).then((rows) => {
+      if (!current) return
       const list = (rows || []).filter(org => !org.isArchived)
       setOrgs(list)
-      if (!orgId && list[0]) setOrgId(list[0].id)
-    }).catch((error) => toast(tx("组织读取失败：") + error.message))
-  }, [])
+      setOrgId(list.find(org => org.id === me?.orgId)?.id || list[0]?.id || '')
+    }).catch((error) => { if (current) setOrgError(error) })
+    return () => { current = false }
+  }, [me?.orgId, orgAttempt])
 
   async function load(target = orgId) {
     if (!target) return
     const seq = ++requestSeq.current
     setLoading(true)
+    setCatalogError(null)
     try {
       const next = await api.workCatalog(target)
       if (seq === requestSeq.current) setCatalog({ ...next, targetOrgId: target })
     } catch (error) {
-      if (seq === requestSeq.current) toast(tx("职业场景读取失败：") + error.message)
+      if (seq === requestSeq.current) {
+        setCatalog(null)
+        setCatalogError({ orgId: target, message: error.message })
+      }
     } finally {
       if (seq === requestSeq.current) setLoading(false)
     }
@@ -159,7 +170,12 @@ export default function WorkCatalog({ me }) {
     }
   }
 
-  if (!orgId && loading) return <Loading />
+  if (orgError) return <ErrorState msg={tx("组织读取失败：") + orgError.message} onRetry={() => setOrgAttempt(n => n + 1)} />
+  if (!orgs) return <Loading />
+  if (!orgId) return <div className="wc-empty" role="status">
+    <p>{tx("作用域内暂无部门数据。")}</p>
+    <button className="btn btn-ghost" onClick={() => { setOrgs(null); setOrgAttempt(n => n + 1) }}>{tx("刷新")}</button>
+  </div>
 
   return (
     <div className="wc-page">
@@ -171,8 +187,8 @@ export default function WorkCatalog({ me }) {
           {catalog && !enabledWorkflowCount && <WorkflowGuide />}
         </div>
         <div className="wc-intro-metrics">
-          <span><b>{filteredProfessions.length}</b>{tx(" 个职业画像")}</span>
-          <span><b>{scenarios.filter((item) => item.enabled).length}</b>{tx(" 个可用场景")}</span>
+          <span><b>{catalog ? filteredProfessions.length : '—'}</b>{tx(" 个职业画像")}</span>
+          <span><b>{catalog ? scenarios.filter((item) => item.enabled).length : '—'}</b>{tx(" 个可用场景")}</span>
           <span><b>{catalog ? enabledWorkflowCount : '—'}</b>{tx(" 条可用流程")}</span>
         </div>
       </section>
@@ -197,9 +213,9 @@ export default function WorkCatalog({ me }) {
           onChange={(event) => setQuery(event.target.value)} placeholder={tx("搜索名称、能力或关键词")} />
         <div className="admin-filter-options">
           <div className="admin-segmented" role="group" aria-label={tx("工作目录类型")}>
-            <button aria-pressed={tab === 'scenarios'} onClick={() => setTab('scenarios')}>{tx("工作场景 ")}<span>{scenarios.length}</span>
+            <button aria-pressed={tab === 'scenarios'} onClick={() => setTab('scenarios')}>{tx("工作场景 ")}<span>{catalog ? scenarios.length : '—'}</span>
             </button>
-            <button aria-pressed={tab === 'professions'} onClick={() => setTab('professions')}>{tx("职业画像 ")}<span>{filteredProfessions.length}</span>
+            <button aria-pressed={tab === 'professions'} onClick={() => setTab('professions')}>{tx("职业画像 ")}<span>{catalog ? filteredProfessions.length : '—'}</span>
             </button>
           </div>
           {orgs.length > 1 && <FilterSelect className="f-sel wc-org" value={orgId}
@@ -208,16 +224,18 @@ export default function WorkCatalog({ me }) {
             {orgOptions(orgs).map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
           </FilterSelect>}
           <div className="admin-filter-actions">
-            <button className="btn btn-ghost" onClick={() => load()}><Icon name="refresh" />{tx("刷新")}</button>
-            <button className="btn btn-primary" onClick={() => setEdit({ kind: tab === 'scenarios' ? 'scenario' : 'profession', row: null })}>
+            <button className="btn btn-ghost" disabled={loading} onClick={() => load()}><Icon name="refresh" />{tx("刷新")}</button>
+            <button className="btn btn-primary" disabled={!catalog || loading} onClick={() => setEdit({ kind: tab === 'scenarios' ? 'scenario' : 'profession', row: null })}>
               <Icon name="plus" />{tab === 'scenarios' ? tx("新建场景") : tx("新建职业")}
             </button>
           </div>
         </div>
       </div>
 
-      {tab === 'professions' && records.toolbar}
-      {loading && !catalog ? <Loading /> : tab === 'scenarios' ? (
+      {catalog && tab === 'professions' && records.toolbar}
+      {catalogError?.orgId === orgId
+        ? <ErrorState msg={tx("职业场景读取失败：") + catalogError.message} onRetry={() => load()} />
+        : !catalog ? <Loading /> : tab === 'scenarios' ? (
         <section ref={listRef} className="wc-list admin-viewport-list" tabIndex={0} aria-label={tx("工作场景")}>
           <div className="wc-list-head wc-scenario-grid">
             <span>{tx("工作类型")}</span><span>{tx("适用职业")}</span><span>{tx("能力与流程")}</span><span>{tx("交付标准")}</span><span>{tx("操作")}</span>
@@ -232,17 +250,17 @@ export default function WorkCatalog({ me }) {
             return (
               <div className={'wc-row wc-scenario-grid' + (!item.enabled ? ' disabled' : '')} key={item.id}>
                 <div className="wc-primary">
-                  <div><b>{item.name}</b><span className={'wc-source ' + source.tone}>{source.text}</span>
+                  <div><b title={item.name}>{item.name}</b><span className={'wc-source ' + source.tone}>{source.text}</span>
                     {!item.enabled && <span className="wc-source off">{tx("已停用")}</span>}</div>
                   <small>{item.category || tx("未分类")} · {item.description || tx("暂未填写说明")}</small>
                   <div className="wc-hints">{(item.intentHints || []).slice(0, 4).map((hint) => <span key={hint}>{hint}</span>)}</div>
                 </div>
-                <div className="wc-token-list">
+                <div className="wc-token-list" data-label={tx("适用职业")}>
                   {(item.positionIds || []).length
                     ? item.positionIds.slice(0, 4).map((id) => <span key={id}>{professionName[id] || tx("已移除职业")}</span>)
                     : <em>{tx("所有职业")}</em>}
                 </div>
-                <div className="wc-method">
+                <div className="wc-method" data-label={tx("能力与流程")}>
                   <div>{(item.requiredCapabilities || []).map((capability) =>
                     <span key={capability}>{CAP_LABEL[capability] || capability}</span>)}</div>
                   <small className={item.defaultPluginKey ? (flow?.enabled ? 'ready' : 'missing') : undefined}>
@@ -252,7 +270,7 @@ export default function WorkCatalog({ me }) {
                   </small>
                   {item.defaultPluginKey && !flow?.enabled && <WorkflowGuide workflow={flow} />}
                 </div>
-                <div className="wc-contract">
+                <div className="wc-contract" data-label={tx("交付标准")}>
                   <b>{(item.outputContract || {}).summary || tx("暂未定义交付摘要")}</b>
                   <small>{((item.outputContract || {}).deliverables || []).slice(0, 2).join(' · ') || tx("尚未列出成果物")}</small>
                 </div>
@@ -273,7 +291,9 @@ export default function WorkCatalog({ me }) {
           <div className="wc-list-head wc-profession-grid">
             <span>{tx("职业")}</span><span>{tx("专业能力")}</span><span>{tx("使用方式")}</span><span>{tx("操作")}</span>
           </div>
-          {visibleProfessions.length === 0 && <Empty tab="professions" />}
+          {visibleProfessions.length === 0 && (professions.length
+            ? <div className="wc-empty" role="status">{tx("没有匹配的结果")}</div>
+            : <Empty tab="professions" />)}
           {visibleProfessions.map((item) => {
             const source = sourceLabel(item, orgId)
             const own = item.orgId === orgId && !item.isSystem
@@ -281,10 +301,10 @@ export default function WorkCatalog({ me }) {
             return (
               <div className="wc-row wc-profession-grid" key={item.id}>
                 <div className="wc-primary">
-                  <div>{records.checkbox(item)}<b>{item.name}</b><span className={'wc-source ' + source.tone}>{source.text}</span><RecordSource row={item} /></div>
+                  <div>{records.checkbox(item)}<b title={item.name}>{item.name}</b><span className={'wc-source ' + source.tone}>{source.text}</span><RecordSource row={item} /></div>
                   <small>{item.category || tx("未分类")} · {item.description || tx("暂未填写说明")}</small>
                 </div>
-                <div className="wc-token-list">
+                <div className="wc-token-list" data-label={tx("专业能力")}>
                   {(item.competencies || []).length
                     ? item.competencies.map((capability) => <span key={capability}>{capability}</span>)
                     : <em>{tx("尚未填写")}</em>}
@@ -446,7 +466,7 @@ function ScenarioEditor({ row, copy, orgId, orgs, professions, workflows, noEnab
 
       <div className="wc-field"><span>{tx("适用职业 ")}<i>{tx("不选表示所有职业都可使用")}</i></span>
         <div className="wc-checks">{professions.map((item) => <button type="button" key={item.id}
-          className={positionIds.includes(item.id) ? 'active' : ''} onClick={() => togglePosition(item.id)}>
+          aria-pressed={positionIds.includes(item.id)} className={positionIds.includes(item.id) ? 'active' : ''} onClick={() => togglePosition(item.id)}>
           <i>{positionIds.includes(item.id) ? '✓' : ''}</i>{item.name}</button>)}</div>
       </div>
 

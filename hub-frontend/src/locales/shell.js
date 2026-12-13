@@ -300,3 +300,6 @@ export const dictionary = {
     "sub.client-releases": "설치 파일을 업로드하여 자동 서명하고 플랫폼별 배포 관리"
   }
 }
+
+export const shellMessages = locale => Object.fromEntries(
+  Object.entries(dictionary['zh-CN']).map(([key, source]) => [source, dictionary[locale][key]]))

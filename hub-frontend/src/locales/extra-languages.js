@@ -1,7 +1,7 @@
 import { ja as auditJa, ko as auditKo } from './audit.js'
 import { ja as automationTemplatesJa, ko as automationTemplatesKo } from './automation-templates.js'
 import { ja as capabilityCatalogJa, ko as capabilityCatalogKo } from './capability-catalog.js'
-import { dictionary } from './shell.js'
+import { shellMessages } from './shell.js'
 import { ja as legalJa, ko as legalKo } from './legal-documents.js'
 // High-value admin-shell translations for the additional locales. The complete
 // English catalog remains the fallback, so adding a locale never leaves a
@@ -187,7 +187,6 @@ const ko = {
 
 // Authored NAV constants use Chinese source text; fill missing labels from the keyed
 // shell catalog before applying existing page translations. Those catalogs remain authoritative.
-const shellMessages = locale => Object.fromEntries(Object.entries(dictionary['zh-CN']).map(([key, source]) => [source, dictionary[locale][key]]))
 
 export const messagesByLocale = Object.freeze({
   'ja-JP': Object.freeze({ ...shellMessages('ja-JP'), ...auditJa, ...automationTemplatesJa, ...ja, ...connectorJa, ...cloudRunnerJa, ...modelJa, ...quotaJa, ...accessCatalogJa, ...operationsJa, ...governanceJa, ...insightsMetricsJa, ...usageCenterJa, ...modelRuntimeOverviewJa, ...modelDiscoveryJa, ...modelProviderDeletionJa, ...capabilityCatalogJa, ...legalJa, ...projectIssueDeliveryJa }),
