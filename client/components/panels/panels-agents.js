@@ -686,6 +686,16 @@ function _agUninstallConfirmation(a, ak, externalSetup) {
     '</div></div>';
 }
 
+function _agInterpreterHtml(agent) {
+  const env = agent.dependencyEnvironment;
+  if (env?.scope !== 'agent' || !env.installedVersion || !['node', 'python'].includes(env.runtime)) return '';
+  const name = env.runtime === 'node' ? 'Node.js' : 'Python';
+  const target = env.version && env.version !== env.installedVersion && _agCanUpdate(agent)
+    ? ' → ' + esc(env.version) : '';
+  return '<div class="ag-cfg"><b>' + esc(_agTx('独立运行时')) + '</b><span translate="no">' +
+    name + ' ' + esc(env.installedVersion) + target + '</span></div>';
+}
+
 function _agBodyHtml(a, s, ak) {
   ak = ak || a.key;
   const status = _agPresentation(a, ak);
@@ -759,6 +769,7 @@ function _agBodyHtml(a, s, ak) {
     (a.key === 'codex' && a.loginAvailable === true
       ? '<div class="ag-cfg"><b>Codex 账号</b><span>优先使用这台机器已有的 Codex 登录；未登录时再由官方页面完成授权。</span>' +
         '<button class="btn-mini" data-alogin="' + esc(ak) + '"' + dis + '>连接 Codex</button></div>' : '') +
+    _agInterpreterHtml(a) +
     (bundled ? '<div class="ag-cfg"><b>随 SoduWork 内置</b><span>' +
       ('安装包已包含 ' + esc(a.name || a.key) +
           '；升级 SoduWork 时会一起升级，不需要单独安装、更新或卸载。') + '</span></div>' : '') +

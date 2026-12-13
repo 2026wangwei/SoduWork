@@ -159,6 +159,14 @@
     return cloud() || target.id !== 'pi' || model.capabilityProfile?.streaming?.state !== 'unsupported';
   }
 
+  function replacementLabel(target, model, image = false) {
+    const source = sourceLabel(target, model, cloud()) || (model.modelSource === 'vendor' ? '' : tx('企业模型'));
+    const publicName = model.modelName || model.wireModelId || vendorRef(model.name)?.id ||
+      (!deviceLocal(model) && !vendorRef(model.name) ? model.name : '');
+    return [...new Set([model.label || publicName, image && tx('生成图片'), source, model.providerName, publicName]
+      .filter(Boolean))].join(' · ');
+  }
+
   function selectReplacement(target, currentLabel, candidates) {
     if (!document.createElement || !candidates.length) return Promise.resolve(null);
     cancelReplacement?.();
@@ -172,10 +180,13 @@
       '<button type="submit" class="app-confirm-submit">' + escape(tx('使用此模型并切换')) + '</button></footer></form>';
     dialog.querySelector('p').textContent = currentLabel + ' → ' + (target.displayName || target.id);
     const list = dialog.querySelector('select');
+    const counts = new Map();
+    for (const item of candidates) counts.set(item.label, (counts.get(item.label) || 0) + 1);
     candidates.forEach((item, index) => {
       const option = document.createElement('option');
       option.value = String(index);
-      option.textContent = [...new Set([item.label, item.provider, item.name].filter(Boolean))].join(' · ');
+      option.textContent = counts.get(item.label) > 1 && item.provider
+        ? item.label + ' · ' + item.provider.replace(/^device:/, '') : item.label;
       list.append(option);
     });
     return new Promise(resolve => {
@@ -345,6 +356,9 @@
     if (sharedEffort(row) && !selected.unavailable) {
       const model = selectedEffortModel(selected), key = effortKey(selected);
       if (!effortChoices(model).includes(selected[key])) selected[key] = defaultEffort(model);
+    } else if (!selected.unavailable && selected.thinkingLevel) {
+      const profile = thinkingProfile(pickedModel(selected));
+      if (!profile.supported || !profile.levels.includes(selected.thinkingLevel)) selected.thinkingLevel = '';
     }
   }
 
@@ -814,11 +828,11 @@
       }
       const models = response.usable.filter(usable).map(selectableModel);
       candidates = compatibleTextModels(target, models).map(model => ({
-        ...textChoice(model), label: model.label || model.name,
+        ...textChoice(model), label: replacementLabel(target, model),
       }));
       if (!cloud() && target.id === 'pi' && global.SoduWorkModelChoice) {
         for (const model of (response.mediaUsable?.image || []).filter(usable)) candidates.push({
-          name: SoduWorkModelChoice.imageKey(model), source: 'image', label: model.label || model.name,
+          name: SoduWorkModelChoice.imageKey(model), source: 'image', label: replacementLabel(target, model, true),
         });
       }
     } else if (target.id === 'codex' && !cloud()) {
@@ -869,7 +883,10 @@
       apply() {
         const dest = state(target.id);
         const name = next?.name || '';
-        if (dest.modelName !== name) { dest.thinkingLevel = ''; dest.reasoningEffort = ''; }
+        if (dest.modelName !== name || dest.providerId !== (next?.provider || '')) {
+          dest.thinkingLevel = '';
+          dest.reasoningEffort = '';
+        }
         const chosen = Boolean(name) && !useSwitchDefault;
         Object.assign(dest, { modelName: name, providerId: next?.provider || '', providerName: '', modelChosen: chosen, choice: next, useSwitchDefault,
           carriedChoice: chosen, unavailable: !next, catalogUnavailable: false });

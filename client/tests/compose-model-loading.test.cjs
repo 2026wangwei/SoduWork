@@ -224,6 +224,28 @@ test('manual runtime switches carry the exact chosen model across managed Agents
   assert.equal(await f.picker.ready(), false, 'a name-only route must not use a different provider');
 });
 
+test('switching back to a runtime with a different provider of the same model resets the old effort', async () => {
+  const f = fixture();
+  const catalog = { usable: ['left', 'right'].map(providerId => ({
+    name: 'shared', providerId, label: 'Same model', reasoning: true, thinkingLevels: ['off', 'low', 'high'],
+  })) };
+  f.start(); f.requests[0].resolve(catalog); await f.picker.ready();
+  f.choose('shared', false, 'left'); f.effort(2);
+  assert.equal(f.picker.value().thinkingLevel, 'high');
+  const switchTo = async id => {
+    const pending = f.picker.prepareRuntimeSwitch({ id, modelMode: 'managed' }, () => true);
+    f.requests.at(-1).resolve(catalog);
+    const result = await pending;
+    assert.equal(result.preservesModel, true);
+    result.apply(); f.agent(id); await f.picker.refresh();
+  };
+  await switchTo('qwen');
+  f.choose('shared', false, 'right');
+  await switchTo('pi');
+  assert.equal(f.picker.value().providerId, 'right');
+  assert.equal(f.picker.value().thinkingLevel, 'off');
+});
+
 test('switching to local Codex uses the account default for an incompatible model', async () => {
   const f = fixture();
   f.start(); f.reply(0, 'model'); await f.picker.ready(); f.choose('model');
@@ -398,6 +420,23 @@ test('declared alias protocols expose thinking controls while explicit off polic
     assert.equal(f.nodes.cpModelPop.innerHTML.includes('data-thinking-toggle'), supported);
     assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /由服务决定 · 未确认/);
   }
+});
+
+test('a capability refresh or directory restore cannot dispatch effort after thinking is disabled', async () => {
+  const f = fixture(), model = { name: 'sample', providerId: 'team' };
+  f.start();
+  f.requests[0].resolve({ usable: [{ ...model, thinkingMode: 'controllable', thinkingLevels: ['off', 'low', 'high'] }] });
+  await f.picker.ready(); f.choose(model.name, false, model.providerId); f.effort(2);
+  const saved = { adapterId: 'pi', ...f.picker.value() };
+  assert.equal(saved.thinkingLevel, 'high');
+  const changed = f.picker.refresh(true);
+  f.requests.at(-1).resolve({ usable: [{ ...model, thinkingMode: 'none' }] });
+  await changed;
+  assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /data-effort-slider|data-thinking-toggle/);
+  assert.equal(f.picker.value().thinkingLevel, '');
+  assert.equal(await f.picker.restoreSelection(saved), true);
+  assert.equal(f.picker.value().thinkingLevel, '');
+  assert.equal(f.picker.value().providerId, model.providerId);
 });
 
 test('restored fixed-thinking selections retain valid high and max rather than resetting to low', async () => {

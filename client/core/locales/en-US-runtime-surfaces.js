@@ -1,5 +1,6 @@
 (function (global) {
   const messages = {
+    "独立运行时": "Isolated runtime",
     "企业模型和自己添加的模型可在管理页选择。要使用厂商账号，请在执行机登录，再到本机对话中选择该账号的模型。": "Select enterprise models and models you add in Agent Management. To use a vendor account, sign in on the execution machine, then choose an account model in a chat on that device.",
     "在执行机终端运行下方命令，通过 Claude Code 完成授权，返回对话选择账号可用的模型。": "Run the command in a terminal on the execution machine to authorize Claude Code, then return to the chat and choose a model available to that account.",
     "在执行机终端启动 CodeBuddy，按提示选择站点并登录。已进入 CodeBuddy 时，可输入 /login 切换账号。": "Start CodeBuddy in a terminal on the execution machine, choose your site, and sign in. Use /login inside CodeBuddy to switch accounts.",
