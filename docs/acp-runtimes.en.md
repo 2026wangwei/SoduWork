@@ -6,8 +6,12 @@ In **Settings → Engine Management → Agent**, open the card for the runtime o
 
 1. Click **Install** to open a normal Pi chat draft for the selected machine and runtime. Send the message when ready.
 2. Pi uses `soduwork_agent_setup` to install the pinned release on that Runner. The installer checks the ACP handshake. For OpenClaw it checks the CLI version and ACP subcommand locally, as the handshake requires a running Gateway.
-3. Open **Details**. For **Enterprise models supported**, select an authorized OpenAI Chat Completions model in SoduWork. For **Vendor account models only**, complete the vendor's sign-in on the execution machine. **Configure models in the CLI** identifies a provider with its own model configuration.
+3. Open **Details** and start guided configuration. For a managed runtime, tell Pi the source, model name and provider to set its default. The picker distinguishes organization models, models added to your SoduWork account, and models stored on this device. If the runtime uses a vendor account, complete sign-in in the vendor interface on the execution machine. Enter credentials there. CLI-managed models use the provider's own configuration.
 4. Run **Test** to send a short request and check the model's reply. The test uses the selected account or model and may consume credits.
+
+When account setup shows a terminal command, copy the entire command and run it on the selected machine. It starts the installed CLI with that Runner’s profile. After authorization, return to agent management and check the runtime again. OpenClaw reads its Gateway configuration from the same profile.
+
+To upgrade a runtime managed by SoduWork, choose the upgrade action in its details and send the prefilled message. Pi checks the installation owner and catalog version before updating the selected machine. Bundled Pi updates with SoduWork. Externally installed CLIs use their original update channel.
 
 In a local chat, open the model picker beside the message input. CodeBuddy Code, GitHub Copilot CLI and MiniMax Code support both vendor accounts and SoduWork enterprise models. Sign in to the vendor CLI on the execution machine to see the models available to that account. Enterprise selections use the services authorized for the current SoduWork account. The picker groups models by source, including models with identical names. When a model supports reasoning effort, choose an available level in the same menu. The available levels depend on the model and runtime.
 

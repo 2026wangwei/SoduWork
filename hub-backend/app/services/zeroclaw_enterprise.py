@@ -19,6 +19,15 @@ model_provider = "custom.soduwork"
 _PROVIDER_ENV = "ZEROCLAW_providers__models__custom__soduwork__"
 
 
+def restore_windows_provider_names(env: dict) -> None:
+    # Python uppercases inherited Windows keys. ZeroClaw enumerates the names
+    # with their original spelling to build its case-sensitive provider table.
+    for field in ("uri", "model", "api_key"):
+        name = _PROVIDER_ENV + field
+        if name.upper() in env:
+            env[name] = env.pop(name.upper())
+
+
 def configure(key: str, env: dict, llm: dict, home: Path) -> None:
     from .enterprise_acp import write_config_text
 

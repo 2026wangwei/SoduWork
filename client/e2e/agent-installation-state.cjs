@@ -128,22 +128,33 @@ if (typeof electron === 'string') {
     assert.match(await js('installEntry.prefill'), /执行机 ID：fixture-runner/);
     assert.match(await js('installEntry.prefill'), /底座 ID：codebuddy/);
     assert.deepEqual(await js('requests'),[]);
-    await js(`Object.assign(provider,{installed:true,present:true,state:'ready',setupState:'ready',version:'fixture'});
+    await js(`Object.assign(provider,{installed:true,present:true,state:'ready',setupState:'ready',version:'fixture',canUpdate:true,
+      modelPick:true,vendorModels:true,accountSetup:{command:'fixture login',shell:'Fixture terminal'}});
       openAgentsPanel(); _agLoad(true)`);
     await waitDOM(`document.querySelector('[data-atoggle="fixture-runner~codebuddy"]')`);
     await js(`document.querySelector('[data-atoggle="fixture-runner~codebuddy"]').click()`);
-    await js(`document.querySelector('.ag-drawer [data-ainstall="fixture-runner~codebuddy"]').click()`);
-    await waitDOM(`document.querySelector('.ag-drawer [data-ainstall="fixture-runner~codebuddy"]:enabled')`);
-    assert.deepEqual(await js('requests'),[{key:'codebuddy',action:'update',runner:'fixture-runner'}]);
+    await js(`document.querySelector('.ag-drawer [data-aupdate="fixture-runner~codebuddy"]').click()`);
+    assert.match(await js('installEntry.prefill'), /升级.*CodeBuddy Code/);
+    assert.deepEqual(await js('requests'), []);
+    for (const mode of ['account','model']) {
+      await js(`openAgentsPanel({runnerId:'fixture-runner', agentKey:'codebuddy', mode:${JSON.stringify(mode)}}); void 0`);
+      await waitDOM(`document.querySelector('.ag-drawer [data-aconfigure="fixture-runner~codebuddy"]')`);
+      const focused = mode === 'model' ? '[data-amodel],[data-aaddmodel]' : '[data-account-setup]';
+      assert.equal(await js(`document.activeElement.matches(${JSON.stringify(focused)})`),true);
+      await js(`document.querySelector('.ag-drawer [data-config-mode="${mode}"]').click()`);
+      assert.match(await js('installEntry.prefill'), mode === 'model' ? /等我选定/ : /官方授权/);
+      assert.deepEqual(await js('requests'), []);
+    }
+    await js('openAgentsPanel(); void 0');
     await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
       fixture.machines[0].agents.splice(-3); requests.length=0; window.SoduWorkAPI=beforeProvider;
       fixture.machines[0].agents.find(a=>a.key==='kimi').setupState='broken';
       _agLoad(true)`);
     report.cases.push({piInstallPrompt:true,existingAgentUpdate:true,remoteSetup:true,platformUnavailable:true});
     await js(`document.querySelector('[data-ainstall="fixture-runner~kimi"]').click()`);
-    assert.deepEqual(await js('requests'),[{key:'kimi',action:'update',runner:'fixture-runner'}]);
-    await js('closeAgentsPanel();openAgentsPanel();void 0;'); await delay(1100);
-    assert.equal(await js(`_agJobs['fixture-runner~kimi'].state`),'done');
+    assert.deepEqual(await js('requests'), []);
+    assert.match(await js('installEntry.prefill'), /修复/);
+    assert.equal(await js(`_agJobs['fixture-runner~kimi']`),undefined);
     await js(`dispatchEvent(new Event('soduwork-data-scope-changed'));void 0;`);
     assert.equal(await js('Object.keys(_agJobs).length'),0);
     await js(`openAgentsPanel();void 0;`); await delay(180);
@@ -154,7 +165,7 @@ if (typeof electron === 'string') {
     assert.match(await js(`document.querySelector('.ag-drawer').textContent`),/优先使用这台机器已有的 Codex 登录/);
     await js(`document.querySelector('.ag-drawer [data-alogin]').click()`); await delay(180);
     assert.equal(await js(`document.querySelector('.codex-auth-dialog').dataset.state`),'ready');
-    assert.equal(await js('requests.length'),1);
+    assert.equal(await js('requests.length'),0, 'opening the sign-in screen must not submit a job');
     await js(`document.querySelector('.codex-auth-primary').click()`); await delay(180);
     assert.deepEqual((await js('requests')).at(-1),{key:'codex',action:'login',runner:'fixture-runner'});
     assert.equal(await js(`document.querySelector('.codex-auth-dialog').dataset.state`),'waiting');

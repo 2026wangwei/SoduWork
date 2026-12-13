@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import npm_enterprise_acp, omp_enterprise, zeroclaw_enterprise
+from .agent_account_command import profile_variables
 
 # Imported by catalog validation before the Agent inventory has been initialized.
 # Keep these IDs independent of executable discovery and machine state.
@@ -63,13 +64,10 @@ def isolated_environment(host: Mapping[str, str], agent: str) -> dict:
 def vendor_environment(host: Mapping[str, str], agent: str) -> dict:
     """Use the account profile selected by the CLI's login command."""
     env = isolated_environment(host, agent)
-    keep = {"HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
-            "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
-            "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"}
-    keep.update({"copilot": {"GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR", "COPILOT_HOME", "COPILOT_GITHUB_TOKEN"},
-                 "codebuddy": {"CODEBUDDY_CONFIG_DIR", "CODEBUDDY_AUTH_TOKEN"},
-                 "mcode": {"MINIMAX_PROFILE"},
-                 "claude-acp": {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"}}.get(agent, ()))
+    keep = {*profile_variables(agent), "DBUS_SESSION_BUS_ADDRESS"}
+    keep.update({"copilot": {"GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN"},
+                 "codebuddy": {"CODEBUDDY_AUTH_TOKEN"},
+                 "claude-acp": {"CLAUDE_CODE_OAUTH_TOKEN"}}.get(agent, ()))
     env.update({name: value for name, value in host.items() if name.upper() in keep})
     return env
 

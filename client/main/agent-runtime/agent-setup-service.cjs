@@ -5,7 +5,7 @@ const deviceAuth = require('../device-auth-request');
 const RUNNER = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$/;
 const KEY = /^[a-z][a-z0-9-]{0,39}$/;
 const JOB = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$/;
-const actions = ['list', 'inspect', 'install', 'probe', 'status'];
+const actions = ['list', 'inspect', 'install', 'update', 'configure', 'probe', 'status'];
 const scopes = ['current-instance', 'bound-runner', 'personal-cloud'];
 const states = ['ready', 'ok', 'missing', 'broken', 'bad', 'nollm', 'needmodel', 'unknown', 'unauthed', 'disabled', 'setup'];
 const problem = (state, message) => ({ state, message });
@@ -15,7 +15,8 @@ function valid(input) {
   if (input.action === 'list') return Object.keys(input).length === 1;
   return typeof input.runnerId === 'string' && RUNNER.test(input.runnerId) &&
     typeof input.agentKey === 'string' && KEY.test(input.agentKey) &&
-    Object.keys(input).every(k => ['action', 'runnerId', 'agentKey'].includes(k));
+    (input.action === 'configure' ? require('./agent-setup-configuration.cjs').valid(input) :
+      Object.keys(input).every(k => ['action', 'runnerId', 'agentKey'].includes(k)));
 }
 
 function manageable(machine) {
@@ -30,7 +31,13 @@ function scopeOf(machine) {
 function plan(agent, machine, privateModel) {
   const state = agent.setupState || agent.displayState || agent.state;
   const dependency = agent.dependencyEnvironment;
-  const info = { installed: agent.installed === true, runtimeState: states.includes(state) ? state : 'unknown' };
+  const installed = agent.installed === true;
+  const manageablePackage = ['managed', 'npm'].includes(agent.installer) && !agent.bundled &&
+    agent.installSupported !== false && dependency?.supported !== false;
+  const canUpdate = installed && manageablePackage && (agent.canUpdate ?? (agent.verFrom === 'managed' || agent.canUninstall === true));
+  const info = { installed, canUpdate, runtimeState: states.includes(state) ? state : 'unknown' };
+  if (typeof agent.version === 'string' && /^[\w.+-]{1,80}$/.test(agent.version)) info.version = agent.version;
+  if (typeof agent.catalogVersion === 'string' && /^[\w.+-]{1,80}$/.test(agent.catalogVersion)) info.catalogVersion = agent.catalogVersion;
   if (dependency?.scope === 'agent' && ['node', 'python'].includes(dependency.runtime) &&
       /^\d+\.\d+\.\d+$/.test(dependency.version || '')) {
     info.dependencyEnvironment = { scope: 'agent', runtime: dependency.runtime, version: dependency.version };
@@ -70,7 +77,7 @@ function localSelection(identity, agent) {
 function create({ identity, current, request = deviceAuth.fetchWithDeviceAuthRetry,
   privateSelection = localSelection, privateProbe = require('../local-agent-probe.cjs').run,
   pollWindowMs = 12000 }) {
-  const jobs = new Map(), submitting = new Set();
+  const jobs = new Map(), configurations = new Map(), submitting = new Set();
   const lifetime = deviceAuth.grantLifetime(identity);
   async function run(input, signal, checkSession = () => {}, turnId = '') {
     if (!valid(input)) return problem('invalid', '请提供有效的操作、执行机 ID 与底座 key。');
@@ -86,10 +93,10 @@ function create({ identity, current, request = deviceAuth.fetchWithDeviceAuthRet
           deviceAuth.accountScopeKey(active) !== deviceAuth.accountScopeKey(identity)) throw Error('scope');
       return active;
     }
-    async function json(path, body) {
+    async function json(path, body, method = body ? 'POST' : 'GET') {
       const active = await currentIdentity();
       const response = await request(active, active.hub.replace(/\/+$/, '') + '/api/v1/' + path, {
-        method: body ? 'POST' : 'GET', redirect: 'error',
+        method, redirect: 'error',
         signal: AbortSignal.any([abort, AbortSignal.timeout(90000)]),
         ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
       });
@@ -126,9 +133,11 @@ function create({ identity, current, request = deviceAuth.fetchWithDeviceAuthRet
         ...(job.action === 'probe' ? { probeKind: 'agent-execution' } : {}),
         message: job.action === 'probe'
           ? (ok ? '底座在所选执行机上的真实测试已通过。' : '底座实测失败，请查看管理页的账号与模型配置。')
-          : (ok ? '安装作业已完成，请重新检查底座状态，配置账号后可单独实测。' : '安装失败，请在所选执行机的底座详情中检查安装环境。') };
+          : job.action === 'update'
+            ? (ok ? '更新作业已完成，请重新检查当前版本。' : '更新失败，请重新检查当前版本，在底座详情查看作业记录。')
+            : (ok ? '安装作业已完成，请重新检查底座状态，配置账号后可单独实测。' : '安装失败，请在所选执行机的底座详情中检查安装环境。') };
     }
-    const mutation = action === 'install' || action === 'probe';
+    const mutation = ['configure', 'install', 'update', 'probe'].includes(action);
     if (mutation && submitting.has(target)) return problem('running', '这台执行机的底座正在处理本会话的请求。');
     if (mutation) submitting.add(target);
     let posting = false;
@@ -162,14 +171,32 @@ function create({ identity, current, request = deviceAuth.fetchWithDeviceAuthRet
         local = privateSelection(identity, agent);
       }
       const inspected = plan(agent, machine, local);
-      if (action === 'inspect') return { state: 'inspected', ...inspected };
+      if (action === 'inspect') return { state: 'inspected', ...inspected,
+        ...require('./agent-setup-configuration.cjs').capabilities(machine, agent, local) };
       if (old && !old.result) return await status(old);
       // A model may ask twice with new SDK call IDs after seeing the successful
       // receipt. A new user turn can intentionally run the same test again.
-      if (turnId && turnId === old?.turnId && old.result && (old.action === 'update' ? 'install' : old.action) === action)
-        return old.result;
-      if (old?.result?.state === 'uncertain' && !(old.action !== 'probe' && inspected.installed)) return old.result;
-      if (inspected.next !== action) return { state: 'guidance', ...inspected };
+      if (turnId && turnId === old?.turnId && old.result && old.requested === action) return old.result;
+      if (old?.result?.state === 'uncertain' && !(old.requested === 'install' && inspected.installed)) return old.result;
+      if (action === 'configure') {
+        if (!inspected.installed) return { state: 'guidance', ...inspected };
+        const choice = JSON.stringify([input.modelSource, input.modelName, input.provider]);
+        const previous = configurations.get(target);
+        if (turnId && turnId === previous?.turnId && choice === previous.choice) return previous.result;
+        const result = await require('./agent-setup-configuration.cjs').run({
+          input, identity, machine, agent, models: inventory.models || [], check, currentIdentity, json });
+        if (result.state === 'conflict') configurations.delete(target);
+        else if (turnId && ['configured', 'awaiting-user'].includes(result.state)) configurations.set(target, { turnId, choice, result });
+        return result;
+      }
+      if (action === 'update') {
+        if (!inspected.canUpdate) return { ...inspected, state: 'guidance', message: agent.bundled
+          ? '此底座随 SoduWork 更新，请通过客户端更新获取新版本。'
+          : !inspected.installed ? inspected.message : '此底座使用外部安装或当前平台不支持升级，请通过原安装渠道更新。' };
+        if (inspected.runtimeState !== 'broken' && inspected.catalogVersion && inspected.version === inspected.catalogVersion)
+          return { state: 'done', operation: 'update', ok: true, version: inspected.version,
+            message: '当前已是 SoduWork 支持的目录版本。' };
+      } else if (inspected.next !== action) return { state: 'guidance', ...inspected };
       if (action === 'probe' && local?.model) {
         const assertCurrent = () => {
           check();
@@ -177,7 +204,7 @@ function create({ identity, current, request = deviceAuth.fetchWithDeviceAuthRet
           if (live?.revision !== local.revision || live?.model?.modelRef !== local.model.modelRef ||
               live?.model?.baseUrl !== local.model.baseUrl || live?.model?.key !== local.model.key) throw Error('model changed');
         };
-        const record = { action, turnId, scope: scopeOf(machine), result: problem('running', '本机正在测试此底座。') }; jobs.set(target, record);
+        const record = { action, requested: action, turnId, scope: scopeOf(machine), result: problem('running', '本机正在测试此底座。') }; jobs.set(target, record);
         try {
           const result = await privateProbe({ runner: require('../runner-runtime'), agentId: agentKey, model: local.model, assertCurrent });
           assertCurrent();
@@ -189,10 +216,11 @@ function create({ identity, current, request = deviceAuth.fetchWithDeviceAuthRet
       }
       const op = action === 'install' && inspected.runtimeState === 'broken' ? 'update' : action;
       posting = true;
-      const started = await json('agent-setup/' + action, { runnerId, key: agentKey, ...(action === 'install' ? { action: op } : { model: '' }) });
+      const started = action === 'probe' ? await json('agent-setup/probe', { runnerId, key: agentKey, model: '' })
+        : await json('agent-setup/install', { runnerId, key: agentKey, action: op });
       const parts = typeof started.jobId === 'string' ? started.jobId.split('|') : [];
       if (parts.length !== 3 || parts[0] !== 'runner' || parts[1] !== runnerId || !JOB.test(parts[2])) throw Error('job');
-      jobs.set(target, { id: started.jobId, action: op, turnId, scope: scopeOf(machine) });
+      jobs.set(target, { id: started.jobId, action: op, requested: action, turnId, scope: scopeOf(machine) });
       return { state: 'running', operation: op, message: '作业已提交到所选执行机，请使用 status 查询结果。' };
     } catch (error) {
       if ([401, 403].includes(error.status)) return problem('denied', '账号身份已失效或没有管理这台执行机的权限。');
@@ -200,7 +228,7 @@ function create({ identity, current, request = deviceAuth.fetchWithDeviceAuthRet
       if (error.status === 404 && action === 'status') return problem('unavailable', '执行机目前不在线或无法访问。恢复连接后可继续查询本会话的作业。');
       if (posting && ![400, 404, 409, 422].includes(error.status)) {
         const result = problem('uncertain', '提交回执不完整。请在管理页核对作业或重新检查安装状态，避免重复执行。');
-        jobs.set(target, { action, result }); return result;
+        jobs.set(target, { action, requested: action, turnId, result }); return result;
       }
       return problem('unavailable', '无法核对所选执行机的状态或会话权限，请重新检查。');
     } finally { if (mutation) submitting.delete(target); }

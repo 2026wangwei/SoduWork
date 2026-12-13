@@ -70,11 +70,13 @@ async def get_agent_setup(
 
 
 
-    data["models"] = [{"name": m["name"], "label": m.get("label") or m["name"],
+    data["models"] = [{"name": m.get("selectionName") or m["name"],
+                       **({"modelName": m["name"]} if m.get("selectionName") else {}),
+                       "label": m.get("label") or m["name"],
                        "providerId": m.get("providerId", ""),
                        "provider": m.get("providerName") or m.get("providerId", ""),
                        "providerKind": m.get("providerKind", ""),
-                       "keyFrom": m.get("keyFrom", "")} for m in usable]
+                       "keyFrom": m.get("keyFrom", ""), "own": m.get("own") is True} for m in usable]
     for m in machines:
         for a in m.get("agents") or []:
             if not isinstance(a, dict):
@@ -82,6 +84,13 @@ async def get_agent_setup(
             declaration = {} if a.get("cleanupOnly") else AGENTS.get(str(a.get("key") or "")) or {}
             a["modelMode"] = declaration.get("modelMode", "account")
             a["cliModelConfig"] = declaration.get("cliModelConfig") is True
+            install = declaration.get("install") or {}
+            if "accountArgs" in install:
+                # Use the Hub's reviewed guidance even when an older Runner lacks a login command.
+                a["accountGuide"] = install.get("accountGuide") or install.get("source", "")
+                a["setupCommandKind"] = install.get("setupCommandKind", "account")
+                a["accountHow"] = install.get("accountHow") or install.get("config_how", "")
+                a["configHow"] = install.get("config_how", "")
             a["vendorModels"] = bool(m.get("isCurrentDevice") and a.get("vendorModels") is True and
                                      (declaration.get("runner") or {}).get("vendorModels"))
             managed = declaration.get("modelMode") == "managed"
@@ -226,7 +235,11 @@ async def put_agent_model(
     if name:
         lst = await model_catalog.usable(session, client)
         choices = model_catalog.agent_model_rows(lst, key)
-        if not model_catalog.agent_choice_row(choices, name, provider):
+        matches = [row for row in choices if model_catalog.match_choice(row, name)
+                   and (not provider or row.get("providerId") == provider)]
+        if len(matches) > 1:
+            raise HTTPException(status_code=422, detail="同名模型对应多项配置，请在模型选择器中指定具体条目。")
+        if not matches:
             if model_catalog.agent_choice_row(lst, name, provider):
                 raise HTTPException(status_code=422, detail="这个底座需要 OpenAI Chat Completions 兼容模型。")
             raise HTTPException(status_code=422, detail="这个模型你现在用不了，换一个或先去「我的模型」配 key")

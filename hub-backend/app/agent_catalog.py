@@ -132,10 +132,17 @@ def validate_catalog(data: dict) -> dict[str, dict]:
             raise ValueError(f'{key}: managed ACP npm installs require a pinned version')
         if 'accountArgs' in install:
             args = install['accountArgs']
-            if (row['modelMode'] != 'account' or runner.get('home') or runner['adapter'] != 'acp'
+            if ((row['modelMode'] != 'account' and not runner.get('vendorModels'))
+                    or runner.get('home') or runner['adapter'] != 'acp'
                     or not isinstance(args, list)
                     or any(not isinstance(arg, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', arg) for arg in args)):
                 raise ValueError(f'{key}: invalid vendor account command')
+        if 'setupCommandKind' in install and (install['setupCommandKind'] != 'cli' or not row.get('cliModelConfig')
+                                               or 'accountArgs' not in install):
+            raise ValueError(f'{key}: CLI configuration requires a CLI setup command')
+        if 'accountGuide' in install and ('accountArgs' not in install
+                                         or not str(install['accountGuide']).startswith('https://')):
+            raise ValueError(f'{key}: account guide requires a reviewed HTTPS URL')
         if 'platforms' in install:
             platforms = install['platforms']
             if not isinstance(platforms, list) or not platforms or any(

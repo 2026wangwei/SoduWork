@@ -11,7 +11,6 @@ import logging
 import os
 import platform
 import re
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -20,6 +19,7 @@ import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from ..agent_catalog import AGENTS, install_specs, managed_provider
 from . import (
@@ -33,6 +33,7 @@ from . import (
     managed_agents,
 )
 from .acp_agents import runtime_issue as _acp_runtime_issue
+from .agent_account_command import account_command
 from .agent_messages import decorate as _decorate_agent
 from .agent_npm_runtime import node_env
 from .agent_setup_probe import (
@@ -195,10 +196,7 @@ def _account_setup(key: str, executable: str) -> dict:
         command = [*acp_agents.executable_command(key, executable), *spec["accountArgs"]]
     except RuntimeError:
         return {}
-    if _WIN:
-        quoted = " ".join("'" + arg.replace("'", "''") + "'" for arg in command)
-        return {"shell": "PowerShell", "command": "& " + quoted}
-    return {"shell": "sh", "command": shlex.join(command)}
+    return account_command(key, command)
 
 
 def _verified_version_issue(key: str, actual: str) -> str:
@@ -306,6 +304,25 @@ def _bin_of(key: str, *, errors: list[Exception] | None = None) -> str:
         if errors is not None:
             errors.append(exc)
         return ""
+
+
+def _owns_update_target(key: str, spec: dict, executable: str, managed_install) -> bool:
+    """An external override can point elsewhere even when a managed receipt exists."""
+    if not executable:
+        return False
+    if managed_install:
+        return os.path.normcase(os.path.realpath(executable)) == os.path.normcase(os.path.realpath(managed_install[0]))
+    if key == "opencode":
+        binary = managed_agents.managed_binary()
+        return bool(binary and os.path.normcase(os.path.realpath(executable)) == os.path.normcase(os.path.realpath(binary)))
+    if spec.get("installer") != "npm":
+        return False
+    entry = _pi_cli_js() if key == "pi" else executable
+    if not entry:
+        return False
+    selected = Path(entry).resolve()
+    return any(selected.is_relative_to(Path(prefix).resolve()) for prefix in (
+        agent_npm_runtime.private_prefix(key=key), agent_npm_runtime.private_prefix(shared=True)) if prefix)
 
 
 def is_bundled(key: str) -> bool:
@@ -582,6 +599,11 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         **({"runtimeRevision": revision} if revision else {}),
         "runtimeIssue": runtime_issue,
         "bundled": bundled,
+        "canUpdate": bool(installed and not bundled and not install_issue and
+                          _owns_update_target(key, spec, binp, managed_install)),
+        "catalogVersion": (managed_agents.OPENCODE_VERSION if key == "opencode" else
+                           (spec.get("nativeRelease") or {}).get("version") or
+                           (spec.get("pythonPackage") or {}).get("version") or spec.get("version") or ""),
         "canUninstall": can_uninstall(key),
         "bin": binp,
         # Display Pi's actual Node and cli.js entry point.
@@ -1182,11 +1204,19 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
                 _bin_of(key), stage, str(plan["version"]), timeout=60)
             if stage_issue:
                 raise RuntimeError(stage_issue)
+            def commit_adapter():
+                issue = _runtime_issue(key) or _acp_runtime_issue(key, probe=True)
+                if issue:
+                    raise RuntimeError(issue)
+                if publish:
+                    publish()
+
             dsh_runtime.activate_stage(
                 stage, _data_root(), str(plan["version"]),
-                str(plan.get("sha256") or ""), executable=_bin_of(key))
+                str(plan.get("sha256") or ""), executable=_bin_of(key), commit=commit_adapter)
             stage = ""
-            _say(jid, "DeepSeek Harness 执行运行时已通过完整性校验并启用。")
+            _done(jid, True, f"已安装 {pkg}@{version} 并验证 DeepSeek Harness 执行运行时。", code)
+            return
         except Exception as exc:  # noqa: BLE001
             runtime_detail = "DeepSeek Harness 运行时准备失败：" + str(exc)[:300]
             _say(jid, runtime_detail)
@@ -1202,8 +1232,6 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
             _say(jid, runtime_detail)
     ver = _pkg_version(pkg, root=agent_npm_runtime.private_root()) if verified else _pkg_version(pkg)
     issue = _verified_version_issue(key, ver) or _runtime_issue(key)
-    if code == 0 and key == "dsh" and not issue:
-        issue = _acp_runtime_issue("dsh", probe=True)
     if code == 0 and not issue:
         reported = _selected_cli_version(key, cached=False)
         if not reported:

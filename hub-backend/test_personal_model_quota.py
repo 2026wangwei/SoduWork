@@ -34,6 +34,21 @@ class PersonalModelQuotaTests(unittest.IsolatedAsyncioTestCase):
         first, second = [row for row in catalog["usable"] if row["providerId"] == "custom-local"]
         self.assertNotEqual(first["selectionName"], second["selectionName"])
         choice = second["selectionName"]
+        from app.api import agents
+        self.http._transport.app.include_router(agents.router)
+        machine = {"agents": [{"key": "pi"}], "execution": "runner", "env": {}}
+        with patch.object(agents, "_machines", new=AsyncMock(return_value=[machine])):
+            response = await self.http.get("/api/v1/agent-setup", headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        setup = response.json()
+        choices = [row for row in setup["models"] if row["providerId"] == "custom-local"]
+        self.assertEqual({row["name"] for row in choices}, {first["selectionName"], choice})
+        self.assertTrue(all(row["modelName"] == "local-model" for row in choices))
+        setting = {"key": "pi", "providerId": "custom-local", "model": "local-model"}
+        ambiguous = await self.http.put("/api/v1/agent-setup/model", headers=self.headers, json=setting)
+        self.assertEqual(ambiguous.status_code, 422)
+        saved = await self.http.put("/api/v1/agent-setup/model", headers=self.headers, json={**setting, "model": choice})
+        self.assertEqual(saved.status_code, 200, saved.text)
         params = {"agent": "custom-acp", "model": choice, "provider": "custom-local"}
         config = (await self.http.get("/api/v1/ai-proxy/config", headers=self.headers, params=params)).json()
         self.assertEqual((config["model"], config["label"], config["selectionName"]),

@@ -9,6 +9,23 @@ const model = 'local:model-0123456789abcdef0123456789abcdef';
 const second = 'local:model-abcdef0123456789abcdef0123456789';
 const managed = ['pi', 'qwen', 'opencode', 'dsh', 'kimi', 'codex-harness'];
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
+test('guided selection releases the real device default after an exact enterprise or account-added model is saved', async t => {
+  const f = fixture(t), agentId = 'pi';
+  const module = require('../main/agent-runtime/agent-setup-configuration.cjs');
+  const agent = { key:agentId, modelPick:true, installed:true };
+  for (const source of ['enterprise','personal']) {
+    store.set({ ...scope, agentId, modelName:model });
+    const ctx = { input:{ runnerId:'runner', agentKey:agentId, modelSource:source, modelName:'shared' },
+      agent, machine:{scope:'current-instance'}, identity:{}, currentIdentity:async () => ({}), check() {},
+      models:[{name:'upstream-ref',modelName:'shared',providerId:'selected',own:source === 'personal'}],
+      json:async (_path, body) => ({ok:true, ...body}) };
+    const result = await module.run(ctx, {localModels:f.modelStore,
+      localDefaults:{...store, scopeFromIdentity:() => scope}});
+    assert.equal(result.state,'configured');
+    assert.equal(store.get({...scope,agentId}).configured,false);
+  }
+});
+
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-agent-models-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

@@ -1,8 +1,10 @@
 """ZeroClaw receives the assigned model through its scoped environment."""
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import tomllib
 import unittest
+from unittest.mock import patch
 
 from app.services import enterprise_acp
 
@@ -35,6 +37,28 @@ class ZeroClawRouteTests(unittest.TestCase):
             self.assertIn("soduwork", config["providers"]["models"]["custom"])
             self.assertIn(agent["risk_profile"], config["risk_profiles"])
             self.assertIn(agent["runtime_profile"], config["runtime_profiles"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows folds inherited Python environment names")
+    def test_windows_bridge_preserves_case_sensitive_provider_names_for_the_cli(self):
+        from app.services.acp_bridge import AcpBridge, BridgeError
+        prefix = "ZEROCLAW_providers__models__custom__soduwork__"
+        with TemporaryDirectory() as root:
+            for private in (False, True):
+                llm = {"model": "device" if private else "enterprise", "base": "http://127.0.0.1:65432/v1",
+                       "key": "" if private else "fixture-key", "localOnly": private}
+                route = enterprise_acp.isolated_environment(os.environ, "zeroclaw")
+                enterprise_acp.configure("zeroclaw", route, llm, root, "turn")
+                bridge = AcpBridge(["fixture"], root, "zeroclaw", "workspace")
+                with (patch.dict(os.environ, route, clear=True),
+                      patch("app.services.acp_bridge.subprocess.Popen", side_effect=OSError("capture")) as spawn):
+                    self.assertNotIn(prefix + "model", os.environ.copy())
+                    with self.assertRaises(BridgeError):
+                        bridge.start()
+                child = spawn.call_args.kwargs["env"]
+                self.assertEqual(child.get(prefix + "model"), llm["model"])
+                self.assertEqual(child.get(prefix + "uri"), llm["base"])
+                self.assertEqual(child.get(prefix + "api_key"), llm["key"] or None)
+                self.assertFalse(any(name.startswith(prefix.upper()) for name in child))
 
     def test_keyless_route_drops_previous_key(self):
         credential = "ZEROCLAW_providers__models__custom__soduwork__api_key"

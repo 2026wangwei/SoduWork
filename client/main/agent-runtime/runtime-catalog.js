@@ -36,6 +36,7 @@ function normalize(row) {
     ...(row.runner?.managedProvider || row.managedProvider ?
       { managedProvider: row.runner?.managedProvider || row.managedProvider } : {}),
     ...((row.runner?.vendorModels || row.vendorModels) === true ? { vendorModels: true } : {}),
+    ...(row.install?.setupCommandKind === 'cli' || row.setupCommandKind === 'cli' ? { setupCommandKind: 'cli' } : {}),
     ...(Array.isArray(row.runner?.managedReasoning || row.managedReasoning)
       ? { managedReasoning: [...(row.runner?.managedReasoning || row.managedReasoning)] } : {}),
     ...(row.runner?.managedReasoningModels || row.managedReasoningModels ? {

@@ -35,6 +35,7 @@ if TYPE_CHECKING or __package__:
         opencode_turn_outcome,
         qwen_runtime,
         runtime_images,
+        zeroclaw_enterprise,
     )
     from .acp_access import AccessError, BridgeAccess
     from .acp_process import OwnedProcessGroup, ProcessCleanupError, close_process
@@ -49,6 +50,7 @@ else:  # direct script entry used by source Runner
     import opencode_turn_outcome
     import qwen_runtime
     import runtime_images
+    import zeroclaw_enterprise
     from acp_access import AccessError, BridgeAccess
     from acp_process import OwnedProcessGroup, ProcessCleanupError, close_process
     from acp_transition import Transition
@@ -331,6 +333,8 @@ class AcpBridge:
         flags = ({"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
                  if os.name == "nt" else {"start_new_session": True})
         agent_env = self.access.agent_environment(self.agent_name, os.environ.copy())
+        if self.agent_name == "zeroclaw" and os.name == "nt":
+            zeroclaw_enterprise.restore_windows_provider_names(agent_env)
         agent_env.pop(runtime_images.ENV_KEY, None)
         # This is host control, not provider configuration or a tool environment.
         agent_env.pop(_TASK_OUTPUT_RECOVERY_ENV, None)

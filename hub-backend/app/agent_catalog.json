@@ -315,6 +315,9 @@
         "installer": "npm",
         "pkg": "@agentclientprotocol/claude-agent-acp",
         "version": "0.117.1",
+        "accountArgs": ["--cli", "auth", "login"],
+        "accountGuide": "https://code.claude.com/docs/en/authentication",
+        "accountHow": "在执行机终端运行下方命令，通过 Claude Code 完成授权，返回对话选择账号可用的模型。",
         "source": "https://github.com/agentclientprotocol/claude-agent-acp",
         "blurb": "Claude Code ACP 适配器，随 SDK 安装 Claude 运行程序。",
         "install_how": "由 SoduWork 在所选执行机安装 @agentclientprotocol/claude-agent-acp。",
@@ -356,10 +359,13 @@
         "installer": "npm",
         "pkg": "@tencent-ai/codebuddy-code",
         "version": "2.191.0",
+        "accountArgs": [],
+        "accountGuide": "https://www.codebuddy.cn/docs/cli/quickstart",
+        "accountHow": "在执行机终端启动 CodeBuddy，按提示选择站点并登录。已进入 CodeBuddy 时，可输入 /login 切换账号。",
         "source": "https://www.codebuddy.cn/cli/",
         "blurb": "腾讯 CodeBuddy Code 官方 CLI。",
         "install_how": "由 SoduWork 在所选执行机安装 @tencent-ai/codebuddy-code。",
-        "config_how": "从管理页选择兼容的企业模型，然后运行「测一下」验证连接。",
+        "config_how": "企业模型和自己添加的模型可在管理页选择。要使用厂商账号，请在执行机登录，再到本机对话中选择该账号的模型。",
         "config_path": "",
         "probe": "acp"
       }
@@ -408,6 +414,9 @@
         "installer": "npm",
         "pkg": "@github/copilot",
         "version": "1.0.125",
+        "accountArgs": ["login"],
+        "accountGuide": "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli",
+        "accountHow": "在执行机终端运行下方命令，用具有 Copilot 访问权限的 GitHub 账号完成浏览器或设备码授权。",
         "platforms": [
           "darwin-arm64",
           "darwin-x64",
@@ -419,7 +428,7 @@
         "source": "https://github.com/github/copilot-cli",
         "blurb": "GitHub Copilot CLI，使用执行机的 GitHub 授权。",
         "install_how": "由 SoduWork 在所选执行机安装 @github/copilot。",
-        "config_how": "从管理页选择兼容的企业模型，然后运行「测一下」验证连接。",
+        "config_how": "企业模型和自己添加的模型可在管理页选择。要使用厂商账号，请在执行机登录，再到本机对话中选择该账号的模型。",
         "config_path": "",
         "probe": "acp"
       }
@@ -510,7 +519,7 @@
       },
       "install": {
         "installer": "manual",
-        "accountArgs": [],
+        "accountArgs": ["auth", "login"],
         "source": "https://docs.devin.ai/cli",
         "blurb": "Devin CLI · ACP",
         "install_how": "按 Devin CLI 文档安装与执行机平台匹配的 devin，并加入 PATH。",
@@ -679,7 +688,7 @@
           "win32-arm64",
           "win32-x64"
         ],
-        "accountArgs": [],
+        "accountArgs": ["login"],
         "source": "https://x.ai/cli",
         "blurb": "xAI Grok Build 官方 CLI。",
         "install_how": "由 SoduWork 在所选执行机安装 @xai-official/grok。",
@@ -720,7 +729,7 @@
       },
       "install": {
         "installer": "manual",
-        "accountArgs": [],
+        "accountArgs": ["login"],
         "source": "https://dev.meta.ai/docs/muse-code",
         "blurb": "Muse Code · ACP",
         "install_how": "在执行机安装 muse，完成账号配置后重新探测。",
@@ -847,6 +856,8 @@
           "login"
         ],
         "source": "https://antigravity.google/docs/getting-started/",
+        "accountGuide": "https://antigravity.google/docs/install/",
+        "accountHow": "在执行机终端启动 Antigravity 登录，按提示选择个人 Google 账号或有权使用的 Google Cloud 项目并完成授权。",
         "blurb": "Google Antigravity · ACP",
         "install_how": "在执行机安装 agy，完成账号配置后重新探测。",
         "config_how": "安装支持 ACP 的 Antigravity CLI，并将其命令加入 Runner 的 PATH。",
@@ -905,10 +916,13 @@
         "pkg": "@minimax-ai/code",
         "previousPackages": ["@minimax-ai/code-acp"],
         "version": "0.8.8",
+        "accountArgs": [],
+        "accountGuide": "https://github.com/MiniMax-AI/minimax-code#2-sign-in-or-bring-your-own-api-key",
+        "accountHow": "在执行机终端启动 MiniMax Code，在 CLI 中输入 /login，选择中国大陆或国际站账号并完成浏览器授权。",
         "source": "https://agent.minimax.io",
         "blurb": "MiniMax Code · ACP",
         "install_how": "",
-        "config_how": "从管理页选择兼容的企业模型，然后运行「测一下」验证连接。",
+        "config_how": "企业模型和自己添加的模型可在管理页选择。要使用厂商账号，请在执行机登录，再到本机对话中选择该账号的模型。",
         "config_path": "",
         "probe": "acp"
       }
@@ -946,6 +960,7 @@
         "accountArgs": [
           "onboard"
         ],
+        "setupCommandKind": "cli",
         "source": "https://docs.openclaw.ai/install",
         "blurb": "OpenClaw CLI，通过 ACP 连接自己的 Gateway。",
         "install_how": "由 SoduWork 在所选执行机安装 openclaw。",
@@ -1051,6 +1066,7 @@
         "accountArgs": [
           "setup"
         ],
+        "setupCommandKind": "cli",
         "source": "https://github.com/esengine/DeepSeek-Reasonix",
         "blurb": "Reasonix CLI，包含所选平台的本地程序。",
         "install_how": "由 SoduWork 在所选执行机安装 reasonix。",

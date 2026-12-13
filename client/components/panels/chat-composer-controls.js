@@ -440,7 +440,7 @@
           if (response?.ok === false || !Array.isArray(response?.usable)) throw new Error('Model catalog unavailable');
           nativeReason = response.vendorCatalogUnavailable && !response.usable.some(row => row.modelSource === 'vendor') ?
             tx('无法读取厂商账号模型，请检查 CLI 安装、登录状态和执行机版本。') : '';
-          const subtitle = row => [...new Set([modelRuntime.vendorModels && !current.cloudHandoff && row.modelSource !== 'vendor' ? 'SoduWork' : '',
+          const subtitle = row => [...new Set([global.ComposeModelPicker?.sourceLabel?.(modelRuntime, row, current.cloudHandoff),
             row.providerName, row.keyFrom === 'mine' ? '自己的额度' : ''].filter(Boolean))].join(' · ');
           const deviceLocal = row => row.localOnly === true || String(row.name || '').startsWith('local:');
           const allowed = row => row && (row.modelSource === 'vendor' || global.ComposeModelPicker?.eligibleManagedRow?.(modelRuntime, row) !== false) &&
