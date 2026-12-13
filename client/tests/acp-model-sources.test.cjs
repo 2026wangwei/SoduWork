@@ -42,7 +42,7 @@ test('vendor and enterprise choices with the same model ID reach different execu
     async rpc(op, arg) {
       if (op === 'runtime.models') return { ok: true, data: { ok: accountAvailable,
         vendorModels: true, catalogAvailable: true, models: [{ id, label: 'Vendor model',
-          reasoningLevels: ['low', 'high'], defaultReasoning: 'high' }] } };
+          reasoningLevels: ['off', 'low', 'high'], defaultReasoning: 'high' }] } };
       if (op === 'job.stop') return { ok: true, data: { ok: true } };
       if (op === 'job.dispatch' || op === 'job.comment') {
         sent.push(arg);
@@ -65,7 +65,9 @@ test('vendor and enterprise choices with the same model ID reach different execu
     sessions.push(session); return { session, handle: getRunnerSessionDetails(session).handle };
   }
   const { session, handle } = await open(false);
-  assert.deepEqual(session.snapshot().thinking.levels, ['low', 'high']);
+  assert.deepEqual(session.snapshot().thinking.levels, ['off', 'low', 'high']);
+  assert.equal((await handle.setThinkingLevel('off')).thinking.enabled, false);
+  assert.equal((await handle.setThinkingLevel('high')).thinking.enabled, true);
   assert.equal((await session.send({ text: 'Use vendor' }).completion).ok, true);
   assert.deepEqual(fetches, []);
   assert.deepEqual(sent[0].cfg.agentExecution, { model: id, reasoningEffort: 'high' });

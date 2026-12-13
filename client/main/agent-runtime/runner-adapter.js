@@ -637,7 +637,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
     if (!levels?.length) return null;
     const declared = model.defaultReasoning || model.thinkingLevel;
     const defaultLevel = levels.includes(declared) ? declared : levels.includes('medium') ? 'medium' : levels[0];
-    return { supported: true, enabled: true, levels, defaultLevel, level: levels.includes(preferred) ? preferred : defaultLevel };
+    const level = levels.includes(preferred) ? preferred : defaultLevel;
+    return { supported: true, enabled: level !== 'off', levels, defaultLevel, level };
   }
   let prepared = modelName.startsWith(modelChoice.VENDOR_PREFIX) ? await resolveVendor(modelName, selectionProviderId) : accountModel
     ? { ok: !absentAccountModel, model: { id: modelName, name: modelName || displayName, baseUrl: '', key: '' },
