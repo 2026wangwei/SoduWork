@@ -30,7 +30,7 @@ async send(text, turnAttachments, sendOptions) {
            queued turn never owns or cleans up. */
         if (!turn.internal && !turn.fromQueue && (ctx.inFlight || ctx.turnQueue.size() || ctx.turnQueue.active() ||
             ctx.modelSelection.needsApply() || ctx.piSession.thinkingLevel !== ctx.thinkingChoice.level)) {
-          const item = ctx._enqueueTurn(rawText, turnAttachments, { ...turn, ...ctx.captureTurn(turn) });
+          const item = ctx._enqueueTurn(rawText, turnAttachments, { ...turn, ...ctx.modelSelection.captureTurn(turn) });
           if (!item) return { ok: false, reason: '这条需求已有一轮在执行或排队中，请等它完成后再发送新消息' };
           ctx._drainTurns();
           return item.completion;

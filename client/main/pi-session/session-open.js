@@ -67,7 +67,6 @@ async function open(opts) {
     get modelSelection() { return modelSelection; },
     get thinkingChoice() { return thinkingChoice; },
     get setThinkingChoice() { return setThinkingChoice; },
-    get captureTurn() { return captureTurn; },
     get openStarted() { return openStarted; },
     get opts() { return opts; },
     get persistedScope() { return persistedScope; }, set persistedScope(value) { persistedScope = value; },
@@ -614,15 +613,8 @@ async function open(opts) {
     }
     return { ok: true, thinking: thinkingChoice };
   }
-  function captureTurn(options) {
-    const picked = modelSelection.captureTurn(options);
-    if (options?.taskId && !options.controlled) {
-      const selected = modelSelection.captureTurn();
-      if (picked.modelName !== selected.modelName || picked.modelProviderId !== selected.modelProviderId) return { ...picked, thinkingLevel: undefined };
-    }
-    return { ...picked, thinkingLevel: thinkingChoice.level };
-  }
   const modelSelection = require('../conversation/model-selection').create({
+    captureThinkingLevel: () => thinkingChoice.level,
     name: modelName, model: prep.model, providerId: prepProviderId,
     generation: modelConfig.generation,
     resolve: async (name, providerId) => {
