@@ -94,6 +94,41 @@ test('vendor and enterprise choices with the same model ID reach different execu
   assert.equal((await archived.handle.selectModel(vendor)).ok, true);
 });
 
+test('an account-only archive resolves its original bare model or CLI default only against that account', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-account-history-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const agent = 'claude-acp', requested = [];
+  let enterpriseReads = 0;
+  const adapter = createRunnerRuntimeAdapter({ app: { getPath: () => dir }, runtimeSpec: catalog.runtime(agent),
+    modelConfig: { async fetchModel() { enterpriseReads++; throw Error('Unexpected enterprise lookup'); } },
+    runnerRuntime: { async rpc(op, params) {
+      if (op === 'runtime.models') {
+        requested.push(params.model || '');
+        return { ok: true, data: { ok: true, vendorModels: true, catalogAvailable: true,
+          nativeDefaultAvailable: true, models: [{ id: 'native-model', label: 'My model' }] } };
+      }
+      return { ok: true, data: { ref: params.ref, cli: agent, status: 'done', items: [] } };
+    } } });
+  for (const modelName of ['', 'native-model', 'retired']) {
+    const session = await adapter.resumeSession({ native: { runner: { openOptions: {
+      ref: 'old-chat', cwd: dir, resumePath: 'archived-' + (modelName || 'default'), modelName,
+    } } } });
+    try {
+      const selection = session.snapshot().modelSelection;
+      assert.equal(selection.name, modelName ? choice.vendorModelRef(agent, modelName) : '');
+      if (!modelName) {
+        assert.deepEqual(requested, [], 'Reopening an unselected account never invents a named model');
+        const handle = getRunnerSessionDetails(session).handle;
+        assert.equal((await handle.selectModel(choice.vendorModelRef(agent, ''))).ok, true);
+      }
+      assert.equal(requested.at(-1), modelName);
+      assert.equal(Boolean(selection.model.unavailable), modelName === 'retired');
+      if (modelName === 'retired') assert.equal(session.send({ text: 'Keep original choice' }).accepted, false);
+    } finally { await session.dispose(); }
+  }
+  assert.equal(enterpriseReads, 0);
+});
+
 test('quota admission keeps account references out of enterprise lookup, including account-only agents', async () => {
   const calls = [], auth = async (...args) => calls.push(args);
   const now = Math.floor(Date.now() / 1000);

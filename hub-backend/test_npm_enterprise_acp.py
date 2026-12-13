@@ -10,6 +10,47 @@ from app.services import npm_enterprise_acp
 
 
 class NpmEnterpriseAcpTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows SQLite backup path limit")
+    def test_mcode_compacts_only_long_profiles_and_scopes_external_storage_to_the_runner(self):
+        from app.services import enterprise_acp
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, LOCALAPPDATA=directory):
+            scratch = Path(directory).resolve()
+            route = {"base": "http://localhost/v1", "provider": "fixture", "model": "fixture", "key": "fixture-only"}
+            # The standard source-service Runner root on Windows is 80 characters long.
+            default = scratch / ("r" * max(1, 80 - len(str(scratch)) - 1))
+            deep = default / ("d" * 82)
+            legacy = enterprise_acp._home(str(scratch), "mcode", "session", route)
+            compact = enterprise_acp._home(str(default), "mcode", "session", route)
+            fallback = enterprise_acp._home(str(deep), "mcode", "session", route)
+            self.assertEqual(legacy.parent, scratch / "agent-runtimes" / "models")
+            self.assertEqual(compact.parent, default / "m")
+            self.assertEqual(fallback.parent, scratch / "SoduWork" / "mcode")
+            self.assertEqual(compact.name, legacy.name)
+            self.assertEqual(fallback, enterprise_acp._home(str(deep), "mcode", "session", {**route, "key": "rotated"}))
+            self.assertEqual(4, len({fallback, enterprise_acp._home(str(deep / "other"), "mcode", "session", route),
+                                     enterprise_acp._home(str(deep), "mcode", "other", route),
+                                     enterprise_acp._home(str(deep), "mcode", "session", {**route, "provider": "other"})}))
+            self.assertTrue(all(len(str(path).encode("utf-16-le")) <= 264 for path in (legacy, compact, fallback)))
+            with patch.object(Path, "mkdir", side_effect=PermissionError):
+                with self.assertRaisesRegex(enterprise_acp.ModelRouteError, "可写"):
+                    enterprise_acp._home(str(deep), "mcode", "unwritable", route)
+
+    @unittest.skipUnless(os.name == "nt", "Windows data-directory junction")
+    def test_mcode_does_not_write_through_a_redirected_private_directory(self):
+        import _winapi
+
+        from app.services import enterprise_acp
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, LOCALAPPDATA=directory):
+            scratch = Path(directory).resolve()
+            foreign = scratch / "foreign"
+            foreign.mkdir()
+            _winapi.CreateJunction(str(foreign), str(scratch / "SoduWork"))
+            with self.assertRaisesRegex(enterprise_acp.ModelRouteError, "其他位置"):
+                enterprise_acp._home(str(scratch / ("long" * 30)), "mcode", "session", {})
+            self.assertEqual([], list(foreign.iterdir()))
+
     def test_mcode_old_private_launcher_offers_reinstallation_and_is_not_the_full_runtime(self):
         from app.services import agent_setup
 

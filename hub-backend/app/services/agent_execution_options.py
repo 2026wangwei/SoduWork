@@ -11,7 +11,6 @@ import re
 
 from ..agent_catalog import AGENTS, gateway_model_kinds
 
-
 CODEX_KIND = "local:codex"
 # Keep one collection identity: local ACP registration updates the same view
 # already imported by execution/model consumers, without restarting sessions.

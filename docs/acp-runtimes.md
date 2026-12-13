@@ -42,7 +42,7 @@
 
 企业模型验收在 Windows x64 上完成，使用固定版 CLI、空白用户目录和本机 Chat Completions 测试服务。每项均验证 ACP 建立会话、请求携带的模型和凭据、模型返回的文本。真实企业网关和厂商订阅仍需用预期账号执行一次测试。Factory Droid 即使自行配置模型，也需要厂商授权。DevEco 首次使用需要用户确认产品协议。
 
-Qoder 国际版和中国版均需登录。支持自带密钥的个人套餐可在 `/model` 的 **Custom** 页选择该账号开放的供应商和型号。MiniMax Code 安装完整的 `@minimax-ai/code`。已有旧启动器的执行机可在管理页重新安装。MiniMax 的会话数据库需要较短的本地数据路径和支持硬链接的文件系统。[Qoder CLI 模型配置](https://docs.qoder.com/cli/custom-models) · [Qoder CLI CN 模型配置](https://docs.qoder.cn/cli/custom-models)
+Qoder 国际版和中国版均需登录。支持自带密钥的个人套餐可在 `/model` 的 **Custom** 页选择该账号开放的供应商和型号。MiniMax Code 安装完整的 `@minimax-ai/code`。已有旧启动器的执行机可在管理页重新安装。在 Windows 上，Runner 会为 MiniMax 的数据库备份预留路径长度，优先使用自己的数据目录。自定义根路径过长时，会在当前用户的 `LocalAppData/SoduWork/mcode` 下为该执行机和模型配置单独建目录。如果两处都太长，请缩短 Runner 数据目录。所在文件系统需要支持硬链接。[Qoder CLI 模型配置](https://docs.qoder.com/cli/custom-models) · [Qoder CLI CN 模型配置](https://docs.qoder.cn/cli/custom-models)
 
 OpenClaw 安装后请运行 `openclaw onboard` 配置 Gateway 和模型。启动该 Gateway，再点击 **测一下** 验证 ACP 会话和模型回包。[OpenClaw ACP 桥接](https://docs.openclaw.ai/cli/acp)
 

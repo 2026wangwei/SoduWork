@@ -16,7 +16,7 @@ from pathlib import Path
 
 from ..agent_catalog import PINNED_TOOLCHAINS, valid_runtime_id
 
-_PREPARE_LOCKS = {}
+_PREPARE_LOCKS: dict[tuple[str, str, str], threading.Lock] = {}
 _PREPARE_GUARD = threading.Lock()
 _INSTALLING = ContextVar("agent_install_environment", default=None)
 

@@ -1,4 +1,6 @@
 """Enterprise model settings for npm-delivered ACP agents."""
+import hashlib
+import os
 from pathlib import Path
 
 PROVIDERS = {
@@ -6,6 +8,30 @@ PROVIDERS = {
     "codebuddy": "codebuddy-openai-completions",
     "mcode": "mcode-openai-completions",
 }
+
+
+def windows_mcode_home(root: Path, home: Path) -> Path:
+    from .enterprise_acp import ModelRouteError
+
+    # 0.8.8 appends a 127-code-unit SQLite backup/journal path. A longer
+    # physical home exceeds MAX_PATH (including NUL) before session/new.
+    def fits(path: Path) -> bool:
+        return len(str(path).encode("utf-16-le")) // 2 <= 132
+
+    if fits(home):
+        return home
+    compact = root / "m" / home.name
+    if fits(compact):
+        return compact
+    local = Path(os.environ.get("LOCALAPPDATA") or "")
+    if local.is_absolute():
+        # A shorter physical path matters: MiniMax resolves junctions before
+        # opening SQLite. Keep different Runner data roots isolated here too.
+        scope = os.path.normcase(str(root)) + "\0" + home.name
+        compact = local / "SoduWork" / "mcode" / hashlib.sha256(scope.encode()).hexdigest()[:32]
+        if fits(compact):
+            return compact
+    raise ModelRouteError("MiniMax Code 的 Windows 数据路径过长，请为 Runner 配置较短的私有数据目录。")
 
 
 def configure(key: str, env: dict, llm: dict, home: Path) -> None:

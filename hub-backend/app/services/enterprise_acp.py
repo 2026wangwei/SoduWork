@@ -82,9 +82,14 @@ def _home(root: str, agent: str, ref: str, llm: dict) -> Path:
         scope.append(llm["thinkingLevel"])
     base = Path(root).resolve()
     home = base / "agent-runtimes" / "models" / hashlib.sha256(json.dumps(scope).encode()).hexdigest()[:32]
-    if home.resolve() != home:
-        raise ModelRouteError("受管模型目录指向了其他位置，请检查执行机的数据目录。")
-    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if agent == "mcode" and os.name == "nt":
+        home = npm_enterprise_acp.windows_mcode_home(base, home)
+    try:
+        if home.resolve() != home:
+            raise ModelRouteError("受管模型目录指向了其他位置，请检查执行机的数据目录。")
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ModelRouteError("无法创建受管模型目录，请确认执行机的数据目录可写。") from exc
     return home
 
 

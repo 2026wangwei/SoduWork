@@ -613,6 +613,12 @@ async function createRunnerHandle(request, defaults, initialSession) {
     accessControl = capability;
   }
   const allowHistoricalModel = !opts.startDeviceSegment && Boolean(resumedRef || opts.resumedConversation);
+  // A bare wire id in an account-only archive belongs to the same CLI account.
+  // An empty legacy choice stays unselected until the catalog confirms a model.
+  if (allowHistoricalModel && modelName && accountModel && runtimeSpec.vendorModels && !selectionProviderId &&
+      !modelName.startsWith(modelChoice.VENDOR_PREFIX)) {
+    modelName = modelChoice.vendorModelRef(adapterId, modelName) || modelName;
+  }
   async function resolveVendor(name, providerId) {
     const ref = modelChoice.parseVendorModelRef(name);
     if (!ref || ref.agent !== adapterId || !runtimeSpec.vendorModels || providerId)
@@ -640,7 +646,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       { app, allowLocal: true, allowHistorical: allowHistoricalModel,
         providerId: selectionProviderId });
   const historicalVendor = modelChoice.parseVendorModelRef(modelName);
-  if (!prepared.ok && allowHistoricalModel && historicalVendor?.agent === adapterId && !selectionProviderId) {
+  if (!prepared?.ok && allowHistoricalModel && historicalVendor?.agent === adapterId && !selectionProviderId) {
     prepared = { ok: true, model: { id: modelName, label: historicalVendor.id || '厂商账号默认模型',
       vendorAccount: true, unavailable: true } };
   }
