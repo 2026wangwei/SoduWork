@@ -422,6 +422,50 @@ test('declared alias protocols expose thinking controls while explicit off polic
   }
 });
 
+test('a Runner or cloud model without an effort adapter cannot publish a local thinking toggle or dispatch saved effort', async () => {
+  for (const [id, location] of [['qwen', 'local'], ['pi', 'cloud']]) {
+    const f = fixture(); f.agent(id); f.location(location); f.start();
+    const catalog = { usable: [
+      { name: 'gpt-5.4', providerId: 'org', reasoning: true, thinkingLevels: ['off', 'high'] },
+      { name: 'glm-5.3', providerId: 'org', thinkingMode: 'always' },
+    ] };
+    f.requests[0].resolve(catalog); await f.picker.ready();
+    for (const model of catalog.usable) {
+      f.choose(model.name, false, 'org');
+      assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /data-thinking-toggle|data-effort-slider/, id);
+      assert.match(f.nodes.cpModelPop.innerHTML, /由底座自身管理/);
+      assert.equal(f.picker.value().thinkingLevel, '');
+    }
+    if (id === 'qwen') {
+      const restored = f.picker.restoreSelection({ adapterId: id, modelName: 'gpt-5.4', providerId: 'org', thinkingLevel: 'high' });
+      await tick(); f.requests.at(-1).resolve(catalog); await restored;
+      assert.equal(f.picker.value().thinkingLevel, '');
+    }
+  }
+});
+
+test('Pi binary thinking shows the actual mode and resets on a same-name provider change', async () => {
+  const f = fixture(); f.start();
+  f.requests[0].resolve({ usable: ['a', 'b'].map(providerId => ({
+    name: 'binary', providerId, reasoning: true, supportsReasoningEffort: false, thinkingLevels: ['off', 'high'],
+  })) });
+  await f.picker.ready(); f.choose('binary', false, 'a');
+  f.nodes.cpModelPop.click({ stopPropagation() {}, target: { closest: s => s === '[data-thinking-toggle]' } });
+  assert.equal(f.picker.value().thinkingLevel, 'high');
+  assert.match(f.nodes.cpModelPop.innerHTML, /<i>已开启<\/i>/);
+  f.choose('binary', false, 'b');
+  assert.equal(f.picker.value().thinkingLevel, '');
+  assert.match(f.nodes.cpModelPop.innerHTML, /aria-checked="false"/);
+});
+
+test('a Pi model with no enabled thinking levels does not offer a switch that cannot turn on', async () => {
+  const f = fixture(); f.start();
+  f.requests[0].resolve({ usable: [{ name: 'gpt-5.4', reasoning: true, thinkingLevels: ['off'] }] });
+  await f.picker.ready(); f.choose('gpt-5.4');
+  assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /data-thinking-toggle|data-effort-slider/);
+  assert.equal(f.picker.value().thinkingLevel, '');
+});
+
 test('a capability refresh or directory restore cannot dispatch effort after thinking is disabled', async () => {
   const f = fixture(), model = { name: 'sample', providerId: 'team' };
   f.start();

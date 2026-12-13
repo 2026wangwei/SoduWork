@@ -357,7 +357,7 @@
       const model = selectedEffortModel(selected), key = effortKey(selected);
       if (!effortChoices(model).includes(selected[key])) selected[key] = defaultEffort(model);
     } else if (!selected.unavailable && selected.thinkingLevel) {
-      const profile = thinkingProfile(pickedModel(selected));
+      const profile = toggleProfile(pickedModel(selected));
       if (!profile.supported || !profile.levels.includes(selected.thinkingLevel)) selected.thinkingLevel = '';
     }
   }
@@ -419,9 +419,17 @@
     if (fixedGlm || mode === 'always' || value.thinkingAlwaysOn || config.thinkingAlwaysOn) map.off = null;
     const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].filter(level => map[level] !== null &&
       (Array.isArray(declared) ? declared.includes(level) : !['xhigh', 'max'].includes(level) || map[level] !== undefined));
+    if (!levels.some(level => level !== 'off')) return { supported: false, canDisable: false, levels: [] };
     return { supported, canDisable: supported && levels.includes('off'), levels,
       onLevel: levels.includes('medium') ? 'medium' : levels.find(level => level !== 'off') || 'low',
       unknown: !supported && reasoning === null };
+  }
+
+  // Only direct Pi can apply the binary thinking setting. Runner adapters
+  // must explicitly declare their available efforts and use the shared card.
+  function toggleProfile(model) {
+    return !cloud() && runtime().id === 'pi' ? thinkingProfile(model)
+      : { supported: false, canDisable: false, runtimeManaged: true };
   }
 
   function piEffortLevels(model) {
@@ -442,7 +450,7 @@
 
   function managedHtml(selected) {
     const selectedModel = pickedModel(selected);
-    const thinkingInfo = thinkingProfile(selectedModel);
+    const thinkingInfo = toggleProfile(selectedModel);
     const canThink = thinkingInfo.supported;
     const canDisable = thinkingInfo.canDisable;
     const thinkingOn = canThink && (!canDisable || (selected.thinkingLevel && selected.thinkingLevel !== 'off'));
@@ -464,11 +472,12 @@
     const thinkingLabel = !canThink
       ? '\u5f53\u524d\u6a21\u578b\u4e0d\u63d0\u4f9b\u53ef\u63a7\u601d\u8003'
       : (!canDisable ? '\u5df2\u5f00\u542f \u00b7 \u6a21\u578b\u56fa\u5b9a\u601d\u8003'
-        : (thinkingOn ? '\u5df2\u5f00\u542f \u00b7 \u4e2d\u7b49\u5f3a\u5ea6' : '\u5df2\u5173\u95ed \u00b7 \u66f4\u5feb\u54cd\u5e94'));
+        : (thinkingOn ? '已开启' : '\u5df2\u5173\u95ed \u00b7 \u66f4\u5feb\u54cd\u5e94'));
     const thinkingHint = !canThink ? '\u8bf7\u5207\u6362\u5230\u63a8\u7406\u6a21\u578b\u540e\u4f7f\u7528'
       : (!canDisable ? '\u5f53\u524d\u6a21\u578b\u4e0d\u652f\u6301\u5173\u95ed\u601d\u8003' : '\u53ea\u5bf9\u672c\u6b21\u65b0\u5efa\u7684\u4f1a\u8bdd\u751f\u6548');
     const thinking = !canThink ? '<div class="cp-model-summary"><span>思考模式</span><span>' +
-      (thinkingInfo.unknown ? '由服务决定 · 未确认' : '不支持') + '</span></div>' : '<div class="cp-thinking' + (thinkingOn ? ' on' : '') + '">' +
+      (thinkingInfo.runtimeManaged ? '由底座自身管理' : thinkingInfo.unknown ? '由服务决定 · 未确认' : '不支持') +
+      '</span></div>' : '<div class="cp-thinking' + (thinkingOn ? ' on' : '') + '">' +
       '<span class="cp-thinking-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 2.5v3m0 9v3M2.5 10h3m9 0h3M4.7 4.7l2.1 2.1m6.4 6.4 2.1 2.1m0-10.6-2.1 2.1m-6.4 6.4-2.1 2.1"/><circle cx="10" cy="10" r="3.2"/></svg></span>' +
       '<span class="cp-thinking-copy"><b>\u601d\u8003\u6a21\u5f0f</b><i>' + thinkingLabel + '</i><small>' + thinkingHint + '</small></span>' +
       '<button type="button" class="cp-thinking-switch" role="switch" aria-checked="' + (thinkingOn ? 'true' : 'false') + '" data-thinking-toggle' + (canThink && canDisable ? '' : ' disabled') + '><span></span><em class="sr-only">\u5207\u6362\u601d\u8003\u6a21\u5f0f</em></button></div>';
@@ -783,7 +792,10 @@
     selected.unavailable = false;
     selected.catalogUnavailable = false;
     selected.carriedChoice = false;
-    if (sharedEffort(row) && (selected.modelName !== id || selected.providerId !== String(providerId || ''))) { selected.reasoningEffort = ''; selected.thinkingLevel = ''; }
+    if (row.id !== 'codex' && (selected.modelName !== id || selected.providerId !== String(providerId || ''))) {
+      selected.reasoningEffort = '';
+      selected.thinkingLevel = '';
+    }
     selected.modelName = String(id || '');
     selected.providerId = String(providerId || '');
     selected.providerName = '';
@@ -794,7 +806,7 @@
     if (sharedEffort(row)) { nativeView = 'effort'; searchQuery = ''; }
     else if (row.id !== 'codex') {
       const picked = pickedModel(selected) || (selected.modelName ? null : enterpriseModels[0]);
-      const info = thinkingProfile(picked);
+      const info = toggleProfile(picked);
       if (!info.supported) selected.thinkingLevel = '';
       else if (!info.canDisable) selected.thinkingLevel = fixedThinkingLevel(info, selected.thinkingLevel);
     }
@@ -1009,7 +1021,7 @@
       if (thinkingToggle) {
         const selected = state(runtime().id);
         const picked = pickedModel(selected) || (selected.modelName ? null : enterpriseModels[0]);
-        const info = thinkingProfile(picked);
+        const info = toggleProfile(picked);
         if (info.supported && info.canDisable) {
           global.ComposeDirectoryPreferences?.selectionCommitted?.();
           selected.thinkingLevel = selected.thinkingLevel && selected.thinkingLevel !== 'off' ? 'off' : info.onLevel;
@@ -1168,9 +1180,9 @@
         return { modelName: selected.modelName, providerId: vendor ? '' : picked?.providerId || '',
           reasoningEffort: vendor ? level : '', thinkingLevel: vendor ? '' : level };
       }
-      const info = thinkingProfile(picked);
-      return { modelName: selected.modelName, providerId: picked?.providerId || '', reasoningEffort: '', thinkingLevel: info.supported && !info.canDisable
-        ? fixedThinkingLevel(info, selected.thinkingLevel) : (selected.thinkingLevel || '') };
+      const info = toggleProfile(picked);
+      const level = !info.supported ? '' : info.canDisable ? selected.thinkingLevel : fixedThinkingLevel(info, selected.thinkingLevel);
+      return { modelName: selected.modelName, providerId: picked?.providerId || '', reasoningEffort: '', thinkingLevel: level };
     }
     return { modelName: '', reasoningEffort: '' };
   }

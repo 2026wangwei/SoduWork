@@ -88,7 +88,7 @@ module.exports = async function verifyRuntimeMatrix({ js, click, until }) {
           await click('[data-effort-slider]', .99);
           assert.equal((await value()).thinkingLevel, 'high');
           assert.equal((await value()).reasoningEffort, '');
-        } else if (runtime.managedProvider) {
+        } else {
           assert.equal(await present('[data-effort-slider]:enabled, [data-thinking-toggle]:enabled'), false);
           assert.equal((await value()).thinkingLevel, '');
         }
