@@ -144,6 +144,9 @@ def executable_command(key: str, executable: str) -> list[str]:
     node = agent_npm_runtime.node_env(key, engine=engine, executable=executable)
     if not node.get('ok'):
         raise RuntimeError(node.get('why') or 'Agent Node runtime is unavailable')
+    if key == "claude-acp" and sys.platform == "win32":
+        loader = Path(__file__).with_name("claude_windows_cli.cjs")
+        return [node['nodePath'], "--require", str(loader), entry]
     return [node['nodePath'], entry]
 
 

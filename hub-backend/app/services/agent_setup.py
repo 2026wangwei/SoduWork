@@ -11,7 +11,6 @@ import logging
 import os
 import platform
 import re
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -34,6 +33,7 @@ from . import (
     managed_agents,
 )
 from .acp_agents import runtime_issue as _acp_runtime_issue
+from .agent_account_command import account_command
 from .agent_messages import decorate as _decorate_agent
 from .agent_npm_runtime import node_env
 from .agent_setup_probe import (
@@ -196,10 +196,7 @@ def _account_setup(key: str, executable: str) -> dict:
         command = [*acp_agents.executable_command(key, executable), *spec["accountArgs"]]
     except RuntimeError:
         return {}
-    if _WIN:
-        quoted = " ".join("'" + arg.replace("'", "''") + "'" for arg in command)
-        return {"shell": "PowerShell", "command": "& " + quoted}
-    return {"shell": "sh", "command": shlex.join(command)}
+    return account_command(key, command)
 
 
 def _verified_version_issue(key: str, actual: str) -> str:
