@@ -172,6 +172,16 @@
       });
       if (!opened) throw new Error('验收会话未能打开，需求仍保留在待验收，可重试');
       assertCurrent();
+      const session = global.NativeChat?.sessionInfo?.();
+      const reviewId = String(opts.approvalId || '') || 'direct:' + id;
+      if (mode === 'auto' && session?.acceptanceSession === true && String(session.acceptanceTaskId || '') === id &&
+          (String(session.acceptanceApprovalId || '') || 'direct:' + id) === reviewId) {
+        // Navigation can reset the source renderer. Persist the opened-review receipt
+        // against the confirmed target and frozen version before calling its old UI.
+        global.ChatAcceptanceResults?.rememberHandoff?.({ sessionId: session.sessionId, taskId: id,
+          approvalId: reviewId,
+          artifactVersionId: context?.artifactVersionId, mode });
+      }
       await opts.onOpened?.(opts.approvalId || '', mode);
       assertCurrent();
       return true;

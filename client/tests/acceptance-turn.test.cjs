@@ -137,6 +137,181 @@ test('automatic review offers bound evidence references to the model and retains
     checks: [{ criterion: 'c1', result: 'pass', evidence: 'Read the entire file and counted 400 words', evidenceRefs: refs }] }));
   await turn.afterTurn('completed');
   assert.deepEqual(f.calls.find(call => call.body).body.report.checks[0].evidenceRefs, refs);
+  assert.ok(turn.text.includes('"evidenceRefs": [\n        {\n          "kind": "file"'));
+  assert.match(turn.text, /不要填附件 ID 字符串/);
+});
+
+test('legacy attachment-ID strings become the unique Hub-issued fixed-version references for every criterion', async t => {
+  const id = '00000000-0000-4000-8000-000000000001';
+  const ref = { kind: 'file', ref: id, fingerprint: 'a'.repeat(64) };
+  const criteria = ['主题', '年级', '字数'].map((label, index) => ({ id: 'c' + index, label }));
+  const f = fixture(t, { criteria, attachmentIds: [id],
+    attachments: [{ id, filename: '春天短文.html', evidenceMeta: { sha256: ref.fingerprint }, size: 100 }],
+    evidenceRefOptions: [ref] });
+  const turn = await prepare({ identity: {}, taskId: 't', requested: { acceptanceMode: 'auto' },
+    runtime: f.runtime, request: f.request });
+  const report = { verdict: 'approve', summary: '已逐项读取固定的春天短文', checks: criteria.map(criterion => ({
+    criterion: criterion.id, result: 'pass', evidence: '已读取 HTML 正文并逐项核对', evidenceRefs: [id] })) };
+  fs.writeFileSync(turn.reportPath, JSON.stringify(report));
+  await turn.afterTurn('completed');
+  const posted = f.calls.filter(call => call.body);
+  assert.equal(posted.length, 1);
+  for (const check of posted[0].body.report.checks) assert.deepEqual(check.evidenceRefs, [ref]);
+  assert.equal(posted[0].body.artifactVersionId, 'v1');
+  assert.equal(posted[0].body.approvalId, 'approval');
+  assert.deepEqual(JSON.parse(fs.readFileSync(turn.reportPath, 'utf8')), report, 'keep the original model report auditable');
+  assert.match(f.notices[0][1], /验收通过/);
+});
+
+test('legacy strings cannot cite unknown, optional, input, ambiguous or other-version attachments', async t => {
+  const ref = { kind: 'file', ref: 'fixed-file', fingerprint: 'a'.repeat(64) };
+  const cases = [
+    { value: 'unknown-file' },
+    { value: 'old-file', optionalAttachments: [{ id: 'old-file', role: 'output' }] },
+    { value: 'input-file', optionalAttachments: [{ id: 'input-file', role: 'input' }],
+      evidenceRefOptions: [ref, { ...ref, ref: 'input-file' }] },
+    { value: 'process-file', optionalAttachments: [{ id: 'process-file', role: 'process' }],
+      evidenceRefOptions: [ref, { ...ref, ref: 'process-file' }] },
+    { value: 'fixed-file', evidenceRefOptions: [] },
+    { value: 'fixed-file', attachmentIds: ['another-file'] },
+    { value: 'fixed-file', evidenceRefOptions: [ref, { ...ref }] },
+    { value: 'fixed-file', evidenceRefOptions: [ref, { ...ref, kind: 'image' }] },
+    { value: 'fixed-file', evidenceRefOptions: [ref, { ...ref, fingerprint: 'b'.repeat(64) }] },
+    { value: 'fixed-file', attachments: [{ id: 'fixed-file' }, { id: 'fixed-file' }] },
+    { value: 'artifact:old-version:files', evidenceRefOptions: [{ ...ref, ref: 'artifact:v1:files' }] },
+  ];
+  for (const { value, ...overrides } of cases) {
+    const f = fixture(t, { attachments: [{ id: 'fixed-file' }], attachmentIds: ['fixed-file'], evidenceRefOptions: [ref], ...overrides });
+    const turn = await prepare({ identity: {}, taskId: 't', requested: { acceptanceMode: 'auto' },
+      runtime: f.runtime, request: f.request });
+    fs.writeFileSync(turn.reportPath, JSON.stringify({ verdict: 'approve', summary: '已核验',
+      checks: [{ criterion: 'c1', result: 'pass', evidence: '已读取成果', evidenceRefs: [value] }] }));
+    await assert.rejects(turn.afterTurn('completed'), error => error.code === 'INVALID_ACCEPTANCE_EVIDENCE_REF' &&
+      error.checkIndex === 0 && error.refIndex === 0);
+    assert.ok(f.calls.every(call => !call.body), value);
+    assert.equal(f.notices.length, 0);
+  }
+});
+
+test('object references are checked against the fixed choices before submission and invalid values are never discarded', async t => {
+  const ref = { kind: 'file', ref: 'fixed-file', fingerprint: 'a'.repeat(64) };
+  const cases = [
+    null, ['fixed-file', 'fixed-file'], [{ ...ref, ref: 'old-file' }],
+    [{ ...ref, fingerprint: 'b'.repeat(64) }], [{ ...ref, fingerprint: 'sha256:wrong' }],
+    [{ ...ref, kind: 'text' }], [{ ...ref, extra: 'not allowed' }],
+    [{ ...ref, note: 'x'.repeat(1001) }], [ref, ref],
+  ];
+  for (const refs of cases) {
+    const f = fixture(t, { attachments: [{ id: 'fixed-file' }], attachmentIds: ['fixed-file'], evidenceRefOptions: [ref] });
+    const turn = await prepare({ identity: {}, taskId: 't', requested: { acceptanceMode: 'auto' },
+      runtime: f.runtime, request: f.request });
+    fs.writeFileSync(turn.reportPath, JSON.stringify({ verdict: 'approve', summary: '已核验',
+      checks: [{ criterion: 'c1', result: 'pass', evidence: '已读取成果', evidenceRefs: refs }] }));
+    const refIndex = Array.isArray(refs) ? refs.length > 1 ? 1 : 0 : undefined;
+    await assert.rejects(turn.afterTurn('completed'), error => error.code === 'INVALID_ACCEPTANCE_EVIDENCE_REF' &&
+      error.checkIndex === 0 && error.refIndex === refIndex);
+    assert.ok(f.calls.every(call => !call.body));
+    assert.equal(f.notices.length, 0);
+  }
+});
+
+test('omitted and empty references remain compatible with a Hub that does not issue citation choices', async t => {
+  for (const refs of [undefined, []]) {
+    const f = fixture(t);
+    const turn = await prepare({ identity: {}, taskId: 't', requested: { acceptanceMode: 'auto' },
+      runtime: f.runtime, request: f.request });
+    fs.writeFileSync(turn.reportPath, JSON.stringify({ verdict: 'approve', summary: '已核验',
+      checks: [{ criterion: 'c1', result: 'pass', evidence: '已读取成果',
+        ...(refs ? { evidenceRefs: refs } : {}) }] }));
+    await turn.afterTurn('completed');
+    assert.deepEqual(f.calls.find(call => call.body).body.report.checks[0].evidenceRefs, refs);
+  }
+});
+
+test('fixed text and commit object references do not require inventing an attachment mapping', async t => {
+  for (const ref of [
+    { kind: 'text', ref: 'artifact:v1:text', fingerprint: 'a'.repeat(64) },
+    { kind: 'commit', ref: 'artifact:v1:commit', fingerprint: 'b'.repeat(40) },
+  ]) {
+    const f = fixture(t, { evidenceRefOptions: [ref] });
+    const turn = await prepare({ identity: {}, taskId: 't', requested: { acceptanceMode: 'auto' },
+      runtime: f.runtime, request: f.request });
+    const cited = { ...ref, note: '  已读取并核验固定版本  ' };
+    fs.writeFileSync(turn.reportPath, JSON.stringify({ verdict: 'approve', summary: '已核验',
+      checks: [{ criterion: 'c1', result: 'pass', evidence: '已读取成果', evidenceRefs: [cited] }] }));
+    await turn.afterTurn('completed');
+    assert.deepEqual(f.calls.find(call => call.body).body.report.checks[0].evidenceRefs, [cited]);
+  }
+});
+
+test('citation limits match the Hub and duplicate mixed string/object references are rejected', () => {
+  const { normalizeReport } = require('../main/pi-session/acceptance-evidence-refs.cjs');
+  const options = Array.from({ length: 21 }, (_, index) => ({
+    kind: 'file', ref: 'file-' + index, fingerprint: 'a'.repeat(64) }));
+  const context = { options, attachmentIds: options.map(item => item.ref) };
+  const check = refs => ({ criterion: 'c1', result: 'pass', evidence: '已逐项核验', evidenceRefs: refs });
+  const report = checks => ({ verdict: 'approve', summary: '已核验', checks });
+  assert.throws(() => normalizeReport(report([check(options)]), context), /最多引用 20 条/);
+  assert.throws(() => normalizeReport(report([check(['file-0', options[0]])]), context), /重复引用/);
+  const checks = Array.from({ length: 10 }, () => check(options.slice(0, 20)));
+  assert.equal(normalizeReport(report(checks), context).checks.length, 10);
+  assert.throws(() => normalizeReport(report([...checks, check([options[0]])]), context), /总数超过 200 条/);
+});
+
+test('start rechecks detached snapshots of versions, permission, attachment membership and citation fingerprints', async t => {
+  for (const change of ['artifact', 'approval', 'permission', 'attachment', 'fingerprint']) {
+    const ref = { kind: 'file', ref: 'fixed-file', fingerprint: 'a'.repeat(64) };
+    const f = fixture(t, { attachments: [{ id: 'fixed-file' }], attachmentIds: ['fixed-file'], evidenceRefOptions: [ref] });
+    const turn = await prepare({ identity: {}, taskId: 't', requested: { acceptanceMode: 'auto' },
+      runtime: f.runtime, request: f.request });
+    await turn.beforeTurn();
+    fs.writeFileSync(turn.reportPath, JSON.stringify({ verdict: 'approve', summary: '已核验',
+      checks: [{ criterion: 'c1', result: 'pass', evidence: '已读取成果', evidenceRefs: ['fixed-file'] }] }));
+    if (change === 'artifact') f.context.artifactVersionId = 'v2';
+    if (change === 'approval') f.context.approvalId = 'approval-2';
+    if (change === 'permission') f.context.canDecide = false;
+    if (change === 'attachment') f.context.attachments[0].id = 'replacement-file';
+    if (change === 'fingerprint') f.context.evidenceRefOptions[0].fingerprint = 'b'.repeat(64);
+    await assert.rejects(turn.beforeTurn(), /版本已变化|权限已变化/);
+    assert.ok(f.calls.every(call => !call.body), change);
+    assert.equal(f.notices.length, 0);
+  }
+});
+
+test('a committed acceptance with a lost response retries the same normalized report without rerunning or requiring a pending gate', async t => {
+  const ref = { kind: 'file', ref: 'fixed-file', fingerprint: 'a'.repeat(64) };
+  const f = fixture(t, { attachments: [{ id: ref.ref }], attachmentIds: [ref.ref], evidenceRefOptions: [ref] });
+  let committed;
+  const request = async (identity, route, body) => {
+    if (!body) return f.request(identity, route, body);
+    f.calls.push({ route, body });
+    assert.equal(route, '/tasks/t/auto-review');
+    if (!committed) {
+      committed = structuredClone(body);
+      f.context.canDecide = false;
+      f.context.evidenceRefOptions[0].fingerprint = 'b'.repeat(64);
+      f.context.attachments[0].id = 'another-file';
+      throw Error('acceptance response lost');
+    }
+    assert.deepEqual(body, committed, 'retry preserves the prepared fixed version and normalized report');
+    return { ok: true, already: true, verdict: 'approved', closed: true };
+  };
+  const turn = await prepare({ identity: {}, taskId: 't', requested: { acceptanceMode: 'auto' },
+    runtime: f.runtime, request });
+  await turn.beforeTurn();
+  const reads = f.calls.length;
+  fs.writeFileSync(turn.reportPath, JSON.stringify({ verdict: 'approve', summary: '已核验',
+    checks: [{ criterion: 'c1', result: 'pass', evidence: '已读取成果', evidenceRefs: ['fixed-file'] }] }));
+  await assert.rejects(turn.afterTurn('completed'), /response lost/);
+  assert.equal(f.notices.length, 0);
+  const reply = await turn.afterTurn('completed');
+  assert.equal(reply.already, true);
+  assert.equal(f.calls.filter(call => !call.body).length, reads, 'the Hub owns locked final validation and idempotency');
+  assert.deepEqual(committed.report.checks[0].evidenceRefs,
+    [{ kind: 'file', ref: 'fixed-file', fingerprint: 'a'.repeat(64) }]);
+  assert.equal(f.notices.length, 1);
+  await turn.afterTurn('completed');
+  assert.equal(f.calls.filter(call => call.body).length, 2, 'the confirmed receipt is not sent twice');
 });
 
 function writeEvidenceReport(turn, refs, criteria = [{ id:'c1' }]) {

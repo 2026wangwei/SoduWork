@@ -512,9 +512,11 @@ function publicArtifact(ref, item, link) {
     ...(item.handoffIssue ? { handoffIssue: item.handoffIssue } : {}),
     ...(archiveReaders.has(item) ? { archivedReadOnly: true } : {}),
     ...(archiveReaders.has(item) && item.versionId && item.previewOf ? { previewOf: item.previewOf } : {}),
+    // All verified frozen versions need their fingerprint to coalesce local and published delivery cards.
     ...(item?.versionId && item.turnId && archiveReaders.has(item) ?
       { versionId: item.versionId, turnId: item.turnId, userMessageIndex: item.userMessageIndex, originalArtifactId: item.originalArtifactId,
-        ...(/^(?:legacy|pi)-archive:/.test(item.turnId) ? { versionHash: item.versionHash } : {}) } : {}),
+        ...(typeof item.versionHash === 'string' && item.versionHash.length === 64 && /^[a-f0-9]{64}$/.test(item.versionHash)
+          ? { versionHash: item.versionHash } : {}) } : {}),
     processEvidence: Boolean(item && item.processEvidence),
     changedInTurn: Boolean(item && item.changedInTurn),
     ...(item.matePlugin ? { matePlugin: true, pluginName: item.pluginName, pluginRevision: item.pluginRevision,

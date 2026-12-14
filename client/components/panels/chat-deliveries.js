@@ -282,6 +282,34 @@
     }
     return named.size ? files.map(file => named.has(file) ? { ...file, primary: true } : file) : files;
   }
+  function publishedForReply(files, message) {
+    const submission = message.dataset.deliverySubmission;
+    // Only authenticated, conversation-bound attachment rows receive this marker.
+    // Another turn's receipt cannot narrow a legacy workspace fallback.
+    const receipts = submission ? files.filter(file => file.publishedTurnId === submission && file.taskId &&
+      file.attachmentId && !file.processEvidence && ['output', 'supporting'].includes(file.role)) : [];
+    return receipts.some(file => file.primary !== false && file.role === 'output' && file.category !== 'supporting') ? receipts : [];
+  }
+  function matchesMaterializedReceipt(file, receipts) {
+    return file.remoteMaterialized === true && file.cloudTaskId && file.remoteAttachmentId && receipts.some(receipt =>
+      receipt.taskId === file.cloudTaskId && receipt.attachmentId === file.remoteAttachmentId);
+  }
+  function belongsToReply(file, message, receipts) {
+    return !file.processEvidence && (file.versionId && file.turnId === message.dataset.deliveryTurn ||
+      matchesMaterializedReceipt(file, receipts));
+  }
+  function removeUnverifiedCards(message, receipts, ref, priorFiles) {
+    // Receipts can arrive after a mutable workspace card was carried forward.
+    for (const card of message.querySelectorAll('.ndelivery')) {
+      const prior = groups.get(card.dataset.delivery);
+      const represented = prior?.ref === ref && prior.scope === scope() ? prior.files : [];
+      const authoritative = represented.some(file => !file.processEvidence && file.primary !== false && file.role !== 'supporting') &&
+        represented.every(file => belongsToReply(file, message, receipts));
+      if (authoritative) continue;
+      represented.forEach(file => priorFiles?.delete(key(file)));
+      card.remove();
+    }
+  }
   function decorate(root, files, ref, snapshot = {}) {
     if (!root || !ref || !isSettled(snapshot)) return;
     files = filesOutsideInstallCards(root, files, ref, snapshot);
@@ -326,6 +354,9 @@
         continue;
       }
       if (message.querySelector('.nacceptance-result')) continue;
+      const published = cloudTaskId ? [] : publishedForReply(files, message);
+      const versionsForReply = versions.filter(file => file.turnId === message.dataset.deliveryTurn);
+      if (published.length) removeUnverifiedCards(message, published, ref, priorFiles);
       const existing = message.querySelector('.ndelivery');
       let inferredOriginals;
       if (message.dataset.deliveryArchiveIds && message.dataset.deliveryCurrent === 'true' && !message.dataset.deliveryRestored) {
@@ -345,11 +376,13 @@
       const currentTurn = message.dataset.deliveryCurrent !== 'false';
       if (cloudTaskId && latestForTask && currentTurn && !snapshot.codeDelivery && !/^https?:\/\/(?:github\.com|gitlab\.com|bitbucket\.org)(?:\/|$)/i.test(artifactUrl)) appendArtifactUrl(message, artifactUrl);
       const captured = f => (snapshot.deliverySync?.artifactVersions || []).some(v => v.id === key(f) && String(v.at || 0) === String(f.at || 0) && Number(v.size || 0) === Number(f.size || 0));
-      const versionsForReply = versions.filter(file => file.turnId === message.dataset.deliveryTurn);
       const ownerRound = outputRound(message, snapshot);
       // Once the turn is archived, every action on its delivery card must
       // resolve the frozen bytes, even if a replacement has the same size and mtime.
-      const available = groupFiles(versionsForReply.length ? versionsForReply : message.dataset.deliveryRestored ? [] : files, taskId, ownerRound)
+      const frozenBusiness = versionsForReply.some(file => !file.processEvidence && file.primary !== false && file.role !== 'supporting');
+      const candidates = published.length ? frozenBusiness ? versionsForReply : files.filter(file => matchesMaterializedReceipt(file, published))
+        : versionsForReply.length ? versionsForReply : message.dataset.deliveryRestored ? [] : files;
+      const available = groupFiles(candidates, taskId, ownerRound)
         .filter(f => !used.has(key(f)) && !inferredOriginals?.has(key(f)) && !alreadyDelivered(f) && (f.versionId ||
         (taskId && ownerRound > 0 && Number(f.round) === ownerRound) ||
         mentioned.has(key(f)) ||
@@ -435,6 +468,8 @@
     const remaining = new Map(groupFiles(files.filter(file => file.versionId || !recorded.has(key(file))), '').filter(file => file.artifactId && !file.deleted &&
       file.primary === true && file.role !== 'supporting').map(file => [key(file), file]));
     const append = (owner, rows) => {
+      const receipts = owner === root ? [] : publishedForReply(files, owner);
+      if (receipts.length) rows = rows.filter(file => belongsToReply(file, owner, receipts));
       if (!rows.length) return;
       const doc = root.ownerDocument;
       const mount = (card, nodeKey = 'history-deliverables') => {
@@ -477,6 +512,10 @@
     };
     const replies = [...root.querySelectorAll('.nmsg.ai,[data-task-stream]')].filter(reply =>
       reply.dataset.deliveryFinal !== 'false' && !reply.querySelector('.nacceptance-result')).reverse();
+    for (const reply of replies) {
+      const receipts = publishedForReply(files, reply);
+      if (receipts.length) removeUnverifiedCards(reply, receipts, ref);
+    }
     const rowsByReply = new Map(replies.map(reply => [reply, []]));
     for (const reply of replies) {
       const legacy = new Set((reply.dataset.deliveryArchiveIds || '').split(' '));
