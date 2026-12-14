@@ -600,9 +600,9 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const journalOptions = { scratchWorkRoot: opts.scratchWorkRoot, workspaceBinding: opts.workspaceBinding };
   const outputRoot = () => deliveryWorkspaces.root(cwd, deliveryWorkspace);
   const outputChanges = () => (deliveryWorkspace ? state.deliveryFileChanges : state.fileChanges) || null;
-  let accessControl = { schema: 'soduwork.access-policy/v1', supported: false, modes: [], canChangeDuringSession: false };
+  let accessControl = null;
   const requestOnly = runtimeSpec.accessControl?.approval === 'acp-request';
-  const nativeConfig = adapterId === 'copilot' || adapterId === 'omp';
+  const nativeConfig = ['copilot', 'omp', 'zeroclaw'].includes(adapterId);
   const accessRules = require('../access-control/policy');
   const initialPolicy = opts.accessPolicy || (nativeConfig && !resumeNative
     ? accessRules.create(opts.readOnly ? 'readonly' : 'standard', cwd) : null);
@@ -2656,12 +2656,17 @@ async function createRunnerHandle(request, defaults, initialSession) {
     state.status = 'streaming';
     setTimeout(poll, 0);
   }
-  // Old sessions remain usable while capability discovery runs. An old Runner
-  // never gets a versioned change unless it explicitly advertises this protocol.
-  if (!opts.accessPolicy) Promise.resolve().then(() => detectAccessControl(runtime, adapterId, defaults.waitForDiscovery))
-    .then(reply => { if (!state.disposed && reply?.ok && reply.data?.accessControl?.schema === 'soduwork.access-policy/v1') {
-      state.accessControl = reply.data.accessControl; emit('access-capability');
-    } }).catch(() => {});
+  // Discovery can fill a missing legacy capability, but cannot override a
+  // session receipt. A request-only archive needs proof of its own channel.
+  if (!accessControl && !requestOnly) {
+    Promise.resolve().then(() => detectAccessControl(runtime, adapterId, defaults.waitForDiscovery))
+      .then(reply => {
+        if (!state.disposed && !state.accessControl && reply?.ok && reply.data?.accessControl?.schema === accessRules.SCHEMA) {
+          state.accessControl = reply.data.accessControl;
+          emit('access-capability');
+        }
+      }).catch(() => {});
+  }
   return handle;
 }
 

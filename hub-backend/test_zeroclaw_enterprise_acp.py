@@ -1,4 +1,5 @@
-"""ZeroClaw receives the assigned model through its scoped environment."""
+"""ZeroClaw receives its assigned model and turn permissions through a scoped environment."""
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,7 +8,96 @@ import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from app.services import acp_bridge, enterprise_acp, local_dialogue_outcome, local_turn_outcome
+from app.services import acp_bridge, enterprise_acp, local_dialogue_outcome, local_turn_outcome, zeroclaw_enterprise
+
+
+class ZeroClawAccessTests(unittest.TestCase):
+    risk = "ZEROCLAW_risk_profiles__default__"
+    provider = "ZEROCLAW_providers__models__custom__soduwork__"
+
+    def setUp(self):
+        root = TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.env = {"PATH": "keep", "ZEROCLAW_API_KEY": "foreign", "ZeroClaw_Autonomy__Level": "full"}
+        enterprise_acp.configure("zeroclaw", self.env, {
+            "base": "http://127.0.0.1:65432/v1", "model": "fixture", "key": "fixture-secret",
+        }, root.name, "same-session")
+
+    def test_unattended_managed_probe_has_no_native_or_host_writes(self):
+        with patch.dict(os.environ, self.env, clear=True):
+            bridge = acp_bridge.AcpBridge([], self.env["HOME"], "zeroclaw", "workspace", allow_terminal=True)
+            with (patch.object(acp_bridge.subprocess, "Popen", side_effect=OSError) as spawn,
+                  self.assertRaises(acp_bridge.BridgeError)):
+                bridge.start()
+            child = spawn.call_args.kwargs["env"]
+            self.assertEqual(child[self.risk + "level"], "readonly")
+            self.assertNotIn("shell", json.loads(child[self.risk + "allowed_tools"]))
+            self.assertFalse(bridge._client_capabilities()["fs"]["writeTextFile"])
+            self.assertFalse(bridge.allow_terminal)
+            bridge.close()
+
+    def test_each_process_gets_its_own_risk_profile_with_shared_session_storage(self):
+        config = Path(self.env["HOME"]) / "config.toml"
+        before = config.read_bytes()
+        self.assertNotIn(b"fixture-secret", before)
+        self.assertNotIn("ZEROCLAW_API_KEY", self.env)
+        self.assertNotIn("ZeroClaw_Autonomy__Level", self.env)
+        child = self.env.copy()
+        child.update({"ZEROCLAW_AGENTS__SODUWORK__RISK_PROFILE": "foreign",
+                      "zeroclaw_risk_profiles__default__auto_approve": '["shell"]'})
+        readers = ["file_read", "glob_search", "content_search"]
+        writers = ["file_write", "file_edit", "shell"]
+        for mode, expected in (("full", "full"), ("readonly", "readonly"), ("standard", "supervised"),
+                               ("readonly", "readonly"), ("full", "full")):
+            with self.subTest(mode=mode):
+                zeroclaw_enterprise.configure_access(child, mode)
+                self.assertEqual(child[self.risk + "level"], expected)
+                self.assertEqual(child[self.risk + "workspace_only"], "true")
+                self.assertEqual(child["PATH"], "keep")
+                self.assertEqual(child[self.provider + "api_key"], "fixture-secret")
+                self.assertEqual(child["ZEROCLAW_DATA_DIR"], self.env["ZEROCLAW_DATA_DIR"])
+                self.assertEqual(child["ZEROCLAW_CONFIG_DIR"], self.env["ZEROCLAW_CONFIG_DIR"])
+                self.assertNotIn("foreign", child.values())
+                self.assertNotIn("zeroclaw_risk_profiles__default__auto_approve", child)
+                self.assertNotIn(self.risk + "level", self.env)
+                self.assertEqual(config.read_bytes(), before)
+                if mode == "full":
+                    self.assertNotIn(self.risk + "allowed_tools", child)
+                else:
+                    self.assertEqual(json.loads(child[self.risk + "allowed_tools"]),
+                                     readers if mode == "readonly" else readers + writers)
+                if mode == "readonly":
+                    self.assertEqual(child[self.risk + "allowed_commands"], "[]")
+                else:
+                    self.assertNotIn(self.risk + "allowed_commands", child)
+                if mode == "standard":
+                    self.assertEqual(json.loads(child[self.risk + "always_ask"]), writers)
+                else:
+                    self.assertNotIn(self.risk + "always_ask", child)
+
+    def test_reject_unknown_modes_and_unmanaged_configs(self):
+        for mode in ("", "legacy", "bypass", "FULL"):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "ACCESS_POLICY_UNSUPPORTED"):
+                zeroclaw_enterprise.configure_access(self.env.copy(), mode)
+        for key in ("ZEROCLAW_CONFIG_DIR", "ZEROCLAW_DATA_DIR", self.provider + "uri", self.provider + "model"):
+            child = self.env.copy()
+            del child[key]
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "ACCESS_POLICY_UNSUPPORTED"):
+                zeroclaw_enterprise.configure_access(child, "readonly")
+        other = {**self.env, "ZEROCLAW_CONFIG_DIR": str(Path(self.env["HOME"]) / "foreign")}
+        with self.assertRaisesRegex(ValueError, "ACCESS_POLICY_UNSUPPORTED"):
+            zeroclaw_enterprise.configure_access(other, "full")
+
+    def test_keyless_route_and_windows_folding_keep_one_canonical_value(self):
+        folded = {k.upper(): v for k, v in self.env.items() if k != self.provider + "api_key"}
+        folded[(self.risk + "level").upper()] = "full"
+        folded["ZeroClaw_risk_profiles__default__level"] = "full"
+        zeroclaw_enterprise.restore_windows_provider_names(folded)
+        zeroclaw_enterprise.configure_access(folded, "readonly")
+        self.assertEqual(folded[self.risk + "level"], "readonly")
+        self.assertNotIn(self.provider + "api_key", folded)
+        self.assertEqual(folded[self.provider + "model"], "fixture")
+        self.assertEqual(len({k.upper() for k in folded}), len(folded))
 
 
 class ZeroClawRouteTests(unittest.TestCase):
@@ -103,7 +193,7 @@ class ZeroClawTurnTests(unittest.TestCase):
 
             def request(method, params):
                 if method == "initialize":
-                    return {"protocolVersion": 1}
+                    return {"protocolVersion": 1, "agentInfo": {"name": "zeroclaw-acp", "version": "0.9.0"}}
                 if method == "session/new":
                     return {"sessionId": "fixture"}
                 self.assertEqual(method, "session/prompt")
@@ -118,8 +208,10 @@ class ZeroClawTurnTests(unittest.TestCase):
                     if corrected_path:
                         update("tool_call", toolCallId="two", name=tool, title=tool, status="pending",
                                rawInput={"path": corrected_path})
+                        receipt = ("Edited " + corrected_path + ": replaced 1 occurrence (2 bytes)"
+                                   if tool == "file_edit" else "Written 2 bytes to " + corrected_path)
                         update("tool_call_update", toolCallId="two", name=tool, status="completed",
-                               rawOutput="Written 2 bytes to " + corrected_path)
+                               rawOutput=receipt)
                 if len(prompts) > 1 and continuation is None:
                     return {"stopReason": "end_turn"}
                 for char in thought:
@@ -130,7 +222,7 @@ class ZeroClawTurnTests(unittest.TestCase):
 
             if approval:
                 bridge.access.channel = {"token": "fixture"}
-                bridge.access.mode = "request"
+                bridge.access.mode = "standard"
             control = Mock(return_value={"continue": approval})
             with (patch.object(bridge, "start"), patch.object(bridge, "request", side_effect=request),
                   patch.object(bridge.access, "apply"), patch.object(bridge.access, "call", control),
@@ -197,7 +289,27 @@ class ZeroClawTurnTests(unittest.TestCase):
             self.assertEqual(text, "Done." if path == "a.txt" else "")
 
     def test_file_contents_are_not_interpreted_as_tool_failures(self):
-        for tool, output in [("file_read", "Error: test"), ("file_write", "Written 2 bytes to a.txt")]:
+        for tool, output in [("file_read", "Error: test"), ("file_write", "Written 2 bytes to a.txt"),
+                             ("shell", "Denied by user. The operator was asked to approve 'shell' and declined."),
+                             ("shell", "Error: Path blocked by security policy: absolute")]:
             result, text, prompts, receipts = self.turn("Done.", tool=tool, tool_result=output)
             self.assertFalse(receipts[0]["isError"])
             self.assertEqual((result, text, len(prompts)), (0, "Done.", 1))
+
+    def test_denied_edit_cannot_claim_success_or_trigger_an_automatic_retry(self):
+        message = "Denied by user. The operator was asked to approve 'file_edit' and declined."
+        result, text, prompts, receipts = self.turn(
+            "Done.", tool="file_edit", tool_result=message, approval=True, thought="")
+        self.assertTrue(receipts[0]["isError"])
+        self.assertNotEqual(result, 0)
+        self.assertEqual((text, len(prompts)), ("", 1))
+
+    def test_edit_failure_clears_only_on_success_for_the_same_target(self):
+        for path in ("a.txt", "b.txt"):
+            with self.subTest(path=path):
+                result, text, prompts, receipts = self.turn(
+                    "Done.", tool="file_edit", tool_result="Error: no matching text", corrected_path=path)
+                self.assertEqual([row["isError"] for row in receipts], [True, False])
+                self.assertEqual(len(prompts), 1)
+                self.assertEqual(result == 0, path == "a.txt")
+                self.assertEqual(text, "Done." if path == "a.txt" else "")

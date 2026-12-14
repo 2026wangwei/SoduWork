@@ -22,10 +22,12 @@ def active(run):
                 and not change.get("error") and not change.get("cancelled"))
 
 
-def _untouched_zeroclaw_request(ref, run, policy, request_round):
+def _untouched_zeroclaw_turn(ref, run, policy, request_round):
     from .runner_event_scope import is_local
-    if (run.get("cli") != "zeroclaw" or run.get("accessPolicy") or not is_local(run, ref)
-            or run.get("_acpRequestsApplied") is not True or run.get("round") != request_round
+    applied = run.get("appliedAccessPolicy") or {}
+    if (run.get("cli") != "zeroclaw" or not is_local(run, ref)
+            or applied.get("state") != "applied" or applied.get("policyHash") != policy.get("policyHash")
+            or applied.get("agent") != "zeroclaw" or run.get("round") != request_round
             or run.get("mode") == "plan" or run.get("ws") != policy.get("workspaceRoot")):
         return False
     # Only the trusted bridge sees all live prompt events. Journal evidence
@@ -48,7 +50,7 @@ def control(ref, policy, payload, *, request_round=None):
     with _LOCK:
         run = _RUNS.get(ref) or {}
         change = run.get("_accessTransition") or {}
-        if policy.get("mode") == "request" and payload.get("stage") != "answer-continuation":
+        if policy.get("mode") == "request":
             return {"requested": False}
         if payload.get("stage") == "answer-continuation":
             # Reserve a single continuation for this user submission. A new
@@ -56,10 +58,9 @@ def control(ref, policy, payload, *, request_round=None):
             if run.get("conversationMode") != "adaptive":
                 return {}
             owner = (run.get("accessPolicy") or {}).get("policyHash")
-            if policy.get("mode") == "request":
-                if not _untouched_zeroclaw_request(ref, run, policy, request_round):
-                    return {"continue": False}
-                owner = run.get("_acpRequestLaunch")
+            if ((request_round is not None or run.get("cli") == "zeroclaw")
+                    and not _untouched_zeroclaw_turn(ref, run, policy, request_round)):
+                return {"continue": False}
             round_id = run.get("round")
             if (not round_id or run.get("answerContinuationRound") == round_id
                     or run.get("state") != "running" or run.get("stopping") or run.get("queue")

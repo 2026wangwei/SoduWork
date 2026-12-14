@@ -64,7 +64,7 @@ async function harness(t, spec, failStop = false) {
   };
 }
 
-for (const id of ['codebuddy', 'copilot', 'omp']) test(id + ' immediate send remains unavailable during live permission checks', async t => {
+for (const id of ['codebuddy', 'copilot', 'omp', 'zeroclaw']) test(id + ' immediate send remains unavailable during live permission checks', async t => {
   const f = await harness(t, catalog.runtime(id));
   const before = f.calls.length, release = f.holdAccessCheck();
   const first = f.handle.submit('A', []);

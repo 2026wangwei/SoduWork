@@ -20,6 +20,7 @@
   const nextMessageWindowSize = current => Math.min(2000, Math.max(80, Number(current) || 80) + 80);
   // Empty and form-only conversations use new-session options; selecting an option does not initialize an Agent.
   function createDraftControls(ctx) {
+    let checkedAt, retryable;
     let destroyed = false, loaded = false, loading = null, loadGeneration = 0, catalog = [], missing = [], defaultMode = 'standard', error = '';
     let choiceScope = null, preferenceVersion = 0, preferenceRead = null;
     const devicePreview = () => Boolean(ctx._ref && ctx._snap?.execution?.canContinueOnDevice);
@@ -74,6 +75,8 @@
         const declaredPi = declared.find(item => item && item.id === 'pi');
         if (declaredPi && !catalog.some(item => item && item.id === 'pi')) catalog = [declaredPi, ...catalog];
         missing = Array.isArray(runtimes.missing) ? runtimes.missing : [];
+        checkedAt = runtimes.checkedAt;
+        retryable = runtimes.retryable;
         loaded = true; error = '';
       }).catch(reason => { if (generation === loadGeneration && matches(requested)) { error = String(reason.message || reason); loaded = true; } })
         .finally(() => { if (loading === job) loading = null; paint(); });
@@ -122,7 +125,7 @@
             ? ctx._sessionOptions.reasoningEffort : ctx._sessionOptions.thinkingLevel) || ''}} : {})};
     }
     return {active, state, async runtimes(force = false) { await load(force === true); return {ok:!error, reason:error, runtimes:catalog,
-        availableRuntimes:catalog, missing}; },
+        availableRuntimes:catalog, missing, checkedAt, retryable}; },
       selectRuntime(id) {
         const runtime = catalog.find(item => item.id === id);
         if (!active() || !runtime) return {ok:false, reason:'请选择当前可用的 Agent'};

@@ -127,11 +127,9 @@ class Channel:
     def control(self, payload: dict) -> dict:
         from . import access_transition
         with self.condition:
-            if self.closed:
+            if self.closed or self.request_only:
                 return {"requested": False}
-            if self.request_only:
-                if self.agent != "zeroclaw" or payload.get("stage") != "answer-continuation":
-                    return {"requested": False}
+            if self.agent == "zeroclaw" and payload.get("stage") == "answer-continuation":
                 if self.permission_requested:
                     return {"continue": False}
                 return access_transition.control(self.ref, self.policy, payload, request_round=self.launch_round)

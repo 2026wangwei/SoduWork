@@ -1664,7 +1664,7 @@ test('a copied catalog cannot stand in for native permission configuration on an
   const f = fixture(t, { probeAccess: input => catalog.runtime(input.key).accessControl });
   const accessPolicy = require('../main/access-control/policy').create('readonly', f.root);
   const h = (await f.bridge.open({ ...options(f), accessPolicy })).session;
-  for (const target of ['copilot', 'omp']) {
+  for (const target of ['copilot', 'omp', 'zeroclaw']) {
     const result = await h.selectAgent(target);
     assert.equal(result.ok, false, target);
     assert.match(result.reason, /权限|执行机/);

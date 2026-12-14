@@ -189,6 +189,11 @@ test('host checkedAt bounds freshness and expiry reuses normal host cache semant
   f.calls[0].resolve(inventory('opencode', { checkedAt: 75000 })); await first; await f.click();
   f.clock(104999); await f.click(); await f.click(); assert.equal(f.calls.length, 1);
   f.clock(105000); const expired = f.click(); await settle();
+  const previous = f.pop.querySelectorAll('[data-runtime]');
+  assert.deepEqual(previous.map(row => row.dataset.runtime), ['pi', 'opencode']);
+  assert.ok(previous.every(row => row.disabled && row.querySelector('.cp-runtime-state').dataset.state === 'checking'));
+  await f.choose('opencode');
+  assert.equal(f.selections.length, 0, 'expired preview rows cannot authorize a switch');
   assert.match(f.pop.textContent, /正在读取/); assert.equal(f.calls.length, 2);
   assert.equal(f.calls[1].options, undefined, 'TTL expiry must not force all runtime probes');
   f.calls[1].resolve(inventory('codex')); await expired;

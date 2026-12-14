@@ -102,12 +102,15 @@ _LOG_CAP = 400                      # Bound log history, including verbose npm o
 
 
 # Shared helpers.
-def _package_files(pkg: str) -> list[str]:
+def _package_files(pkg: str, *, executable: str | None = None) -> list[str]:
     if not pkg:
         return []
     files = []
     key = next((key for key, spec in _SPECS.items() if spec.get("pkg") == pkg), "")
-    selected = _pi_cli_js() if key == "pi" else _bin_of(key)
+    if key == "pi":
+        selected = _pi_cli_js()
+    else:
+        selected = executable if executable is not None else _bin_of(key)
     if selected:
         from .agent_installation import selected_manifest
         manifest = selected_manifest(pkg, selected)
@@ -124,12 +127,8 @@ def _package_files(pkg: str) -> list[str]:
 
 def _pkg_version(pkg: str, *, root: str | None = None, executable: str | None = None) -> str:
     """Read live package metadata without launching npm or caching availability."""
-    if executable is not None:
-        from .agent_installation import selected_manifest
-        selected = selected_manifest(pkg, executable)
-        files = [selected] if selected else []
-    else:
-        files = _package_files(pkg) if root is None else [os.path.join(root, *pkg.split("/"), "package.json")]
+    files = (_package_files(pkg, executable=executable) if root is None
+             else [os.path.join(root, *pkg.split("/"), "package.json")])
     for package_file in files:
         try:
             with open(package_file, encoding="utf-8") as f:
@@ -226,10 +225,12 @@ def _verified_cli_issue(key: str, reported: str) -> str:
     return ""
 
 
-def _selected_cli_version(key: str, *, cached: bool = True) -> str:
-    executable = _bin_of(key)
+def _selected_cli_version(key: str, *, cached: bool = True, executable: str | None = None) -> str:
+    if executable is None:
+        executable = _bin_of(key)
     if not executable:
         return ""
+    entry = executable
     prefix = list(((_PROFILES.get(key) or {}).get("argv_prefix") or (lambda: []))())
     if (_PROFILES.get(key) or {}).get('acp_key'):
         from .acp_agents import executable_command
@@ -241,12 +242,14 @@ def _selected_cli_version(key: str, *, cached: bool = True) -> str:
     if not cached:
         return _short(executable, [*prefix, "--version"])
     return _cached_version_probe(executable, [*prefix, "--version"], run=_short,
-                                 files=_package_files((_SPECS.get(key) or {}).get("pkg", "")))
+                                 files=_package_files((_SPECS.get(key) or {}).get("pkg", ""), executable=entry))
 
 
-def _runtime_issue(key: str) -> str:
+def _runtime_issue(key: str, *, package_version: str | None = None) -> str:
     if _verified_version(key):
-        issue = _verified_version_issue(key, _pkg_version((_SPECS.get(key) or {}).get("pkg", "")))
+        if package_version is None:
+            package_version = _pkg_version((_SPECS.get(key) or {}).get("pkg", ""))
+        issue = _verified_version_issue(key, package_version)
         if issue:
             return issue
     if key == "opencode":
@@ -332,17 +335,17 @@ def is_bundled(key: str) -> bool:
     return False
 
 
-def _version_of(key: str) -> tuple[str, str, str]:
+def _version_of(key: str, *, executable: str | None = None) -> tuple[str, str, str]:
     """Read the package version first, falling back to the CLI. An executable-only installation is
     also valid.
     """
-    binp = _bin_of(key)
+    binp = _bin_of(key) if executable is None else executable
     spec = _SPECS.get(key) or {}
     if spec.get("installer") == "managed":
         if key == "opencode" and (issue := managed_agents._cpu_compatibility_issue()):
             return managed_agents._read_active(), "managed-record", issue
         ver = (_cached_version_probe(binp, ["--version"], run=_short,
-                                     files=_package_files(spec.get("pkg", ""))) if binp else "")
+                                     files=_package_files(spec.get("pkg", ""), executable=binp)) if binp else "")
         if ver:
             source = "bundled" if is_bundled(key) else (
                 "managed" if managed_agents.managed_binary() else "cli")
@@ -351,7 +354,7 @@ def _version_of(key: str) -> tuple[str, str, str]:
         # or fails to start. A record must never count as a successful probe.
         recorded = managed_agents._read_active() if key == "opencode" else ""
         source = "managed-record" if recorded else "pkg"
-        recorded = recorded or _pkg_version(spec.get("pkg", ""))
+        recorded = recorded or _pkg_version(spec.get("pkg", ""), executable=binp)
         warning = ("找得到程序，但版本自检失败。建议重装。" if binp else
                    "保留了安装记录，但找不到执行程序。请点「重装」补齐。" if recorded else "")
         return recorded, source if recorded else "", warning
@@ -360,7 +363,7 @@ def _version_of(key: str) -> tuple[str, str, str]:
         if binp == macos_codex_cli():
             version = _cached_version_probe(binp, ["--version"], run=_short)
             return version, "cli", "" if version else "Codex 版本自检失败"
-    ver = _pkg_version(spec.get("pkg", ""))
+    ver = _pkg_version(spec.get("pkg", ""), executable=binp)
     if ver:
         return ver, "bundled" if is_bundled(key) else "pkg", (
             "保留了安装记录，但找不到执行程序。请点「重装」补齐。" if not binp else "")
@@ -368,7 +371,7 @@ def _version_of(key: str) -> tuple[str, str, str]:
         return "", "", ""
     argv0 = list(((_PROFILES.get(key) or {}).get("argv_prefix") or (lambda: []))())
     ver = _cached_version_probe(binp, [*argv0, "--version"], run=_short,
-                                files=_package_files(spec.get("pkg", "")))
+                                files=_package_files(spec.get("pkg", ""), executable=binp))
     if ver:
         if (_SPECS.get(key) or {}).get("installer") != "npm":
             return ver, "cli", ""
@@ -378,7 +381,7 @@ def _version_of(key: str) -> tuple[str, str, str]:
     return "", "", "找得到可执行文件，却问不出版本——多半是装到一半。建议「重装」。"
 
 
-def _auth_probe(key: str) -> tuple[str, str]:
+def _auth_probe(key: str, *, executable: str | None = None) -> tuple[str, str]:
     """Probe native account status in the same scope used by execution."""
     if key == "codex":
         from . import codex_account_home, codex_login_flow
@@ -386,10 +389,10 @@ def _auth_probe(key: str) -> tuple[str, str]:
             env = codex_login_flow.environment(_data_root())
             if not os.path.isdir(env["CODEX_HOME"]):
                 return "unauthed", "还没登录：请在 Agent 管理中连接 Codex"
-            return codex_account_home.status(_bin_of(key), env)
+            return codex_account_home.status(executable or _bin_of(key), env)
         except Exception:
             return "", "Codex 独立登录设置无法读取，请检查 Runner 数据目录后重新登录"
-    return _account_auth_probe(key, _bin_of(key))
+    return _account_auth_probe(key, executable or _bin_of(key))
 
 
 def _private_codex_present() -> bool:
@@ -427,7 +430,9 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
     pkg = spec.get("pkg", "")
     needs_llm = bool(prof.get("needs_llm"))
     bundled = is_bundled(key)
-    ver, ver_from, warn_now = ("", "", "") if spec.get("probe") == "acp" else _version_of(key)
+    # Resolve PATH once per detection. Version, login and runtime checks must
+    # refer to the same selection, even if the installation changes mid-scan.
+    ver, ver_from, warn_now = ("", "", "") if spec.get("probe") == "acp" else _version_of(key, executable=binp)
     native_asset = acp_native_packages.asset_for(spec)
     managed_install = (agent_python_packages.current(key, spec) if spec.get("pythonPackage") else
                        acp_native_packages.current(key, spec))
@@ -444,7 +449,9 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
     # Runtimes can leave package metadata behind after an incomplete removal.
     present = bool(binp or ver or bundled or owns_install)
     platform_issue = managed_agents._cpu_compatibility_issue() if key == "opencode" else ""
-    runtime_issue = platform_issue or (_runtime_issue(key) if binp else "")
+    # A CLI banner is not proof that the reviewed package is installed.
+    package_version = ver if ver_from in {"pkg", "npm"} else ""
+    runtime_issue = platform_issue or (_runtime_issue(key, package_version=package_version) if binp else "")
     # npm accepts unsupported engine versions with a warning. Treat an
     # installed CLI on an incompatible Node runtime as unavailable so the
     # Runner never advertises a seat that immediately crashes on dispatch.
@@ -459,7 +466,7 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
             runtime_issue = f"已找到旧版启动器，请重新安装完整的 {pkg}@{spec['version']}。"
     elif binp and not bundled and (spec.get("installer") == "npm"):
         engine = ""
-        for manifest in _package_files(pkg):
+        for manifest in _package_files(pkg, executable=binp):
             try:
                 with open(manifest, encoding="utf8") as stream:
                     engine = str((json.load(stream).get("engines") or {}).get("node") or "")
@@ -471,7 +478,7 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         if node_issue:
             runtime_issue = node_issue
         elif not runtime_issue:
-            reported = _selected_cli_version(key)
+            reported = _selected_cli_version(key, executable=binp)
             if not reported:
                 runtime_issue = "Agent 启动自检失败，请检查 Node 版本、系统架构和原生依赖。"
             else:
@@ -522,7 +529,7 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
     auth, auth_detail = ("", "")
     auth_status = ""
     if installed and not needs_llm and not bundled and spec.get("probe") != "acp":
-        auth, auth_detail = _auth_probe(key)
+        auth, auth_detail = _auth_probe(key, executable=binp)
         auth_status = auth
         if key == "codex" and not auth:
             # Older Hubs only understand authed/unauthed. Fail closed for

@@ -43,6 +43,7 @@
   let runtimeIcon = '';
   let loadPromise = null;
   let catalogLoaded = false;
+  let catalogCheckedAt = 0;
   let catalogGeneration = 0;
   let unbindCatalog = null;
   let accessProbePromise = null;
@@ -57,9 +58,11 @@
     if (owner === activeOwner) return false;
     activeOwner = owner; probeGeneration++; selectionGeneration++;
     current = 'pi'; selectedByLocation.local = 'pi'; selectedByLocation.cloud = 'pi';
+    catalog = [FALLBACK[0]]; missingCatalog = []; catalogCheckedAt = 0;
     catalogGeneration++; catalogLoaded = false; loadPromise = null;
     for (const key of Object.keys(probes)) delete probes[key];
     pendingProbes.clear(); accessProbePromise = null; cloudSelectionPromise = null;
+    if (boundOptions) { renderRows(boundOptions.root); paint(boundOptions.root); }
     changed();
     return true;
   }
@@ -256,7 +259,8 @@
       row.classList.toggle('on', on);
       row.setAttribute('aria-selected', String(on));
       const check = row.querySelector('.wc-check');
-      const result = probes[probeKey(adapterId)];
+      // Inventory can label a row, but cannot authorize a selection or a send.
+      const result = probes[probeKey(adapterId)] || (location === 'local' ? item(adapterId).availability : null);
       const versionBadge = row.querySelector('.cp-runtime-version');
       if (versionBadge) {
         const runtime = item(adapterId);
@@ -315,7 +319,6 @@
     const api = options.api();
     if (!api || typeof api.runtimes !== 'function') return catalog;
     const generation = ++catalogGeneration;
-    const observedProbes = new Map(Object.entries(probes));
     // The UI deadline releases waiting controls, but the main process may
     // still return healthy runtimes after one adapter reaches its own timeout.
     // Apply that reply unless a newer read or account has superseded it.
@@ -344,13 +347,7 @@
         ? reply.missing
         : declared.filter((row) => row.id !== 'pi');
       catalog = loaded; missingCatalog = normalize(declaredMissing.filter((row) => row.id !== 'pi')); catalogLoaded = true;
-      if (location === 'local') for (const row of loaded) {
-        const key = probeKey(row.id);
-        // A late inventory must not undo a newer individual health/policy check.
-        if (row.availability && probes[key] === observedProbes.get(key) && !pendingProbes.has(key)) {
-          probes[key] = row.availability;
-        }
-      }
+      catalogCheckedAt = !reply.retryable && Number.isFinite(reply.checkedAt) ? reply.checkedAt : 0;
       const preferred = selectedByLocation[location];
       const fallback = catalog.find((row) => row.id === 'pi') || catalog[0];
       if (!selectCurrent(preferred)) {
@@ -539,7 +536,17 @@
       else if (typeof global.openAgentsPanel === 'function') global.openAgentsPanel();
       else if (global.WorkspaceHost && typeof global.WorkspaceHost.open === 'function') global.WorkspaceHost.open('agents');
     });
-    button.addEventListener('click', () => { void loadCatalog(opts, true).then(() => refreshAccess()); });
+    button.addEventListener('click', () => {
+      syncOwner();
+      // Honor the host's original 30s window without extending it on each open.
+      // A fresh list still needs a separate check of the current access policy.
+      const age = Date.now() - catalogCheckedAt;
+      if (location === 'local' && catalogLoaded && catalogCheckedAt > 0 && age >= 0 && age < 30000) {
+        void refreshAccess();
+      } else {
+        void loadCatalog(opts, true).then(() => refreshAccess());
+      }
+    });
     popup.addEventListener('click', (event) => {
       const row = event.target.closest('[data-runtime]');
       if (!row || row.classList.contains('checking')) return;

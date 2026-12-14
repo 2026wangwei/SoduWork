@@ -1203,9 +1203,13 @@
       "summary": "ZeroClaw 通过 ACP 使用所选企业模型",
       "accessControl": {
         "schema": "soduwork.access-policy/v1",
-        "supported": false,
-        "modes": [],
-        "approval": "acp-request",
+        "supported": true,
+        "modes": [
+          "standard",
+          "readonly",
+          "full"
+        ],
+        "approval": "native-acp",
         "sandbox": false
       },
       "runner": {

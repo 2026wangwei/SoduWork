@@ -2,6 +2,16 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const tick = () => new Promise(resolve => setImmediate(resolve));
+test('draft picker keeps the original probe age and retries temporary Runner failures', async () => {
+  const f = fixture();
+  const checkedAt = Date.now() - 20000;
+  f.api.runtimes = async () => ({ ok:true, availableRuntimes:[], checkedAt, retryable:true });
+  const result = await f.controls.runtimes();
+  assert.equal(result.checkedAt, checkedAt);
+  assert.equal(result.retryable, true);
+  f.api.runtimes = async () => ({ ok:true, availableRuntimes:[{ id:'pi' }] });
+  assert.equal((await f.controls.runtimes()).retryable, undefined);
+});
 test('ordinary send waits for work selection persistence and rejects failed or stale saves', async()=>{
   const f=fixture(); let done;
   f.ctx._workCards={ensureDraftSelectionSaved:()=>new Promise(resolve=>{done=resolve;})};

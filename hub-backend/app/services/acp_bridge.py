@@ -22,7 +22,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING or __package__:
     from . import (
@@ -38,6 +38,7 @@ if TYPE_CHECKING or __package__:
         zeroclaw_enterprise,
     )
     from .acp_access import AccessError, BridgeAccess
+    from .access_scope import protected
     from .acp_process import OwnedProcessGroup, ProcessCleanupError, close_process
     from .acp_transition import Transition
 else:  # direct script entry used by source Runner
@@ -52,6 +53,7 @@ else:  # direct script entry used by source Runner
     import runtime_images
     import zeroclaw_enterprise
     from acp_access import AccessError, BridgeAccess
+    from access_scope import protected
     from acp_process import OwnedProcessGroup, ProcessCleanupError, close_process
     from acp_transition import Transition
 
@@ -150,6 +152,15 @@ def _stderr_detail(head: list[str], tail: list[str]) -> str:
         if len(selected) >= 8:
             break
     return ("; " + " | ".join(selected)) if selected else ""
+
+
+class _WriteIdentity(NamedTuple):
+    session: str
+    authority: str
+    path: str
+    target: str
+    digest: bytes
+    version: tuple | None
 
 
 class BridgeError(RuntimeError):
@@ -288,7 +299,8 @@ class AcpBridge:
             permission = "workspace" if self.access.mode == "request" else "readonly"
         self.permission = "readonly" if self.access.mode == "readonly" else permission
         self.session_id = session_id
-        self._approved_write: tuple | None = None
+        self._approved_write: tuple[str, _WriteIdentity] | None = None
+        self._live_write: tuple[str, str, bytes] | None = None
         self.allow_terminal = bool(allow_terminal and self.permission != "readonly")
         self.initialize_only = False
         self.catalog_only = False
@@ -330,6 +342,7 @@ class AcpBridge:
         self.dsh_can_compact = False
         self.dsh_compact_reply: list[str] | None = None
         self.zeroclaw_turn: zeroclaw_enterprise.Turn | None = None
+        self.zeroclaw_profile = ""
         # The Runner owns this flag. A managed task must not receive a fresh
         # pair of bridge retries every time its persisted controller resumes it.
         self.task_output_recovery_owned = os.environ.get(_TASK_OUTPUT_RECOVERY_ENV) == "1"
@@ -338,8 +351,21 @@ class AcpBridge:
         flags = ({"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
                  if os.name == "nt" else {"start_new_session": True})
         agent_env = self.access.agent_environment(self.agent_name, os.environ.copy())
-        if self.agent_name == "zeroclaw" and os.name == "nt":
-            zeroclaw_enterprise.restore_windows_provider_names(agent_env)
+        if self.agent_name == "zeroclaw":
+            if os.name == "nt":
+                zeroclaw_enterprise.restore_windows_provider_names(agent_env)
+            # Unattended probes have no approval channel. Do not advertise host
+            # writes or expose native mutations through the managed provider.
+            if not self.access.enabled:
+                self.permission = "readonly"
+                self.allow_terminal = False
+            if self.access.enabled or agent_env.get("ZEROCLAW_CONFIG_DIR"):
+                profile = self.access.mode if self.access.enabled else "readonly"
+                try:
+                    zeroclaw_enterprise.configure_access(agent_env, profile)
+                except ValueError as exc:
+                    raise BridgeError(str(exc)) from exc
+                self.zeroclaw_profile = profile
         agent_env.pop(runtime_images.ENV_KEY, None)
         # This is host control, not provider configuration or a tool environment.
         agent_env.pop(_TASK_OUTPUT_RECOVERY_ENV, None)
@@ -503,24 +529,82 @@ class AcpBridge:
         end = None if limit is None else first - 1 + limit
         return {"content": "".join(lines[first - 1:end])}
 
-    def _write_identity(self, params: dict, path, content) -> tuple | None:
-        # CodeBuddy requests an approval before delegating the same write to
-        # the host. A trace alone is not authority: bind the reviewed absolute
-        # path, resolved target and exact bytes to this prompt and session.
+    def _delegated_write(self, params: dict, call: dict) -> _WriteIdentity | None:
+        """Only complete, single-file write inputs can cover the delegated ACP write."""
+        tool_id = call.get("toolCallId")
+        if not isinstance(tool_id, str) or not tool_id:
+            return None
+        meta, raw = call.get("_meta"), call.get("rawInput")
+        if not isinstance(raw, dict):
+            return None
+        if self.agent_name == "codebuddy":
+            if (isinstance(meta, dict) and meta.get("codebuddy.ai/toolName") == "Write"
+                    and set(raw) == {"file_path", "content"}):
+                return self._write_identity(params, raw["file_path"], raw["content"])
+            return None
+        if call.get("kind") != "edit" or self.access.mode != "standard":
+            return None
+        if (self.agent_name == "qwen" and isinstance(meta, dict) and meta.get("toolName") == "write_file"
+                and set(raw) == {"file_path", "content"}):
+            path, content = raw["file_path"], raw["content"]
+        elif (self.agent_name == "opencode" and set(raw) == {"filepath", "diff"}
+              and isinstance(raw["diff"], str)):
+            # The separate external_directory request is never a write grant.
+            # OpenCode supplies actual bytes on the live tool, not on its gate.
+            live = self.access.native_calls.get(tool_id, ({}, 0))[0]
+            original = live.get("rawInput")
+            if (live.get("kind") != "edit" or not isinstance(original, dict)
+                    or live.get("locations") and live["locations"] != call.get("locations")
+                    or set(original) != {"filePath", "content"} or original["filePath"] != raw["filepath"]):
+                return None
+            path, content = original["filePath"], original["content"]
+        else:
+            # Kimi's initial approval may contain only display text.
+            return None
+        changes = call.get("content")
+        if (not isinstance(changes, list) or len(changes) != 1 or not isinstance(changes[0], dict)
+                or changes[0].get("type") != "diff" or changes[0].get("path") != path
+                or changes[0].get("newText") != content or call.get("locations") != [{"path": path}]):
+            return None
+        return self._write_identity(params, path, content)
+
+    def _write_identity(self, params: dict, path, content) -> _WriteIdentity | None:
+        # Bind the reviewed path, resolved target and bytes to this prompt.
         metadata = params.get("_meta")
         trace = metadata.get("traceparent") if isinstance(metadata, dict) else None
-        if (not self.prompt_active or self.agent_name != "codebuddy" or self.access.mode != "request"
-                or not isinstance(trace, str) or not 1 <= len(trace) <= 256
+        if (not self.prompt_active or not self.session_id or self.permission != "workspace"
                 or not isinstance(path, str) or not os.path.isabs(path) or "\0" in path
                 or not isinstance(content, str) or params.get("sessionId") != self.session_id):
             return None
+        version = None
         try:
-            target = _safe_path(self.cwd, path)
+            if self.agent_name == "codebuddy":
+                if self.access.mode != "request" or not isinstance(trace, str) or not 1 <= len(trace) <= 256:
+                    return None
+                target = _safe_path(self.cwd, path)
+                if not self.access.automatic_path(self.cwd, path, write=True):
+                    return None
+            elif self.agent_name in {"qwen", "opencode"} and self.access.mode == "standard":
+                # These clients omit a trace on fs/write_text_file. Only match
+                # explicit external writes, never aliases or protected resources.
+                target = os.path.realpath(path)
+                trace = self.access.policy.get("policyHash")
+                root = self.access.policy.get("workspaceRoot")
+                if (not trace or not root or os.path.realpath(root) != self.cwd
+                        or self.access.automatic_path(self.cwd, path, write=True)
+                        or self.access.read_scope.contains(self.cwd, path) or protected(path, write=True)
+                        or target != path):
+                    return None
+                if os.path.exists(path):
+                    info = os.stat(path)
+                    if not os.path.isfile(path) or info.st_nlink != 1:
+                        return None
+                    version = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+            else:
+                return None
         except (BridgeError, OSError, ValueError):
             return None
-        if not self.access.automatic_path(self.cwd, path, write=True):
-            return None
-        return self.session_id, trace, path, target, hashlib.sha256(content.encode("utf8")).digest()
+        return _WriteIdentity(self.session_id, trace, path, target, hashlib.sha256(content.encode("utf8")).digest(), version)
 
     def _write_text_file(self, params: dict) -> dict:
         if self.permission != "workspace":
@@ -530,8 +614,30 @@ class AcpBridge:
         if len(content.encode("utf-8")) > _MAX_FILE_BYTES:
             raise BridgeError("A single file write cannot exceed 4 MB")
         value = str(params.get("path") or "")
-        if approved and approved[1] == self._write_identity(params, value, params.get("content")):
-            path = approved[1][3]
+        if approved and self.agent_name in {"qwen", "opencode"}:
+            # No host call ID: ambiguous, interrupted or overlapping calls
+            # must use the ordinary host permission path.
+            call_id, identity = approved
+            origin = {"version": 1, "source": "write_file"}
+            running = [key for key, state in self.transition.tools.items() if state not in {"completed", "failed"}]
+            if (self._live_write != (call_id, identity.path, identity.digest) or running != [call_id]
+                    or self.transition.tools[call_id] != "in_progress"
+                    or self.agent_name == "qwen" and params.get("_meta") != {"bom": False, "qwen-code/tool-write-origin": origin}
+                    or params.get("toolCallId", call_id) != call_id or self.transition.requested):
+                approved = None
+        current = self._write_identity(params, value, params.get("content")) if approved else None
+        if approved and current and self.agent_name == "opencode" and current.version != approved[1].version:
+            # OpenCode also writes locally while notifying the ACP client.
+            # A matching, already-applied edit requires no filesystem mutation.
+            if current._replace(version=approved[1].version) == approved[1] and current.version:
+                try:
+                    with open(current.target, "rb") as handle:
+                        if handle.read(_MAX_FILE_BYTES + 1) == content.encode("utf-8"):
+                            return {}
+                except OSError:
+                    pass
+        if approved and current == approved[1]:
+            path = current.target
         elif self.access.enabled:
             path = self.access.path(self.cwd, value, write=True,
                                     arguments={"contentDigest": hashlib.sha256(content.encode("utf-8")).hexdigest()})
@@ -591,6 +697,9 @@ class AcpBridge:
         return terminal
 
     def _client_request(self, method: str, params: dict) -> dict | None:
+        if (self.agent_name in {"qwen", "opencode"} and self._approved_write
+                and (method != "fs/write_text_file" or self.transition.requested)):
+            self._approved_write = None
         if self.access.mode == "request" and method in {"fs/write_text_file", "fs/read_text_file", "terminal/create"}:
             if not self.session_id or params.get("sessionId") != self.session_id:
                 raise AccessError("This request does not belong to the active session")
@@ -689,7 +798,8 @@ class AcpBridge:
         if not isinstance(params, dict) or not isinstance(params.get("toolCall", {}), dict):
             return cancelled
         if (self.session_id and params.get("sessionId") is not None and params.get("sessionId") != self.session_id
-                or self.access.mode == "request" and (not self.session_id or params.get("sessionId") != self.session_id)):
+                or (self.access.mode == "request" or self.agent_name == "zeroclaw" and self.access.enabled)
+                and (not self.session_id or params.get("sessionId") != self.session_id)):
             return cancelled
         call = params.get("toolCall") or {}
         raw_options = params.get("options") or []
@@ -732,12 +842,7 @@ class AcpBridge:
         approved = False
         if (not self.transition.permission_blocked(params) and self.access.enabled and len(allow) == 1
                 and (self.permission != "readonly" or self.access.mode == "readonly")):
-            write = None
-            meta, raw = call.get("_meta"), call.get("rawInput")
-            if (self.agent_name == "codebuddy" and isinstance(meta, dict)
-                    and meta.get("codebuddy.ai/toolName") == "Write" and call.get("toolCallId")
-                    and isinstance(raw, dict) and set(raw) == {"file_path", "content"}):
-                write = self._write_identity(params, raw["file_path"], raw["content"])
+            write = self._delegated_write(params, call)
             approved = self.access.native_permission(params)
             if approved and write:
                 self._approved_write = (call["toolCallId"], write)
@@ -834,11 +939,41 @@ class AcpBridge:
         self.native_images.clear()
         return "\n".join(links)
 
+    def _observe_write(self, update: dict, same_session: bool) -> None:
+        # OpenCode publishes the live input before approval, Qwen just after.
+        call_id = update.get("toolCallId")
+        reset = (not same_session or update.get("sessionUpdate") == "tool_call"
+                 or update.get("kind") not in (None, "edit"))
+        if reset or self._approved_write and call_id != self._approved_write[0]:
+            self._approved_write = None
+        if (reset or not self._live_write or call_id != self._live_write[0]
+                or "rawInput" in update or "status" in update):
+            self._live_write = None
+        raw = update.get("rawInput")
+        key = "file_path" if self.agent_name == "qwen" else "filePath"
+        meta = update.get("_meta")
+        builtin = (self.agent_name != "qwen" or isinstance(meta, dict)
+                   and meta.get("toolName") == "write_file" and meta.get("provenance") == "builtin")
+        if (builtin and same_session and self.prompt_active and self.access.mode == "standard"
+                and update.get("kind") == "edit" and update.get("status") == "in_progress"
+                and isinstance(raw, dict) and set(raw) == {key, "content"}
+                and isinstance(raw[key], str) and isinstance(raw["content"], str)):
+            self._live_write = (call_id, raw[key], hashlib.sha256(raw["content"].encode("utf8")).digest())
+        if self._approved_write:
+            _, identity = self._approved_write
+            # Qwen uses a null line number for a whole-file edit.
+            locations = update.get("locations")
+            if (locations and locations not in ([{"path": identity.path}], [{"path": identity.path, "line": None}])
+                    or "rawInput" in update and self._live_write != (call_id, identity.path, identity.digest)):
+                self._approved_write = None
+
     def _update(self, update: dict, *, same_session: bool = False) -> None:
         kind = str(update.get("sessionUpdate") or "")
         if (self._approved_write and update.get("toolCallId") == self._approved_write[0]
                 and update.get("status") in ("completed", "failed", "cancelled")):
             self._approved_write = None
+        if self.agent_name in {"qwen", "opencode"} and kind in {"tool_call", "tool_call_update"}:
+            self._observe_write(update, same_session)
         if self.agent_name == "dsh" and kind == "available_commands_update":
             self.dsh_can_compact = any(
                 isinstance(command, dict) and command.get("name") == "compact"
@@ -1028,7 +1163,7 @@ class AcpBridge:
             result = self.request("session/prompt", {"sessionId": self.session_id, "prompt": content})
         finally:
             self.prompt_active = False
-            self._approved_write = None
+            self._approved_write = self._live_write = None
         # OpenCode returns only the last model message. It, Kimi and Qwen
         # already emit per-step receipts. Codex account mode uses its own model.
         if self.agent_name not in {"opencode", "kimi", "qwen", "codex"} and not self.dsh_root_usage_seen:
@@ -1060,6 +1195,13 @@ class AcpBridge:
             return 0
         if int(init.get("protocolVersion") or 0) != _PROTOCOL:
             raise BridgeError("ACP protocol version is incompatible")
+        if self.agent_name == "zeroclaw" and self.access.enabled:
+            # This CLI has no session/set_mode. Only the reviewed risk-profile
+            # implementation may acknowledge our process-level configuration.
+            info = init.get("agentInfo")
+            if (not isinstance(info, dict) or info.get("name") != "zeroclaw-acp"
+                    or info.get("version") != "0.9.0"):
+                raise BridgeError("ACCESS_POLICY_UNSUPPORTED: 无法确认 ZeroClaw 权限配置，请在引擎管理中安装已验证的版本。")
         # Cursor reuses a prior CLI sign-in via ACP before opening or resuming a
         # session. Other advertised methods can require interactive authorization.
         methods = init.get("authMethods")
@@ -1213,6 +1355,7 @@ class AcpBridge:
                     if issue:
                         # Share the existing durable, policy-fenced recovery budget.
                         if (self.access.enabled and self.permission != "readonly" and self.access.mode != "request"
+                                and (not self.zeroclaw_turn or not self.tools)
                                 and not requested_answer and not continued_output and not self.task_output_recovery_owned
                                 and self.access.call("/control", {"stage": "answer-continuation",
                                                      "sessionId": self.session_id}).get("continue") is True):

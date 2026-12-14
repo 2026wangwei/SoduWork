@@ -55,7 +55,7 @@ def test_no_channel_never_selects_any_grant(tmp_path, monkeypatch):
 
 
 def test_old_local_turns_do_not_reuse_full_native_access(tmp_path):
-    for agent in ("copilot", "omp"):
+    for agent in ("copilot", "omp", "zeroclaw"):
         for legacy, mode in (("plan", "readonly"), ("work", "standard"), ("full", "standard")):
             result = access_policy.prepare_turn(agent, None, str(tmp_path), local_dialogue=True, mode=legacy)
             assert result["mode"] == mode
@@ -108,7 +108,7 @@ def test_reapply_native_controls_on_restore(tmp_path, agent, mode):
 @pytest.fixture
 def local_run(tmp_path, monkeypatch):
     ref = "isolated-approval-ref"
-    run = {"state": "running", "cli": "zeroclaw", "mode": "work", "ws": str(tmp_path.resolve()),
+    run = {"state": "running", "cli": "deveco", "mode": "work", "ws": str(tmp_path.resolve()),
            "eventDestination": "local", "conversationMode": "adaptive", "accessPolicy": None,
            "round": 1, "cliSid": "isolated"}
     monkeypatch.setitem(local_base._RUNS, ref, run)
@@ -134,9 +134,9 @@ def reviewed(local_run):
     ref, run = local_run
     env = {}
     channel = access_broker.attach(ref, {"local_cli": "copilot"}, env)
-    assert channel.agent == "zeroclaw"
+    assert channel.agent == "deveco"
     with patch.dict(os.environ, env):
-        bridge = AcpBridge([], run["ws"], "zeroclaw", "request", "isolated", allow_terminal=True)
+        bridge = AcpBridge([], run["ws"], "deveco", "request", "isolated", allow_terminal=True)
         assert "SODUWORK_APPROVAL_CHANNEL" not in os.environ
     assert access_policy.snapshot(run)["accessControl"]["approval"] == "unsupported"
     bridge.access.apply(bridge, {})
@@ -173,26 +173,59 @@ def review(ref, run, call, decision, action):
 ANSWER = {"stage": "answer-continuation", "sessionId": "isolated"}
 
 
-def test_zeroclaw_answer_budget_is_atomic_and_does_not_grant_tools(reviewed):
-    ref, run, bridge = reviewed
+@pytest.fixture
+def zeroclaw(local_run, monkeypatch):
+    ref, run = local_run
+    run["cli"] = "zeroclaw"
+    policy = access_policy.prepare_turn("zeroclaw", None, run["ws"], local_dialogue=True, mode="work")
+    run["accessPolicy"] = policy
+    env = {}
+    access_broker.attach(ref, {"accessPolicy": policy}, env)
+    monkeypatch.setattr(local_base, "_save_meta", lambda *_: None)
+    with patch.dict(os.environ, env):
+        bridge = AcpBridge([], run["ws"], "zeroclaw", "workspace", "isolated")
+    try:
+        with pytest.raises(AccessError):
+            bridge.access.apply(bridge, {})
+        assert not run.get("appliedAccessPolicy")
+        bridge.zeroclaw_profile = "standard"
+        bridge.access.apply(bridge, {})
+        assert run["appliedAccessPolicy"]["nativeMode"] == "risk-profile:standard"
+        yield ref, run, bridge
+    finally:
+        bridge.close()
+
+
+@pytest.mark.parametrize("info", [None, {}, {"name": "zeroclaw-acp", "version": "0.8.9"},
+                                   {"name": "unknown", "version": "0.9.0"}])
+def test_zeroclaw_unknown_version_cannot_start_or_resume(zeroclaw, info):
+    _, _, bridge = zeroclaw
+    with (patch.object(bridge, "start"), patch.object(bridge, "request",
+          return_value={"protocolVersion": 1, "agentInfo": info}) as request, pytest.raises(BridgeError)):
+        bridge.run("Test")
+    assert request.call_count == 1 and request.call_args.args[0] == "initialize"
+
+
+def test_zeroclaw_answer_budget_is_atomic_and_does_not_grant_tools(zeroclaw):
+    ref, run, bridge = zeroclaw
     run["lines"] = [{"kind": "do", "round": 0}, {"kind": "thinking", "round": 1, "text": "thinking"}]
     with patch.object(access_transition, "_save_meta") as saved, ThreadPoolExecutor(2) as pool:
         replies = list(pool.map(lambda _: bridge.access.call("/control", ANSWER), range(2)))
         assert sorted(row["continue"] for row in replies) == [False, True]
         assert run["answerContinuationRound"] == run["round"]
         saved.assert_called_once_with(ref)
-        assert not run.get("_accessSessionGrants") and not run.get("accessPolicy")
-        assert not run.get("appliedAccessPolicy")
+        assert not run.get("_accessSessionGrants")
+        assert run["accessPolicy"]["mode"] == run["appliedAccessPolicy"]["mode"] == "standard"
         result = review(ref, run, lambda: bridge._permission_result(operation()), "deny", "native.tool")
         assert result["outcome"]["optionId"] == "no"
 
 
-def test_zeroclaw_answer_requires_current_untouched_interactive_session(reviewed):
-    ref, run, bridge = reviewed
+def test_zeroclaw_answer_requires_current_untouched_interactive_session(zeroclaw):
+    ref, run, bridge = zeroclaw
     with patch.object(access_transition, "_save_meta") as saved:
         for changes in [
-            {"_acpRequestsApplied": False}, {"_acpRequestLaunch": "replaced"}, {"round": 2},
-            {"accessPolicy": bridge.access.policy}, {"cli": "codebuddy"}, {"cliSid": "another"},
+            {"appliedAccessPolicy": None}, {"accessPolicy": {"policyHash": "replaced"}}, {"round": 2},
+            {"accessPolicy": None}, {"cli": "codebuddy"}, {"cliSid": "another"},
             {"conversationMode": "goal"}, {"eventDestination": "hub"}, {"mode": "plan"},
             {"queue": ["next"]}, {"state": "done"}, {"stopping": True}, {"goalTurnOwned": True},
             {"ws": "another-workspace"}, {"seq": 10, "admissionStartSeq": 0, "lines": []},
@@ -205,20 +238,20 @@ def test_zeroclaw_answer_requires_current_untouched_interactive_session(reviewed
         ]:
             with patch.dict(run, changes):
                 assert bridge.access.call("/control", ANSWER).get("continue") is not True, changes
-        with patch.dict(run, {"_acpRequestLaunch": None}):
+        with patch.dict(run, {"accessPolicy": None}):
             empty = {**bridge.access.policy, "policyHash": None}
             assert not access_transition.control(ref, empty, ANSWER, request_round=run["round"])["continue"]
         assert not run.get("answerContinuationRound")
         saved.assert_not_called()
         assert bridge.access.call("/control", ANSWER) == {"continue": True}
-        replacement = access_broker.attach(ref, {}, {})
-        assert replacement.applied({"mode": "request"})["ok"]
+        replacement = access_broker.attach(ref, {"accessPolicy": run["accessPolicy"]}, {})
+        assert replacement.applied({"mode": "standard", "nativeMode": "risk-profile:standard"})["ok"]
         assert replacement.control(ANSWER) == {"continue": False}
         saved.assert_called_once_with(ref)
 
 
-def test_completed_approval_disables_zeroclaw_answer_even_after_pending_cleared(reviewed):
-    ref, run, bridge = reviewed
+def test_completed_approval_disables_zeroclaw_answer_even_after_pending_cleared(zeroclaw):
+    ref, run, bridge = zeroclaw
     result = review(ref, run, lambda: bridge._permission_result(operation()), "once", "native.tool")
     assert result["outcome"]["optionId"] == "yes"
     assert not run["pendingPermissions"] and not run.get("permissionDenied")
@@ -227,16 +260,15 @@ def test_completed_approval_disables_zeroclaw_answer_even_after_pending_cleared(
         saved.assert_not_called()
 
 
-def test_request_control_stays_disabled_outside_zeroclaw_answer(local_run):
+def test_request_control_stays_disabled_for_all_request_only_agents(local_run):
     ref, run = local_run
     with patch.object(access_transition, "_save_meta") as saved:
-        for agent in ("zeroclaw", "codebuddy"):
+        for agent in ("deveco", "codebuddy"):
             run["cli"] = agent
             channel = access_broker.attach(ref, {}, {})
             assert not channel.control(ANSWER).get("continue")
             assert channel.applied({"mode": "request"})["ok"]
-            if agent != "zeroclaw":
-                assert channel.control(ANSWER) == {"requested": False}
+            assert channel.control(ANSWER) == {"requested": False}
             change = {"id": "pending", "phase": "waiting", "oldHash": run["_acpRequestLaunch"]}
             with patch.dict(run, {"_accessTransition": change}):
                 for stage in ("query", "cancel-sent", "in-process-ready", "in-process-applied", "ready", "failed"):

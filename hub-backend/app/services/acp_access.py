@@ -319,6 +319,12 @@ class BridgeAccess:
             # text as executable arguments or as evidence for a reusable grant.
             arguments["display"] = call["content"]
         action, tool, allow_session = "native.tool", "", call.get("rawInput") is not None
+        if self.agent_name == "zeroclaw":
+            # A native shell request can omit its exact arguments. Never let
+            # two different commands share a session-wide approval.
+            allow_session = False
+            if self.mode == "readonly" and call.get("kind") != "read":
+                return False
         if self.agent_name == "codebuddy" and isinstance(call.get("_meta"), dict):
             tool = str(call["_meta"].get("codebuddy.ai/toolName") or "")[:100]
             if tool == "Write":
@@ -389,7 +395,7 @@ class BridgeAccess:
                 file_keys.add("record_as_artifact")
         permitted_kind = ((kind == "read" and self.mode != "request")
                           or (kind == "edit" and self.mode == "standard"))
-        if (permitted_kind and paths and set(arguments) <= file_keys
+        if (permitted_kind and self.agent_name != "zeroclaw" and paths and set(arguments) <= file_keys
                 and all(self.automatic_path(root, value, write=kind == "edit") for value in paths)):
             return True
         return self.approve(action, target, arguments,
@@ -428,7 +434,11 @@ class BridgeAccess:
         # OpenCode uses a concrete deny/ask/allow map injected by the trusted
         # host. Its ACP 'modes' select agents, not permission levels.
         native_mode = "permission-map"
-        if bridge.agent_name == "opencode":
+        if bridge.agent_name == "zeroclaw":
+            if self.mode not in {"standard", "readonly", "full"} or bridge.zeroclaw_profile != self.mode:
+                raise AccessError("ACCESS_POLICY_UNSUPPORTED: ZeroClaw requires a fresh native process")
+            native_mode = "risk-profile:" + self.mode
+        elif bridge.agent_name == "opencode":
             available = {str(item.get("value"))
                          for option in session.get("configOptions", [])
                          if option.get("id") == "mode"

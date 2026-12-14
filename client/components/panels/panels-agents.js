@@ -12,6 +12,7 @@ let _agTimer = null;                /* Follow active jobs to completion even aft
 let _agConfirm = '';                /* Agent awaiting uninstall confirmation. */
 let _agView = 'agents';             /* Separate agent capabilities from Runner node management. */
 const _agLoaded = { agents: false, runners: false };
+const _agFlights = { agents: null, runners: null };
 let _agLoadSeq = 0;                 /* Discard stale requests after tab switches so they cannot replace the new page with an empty state. */
 let _agRunnerPoll = null;
 let _agRunnerTick = null;
@@ -105,22 +106,29 @@ function openAgentsPanel(options) {
   if (typeof expandForOverlay === 'function') expandForOverlay();
   const target = options?.runnerId && options?.agentKey && ['model', 'account', 'cli'].includes(options.mode) ? options : null;
   if (target) { _agOpen = ''; _agConfirm = ''; _agDrawerSync(); }
-  _agLoad(true, target);
+  _agLoad(false, target);
+}
+
+function _agRefreshVisibleRunners() {
+  if (_agView === 'runners' && !_agFlights.runners && document.getElementById('agPanel')?.classList.contains('show')) {
+    void _agLoad(true);
+  }
 }
 
 function _agArmRunnerRefresh() {
+  if (_agRunnerTick) { clearTimeout(_agRunnerTick); _agRunnerTick = null; }
   if (_agRunnerPoll) { clearInterval(_agRunnerPoll); _agRunnerPoll = null; }
   const p = document.getElementById('agPanel');
   if (_agView !== 'runners' || !p || !p.classList.contains('show')) return;
   /* Refresh heartbeat/load every fifteen seconds; throttle session events separately rather than polling frequently. */
-  _agRunnerPoll = setInterval(() => _agLoad(true), 15000);
+  _agRunnerPoll = setInterval(_agRefreshVisibleRunners, 15000);
 }
 
 function _agOnExecution() {
   const p = document.getElementById('agPanel');
   if (_agView !== 'runners' || !p || !p.classList.contains('show')) return;
   if (_agRunnerTick) clearTimeout(_agRunnerTick);
-  _agRunnerTick = setTimeout(() => { _agRunnerTick = null; _agLoad(true); }, 550);
+  _agRunnerTick = setTimeout(() => { _agRunnerTick = null; _agRefreshVisibleRunners(); }, 550);
 }
 window.addEventListener('soduwork-work-execution', _agOnExecution);
 function _agOwnerScope() {
@@ -133,6 +141,7 @@ function _agResetScope() {
   _agProbeBindings.clear();
   _agProbeResults.clear();
   _agLoaded.agents = false; _agLoaded.runners = false;
+  _agFlights.agents = _agFlights.runners = null;
   if (_agTimer) { clearInterval(_agTimer); _agTimer = null; }
   if (_agRunnerPoll) { clearInterval(_agRunnerPoll); _agRunnerPoll = null; }
   if (_agRunnerTick) { clearTimeout(_agRunnerTick); _agRunnerTick = null; }
@@ -157,11 +166,35 @@ function _agScopeChanged(force) {
   const panel = document.getElementById('agPanel');
   if (panel?.classList.contains('show')) {
     _agArmRunnerRefresh();
-    Promise.resolve().then(() => _agLoad(true));
+    const seq = _agLoadSeq;
+    Promise.resolve().then(() => {
+      if (seq === _agLoadSeq && panel.classList.contains('show')) void _agLoad();
+    });
   }
 }
 window.addEventListener('soduwork-data-scope-changed', () => _agScopeChanged(true));
 window.addEventListener('soduwork-device-auth', () => _agScopeChanged(false));
+
+// Only the workspace warms the list. Never open a panel or wait for discovery at boot.
+window.addEventListener('soduwork-workspace-ready', () => {
+  window.requestIdleCallback?.(async () => {
+    _agEnsureScope();
+    if (_agLoaded.agents || _agFlights.agents || !window.SoduWorkAPI?.localAgentSetup) return;
+    const scope = _agScopeEpoch;
+    const flight = { pending: Promise.resolve().then(() => SoduWorkAPI.localAgentSetup()) };
+    _agFlights.agents = flight;
+    try {
+      const result = await flight.pending;
+      // A real open joins the same request and owns rendering. Never retain a
+      // disconnected startup snapshot or publish a superseded identity's data.
+      if (scope !== _agScopeEpoch || _agScope !== _agOwnerScope() || flight !== _agFlights.agents ||
+          !result?.machines?.length || !result.agents?.length) return;
+      _agData = { runners: [], ..._agData, ...result };
+      _agLoaded.agents = true;
+    } catch (_) { /* First open will retry. */ }
+    finally { if (flight === _agFlights.agents) _agFlights.agents = null; }
+  });
+}, { once: true });
 
 function _agSyncHeader() {
   const p = document.getElementById('agPanel');
@@ -200,32 +233,36 @@ function closeAgentsPanel() {
   if (typeof shrinkFromOverlay === 'function') shrinkFromOverlay();
 }
 
-async function _agLoad(force, target) {
+async function _agLoad(force, target, notified = false) {
   _agEnsureScope();
   const box = document.getElementById('agBody');
   if (!box) return;
   const view = _agView;
   const runners = view === 'runners';
-  const loaded = runners ? _agLoaded.runners : _agLoaded.agents;
-  if (loaded && !force) { _agRender(); return; }
+  const loaded = _agLoaded[view];
   const seq = ++_agLoadSeq;
   const scope = _agScopeEpoch;
   const ownerScope = _agScope;
+  // Navigation always fences the preceding view, even when it can paint from memory.
+  if (loaded && !force) _agRender();
   if (!loaded) {
+    if (runners) { _agOpen = ''; _agConfirm = ''; _agDrawerSync(); }
     box.innerHTML = '<div class="ag-load"><i></i><i></i><i></i>' +
       '<span>' + (runners ? '正在读取运行节点…' : '正在查看本机底座…') + '</span></div>';
     _agTranslate(box);
   }
-  let r = null, nodes = null;
+  let flight = !force && _agFlights[view], result;
   try {
-    if (runners) {
-      nodes = await SoduWorkAPI.runners();
+    if (!flight) {
+      const pending = runners ? SoduWorkAPI.runners() : SoduWorkAPI.localAgentSetup();
+      flight = _agFlights[view] = { pending, notified };
     }
-    else r = await SoduWorkAPI.localAgentSetup();
+    result = await flight.pending;
   } catch (e) { /* Render a retryable empty state below. */ }
-  if (scope !== _agScopeEpoch || ownerScope !== _agOwnerScope() || seq !== _agLoadSeq || document.getElementById('agBody') !== box) return;
-  if (!r && !nodes) {
-    if (_agView !== view || seq !== _agLoadSeq) return;       /* Do not show an old error after switching views. */
+  finally { if (_agFlights[view] === flight) _agFlights[view] = null; }
+  if (scope !== _agScopeEpoch || ownerScope !== _agOwnerScope() || seq !== _agLoadSeq ||
+      view !== _agView || document.getElementById('agBody') !== box) return;
+  if (!result) {
     if (target) window.petSay?.(_agTx('无法读取所选执行机的配置，请重新探测。'));
     if (loaded) return;                                       /* Keep visible data when a background refresh fails. */
     box.innerHTML = '<div id="agCustomAgents"></div><div class="ag-blank">' + _AG_ICON +
@@ -238,19 +275,20 @@ async function _agLoad(force, target) {
     return;
   }
   if (!_agData) _agData = { env: {}, agents: [], modelCount: 0, runners: [] };
-  if (r) {
-    const before = JSON.stringify(_agData.agents || []);
-    _agData = Object.assign(_agData, r);
-    if (before !== JSON.stringify(_agData.agents || [])) {
+  if (runners) {
+    _agData.runners = result.runners || [];
+    _agData.localRunnerReason = result.localRunnerReason || '';
+  } else {
+    // Initial observation isn't a change. Job completion already notifies every window.
+    const changed = loaded && JSON.stringify(_agData.agents || []) !== JSON.stringify(result.agents || []);
+    if (loaded && !force && !target && !changed && Object.keys(result).every(key =>
+      key === 'agents' || JSON.stringify(_agData[key]) === JSON.stringify(result[key]))) return;
+    Object.assign(_agData, result);
+    if (changed && !flight.notified) {
       try { window.soduWorkAPI?.broadcast?.('agent-runtimes-changed'); } catch (_) {}
     }
-    _agLoaded.agents = true;
   }
-  if (nodes) {
-    _agData.runners = nodes.runners || [];
-    _agData.localRunnerReason = nodes.localRunnerReason || '';
-    _agLoaded.runners = true;
-  }
+  _agLoaded[view] = true;
   if (_agView !== view || seq !== _agLoadSeq) return;
   if (target) {
     const machine = _agMachines().find(row => row.runnerId === target.runnerId);
@@ -1120,9 +1158,13 @@ function _agPoll() {
     if (finished) {
       /* Re-probe after installation or testing to replace stale availability results. */
       try { window.soduWorkAPI?.broadcast?.('agent-runtimes-changed'); } catch (_) {}
-      if (document.getElementById('agPanel')?.classList.contains('show')) {
+      if (_agView === 'agents' && document.getElementById('agPanel')?.classList.contains('show')) {
         _agRender();
-        await _agLoad(true);
+        await _agLoad(true, null, true);
+      } else {
+        // A probe started before completion cannot represent the new installation.
+        _agFlights.agents = null;
+        _agLoaded.agents = false;
       }
     } else if (changed && document.getElementById('agPanel')?.classList.contains('show')) {
       _agRender();

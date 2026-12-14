@@ -6,7 +6,7 @@ function runnerAccess(key, catalog = require('../../main/agent-runtime/runtime-c
   const access = catalog.runtime(key)?.accessControl;
   if (!access) return undefined;
   return { ...access, canChangeDuringSession: access.supported,
-    ...(access.supported && ['copilot', 'omp'].includes(key) ? { nativePermissionConfig: true } : {}) };
+    ...(access.supported && ['copilot', 'omp', 'zeroclaw'].includes(key) ? { nativePermissionConfig: true } : {}) };
 }
 
 function runnerDetected(key, catalog) {

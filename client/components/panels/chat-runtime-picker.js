@@ -40,7 +40,7 @@
       return identity;
     }
     const currentScope = identity => !life.signal.aborted && identity === lastIdentity && identity === scope();
-    const freshAvailability = () => availability?.ok && Date.now() >= availabilityAt && Date.now() - availabilityAt < 30000;
+    const freshAvailability = () => availability?.ok && !availability.retryable && Date.now() >= availabilityAt && Date.now() - availabilityAt < 30000;
     function openAgents() {
       const targetRef = options.state().ref, cloud = !!options.state().cloudHandoff;
       const invoke = () => {
@@ -106,7 +106,7 @@
       pop.replaceChildren(heading, node('p', tx('正在读取可用执行底座…'), 'nchat-access-note'));
       attachFooter();
     }
-    function renderPicker(result) {
+    function renderPicker(result, refreshing = false) {
       const cloud = Boolean(options.state().cloudHandoff);
       const rows = rowsFrom(result);
       const heading = node('div', '', 'cp-runtime-heading');
@@ -129,7 +129,8 @@
           const rawVersion = runtime.version || runtimeHealth.version || runtimeHealth.detectedVersion || '';
           const runtimeVersion = global.AgentBrand?.version({ key: runtime.id, version: rawVersion }) || rawVersion;
           const runtimeReady = runtimeHealth.ok === true || (Array.isArray(result && result.availableRuntimes) && result.availableRuntimes.some(row => row && row.id === runtime.id)) || (!Array.isArray(result && result.availableRuntimes) && runtime.id === 'pi');
-          const runtimeChecking = checkingId === runtime.id;
+          const runtimeChecking = refreshing || checkingId === runtime.id;
+          choice.disabled = refreshing;
           const copy = node('span', '', 'cp-runtime-copy');
           const head = node('span', '', 'cp-runtime-head');
           const name = node('b', runtime.displayName || runtime.id);
@@ -145,12 +146,13 @@
           const state = node('em', runtimeChecking ? tx('检测中') : (runtimeReady ? tx('可用') : (selected ? '' : tx('待检测'))), 'cp-runtime-state');
           state.title = state.textContent;
           state.dataset.state = runtimeChecking ? 'checking' : (runtimeReady ? 'ready' : 'unknown'); state.hidden = selected && !runtimeChecking;
-          const check = node('b', '✓', 'wc-check'); check.setAttribute('aria-label', tx('当前底座')); check.hidden = !selected || checkingId === runtime.id;
+          const check = node('b', '✓', 'wc-check'); check.setAttribute('aria-label', tx('当前底座')); check.hidden = !selected || runtimeChecking;
           meta.append(state, check); choice.append(copy, meta); host.append(choice);
         }
       }
       if (!host.children.length) host.append(node('div', tx('暂时没有可用执行底座'), 'cp-runtime-empty'));
       const status = node('p', '', 'nchat-access-status'); status.setAttribute('role', 'status'); status.hidden = true;
+      if (refreshing) { status.hidden = false; status.textContent = tx('正在读取可用执行底座…'); }
       pop.replaceChildren(heading, host, status);
       attachFooter();
     }
@@ -229,7 +231,7 @@
     on(global, 'soduwork-locale-change', () => {
       syncScope();
       pop.setAttribute('aria-label', tx('切换 Agent')); button.title = tx('切换 Agent · 保留当前对话和工作目录');
-      if (availability) { paintMissing(availability); if (!pop.hidden) { renderPicker(availability); position(); } }
+      if (availability) { paintMissing(availability); if (!pop.hidden) { renderPicker(availability, !!availabilityFlight && !freshAvailability()); position(); } }
     });
     on(button, 'click', async event => {
       event.stopPropagation(); const identity = syncScope(); if (!pop.hidden) { close(); return; }
@@ -248,7 +250,9 @@
           : tx('请等待本轮和排队消息完成后切换 Agent')); return;
       }
       const cached = freshAvailability();
-      if (cached) renderPicker(availability); else renderLoading();
+      // Keep the same conversation's last inventory visible during ordinary expiry only.
+      // Scope changes and explicit invalidations clear availability before this point.
+      if (availability?.ok) renderPicker(availability, !cached); else renderLoading();
       pop.hidden = false; button.setAttribute('aria-expanded', 'true'); position();
       if (cached) return;
       const pending = loadAvailability(), token = generation;
@@ -263,7 +267,7 @@
     on(pop, 'click', event => {
       if (lastIdentity !== scope()) { render(); return; }
       const row = event.target.closest('[data-runtime]');
-      if (!row || saving) return;
+      if (!row || saving || row.disabled || !pop.contains(row)) return;
       const selectedId = row.dataset.runtime || '';
       if (selectedId === options.state().adapterId) { close(); return; }
       const token = generation, activeRef = ref, identity = lastIdentity, scopeToken = scopeGeneration;

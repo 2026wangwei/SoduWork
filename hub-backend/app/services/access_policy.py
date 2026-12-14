@@ -19,7 +19,7 @@ ACP_AGENTS = {key for key, row in AGENTS.items()
 REQUEST_AGENTS = frozenset(key for key, row in AGENTS.items()
                            if row["runner"]["adapter"] == "acp" and not row["accessControl"]["supported"]
                            and row["accessControl"].get("approval") == "acp-request")
-NATIVE_CONFIG_AGENTS = frozenset({"copilot", "omp"})
+NATIVE_CONFIG_AGENTS = frozenset({"copilot", "omp", "zeroclaw"})
 
 
 class PolicyError(ValueError):
