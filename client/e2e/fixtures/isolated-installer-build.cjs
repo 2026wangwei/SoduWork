@@ -86,6 +86,7 @@ async function build(options) {
   assert.doesNotMatch(trace, /["\r\n\0]/, 'Unsafe NSIS trace path');
   await fs.writeFile(isolatedInclude, [
     '!define SODUWORK_FILE_VERB "Software\\Classes\\*\\shell\\SoduWork.E2E.' + suffix + '"',
+    '!define SODUWORK_PREVIOUS_INSTALL_GUID "SoduWork.E2E.Previous.' + suffix + '"',
     '!define SODUWORK_E2E_UNINSTALL_TRACE "' + trace.replaceAll('$', () => '$$') + '"',
     '!define SODUWORK_PROTOCOL_KEY "Software\\Classes\\soduwork-e2e-' + suffix + '"',
     '!define SODUWORK_OPEN_APP "Software\\Classes\\Applications\\SoduWork.E2E.' + suffix + '.exe"',

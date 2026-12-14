@@ -27,27 +27,41 @@
 !macroend
 
 !macro soduworkPrepareResourceUninstall
-  ; Match the same hive, product and scope that registered this uninstaller.
-  ; Do not follow a stale registry entry or accept a caller-supplied directory.
+  ; Normal NSIS execution uses a temporary copy. In-place execution (_?=)
+  ; must also agree with the directory of the actual uninstaller.
+  ${If} $soduWorkRoot == ""
+    !insertmacro soduworkUninstallRepair "SW-REG"
+  ${EndIf}
+  ${If} $EXEFILE == "${UNINSTALL_FILENAME}"
+  ${AndIf} $EXEDIR != "$soduWorkRoot"
+    !insertmacro soduworkUninstallRepair "SW-REG"
+  ${EndIf}
   ReadRegStr $0 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
   ReadRegStr $1 SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" UninstallString
   ReadRegStr $7 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" SoduWorkInstallId
   !ifdef SODUWORK_PREVIOUS_INSTALL_GUID
-    ; The first migration can stop before committing the new registration.
+    StrCpy $soduworkPreviousInstallMatched 0
+    ; A failed migration can leave only the previous GUID. The upstream
+    ; default folder is irrelevant here. Verify the original location,
+    ; product, launcher and scope using the installer's migration checks.
     ${If} $0 == ""
     ${AndIf} $1 == ""
-      ReadRegStr $0 SHELL_CONTEXT "${SODUWORK_PREVIOUS_INSTALL_KEY}" InstallLocation
-      ReadRegStr $1 SHELL_CONTEXT "${SODUWORK_PREVIOUS_UNINSTALL_KEY}" UninstallString
-      StrCpy $7 ""
+    ${AndIf} $7 == ""
+      !insertmacro soduworkDetectPreviousInstall
+      ${If} $soduworkPreviousInstallMatched != 1
+        !insertmacro soduworkUninstallRepair "SW-REG"
+      ${EndIf}
+      StrCpy $INSTDIR "$soduWorkRoot"
     ${EndIf}
   !endif
   StrCpy $2 "/currentuser"
   ${If} $installMode == "all"
     StrCpy $2 "/allusers"
   ${EndIf}
-  ${If} $0 != "$INSTDIR"
+  ${If} $soduWorkRoot != "$INSTDIR"
+  ${OrIf} $0 != "$INSTDIR"
   ${OrIf} $1 != '"$INSTDIR\${UNINSTALL_FILENAME}" $2'
-    !insertmacro soduworkUninstallTrace "registration mismatch, mode=$installMode, directory=$INSTDIR, registered=$0, command=$1"
+    !insertmacro soduworkUninstallTrace "registration mismatch, mode=$installMode, source=$soduWorkRoot, directory=$INSTDIR, registered=$0, command=$1"
     !insertmacro soduworkUninstallRepair "SW-REG"
   ${EndIf}
 
@@ -124,4 +138,15 @@
     SetErrorLevel 2
     Quit
   ${EndIf}
+  !ifdef SODUWORK_PREVIOUS_INSTALL_GUID
+    ; The upstream uninstaller removes only the current GUID. Recheck the
+    ; old registration after cleanup before removing this migration's keys.
+    ${If} $soduworkPreviousInstallMatched == 1
+      !insertmacro soduworkDetectPreviousInstall
+      ${If} $soduworkPreviousInstallMatched == 1
+        DeleteRegKey SHELL_CONTEXT "${SODUWORK_PREVIOUS_UNINSTALL_KEY}"
+        DeleteRegKey SHELL_CONTEXT "${SODUWORK_PREVIOUS_INSTALL_KEY}"
+      ${EndIf}
+    ${EndIf}
+  !endif
 !macroend

@@ -9,10 +9,10 @@
   !include "${BUILD_RESOURCES_DIR}\file-open.nsh"
 !endif
 !macro customHeader
+  Var soduWorkRoot
   !ifndef BUILD_UNINSTALLER
     ; Package-check expands the payload macro in preInit, before the install
     ; Section. Declare its optional progress destination before either caller.
-    Var soduWorkRoot
     Var soduworkStage
     Var soduworkStageToken
     Var soduworkFreshEntry

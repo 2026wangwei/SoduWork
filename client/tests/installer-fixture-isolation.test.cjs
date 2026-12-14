@@ -223,6 +223,7 @@ test('every fixture build isolates file and URL registrations before installer a
   assert.equal(path.dirname(config.nsis.include), f.root);
   assert.ok(wrapper.includes('!define SODUWORK_E2E_UNINSTALL_TRACE "' + path.join(f.root, 'uninstall-trace.txt') + '"'));
   assert.match(wrapper, /!define SODUWORK_PROTOCOL_KEY "Software\\Classes\\soduwork-e2e-[a-f0-9]{16}"/);
+  assert.match(wrapper, /!define SODUWORK_PREVIOUS_INSTALL_GUID "SoduWork\.E2E\.Previous\.[a-f0-9]{16}"/);
   assert.doesNotMatch(wrapper, /SODUWORK_UNINSTALL_NODE/);
   assert.match(wrapper, /^!define SODUWORK_FILE_VERB "Software\\Classes\\\*\\shell\\SoduWork\.E2E\.[a-f0-9]{16}"\n/);
   assert.match(wrapper, /!define SODUWORK_OPEN_APP "Software\\Classes\\Applications\\SoduWork\.E2E\.[a-f0-9]{16}\.exe"\n!include /);
