@@ -38,6 +38,19 @@ function fixture(t) {
   return { root, profile, id, workspace, workspaceKey, guard, cwd, deliver, get saved() { return saved; } };
 }
 
+test('ordinary website exports retain pages reached through dynamic navigation', async t => {
+  const f = fixture(t);
+  const archive = await f.deliver('website', {
+    'index.html': '<script>function go(page) { location.href = page + ".html"; }</script><button onclick="go(1)">Next</button>',
+    '1.html': '<h1>Page one</h1>',
+  }, { messages: [
+    { role: 'user', submissionId: 'website', text: 'Build a multi-page website.' },
+    { role: 'assistant', text: '[Open site](index.html)' },
+  ] });
+  const copies = await versions.exportTurn({ ...f, archive, turnId: 'website' });
+  assert.deepEqual(copies.map(copy => path.basename(copy.path)).sort(), ['1.html', 'index.html']);
+});
+
 test('automatic report copies keep dependencies and leave research materials in the archive', async t => {
   const f = fixture(t);
   const snapshot = { messages: [

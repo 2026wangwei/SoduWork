@@ -201,7 +201,7 @@ test('an install card covers only its own unassigned package backups after reope
     kind: 'website', primary: true, at: 250, size: 120, pluginRelativePath: 'ui/index.html' };
   const backup = { ...page, artifactId: 'version:ui', originalArtifactId: 'page', versionId: 'ui',
     versionHash: 'a'.repeat(64), turnId: 'pi-archive:ui', pluginRelativePath: undefined };
-  function render(files, { localReplica = true, owned = false, referenced = false, install = true } = {}) {
+  function render(files, { localReplica = true, owned = false, referenced = false, install = true, draftFile = draft } = {}) {
     const cards = [];
     const child = () => ({ dataset: {}, classList: { toggle() {} }, setAttribute() {}, removeAttribute() {},
       appendChild() {}, replaceWith() {}, replaceChildren() {}, querySelector: child });
@@ -218,10 +218,15 @@ test('an install card covers only its own unassigned package backups after reope
     } };
     const messages = rows.flatMap((row, i) => [{ role: 'user', sentAt: 10 + 100 * i, submissionId: row.dataset.deliveryTurn },
       { role: 'assistant', done: true, completedAt: 90 + 100 * i }]);
-    helper(document).decorate(root, [owned ? { ...draft, at: 260 } : draft, ...files], 'chat', { status: 'idle', localReplica, messages });
+    helper(document).decorate(root, [owned ? { ...draftFile, at: 260 } : draftFile, ...files], 'chat', { status: 'idle', localReplica, messages });
     return cards.map(card => card.innerHTML);
   }
   for (const localReplica of [false, true]) {
+    const report = { artifactId: 'report', name: 'report.pdf', relative: 'report.pdf',
+      kind: 'pdf', primary: true, at: 270, changedInTurn: true };
+    const unresolved = { ...draft, pluginDeliveryPaths: undefined };
+    assert.deepEqual(render([page], { localReplica, owned: true, draftFile: unresolved }), []);
+    assert.match(render([page, report], { localReplica, owned: true })[0], /report\.pdf/);
     assert.deepEqual(render([page, backup], { localReplica }), []);
     assert.deepEqual(render([page, { ...backup, turnId: 'legacy-archive:ui' }], { localReplica, owned: true }), []);
     assert.match(render([page, backup], { localReplica, referenced: true })[0], /version:ui/);

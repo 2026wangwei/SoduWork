@@ -502,6 +502,10 @@ function selectExports(cwd, snapshot, request, items, selected, policy) {
   return remaining.filter(file => !companion(file));
 }
 
+function isReportSite(site, request = '') {
+  return site.kind === 'website' && reportName.test([site.name, site.title, request].join(' '));
+}
+
 // A single report can have a research tree beside it. Only narrow inferred
 // companions. A manifest, an explicit nomination or a request for
 // multiple formats takes precedence over the report heuristic.
@@ -514,7 +518,7 @@ function reportCompanions(items, request, nominated, policy) {
   const site = sites[0];
   const notes = items.filter(file => file.changedInTurn && /\.(?:md|markdown)$/i.test(file.relative) &&
     !nominated.has(file.relative) && !(file.name && text.includes(file.name.toLowerCase())));
-  const report = reportName.test(site.name + ' ' + site.title + ' ' + request);
+  const report = isReportSite(site, request);
   const references = notes.some(file => /^(?:skill|upstream)\.md$/i.test(file.name));
   return new Set(notes.filter(file => {
     if (/^(?:skill|upstream)\.md$/i.test(file.name)) return report || nominated.has(site.relative);
@@ -650,6 +654,7 @@ module.exports = {
   MANIFEST_RELATIVE,
   classify,
   infer,
+  isReportSite,
   readManifest, handoffGroup, handoffManifestRevision,
   readTurnManifest,
   simpleManifest,

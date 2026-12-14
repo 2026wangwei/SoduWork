@@ -209,9 +209,10 @@
       const paths = new Set([draft.relative, ...(draft.pluginDeliveryPaths || [])].filter(Boolean));
       const owner = card.closest('.nmsg.ai');
       const members = installMembers(root, files, draft, owner, snapshot);
-      // Keep the DOM guard for remote transfers and unresolved authoring
-      // replies. Only this local delivery pass knows the package members.
-      if (owner && !snapshot.cloudHandoff?.taskId && !owner.dataset.outputTask && !draft.taskId && !draft.cloudTaskId)
+      // Older drafts omit the member list. Until it arrives, a linked demo
+      // cannot be distinguished from an independently delivered document.
+      if (owner && Array.isArray(draft.pluginDeliveryPaths) && !snapshot.cloudHandoff?.taskId &&
+          !owner.dataset.outputTask && !draft.taskId && !draft.cloudTaskId)
         resolvedInstalls.add(owner);
       const turns = new Set(files.filter(file => file.versionId && file.originalArtifactId === key(draft) &&
         file.at === draft.at && file.size === draft.size).map(file => file.turnId));
