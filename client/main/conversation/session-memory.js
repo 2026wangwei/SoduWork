@@ -312,11 +312,12 @@ function install({ app, ipcMain, dialog, BrowserWindow, identityOf, requestFn = 
     catch (_) { /* Exported conversations can still be selected when native sessions are unavailable. */ }
     const chosen = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), require("../native-locale.cjs").dialogOptions({
       title: '导入 Codex 会话', defaultPath, properties: ['openFile'],
-      filters: [{ name: 'Codex 会话', extensions: ['jsonl', 'json', 'md', 'markdown'] }],
+      filters: [{ name: 'Codex 会话', extensions: ['jsonl', 'json', 'md', 'markdown', 'zst'] }],
     }));
     if (chosen.canceled || !chosen.filePaths.length) return { ok: false, canceled: true };
     const file = chosen.filePaths[0];
-    if (!/\.(jsonl|json|md|markdown)$/i.test(file)) throw Error('请选择 JSONL、JSON 或 Markdown 会话文件');
+    const compressed = /\.jsonl\.zst$/i.test(file);
+    if (!compressed && !/\.(jsonl|json|md|markdown)$/i.test(file)) throw Error('请选择 JSONL、JSONL.ZST、JSON 或 Markdown 会话文件');
     const handle = await fs.promises.open(file, 'r');
     let bytes;
     try {
@@ -331,6 +332,16 @@ function install({ app, ipcMain, dialog, BrowserWindow, identityOf, requestFn = 
       }
       bytes = buffer.subarray(0, offset);
     } finally { await handle.close(); }
+    if (compressed) {
+      if (bytes.length > importer.MAX_BYTES) throw Error('请选择不超过 20 MB 的会话文件');
+      const decompress = require('node:util').promisify(require('node:zlib').zstdDecompress);
+      try {
+        bytes = await decompress(bytes, { maxOutputLength: importer.MAX_BYTES });
+      } catch (error) {
+        if (error.code === 'ERR_BUFFER_TOO_LARGE') throw Error('会话文件解压后超过 20 MB，请选择较小的会话');
+        throw Error('会话文件解压失败，请检查文件是否损坏或不完整');
+      }
+    }
     const draft = importer.parse(bytes, path.basename(file));
     await sameAccount(owner);
     const key = crypto.randomUUID();
