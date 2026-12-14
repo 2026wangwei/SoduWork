@@ -99,9 +99,9 @@
   ${EndIf}
   SetOutPath "$TEMP"
   System::Call 'kernel32::SetEnvironmentVariableW(w "SODUWORK_UNINSTALL_ID", p 0)'
-  ; Only allow the native recursive removal after explicit helper approval.
-  ${If} $0 != 0
-  ${OrIf} $1 != "SODUWORK_UNINSTALL_OK"
+  ; The helper returns 73 only after successful cleanup. Silent runs can lose
+  ; stdout. Treat it as diagnostics only and fail closed even on a plain zero.
+  ${If} $0 != 73
     DetailPrint "$1"
     ${If} $0 == 3
       !insertmacro soduworkUninstallRepair "SW-OWNER"

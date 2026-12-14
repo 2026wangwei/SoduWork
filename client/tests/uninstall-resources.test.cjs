@@ -112,8 +112,10 @@ test('the standalone helper can use the previous committed payload without a wor
     require.resolve('../build/uninstall-resources.cjs'), f.root, f.root, '', 'fixture',
     installation.executableName, installation.uninstallerName, installation.mode,
   ], { encoding: 'utf8', env: { ...process.env, SODUWORK_UNINSTALL_ID: '' } });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, 'SODUWORK_UNINSTALL_OK');
+  assert.equal(result.status, 73, result.stderr);
+  assert.equal(result.stdout, '');
+  const native = await fs.readFile(path.join(__dirname, '../build/uninstall-resources.nsh'), 'utf8');
+  assert.ok(native.includes('${If} $0 != ' + result.status));
   await assert.rejects(fs.access(f.resource), { code: 'ENOENT' });
   assert.equal(await fs.readFile(f.executable, 'utf8'), 'fixture');
   assert.equal(await fs.readFile(path.join(f.outside, 'sentinel'), 'utf8'), 'keep');

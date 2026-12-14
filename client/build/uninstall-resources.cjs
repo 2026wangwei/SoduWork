@@ -168,7 +168,8 @@ if (require.main === module) {
   const [, , root, ioRoot, appData, productName, executableName, uninstallerName, mode] = process.argv;
   const installation = { executableName, uninstallerName, mode, registeredId: process.env.SODUWORK_UNINSTALL_ID };
   cleanResources(root, installation, ioRoot || root, appData ? { appData, productName } : undefined)
-    // A zero exit alone cannot prove that the embedded script ran to completion.
-    .then(() => process.stdout.write('SODUWORK_UNINSTALL_OK'))
+    // A dedicated exit code confirms completion even when silent NSIS loses
+    // stdout. A process that just exits normally must not authorize removal.
+    .then(() => { process.exitCode = 73; })
     .catch(error => { console.error(error.message); process.exitCode = error.exitCode || 2; });
 }
