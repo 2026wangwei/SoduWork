@@ -117,6 +117,12 @@ function readManifest(cwd) {
   }
 }
 
+// Include the absence of a manifest so that a newly declared group cannot
+// change the selection between listing and the packaging worker's first read.
+function handoffManifestRevision(manifest) {
+  return crypto.createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
+}
+
 function readTurnManifest(cwd, startedAt, changes) {
   const capturedAt = changes?.capturedAt;
   if (!cwd || !changes?.cwd || !changes.turnId || changes.truncated ||
@@ -608,7 +614,7 @@ module.exports = {
   MANIFEST_RELATIVE,
   classify,
   infer,
-  readManifest, handoffGroup,
+  readManifest, handoffGroup, handoffManifestRevision,
   readTurnManifest,
   simpleManifest,
   instructions,
