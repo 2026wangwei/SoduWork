@@ -189,9 +189,9 @@ async function execute(store, index, action, payload) {
     }
     if (key && /^[a-f0-9]{64}$/i.test(body.sha256 || '')) {
       for (const existing of index.items.filter(x => !x.deletedAt && x.filename === body.name && x.size === body.size)) {
-        let bytes;
-        try { bytes = await store.read(existing); } catch (e) { if (e.code === 'LOCAL_LIBRARY_FILE_MISSING') continue; throw e; }
-        if (crypto.createHash('sha256').update(bytes).digest('hex') !== body.sha256.toLowerCase()) continue;
+        let digest;
+        try { digest = await store.digest(existing); } catch (e) { if (e.code === 'LOCAL_LIBRARY_FILE_MISSING') continue; throw e; }
+        if (digest !== body.sha256.toLowerCase()) continue;
         existing.extra ||= {}; existing.extra.outputKeys = [...new Set([...outputKeys(existing), key])];
         await store.save(index); return { ok: true, item: publicRow(existing) };
       }

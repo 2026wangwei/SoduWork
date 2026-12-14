@@ -250,6 +250,23 @@ test('output receipts survive restart, deduplicate legacy bytes and respect dele
   assert.notEqual(replacement.item.id, legacy.id);
 });
 
+test('legacy output receipts preserve empty and large binary files after a hash mismatch', async t => {
+  const f = fixture(t), crypto = require('node:crypto');
+  for (const size of [0, 127, 2 * 1024 * 1024 + 17]) {
+    const bytes = Buffer.alloc(size);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 31 + 7) % 256;
+    const name = 'legacy-' + size + '.bin';
+    const original = (await f.call('upload', { name, dataBase64: data(bytes) })).item;
+    const metadata = { outputKey: 'legacy-binary-' + size, name, size,
+      sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+    assert.equal((await f.call('outputStatus', { ...metadata, sha256: '0'.repeat(64) })).item, null);
+    assert.equal((await f.call('outputStatus', metadata)).item.id, original.id);
+    f.install();
+    assert.equal((await f.call('outputStatus', { outputKey: metadata.outputKey })).item.id, original.id);
+    assert.deepEqual(Buffer.from((await f.call('readBinary', { id: original.id })).data, 'base64'), bytes);
+  }
+});
+
 test('library search matches canonically equivalent file and folder names without changing their spelling', async t => {
   const f = fixture(t);
   const filename = 'Café-notes.txt'.normalize('NFD');
