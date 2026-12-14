@@ -238,9 +238,13 @@ class BatchUpdate(BaseModel):
     patch: TaskUpdate
 
 
+InventoryKey = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+
+
 class ClientRegister(BaseModel):
     model_config = ConfigDict(extra="ignore")
     device: str
+    inventoryKey: InventoryKey | None = None
     name: Optional[str] = None
     platform: Optional[str] = None
     version: Optional[str] = None
