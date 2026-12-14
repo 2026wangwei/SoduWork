@@ -27,6 +27,7 @@ const archiveSource = handle => facadeSources.get(handle) || handle;
 const turnArchives = new WeakMap();
 const continuationArchives = new WeakMap();
 const archiveReaders = new WeakMap();
+const duplicateVersions = new WeakMap();
 const RECORDS = new Map();
 const PENDING = new Map();
 const IDLE_MS = 20 * 60 * 1000;
@@ -177,6 +178,17 @@ async function viewSnapshotAsync(session) {
   const submissions = new Set(archived.filter(file => file.piTurnReceipt && !file.piTurnReceipt.replay).map(piRevision));
   const visible = archived.filter(file => !(provisional(file) && located.has(revision(file))) &&
     !(file.piTurnReceipt?.replay && submissions.has(piRevision(file))));
+  // Live and replica indexes may point at the same verified version. Keep
+  // both IDs usable, exposing only the matching version ID for display.
+  const copies = new Map(visible.filter(file => file.currentStamps && !file.matePlugin)
+    .map(file => [file.originalArtifactId, file]));
+  await Promise.all(current.items.map(async item => {
+    duplicateVersions.delete(item);
+    const copy = copies.get(item.artifactId);
+    if (!copy || copy.relative !== item.relative || item.pluginDraft || !item.path) return;
+    const stamp = item.historicalVersion || await fs.promises.lstat(item.path, { bigint: true }).then(versions.stamp, () => null);
+    if (copy.currentStamps.some(record => versions.same(record, stamp))) duplicateVersions.set(item, copy.versionId);
+  }));
   return { ...current, items: [...current.items, ...visible] };
 }
 
@@ -543,7 +555,12 @@ function decorate(ref, delivery, session) {
     .map(item => {
       const reader = archiveReaders.get(item) || session?.historyArtifacts;
       const artifact = publicArtifact(ref, item, reader?.deliveryLink?.(item));
+      if (duplicateVersions.has(item)) artifact.duplicateOfVersion = duplicateVersions.get(item);
       const source = item.historicalSource;
+      if (source?.requirementTurn || session?.requirementPreview || session?.taskId || session?.taskIds?.length)
+        artifact.requirementTurn = true;
+      if (source?.failedTurn) artifact.failedTurn = true;
+      if (source?.workingNote) artifact.workingNote = true;
       const anchor = item.requirementScreenshot ? item : source;
       if ((item.requirementScreenshot || session?.requirementPreview || session?.taskId || session?.taskIds?.length) &&
           item.kind === 'image' && item.processEvidence && (item.requirementScreenshot || item.evidenceSource === 'capture' ||

@@ -13,6 +13,51 @@ function helper(document, extra = {}) {
   return global.ChatDeliveries;
 }
 
+test('report revisions use owner order and keep receipts, failures and independent results separate', () => {
+  const api = helper({});
+  const revision = n => ({ artifactId: 'version:' + n, originalArtifactId: 'report', kind: 'website',
+    relative: 'report.html', title: 'Same', userMessageIndex: n, versionId: String(n), turnId: 'turn-' + n,
+    primary: true, at: 100 - n });
+  const first = revision(0), second = revision(2), third = revision(4);
+  const other = { ...revision(3), originalArtifactId: 'another', relative: 'other/report.html' };
+  const failed = { ...revision(6), failedTurn: true };
+  const note = { ...revision(7), workingNote: true };
+  const data = [second, first, failed, third, other, note];
+  const groups = api.fileSections(data);
+  assert.deepEqual([...groups.current], [third, other]);
+  assert.deepEqual([...groups.previous], [second, first]);
+  assert.deepEqual([...groups.other], [failed, note]);
+  assert.equal(first.primary, true);
+  const live = { kind: 'website', artifactId: 'report', relative: 'report.html', primary: true, at: third.at };
+  const duplicate = { ...live, duplicateOfVersion: third.versionId };
+  assert.deepEqual([...api.fileSections([live, third]).other], [live]);
+  assert.deepEqual([...api.fileSections([duplicate, third]).other], []);
+  assert.deepEqual([...api.fileSections([duplicate]).current], [duplicate]);
+  const issued = { ...second, requirementTurn: true };
+  assert.deepEqual([...api.fileSections([first, issued, third]).current], [issued, third]);
+  const receipt = { taskId: 'requirement', publishedTurnId: second.turnId };
+  assert.deepEqual([...api.fileSections([first, second, third, receipt]).previous], [first]);
+  for (const context of [{ taskId: 'task' }, { acceptanceReview: {} }, { cloudHandoff: { taskId: 'cloud' } }])
+    assert.equal(api.fileSections(data, context).previous.length, 0);
+  for (const extra of [{ requirementTurn: true }, { taskId: 'issued' }, { pluginDraft: true },
+    { kind: 'image' }, { userMessageIndex: undefined }, { handoffFiles: ['bundle'] }])
+    assert.equal(api.fileSections([{ ...first, ...extra }, second]).previous.length, 0);
+});
+
+test('a partial history page shows only the current report, with its frozen action', () => {
+  const nodes = [];
+  const child = () => ({ dataset: {}, classList: { toggle() {} }, setAttribute() {},
+    appendChild() {}, replaceWith() {}, replaceChildren() {}, querySelector: child });
+  const document = { createTextNode: textContent => ({ textContent }), createElement: child };
+  const root = { ownerDocument: document, querySelectorAll: () => [], appendChild: node => nodes.push(node) };
+  const versions = [0, 2, 4].map(n => ({ artifactId: 'version:' + n, originalArtifactId: 'report', kind: 'website',
+    relative: 'report.html', userMessageIndex: n, versionId: String(n), turnId: 'turn-' + n, primary: true }));
+  helper(document).decorate(root, versions, 'history', { localReplica: true, status: 'idle',
+    history: { truncated: true, messageStart: 6 }, messages: [{ role: 'user' }, { role: 'assistant' }] });
+  assert.equal(nodes.length, 1);
+  assert.match(nodes[0].innerHTML, /data-open-app="version:4"/);
+});
+
 test('cloud card does not paint a package receipt as a saved PC library item', async () => {
   const child = () => ({ textContent: '', hidden: false, dataset: {}, classList: { toggle() {} },
     setAttribute() {}, appendChild() {}, replaceWith() {}, replaceChildren() {}, querySelector: child });
@@ -156,7 +201,7 @@ test('an install card covers only its own unassigned package backups after reope
     kind: 'website', primary: true, at: 250, size: 120, pluginRelativePath: 'ui/index.html' };
   const backup = { ...page, artifactId: 'version:ui', originalArtifactId: 'page', versionId: 'ui',
     versionHash: 'a'.repeat(64), turnId: 'pi-archive:ui', pluginRelativePath: undefined };
-  function render(files, { localReplica = true, owned = false, referenced = false, install = true } = {}) {
+  function render(files, { localReplica = true, owned = false, referenced = false, install = true, draftFile = draft } = {}) {
     const cards = [];
     const child = () => ({ dataset: {}, classList: { toggle() {} }, setAttribute() {}, removeAttribute() {},
       appendChild() {}, replaceWith() {}, replaceChildren() {}, querySelector: child });
@@ -173,10 +218,15 @@ test('an install card covers only its own unassigned package backups after reope
     } };
     const messages = rows.flatMap((row, i) => [{ role: 'user', sentAt: 10 + 100 * i, submissionId: row.dataset.deliveryTurn },
       { role: 'assistant', done: true, completedAt: 90 + 100 * i }]);
-    helper(document).decorate(root, [owned ? { ...draft, at: 260 } : draft, ...files], 'chat', { status: 'idle', localReplica, messages });
+    helper(document).decorate(root, [owned ? { ...draftFile, at: 260 } : draftFile, ...files], 'chat', { status: 'idle', localReplica, messages });
     return cards.map(card => card.innerHTML);
   }
   for (const localReplica of [false, true]) {
+    const report = { artifactId: 'report', name: 'report.pdf', relative: 'report.pdf',
+      kind: 'pdf', primary: true, at: 270, changedInTurn: true };
+    const unresolved = { ...draft, pluginDeliveryPaths: undefined };
+    assert.deepEqual(render([page], { localReplica, owned: true, draftFile: unresolved }), []);
+    assert.match(render([page, report], { localReplica, owned: true })[0], /report\.pdf/);
     assert.deepEqual(render([page, backup], { localReplica }), []);
     assert.deepEqual(render([page, { ...backup, turnId: 'legacy-archive:ui' }], { localReplica, owned: true }), []);
     assert.match(render([page, backup], { localReplica, referenced: true })[0], /version:ui/);

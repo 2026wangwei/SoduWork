@@ -21,7 +21,7 @@ function fixture(t) {
   const cwd = require('../main/conversation/delivery-workspace.cjs').ensure(workspace, draft);
   const guard = () => {};
   let saved;
-  async function deliver(turnId, files) {
+  async function deliver(turnId, files, snapshot, adapterId = 'pi') {
     const before = await journal.snapshot(cwd);
     for (const [relative, text] of Object.entries(files)) {
       const target = path.join(cwd, relative);
@@ -29,7 +29,7 @@ function fixture(t) {
       fs.writeFileSync(target, text);
     }
     const change = journal.compare(before, await journal.snapshot(cwd), { turnId });
-    const next = await history.capture({ row: { id, cwd, adapterId: 'pi' }, previous: saved, journal: change, verifiedTurn: true });
+    const next = await history.capture({ row: { id, cwd, adapterId }, previous: saved, journal: change, verifiedTurn: true, snapshot });
     const captured = await storage.preserve(profile, id, next, saved, guard);
     await storage.retire(profile, id, saved?.archive, captured.archive, true);
     saved = captured;
@@ -37,6 +37,61 @@ function fixture(t) {
   }
   return { root, profile, id, workspace, workspaceKey, guard, cwd, deliver, get saved() { return saved; } };
 }
+
+test('ordinary website exports retain pages reached through dynamic navigation', async t => {
+  const f = fixture(t);
+  const archive = await f.deliver('website', {
+    'index.html': '<script>function go(page) { location.href = page + ".html"; }</script><button onclick="go(1)">Next</button>',
+    '1.html': '<h1>Page one</h1>',
+  }, { messages: [
+    { role: 'user', submissionId: 'website', text: 'Build a multi-page website.' },
+    { role: 'assistant', text: '[Open site](index.html)' },
+  ] });
+  const copies = await versions.exportTurn({ ...f, archive, turnId: 'website' });
+  assert.deepEqual(copies.map(copy => path.basename(copy.path)).sort(), ['1.html', 'index.html']);
+});
+
+test('automatic report copies keep dependencies and leave research materials in the archive', async t => {
+  const f = fixture(t);
+  const snapshot = { messages: [
+    { role: 'user', submissionId: 'report', text: 'Create an HTML report.' },
+    { role: 'assistant', text: 'Ready: [report](report.html)' },
+  ] };
+  const archive = await f.deliver('report', {
+    'report.html': '<link rel="stylesheet" href="style.css"><a href="UPSTREAM.md">Reference</a>',
+    'style.css': 'h1{color:blue}', 'SKILL.md': '# Method', 'UPSTREAM.md': '# Source', 'notes.md': '# Notes',
+  }, snapshot);
+  assert.equal(archive.versions.length, 5);
+  const copies = await versions.exportTurn({ ...f, archive, turnId: 'report' });
+  assert.deepEqual(copies.map(copy => path.basename(copy.path)).sort(), ['UPSTREAM.md', 'report.html', 'style.css']);
+});
+
+test('runner reports outrank research examples, while a named example stays deliverable', async t => {
+  const f = fixture(t);
+  const files = { 'report.html': 'Analysis', 'examples/index.html': 'Demo', 'SKILL.md': '# Skill', 'UPSTREAM.md': '# Source' };
+  const archive = await f.deliver('research', files, { messages: [
+    { role: 'user', submissionId: 'research', text: 'Write an HTML analysis report' },
+    { role: 'assistant', text: 'Done.' },
+  ] }, 'codex');
+  assert.deepEqual(archive.versions.filter(row => row.metadata.primary).map(row => row.relative), ['report.html']);
+  const copies = await versions.exportTurn({ ...f, archive, turnId: 'research' });
+  assert.deepEqual(copies.map(copy => path.basename(copy.path)), ['report.html']);
+  const next = await f.deliver('demo', { 'report.html': 'Update', 'examples/index.html': 'Example' }, { messages: [
+    { role: 'user', submissionId: 'demo', text: 'Show both the example and the report.' },
+    { role: 'assistant', text: '[Example](examples/index.html) [Report](report.html)' },
+  ] }, 'claude');
+  const primary = next.versions.filter(row => row.turnId === 'demo' && row.metadata.primary);
+  assert.deepEqual(primary.map(row => row.relative).sort(), ['examples/index.html', 'report.html']);
+});
+
+test('explicitly requested and linked Markdown remains independently deliverable beside a report', async t => {
+  const f = fixture(t);
+  const archive = await f.deliver('both', { 'report.html': '<h1>Report</h1>', 'SKILL.md': '# Method' }, {
+    messages: [{ role: 'user', submissionId: 'both', text: 'Create report.html and SKILL.md' },
+      { role: 'assistant', text: '[Report](report.html) [Method](SKILL.md)' }],
+  });
+  assert.deepEqual(archive.versions.filter(row => row.metadata.primary).map(row => row.relative).sort(), ['SKILL.md', 'report.html']);
+});
 
 for (const phase of ['probe', 'page', 'denied', 'changed files', 'history', 'replica', 'closed']) {
   test('live archived website authorization during HTTP delivery: ' + phase, async t => {
