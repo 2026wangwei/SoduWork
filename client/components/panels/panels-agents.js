@@ -13,6 +13,7 @@ let _agConfirm = '';                /* Agent awaiting uninstall confirmation. */
 let _agView = 'agents';             /* Separate agent capabilities from Runner node management. */
 const _agLoaded = { agents: false, runners: false };
 let _agLoadSeq = 0;                 /* Discard stale requests after tab switches so they cannot replace the new page with an empty state. */
+let _agInventorySeq = 0, _agAppliedInventory = 0;
 let _agRunnerPoll = null;
 let _agRunnerTick = null;
 let _agScopeEpoch = 0;
@@ -209,6 +210,7 @@ async function _agLoad(force, target) {
   const loaded = runners ? _agLoaded.runners : _agLoaded.agents;
   if (loaded && !force) { _agRender(); return; }
   const seq = ++_agLoadSeq;
+  const inventorySeq = runners ? 0 : ++_agInventorySeq;
   const scope = _agScopeEpoch;
   const ownerScope = _agScope;
   if (!loaded) {
@@ -238,14 +240,7 @@ async function _agLoad(force, target) {
     return;
   }
   if (!_agData) _agData = { env: {}, agents: [], modelCount: 0, runners: [] };
-  if (r) {
-    const before = JSON.stringify(_agData.agents || []);
-    _agData = Object.assign(_agData, r);
-    if (before !== JSON.stringify(_agData.agents || [])) {
-      try { window.soduWorkAPI?.broadcast?.('agent-runtimes-changed'); } catch (_) {}
-    }
-    _agLoaded.agents = true;
-  }
+  if (r) _agApplyInventory(r, inventorySeq);
   if (nodes) {
     _agData.runners = nodes.runners || [];
     _agData.localRunnerReason = nodes.localRunnerReason || '';
@@ -267,9 +262,34 @@ async function _agLoad(force, target) {
   }
 }
 
+// A probe may finish on another tab or alongside another probe. Only order
+// inventory updates here, independently of rendering and tab navigation.
+function _agApplyInventory(data, seq) {
+  if (seq < _agAppliedInventory) return;
+  _agAppliedInventory = seq;
+  const before = JSON.stringify(_agData.agents || []);
+  Object.assign(_agData, data);
+  _agLoaded.agents = true;
+  for (const [ak, result] of _agProbeResults) {
+    if (result.probeKind !== 'agent-execution' || _agMatchesProbe(data, ak, result.context)) continue;
+    _agProbeResults.delete(ak);
+    if (_agJobs[ak]?.probeKind === 'agent-execution') delete _agJobs[ak];
+  }
+  if (before !== JSON.stringify(_agData.agents || [])) {
+    try { window.soduWorkAPI?.broadcast?.('agent-runtimes-changed'); } catch (_) {}
+  }
+}
+
+function _agMatchesProbe(data, ak, context) {
+  const { rid, key } = _agParse(ak);
+  const device = _agMachines(data).find(m => m.runnerId === rid);
+  const agent = device?.agents?.find(a => a.key === key);
+  return agent && agent.modelPick !== false && context === _agProbeContext(agent) && _agPresentation(agent, ak).canProbe;
+}
+
 function _agProbeContext(a) {
   return JSON.stringify([a.key, a.version || '', a.bin || '', a.model || '', a.modelProviderId || '', a.modelEffective || '',
-    a.modelGone === true, a.configRevision || '', a.runtimeRevision || '']);
+    a.modelGone === true, a.configRevision || '', a.runtimeRevision || '', a.dependencyEnvironment?.installedVersion || '']);
 }
 
 /* Resolve server-provided localized descriptors while preserving diagnostic params.
@@ -422,9 +442,9 @@ function _agModelSource(a) {
   return a.cliModelConfig ? 'CLI 自行配置模型' : '仅厂商账号模型';
 }
 
-function _agMachines() {
+function _agMachines(data = _agData) {
   // Never promote a legacy top-level payload or a cloud alias into this client.
-  return (_agData?.machines || []).filter(m => m.runnerId &&
+  return (data?.machines || []).filter(m => m.runnerId &&
     (m.scope ? m.scope === 'current-instance' : m.isCurrentDevice === true));
 }
 
@@ -1036,7 +1056,22 @@ async function _agRun(ak, action) {
       ? await SoduWorkAPI.agentProbe(key, '', rid)
       : await SoduWorkAPI.agentInstall(key, action === 'repair' ? 'update' : action, rid);
     if (scope !== _agScopeEpoch || ownerScope !== _agOwnerScope() || _agJobs[ak] !== job) return;
-    if (action === 'probe' && r?.probeAgent?.key === key) {
+    if (action === 'probe' && r?.localOnly && r.probeKind === 'agent-execution') {
+      // A private probe returns directly without the job poller's refresh.
+      // Validate against the new inventory even when the Agent tab is hidden.
+      const seq = ++_agInventorySeq;
+      const context = r.probeAgent?.key === key && _agProbeContext(r.probeAgent);
+      const fresh = context && await SoduWorkAPI.localAgentSetup().catch(() => null);
+      if (scope !== _agScopeEpoch || ownerScope !== _agOwnerScope() || _agJobs[ak] !== job) return;
+      if (fresh) _agApplyInventory(fresh, seq);
+      if (!fresh || !_agMatchesProbe(fresh, ak, context) ||
+          (seq < _agAppliedInventory && !_agMatchesProbe(_agData, ak, context))) {
+        job.state = 'lost';
+        _agRender();
+        return;
+      }
+      job.context = context;
+    } else if (action === 'probe' && r?.probeAgent?.key === key) {
       const context = _agProbeContext(r.probeAgent);
       const changed = context !== job.context;
       job.context = context;
