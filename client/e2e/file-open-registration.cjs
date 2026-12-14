@@ -21,6 +21,7 @@ OutFile "${exe}"
 !include "${path.resolve(__dirname,'../build/installer-language.nsh')}"
 !define APP_EXECUTABLE_FILENAME "SoduWork.exe"
 !define SODUWORK_FILE_VERB "${key}\Verb"
+!define SODUWORK_PROTOCOL_KEY "${key}\Protocol"
 !define SODUWORK_OPEN_APP "${key}\Application"
 !include "${path.resolve(__dirname,'../build/file-open.nsh')}"
 Var appExe

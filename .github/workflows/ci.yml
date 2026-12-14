@@ -284,6 +284,11 @@ jobs:
         working-directory: hub-backend
       - run: npm ci
         working-directory: client
+      - name: Verify Windows install, update and uninstall recovery
+        if: runner.os == 'Windows' && matrix.suite == 'e2e'
+        working-directory: client
+        timeout-minutes: 20
+        run: node e2e/installer-uninstall.cjs --standalone
       - name: Verify conversation switching, active-turn steering and delivery previews
         if: matrix.suite == 'e2e'
         shell: bash

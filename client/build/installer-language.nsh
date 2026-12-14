@@ -6,11 +6,12 @@ LangString soduworkQuitBeforeUninstall 1033 "Quit SoduWork from the tray before 
 LangString soduworkQuitBeforeUninstall 2052 "请先从托盘退出 SoduWork，再卸载。正在进行的工作不会被强制中断。"
 LangString soduworkQuitBeforeUninstall 1041 "アンインストールする前に、トレイから SoduWork を終了してください。実行中の作業は強制終了されません。"
 LangString soduworkQuitBeforeUninstall 1042 "제거하기 전에 트레이에서 SoduWork를 종료하세요. 진행 중인 작업은 강제로 중단되지 않습니다."
-!else
+!endif
 LangString soduworkUpdateBusy 1033 "Another SoduWork update is in progress. Please wait for it to finish."
 LangString soduworkUpdateBusy 2052 "另一个 SoduWork 更新正在进行，请等待它完成。"
 LangString soduworkUpdateBusy 1041 "別の SoduWork 更新が進行中です。完了するまでお待ちください。"
 LangString soduworkUpdateBusy 1042 "다른 SoduWork 업데이트가 진행 중입니다. 완료될 때까지 기다려 주세요."
+!ifndef BUILD_UNINSTALLER
 LangString soduworkLauncherUpdateFailed 1033 "The SoduWork launcher could not be updated. Retry the installation; the previous version and your work data have been preserved."
 LangString soduworkLauncherUpdateFailed 2052 "SoduWork 的启动文件暂时无法更新。请重试安装；旧版本和工作数据仍然保留。"
 LangString soduworkLauncherUpdateFailed 1041 "SoduWork の起動ファイルを更新できませんでした。再インストールしてください。以前のバージョンと作業データは保持されています。"
