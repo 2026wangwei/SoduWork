@@ -280,6 +280,8 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
   if (files.length) {
     const expected = new Map(files.map(file => [file.relative, file.verifiedStamp]));
     const { items, inferredEvidence, manifestPrimary } = classify(root, files, window, verifiedTurn && snapshot, executionCwd, turnWindow, pending, references);
+    const requirement = require('./requirement-history-preview.cjs').eligible(row);
+    const report = verifiedTurn && !requirement && items.some(item => item.primary && item.kind === 'website');
     const indexed = versions.capture(root, { items }, { sessionId: row.id, adapterId: row.adapterId });
     for (const entry of indexed.items) {
       const relative = entry.metadata.relative;
@@ -292,6 +294,10 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
       if (matchesTurn && pendingPi.has(relative)) entry.source = { ...entry.source, pendingTurn: true };
       if (owner?.turnId && matchesTurn) {
         entry.source = { ...entry.source, turnId: owner.turnId };
+        if (requirement) entry.source.requirementTurn = true;
+        if (verifiedTurn && journal.failedTurn) entry.source.failedTurn = true;
+        if (report && !entry.metadata.primary && !entry.metadata.role && /\.(?:md|markdown|html?)$/i.test(relative))
+          entry.source.workingNote = true;
         if (verifiedTurn) entry.source.completedTurn = true;
         if (verifiedTurn && row.deliveryWorkspaceKey && path.basename(root) === row.deliveryWorkspaceKey &&
             path.basename(path.dirname(root)) === '.soduwork-drafts')

@@ -13,6 +13,51 @@ function helper(document, extra = {}) {
   return global.ChatDeliveries;
 }
 
+test('report revisions use owner order and keep receipts, failures and independent results separate', () => {
+  const api = helper({});
+  const revision = n => ({ artifactId: 'version:' + n, originalArtifactId: 'report', kind: 'website',
+    relative: 'report.html', title: 'Same', userMessageIndex: n, versionId: String(n), turnId: 'turn-' + n,
+    primary: true, at: 100 - n });
+  const first = revision(0), second = revision(2), third = revision(4);
+  const other = { ...revision(3), originalArtifactId: 'another', relative: 'other/report.html' };
+  const failed = { ...revision(6), failedTurn: true };
+  const note = { ...revision(7), workingNote: true };
+  const data = [second, first, failed, third, other, note];
+  const groups = api.fileSections(data);
+  assert.deepEqual([...groups.current], [third, other]);
+  assert.deepEqual([...groups.previous], [second, first]);
+  assert.deepEqual([...groups.other], [failed, note]);
+  assert.equal(first.primary, true);
+  const live = { kind: 'website', artifactId: 'report', relative: 'report.html', primary: true, at: third.at };
+  const duplicate = { ...live, duplicateOfVersion: third.versionId };
+  assert.deepEqual([...api.fileSections([live, third]).other], [live]);
+  assert.deepEqual([...api.fileSections([duplicate, third]).other], []);
+  assert.deepEqual([...api.fileSections([duplicate]).current], [duplicate]);
+  const issued = { ...second, requirementTurn: true };
+  assert.deepEqual([...api.fileSections([first, issued, third]).current], [issued, third]);
+  const receipt = { taskId: 'requirement', publishedTurnId: second.turnId };
+  assert.deepEqual([...api.fileSections([first, second, third, receipt]).previous], [first]);
+  for (const context of [{ taskId: 'task' }, { acceptanceReview: {} }, { cloudHandoff: { taskId: 'cloud' } }])
+    assert.equal(api.fileSections(data, context).previous.length, 0);
+  for (const extra of [{ requirementTurn: true }, { taskId: 'issued' }, { pluginDraft: true },
+    { kind: 'image' }, { userMessageIndex: undefined }, { handoffFiles: ['bundle'] }])
+    assert.equal(api.fileSections([{ ...first, ...extra }, second]).previous.length, 0);
+});
+
+test('a partial history page shows only the current report, with its frozen action', () => {
+  const nodes = [];
+  const child = () => ({ dataset: {}, classList: { toggle() {} }, setAttribute() {},
+    appendChild() {}, replaceWith() {}, replaceChildren() {}, querySelector: child });
+  const document = { createTextNode: textContent => ({ textContent }), createElement: child };
+  const root = { ownerDocument: document, querySelectorAll: () => [], appendChild: node => nodes.push(node) };
+  const versions = [0, 2, 4].map(n => ({ artifactId: 'version:' + n, originalArtifactId: 'report', kind: 'website',
+    relative: 'report.html', userMessageIndex: n, versionId: String(n), turnId: 'turn-' + n, primary: true }));
+  helper(document).decorate(root, versions, 'history', { localReplica: true, status: 'idle',
+    history: { truncated: true, messageStart: 6 }, messages: [{ role: 'user' }, { role: 'assistant' }] });
+  assert.equal(nodes.length, 1);
+  assert.match(nodes[0].innerHTML, /data-open-app="version:4"/);
+});
+
 test('cloud card does not paint a package receipt as a saved PC library item', async () => {
   const child = () => ({ textContent: '', hidden: false, dataset: {}, classList: { toggle() {} },
     setAttribute() {}, appendChild() {}, replaceWith() {}, replaceChildren() {}, querySelector: child });

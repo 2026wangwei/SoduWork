@@ -195,7 +195,7 @@
     }
     return covered;
   }
-  function filesOutsideInstallCards(root, files, ref, snapshot) {
+  function filesOutsideInstallCards(root, files, ref, snapshot, resolvedInstalls) {
     const drafts = files.filter(file => file.pluginDraft);
     if (!drafts.length) return files;
     const byId = new Map(drafts.map(file => [key(file), file]));
@@ -209,15 +209,17 @@
       const paths = new Set([draft.relative, ...(draft.pluginDeliveryPaths || [])].filter(Boolean));
       const owner = card.closest('.nmsg.ai');
       const members = installMembers(root, files, draft, owner, snapshot);
+      // Keep the DOM guard for remote transfers and unresolved authoring
+      // replies. Only this local delivery pass knows the package members.
+      if (owner && !snapshot.cloudHandoff?.taskId && !owner.dataset.outputTask && !draft.taskId && !draft.cloudTaskId)
+        resolvedInstalls.add(owner);
       const turns = new Set(files.filter(file => file.versionId && file.originalArtifactId === key(draft) &&
         file.at === draft.at && file.size === draft.size).map(file => file.turnId));
       if (owner?.dataset.deliveryTurn) turns.add(owner.dataset.deliveryTurn);
-      // Drop carried results when their owning turn has gained an install card.
-      // Legacy fallback placement only establishes which package files it represents.
+      // Remove carried package members without discarding independent results.
       for (const carried of (owner || root).querySelectorAll('[data-delivery]')) {
         const group = groups.get(carried.dataset.delivery);
         if (group?.ref !== ref || group.scope !== scope() || group.taskId) continue;
-        if (owner?.dataset.installOnly === 'true') { carried.remove(); continue; }
         const keep = group.files.filter(file => {
           if (!paths.has(file.relative)) return true;
           if (owner && (!file.versionId || turns.has(file.turnId))) return false;
@@ -250,7 +252,7 @@
     const siteTurns = new Set(files.filter(file => file.versionId && file.kind === 'website' &&
       !file.deleted && !file.processEvidence).map(file => file.turnId));
     const candidates = new Map(files.filter(file => file.versionId && file.artifactId && file.turnId &&
-      file.primary === false && !file.deleted && !file.processEvidence &&
+      file.primary === false && !file.deleted && !file.processEvidence && !file.workingNote && !file.failedTurn &&
       !file.previewOf && !file.requirementScreenshot && !file.pluginDraft && !file.taskId && !file.cloudTaskId &&
       (!file.role || file.role === 'output') && policy.generic(file.relative)).map(file => [key(file), file]));
     if (!candidates.size) return files;
@@ -310,14 +312,62 @@
       card.remove();
     }
   }
+  // Only ordinary local documents have a single current revision. A task
+  // receipt, installation, media item or unassigned backup has its own owner.
+  // Keep the full index for link resolution, preview and explicit exports.
+  function fileSections(files, snapshot = {}) {
+    const current = [], previous = [], other = [], latest = new Map();
+    const indexed = new Set(files.filter(file => file.versionId && !file.deleted).map(file => file.versionId));
+    // A published receipt is a separate row from its frozen local file.
+    // Protect every submission it names, including in a mixed transcript.
+    const submissions = new Set(files.map(file => file.publishedTurnId).filter(Boolean));
+    const task = snapshot.cloudHandoff?.taskId || snapshot.taskId || snapshot.requirementContext ||
+      snapshot.acceptanceReview || snapshot.requirementDeliveryReceipts?.tasks;
+    const identity = file => !task && !file.taskId && !file.cloudTaskId && !file.publishedTurnId && !file.requirementTurn &&
+      !submissions.has(file.turnId) && !file.pluginDraft && !file.matePlugin &&
+      !file.pluginRelativePath && !file.previewOf && !file.handoffFiles?.length &&
+      ['document', 'website', 'pdf', 'presentation', 'spreadsheet'].includes(file.kind) && file.relative &&
+      JSON.stringify([file.originalArtifactId || file.artifactId, file.kind, file.relative]);
+    const primary = file => !file.deleted && !file.failedTurn && !file.workingNote && !file.processEvidence &&
+      file.primary !== false && file.role !== 'supporting';
+    for (const file of files) {
+      if (!file.versionId || !file.turnId || !primary(file) || !Number.isSafeInteger(file.userMessageIndex)) continue;
+      const id = identity(file);
+      if (!id || !file.originalArtifactId) continue;
+      const prior = latest.get(id);
+      if (!prior || file.userMessageIndex > prior.userMessageIndex) latest.set(id, file);
+    }
+    for (const file of files) {
+      const head = latest.get(identity(file));
+      if (!task && !file.versionId && !file.pluginDraft && !file.taskId && !file.cloudTaskId &&
+          !file.requirementTurn && !file.publishedTurnId && indexed.has(file.duplicateOfVersion)) continue;
+      // Live paths remain accessible, even when their timestamps and sizes
+      // happen to match a frozen revision with different bytes.
+      if (head && !file.versionId && head.versionHash && head.versionHash === file.change?.after?.hash) continue;
+      if (!primary(file) || (head && !file.versionId)) other.push(file);
+      else if (head && file.versionId && Number.isSafeInteger(file.userMessageIndex) &&
+          file.userMessageIndex < head.userMessageIndex) previous.push(file);
+      else current.push(file);
+    }
+    return { current, previous, other };
+  }
   function decorate(root, files, ref, snapshot = {}) {
     if (!root || !ref || !isSettled(snapshot)) return;
-    files = filesOutsideInstallCards(root, files, ref, snapshot);
+    const resolvedInstalls = new Set();
+    files = filesOutsideInstallCards(root, files, ref, snapshot, resolvedInstalls);
     const summaryOnly = snapshot.delivery?.presentation === 'summary' || snapshot.deliveryPresentation === 'summary' ||
       snapshot.deliveryMode === 'git' || snapshot.cloudHandoff?.deliveryMode === 'git';
     if (!summaryOnly && !snapshot.cloudHandoff?.taskId) files = recoverNamedDeliveries(root, files);
+    const { previous } = fileSections(files, snapshot);
+    const older = new Set(previous);
+    const withheld = new Set(files.filter(file => file.versionId && (file.failedTurn || file.workingNote))
+      .map(file => file.versionId));
+    // Keep non-primary rows as turn boundaries so a live file cannot take
+    // the place of a hidden revision on an earlier message.
+    files = files.map(file => older.has(file) || file.failedTurn || file.workingNote || withheld.has(file.duplicateOfVersion)
+      ? { ...file, primary: false } : file);
     if (snapshot.localReplica === true && !snapshot.cloudHandoff?.taskId) {
-      if (!summaryOnly) decorateHistoryFiles(root, files, ref, snapshot);
+      if (!summaryOnly) decorateHistoryFiles(root, files, ref, snapshot, resolvedInstalls);
       return;
     }
     const versions = files.filter(file => file.versionId);
@@ -325,7 +375,7 @@
       const active = [...root.querySelectorAll('.nmsg.ai')].filter(message =>
         message.dataset.deliveryCurrent !== 'false' && message.dataset.deliveryFinal !== 'false').at(-1);
       const activeTurn = active?.dataset.deliveryTurn;
-      decorateHistoryFiles(root, versions.filter(file => file.turnId !== activeTurn), ref, snapshot);
+      decorateHistoryFiles(root, versions.filter(file => file.turnId !== activeTurn), ref, snapshot, resolvedInstalls);
     }
     files = files.filter(file => !file.versionId);
     const cloudTaskId = String(snapshot.cloudHandoff?.taskId || '');
@@ -349,7 +399,7 @@
     };
     const messages = [...root.querySelectorAll('.nmsg.ai,[data-task-stream]')].filter(n => n.dataset.deliveryFinal !== 'false').reverse();
     for (const message of messages) {
-      if (message.dataset.installOnly === 'true') {
+      if (message.dataset.installOnly === 'true' && !resolvedInstalls.has(message)) {
         message.querySelectorAll('.ndelivery').forEach(card => card.remove());
         continue;
       }
@@ -463,7 +513,7 @@
     return partial ? turns.filter(turn => turn.reply?.dataset.installOnly === 'true' && turn.start > 0 && turn.end >= turn.start)
       .map(turn => ({ ...turn, bounded: true })) : turns;
   }
-  function decorateHistoryFiles(root, files, ref, snapshot) {
+  function decorateHistoryFiles(root, files, ref, snapshot, resolvedInstalls) {
     const recorded = new Set(files.filter(file => file.versionId).map(file => file.originalArtifactId));
     const remaining = new Map(groupFiles(files.filter(file => file.versionId || !recorded.has(key(file))), '').filter(file => file.artifactId && !file.deleted &&
       file.primary === true && file.role !== 'supporting').map(file => [key(file), file]));
@@ -546,7 +596,8 @@
         remaining.delete(id);
       }
     }
-    const groupsWithFiles = [...rowsByReply].filter(([reply, rows]) => rows.length && reply.dataset.installOnly !== 'true');
+    const groupsWithFiles = [...rowsByReply].filter(([reply, rows]) => rows.length &&
+      (reply.dataset.installOnly !== 'true' || resolvedInstalls.has(reply)));
     if (remaining.size && groupsWithFiles.length === 1) {
       const [reply, rows] = groupsWithFiles[0];
       // A legacy install result can name only part of its export set. Keep
@@ -923,5 +974,5 @@
     const group = groups.get(card?.dataset?.delivery);
     return group && group.scope === scope() ? { ...group.selection } : null;
   }
-  global.ChatDeliveries = { decorate, hydrate, handle, settled, isSettled, outputRound, deliverySelection, localContinuation, continueLocal, _groupFiles: groupFiles, _artifactUrlFor: artifactUrlFor };
+  global.ChatDeliveries = { decorate, fileSections, hydrate, handle, settled, isSettled, outputRound, deliverySelection, localContinuation, continueLocal, _groupFiles: groupFiles, _artifactUrlFor: artifactUrlFor };
 })(typeof window !== 'undefined' ? window : globalThis);
