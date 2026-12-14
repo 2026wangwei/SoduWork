@@ -109,6 +109,8 @@ Local requirement conversations appear under their owning account. Switching acc
 
 The desktop saves the filename and original turn from confirmed requirement deliveries so their cards can appear offline. Reopening a requirement chat under its owner account first displays its transcript and saved cards, then checks the Hub in the background for deliveries missed by that desktop. Repeated reads within the same preview reuse a successful check.
 
+In an ordinary chat, successive verified edits of the same document share a delivery card. Open **Files** (Ctrl+Shift+O) to find earlier revisions and other workspace files. An old inline link still opens its own revision. An installation card covers the package and its resources. A separately delivered report remains accessible alongside it. Requirement submissions and acceptance evidence retain their original ownership. To deliver research notes alongside an HTML report, link each requested file in the final reply or declare it in the delivery manifest.
+
 The owner's history uses the same message, tool and result cards as the completed turn. The reader joins local runtime events and requirement receipts at their original positions. It opens verified screenshots from the execution workspace or its archive and reads expanded tool details on demand. A completed requirement keeps its review result and the chat composer.
 
 Ordinary local chats start and resume without reading or updating personal, organization or work memory. To use private memory, select it when starting a chat. An ordinary chat that uses private memory stays with that account while it remains an ordinary chat.
