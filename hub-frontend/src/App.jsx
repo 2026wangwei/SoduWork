@@ -32,7 +32,6 @@ const OperationsInsights = lazy(() => import('./screens/OperationsInsights.jsx')
 const AutomationTemplates = lazy(() => import('./screens/AutomationTemplates.jsx'))
 const IdentityCenter = lazy(() => import('./screens/IdentityCenter.jsx'))
 const MailSettings = lazy(() => import('./screens/MailSettings.jsx'))
-const WorkCatalog = lazy(() => import('./screens/WorkCatalog.jsx'))
 const OrgMemory = lazy(() => import('./screens/OrgMemory.jsx'))
 
 const savedScreenKey = 'soduwork-hub-screen'
@@ -88,7 +87,6 @@ const NAV = localeMap(() => ([
   { id: 'integrations', label: '系统集成', sub: '外部业务系统、代码平台与消息通道', icon: 'link', Comp: IntegrationsHub, group: '能力配置', perm: 'integration.manage' },
   { id: 'orgs', label: '组织架构', sub: '部门层级与管理作用域', icon: 'tree', Comp: Orgs, group: '组织治理', perm: 'org.manage' },
   { id: 'org-memory', label: '\u7ec4\u7ec7\u8bb0\u5fc6', sub: '\u7ef4\u62a4\u4f01\u4e1a\u5171\u4eab\u7684\u89c4\u5219\u3001\u65b9\u6cd5\u4e0e\u4ea4\u4ed8\u7ecf\u9a8c\u6458\u8981', icon: 'memory', Comp: OrgMemory, group: '\u7ec4\u7ec7\u6cbb\u7406', perm: 'org.manage' },
-  { id: 'work-catalog', label: '工作目录', sub: '职业画像、工作类型与默认交付标准', icon: 'sitemap', Comp: WorkCatalog, group: '组织治理', perm: 'work.catalog.manage' },
   { id: 'users', label: '用户管理', sub: '成员、部门与角色归属', icon: 'users', Comp: Users, group: '组织治理', perm: 'user.manage' },
   { id: 'roles', label: '角色权限', sub: '角色和最小权限策略', icon: 'shield', Comp: Roles, group: '组织治理', perm: 'role.manage' },
   { id: 'account-security', label: '邮件与协议设置', sub: '注册邮件、协议与个人数据处理', icon: 'shield', Comp: MailSettings, group: '组织治理', perm: 'identity.manage' },
@@ -99,7 +97,7 @@ const NAV = localeMap(() => ([
 
 const LEGACY_SCREEN = {
   flows: 'plugins', automation: 'plugins', skills: 'capabilities', mcp: 'capabilities', schedules: 'plugins',
-  tasks: 'overview', inbox: 'overview', subs: 'overview',
+  tasks: 'overview', inbox: 'overview', subs: 'overview', 'work-catalog': 'overview',
 }
 const normalizeScreen = id => Object.hasOwn(LEGACY_SCREEN, id) ? LEGACY_SCREEN[id] : id
 const navLabel = item => t('nav.' + item.id, item.label)

@@ -85,7 +85,6 @@ const fixtures = {
   '/admin/capabilities/catalog': { cfg: { allowed: [] }, skills: [], mcp: [], packages: [] },
   '/admin/capabilities': { cfg: { allowed: [] }, skills: [], mcp: [], packages: [] },
   '/admin/audit': { items: [], total: 0 },
-  '/admin/work-catalog': { professions: [], scenarios: [] },
   '/admin/permissions': permissionCatalog,
   '/admin/positions': professions,
   '/admin/domains': domains,
@@ -254,7 +253,12 @@ app.whenReady().then(async () => {
   await checkAdminLayout({ win, js, waitFor, sleep, screenshot, changeLocale, origin, fixtures, requests, results })
   await checkAdminNavigation({ win, js, waitFor, sleep, changeLocale, origin, results })
   win.setSize(1280, 900)
-  const screens = ['overview','insights','automation-templates','operations','clients','client-releases','usage','quotas','projects','repositories','models','plugins','capabilities','integrations','orgs','org-memory','work-catalog','users','roles','account-security','legal-documents','identity','audit']
+  await win.loadURL(origin + '/#/work-catalog')
+  await waitFor('location.hash === "#/overview" && document.querySelector(".app")?.dataset.screen === "overview"', 'retired catalog bookmark')
+  assert.equal(await js(`document.querySelectorAll('a[href="#/work-catalog"]').length`), 0)
+  assert.ok(!requests.some(request => request.path === '/api/v1/admin/work-catalog'))
+  results.push({ name: 'retired catalog bookmark opens the overview without loading the catalog', ok: true })
+  const screens = ['overview','insights','automation-templates','operations','clients','client-releases','usage','quotas','projects','repositories','models','plugins','capabilities','integrations','orgs','org-memory','users','roles','account-security','legal-documents','identity','audit']
   for (const screen of screens) {
     const before = consoleErrors.length
     await win.loadURL(origin + '/?screen=' + screen)
