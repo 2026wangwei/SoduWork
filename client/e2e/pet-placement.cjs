@@ -589,10 +589,17 @@ app.whenReady().then(async () => {
   const beforeMove = overlay.getContentBounds();
   report.geometryCapturePreparation = { renderer: capturing, shape: beforeGeometry,
     overlay: nativeWindowState(overlay), workspace: nativeWindowState(workspace) };
+  const stalePoint = { x: capturing.pet.x + capturing.pet.width / 2, y: capturing.pet.y + capturing.pet.height / 2 };
+  const contains = (rect, point) => point.x >= rect.x && point.x < rect.x + rect.width &&
+    point.y >= rect.y && point.y < rect.y + rect.height;
   overlay.setBounds({ ...beforeMove, x: beforeMove.x + 160, y: beforeMove.y + 120 });
   await until(async () => {
     const current = await js('soduWorkAPI.getOverlayShape()');
+    // Blur can acknowledge cancellation before the renderer applies the moved
+    // display coordinates. Wait for the old hit target to leave the native shape.
     return current.revision > beforeGeometry.revision && !current.awaitingShape &&
+      current.displayRevision > beforeGeometry.displayRevision && current.petPriorityRects.length === 1 &&
+      !contains(current.petPriorityRects[0], stalePoint) &&
       await js('!dragging && petPointerId === null && !_dragMode && _overlayPointerCancels.size === 0 && __ptState().overlayDepth === 0');
   }, 'native geometry revision cancels unfocused pointer capture and acknowledges fresh regions');
   assert.equal(await js('pet.hasPointerCapture(' + heldPointerId + ')'), false);
@@ -605,9 +612,6 @@ app.whenReady().then(async () => {
   for (const field of ['x', 'y', 'width', 'height']) assert.ok(
     Math.abs(afterGeometry.petPriorityRects[0][field] - afterCancel.pet[field]) <= 1.5,
     'the acknowledged priority uses current pet geometry: ' + field);
-  const stalePoint = { x: capturing.pet.x + capturing.pet.width / 2, y: capturing.pet.y + capturing.pet.height / 2 };
-  const contains = (rect, point) => point.x >= rect.x && point.x < rect.x + rect.width &&
-    point.y >= rect.y && point.y < rect.y + rect.height;
   assert.equal(afterGeometry.petPriorityRects.some(rect => contains(rect, stalePoint)), false,
     'the moved coordinate frame does not revive the old priority');
   assert.equal(afterGeometry.requested.some(rect => contains(rect, stalePoint)), false,
