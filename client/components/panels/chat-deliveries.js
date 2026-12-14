@@ -155,6 +155,46 @@
     }
     return container;
   }
+  function installMembers(root, files, draft, owner, snapshot) {
+    // Legacy session backups can have a synthetic turn per file. A declared
+    // member can therefore outlive the install card's turn as a separate ZIP.
+    const covered = new Map();
+    if (!draft.relative || !draft.pluginDeliveryPaths?.length) return covered;
+    const members = new Set(draft.pluginDeliveryPaths);
+    const directory = draft.relative.slice(0, draft.relative.lastIndexOf('/') + 1);
+    const current = new Map(files.filter(file => !file.versionId && !file.taskId && !file.cloudTaskId &&
+      members.has(file.relative)).map(file => [file.relative, file]));
+    for (const file of current.values()) {
+      if (!file.deleted && file.pluginRelativePath && directory + file.pluginRelativePath === file.relative) covered.set(key(file), file);
+    }
+    const backups = files.filter(file => file.versionId && file.originalArtifactId && members.has(file.relative) &&
+      !file.taskId && !file.cloudTaskId && /^(?:legacy|pi)-archive:/.test(file.turnId) && !Number.isSafeInteger(file.userMessageIndex));
+    if (!backups.length) return covered;
+    const assigned = new Set([...root.querySelectorAll('.nmsg.ai,[data-task-stream]')].filter(reply => reply !== owner)
+      .flatMap(reply => (reply.dataset.deliveryArchiveIds || '').split(' ')));
+    const turn = owner && historyDeliveryTurns(snapshot, [owner]).find(row => row.reply === owner);
+    const candidates = new Map();
+    for (const file of backups) {
+      const original = current.get(file.relative);
+      const after = original?.change?.after;
+      if (original && (original.deleted || key(original) !== file.originalArtifactId || !file.at ||
+          original.at !== file.at || original.size !== file.size)) continue;
+      if (after?.exists && after.path === file.relative && after.hash && after.hash !== file.versionHash) continue;
+      // Equal timestamps and sizes cannot distinguish competing frozen bytes.
+      candidates.set(file.relative, candidates.has(file.relative) ? null : file);
+    }
+    for (const file of candidates.values()) {
+      if (!file || assigned.has(key(file))) continue;
+      const original = current.get(file.relative);
+      if ([file, original].some(row => row?.pluginRelativePath && directory + row.pluginRelativePath !== file.relative)) continue;
+      // A compacted index may omit the original. Require a verified loose
+      // member or a bounded installation reply, never just a matching name.
+      if (!original?.pluginRelativePath && !file.pluginRelativePath &&
+          !(turn?.start > 0 && file.at >= turn.start && file.at <= turn.end)) continue;
+      covered.set(key(file), file);
+    }
+    return covered;
+  }
   function filesOutsideInstallCards(root, files, ref, snapshot) {
     const drafts = files.filter(file => file.pluginDraft);
     if (!drafts.length) return files;
@@ -168,17 +208,24 @@
       if (!draft) continue;
       const paths = new Set([draft.relative, ...(draft.pluginDeliveryPaths || [])].filter(Boolean));
       const owner = card.closest('.nmsg.ai');
+      const members = installMembers(root, files, draft, owner, snapshot);
       const turns = new Set(files.filter(file => file.versionId && file.originalArtifactId === key(draft) &&
         file.at === draft.at && file.size === draft.size).map(file => file.turnId));
       if (owner?.dataset.deliveryTurn) turns.add(owner.dataset.deliveryTurn);
       // Drop carried results when their owning turn has gained an install card.
       // Legacy fallback placement only establishes which package files it represents.
-      for (const carried of owner?.querySelectorAll('[data-delivery]') || []) {
+      for (const carried of (owner || root).querySelectorAll('[data-delivery]')) {
         const group = groups.get(carried.dataset.delivery);
         if (group?.ref !== ref || group.scope !== scope() || group.taskId) continue;
-        if (owner.dataset.installOnly === 'true') { carried.remove(); continue; }
-        const keep = group.files.filter(file => !paths.has(file.relative) ||
-          file.versionId && !turns.has(file.turnId));
+        if (owner?.dataset.installOnly === 'true') { carried.remove(); continue; }
+        const keep = group.files.filter(file => {
+          if (!paths.has(file.relative)) return true;
+          if (owner && (!file.versionId || turns.has(file.turnId))) return false;
+          // A standalone card has no turn to claim. Replace only an unchanged
+          // member, never an earlier, separately delivered revision.
+          const member = members.get(key(file));
+          return !member || member.relative !== file.relative || member.at !== file.at || member.size !== file.size;
+        });
         if (keep.length !== group.files.length) {
           if (keep.length) carried.replaceWith(deliveryCard(root.ownerDocument, keep, ref, snapshot));
           else carried.remove();
@@ -189,7 +236,7 @@
       files = files.filter(file => {
         if (file.taskId || !paths.has(file.relative)) return true;
         if (file === draft) return false;
-        if (file.versionId) return !turns.has(file.turnId) && !(singleTurn && !turns.size);
+        if (file.versionId) return !turns.has(file.turnId) && !members.has(key(file)) && !(singleTurn && !turns.size);
         return !snapshot.localReplica && owner?.dataset.deliveryCurrent === 'false' && file.changedInTurn;
       });
     }
