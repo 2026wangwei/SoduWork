@@ -122,7 +122,7 @@ def report_entries(run: dict, entries: list[tuple[str, float]],
     sample = re.compile(r"(?:^|/)(?:examples?|samples?|demos?|references|示例|样例)/.*\.html?$", re.I)
     has_references = any(os.path.basename(rel).lower() in {"skill.md", "upstream.md"} for rel, _ in entries)
     pending = []
-    candidates = {}
+    candidates: dict[str, list[str]] = {}
     for rel, _ in entries:
         normalized = rel.replace("\\", "/")
         basename = normalized.rsplit("/", 1)[-1]
