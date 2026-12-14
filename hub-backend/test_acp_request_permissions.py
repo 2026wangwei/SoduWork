@@ -7,7 +7,7 @@ import time
 import pytest
 
 from app.agent_catalog import AGENTS
-from app.services import access_broker, access_policy, acp_agents, local_base
+from app.services import access_broker, access_policy, access_transition, acp_agents, local_base
 from app.services.acp_access import AccessError
 from app.services.acp_bridge import AcpBridge, BridgeError
 
@@ -109,7 +109,8 @@ def test_reapply_native_controls_on_restore(tmp_path, agent, mode):
 def local_run(tmp_path, monkeypatch):
     ref = "isolated-approval-ref"
     run = {"state": "running", "cli": "zeroclaw", "mode": "work", "ws": str(tmp_path.resolve()),
-           "eventDestination": "local", "conversationMode": "adaptive", "accessPolicy": None}
+           "eventDestination": "local", "conversationMode": "adaptive", "accessPolicy": None,
+           "round": 1, "cliSid": "isolated"}
     monkeypatch.setitem(local_base._RUNS, ref, run)
     monkeypatch.setattr(local_base, "_record_event", lambda *_: None)
     try:
@@ -167,6 +168,81 @@ def review(ref, run, call, decision, action):
             access_broker.close(ref)
             raise
         return future.result(timeout=5)
+
+
+ANSWER = {"stage": "answer-continuation", "sessionId": "isolated"}
+
+
+def test_zeroclaw_answer_budget_is_atomic_and_does_not_grant_tools(reviewed):
+    ref, run, bridge = reviewed
+    run["lines"] = [{"kind": "do", "round": 0}, {"kind": "thinking", "round": 1, "text": "thinking"}]
+    with patch.object(access_transition, "_save_meta") as saved, ThreadPoolExecutor(2) as pool:
+        replies = list(pool.map(lambda _: bridge.access.call("/control", ANSWER), range(2)))
+        assert sorted(row["continue"] for row in replies) == [False, True]
+        assert run["answerContinuationRound"] == run["round"]
+        saved.assert_called_once_with(ref)
+        assert not run.get("_accessSessionGrants") and not run.get("accessPolicy")
+        assert not run.get("appliedAccessPolicy")
+        result = review(ref, run, lambda: bridge._permission_result(operation()), "deny", "native.tool")
+        assert result["outcome"]["optionId"] == "no"
+
+
+def test_zeroclaw_answer_requires_current_untouched_interactive_session(reviewed):
+    ref, run, bridge = reviewed
+    with patch.object(access_transition, "_save_meta") as saved:
+        for changes in [
+            {"_acpRequestsApplied": False}, {"_acpRequestLaunch": "replaced"}, {"round": 2},
+            {"accessPolicy": bridge.access.policy}, {"cli": "codebuddy"}, {"cliSid": "another"},
+            {"conversationMode": "goal"}, {"eventDestination": "hub"}, {"mode": "plan"},
+            {"queue": ["next"]}, {"state": "done"}, {"stopping": True}, {"goalTurnOwned": True},
+            {"ws": "another-workspace"}, {"seq": 10, "admissionStartSeq": 0, "lines": []},
+            {"_hostCleanup": True}, {"permissionDenied": True}, {"permissionWaiting": True},
+            {"pendingPermissions": ["pending"]}, {"executionPolicyViolation": True},
+            {"_accessTransition": {"phase": "waiting"}}, {"_accessTransition": {"cancelled": True}},
+            {"lines": [{"kind": "do", "tool": "shell"}]},
+            {"lines": [{"kind": "out", "callId": "tool"}]},
+            {"lines": [{"kind": "permission"}]}, {"lines": [{"kind": "say", "text": "answer"}]},
+        ]:
+            with patch.dict(run, changes):
+                assert bridge.access.call("/control", ANSWER).get("continue") is not True, changes
+        with patch.dict(run, {"_acpRequestLaunch": None}):
+            empty = {**bridge.access.policy, "policyHash": None}
+            assert not access_transition.control(ref, empty, ANSWER, request_round=run["round"])["continue"]
+        assert not run.get("answerContinuationRound")
+        saved.assert_not_called()
+        assert bridge.access.call("/control", ANSWER) == {"continue": True}
+        replacement = access_broker.attach(ref, {}, {})
+        assert replacement.applied({"mode": "request"})["ok"]
+        assert replacement.control(ANSWER) == {"continue": False}
+        saved.assert_called_once_with(ref)
+
+
+def test_completed_approval_disables_zeroclaw_answer_even_after_pending_cleared(reviewed):
+    ref, run, bridge = reviewed
+    result = review(ref, run, lambda: bridge._permission_result(operation()), "once", "native.tool")
+    assert result["outcome"]["optionId"] == "yes"
+    assert not run["pendingPermissions"] and not run.get("permissionDenied")
+    with patch.object(access_transition, "_save_meta") as saved:
+        assert bridge.access.call("/control", ANSWER) == {"continue": False}
+        saved.assert_not_called()
+
+
+def test_request_control_stays_disabled_outside_zeroclaw_answer(local_run):
+    ref, run = local_run
+    with patch.object(access_transition, "_save_meta") as saved:
+        for agent in ("zeroclaw", "codebuddy"):
+            run["cli"] = agent
+            channel = access_broker.attach(ref, {}, {})
+            assert not channel.control(ANSWER).get("continue")
+            assert channel.applied({"mode": "request"})["ok"]
+            if agent != "zeroclaw":
+                assert channel.control(ANSWER) == {"requested": False}
+            change = {"id": "pending", "phase": "waiting", "oldHash": run["_acpRequestLaunch"]}
+            with patch.dict(run, {"_accessTransition": change}):
+                for stage in ("query", "cancel-sent", "in-process-ready", "in-process-applied", "ready", "failed"):
+                    assert channel.control({"stage": stage, "id": "pending"}) == {"requested": False}
+                assert change["phase"] == "waiting"
+        saved.assert_not_called()
 
 
 def test_one_time_roundtrip_and_host_tools(reviewed, tmp_path):

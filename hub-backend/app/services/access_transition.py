@@ -22,16 +22,44 @@ def active(run):
                 and not change.get("error") and not change.get("cancelled"))
 
 
-def control(ref, policy, payload):
+def _untouched_zeroclaw_request(ref, run, policy, request_round):
+    from .runner_event_scope import is_local
+    if (run.get("cli") != "zeroclaw" or run.get("accessPolicy") or not is_local(run, ref)
+            or run.get("_acpRequestsApplied") is not True or run.get("round") != request_round
+            or run.get("mode") == "plan" or run.get("ws") != policy.get("workspaceRoot")):
+        return False
+    # Only the trusted bridge sees all live prompt events. Journal evidence
+    # can veto a retry, including prior activity in a replaced host process.
+    rows = run.get("lines") or ()
+    start = run.get("admissionStartSeq")
+    if type(start) is int and (run.get("seq") or 0) - start > len(rows):
+        return False  # The bounded in-memory journal no longer covers this submission.
+    for row in rows:
+        if row.get("round", request_round) != request_round:
+            continue
+        if (row.get("kind") in {"permission", "do", "tool-preparing", "say"}
+                or row.get("kind") == "out" and row.get("callId")):
+            return False
+    return True
+
+
+def control(ref, policy, payload, *, request_round=None):
     """Called only over the launch-specific authenticated bridge channel."""
     with _LOCK:
         run = _RUNS.get(ref) or {}
         change = run.get("_accessTransition") or {}
+        if policy.get("mode") == "request" and payload.get("stage") != "answer-continuation":
+            return {"requested": False}
         if payload.get("stage") == "answer-continuation":
             # Reserve a single continuation for this user submission. A new
             # host process in the same round must see the consumed budget.
             if run.get("conversationMode") != "adaptive":
                 return {}
+            owner = (run.get("accessPolicy") or {}).get("policyHash")
+            if policy.get("mode") == "request":
+                if not _untouched_zeroclaw_request(ref, run, policy, request_round):
+                    return {"continue": False}
+                owner = run.get("_acpRequestLaunch")
             round_id = run.get("round")
             if (not round_id or run.get("answerContinuationRound") == round_id
                     or run.get("state") != "running" or run.get("stopping") or run.get("queue")
@@ -39,7 +67,7 @@ def control(ref, policy, payload):
                     or run.get("executionPolicyViolation") or run.get("_hostCleanup") or active(run)
                     or change.get("cancelled") or run.get("goalTurnOwned")
                     or not run.get("cliSid") or run["cliSid"] != payload.get("sessionId")
-                    or not policy.get("policyHash") or policy["policyHash"] != (run.get("accessPolicy") or {}).get("policyHash")):
+                    or not policy.get("policyHash") or policy["policyHash"] != owner):
                 return {"continue": False}
             run["answerContinuationRound"] = round_id
             _save_meta(ref)

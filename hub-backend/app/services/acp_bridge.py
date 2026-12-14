@@ -329,6 +329,7 @@ class AcpBridge:
         self.outcome: opencode_turn_outcome.Observer | None = None
         self.dsh_can_compact = False
         self.dsh_compact_reply: list[str] | None = None
+        self.zeroclaw_turn: zeroclaw_enterprise.Turn | None = None
         # The Runner owns this flag. A managed task must not receive a fresh
         # pair of bridge retries every time its persisted controller resumes it.
         self.task_output_recovery_owned = os.environ.get(_TASK_OUTPUT_RECOVERY_ENV) == "1"
@@ -634,7 +635,8 @@ class AcpBridge:
         if method == "session/update":
             params = message.get("params") or {}
             owner = params.get("sessionId")
-            if self.agent_name in _CODEX_AGENTS and self.session_id and owner and owner != self.session_id:
+            if ((self.agent_name in _CODEX_AGENTS or self.agent_name == "zeroclaw")
+                    and self.session_id and owner and owner != self.session_id):
                 return
             update = params.get("update") or {}
             if (self.prompt_active and params.get("sessionId") == self.session_id
@@ -751,7 +753,17 @@ class AcpBridge:
                             "optionId": selected["optionId"]}}
 
     def _flush_message(self, extra: str = "") -> None:
-        text = "".join(self.message_parts).strip()
+        text = "".join(self.message_parts)
+        if self.zeroclaw_turn and self.zeroclaw_turn.defer() and not self.message_stream_emitted:
+            if self.zeroclaw_turn.is_draft(text.strip()):
+                self.message_parts.clear()
+                text = ""
+            else:
+                self.prompt_activity |= bool(text.strip())
+        else:
+            text = text.strip()
+        if self.zeroclaw_turn:
+            self.zeroclaw_turn.thought_tail = ""
         suffix = ("\n\n" if text and extra else "") + extra
         # ACP agents stream `agent_message_chunk` events.  Those chunks are
         # emitted as they arrive below; only emit the accumulated snapshot
@@ -836,6 +848,8 @@ class AcpBridge:
             return
         if self.loading:
             return
+        if self.zeroclaw_turn and same_session and kind in ("tool_call", "tool_call_update"):
+            update = self.zeroclaw_turn.tool_event(update)
         if self.transition.update(update) is False:
             return
         if self.scratch_images and self.prompt_active and same_session:
@@ -858,6 +872,8 @@ class AcpBridge:
             # message (DSH); only a tool, new message or turn ends that stream.
             if self.message_parts and not self.message_has_native_id:
                 self._flush_message()
+            if self.zeroclaw_turn and same_session:
+                self.zeroclaw_turn.thought(text)
             if not getattr(self, "thought_stream", ""):
                 self.thought_count = getattr(self, "thought_count", 0) + 1
                 self.thought_stream = "acp:thought:%s" % self.thought_count
@@ -865,6 +881,10 @@ class AcpBridge:
                    "delta": text, "done": False}})
             return
         if kind == "agent_message_chunk":
+            if self.zeroclaw_turn and self.zeroclaw_turn.write_failure:
+                # A model can still claim success after a rejected native write.
+                # Use the tool receipt until the same target has been written.
+                return
             content = _text(update.get("content"))
             message_id = str(update.get("messageId") or "")
             if self.message_parts and message_id and message_id != self.message_id:
@@ -876,7 +896,6 @@ class AcpBridge:
                     self.message_id = message_id
                     self.message_has_native_id = True
                 return
-            self.prompt_activity |= bool(content.strip())
             self._flush_thought()
             if message_id:
                 self.message_id = message_id
@@ -888,6 +907,9 @@ class AcpBridge:
             if self.expected_chat_file and self.prompt_active and same_session:
                 # The last root message can be flushed by a trailing plan or usage update.
                 self.delivery_answer_parts = self.message_parts
+            if self.zeroclaw_turn and self.zeroclaw_turn.defer() and not self.message_stream_emitted:
+                return
+            self.prompt_activity |= bool(content.strip())
             self.message_stream_emitted = True
             _emit({"type": "text", "part": {
                 "streamId": self.message_id, "text": content, "delta": content, "done": False,
@@ -995,6 +1017,7 @@ class AcpBridge:
 
     def _prompt(self, content) -> dict:
         self.prompt_active = True
+        self.zeroclaw_turn = zeroclaw_enterprise.Turn(self.cwd) if self.agent_name == "zeroclaw" else None
         self.delivery_answer_parts = []
         self.prompt_thought = self.prompt_activity = False
         self.answered_question = ""
@@ -1111,7 +1134,8 @@ class AcpBridge:
         destination = []
         if self.expected_chat_file and self.permission == "workspace" and self.access.mode != "readonly":
             try:
-                destination = [dialogue_delivery.location(self.cwd, self.delivery_workspace_key)]
+                destination = [dialogue_delivery.location(
+                    self.cwd, self.delivery_workspace_key, relative=self.agent_name == "zeroclaw")]
             except ValueError as exc:
                 raise BridgeError(str(exc)) from exc
             content = [*content, *destination]
@@ -1124,6 +1148,9 @@ class AcpBridge:
             result = self._prompt(content)
             if not self.native_images or self.expected_chat_file:
                 self._flush_message()
+            if (self.zeroclaw_turn and self.zeroclaw_turn.write_failure
+                    and result.get("stopReason") in (None, "", "end_turn")):
+                raise BridgeError(self.zeroclaw_turn.write_failure)
             if self._kimi_deadline_stopped(result):
                 _emit(dict(_KIMI_DEADLINE_STOP))
                 return 2
@@ -1155,6 +1182,7 @@ class AcpBridge:
                     (self.agent_name in {"dsh", "opencode"} or self.agent_name == "kimi" and self.answered_question)
                     and self._output_limited(result))
                 if (self.access.enabled and self.prompt_thought and not self.prompt_activity
+                        and (not self.zeroclaw_turn or not self.tools)
                         and answer_stop and not requested_answer and not continued_output
                         and not self.task_output_recovery_owned and not self.transition.requested
                         and not self.transition.cancel_sent and not self.transition.busy()):
@@ -1165,6 +1193,8 @@ class AcpBridge:
                     if decision.get("continue") is True:
                         requested_answer = True
                         content = [{"type": "text", "text": _ANSWER_CONTINUATION}]
+                        if self.zeroclaw_turn:
+                            content.extend(destination)
                         _emit({"type": "step_start"})
                         continue
                 if (reason == "end_turn" and self.expected_chat_file
@@ -1182,7 +1212,7 @@ class AcpBridge:
                         _emit({"type": "text", "part": {"text": "\n".join(links)}})
                     if issue:
                         # Share the existing durable, policy-fenced recovery budget.
-                        if (self.access.enabled and self.permission != "readonly"
+                        if (self.access.enabled and self.permission != "readonly" and self.access.mode != "request"
                                 and not requested_answer and not continued_output and not self.task_output_recovery_owned
                                 and self.access.call("/control", {"stage": "answer-continuation",
                                                      "sessionId": self.session_id}).get("continue") is True):
@@ -1226,7 +1256,9 @@ class AcpBridge:
         reason = str(result.get("stopReason") or "")
         if reason in ("", "end_turn"):
             self._flush_message(self._native_image_links())
-            if requested_answer and self.prompt_thought and not self.prompt_activity:
+            if not self.prompt_activity and (
+                    (requested_answer and self.prompt_thought)
+                    or (self.zeroclaw_turn and (self.prompt_thought or requested_answer))):
                 _emit({"type": "step_finish", "part": {"reason": "reasoning_only"}})
             return 0
         self._flush_message()

@@ -37,6 +37,8 @@ class Channel:
         self.denials: set[str] = set()
         from .local_base import _RUNS
         run = _RUNS.get(ref) or {}
+        self.launch_round = run.get("round")
+        self.permission_requested = False
         if not self.request_only:
             self.grants.update(run.get("_accessSessionGrants") or [])
             self.denials.update(run.get("_accessSessionDenials") or [])
@@ -125,8 +127,14 @@ class Channel:
     def control(self, payload: dict) -> dict:
         from . import access_transition
         with self.condition:
-            if self.closed or self.request_only:
+            if self.closed:
                 return {"requested": False}
+            if self.request_only:
+                if self.agent != "zeroclaw" or payload.get("stage") != "answer-continuation":
+                    return {"requested": False}
+                if self.permission_requested:
+                    return {"continue": False}
+                return access_transition.control(self.ref, self.policy, payload, request_round=self.launch_round)
             result = access_transition.control(self.ref, self.policy, payload)
             policy = result.get("policy")
             if result.get("requested") and payload.get("stage") == "in-process-ready" and policy:
@@ -237,6 +245,7 @@ class Channel:
                    "allowSession": not question and bool(operation.get("allowSession", True))}
             if question:
                 row["options"] = options
+            self.permission_requested = True
             self.pending[request_id] = row
             self._publish()
             self._audit(row, "requested")
