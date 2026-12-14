@@ -1,6 +1,20 @@
 ; The native uninstaller owns shortcuts, registry entries and the final shallow
 ; removal. Its embedded runtime can clean deep paths even if Electron is broken.
+; Silent fixture runs have no visible detail pane. Only the isolated builder
+; provides a trace destination, outside the installation being verified.
+!macro soduworkUninstallTrace message
+  !ifdef SODUWORK_E2E_UNINSTALL_TRACE
+    Push $9
+    FileOpen $9 "${SODUWORK_E2E_UNINSTALL_TRACE}" a
+    FileSeek $9 0 END
+    FileWriteUTF16LE $9 "${message}$\r$\n"
+    FileClose $9
+    Pop $9
+  !endif
+!macroend
+
 !macro soduworkUninstallRepair reason
+  !insertmacro soduworkUninstallTrace "${reason}"
   DetailPrint "SoduWork uninstall: ${reason}"
   !insertmacro soduworkDataText $1 \
     "The installation could not be verified. No files were removed. Reinstall the same edition in the original folder, then uninstall again. (${reason})" \
@@ -33,6 +47,7 @@
   ${EndIf}
   ${If} $0 != "$INSTDIR"
   ${OrIf} $1 != '"$INSTDIR\${UNINSTALL_FILENAME}" $2'
+    !insertmacro soduworkUninstallTrace "registration mismatch, mode=$installMode, directory=$INSTDIR, registered=$0, command=$1"
     !insertmacro soduworkUninstallRepair "SW-REG"
   ${EndIf}
 
@@ -67,6 +82,7 @@
   Pop $0
   ${If} $6 == -1
   ${AndIf} $0 == 32
+    !insertmacro soduworkUninstallTrace "update lock busy"
     MessageBox MB_OK|MB_ICONEXCLAMATION "$(soduworkUpdateBusy)" /SD IDOK
     SetErrorLevel 2
     Quit
@@ -77,6 +93,7 @@
   nsExec::ExecToStack /TIMEOUT=120000 '"$PLUGINSDIR\soduwork-uninstall-node.exe" "$PLUGINSDIR\soduwork-uninstall-resources.cjs" "$INSTDIR" "$4" "$5" "${PRODUCT_NAME}" "${APP_EXECUTABLE_FILENAME}" "${UNINSTALL_FILENAME}" "$installMode"'
   Pop $0
   Pop $1
+  !insertmacro soduworkUninstallTrace "helper exit=$0, output=$1"
   ${If} $6 != -1
     System::Call 'kernel32::CloseHandle(p r6)'
   ${EndIf}

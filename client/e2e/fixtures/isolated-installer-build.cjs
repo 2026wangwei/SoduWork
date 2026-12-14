@@ -82,8 +82,11 @@ async function build(options) {
   // registry namespaces before loading installer.nsh (also for its uninstaller).
   const suffix = createHash('sha256').update(root + '\0' + options.config.appId).digest('hex').slice(0, 16);
   const isolatedInclude = path.join(root, path.basename(output) + '-isolated-file-open.nsh');
+  const trace = path.join(root, 'uninstall-trace.txt');
+  assert.doesNotMatch(trace, /["\r\n\0]/, 'Unsafe NSIS trace path');
   await fs.writeFile(isolatedInclude, [
     '!define SODUWORK_FILE_VERB "Software\\Classes\\*\\shell\\SoduWork.E2E.' + suffix + '"',
+    '!define SODUWORK_E2E_UNINSTALL_TRACE "' + trace.replaceAll('$', () => '$$') + '"',
     '!define SODUWORK_PROTOCOL_KEY "Software\\Classes\\soduwork-e2e-' + suffix + '"',
     '!define SODUWORK_OPEN_APP "Software\\Classes\\Applications\\SoduWork.E2E.' + suffix + '.exe"',
     '!include "' + include.replaceAll('$', '$$') + '"', '',

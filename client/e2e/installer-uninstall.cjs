@@ -62,7 +62,13 @@ async function main() {
     const env = { ...process.env, NODE_OPTIONS: '--require=Z:\\missing-uninstall-injection.cjs', NODE_PATH: 'Z:\\missing-node-path',
       SODUWORK_UNINSTALL_ID: '{00000000-0000-0000-0000-000000000000}' };
     delete env.ELECTRON_RUN_AS_NODE;
+    const trace = path.join(root, 'uninstall-trace.txt');
+    await fs.rm(trace, { force: true });
     const code = await run(uninstaller, ['/S', '/' + mode, '_?=' + dir], env);
+    if (code !== expected) {
+      const details = await fs.readFile(trace, 'utf16le').catch(() => 'No native trace recorded');
+      console.error('Isolated uninstall failed in %s: %s', path.basename(dir), details.trim());
+    }
     assert.equal(code, expected, name);
     if (expected !== 0) {
       await fs.access(uninstaller);
