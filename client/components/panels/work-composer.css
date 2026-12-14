@@ -27,6 +27,7 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
 .wc-placeholder-item b{overflow:hidden;text-overflow:ellipsis;font-weight:450;color:inherit}.wc-placeholder-item i{font-style:normal;color:var(--ink-4);padding:0 6px}
 .wc-placeholder-item.wc-placeholder-title{font-family:var(--font-ui);font-size:var(--ui-font-13-5, 13.5px);font-weight:400;letter-spacing:normal;color:var(--ux-muted)}
 .wc-has-placeholder .wc-input::placeholder{color:transparent}
+.work-composer:has(> .cmem-context-chip)>.wc-input::placeholder{color:var(--ink-5)}
 .wc-has-value .wc-placeholder-rail{opacity:0;visibility:hidden;transform:translateY(-3px)}
 /* Focus preserves the scrolling hint; fade it only when wc-has-value indicates text input. */
 .wc-has-value .wc-placeholder-track{animation-play-state:paused}
@@ -38,6 +39,7 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
 .work-composer:has(.cp-skill-tags.show) .wc-placeholder-rail,
 .work-composer:has(.wi-rail.show) .wc-placeholder-rail,
 .work-composer:has(.catt-tray.show) .wc-placeholder-rail,
+.work-composer:has(> .cmem-context-chip) .wc-placeholder-rail,
 .work-composer:has(.nannotation-tray:not([hidden])) .wc-placeholder-rail,
 .work-composer:has(.nannotation-list:not([hidden])) .wc-placeholder-rail{
   opacity:0;visibility:hidden;transform:translateY(-3px)
@@ -46,6 +48,7 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
 .work-composer:has(.cp-skill-tags.show) .wc-placeholder-track,
 .work-composer:has(.wi-rail.show) .wc-placeholder-track,
 .work-composer:has(.catt-tray.show) .wc-placeholder-track,
+.work-composer:has(> .cmem-context-chip) .wc-placeholder-track,
 .work-composer:has(.nannotation-tray:not([hidden])) .wc-placeholder-track,
 .work-composer:has(.nannotation-list:not([hidden])) .wc-placeholder-track{
   animation-play-state:paused

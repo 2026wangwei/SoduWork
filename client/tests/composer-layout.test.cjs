@@ -80,6 +80,12 @@ test('transcript and composer share column width and responsive gutters without 
   assert.match(chatCss, /@container chat-column \(max-width:380px\)\{\.nchat-inner,\.nchat-foot\{--nchat-column-gutter:10px\}\}/);
 });
 
+test('a session memory chip pauses the rotating hint and restores the in-field placeholder', () => {
+  assert.match(css, /\.work-composer:has\(> \.cmem-context-chip\) \.wc-placeholder-rail[^{]*\{[^}]*visibility:hidden/);
+  assert.match(css, /\.work-composer:has\(> \.cmem-context-chip\) \.wc-placeholder-track[^{]*\{[^}]*animation-play-state:paused/);
+  assert.match(css, /\.work-composer:has\(> \.cmem-context-chip\)>\.wc-input::placeholder\{color:var\(--ink-5\)/);
+});
+
 test('rotating placeholder yields to composer overlays', () => {
   assert.match(shell, /<kbd>\/<\/kbd>/);
   assert.match(shell, /<kbd>#<\/kbd>/);
