@@ -34,10 +34,11 @@ function goalSwitchBlocked(snapshot) {
   const state = String(execution.harness?.state || '').toLowerCase();
   return !TERMINAL_GOAL_STATES.has(state);
 }
-function implicitDeviceModel(identity, agentId) {
+function implicitDeviceModel(identity, agentId, resolveSaved = false) {
   try {
     // Let the model resolver honor a saved preference, including a removed model.
-    if (agentModels.configured() && agentModels.fromIdentity(identity, agentId).configured) return '';
+    const preference = agentModels.configured() && agentModels.fromIdentity(identity, agentId);
+    if (preference?.configured) return resolveSaved ? preference.modelName : '';
     const required = agentId === 'pi' ? ['streaming'] : [];
     return localModels.get().usable.find(model => !capabilities.incompatibility(model, required))?.name || '';
   } catch {
@@ -86,6 +87,7 @@ function resumeOptions(options) {
     modelName: row.active.adapterId === 'codex' ? row.active.modelName : row.active.modelName || undefined,
     modelProviderId: row.active.modelProviderId,
     reasoningEffort: row.active.reasoningEffort ?? options.reasoningEffort,
+    ...(row.active.adapterId === 'pi' && row.active.reasoningEffort ? { thinkingLevel: row.active.reasoningEffort } : {}),
     accessPolicy: row.accessPolicy, readOnly: row.readOnly, activePluginIds: row.activePluginIds,
     contextPrompts: [...(options.contextPrompts || []), row.deviceHistoryComplete
       ? require('../conversation/device-history-handover.cjs').brief(row.prefix, { row: row.deviceHistoryContext || row,
@@ -219,7 +221,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
           activePluginIds: snap.activePlugins || record.activePluginIds,
           active: { ...record.active, ...descriptor(raw, current),
             ...segments.modelChoice(snap.modelSelection, record.active),
-            ...(raw.adapterId === 'codex' ? { reasoningEffort: snap.thinking?.level || '' } : {}),
+            ...(raw.adapterId === 'codex' || snap.thinking?.supported ? { reasoningEffort: snap.thinking?.level || '' } : {}),
             usedHarnesses: harnesses.merge(record.active.usedHarnesses,
               current?.usedHarnesses || harnesses.fromSnapshot(snap, raw.adapterId)),
             started: record.active.piAdmissionVersion === 1 ? record.active.started
@@ -299,15 +301,24 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
       let modelName = typeof selection.modelName === 'string' ? selection.modelName : '';
       if (typeof selection.modelName !== 'string' && target.modelMode === 'managed') {
         const carried = catalog.runtime(raw.adapterId)?.modelMode === 'managed' && before.modelSelection?.name;
-        modelName = carried || implicitDeviceModel(identity, agentId);
+        const modelChoice = require('../../core/model-choice');
+        if (ready.vendorAccountOnly && target.vendorModels) {
+          // This Runner lacks an enterprise model. A saved device model can
+          // still run locally; otherwise the new segment uses its CLI account.
+          const deviceModel = typeof carried === 'string' && carried.startsWith('local:') ? carried :
+            implicitDeviceModel(identity, agentId, true);
+          modelName = deviceModel || modelChoice.vendorModelRef(agentId, '');
+        } else modelName = (carried && !modelChoice.parseVendorModelRef(carried) ? carried : '') || implicitDeviceModel(identity, agentId);
       }
       const nextOptions = { ...options, ref: 'chat-' + crypto.randomUUID(), cwd: raw.cwd, adapterId: agentId,
         accessConversationId: publicId,
         sessionTitle: segments.title(record) || raw.historyRow?.()?.title || '',
-        modelName, modelProviderId: modelName && target.modelMode === 'managed' &&
+        modelName, modelProviderId: typeof selection.modelProviderId === 'string' ? selection.modelProviderId : modelName && target.modelMode === 'managed' &&
           catalog.runtime(raw.adapterId)?.modelMode === 'managed' && before.modelSelection?.name === modelName
           ? before.modelSelection.providerId || '' : '',
-        reasoningEffort: '', resumePath: '', resumeCwd: '', runtimeConversationId: '',
+        reasoningEffort: typeof selection.reasoningEffort === 'string' ? selection.reasoningEffort : '',
+        thinkingLevel: typeof selection.thinkingLevel === 'string' ? selection.thinkingLevel : '',
+        resumePath: '', resumeCwd: '', runtimeConversationId: '',
         nativeDispatchId: '', nativeSessionStarted: undefined, verifyLegacySegment: false,
         // A fresh native segment does not replay the original archive's failure receipt.
         retainedHistoryId: '', retainedExecutionFailure: false,
@@ -357,7 +368,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
         active: { ...descriptor(next), ...segments.modelChoice(next.snapshot()?.modelSelection, nextOptions),
           ...(record?.deviceShared ? { executionOwner: owner } : {}),
           ...(record?.deviceHistoryComplete && agentId === 'pi' ? { piAdmissionVersion: 1 } : {}),
-          ...(agentId === 'codex' ? { reasoningEffort: next.snapshot()?.thinking?.level || '' } : {}),
+          ...(agentId === 'codex' || next.snapshot()?.thinking?.supported ? { reasoningEffort: next.snapshot()?.thinking?.level || '' } : {}),
           started: false, usedHarnesses: [] } };
       if (closed) throw Error('会话已关闭，本次切换已取消');
       await segments.save(options.app, nextRecord, prefix);

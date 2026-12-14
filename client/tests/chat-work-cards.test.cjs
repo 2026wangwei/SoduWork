@@ -50,46 +50,6 @@ function boot(shared = new Map(), schedule = setTimeout) {
 }
 const command = {id: 'work.requirement.create', text: '写一篇400字作文'};
 
-test('only the submitted management draft opens install guidance in its original Pi conversation', async () => {
-  const h = boot(), id = 'work.agent.install', sessionId = 'install-chat', prompt = 'Install CodeBuddy on West';
-  const seed = {key:'codebuddy', runnerId:'west', machineScope:'bound-runner'};
-  const record = {id, actionId:id, prompt, seed, state:{phase:'draft'}, revision:1, files:[]};
-  h.shared.set('alice' + sessionId, new Map([[id, record]]));
-  let rendered = 0, inputEvents = 0;
-  h.g.Event = Event;
-  h.g.AgentSetupChat = {render() { rendered++; }};
-  const input = {value:prompt, dataset:{editRevision:'1'}, dispatchEvent(event) { if (event.type === 'input') inputEvents++; }};
-  await h.cards.restore('regular-chat');
-  assert.equal(h.cards.pendingInstall(prompt), null);
-  await h.cards.restore(sessionId);
-  assert.deepEqual(Array.from(h.cards.timeline([])), []);
-  assert.equal(rendered, 0);
-  assert.equal(h.cards.pendingInstall(prompt + '?'), null);
-  assert.equal(h.cards.pendingInstall(prompt, {taskId:'another'}), null);
-  assert.equal(h.cards.pendingInstall(prompt, {attachments:['file']}), null);
-  h.account('bob');
-  assert.equal(h.cards.pendingInstall(prompt), null);
-  h.account('alice');
-  h.ctx._sessionOptions.adapterId = 'other';
-  assert.equal(h.cards.pendingInstall(prompt), null);
-  h.ctx._sessionOptions.adapterId = 'pi';
-  assert.equal(h.cards.pendingInstall(prompt).seed.runnerId, 'west');
-  const first = h.cards.submitInstall(input);
-  assert.equal(await h.cards.submitInstall(input), false);
-  assert.equal(await first, true);
-  assert.equal(input.value, '');
-  assert.equal(inputEvents, 1);
-  assert.equal(h.calls.saved.length, 1);
-  assert.equal(h.cards.timeline([])[0].id, id);
-  assert.equal(h.cards.pendingInstall(prompt), null);
-  const reopened = boot(h.shared);
-  await reopened.cards.restore(sessionId);
-  assert.equal(reopened.calls.opened.length, 0);
-  assert.equal(reopened.calls.saved.length, 0);
-  assert.equal(reopened.cards.timeline([])[0].id, id);
-  assert.equal(reopened.cards.pendingInstall(prompt), null);
-});
-
 test('conversation automation stays in the transcript after closing and restoring its edited draft', async () => {
   const h = boot();
   const seed = await h.cards.prepare({id:'work.automation.create', text:'9点提醒我一次'});

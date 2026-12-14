@@ -122,6 +122,8 @@ function historicalModel(app, identity, modelName = '') {
 async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl = global.fetch, force = false,
   agentId = 'pi', options = {}) {
   modelName = String(modelName || '').trim();
+  if (modelName.startsWith(require('../../core/model-choice').VENDOR_PREFIX))
+    return { ok: false, reason: '请选择此底座的账号模型' };
   const requestedAgent = String(agentId || 'pi').trim().toLowerCase().replace(/^local:/, '');
   const runtimeSpec = require('../agent-runtime/runtime-catalog').runtime(requestedAgent);
   // Only on-device calls may inherit a device-owned preference. Cloud and
@@ -143,6 +145,8 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
             reason: 'Agent 原本地默认模型已删除或不可用，请主动选择可用模型' };
         }
         modelName = preferred.modelName;
+        if (String(modelName || '').startsWith(require('../../core/model-choice').VENDOR_PREFIX))
+          return { ok: false, code: 'LOCAL_AGENT_DEFAULT_UNAVAILABLE', reason: '请从底座模型选择器选择厂商账号模型' };
       }
     } catch (_) { return { ok: false, code: 'LOCAL_AGENT_DEFAULT_UNAVAILABLE',
       reason: '本机 Agent 默认模型无法读取，请检查账号和本地模型设置' }; }
@@ -191,6 +195,8 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
       ...contextWindow.resolveContextWindow({ contextWindow: local.ctxWindow, advertisedContextWindow: local.advertisedContextWindow,
         modelName: local.name, provider: local.provider }),
       ...thinking,
+      ...(config.thinkingMode === 'none' && config.supportsReasoningEffort !== false &&
+        typeof config.thinkingLevelMap?.off === 'string' ? { thinkingLevelMap: { off: config.thinkingLevelMap.off } } : {}),
       ...(['none', 'always', 'controllable'].includes(config.thinkingMode) ? { thinkingMode: config.thinkingMode } : {}),
       ...(typeof config.thinkingAlwaysOn === 'boolean' ? { thinkingAlwaysOn: config.thinkingAlwaysOn } : {}),
       ...(config.thinkingFormat || thinking.format ? { thinkingFormat: config.thinkingFormat || thinking.format } : {}),
@@ -286,6 +292,7 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
       ok: true,
       model: {
         baseUrl: hub + (d.path || '/api/v1/ai-proxy/v1'),
+        providerKind: d.protocol || 'openai-compat',
         key: d.key,
         mcpKey: d.mcpKey || '',
         id: d.model,

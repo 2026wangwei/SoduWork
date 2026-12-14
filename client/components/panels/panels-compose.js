@@ -153,6 +153,13 @@
     open('cpWorkspace', 'cpWorkspacePop');
     open('cpPermission', 'cpPermissionPop');
     open('cpAbility', 'cpAbilityPop');
+    p.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || !p.querySelector('#cpPermissionPop.show')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      _closeSetupPops();
+      p.querySelector('#cpPermission').focus();
+    }, true);
     p.querySelectorAll('.wc-popover').forEach((pop) => pop.addEventListener('click', (event) => event.stopPropagation()));
     if (global.ComposeRuntime) ComposeRuntime.bind(p, {
       api: _setupApi,
@@ -891,38 +898,6 @@
       return true;
     }
     const chatOpenSeq = ++_chatOpenSeq;
-    if (q.newSession && q.agentInstallRequest && !q.chatId) {
-      // Reserve the native Pi archive before opening it. Preparing a managed
-      // install is a local conversation action, so it needs no model turn.
-      const prompt = typeof q.prefill === 'string' ? q.prefill : '';
-      const scope = () => global.SoduWorkAPI?.taskStorageKey?.('ops');
-      const owner = scope();
-      if (q.agentInstallOwner && owner !== q.agentInstallOwner) {
-        global.petSay?.('请切回创建安装对话时的服务与设备，或从引擎管理重新选择执行机。');
-        return false;
-      }
-      const current = () => chatOpenSeq === _chatOpenSeq && owner === scope() &&
-        (!document.documentElement.dataset.workspaceView || document.documentElement.dataset.workspaceView === 'create');
-      _rememberComposeDraft();
-      _leaveStarterForHistory();
-      return (async () => {
-        try {
-          const reply = await _setupApi()?.reserveWorkConversation({
-            title: prompt.slice(0, 80), draftSelection: {adapterId:'pi'},
-            agentInstallRequest: q.agentInstallRequest, agentInstallPrompt: prompt,
-          });
-          if (!reply?.ok || !reply.sessionId) throw Error(reply?.reason || '安装对话未能打开，请重试');
-          if (owner !== scope()) return false;
-          global.NativeChat.rememberDraft(reply.sessionId, prompt, []);
-          if (!current()) return false;
-          setTab();
-          return await _enterChat('', reply.sessionId, {adapterId:'pi', chatTitle:reply.title});
-        } catch (error) {
-          if (current()) global.petSay?.(error?.message || '安装对话未能打开，请重试');
-          return false;
-        }
-      })();
-    }
     if (q.firstSendDraft) {
       _rememberComposeDraft();
       _leaveStarterForHistory();
@@ -974,7 +949,7 @@
       _mode = global.AccessPreferences?.snapshot?.().mode || 'standard';
       _workspace = { ...global.ComposeSurface.newSessionWorkspace(_workspace, sessionOptions),
         repoId: typeof sessionOptions.repoId === 'string' ? sessionOptions.repoId.trim() : '' };
-      void global.ComposeDirectoryPreferences?.begin({ newSession: true });
+      void global.ComposeDirectoryPreferences?.begin({ newSession: true, adapterId: q.adapterId });
       _usedAtts = [];
       const historyDraft = typeof q.historyDraftText === 'string';
       if (_intent && (historyDraft || q.prefill)) _intent.reset();

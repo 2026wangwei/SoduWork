@@ -84,8 +84,8 @@ class RunnerPackageSourcesTest(unittest.TestCase):
                 with tarfile.open(runner_enroll.source_package(), "r:gz") as archive:
                     self.assertEqual(archive.extractfile("hub-backend/" + name).read(), source.read_bytes())
 
-    def test_dsh_adapter_resources_require_a_fresh_runner(self):
-        for name in ("dsh_session_storage.mjs", "dsh_acp_settlement.mjs",
+    def test_adapter_resources_require_a_fresh_runner(self):
+        for name in ("claude_windows_cli.cjs", "dsh_session_storage.mjs", "dsh_acp_settlement.mjs",
                      "dsh_gateway_bundle/package.json",
                      "dsh_gateway_bundle/cordis.patch.yml"):
             with self.subTest(resource=name):
@@ -100,8 +100,8 @@ class RunnerPackageSourcesTest(unittest.TestCase):
                 self.assertTrue(runner_enroll.packages_info()["windows"]["stale"])
 
 
-    def test_source_archive_refreshes_each_changed_dsh_resource(self):
-        for name in ("dsh_session_storage.mjs", "dsh_acp_settlement.mjs",
+    def test_source_archive_refreshes_each_changed_adapter_resource(self):
+        for name in ("claude_windows_cli.cjs", "dsh_session_storage.mjs", "dsh_acp_settlement.mjs",
                      "dsh_gateway_bundle/package.json",
                      "dsh_gateway_bundle/cordis.patch.yml"):
             with self.subTest(resource=name):
@@ -140,7 +140,7 @@ class RunnerPackageSourcesTest(unittest.TestCase):
                 self.assertIn("app.db", excluded)
                 self.assertEqual("winpty" in excluded, platform != "win32")
 
-    def test_current_recipe_embeds_dsh_loaders_in_the_service_package(self):
+    def test_current_recipe_embeds_adapter_loaders_in_the_service_package(self):
         recipe = ast.parse((Path(__file__).parent / "runner.spec").read_text(encoding="utf-8"))
         analysis = next(node for node in ast.walk(recipe)
                         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
@@ -153,7 +153,7 @@ class RunnerPackageSourcesTest(unittest.TestCase):
                 if isinstance(source, ast.Call) and isinstance(destination, ast.Constant):
                     parts = [arg.value for arg in source.args if isinstance(arg, ast.Constant)]
                     embedded.append((parts, destination.value))
-        for name in ("dsh_session_storage.mjs", "dsh_acp_settlement.mjs"):
+        for name in ("dsh_session_storage.mjs", "dsh_acp_settlement.mjs", "claude_windows_cli.cjs"):
             with self.subTest(resource=name):
                 self.assertIn((["app", "services", name], "app/services"), embedded)
 

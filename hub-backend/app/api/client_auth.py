@@ -387,7 +387,7 @@ async def authorize_ai(response: Response, model: str = "", agent: str = "", pro
     if runtime:
         want, preferred_provider = model_catalog.agent_choice(client, runtime, model)
         picked_provider = provider.strip() if model.strip() and provider.strip() else preferred_provider
-        conf = await model_catalog.resolve(session, client, want, provider_id=picked_provider)
+        conf = await model_catalog.resolve(session, client, want, provider_id=picked_provider, agent=runtime)
         if not conf:
             raise HTTPException(400, "所选模型不可用，请刷新模型列表后重试")
         conf["quotaScope"] = conf.get("fundingScope", "platform")

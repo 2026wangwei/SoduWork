@@ -129,6 +129,10 @@ if (typeof electron === 'string') {
     fs.mkdirSync(path.join(work, '.soduwork'));
     fs.writeFileSync(path.join(work, '.soduwork', 'delivery.json'), JSON.stringify({ schemaVersion: 1, deliverables: [{ path: 'index.html' }] }));
   }
+  function modelCatalog(id) {
+    return { ok: true, catalogAvailable: true, models: [{ id: 'fixture', label: 'Fixture model' }],
+      ...(catalog.runtime(id)?.vendorModels ? { vendorModels: true, nativeDefaultAvailable: true } : {}) };
+  }
   async function restore(id, chatId) {
     const drawing = drawings.get(chatId);
     const entries = drawing?.entries || (mode === 'markdown' ? documentArchive : archive);
@@ -153,7 +157,7 @@ if (typeof electron === 'string') {
         modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture', key: 'fixture' } }) },
         runnerRuntime: { async rpc(op) { return op === 'job.session'
           ? { ok: true, data: { status: 'done', round: drawing ? 1 : 2, started: recent / 1000, firstStarted: old / 1000, ended: (recent + 5000) / 1000, items: entries } }
-          : { ok: true, data: {} }; } } });
+          : { ok: true, data: op === 'runtime.models' ? modelCatalog(id) : {} }; } } });
       const session = await adapter.resumeSession({ native: { runner: { openOptions: { cwd, ref, resumePath: chatId } } } });
       live.add(session); handle = getRunnerSessionDetails(session).handle;
       await until(() => handle.snapshot().status === 'idle');
@@ -214,13 +218,17 @@ if (typeof electron === 'string') {
         localReplica: Boolean(view.localReplica), snapshot: snapshotOf(view) };
     });
     ipcMain.handle('pi-session-history', () => ({ ok: true, chats: [] }));
-    ipcMain.handle('pi-session-runtime-models', () => ({ ok: true, models: [{ id: 'fixture', label: 'Fixture model' }] }));
+    ipcMain.handle('pi-session-runtime-models', (_event, adapterId) => modelCatalog(adapterId));
     ipcMain.handle('pi-session-snapshot', (_event, ref) => {
       const handle = sessions.get(ref);
       return handle ? { ok: true, snapshot: snapshotOf(handle) } : { ok: false };
     });
-    ipcMain.handle('pi-session-select-model', (_event, _ref, name) => {
-      assert.equal(name, 'fixture');
+    ipcMain.handle('pi-session-select-model', (_event, ref, name, providerId) => {
+      const spec = catalog.runtime(sessions.get(ref)?.adapterId);
+      assert.ok(spec, 'A model choice must belong to a loaded conversation');
+      const account = spec.modelMode === 'account' && spec.vendorModels;
+      assert.equal(name, account ? require('../core/model-choice').vendorModelRef(spec.id, '') : 'fixture');
+      assert.ok(!providerId, 'The fixture account and managed models have no Hub provider ID');
       return { ok: true, selection: { name, model: { id: name, label: 'Fixture model' } } };
     });
     ipcMain.handle('pi-session-release', async (_event, ref) => {

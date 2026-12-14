@@ -64,6 +64,27 @@ def validate_catalog(data: dict) -> dict[str, dict]:
         runner = row.get('runner')
         if not isinstance(runner, dict) or runner.get('adapter') not in {'native', 'acp'}:
             raise ValueError(f'{key}: a reviewed native or ACP adapter is required')
+        if 'managedProvider' in runner:
+            from .services.enterprise_acp import PROVIDERS
+            if (row['modelMode'] != 'managed' or runner['adapter'] != 'acp'
+                    or not PROVIDERS.get(key) or runner['managedProvider'] != PROVIDERS[key]
+                    or runner.get('modelEnv') or runner.get('home') or runner.get('launchEnv')):
+                raise ValueError(f'{key}: unsupported enterprise model adapter')
+        if 'vendorModels' in runner and (runner['vendorModels'] is not True or runner['adapter'] != 'acp'
+                                         or row['install'].get('probe') != 'acp'):
+            raise ValueError(f'{key}: vendor model selection requires a reviewed ACP installation')
+        if 'managedReasoning' in runner:
+            levels = runner['managedReasoning']
+            if (not runner.get('managedProvider') or not isinstance(levels, list) or not levels or
+                    any(level not in ('minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra') for level in levels)):
+                raise ValueError(f'{key}: invalid managed reasoning capability')
+        if 'managedReasoningModels' in runner:
+            models = runner['managedReasoningModels']
+            if (not isinstance(models, dict) or not models or any(
+                    not isinstance(levels, list) or not levels or
+                    any(level not in runner.get('managedReasoning', ()) for level in levels)
+                    for levels in models.values())):
+                raise ValueError(f'{key}: invalid managed model reasoning capabilities')
         if runner['adapter'] == 'acp':
             if runner.get('launch') not in {None, 'node'}:
                 raise ValueError(f'{key}: unsupported ACP launcher')
@@ -111,10 +132,17 @@ def validate_catalog(data: dict) -> dict[str, dict]:
             raise ValueError(f'{key}: managed ACP npm installs require a pinned version')
         if 'accountArgs' in install:
             args = install['accountArgs']
-            if (row['modelMode'] != 'account' or runner.get('home') or runner['adapter'] != 'acp'
+            if ((row['modelMode'] != 'account' and not runner.get('vendorModels'))
+                    or runner.get('home') or runner['adapter'] != 'acp'
                     or not isinstance(args, list)
                     or any(not isinstance(arg, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', arg) for arg in args)):
                 raise ValueError(f'{key}: invalid vendor account command')
+        if 'setupCommandKind' in install and (install['setupCommandKind'] != 'cli' or not row.get('cliModelConfig')
+                                               or 'accountArgs' not in install):
+            raise ValueError(f'{key}: CLI configuration requires a CLI setup command')
+        if 'accountGuide' in install and ('accountArgs' not in install
+                                         or not str(install['accountGuide']).startswith('https://')):
+            raise ValueError(f'{key}: account guide requires a reviewed HTTPS URL')
         if 'platforms' in install:
             platforms = install['platforms']
             if not isinstance(platforms, list) or not platforms or any(
@@ -123,6 +151,13 @@ def validate_catalog(data: dict) -> dict[str, dict]:
                 raise ValueError(f'{key}: invalid installation platforms')
         if install['installer'] == 'npm' and not re.fullmatch(r'(?:@[a-z0-9._-]+/)?[a-z0-9._-]+', str(install.get('pkg') or '')):
             raise ValueError(f'{key}: invalid npm package name')
+        if 'previousPackages' in install:
+            previous = install['previousPackages']
+            if (install['installer'] != 'npm' or not isinstance(previous, list) or not previous
+                    or any(not isinstance(name, str) or name == install.get('pkg') or
+                           not re.fullmatch(r'(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*', name)
+                           for name in previous) or len(set(previous)) != len(previous)):
+                raise ValueError(f'{key}: invalid previous npm packages')
         for field, family in (("nodeVersion", "node"), ("pythonVersion", "python")):
             if field in install and (not isinstance(install[field], str) or install[field] not in PINNED_TOOLCHAINS[family]):
                 raise ValueError(f'{key}: missing reviewed {family} distribution')
@@ -134,6 +169,10 @@ def validate_catalog(data: dict) -> dict[str, dict]:
 
 
 AGENTS = load_catalog()
+
+
+def managed_provider(key: str) -> str:
+    return (AGENTS.get(key) or {}).get("runner", {}).get("managedProvider", "")
 
 
 def install_specs() -> dict[str, dict]:

@@ -20,7 +20,7 @@
       '<header>' + text('本次会话权限') + '</header><div class="nchat-access-options">' + MODES.map(([mode, title, detail]) =>
         '<button type="button" data-access-mode="' + mode + '" aria-pressed="false"><span><b>' + text(title) + '</b><small>' + text(detail) + '</small></span>' +
         '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 10 3.2 3.2L15 6.5"/></svg></button>').join('') +
-      '</div><p class="nchat-access-note">' + text('新权限将在下一轮生效。') + '</p>' +
+      '</div><p class="nchat-access-note" hidden></p>' +
       '<p class="nchat-access-current" data-access-current></p><p class="nchat-access-status" role="status" hidden></p></div>');
     const pop = host.querySelector('#nchatAccessPop'), status = pop.querySelector('[role=status]');
     button.disabled = false; button.classList.remove('muted');
@@ -111,9 +111,9 @@
       global.WorkComposer.permissionAppearance(button, { selectedMode, currentMode: mode, pending: !!state.nextAccessPolicy });
       const immediate = state.accessControl?.changeTakesEffect === 'current-turn';
       pendingMark.innerHTML = text(immediate ? '切换中' : '下一轮');
-      pop.querySelector('.nchat-access-note').innerHTML = text(state.draftOnly && !state.devicePreview ? '首次发送时使用所选权限。' : !state.devicePreview && immediate
-        ? '本轮完成后按新权限继续。'
-        : '新权限将在下一轮生效。');
+      const note = pop.querySelector('.nchat-access-note');
+      note.hidden = state.draftOnly && !state.devicePreview;
+      note.innerHTML = note.hidden ? '' : text(!state.devicePreview && immediate ? '本轮完成后按新权限继续。' : '新权限将在下一轮生效。');
       pendingMark.hidden = !state.nextAccessPolicy;
       if (state.nextAccessPolicy) {
         const notice = immediate ? '切换中' : '下一轮生效';

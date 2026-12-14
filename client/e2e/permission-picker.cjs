@@ -43,17 +43,19 @@ if (typeof electron === 'string') {
     await win.loadFile(fixture);
     await js(`window.calls=[];window.waiters=[];window.sent=[];window.notices=[];
       window.support={supported:true,schema:'soduwork.access-policy/v1',modes:['standard','readonly','full']};
+      window.fixtureRuntimes=[{id:'pi',displayName:'Pi',accessControl:support},{id:'qwen',displayName:'Qwen Code',accessControl:support}];
       window.petSay=message=>notices.push(message);
       window.soduWorkAPI={conversationSession:{workdir:async()=>({ok:true,dir:'C:/isolated'}),setMode:async()=>({ok:true,mode:'full'}),capabilities:async()=>({ok:true,items:[]}),
         confirmNewChatAccess:async()=>({ok:true,consentId:'picker-fixture-consent'}),revokeNewChatAccess:async()=>({ok:true}),
-        runtimes:async()=>({ok:true,runtimes:[{id:'pi',displayName:'Pi',accessControl:support},{id:'qwen',displayName:'Qwen Code',accessControl:support}]}),
+        runtimes:async()=>({ok:true,runtimes:fixtureRuntimes,availableRuntimes:fixtureRuntimes,missing:[]}),
         probe:id=>new Promise(resolve=>{calls.push(id);waiters.push({id,resolve});})}};
+      window.soduWorkAPI.accessPreferences={get:async()=>({ok:true,mode:'standard',revision:1})};
       window.SoduWorkAPI={myModels:async()=>({usable:[]})};
       window.attachmentGate=null;window.attachmentStarted=false;
-      window.ConversationAttachments={create:()=>({names:()=>[],has:()=>false,refs:()=>{attachmentStarted=true;return attachmentGate||Promise.resolve([]);},clear:()=>{},files:()=>[],add:()=>{}})};
+      window.ConversationAttachments={create:()=>({names:()=>[],libraryItems:()=>[],has:()=>false,refs:()=>{attachmentStarted=true;return attachmentGate||Promise.resolve([]);},clear:()=>{},files:()=>[],add:()=>{}})};
       window.NativeChat={reset:()=>{},hasSession:()=>false,enter:async(text,id,options)=>{sent.push({text,id,options});return true;}};void 0;`);
     for (const file of JSON.parse(read('core/locales/manifest.json'))) await js(read('core/locales/' + file));
-    for (const file of ['core/i18n-dom.js', 'core/i18n.js']) await js(read(file));
+    for (const file of ['core/i18n-dom.js', 'core/i18n.js', 'components/settings/access-preferences.js']) await js(read(file));
     for (const file of ['agent-brand.js', 'work-composer.js', 'panels-compose-runtime.js', 'panels-compose-capabilities.js',
       'panels-compose-work-actions.js', 'compose-surface.js', 'panels-compose.js']) await js(read('components/panels/' + file) + '\nvoid 0;');
     await js('SoduWorkI18n.setLocale("zh-CN");openComposePanel();void 0;');
@@ -61,6 +63,12 @@ if (typeof electron === 'string') {
     assert.equal(await js('document.querySelector("#cpPermission .wc-chevron")'), null);
     await click('#cpPermission');
     assert.equal(await js('document.querySelector("#cpPermissionPop").checkVisibility()'), true);
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    await until('!document.querySelector("#cpPermissionPop").checkVisibility()');
+    assert.equal(await js('document.activeElement.id'), 'cpPermission');
+    assert.equal(await js('document.activeElement.getAttribute("aria-expanded")'), 'false');
+    await click('#cpPermission');
     assert.equal(await js('document.querySelectorAll("#cpPermissionPop [data-mode]:disabled").length'), 3);
     assert.equal(await js('ComposeRuntime.accessSupported()'), false);
     report.cases.push('Real permission-button click opens while checking; no chevron and no catalog-only permission grant');

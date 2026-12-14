@@ -615,8 +615,12 @@ async function _requestEnrollment(id, raw, app, generation = _generation(id), { 
     return safe;
   } catch (error) {
     if (!_current(generation)) return _changed(id);
-    return { ok: false, stored: true, hub: id.hub, clientId: id.clientId,
-      error: error && error.name === 'AbortError' ? TEXT.timeout : String(error.message || error) };
+    let reason = String(error?.message || error);
+    if (error?.name === 'AbortError') reason = TEXT.timeout;
+    if (error?.name === 'TypeError' && /^(fetch failed|failed to fetch)$/i.test(reason)) {
+      reason = '暂时无法连接 SoduWork 服务。';
+    }
+    return { ok: false, stored: true, hub: id.hub, clientId: id.clientId, error: reason };
   } finally { clearTimeout(timer); }
 }
 

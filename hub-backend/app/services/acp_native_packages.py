@@ -1,6 +1,8 @@
 """Install reviewed ACP releases into the selected Runner only after an explicit request."""
 from __future__ import annotations
 
+import gzip
+import hashlib
 import json
 import platform
 import re
@@ -8,7 +10,6 @@ import shutil
 import stat
 import sys
 import tempfile
-import threading
 import uuid
 import zipfile
 from pathlib import Path, PureWindowsPath
@@ -21,7 +22,6 @@ def _data_root():
     return runner_data_root()
 
 
-_LOCK = threading.RLock()
 _DOWNLOAD_LIMIT = 512 * 1024 * 1024
 _EXTRACT_LIMIT = 1024 * 1024 * 1024
 _SYSTEMS = {"win32": "windows", "linux": "linux", "darwin": "macos"}
@@ -41,6 +41,16 @@ def _entry(value):
     return value
 
 
+def _validate_part(part):
+    if not isinstance(part, dict):
+        raise ValueError("Invalid ACP release artifact")
+    url = urlsplit(part.get("url", ""))
+    if (url.scheme != "https" or not url.hostname or url.username or url.password or url.fragment
+            or not re.fullmatch(r"[0-9a-f]{64}", str(part.get("sha256", "")))):
+        raise ValueError("Invalid ACP release artifact")
+    return _entry(part.get("entry"))
+
+
 def validate_release(release):
     version = release.get("version") if isinstance(release, dict) else None
     if not isinstance(version, str) or not re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,63}", version):
@@ -51,12 +61,27 @@ def validate_release(release):
     for target, asset in assets.items():
         if not re.fullmatch(r"(linux|macos|windows)-(arm64|x64)", target) or not isinstance(asset, dict):
             raise ValueError("Invalid ACP release platform")
-        url = urlsplit(asset.get("url", ""))
-        if (url.scheme != "https" or not url.hostname or url.username or url.password
-                or url.fragment or not re.fullmatch(r"[0-9a-f]{64}", str(asset.get("sha256", "")))
-                or asset.get("format") not in {"file", "zip"}):
+        _validate_part(asset)
+        if asset.get("format") not in {"file", "zip", "gzip"}:
             raise ValueError("Invalid ACP release artifact")
-        _entry(asset.get("entry"))
+        if asset["format"] != "gzip":
+            if "resources" in asset:
+                raise ValueError("Only gzip distributions declare separate ACP resources")
+            continue
+        resources = asset.get("resources", [])
+        if not isinstance(resources, list) or len(resources) > 16:
+            raise ValueError("Invalid ACP gzip resources")
+        entries, total = set(), 0
+        for part in [asset, *resources]:
+            entry = _validate_part(part).casefold()
+            size = part.get("unpackedSize")
+            if (any(entry == p or entry.startswith(p + "/") or p.startswith(entry + "/") for p in entries)
+                    or type(size) is not int or size <= 0):
+                raise ValueError("Invalid ACP gzip resource")
+            entries.add(entry)
+            total += size
+        if total > _EXTRACT_LIMIT:
+            raise ValueError("ACP package exceeds the extraction limit")
 
 
 def asset_for(spec):
@@ -89,8 +114,23 @@ def _receipt(root):
 
 
 def current(key, spec):
-    active = _receipt(_root(key)) if spec.get("nativeRelease") else None
-    return (str(active[0]), active[1]["version"]) if active and active[0].is_file() else None
+    if not spec.get("nativeRelease"):
+        return None
+    root = _root(key)
+    active = _receipt(root)
+    if not active or not active[0].is_file():
+        return None
+    files = active[1].get("files", {})
+    if not isinstance(files, dict):
+        return None
+    try:
+        for entry, size in files.items():
+            path = root / active[1]["directory"] / _entry(entry)
+            if path.resolve() != path or not path.is_file() or path.stat().st_size != size:
+                return None
+    except (OSError, ValueError):
+        return None
+    return str(active[0]), active[1]["version"]
 
 
 def owns_install(key):
@@ -114,17 +154,33 @@ def _unpack(archive, dest):
                     shutil.copyfileobj(src, dst)
 
 
+def _unpack_gzip(archive, dest, size):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(archive, "rb") as src, dest.open("xb") as dst:
+        remaining = size
+        while block := src.read(min(1024 * 1024, remaining + 1)):
+            remaining -= len(block)
+            if remaining < 0:
+                raise ValueError("ACP resource exceeds its declared size")
+            dst.write(block)
+        if remaining:
+            raise ValueError("Incomplete ACP gzip resource")
+
+
 def manage(key, spec, action, say, probe):
+    from .agent_environments import package_lock
     from .managed_agents import _atomic_json, _download
     asset = asset_for(spec)
     if not asset and action != "uninstall":
         return False, "当前执行机没有匹配的受管安装包。请查看厂商安装说明。"
     root = _root(key)
     version = spec["nativeRelease"]["version"]
-    with _LOCK:
-        if action == "check":
-            installed = current(key, spec)
-            return True, f"受管版本 {version}；当前安装版本 {installed[1] if installed else '未安装'}"
+    if action == "check":
+        installed = current(key, spec)
+        return True, f"受管版本 {version}；当前安装版本 {installed[1] if installed else '未安装'}"
+    if action not in {"install", "update", "uninstall"}:
+        raise ValueError("Unsupported ACP installation action")
+    with package_lock(root):
         if action == "uninstall":
             # Only these directories inside the Runner's own store belong to our installer.
             receipt = _receipt(root)
@@ -134,36 +190,45 @@ def manage(key, spec, action, say, probe):
                     shutil.rmtree(directory)
             (root / "active.json").unlink(missing_ok=True)
             return True, "已卸载 Runner 管理的程序。"
-        if action not in {"install", "update"}:
-            raise ValueError("Unsupported ACP installation action")
         active = _receipt(root)
-        if (active and active[0].is_file() and active[1].get("sha256") == asset["sha256"] and active[1].get("version") == version
+        parts = [asset, *asset.get("resources", [])]
+        # A helper can change even when the CLI binary and vendor version do not.
+        digest = (hashlib.sha256(json.dumps(asset, sort_keys=True).encode()).hexdigest()
+                  if asset["format"] == "gzip" else asset["sha256"])
+        if (active and current(key, spec) and active[1].get("sha256") == digest and active[1].get("version") == version
                 and not probe(str(active[0]))):
             return True, f"版本 {version} 已安装并通过 ACP 握手。"
-        root.mkdir(parents=True, exist_ok=True)
         directory = root / ("release-" + uuid.uuid4().hex)
         directory.mkdir()
         published = False
         try:
             with tempfile.TemporaryDirectory(prefix="setup-", dir=root) as temp:
                 payload = Path(temp) / "payload"
-                _download(asset["url"], payload, asset["sha256"], say, name=key, max_bytes=_DOWNLOAD_LIMIT)
                 exe = directory / asset["entry"]
-                if asset["format"] == "zip":
-                    _unpack(payload, directory)
+                if asset["format"] == "gzip":
+                    for part in parts:
+                        _download(part["url"], payload, part["sha256"], say, name=part["entry"], max_bytes=_DOWNLOAD_LIMIT)
+                        _unpack_gzip(payload, directory / part["entry"], part["unpackedSize"])
+                        payload.unlink()
                 else:
-                    exe.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(payload, exe)
+                    _download(asset["url"], payload, asset["sha256"], say, name=key, max_bytes=_DOWNLOAD_LIMIT)
+                    if asset["format"] == "zip":
+                        _unpack(payload, directory)
+                    else:
+                        exe.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(payload, exe)
             if not exe.is_file():
                 raise ValueError("安装包缺少声明的 ACP 程序。")
             exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
             if issue := probe(str(exe)):
                 return False, issue
             # Publish the receipt without moving a directory containing recently used executables.
-            _atomic_json(root / "active.json", {"directory": directory.name, "entry": asset["entry"],
-                                                "version": version, "sha256": asset["sha256"]})
+            record = {"directory": directory.name, "entry": asset["entry"], "version": version, "sha256": digest}
+            if asset["format"] == "gzip":
+                record["files"] = {part["entry"]: part["unpackedSize"] for part in parts}
+            _atomic_json(root / "active.json", record)
             published = True
         finally:
             if not published:
                 shutil.rmtree(directory)
-    return True, f"已安装 {version} 并通过 ACP 握手。请按厂商要求登录，再测试对话。"
+    return True, f"已安装 {version} 并通过 ACP 握手。请点「测一下」验证模型连接。"

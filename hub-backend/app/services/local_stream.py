@@ -286,7 +286,16 @@ def _merge_runtime_cfg(current: dict | None, fresh: dict | None) -> dict:
     omitted stable fields while still replacing an explicitly refreshed ``llm``.
     """
     merged = dict(current or {})
-    merged.update(dict(fresh or {}))
+    fresh = dict(fresh or {})
+    if fresh.get("agentModelSource") == "vendor":
+        merged.pop("llm", None)
+    elif merged.get("agentModelSource") == "vendor" and fresh.get("agentModelSource") != "managed":
+        # A delayed credential refresh must not switch an account conversation.
+        fresh.pop("llm", None)
+    elif fresh.get("agentModelSource") == "managed" or fresh.get("llm"):
+        merged.pop("agentModelSource", None)
+        merged.pop("agentExecution", None)
+    merged.update(fresh)
     return merged
 
 
@@ -309,7 +318,7 @@ def authorization_required_sync(ref: str) -> bool:
         if not run or run.get("state") not in ("running", "recovering"):
             return False
         prof = _PROFILES.get(str(run.get("cli") or "")) or {}
-        return bool(prof.get("needs_llm") and not _has_managed_model(run.get("cfg")))
+        return bool(run.get("agentModelSource") != "vendor" and prof.get("needs_llm") and not _has_managed_model(run.get("cfg")))
 
 
 def authorize_sync(cfg: dict, ref: str) -> dict:
@@ -324,7 +333,7 @@ def authorize_sync(cfg: dict, ref: str) -> dict:
         if requested_cli != cli:
             return {"ok": False, "error": "模型授权与当前执行底座不匹配"}
         prof = _PROFILES.get(cli) or {}
-        if not prof.get("needs_llm"):
+        if run.get("agentModelSource") == "vendor" or not prof.get("needs_llm"):
             return {"ok": True, "accepted": False, "reason": "当前底座使用个人账号"}
         if run.get("state") not in ("running", "recovering"):
             return {"ok": True, "accepted": False, "reason": "当前会话无需恢复授权"}
@@ -762,7 +771,7 @@ def _llm_gate_check(prof: dict, cfg: dict) -> str:
     later requests handle authentication and endpoint errors. Block execution only on connection failure,
     and report an actionable message before the runtime starts.
     """
-    if not prof.get("needs_llm"):
+    if (cfg or {}).get("agentModelSource") == "vendor" or not prof.get("needs_llm"):
         return ""
     base = str(dict((cfg or {}).get("llm") or {}).get("base") or "").strip()
     if not base:

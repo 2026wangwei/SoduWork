@@ -5,7 +5,7 @@ const { _runnerInventory, _dropRunnerInventory } = require('./runner-adapter');
 const taskOutputJournal = require('../conversation/task-output-journal');
 const harnesses = require('../conversation/used-harnesses');
 
-const RETIRED_RUNTIMES = Object.freeze({ claude: 'Claude Code', harness2: 'Google Harness²' });
+const RETIRED_RUNTIMES = require('./retired-runtimes.cjs');
 const ACTIVE_STATES = new Set(['running', 'queued', 'dispatching', 'starting', 'access-changing', 'waiting-permission']);
 
 function stateOf(value) {

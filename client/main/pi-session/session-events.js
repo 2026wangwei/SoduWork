@@ -33,7 +33,7 @@ function create(ctx) {
   const {
     SCOPE_ENTRY_TYPE, fileChangeJournal, goalLoop, goalQuality, goalToolStages,
     mediaArtifacts, messageTime, protocolGuard, runControl, stream,
-    thinkingCapabilities, toolGuard,
+    toolGuard,
   } = ctx.shared;
 function _persistScope(scope) {
     if (!scope || ctx.persistedScope === scope) return;
@@ -138,7 +138,7 @@ function _execution() {
     return runControl.execution(ctx.run, _runContext());
   }
 
-function _thinkingView() { return thinkingCapabilities.view(ctx.piSession); }
+function _thinkingView() { return ctx.thinkingChoice; }
 
 function _snapshot(options, archiveSnapshot) {
     // taskBinding is updated whenever a binding is appended. Re-scanning the

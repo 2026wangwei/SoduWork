@@ -2,9 +2,9 @@
 
 [简体中文](codebuddy-acp.md) · **English** · [Documentation](README.md)
 
-In **Settings → Engine Management → Agent**, select **Install** on the **CodeBuddy Code** card. SoduWork opens a new Pi conversation with the machine and runtime filled in. Send the request, review the installation card and click **Confirm installation**. The selected Runner prepares Node.js 22.23.3 and installs the pinned `@tencent-ai/codebuddy-code@2.191.0` package in CodeBuddy’s own package directory. If CodeBuddy is already present, its management card offers **Details**.
+In **Settings → Engine Management → Agent**, select **Install** on the **CodeBuddy Code** card. Review or edit the prefilled message in the Pi chat and send it. Pi can use its setup tool to ask the selected Runner to prepare Node.js 22.23.3 and install the pinned `@tencent-ai/codebuddy-code@2.191.0` package in CodeBuddy’s own package directory. If CodeBuddy is already present, open **Details** on the management card.
 
-Copy the account command from the installation conversation or **Details**. Run it in a terminal as the operating-system user who runs the selected Runner and complete the vendor sign-in. Return to the conversation and click **Run execution test**, or run the test from Agent Management. The test sends a real request through `codebuddy --acp` and checks the reply. It may consume vendor credits. A successful installation alone records no execution test. [CodeBuddy sign-in guide](https://www.codebuddy.cn/docs/cli/quickstart) · [Supported ACP runtimes](acp-runtimes.en.md)
+Select the enterprise model in **Details** and run **Test**. The built-in adapter uses the specified model and gateway. The Windows acceptance test completed a conversation with an empty vendor profile. [Supported ACP runtimes](acp-runtimes.en.md)
 
 The custom recipe below gives a separate CodeBuddy installation its own ID and configuration.
 

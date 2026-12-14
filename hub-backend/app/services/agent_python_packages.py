@@ -12,6 +12,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 _ENV_NAME = re.compile(r"env-[0-9a-f]{32}")
+RETIRED_QWENPAW = "qwenpaw"
+_QWENPAW_RECEIPT = {
+    "version": "2.3.0.post1", "pythonVersion": "3.12.15",
+    "sha256": "dffb8d4cd548eeea0e91fe9abaf761b8162bb94c95556659b4b91688409727ac",
+}
 
 
 def validate_package(spec, bins):
@@ -81,9 +86,31 @@ def current(key, spec):
     return None
 
 
+def interpreter_version(key, executable):
+    """Only the selected environment's own receipt identifies its Python version."""
+    try:
+        venv = Path(executable).absolute().parent.parent
+        if not _ENV_NAME.fullmatch(venv.name) or venv.parent != _root(key):
+            return ""
+        record = _receipt(venv.parent)
+        version = record.get("pythonVersion")
+        if record.get("env") == venv.name and re.fullmatch(r"3\.\d+\.\d+", str(version)):
+            return version
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return ""
+
+
 def owns_install(key):
     try:
-        return bool(_receipt(_root(key)))
+        root = _root(key)
+        record = _receipt(root)
+        if key == RETIRED_QWENPAW:
+            if not all(record.get(k) == v for k, v in _QWENPAW_RECEIPT.items()):
+                return False
+            env = root / record["env"]
+            return env.resolve() == env
+        return bool(record)
     except (OSError, RuntimeError, ValueError):
         return False
 
@@ -113,16 +140,41 @@ def bind_environment(env, key, executable):
     env["PATH"] = os.pathsep.join([str(exe.parent), env.get("PATH", "")])
 
 
+def uninstall(key):
+    from .runner_admission_journal import acquire_owner_lock, release_owner_lock
+
+    root = _root(key)
+    if not owns_install(key):
+        return False, "找不到该执行机的受管安装记录。"
+    try:
+        lock = acquire_owner_lock(root / "install.lock", uuid.uuid4().hex)
+    except BlockingIOError:
+        return False, "此底座已有安装任务正在运行，请等待后重新探测。"
+    try:
+        if not owns_install(key):
+            return False, "找不到该执行机的受管安装记录。"
+        active_name = _receipt(root)["env"]
+        for directory in sorted(root.glob("env-*"), key=lambda path: path.name == active_name):
+            if _ENV_NAME.fullmatch(directory.name) and directory.resolve() == directory and directory.is_dir():
+                shutil.rmtree(directory)
+        (root / "active.json").unlink(missing_ok=True)
+        return True, "已卸载该底座的私有 Python 环境。"
+    finally:
+        release_owner_lock(lock)
+
+
 def manage(key, spec, action, say, run, probe):
     from . import agent_environments
     from .managed_agents import _atomic_json, _download
     from .runner_admission_journal import acquire_owner_lock, release_owner_lock
+    if action == "uninstall":
+        return uninstall(key)
     root, pkg = _root(key), spec["pythonPackage"]
     version = pkg["version"]
     if action == "check":
         active = current(key, spec)
         return True, f"管理页版本 {version}，当前私有安装为 {active[1] if active else '未安装'}。"
-    if action not in {"install", "update", "uninstall"}:
+    if action not in {"install", "update"}:
         raise ValueError("Unsupported Python Agent action")
     root.mkdir(parents=True, exist_ok=True)
     try:
@@ -130,13 +182,6 @@ def manage(key, spec, action, say, run, probe):
     except BlockingIOError:
         return False, "此底座已有安装任务正在运行，请等待后重新探测。"
     try:
-        if action == "uninstall":
-            active_name = _receipt(root).get("env")
-            for directory in sorted(root.glob("env-*"), key=lambda path: path.name == active_name):
-                if _ENV_NAME.fullmatch(directory.name) and directory.resolve() == directory and directory.is_dir():
-                    shutil.rmtree(directory)
-            (root / "active.json").unlink(missing_ok=True)
-            return True, "已卸载该底座的私有 Python 环境。"
         (python,) = agent_environments.ensure(key, say)
         active = current(key, spec)
         record = _receipt(root)

@@ -35,44 +35,25 @@ async function fixture(t, options = {}) {
     changeIdentity: value => { current = value; }, imported: () => imported };
 }
 
-test('a management install request reserves an owned Pi archive with a fixed target and bounded progress', async t => {
+test('a conversation reopens without replaying retired cards and preserves their archive when other cards change', async t => {
   const f = await fixture(t);
-  const seed = {key:'codebuddy', runnerId:'runner-west', name:'CodeBuddy', runnerName:'West', machineScope:'bound-runner'};
-  const prompt = 'Install CodeBuddy on West';
-  const request = {title:prompt, draftSelection:{adapterId:'pi'}, agentInstallRequest:seed, agentInstallPrompt:prompt};
-  assert.equal((await f.store.reserve({...request, agentInstallRequest:{...seed, runnerId:''}})).ok, false);
-  assert.equal((await f.store.reserve({...request, draftSelection:{adapterId:'other'}})).ok, false);
-  const made = await f.store.reserve(request);
-  assert.equal(made.ok, true, made.reason);
-  const opened = await f.store.read(made.sessionId);
-  assert.equal(opened.workOnly, true);
-  assert.equal(opened.draftSelection.adapterId, 'pi');
-  const draft = opened.cards[0];
-  assert.equal(draft.prompt, prompt);
-  assert.equal(draft.actionId, 'work.agent.install');
-  assert.deepEqual(draft.seed, seed);
-  assert.deepEqual(draft.state, {phase:'draft'});
-  assert.equal((await f.store.save(made.sessionId, {...draft, seed:{...seed, runnerId:'other'}})).ok, false);
-  assert.equal((await f.store.save(made.sessionId, {...draft, prompt:'An edited message'})).ok, false);
-  const other = await f.store.reserve({title:'An ordinary chat'});
-  assert.equal((await f.store.save(other.sessionId, draft)).ok, false);
-  const saved = await f.store.save(made.sessionId, {...draft, state:{phase:'submitted'}});
-  assert.equal(saved.ok, true, saved.reason);
-  assert.equal((await f.store.save(made.sessionId, draft)).ok, false);
-  assert.equal((await f.store.save(made.sessionId, {...saved.card, state:{phase:'submitted',
-    progress:{state:'done', output:'vendor terminal text'}}})).ok, false);
-  const progress = {state:'done', completedAction:'probe', probeKind:'agent-execution', ok:true};
-  const result = await f.store.save(made.sessionId, {...saved.card, state:{phase:'submitted', progress}});
-  assert.equal(result.ok, true, result.reason);
-  const fresh = f.module.create(f.dependencies);
-  assert.deepEqual((await fresh.read(made.sessionId)).cards[0].state.progress, progress);
-  f.changeIdentity(identity('account-a', 'new-device'));
-  const moved = await fresh.read(made.sessionId);
-  assert.ok(moved.ok, moved.reason);
-  assert.equal(moved.cards[0].installTargetUnavailable, true);
-  assert.equal((await fresh.save(made.sessionId, result.card)).ok, false);
-  f.changeIdentity(identity('account-b'));
-  assert.equal((await fresh.read(made.sessionId)).ok, false);
+  const made = await f.store.reserve({title:'Earlier Pi conversation', draftSelection:{adapterId:'pi'}});
+  const id = made.sessionId;
+  const file = f.module.location(f.app, id);
+  const stored = JSON.parse(await fsp.readFile(file, 'utf8'));
+  const earlier = {id:'work.agent.install', actionId:'work.agent.install', revision:2, createdAt:10, updatedAt:11,
+    prompt:'Install my agent', targetConnection:'older-device', files:[], seed:{key:'example', runnerId:'former-host'},
+    state:{phase:'submitted', progress:{state:'done', completedAction:'probe', ok:true}}, closed:false};
+  stored.cards.push(earlier);
+  await fsp.writeFile(file, JSON.stringify(stored));
+  const restored = await f.store.read(id);
+  assert.equal(restored.ok, true, restored.reason);
+  assert.deepEqual(restored.cards, []);
+  assert.equal(restored.draftSelection.adapterId, 'pi');
+  assert.equal((await f.store.save(id, earlier)).ok, false);
+  assert.equal((await f.store.save(id, card({id:earlier.id, revision:2}))).ok, false);
+  assert.equal((await f.store.save(id, card())).ok, true);
+  assert.deepEqual(JSON.parse(await fsp.readFile(file, 'utf8')).cards[0], earlier);
 });
 
 test('creation lookup uses owned durable receipts and ignores deleted or unrelated archives', async t => {

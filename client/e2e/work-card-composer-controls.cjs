@@ -54,6 +54,7 @@ if (typeof electron === 'string') {
     assert.equal(await js('document.querySelector("#nchatRuntime").disabled'),false);
     assert.equal(await js('document.querySelector("#nchatModel>button").disabled'),false);
     await click('#nchatMode');assert.equal(await js('document.querySelectorAll("[data-access-mode]:disabled").length'),0);
+    assert.deepEqual(await js('(()=>{const note=document.querySelector(".nchat-access-note");return [note.checkVisibility(), note.textContent]})()'),[false,'']);
     report.cases.push('空白 DOM 先绑定，再进入表单历史，复用控件仍能选择执行选项');
     report.cases.push('仅表单会话的 Agent、模型和权限均可用，权限显示系统只读设置');
     await click('#nchatRuntime');await until('Boolean(document.querySelector("[data-session-agent=qwen]"))');await click('[data-session-agent=qwen]');

@@ -503,6 +503,38 @@ class InstallationDiscoveryTests(unittest.TestCase):
         self.assertEqual(output['status'], 0, output)
         self.assertTrue(output['sameNode'], output)
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows native SDK process launch')
+    def test_claude_spawns_nested_native_sdk_with_long_path_and_preserves_operator_override(self):
+        node, utility = shutil.which('node'), shutil.which('where.exe')
+        if not node or not utility:
+            self.skipTest('requires Node and the Windows where utility')
+        arch = subprocess.check_output([node, '-p', 'process.arch'], text=True, timeout=5).strip()
+        release = self.root / ('managed-release-' + 'a' * 64)
+        adapter = release / 'node_modules/@agentclientprotocol/claude-agent-acp'
+        sdk = adapter / 'node_modules/@anthropic-ai/claude-agent-sdk'
+        native = sdk / f'node_modules/@anthropic-ai/claude-agent-sdk-win32-{arch}/claude.exe'
+        native.parent.mkdir(parents=True)
+        self.assertGreaterEqual(len(str(native)), 260)
+        shutil.copyfile(utility, native)
+        (sdk / 'index.js').touch()
+        (adapter / 'package.json').write_text(json.dumps({
+            'name': '@agentclientprotocol/claude-agent-acp', 'bin': {'claude-agent-acp': 'index.cjs'}}))
+        entry = adapter / 'index.cjs'
+        entry.write_text("const req = require('node:module').createRequire(require.resolve('@anthropic-ai/claude-agent-sdk'));"
+                         "const binary = process.env.CLAUDE_CODE_EXECUTABLE || "
+                         "req.resolve('@anthropic-ai/claude-agent-sdk-win32-' + process.arch + '/claude.exe');"
+                         "const child = require('node:child_process').spawnSync(binary, ['/q', 'cmd.exe']);"
+                         "console.log(JSON.stringify({status: child.status, binary}));")
+        with patch.object(N, 'node_env', return_value={'ok': True, 'nodePath': node}):
+            command = acp_agents.executable_command('claude-acp', str(entry))
+        env = {k: v for k, v in os.environ.items() if k.upper() != 'CLAUDE_CODE_EXECUTABLE'}
+        output = subprocess.check_output(command, env=env, text=True, timeout=10)
+        self.assertEqual(json.loads(output), {'status': 0, 'binary': '\\\\?\\' + str(native)})
+        native.unlink()
+        output = subprocess.check_output(command, env={**env, 'CLAUDE_CODE_EXECUTABLE': utility},
+                                         text=True, timeout=10)
+        self.assertEqual(json.loads(output), {'status': 0, 'binary': utility})
+
     def test_windows_external_discovery_ignores_extensionless_shell_shim(self):
         entry = self.package(self.root / 'external/node_modules', '0.4.41')
         binary = self.root / 'external/dsh-acp.cmd'

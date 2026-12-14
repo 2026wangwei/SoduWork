@@ -53,7 +53,9 @@
     el.style.height = prev;
     if (natural <= 0) return;
     const current = ++measurement;
-    const reply = await bridge.size(natural + 4); // Includes the native window's body padding.
+    const bodyStyle = getComputedStyle(document.body);
+    const verticalInset = parseFloat(bodyStyle.paddingTop) + parseFloat(bodyStyle.paddingBottom);
+    const reply = await bridge.size(Math.ceil(natural + verticalInset));
     if (!finished && current === measurement && reply?.bounds) place(reply.bounds);
   }
   document.addEventListener('keydown', event => {

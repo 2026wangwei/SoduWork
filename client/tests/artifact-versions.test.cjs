@@ -872,8 +872,14 @@ test('live teammate handoff packages the selected website and detects edits to a
   fs.writeFileSync(path.join(f.cwd, 'site/unrelated.txt'), 'another deliverable');
   const session = { sessionId: f.id, cwd: f.cwd, outputSnapshot: () => outputs.scan(f.cwd, 0, 0) };
   const web = (await runtime.snapshotAsync(session)).items.find(file => file.kind === 'website');
-  // Model a renderer clock behind filesystem timestamps (observed on Windows).
-  const expected = { listedAt: Date.now() - 60_000, at: web.at };
+  // Use the original file timestamps for callers without a preflight revision.
+  const fileTimes = ['site/index.html', 'site/game.css'].map(name => fs.statSync(path.join(f.cwd, name)).ctimeMs);
+  const listedAt = Math.ceil(Math.max(...fileTimes));
+  const legacy = await exporter.prepare(session, web.artifactId, { listedAt, at: web.at });
+  assert.equal(legacy.preview.entry, 'site/index.html');
+
+  // Model a renderer clock behind the filesystem on Windows.
+  const expected = { listedAt: listedAt - 60_000, at: web.at };
   await assert.rejects(exporter.prepare(session, web.artifactId, expected), /成果已更新/);
   const check = await exporter.prepare(session, web.artifactId, { ...expected, checkOnly: true });
   assert.match(check.packageRevision, /^[a-f0-9]{64}$/);

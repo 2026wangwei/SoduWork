@@ -12,6 +12,49 @@ from unittest.mock import Mock, patch
 from app.services import acp_bridge as bridge
 
 
+class AccountModelCatalogTests(unittest.TestCase):
+    def test_discovery_reads_model_specific_effort_without_a_prompt_or_workspace_tools(self):
+        def config(model, levels):
+            return {"configOptions": [
+                {"id": "model", "type": "select", "category": "model", "currentValue": model,
+                 "options": [{"name": "Models", "options": [{"name": "A", "value": "vendor/a"},
+                                                            {"name": "B", "value": "vendor/b"}]}]},
+                {"id": "effort", "type": "select", "category": "thought_level", "currentValue": levels[0],
+                 "options": [{"name": value, "value": value} for value in levels]}]}
+        with TemporaryDirectory() as folder:
+            acp = bridge.AcpBridge([], folder, "copilot", "readonly")
+            acp.catalog_only = True
+            acp.selected_model = "vendor/b"
+            acp.start = Mock()
+            acp.request = Mock(side_effect=[
+                {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"delete": {}}}},
+                {"sessionId": "disposable", **config("vendor/a", ["low"])},
+                config("vendor/b", ["high", "max"]), {}])
+            with patch.object(bridge, "_emit") as emit:
+                self.assertEqual(acp.run(""), 0)
+            self.assertEqual([c.args[0] for c in acp.request.call_args_list],
+                             ["initialize", "session/new", "session/set_config_option", "session/delete"])
+            self.assertEqual(acp.request.call_args_list[0].args[1]["clientCapabilities"], {})
+            result = emit.call_args.args[0]
+            self.assertEqual(result["defaultModel"]["reasoningLevels"], ["low"])
+            self.assertEqual([r["reasoningLevels"] for r in result["models"]], [[], ["high", "max"]])
+            acp.send = Mock()
+            acp._incoming({"id": 33, "method": "terminal/create", "params": {}})
+            self.assertEqual(acp.send.call_args.args[0]["error"]["code"], -32601)
+
+    def test_cli_must_confirm_selected_value_before_the_turn_starts(self):
+        from app.services import acp_model_options
+        option = {"id": "thinking", "category": "thought_level", "type": "select",
+                  "currentValue": "low", "options": [{"value": "low"}, {"value": "high"}]}
+        cli = Mock(session_id="fixture")
+        cli.request.return_value = {"configOptions": [option]}
+        with self.assertRaises(ValueError):
+            acp_model_options.apply(cli, {"configOptions": [option]}, "", "high")
+        with self.assertRaises(ValueError):
+            acp_model_options.apply(cli, {"configOptions": [option]}, "", "max")
+        cli.request.assert_called_once()
+
+
 class AcpErrorMessagesTests(unittest.TestCase):
     raw = (r"Internal error: turn failed: MoveFileExW EXDEV (Win32 17): "
            r"D:\private\.dsh\sessions\project\session\session.v4.jsonl.zstd.abc123.tmp"

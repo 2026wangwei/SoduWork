@@ -304,6 +304,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "claude-agent-acp"
@@ -314,23 +315,27 @@
         "installer": "npm",
         "pkg": "@agentclientprotocol/claude-agent-acp",
         "version": "0.117.1",
+        "accountArgs": ["--cli", "auth", "login"],
+        "accountGuide": "https://code.claude.com/docs/en/authentication",
+        "accountHow": "在执行机终端运行下方命令，通过 Claude Code 完成授权，返回对话选择账号可用的模型。",
         "source": "https://github.com/agentclientprotocol/claude-agent-acp",
         "blurb": "Claude Code ACP 适配器，随 SDK 安装 Claude 运行程序。",
         "install_how": "由 SoduWork 在所选执行机安装 @agentclientprotocol/claude-agent-acp。",
         "config_how": "在执行机上使用 Claude Code 的现有登录，或按厂商说明配置 API 访问。Windows 需要可用的 Git for Windows。",
         "config_path": "",
         "probe": "acp"
-      }
+      },
+      "cliModelConfig": true
     },
     {
       "id": "codebuddy",
       "displayName": "CodeBuddy Code",
       "transport": "runner",
-      "modelMode": "account",
+      "modelMode": "managed",
       "goalMode": "none",
       "group": "more",
       "order": 120,
-      "summary": "CodeBuddy Code 通过 ACP 使用执行机上的原有账号",
+      "summary": "CodeBuddy Code 通过 ACP 使用所选企业模型",
       "accessControl": {
         "schema": "soduwork.access-policy/v1",
         "supported": false,
@@ -345,17 +350,22 @@
         ],
         "args": [
           "--acp"
-        ]
+        ],
+        "vendorModels": true,
+        "managedReasoning": ["minimal", "low", "medium", "high", "xhigh", "max"],
+        "managedProvider": "codebuddy-openai-completions"
       },
       "install": {
         "installer": "npm",
         "pkg": "@tencent-ai/codebuddy-code",
         "version": "2.191.0",
         "accountArgs": [],
+        "accountGuide": "https://www.codebuddy.cn/docs/cli/quickstart",
+        "accountHow": "在执行机终端启动 CodeBuddy，按提示选择站点并登录。已进入 CodeBuddy 时，可输入 /login 切换账号。",
         "source": "https://www.codebuddy.cn/cli/",
         "blurb": "腾讯 CodeBuddy Code 官方 CLI。",
         "install_how": "由 SoduWork 在所选执行机安装 @tencent-ai/codebuddy-code。",
-        "config_how": "在执行机上启动 codebuddy，按提示完成腾讯 CodeBuddy 登录，再测试连接。",
+        "config_how": "企业模型和自己添加的模型可在管理页选择。要使用厂商账号，请在执行机登录，再到本机对话中选择该账号的模型。",
         "config_path": "",
         "probe": "acp"
       }
@@ -364,11 +374,11 @@
       "id": "copilot",
       "displayName": "GitHub Copilot CLI",
       "transport": "runner",
-      "modelMode": "account",
+      "modelMode": "managed",
       "goalMode": "none",
       "group": "more",
       "order": 130,
-      "summary": "GitHub Copilot CLI 通过 ACP 使用执行机上的原有账号",
+      "summary": "GitHub Copilot CLI 通过 ACP 使用所选企业模型",
       "accessControl": {
         "schema": "soduwork.access-policy/v1",
         "supported": false,
@@ -383,12 +393,30 @@
         ],
         "args": [
           "--acp"
-        ]
+        ],
+        "vendorModels": true,
+        "managedReasoning": ["low", "medium", "high", "xhigh", "max"],
+        "managedReasoningModels": {
+          "gpt-5": ["low", "medium", "high"],
+          "gpt-5.1": ["low", "medium", "high"],
+          "gpt-5.2": ["low", "medium", "high"],
+          "gpt-5.3-codex": ["low", "medium", "high", "xhigh"],
+          "gpt-5.4": ["low", "medium", "high", "xhigh"],
+          "gpt-5.5": ["low", "medium", "high", "xhigh"],
+          "gpt-5.6-luna": ["low", "medium", "high", "xhigh", "max"],
+          "o3": ["low", "medium", "high"],
+          "o4-mini": ["low", "medium", "high"],
+          "claude-opus-4.6": ["low", "medium", "high", "max"]
+        },
+        "managedProvider": "copilot-openai-completions"
       },
       "install": {
         "installer": "npm",
         "pkg": "@github/copilot",
         "version": "1.0.125",
+        "accountArgs": ["login"],
+        "accountGuide": "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli",
+        "accountHow": "在执行机终端运行下方命令，用具有 Copilot 访问权限的 GitHub 账号完成浏览器或设备码授权。",
         "platforms": [
           "darwin-arm64",
           "darwin-x64",
@@ -397,13 +425,10 @@
           "win32-arm64",
           "win32-x64"
         ],
-        "accountArgs": [
-          "login"
-        ],
         "source": "https://github.com/github/copilot-cli",
         "blurb": "GitHub Copilot CLI，使用执行机的 GitHub 授权。",
         "install_how": "由 SoduWork 在所选执行机安装 @github/copilot。",
-        "config_how": "在执行机上启动 copilot，通过 /login 授权拥有 Copilot CLI 访问权限的 GitHub 账号。",
+        "config_how": "企业模型和自己添加的模型可在管理页选择。要使用厂商账号，请在执行机登录，再到本机对话中选择该账号的模型。",
         "config_path": "",
         "probe": "acp"
       }
@@ -425,6 +450,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "cursor-agent"
@@ -480,17 +506,20 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "devin"
         ],
         "args": [
-          "acp"
+          "acp",
+          "--process-model",
+          "in-process"
         ]
       },
       "install": {
         "installer": "manual",
-        "accountArgs": [],
+        "accountArgs": ["auth", "login"],
         "source": "https://docs.devin.ai/cli",
         "blurb": "Devin CLI · ACP",
         "install_how": "按 Devin CLI 文档安装与执行机平台匹配的 devin，并加入 PATH。",
@@ -533,6 +562,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "dim"
@@ -562,7 +592,8 @@
         "config_how": "在执行机上启动 dim，按厂商提示完成账号或模型配置，然后测试连接。",
         "config_path": "",
         "probe": "acp"
-      }
+      },
+      "cliModelConfig": true
     },
     {
       "id": "droid",
@@ -581,6 +612,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "droid"
@@ -614,7 +646,8 @@
         "config_how": "在执行机上启动 droid，按提示授权 Factory 账号。",
         "config_path": "",
         "probe": "acp"
-      }
+      },
+      "cliModelConfig": true
     },
     {
       "id": "grok",
@@ -633,6 +666,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "grok"
@@ -654,52 +688,15 @@
           "win32-arm64",
           "win32-x64"
         ],
-        "accountArgs": [],
+        "accountArgs": ["login"],
         "source": "https://x.ai/cli",
         "blurb": "xAI Grok Build 官方 CLI。",
         "install_how": "由 SoduWork 在所选执行机安装 @xai-official/grok。",
         "config_how": "在执行机上启动 grok，完成厂商授权，再测试 ACP 连接。",
         "config_path": "",
         "probe": "acp"
-      }
-    },
-    {
-      "id": "kiro",
-      "displayName": "Kiro CLI",
-      "transport": "runner",
-      "modelMode": "account",
-      "goalMode": "none",
-      "group": "more",
-      "order": 190,
-      "summary": "Kiro CLI 通过 ACP 使用执行机上的原有账号",
-      "accessControl": {
-        "schema": "soduwork.access-policy/v1",
-        "supported": false,
-        "modes": [],
-        "approval": "",
-        "sandbox": false
       },
-      "runner": {
-        "adapter": "acp",
-        "bins": [
-          "kiro-cli"
-        ],
-        "args": [
-          "acp"
-        ]
-      },
-      "install": {
-        "installer": "manual",
-        "accountArgs": [
-          "login"
-        ],
-        "source": "https://kiro.dev/docs/cli/installation/",
-        "blurb": "Kiro CLI · ACP",
-        "install_how": "按 Kiro 官方 CLI 文档安装 kiro-cli。在 Windows 11 使用文档的 PowerShell 安装步骤。",
-        "config_how": "启动 kiro-cli 完成 Kiro 账号登录，然后测试连接。",
-        "config_path": "",
-        "probe": "acp"
-      }
+      "cliModelConfig": true
     },
     {
       "id": "muse",
@@ -718,6 +715,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "muse"
@@ -731,7 +729,7 @@
       },
       "install": {
         "installer": "manual",
-        "accountArgs": [],
+        "accountArgs": ["login"],
         "source": "https://dev.meta.ai/docs/muse-code",
         "blurb": "Muse Code · ACP",
         "install_how": "在执行机安装 muse，完成账号配置后重新探测。",
@@ -779,7 +777,8 @@
             }
           }
         }
-      }
+      },
+      "cliModelConfig": true
     },
     {
       "id": "qoder",
@@ -798,6 +797,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "qodercli"
@@ -814,43 +814,11 @@
         "source": "https://docs.qoder.com/cli/quick-start",
         "blurb": "Qoder 国际版 CLI。",
         "install_how": "由 SoduWork 在所选执行机安装 @qoder-ai/qodercli。",
-        "config_how": "启动 qodercli，使用 Qoder 国际版账号完成授权。",
+        "config_how": "运行 qodercli 登录国际版账号。若套餐支持自带密钥，可在 /model 的 Custom 页选择账号可用的供应商和模型并填写密钥。",
         "config_path": "",
         "probe": "acp"
-      }
-    },
-    {
-      "id": "amp",
-      "displayName": "Amp",
-      "transport": "runner",
-      "modelMode": "account",
-      "goalMode": "none",
-      "group": "more",
-      "order": 220,
-      "summary": "Amp 通过 ACP 使用执行机上的原有账号",
-      "accessControl": {
-        "schema": "soduwork.access-policy/v1",
-        "supported": false,
-        "modes": [],
-        "approval": "",
-        "sandbox": false
       },
-      "runner": {
-        "adapter": "acp",
-        "bins": [
-          "amp-acp"
-        ],
-        "args": []
-      },
-      "install": {
-        "installer": "manual",
-        "source": "https://github.com/tao12345666333/amp-acp",
-        "blurb": "Amp · ACP",
-        "install_how": "先安装并登录 Amp CLI，再从适配器项目的 Releases 安装与执行机平台匹配的 amp-acp，并将两者加入 PATH。",
-        "config_how": "在执行机终端分别确认 amp 和 amp-acp 可用，然后重新探测并测试连接。",
-        "config_path": "",
-        "probe": "acp"
-      }
+      "cliModelConfig": true
     },
     {
       "id": "antigravity",
@@ -869,6 +837,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "agy",
@@ -887,6 +856,8 @@
           "login"
         ],
         "source": "https://antigravity.google/docs/getting-started/",
+        "accountGuide": "https://antigravity.google/docs/install/",
+        "accountHow": "在执行机终端启动 Antigravity 登录，按提示选择个人 Google 账号或有权使用的 Google Cloud 项目并完成授权。",
         "blurb": "Google Antigravity · ACP",
         "install_how": "在执行机安装 agy，完成账号配置后重新探测。",
         "config_how": "安装支持 ACP 的 Antigravity CLI，并将其命令加入 Runner 的 PATH。",
@@ -915,11 +886,11 @@
       "id": "mcode",
       "displayName": "MiniMax Code",
       "transport": "runner",
-      "modelMode": "account",
+      "modelMode": "managed",
       "goalMode": "none",
       "group": "more",
       "order": 240,
-      "summary": "MiniMax Code 通过 ACP 使用执行机上的原有账号",
+      "summary": "MiniMax Code 通过 ACP 使用所选企业模型",
       "accessControl": {
         "schema": "soduwork.access-policy/v1",
         "supported": false,
@@ -935,16 +906,23 @@
         ],
         "args": [
           "acp"
-        ]
+        ],
+        "vendorModels": true,
+        "managedReasoning": ["minimal", "low", "medium", "high", "xhigh", "max"],
+        "managedProvider": "mcode-openai-completions"
       },
       "install": {
         "installer": "npm",
-        "pkg": "@minimax-ai/code-acp",
+        "pkg": "@minimax-ai/code",
+        "previousPackages": ["@minimax-ai/code-acp"],
         "version": "0.8.8",
+        "accountArgs": [],
+        "accountGuide": "https://github.com/MiniMax-AI/minimax-code#2-sign-in-or-bring-your-own-api-key",
+        "accountHow": "在执行机终端启动 MiniMax Code，在 CLI 中输入 /login，选择中国大陆或国际站账号并完成浏览器授权。",
         "source": "https://agent.minimax.io",
-        "blurb": "MiniMax Code 官方 ACP 启动器。",
-        "install_how": "由 SoduWork 在所选执行机安装 @minimax-ai/code-acp。",
-        "config_how": "首次启动 code-acp 时需要能够下载或找到 MiniMax Code 的 mcode 运行程序。按 MiniMax 提示完成账号配置。",
+        "blurb": "MiniMax Code · ACP",
+        "install_how": "",
+        "config_how": "企业模型和自己添加的模型可在管理页选择。要使用厂商账号，请在执行机登录，再到本机对话中选择该账号的模型。",
         "config_path": "",
         "probe": "acp"
       }
@@ -957,7 +935,7 @@
       "goalMode": "none",
       "group": "more",
       "order": 250,
-      "summary": "OpenClaw 通过 ACP 使用执行机上的原有账号",
+      "summary": "通过执行机上的 OpenClaw Gateway 使用已配置的模型",
       "accessControl": {
         "schema": "soduwork.access-policy/v1",
         "supported": false,
@@ -966,6 +944,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "openclaw"
@@ -981,24 +960,26 @@
         "accountArgs": [
           "onboard"
         ],
+        "setupCommandKind": "cli",
         "source": "https://docs.openclaw.ai/install",
         "blurb": "OpenClaw CLI，通过 ACP 连接自己的 Gateway。",
         "install_how": "由 SoduWork 在所选执行机安装 openclaw。",
         "config_how": "在执行机上运行 openclaw onboard，配置模型以及 Gateway 的连接和认证，启动 Gateway 后再测试。",
         "config_path": "",
         "probe": "acp",
-        "nodeVersion": "24.18.0"
-      }
+        "nodeVersion": "24.24.0"
+      },
+      "cliModelConfig": true
     },
     {
       "id": "hermes",
       "displayName": "Hermes Agent",
       "transport": "runner",
-      "modelMode": "account",
+      "modelMode": "managed",
       "goalMode": "none",
       "group": "more",
       "order": 260,
-      "summary": "Hermes Agent 通过 ACP 使用执行机上的原有账号",
+      "summary": "Hermes Agent 通过 ACP 使用所选企业模型",
       "accessControl": {
         "schema": "soduwork.access-policy/v1",
         "supported": false,
@@ -1013,25 +994,33 @@
         ],
         "args": [
           "acp"
-        ]
+        ],
+        "managedProvider": "hermes-openai"
       },
       "install": {
-          "installer": "managed",
-          "pythonVersion": "3.12.15",
-          "pythonPackage": {
-            "name": "hermes-agent",
-            "version": "0.19.0",
-            "command": "hermes",
-            "extras": ["acp"],
-            "url": "https://files.pythonhosted.org/packages/e5/30/c85be8290e9565dc3c7a9720e93f3e59e09b1b163487be4946c3aa848f80/hermes_agent-0.19.0-py3-none-any.whl",
-            "sha256": "bd0bac012aee38a60894781f4597dc29ee7bedb3448540249921f10d3bef327f"
-          },
-          "platforms": ["win32-x64", "linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"],
-          "accountArgs": ["model"],
-          "source": "https://pypi.org/project/hermes-agent/0.19.0/",
-          "blurb": "Hermes Agent · ACP",
-          "install_how": "在所选执行机准备独立的 Python 环境，安装 Hermes Agent 及其 ACP 依赖，然后验证握手。",
-        "config_how": "完成 Hermes 的模型提供方配置，再测试 hermes acp。",
+        "installer": "managed",
+        "pythonVersion": "3.12.15",
+        "pythonPackage": {
+          "name": "hermes-agent",
+          "version": "0.19.0",
+          "command": "hermes",
+          "extras": [
+            "acp"
+          ],
+          "url": "https://files.pythonhosted.org/packages/e5/30/c85be8290e9565dc3c7a9720e93f3e59e09b1b163487be4946c3aa848f80/hermes_agent-0.19.0-py3-none-any.whl",
+          "sha256": "bd0bac012aee38a60894781f4597dc29ee7bedb3448540249921f10d3bef327f"
+        },
+        "platforms": [
+          "win32-x64",
+          "linux-x64",
+          "linux-arm64",
+          "darwin-x64",
+          "darwin-arm64"
+        ],
+        "source": "https://pypi.org/project/hermes-agent/0.19.0/",
+        "blurb": "Hermes Agent · ACP",
+        "install_how": "在所选执行机准备独立的 Python 环境，安装 Hermes Agent 及其 ACP 依赖，然后验证握手。",
+        "config_how": "从管理页选择兼容的企业模型，然后运行「测一下」验证连接。",
         "config_path": "",
         "probe": "acp"
       }
@@ -1053,6 +1042,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "reasonix"
@@ -1076,13 +1066,15 @@
         "accountArgs": [
           "setup"
         ],
+        "setupCommandKind": "cli",
         "source": "https://github.com/esengine/DeepSeek-Reasonix",
         "blurb": "Reasonix CLI，包含所选平台的本地程序。",
         "install_how": "由 SoduWork 在所选执行机安装 reasonix。",
         "config_how": "启动 reasonix，按厂商说明配置模型提供方，然后测试连接。2.61.0 是上游最后发布的版本。",
         "config_path": "",
         "probe": "acp"
-      }
+      },
+      "cliModelConfig": true
     },
     {
       "id": "qoderclicn",
@@ -1101,6 +1093,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "qoderclicn"
@@ -1117,10 +1110,11 @@
         "source": "https://docs.qoder.cn/en/cli/installation",
         "blurb": "Qoder CN 官方 npm 兼容版。",
         "install_how": "由 SoduWork 在所选执行机安装 @qodercn-ai/qoderclicn。",
-        "config_how": "启动 qoderclicn，用 Qoder CN 账号授权。厂商也提供原生安装程序。",
+        "config_how": "运行 qoderclicn 登录中国版账号。若套餐支持自带密钥，可在 /model 的 Custom 页选择账号可用的供应商和模型并填写密钥。",
         "config_path": "",
         "probe": "acp"
-      }
+      },
+      "cliModelConfig": true
     },
     {
       "id": "traecli",
@@ -1130,7 +1124,7 @@
       "goalMode": "none",
       "group": "more",
       "order": 290,
-      "summary": "TRAE CLI 通过 ACP 使用执行机上的原有账号",
+      "summary": "TRAE CLI 通过 ACP 使用执行机上的 TRAE 账号。",
       "accessControl": {
         "schema": "soduwork.access-policy/v1",
         "supported": false,
@@ -1139,6 +1133,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "traecli"
@@ -1150,68 +1145,58 @@
       },
       "install": {
         "installer": "manual",
+        "accountArgs": [
+          "login"
+        ],
         "source": "https://docs.trae.cn/cli_get-started-with-trae-cli-2",
         "blurb": "TRAE CLI · ACP",
-        "install_how": "按 TRAE CLI 2.0 文档选择执行机系统对应的安装步骤，安装 traecli。",
-        "config_how": "启动 traecli 完成首次登录及厂商沙箱初始化，然后测试连接。",
+        "install_how": "由 SoduWork 在 Windows x64 执行机安装 TRAE CLI 和配套组件。其他平台可使用厂商安装程序。",
+        "config_how": "登录 TRAE 账号，按厂商提示完成首次沙箱配置，然后运行「测一下」。",
         "config_path": "",
-        "probe": "acp"
-      }
-    },
-    {
-      "id": "qwenpaw",
-      "displayName": "QwenPaw",
-      "transport": "runner",
-      "modelMode": "account",
-      "goalMode": "none",
-      "group": "more",
-      "order": 300,
-      "summary": "QwenPaw 通过 ACP 使用执行机上的原有账号",
-      "accessControl": {
-        "schema": "soduwork.access-policy/v1",
-        "supported": false,
-        "modes": [],
-        "approval": "",
-        "sandbox": false
-      },
-      "runner": {
-        "adapter": "acp",
-        "bins": [
-          "qwenpaw"
-        ],
-        "args": [
-          "acp"
-        ]
-      },
-      "install": {
-          "installer": "managed",
-          "pythonVersion": "3.12.15",
-          "pythonPackage": {
-            "name": "qwenpaw",
-            "version": "2.3.0.post1",
-            "command": "qwenpaw",
-            "url": "https://files.pythonhosted.org/packages/81/92/9dde3fb2db4456cd24880965cbccd1f4f1b9500634274dc42cce410a6e44/qwenpaw-2.3.0.post1-py3-none-any.whl",
-            "sha256": "dffb8d4cd548eeea0e91fe9abaf761b8162bb94c95556659b4b91688409727ac"
-          },
-          "platforms": ["win32-x64", "linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"],
-          "accountArgs": ["init"],
-          "source": "https://pypi.org/project/qwenpaw/2.3.0.post1/",
-          "blurb": "QwenPaw · ACP",
-          "install_how": "在所选执行机准备独立的 Python 环境，安装 QwenPaw 及其依赖，然后验证握手。",
-        "config_how": "完成 QwenPaw 的初始化和模型配置，再测试 qwenpaw acp。",
-        "config_path": "",
-        "probe": "acp"
+        "probe": "acp",
+        "nativeRelease": {
+          "version": "0.221.0",
+          "platforms": {
+            "windows-x64": {
+              "format": "gzip",
+              "url": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/trae-cli/v2/releases/0.221.0/traex-windows-x86_64.exe.gz",
+              "sha256": "5c6cc308e6f7a1f545229867bb92151d317952d4bf4922e0310446a1c1ac33cb",
+              "entry": "traecli.exe",
+              "unpackedSize": 605809664,
+              "resources": [
+                {
+                  "url": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/trae-cli/v2/releases/0.221.0/traex-code-mode-host-windows-x86_64.exe.gz",
+                  "sha256": "41ec2a4f1a5a8b387faba7e257618b4037efee618174aeb24186fba92be62532",
+                  "entry": "traex-code-mode-host.exe",
+                  "unpackedSize": 68801536
+                },
+                {
+                  "url": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/trae-cli/v2/releases/0.221.0/traecli-windows-sandbox-setup-windows-x86_64.exe.gz",
+                  "sha256": "9c814bc05eb03c5754342a4abeb7c103fa84f138a4e6f89b7a629cbb36d50c7f",
+                  "entry": "traecli-resources/traecli-windows-sandbox-setup.exe",
+                  "unpackedSize": 8721920
+                },
+                {
+                  "url": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/trae-cli/v2/releases/0.221.0/traecli-command-runner-windows-x86_64.exe.gz",
+                  "sha256": "146d07c5f566b0ba5b14ec6facec132180fde4f4131c45e030fe08a707af35e8",
+                  "entry": "traecli-resources/traecli-command-runner.exe",
+                  "unpackedSize": 1573376
+                }
+              ]
+            }
+          }
+        }
       }
     },
     {
       "id": "zeroclaw",
       "displayName": "ZeroClaw",
       "transport": "runner",
-      "modelMode": "account",
+      "modelMode": "managed",
       "goalMode": "none",
       "group": "more",
       "order": 310,
-      "summary": "ZeroClaw 通过 ACP 使用执行机上的原有账号",
+      "summary": "ZeroClaw 通过 ACP 使用所选企业模型",
       "accessControl": {
         "schema": "soduwork.access-policy/v1",
         "supported": false,
@@ -1226,27 +1211,39 @@
         ],
         "args": [
           "acp"
-        ]
+        ],
+        "managedProvider": "zeroclaw-openai"
       },
       "install": {
         "installer": "manual",
         "source": "https://github.com/zeroclaw-labs/zeroclaw",
         "blurb": "ZeroClaw · ACP",
-        "install_how": "从 ZeroClaw 官方安装指南选择当前系统的发行包，并将 zeroclaw 加入执行机 PATH。",
-        "config_how": "按 ZeroClaw 指南配置模型提供方，再测试 zeroclaw acp。",
+        "install_how": "",
+        "config_how": "从管理页选择兼容的企业模型，然后运行「测一下」验证连接。",
         "config_path": "",
-        "probe": "acp"
+        "probe": "acp",
+        "nativeRelease": {
+          "version": "0.9.0",
+          "platforms": {
+            "windows-x64": {
+              "format": "zip",
+              "url": "https://github.com/zeroclaw-labs/zeroclaw/releases/download/v0.9.0/zeroclaw-x86_64-pc-windows-msvc.zip",
+              "sha256": "f81fd10b8663c22b3f7c66e622f5f7249a2404a6973c32a5bd7f4af86a2afd6d",
+              "entry": "zeroclaw.exe"
+            }
+          }
+        }
       }
     },
     {
       "id": "omp",
       "displayName": "Oh My Pi",
       "transport": "runner",
-      "modelMode": "account",
+      "modelMode": "managed",
       "goalMode": "none",
       "group": "more",
       "order": 320,
-      "summary": "Oh My Pi 通过 ACP 使用执行机上的原有账号",
+      "summary": "Oh My Pi 通过 ACP 使用所选企业模型",
       "accessControl": {
         "schema": "soduwork.access-policy/v1",
         "supported": false,
@@ -1261,17 +1258,15 @@
         ],
         "args": [
           "acp"
-        ]
+        ],
+        "managedProvider": "omp-openai"
       },
       "install": {
         "installer": "manual",
-        "accountArgs": [
-          "login"
-        ],
         "source": "https://github.com/can1357/oh-my-pi",
         "blurb": "Oh My Pi · ACP",
         "install_how": "按 Oh My Pi 文档安装独立的 omp 程序，或通过厂商支持的 Bun 环境安装。",
-        "config_how": "启动 omp，完成所选模型提供方的授权后测试 ACP 连接。",
+        "config_how": "从管理页选择兼容的企业模型，然后运行「测一下」验证连接。",
         "config_path": "",
         "probe": "acp",
         "nativeRelease": {
@@ -1318,41 +1313,6 @@
       }
     },
     {
-      "id": "codearts",
-      "displayName": "CodeArts Agent",
-      "transport": "runner",
-      "modelMode": "account",
-      "goalMode": "none",
-      "group": "more",
-      "order": 330,
-      "summary": "CodeArts Agent 通过 ACP 使用执行机上的原有账号",
-      "accessControl": {
-        "schema": "soduwork.access-policy/v1",
-        "supported": false,
-        "modes": [],
-        "approval": "",
-        "sandbox": false
-      },
-      "runner": {
-        "adapter": "acp",
-        "bins": [
-          "codearts"
-        ],
-        "args": [
-          "acp"
-        ]
-      },
-      "install": {
-        "installer": "manual",
-        "source": "https://support.huaweicloud.com/intl/en-us/usermanual-cli/codeartsagent_cli_0005.html",
-        "blurb": "CodeArts Agent · ACP",
-        "install_how": "按华为云 CodeArts Agent CLI 安装文档完成安装，Windows 使用官方 PowerShell 步骤。",
-        "config_how": "使用具有 CodeArts Agent 套餐或席位的华为云账号授权，再测试连接。",
-        "config_path": "",
-        "probe": "acp"
-      }
-    },
-    {
       "id": "deveco",
       "displayName": "DevEco Code",
       "transport": "runner",
@@ -1369,6 +1329,7 @@
         "sandbox": false
       },
       "runner": {
+        "vendorModels": true,
         "adapter": "acp",
         "bins": [
           "deveco"
@@ -1393,73 +1354,8 @@
         "config_how": "启动 deveco 并配置可用的 DevEco Code 模型或账号，然后测试连接。",
         "config_path": "",
         "probe": "acp"
-      }
-    },
-    {
-      "id": "zcode",
-      "displayName": "ZCode",
-      "transport": "runner",
-      "modelMode": "account",
-      "goalMode": "none",
-      "group": "more",
-      "order": 350,
-      "summary": "ZCode 通过 ACP 使用执行机上的原有账号",
-      "accessControl": {
-        "schema": "soduwork.access-policy/v1",
-        "supported": false,
-        "modes": [],
-        "approval": "",
-        "sandbox": false
       },
-      "runner": {
-        "adapter": "acp",
-        "bins": [
-          "zcode-acp-server"
-        ],
-        "args": []
-      },
-      "install": {
-        "installer": "manual",
-        "source": "https://github.com/william0wang/zcode-acp",
-        "blurb": "ZCode · ACP",
-        "install_how": "安装 ZCode 桌面应用并登录，再按社区适配器文档安装 zcode-acp-server。适配器需要能找到 ZCode CLI。",
-        "config_how": "确认 ZCode 能通过已配置的模型完成会话，并将 zcode-acp-server 加入执行机 PATH，再测试连接。",
-        "config_path": "",
-        "probe": "acp"
-      }
-    },
-    {
-      "id": "museapp",
-      "displayName": "MuseApp",
-      "transport": "runner",
-      "modelMode": "account",
-      "goalMode": "none",
-      "group": "more",
-      "order": 360,
-      "summary": "通过 ACP 连接已配置的 MuseApp 工作区",
-      "accessControl": {
-        "schema": "soduwork.access-policy/v1",
-        "supported": false,
-        "modes": [],
-        "approval": "",
-        "sandbox": false
-      },
-      "runner": {
-        "adapter": "acp",
-        "bins": [
-          "museapp-acp"
-        ],
-        "args": []
-      },
-      "install": {
-        "installer": "manual",
-        "source": "https://github.com/multica-ai/multica/blob/3c698f62708d1da6329e763fc1d22a18655df57d/server/pkg/agent/museapp.go#L21-L48",
-        "blurb": "Runner 内置 ACP 适配器，连接已配置的 MuseApp receptionist。",
-        "install_how": "在执行机配置 SODUWORK_MUSEAPP_ENDPOINT 并重新探测。",
-        "config_how": "在 Runner 进程环境中配置 SODUWORK_MUSEAPP_ENDPOINT；连接需要令牌时设置 SODUWORK_MUSEAPP_TOKEN。",
-        "config_path": "",
-        "probe": "acp"
-      }
+      "cliModelConfig": true
     }
   ]
 }

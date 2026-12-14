@@ -71,7 +71,7 @@ function fixture(options = {}) {
         const actual = require(path.join(__dirname, '../main/pi-session', name));
         return { ...actual, bind(...args) { rendererGrants++; return actual.bind(...args); } };
       }
-      if (['../work-preview', '../conversation/app-surfaces.cjs'].includes(name)) {
+      if (['../work-preview', '../conversation/app-surfaces.cjs', '../agent-runtime/retired-runtimes.cjs'].includes(name)) {
         return require(path.join(__dirname, '../main/pi-session', name));
       }
       if (name === '../conversation/history-access') {

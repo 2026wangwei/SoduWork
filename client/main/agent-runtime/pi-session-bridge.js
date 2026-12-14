@@ -68,7 +68,7 @@ function createPiSessionBridge(options) {
   // Archive providers survive catalog removal without registering execution.
   const retiredHistory = Array.isArray(opts.historyAdapters) ? opts.historyAdapters
     : Array.isArray(opts.runnerAdapters) || opts.runnerAdapter ? []
-      : ['claude', 'harness2'].map(adapterId =>
+      : Object.keys(require('./retired-runtimes.cjs')).map(adapterId =>
         require('./runner-history.cjs').createRunnerHistoryProvider({ app: opts.app, adapterId }));
   const historyAdapters = [...runnerAdapters, ...retiredHistory];
 

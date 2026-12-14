@@ -100,19 +100,6 @@ test('chat composer markup has no second stop button', () => {
   assert.match(source, /id="nchatSend"/);
 });
 
-test('a managed install draft can be sent without a configured model', t => {
-  const input = {value:'Install CodeBuddy'};
-  const send = {classList:{toggle() {}}, setAttribute() {}};
-  const root = {dataset:{modelCatalogBlocked:'true'}, querySelector:id => id === '#nchatSend' ? send : input};
-  window.NativeChat = {canSubmitAgentInstall: text => text === 'Install CodeBuddy'};
-  t.after(() => { delete window.NativeChat; });
-  window.ChatTools.paintSendButton(root, false, null);
-  assert.equal(send.disabled, false);
-  input.value = 'Changed draft';
-  window.ChatTools.paintSendButton(root, false, null);
-  assert.equal(send.disabled, true);
-});
-
 test('an unavailable model disables send with guidance but never disables stop', () => {
   const send = { classList: { toggle() {} }, setAttribute() {} };
   const root = { dataset: { modelCatalogBlocked: 'true', modelCatalogReason: 'Reload the model list' },

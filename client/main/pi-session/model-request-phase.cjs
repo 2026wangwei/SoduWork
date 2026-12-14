@@ -6,9 +6,9 @@ const editRecovery = require('./edit-recovery.cjs');
 // Scope recovery settings to this foreground prompt and its tool-result requests.
 const recoveries = new WeakMap();
 
-async function withReasoningRecovery(session, prompts, run) {
+async function withReasoningRecovery(session, prompts, run, unansweredPrompt) {
   const owner = session.sessionManager || session;
-  recoveries.set(owner, prompts);
+  recoveries.set(owner, { prompts, unansweredPrompt });
   try { return await run(); }
   finally { recoveries.delete(owner); }
 }
@@ -67,7 +67,8 @@ function subscribe(session, listener, getFailureTarget) {
     const last = context.messages.at(-1);
     const current = { model, target: getFailureTarget?.(model), signal: options?.signal,
       phase: last?.role === 'user' ? 'initial' : 'model' };
-    const recovery = recoveries.get(session.sessionManager || session);
+    const recoveryState = recoveries.get(session.sessionManager || session);
+    const recovery = recoveryState?.prompts;
     if (recovery) {
       const index = context.messages.findLastIndex(message => message.role === 'user');
       const matches = (row, prompt) => row?.role === 'user' && (row.content === prompt ||
@@ -89,8 +90,19 @@ function subscribe(session, listener, getFailureTarget) {
                 block.type === 'text' && !block.text?.trim())) omitted.add(i - 1);
         }
         const original = context.messages.slice(0, firstRecovery).findLastIndex(message => message.role === 'user');
+        const control = context.messages[index];
         if (omitted.size) context = { ...context, messages: context.messages.filter((_, i) => !omitted.has(i)) };
-        if (last.role === 'user') context = editRecovery.forReadFile(context, original, session.getActiveToolNames?.());
+        const source = context.messages[original];
+        if (recoveryState.unansweredPrompt && matches(source, recoveryState.unansweredPrompt) &&
+            context.messages[original + 1] === control) {
+          // With no intervening tool or answer, two adjacent user messages
+          // leave the newest request containing only internal retry directions.
+          // Project one user message containing the actual task and its media,
+          // keeping the original SDK transcript and the declared tools intact.
+          const blocks = row => typeof row.content === 'string' ? [{ type: 'text', text: row.content }] : row.content;
+          context = { ...context, messages: [...context.messages.slice(0, original),
+            { ...control, content: [...blocks(control), ...blocks(source)] }, ...context.messages.slice(original + 2)] };
+        } else if (last.role === 'user') context = editRecovery.forReadFile(context, original, session.getActiveToolNames?.());
       }
     } else {
       const resumed = editRecovery.resume(context, session);
@@ -143,7 +155,7 @@ function subscribe(session, listener, getFailureTarget) {
 }
 
 function isReasoningRecovery(manager, prompt) {
-  return typeof prompt === 'string' && recoveries.get(manager)?.at(-1) === prompt;
+  return typeof prompt === 'string' && recoveries.get(manager)?.prompts.at(-1) === prompt;
 }
 
 module.exports = { subscribe, withReasoningRecovery, isReasoningRecovery };

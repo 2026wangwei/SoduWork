@@ -90,7 +90,7 @@ test('Linux X11 keeps the chat confirmation next to its trigger without waiting 
   const result = f.confirm(f.parent, { source: f.parent.webContents, anchor: { left: 450, top: 500, width: 80, height: 32 } });
   const dialog = f.windows[1];
   assert.equal(dialog.shown, true);
-  assert.equal(dialog.options.x, 498);
+  assert.equal(dialog.options.x, 466);
   assert.equal(dialog.options.y, 644);
   const data = f.data(dialog);
   f.answer(dialog, { requestId: data.requestId, decision: 'cancel' });
@@ -110,7 +110,7 @@ test('Windows and macOS keep the native confirmation and its original placement 
       assert.equal(dialog.options.frame, false);
       assert.equal(dialog.options.transparent, true);
       assert.equal(dialog.shown, false);
-      assert.deepEqual([dialog.options.x, dialog.options.y], scope === 'default' ? [508, 270] : [898, 644]);
+      assert.deepEqual([dialog.options.x, dialog.options.y], scope === 'default' ? [476, 270] : [866, 644]);
       dialog.emit('ready-to-show');
       assert.equal(dialog.shown, true);
       assert.equal(f.data(dialog).bounds, undefined);
@@ -127,7 +127,7 @@ test('Wayland anchors the isolated confirmation inside the owner and cancels whe
   const request = f.confirm(f.parent, opts);
   const view = f.parent.contentView.children.at(-1);
   assert.deepEqual(view.bounds, { x: 0, y: 0, width: 1000, height: 700 });
-  assert.deepEqual(f.data(view).bounds, { x: 616, y: 128, width: 384, height: 360 });
+  assert.deepEqual(f.data(view).bounds, { x: 552, y: 128, width: 448, height: 360 });
   assert.equal(f.size(view, 280).bounds.y, 208);
   assert.equal(view.options.webPreferences.sandbox, true);
   view.webContents.emit('blur');

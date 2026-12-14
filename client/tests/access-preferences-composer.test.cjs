@@ -8,7 +8,7 @@ function fixture({ ready, preferenceApi, supported = true, confirm, enter, route
   let onPreference, snapshot, paintAccess;
   const element = id => ({ addEventListener: (event, fn) => handlers.set(id + ':' + event, fn),
     getBoundingClientRect: () => ({ left: 12, top: 24, width: 100, height: 32 }) });
-  const panel = { dataset: {}, querySelector: element, querySelectorAll: () => [] };
+  const panel = { ...element('#composePanel'), dataset: {}, querySelector: element, querySelectorAll: () => [] };
   const input = { value: 'Isolated task', style: {} };
   const permissionName = { textContent: '' };
   const fields = { cpInput: input, cpPermissionName: permissionName };

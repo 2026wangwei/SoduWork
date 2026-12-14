@@ -28,9 +28,11 @@ async send(text, turnAttachments, sendOptions) {
         /* Resolve only when this turn really reaches the front of the queue.
            Resolving before enqueue would mint a ticket and temp config that the
            queued turn never owns or cleans up. */
-        if ((ctx.inFlight || ctx.turnQueue.size()) && !turn.internal && !turn.fromQueue) {
+        if (!turn.internal && !turn.fromQueue && (ctx.inFlight || ctx.turnQueue.size() || ctx.turnQueue.active() ||
+            ctx.modelSelection.needsApply() || ctx.piSession.thinkingLevel !== ctx.thinkingChoice.level)) {
           const item = ctx._enqueueTurn(rawText, turnAttachments, { ...turn, ...ctx.modelSelection.captureTurn(turn) });
           if (!item) return { ok: false, reason: '这条需求已有一轮在执行或排队中，请等它完成后再发送新消息' };
+          ctx._drainTurns();
           return item.completion;
         }
         // The composer clears its draft after send; the conversation keeps its
@@ -237,6 +239,7 @@ async send(text, turnAttachments, sendOptions) {
         let restoreSkills = () => {};
         let restoreTools = () => {};
         let releaseImageTool = () => {};
+        let releaseSetupTool = () => {};
         let releaseReminder;
         let connectors = null;
         let modelRequestError = null;
@@ -294,6 +297,7 @@ async send(text, turnAttachments, sendOptions) {
             !ctx.handle.taskIds?.length && !runAsGoal && !ctx.goalVisible && turn.source !== 'automation';
           releaseImageTool = require('./image-generation-tool.cjs').prepare(ctx, ordinaryChat,
             turn.submissionId || ctx.desktopControlScope);
+          releaseSetupTool = require('./agent-setup-tool.cjs').prepare(ctx.piSession, ordinaryChat);
           restoreTools = require('./model-tools.cjs').prepare(ctx.piSession, ctx.prep.model,
             Boolean(effectivePluginIds.length || selectedSkills.skills.length ||
               runAsGoal && profile.kind !== 'conversation'));
@@ -676,6 +680,7 @@ async send(text, turnAttachments, sendOptions) {
           runControl.finishTurn(ctx.run);
           releaseReminder?.();
           releaseImageTool();
+          releaseSetupTool();
           try { restoreTools(); restoreSkills(); }
           finally {
             connectors?.cleanup();

@@ -221,16 +221,16 @@ class AgentSetupStateTests(unittest.TestCase):
                   patch.object(agent_setup, "_stream", return_value=(2, "fixture connection failure")),
                   patch.object(agent_setup, "_PROBE_FILE", str(Path(root, "probe.json"))),
                   patch.object(agent_setup.time, "time", return_value=1000) as now):
-                agent_setup._run_probe("fixture", "amp", {})
+                agent_setup._run_probe("fixture", "cursor", {})
                 saved = agent_setup._load_probes()
                 for elapsed, expected in ((5, "bad"), (61, "ready")):
                     now.return_value = 1000 + elapsed
-                    current = self.detect("amp", probes=saved)
+                    current = self.detect("cursor", probes=saved)
                     self.assertEqual(current["setupState"], expected)
                     self.assertEqual(current["probe"]["historical"], expected == "ready")
                 now.return_value = 1010
                 cli.write_text("second installation")
-                self.assertTrue(self.detect("amp", probes=saved)["probe"]["historical"])
+                self.assertTrue(self.detect("cursor", probes=saved)["probe"]["historical"])
 
     def test_saved_probe_is_historical_and_never_changes_installation_facts(self):
         for ok in (True, False):

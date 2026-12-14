@@ -21,8 +21,12 @@ function install({ app, session, ipcMain, BrowserWindow, identityOf, openConvers
       catch { return null; }
     }
     const identity = await identityOf(app);
-    history.assertCurrent(app, captured, identity);
-    return { event, captured, owner: runtime.connectionScope(identity), binding: binding(captured), identity };
+    const renewed = history.actor(app, identity);
+    // Renewal can restore authentication after expiry. The account, Hub, device
+    // and selection generation must still match the ones that initiated the send.
+    if (!renewed.authenticated || !captured.readScope || captured.readScope !== renewed.readScope ||
+        captured.connectionEpoch !== renewed.connectionEpoch) throw Error('账号已切换，请在当前账号重新打开会话');
+    return { event, captured: renewed, owner: runtime.connectionScope(identity), binding: binding(renewed), identity };
   }
   async function assertCurrent(context) {
     const identity = context.cachedOnly ? require('./requirement-context').cachedIdentity(app) : await identityOf(app);

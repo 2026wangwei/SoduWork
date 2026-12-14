@@ -110,6 +110,24 @@ async function automaticModelFixture({ agents = [{ key: 'dsh', modelPick: true, 
   return h;
 }
 
+test('enterprise ACP defaults skip a native provider and keep an unavailable explicit pick', async () => {
+  const base = { key: 'copilot', modelPick: true, installed: true, state: 'ready',
+    managedProvider: 'copilot-openai-completions' };
+  const hubModels = [{ name: 'native', providerKind: 'anthropic' }, { name: 'compatible', providerKind: 'openai-compat' }];
+  const h = await automaticModelFixture({ agents: [base, { key: 'pi', modelPick: true }], localNames: [], hubModels });
+  const setup = await h.api.localAgentSetup();
+  assert.deepEqual(plain(setup.completionsModels).map(row => row.name), ['compatible']);
+  assert.deepEqual(plain(setup.agents).map(agent => agent.modelEffective), ['compatible', 'native']);
+  const pinned = await automaticModelFixture({ agents: [{ ...base, model: 'native', modelGone: true, modelEffective: '' }],
+    localNames: [automaticLocalModel], hubModels });
+  const result = await pinned.api.localAgentSetup();
+  assert.deepEqual(plain(result.completionsModels).map(row => row.name), [automaticLocalModel, 'compatible']);
+  assert.equal(result.agents[0].modelGone, true);
+  assert.equal(result.agents[0].modelEffective, '');
+  await assert.rejects(pinned.api.agentProbe('copilot', '', localRunner.runnerId));
+  assert.equal(pinned.privateProbes.length, 0);
+});
+
 test('the sole local model becomes an effective managed Agent default without persisting a selection', async () => {
   const managed = ['pi', 'qwen', 'opencode', 'dsh', 'kimi', 'codex-harness'];
   const agents = managed.map(key => ({ key, modelPick: true, installed: true, state: 'ready',
@@ -346,6 +364,22 @@ test('saved local Agent defaults stay on the device while a deleted selection us
   assert.equal(JSON.parse(h.calls[0].options.body).model, 'hub-model');
   assert.equal(selected, null);
   assert.equal(mutations[1].scopeKey, 'scope-a');
+});
+
+test('saving from management preserves a device model selected while the Hub write is in flight', async () => {
+  const h = await fixture();
+  const started = deferred(), saved = deferred();
+  const selection = { configured: true, modelName: 'local:model-0123456789abcdef0123456789abcdef' };
+  let defaults = { ok:true, scopeKey:'scope-a', revision:1, selections:{} };
+  h.bridge.localAgentModels = { get: async () => defaults, remove: () => assert.fail('erased newer selection') };
+  h.fetch = async () => { started.resolve(); await saved.promise; return reply({ ok:true, key:'pi', model:'shared' }); };
+  const changing = h.api.setAgentModel('pi', 'shared', 'org');
+  await started.promise;
+  defaults = { ...defaults, revision:2, selections:{ pi:selection } };
+  saved.resolve();
+  await assert.rejects(changing, error => error.code === 'LOCAL_AGENT_MODEL_CONFLICT');
+  assert.equal(defaults.selections.pi, selection);
+  assert.doesNotMatch(JSON.stringify(h.calls), /local:model-/);
 });
 
 test('device default availability updates all Agent readiness fields without masking runtime or account failures', async () => {

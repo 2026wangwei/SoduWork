@@ -489,7 +489,6 @@
     }
     if (global.ChatChrome) ChatChrome.setWorkspace(workspace);
     if (_composerControls) _composerControls.render();
-    _workCards?.refreshInstallAccess();
   }
   function _thinkingStatusHtml(busy) {
     return _chatStatus ? _chatStatus.statusHtml(busy) : '';
@@ -593,8 +592,7 @@
     if (global.ChatTools && typeof ChatTools.paintSendButton === 'function') {
       ChatTools.paintSendButton(root, _runtimeBusy(), _messageAttachments, _stopState, _stopCapable(), _sendState);
     }
-    if ((_snap?.modelSelection?.model || _model)?.unavailable && !_stopCapable() && !global.PluginDebugCard?.canContinue?.(_ref) &&
-        !_workCards?.pendingInstall?.(root.querySelector('#nchatInput')?.value)) {
+    if ((_snap?.modelSelection?.model || _model)?.unavailable && !_stopCapable() && !global.PluginDebugCard?.canContinue?.(_ref)) {
       const send = root.querySelector('#nchatSend');
       if (send) {
         send.disabled = true;
@@ -1197,7 +1195,6 @@
     refreshWorkflowComposer(ref) { if (ref && ref === _ref) _scheduleRender(); },
     isBusy: _runtimeBusy,
     hasSession, sessionInfo, refreshHistory, prepare,
-    canSubmitAgentInstall: text => Boolean(_workCards?.pendingInstall?.(text)),
     readingPosition: () => _readingPosition?.capture(),
     restoreReadingPosition: (reading, isCurrent) => _readingPosition?.restore(reading, isCurrent),
     revealSearchMatch: (query, isCurrent) => _readingPosition?.revealSearchMatch(query, isCurrent),

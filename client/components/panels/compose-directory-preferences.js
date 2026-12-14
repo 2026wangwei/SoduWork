@@ -40,12 +40,14 @@
   function announce() {
     options.say?.('此目录上次使用的 Agent 或模型暂不可用，请重新选择可用的 Agent 和模型');
   }
-  function begin({ newSession = false } = {}) {
+  function begin({ newSession = false, adapterId = '' } = {}) {
     active = true; blocked = false;
     const ticket = ++generation, context = scope(), storageKey = key(context);
     activeKey = identity(context);
     const current = () => active && ticket === generation && identity(scope()) === identity(context);
-    const saved = read(storageKey);
+    const previous = read(storageKey);
+    const requested = newSession && typeof adapterId === 'string' ? adapterId : '';
+    const saved = !requested || previous?.adapterId === requested ? previous : null;
     expected = saved;
     const job = Promise.resolve().then(async () => {
       if (!current()) return false;
@@ -60,15 +62,17 @@
       await global.ComposeRuntime?.resetNewDraft?.();
       if (!current()) return false;
       await (newSession ? global.ComposeModelPicker?.ready?.() : global.ComposeModelPicker?.resetDirectory?.());
-      if (!current() || !saved) return current();
-      const runtimeReady = await global.ComposeRuntime?.restoreSelection?.(saved.adapterId, current);
+      if (!current() || (!saved && !requested)) return current();
+      const target = requested || saved.adapterId;
+      const runtimeReady = (!saved && global.ComposeRuntime?.value?.() === target) ||
+        await global.ComposeRuntime?.restoreSelection?.(target, current);
       if (!current()) return false;
-      const modelReady = runtimeReady && await global.ComposeModelPicker?.restoreSelection?.(saved, current);
+      const modelReady = runtimeReady && (!saved || await global.ComposeModelPicker?.restoreSelection?.(saved, current));
       if (!current()) return false;
       blocked = !modelReady;
       if (blocked) announce();
       return !blocked;
-    }).catch(() => { if (current()) { blocked = Boolean(saved); if (blocked) announce(); } return false; })
+    }).catch(() => { if (current()) { blocked = Boolean(saved || requested); if (blocked) announce(); } return false; })
       .finally(() => { if (pending === job) pending = null; });
     pending = job;
     return job;

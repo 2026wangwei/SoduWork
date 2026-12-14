@@ -2,7 +2,6 @@
 (function (global) {
   'use strict';
   const WORK_CARD_READ_TIMEOUT_MS = 30000;
-  const INSTALL = 'work.agent.install';
   const supported = id => ['work.requirement.create', 'work.task.create', 'work.automation.create'].includes(id);
   const json = value => JSON.parse(JSON.stringify(value));
   const actionId = id => id === 'work.task.create' ? 'work.requirement.create' : id;
@@ -31,8 +30,7 @@
     const current = record => owned(record) && record.sessionId === String(ctx._sessionId || '');
     const tell = message => global.petSay?.(message);
     const isRequirement = record => record.actionId === 'work.requirement.create';
-    const isInline = record => isRequirement(record) || record.actionId === 'work.automation.create' ||
-      (record.actionId === INSTALL && record.state.phase === 'submitted' && !record.submitting);
+    const isInline = record => isRequirement(record) || record.actionId === 'work.automation.create';
     const messageOwner = (index, snapshot = ctx._snap) => snapshot?.history?.messageIndices?.[index] ??
       ((Number(snapshot?.history?.messageStart) || 0) + index);
     function transcriptAnchor() {
@@ -77,44 +75,6 @@
         !record.state.receipt.gone && (!record.state.ownerScope || record.state.ownerScope === scope()));
     }
     const draftActive = () => !ctx._ref && !!ctx._sessionId && ctx._snap?.workOnly === true;
-    function pendingInstall(text, options) {
-      if (!draftActive()) return null;
-      const record = sessions.get(key(scope(), String(ctx._sessionId)))?.get(INSTALL);
-      if (!record || !current(record) || viewSession !== record.sessionId ||
-          ctx._sessionOptions?.adapterId !== 'pi' || ctx._snap?.openBlocked || ctx._snap?.localReplica ||
-          ctx._sessionOptions?.taskRef || ctx._activeCollabTaskId || ctx._snap?.cloudHandoff ||
-          ctx._runtimeBusy?.() || ctx._composerRework?.(true) || ctx._messageAttachments?.names?.().length ||
-          ctx._pluginMention?.selected?.().length || ctx._pluginMention?.action?.() || ctx._skillPicker?.selected?.().length ||
-          options?.taskId || options?.taskExecution || options?.attachments?.length || options?.plugins?.length ||
-          options?.skills?.length || options?.annotationBatch?.notes?.length ||
-          (record.state.phase !== 'draft' && !record.submitting) || text !== record.prompt) return null;
-      return record;
-    }
-    async function submitInstall(input) {
-      const text = input?.value, record = pendingInstall(text);
-      if (!record || record.submitting) return false;
-      if (record.installTargetUnavailable) { tell('请切回创建安装对话时的服务与设备，或从引擎管理重新选择执行机。'); return false; }
-      if (!global.AgentSetupChat?.render) { tell('安装引导尚未加载，请重新打开客户端'); return false; }
-      const revision = input.dataset?.editRevision;
-      record.submitting = true;
-      record.error = ''; record.state = {phase:'submitted'}; record.dirty = true; record.version++;
-      try {
-        await persist(record);
-        if (!owned(record) || record.error || record.dirty) {
-          record.state = {phase:'draft'};
-          return false;
-        }
-        if (current(record) && input.value === text && input.dataset?.editRevision === revision) {
-          input.value = '';
-          input.dispatchEvent(new Event('input', {bubbles:true}));
-          ctx._rememberConversationDraft?.();
-        }
-        return true;
-      } finally {
-        record.submitting = false;
-        if (current(record)) ctx._render?.();
-      }
-    }
     function draftRecord(sessionId, selection, revision = 0, dirty = false) {
       const record = {owner:scope(), scopeEpoch, sessionId:String(sessionId), selection:selectionOf(selection),
         revision, dirty, version:0, pending:null, error:''};
@@ -472,8 +432,7 @@
           const files = (value.files || []).map(file => new File([Uint8Array.from(atob(file.data), c => c.charCodeAt(0))],
             file.name, {type: file.type, lastModified: file.lastModified}));
           // Preserve object identity so pending submission callbacks update the restored card.
-          list.set(value.id, Object.assign(existing || {}, value, {files, owner, scopeEpoch, sessionId, version: existing?.version || 0,
-            ...(value.actionId === INSTALL ? {installTargetUnavailable:value.installTargetUnavailable === true} : {})}));
+          list.set(value.id, Object.assign(existing || {}, value, {files, owner, scopeEpoch, sessionId, version: existing?.version || 0}));
         }
         const retainedDraft = !ctx._ref && ctx._sessionId === String(sessionId) && ctx._snap?.workOnly === true;
         ctx._sessionId = String(sessionId); ctx._draftKey = ctx._sessionId; viewSession = ctx._sessionId;
@@ -531,7 +490,6 @@
     }
     async function restoreActive() {
       const last = [...rows(scope(), String(ctx._sessionId)).values()].filter(record =>
-        record.actionId !== INSTALL &&
         !(record.actionId==='work.automation.create' && record.seed.source==='web-app') &&
         (!record.closed || (isRequirement(record) && record.state.phase === 'succeeded'))).at(-1);
       if (last) await activate(last);
@@ -566,39 +524,6 @@
       }
     }
     function paintRecord(record, destination) {
-      if (record.actionId === INSTALL) {
-        if (!destination || !isInline(record)) return;
-        let body = destination.querySelector('[data-agent-install-body]');
-        if (!body) {
-          const prompt = document.createElement('p');
-          prompt.className = 'nchat-work-prompt'; prompt.textContent = record.prompt;
-          body = document.createElement('div'); body.dataset.agentInstallBody = '';
-          destination.replaceChildren(prompt, body);
-        }
-        if (record.installTargetUnavailable) {
-          delete body.dataset.installVersion;
-          body.textContent = '请切回创建安装对话时的服务与设备，或从引擎管理重新选择执行机。';
-          return;
-        }
-        const isCurrent = () => body.isConnected && current(record) && !record.installTargetUnavailable &&
-          !ctx._snap?.localReplica && !ctx._snap?.openBlocked && !ctx._snap?.cloudHandoff &&
-          (!document.documentElement.dataset.workspaceView || document.documentElement.dataset.workspaceView === 'create') &&
-          (draftActive() ? ctx._sessionOptions?.adapterId : ctx._snap?.adapterId) === 'pi';
-        const canAct = () => isCurrent() && ctx._composerControls?.canManageAgentSetup?.() === true;
-        const version = [record.scopeEpoch, record.revision, record.version, isCurrent(), canAct()].join(':');
-        if (body.dataset.installVersion === version) return;
-        body.dataset.installVersion = version;
-        global.AgentSetupChat?.render?.(body, record.seed, {
-          sessionId:record.sessionId, owner:record.owner, cardId:record.id, canAct, isCurrent, state:record.state.progress || {},
-          async onChange(progress) {
-            if (!owned(record)) return false;
-            record.state = {phase:'submitted', progress}; record.version++; record.dirty = true; record.error = '';
-            await persist(record);
-            return owned(record) && !record.error && !record.dirty;
-          },
-        });
-        return;
-      }
       // A requirement is prepared asynchronously. Keep its transcript slot empty
       // until the parsed draft is ready, otherwise the conversation briefly shows
       // an empty card before the form has any meaningful content.
@@ -647,17 +572,13 @@
       if (taskId && !receipts.some(receiptMatches)) reason ||= '这条需求的创建回执尚未准备好，请重试';
       return reason ? {ok:false, reason} : {ok:true};
     }
-    function refreshInstallAccess() {
-      const record = sessions.get(key(scope(), viewSession))?.get(INSTALL);
-      if (record && isInline(record)) paintRecord(record, cardHost(record));
-    }
     function clearScope() {
       scopeEpoch++; navigation++;
       for (const list of sessions.values()) for (const record of list.values()) clearTimeout(record.timer);
       active = null; viewSession = ''; sessions.clear(); draftSelections.clear();
     }
     return {prepare, restore, restoreActive, restoreRequirements, capture, detach, flush, clearScope, paint, paintPage, timeline, hasCreatedTask,
-      saveDraftSelection, ensureDraftSelectionSaved, draftSelectionError, runAutomation, pendingInstall, submitInstall, refreshInstallAccess};
+      saveDraftSelection, ensureDraftSelectionSaved, draftSelectionError, runAutomation};
   }
   global.ChatWorkCards = {create};
 })(window);

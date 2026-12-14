@@ -704,7 +704,15 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
     native = dict(ctx.get("agentExecution") or {})
     native_model = ""
     reasoning_effort = ""
-    if key == "codex" and native:
+    if cfg.get("agentModelSource") == "vendor":
+        from . import agent_execution_options
+        try:
+            native = agent_execution_options.vendor_options(key, cfg)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        native_model = native["model"]
+        reasoning_effort = native["reasoningEffort"]
+    elif key == "codex" and native:
         from . import agent_execution_options
         try:
             native = agent_execution_options.runtime_options(
@@ -780,7 +788,17 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
     win, win_known = _window_for(cfg)     # Use observed context limits when known, otherwise use estimates.
     if key == "codex":
         model = native_model or str(cfg.get("codex_model") or "")
+    elif cfg.get("agentModelSource") == "vendor":
+        model = native_model
     else:
+        if acp_key := prof.get("acp_key"):
+            from .agent_execution_options import managed_effort
+            llm = cfg.get("llm") or {}
+            try:
+                if managed_effort(acp_key, llm):
+                    reasoning_effort = llm["thinkingLevel"]
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
         model = str(dict(cfg.get("llm") or {}).get("model") or "") if prof.get("needs_llm") else ""
     with _LOCK:
         _RUNS[sid] = {
@@ -789,6 +807,7 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
             "eventDestination": cfg.get("_eventDestination") or "hub",
             "desktopDeliveryKey": ctx.get("_desktopDeliveryKey") if cfg.get("_eventDestination") == "local" else "",
             "model": model,
+            "agentModelSource": cfg.get("agentModelSource", ""),
             "modelLocalOnly": dict(cfg.get("llm") or {}).get("localOnly") is True,
             "modelSelectionName": (cfg.get("llm") or {}).get("selectionName", model) if prof.get("needs_llm") else model,
             "providerId": (cfg.get("llm") or {}).get("quotaProvider", "") if prof.get("needs_llm") else "",
