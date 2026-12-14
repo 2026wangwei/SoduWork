@@ -9,4 +9,12 @@ function decodePrefix(bytes, partial = false) {
   return new TextDecoder(encoding).decode(bytes, { stream: partial });
 }
 
-module.exports = { decodePrefix };
+function truncateText(text, limit) {
+  let end = Math.min(text.length, Math.max(0, Math.floor(limit)));
+  // Character budgets count UTF-16 code units, but must not split a pair.
+  const before = text.charCodeAt(end - 1), after = text.charCodeAt(end);
+  if (before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff) end--;
+  return text.slice(0, end);
+}
+
+module.exports = { decodePrefix, truncateText };
