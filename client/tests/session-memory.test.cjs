@@ -132,15 +132,34 @@ test('Codex import previews compressed JSONL with the same evidence and hash as 
   assert.ok((await f.call('confirm', preview.previewId, edits)).ok);
 });
 
+test('Codex import accepts complete concatenated frames with optional checksums and no declared size', async t => {
+  const f = fixture(t);
+  codexHome(t, f.root);
+  const { constants, zstdCompressSync } = require('node:zlib');
+  const params = { [constants.ZSTD_c_checksumFlag]: 1, [constants.ZSTD_c_contentSizeFlag]: 0 };
+  const frames = fs.readFileSync(f.file, 'utf8').split('\n').map(line => zstdCompressSync(line + '\n', { params }));
+  const file = f.file + '.zst';
+  fs.writeFileSync(file, Buffer.concat(frames));
+  f.setSelected({ canceled:false, filePaths:[file] });
+  const preview = await f.call('preview');
+  assert.ok(preview.ok, preview.reason);
+  assert.deepEqual(preview.events.map(e => e.text), ['目标', '已完成摘要']);
+});
+
 test('Codex import rejects unrelated, corrupt and oversized Zstandard files before preview', async t => {
   const f = fixture(t);
   codexHome(t, f.root);
   const { zstdCompressSync } = require('node:zlib');
-  const compressed = zstdCompressSync(fs.readFileSync(f.file));
+  const source = fs.readFileSync(f.file, 'utf8') + '\n';
+  const compressed = zstdCompressSync(source);
+  const multiBlock = zstdCompressSync(source.repeat(1000));
   for (const [name, bytes, reason] of [
     ['other.zst', compressed, /JSONL/],
     ['broken.jsonl.zst', compressed.subarray(0, -1), /解压失败/],
+    ['partial.jsonl.zst', multiBlock.subarray(0, -1), /解压失败/],
+    ['partial-tail.jsonl.zst', Buffer.concat([compressed, compressed.subarray(0, -1)]), /解压失败/],
     ['large.jsonl.zst', zstdCompressSync(Buffer.alloc(importer.MAX_BYTES + 1)), /解压后超过 20 MB/],
+    ['combined.jsonl.zst', Buffer.concat([compressed, zstdCompressSync(Buffer.alloc(importer.MAX_BYTES))]), /解压后超过 20 MB/],
   ]) {
     const file = path.join(f.root, name);
     fs.writeFileSync(file, bytes);
