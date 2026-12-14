@@ -80,6 +80,14 @@ function recoveredFiles(session) {
     typeof session.snapshot === 'function' ? session.snapshot()?.tools : []);
 }
 
+function draftDiscovery(session, scanned, continued) {
+  // A later self-check can have an empty journal. Only this handle's own
+  // completed checks can recover a draft outside the normal time window.
+  const checkedRevisions = new Map(require('../pi-session/plugin-generation-gate.cjs').records(session)
+    .filter(row => row.state === 'ready').map(row => [row.relative, row.revision]));
+  return { ...scanned, checkedRevisions, ...(continued && { excludedDrafts: continued.paths }) };
+}
+
 async function snapshotAsync(session, verified) {
   if (!session) return null;
   if (session.historyArtifacts) return session.historyArtifacts.snapshotAsync(verified);
@@ -92,7 +100,7 @@ async function snapshotAsync(session, verified) {
       : { files: typeof list === 'function' ? await list.call(session) : [] };
   const continued = versions.continuedPlugins(session);
   if (continued) await continued.refresh(scanned?.fileChanges);
-  const discovery = continued ? { ...scanned, excludedDrafts: continued.paths } : scanned || {};
+  const discovery = draftDiscovery(session, scanned, continued);
   const candidates = cwd ? await pluginDrafts.collectAsync(cwd, discovery) : [];
   const retained = versions.restore(cwd, history).filter(file =>
     !continued?.paths.includes(file.path) && (file.pluginDraft || pluginDrafts.SKILL_ARCHIVE.test(file.relative)));
@@ -322,9 +330,9 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
   const screenshots = screenshotEvidence.collect(cwd, {
     since: got.since ?? session.outputSince ?? session.startedAt, turnSince: got.turnSince,
   });
-  const drafts = candidates || (continued ? pluginDrafts.mergePluginCandidates([
-    ...pluginDrafts.collect(cwd, { ...got, excludedDrafts: continued.paths }), ...recorded.values()])
-    : pluginDrafts.collect(cwd, got));
+  const discovered = candidates || pluginDrafts.collect(cwd, draftDiscovery(session, got, continued));
+  const drafts = !candidates && continued
+    ? pluginDrafts.mergePluginCandidates([...discovered, ...recorded.values()]) : discovered;
   // The bounded workspace scan can fill before reaching an app's pages and
   // documents. Discovery has already verified the loose manifest members.
   const members = drafts.filter(draft => !draft.pluginSuperseded && !draft.historical).flatMap(draft =>

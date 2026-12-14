@@ -33,6 +33,16 @@ function normalize(row) {
   return freeze({
     id: row.id, displayName: row.displayName.trim(), summary: String(row.summary || ''),
     transport: row.transport, modelMode: row.modelMode, goalMode: row.goalMode,
+    ...(row.runner?.managedProvider || row.managedProvider ?
+      { managedProvider: row.runner?.managedProvider || row.managedProvider } : {}),
+    ...((row.runner?.vendorModels || row.vendorModels) === true ? { vendorModels: true } : {}),
+    ...(row.install?.setupCommandKind === 'cli' || row.setupCommandKind === 'cli' ? { setupCommandKind: 'cli' } : {}),
+    ...(Array.isArray(row.runner?.managedReasoning || row.managedReasoning)
+      ? { managedReasoning: [...(row.runner?.managedReasoning || row.managedReasoning)] } : {}),
+    ...(row.runner?.managedReasoningModels || row.managedReasoningModels ? {
+      managedReasoningModels: Object.fromEntries(Object.entries(row.runner?.managedReasoningModels || row.managedReasoningModels)
+        .filter(([, levels]) => Array.isArray(levels)).map(([id, levels]) => [id, [...levels]])),
+    } : {}),
     group: row.group === 'recommended' ? 'recommended' : 'more',
     order: Number.isFinite(row.order) ? row.order : 999,
     accessControl: { schema: policy.schema, supported: policy.supported,

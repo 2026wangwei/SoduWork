@@ -19,9 +19,14 @@ def provider_choice(value):
 
 
 def normalize(value):
-    if not isinstance(value, dict) or set(value) - {"agentId", "modelName", "reasoningEffort", "providerId"}:
+    if not isinstance(value, dict) or set(value) - {"agentId", "modelName", "reasoningEffort", "providerId", "agentModelSource"}:
         raise SelectionError("执行选择格式不正确")
     out = provider_choice(value)
+    source = value.get("agentModelSource", "")
+    if source == "vendor":
+        if out:
+            raise SelectionError("厂商账号模型不能使用企业模型服务。")
+        out["agentModelSource"] = source
     for key, limit in (("agentId", 80), ("modelName", 160), ("reasoningEffort", 24)):
         item = value.get(key, "")
         if not isinstance(item, str) or len(item) > limit or any(ord(c) < 32 for c in item):
@@ -31,7 +36,7 @@ def normalize(value):
         raise SelectionError("此 Agent 尚不受支持")
     try:
         native = agent_execution_options.runtime_options(
-            "local:" + out["agentId"], out["modelName"], out["reasoningEffort"])
+            "local:" + out["agentId"], out["modelName"], out["reasoningEffort"], source)
     except ValueError as exc:
         raise SelectionError(str(exc)) from exc
     out["reasoningEffort"] = native.get("reasoningEffort", "")
@@ -41,7 +46,8 @@ def normalize(value):
 def current(run):
     # Runner archives store absent optional metadata as null.
     provider = provider_choice(run) if run.get("providerId") is not None else {}
-    return {**provider, "agentId": str(run.get("cli") or ""),
+    source = {"agentModelSource": "vendor"} if run.get("agentModelSource") == "vendor" else {}
+    return {**provider, **source, "agentId": str(run.get("cli") or ""),
             "modelName": str(run.get("modelSelectionName") or run.get("model") or ""),
             "reasoningEffort": str(run.get("reasoningEffort") or "")}
 

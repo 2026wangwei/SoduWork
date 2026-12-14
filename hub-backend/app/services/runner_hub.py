@@ -10,7 +10,7 @@ import time
 import uuid
 from typing import TypeGuard
 
-from ..agent_catalog import AGENTS
+from ..agent_catalog import AGENTS, managed_provider
 from . import execution_capabilities
 from .runner_identity_error import RunnerIdentityConflict
 
@@ -66,6 +66,22 @@ def clean_percent(value, default: float = 0.0) -> float:
 def is_portable_agent_key(value: object) -> TypeGuard[str]:
     """Recognize a portable Agent key with an optional legacy namespace."""
     return isinstance(value, str) and _PORTABLE_AGENT_KEY.fullmatch(value) is not None
+
+
+def enterprise_route_error(caps: list, op: str, data: dict) -> dict:
+    """Check the live connection before sending model credentials to older adapters."""
+    if op in {"agent.configure", "agent.probe"}:
+        key, llm = data.get("key"), data.get("llm")
+    elif op in {"job.dispatch", "job.comment"}:
+        cfg = data.get("cfg") or {}
+        key, llm = data.get("cli") or cfg.get("local_cli"), cfg.get("llm")
+    else:
+        return {}
+    adapter = managed_provider(str(key or "").removeprefix("local:"))
+    if llm and adapter and "managedProvider:" + adapter not in caps:
+        from .enterprise_acp import UPDATE_REQUIRED
+        return {"ok": False, "code": "RUNNER_MODEL_ADAPTER_REQUIRED", "error": UPDATE_REQUIRED, "uncertain": False}
+    return {}
 
 
 def clean_agent_inventory(value) -> list[dict]:
@@ -272,6 +288,8 @@ class _Runner:
         if not self.ready:
             return {"ok": False, "error": f"执行机 {self.host} 仍在建立控制通道",
                     "code": "RUNNER_NOT_READY", "uncertain": False}
+        if error := enterprise_route_error(self.caps, op, data):
+            return error
         if op == "job.dispatch":
             from .cluster_runtime import check_admission
             if not await check_admission(self):

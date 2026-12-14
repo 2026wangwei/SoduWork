@@ -168,7 +168,7 @@ async function create({ app, row, captured, currentActor, store, cache, workRoot
       }
     } catch (_) { /* Execution revalidates permissions if the saved workspace has moved. */ }
   }
-  const canContinue = !['claude', 'harness2'].includes(adapterId);
+  const canContinue = !Object.hasOwn(require('../agent-runtime/retired-runtimes.cjs'), adapterId);
   const [view, requirementDeliveryReceipts] = await Promise.all([require('./local-history-view.cjs').create({
     row: { ...row, ...(hostHistory && !row.title ? { title: row.taskTitle } : {}),
       deviceHistory: true, historyContentState: bodyMissing ? 'missing' : 'available' },

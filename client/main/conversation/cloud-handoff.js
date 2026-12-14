@@ -418,7 +418,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
   function protect(handle) {
     if (protectedHandles.has(handle)) return;
     protectedHandles.add(handle);
-    const methods = ['submit', 'continueGoal', 'disableGoal', 'selectAgent', 'selectModel', 'setThinkingMode', 'setAccessPolicy', 'updateQueue'];
+    const methods = ['submit', 'continueGoal', 'disableGoal', 'selectAgent', 'selectModel', 'setThinkingMode', 'setThinkingLevel', 'setAccessPolicy', 'updateQueue'];
     if (!handle.remoteContinuation) methods.push('send');
     for (const method of methods) {
       if (typeof handle[method] !== 'function') continue;

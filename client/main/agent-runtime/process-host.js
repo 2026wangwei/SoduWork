@@ -48,6 +48,7 @@ function createProcessHost(app, options = {}) {
   const generation = crypto.randomUUID();
   const handles = new Map(), native = new WeakMap(), identities = new WeakMap(), auths = new Map(), leases = new Map();
   const authKeys = new Map(), capabilities = new Set(), sessionCapabilities = new Map(), propertyCapabilities = new Map();
+  const agentSetups = new Map();
   const runningCallbacks = new Set();
   const now = typeof options.now === 'function' ? options.now : Date.now;
   const stallTimeoutMs = Math.max(1, Number(options.stallTimeoutMs) || 45000);
@@ -101,6 +102,7 @@ function createProcessHost(app, options = {}) {
         setProperty: (id, property, value) => call('property', [id, property, value]),
         onClose: () => {
           handles.delete(ref);
+          agentSetups.delete(ref);
           for (const value of sessionCapabilities.get(ref) || []) releaseCapabilities(value);
           sessionCapabilities.delete(ref);
           for (const [key, value] of propertyCapabilities) if (key.startsWith(ref + ':')) {
@@ -301,6 +303,21 @@ function createProcessHost(app, options = {}) {
           const store = require('../local-agent-model-store.cjs');
           return store.configured() ? store.fromIdentity(auth.publicIdentity(), String(agentId || '')) : null;
         },
+        async agentSetup(ref, input, revision) {
+          const service = agentSetups.get(ref);
+          const session = handles.get(ref);
+          const turnId = session?.state.data?.state?.execution?.turnQueue?.activeQueueId;
+          const check = () => {
+            const view = session?.state.data?.state;
+            if (dead || stopping || !service || agentSetups.get(ref) !== service || !view || view.nextAccessPolicy ||
+                view.taskId || view.taskIds?.length || view.execution?.turnQueue?.activeTaskId ||
+                !['standard', 'full'].includes(view.accessPolicy?.mode) ||
+                view.accessPolicy.revision !== revision || !turnId || view.execution?.turnQueue?.activeQueueId !== turnId)
+              throw Error('底座管理的会话权限已变化。');
+          };
+          check();
+          return service.run(input, this.signal, check, turnId);
+        },
         async prepareLocalModels(resumePath) {
           // Session opens can arrive concurrently. Serialize privacy migration so
           // two callers never publish competing atomic replacements of the same
@@ -369,11 +386,19 @@ function createProcessHost(app, options = {}) {
   async function call(method, args = [], config) {
     const channel = await start();
     if (dead || stopping) throw fail('会话执行已中断，请重新打开会话');
+    if (method === 'session' && args[1] === 'close') agentSetups.delete(args[0]);
     const prepared = prepareCapabilities(args);
     try {
       const result = await channel.call(method, prepared.args, config);
       if (method === 'open' && result?.ok && result.session?.ref) {
         const ref = result.session.ref;
+        const identity = args[0]?.identity;
+        if (identity?.hub && identity.clientId && (identity.session || identity.secret)) {
+          const auth = auths.get(authFor(identity).id);
+          const owner = auth.publicIdentity();
+          if (owner.session && !owner.grantsRevoked) agentSetups.set(ref, require('./agent-setup-service.cjs').create({ identity: owner,
+            current: async () => { await auth.ensureSession(); return auth.publicIdentity(); } }));
+        }
         if (!sessionCapabilities.has(ref)) sessionCapabilities.set(ref, new Set());
         sessionCapabilities.get(ref).add(prepared.owned);
       } else if (method === 'property') {

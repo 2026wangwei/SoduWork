@@ -139,6 +139,104 @@ test('automatic review offers bound evidence references to the model and retains
   assert.deepEqual(f.calls.find(call => call.body).body.report.checks[0].evidenceRefs, refs);
 });
 
+function writeEvidenceReport(turn, refs, criteria = [{ id:'c1' }]) {
+  const report = { verdict:'approve', summary:'Read and checked the frozen delivery', checks:criteria.map(item => ({
+    criterion:item.id, result:'pass', evidence:'Read the submitted file and checked the requested result', evidenceRefs:refs,
+  })) };
+  fs.writeFileSync(turn.reportPath, JSON.stringify(report));
+  return report;
+}
+
+for (const kind of ['file', 'image']) test(`a legacy ${kind} attachment ID becomes its exact frozen evidence reference`, async t => {
+  const ref = { kind, ref:'file-a', fingerprint:'a'.repeat(64) };
+  const f = fixture(t, { evidenceRefOptions:[ref] });
+  const turn = await prepare({ identity:{}, taskId:'t', requested:{acceptanceMode:'auto'}, runtime:f.runtime, request:f.request });
+  await turn.beforeTurn();
+  const original = writeEvidenceReport(turn, ['file-a']);
+  await turn.afterTurn('completed');
+  const report = f.calls.find(call => call.body).body.report;
+  assert.deepEqual(report.checks[0].evidenceRefs, [ref]);
+  assert.equal(report.checks[0].evidence, original.checks[0].evidence);
+  assert.deepEqual(JSON.parse(fs.readFileSync(turn.reportPath, 'utf8')), original, 'normalization leaves the source report unchanged');
+});
+
+test('mixed legacy and structured references retain valid notes and current version binding', async t => {
+  const attachment = { kind:'file', ref:'file-a', fingerprint:'a'.repeat(64) };
+  const text = { kind:'text', ref:'artifact:v1:text', fingerprint:'b'.repeat(64) };
+  const f = fixture(t, { evidenceRefOptions:[attachment, text] });
+  const turn = await prepare({ identity:{}, taskId:'t', requested:{acceptanceMode:'auto'}, runtime:f.runtime, request:f.request });
+  // The Hub counts Unicode characters, including non-BMP notes, before trimming.
+  writeEvidenceReport(turn, ['file-a', { ...text, ref:'  '+text.ref+'  ', note:'🔎'.repeat(1000) }]);
+  await turn.afterTurn('completed');
+  const submitted = f.calls.find(call => call.body).body;
+  assert.equal(submitted.artifactVersionId, 'v1');
+  assert.deepEqual(submitted.report.checks[0].evidenceRefs, [attachment, { ...text, ref:'  '+text.ref+'  ', note:'🔎'.repeat(1000) }]);
+});
+
+test('legacy evidence IDs cannot guess a filename, optional input, ambiguous kind or missing fingerprint', async t => {
+  const ref = { kind:'file', ref:'file-a', fingerprint:'a'.repeat(64) };
+  for (const [label, value, overrides] of [
+    ['unknown', 'other-file', {evidenceRefOptions:[ref]}],
+    ['filename', 'report.md', {evidenceRefOptions:[ref], attachments:[{id:'file-a', filename:'report.md'}]}],
+    ['optional input', 'reference', {evidenceRefOptions:[{...ref,ref:'reference'}], optionalAttachments:[{id:'reference',role:'input'}]}],
+    ['ambiguous', 'file-a', {evidenceRefOptions:[ref,{...ref,kind:'image'}]}],
+    ['non-attachment', 'file-a', {evidenceRefOptions:[{...ref,kind:'text'}]}],
+    ['missing fingerprint', 'file-a', {evidenceRefOptions:[{kind:'file',ref:'file-a'}]}],
+    ['no choices', 'file-a', {}],
+  ]) {
+    const f = fixture(t, overrides);
+    const turn = await prepare({ identity:{}, taskId:'t', requested:{acceptanceMode:'auto'}, runtime:f.runtime, request:f.request });
+    writeEvidenceReport(turn, [value]);
+    await assert.rejects(turn.afterTurn('completed'), error => error.code === 'INVALID_ACCEPTANCE_EVIDENCE_REF' &&
+      error.checkIndex === 0 && error.refIndex === 0, label);
+    assert.ok(f.calls.every(call => !call.body), label+' must fail before submitting a decision');
+  }
+});
+
+test('malformed evidence references report their exact check before submission and permit corrected retry', async t => {
+  const ref = { kind:'file', ref:'file-a', fingerprint:'a'.repeat(64) };
+  const criteria = [{id:'c1',label:'First criterion'},{id:'c2',label:'Second criterion'}];
+  for (const refs of [null, 'file-a', [null], [{...ref,extra:'ignored?'}], [{...ref,kind:'attachment'}],
+    [{...ref,ref:' '}], [{...ref,ref:'a'.repeat(513)}], [{...ref,fingerprint:'a'.repeat(63)}],
+    [{...ref,fingerprint:'a'.repeat(64)+'\n'}], [{...ref,kind:'commit',fingerprint:'a'.repeat(40)+'\n'}],
+    [{...ref,note:42}], [{...ref,note:'🔎'.repeat(1001)}], [ref,{...ref,ref:' file-a '}], Array(21).fill(ref)]) {
+    const f = fixture(t, {criteria,evidenceRefOptions:[ref]});
+    const turn = await prepare({ identity:{}, taskId:'t', requested:{acceptanceMode:'auto'}, runtime:f.runtime, request:f.request });
+    const report = writeEvidenceReport(turn, [], criteria);
+    report.checks[1].evidenceRefs = refs;
+    fs.writeFileSync(turn.reportPath, JSON.stringify(report));
+    await assert.rejects(turn.afterTurn('completed'), error => error.code === 'INVALID_ACCEPTANCE_EVIDENCE_REF' &&
+      error.checkIndex === 1 && /第 2 项/.test(error.message) && !error.message.includes('file-a'));
+    assert.ok(f.calls.every(call => !call.body));
+    writeEvidenceReport(turn, ['file-a'], criteria);
+    await turn.afterTurn('completed');
+    assert.equal(f.calls.filter(call => call.body).length, 1);
+  }
+});
+
+test('evidence-reference limits match the Hub across checks and keep text-only reports compatible', async t => {
+  const refs = Array.from({length:20}, (_, i) => ({kind:'file',ref:'file-'+i,fingerprint:'a'.repeat(64)}));
+  for (const count of [10, 11]) {
+    const criteria = Array.from({length:count}, (_, i) => ({id:'criterion-'+i,label:'Criterion '+i}));
+    const f = fixture(t, {criteria,evidenceRefOptions:refs,attachmentIds:refs.map(ref=>ref.ref)});
+    const turn = await prepare({ identity:{}, taskId:'t', requested:{acceptanceMode:'auto'}, runtime:f.runtime, request:f.request });
+    writeEvidenceReport(turn, refs.map(ref=>ref.ref), criteria);
+    if (count === 10) {
+      await turn.afterTurn('completed');
+      assert.equal(f.calls.find(call => call.body).body.report.checks.flatMap(check=>check.evidenceRefs).length, 200);
+    } else {
+      await assert.rejects(turn.afterTurn('completed'), error => error.code === 'INVALID_ACCEPTANCE_EVIDENCE_REF' &&
+        error.reason === 'too_many_refs' && error.checkIndex === 10);
+      assert.ok(f.calls.every(call => !call.body));
+    }
+  }
+  const f = fixture(t), turn = await prepare({ identity:{}, taskId:'t', requested:{acceptanceMode:'auto'}, runtime:f.runtime, request:f.request });
+  const report = writeEvidenceReport(turn, []); delete report.checks[0].evidenceRefs;
+  fs.writeFileSync(turn.reportPath, JSON.stringify(report));
+  await turn.afterTurn('completed');
+  assert.deepEqual(f.calls.find(call=>call.body).body.report, report);
+});
+
 test('large review context omits complete reference choices without truncating identities or fingerprints', async t => {
   const refs = Array.from({ length: 100 }, (_, i) => ({ kind: 'file', ref: 'file-' + i + '-' + 'x'.repeat(180), fingerprint: 'a'.repeat(64) }));
   const f = fixture(t, { evidenceRefOptions: refs, artifact: { manifest: 'Large manifest '.repeat(4000) } });

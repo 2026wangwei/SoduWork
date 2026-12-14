@@ -44,7 +44,7 @@ if (typeof electron === 'string') {
     // Resolve the isolated Agent surface from the desktop entry's production declarations.
     const scripts = Array.from(fs.readFileSync(path.join(client,'desk.html'),'utf8')
       .matchAll(/<script\s+src=["']([^"']+)["']/g), match => match[1])
-      .filter(file => /\/(?:agent-brand|panels-agents|panels-runners|codex-auth-dialog|agent-setup-chat|agent-install-controller)\.js$/.test(file));
+      .filter(file => /\/(?:agent-brand|panels-agents|panels-runners|codex-auth-dialog)\.js$/.test(file));
     for (const file of scripts)
       await js(`new Promise((resolve,reject)=>{const e=document.createElement('script');e.src=${JSON.stringify(pathToFileURL(path.join(client,file)).href)};e.onload=()=>resolve(true);e.onerror=()=>reject(Error('Script failed'));document.body.appendChild(e)})`);
     const agents = [
@@ -110,12 +110,7 @@ if (typeof electron === 'string') {
       window.openCreateEntry=payload=>{window.installEntry=payload};
       window.testScope='fixture-owner'; SoduWorkAPI.taskStorageKey=()=>testScope;
       SoduWorkAPI.agentInstall=async(key,action,runner)=>{requests.push({key,action,runner});return {jobId:'fixture-provider-install'}};
-      SoduWorkAPI.agentProbe=async(key,model,runner)=>{requests.push({key,action:'probe',runner});return {jobId:'fixture-provider-probe'}};
-      SoduWorkAPI.agentJob=async id=>{
-        if(id==='fixture-provider-install') Object.assign(provider,{installed:true,present:true,state:'ready',setupState:'ready',version:'fixture',
-          accountSetup:{shell:'PowerShell',command:"& 'C:/Fixture Agent/codebuddy.cmd'"}});
-        return {state:'done',ok:true,detail:'Fixture completed'};
-      };
+      SoduWorkAPI.agentJob=async () => ({state:'done',ok:true,detail:'Fixture completed'});
       _agLoad(true)`);
     for (const [key,action,hint] of [['museapp','配置服务','Configure the receptionist endpoint.'],['dim','平台说明','当前执行机没有适用的一键安装包。']]) {
       const button = `document.querySelector('[data-ak="fixture-runner~${key}"] .ag-quick button')`;
@@ -129,42 +124,37 @@ if (typeof electron === 'string') {
     await js(`document.querySelector('[data-ak="fixture-runner~codebuddy"] [data-ainstall]').click()`);
     assert.equal(await js('installEntry.adapterId'),'pi');
     assert.match(await js('installEntry.prefill'),/CodeBuddy Code/);
-    assert.equal(await js('installEntry.agentInstallRequest.runnerId'),'fixture-runner');
+    assert.deepEqual(await js('Object.keys(installEntry).sort()'),['adapterId','newSession','prefill','tab']);
+    assert.match(await js('installEntry.prefill'), /执行机 ID：fixture-runner/);
+    assert.match(await js('installEntry.prefill'), /底座 ID：codebuddy/);
     assert.deepEqual(await js('requests'),[]);
-    // The management fixture intercepts navigation; use the production installation card and Runner controller.
-    await js(`window.cardHost=document.body.appendChild(document.createElement('article'));
-      window.saved={}; window.cardContext={owner:'fixture-owner',sessionId:'fixture-chat',
-        isCurrent:()=>true,canAct:()=>true,onChange:progress=>{saved=progress}};
-      AgentSetupChat.render(cardHost,installEntry.agentInstallRequest,cardContext)`);
-    const cardState = `cardHost.querySelector('.agent-setup-chat')?.dataset.state`;
-    await waitDOM(cardState + "==='confirm'");
-    assert.deepEqual(await js('requests'),[]);
-    assert.match(await js('cardHost.textContent'),/Node.js 22.23.3/);
-    await js("cardHost.querySelector('button.primary').click()");
-    await waitDOM(cardState + "==='installed'");
-    assert.match(await js('cardHost.textContent'),/Fixture Agent\/codebuddy.cmd/);
-    assert.equal(await js('requests.length'),1);
-    await js("cardHost.querySelector('button.primary').click()");
-    await waitDOM(cardState + "==='done'");
-    assert.match(await js('cardHost.textContent'),/实测通过/);
-    await js(`AgentSetupChat.reset(); AgentSetupChat.render(cardHost,installEntry.agentInstallRequest,{...cardContext,state:saved});
-      openAgentsPanel(); void 0`);
-    assert.match(await js('cardHost.textContent'),/实测通过/);
+    await js(`Object.assign(provider,{installed:true,present:true,state:'ready',setupState:'ready',version:'fixture',canUpdate:true,
+      modelPick:true,vendorModels:true,accountSetup:{command:'fixture login',shell:'Fixture terminal'}});
+      openAgentsPanel(); _agLoad(true)`);
     await waitDOM(`document.querySelector('[data-atoggle="fixture-runner~codebuddy"]')`);
     await js(`document.querySelector('[data-atoggle="fixture-runner~codebuddy"]').click()`);
-    await js(`document.querySelector('.ag-drawer [data-ainstall="fixture-runner~codebuddy"]').click()`);
-    await waitDOM(`document.querySelector('.ag-drawer [data-ainstall="fixture-runner~codebuddy"]:enabled')`);
-    assert.deepEqual(await js('requests'),[{key:'codebuddy',action:'install',runner:'fixture-runner'},
-      {key:'codebuddy',action:'probe',runner:'fixture-runner'}, {key:'codebuddy',action:'update',runner:'fixture-runner'}]);
+    await js(`document.querySelector('.ag-drawer [data-aupdate="fixture-runner~codebuddy"]').click()`);
+    assert.match(await js('installEntry.prefill'), /升级.*CodeBuddy Code/);
+    assert.deepEqual(await js('requests'), []);
+    for (const mode of ['account','model']) {
+      await js(`openAgentsPanel({runnerId:'fixture-runner', agentKey:'codebuddy', mode:${JSON.stringify(mode)}}); void 0`);
+      await waitDOM(`document.querySelector('.ag-drawer [data-aconfigure="fixture-runner~codebuddy"]')`);
+      const focused = mode === 'model' ? '[data-amodel],[data-aaddmodel]' : '[data-account-setup]';
+      assert.equal(await js(`document.activeElement.matches(${JSON.stringify(focused)})`),true);
+      await js(`document.querySelector('.ag-drawer [data-config-mode="${mode}"]').click()`);
+      assert.match(await js('installEntry.prefill'), mode === 'model' ? /等我选定/ : /官方授权/);
+      assert.deepEqual(await js('requests'), []);
+    }
+    await js('openAgentsPanel(); void 0');
     await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
       fixture.machines[0].agents.splice(-3); requests.length=0; window.SoduWorkAPI=beforeProvider;
       fixture.machines[0].agents.find(a=>a.key==='kimi').setupState='broken';
-      cardHost.remove(); _agLoad(true)`);
-    report.cases.push({accountAgentInstallAndProbe:true,remoteSetup:true,platformUnavailable:true});
+      _agLoad(true)`);
+    report.cases.push({piInstallPrompt:true,existingAgentUpdate:true,remoteSetup:true,platformUnavailable:true});
     await js(`document.querySelector('[data-ainstall="fixture-runner~kimi"]').click()`);
-    assert.deepEqual(await js('requests'),[{key:'kimi',action:'update',runner:'fixture-runner'}]);
-    await js('closeAgentsPanel();openAgentsPanel();void 0;'); await delay(1100);
-    assert.equal(await js(`_agJobs['fixture-runner~kimi'].state`),'done');
+    assert.deepEqual(await js('requests'), []);
+    assert.match(await js('installEntry.prefill'), /修复/);
+    assert.equal(await js(`_agJobs['fixture-runner~kimi']`),undefined);
     await js(`dispatchEvent(new Event('soduwork-data-scope-changed'));void 0;`);
     assert.equal(await js('Object.keys(_agJobs).length'),0);
     await js(`openAgentsPanel();void 0;`); await delay(180);
@@ -175,7 +165,7 @@ if (typeof electron === 'string') {
     assert.match(await js(`document.querySelector('.ag-drawer').textContent`),/优先使用这台机器已有的 Codex 登录/);
     await js(`document.querySelector('.ag-drawer [data-alogin]').click()`); await delay(180);
     assert.equal(await js(`document.querySelector('.codex-auth-dialog').dataset.state`),'ready');
-    assert.equal(await js('requests.length'),1);
+    assert.equal(await js('requests.length'),0, 'opening the sign-in screen must not submit a job');
     await js(`document.querySelector('.codex-auth-primary').click()`); await delay(180);
     assert.deepEqual((await js('requests')).at(-1),{key:'codex',action:'login',runner:'fixture-runner'});
     assert.equal(await js(`document.querySelector('.codex-auth-dialog').dataset.state`),'waiting');
@@ -245,7 +235,7 @@ if (typeof electron === 'string') {
     for (const key of ['codex']) {
       await js(`document.querySelector('[data-atoggle="fixture-local~${key}"]').click();void 0;`);
       assert.equal(await js(`document.querySelectorAll('.ag-drawer [data-amodel]').length`),0);
-      assert.match(await js(`document.querySelector('.ag-drawer .ag-model').textContent`),/自己的账号与模型/);
+      assert.match(await js(`document.querySelector('.ag-drawer .ag-model').textContent`),/仅厂商账号模型/);
       await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));void 0;`);
       report.cases.push({accountAgent:key,localModelsExcluded:true});
     }

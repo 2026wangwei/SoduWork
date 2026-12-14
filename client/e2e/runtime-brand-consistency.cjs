@@ -37,6 +37,7 @@ if (typeof electron === 'string') {
     const result = await js(`(()=>{
       const host=document.querySelector(${JSON.stringify(selector)}), icon=host?.querySelector('[data-agent-brand]');
       if(!icon)return {error:'Missing shared runtime identity',text:host?.textContent};
+      if (${JSON.stringify(surface)} === 'management') icon.scrollIntoView({block:'nearest'});
       const id=AgentBrand.canonical(${JSON.stringify(id)}),template=document.createElement('template');
       template.innerHTML=AgentBrand.html(id);
       const expected=template.content.firstElementChild;
@@ -46,7 +47,7 @@ if (typeof electron === 'string') {
       const mark=icon.querySelector('.agent-monogram,img,svg'),bounds=icon.getBoundingClientRect(),m=mark?.getBoundingClientRect();
       const range=document.createRange();if(mark)range.selectNodeContents(mark);const text=mark?.tagName==='SPAN'?range.getBoundingClientRect():m;
       const loaded=!mark||mark.tagName!=='IMG'||(mark.complete&&mark.naturalWidth>0);
-      return {actual:signature(icon),expected:signature(expected),visible:icon.checkVisibility(),
+      return {actual:signature(icon),expected:signature(expected),visible:icon.checkVisibility(),filter:mark && getComputedStyle(mark).filter,
         unobscured:[1,bounds.width/2,bounds.width-1].every(x=>icon.contains(document.elementFromPoint(bounds.x+x,bounds.y+bounds.height/2))),
         bounds:{width:bounds.width,height:bounds.height},loaded,fits:!!text&&text.left>=bounds.left-1&&text.right<=bounds.right+1&&text.top>=bounds.top-1&&text.bottom<=bounds.bottom+1};
     })()`);
@@ -54,6 +55,7 @@ if (typeof electron === 'string') {
     try {
       assert.equal(result.error, undefined); assert.deepEqual(result.actual, result.expected);
       assert.equal(result.visible, true); assert.equal(result.loaded, true); assert.equal(result.fits, true); assert.equal(result.unobscured, true);
+      if (id === 'pi') assert.equal(result.filter, 'none', 'Pi retains its three brand colors');
       assert.notEqual(result.actual.mark, '•');
     } catch (_) { report.failures.push({ surface, selector, id, result }); }
   }

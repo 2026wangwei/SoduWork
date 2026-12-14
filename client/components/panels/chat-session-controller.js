@@ -906,8 +906,6 @@
     const input = el.querySelector('#nchatInput');
     if (textOverride == null && !sendOptions?.taskId && !sendOptions?.taskExecution &&
         global.PluginDebugCard?.canContinue?.(ctx._ref)) return _sendPausedWorkflow(input, sendOptions);
-    if (textOverride == null && ctx._workCards?.pendingInstall?.(input?.value, sendOptions))
-      return ctx._workCards.submitInstall(input);
     // Keyboard and shortcut submissions follow the same catalog gate as the button.
     // Programmatic tasks still use the authoritative preflight below.
     const catalog = ctx._composerControls?.modelCatalogState?.();

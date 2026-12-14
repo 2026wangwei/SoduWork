@@ -666,12 +666,3 @@
 @media (max-width: 620px){
   .ag-drawer{width:100vw;border-left:none}
 }
-.agent-setup-chat{display:grid;gap:8px;max-width:640px;min-width:0;padding:14px 16px;margin:8px 0;
-  border:1px solid var(--line-2);border-radius:12px;background:var(--bg);color:var(--ink);overflow-wrap:anywhere}
-.agent-setup-chat header,.agent-setup-chat-ops{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
-.agent-setup-chat header span,.agent-setup-chat small{color:var(--ink-4)}
-.agent-setup-chat p,.agent-setup-chat pre{margin:0}
-.agent-setup-chat pre{max-height:12rem;overflow:auto;white-space:pre-wrap;user-select:text;
-  font:inherit;font-family:var(--font-mono,monospace);padding:6px 8px;background:var(--bg-1);border-radius:6px}
-.agent-setup-chat summary{cursor:pointer}
-.agent-setup-chat[data-state="error"]>b,.agent-setup-chat[data-state="lost"]>b{color:var(--danger)}

@@ -48,8 +48,10 @@ _NODE_IDENTITY = """(() => {
 def serial_install(fn):
     @functools.wraps(fn)
     def run(*args, **kwargs):
-        # All managed npm Agents share one dependency tree. Concurrent global
-        # installs can otherwise remove one another's platform dependencies.
+        # Staged installs hold their own provider lock. Legacy installs still
+        # share one npm tree and must serialize mutations to that tree.
+        if agent_environments.installing_key():
+            return fn(*args, **kwargs)
         with _INSTALL_LOCK:
             return fn(*args, **kwargs)
     return run
@@ -60,8 +62,8 @@ def version_tuple(value: str) -> tuple[int, int, int]:
     return tuple(int(match.group(i) or 0) for i in (1, 2, 3)) if match else (0, 0, 0)
 
 
-def private_prefix(data_root: str = "", *, key: str = "") -> str:
-    if owner := (key or (not data_root and agent_environments.installing_key())):
+def private_prefix(data_root: str = "", *, key: str = "", shared: bool = False) -> str:
+    if owner := (key or (not shared and not data_root and agent_environments.installing_key())):
         return str(agent_environments.prefix(owner))
     if not data_root:
         from .local_base import _data_root
@@ -69,8 +71,8 @@ def private_prefix(data_root: str = "", *, key: str = "") -> str:
     return os.path.join(os.path.abspath(data_root), "agent-runtimes", "npm")
 
 
-def private_root(*, key: str = "") -> str:
-    prefix = private_prefix(key=key)
+def private_root(*, key: str = "", shared: bool = False) -> str:
+    prefix = private_prefix(key=key, shared=shared)
     if not prefix:
         return ""
     return os.path.join(prefix, *(('node_modules',) if sys.platform == 'win32' else ('lib', 'node_modules')))
@@ -82,7 +84,10 @@ def private_bin_dir(prefix: str = "") -> str:
 
 
 def package_roots(legacy_root: str = "", *, key: str = "") -> list[str]:
-    return list(dict.fromkeys(p for p in (private_root(key=key), private_root(), legacy_root) if p))
+    roots = [private_root(key=key)]
+    if key and key != agent_environments.installing_key():
+        roots.append(private_root(shared=True))
+    return list(dict.fromkeys(p for p in (*roots, legacy_root) if p))
 
 
 def package_entry(package: str, command: str, legacy_root: str = "", *, key: str = "") -> str:
@@ -111,7 +116,10 @@ def package_engine(package: str, legacy_root: str = "") -> str:
 
 
 def private_bin(names, *, key: str = "") -> str:
-    for directory in dict.fromkeys(filter(None, [private_bin_dir(private_prefix(key=key)), private_bin_dir()])):
+    directories = [private_bin_dir(private_prefix(key=key))]
+    if key and key != agent_environments.installing_key():
+        directories.append(private_bin_dir(private_prefix(shared=True)))
+    for directory in dict.fromkeys(directories):
         if found := _in_bin(directory, names):
             return found
     return ""

@@ -37,7 +37,7 @@ function content(scope) {
 
 // The confirmation renderer is a dedicated sandbox, never a workspace preview
 // or a normal chat renderer. There is no renderer-supplied "consent" flag.
-function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, platform = process.platform,
+function create({ app, BrowserWindow, View, WebContentsView, ipcMain, screen, platform = process.platform,
   linuxSession = process.env.XDG_SESSION_TYPE, timeoutMs = 180000, themeSource = require('../native-theme.cjs') }) {
   const ozone = platform === 'linux' && app?.commandLine?.getSwitchValue('ozone-platform');
   const x11 = ozone === 'x11' || ((!ozone || ozone === 'auto') && linuxSession === 'x11');
@@ -100,7 +100,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, platform
       const anchoredView = wayland && !!WebContentsView && Number.isFinite(options.anchor?.left) && Number.isFinite(options.anchor?.top);
       const systemPlacement = !anchoredView && platform === 'linux' && !embedded && !x11;
       const disposers = [];
-      let window, view, timer, done = false;
+      let window, view, backdrop, timer, done = false;
       const item = { id: randomUUID(), presented: false, window: null, contents: null, overlay: anchoredView, parent, scope: options.scope === 'default' ? 'default' : 'session',
         ownerValid: () => validOwner(parent) && parent.webContents === ownerContents && ownerContents.getURL() === ownerURL &&
           (!view || parent.contentView.children.at(-1) === view) &&
@@ -114,6 +114,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, platform
           if (item.contentsId != null) pending.delete(item.contentsId);
           for (const dispose of disposers.splice(0)) dispose();
           try {
+            if (backdrop && validOwner(parent) && parent.contentView.children.includes(backdrop)) parent.contentView.removeChildView(backdrop);
             if (window && !window.isDestroyed()) window.destroy();
             if (view) {
               try {
@@ -152,7 +153,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, platform
         } else {
           const [ownerWidth, ownerHeight] = systemPlacement ? parent.getContentSize() : [];
           const bounds = item.position ? item.position(item.naturalHeight)
-            : { width: Math.min(384, ownerWidth), height: Math.min(item.naturalHeight, ownerHeight) };
+            : { width: Math.min(placement.preferredWidth, ownerWidth), height: Math.min(item.naturalHeight, ownerHeight) };
           window = new BrowserWindow({
             parent, modal: true, ...bounds,
             show: false, frame: systemPlacement, useContentSize: systemPlacement,
@@ -163,6 +164,19 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, platform
             webPreferences,
           });
           item.window = window;
+          if (View && parent.contentView) {
+            // This native layer shades embedded WebContentsViews as well as the
+            // owner renderer. The modal window continues to own all input.
+            backdrop = new View();
+            backdrop.setBackgroundColor('rgba(24, 27, 33, 0.25)');
+            const fitBackdrop = () => {
+              const { width, height } = parent.contentView.getBounds();
+              backdrop.setBounds({ x: 0, y: 0, width, height });
+            };
+            fitBackdrop();
+            parent.contentView.addChildView(backdrop);
+            on(parent.contentView, 'bounds-changed', fitBackdrop);
+          }
         }
         const wc = item.contents = (view || window).webContents;
         item.contentsId = wc.id;

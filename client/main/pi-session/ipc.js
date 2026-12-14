@@ -694,7 +694,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
             return await openLocalHistory(true, executable && !blocked);
         }
         if (local.deleted || (local.cached && !startSavedCopy) || !executable || blocked ||
-            (!startDeviceSegment && ['claude', 'harness2'].includes(local.adapterId))) return await openLocalHistory();
+            (!startDeviceSegment && Object.hasOwn(require('../agent-runtime/retired-runtimes.cjs'), local.adapterId))) return await openLocalHistory();
         // Canonical local identity wins over stale renderer projection flags.
         nativeLocal = true;
         Object.assign(opts, { adapterId: startDeviceSegment ? raw.adapterId || local.adapterId || 'pi' : local.adapterId || 'pi',

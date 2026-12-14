@@ -149,6 +149,58 @@ test('the single-file card title opens its archived revision despite a same-size
   assert.doesNotMatch(card.dataset.delivery, /"live"/);
 });
 
+test('an install card covers only its own unassigned package backups after reopening a conversation', () => {
+  const draft = { artifactId: 'draft', pluginDraft: true, relative: 'shuttle-calendar/soduwork-plugin-draft.json',
+    pluginDeliveryPaths: ['shuttle-calendar/ui/index.html', 'shuttle-calendar/ui/main.js'], at: 310 };
+  const page = { artifactId: 'page', name: 'index.html', relative: draft.pluginDeliveryPaths[0],
+    kind: 'website', primary: true, at: 250, size: 120, pluginRelativePath: 'ui/index.html' };
+  const backup = { ...page, artifactId: 'version:ui', originalArtifactId: 'page', versionId: 'ui',
+    versionHash: 'a'.repeat(64), turnId: 'pi-archive:ui', pluginRelativePath: undefined };
+  function render(files, { localReplica = true, owned = false, referenced = false, install = true } = {}) {
+    const cards = [];
+    const child = () => ({ dataset: {}, classList: { toggle() {} }, setAttribute() {}, removeAttribute() {},
+      appendChild() {}, replaceWith() {}, replaceChildren() {}, querySelector: child });
+    const document = { createElement: child, createTextNode: textContent => ({ textContent }) };
+    const rows = ['create', 'check-a', 'check-b'].map((turn, i) => ({ ownerDocument: document,
+      dataset: { chatNode: 'message:' + (2 * i + 1), deliveryTurn: turn, deliveryCurrent: String(i === 2),
+        deliveryFinal: 'true' }, querySelector: () => null, querySelectorAll: () => [], appendChild: card => cards.push(card) }));
+    if (referenced) rows[0].dataset.deliveryArchiveIds = backup.artifactId;
+    if (owned) rows[2].dataset.installOnly = 'true';
+    const plugin = { dataset: { chatNode: 'plugin-draft:draft' }, closest: () => owned ? rows[2] : null };
+    const root = { ownerDocument: document, appendChild: card => cards.push(card), querySelectorAll(selector) {
+      if (selector === '.nplugin-draft[data-chat-node]') return install ? [plugin] : [];
+      return selector === '.nmsg.ai' || selector === '.nmsg.ai,[data-task-stream]' ? rows : [];
+    } };
+    const messages = rows.flatMap((row, i) => [{ role: 'user', sentAt: 10 + 100 * i, submissionId: row.dataset.deliveryTurn },
+      { role: 'assistant', done: true, completedAt: 90 + 100 * i }]);
+    helper(document).decorate(root, [owned ? { ...draft, at: 260 } : draft, ...files], 'chat', { status: 'idle', localReplica, messages });
+    return cards.map(card => card.innerHTML);
+  }
+  for (const localReplica of [false, true]) {
+    assert.deepEqual(render([page, backup], { localReplica }), []);
+    assert.deepEqual(render([page, { ...backup, turnId: 'legacy-archive:ui' }], { localReplica, owned: true }), []);
+    assert.match(render([page, backup], { localReplica, referenced: true })[0], /version:ui/);
+  }
+  assert.deepEqual(render([{ ...backup, pluginRelativePath: 'ui/index.html' }]), []);
+  assert.deepEqual(render([backup], { owned: true }), []);
+  assert.match(render([{ ...backup, at: 50 }], { owned: true })[0], /version:ui/);
+  assert.match(render([backup])[0], /version:ui/);
+  assert.match(render([{ ...page, pluginRelativePath: undefined }, backup])[0], /version:ui/);
+  assert.match(render([page, backup], { install: false })[0], /version:ui/);
+  for (const variant of [{ originalArtifactId: 'other' }, { relative: 'other/ui/index.html' },
+    { at: 50 }, { size: 80 }, { pluginRelativePath: 'other/index.html' }, { userMessageIndex: 0 }, { turnId: 'create' }]) {
+    assert.match(render([page, { ...backup, ...variant }])[0], /version:ui/, JSON.stringify(variant));
+  }
+  const older = { ...backup, versionId: 'old', artifactId: 'version:old', versionHash: 'b'.repeat(64) };
+  const changed = { ...page, change: { after: { exists: true, path: page.relative, hash: backup.versionHash } } };
+  assert.match(render([changed, older])[0], /version:old/);
+  assert.deepEqual(render([changed, backup]), []);
+  assert.equal(render([page, backup, older]).length, 2);
+  const historical = render([page, backup, { ...older, turnId: 'create' }]);
+  assert.equal(historical.length, 1);
+  assert.match(historical[0], /version:old/);
+});
+
 for (const localReplica of [false, true]) {
   test(`named archived files retain their preview and grouped file actions in ${localReplica ? 'restored' : 'live'} chat`, () => {
     const image = Object.freeze({ kind: 'image', name: '插画.png', relative: '插画.png',

@@ -65,6 +65,8 @@ async function open(opts) {
     get model() { return model; },
     get modelRecovery() { return modelRecovery; },
     get modelSelection() { return modelSelection; },
+    get thinkingChoice() { return thinkingChoice; },
+    get setThinkingChoice() { return setThinkingChoice; },
     get openStarted() { return openStarted; },
     get opts() { return opts; },
     get persistedScope() { return persistedScope; }, set persistedScope(value) { persistedScope = value; },
@@ -235,6 +237,28 @@ async function open(opts) {
       ? accessRules.create(opts.readOnly ? 'readonly' : 'standard', effectiveCwd) : null);
   if (accessPolicy) opts.readOnly = accessPolicy.mode === 'readonly';
   let access = null;
+  let setupService;
+  const setupTools = policy => require('./agent-setup-tool.cjs').definitions({ identity, policy,
+    async invoke(args, signal) {
+      const revision = access?.policy.revision;
+      const turn = require('./agent-setup-tool.cjs').currentTurn(piSession);
+      const check = () => {
+        if (!turn || turn !== require('./agent-setup-tool.cjs').currentTurn(piSession) ||
+            closed || liveAccess.changing() || accessChanges.pending() || !access ||
+            access.policy.mode === 'readonly' || access.policy.revision !== revision ||
+            grantStore?.ownerCurrent() === false) throw Error('会话身份或工具权限已变化，请重新检查底座。');
+      };
+      check();
+      const worker = require('../agent-runtime/process-context').current();
+      let result;
+      if (worker) result = await worker.agentSetup(ref, args, revision, signal);
+      else {
+        setupService ||= require('../agent-runtime/agent-setup-service.cjs').create({ identity,
+          current: () => deviceAuth.authenticatedIdentity(app) });
+        result = await setupService.run(args, signal, check, turnQueue.active()?.id);
+      }
+      check(); return result;
+    } });
   let resources;
   const resourceReads = require('../access-control/resource-read-scope');
   let turnReadScope;
@@ -289,7 +313,9 @@ async function open(opts) {
      * execution.
      */
     if (opts.readOnly) args.tools = ['read', 'list', 'glob', 'grep'];
-    const initialThinkingLevel = opts.thinkingLevel || (goal.intent === 'goal' || opts.resumePath ? '' : 'off');
+    const savedLevel = !resetSavedModel && savedModel?.data?.name === modelName && savedProviderId === prepProviderId
+      ? savedModel.data.thinkingLevel : undefined;
+    const initialThinkingLevel = opts.thinkingLevel || savedLevel || (goal.intent === 'goal' || opts.resumePath ? '' : 'off');
     if (initialThinkingLevel) args.thinkingLevel = initialThinkingLevel;
     /*
      * Resume the original archive and cwd so previously referenced files retain their meaning.
@@ -304,7 +330,7 @@ async function open(opts) {
      * Wrap the SDK Bash tool with a default timeout while retaining its native cancellation
      * and process-tree termination behavior.
      */
-    args.customTools = [prepared[1], ...imageTools(resources),
+    args.customTools = [prepared[1], ...imageTools(resources), ...setupTools(accessPolicy),
       require('./vision-read-tool').create(sdk, args.cwd, identity, () => prep.model)];
     created = await require('./background-process').run(() => sdk.createAgentSession(args));
     require('../access-control/pi-tool-selection').restore(created.session, sdk,
@@ -441,7 +467,7 @@ async function open(opts) {
         settingsManager: nextResources.settingsManager, resourceLoader: nextResources.resourceLoader,
         sessionManager: previous.sessionManager,
         ...(policy.mode === 'readonly' ? { tools: ['read', 'list', 'glob', 'grep'] } : {}),
-        customTools: [bash, ...imageTools(nextResources),
+        customTools: [bash, ...imageTools(nextResources), ...setupTools(policy),
           require('./vision-read-tool').create(sdk, effectiveCwd, identity, () => prep.model)],
       }));
       try {
@@ -569,7 +595,26 @@ async function open(opts) {
       try { process.env.SODUWORK_HUB_ORIGIN = new URL(identity?.hub || '').origin; } catch (_) {}
     }
   }
+  const capabilities = require('../conversation/thinking-capabilities');
+  let thinkingChoice = capabilities.choice(prep.model, piSession.thinkingLevel, loaded.thinkingApi);
+  function saveChoice(name, providerId, thinkingLevel) {
+    piSession.sessionManager.appendCustomEntry('soduwork.model.selection',
+      { name, ...(providerId ? { providerId } : {}), thinkingLevel });
+  }
+  function setThinkingChoice(level) {
+    if (!thinkingChoice.supported || !thinkingChoice.levels.includes(level))
+      return { ok: false, reason: '当前模型不支持此思考强度', thinking: thinkingChoice };
+    if (level !== thinkingChoice.level) {
+      const selected = modelSelection.view();
+      try { saveChoice(selected.name, selected.providerId, level); }
+      catch (_) { return { ok: false, reason: '思考强度未能保存，请重试', thinking: thinkingChoice }; }
+      thinkingChoice = { ...thinkingChoice, level, enabled: level !== 'off' };
+      _emit({ kind: 'thinking-level', level });
+    }
+    return { ok: true, thinking: thinkingChoice };
+  }
   const modelSelection = require('../conversation/model-selection').create({
+    captureThinkingLevel: () => thinkingChoice.level,
     name: modelName, model: prep.model, providerId: prepProviderId,
     generation: modelConfig.generation,
     resolve: async (name, providerId) => {
@@ -584,8 +629,15 @@ async function open(opts) {
       }
       return modelConfig.fetchSelection(identity, name, 8000, global.fetch, false, 'pi', { app, providerId });
     },
-    persist: (name, providerId) => piSession.sessionManager.appendCustomEntry('soduwork.model.selection',
-      { name, ...(String(providerId || '').trim() ? { providerId: String(providerId).trim() } : {}) }),
+    persist(name, providerId, next) {
+      const selected = modelSelection.view();
+      const preference = name === selected.name && providerId === selected.providerId ? thinkingChoice.level
+        : next.thinkingLevel || resources.settingsManager.getModelThinkingLevel?.('soduwork', next.id)
+          || resources.settingsManager.getDefaultThinkingLevel?.() || thinkingChoice.level;
+      const choice = capabilities.choice(next, preference, loaded.thinkingApi);
+      saveChoice(name, providerId, choice.level);
+      thinkingChoice = choice;
+    },
     changed: () => _emit({ kind: 'model-selection' }),
     async apply(next) {
       if (next.modality === 'image') {
@@ -640,7 +692,12 @@ async function open(opts) {
       runtime.registerProvider('soduwork', require('../conversation/model-selection').piProvider(next.model));
       const target = configureLocalTransport(runtime.getModel('soduwork', next.model.id), next.model);
       if (!target) return { ok: false, reason: '模型对话凭据刷新后模型不可用，请重试' };
+      const turnLevel = piSession.thinkingLevel;
       await piSession.setModel(target);
+      if (piSession.thinkingLevel !== turnLevel) {
+        const restored = capabilities.setLevel(piSession, turnLevel);
+        if (!restored.ok) return { ok: false, reason: restored.reason };
+      }
       require('./context-recovery').configure(resources.settingsManager, target.contextWindow);
       model = target;
       prep.model = next.model;
@@ -679,7 +736,7 @@ async function open(opts) {
         modelRuntime: runtime, cwd: effectiveCwd, agentDir: prep.agentDir,
         settingsManager: nextResources.settingsManager, resourceLoader: nextResources.resourceLoader,
         sessionManager: previous.session.sessionManager,
-        customTools: [bash, ...imageTools(nextResources),
+        customTools: [bash, ...imageTools(nextResources), ...setupTools(previous.policy),
           require('./vision-read-tool').create(sdk, effectiveCwd, identity, () => prep.model)],
       }));
       try {
@@ -762,6 +819,10 @@ async function open(opts) {
       await modelSelection.applyForTurn(next.options.modelName, next.options.modelProviderId);
       next.preparingAt = 0;
       if (next.stopRequested) return { ok: true, cancelled: true, manualStop: true };
+      if (next.options.thinkingLevel && prep.model.modality !== 'image' && piSession.thinkingLevel !== next.options.thinkingLevel) {
+        const applied = capabilities.setLevel(piSession, next.options.thinkingLevel);
+        if (!applied.ok) throw new Error(applied.reason);
+      }
       if (next.options.summaryReceipt) return modelRecovery.summarize(state, next);
       next.messageFrom = piSession.messages?.length || 0;
       next.toolFrom = acc.state.tools.length;

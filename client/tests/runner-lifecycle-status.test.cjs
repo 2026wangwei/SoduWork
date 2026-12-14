@@ -90,6 +90,45 @@ async function fixture(t, options = {}) {
     report: data => children.at(-1).stdout.emit('data', '@@SODUWORK_RUNNER_STATUS@@' + JSON.stringify(data) + '\n') };
 }
 
+test('local enterprise credentials are sent only to a Runner with the selected provider adapter', async t => {
+  const f = await fixture(t), child = f.children[0], messages = [];
+  const prefix = '@@SODUWORK_LOCAL_RPC@@';
+  let advertised = '';
+  t.mock.method(child.stdin, 'write', line => {
+    const { id, message } = JSON.parse(line.slice(prefix.length));
+    messages.push(message);
+    const data = message.op === 'runtime.detect' ? { managedProvider: advertised } : { jobId: 'synthetic' };
+    queueMicrotask(() => child.stdout.emit('data', prefix + JSON.stringify({ id, ok: true, result: { ok: true, data } }) + '\n'));
+    return true;
+  });
+  const probe = { key: 'copilot', llm: { key: 'synthetic-test-credential' } };
+  assert.equal((await f.rpc('agent.probe', probe)).code, 'MANAGED_PROVIDER_UNAVAILABLE');
+  assert.deepEqual(messages.map(m => m.op), ['runtime.detect']);
+  assert.ok(!JSON.stringify(messages).includes(probe.llm.key));
+  advertised = 'copilot-openai-completions';
+  assert.ok((await f.rpc('agent.probe', probe)).ok);
+  assert.deepEqual(messages.map(m => m.op), ['runtime.detect', 'runtime.detect', 'agent.probe']);
+});
+
+test('a legacy Runner cannot accept vendor model requests or discard an explicit enterprise effort', async t => {
+  const f = await fixture(t), child = f.children[0], messages = [];
+  const prefix = '@@SODUWORK_LOCAL_RPC@@';
+  t.mock.method(child.stdin, 'write', line => {
+    const { id, message } = JSON.parse(line.slice(prefix.length));
+    messages.push(message);
+    const data = { managedProvider: 'copilot-openai-completions' };
+    queueMicrotask(() => child.stdout.emit('data', prefix + JSON.stringify({ id, ok: true, result: { ok: true, data } }) + '\n'));
+    return true;
+  });
+  const cfg = { local_cli: 'copilot', agentModelSource: 'vendor', agentExecution: { model: 'demo' } };
+  assert.equal((await f.rpc('job.dispatch', { cfg })).ok, false);
+  assert.equal((await f.rpc('job.dispatch', { cfg: { ...cfg, llm: { key: 'fixture-value' } } })).ok, false);
+  const managed = { local_cli: 'copilot', agentModelSource: 'managed', llm: { thinkingLevel: 'high', key: 'fixture-value' } };
+  assert.equal((await f.rpc('job.dispatch', { cfg: managed })).ok, false);
+  assert.deepEqual(messages.map(row => row.op), ['runtime.detect', 'runtime.detect']);
+  assert.equal(JSON.stringify(messages).includes('fixture-value'), false);
+});
+
 test('a dispatch timeout can only verify absence through its original local pipe', async t => {
   const f = await fixture(t), original = f.children[0];
   const pending = f.rpc('job.dispatch', { dispatchId: 'synthetic' });

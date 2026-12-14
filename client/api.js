@@ -2190,17 +2190,22 @@
         .filter(function (agent) { return !['claude', 'harness2'].includes(agent.key); });
       var hubModels = Array.isArray(data.models) ? data.models : [];
       var models = localRows.concat(hubModels);
-      var firstModel = models[0];
+      // Device-owned models currently implement the OpenAI-compatible protocol.
+      var completionsModels = localRows.concat(hubModels.filter(row =>
+        !row.providerKind || row.providerKind === 'openai-compat'));
       agents = agents.map(function (agent) {
         var selected = localDefaults?.selections?.[agent.key];
         if (agent.modelPick === false || ['codex'].includes(agent.key)) return agent;
+        var choices = agent.managedProvider ? completionsModels : models;
+        var firstModel = choices[0];
         var savedModel = selected?.configured ? selected.modelName : agent.model || '';
         var missing = selected?.configured ? selected.unavailable : agent.modelGone ||
-          (savedModel && !models.some(row => row.name === savedModel));
+          (savedModel && !choices.some(row => row.name === savedModel));
         // Use the first available model only when no valid preference remains.
         // Resolve from the displayed local-first catalog without rewriting it.
         var pinnedHubModel = !selected?.configured && Boolean(agent.modelProviderId);
-        var automatic = !pinnedHubModel && agent.modelPick === true && firstModel && (!savedModel || missing);
+        var automatic = !pinnedHubModel && agent.modelPick === true && firstModel &&
+          (!savedModel || missing && !agent.managedProvider);
         if (automatic && (firstModel.localOnly !== true ||
             localDefaults && global.soduWorkAPI?.localAgentModels?.probe)) {
           selected = { configured: true, modelName: firstModel.name, unavailable: false,
@@ -2228,7 +2233,7 @@
       // Never reuse first-machine compatibility fields returned by an older Hub.
       var hubModelCount = typeof data.modelCount === 'number' ? data.modelCount : null;
       return { machines: [machine], agents: agents, env: machine.env || {}, execution: 'runner',
-        models: models,
+        models: models, completionsModels: completionsModels,
         modelCount: hubModelCount == null ? (localRows.length ? localRows.length : null) : hubModelCount + localRows.length,
         localModelCount: localRows.length };
     },
@@ -2315,6 +2320,15 @@
           ...(providerId ? { providerId } : {}) })
       });
       if (!sameDomainScope(scope)) throw staleTaskScope();
+      if (defaults && !defaults.selections?.[key]?.configured) {
+        var current = await localAgentDefaults(scope);
+        if (!current || current.scopeKey !== defaults.scopeKey) throw staleTaskScope();
+        if (current.selections?.[key]?.configured) {
+          await invalidateDomain('models', scope);
+          throw Object.assign(new Error('云端已保存模型，本机选择同时发生了变化，请核对当前底座的模型。'),
+            { code: 'LOCAL_AGENT_MODEL_CONFLICT' });
+        }
+      }
       if (defaults?.selections?.[key]?.configured) {
         await global.soduWorkAPI.localAgentModels.remove({ agentId: key, scopeKey: defaults.scopeKey,
           expectedRevision: defaults.revision });

@@ -5,7 +5,7 @@ const sources = require('./agent-source.cjs');
 const nativeSource = require('./native-agent-source.cjs');
 // Historical provenance outlives the installable-runtime catalog (for example
 // a retired adapter still has an existing brand and archived conversations).
-const historicalIds = new Set(['pi', 'codex', 'codex-harness', 'opencode', 'claude', 'qwen', 'dsh', 'harness2']);
+const historicalIds = new Set(Object.keys(require('../agent-runtime/retired-runtimes.cjs')));
 const known = id => typeof id === 'string' && (historicalIds.has(id) || sources.normalize({ agentId: id }));
 const recordSources = new WeakMap();
 const arraySources = new WeakMap();

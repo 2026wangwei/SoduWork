@@ -45,6 +45,25 @@ class DesktopClock:
 
 
 class LocalStartupTests(unittest.TestCase):
+    def test_windows_hub_accept_survives_a_disconnected_peer(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from tools.dev import local_server
+
+        reset = OSError("peer disconnected")
+        reset.winerror = 64
+        listener = MagicMock()
+        listener.fileno.return_value = 10
+        accept = AsyncMock(side_effect=[reset, ("connection", "address")])
+        self.assertEqual(asyncio.run(local_server.accept_client(accept, listener)), ("connection", "address"))
+        self.assertEqual(accept.await_count, 2)
+        for failure in (PermissionError(), asyncio.CancelledError()):
+            with self.assertRaises(type(failure)):
+                asyncio.run(local_server.accept_client(AsyncMock(side_effect=failure), listener))
+        listener.fileno.return_value = -1
+        with self.assertRaises(OSError):
+            asyncio.run(local_server.accept_client(AsyncMock(side_effect=reset), listener))
+
     def test_requirement_diagnostics_opt_in_reaches_only_desktop(self):
         destination = str(self.state / 'diagnostic-records')
         with patch.dict(os.environ, {'SODUWORK_REQUIREMENT_DIAGNOSTICS_DIR': destination}), \

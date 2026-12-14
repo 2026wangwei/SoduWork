@@ -114,7 +114,7 @@ function continuationPrompt(attempt, reason, workflowOutputFiles) {
     reason === 'reasoning-limit'
       ? '上次输出额度耗在思考上。保留用户已给的选择，直接完成一个较小的未完成步骤：需要交付文件就用一次必要工具调用做出最小可用的初稿，需要回答就直接给出简洁答复。对已委托的设计偏好采用合理默认值，遵守已给定的限制和操作审批。'
       : reason === 'missing-answer'
-      ? '上一轮只返回了思考内容，尚未提供最终答复。请继续给出原请求的最终答复，不要复述思考过程，也不要把思考或计划称作已完成的结果。'
+      ? '上一轮只返回了思考内容。若原请求是咨询，请直接简要回答；若要求制作或修改成果，请先用已授权的合适工具完成一个可验证的步骤，再根据实际结果继续。保留用户原有约束，只报告真实进展。'
       : semantic
       ? '上一条回复在声明下一步动作后提前结束。请立即执行刚才承诺的动作，不要再次复述计划，也不要等待用户发送“继续”。'
       : '上一条回复因为单轮输出长度上限被截断。请从中断处自然接着完成，不要重复已经说过的内容。',
@@ -187,7 +187,8 @@ async function complete(session, accumulator, initialPrompt, initialOptions, hoo
       previousReceipts ||= new Set();
       for (const tool of (accumulator.state.tools || []).slice(toolFrom)) previousReceipts.add(receipts.get(tool));
       recoveryPrompts.push(nextPrompt);
-      await withReasoningRecovery(session, recoveryPrompts, run);
+      const unanswered = !explicitRecovery && continuations === 1 && turnToolFrom === toolFrom;
+      await withReasoningRecovery(session, recoveryPrompts, run, unanswered ? initialPrompt : undefined);
     } else await run();
     loopDetected = looksLikeOutputLoop(accumulator, messageFrom, turnToolFrom, previousText);
     why = reason();

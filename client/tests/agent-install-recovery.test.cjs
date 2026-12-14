@@ -19,6 +19,10 @@ test('account runtimes expose installation and a separate execution test once de
     const agent = { key: 'fixture', name: 'Fixture ACP', state: 'missing', installed: false, installer,
       modelPick: false, installHow: 'Install the provider CLI and its adapter.', configHow: 'Sign in on this machine.' };
     assert.match(f._agRowHtml(agent, { runnerId: 'office' }), /data-ainstall="office~fixture"/);
+    assert.match(f._agRowHtml(agent, {}), /仅厂商账号模型/);
+    assert.match(f._agRowHtml({ ...agent, modelPick: true }, {}), /支持企业模型/);
+    assert.match(f._agBodyHtml({ ...agent, cliModelConfig: true }), /CLI 自行配置模型/);
+    assert.match(f._agBodyHtml({ ...agent, modelMode: 'managed' }), /请更新执行机以使用企业模型/);
     assert.ok(f._agBodyHtml(agent, '', 'office~fixture').includes(agent.installHow));
     Object.assign(agent, { state: 'ready', installed: true });
     const status = f._agPresentation(agent, 'office~fixture');
@@ -27,6 +31,114 @@ test('account runtimes expose installation and a separate execution test once de
     assert.match(f._agBodyHtml(agent, '', 'office~fixture'), /data-aprobe="office~fixture"/);
     assert.equal(f._agPresentation({ ...agent, probe: { ok: true, at: 123 } }, 'office~fixture').label, '测通了');
   }
+});
+
+test('managed runtime details show the installed and target versions of the isolated interpreter', () => {
+  const f = fixture();
+  const agent = { key: 'openclaw', installed: true, state: 'ready', canUpdate: true, installer: 'npm' };
+  const dependency = { scope: 'agent', runtime: 'node', installedVersion: '24.18.0', version: '24.24.0' };
+  const render = fields => f._agBodyHtml({ ...agent, dependencyEnvironment: { ...dependency, ...fields } });
+  assert.match(render({}), /Node\.js 24\.18\.0 → 24\.24\.0/);
+  assert.match(render({ runtime: 'python', installedVersion: '3.12.15', version: '3.12.15' }), /Python 3\.12\.15</);
+  assert.doesNotMatch(render({ scope: 'system' }), /24\.18\.0/);
+  assert.doesNotMatch(render({ installedVersion: '' }), /24\.24\.0/);
+});
+
+test('a dual-source runtime without an enterprise model explains the local vendor account route', () => {
+  const f = fixture();
+  const agent = { key: 'mcode', name: 'MiniMax Code', vendorModels: true, modelMode: 'managed',
+    modelPick: true, installed: true, setupState: 'nollm' };
+  assert.match(f._agRowHtml(agent, {}), /厂商账号模型与企业模型/);
+  const view = f._agPresentation(agent);
+  assert.equal(view.label, '企业模型待配置');
+  assert.match(view.reason, /本机对话中选择账号模型/);
+  assert.equal(view.canProbe, false);
+});
+
+test('vendor configuration opens the matching instructions for each dual-source CLI and Claude', () => {
+  const f = fixture();
+  const { agents } = require('../../hub-backend/app/agent_catalog.json');
+  const commands = { codebuddy: [], copilot: ['login'], mcode: [], 'claude-acp': ['--cli', 'auth', 'login'] };
+  for (const [key, args] of Object.entries(commands)) {
+    const { install, modelMode } = agents.find(row => row.id === key);
+    assert.deepEqual(install.accountArgs, args);
+    const agent = { key, modelPick: modelMode === 'managed', vendorModels: true, installed: true, state: 'ready',
+      accountSetup: { command: 'selected-cli ' + args.join(' '), shell: 'sh' }, accountGuide: install.accountGuide,
+      accountHow: install.accountHow, configHow: install.config_how };
+    const render = overrides => f._agBodyHtml({ ...agent, ...overrides }, '', 'office~' + key);
+    const html = render();
+    assert.match(html, /data-config-mode="account"/);
+    assert.ok(html.split('data-account-setup')[1].includes(install.accountHow), key);
+    assert.ok(html.includes('data-aguide="' + install.accountGuide + '"'), key);
+    assert.match(html, /data-acopycmd/);
+    const older = render({ accountSetup: null });
+    assert.match(older, /data-account-setup/);
+    assert.ok(older.includes(install.accountGuide));
+    assert.doesNotMatch(older, /data-acopycmd/);
+    if (agent.modelPick) assert.doesNotMatch(render({ vendorModels: false }), /data-account-setup|data-config-mode="account"/);
+  }
+});
+
+test('gateway and provider setup commands open CLI instructions and use one copyable command', () => {
+  const f = fixture();
+  const { agents } = require('../../hub-backend/app/agent_catalog.json');
+  for (const key of ['openclaw', 'reasonix']) {
+    const { install } = agents.find(row => row.id === key);
+    const agent = { key, modelPick: false, cliModelConfig: true, installed: true, state: 'ready',
+      accountSetup: { command: 'fixture ' + install.accountArgs.join(' '), shell: 'sh' },
+      accountHow: install.config_how, configHow: install.config_how, setupCommandKind: install.setupCommandKind };
+    const html = f._agBodyHtml(agent, '', 'office~' + key);
+    assert.match(html, /data-config-mode="cli"/);
+    assert.doesNotMatch(html, /data-config-mode="account"|官方账号授权/);
+    assert.match(html, /data-account-setup data-cli-config/);
+    assert.equal(html.split('data-acopycmd').length, 2);
+    assert.equal(html.split(install.config_how).length, 2);
+  }
+});
+
+test('an older Runner keeps installed packages manageable and explains the required model adapter update', () => {
+  const f = fixture();
+  const key = 'office~mcode', machine = { runnerId: 'office' };
+  const agent = { key:'mcode', name:'MiniMax Code', installer:'npm', installed:true, canUninstall:true,
+    state:'unknown', setupState:'unknown', modelMode:'managed', modelPick:false,
+    why:'所选执行机尚未支持这个底座的企业模型接入，请先更新并重启该 Runner。' };
+  const card = f._agRowHtml(agent, machine), detail = f._agBodyHtml(agent, '', key);
+  assert.match(card, /需更新执行机/);
+  assert.match(card, /查看更新说明/);
+  assert.ok(card.includes(agent.why) && detail.includes(agent.why));
+  assert.doesNotMatch(card, /支持企业模型|data-arefresh|data-aprobe/);
+  assert.match(detail, /data-aunin="office~mcode"/);
+  assert.doesNotMatch(detail, /data-aprobe|data-amodel/);
+  const missing = { ...agent, state:'missing', setupState:'missing', installed:false, canUninstall:false };
+  assert.match(f._agRowHtml(missing, machine), /data-ainstall="office~mcode"/);
+  assert.match(f._agRowHtml(missing, machine), /请更新执行机以使用企业模型/);
+});
+
+test('a retired Runner-owned package only offers confirmed removal on its original machine', async () => {
+  const f = fixture(), calls = [], ak = 'office~qwenpaw';
+  f.agent = { key:'qwenpaw', name:'QwenPaw', installer:'managed', cleanupOnly:true, canUninstall:true,
+    installSupported:false, present:false, installed:false, setupState:'retired', modelPick:false };
+  vm.runInContext('_agData.machines[0].agents=[agent]', f);
+  f.SoduWorkAPI = {agentInstall: async (...args) => { calls.push(args); return {jobId:'removal'}; }};
+  f._agRender = () => {};
+  f._agPoll = () => {};
+  const card = f._agRowHtml(f.agent, {runnerId:'office'});
+  assert.match(card, /QwenPaw/);
+  assert.match(card, /data-aunin="office~qwenpaw"/);
+  assert.match(card, /卸载受管副本/);
+  const blocked = /data-ainstall|data-aprobe|data-acheck|data-alogin|data-amodel|data-arefresh|仅厂商账号模型/;
+  assert.doesNotMatch(card + f._agBodyHtml(f.agent, '', ak), blocked);
+  for (const action of ['install', 'repair', 'update', 'check', 'probe', 'login']) await f._agRun(ak, action);
+  let clicked;
+  f._agBind({querySelectorAll: selector => selector === '[data-aunin]' ? [{
+    addEventListener: (_name, callback) => { clicked = callback; }, getAttribute: () => ak,
+  }] : []});
+  clicked();
+  assert.equal(vm.runInContext('_agOpen', f), ak);
+  assert.match(f._agBodyHtml(f.agent, '', ak), /data-adoun="office~qwenpaw"/);
+  assert.deepEqual(calls, []);
+  await f._agRun(ak, 'uninstall');
+  assert.deepEqual(calls, [['qwenpaw', 'uninstall', 'office']]);
 });
 
 test('platform-limited packages and the remote Muse bridge offer their applicable next step', async () => {
@@ -145,36 +257,39 @@ test('only Codex present leaves the DeepSeek adapter and other assistants indepe
   }
 });
 
-test('repair routes to the selected machine and blocks duplicate actions while accepting the job', async () => {
-  const f = fixture(), calls = [];
-  let accept;
-  f.SoduWorkAPI = { agentInstall: (...args) => {
-    calls.push(args); return new Promise(resolve => { accept = resolve; });
-  } };
-  f._agRender = () => {};
-  f._agPoll = () => {};
-  const started = f._agRun('office~dsh', 'repair');
-  await f._agRun('office~dsh', 'repair');
+test('repair opens an ordinary Pi draft for the exact Runner, and a running job blocks duplicate requests', async () => {
+  const f = fixture(), opened = [];
+  f.closeAgentsPanel = () => {};
+  f.openCreateEntry = payload => opened.push(payload);
+  f.SoduWorkAPI = { agentInstall: () => assert.fail('Draft creation must not mutate the Runner') };
   await f._agRun('office~dsh', 'install');
-  assert.deepEqual(calls, [['dsh', 'update', 'office']]);
-  for (const html of [f._agRowHtml(broken, { runnerId: 'office' }),
-    f._agBodyHtml(broken, 'repair', 'office~dsh')]) {
-    assert.match(html, /data-ainstall="office~dsh" disabled/);
-  }
-  accept({ jobId: 'accepted' });
-  await started;
-  assert.equal(vm.runInContext('_agJobs["office~dsh"].jobId', f), 'accepted');
-  assert.match(f._agJobHtml({ key: 'office~dsh', action: 'repair', state: 'running' }), /正在修复安装/);
-  assert.match(f._agJobHtml({ key: 'office~dsh', action: 'repair', state: 'done', ok: false }), /修复未完成/);
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].adapterId, 'pi');
+  assert.match(opened[0].prefill, /修复.*DeepSeek Harness|DeepSeek Harness.*修复/s);
+  assert.match(opened[0].prefill, /执行机 ID：office/);
+  assert.match(opened[0].prefill, /底座 ID：dsh/);
+  vm.runInContext('_agJobs["office~dsh"]={state:"running"}', f);
+  await f._agRun('office~dsh', 'repair');
+  assert.equal(opened.length, 1);
+  assert.match(f._agRowHtml(broken, { runnerId: 'office' }), /data-ainstall="office~dsh" disabled/);
 });
 
-test('failed repair submission leaves an enabled retry without claiming success', async () => {
-  const f = fixture();
-  f.SoduWorkAPI = { agentInstall: async () => { throw Error('offline'); } };
-  f._agRender = () => {};
-  await f._agRun('office~dsh', 'repair');
-  assert.equal(vm.runInContext('_agJobs["office~dsh"].ok', f), false);
-  assert.doesNotMatch(f._agRowHtml(broken, { runnerId: 'office' }), /data-ainstall="office~dsh" disabled/);
+test('external copies are not upgraded in place, including on legacy Runners', async () => {
+  const f = fixture(), entries = [];
+  f.closeAgentsPanel = () => {};
+  f.openCreateEntry = payload => entries.push(payload);
+  f.fixtureAgent = { ...broken, key:'fixture', name:'Fixture', installer:'npm', installed:true, state:'ready',
+    warnNow:'', verFrom:'cli', canUninstall:false };
+  vm.runInContext('_agData.machines[0].agents=[fixtureAgent]', f);
+  for (const overrides of [{}, { canUpdate:false, canUninstall:true }, { canUpdate:true, bundled:true }]) {
+    const a = {...f.fixtureAgent, ...overrides};
+    assert.doesNotMatch(f._agBodyHtml(a,'ready','office~fixture'), /data-aupdate=/);
+  }
+  await f._agRun('office~fixture', 'update');
+  assert.equal(entries.length, 0);
+  f.fixtureAgent.canUpdate = true;
+  await f._agRun('office~fixture', 'update');
+  assert.match(entries[0].prefill, /升级/);
 });
 
 test('losing the Runner job record releases the install button while transient unavailability keeps polling', async () => {

@@ -40,7 +40,7 @@ def command(exe, args, ws, cfg, profile):
     return [*actual[:actual.index("--") + 1], *peer, "--acp-fixture"]
 local_process._command_argv = command
 def environment(profile, *_args, **_kwargs):
-    if profile is local_base._PROFILES["museapp"]:
+    if profile is local_base._PROFILES.get("museapp"):
         return original_env(profile, *_args, **_kwargs)
     if profile is local_base._PROFILES["opencode"]:
         from tests.opencode_peer_session import environment as opencode_environment

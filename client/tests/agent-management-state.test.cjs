@@ -16,6 +16,22 @@ const machine = agents => ({ runnerId: 'computer', scope: 'current-instance', la
 const base = { key: 'opencode', name: 'OpenCode', installed: true, present: true,
   state: 'ready', version: '1.18.18', bin: 'opencode.exe', model: 'selected-model' };
 
+test('local, account-added and enterprise model sources remain distinguishable in management', () => {
+  const f = fixture();
+  f.run("_agData={models:[{name:'local:opaque',label:'Personal'},{name:'hub-private',label:'Personal',own:true},{name:'shared',label:'Personal'}]}");
+  const html = f.context._agModelHtml({modelPick:true,key:'pi'});
+  for (const kind of ['本机模型','账号添加的模型','企业模型']) assert.ok(html.includes('Personal · ' + kind));
+});
+
+test('an unpinned duplicate name stays unresolved until the user chooses its provider', () => {
+  const f = fixture();
+  f.run("_agData={models:[{name:'shared',providerId:'a'},{name:'shared',providerId:'b'}]}");
+  const pair = { modelPick:true, key:'pi', model:'shared' };
+  assert.match(f.context._agModelHtml(pair), /selected disabled>shared · 请选择模型服务商/);
+  assert.doesNotMatch(f.context._agModelHtml({ ...pair, modelProviderId:'b' }), /请选择模型服务商/);
+  assert.match(f.context._agModelHtml({ ...pair, modelProviderId:'missing' }), /selected disabled>shared（已不可用）/);
+});
+
 test('managed Agent defaults disclose Anthropic incompatibility while account-based Agents remain unchanged', () => {
   const f = fixture();
   f.run("_agData={models:[{name:'anthropic-model',providerKind:'anthropic'},{name:'openai-model',providerKind:'openai-compat'}]}");
@@ -28,6 +44,18 @@ test('managed Agent defaults disclose Anthropic incompatibility while account-ba
   f.run("_agData={models:[{name:'openai-model',providerKind:'openai-compat'}]}");
   assert.doesNotMatch(f.context._agModelHtml({ modelPick: true, key: 'pi', model: 'openai-model' }), /ag-model-warn/);
   assert.doesNotMatch(f.context._agModelHtml({ modelPick: false, key: 'codex', model: 'anthropic-model' }), /OpenAI 兼容/);
+});
+
+test('enterprise ACP model menus offer only compatible services and preserve an unavailable choice', () => {
+  const f = fixture();
+  f.run("_agData={models:[{name:'native',providerKind:'anthropic'},{name:'compatible'}],completionsModels:[{name:'compatible'}]}");
+  const agent = { modelPick: true, key: 'copilot', managedProvider: 'copilot-openai-completions' };
+  const html = f.context._agModelHtml(agent);
+  assert.match(html, /value="compatible"/);
+  assert.doesNotMatch(html, /value="native"/);
+  assert.match(f.context._agModelHtml({ ...agent, model: 'native', modelGone: true }), /native（已不可用）/);
+  f.run('_agData.completionsModels=[]');
+  assert.match(f.context._agModelHtml(agent), /OpenAI Chat Completions/);
 });
 
 test('Agent management renders only this client even when cloud and other instances share its label', () => {
@@ -161,7 +189,8 @@ test('unknown Codex login keeps installation facts but offers connection instead
   const status = f.context._agPresentation(a);
   assert.equal(status.installed, true);
   assert.equal(status.canProbe, false);
-  assert.equal(status.primaryAction, 'login');
+  assert.equal(status.primaryAction, 'configure');
+  assert.equal(status.configMode, 'account');
   assert.equal(status.state, 'unknown');
 });
 
@@ -310,7 +339,7 @@ test('scope changes clear cached agents and jobs and reject late reads and job r
   f.context.SoduWorkAPI.localAgentSetup = () => new Promise(resolve => { resolveRead = resolve; });
   const read = f.context._agLoad(true);
   f.context.SoduWorkAPI.agentInstall = () => new Promise(resolve => { resolveJob = resolve; });
-  const job = f.context._agRun('computer~opencode', 'install');
+  const job = f.context._agRun('computer~opencode', 'check');
   f.listeners['soduwork-data-scope-changed']();
   resolveRead({ agents: [base] }); resolveJob({ jobId: 'old-account' }); await Promise.all([read, job]);
   assert.equal(f.run('_agData'), null); assert.equal(f.run('_agLoaded.agents'), false);
@@ -347,6 +376,23 @@ test('stale cloud actions cannot start jobs from the local Agent surface', async
   assert.deepEqual(calls, [['opencode', '', 'computer']]);
   assert.equal(f.run(`_agJobs['computer~opencode'].jobId`), 'computer');
   assert.equal(f.run(`_agJobs['cloud~opencode'].jobId`), 'previous-cloud-job');
+});
+
+test('management confirms the visible model and provider after saving the exact selection', async () => {
+  const f = fixture();
+  const selected = { name: 'private-alias', label: 'Shared model', providerId: 'provider-id', provider: 'Team' };
+  const value = JSON.stringify([selected.providerId, selected.name]);
+  let onChange, notice;
+  f.context.selected = selected;
+  f.run('_agData={agents:[],models:[selected]}');
+  f.context._agLoad = async () => {};
+  f.context.petSay = text => { notice = text; };
+  f.context.SoduWorkAPI.setAgentModel = async (...args) => assert.deepEqual(args, ['pi', selected.name, selected.providerId]);
+  const select = { value, getAttribute: () => 'pi', addEventListener: (_, fn) => { onChange = fn; } };
+  f.context._agBind({querySelectorAll: selector => selector === '[data-amodel]' ? [select] : []});
+  await onChange();
+  assert.match(notice, /Shared model · Team/);
+  assert.doesNotMatch(notice, /provider-id|private-alias/);
 });
 
 test('changing a model invalidates completed probe evidence while preserving every running job', async () => {

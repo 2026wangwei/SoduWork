@@ -528,7 +528,7 @@ _PERSIST_KEYS += ("accessPolicy", "nextAccessPolicy", "appliedAccessPolicy", "sk
 _PERSIST_KEYS += ("conversationMode", "turnStartSeq", "admissionKey", "reasoningEffort", "codexTransport")
 _PERSIST_KEYS += ("goalContract", "goalState", "goalUserPending", "goalTurnOwned")
 _PERSIST_KEYS += ("turnEndIdentity", "admissionStartSeq", "answerContinuationRound")
-_PERSIST_KEYS += ("usageReceipts", "modelLocalOnly", "activeUsageOwner", "modelSelectionName", "providerId")
+_PERSIST_KEYS += ("usageReceipts", "modelLocalOnly", "activeUsageOwner", "modelSelectionName", "providerId", "agentModelSource")
 _PERSIST_KEYS += ("eventDestination", "desktopDeliveryKey")
 
 
@@ -944,6 +944,9 @@ def _reclaim_missing(only_ref: str | None = None) -> dict:
         run["proc"] = None
         run["queue"] = []
         run["cfg"] = {}
+        if run.get("agentModelSource") == "vendor":
+            run["cfg"].update(agentModelSource="vendor", agentExecution={
+                "model": run.get("model") or "", "reasoningEffort": run.get("reasoningEffort") or ""})
         if run.get("cli") == "codex" and run.get("codexTransport") == _account_acp.TRANSPORT:
             run["cfg"][_account_acp.TRANSPORT_KEY] = _account_acp.TRANSPORT
         pending_policy = run.get("nextAccessPolicy")
@@ -1200,6 +1203,10 @@ def bind_command_environment(env: dict, argv: list[str]) -> dict:
         command = argv[separator + 1:]
         if command and "--agent-name" in argv[:separator]:
             key = argv[argv.index("--agent-name") + 1]
+            if (key == "omp" and env.get("PI_CODING_AGENT_DIR")
+                    and (_acp_agents.CATALOG.get(key) or {}).get("managedProvider") == "omp-openai"
+                    and "--config" not in command):
+                argv.extend(["--config", str(Path(env["PI_CODING_AGENT_DIR"]) / "config.yml")])
             if (_acp_agents.CATALOG.get(key) or {}).get("pythonPackage"):
                 from . import agent_python_packages
                 agent_python_packages.bind_environment(env, key, command[0])
@@ -1219,7 +1226,18 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
 
     That internal exception does not obtain credentials or authorize a managed turn.
     """
-    env = dict(os.environ)
+    acp_key = str(prof.get("acp_key") or "")
+    managed_provider = (_acp_agents.CATALOG.get(acp_key) or {}).get("managedProvider")
+    vendor = (cfg or {}).get("agentModelSource") == "vendor"
+    if vendor:
+        from . import agent_execution_options, enterprise_acp
+        agent_execution_options.vendor_options(acp_key, cfg)
+        env = enterprise_acp.vendor_environment(os.environ, acp_key)
+    elif managed_provider:
+        from . import enterprise_acp
+        env = enterprise_acp.isolated_environment(os.environ, acp_key)
+    else:
+        env = dict(os.environ)
     from . import runtime_images
     env.pop(runtime_images.ENV_KEY, None)
     if cfg.get(runtime_images.CFG_KEY):
@@ -1302,7 +1320,7 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
     # Add repository hosts to NO_PROXY while preserving system proxies for other requests.
     # Set this before the needs_llm early return so agents using native accounts also inherit it.
     _git_host_no_proxy(env, str((cfg or {}).get("repoGitUrl") or ""))
-    if not prof.get("needs_llm"):
+    if vendor or not prof.get("needs_llm"):
         if prof.get("acp_key"):
             _acp_agents.home_env(prof["acp_key"], env, runtime_root or _data_root())
         if prof is _PROFILES.get("codex"):
@@ -1314,7 +1332,11 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
     base, key, model = llm.get("base", ""), llm.get("key", ""), llm.get("model", "")
     local_only = llm.get("localOnly") is True
     kind = llm.get("kind") or "openai-compat"
-    acp_key = str(prof.get("acp_key") or "")
+    if managed_provider:
+        handshake = not require_model and not llm
+        enterprise_acp.configure(acp_key, env, llm, runtime_root or _data_root(), runtime_ref,
+                                 handshake=handshake)
+        return _no_proxy_for(env, base) if not handshake else env
     if not (base and model and (key or local_only)):
         if prof is _PROFILES.get("pi"):
             if require_model:

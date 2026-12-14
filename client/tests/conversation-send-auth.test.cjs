@@ -79,6 +79,39 @@ test('installed first-send IPC dispatches one native Pi turn, attaches it, and r
   assert.equal((await invoke('list')).rows?.some(row => row.intentId === request.intentId), false);
 });
 
+test('first-send reports an unreachable Hub and admits the same draft once after recovery', async t => {
+  const f = await fixture(t, catalog.runtime('pi'));
+  await f.identity();
+  f.expire();
+  f.fail(new TypeError('fetch failed', { cause: Object.assign(new Error(), { code: 'ECONNREFUSED' }) }));
+  const request = { intentId: 'first-' + require('node:crypto').randomUUID(), text: 'Offline draft',
+    open: { adapterId: 'pi', modelName: 'fixture-model', cwd: f.root, capabilities: [] }, attachments: [], turn: {} };
+  const call = (name, input) => f.handlers.get('pi-first-send-' + name)(f.event, input);
+  const failed = await call('start', request);
+  assert.equal(failed.ok, false);
+  assert.match(failed.reason, /无法连接 SoduWork 服务/);
+  assert.equal(f.turns.length, 0);
+  f.fail('');
+  const retried = await call('start', request);
+  assert.equal(retried.ok, true, retried.reason);
+  assert.equal((await call('wait', request.intentId)).row.status, 'accepted');
+  assert.equal((await call('start', request)).ok, true);
+  assert.deepEqual(f.turns.map(turn => turn.text), [request.text]);
+});
+
+test('first-send refuses a draft when renewal returns a different account on the same device', async t => {
+  const f = await fixture(t, catalog.runtime('pi'));
+  await f.identity();
+  f.expire();
+  f.rebindOnRenewal();
+  const request = { intentId: 'first-' + require('node:crypto').randomUUID(), text: 'Private offline draft',
+    open: { adapterId: 'pi', modelName: 'fixture-model', cwd: f.root, capabilities: [] }, attachments: [], turn: {} };
+  const result = await f.handlers.get('pi-first-send-start')(f.event, request);
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /账号/);
+  assert.equal(f.turns.length, 0);
+});
+
 test('a local workflow refuses an invalid first prompt before admission and accepts an edited retry', async t => {
   const f = await fixture(t, catalog.runtime('pi'));
   await f.identity();

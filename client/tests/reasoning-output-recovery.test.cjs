@@ -343,6 +343,22 @@ test('an auto-detected gateway alias can finish after a thinking-only length sto
   assert.ok(f.requests.every(body => body.reasoning_effort === undefined && body.thinking === undefined));
 });
 
+test('a private OpenAI-compatible server receives its declared off value in an ordinary Pi turn', { timeout: 30000 }, async t => {
+  const id = 'local:model-' + '7'.repeat(32);
+  const declaration = { thinkingMode: 'none', thinkingFormat: 'openai', thinkingLevelMap: { off: 'none' }, maxOutputTokens: 16384 };
+  t.mock.method(require('../main/local-model-store.cjs'), 'resolve', () => ({ localOnly: true, modelRef: id,
+    name: 'private-alias', key: '', authMode: 'none', modality: 'chat', config: declaration }));
+  const prepared = await require('../main/pi-session/model-config').fetchModel(null, id, 1000,
+    () => assert.fail('private model lookup cannot contact Hub'), false, 'pi', { allowLocal: true });
+  assert.equal(prepared.ok, true);
+  const { baseUrl, ...metadata } = prepared.model;
+  const f = await nativeFixture(t, metadata, 'off');
+  f.reply(body => body.reasoning_effort === 'none' ? { text: 'Done.' } : { respond: reasoningLength });
+  const result = await f.handle.submit('Reply briefly.').completion;
+  assert.equal(resultState(result), 'completed', result.reason);
+  assert.deepEqual(f.requests.map(body => [body.model, body.reasoning_effort]), [['private-alias', 'none']]);
+});
+
 test('Pi recovers a truncated page update with a targeted edit and returns to its ordinary toolset', { timeout: 30000 }, async t => {
   const f = await nativeFixture(t, { id: 'gateway-chat-large', thinkingMode: 'auto',
     reasoning: undefined, thinkingFormat: undefined, supportsReasoningEffort: undefined, maxOutputTokens: 16384 });
@@ -381,6 +397,75 @@ test('Pi recovers a truncated page update with a targeted edit and returns to it
   assert.deepEqual(names(f.requests[4]), names(f.requests[0]));
   assert.match(JSON.stringify(f.handle.snapshot().messages), /Updated scene\.html/);
 });
+
+test('a private model at off recovers a reasoning-only 16384-token stop by writing the requested standalone HTML', { timeout: 30000 }, async t => {
+  const id = 'local:model-' + '4'.repeat(32);
+  const f = await nativeFixture(t, { id, modelRef: id, wireModelId: 'private-fixture-alias', localOnly: true,
+    thinkingMode: 'auto', reasoning: false, thinkingFormat: '', supportsReasoningEffort: false, maxOutputTokens: 16384 }, 'off');
+  const request = '用 HTML 和 SVG 创建一个骑自行车的动画，保存为 cycling.html。';
+  const filename = 'cycling.html';
+  const html = '<!doctype html><html><title>Cycling</title><svg viewBox="0 0 100 50"><g><circle cx="20" cy="35" r="8"/><circle cx="50" cy="35" r="8"/><path d="M20 35L32 18L50 35H20"/><animateTransform attributeName="transform" type="translate" from="0 0" to="42 0" dur="2s" repeatCount="indefinite"/></g></svg></html>';
+  f.reply((body, count) => {
+    if (count === 1) return { respond: reasoningLength };
+    const latest = body.messages.at(-1);
+    if (latest.role === 'user') {
+      if (!JSON.stringify(latest.content).includes(request)) return { respond: reasoningLength };
+      return { tool: 'write', args: { path: filename, content: html } };
+    }
+    return { text: '[cycling.html](cycling.html)' };
+  });
+  const result = await f.handle.submit(request).completion;
+  assert.equal(resultState(result), 'completed', result.reason);
+  assert.equal(fs.readFileSync(path.join(f.cwd, filename), 'utf8'), html);
+  const [initial, recovery, afterWrite] = f.requests;
+  assert.equal(f.requests.length, 3);
+  assert.equal(f.handle.snapshot().thinking.level, 'off');
+  for (const body of f.requests) {
+    assert.equal(body.model, 'private-fixture-alias');
+    assert.equal(body.max_tokens ?? body.max_completion_tokens, 16384);
+    assert.equal(body.thinking, undefined);
+    assert.equal(body.reasoning_effort, undefined);
+  }
+  assert.ok(JSON.stringify(recovery.messages.at(-1).content).includes(request));
+  assert.deepEqual(recovery.tools, initial.tools);
+  assert.doesNotMatch(JSON.stringify(recovery.messages), /Preserved reasoning checkpoint/);
+  assert.deepEqual(afterWrite.tools, initial.tools);
+  assert.deepEqual(f.handle.snapshot().tools.map(tool => [tool.name, tool.state]), [['write','done']]);
+});
+
+test('read-only Pi keeps the same tool boundary after the same HTML request hits its thinking limit', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t, { reasoning: false, thinkingMode: 'none', maxOutputTokens: 16384 }, 'off');
+  f.handle.close();
+  await f.open({ readOnly: true, accessPolicy: require('../main/access-control/policy').create('readonly', f.cwd) });
+  f.reply(() => ({ respond: reasoningLength }));
+  const result = await f.handle.submit('创建一个 HTML 文件，用 SVG 展示骑自行车动画，保存为 cycling.html。').completion;
+  assert.equal(result.failureKind, 'output-incomplete');
+  assert.equal(f.requests.length, 2);
+  for (const body of f.requests) assert.ok(!body.tools.some(tool => tool.function.name === 'write'));
+  assert.doesNotMatch(JSON.stringify(f.requests[1].messages.at(-1)), /<svg/);
+  assert.equal(fs.existsSync(path.join(f.cwd, 'cycling.html')), false);
+});
+
+for (const [request, file] of [['Write the numbers 3 and 7 to totals.csv.', 'totals.csv'],
+  ['Définis le mot « vélo » en une phrase, sans créer de fichier.', '']]) {
+  test('no-progress recovery preserves the user request, scope and normal tools for ' + (file || 'an explanation'), { timeout: 30000 }, async t => {
+    const f = await nativeFixture(t);
+    f.reply((body, count) => {
+      if (count === 1) return { respond: reasoningLength };
+      const latest = body.messages.at(-1);
+      if (latest.role === 'tool') return { text: 'Saved totals.csv.' };
+      assert.ok(JSON.stringify(latest.content).includes(request));
+      return file ? { tool: 'write', args: { path: file, content: '3,7\n' } } : { text: 'Un vélo est un véhicule à deux roues.' };
+    });
+    const result = await f.handle.submit(request).completion;
+    assert.equal(resultState(result), 'completed', result.reason);
+    assert.deepEqual(f.requests[1].tools, f.requests[0].tools);
+    const input = f.requests[1].messages.filter(row => row.role === 'user' && JSON.stringify(row.content).includes(request));
+    assert.equal(input.length, 1);
+    assert.deepEqual(f.handle.snapshot().tools.map(tool => tool.name), file ? ['write'] : []);
+    if (file) assert.equal(fs.readFileSync(path.join(f.cwd, file), 'utf8'), '3,7\n');
+  });
+}
 
 test('recovering an explanation about an existing file preserves the original tools and does not suggest an edit', { timeout: 30000 }, async t => {
   const f = await nativeFixture(t);

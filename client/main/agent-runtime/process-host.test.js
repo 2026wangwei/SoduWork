@@ -138,6 +138,44 @@ test('a delayed watchdog tick after host suspension grants the runtime a fresh h
   assert.equal(await f.host.call('echo', ['after-resume']), 'after-resume');
 });
 
+test('setup RPC is bound to a live signed-in Pi session and its current policy revision', async t => {
+  const f = fixture(t);
+  const requests = [];
+  t.mock.method(global, 'fetch', async (url, options) => {
+    requests.push({ url, method: options.method });
+    assert.equal(options.headers.Authorization, 'Device ' + f.identity.session);
+    assert.equal(options.redirect, 'error');
+    if (options.method === 'GET') return Response.json({ machines: [{ runnerId: 'office', execution: 'runner',
+      scope: 'current-instance', agents: [{ key: 'copilot', setupState: 'missing', installer: 'npm', installed: false }] }] });
+    return Response.json({ jobId: 'runner|office|job1' });
+  });
+  const ref = 'setup-permission-session';
+  const opened = await f.host.call('open', [{ ref, identity: f.identity }]);
+  const args = { action: 'install', agentKey: 'copilot', runnerId: 'office' };
+  const setup = (id, revision) => f.remote.call('agentSetup', [id, args, revision]);
+  await assert.rejects(setup('unrelated-session', 1));
+  await assert.rejects(setup(ref, 1));
+  const project = async (mode, revision, pending = null) => {
+    const packet = f.projection(ref);
+    packet.data.state.execution.turnQueue = { activeQueueId: 'user-turn', activeTaskId: '' };
+    Object.assign(packet.data.state, { accessPolicy: { mode, revision }, nextAccessPolicy: pending });
+    f.remote.notify('projection', [packet]);
+    await turn();
+  };
+  await project('readonly', 1);
+  await assert.rejects(setup(ref, 1));
+  await project('full', 2, { revision: 3 });
+  await assert.rejects(setup(ref, 2));
+  await project('full', 3);
+  await assert.rejects(setup(ref, 2));
+  assert.deepEqual(requests, []);
+  assert.equal((await setup(ref, 3)).state, 'running');
+  assert.deepEqual(requests.map(row => row.method), ['GET', 'POST']);
+  await opened.session.close();
+  await assert.rejects(setup(ref, 3));
+  assert.equal(requests.length, 2);
+});
+
 test('power suspend keeps a separately paused worker alive until resume and releases listeners on stop', async t => {
   let now = 1000;
   const powerMonitor = new EventEmitter();

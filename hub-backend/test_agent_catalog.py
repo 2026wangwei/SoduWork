@@ -31,6 +31,17 @@ def fixture_entry():
 
 
 class CatalogTest(unittest.TestCase):
+    def test_qoder_editions_expose_their_account_scoped_byok_wizard(self):
+        from app import agent_catalog
+
+        for key in ('qoder', 'qoderclicn'):
+            with self.subTest(agent=key):
+                spec = agent_catalog.AGENTS[key]
+                self.assertEqual(spec['modelMode'], 'account')
+                self.assertTrue(spec['cliModelConfig'])
+                self.assertFalse(agent_catalog.managed_provider(key))
+                self.assertIn('/model', spec['install']['config_how'])
+
     def test_external_account_commands_route_through_acp_without_version_or_shared_model(self):
         import shlex
         from app import agent_catalog
@@ -40,27 +51,22 @@ class CatalogTest(unittest.TestCase):
             'codebuddy': 'codebuddy --acp',
             'copilot': 'copilot --acp',
             'cursor': 'cursor-agent acp',
-            'devin': 'devin acp',
+            'devin': 'devin acp --process-model in-process',
             'dim': 'dim acp',
             'droid': 'droid exec --output-format acp-daemon',
             'grok': 'grok agent stdio',
-            'kiro': 'kiro-cli acp',
             'muse': 'muse acp',
             'qoder': 'qodercli --acp',
-            'amp': 'amp-acp',
             'antigravity': 'agy acp --process-per-session',
             'mcode': 'mcode acp',
-            'openclaw': 'openclaw acp',
             'hermes': 'hermes acp',
             'reasonix': 'reasonix acp',
             'qoderclicn': 'qoderclicn --acp',
             'traecli': 'traecli acp serve',
-            'qwenpaw': 'qwenpaw acp',
-            'zeroclaw': 'zeroclaw acp',
             'omp': 'omp acp',
-            'codearts': 'codearts acp',
+            'openclaw': 'openclaw acp',
+            'zeroclaw': 'zeroclaw acp',
             'deveco': 'deveco acp',
-            'zcode': 'zcode-acp-server',
         }
         with tempfile.TemporaryDirectory(prefix='external-acp-') as temporary:
             root = Path(temporary)
@@ -77,7 +83,9 @@ class CatalogTest(unittest.TestCase):
                 bin_name, *args = command.split()
                 spec = agent_catalog.AGENTS[key]
                 self.assertEqual(spec['runner']['bins'][0], bin_name, key)
-                self.assertEqual(spec['modelMode'], 'account', key)
+                if spec['modelMode'] == 'managed':
+                    self.assertTrue(spec['runner']['managedProvider'])
+                    continue
                 self.assertFalse(agent_execution_options.supports_soduwork_model_kind('local:' + key), key)
                 env = {'SODUWORK_AGENT_' + key.upper().replace('-', '_') + '_BIN': str(executable),
                        'SODUWORK_DATA_ROOT': temporary, 'EXPECTED_ACP_ARGS': json.dumps(args),
@@ -98,7 +106,7 @@ class CatalogTest(unittest.TestCase):
                     finally:
                         agent_setup._JOBS.pop(job, None)
         declared = {key for key, spec in acp_agents.CATALOG.items() if spec.get('probe') == 'acp'}
-        self.assertLessEqual(set(commands) | {'museapp'}, declared)
+        self.assertEqual(set(commands), declared)
 
     def test_cursor_reuses_only_its_advertised_existing_login_before_a_session(self):
         from app.services.acp_bridge import AcpBridge, BridgeError
@@ -140,7 +148,7 @@ class CatalogTest(unittest.TestCase):
                     calls = ['initialize'] + (['authenticate'] if reuse else []) + ([] if install else ['session/load'])
                     self.assertEqual([call.args[0] for call in rpc.call_args_list], calls)
 
-    def test_account_acp_npm_recipes_select_the_vendor_package_and_a_declared_bin(self):
+    def test_acp_npm_recipes_select_the_vendor_package_and_a_declared_bin(self):
         from app.agent_catalog import AGENTS
         packages = {
             'claude-acp': ('@agentclientprotocol/claude-agent-acp', 'claude-agent-acp'),
@@ -149,12 +157,12 @@ class CatalogTest(unittest.TestCase):
             'dim': ('dimcode', 'dim'),
             'droid': ('droid', 'droid'),
             'grok': ('@xai-official/grok', 'grok'),
-            'mcode': ('@minimax-ai/code-acp', 'code-acp'),
+            'mcode': ('@minimax-ai/code', 'mcode'),
             'qoder': ('@qoder-ai/qodercli', 'qodercli'),
             'qoderclicn': ('@qodercn-ai/qoderclicn', 'qoderclicn'),
-            'openclaw': ('openclaw', 'openclaw'),
             'deveco': ('@deveco/deveco-code', 'deveco'),
             'reasonix': ('reasonix', 'reasonix'),
+            'openclaw': ('openclaw', 'openclaw'),
         }
         for key, (package, command) in packages.items():
             with self.subTest(key=key):
@@ -165,7 +173,7 @@ class CatalogTest(unittest.TestCase):
                 self.assertRegex(recipe['version'], r'^\d+\.\d+\.\d+(?:-[\w.-]+)?$')
                 self.assertIn(command, row['runner']['bins'])
                 self.assertEqual(recipe['probe'], 'acp')
-                self.assertEqual(row['modelMode'], 'account')
+                self.assertEqual(row['modelMode'] == 'managed', bool(row['runner'].get('managedProvider')))
 
     def test_missing_external_agents_never_scan_npm_installations(self):
         from app.services import acp_agents, agent_setup, local_base

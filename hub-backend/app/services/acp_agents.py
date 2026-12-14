@@ -114,6 +114,8 @@ def _agent_args(key: str, cfg: dict) -> list[str]:
     spec = CATALOG.get(key) or {}
     args = ["acp"] if key == "opencode" else list(spec.get("acp") or ())
     llm = (cfg or {}).get("llm") or {}
+    if spec.get("managedProvider") == "codebuddy-openai-completions" and llm:
+        args = [*args, "--setting-sources", "user"]
     if key == "qwen" and llm.get("base") and llm.get("model"):
         # The key remains in OPENAI_API_KEY; only non-secret routing values are argv.
         args = ["--auth-type", "openai", "--model", str(llm["model"]),
@@ -142,6 +144,9 @@ def executable_command(key: str, executable: str) -> list[str]:
     node = agent_npm_runtime.node_env(key, engine=engine, executable=executable)
     if not node.get('ok'):
         raise RuntimeError(node.get('why') or 'Agent Node runtime is unavailable')
+    if key == "claude-acp" and sys.platform == "win32":
+        loader = Path(__file__).with_name("claude_windows_cli.cjs")
+        return [node['nodePath'], "--require", str(loader), entry]
     return [node['nodePath'], entry]
 
 
@@ -159,8 +164,19 @@ def command_argv(key: str, exe: str, args: list[str], ws: str,
     bridge = [*entry, "--cwd", os.path.abspath(ws),
               "--agent-name", key, "--permission", permission]
     spec = CATALOG.get(key) or {}
-    if spec.get("probe") == "acp" and not spec.get("needs_llm"):
+    source = (cfg or {}).get("agentModelSource")
+    if source == "vendor" or spec.get("probe") == "acp" and not spec.get("needs_llm"):
         bridge.append("--vendor-account")
+    if source == "vendor":
+        native = (cfg or {}).get("agentExecution") or {}
+        if native.get("model"):
+            bridge.extend(["--select-model", native["model"]])
+        effort = native.get("reasoningEffort")
+    else:
+        from .agent_execution_options import managed_effort
+        effort = managed_effort(key, (cfg or {}).get("llm") or {})
+    if effort:
+        bridge.extend(["--reasoning-effort", effort])
     required = {str(item or "").strip().lower()
                 for item in ((cfg or {}).get("requiredCapabilities") or [])}
     if permission != "readonly" and "terminal" in required:
@@ -309,21 +325,22 @@ def inject_llm_env(key: str, env: dict, llm: dict, *, mode: str = "work") -> Non
         # The managed adapter resolves its own compatible native dependency.
         # Host overrides and debug logging must not route it to a personal CLI
         # or persist the per-turn enterprise gateway credential.
-        env.pop("CODEX_PATH", None)
+        for name in ("CODEX_PATH", "CODEX_API_KEY", "OPENAI_API_KEY", "SODUWORK_CODEX_GATEWAY_AUTH"):
+            env.pop(name, None)
         env.pop("APP_SERVER_LOGS", None)
         startup = Path(__file__).with_name("codex_gateway_startup.mjs")
         if not startup.is_file():
             raise RuntimeError("Codex Harness gateway startup component is missing")
         # codex-acp gateway auth keeps credentials out of argv/config files.
         # The adapter maps this gateway to Codex's Responses wire protocol.
-        gateway = {
-            "methodId": "gateway",
-            "_meta": {"gateway": {
-                "baseUrl": base.rstrip("/"),
-                "headers": {"Authorization": "Bearer " + secret} if secret else {},
-                "providerName": "SoduWork 模型服务",
-            }},
-        }
+        gateway_meta: dict[str, object] = {"gateway": {
+            "baseUrl": base.rstrip("/"),
+            "headers": {"Authorization": "Bearer " + secret} if secret else {},
+            "providerName": "SoduWork 模型服务",
+        }}
+        if local_only and not secret:
+            gateway_meta["soduworkAnonymousLocal"] = True
+        gateway = {"methodId": "gateway", "_meta": gateway_meta}
         env.update(
             NODE_OPTIONS="--import=" + startup.resolve().as_uri(),
             NO_BROWSER="1",

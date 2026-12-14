@@ -16,7 +16,8 @@ from pathlib import Path
 
 from ..agent_catalog import PINNED_TOOLCHAINS, valid_runtime_id
 
-_PREPARE = threading.Lock()
+_PREPARE_LOCKS: dict[tuple[str, str, str], threading.Lock] = {}
+_PREPARE_GUARD = threading.Lock()
 _INSTALLING = ContextVar("agent_install_environment", default=None)
 
 
@@ -34,10 +35,13 @@ def agent_root(key):
     return directory
 
 
-@contextmanager
 def install_lock(key):
+    return package_lock(agent_root(key))
+
+
+@contextmanager
+def package_lock(root):
     from .runner_admission_journal import acquire_owner_lock, release_owner_lock
-    root = agent_root(key)
     root.mkdir(parents=True, exist_ok=True)
     try:
         handle = acquire_owner_lock(root / "install.lock", uuid.uuid4().hex)
@@ -64,15 +68,24 @@ def recipe(key):
     return "", ""
 
 
-def description(key):
+def description(key, *, executable=""):
     from ..agent_catalog import AGENTS
     spec = (AGENTS.get(key) or {}).get("install", {})
     family, version = recipe(key)
     if family:
         host = target()
-        return {"scope": "agent", "runtime": family, "version": version,
-                "supported": host in PINNED_TOOLCHAINS.get(family, {}).get(version, {})
-                and (not spec.get("platforms") or host in spec["platforms"])}
+        result = {"scope": "agent", "runtime": family, "version": version,
+                  "supported": host in PINNED_TOOLCHAINS.get(family, {}).get(version, {})
+                  and (not spec.get("platforms") or host in spec["platforms"])}
+        # A CLI can stay at the same version across Node upgrades. An external
+        # override must not inherit the private installation's update status.
+        if family == "node" and executable and (binding := _binding(key, executable=executable)):
+            result["installedVersion"] = binding["version"]
+        elif family == "python" and executable:
+            from .agent_python_packages import interpreter_version
+            if installed := interpreter_version(key, executable):
+                result["installedVersion"] = installed
+        return result
     return {"scope": ("service" if key == "museapp" else "native" if spec.get("nativeRelease")
                       or spec.get("installer") == "managed" else "external")}
 
@@ -99,7 +112,7 @@ def _release(family, version, host):
 
 
 def version_for(key, *, installed=False):
-    if installed and not installing_key() and (binding := _binding(key)):
+    if installed and installing_key() != key and (binding := _binding(key)):
         return binding["version"]
     return recipe(key)[1]
 
@@ -127,7 +140,11 @@ def ensure(key, say):
     host = target()
     url, digest, folder = _release(family, version, host)
     root = _base() / "toolchains" / family / version / host
-    with _PREPARE:
+    # Locks are scoped to a pinned distribution. A cold Python install must
+    # not stall another provider that needs Node, or another version of Node.
+    with _PREPARE_GUARD:
+        lock = _PREPARE_LOCKS.setdefault((family, version, host), threading.Lock())
+    with lock:
         existing = interpreter(key)
         if all(p.is_file() for p in existing):
             return existing
@@ -157,14 +174,16 @@ def ensure(key, say):
             raise
 
 
-def _binding(key):
+def _binding(key, *, executable=""):
     try:
-        record = json.loads((agent_root(key) / "npm" / "active.json").read_text(encoding="utf8"))
+        root = agent_root(key) / "npm"
+        record = json.loads((root / "active.json").read_text(encoding="utf8"))
         if (isinstance(record, dict) and isinstance(record.get("directory"), str)
                 and re.fullmatch(r"release-[a-f0-9]{32}", record["directory"])
                 and isinstance(record.get("version"), str) and re.fullmatch(r"\d+\.\d+\.\d+", record["version"])):
-            return record
-    except (OSError, ValueError):
+            if not executable or under(executable, root / record["directory"]):
+                return record
+    except (OSError, RuntimeError, ValueError):
         pass
     return None
 

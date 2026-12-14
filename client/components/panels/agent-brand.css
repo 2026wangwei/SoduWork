@@ -19,7 +19,7 @@
 /* Normalize the visible longest edge: the Codex mark occupies 15.5/24 of its SVG.
    Keep the original artwork intact. */
 .agent-brand-codex,.agent-brand-codex-harness {--agent-brand-accent:#6f52b5;--agent-brand-mark-scale:calc(24 / 15.5);}
-.agent-brand-pi>img,.agent-brand-opencode>img,.agent-brand-kimi>img {filter:brightness(0) invert(42%);}
+.agent-brand-opencode>img,.agent-brand-kimi>img {filter:brightness(0) invert(42%);}
 html[data-desk-panel="chatbar"][data-composer-theme="dark"] .agent-brand {
   /* The bundled marks are intentionally unchanged; keep a light inner surface for dark mode. */
   background:#f7f8fb !important;border-color:rgba(255,255,255,.18) !important;color:#242936;

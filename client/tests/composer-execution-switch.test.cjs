@@ -135,7 +135,7 @@ test('remote conversation bar identifies downloaded results without relabeling t
  const root=element(),workspace={dir:'C:/profile/cloud-results/private-hash',name:'private-hash'};
  const ctx={document:{getElementById:id=>root.querySelector('#'+id)},global:{ChatChrome:{setWorkspace(){}}},
   _wd:workspace,_snap:{cloudHandoff:{phase:'committed',target:{runnerKind:'cloud'}}},_mode:'full',
-  _sessionCaps:[],_composerControls:null,_workCards:null};
+  _sessionCaps:[],_composerControls:null};
  ctx.ChatChrome=ctx.global.ChatChrome;
  const source=read('panels-chat.js'),start=source.indexOf('  function _paintBar()');
  vm.runInNewContext(source.slice(start,source.indexOf('  function _thinkingStatusHtml',start))+'\n_paintBar();',ctx);

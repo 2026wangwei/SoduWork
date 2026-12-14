@@ -1,4 +1,5 @@
 """Exercise the install job, binary discovery and uninstall without vendor software."""
+import gzip
 import hashlib
 import io
 import json
@@ -10,7 +11,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from app.services import acp_agents, acp_native_packages, agent_setup, managed_agents
+from app.services import acp_agents, acp_native_packages, agent_environments, agent_setup, managed_agents
 
 _initialize_peer = agent_setup._acp_install_issue
 
@@ -40,6 +41,20 @@ class NativeAcpPackagesTests(unittest.TestCase):
 
     def perform(self, action):
         return agent_setup.job(agent_setup.start_install("devin", action))
+
+    def test_mutations_lock_the_selected_distribution_and_checks_stay_available(self):
+        spec = agent_setup._SPECS["devin"]
+        original = acp_native_packages._root("devin")
+        self.assertTrue(self.perform("check")["ok"])
+        self.assertFalse(original.exists())
+        with agent_environments.package_lock(original):
+            self.assertFalse(self.perform("install")["ok"])
+            self.assertTrue(self.perform("check")["ok"])
+            ok, _ = acp_native_packages.manage("cursor", spec, "install", lambda _: None, lambda _: "")
+            self.assertTrue(ok)
+            self.assertIsNotNone(acp_native_packages.current("cursor", spec))
+            self.assertIsNone(acp_native_packages.current("devin", spec))
+        self.assertTrue(self.perform("install")["ok"])
 
     def test_management_install_publishes_complete_verified_distribution_and_removes_only_owned_files(self):
         self.assertEqual(self.download.call_count, 0)
@@ -119,3 +134,56 @@ class NativeAcpPackagesTests(unittest.TestCase):
         with patch.object(acp_native_packages, "platform_key", return_value="linux-arm64"):
             self.assertFalse(self.perform("install")["ok"])
             self.download.assert_not_called()
+
+    def test_all_gzip_parts_are_pinned_repaired_and_published_together(self):
+        payloads = {}
+        def artifact(entry, contents):
+            data = gzip.compress(contents, mtime=0)
+            url = "https://example.test/" + entry + ".gz"
+            payloads[url] = data
+            return {"entry": entry, "unpackedSize": len(contents), "url": url,
+                    "sha256": hashlib.sha256(data).hexdigest()}
+
+        cli = artifact("devin.exe", b"fixture agent")
+        helper = artifact("resources/helper.exe", b"fixture helper")
+        self.asset.clear()
+        self.asset.update(cli, format="gzip", resources=[helper])
+        def download(url, path, expected, say, **kwargs):
+            data = payloads[url]
+            self.assertEqual(hashlib.sha256(data).hexdigest(), expected)
+            path.write_bytes(data)
+        self.download.side_effect = download
+
+        self.assertTrue(self.perform("install")["ok"])
+        original = Path(acp_agents.find_bin("devin"))
+        resource = original.parent / helper["entry"]
+        self.assertEqual(resource.read_bytes(), b"fixture helper")
+        self.assertTrue(self.perform("install")["ok"])
+        self.assertEqual(self.download.call_count, 2)
+        resource.unlink()
+        self.assertIsNone(acp_native_packages.current("devin", agent_setup._SPECS["devin"]))
+        self.assertTrue(agent_setup.can_uninstall("devin"))
+        self.assertTrue(self.perform("install")["ok"])
+
+        repaired = Path(acp_agents.find_bin("devin"))
+        self.asset["resources"] = [artifact("resources/helper.exe", b"new helper")]
+        self.asset["resources"][0]["unpackedSize"] -= 1
+        self.assertFalse(self.perform("update")["ok"])
+        self.assertEqual(Path(acp_agents.find_bin("devin")), repaired)
+        self.asset["resources"][0]["unpackedSize"] += 1
+        self.assertTrue(self.perform("update")["ok"])
+        updated = Path(acp_agents.find_bin("devin"))
+        self.assertNotEqual(updated, repaired)
+        self.assertEqual((updated.parent / helper["entry"]).read_bytes(), b"new helper")
+        self.assertTrue(self.perform("uninstall")["ok"])
+        self.assertFalse(updated.exists())
+
+    def test_gzip_manifest_rejects_duplicate_paths_and_oversized_resources(self):
+        cli = {"format": "gzip", "entry": "agent.exe", "url": "https://example.test/cli.gz",
+               "sha256": "0" * 64, "unpackedSize": 20}
+        release = {"version": "1.0", "platforms": {"windows-x64": cli}}
+        for entry, size in [("AGENT.exe", 1), ("agent.exe/child", 1), ("../other", 1),
+                            ("helper", 0), ("helper", acp_native_packages._EXTRACT_LIMIT)]:
+            with self.subTest(entry=entry, size=size), self.assertRaises(ValueError):
+                cli["resources"] = [dict(cli, entry=entry, unpackedSize=size)]
+                acp_native_packages.validate_release(release)

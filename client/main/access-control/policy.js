@@ -119,6 +119,11 @@ function operation(policy, name, args, cwd = policy.workspaceRoot, readScope) {
   const action = fileRead ? 'file.read' : fileWrite ? 'file.write' : name === 'bash' ? 'command.execute' : 'tool.execute';
   const details = { action, tool: name, target, source, cwd: canonical(cwd), arguments: structuredClone(args), policyRevision: policy.revision };
   if (policy.mode === 'readonly' && !fileRead) return { ...details, verdict: 'deny' };
+  if (name === 'soduwork_agent_setup' && require('../agent-runtime/agent-setup-service.cjs').valid(args)) {
+    const inspect = ['list', 'inspect', 'status'].includes(args.action);
+    return { ...details, target: args.runnerId ? args.runnerId + ' / ' + args.agentKey + ' / ' + args.action : '',
+      verdict: inspect || policy.mode === 'full' ? 'allow' : 'ask' };
+  }
   if (policy.mode === 'full') return { ...details, verdict: 'allow' };
   if (fileWrite && readScope?.contains(source, target)) return { ...details, verdict: 'ask' };
   if (name === 'grep') {

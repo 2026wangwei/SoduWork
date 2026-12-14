@@ -87,6 +87,7 @@ async function fixture(t, spec, legacySendIdentity = false, confirmFullAccess, h
     if (String(url).endsWith('/api/v1/clients/enroll')) {
       enrollmentCount++;
       await new Promise(resolve => setImmediate(resolve));
+      if (failure instanceof Error) throw failure;
       if (failure) return { ok: false, status: 503,
         text: async () => JSON.stringify({ detail: failure }) };
       if (loggedOut) return { ok: true, status: 200, text: async () => JSON.stringify({
@@ -242,6 +243,7 @@ async function fixture(t, spec, legacySendIdentity = false, confirmFullAccess, h
     sessionReady: () => Boolean(auth.session(app)), enrollments: () => enrollmentCount,
     expire: () => { now += 3600 * 1000; },
     fail: reason => { failure = reason; },
+    rebindOnRenewal: () => { uid = 'fixture-account-b'; },
     switchAccount: () => { uid = 'fixture-account-b'; auth.clearSession(app); },
     restartAuth: () => { auth = newAuth(); installAuth(); },
     selectHub: hub => auth.selectHub(app, hub),

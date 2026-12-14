@@ -210,6 +210,8 @@ def _agents() -> list[dict]:
         for a in agent_setup.detect_all(has_model=True):
             if a.get("installed"):
                 item = {"key": a["key"], "name": a["name"], "version": a.get("version", "")}
+                if a.get("managedProvider"):
+                    item["managedProvider"] = a["managedProvider"]
                 # Include authentication state for runtimes with their own accounts.
                 # This distinguishes installed-but-unauthenticated machines in administration.
                 if a.get("auth"):
@@ -756,7 +758,12 @@ class Runner:
             if key not in agent_setup._SPECS:
                 return {"ok": False, "error": "\u4e0d\u8ba4\u8bc6\u7684\u6267\u884c\u5e95\u5ea7\uff1a" + key}
             if message.get("accessControlOnly") is True:
-                return {"ok": True, "data": {"accessControl": access_policy.capability(key)}}
+                from app.agent_catalog import AGENTS
+                spec = AGENTS[key]["runner"]
+                provider = spec.get("managedProvider")
+                return {"ok": True, "data": {"accessControl": access_policy.capability(key),
+                                            **{field: spec[field] for field in ("vendorModels", "managedReasoning", "managedReasoningModels") if field in spec},
+                                            **({"managedProvider": provider} if provider else {})}}
             item = await runner_local_rpc.to_thread(agent_setup.detect, key, has_model=True)
             item["accessControl"] = access_policy.capability(key)
             return {"ok": True, "data": item}
@@ -765,6 +772,11 @@ class Runner:
             data = await runner_local_rpc.to_thread(codex_account_models.list_models,
                                                     local_base._data_root(), message.get("ref", ""),
                                                     ensure_compatible=message.get("ensureCompatible") is True)
+            return {"ok": True, "data": data}
+        if op == "runtime.models":
+            from app.services import acp_account_models
+            data = await runner_local_rpc.to_thread(acp_account_models.list_models,
+                                                    message.get("key"), message.get("model", ""))
             return {"ok": True, "data": data}
         if op == "runtime.history.imageReceipts":
             from app.services import codex_image_history, local_base
@@ -1049,6 +1061,7 @@ class Runner:
             pass
 
     async def _hello(self) -> list[dict]:
+        from app.agent_catalog import AGENTS
         from app.services import ws_frames
         admission = self._admission_report(force=True)
         payload = {
@@ -1065,6 +1078,8 @@ class Runner:
             "skillCatalog": _skill_report(self._skill_catalog),
             "tags": self.tags, "caps": [ws_frames.CAP_BIN1, "handoff1", "executionSelection1", "sessionAck1", "turnFiles1", "turnSkills1", "turnSkillCatalog1", "conversationContent1", "outputSnapshot1"],
         }
+        payload["caps"].extend("managedProvider:" + provider for row in AGENTS.values()
+                               if (provider := row.get("runner", {}).get("managedProvider")))
         if getattr(self, "desktop_owned", False):
             payload["caps"].append("desktopCapabilities1")
             payload["caps"].extend(["desktopPluginTurn1", "desktopPluginStart1"])
@@ -2101,7 +2116,7 @@ class Runner:
         if op == "agent.setup":
             def discover():
                 return {"env": agent_setup.node_env(),
-                        "agents": agent_setup.detect_all(has_model=bool(m.get("hasModel")))}
+                        "agents": agent_setup.management_agents(has_model=bool(m.get("hasModel")))}
             return {"ok": True, "data": await runner_local_rpc.to_thread(discover)}
         if op == "agent.job":
             job_id = str(m.get("jobId") or "")
@@ -2118,6 +2133,13 @@ class Runner:
             return ({"ok": True, "data": job} if job is not None
                     else {"ok": False, "code": "AGENT_JOB_NOT_FOUND", "error": "没有这个作业（runner 可能重启过）"})
         if key not in agent_setup._SPECS:
+            if (key == agent_setup.agent_python_packages.RETIRED_QWENPAW and op == "agent.install"
+                    and m.get("action") == "uninstall-retired"):
+                try:
+                    jid = await runner_local_rpc.to_thread(agent_setup.start_install, key, "uninstall")
+                except ValueError as exc:
+                    return {"ok": False, "error": str(exc)}
+                return {"ok": True, "data": {"jobId": jid}}
             return {"ok": False, "error": "没有这个 AI 助手"}
         llm = dict(m.get("llm") or {})
         if op in {"agent.probe", "agent.configure"}:

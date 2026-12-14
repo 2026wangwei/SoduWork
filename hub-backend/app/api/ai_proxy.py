@@ -593,6 +593,7 @@ async def proxy_config(
     client._proxy_quota_runtime = cli
     usable = await model_catalog.usable(session, client)
     pinned_error = {"providerPinned": True} if provider else {}
+    usable = model_catalog.agent_model_rows(usable, cli)
     if provider:
         usable = [row for row in usable if row.get("providerId") == provider]
     if want and not any(model_catalog.match_choice(item, want) for item in usable):

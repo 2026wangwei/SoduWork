@@ -1,5 +1,7 @@
 'use strict';
 
+const preferredWidth = 448;
+
 // CSS coordinates belong to the requesting WebContents, not its BrowserWindow.
 function ownerArea(parent) {
   const [width, height] = parent.getContentSize();
@@ -37,8 +39,8 @@ function create(parent, options, screen, ownerRelative = false) {
       bottom: Math.min(area.y + area.height, content.y + content.height),
     } : { x: area.x, y: area.y, right: area.x + area.width, bottom: area.y + area.height };
     if (embedded && (region.right - region.x <= 24 || region.bottom <= region.y)) throw Error('Confirmation source has no visible space');
-    const width = embedded ? Math.max(1, Math.min(384, region.right - region.x - 24))
-      : Math.min(384, Math.max(ownerRelative ? 1 : 240, area.width - 32));
+    const width = embedded ? Math.max(1, Math.min(preferredWidth, region.right - region.x - 24))
+      : Math.min(preferredWidth, Math.max(ownerRelative ? 1 : 240, area.width - 32));
     const zoom = Number(source?.getZoomFactor?.()) || 1;
     const finite = key => anchor?.[key] != null && Number.isFinite(Number(anchor[key]));
     const relative = finite('left') && finite('top');
@@ -65,4 +67,4 @@ function create(parent, options, screen, ownerRelative = false) {
       y: Math.round(Math.max(region.y, Math.min(preferredY, region.bottom - height))), width, height };
   };
 }
-module.exports = { create, sourceBounds, ownerArea };
+module.exports = { create, sourceBounds, ownerArea, preferredWidth };

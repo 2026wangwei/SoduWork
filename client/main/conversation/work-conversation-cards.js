@@ -13,8 +13,7 @@ const metadataSnapshot = require('./metadata-snapshot.cjs');
 const ENTRY_TYPE = 'soduwork.work-entry';
 const MAX_FILES = 32, MAX_FILE_BYTES = 64 * 1024 * 1024;
 const MAX_JSON_BYTES = 8 * 1024 * 1024, MAX_STORE_BYTES = 256 * 1024 * 1024, MAX_CARDS = 100;
-const INSTALL = 'work.agent.install';
-const ACTIONS = new Set(['work.requirement.create', 'work.automation.create', INSTALL]);
+const ACTIONS = new Set(['work.requirement.create', 'work.automation.create']);
 const queues = new Map();
 
 const protectionCache = new Map();
@@ -104,18 +103,6 @@ function jsonValue(value) {
   if (Buffer.byteLength(text) > MAX_JSON_BYTES) throw Error('表单正文超过 8 MB，未保存，请精简后重试');
   return JSON.parse(text);
 }
-function installTarget(seed) {
-  if (!seed || typeof seed !== 'object' || Object.keys(seed).some(key =>
-    !['key', 'runnerId', 'name', 'runnerName', 'machineScope'].includes(key)) ||
-    typeof seed.key !== 'string' || !/^[a-z0-9][a-z0-9-]{0,95}$/.test(seed.key) ||
-    typeof seed.runnerId !== 'string' || !seed.runnerId.trim() ||
-    !['', 'current-instance', 'personal-cloud', 'bound-runner'].includes(seed.machineScope || '') ||
-    Object.values(seed).some(text => typeof text !== 'string' || text.length > 512 || /[\x00-\x1f\x7f]/.test(text))) {
-    throw Error('底座或执行机信息无效，请从引擎管理重新打开');
-  }
-  return {key:seed.key, runnerId:seed.runnerId, name:seed.name || seed.key,
-    runnerName:seed.runnerName || seed.runnerId, machineScope:seed.machineScope || ''};
-}
 function normalizeCard(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('缺少工作表单');
   const allowed = new Set(['id', 'actionId', 'prompt', 'seed', 'state', 'files', 'closed', 'revision', 'createdAt', 'updatedAt']);
@@ -126,19 +113,6 @@ function normalizeCard(value) {
   if (value.closed !== undefined && typeof value.closed !== 'boolean') throw Error('表单关闭状态无效');
   if (value.revision !== undefined && (!Number.isSafeInteger(value.revision) || value.revision < 0)) throw Error('表单版本无效');
   const fields = jsonValue({ prompt: value.prompt, seed: value.seed ?? {}, state: value.state ?? {} });
-  if (value.actionId === INSTALL) {
-    fields.seed = installTarget(fields.seed);
-    const state = fields.state, progress = state?.progress;
-    if (value.id !== INSTALL || !value.prompt.trim() || value.prompt.length > 4096 || value.files?.length ||
-        !['draft','submitted'].includes(state?.phase) || Object.keys(state).some(k => !['phase','progress'].includes(k)) ||
-        (progress !== undefined && (!progress || state.phase !== 'submitted' ||
-          Object.keys(progress).some(k => !['state','action','ok','completedAction','probeKind'].includes(k)) ||
-          !['confirm','installed','guide','running','done','lost','error'].includes(progress.state) ||
-          !['','install','probe'].includes(progress.action ?? '') ||
-          (progress.completedAction !== undefined && !['install','probe'].includes(progress.completedAction)) ||
-          (progress.probeKind !== undefined && !['agent-execution','model-connectivity'].includes(progress.probeKind)) ||
-          (progress.ok !== undefined && typeof progress.ok !== 'boolean')))) throw Error('安装会话状态无效');
-  }
   if (!Array.isArray(value.files || []) || (value.files || []).length > MAX_FILES) throw Error('每张表单最多保存 32 份附件，未保存');
   let bytes = 0;
   const files = (value.files || []).map(file => {
@@ -294,15 +268,14 @@ function removeOwnedDraft(created, owner) {
     fs.unlinkSync(created.file);
   } catch (_) { /* Never remove a replaced archive or a conversation that has started. */ }
 }
-function removeReservedSelection(app, created, owner, selection, initialCard) {
+function removeReservedSelection(app, created, owner, selection) {
   if (!selection || fs.existsSync(created.file)) return;
   try {
     const file = location(app, created.header.id), stat = fs.lstatSync(file);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) return;
-    const cards = initialCard ? [initialCard] : [];
     const expected = Buffer.from(JSON.stringify({ version: 1, sessionId: created.header.id, owner,
       draftSelection: selection, draftSelectionRevision: 1,
-      protection: protectionSummary({ version: 1, owner, sessionId: created.header.id, cards }), cards }));
+      protection: { version: 1, owner, hasRequirement: false }, cards: [] }));
     // Filesystem filters may report a container size rather than decoded bytes.
     // Read at most the exact expected payload plus one byte; never remove a
     // later writer's record or allocate from an untrusted reported file size.
@@ -401,12 +374,10 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
   }
   function restoredCards(id, row, record, captured) {
     const workOnly = draftOnly(id, row);
-    const cards = (record?.cards || []).map(card => {
-      if (card.actionId !== INSTALL) return restoredRequirementCard(card, captured);
-      const {targetConnection, ...visible} = card;
-      const activeConnection = captured.connection || (captured.identity?.session && connectionScope(captured.identity));
-      return {...visible, ...(targetConnection && targetConnection === activeConnection ? {} : {installTargetUnavailable:true})};
-    });
+    // Keep retired actions in the sidecar. The regular chat UI only accepts
+    // supported cards; a historical draft is not a submitted message.
+    const cards = (record?.cards || []).filter(card => ACTIONS.has(card.actionId))
+      .map(card => restoredRequirementCard(card, captured));
     return { ok: true, sessionId: id, cards,
       presence: publicPresence(row, record?.draftSelection, workOnly), workOnly,
       draftSelection: workOnly ? record?.draftSelection || null : null,
@@ -416,14 +387,6 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
     return attempt(async () => {
       const captured = await auth(), title = titles.normalize(raw.title || '工作记录');
       const selection = raw.draftSelection === undefined ? null : normalizeDraftSelection(raw.draftSelection);
-      let initialCard = null;
-      if (raw.agentInstallRequest !== undefined) {
-        if (selection?.adapterId !== 'pi') throw Error('安装引导需要内置 Pi 对话');
-        const at = Date.now();
-        initialCard = {...normalizeCard({id:INSTALL, actionId:INSTALL, prompt:raw.agentInstallPrompt,
-          seed:raw.agentInstallRequest, state:{phase:'draft'}}), revision:1, createdAt:at, updatedAt:at,
-          targetConnection:captured.connection};
-      }
       let sdk, planned, created, memory, storage;
       try {
         // Explicit storage SDK injection remains available to isolated legacy
@@ -460,7 +423,7 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
         await guard(captured);
         let selected = { draftSelection: null, draftSelectionRevision: 0 };
         if (selection) {
-          selected = await writeDraftSelection(id, { selection, revision: 0 }, false, initialCard);
+          selected = await writeDraftSelection(id, { selection, revision: 0 }, false);
           if (!selected.ok) throw Error(selected.reason);
         }
         await guard(captured);
@@ -473,7 +436,7 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
           snapshot: { messages: [], tools: [], status: 'idle', workOnly: true } };
       } catch (error) {
         if (storage && planned) await Promise.resolve().then(() => storage.abandonArchive(app, planned)).catch(() => {});
-        if (created) { removeOwnedDraft(created, captured.owner); removeReservedSelection(app, created, captured.owner, selection, initialCard); }
+        if (created) { removeOwnedDraft(created, captured.owner); removeReservedSelection(app, created, captured.owner, selection); }
         if (memory) {
           try {
             const stat = fs.lstatSync(memory.file);
@@ -638,19 +601,12 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
         owner(previous, captured);
         const cards = previous?.cards.slice() || [], index = cards.findIndex(item => item.id === card.id);
         const before = index < 0 ? null : cards[index];
-        if ((before?.actionId === INSTALL || card.actionId === INSTALL) &&
-            (!before || before.targetConnection !== captured.connection || before.actionId !== card.actionId || before.prompt !== card.prompt ||
-              before.revision !== card.revision ||
-              JSON.stringify(before.seed) !== JSON.stringify(card.seed) ||
-              (before.state.phase === 'submitted' && card.state.phase !== 'submitted'))) {
-          throw Error('安装目标已变化，请从引擎管理重新打开');
-        }
+        if (before && !ACTIONS.has(before.actionId)) throw Error('这条历史记录只可查看');
         if (card.revision !== undefined && card.revision !== (before?.revision || 0)) throw Error('表单已在其他窗口更新，请重新打开后继续编辑');
         if (index < 0 && cards.length >= MAX_CARDS) throw Error('本会话已保存 100 张工作表单，请新建会话');
         const at = Math.max(Date.now(), Number(before?.updatedAt || 0) + 1);
         const saved = { ...card, revision: (before?.revision || 0) + 1, createdAt: before?.createdAt || at, updatedAt: at };
-        if (index < 0) cards.push(saved);
-        else cards[index] = card.actionId === INSTALL ? {...saved, targetConnection:before.targetConnection} : saved;
+        if (index < 0) cards.push(saved); else cards[index] = saved;
         if (row.workOnly && row.workOwner && !row.cloud && sharedHistory?.register) {
           // The native archive already exists. Index it before advancing the card
           // revision so a failed index write can retry the same save.
@@ -671,7 +627,7 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
   async function saveDraftSelection(rawId, value) {
     return writeDraftSelection(rawId, value, true);
   }
-  async function writeDraftSelection(rawId, value, announce, initialCard = null) {
+  async function writeDraftSelection(rawId, value, announce) {
     return attempt(async () => {
       const id = sessionId(rawId), captured = await auth();
       if (!value || typeof value !== 'object' || Array.isArray(value) ||
@@ -685,7 +641,7 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
           throw Object.assign(Error('执行选项已在其他窗口更新，请重新打开会话后选择'), { code: 'STALE_DRAFT_SELECTION' });
         const revision = value.revision + 1;
         await writeRecord(id, captured, { version: 1, sessionId: id, owner: captured.owner,
-          cards: previous?.cards || (initialCard ? [initialCard] : []), ...(previous ? { protection: protectionSummary(previous) } : {}),
+          cards: previous?.cards || [], ...(previous ? { protection: protectionSummary(previous) } : {}),
           draftSelection: selected, draftSelectionRevision: revision }, async (key, actor) => {
           const latest = await resolve(key, actor); assertDraftOnly(key, latest); return latest;
         });

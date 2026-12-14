@@ -41,7 +41,8 @@ async function parentWindow() {
   await parent.loadFile(ownerPage);
   const store = fs.readFileSync(path.resolve(__dirname, '../core/store.js'), 'utf8');
   const start = store.indexOf('const applyTheme=()=>{');
-  const apply = store.slice(start, store.indexOf('\n};', start) + 3);
+  const reportAppearance = store.indexOf('function reportNativeAppearance()', start);
+  const apply = store.slice(start, store.indexOf('\n}', reportAppearance) + 2);
   await parent.webContents.executeJavaScript(`window.cfg={theme:'vivid',character:'box'};${apply}
     window.setFixtureTheme=(name,tokens={})=>{window.cfg.theme=name;document.documentElement.removeAttribute('style');
       for(const [key,value]of Object.entries(tokens))document.documentElement.style.setProperty(key,value);applyTheme();};setFixtureTheme('vivid');`);
@@ -76,7 +77,7 @@ async function shot(dialog, name, width, height) {
   assert.equal(metrics.overflow, false); assert.ok(metrics.footer <= metrics.height);
   for (const rect of metrics.layout) assert.ok(rect.scroll <= rect.width, 'horizontal overflow: '+JSON.stringify(metrics));
   assert.ok(metrics.texts.every(Boolean), 'all labels rendered');
-  fs.writeFileSync(path.join(out, name + '.png'), (await dialog.webContents.capturePage()).toPNG());
+  fs.writeFileSync(path.join(out, name + '.png'), (await dialog.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG());
   report.screenshots.push({ file: name + '.png', ...metrics });
 }
 
@@ -109,6 +110,7 @@ function opening(confirmFullAccess) {
 }
 
 app.whenReady().then(async () => {
+  locale.setLocale('zh-CN');
   nativeTheme.themeSource = 'light';
   // Keep the real trusted URL and renderer identity checks. Only the outer
   // shell is substituted, avoiding business/auth startup and model requests.
@@ -118,7 +120,7 @@ app.whenReady().then(async () => {
     ? new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
     : net.fetch(request.url, { bypassCustomProtocolHandlers: true }));
   function HiddenConsent(options) {
-    const win = new BrowserWindow({ ...options, webPreferences: { ...options.webPreferences, backgroundThrottling: false } });
+    const win = new BrowserWindow({ ...options, webPreferences: { ...options.webPreferences, offscreen: true, backgroundThrottling: false } });
     win.show = () => {}; win.focus = () => {};
     return win;
   }
@@ -131,8 +133,15 @@ app.whenReady().then(async () => {
   })]);
   assert.equal(await dialog.webContents.executeJavaScript('document.activeElement.id'), 'consentCancel');
   assert.equal(await dialog.webContents.executeJavaScript('document.querySelector("#consentAllow").disabled'), true);
+  const backdrop = parent.contentView.children.at(-1);
+  assert.ok(backdrop instanceof electron.View && !backdrop.webContents);
+  const surface = parent.contentView.getBounds();
+  assert.deepEqual(backdrop.getBounds(), { x: 0, y: 0, width: surface.width, height: surface.height });
+  assert.equal(await dialog.webContents.executeJavaScript('[...document.querySelectorAll(".permission-list dt span")].filter(e=>e.checkVisibility()).length'), 3);
   await shot(dialog, 'full-access-zh', 448, 428);
+  assert.equal(report.screenshots.at(-1).title, '允许完全访问？');
   await press(dialog, 'Enter'); assert.equal((await settled(task)).cancelled, true); assert.equal(newChat.calls.length, 0);
+  assert.equal(parent.contentView.children.includes(backdrop), false);
   report.cases.push('actual new-conversation entry: unchecked confirmation disabled; initial Enter cancels without opening');
 
   task = newChat.open(parent); dialog = await shown(parent);
@@ -172,6 +181,8 @@ app.whenReady().then(async () => {
   task = confirm(parent); dialog = await shown(parent);
   await shot(dialog, 'full-access-en', 448, 428);
   assert.equal(await dialog.webContents.executeJavaScript('/[\\u3400-\\u9fff]/.test(document.body.innerText)'), false);
+  await click(dialog, '#permissionDetails summary');
+  assert.equal(await dialog.webContents.executeJavaScript('document.querySelector("#permissionDetails").open'), false);
   await click(dialog, '#permissionDetails summary');
   assert.equal(await dialog.webContents.executeJavaScript('document.querySelector("#permissionDetails").open'), true);
   await shot(dialog, 'full-access-en-details', 448, 530);

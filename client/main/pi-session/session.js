@@ -49,7 +49,6 @@ const { sessionResources, initializeExtensions, independentReview } = require('.
 const mediaArtifacts = require('./media-artifacts');
 const fileChangeJournal = require('../conversation/file-change-journal');
 const snapshotWindow = require('./snapshot-window');
-const thinkingCapabilities = require('../conversation/thinking-capabilities');
 const deviceAuth = require('../device-auth');
 let _sdk = null;          // Cache the dynamic SDK import result.
 let _sdkError = '';
@@ -135,7 +134,7 @@ function _appendTaskBinding(manager,taskId,taskTitle) {
 /* Probe SDK import directly to verify required runtime APIs. */
 async function loadSdk(app) {
   require('../windows-fs-watch-guard.cjs').install();
-  if (_sdk) return { ok: true, sdk: _sdk };
+  if (_sdk) return _sdk;
   // The Pi SDK invalidates its extension factory cache for every cwd. SoduWork
   // creates a private scratch cwd per chat, so apply the small compatibility
   // patch before the first ESM import; otherwise the first message after every
@@ -154,9 +153,11 @@ async function loadSdk(app) {
         tried.push(entry + '（缺 createAgentSession）');
         continue;
       }
-      _sdk = mod;
+      const aiEntry = await require('./sdk-loader').resolveStage(entry, '@earendil-works/pi-ai');
+      const thinkingApi = await import(require('node:url').pathToFileURL(aiEntry).href);
+      _sdk = { ok: true, sdk: mod, entry, thinkingApi };
       _sdkError = '';
-      return { ok: true, sdk: mod, entry };
+      return _sdk;
     } catch (e) {
       _sdkError = sessionHelpers.explain(e);
       return { ok: false, reason: _sdkError };      // Do not retry alternate paths for an incompatible runtime API.
@@ -465,7 +466,6 @@ const openContext = {
   get skillTurn() { return skillTurn; },
   get snapshotWindow() { return snapshotWindow; },
   get stream() { return stream; },
-  get thinkingCapabilities() { return thinkingCapabilities; },
   get toolGuard() { return toolGuard; },
   get imageRouting() { return imageRouting; },
   get vision() { return vision; },
