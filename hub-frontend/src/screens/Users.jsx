@@ -1,4 +1,4 @@
-import { getLocale, translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { getLocale, translateText as tx, useLocale } from '../i18n.js'
 import React, { useState, useEffect, useId, useRef } from 'react'
 import { orgOptions } from '../org-options.js'
 import { api, getUser } from '../api.js'

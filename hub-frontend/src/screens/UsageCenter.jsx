@@ -1,4 +1,4 @@
-import { getLocale, translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { getLocale, translateText as tx, useLocale } from '../i18n.js'
 import React, { useEffect, useRef, useState } from 'react'
 import { api } from '../api.js'
 import { Icon } from '../ui.jsx'

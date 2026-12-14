@@ -1,7 +1,7 @@
 /* Preserve the continuous blue summary, adding quiet boundaries between metrics. */
 .app .content :is(.gov-metric, .oi-stat, .ugc-metric, .rb-summary > div,
   .admin-access-summary > .stat, .at-summary > span, .cap-summary > article,
-  .cap-admin-metric, .wc-intro-metrics > span, .ops-ledger > article,
+  .cap-admin-metric, .ops-ledger > article,
   .ops-metrics > article, .og-summary > div) {
   position: relative;
   padding: 18px 22px;
@@ -9,7 +9,7 @@
 }
 .app .content :is(.gov-metric, .oi-stat, .ugc-metric, .rb-summary > div,
   .admin-access-summary > .stat, .at-summary > span, .cap-summary > article,
-  .cap-admin-metric, .wc-intro-metrics > span, .ops-ledger > article,
+  .cap-admin-metric, .ops-ledger > article,
   .ops-metrics > article, .og-summary > div):not(:last-child)::after {
   content: '';
   position: absolute;
@@ -56,7 +56,7 @@
 @media (max-width: 560px) {
   .app .content :is(.gov-metric, .oi-stat, .ugc-metric, .rb-summary > div,
     .admin-access-summary > .stat, .at-summary > span, .cap-summary > article,
-    .cap-admin-metric, .wc-intro-metrics > span, .ops-ledger > article,
+    .cap-admin-metric, .ops-ledger > article,
     .ops-metrics > article, .og-summary > div) { padding: 14px; }
 }
 
