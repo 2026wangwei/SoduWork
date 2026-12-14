@@ -482,7 +482,12 @@ function install({ app, ipcMain, dialog, BrowserWindow, identityOf, requestFn = 
     session.ui = session.ui || {};
     session.ui.memories = memoryContext.items;
     clearMemorySubscription(session);
-    const autoScopes = owner && !options.deviceChatContext ? dimensionSpecs(options, session.sessionId) : [];
+    let autoScopes = [];
+    if (owner) {
+      if (!options.deviceChatContext) autoScopes = dimensionSpecs(options, session.sessionId);
+      // New device chats contribute only a session summary. Never backfill shared history.
+      else if (!options.resumed) autoScopes = dimensionSpecs({}, session.sessionId);
+    }
     const scopes = [...(memoryContext.scopes || []), ...autoScopes].filter((item, index, all) => all.findIndex(other => other.scope === item.scope && other.key === item.key) === index);
     session.ui.memoryScopes = scopes;
     session.ui.capabilityWarnings = [...warnings, ...(memoryContext.warning ? [memoryContext.warning] : []), ...(bindingWarning ? [bindingWarning] : [])];
