@@ -56,6 +56,8 @@
     const errorFields = new WeakMap();
     let epoch = 0;
     const acceptanceKey = (taskId, approvalId) => String(taskId || '') + ':' + String(approvalId || '');
+    const hasReviewedTask = entry => Boolean(entry.task?.reviewedAt || entry.task?.reviewed_at);
+    const isDecision = result => Boolean(result && !result.handoff);
     const currentReviewer = () => String(global.SoduWorkAPI?.clientAuthSnapshot?.()?.user?.id || global.__teamCap?.meId || '');
     const reviewerKey = (taskId, approvalId) => JSON.stringify([ctx._ref, ctx._sessionId,
       currentReviewer(), global.SoduWorkAPI?.taskStorageKey?.('acceptance-position') || '', taskId, approvalId]);
@@ -80,9 +82,15 @@
     function saveHistory(history) {
       try { global.localStorage?.setItem(savedKey, JSON.stringify(history)); } catch (_) { /* Keep the card in this view. */ }
     }
-    function forgetPending(taskId, keep) {
+    function prunePending(taskId, reviews = []) {
       const history = saved();
-      const rows = history.rows.filter(card => !card.pending || card.taskId !== taskId || keep.has(card.id));
+      const keep = new Map(reviews.map(review => [review.id, review.artifactVersionId]));
+      const rows = history.rows.filter(card => {
+        if (card.taskId !== taskId || card.inline) return true;
+        // An opened draft is not a decision. Only its exact frozen version can be retried.
+        if (card.result?.handoff) return keep.has(card.id) && keep.get(card.id) === card.result.artifactVersionId;
+        return !card.pending || keep.has(card.id);
+      });
       if (rows.length === history.rows.length) return;
       history.rows = rows;
       saveHistory(history);
@@ -184,7 +192,7 @@
       return results;
     }
     function savedHandoff(entry, approval) {
-      if (entry.task?.reviewedAt || entry.task?.reviewed_at || approval.action !== 'review' ||
+      if (hasReviewedTask(entry) || approval.action !== 'review' ||
           approval.status !== 'pending' || approval.myDecision || !approval.artifactVersionId) return null;
       return saved().rows.find(card => card.taskId === entry.taskId && card.id === approval.id && !card.inline &&
         card.result?.handoff === true && card.result.artifactVersionId === approval.artifactVersionId)?.result || null;
@@ -323,21 +331,22 @@
       for (const entry of entries) {
         if (entry.executionElsewhere || !global.TaskTraceApproval) continue;
         if (!entry.trace || historicalPage) {
+          const canRefresh = !historicalPage && (snapshot?.execution?.requirementPreview || entry.passive && !snapshot?.localReplica);
           for (const card of saved().rows) {
             if (card.taskId !== entry.taskId || card.inline) continue;
-            if (!card.result && (!card.pending || historicalPage)) continue;
+            const settled = isDecision(card.result);
+            if (!settled && (!canRefresh || hasReviewedTask(entry) || !(card.pending || card.result?.handoff))) continue;
             const index = card.messageKey ? messages.findIndex(message => message.taskOutputKey === card.messageKey) :
               messages.findIndex((message, i) => owner(i) === card.after);
             if (index < start - 1 || index < 0 && !(card.after === -1 && owner(0) === 0)) continue;
             const key = JSON.stringify([entry.taskId, card.id]);
-            const body = card.result ? operationHtml(entry, card.id, card.result) :
+            const body = settled ? operationHtml(entry, card.id, card.result) :
               reviewPlaceholder(entry.taskId, reviewReads.get(entry) === 'failed');
             positions.push({ index: index + 1, key, taskId: entry.taskId, at: card.at, order: positions.length,
               html: '<div class="nchat-task-confirmation" data-chat-node="task-confirmation:approval:' +
                 ctx.esc(key) + '">' + body + '</div>' });
           }
-          if (!entry.trace && !historicalPage && (snapshot?.execution?.requirementPreview || entry.passive && !snapshot?.localReplica))
-            restoreReview(entry, messages);
+          if (canRefresh) restoreReview(entry, messages);
           continue;
         }
         const pending = new Map((entry.historyResultsOnly ? [] : pendingApprovals(entry)).map(row => [row.id, row]));
@@ -464,11 +473,11 @@
         if (results.size) timeline([record], ctx._snap?.messages || [], 0);
         // An outstanding review still has a live card after the execution turn
         // ends. Use the current account's business response for its controls.
-        const pending = approvals.filter(review => review.action === 'review' && review.status === 'pending' &&
-          !results.has(review.id) && !review.myDecision);
-        const reviewable = !trace.task.reviewedAt && trace.task.canReview !== false;
-        forgetPending(taskId, new Set(reviewable ? pending.map(review => review.id) : []));
-        if (pending.length && reviewable) {
+        const reviewable = !hasReviewedTask(trace) && !hasReviewedTask(entry) && trace.task.canReview !== false;
+        const pending = reviewable ? approvals.filter(review => review.action === 'review' && review.status === 'pending' &&
+          !review.myDecision && !isDecision(results.get(review.id))) : [];
+        prunePending(taskId, pending);
+        if (pending.length) {
           entry.task = { ...entry.task, ...trace.task };
           entry.trace = { ...trace, approvals: approvals.filter(row => row.action === 'review') };
           entry.verifiedPreviewReview = true;
@@ -477,7 +486,7 @@
         invalidate();
       }).catch(error => {
         if (!current()) return;
-        if ([403, 404, 410].includes(Number(error?.status))) forgetPending(taskId, new Set());
+        if ([403, 404, 410].includes(Number(error?.status))) prunePending(taskId);
         reviewReads.set(entry, 'failed');
         invalidate();
       });
@@ -704,7 +713,7 @@
        * authoritative completion evidence; stale approval snapshots must not restore a
        * pending-review card.
        */
-      const taskReviewed = Boolean(entry.task?.reviewedAt || entry.task?.reviewed_at);
+      const taskReviewed = hasReviewedTask(entry);
       const activeReview = approval => {
         const currentApproval = ctx._sessionOptions?.approvalId || (activeTaskId ? 'direct:' + activeTaskId : '');
         if (!acceptanceConversation || activeTaskId && activeTaskId !== entry.taskId ||

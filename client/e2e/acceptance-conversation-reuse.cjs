@@ -117,7 +117,7 @@ app.whenReady().then(async () => {
         liveMessages.push({role:'user',text});return {ok:true,snapshot:idle()};};
       window.pendingReview=()=>({id:'approval-'+task.id,taskId:task.id,action:'review',status:'pending',
         artifactVersionId:'frozen-artifact-'+task.id,assignment:{userId:'fixture-owner'}});
-      SoduWorkAPI.taskTrace=async()=>({trace:{approvals:[pendingReview()],timeline:[]}});
+      SoduWorkAPI.taskTrace=async()=>({trace:{task:structuredClone(task),approvals:[pendingReview()],timeline:[]}});
       SoduWorkAPI.listApprovals=async()=>({pendingTasks:[{id:'approval-'+task.id}],items:[]});
       SoduWorkAPI.approvalDetail=async id=>{calls.push({kind:'approval-detail',id});return {item:{...pendingReview(),id}};};
       SoduWorkAPI.getAcceptanceContext=async id=>{calls.push({kind:'acceptance-context',id});return {criteria:['Verify the saved delivery'],artifactVersionId:'frozen-artifact-'+id,
@@ -226,6 +226,12 @@ app.whenReady().then(async () => {
           assert.equal(await js('document.querySelectorAll("[data-tfd-approval-id]").length'), 0,
             'Reopening the original archive while the review is still pending must keep the original form retired');
           await until(`Boolean(document.querySelector('[data-acceptance-reopen]'))`);
+          // A sidebar reopen has only the chat ID. It must restore review controls without a task-page refresh.
+          await js('NativeChat.reset();void 0;');
+          await js('openComposePanel({tab:"chat",chatId:originalId})');
+          await until('!!document.querySelector("[data-acceptance-reopen]")');
+          assert.equal(await js('fixtureContext._collabTasks.get(task.id)?.passive'), true);
+          assert.equal(await js('document.querySelectorAll("[data-tfd-approval-id]").length'), 0);
           assert.match(await js('document.querySelector("[data-acceptance-reopen]").closest(".nacceptance-result").textContent'), /验收结果尚未提交/);
           await js(`fixtureContext._snap={...fixtureContext._snap,status:'failed',statusText:'Synthetic review submission failed'};
             fixtureContext._render();void 0;`);

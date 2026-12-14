@@ -174,12 +174,13 @@ async function run() {
       'Hub must retain the exact fingerprinted citation rather than dropping the legacy string');
     assert.equal(await js('liveMessages.some(row=>row.taskOutputKey?.startsWith("acceptance-result:"))'), true);
     await js('(async()=>{await fixtureContext._loadCollabTask(task.id);fixtureContext._render();return true;})()');
-    await until('document.querySelectorAll("[data-tfd-approval-action]").length===0');
-    assert.match(await js('document.body.innerText'), /验收通过|任务状态已更新/);
+    // Opening the draft already hides the buttons. Wait for the decision to be painted.
+    await until('/验收通过|任务状态已更新/.test(document.body.innerText)');
+    assert.equal(await js('document.querySelectorAll("[data-tfd-approval-action],[data-acceptance-reopen]").length'), 0);
     report.checks.push('An actual JSON report with a current attachment string passes production normalization and real Hub approval, emits the native confirmation receipt, and removes decision controls');
     await js(`(async()=>{NativeChat.reset();await openTaskConversation(task.id,task.title,{chatId:${JSON.stringify(conversationId)}});return true;})()`);
     await until('document.body.innerText.includes("任务状态已更新")');
-    assert.equal(await js('document.querySelectorAll("[data-tfd-approval-action],[data-tfd-acceptance-session]").length'), 0);
+    assert.equal(await js('document.querySelectorAll("[data-tfd-approval-action],[data-tfd-acceptance-session],[data-acceptance-reopen]").length'), 0);
     assert.deepEqual(await js('errors'), []);
     fs.writeFileSync(path.join(output, 'accepted-reopened.png'), (await win.webContents.capturePage()).toPNG());
     report.checks.push('Reopening the original archive against the approved Hub task retains the confirmation and cannot restore a pending acceptance card');

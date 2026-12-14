@@ -946,6 +946,108 @@ test('an earlier rejection cannot suppress a new unanalysed review when a passiv
   assert.match(cards[1].key, /new-review/);
 });
 
+function savedAutoReview() {
+  const f = selfReviewFixture(), disk = new Map(), messages = nativeTurnMessages();
+  f.window.localStorage = { getItem: key => disk.get(key), setItem: (key, value) => disk.set(key, value) };
+  const task = { ...f.entry.task, id: 'task', canReview: true };
+  const review = { ...f.entry.trace.approvals[0], artifactVersionId: 'frozen' };
+  f.window.SoduWorkAPI = { taskStorageKey: () => 'owner', taskTrace: async () => ({ task, approvals: [review] }) };
+  f.ctx._snap = { messages, status: 'failed' };
+  f.window.ChatAcceptanceResults.rememberHandoff({ sessionId: f.ctx._sessionId, taskId: task.id,
+    approvalId: review.id, artifactVersionId: review.artifactVersionId, mode: 'auto' });
+  // A rendered handoff is stored as a result, without the old pending flag.
+  f.create().timeline([{ ...f.entry, task, trace: { approvals: [review] } }], messages);
+  const entry = { taskId: task.id, passive: true };
+  f.ctx._collabTasks = new Map([[task.id, entry]]);
+  const helper = f.create();
+  const render = () => helper.timeline([entry], messages).map(card => card.html).join('');
+  return { ...f, entry, task, review, render, helper };
+}
+
+test('history and requirement previews restore a pending auto draft only after a fresh trace', async () => {
+  for (const preview of [false, true]) {
+    const f = savedAutoReview();
+    if (preview) {
+      f.entry.passive = false;
+      f.ctx._snap.localReplica = true;
+      f.ctx._snap.execution = { requirementPreview: true };
+    }
+    assert.match(f.render(), /正在核对审批权限与证据/);
+    assert.doesNotMatch(f.render(), /data-acceptance-reopen|Pending/);
+    await new Promise(resolve => setImmediate(resolve));
+    const html = f.render();
+    assert.match(html, /data-acceptance-reopen="task"/);
+    assert.match(html, /data-acceptance-reopen-mode="auto"/);
+    assert.doesNotMatch(html, /Pending|data-acceptance-result-action/);
+  }
+});
+
+test('a personal decision replaces a saved draft and remains read-only when reopened offline', async () => {
+  const f = savedAutoReview();
+  f.review.status = 'approved';
+  f.review.myDecision = { decision: 'approve', note: 'Evidence verified' };
+  f.task.reviewedAt = 30;
+  f.render();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(f.render(), /Evidence verified/);
+  f.helper.reset();
+  f.window.SoduWorkAPI.taskTrace = async () => { throw Error('offline'); };
+  f.render();
+  await new Promise(resolve => setImmediate(resolve));
+  const html = f.render();
+  assert.match(html, /Evidence verified/);
+  assert.doesNotMatch(html, /data-acceptance-reopen|data-review-retry|Pending/);
+});
+
+test('a saved draft stays hidden on historical pages and local replicas without a requirement preview', async () => {
+  const f = savedAutoReview();
+  let reads = 0;
+  f.window.SoduWorkAPI.taskTrace = async () => { reads++; };
+  assert.equal(f.helper.timeline([f.entry], f.ctx._snap.messages, 0, f.ctx._snap, true).length, 0);
+  f.ctx._snap.localReplica = true;
+  assert.equal(f.render(), '');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 0);
+});
+
+test('completed, denied and replaced reviews cannot revive a cached draft on the next open', async () => {
+  for (const change of ['reviewedAt', 'reviewed_at', 'denied', 'forbidden', 'version', 'other-chat']) {
+    const f = savedAutoReview();
+    if (change.startsWith('reviewed')) f.task[change] = 30;
+    if (change === 'denied') f.task.canReview = false;
+    if (change === 'forbidden') f.window.SoduWorkAPI.taskTrace = async () => { throw Object.assign(Error('Denied'), { status: 403 }); };
+    if (change === 'version') f.review.artifactVersionId = 'new';
+    if (change === 'other-chat') f.review.confirmation = { lockedArtifact: { sourceRef: 'conversation:other' } };
+    f.render();
+    await new Promise(resolve => setImmediate(resolve));
+    const html = f.render();
+    assert.doesNotMatch(html, /data-acceptance-reopen|已打开自动验收会话|待验收/, change);
+    if (change === 'version') assert.match(html, /Pending/);
+    else assert.equal(html, '', change);
+    f.helper.reset();
+    delete f.entry.trace;
+    f.window.SoduWorkAPI.taskTrace = async () => { throw Error('offline'); };
+    assert.doesNotMatch(f.render(), /已打开自动验收会话/, change);
+    await new Promise(resolve => setImmediate(resolve));
+    if (change !== 'version') assert.equal(f.render(), '', change);
+  }
+});
+
+test('a saved auto draft can reload after a temporary trace error without restoring the original form', async () => {
+  const f = savedAutoReview(), events = {};
+  const load = f.window.SoduWorkAPI.taskTrace;
+  f.window.SoduWorkAPI.taskTrace = async () => { throw Error('offline'); };
+  f.render();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(f.render(), /data-review-retry="task"/);
+  f.helper.bind({ dataset: {}, addEventListener: (name, fn) => { events[name] = fn; } });
+  f.window.SoduWorkAPI.taskTrace = load;
+  events.click({ target: { closest: selector => selector === '[data-review-retry]' ? { dataset: { reviewRetry: 'task' } } : null } });
+  f.render();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(f.render(), /data-acceptance-reopen="task"/);
+});
+
 test('a cached pending position permits retry on transient failure and disappears on denied access', async () => {
   const f = selfReviewFixture(), helper = f.create(), messages = nativeTurnMessages(), disk = new Map();
   f.window.localStorage = { getItem: key => disk.get(key), setItem: (key, value) => disk.set(key, value) };
