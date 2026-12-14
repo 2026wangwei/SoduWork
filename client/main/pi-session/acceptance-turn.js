@@ -4,6 +4,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { translate } = require('../native-locale.cjs');
 const reviewContext = require('../../core/requirement-review-context');
+const evidenceRefs = require('./acceptance-evidence-refs.cjs');
 
 // Review uses the conversation runtime without creating execution receipts or resubmitting original deliverables.
 // Hub validates permissions, pinned versions, and complete reports before recording decisions; local code does not infer task state.
@@ -20,7 +21,10 @@ function references(context) {
     .filter(file => file.role === 'input');
 }
 function referenceKey(context) {
-  return JSON.stringify(references(context).map(file => [String(file.id || file.attachmentId || ''),
+  return attachmentKey(references(context));
+}
+function attachmentKey(files) {
+  return JSON.stringify((Array.isArray(files) ? files : []).map(file => [String(file.id || file.attachmentId || ''),
     file.evidenceMeta?.sha256 || '', file.size || 0]).sort((a, b) => a[0].localeCompare(b[0])));
 }
 function evidenceRefKey(value) {
@@ -122,68 +126,22 @@ function assertExecutionSession(task, runtime, identity) {
   if (!taskId || !bound.includes(taskId))
     throw Error('原执行会话尚未绑定这项需求，请从需求验收入口重新打开');
 }
-function invalidReference(checkIndex, refIndex, reason) {
-  const position = '验收报告第 ' + (checkIndex + 1) + ' 项的' +
-    (refIndex === undefined ? '' : '第 ' + (refIndex + 1) + ' 个') + '证据引用';
-  throw Object.assign(Error(position + '无效，请按本次固定交付的证据选项重新生成报告。'),
-    { code: 'INVALID_ACCEPTANCE_EVIDENCE_REF', checkIndex, refIndex, reason });
-}
-function reportReferences(value, checkIndex, choices, attachmentIds) {
-  if (!Array.isArray(value) || value.length > 20) invalidReference(checkIndex, undefined, 'invalid_list');
-  const seen = new Set();
-  return value.map((item, refIndex) => {
-    if (typeof item === 'string') {
-      const matches = choices.filter(choice => choice?.ref === item);
-      // Only an exact current delivery attachment can acquire a legacy shorthand.
-      // Names, paths, optional input files and guessed fingerprints are not aliases.
-      if (!attachmentIds.has(item) || matches.length !== 1 || !['file', 'image'].includes(matches[0].kind))
-        invalidReference(checkIndex, refIndex, 'unbound_legacy_ref');
-      const { kind, ref, fingerprint } = matches[0];
-      item = { kind, ref, fingerprint };
-    }
-    if (!item || typeof item !== 'object' || Array.isArray(item) ||
-        Object.keys(item).some(key => !['kind', 'ref', 'fingerprint', 'note'].includes(key)))
-      invalidReference(checkIndex, refIndex, 'invalid_shape');
-    const { kind, ref, fingerprint, note } = item;
-    if (!['file', 'url', 'commit', 'text', 'check', 'image'].includes(kind))
-      invalidReference(checkIndex, refIndex, 'invalid_kind');
-    if (typeof ref !== 'string' || !ref.trim() || [...ref].length > 512)
-      invalidReference(checkIndex, refIndex, 'invalid_ref');
-    const digest = kind === 'commit' ? /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/ : /^[0-9a-f]{64}$/;
-    const lengths = kind === 'commit' ? [40, 64] : [64];
-    if (typeof fingerprint !== 'string' || !lengths.includes(fingerprint.length) || !digest.test(fingerprint))
-      invalidReference(checkIndex, refIndex, 'invalid_fingerprint');
-    if ('note' in item && (typeof note !== 'string' || [...note].length > 1000))
-      invalidReference(checkIndex, refIndex, 'invalid_note');
-    const key = JSON.stringify([kind, ref.trim()]);
-    if (seen.has(key)) invalidReference(checkIndex, refIndex, 'duplicate_ref');
-    seen.add(key);
-    // Keep existing structured values intact; final normalization and binding belong to Hub.
-    return item;
-  });
-}
-function reportOf(file, criteria, choices = [], deliveryIds = []) {
+function reportOf(file, criteria, choices = [], deliveryIds = [], fixedAttachmentIds = deliveryIds) {
   try {
     const info = fs.lstatSync(file);
     if (!info.isFile() || info.isSymbolicLink() || info.size > 256 * 1024) throw Error();
     const report = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (!['approve', 'reject'].includes(report.verdict) || !String(report.summary || '').trim() ||
         !Array.isArray(report.checks) || report.checks.length !== criteria.length) throw Error();
-    const seen = new Set(), attachmentIds = new Set(deliveryIds);
-    let referenceCount = 0;
-    for (const [index, check] of report.checks.entries()) {
+    const seen = new Set();
+    for (const check of report.checks) {
       const criterion = criteria.find(c => c.id === check.criterion || c.label === check.criterion);
       if (!criterion || seen.has(criterion.id) || !['pass', 'fail'].includes(check.result) ||
           !String(check.evidence || '').trim()) throw Error();
       seen.add(criterion.id);
-      if ('evidenceRefs' in check) {
-        check.evidenceRefs = reportReferences(check.evidenceRefs, index, choices, attachmentIds);
-        referenceCount += check.evidenceRefs.length;
-        if (referenceCount > 200) invalidReference(index, undefined, 'too_many_refs');
-      }
     }
     if (report.verdict === 'approve' && report.checks.some(c => c.result !== 'pass')) throw Error();
-    return report;
+    return evidenceRefs.normalizeReport(report, { options: choices, attachmentIds: fixedAttachmentIds, deliveryIds });
   } catch (error) {
     if (error?.code === 'INVALID_ACCEPTANCE_EVIDENCE_REF') throw error;
     throw Error('没有取得完整有效的验收报告，需求仍待验收。请重试分析或使用手动验收。');
@@ -239,6 +197,10 @@ async function prepare({ identity, taskId, turnId = '', instruction = '', reques
     throw Error('自动验收需要明确的验收标准和固定交付版本，请先补齐或选择手动验收');
   const render = value => typeof value === 'string' ? value : JSON.stringify(value, null, 2);
   const attachments = Array.isArray(context.attachments) ? context.attachments : [];
+  const deliveryIds = (context.attachmentIds || []).map(String);
+  const fixedAttachmentIds = Array.isArray(context.attachments)
+    ? attachments.map(file => String(file.id || file.attachmentId || '')) : deliveryIds;
+  const preparedAttachments = attachmentKey(attachments);
   const optionalAttachments = Array.isArray(context.optionalAttachments) ? context.optionalAttachments : [];
   const referenceAttachments = references(context);
   const referenceIds = [...new Set(referenceAttachments.map(file => String(file.id || file.attachmentId || '')))];
@@ -272,8 +234,7 @@ async function prepare({ identity, taskId, turnId = '', instruction = '', reques
     const size = Number(file.size) > 0 ? '，' + Number(file.size) + ' bytes' : '';
     return (attachmentIndex.length + referenceIndex.length + index + 1) + '. ' + name + (id ? '（附件 ID: ' + id + size + '；按需选择的过程文件）' : '');
   }));
-  const refOptions = Array.isArray(context.evidenceRefOptions) ? context.evidenceRefOptions.map(item => ({ ...item })) : [];
-  const deliveryIds = (context.attachmentIds || []).map(String);
+  const refOptions = structuredClone(Array.isArray(context.evidenceRefOptions) ? context.evidenceRefOptions : []);
   const preparedRefOptions = evidenceRefKey(refOptions);
   let lines = [auto ? '【自动验收】' : '【验收分析】',
     '你是验收助手。请核对已提交的成果是否满足需求，不要重新执行原需求，不要修改原交付物。',
@@ -305,11 +266,12 @@ async function prepare({ identity, taskId, turnId = '', instruction = '', reques
          */
         assertExecutionSession(current.task, runtime, currentIdentity);
       if (key(current) !== key(snapshot) || referenceKey(current) !== preparedReferences ||
+          attachmentKey(current.attachments) !== preparedAttachments ||
           JSON.stringify(current.requirementTimeline || null) !== preparedTimeline)
         throw Error('验收版本已变化（含补充说明或退回意见），请回到需求详情重新发起分析');
       if (current.canDecide !== true) throw Error('本次验收权限已变化，请刷新需求');
       assertAutomaticReview(current, auto);
-      if (auto && refOptions.length && evidenceRefKey(current.evidenceRefOptions) !== preparedRefOptions)
+      if (auto && evidenceRefKey(current.evidenceRefOptions) !== preparedRefOptions)
         throw Error('验收版本已变化（含补充说明或退回意见），请回到需求详情重新发起分析');
     } };
   if (auto) {
@@ -320,8 +282,8 @@ async function prepare({ identity, taskId, turnId = '', instruction = '', reques
       checks: criteria.map(c => ({ criterion: c.id, result: 'pass 或 fail', evidence: '文件名、位置、实际检查结果或缺失证据' })) };
     if (refOptions.length) {
       lines.push('可选 evidenceRefs（内部版本引用）：\n' + compactLines(refOptions.map(item => JSON.stringify(item)), 10000, 'evidence references'),
-        '实际核验后可在相应检查项的 evidenceRefs 数组引用上述完整 kind、ref、fingerprint，并可加 note；不要猜测编号或指纹。引用只用于定位固定版本，不能替代实际读取核验；evidence 文本仍必填。');
-      for (const check of example.checks) check.evidenceRefs = [];
+        '实际核验后可在相应检查项的 evidenceRefs 数组复制上述完整 kind、ref、fingerprint 对象，并可加不超过 1000 字的 note；不要填附件 ID 字符串，不要猜测编号或指纹，也不要增加其他字段。每项最多 20 条，整份报告最多 200 条。下面仅示范对象格式，不表示每项标准都应引用这条证据；只引用实际核验且相关的证据，无需引用时可省略该字段或填 []。引用只用于定位固定版本，不能替代实际读取核验；evidence 文本仍必填。');
+      example.checks[0].evidenceRefs = [{ ...refOptions[0] }];
     }
     lines.push('本轮已授权自动验收。可使用已选插件协助分析；不得直接调用任务状态或审批接口。',
       '全部标准满足才选择 approve；任一不满足或无法证实选择 reject，并在 evidence 写明可复核依据。',
@@ -331,7 +293,7 @@ async function prepare({ identity, taskId, turnId = '', instruction = '', reques
     let submitted = false;
     result.afterTurn = async status => {
       if (status !== 'completed' || submitted) return;
-      const report = reportOf(reportPath, criteria, refOptions, deliveryIds);
+      const report = reportOf(reportPath, criteria, refOptions, deliveryIds, fixedAttachmentIds);
       const currentIdentity = runtime.identityOf ? await runtime.identityOf() : identity;
       const reply = await request(currentIdentity, route + '/auto-review', { ...snapshot, report,
         execution: { conversationId: runtime.handle.sessionId, agent: runtime.handle.adapterId || 'pi',

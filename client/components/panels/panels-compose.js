@@ -994,7 +994,12 @@
         inputTitle: q.fileOpen.title,
       });
     }
-    if (q.chatId) {
+    // Review activation owns the original archive and its temporary review context.
+    // Opening it as ordinary history first can discard that context or stop the
+    // controller's verified missing-archive recovery before it gets to run.
+    const acceptanceTask = q.taskId && taskSession &&
+      (q.source === 'acceptance' || q.acceptanceSession || q.acceptanceExecutionSession);
+    if (q.chatId && !acceptanceTask) {
       _rememberComposeDraft();
       p.dataset.stage = 'chat';
       setTab();
@@ -1020,6 +1025,7 @@
           acceptanceSession: q.acceptanceSession === true,
           acceptanceExecutionSession: q.acceptanceExecutionSession === true,
           acceptanceAttachmentIds: Array.isArray(q.acceptanceAttachmentIds) ? q.acceptanceAttachmentIds.slice() : [],
+          acceptanceInstruction: q.acceptanceInstruction || '', requirementTimeline: q.requirementTimeline,
           acceptanceMode: q.acceptanceMode, approvalId: q.approvalId || '', reworkSession: q.reworkSession === true,
             projectId: q.projectId || '', repoId: q.repoId || '',
             queueMode: q.queueMode || '', task: q.task || null },
@@ -1059,6 +1065,7 @@
           acceptanceSession: q.acceptanceSession === true,
           acceptanceExecutionSession: q.acceptanceExecutionSession === true,
           acceptanceAttachmentIds: Array.isArray(q.acceptanceAttachmentIds) ? q.acceptanceAttachmentIds.slice() : [],
+          acceptanceInstruction: q.acceptanceInstruction || '', requirementTimeline: q.requirementTimeline,
           acceptanceMode: q.acceptanceMode, approvalId: q.approvalId || '', reworkSession: q.reworkSession === true,
             projectId: q.projectId || '', repoId: q.repoId || '',
             queueMode: q.queueMode || '', task: q.task || null },

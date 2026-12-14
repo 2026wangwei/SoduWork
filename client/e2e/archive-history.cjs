@@ -110,9 +110,9 @@ if (typeof electron === 'string') {
     }
     await click('#archiveHistorySortTrigger'); await click('[data-archive-sort="alpha"]');
     await js('SoduWorkI18n.setLocale("zh-CN");void 0;');
-    await until('document.querySelector("#archiveHistorySortLabel").textContent==="按字母顺序"');
+    await until('document.querySelector("#archiveHistorySortLabel").textContent==="按名称排序"');
     await js('SoduWorkI18n.setLocale("en-US");void 0;');
-    await until('document.querySelector("#archiveHistorySortLabel").textContent==="Alphabetical"');
+    await until('document.querySelector("#archiveHistorySortLabel").textContent==="Name"');
     report.cases.push('locale round trip, dynamic count/date/sort and original user titles retained');
     await js('document.querySelector("#archiveHistorySearch").value="设置";document.querySelector("#archiveHistorySearch").dispatchEvent(new Event("input"));void 0;');
     await until('document.querySelectorAll("#archiveHistoryList .archive-history-item").length===1');

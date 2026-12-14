@@ -303,3 +303,110 @@ test('an old receipt for the website plus its preview cannot restore a ZIP on th
   assert.equal(archive.hidden, true);
   assert.equal(retry.title, '保存到资料库');
 });
+
+function receiptFixture() {
+  const element = () => {
+    const node = {dataset: {}, children: [], className: '', fields: new Map(),
+      setAttribute() {}, removeAttribute() {}, appendChild(child) { this.children.push(child); child.parentElement = this; },
+      append(...children) { children.forEach(child => this.appendChild(child)); },
+      replaceWith() {}, replaceChildren() {},
+      remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this); },
+      querySelector(selector) { if (!this.fields.has(selector)) { const child = element(); child.parentElement = this; this.fields.set(selector, child); } return this.fields.get(selector); },
+      querySelectorAll: () => []};
+    node.classList = {toggle() {}, contains: value => node.className.split(' ').includes(value)};
+    return node;
+  };
+  const document = {createElement: element, createTextNode: textContent => ({textContent})};
+  const makeReply = (turn, mentioned, current) => ({ownerDocument: document, children: [],
+    dataset: {deliveryTurn: turn, deliverySubmission: turn, deliveryFinal: 'true', deliveryCurrent: String(current)},
+    appendChild(child) { this.children.push(child); child.parentElement = this; },
+    querySelector(selector) { return selector === '.ndelivery' ? this.children.find(child => child.className === 'ndelivery') || null : null; },
+    querySelectorAll(selector) { return selector === '.ndelivery' ? this.children.filter(child => child.className === 'ndelivery')
+      : selector.includes('[data-open-app]') ? mentioned.map(openApp => ({dataset: {openApp}})) : []; }});
+  const first = makeReply('first', ['old-md'], false), revised = makeReply('revision', ['old-md', 'new-html'], true);
+  const replies = [first, revised];
+  const root = {ownerDocument: document, querySelectorAll: selector => selector === '[data-delivery]'
+    ? replies.flatMap(reply => reply.children).filter(child => child.dataset.delivery)
+    : ['.nmsg.ai', '.nmsg.ai,[data-task-stream]'].includes(selector) ? replies : []};
+  const files = [{artifactId: 'old-md', name: 'story.md', relative: 'story.md', primary: true, changedInTurn: false},
+    {artifactId: 'new-html', name: 'story.html', relative: 'story.html', primary: true, changedInTurn: true}];
+  const receipt = (turn, id, name) => ({artifactId: 'task-output:' + id, taskId: 'task', attachmentId: id,
+    publishedTurnId: turn, relative: name, name, role: 'output', primary: true});
+  const receipts = [receipt('first', 'md', 'story.md'), receipt('revision', 'html', 'story.html')];
+  const api = helper(document), snapshot = {status: 'idle'};
+  return {api, root, first, revised, files, receipts, receipt, snapshot};
+}
+
+test('matching published submissions retire an earlier mutable mixed card without changing inline links or historical receipts', () => {
+  const f = receiptFixture();
+  f.api.decorate(f.root, f.files, 'legacy', f.snapshot);
+  const mixed = f.revised.querySelector('.ndelivery');
+  assert.ok(mixed.dataset.delivery.includes('old-md') && mixed.dataset.delivery.includes('new-html'));
+  const inputs = JSON.stringify([...f.files, ...f.receipts]);
+  f.api.decorate(f.root, [...f.files, ...f.receipts], 'legacy', f.snapshot);
+  assert.equal(f.revised.querySelector('.ndelivery'), null, 'the current reply must use its immutable HTML receipt');
+  assert.equal(f.first.querySelector('.ndelivery'), null, 'the first reply remains available through its own immutable MD receipt');
+  assert.equal(f.first.querySelectorAll('[data-open-app]')[0].dataset.openApp, 'old-md');
+  assert.equal(f.revised.querySelectorAll('[data-open-app]')[0].dataset.openApp, 'old-md', 'inline historical links stay readable');
+  assert.equal(JSON.stringify([...f.files, ...f.receipts]), inputs, 'selection must not rewrite receipt ownership or file metadata');
+});
+
+test('missing and unrelated submission receipts preserve the legacy local fallback', () => {
+  for (const mode of ['unrelated', 'missing-submission', 'missing-attachment', 'missing-task', 'supporting', 'evidence']) {
+    const f = receiptFixture(), receipt = f.receipt('revision', 'html', 'story.html');
+    f.api.decorate(f.root, f.files, 'legacy', f.snapshot);
+    const existing = f.revised.querySelector('.ndelivery');
+    if (mode === 'unrelated') receipt.publishedTurnId = 'other-turn';
+    if (mode === 'missing-submission') delete f.revised.dataset.deliverySubmission;
+    if (mode === 'missing-attachment') delete receipt.attachmentId;
+    if (mode === 'missing-task') delete receipt.taskId;
+    if (mode === 'supporting') { receipt.primary = false; receipt.category = 'supporting'; }
+    if (mode === 'evidence') { receipt.role = 'evidence'; receipt.processEvidence = true; }
+    f.api.decorate(f.root, [...f.files, receipt], 'legacy', f.snapshot);
+    assert.equal(f.revised.querySelector('.ndelivery'), existing, mode);
+  }
+});
+
+test('a matching frozen business version retains its local file and folder actions after published receipts arrive', () => {
+  const f = receiptFixture();
+  const frozen = {...f.files[1], artifactId: 'version:html', versionId: 'html', turnId: 'revision', originalArtifactId: 'new-html'};
+  f.api.decorate(f.root, [...f.files, frozen], 'frozen', f.snapshot);
+  const existing = f.revised.querySelector('.ndelivery');
+  assert.ok(existing);
+  f.api.decorate(f.root, [...f.files, frozen, ...f.receipts], 'frozen', f.snapshot);
+  assert.equal(f.revised.querySelector('.ndelivery'), existing);
+  assert.match(existing.innerHTML, /data-open-app="version:html"/);
+  assert.match(existing.innerHTML, /data-delivery-reveal/);
+});
+
+test('an archived process report cannot authorize a mutable mixed result for a published business turn', () => {
+  const f = receiptFixture();
+  f.api.decorate(f.root, f.files, 'report-only', f.snapshot);
+  const report = {artifactId: 'version:report', versionId: 'report', turnId: 'revision', primary: false, processEvidence: true};
+  f.api.decorate(f.root, [...f.files, report, ...f.receipts], 'report-only', f.snapshot);
+  assert.equal(f.revised.querySelector('.ndelivery'), null);
+});
+
+test('passive history also defers a matched submission to its immutable receipt instead of mentioned workspace files', () => {
+  const f = receiptFixture();
+  const snapshot = {...f.snapshot, localReplica: true, execution: {readOnly: true}};
+  f.api.decorate(f.root, f.files, 'passive', snapshot);
+  assert.ok(f.revised.querySelector('.ndelivery'));
+  f.api.decorate(f.root, [...f.files, ...f.receipts], 'passive', snapshot);
+  assert.equal(f.revised.querySelector('.ndelivery'), null);
+  assert.equal(f.root.querySelectorAll('[data-delivery]').length, 0, 'the filtered set cannot fall through to a root delivery');
+});
+
+test('a carried materialized card requires exact task and attachment proof to survive published authority', () => {
+  for (const mode of ['exact', 'flag-only', 'other-task', 'other-attachment']) {
+    const f = receiptFixture();
+    f.api.decorate(f.root, [f.files[1]], 'materialized', f.snapshot);
+    const existing = f.revised.querySelector('.ndelivery');
+    Object.assign(f.files[1], {remoteMaterialized: true, cloudTaskId: 'task', remoteAttachmentId: 'html'});
+    if (mode === 'flag-only') { delete f.files[1].cloudTaskId; delete f.files[1].remoteAttachmentId; }
+    if (mode === 'other-task') f.files[1].cloudTaskId = 'other';
+    if (mode === 'other-attachment') f.files[1].remoteAttachmentId = 'md';
+    f.api.decorate(f.root, [...f.files, ...f.receipts], 'materialized', f.snapshot);
+    assert.equal(f.revised.querySelector('.ndelivery'), mode === 'exact' ? existing : null, mode);
+  }
+});
