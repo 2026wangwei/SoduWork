@@ -12,10 +12,6 @@ import uuid
 import zipfile
 from urllib.parse import unquote
 
-
-
-
-
 _SKIP_DIRS = {
     ".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", "target",
     ".pytest_cache", ".ruff_cache", ".mypy_cache", ".cache", ".turbo", ".next",
