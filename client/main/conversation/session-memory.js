@@ -10,6 +10,7 @@ const { fetchWithDeviceAuthRetry } = require('../device-auth-request');
 const localMemory = require('./local-memory');
 const importedMemory = require('./imported-memory');
 const organizationMemory = require('./organization-context');
+const { hasRuntimeIdentity } = require('./memory-runtime-policy.cjs');
 
 function ids(raw) {
   if (!Array.isArray(raw) || raw.length > 3 || raw.some(x => typeof x !== 'string' || !/^[a-zA-Z0-9._:-]{1,320}$/.test(x))) {
@@ -219,7 +220,29 @@ async function context(app, identity, options = {}, requestFn = request) {
 }
 
 
-function digestSnapshot(snapshot, sessionId) {
+// Match whole phrases only. A short acknowledgement can still trigger real work.
+const socialPhrases = new Set([
+  '你好', '您好', '哈喽', '在吗', '在不在', '早上好', '晚上好', '谢谢', '谢谢你', '谢谢您', '多谢', '感谢',
+  '辛苦了', '再见', '拜拜', '晚安', '嗯', '嗯嗯', '哦', '哦哦', '哈哈', '哈哈哈', '好的', '收到',
+  '能正常回复吗', '测试一下能不能聊天',
+  'hi', 'hello', 'hey', 'ok', 'okay', 'thanks', 'thank you', 'bye',
+]);
+const courtesyReplies = new Set([
+  '在', '在的', '我在', '我在的', '可以正常回复', '可以正常聊天', '不客气', '不用谢', '没问题',
+  '很高兴能帮到你', '很高兴能帮到您', '有什么事吗', '我能帮你做什么', '我能帮你做些什么',
+  "you're welcome", 'how can i help', 'how can i help you', 'how can i help you today',
+]);
+const phrase = text => text.normalize('NFKC').toLowerCase().replace(/[!?,.。~…\s]+$/u, '');
+const isPing = text => /^(?:能?收到|测试一下)[, ]*请回复\s*1$/.test(text);
+function isSocial(value, reply = false) {
+  return value.split(/[!?,.。~…]+/u).every(part => {
+    const text = part.trim();
+    if (!text || socialPhrases.has(text) || /^[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D\s]+$/u.test(text)) return true;
+    return reply && (courtesyReplies.has(text) || /^(?:请问)?有什么我?可以帮助?[你您]的?吗?$/.test(text));
+  });
+}
+
+function digestSnapshot(snapshot, sessionId, { deviceChatContext, resumed } = {}) {
   const all = Array.isArray(snapshot?.messages) ? snapshot.messages : [];
   const messages = all.length > 80 ? [all[0], ...all.slice(-79)] : all;
   const textOf = item => {
@@ -241,7 +264,21 @@ function digestSnapshot(snapshot, sessionId) {
   const assistant = answers.map(textOf).filter(Boolean);
   const lastAnswer = answers.at(-1);
   const latest = textOf(lastAnswer);
-  const goal = user[0] || '';
+  let goal = user[0] || '';
+  if (deviceChatContext && !resumed && lastUserIndex >= 0) {
+    const input = messages[lastUserIndex];
+    const request = phrase(textOf(input));
+    const turnStart = all.lastIndexOf(input);
+    if (latest && !input.attachments?.length && !snapshot.tools?.some(tool => tool.after >= turnStart)) {
+      if (hasRuntimeIdentity(request) || (isPing(request) && phrase(latest) === '1')) return null;
+      if (isSocial(request) && isSocial(phrase(latest), true)) return null;
+    }
+    // An opening greeting or identity question must not label later work.
+    goal = user.find(text => {
+      const value = phrase(text);
+      return !isSocial(value) && !isPing(value) && !hasRuntimeIdentity(text);
+    }) || goal;
+  }
   if (!goal && !latest) return null;
   const summary = latest ? '最新结果：' + latest : '当前目标：' + goal;
   const completion = snapshot?.completion || {}, execution = snapshot?.execution || {};
@@ -537,7 +574,7 @@ function install({ app, ipcMain, dialog, BrowserWindow, identityOf, requestFn = 
             if (!newTurnStarted || current.index < 0 || current.fingerprint === openingUser) return null;
             snapshot = { ...snapshot, messages: current.messages.slice(current.index) };
           }
-          const digest = digestSnapshot(snapshot, session.sessionId);
+          const digest = digestSnapshot(snapshot, session.sessionId, options);
           if (digest && completed === false) digest.completed = false;
           return digest;
         } catch (_) { return null; }
