@@ -515,7 +515,7 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await session.scalar(select(models.TaskEvent.id).where(
                 models.TaskEvent.kind == "issue.auto_dispatch_enrolled")))
 
-    def _delivery_rpc(self, runner, operations, get_branch, head):
+    def _delivery_rpc(self, runner, operations, get_branch, head, access=None):
         def rpc(device, operation, data, **kwargs):
             self.assertIs(device, runner)
             operations.append(operation)
@@ -524,6 +524,7 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
                 result = {"ok": True}
             elif operation == "job.dispatch":
                 self.assertEqual(data["cli"], "codex")
+                self.assertEqual(data["ctx"].get("issueExecutionAccess"), access)
                 result = {"ref": str(uuid.uuid5(uuid.NAMESPACE_URL, data["dispatchId"])), "state": "running",
                           "identifier": "synthetic-delivery", "dispatchId": data["dispatchId"]}
             elif operation == "job.status":
@@ -588,6 +589,9 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
                                              headers=headers, json={**payload, "requireClaim": True})
             self.assertEqual(unclaimed.json()["state"], "skipped", unclaimed.text)
             self.assertIn("主动认领", unclaimed.json()["detail"])
+            unclaimed = await self.http.post(f"/api/v1/team/inbox/{task.id}/dispatch-issue", headers=headers,
+                                             json={**payload, "agentId": "codex", "accessMode": "full"})
+            self.assertIn("主动认领", unclaimed.json()["detail"])
             response = await self.http.post(f"/api/v1/team/inbox/{task.id}/dispatch-issue", headers=headers, json=payload)
             self.assertEqual(response.json()["state"], "started", response.text)
             self.assertEqual((await self.run_once())["autoDispatch"], {"started": 0, "pending": 0})
@@ -643,7 +647,8 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
         head, merged = "a"*40, "b"*40
         branch = ""
         operations = []
-        rpc = self._delivery_rpc(runner, operations, lambda: branch, head)
+        access = {"agentId": "codex", "mode": "full", "clientId": "trusted-device"} if claimed else None
+        rpc = self._delivery_rpc(runner, operations, lambda: branch, head, access)
 
         issue = upstream(47, assignees=[], web_url="https://github.com/example/soduwork/issues/47")
         confirmation = {"repositoryId": "149", "number": 47, "issueId": "1047", "state": "closed"}
@@ -675,11 +680,20 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
                     await session.refresh(task)
                     payload = {"projectId": task.project_id, "repoId": task.repo_id,
                                "catalogId": "github-catalog", "requirementVersion": task.requirement_version,
-                               "agentId": "codex", "requireClaim": True}
+                               "agentId": "codex", "requireClaim": True, "accessMode": "full"}
                     await session.commit()
                     dispatch = url + "/dispatch-issue"
                     invalid = await self.http.post(dispatch, headers=headers, json={**payload, "requireClaim": "true"})
                     self.assertEqual(invalid.status_code, 422)
+                    for mode in (None, "", True, "readonly", ["full"]):
+                        invalid = await self.http.post(dispatch, headers=headers, json={**payload, "accessMode": mode})
+                        self.assertEqual(invalid.status_code, 422)
+                    old_runner = await self.http.post(dispatch, headers=headers, json=payload)
+                    self.assertIn("Runner", old_runner.json()["detail"])
+                    runner.caps.append("issueAccess1")
+                    unsupported = await self.http.post(dispatch, headers=headers,
+                        json={**payload, "accessMode": "standard", "agentId": "pi"})
+                    self.assertIn("不支持标准权限", unsupported.json()["detail"])
                     denied = await self.http.post(dispatch, headers=peer_headers, json=payload)
                     self.assertEqual(denied.status_code, 409, denied.text)
                     for invalid in ("freehand", "cursor", "local:codex", "", None, ["codex"], "other-agent"):

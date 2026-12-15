@@ -43,7 +43,7 @@ function reviewResult(reply) {
 }
 
 function assertReviewRuntime(selected, handle) {
-  if (selected?.acceptanceArtifactId && !require('./task-access').supportsStandardSession(handle, selected.acceptanceAdapterId))
+  if (selected?.acceptanceArtifactId && !require('./task-access').supportsBotSession(handle, selected.acceptanceAdapterId))
     throw Error('验收底座或权限已变化，请重新发起验收');
 }
 

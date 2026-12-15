@@ -1120,8 +1120,17 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           resume = { ...resume, path: '', runtimeConversationId: '' };
         }
       }
+      let requirementBot;
+      if (raw?.requirementBotMode !== undefined) {
+        if (!desktopContinuation || resume || appRequest || work.first || accessConsent)
+          throw Error('请从需求池新建机器人会话');
+        requirementBot = await require('../access-control/requirement-bot').prepare({
+          app, event, options: raw, identity, currentIdentity: () => assertHistoryCurrent(),
+          request: taskInput.request, confirm: confirmFullAccess,
+        });
+      }
       const permitted = await workOpening.applyPolicy({ app, event, options: opts, resume: startSavedCopy ? null : resume, work, cwd,
-        automationContext, accessConsent, BrowserWindow, confirmFullAccess });
+        automationContext, accessConsent, BrowserWindow, confirmFullAccess: requirementBot?.confirmFullAccess || confirmFullAccess });
       if (!permitted.ok) { await capabilityPromise.catch(() => {}); return permitted; }
       const replacedWorkspace = workspaceBinding.replaced && !continuationGrant && resume &&
         workspaceBinding.unverifiedAliases.some(old => workspaces.samePath(old, resume.cwd));
@@ -1341,6 +1350,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         if (staged.files.length) await require('./paired-history-inputs.cjs').remember(app, opened.session.sessionId, ref);
         await require('../conversation/acceptance-session').attach(app, opened.session,
           resume ? { resumed: true } : { ...opts, resumed: false }, identity);
+        requirementBot?.bind(opened.session);
         accessConsent?.assertValid();
         opened.session.ui = {
           mode: spec.readOnly ? 'readonly' : 'full',
@@ -1551,6 +1561,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       require('../conversation/requirement-context').assertOwner(app, s, current);
       await require('../conversation/acceptance-session').attach(app, s, { resumed: true }, current);
       const acceptance = require('../conversation/acceptance-session').assertTask(s, rawOptions?.taskId);
+      s.requirementBotStart?.(current, rawOptions, rawAttachments);
       // A device relay has no dedicated review action or authenticated delivery selection.
       if (acceptance && rawOptions?.nativeRelayGuard)
         throw Error('请在来源电脑的验收入口继续这次验收');
@@ -1757,7 +1768,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       if (typeof rawOptions?.nativeRelayGuard === 'function') await rawOptions.nativeRelayGuard();
       if (guardFirstSend) await guardFirstSend();
       if (recovery) await recovery();
-      workflowTurn = automationTurn ? null :
+      workflowTurn = automationTurn || s.requirementBotStart ? null :
         await pluginDebug.submitConversation?.(s, text, staged.files, sendOptions, rawPluginObjects, guardFirstSend?.beforeDispatch);
     }
     catch (error) {
@@ -1790,6 +1801,8 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       return { ...(!submitted.result?.uncertain && guardFirstSend ? { notSent: true } : {}),
         ...(submitted.result || { ok: false, reason: '这条消息没有被接收' }) };
     }
+    // Switchable handles keep assignments in a proxy overlay, including clears.
+    if (s.requirementBotStart) s.requirementBotStart = null;
     if (!submitted.queued) void firstTurnTitle.accepted(s, titleRequest);
     if (observe) observe(Promise.resolve(submitted.completion));
     Promise.resolve(submitted.completion).then((r) => {

@@ -59,7 +59,10 @@ function fixture(t, receipt = { ok: true, verdict: 'pending', closed: false }) {
     },
     async release(ref) { released.push(ref); },
   };
-  const window = { crypto, Requirements: require('../core/requirements'), SoduWorkAPI: { getAcceptanceContext: async () => packet,
+  const window = { crypto, Requirements: require('../core/requirements'),
+    ChatPluginMentionModel: require('../components/panels/chat-plugin-mention-model'),
+    SoduWorkAPI: { getAcceptanceContext: async () => packet,
+    pluginCatalog: async () => ({ items:[{ pluginId:'checker', personal:true, name:'Checker' }] }),
     clientId: 'desktop', clientAuthSnapshot: () => ({ user: { id: 'reviewer' } }) },
     soduWorkAPI: { conversationSession: sessions, accessPreferences: { get: async () => preference } },
     addEventListener: (name, fn) => { listeners[name] = fn; } };
@@ -145,6 +148,7 @@ test('a manual-only artifact or changed merge gate is explained before opening a
 
 test('a repository-free review opens one isolated Pi session and only a complete report can cast a vote', async t => {
   const f = fixture(t);
+  f.preference.mode = 'readonly';
   const start = f.bot.run(f.task);
   assert.equal(f.bot.run(f.task), start);
   const reply = await start;
@@ -153,7 +157,8 @@ test('a repository-free review opens one isolated Pi session and only a complete
   assert.equal(f.opened.length, 1);
   assert.deepEqual(f.probes, ['pi']);
   assert.equal(f.opened[0].adapterId, 'pi');
-  assert.equal(f.opened[0].accessMode, 'standard');
+  assert.equal(f.opened[0].accessMode, 'full');
+  assert.equal(f.opened[0].requirementBotMode, 'review');
   assert.equal(f.opened[0].cwd, undefined);
   assert.equal(f.opened[0].chatId, undefined);
   assert.deepEqual(f.released, ['ref']);
@@ -180,11 +185,13 @@ test('a repository-free review opens one isolated Pi session and only a complete
 
 test('a Runner review keeps its selected adapter through restoration and the Hub report', async t => {
   const f = fixture(t), adapterId = 'codex-harness';
-  const result = await f.bot.run(f.task, { adapterId });
+  const result = await f.bot.run(f.task, { adapterId, accessMode:'standard', pluginId:'checker' });
   assert.ok(result.ok, result.reason);
   assert.deepEqual(f.probes, [adapterId]);
   assert.equal(f.opened[0].adapterId, adapterId);
   assert.equal(f.opened[0].accessMode, 'standard');
+  assert.equal(f.opened[0].requirementBotPluginId, 'checker');
+  assert.deepEqual(structuredClone(f.sent[0].options.plugins), [{pluginId:'checker'}]);
   const restored = { sessionId: f.handle.sessionId };
   await acceptance.attach(f.app, restored, { resumed: true }, f.identity);
   assert.equal(restored.acceptanceSession.acceptanceAdapterId, adapterId);
@@ -214,7 +221,26 @@ test('invalid, unavailable, unsupported and unauthenticated choices do not fall 
   }
 });
 
-test('a runtime or access change invalidates unattended authorization before execution and report submission', async t => {
+test('an authorized switch between standard and full permits submission of the same fixed review', async t => {
+  for (const mode of ['standard','full']) {
+    const f = fixture(t);
+    const reply = await f.bot.run(f.task, { accessMode:mode });
+    assert.ok(reply.ok, reply.reason);
+    const { turn } = f.sent[0];
+    const view = f.handle.snapshot();
+    view.nextAccessPolicy = {mode: mode === 'full' ? 'standard' : 'full'};
+    f.handle.snapshot = () => view;
+    await turn.beforeTurn();
+    view.accessPolicy = view.nextAccessPolicy;
+    delete view.nextAccessPolicy;
+    fs.writeFileSync(turn.reportPath, JSON.stringify({ verdict:'approve', summary:'通过',
+      checks:[{criterion:'c1',result:'pass',evidence:'复核摘要为 103 字'}] }));
+    await turn.afterTurn('completed');
+    assert.equal(f.writes.length,1);
+  }
+});
+
+test('runtime drift or readonly access invalidates unattended authorization before execution and report submission', async t => {
   for (const state of ['adapter', 'policy', 'pending', 'unsupported']) {
     const f = fixture(t);
     const result = await f.bot.run(f.task, { adapterId: 'qwen' });
@@ -222,8 +248,8 @@ test('a runtime or access change invalidates unattended authorization before exe
     const { turn } = f.sent[0];
     const view = f.handle.snapshot();
     if (state === 'adapter') f.handle.adapterId = 'pi';
-    if (state === 'policy') view.accessPolicy.mode = 'full';
-    if (state === 'pending') view.nextAccessPolicy = { mode: 'full' };
+    if (state === 'policy') view.accessPolicy.mode = 'readonly';
+    if (state === 'pending') view.nextAccessPolicy = { mode: 'readonly' };
     if (state === 'unsupported') view.accessControl = { supported: false };
     f.handle.snapshot = () => view;
     await assert.rejects(turn.beforeTurn(), /验收底座或权限已变化/);
@@ -290,7 +316,7 @@ test('assigned Issue reviews use Hub criteria and report the actual merge, deliv
   }
 });
 
-test('read-only devices, lost rights, human gates, and changed versions stop before a session opens', async t => {
+test('invalid bot permission, lost rights, human gates, and changed versions stop before a session opens', async t => {
   for (const change of [{ canDecide: false }, { criteria: [] }, { approvalId: 'new-approval' },
     { artifactVersionId: 'new-version' }, { requirementVersion: 8 }, { requirementTimelineRevision: '' },
     { readiness: { canApprove: false } }, { readiness: { canApprove: true, requiresHumanConfirmation: true } }]) {
@@ -300,8 +326,7 @@ test('read-only devices, lost rights, human gates, and changed versions stop bef
     assert.equal(f.opened.length, 0);
   }
   const f = fixture(t);
-  f.preference.mode = 'readonly';
-  assert.equal((await f.bot.run(f.task)).ok, false);
+  assert.equal((await f.bot.run(f.task, {accessMode:'readonly'})).ok, false);
   assert.equal(f.opened.length, 0);
 });
 

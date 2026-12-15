@@ -23,11 +23,27 @@
   const review = () => global.RequirementBotReview;
   const execute = () => global.RequirementBotExecute;
   const validAgent = id => typeof id === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(id) && id !== 'freehand';
-  function available(id, health) {
+  function available(id, health, accessMode = 'full') {
     const access = health?.accessControl;
     return validAgent(id) && health?.ok === true && !['unknown', 'unauthed'].includes(health.authStatus) &&
       !['unknown', 'unauthed'].includes(health.state) && access?.supported === true &&
-      Array.isArray(access.modes) && access.modes.includes('standard');
+      ['standard','full'].includes(accessMode) && Array.isArray(access.modes) &&
+      access.modes.includes('standard') && access.modes.includes(accessMode);
+  }
+  async function plugins() {
+    const model = global.ChatPluginMentionModel;
+    if (!model || !api()?.pluginCatalog) throw Error('对话插件暂不可用');
+    const reply = await api().pluginCatalog();
+    if (!Array.isArray(reply?.items)) throw Error('插件目录加载失败');
+    return model.normalizeCatalog(reply).filter(item =>
+      item.installed && item.enabled && item.conversationUse.available && !item.conversationUse.requiresProject &&
+      item.entrypoints.conversation !== false && item.kind !== 'workflow' && item.template !== 'workflow' &&
+      !item.inputs.some(field => field.required)).map(item => ({id:item.pluginId, name:item.name}));
+  }
+  async function selectedPlugins(pluginId) {
+    if (!pluginId) return [];
+    if (!(await plugins()).some(item => item.id === pluginId)) throw Error('所选插件不可用，请重新选择');
+    return [{pluginId}];
   }
   const keyFor = (mode, t) => JSON.stringify([mode, t.id, project(t), mode === 'review'
     ? review().key(t) : [t.requirementVersion, t.repoId || '', t.repositoryIssue?.catalogId || '', route(t)]]);
@@ -49,9 +65,16 @@
     const artifactOnly = route(t) === 'artifact';
     return (!artifactOnly || manual) && !!execute()?.eligible(t, {artifactOnly, adapterId});
   }
-  const setting = value => validAgent(value?.agentId)
-    ? {enabled: value.enabled === true, agentId: value.agentId}
-    : {enabled: false, agentId: 'pi'};
+  const validPlugin = id => typeof id === 'string' && id === id.trim() && id.length <= 320 && !/[\x00-\x1f\x7f]/.test(id);
+  const setting = value => ({
+    enabled: value?.enabled === true && validAgent(value.agentId) &&
+      (value.accessMode === undefined || ['standard','full'].includes(value.accessMode)) &&
+      (value.pluginId === undefined || validPlugin(value.pluginId)),
+    agentId: validAgent(value?.agentId) ? value.agentId : 'pi',
+    accessMode: value?.accessMode === undefined || value.accessMode === 'full' ? 'full' : 'standard',
+    pluginId: validPlugin(value?.pluginId) ? value.pluginId : '',
+  });
+  const sameOptions = (a, b) => a.agentId === b.agentId && a.accessMode === b.accessMode && a.pluginId === b.pluginId;
   function read(scope = storage()) {
     let data;
     try {
@@ -64,7 +87,10 @@
       if (!['execute', 'review'].includes(j?.mode)) return false;
       if (j.status !== 'waiting') return true;
       const config = j.mode === 'execute' ? execute : review;
-      return validAgent(j.agentId) && (j.manual === true || config.enabled && config.agentId === j.agentId);
+      // Never elevate pending work authorized under the old standard-only policy.
+      if (j.accessMode === undefined) { j.accessMode = 'standard'; j.pluginId = ''; }
+      return validAgent(j.agentId) && ['standard','full'].includes(j.accessMode) && validPlugin(j.pluginId) &&
+        (j.manual === true || config.enabled && sameOptions(config, j));
     }) : [];
     return {execute, review, jobs};
   }
@@ -75,33 +101,46 @@
     global.RequirementBotPanel?.sync();
     return true;
   }
-  function configure(mode, {enabled, agentId} = {}) {
+  function configure(mode, options = {}) {
     const scope = storage(), state = read(scope);
-    if (!['execute','review'].includes(mode) || typeof enabled !== 'boolean' || !validAgent(agentId)) return false;
+    if (!scope || !['execute','review'].includes(mode)) return false;
+    const {enabled, agentId, accessMode, pluginId} = {...state[mode], ...options};
+    if (typeof enabled !== 'boolean' || !validAgent(agentId) || !['standard','full'].includes(accessMode) ||
+        !validPlugin(pluginId)) return false;
     if (enabled && !ready()) return false;
-    if (state[mode].enabled === enabled && state[mode].agentId === agentId) return true;
-    state[mode] = {enabled, agentId};
+    const next = {enabled, agentId, accessMode, pluginId};
+    if (state[mode].enabled === enabled && sameOptions(state[mode], next)) return true;
+    state[mode] = next;
     state.jobs = state.jobs.filter(j => j.mode !== mode || j.manual || j.status !== 'waiting');
     if (!save(state, scope)) return false;
     schedule();
     return true;
   }
-  function job(mode, task, manual, agentId) {
-    return {key:keyFor(mode, task), mode, id:task.id, agentId,
+  function job(mode, task, manual, {agentId, accessMode, pluginId}) {
+    return {key:keyFor(mode, task), mode, id:task.id, agentId, accessMode, pluginId,
       version:task.requirementVersion, status:'waiting', manual, at:Date.now()};
+  }
+  // Older project-scoped jobs had no selected runtime. A blocked receipt can be
+  // superseded only by a new opt-in and a Hub-confirmed, never-started Issue.
+  function idleClaim(task) {
+    return task.claimedByMe === true && task.hasExecutionHistory === false &&
+      !task.requirementEditBlocked && !task.maintenanceBlocked && route(task) === 'issue';
   }
   function enqueue(task, manual = false, mode = 'execute') {
     return addJob(task, manual, mode, false);
   }
+  // Previous clients acknowledged the send even when the later access check
+  // rejected the report. Allow an explicit retry, never an automatic replay.
+  const previousReview = item => item?.mode === 'review' && item.status === 'started' && item.accessMode === undefined;
   function addJob(task, manual, mode, legacyClaim) {
     const scope = storage(), state = read(scope);
     const config = state[mode];
     if (!scope || !ready() || (!manual && !config.enabled) ||
         !eligible(mode, task, manual, config.agentId, legacyClaim)) return false;
-    const next = job(mode, task, manual, config.agentId);
+    const next = job(mode, task, manual, config);
     if (legacyClaim) next.legacyClaim = true;
     const old = state.jobs.find(j => j.key === next.key);
-    if (old && !(manual && ['blocked','canceled'].includes(old.status))) return false;
+    if (old && !(manual && (['blocked','canceled'].includes(old.status) || previousReview(old)))) return false;
     if (old) state.jobs.splice(state.jobs.indexOf(old), 1);
     state.jobs.push(next);
     if (!save(state, scope)) return false;
@@ -116,7 +155,7 @@
     if (!scope || !config.enabled || task.ownerClientId !== api()?.clientId) return;
     try {
       const fresh = await api().getTask(task.id);
-      if (scope !== storage() || generation !== epoch || config.agentId !== read(scope).execute.agentId || fresh.id !== task.id ||
+      if (scope !== storage() || generation !== epoch || !sameOptions(config, read(scope).execute) || fresh.id !== task.id ||
           project(task) !== project(fresh) || task.requirementVersion !== fresh.requirementVersion ||
           (task.repoId || '') !== (fresh.repoId || '')) return;
       // Only the direct response to a successful claim supports older Hub
@@ -142,7 +181,7 @@
     if (epoch !== generation || !ready() || scope !== storage()) return false;
     const state = read(scope);
     const config = state[item.mode];
-    return (item.manual || config.enabled && config.agentId === item.agentId) &&
+    return (item.manual || config.enabled) && sameOptions(config, item) &&
       state.jobs.some(j => j.key === item.key && j.status === 'starting' && j.at === item.at);
   }
   const retryRead = {ok:false, reason:'未能核对需求，请检查连接'};
@@ -167,22 +206,26 @@
       if (!item.manual && temporaryReadError(error)) return retryRead;
       return {ok:false, reason:'未能核对需求，请检查连接或权限'};
     }
-    if (!isCurrent() || !eligible(item.mode, task, item.manual, adapterId, item.legacyClaim) || item.key !== keyFor(item.mode, task) ||
+    if (!isCurrent() || !eligible(item.mode, task, item.manual, adapterId, item.legacyClaim) ||
+        (item.recheckIdleClaim && !idleClaim(task)) || item.key !== keyFor(item.mode, task) ||
         item.version !== task.requirementVersion)
       return {ok:false, reason:'需求或权限已变更，请重新确认'};
-    if (item.mode === 'review') return review().run(task, {isCurrent, adapterId});
+    const options = {isCurrent, adapterId, accessMode:item.accessMode, pluginId:item.pluginId};
+    if (item.mode === 'review') return review().run(task, options);
     if (route(task) === 'issue') {
       const health = await global.soduWorkAPI?.conversationSession?.probe(adapterId);
-      if (!available(adapterId, health)) return {ok:false, reason:'执行底座不可用，请重新选择'};
+      if (!available(adapterId, health, item.accessMode)) return {ok:false, reason:'执行底座不可用，请重新选择'};
       if (!isCurrent()) return {ok:false, reason:'接单设置已变化'};
       const requireClaim = !item.manual && task.claimedByMe === true;
-      const result = await api().dispatchClaimedIssue(task, adapterId, {requireClaim});
+      // The project workflow owns permissions on unclaimed manual assignments.
+      const result = await api().dispatchClaimedIssue(task, adapterId, {requireClaim,
+        ...(task.claimedByMe === true ? {accessMode:item.accessMode} : {})});
       // These two Hub receipts are returned before a workflow can be created.
       if (requireClaim && result?.state === 'pending' &&
           ['DEVICE_UNAVAILABLE', 'SOURCE_UNAVAILABLE'].includes(result.reason)) return retryPreflight;
       return {ok:result?.state === 'started', reason:result?.detail || '尚未启动项目流程'};
     }
-    return execute().run(task, {isCurrent, adapterId, artifactOnly:route(task) === 'artifact'});
+    return execute().run(task, {...options, artifactOnly:route(task) === 'artifact'});
   }
   async function step(scope, generation) {
     if (!ready() || !scope || generation !== epoch || storage() !== scope) return;
@@ -192,13 +235,22 @@
       state.jobs = state.jobs.filter(j => j.status === 'waiting' || live.has(j.id) || Date.now() - j.at < 30 * 86400000);
     }
     if (state.execute.enabled || state.review.enabled) {
-      const ids = new Set(state.jobs.map(j => j.key));
+      const existing = new Map(state.jobs.map(j => [j.key, j]));
       for (const t of tasksNow()) {
         const mode = global.Requirements.stage(t) === 'reviewing' ? 'review' : 'execute';
         const config = state[mode];
         if (!config.enabled || !eligible(mode, t, false, config.agentId)) continue;
-        const next = job(mode, t, false, config.agentId);
-        if (!ids.has(next.key)) { state.jobs.push(next); ids.add(next.key); }
+        const next = job(mode, t, false, config);
+        const old = existing.get(next.key);
+        if (old) {
+          if (mode !== 'execute' || old.status !== 'blocked' || 'agentId' in old ||
+              old.project !== project(t) || old.id !== t.id || old.version !== t.requirementVersion ||
+              !idleClaim(t)) continue;
+          next.recheckIdleClaim = true;
+          state.jobs.splice(state.jobs.indexOf(old), 1);
+        }
+        state.jobs.push(next);
+        existing.set(next.key, next);
       }
     }
     const item = state.jobs.find(j => j.status === 'waiting' && !(j.retryAt > Date.now()));
@@ -215,7 +267,7 @@
     if (latest) {
       const config = state[item.mode];
       const retry = (result === retryRead || result === retryPreflight) && (latest.retries || 0) < 2 &&
-        config.enabled && config.agentId === item.agentId;
+        config.enabled && sameOptions(config, item);
       latest.status = retry ? 'waiting' : result?.ok ? 'started' : 'blocked';
       if (retry) {
         latest.retries = (latest.retries || 0) + 1;
@@ -267,6 +319,6 @@
   global.addEventListener('storage', event => {
     if (event.key === storage()) { global.RequirementBotPanel?.sync(); schedule(); }
   });
-  global.RequirementBots = { read, configure, validAgent, available, eligible, enqueue, cancel, keyFor, route, ready, tasksNow,
-    reason: key => reasons.get(key), claimed, schedule };
+  global.RequirementBots = { read, configure, validAgent, available, plugins, selectedPlugins, eligible, enqueue, cancel, keyFor, route, ready, tasksNow,
+    reason: key => reasons.get(key), claimed, schedule, previousReview };
 })(window);

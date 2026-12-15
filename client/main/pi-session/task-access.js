@@ -12,14 +12,18 @@ function withTaskAccessDefault(options) {
     ? { ...opts, accessMode: 'standard' } : opts;
 }
 
-// A bot may only use its selected local runtime with standard permissions.
-// Check both the live session and a pending policy change for the next turn.
-function supportsStandardSession(handle, adapterId) {
+// Changes between already authorized writable modes do not invalidate a
+// delivery. A pending readonly policy or a different runtime still does.
+function supportsBotSession(handle, adapterId) {
   const access = catalog.runtime(adapterId)?.accessControl;
   if (!access?.supported || !access.modes.includes('standard') || handle?.adapterId !== adapterId) return false;
   const snapshot = handle.snapshot?.();
-  return snapshot?.accessControl?.supported === true && snapshot.accessPolicy?.mode === 'standard' &&
-    (!snapshot.nextAccessPolicy || snapshot.nextAccessPolicy.mode === 'standard');
+  const live = snapshot?.accessControl;
+  const writable = mode => (mode === 'standard' || mode === 'full') &&
+    access.modes.includes(mode) && live.modes.includes(mode);
+  return live?.supported === true && Array.isArray(live.modes) &&
+    (!snapshot.adapterId || snapshot.adapterId === adapterId) && writable(snapshot.accessPolicy?.mode) &&
+    (!snapshot.nextAccessPolicy || writable(snapshot.nextAccessPolicy.mode));
 }
 
-module.exports = { withTaskAccessDefault, supportsStandardSession };
+module.exports = { withTaskAccessDefault, supportsBotSession };

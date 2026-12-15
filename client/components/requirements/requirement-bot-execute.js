@@ -34,14 +34,14 @@
         (!ctx.location?.mode || ctx.location.mode === 'local') && (!ctx.agent?.id || ctx.agent.id === 'local:' + adapterId)));
   }
 
-  async function run(task, { isCurrent, artifactOnly = false, adapterId = 'pi' } = {}) {
+  async function run(task, { isCurrent, artifactOnly = false, adapterId = 'pi', accessMode = 'full', pluginId = '' } = {}) {
     if (!eligible(task, { artifactOnly, adapterId }) || typeof isCurrent !== 'function')
       return { ok: false, reason: '请先确认负责人及交付方式' };
     const api = global.SoduWorkAPI, desktop = global.soduWorkAPI, sessions = desktop?.conversationSession;
     const { id, ownerClientId, assigneeUserId, requirementVersion, updatedAt } = task;
     const projectId = task.projectId || '';
     const scope = api?.taskStorageKey?.('ops');
-    if (!scope || !sessions || !desktop.accessPreferences) return { ok: false, reason: '请在已登录的桌面端执行' };
+    if (!scope || !sessions) return { ok: false, reason: '请在已登录的桌面端执行' };
     const key = scope + ':' + id;
     if (pending.has(key)) return { ok: false, reason: '正在安排这条需求' };
     pending.add(key);
@@ -55,19 +55,16 @@
     };
     try {
       current();
-      const [health, preference, fresh] = await Promise.all([
-        sessions.probe(adapterId), desktop.accessPreferences.get(), api.getTask(id),
+      const [health, fresh, plugins] = await Promise.all([
+        sessions.probe(adapterId), api.getTask(id), global.RequirementBots.selectedPlugins(pluginId),
       ]);
       current();
       if (!eligible(fresh, { artifactOnly, adapterId }) || fresh.id !== id || fresh.ownerClientId !== ownerClientId ||
           (fresh.assigneeUserId || '') !== (assigneeUserId || '') || fresh.requirementVersion !== requirementVersion ||
           fresh.updatedAt !== updatedAt || (fresh.projectId || '') !== projectId) throw Error('需求已变化，请重新确认');
-      if (!global.RequirementBots.available(adapterId, health)) throw Error(health?.reason || '所选底座不可用');
-      if (!preference?.ok || !['readonly', 'standard', 'full'].includes(preference.mode))
-        throw Error('未能确认本机权限');
-      if (preference.mode === 'readonly') throw Error('只读模式无法生成交付文件，请手动安排');
-      const accessMode = 'standard';
+      if (!global.RequirementBots.available(adapterId, health, accessMode)) throw Error(health?.reason || '所选底座不可用');
       const session = await sessions.open({ adapterId, accessMode,
+        requirementBotMode: 'execute', requirementBotPluginId: pluginId, requirementBotVersion: requirementVersion,
         taskRef: id, taskSession: true, taskTitle: fresh.title, projectId, skills: [] });
       if (!session?.ok || !session.ref || session.resumed || session.attached)
         throw Error(session?.reason || '无法新建独立执行会话');
@@ -80,7 +77,7 @@
       current();
       if (!binding?.ok) throw Error(binding?.reason || '需求关联失败');
       const result = await sessions.send(ref, instruction, [], {
-        taskId: id, submissionId: global.crypto.randomUUID(), projectId, skills: [], plugins: [],
+        taskId: id, submissionId: global.crypto.randomUUID(), projectId, skills: [], plugins,
         taskExecution: { executionChoice: 'native', agentId: 'local:' + adapterId, submissionMode: 'auto',
           requirementBot: { requirementVersion, updatedAt, projectId, artifactOnly: artifactOnly === true } },
       });

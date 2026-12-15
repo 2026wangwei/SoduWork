@@ -153,9 +153,16 @@ app.whenReady().then(async()=>{
     SoduWorkAPI.clientId='fixture';SoduWorkAPI.clientAuthSnapshot=()=>({user:{id:'alice'},clientId:'fixture',online:true,requestsAllowed:true});
     window.soduWorkAPI={conversationSession:{runtimes:async()=>({ok:true,availableRuntimes:[
       ['pi','Pi'],['codex-harness','Codex Harness'],['opencode','OpenCode'],['qwen','Qwen Code'],
-      ['freehand','FreeHand'],['codex','Codex']
+      ['freehand','FreeHand'],['codex','Codex'],['kimi','Kimi Code']
     ].map(([id,displayName])=>({id,displayName,availability:{ok:true,authStatus:id==='codex'?'unauthed':'authed',
-      accessControl:{supported:true,modes:[id==='freehand'?'full':'standard']}}}))})}};
+      accessControl:{supported:true,modes:id==='freehand'?['full']:id==='kimi'?['standard']:['standard','full']}}}))})}};
+    SoduWorkAPI.pluginCatalog=async()=>({items:[
+      {pluginId:'docs',name:'文档助手',installed:true},
+      {pluginId:'check',name:'交付检查',personal:true},
+      {pluginId:'flow',name:'项目工作流',installed:true,template:'workflow'},
+      {pluginId:'form',name:'表单',installed:true,inputs:[{key:'name',required:true}]},
+      {pluginId:'hidden',name:'停用插件',personal:true,enabled:false}
+    ]});
     void 0`);
   assert.equal(await js("document.querySelectorAll('.hb-head-actions [data-rq-bot]').length"),0);
   for(const mode of ['execute','review']){
@@ -166,7 +173,10 @@ app.whenReady().then(async()=>{
      const r=n.getBoundingClientRect();return {visible:r.x>=0&&r.right<=innerWidth&&r.bottom<=innerHeight,
        off:n.querySelector('[role=switch]').getAttribute('aria-checked'), label:n.getAttribute('aria-label')}})()`);
    assert.deepEqual(result,{visible:true,off:'false',label:mode==='review'?'自动验收':'自动接单'});
-   assert.equal(await js("document.querySelectorAll('.rq-bot-pop :is(select, [role=switch])').length"),2);
+   assert.equal(await js("document.querySelectorAll('.rq-bot-pop :is(select, [role=switch])').length"),4);
+   assert.equal(await js("document.querySelector('.rbot-access [role=switch]').getAttribute('aria-checked')"),'true');
+   const pluginId=mode==='execute'?'docs':'check',accessMode=mode==='execute'?'standard':'full';
+   const pluginPicker=pop+' select[aria-label="插件"] + .fwd-select button';
    await click(pop+' .fwd-select-trigger');
    assert.equal(await js(`Math.abs(document.querySelector('.rq-bot-pop .fwd-select-trigger').offsetWidth -
       document.querySelector('.rq-bot-pop .fwd-select-popup').offsetWidth) <= 1`),true);
@@ -174,22 +184,61 @@ app.whenReady().then(async()=>{
      ['pi','codex-harness','opencode','qwen']);
    if(mode==='execute')fs.writeFileSync(path.join(output,'robot-options.png'),(await win.webContents.capturePage()).toPNG());
    await click(pop+' [role=option][data-value="'+agentId+'"]');
-   await click(pop+' [role=switch]');
-   assert.deepEqual(await js("RequirementBots.read()."+mode),{enabled:true,agentId});
+   if(mode==='execute'){
+    await click(pop+' .rbot-access [role=switch]');
+    assert.equal(await js("document.querySelector('.rq-bot-pop select option[value=kimi]')!==null"),true);
+   }
+   await click(pluginPicker);
+   assert.deepEqual(await js("[...document.querySelectorAll('.rq-bot-pop [role=option]')].map(n=>n.dataset.value)"),
+     ['','docs','check']);
+   await click(pop+' [role=option][data-value="'+pluginId+'"]');
+   assert.equal(await js("document.querySelector('.rq-bot-pop .rbot-note').hidden"),mode!=='execute');
+   await click(pop+' .rbot-top [role=switch]');
+   assert.deepEqual(await js("RequirementBots.read()."+mode),{enabled:true,agentId,pluginId,accessMode});
    assert.equal(await js("RequirementBots.read().jobs.length"),0);
    // This device has no claimed tasks. Its review has no fixed request or artifact identity.
    assert.match(await js("document.querySelector('.rq-bot-pop [role=status]:not([hidden])').textContent"),
      mode==='review'?/验收单信息不完整/:/暂无.*认领/);
    fs.writeFileSync(path.join(output,'robot-'+mode+'.png'),(await win.webContents.capturePage()).toPNG());
-   await click(pop+' [role=switch]');
+   if(mode==='review'){
+    // Override only this fixture's theme tokens to exercise a dark panel and its nested menu.
+    await js(`document.querySelector('.rq-bot-pop').style.cssText +=
+      ';--bg-0:#202124;--bg-1:#25262a;--bg-2:#33343a;--ink:#fff;--ink-2:#f0f0f0;--ink-3:#bbb;--ink-4:#aaa;--ink-5:#666;--line:#444;--line-2:#555'`);
+    await click(pluginPicker);
+    fs.writeFileSync(path.join(output,'robot-dark.png'),(await win.webContents.capturePage()).toPNG());
+    await key('Escape');
+    assert.equal(await js("!!document.querySelector('.rq-bot-pop:popover-open')"),true);
+    assert.equal(await js("!!document.querySelector('.rq-bot-pop .fwd-select-popup')"),false);
+   }
+   await click(pop+' .rbot-top [role=switch]');
    assert.equal(await js("document.querySelector('.rq-bot-pop [role=status]').hidden"),true);
    await key('Escape');
    assert.equal(await js("!!document.querySelector('.rq-bot-pop:popover-open')"),false);
-   assert.deepEqual(await js("RequirementBots.read()."+mode),{enabled:false,agentId});
+   assert.deepEqual(await js("RequirementBots.read()."+mode),{enabled:false,agentId,pluginId,accessMode});
+   if(mode==='review'){
+    win.setContentSize(420,560);await wait(100);
+    await js('SoduWorkAPI.pluginCatalog=async()=>({items:[]});void 0');
+   }
    await click('[data-rq-bot="'+mode+'"]');
    assert.equal(await js("document.querySelector('.rq-bot-pop select').value"),agentId);
+   assert.equal(await js("document.querySelector('.rq-bot-pop select[aria-label=插件]').value"),pluginId);
+   assert.equal(await js("document.querySelector('.rbot-access [role=switch]').getAttribute('aria-checked')"),String(accessMode==='full'));
+   if(mode==='review'){
+    assert.equal(await js("document.querySelector('.rq-bot-pop .rbot-top [role=switch]').disabled"),true);
+    assert.match(await js("document.querySelector('.rq-bot-pop [role=status]').textContent"),/插件不可用/);
+   }
+   await click(pluginPicker);
+   if(mode==='review'){
+    assert.equal(await js(`[...document.querySelectorAll('.rq-bot-pop,.rq-bot-pop .fwd-select-popup')].every(n=>{
+      const r=n.getBoundingClientRect();return r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight;
+    })`),true);
+   }
+   await click(pop+' [role=option][data-value=""]');
+   assert.deepEqual(await js("RequirementBots.read()."+mode),{enabled:false,agentId,pluginId:'',accessMode});
+   assert.equal(await js("document.querySelector('.rq-bot-pop .rbot-top [role=switch]').disabled"),false);
    await key('Escape');
   }
+  win.setContentSize(1400,1000);await wait(100);
   assert.equal(await js("RequirementBots.read().execute.agentId"),'codex-harness');
   await click('[data-rq-actions="ready-2"]');
   assert.match(await js("document.querySelector('[data-rq-bot-task=\"ready-2\"]').textContent"),/仅交成果.*Codex Harness/);
@@ -204,7 +253,7 @@ app.whenReady().then(async()=>{
   assert.equal(await js("document.querySelector('.rq-bot-pop [role=switch]').disabled"),true);
   assert.equal(await js("document.querySelector('.rq-bot-pop select').value"),'codex-harness');
   await key('Escape');
-  report.checks.push('stage robots have independent switches and usable agents only, no replay of existing claims');
+  report.checks.push('stage robots independently persist access and plugin choices, filter agents by permissions and support clearing a plugin');
   await reload();await wait(180);
   await drag('ready-2','intake');
   assert.equal(await js('tasks.find(t=>t.id==="ready-2").triageStage'),'intake');

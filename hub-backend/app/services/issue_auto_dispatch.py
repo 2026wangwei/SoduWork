@@ -18,6 +18,7 @@ from ..repository_issue_models import (
     RepositoryIssueSync,
 )
 from . import (
+    access_policy,
     ai_remote,
     code_creds,
     plugin_bindings,
@@ -52,6 +53,7 @@ class ClaimedIssue:
     requirement_version: int
     agent_id: str = ""
     require_claim: bool = False
+    access_mode: str = ""
 
     def matches(self, task: models.Task) -> bool:
         return bool(self.user_id and self.client_id and task and task.status == "todo" and not task.archived_at
@@ -379,7 +381,9 @@ async def check_claim(session: AsyncSession, task: models.Task, claim: ClaimedIs
     if not mapping or mapping.project_id != claim.project_id or mapping.repo_id != claim.repo_id:
         raise ValueError("请先在项目中绑定此 Issue 的交付仓库和流程")
     await check_device(session, catalog, mapping, claim.client_id, claim.user_id)
-    if claim.require_claim:
+    # An explicit bot policy belongs only to this device's verified claim.
+    # A missing requireClaim flag must never extend it to an assigned task.
+    if claim.require_claim or claim.access_mode:
         from . import requirement_edit_policy, task_execution_claim
         client = await session.get(models.Client, claim.client_id)
         # This check also runs under our own workflow-start lease. It blocks
@@ -388,11 +392,15 @@ async def check_claim(session: AsyncSession, task: models.Task, claim: ClaimedIs
         if (link.started_at is not None or facts[task.id][0]
                 or task.id not in await task_execution_claim.current_claim_ids(session, client, [task.id])):
             raise ValueError("需求已启动或已不属于本机主动认领的需求")
+    if claim.access_mode:
+        access_policy.validate_issue_mode(claim.agent_id, claim.access_mode)
     if claim.agent_id:
         if not supports_standard_dispatch(claim.agent_id):
             raise ValueError("所选底座不支持自动执行")
         spec = DISPATCH_AGENTS[claim.agent_id]
         runner = runner_hub.for_client(claim.client_id)
+        if runner and claim.access_mode and access_policy.ISSUE_CAP not in runner.caps:
+            raise ValueError("请更新本机 Runner 后再使用接单机器人的执行权限")
         needs_login = spec["modelMode"] == "account" and not spec.get("cliModelConfig")
         if runner and not any(
             seat.get("key") == claim.agent_id and ai_remote._agent_usable(seat)
@@ -412,7 +420,7 @@ async def check_device(session: AsyncSession, catalog: am.ScmRepository, mapping
 
 async def dispatch_claimed(session: AsyncSession, task_id: str, user_id: str, client_id: str, *,
                            project_id: str, repo_id: str, catalog_id: str, requirement_version: int,
-                           agent_id: str = "", require_claim: bool = False) -> dict:
+                           agent_id: str = "", require_claim: bool = False, access_mode: str = "") -> dict:
     """One explicit claim shares the poller's lease and run ID, never its persistent auto-enrolment."""
     skipped = {"state": "skipped", "reason": "NOT_READY", "detail": "需求已开始处理或不满足自动执行条件"}
     try:
@@ -424,7 +432,7 @@ async def dispatch_claimed(session: AsyncSession, task_id: str, user_id: str, cl
         if not task or not user_id or not client_id:
             return skipped
         claim = ClaimedIssue(user_id, client_id, project_id, repo_id, catalog_id, requirement_version,
-                             agent_id, require_claim)
+                             agent_id, require_claim, access_mode)
         try:
             mapping = await check_claim(session, task, claim)
         except ValueError as exc:

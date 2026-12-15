@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const { prepare } = require('../main/pi-session/task-input');
 const source = fs.readFileSync(require.resolve('../components/requirements/requirement-bot-execute.js'), 'utf8');
 const coordinator = fs.readFileSync(require.resolve('../components/requirements/requirement-bots.js'), 'utf8');
-const accessControl = { supported: true, modes: ['standard'] };
+const accessControl = { supported: true, modes: ['standard','full'] };
 
 function fixture() {
   const task = { id: 't', ownerClientId: 'device', assigneeUserId: 'user', createdBy: 'requester', origin: 'local',
@@ -26,6 +26,7 @@ function fixture() {
   };
   const api = { clientAuthSnapshot: () => auth, taskStorageKey: () => 'account', getTask: async () => ({ ...task }) };
   const window = { crypto: require('node:crypto'), SoduWorkAPI: api, addEventListener() {},
+    ChatPluginMentionModel: require('../components/panels/chat-plugin-mention-model'),
     soduWorkAPI: { conversationSession: sessions, accessPreferences: { get: async () => preference } },
     NativeChat: { sessionInfo: () => ({ ref: 'visible' }) } };
   vm.runInNewContext(source, { window });
@@ -52,22 +53,38 @@ test('artifact jobs are restricted to the assignee unless explicitly confirmed f
     assert.equal(bot.eligible({ ...task, ...changes }, explicit), false, JSON.stringify(changes));
 });
 
-test('the isolated dispatch caps access, never navigates and reports admission only', async () => {
-  const { bot, task, calls } = fixture();
+test('the isolated dispatch defaults to full even on a readonly desktop and reports admission only', async () => {
+  const { bot, task, calls, preference } = fixture();
+  preference.mode = 'readonly';
   task.projectId = 'p';
   const run = bot.run(task, { isCurrent });
   assert.equal((await bot.run(task, { isCurrent })).ok, false);
   assert.deepEqual({ ...await run }, { ok: true, queued: true, conversationId: 'new-session' });
   assert.deepEqual(calls.map(row => row[0]), ['open', 'bind', 'send', 'release']);
-  assert.equal(calls[0][1].accessMode, 'standard');
+  assert.equal(calls[0][1].accessMode, 'full');
+  assert.equal(calls[0][1].requirementBotMode, 'execute');
   assert.equal(calls[0][1].cwd, undefined);
   assert.equal(calls[0][1].chatId, undefined);
   assert.deepEqual(calls[1], ['bind', 'hidden', 't', 'Example']);
   assert.deepEqual(calls[3], ['release', 'hidden']);
   const options = calls[2][4];
+  assert.deepEqual(structuredClone(options.plugins), []);
   assert.equal(options.taskId, task.id);
   assert.deepEqual(structuredClone(options.taskExecution), { executionChoice: 'native', agentId: 'local:pi',
     submissionMode: 'auto', requirementBot: { projectId: 'p', requirementVersion: 3, updatedAt: 101, artifactOnly: false } });
+});
+
+test('execution sends only the chosen available plugin with the bot permission', async () => {
+  const { bot, task, api, calls } = fixture();
+  api.pluginCatalog = async () => ({ items: [{ pluginId:'writer', installed:true, name:'Writer' }] });
+  const result = await bot.run(task, { isCurrent, accessMode:'standard', pluginId:'writer' });
+  assert.ok(result.ok, result.reason);
+  assert.equal(calls[0][1].accessMode, 'standard');
+  assert.equal(calls[0][1].requirementBotPluginId, 'writer');
+  assert.deepEqual(structuredClone(calls[2][4].plugins), [{pluginId:'writer'}]);
+  api.pluginCatalog = async () => ({ items: [] });
+  assert.equal((await bot.run(task, { isCurrent, pluginId:'writer' })).ok, false);
+  assert.equal(calls.length,4);
 });
 
 test('a bot never falls back to another runtime for an unavailable or mismatched selection', async () => {
@@ -96,12 +113,11 @@ test('stale reads, ownership changes, lost consent and unsafe permissions abort 
     f => { f.api.getTask = async () => ({ ...f.task, repoId: 'r' }); },
     f => { f.auth.user.id = 'other'; },
     f => { f.auth.clientId = 'other'; },
-    f => { f.preference.ok = false; },
-    f => { f.preference.mode = 'readonly'; },
+    f => { f.sessions.probe = async () => ({ok:true,accessControl:{supported:true,modes:['standard']}}); },
     f => { f.sessions.bindTask = async () => { f.auth.online = false; return { ok: true }; }; },
     f => { f.sessions.bindTask = async () => ({ ok: false }); },
     f => { f.sessions.open = async () => ({ ok: true, ref: 'hidden', sessionId: 's', adapterId: 'pi',
-      accessControl: { supported: true }, snapshot: { accessPolicy: { mode: 'full' } } }); },
+      accessControl: { supported: true }, snapshot: { accessPolicy: { mode: 'standard' } } }); },
     f => { f.sessions.bindTask = async () => { f.stale = true; return { ok: true }; }; },
   ]) {
     const f = fixture();

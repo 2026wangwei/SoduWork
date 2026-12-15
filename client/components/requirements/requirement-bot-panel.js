@@ -9,7 +9,7 @@
   const button = mode => '<button type="button" class="rq-bot-button" data-rq-bot="' + mode +
     '" aria-label="' + title(mode) + '" title="' + title(mode) + '" aria-expanded="false" aria-haspopup="dialog">' +
     avatar(mode) + '</button>';
-  let host, origin, mode, select, toggle, choices, loadError;
+  let host, origin, mode, select, plugin, toggle, access, runtimes, plugins, loadError, pluginError;
   const agentName = id => global.AgentBrand?.LABELS[id] || id;
   function executionIdleReason(tasks) {
     const claimed = tasks.find(t => t.claimedByMe === true && R.stage(t) === 'ready');
@@ -45,28 +45,32 @@
   // Keep single-item decisions with the requirement, separate from the two preferences.
   function cardAction(task) {
     const name = R.stage(task) === 'reviewing' ? 'review' : 'execute';
-    const state = B.read(), agent = state[name].agentId, key = B.keyFor(name, task);
+    const state = B.read(), {agentId:agent, accessMode, pluginId} = state[name], key = B.keyFor(name, task);
     const item = state.jobs.find(j => j.key === key);
     const cancel = item?.status === 'waiting';
-    if (!cancel && (['starting','started'].includes(item?.status) || !B.eligible(name, task, true, agent))) return '';
+    const retryReview = B.previousReview(item);
+    if (!cancel && ((!retryReview && ['starting','started'].includes(item?.status)) || !B.eligible(name, task, true, agent))) return '';
     const action = name === 'review' ? '验收' : B.route(task) === 'artifact' ? '仅交成果' : '执行';
-    const text = cancel ? '取消排队' : (item?.status === 'blocked' ? '重试' : '') + action + ' · ' + agentName(agent);
+    const text = cancel ? '取消排队' : (item?.status === 'blocked' || retryReview ? '重试' : '') + action + ' · ' + agentName(agent);
     return '<button type="button" role="menuitem" data-rq-bot-task="' + V.esc(task.id) +
       '" data-mode="' + name + '" data-key="' + V.esc(key) + '" data-agent="' + V.esc(agent) +
+      '" data-access="' + V.esc(accessMode) + '" data-plugin="' + V.esc(pluginId) +
       '" data-action="' + (cancel ? 'cancel' : 'run') + '" title="' + V.esc(B.reason(key) || text) + '"' +
       (!cancel && !B.ready() ? ' disabled' : '') + '>' + V.esc(text) + '</button>';
   }
   function act(task, control) {
-    const {mode, key, agent, action} = control.dataset;
+    const {mode, key, agent, action, access, plugin} = control.dataset;
     if (key !== B.keyFor(mode, task)) return false;
     if (action === 'cancel') return B.cancel(key);
-    return agent === B.read()[mode].agentId && B.enqueue(task, true, mode);
+    const config = B.read()[mode];
+    return agent === config.agentId && access === config.accessMode && plugin === config.pluginId &&
+      B.enqueue(task, true, mode);
   }
   function close() {
     if (!host) return;
     const previous = host; host = null;
     origin?.setAttribute('aria-expanded', 'false');
-    global.ForwardSelect?.destroy(select);
+    global.ForwardSelect?.destroy(previous);
     if (previous.matches(':popover-open')) previous.hidePopover();
     previous.remove();
   }
@@ -88,16 +92,22 @@
     }
     if (!host) return;
     if (!origin.isConnected) { close(); return; }
-    const {enabled, agentId} = state[mode];
+    const {enabled, agentId, accessMode, pluginId} = state[mode];
+    const choices = runtimes?.filter(row => B.available(row.id, row.availability, accessMode));
     const usable = choices?.some(row => row.id === agentId);
+    const pluginReady = !pluginId || plugins?.some(row => row.id === pluginId);
     toggle.setAttribute('aria-checked', String(enabled));
-    toggle.disabled = !enabled && (!B.ready() || !usable);
-    const message = !B.ready() ? '等待连接' : loadError || (choices && !usable ? '底座未就绪，请检查安装和登录状态' :
+    toggle.disabled = !enabled && (!B.ready() || !usable || !pluginReady);
+    access.setAttribute('aria-checked', String(accessMode === 'full'));
+    const message = !B.ready() ? '等待连接' : loadError || (choices && !usable ? '请选择支持当前权限的可用底座' :
+      plugins && !pluginReady ? '所选插件不可用，请重新选择' :
       enabled ? status(mode, B.tasksNow(), state.jobs, agentId) : '');
     const hint = host.querySelector('[role=status]');
     hint.hidden = !message; hint.textContent = message; hint.title = message;
-    if (select.dataset.agent !== agentId) {
+    host.querySelector('.rbot-note').hidden = mode !== 'execute' || !pluginId;
+    if (select.dataset.agent !== agentId || select.dataset.access !== accessMode) {
       select.dataset.agent = agentId;
+      select.dataset.access = accessMode;
       const options = (choices || []).map(({id, displayName}) => {
         const name = displayName || agentName(id), option = new Option(name, id);
         option.dataset.fwdRuntime = JSON.stringify({name, brand:id, remote:false, device:'本机'});
@@ -111,6 +121,24 @@
       select.disabled = !choices?.length;
       global.ForwardSelect?.enhance(select);
     }
+    if (plugin.dataset.selected !== pluginId) {
+      plugin.dataset.selected = pluginId;
+      const items = (plugins || []).map(({id,name}) => {
+        const option = new Option(name, id);
+        option.setAttribute('data-user-content', '');
+        option.title = name;
+        return option;
+      });
+      const empty = !plugins ? '加载中…' : pluginError || '暂无可用插件';
+      items.unshift(new Option(plugins?.length || pluginId ? '不使用插件' : empty, ''));
+      if (!pluginReady) {
+        const missing = new Option(plugins ? '插件不可用' : '加载中…', pluginId);
+        missing.disabled = true; missing.hidden = true; items.push(missing);
+      }
+      plugin.replaceChildren(...items); plugin.value = pluginId;
+      plugin.disabled = !plugins || (!plugins.length && !pluginId);
+      global.ForwardSelect?.enhance(plugin);
+    }
     position();
   }
   async function loadChoices(panel) {
@@ -118,18 +146,28 @@
       const reply = await global.soduWorkAPI?.conversationSession?.runtimes();
       if (panel !== host) return;
       if (!reply?.ok || !Array.isArray(reply.availableRuntimes)) throw Error();
-      choices = reply.availableRuntimes.filter(row => B.available(row.id, row.availability));
-      if (!choices.length) loadError = '暂无可用底座';
+      runtimes = reply.availableRuntimes;
     } catch (_) {
       if (panel !== host) return;
-      choices = []; loadError = '底座检测失败，请重新打开';
+      runtimes = []; loadError = '底座检测失败，请重新打开';
     }
     delete select.dataset.agent; sync();
+  }
+  async function loadPlugins(panel) {
+    try {
+      const rows = await B.plugins();
+      if (panel !== host) return;
+      plugins = rows;
+    } catch (_) {
+      if (panel !== host) return;
+      plugins = []; pluginError = '插件加载失败';
+    }
+    delete plugin.dataset.selected; sync();
   }
   function open(anchor) {
     const requested = anchor.dataset.rqBot;
     if (host && mode === requested) { close(); return; }
-    close(); mode = requested; origin = anchor; choices = null; loadError = '';
+    close(); mode = requested; origin = anchor; runtimes = plugins = null; loadError = pluginError = '';
     const review = mode === 'review';
     host = document.createElement('section');
     host.className = 'rq-bot-pop'; host.setAttribute('popover','auto'); host.setAttribute('role','dialog');
@@ -138,19 +176,31 @@
       (review ? '自动验收' : '认领后自动执行') + '</strong>' +
       '<button type="button" role="switch" aria-labelledby="rbotLabel" aria-checked="false" title="' +
       (review ? '验收分配给我的当前及后续成果' : '处理我在本机已认领、尚未开始的需求') + '"></button></div>' +
-      '<div class="rbot-picker"><span>' + label(mode) + '</span><select aria-label="' + label(mode) +
-      '" data-forward-select="runtime" data-search-placeholder="搜索底座"></select></div><div role="status" hidden></div>';
+      '<div class="rbot-fields"><div class="rbot-picker"><span>' + label(mode) + '</span><select aria-label="' + label(mode) +
+      '" data-forward-select="runtime" data-search-placeholder="搜索底座"></select></div>' +
+      '<div class="rbot-picker"><span>插件</span><select aria-label="插件" data-search-placeholder="搜索插件"></select></div>' +
+      '<div class="rbot-note" hidden>对话插件仅用于本地任务，仓库 Issue 使用项目流程</div>' +
+      '<div class="rbot-access"><span id="rbotAccessLabel">完全访问</span>' +
+      '<button type="button" role="switch" aria-labelledby="rbotAccessLabel" aria-checked="false" ' +
+      'title="允许读写文件和执行命令，关闭后使用标准权限"></button></div></div>' +
+      '<div role="status" hidden></div>';
     document.body.append(host);
-    select = host.querySelector('select'); toggle = host.querySelector('[role=switch]');
-    const save = config => {
-      if (!B.configure(mode, config)) { delete select.dataset.agent; sync(); global.petSay?.('设置未保存，请检查连接'); }
+    [select, plugin] = host.querySelectorAll('select');
+    [toggle, access] = host.querySelectorAll('[role=switch]');
+    const save = change => {
+      if (!B.configure(mode, {...B.read()[mode], ...change})) {
+        delete select.dataset.agent; delete plugin.dataset.selected;
+        sync(); global.petSay?.('设置未保存，请检查连接');
+      }
     };
-    toggle.onclick = () => save({enabled: toggle.getAttribute('aria-checked') !== 'true', agentId:select.value});
-    select.onchange = () => save({enabled:B.read()[mode].enabled, agentId:select.value});
+    toggle.onclick = () => save({enabled: toggle.getAttribute('aria-checked') !== 'true'});
+    access.onclick = () => save({accessMode:access.getAttribute('aria-checked') === 'true' ? 'standard' : 'full'});
+    select.onchange = () => save({agentId:select.value});
+    plugin.onchange = () => save({pluginId:plugin.value});
     host.addEventListener('toggle', event => { if (event.target === host && event.newState === 'closed') close(); });
     host.tabIndex = -1;
     host.showPopover({source:anchor}); host.focus({preventScroll:true});
-    sync(); void loadChoices(host);
+    sync(); void loadChoices(host); void loadPlugins(host);
   }
   global.addEventListener('resize', position);
   for (const event of ['soduwork-task-source', 'soduwork-work-task-change', 'soduwork-approvals-changed']) {

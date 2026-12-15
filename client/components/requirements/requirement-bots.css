@@ -36,31 +36,38 @@
 .requirements-board :is(.rq-bot-shortcuts,.rq-lane-head) .rq-bot-button:is(:hover,[aria-expanded=true]){background:var(--bg-2);opacity:1}
 .rq-bot-button.is-active:after{content:"";position:absolute;right:0;bottom:2px;width:7px;height:7px;border-radius:50%;background:#09b681;box-shadow:0 0 0 2px var(--bg-0)}
 .rq-bot-pop{
-  position:fixed;inset:auto;margin:0;padding:0 16px;width:min(304px,calc(100vw - 16px));max-height:calc(100dvh - 16px);
+  position:fixed;inset:auto;margin:0;padding:0 16px;width:min(320px,calc(100vw - 16px));max-height:calc(100dvh - 16px);
   box-sizing:border-box;overflow:auto;border:1px solid var(--line);border-radius:13px;background:var(--bg-0);
   color:var(--ink);box-shadow:0 10px 30px #11243c1a,0 2px 6px #11243c0d;font:var(--ui-font-13,13px)/1.5 var(--font-ui)
 }
-.rbot-top,.rbot-picker{display:flex;align-items:center;gap:9px}
+.rbot-top,.rbot-access{display:flex;align-items:center;gap:9px}
 .rbot-top{padding:12px 0;border-bottom:1px solid var(--line)}
 .rbot-top strong{font-size:var(--ui-font-15,15px);font-weight:600}
-.rbot-top [role=switch]{
+.rq-bot-pop [role=switch]{
   position:relative;flex:none;margin-left:auto;width:34px;height:20px;border-radius:10px;cursor:pointer;
   border:0;padding:0;background:var(--ink-5);transition:background .15s
 }
-.rbot-top [role=switch]:before{
+.rq-bot-pop [role=switch]:before{
   position:absolute;content:"";left:3px;top:3px;height:14px;width:14px;border-radius:50%;background:white;
   box-shadow:0 1px 3px #0002;transition:transform .15s
 }
-.rbot-top [aria-checked=true]{background:var(--accent)}
-.rbot-top [aria-checked=true]:before{transform:translateX(14px)}
-.rbot-top :disabled{cursor:default;opacity:.5}
-.rbot-top :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.rbot-picker{padding:14px 0 16px;gap:14px;color:var(--ink-2)}
-.rbot-picker>span:first-child{flex:none}
+.rq-bot-pop [aria-checked=true]{background:var(--accent)}
+.rq-bot-pop [aria-checked=true]:before{transform:translateX(14px)}
+.rq-bot-pop [role=switch]:disabled{cursor:default;opacity:.5}
+.rq-bot-pop [role=switch]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media(prefers-reduced-motion:reduce){.rq-bot-pop [role=switch],.rq-bot-pop [role=switch]:before{transition:none}}
+.rbot-fields{display:grid;gap:10px;padding:14px 0;color:var(--ink-2)}
+.rbot-access{min-height:28px}
+.rbot-picker{display:grid;grid-template-columns:5em minmax(0,1fr);align-items:center;gap:8px}
+.rbot-picker>select:not(.fwd-select-native){min-width:0}
 .rbot-picker .fwd-select-trigger{height:34px;font-size:inherit;border-radius:8px}
 .rbot-picker .fwd-select-value:has(.fwd-runtime-name){display:flex;align-items:center;gap:8px;font-weight:500}
 .rbot-picker .fwd-select-trigger[aria-expanded=true]::after{transform:rotate(225deg);top:15px}
+.rq-bot-pop .agent-brand.fwd-runtime-brand{background:#fff;border-radius:5px;padding:1px}
+.rq-bot-pop .fwd-select-popup .fwd-select-option[aria-selected=true]:not([aria-disabled=true]){
+  color:color-mix(in srgb,var(--accent) 68%,var(--ink))
+}
 .rq-bot-pop .fwd-runtime-device,.rq-bot-pop .fwd-runtime-heading{display:none}
-.rq-bot-pop [role=status]{margin:-5px 0 12px;text-align:right;color:var(--ink-3);font-size:var(--ui-font-12,12px);
-  overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.rbot-note,.rq-bot-pop [role=status]{color:var(--ink-3);font-size:var(--ui-font-12,12px);overflow-wrap:anywhere}
+.rq-bot-pop [role=status]{border-top:1px solid var(--line);padding:9px 0 11px}
 .rq-bot-pop .fwd-runtime-menu .fwd-select-options{scroll-padding-top:6px}

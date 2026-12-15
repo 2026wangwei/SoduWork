@@ -754,7 +754,7 @@ async def _start_unlocked(session: AsyncSession, task: models.Task, binding: am.
                 inputs: dict, actor_id: str = "", execution: dict | None = None,
                 instruction: str = "", repo_id: str = "", *,
                 notify: bool = True, entrypoint: str = "task", conversation_turn: dict | None = None,
-                run_id: str | None = None, new_issue_delivery: bool = False) -> am.WorkflowRun:
+                run_id: str | None = None, new_issue_delivery: bool = False, claimed_issue=None) -> am.WorkflowRun:
     from .conversation_turns import execution_instruction
     instruction = execution_instruction(instruction, conversation_turn)
     if new_issue_delivery:
@@ -816,6 +816,12 @@ async def _start_unlocked(session: AsyncSession, task: models.Task, binding: am.
         }
         if actor_id:
             run_context["issueReviewRequest"] = True
+        if claimed_issue and claimed_issue.access_mode:
+            # Never accept permissions through a plugin, node or retry override.
+            run_context["issueExecutionAccess"] = {
+                "mode": claimed_issue.access_mode, "agentId": claimed_issue.agent_id,
+                "clientId": claimed_issue.client_id,
+            }
     if execution_overrides:
         run_context["executionOverrides"] = execution_overrides
     if delivery_readiness:
@@ -950,7 +956,7 @@ async def _start_locked(session: AsyncSession, task: models.Task, binding: am.Pl
         return await _start_unlocked(
             session, task, binding, inputs, actor_id, execution, instruction,
             repo_id, notify=notify, entrypoint=entrypoint, conversation_turn=scope or None,
-            run_id=run_id, new_issue_delivery=new_issue_delivery)
+            run_id=run_id, new_issue_delivery=new_issue_delivery, claimed_issue=claimed_issue)
     except Exception:
         await session.rollback()
         # Rollback expires ORM objects in the caller's session.

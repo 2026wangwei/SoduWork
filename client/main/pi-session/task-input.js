@@ -316,7 +316,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   const verifyReuse = async (refresh = false, quick = false) => {
     if (!runtime?.handle || runtime.handle.sessionId !== conversationId)
       throw new Error('无法确认原会话，请重新打开后再安排需求');
-    if (bot && !require('./task-access').supportsStandardSession(runtime.handle, botAdapter))
+    if (bot && !require('./task-access').supportsBotSession(runtime.handle, botAdapter))
       throw Error('所选底座或权限已变化，请重新确认');
     if (runtime.identityOf) identity = await runtime.identityOf();
     const context = require('../conversation/requirement-context');

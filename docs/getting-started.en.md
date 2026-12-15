@@ -96,7 +96,11 @@ Some older records identify an account but lack verifiable information about the
 
 ## Handle issues and review deliveries on the requirements board
 
-Each bot saves its own switch and runtime per account and device. Both start off. Settings cover all projects and unlinked work, so previous project-specific opt-ins require confirmation again. Execution and review can incur model usage.
+Each bot saves its own switch, runtime, access mode and plugin per account and device. Both bots start off. Settings cover all projects and unlinked work, so previous project-specific opt-ins require confirmation again. Execution and review can incur model usage.
+
+Full access is on by default for both bots, independently of the global chat settings. It allows reading and writing files outside the workspace, running commands and accessing the network. For untrusted content, turn off full access in the bot panel to use standard permissions. Local bots reuse full access already confirmed on this device. Otherwise, confirm the grant when prompted on first use. Switching between standard and full access lets the same runtime submit its report for the current delivery version.
+
+Each bot can use one enabled conversation plugin that requires no additional input. The selection is optional. The execution plugin applies to local tasks and the review plugin checks the pinned delivery. Repository issues run through the approved project workflow. The Pi CLI supports only full access for repository tasks. For standard access, choose a Runner runtime that supports it.
 
 1. Enable GitHub or GitLab issue sync in the admin console. For code changes, map the source repository to a project repository and a delivery workflow with merge approval. Personal claims work independently of project-wide automatic dispatch.
 2. Click the robot in the ready column, choose an execution runtime and enable processing after claim. The bot picks up eligible work you already claimed on this device as well as new claims. It skips direct assignments, canceled queue entries and work with execution history. Ordinary work without a repository can deliver files. For unmapped issues, choose file-only delivery from the card menu or configure a repository first if code must change.

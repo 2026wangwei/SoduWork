@@ -32,16 +32,16 @@
     return unassigned ? '有交付尚未指定验收人' : idle;
   }
 
-  async function start(task, current, adapterId) {
+  async function start(task, current, adapterId, accessMode, pluginId) {
     const api = global.SoduWorkAPI, desktop = global.soduWorkAPI;
     const sessions = desktop?.conversationSession || desktop?.piSession;
-    if (!api?.getAcceptanceContext || !sessions?.probe || !sessions.open || !sessions.send || !sessions.release || !desktop.accessPreferences?.get)
+    if (!api?.getAcceptanceContext || !sessions?.probe || !sessions.open || !sessions.send || !sessions.release)
       throw Error('当前客户端无法启动自动验收');
     if (!global.RequirementBots?.validAgent(adapterId))
       throw Error('请选择支持默认权限的验收底座');
     if (!current()) throw Error('验收设置已变化');
-    const [packet, preference, health] = await Promise.all([
-      api.getAcceptanceContext(task.id), desktop.accessPreferences.get(), sessions.probe(adapterId),
+    const [packet, health, plugins] = await Promise.all([
+      api.getAcceptanceContext(task.id), sessions.probe(adapterId), global.RequirementBots.selectedPlugins(pluginId),
     ]);
     if (!current()) throw Error('验收设置已变化');
     if (packet?.task?.issueDeliveryAwaitingMerge) throw Error(mergeGate);
@@ -60,15 +60,13 @@
       throw Error(missing ? '缺少验收证据：' + missing : '交付证据不足');
     }
     if (!Array.isArray(packet.criteria) || !packet.criteria.length) throw Error('请先补充验收标准');
-    if (!preference?.ok || !['standard', 'full'].includes(preference.mode))
-      throw Error('生成验收报告需要工作目录写入权限，请手动验收');
-    if (!global.RequirementBots.available(adapterId, health))
+    if (!global.RequirementBots.available(adapterId, health, accessMode))
       throw Error(health?.reason || '所选验收底座不可用');
 
-    // Never inherit an execution session, contributor checkout, plugin, or
-    // full-access preference. The review writes its report in a scratch directory.
+    // The bot has its own permissions and plugin. Never reuse the contributor's session or checkout.
     const opened = await sessions.open({
-      adapterId, accessMode: 'standard', taskSession: true, taskRef: task.id,
+      adapterId, accessMode, taskSession: true, taskRef: task.id,
+      requirementBotMode: 'review', requirementBotPluginId: pluginId, requirementBotVersion: packet.requirementVersion,
       taskTitle: packet.task.title || task.title || '', acceptanceSession: true, acceptanceMode: 'auto',
       approvalId: packet.approvalId, acceptanceArtifactId: packet.artifactVersionId,
       acceptanceRequirementVersion: packet.requirementVersion, acceptanceTimelineRevision: packet.requirementTimelineRevision,
@@ -77,7 +75,7 @@
     try {
       const saved = opened.acceptanceSession;
       if (!current() || !opened.sessionId || opened.resumed || opened.attached || opened.adapterId !== adapterId ||
-          opened.accessControl?.supported !== true || opened.snapshot?.accessPolicy?.mode !== 'standard' ||
+          opened.accessControl?.supported !== true || opened.snapshot?.accessPolicy?.mode !== accessMode ||
           saved?.acceptanceAdapterId !== adapterId ||
           saved?.taskRef !== task.id || saved.acceptanceMode !== 'auto' || saved.approvalId !== packet.approvalId ||
           saved.acceptanceArtifactId !== packet.artifactVersionId ||
@@ -85,7 +83,7 @@
           saved.acceptanceTimelineRevision !== packet.requirementTimelineRevision)
         throw Error('验收授权或交付版本已变化');
       const receipt = await sessions.send(opened.ref, '只核验本次固定交付，逐项给出依据。不得修改交付物、合并代码或发布。', [], {
-        taskId: task.id, submissionId: global.crypto.randomUUID(), skills: [], plugins: [],
+        taskId: task.id, submissionId: global.crypto.randomUUID(), skills: [], plugins,
         taskExecution: { acceptanceOnly: true, acceptanceMode: 'auto', approvalId: packet.approvalId },
       });
       if (!receipt?.ok || receipt.accepted !== true) throw Error(receipt?.reason || '自动验收未启动');
@@ -96,13 +94,13 @@
     }
   }
 
-  function run(task, { isCurrent = () => true, adapterId = 'pi' } = {}) {
+  function run(task, { isCurrent = () => true, adapterId = 'pi', accessMode = 'full', pluginId = '' } = {}) {
     const reason = blockedReason(task);
     if (reason) return Promise.resolve({ ok: false, reason });
     const id = key(task), generation = epoch;
     if (pending.has(id)) return pending.get(id);
     const current = () => generation === epoch && key(task) === id && eligible(task) && isCurrent();
-    const job = start({ ...task }, current, adapterId)
+    const job = start({ ...task }, current, adapterId, accessMode, pluginId)
       .catch(error => ({ ok: false, reason: error?.message || '自动验收未启动' }))
       .finally(() => { if (pending.get(id) === job) pending.delete(id); });
     pending.set(id, job);

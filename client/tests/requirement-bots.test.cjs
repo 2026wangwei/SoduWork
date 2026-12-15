@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 const enabled = agentId => ({enabled:true,agentId});
-const health = {ok:true, accessControl:{supported:true,modes:['standard']}};
+const health = {ok:true, accessControl:{supported:true,modes:['standard','full']}};
 
 function fixture(records = new Map()) {
   const task = {id:'one', status:'todo', projectId:'p', ownerClientId:'client', assigneeUserId:'alice',
@@ -46,6 +46,57 @@ function fixture(records = new Map()) {
     },
     fire:name=>events[name].forEach(fn=>fn({}))};
 }
+
+test('the two bots persist independent permissions and plugins and pin them to new work', async()=>{
+  const {bot,task,ctx,api,records,drain,calls}=fixture();
+  for(const mode of ['execute','review']){
+    assert.deepEqual({...bot.read()[mode]}, {enabled:false,agentId:'pi',accessMode:'full',pluginId:''});
+  }
+  assert.equal(bot.configure('review',{accessMode:'invalid'}),false);
+  assert.equal(bot.configure('execute',{pluginId:3}),false);
+  task.claimedByMe=true;
+  ctx.tasks.push({...task,id:'local',repoId:null,repositoryIssue:null},
+    {...task,id:'review',status:'doing',requirementStage:'reviewing',canReview:true,reviewArtifactId:'artifact',reviewRequestId:'review'});
+  api.dispatchClaimedIssue=async(t,id,opt)=>{calls.push(['issue',id,opt.accessMode,opt.requireClaim,opt.pluginId]);return {state:'started'};};
+  for(const [mode,runner] of [['execute',ctx.RequirementBotExecute],['review',ctx.RequirementBotReview]]){
+    runner.run=async(t,opt)=>{calls.push([mode,opt.adapterId,opt.accessMode,opt.pluginId]);return {ok:true};};
+  }
+  bot.configure('execute',{...enabled('pi'),pluginId:'writer'});
+  bot.configure('review',{...enabled('qwen'),accessMode:'standard',pluginId:'checker'});
+  await drain();
+  assert.deepEqual(calls,[['issue','pi','full',true,undefined],['execute','pi','full','writer'],['review','qwen','standard','checker']]);
+  const again=fixture(records).bot;
+  assert.equal(again.read().review.accessMode,'standard');
+  assert.equal(again.read().execute.pluginId,'writer');
+  again.configure('execute',{pluginId:''});
+  assert.equal(again.read().review.pluginId,'checker');
+});
+
+test('the bot catalog excludes disabled, missing, interactive and workflow-only plugins',async()=>{
+  const {bot,api,ctx}=fixture();
+  ctx.ChatPluginMentionModel=require('../components/panels/chat-plugin-mention-model');
+  api.pluginCatalog=async()=>({items:[
+    {pluginId:'ok',name:'Checker',personal:true},
+    {pluginId:'uninstalled'},
+    {pluginId:'missing',personal:true,dependencyReadiness:{missingMcp:['server']}},
+    {pluginId:'disabled',personal:true,enabled:false},
+    {pluginId:'task',installed:true,entrypoints:{conversation:false}},
+    {pluginId:'flow',installed:true,template:'workflow'},
+    {pluginId:'form',installed:true,inputs:[{key:'count',type:'number',required:true}]},
+  ]});
+  assert.deepEqual(structuredClone(await bot.plugins()),[{id:'ok',name:'Checker'}]);
+  await assert.rejects(bot.selectedPlugins('form'));
+});
+
+test('changing the bot permission or plugin during a probe invalidates the pending send',async()=>{
+  for (const change of [{accessMode:'standard'},{pluginId:'other'}]){
+    const {bot,task,ctx,drain,calls}=fixture();
+    ctx.soduWorkAPI.conversationSession.probe=async()=>{bot.configure('execute',change);return health;};
+    bot.configure('execute',enabled('pi'));
+    await bot.claimed(task); await drain();
+    assert.deepEqual(calls,[]);
+  }
+});
 
 test('legacy Hub needs a direct successful claim, never an incoming assignment', async () => {
   const {task,bot,calls,fire,drain} = fixture();
@@ -314,6 +365,54 @@ test('unknown outcomes stay blocked until an explicit retry, without persisting 
   assert.deepEqual(calls,['pending']);assert.equal(bot.read().jobs[0].status,'blocked');
   assert.doesNotMatch([...records.values()].join(''),/private/);
   assert.ok(bot.enqueue(task,true));await drain();assert.equal(calls.length,2);
+});
+
+test('an idle, reconfirmed Issue claim supersedes a blocked project-era receipt just once',async()=>{
+  const {task,bot,api,records,drain,fire,calls,ctx}=fixture();
+  Object.assign(task,{claimedByMe:true,hasExecutionHistory:false});
+  const key=api.taskStorageKey()+':requirement-bots-v1';
+  const receipt=(t,patch={})=>({mode:'execute',key:bot.keyFor('execute',t),id:t.id,project:t.projectId,
+    version:t.requirementVersion,status:'blocked',manual:false,at:1,...patch});
+  const jobs=[receipt(task)];
+  for(const [id,patch,prior] of [
+    ['manual',{},{manual:true}],['canceled',{},{status:'canceled'}],['started',{},{status:'started'}],
+    ['uncertain',{},{status:'starting'}],['modern',{},{agentId:'pi'}],['assigned',{claimedByMe:false}],
+    ['history',{hasExecutionHistory:true}],['unknown',{hasExecutionHistory:undefined}],
+    ['local',{repoId:null,repositoryIssue:null}],['changed',{}],['old-project',{},{project:'other'}],
+  ]){
+    const t={...task,id,...patch};
+    ctx.tasks.push(t); jobs.push(receipt(t,prior));
+  }
+  records.set(key,JSON.stringify({execute:'p',review:'',jobs}));
+  fire('focus'); await drain();
+  assert.deepEqual(calls,[]);
+  const get=api.getTask;
+  api.getTask=async id=>id==='changed'?{...await get(id),hasExecutionHistory:true}:get(id);
+  api.dispatchClaimedIssue=async(t,id,options)=>{
+    calls.push([t.id,id,options.requireClaim]); return {state:'started'};
+  };
+  bot.configure('execute',enabled('pi')); await drain();
+  assert.deepEqual(calls,[['one','pi',true],['manual','pi',true]]);
+  assert.equal(bot.read().jobs.length,jobs.length);
+  const restarted=fixture(records);
+  Object.assign(restarted.task,task);
+  restarted.fire('focus'); await restarted.drain();
+  assert.deepEqual(restarted.calls,[]);
+});
+
+test('a pending review started by an older client requires an explicit retry and never starts twice',async()=>{
+  const {task,bot,api,records,drain,fire,calls}=fixture();
+  Object.assign(task,{status:'doing',requirementStage:'reviewing',canReview:true,reviewArtifactId:'a',reviewRequestId:'r'});
+  const key=bot.keyFor('review',task);
+  records.set(api.taskStorageKey()+':requirement-bots-v1',JSON.stringify({review:enabled('pi'),
+    jobs:[{mode:'review',key,id:task.id,agentId:'pi',version:1,status:'started'}]}));
+  fire('focus'); await drain();
+  assert.deepEqual(calls,[]);
+  assert.ok(bot.previousReview(bot.read().jobs[0]));
+  assert.equal(bot.enqueue(task,true,'review'),true);
+  await drain();
+  assert.deepEqual(calls,[['review','a','pi']]);
+  assert.equal(bot.enqueue(task,true,'review'),false);
 });
 
 test('a previous project switch cannot opt the user into all projects or replay a previous queue',async()=>{
