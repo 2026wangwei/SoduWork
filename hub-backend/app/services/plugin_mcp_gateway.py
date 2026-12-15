@@ -330,7 +330,7 @@ async def authorized_servers(session, client: models.Client, claims: dict) -> di
             raise ValueError("本轮连接选择无效，请重新确认")
         _, payload = await mcp_servers.runtime_for_dispatch(
             session, real_personal, client=client, materialize=False,
-            **({"connector_selection": selection} if selection else {}))
+            connector_selection=selection)
         if selection:
             # An unselected company connection can share a personal endpoint's
             # name. Derive placement from the same row checked for this ticket.

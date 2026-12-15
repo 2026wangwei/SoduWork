@@ -335,7 +335,7 @@ test('the reviewed catalog, custom HTTP and API configurations pass actual Hub p
   const result = spawnSync(python, ['-c', [
     'import json,sys',
     'from app.services import mcp_servers',
-    'for spec in json.load(sys.stdin):',
+    'for spec in json.load(sys.stdin.buffer):',
     ' item=mcp_servers.personal_spec(spec)',
     ' assert item["approvedTarget"]==spec["approvedTarget"] and item["enabled"]',
     ' assert set(item["enabledTools"])==set(spec["enabledTools"])',

@@ -146,7 +146,8 @@ async def _attach_skills(session: AsyncSession, extra: dict, repo_ctx: dict | No
     extra["skills"] = skill_read_scope.trusted(merged.values())
     # MCP failure must not erase already-resolved skills; these are independent capability paths.
     if any(s.get("name") == "mcp-tools" for s in extra["skills"]):
-        from ..services import mcp_servers as _mcp, mcp_tags
+        from ..services import mcp_servers as _mcp
+        from ..services import mcp_tags
         try:
             extra["mcpServers"], extra["mcpConfig"] = await _mcp.runtime_for_dispatch(
                 session, client=client, connector_user_text=connector_user_text,

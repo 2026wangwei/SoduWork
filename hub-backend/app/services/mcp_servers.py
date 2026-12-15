@@ -6,15 +6,15 @@ connection probes.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import os
 import re
 import subprocess
 import uuid
-import ipaddress
 from collections import Counter
-from urllib.parse import urlsplit, parse_qsl
+from urllib.parse import parse_qsl, urlsplit
 
 from .local_base import _data_root
 from .mcp_arguments import parse_arguments
@@ -325,7 +325,7 @@ def is_builtin(item: dict) -> bool:
 
 def _builtin_primaries(rows: list[dict]) -> dict[str, str]:
     """The first validated personal instance of each system template owns its protected slot."""
-    primaries = {}
+    primaries: dict[str, str] = {}
     for item in rows:
         if is_builtin(item):
             primaries.setdefault(item["templateKey"], item["id"])

@@ -2,10 +2,11 @@
 from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
+
 from ..db import get_session
 from ..deps import current_client
 from ..models import Client
-from ..services import mcp_servers, mcp_tags, skills, skill_preferences
+from ..services import mcp_servers, mcp_tags, skill_preferences, skills
 
 router = APIRouter()
 

@@ -74,10 +74,10 @@ from ..services import inbox as inbox_svc
 from ..services import tasks as svc
 from ..services.catalog_names import DuplicateName
 from ..services.desktop_login_policy import DESKTOP_PLATFORMS
+from ..services.mcp_tags import COMPANY_KEY as MCP_COMPANY_TAGS
 from ..services.task_access import publish_owner
 from ..timestamps import iso_utc
 from .first_chat import REPORT_KEY
-from ..services.mcp_tags import COMPANY_KEY as MCP_COMPANY_TAGS
 from .input_validation import parse_integer
 from .scope import integration_target_org, require_integration_org
 from .scope import require_existing_org as _require_existing_org

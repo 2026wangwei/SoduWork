@@ -1,7 +1,8 @@
 """Per-device configuration stored in client.config, matching the client configuration API."""
+from typing import Annotated, Literal
+
 from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import Field, TypeAdapter, ValidationError
-from typing import Annotated, Literal
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_session
