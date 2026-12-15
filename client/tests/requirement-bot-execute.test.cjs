@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const { prepare } = require('../main/pi-session/task-input');
 const source = fs.readFileSync(require.resolve('../components/requirements/requirement-bot-execute.js'), 'utf8');
+const coordinator = fs.readFileSync(require.resolve('../components/requirements/requirement-bots.js'), 'utf8');
+const accessControl = { supported: true, modes: ['standard'] };
 
 function fixture() {
   const task = { id: 't', ownerClientId: 'device', assigneeUserId: 'user', createdBy: 'requester', origin: 'local',
@@ -12,10 +14,10 @@ function fixture() {
   const auth = { online: true, requestsAllowed: true, clientId: 'device', user: { id: 'user' } };
   const calls = [], preference = { ok: true, mode: 'full' };
   const sessions = {
-    probe: async id => ({ ok: id === 'pi' }),
+    probe: async id => ({ ok: ['pi', 'qwen'].includes(id), accessControl }),
     open: async options => {
       calls.push(['open', options]);
-      return { ok: true, ref: 'hidden', sessionId: 'new-session', adapterId: 'pi', accessControl: { supported: true },
+      return { ok: true, ref: 'hidden', sessionId: 'new-session', adapterId: options.adapterId, accessControl,
         snapshot: { accessPolicy: { mode: options.accessMode } }, taskIds: [task.id] };
     },
     bindTask: async (...args) => { calls.push(['bind', ...args]); return { ok: true }; },
@@ -23,10 +25,11 @@ function fixture() {
     release: async ref => { calls.push(['release', ref]); },
   };
   const api = { clientAuthSnapshot: () => auth, taskStorageKey: () => 'account', getTask: async () => ({ ...task }) };
-  const window = { crypto: require('node:crypto'), SoduWorkAPI: api,
+  const window = { crypto: require('node:crypto'), SoduWorkAPI: api, addEventListener() {},
     soduWorkAPI: { conversationSession: sessions, accessPreferences: { get: async () => preference } },
     NativeChat: { sessionInfo: () => ({ ref: 'visible' }) } };
   vm.runInNewContext(source, { window });
+  vm.runInNewContext(coordinator, { window });
   return { bot: window.RequirementBotExecute, task, auth, api, sessions, preference, calls };
 }
 const isCurrent = () => true;
@@ -67,6 +70,25 @@ test('the isolated dispatch caps access, never navigates and reports admission o
     submissionMode: 'auto', requirementBot: { projectId: 'p', requirementVersion: 3, updatedAt: 101, artifactOnly: false } });
 });
 
+test('a bot never falls back to another runtime for an unavailable or mismatched selection', async () => {
+  for (const [adapterId, health] of [['freehand', { ok: true, accessControl }], ['qwen', { ok: false }],
+    ['codex', { ok: true, accessControl, authStatus: 'unauthed' }], ['codex', { ok: true, accessControl, state: 'unknown' }],
+    ['cursor', { ok: true, accessControl: { supported: false, modes: [] } }]]) {
+    const { bot, task, sessions, calls } = fixture();
+    sessions.probe = async () => health;
+    assert.equal((await bot.run(task, { isCurrent, adapterId })).ok, false);
+    assert.deepEqual(calls, []);
+  }
+  const { bot, task, sessions, calls } = fixture();
+  task.executionContext = { agent: { id: 'local:qwen' } };
+  assert.equal(bot.eligible(task, { adapterId: 'pi' }), false);
+  assert.equal(bot.eligible(task, { adapterId: 'qwen' }), true);
+  const open = sessions.open;
+  sessions.open = options => open({ ...options, adapterId: 'pi' });
+  assert.equal((await bot.run(task, { isCurrent, adapterId: 'qwen' })).ok, false);
+  assert.deepEqual(calls.map(row => row[0]), ['open', 'release']);
+});
+
 test('stale reads, ownership changes, lost consent and unsafe permissions abort before any send', async () => {
   for (const change of [
     f => { f.api.getTask = async () => ({ ...f.task, requirementVersion: 4 }); },
@@ -92,9 +114,14 @@ test('stale reads, ownership changes, lost consent and unsafe permissions abort 
 });
 
 test('the native bridge forwards the scoped guard and cancels when Hub cannot acknowledge it', async t => {
-  const { bot, task, calls } = fixture();
-  await bot.run(task, { isCurrent });
+  const { bot, task, sessions, calls } = fixture();
+  const probes = [];
+  sessions.probe = async id => { probes.push(id); return { ok: true, accessControl }; };
+  await bot.run(task, { isCurrent, adapterId: 'qwen' });
+  assert.deepEqual(probes, ['qwen']);
+  assert.equal(calls[0][1].adapterId, 'qwen');
   const { taskExecution, submissionId } = calls[2][4];
+  assert.equal(taskExecution.agentId, 'local:qwen');
   const context = require('../main/conversation/requirement-context');
   t.mock.method(context, 'assertOwner', () => {});
   t.mock.method(context, 'validate', async () => {});
@@ -106,15 +133,23 @@ test('the native bridge forwards the scoped guard and cancels when Hub cannot ac
     const body = JSON.parse(opts.body);
     sent.push(body);
     if (acknowledge) task.workRouting = { selectedStrategy: 'direct', executionContext: {
-      strategy: 'direct', agent: { id: 'local:pi' }, runner: { mode: 'local' }, model: '' } };
+      strategy: 'direct', agent: { id: 'local:qwen' }, runner: { mode: 'local' }, model: '' } };
     return Response.json({ task, turn: { state: 'queued', ...(acknowledge ? { requirementBot: body.requirementBot } : {}) } });
   });
-  const submit = () => prepare({ hub: 'http://fixture' }, task.id, 'new-session', submissionId, calls[2][2], taskExecution,
-    { handle: { sessionId: 'new-session', adapterId: 'pi' } });
+  const handle = { sessionId: 'new-session', adapterId: 'qwen',
+    snapshot: () => ({ accessControl, accessPolicy: { mode: 'standard' } }) };
+  const submit = () => prepare({ hub: 'http://fixture' }, task.id, 'new-session', submissionId, calls[2][2], taskExecution, { handle });
+  handle.adapterId = 'pi';
+  await assert.rejects(submit(), /底座或权限/);
+  handle.adapterId = 'qwen';
   await assert.rejects(submit(), /服务端未确认自动处理/);
   assert.deepEqual(sent.map(row => row.action), ['prepare', 'cancel']);
   acknowledge = true;
   const input = await submit();
+  assert.equal(sent[2].agentId, 'local:qwen');
+  handle.adapterId = 'pi';
+  await assert.rejects(input.beforeTurn(), /底座或权限/);
+  handle.adapterId = 'qwen';
   await input.beforeTurn();
   assert.deepEqual(sent.map(row => row.action), ['prepare', 'cancel', 'prepare', 'start']);
   for (const row of [sent[0], ...sent.slice(2)]) assert.deepEqual(row.requirementBot, { ...taskExecution.requirementBot });

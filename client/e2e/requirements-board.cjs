@@ -45,6 +45,8 @@ async function checkSkins({js,click,key,filter}) {
    Object.assign(document.documentElement.dataset,{theme:s.palette,skin:s.material,character:s.character,tube:s.tube})})()`);
   // Clear the previous drawer's return focus before comparing idle controls.
   await click('#hbTitleText');
+  assert.deepEqual(await js("[...new Set([...document.querySelectorAll('.rq-card-title')].map(n=>getComputedStyle(n).fontWeight))]"),
+    ['400'],id+' keeps card titles at regular weight');
   const palette=skins[id]=await sample({
    accent:'--accent',primary:'#hbAdd|backgroundColor',text:'#hbAdd',split:'#hbAddMenuToggle|backgroundColor',
    scope:'.rq-scopes button.on',filter:'#rqFilterToggle.on',view:'.rq-view-switch button.on',
@@ -147,27 +149,62 @@ app.whenReady().then(async()=>{
   const archive=async value=>{if(await js('document.querySelector("#rqArchive").value')!==value)await click('#rqArchiveEntry');assert.equal(await js('document.querySelector("#rqArchive").value'),value);};
   await win.loadFile(path.join(__dirname,'fixtures/requirements-board.html'));await wait(150);
   await js('for(const key of Object.keys(localStorage))if(key.startsWith("fixture:"))localStorage.removeItem(key)');await reload();await wait(180);
-  await js(`Object.assign(tasks.find(t=>t.id==='ready-2'), {ownerClientId:'fixture',projectId:'project-a'});
+  await js(`Object.assign(tasks.find(t=>t.id==='ready-2'), {ownerClientId:'fixture',projectId:'project-a',origin:'local',requirementStage:'ready'});
     SoduWorkAPI.clientId='fixture';SoduWorkAPI.clientAuthSnapshot=()=>({user:{id:'alice'},clientId:'fixture',online:true,requestsAllowed:true});
+    window.soduWorkAPI={conversationSession:{runtimes:async()=>({ok:true,availableRuntimes:[
+      ['pi','Pi'],['codex-harness','Codex Harness'],['opencode','OpenCode'],['qwen','Qwen Code'],
+      ['freehand','FreeHand'],['codex','Codex']
+    ].map(([id,displayName])=>({id,displayName,availability:{ok:true,authStatus:id==='codex'?'unauthed':'authed',
+      accessControl:{supported:true,modes:[id==='freehand'?'full':'standard']}}}))})}};
     void 0`);
+  assert.equal(await js("document.querySelectorAll('.hb-head-actions [data-rq-bot]').length"),0);
   for(const mode of ['execute','review']){
-   await click('[data-rq-bot="'+mode+'"]');
+   const lane=mode==='execute'?'ready':'reviewing',agentId=mode==='execute'?'codex-harness':'opencode';
+   await click('[data-rq-lane="'+lane+'"] .rq-lane-head [data-rq-bot="'+mode+'"]');
    const pop='.rq-bot-pop';
    const result=await js(`(()=>{const n=document.querySelector('.rq-bot-pop:popover-open');
      const r=n.getBoundingClientRect();return {visible:r.x>=0&&r.right<=innerWidth&&r.bottom<=innerHeight,
        off:n.querySelector('[role=switch]').getAttribute('aria-checked'), label:n.getAttribute('aria-label')}})()`);
-   assert.deepEqual(result,{visible:true,off:'false',label:mode==='review'?'自动验收':'自动处理'});
-   if(mode==='execute'){
-    await click(pop+' [role=switch]');
-    assert.equal(await js("RequirementBots.read().execute"),'project-a');
-    assert.equal(await js("RequirementBots.read().jobs.length"),0);
-   }
+   assert.deepEqual(result,{visible:true,off:'false',label:mode==='review'?'自动验收':'自动接单'});
+   assert.equal(await js("document.querySelectorAll('.rq-bot-pop :is(select, [role=switch])').length"),2);
+   await click(pop+' .fwd-select-trigger');
+   assert.equal(await js(`Math.abs(document.querySelector('.rq-bot-pop .fwd-select-trigger').offsetWidth -
+      document.querySelector('.rq-bot-pop .fwd-select-popup').offsetWidth) <= 1`),true);
+   assert.deepEqual(await js("[...document.querySelectorAll('.rq-bot-pop [role=option]')].map(n=>n.dataset.value)"),
+     ['pi','codex-harness','opencode','qwen']);
+   if(mode==='execute')fs.writeFileSync(path.join(output,'robot-options.png'),(await win.webContents.capturePage()).toPNG());
+   await click(pop+' [role=option][data-value="'+agentId+'"]');
+   await click(pop+' [role=switch]');
+   assert.deepEqual(await js("RequirementBots.read()."+mode),{enabled:true,agentId});
+   assert.equal(await js("RequirementBots.read().jobs.length"),0);
+   // This device has no claimed tasks. Its review has no fixed request or artifact identity.
+   assert.match(await js("document.querySelector('.rq-bot-pop [role=status]:not([hidden])').textContent"),
+     mode==='review'?/验收单信息不完整/:/暂无.*认领/);
    fs.writeFileSync(path.join(output,'robot-'+mode+'.png'),(await win.webContents.capturePage()).toPNG());
-   if(mode==='execute')await click(pop+' [role=switch]');
-   await click(pop+' [data-close]');
-   assert.equal(await js("RequirementBots.read().execute"),null);
+   await click(pop+' [role=switch]');
+   assert.equal(await js("document.querySelector('.rq-bot-pop [role=status]').hidden"),true);
+   await key('Escape');
+   assert.equal(await js("!!document.querySelector('.rq-bot-pop:popover-open')"),false);
+   assert.deepEqual(await js("RequirementBots.read()."+mode),{enabled:false,agentId});
+   await click('[data-rq-bot="'+mode+'"]');
+   assert.equal(await js("document.querySelector('.rq-bot-pop select').value"),agentId);
+   await key('Escape');
   }
-  report.checks.push('both opt-in robot panels open on-screen, execution switch does not process existing claims');
+  assert.equal(await js("RequirementBots.read().execute.agentId"),'codex-harness');
+  await click('[data-rq-actions="ready-2"]');
+  assert.match(await js("document.querySelector('[data-rq-bot-task=\"ready-2\"]').textContent"),/仅交成果.*Codex Harness/);
+  await js(`RequirementBotExecute.run=async (task,opt)=>{
+    fixtureCalls.push(['file',task.id,opt.adapterId,opt.artifactOnly]);return {ok:true};
+  };void 0`);
+  await click('[data-rq-bot-task="ready-2"]');
+  for(let i=0;i<30&&!await js("fixtureCalls.some(c=>c[0]==='file')");i++)await wait(50);
+  assert.deepEqual(await js("fixtureCalls.filter(c=>c[0]==='file')"),[['file','ready-2','codex-harness',true]]);
+  await js("soduWorkAPI.conversationSession.runtimes=async()=>({ok:true,availableRuntimes:[]});void 0");
+  await click('[data-rq-bot="execute"]');
+  assert.equal(await js("document.querySelector('.rq-bot-pop [role=switch]').disabled"),true);
+  assert.equal(await js("document.querySelector('.rq-bot-pop select').value"),'codex-harness');
+  await key('Escape');
+  report.checks.push('stage robots have independent switches and usable agents only, no replay of existing claims');
   await reload();await wait(180);
   await drag('ready-2','intake');
   assert.equal(await js('tasks.find(t=>t.id==="ready-2").triageStage'),'intake');

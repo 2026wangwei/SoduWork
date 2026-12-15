@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import automation_models as am
 from .. import models
+from ..agent_catalog import DISPATCH_AGENTS, supports_standard_dispatch
 from ..repository_issue_models import (
     RepositoryIssueLink,
     RepositoryIssueMember,
@@ -49,6 +50,8 @@ class ClaimedIssue:
     repo_id: str
     catalog_id: str
     requirement_version: int
+    agent_id: str = ""
+    require_claim: bool = False
 
     def matches(self, task: models.Task) -> bool:
         return bool(self.user_id and self.client_id and task and task.status == "todo" and not task.archived_at
@@ -294,6 +297,8 @@ async def _dispatch_one(session: AsyncSession, task: models.Task, mapping: Issue
         return "WORKFLOW_UNAVAILABLE" if devices else "DEVICE_UNAVAILABLE"
     agent = str(mapping.settings.get("agentKind") or mapping.config.get("agentKind") or "")
     execution = {"agentKind": agent} if agent else None
+    if claim and claim.agent_id:
+        execution = {"agentKind": "local:" + claim.agent_id, "fallbackMode": "strict"}
     try:
         route_config = workflow_runs.normalize_binding_execution(binding.config, version.workflow)
         route_context = {"execution": execution,
@@ -374,6 +379,26 @@ async def check_claim(session: AsyncSession, task: models.Task, claim: ClaimedIs
     if not mapping or mapping.project_id != claim.project_id or mapping.repo_id != claim.repo_id:
         raise ValueError("请先在项目中绑定此 Issue 的交付仓库和流程")
     await check_device(session, catalog, mapping, claim.client_id, claim.user_id)
+    if claim.require_claim:
+        from . import requirement_edit_policy, task_execution_claim
+        client = await session.get(models.Client, claim.client_id)
+        # This check also runs under our own workflow-start lease. It blocks
+        # editing but is not proof of a previous execution.
+        facts = await requirement_edit_policy.facts_many(session, [task])
+        if (link.started_at is not None or facts[task.id][0]
+                or task.id not in await task_execution_claim.current_claim_ids(session, client, [task.id])):
+            raise ValueError("需求已启动或已不属于本机主动认领的需求")
+    if claim.agent_id:
+        if not supports_standard_dispatch(claim.agent_id):
+            raise ValueError("所选底座不支持自动执行")
+        spec = DISPATCH_AGENTS[claim.agent_id]
+        runner = runner_hub.for_client(claim.client_id)
+        needs_login = spec["modelMode"] == "account" and not spec.get("cliModelConfig")
+        if runner and not any(
+            seat.get("key") == claim.agent_id and ai_remote._agent_usable(seat)
+            and (not needs_login or seat.get("auth") == "authed") for seat in runner.agents
+        ):
+            raise ValueError("所选底座未就绪，请检查安装和登录状态")
     return mapping
 
 
@@ -386,7 +411,8 @@ async def check_device(session: AsyncSession, catalog: am.ScmRepository, mapping
 
 
 async def dispatch_claimed(session: AsyncSession, task_id: str, user_id: str, client_id: str, *,
-                           project_id: str, repo_id: str, catalog_id: str, requirement_version: int) -> dict:
+                           project_id: str, repo_id: str, catalog_id: str, requirement_version: int,
+                           agent_id: str = "", require_claim: bool = False) -> dict:
     """One explicit claim shares the poller's lease and run ID, never its persistent auto-enrolment."""
     skipped = {"state": "skipped", "reason": "NOT_READY", "detail": "需求已开始处理或不满足自动执行条件"}
     try:
@@ -397,7 +423,8 @@ async def dispatch_claimed(session: AsyncSession, task_id: str, user_id: str, cl
         task = await session.get(models.Task, task_id, populate_existing=True)
         if not task or not user_id or not client_id:
             return skipped
-        claim = ClaimedIssue(user_id, client_id, project_id, repo_id, catalog_id, requirement_version)
+        claim = ClaimedIssue(user_id, client_id, project_id, repo_id, catalog_id, requirement_version,
+                             agent_id, require_claim)
         try:
             mapping = await check_claim(session, task, claim)
         except ValueError as exc:

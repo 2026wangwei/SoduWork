@@ -11,7 +11,19 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app import automation_models as am, models
 from app.db import Base
 from app.repository_issue_models import RepositoryIssueLink, RepositoryIssueSync
-from app.services import issue_auto_dispatch, plugin_packages, project_issue_delivery, runner_hub
+from app.services import issue_auto_dispatch, plugin_packages, project_issue_delivery, runner_hub, workflow_runs
+
+
+class IssueAgentSelectionTests(unittest.TestCase):
+    def test_personal_selection_cannot_change_a_pinned_agent_or_fall_back(self):
+        workflow = {"nodes": [{"key": "implement", "type": "ai"}]}
+        binding = {"nodeOverrides": {"implement": {"execution": {"agentKind": "local:pi"}}}}
+        preferences = {"agentKind": "local:codex"}
+        self.assertEqual(workflow_runs.issue_execution_overrides(workflow, binding, preferences), {})
+        with self.assertRaisesRegex(ValueError, "底座"):
+            workflow_runs.issue_execution_overrides(workflow, binding, {**preferences, "fallbackMode": "strict"})
+        matched = {"agentKind": "local:pi", "fallbackMode": "strict"}
+        self.assertEqual(workflow_runs.issue_execution_overrides(workflow, binding, matched), {"implement": matched})
 
 
 class IssueDispatchQueueTests(unittest.IsolatedAsyncioTestCase):

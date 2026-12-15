@@ -96,12 +96,16 @@ Some older records identify an account but lack verifiable information about the
 
 ## Handle issues and review deliveries on the requirements board
 
-Both bots start off and store preferences per account and device. Each switch covers one project at a time, including the option for unlinked work. Processing and reviews can incur model usage.
+Each bot saves its own switch and runtime per account and device. Both start off. Settings cover all projects and unlinked work, so previous project-specific opt-ins require confirmation again. Execution and review can incur model usage.
 
 1. Enable GitHub or GitLab issue sync in the admin console. For code changes, map the source repository to a project repository and a delivery workflow with merge approval. Personal claims work independently of project-wide automatic dispatch.
-2. Use the processing bot at the top right, choose a project and enable processing after claim. Only eligible new claims from this device trigger the bot. Start older items individually. Local Pi submits files for ordinary work without a repository. For unmapped issues, explicitly choose file-only delivery per item or configure a repository first if code must change.
-3. Enable the review bot in the pending review column to check current and future deliveries assigned to you. Review incomplete evidence or decisions requiring human judgement manually. Turning off a switch clears automatic jobs still in the queue. Active runs continue.
+2. Click the robot in the ready column, choose an execution runtime and enable processing after claim. The bot picks up eligible work you already claimed on this device as well as new claims. It skips direct assignments, canceled queue entries and work with execution history. Ordinary work without a repository can deliver files. For unmapped issues, choose file-only delivery from the card menu or configure a repository first if code must change.
+3. Click the robot in the pending review column, choose a review runtime and enable automatic review. It checks current and future deliveries assigned to you against each acceptance criterion. Imported issues without structured criteria can use an acceptance list or a Markdown checklist in the issue body. Review missing criteria, incomplete evidence and decisions requiring human judgement manually. Turning a bot off or changing its runtime leaves active runs alone. Use the card menu to start, retry or cancel a queued item.
 4. For code changes, open the PR or MR from the requirement details. Work stays in review until a person authorizes the merge, the provider confirms it and the source issue closes.
+
+Under the default single-reviewer policy, the project owner who dispatched an agent can review its code for an imported issue without a local creator, requester or designated reviewer. The Hub verifies the repository mapping, execution receipts, branch and pinned commit. It rechecks unassigned reviews on startup. Existing policies still govern human contributions, multiple approvals, merges and deployments.
+
+The picker shows local runtimes that are ready and support standard permissions. The bot stops the current attempt if its runtime becomes unavailable or conflicts with a runtime pinned by the project.
 
 ## Start again and stop
 

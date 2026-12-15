@@ -12,4 +12,14 @@ function withTaskAccessDefault(options) {
     ? { ...opts, accessMode: 'standard' } : opts;
 }
 
-module.exports = { withTaskAccessDefault };
+// A bot may only use its selected local runtime with standard permissions.
+// Check both the live session and a pending policy change for the next turn.
+function supportsStandardSession(handle, adapterId) {
+  const access = catalog.runtime(adapterId)?.accessControl;
+  if (!access?.supported || !access.modes.includes('standard') || handle?.adapterId !== adapterId) return false;
+  const snapshot = handle.snapshot?.();
+  return snapshot?.accessControl?.supported === true && snapshot.accessPolicy?.mode === 'standard' &&
+    (!snapshot.nextAccessPolicy || snapshot.nextAccessPolicy.mode === 'standard');
+}
+
+module.exports = { withTaskAccessDefault, supportsStandardSession };

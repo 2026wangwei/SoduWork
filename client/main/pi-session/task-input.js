@@ -201,7 +201,9 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   const route = '/tasks/' + encodeURIComponent(taskId);
   const task = await request(identity, route);
   const bot = requested.requirementBot;
-  if (bot && (requested.executionChoice !== 'native' || requested.agentId !== 'local:pi' ||
+  const botAdapter = bot && typeof requested.agentId === 'string' && requested.agentId.startsWith('local:')
+    ? requested.agentId.slice(6) : '';
+  if (bot && (!botAdapter || requested.executionChoice !== 'native' || requested.acceptanceOnly ||
       requested.submissionMode !== 'auto' || requested.followUp || requested.reuseConversation ||
       task.repoId || bot.requirementVersion !== task.requirementVersion || bot.updatedAt !== task.updatedAt ||
       bot.projectId !== (task.projectId || '')))
@@ -242,8 +244,11 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
     return { ...acceptance, attachments };
   }
   const controlled = require('./controlled-task-turn');
-  if (bot && controlled.executionSpec(task).mode !== 'native')
-    throw Error('需求已有指定执行方式，请手动安排');
+  if (bot) {
+    const bound = controlled.executionSpec(task);
+    if (bound.mode !== 'native' || (bound.agentId && bound.agentId !== requested.agentId))
+      throw Error('需求已有指定执行方式，请手动安排');
+  }
   if (requested.followUp === true && ['done', 'cancel'].includes(task.status)) {
     const error = new Error('需求已经结束'); error.code = 'TASK_FINISHED'; throw error;
   }
@@ -311,6 +316,8 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   const verifyReuse = async (refresh = false, quick = false) => {
     if (!runtime?.handle || runtime.handle.sessionId !== conversationId)
       throw new Error('无法确认原会话，请重新打开后再安排需求');
+    if (bot && !require('./task-access').supportsStandardSession(runtime.handle, botAdapter))
+      throw Error('所选底座或权限已变化，请重新确认');
     if (runtime.identityOf) identity = await runtime.identityOf();
     const context = require('../conversation/requirement-context');
     context.assertOwner(runtime.app, runtime.handle, identity);

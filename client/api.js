@@ -1700,11 +1700,12 @@
       if (data?.ok && data.task?.id === tid) void global.RequirementBots?.claimed(data.task);
       return data;
     },
-    async dispatchClaimedIssue(task) {
+    async dispatchClaimedIssue(task, agentId, {requireClaim = false} = {}) {
       var scope = taskStorageKey('ops'), epoch = _registrationEpoch;
       var result = await jfetch('/team/inbox/' + encodeURIComponent(task.id) + '/dispatch-issue', {
         method: 'POST', taskScope: scope, noAuthReplay: true, signal: _abortSignal(150000),
-        body: JSON.stringify({ projectId: task.projectId, repoId: task.repoId,
+        body: JSON.stringify({ projectId: task.projectId, repoId: task.repoId, agentId,
+          ...(requireClaim ? {requireClaim: true} : {}),
           catalogId: task.repositoryIssue?.catalogId, requirementVersion: task.requirementVersion }),
       });
       if (epoch !== _registrationEpoch || scope !== taskStorageKey('ops')) throw staleTaskScope();

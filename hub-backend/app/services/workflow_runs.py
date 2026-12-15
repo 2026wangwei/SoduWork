@@ -729,16 +729,25 @@ async def _ensure_start_ready(session: AsyncSession, task: models.Task,
 
 
 def issue_execution_overrides(workflow: dict, binding_config: dict, execution: dict | None) -> dict:
-    """Apply the project Issue preference to nodes without a project override."""
-    agent = execution_preferences(execution).get("agentKind") or ""
+    """Respect project node pins and never substitute a strict personal selection."""
+    preferences = execution_preferences(execution)
+    agent = preferences.get("agentKind")
     if not agent:
         return {}
     binding_overrides = dict((binding_config or {}).get("nodeOverrides") or {})
-    return {key: {"agentKind": agent, "fallbackMode": "strict"}
-            for node in (workflow or {}).get("nodes") or []
-            if node.get("type") in {"ai", "ai_review"}
-            for key in (str(node.get("key") or ""),)
-            if not _execution_layer(binding_overrides.get(key)).get("agentKind")}
+    overrides = {}
+    for node in (workflow or {}).get("nodes") or []:
+        if node.get("type") not in {"ai", "ai_review"}:
+            continue
+        key = str(node.get("key") or "")
+        pinned = _execution_layer(binding_overrides.get(key)).get("agentKind")
+        if pinned:
+            if preferences.get("fallbackMode") != "strict":
+                continue
+            if pinned != agent:
+                raise ValueError("所选底座与项目指定的执行底座不一致")
+        overrides[key] = {"agentKind": agent, "fallbackMode": "strict"}
+    return overrides
 
 
 async def _start_unlocked(session: AsyncSession, task: models.Task, binding: am.PluginBinding,
