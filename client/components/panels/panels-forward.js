@@ -70,6 +70,7 @@ async function _dispatchAITo(tid, who, name, plugin) {
   const modelState = typeof _fwdDirectModelState === 'function'
     ? _fwdDirectModelState(selectedAgent, String(document.getElementById('fwdModel')?.value || _fwdModel || ''))
     : { value: canPickModel ? String(document.getElementById('fwdModel')?.value || _fwdModel || '') : '' };
+  if (modelState.loading) return;
   if (modelState.stale) {
     _fwdSetStatus(modelState.catalogError ? '本地模型配置暂时无法读取，请刷新后重试' : '原模型已不可用，请重新选择', true);
     return;

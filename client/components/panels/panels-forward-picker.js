@@ -410,8 +410,13 @@ function _fwdRenderAIPickers(tid, box) {
       return _fwdPickerOption('conversation:' + plugin.pluginId, _fwdLocalizedLabel(parts), selectedId, Boolean(blocker), parts);
     }).join('');
   const placeholder = agentState.fixed ? '插件已指定 Agent' : agentState.stale ? '请重新选择 Agent' : '请选择可用 Agent';
-  const agentOptions = (agentState.fixed || agentState.stale || agentState.value == null
-    ? _fwdPickerOption('__unselected__', translate(placeholder), '__unselected__', true, [{text:placeholder,ui:true}]) : '') + agentState.rows.map(row => {
+  // A retained choice can still be probing. Without a selected placeholder
+  // the browser silently selects the first ready row and swallows its click.
+  const waiting = !flow && _fwdLocalLoading && agentState.value &&
+    !agentState.rows.some(row => row.value === agentState.value);
+  const hint = waiting ? [{text:_fwdSelection.ai.name}, {text:'检测中',ui:true}] : [{text:placeholder,ui:true}];
+  const agentOptions = (agentState.fixed || agentState.stale || agentState.value == null || waiting
+    ? _fwdPickerOption('__unselected__', _fwdLocalizedLabel(hint), '__unselected__', true, hint) : '') + agentState.rows.map(row => {
       const parts = [{text:row.label}, {text:row.locationLabel,ui:true},
         ...row.available === false ? [{text:'未就绪',ui:true}] : []].filter(part => part.text);
       return _fwdPickerOption(row.value, _fwdLocalizedLabel(parts), agentState.stale ? null : agentState.value, row.available === false, parts);
