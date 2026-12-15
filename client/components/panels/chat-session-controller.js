@@ -240,19 +240,25 @@
     }
   }
 
+  const recheckHistory = code => code === 'HISTORY_INCOMPLETE' || code === 'HISTORY_CONCURRENT_UPDATE';
+  const staleHistory = code => recheckHistory(code) || code === 'HISTORY_PENDING_USER_TAIL_CHANGED';
   function retirePendingHistory(ref, api, reason, code = 'HISTORY_PENDING_USER_TAIL_CHANGED') {
     // Release the stale handle, keeping the historical identity and the editable
     // draft for the normal reopen action. The caller has checked its view and owner.
     ctx._off?.(); ctx._off = null; ctx._ref = '';
     void Promise.resolve().then(() => api?.release?.(ref)).catch(() => {});
     ctx._snap = { ...ctx._snap, openBlocked: true, sessionOpenCode: code,
-      ...(code === 'HISTORY_PENDING_USER_TAIL_CHANGED' ? { historyRecovery: { mode: 'device-history', reasonCode: code, reason } } : {}),
+      ...(staleHistory(code)
+        ? { historyRecovery: { mode: 'device-history', reasonCode: code, reason } } : {}),
       execution: { ...ctx._snap?.execution, canContinueOnDevice: false } };
   }
 
   async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() || '', isCurrent, previewRef = '', firstIntentId = '', firstAttemptId = firstIntentId) {
     const current = () => epoch === ctx._viewEpoch && ownerScope === (ctx._draftOwnerScope?.() || '') && (!isCurrent || isCurrent());
     const previewSnapshot = previewRef && ctx._snap, previousListener = ctx._off;
+    const draftModel = ctx._historyDraftModel;
+    if (draftModel && (draftModel.chatId !== chatId || draftModel.epoch !== epoch || draftModel.owner !== ownerScope))
+      ctx._historyDraftModel = null;
     let attachedRef = '';
     const failOpen = (title, reason, failure) => {
       const failedRef = chatId ? attachedRef : ''; attachedRef = '';
@@ -262,7 +268,14 @@
       if (previewRef) {
         if (ctx._off !== previousListener) ctx._off?.();
         ctx._ref = previewRef; ctx._off = previousListener; ctx._snap = previewSnapshot;
-        if (failure?.code === 'HISTORY_PENDING_USER_TAIL_CHANGED') retirePendingHistory(previewRef, api, reason);
+        // A newer archive check invalidates the preview's permission to continue.
+        // Keep the transcript and unsent draft for the explicit reopen action.
+        if (recheckHistory(failure?.code) && previewSnapshot.modelSelection?.name && !previewSnapshot.execution?.requirementPreview) {
+          ctx._historyDraftModel = { chatId, epoch, owner: ownerScope, adapterId: ctx._sessionOptions.adapterId,
+            selection: previewSnapshot.modelSelection };
+        }
+        if (staleHistory(failure?.code))
+          retirePendingHistory(previewRef, api, reason, failure.code);
       } else if (chatId) {
         const previousSnapshot = ctx._snap || {};
         ctx._ref = ''; ctx._sessionId = String(chatId);
@@ -445,11 +458,19 @@
           acceptanceSession: Boolean(got.acceptanceSession), acceptanceMode: got.acceptanceSession?.acceptanceMode,
           approvalId: got.acceptanceSession?.approvalId || '', acceptanceAttachmentIds: got.acceptanceSession?.acceptanceAttachmentIds || [],
         } : {};
-        const modelSelection = openedSnapshot.modelSelection;
+        // Keep the unsent draft's model on this preview only. The main process
+        // validates its provider again when the user explicitly sends.
+        const keepModel = passiveOpen && resumeAsOrdinary && ctx._historyDraftModel === draftModel && draftModel?.chatId === openedSessionId &&
+          draftModel.adapterId === ctx._sessionOptions.adapterId && !openedSnapshot.execution.requirementPreview;
+        const modelSelection = keepModel ? draftModel.selection : openedSnapshot.modelSelection;
+        if (keepModel) ctx._snap = { ...ctx._snap, modelSelection };
+        ctx._historyDraftModel = null;
         const effort = openedSnapshot.thinking?.level;
         ctx._sessionOptions = { ...taskOptions,
+          // A passive recheck may retain a restriction, never a previous grant.
+          ...(passiveOpen && resumeAsOrdinary && selected.accessMode === 'readonly' ? { accessMode: 'readonly' } : {}),
           adapterId: ctx._sessionOptions.adapterId,
-          archivedModelName: modelSelection?.name || '',
+          archivedModelName: openedSnapshot.modelSelection?.name || '',
           modelName: modelSelection?.name || '',
           modelLabel: modelSelection?.model?.label || '',
           modelProviderId: modelSelection?.providerId || modelSelection?.model?.providerId || '',
@@ -688,8 +709,9 @@
    * any later task execution still goes through the normal server-side checks. */
   async function _retryOpenChat() {
     const chatId = String(ctx._sessionId || '').trim();
-    if (!chatId || ctx._ref) return Boolean(ctx._ref);
+    if (!chatId || (ctx._ref && !global.ChatStatus?.canReopenHistory?.(ctx._snap))) return Boolean(ctx._ref);
     if (ctx._openingTask) return Boolean(await ctx._openingTask);
+    if (ctx._ref) retirePendingHistory(ctx._ref, ctx._api(), ctx._snap.historyRecovery.reason, 'HISTORY_INCOMPLETE');
     const previous = ctx._sessionOptions || {};
     // An unreadable archive may still be a work-only draft. Restore its cards
     // and saved selection before deciding whether an Agent needs to open.
@@ -705,7 +727,9 @@
       try { return Boolean(await _ensure(chatId)); }
       finally { delete ctx._sessionOptions.relocateWorkspace; }
     }
-    const options = { ...previous, resumeAsOrdinary: true };
+    const options = ['HISTORY_INCOMPLETE', 'HISTORY_CONCURRENT_UPDATE'].includes(ctx._snap?.sessionOpenCode)
+      ? { passiveHistory: true, resumeAsOrdinary: true, ...(previous.accessMode === 'readonly' ? { accessMode: 'readonly' } : {}) }
+      : { ...previous, resumeAsOrdinary: true };
     delete options.taskSession;
     delete options.taskRef; delete options.taskTitle; delete options.requireTaskBinding;
     ctx._sessionOptions = options;
