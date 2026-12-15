@@ -93,6 +93,55 @@ test('explicitly requested and linked Markdown remains independently deliverable
   assert.deepEqual(archive.versions.filter(row => row.metadata.primary).map(row => row.relative).sort(), ['SKILL.md', 'report.html']);
 });
 
+for (const phase of ['probe', 'page', 'denied', 'changed files', 'history', 'replica', 'closed']) {
+  test('live archived website authorization during HTTP delivery: ' + phase, async t => {
+    const runtime = require('../main/conversation/artifact-runtime');
+    const f = fixture(t), ref = 'preview-' + phase;
+    const html = '<link rel="stylesheet" href="style.css"><h1>Original</h1>';
+    const archive = await f.deliver('one', { 'index.html': html, 'style.css': 'body{color:red}' });
+    const page = archive.versions.find(file => file.relative === 'index.html');
+    const handle = { cwd: f.cwd, historyPreview: phase === 'history', localReplica: phase === 'replica' };
+    let reads = 0, finalized = false, revoked = false;
+    runtime.bindTurnArchives(handle, () => {
+      const attempt = ++reads;
+      if (attempt === 2 && phase === 'closed') runtime.closeRef(ref);
+      const rows = attempt === 2 && phase === 'changed files' ? [page] : archive.versions;
+      return versions.readers(f.profile, f.id, { versions: rows }, f.guard, async () => {
+        if (revoked || finalized && phase === 'denied') throw Error('Access denied');
+        if (finalized && attempt === 1) throw Object.assign(Error('Archive changed'), { code: 'ARTIFACT_VERSION_CHANGED' });
+      });
+    });
+    t.after(() => runtime.closeRef(ref));
+    if (phase === 'probe') {
+      const http = require('node:http'), get = http.get;
+      t.mock.method(http, 'get', (...args) => {
+        finalized = true;
+        return get(...args);
+      }, { times: 1 });
+    }
+    const result = await runtime.preview(handle, ref, 'version:' + page.versionId);
+    assert.ok(result.ok, result.reason);
+    finalized = true;
+    if (phase === 'closed') {
+      await assert.rejects(fetch(result.url));
+      assert.equal(reads, 2);
+      return;
+    }
+    if (phase !== 'probe' && phase !== 'page') {
+      assert.equal((await fetch(result.url)).status, 404);
+      assert.equal(reads, phase === 'changed files' ? 2 : 1);
+      return;
+    }
+    const responses = await Promise.all([fetch(result.url), fetch(new URL('style.css', result.url))]);
+    assert.equal(await responses[0].text(), html);
+    assert.equal(await responses[1].text(), 'body{color:red}');
+    assert.equal(reads, 2);
+    revoked = true;
+    assert.equal((await fetch(result.url)).status, 404);
+    assert.equal(reads, 2);
+  });
+}
+
 test('explicit dependency rows cannot publish a pending resource under a completed page owner', async t => {
   const f = fixture(t), before = await journal.snapshot(f.cwd);
   fs.writeFileSync(path.join(f.cwd, 'index.html'), '<link rel="stylesheet" href="page.css"><h1>Ready</h1>');

@@ -6,6 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const { isDeepStrictEqual } = require('node:util');
 const crypto = require('crypto');
 const outputs = require('../pi-session/outputs');
 const deliveryContract = require('./delivery-contract');
@@ -660,9 +661,25 @@ function openVerified(found) {
   } catch (error) { fs.closeSync(fd); throw error; }
 }
 
+async function authorizeRequest(record) {
+  const { historyArtifacts, refreshReader } = record;
+  try { await historyArtifacts.authorize(); }
+  catch (error) {
+    if (error?.code !== 'ARTIFACT_VERSION_CHANGED' || record.closed || !refreshReader) throw error;
+    // Concurrent requests for the page and its assets share one revalidation.
+    record.refreshing ||= refreshReader();
+    const next = await record.refreshing;
+    if (record.closed || !next) throw error;
+    await next.authorize();
+    if (record.closed) throw error;
+    record.historyArtifacts = next;
+    record.refreshReader = null;
+  }
+}
+
 async function serve(record, request, response) {
   if (record.historyArtifacts) {
-    try { await record.historyArtifacts.authorize(); } catch (_) { sendError(response, 404, 'Not found'); return; }
+    try { await authorizeRequest(record); } catch (_) { sendError(response, 404, 'Not found'); return; }
   }
   record.lastUsed = Date.now();
   const method = String(request.method || 'GET').toUpperCase();
@@ -758,10 +775,15 @@ async function startPreview(session, ref, artifactId, current) {
   if (!found.ok) return found;
   if (!['website', 'video'].includes(found.item.kind) && !(found.historyArtifacts && found.item.kind === 'pdf')
     && !archiveReaders.has(found.item) && !needsArchiveDownload(found)) return { ok: false, reason: '这份成果不支持流式预览' };
-  return startResolvedPreview(found, ref, artifactId);
+  return startResolvedPreview(found, ref, artifactId, session);
 }
 
-async function startResolvedPreview(found, ref, artifactId) {
+function previewReader(found) {
+  return found.item.frozenAppFiles && found.historyArtifacts?.appPreview
+    ? found.historyArtifacts.appPreview(found.item.frozenAppFiles) : found.historyArtifacts;
+}
+
+async function startResolvedPreview(found, ref, artifactId, session) {
   const key = keyOf(ref, artifactId);
   const packagePage = draftPages.mount(found);
   const version = [found.path, found.stat.mtimeMs, found.stat.size, packagePage?.revision].join(':');
@@ -773,8 +795,7 @@ async function startResolvedPreview(found, ref, artifactId) {
   if (current) stopRecord(current);
   const root = packagePage?.root || found.previewRoot || fs.realpathSync(path.dirname(found.path));
   const entry = fs.realpathSync(found.path);
-  const historyArtifacts = found.item.frozenAppFiles && found.historyArtifacts?.appPreview
-    ? found.historyArtifacts.appPreview(found.item.frozenAppFiles) : found.historyArtifacts;
+  const historyArtifacts = previewReader(found);
   const entries = found.item.versionId && historyArtifacts?.packageFiles?.(found.item);
   const versionFiles = entries && require('./frozen-file-index.cjs').index(entries);
   const mount = versionFiles && found.item.kind === 'website' ? '.soduwork-preview-' + crypto.randomBytes(12).toString('hex') + '/' : '';
@@ -785,6 +806,16 @@ async function startResolvedPreview(found, ref, artifactId) {
     itemAt: Number(found.item.at || 0), version, root, entry, sourceReader: found.historyArtifacts, historyArtifacts,
     server: null, sockets: new Set(), url: '', lastUsed: Date.now(),
   };
+  if (mount && session && !session.historyPreview && !session.localReplica && /^version:[a-f0-9]{64}$/.test(artifactId)) {
+    record.refreshReader = async () => {
+      // Keep the existing URL and file index only for the exact frozen site.
+      const fresh = await resolveView(session, artifactId);
+      if (!fresh.ok || fresh.path !== found.path || fresh.item.turnId !== found.item.turnId ||
+          fresh.item.kind !== 'website' || !isDeepStrictEqual(fresh.item.frozenAppFiles, found.item.frozenAppFiles)) return null;
+      const reader = previewReader(fresh);
+      return isDeepStrictEqual(entries, reader.packageFiles(fresh.item)) ? reader : null;
+    };
+  }
   record.server = http.createServer((request, response) => serve(record, request, response));
   record.server.on('connection', socket => {
     record.sockets.add(socket);
