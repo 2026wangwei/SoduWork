@@ -6,7 +6,7 @@ import re
 
 from fastapi import HTTPException
 
-from . import library_formats
+from . import library_formats, svg_source
 
 MAX_BYTES = 16 * 1024 * 1024
 MAX_CHARACTERS = 2 * 1024 * 1024
@@ -79,6 +79,9 @@ def preview_kind(filename, content_type=""):
     mime = str(content_type or "").split(";", 1)[0].strip().lower()
     if extension in _BINARY_EXTENSIONS:
         raise ValueError(_UNSUPPORTED)
+    if svg_source.is_svg(filename, mime):
+        # Never let a mislabeled SVG enter the active HTML preview path.
+        return "code"
     if extension in {".md", ".markdown", ".mdown"} or mime == "text/markdown":
         return "markdown"
     if extension in {".html", ".htm", ".xhtml"} or mime in {"text/html", "application/xhtml+xml"}:
