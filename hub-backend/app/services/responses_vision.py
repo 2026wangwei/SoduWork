@@ -16,7 +16,6 @@ from urllib.parse import unquote_to_bytes
 
 from . import svg_source
 
-
 _DATA_IMAGE = re.compile(
     r"^data:(image/[a-z0-9][a-z0-9.+-]*);base64,([A-Za-z0-9+/=\r\n]+)$",
     re.IGNORECASE,
@@ -119,7 +118,7 @@ def _replace_svg(refs, text_type: str):
 
 def normalize_images(raw: dict, text_type: str) -> tuple[dict, bool]:
     """Convert inline SVG before routing, even on native or text-only models."""
-    refs = []
+    refs: list[tuple[Any, Any, dict]] = []
     _references(raw, refs)
     if not any(_is_svg(block) for _, _, block in refs):
         return raw, bool(refs)
