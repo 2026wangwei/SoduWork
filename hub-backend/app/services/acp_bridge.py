@@ -38,8 +38,8 @@ if TYPE_CHECKING or __package__:
         svg_source,
         zeroclaw_enterprise,
     )
-    from .acp_access import AccessError, BridgeAccess
     from .access_scope import protected
+    from .acp_access import AccessError, BridgeAccess
     from .acp_process import OwnedProcessGroup, ProcessCleanupError, close_process
     from .acp_transition import Transition
 else:  # direct script entry used by source Runner
@@ -54,8 +54,8 @@ else:  # direct script entry used by source Runner
     import runtime_images
     import svg_source
     import zeroclaw_enterprise
-    from acp_access import AccessError, BridgeAccess
     from access_scope import protected
+    from acp_access import AccessError, BridgeAccess
     from acp_process import OwnedProcessGroup, ProcessCleanupError, close_process
     from acp_transition import Transition
 

@@ -13,9 +13,10 @@ import mimetypes
 import os
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-if __package__:
+if TYPE_CHECKING or __package__:
     from . import svg_source
 else:  # Standalone ACP bridge.
     import svg_source
@@ -176,7 +177,7 @@ def prepare_turn(cfg: dict | None, staged: list[dict], root: str, text: str) -> 
     """Keep SVG out of image flags, the subprocess env and persisted model config."""
     if not staged:
         return prepare(cfg, staged, root), text
-    sources = []
+    sources: list[tuple[str, bytes]] = []
     fresh = prepare(cfg, staged, root, sources)
     if not sources:
         return fresh, text
