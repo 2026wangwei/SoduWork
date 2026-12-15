@@ -200,8 +200,8 @@ for (const { id: adapterId } of require('../main/agent-runtime/runtime-catalog')
     const f = fixture(t, { adapterId });
     const result = await f.open({ chatId: f.item.id, adapterId: 'account-sync',
       accountConversation: true, accountProjection: true });
-    if (adapterId === 'freehand') {
-      assert.equal(result.ok, false, 'account alias cannot authorize a new unsandboxed local execution');
+    if (adapterId === 'freehand' && process.platform === 'win32') {
+      assert.equal(result.ok, false, 'FreeHand is unavailable on Windows');
       assert.match(result.reason, /FreeHand/);
       assert.equal(f.opens.length, 0);
       return;
@@ -213,6 +213,8 @@ for (const { id: adapterId } of require('../main/agent-runtime/runtime-catalog')
     assert.equal(f.opens[0].adapterId, adapterId);
     assert.equal(f.opens[0].resumePath, f.row.path);
     assert.equal(f.opens[0].resumedConversation, true);
+    if (adapterId === 'freehand')
+      assert.equal(f.opens[0].accessPolicy, null, 'an account alias cannot grant full access');
   });
 }
 
