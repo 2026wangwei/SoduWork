@@ -65,6 +65,7 @@ RELEASE_SMOKES = tuple(sorted((
     "test_runner_stdio.py",
     "test_spool_complete_writes.py",
     "test_spool_reader.py",
+    "test_spool_follow.py",
     "test_runner_local_rpc.py",
     "test_codex_model_catalog.py",
     "test_runner_remote_rpc.py",
