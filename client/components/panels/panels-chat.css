@@ -495,6 +495,7 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
 .nmeta{appearance:none;position:relative;flex:none;z-index:8;width:28px;height:30px;padding:0;border:0;border-radius:8px;cursor:pointer;
   background:transparent;color:var(--ink-4);display:grid;place-items:center}
 .nmeta:hover,.nmeta.show-detail{background:var(--bg-2);color:var(--ink-2)}
+.nbox #nchatMeta{display:none}
 .nctx-ring{--ctx-ink:color-mix(in srgb,var(--accent) 62%,var(--ink-3));width:16px;height:16px;display:block;flex:none;color:var(--ctx-ink)}
 .nctx-ring svg{display:block;width:100%;height:100%;overflow:visible}
 .nctx-ring circle{fill:none;stroke-width:1.8}

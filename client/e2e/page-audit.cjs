@@ -170,11 +170,11 @@ if (typeof electron === 'string') {
         }
         for (const row of report.pages) {
           const pageGutter = byWidth.get(row.width);
-          const gutter = row.view === 'account' ? Math.max(pageGutter, (row.panelWidth - 920) / 2) : pageGutter;
+          const gutter = row.view === 'account' ? Math.max(pageGutter, (row.panelWidth - 800) / 2) : pageGutter;
           const near = (value, expected) => assert.ok(Math.abs(value - expected) <= 1,
             `${row.view} at ${row.width}: expected ${expected}, got ${value}`);
           if (workspaceSettings) {
-            if (row.width >= 1920) near(row.panelWidth - 2 * gutter, row.view === 'account' ? 920 : 1420);
+            if (row.width >= 1920) near(row.panelWidth - 2 * gutter, row.view === 'account' ? 800 : 1420);
             else assert.ok(pageGutter <= 35, row.view + ' should use available space');
           }
           // Settings groups share a multi-column grid. Compare its two outside edges.
@@ -186,7 +186,7 @@ if (typeof electron === 'string') {
           near(row.title, gutter + headerInset);
           if (row.actions !== null) near(row.actions, gutter + headerInset);
         }
-        if (workspaceSettings) report.checks.push('Settings headings and actions follow page edges, with a centered 920px account column');
+        if (workspaceSettings) report.checks.push('Settings headings and actions follow page edges, with a centered 800px account column');
         else await require('./page-audit-settings-groups.cjs')({ win, js, click, type, until, shot, report, resize });
         report.ok = true;
       } else if (settingsLayout) {

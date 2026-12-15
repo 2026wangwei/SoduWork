@@ -129,6 +129,7 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 .ws-nav-item:hover{background:color-mix(in srgb,var(--bg-3) 72%,transparent);color:var(--ink-2)}
 .ws-nav-item.active{background:var(--ws-active);color:color-mix(in srgb,var(--accent) 68%,var(--ink-3));font-weight:470}
 .ws-nav-item.active:before{content:"";position:absolute;left:0;width:2px;height:16px;border-radius:0 3px 3px 0;background:var(--accent)}
+.ws-new-chat .ws-nav-item.active::before{display:none}
 .ws-nav-item em{margin-left:auto;min-width:17px;height:17px;padding:0 4px;border-radius:9px;background:var(--accent);color:#fff;
   font-size:max(var(--font-min-readable, 14.5px), 10px);font-style:normal;display:none;align-items:center;justify-content:center}.ws-nav-item em.show{display:flex}
 /* Lists grow naturally inside the shared scrollport; no competing scrollbars. */
