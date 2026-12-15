@@ -8,7 +8,6 @@ from urllib.parse import quote
 from ..auth import sign_claims, verify_claims
 from . import svg_source
 
-
 ATTACHMENT_TTL_SECONDS = 10 * 60
 _STABLE_WINDOW_SECONDS = 5 * 60
 _ATTACHMENT_URL = re.compile(r"^/(?:api/v1/)?attachments/([A-Za-z0-9-]{8,64})(?:\?.*)?$")
@@ -23,7 +22,7 @@ SAFE_INLINE_PREVIEW_TYPES = SAFE_INLINE_IMAGE_TYPES | frozenset({
 
 
 
-def is_inline_image(content_type: str, filename: str = "") -> bool:
+def is_inline_image(content_type: str, filename: str | None = "") -> bool:
     return (not svg_source.is_svg(filename, content_type)
             and str(content_type or "").strip().lower() in SAFE_INLINE_IMAGE_TYPES)
 

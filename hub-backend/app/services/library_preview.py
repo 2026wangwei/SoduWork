@@ -1,8 +1,8 @@
 """Bounded read-only file previews, separate from lossy editor round trips."""
 import codecs
+import re
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
-import re
 
 from fastapi import HTTPException
 
