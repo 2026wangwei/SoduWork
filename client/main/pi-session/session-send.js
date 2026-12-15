@@ -367,6 +367,8 @@ async send(text, turnAttachments, sendOptions) {
           const drawingRequest = ordinaryChat && drawingDelivery.requested(inputPrepText);
           try {
             completion = await ctx._promptComplete(modelPrompt, { images: nativeImages ? visualInputs : [], drawingRequest,
+                fileCreation: ordinaryChat && !drawingRequest && !ctx.opts.readOnly && !selectedSkills.names.length &&
+                  !turn.modelRecovery && require('./edit-recovery.cjs').newFileRequest(inputPrepText),
                 reasoningRecovery: turn.reasoningRecovery,
                 workflowOutputFiles: ctx.opts.workflowOutputFiles });
             verifyDrawing = !completion?.incomplete && drawingRequest &&
