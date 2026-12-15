@@ -8,17 +8,18 @@
 const fs = require('fs/promises');
 const path = require('path');
 const os = require('node:os');
+const { isSvgAttachment } = require('../conversation/svg-source.cjs');
 
 const MAX_FILES = 20;
 const MAX_BYTES = 256 * 1024 * 1024;
 const IMAGE_BYTES = 20 * 1024 * 1024;
 const IMAGE_TYPES = Object.freeze({
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp', '.gif': 'image/gif',
+  '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml',
 });
 const IMAGE_ANALYSIS_TYPES = Object.freeze({
   ...IMAGE_TYPES,
-  '.avif': 'image/avif', '.bmp': 'image/bmp', '.svg': 'image/svg+xml',
+  '.avif': 'image/avif', '.bmp': 'image/bmp',
   '.tif': 'image/tiff', '.tiff': 'image/tiff', '.heic': 'image/heic',
   '.heif': 'image/heif', '.ico': 'image/x-icon', '.jxl': 'image/jxl',
   '.jp2': 'image/jp2', '.j2k': 'image/jp2', '.raw': 'image/x-raw',
@@ -129,14 +130,20 @@ async function stageFiles(cwd, rawItems, options) {
     const data = bytesFromTransport(rawData);
     if (!source && !data) { warnings.push('有一个附件没有可用内容'); continue; }
     try {
+      const svg = isSvgAttachment(item);
+      const mimeType = svg ? 'image/svg+xml' : String(item.type || item.mimeType || item.contentType || '');
+      const name = safeName(item.name || (data ? '粘贴附件' : source));
+      // A pasted SVG may have only a MIME type. Give the private copy an
+      // extension so a path-only preview can still choose the safe SVG decoder.
+      const stagedName = svg && !/\.svg$/i.test(name) ? name.slice(0, 176) + '.svg' : name;
       if (data) {
         if (bytes + data.byteLength > MAX_BYTES) { warnings.push('附件总大小超过 256 MB，超出的文件已忽略'); break; }
         bytes += data.byteLength;
-        const target = await writeInput(await inputDirectory(), safeName(item.name || '粘贴附件'),
+        const target = await writeInput(await inputDirectory(), stagedName,
           file => fs.writeFile(file, data, { flag: 'wx', mode: 0o600 }));
         files.push({ name: safeName(item.name || target), path: target,
           relative: inside(cwd, target) ? path.relative(cwd, target).replace(/\\/g, '/') : target,
-          size: data.byteLength, mimeType: String(item.type || item.mimeType || item.contentType || ''),
+          size: data.byteLength, mimeType,
           ...(item.attachmentId ? {attachmentId: String(item.attachmentId)} : {}),
           ...(item.role ? {role: String(item.role)} : {}),
           ...(item.sourceRef ? {sourceRef: String(item.sourceRef)} : {}),
@@ -165,13 +172,13 @@ async function stageFiles(cwd, rawItems, options) {
        * that file. Directories remain references because copying an entire tree
        * is unbounded and is handled by the explicit folder-input contract.
        */
-      const target = await writeInput(await inputDirectory(), safeName(item.name || source),
+      const target = await writeInput(await inputDirectory(), stagedName,
         file => fs.copyFile(source, file, fs.constants.COPYFILE_EXCL));
       files.push({
         name: safeName(item.name || target), path: target,
         relative: inside(cwd, target) ? path.relative(cwd, target).replace(/\\/g, '/') : target,
         size: stat.size,
-        mimeType: String((item && (item.type || item.mimeType || item.contentType)) || ''),
+        mimeType,
         ...(item.attachmentId ? {attachmentId: String(item.attachmentId)} : {}),
         ...(item.role ? {role: String(item.role)} : {}),
         ...(item.sourceRef ? {sourceRef: String(item.sourceRef)} : {}),
@@ -242,6 +249,11 @@ async function readImage(target, acceptsSize) {
     const data = await require('node:stream/consumers').buffer(input.file.createReadStream({ start: 0, end: size }));
     await input.verify();
     if (data.length !== size) throw Error('附件已变化，请重新打开');
+    if (mimeType === 'image/svg+xml') {
+      const png = await require('../svg-preview.cjs').renderSvg(data);
+      await input.verify();
+      return { file, mimeType: png.mimeType, size, sourceSha256: png.sourceSha256, data: Buffer.from(png.data, 'base64') };
+    }
     return { file, mimeType, size, data };
   } finally { await input.file.close(); }
 }
