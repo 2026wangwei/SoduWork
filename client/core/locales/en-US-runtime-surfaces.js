@@ -495,6 +495,7 @@
     "model.detail.工具已完成，请求模型继续生成时被拒绝": "The tool completed, but the request to continue generating was rejected.",
     "model.detail.模型服务地址或模型不存在": "The model service URL or model does not exist.",
     "model.detail.模型服务当前繁忙或额度受限": "The model service is busy or its allowance is limited.",
+    "model.detail.无法连接模型服务，请检查服务状态和地址": "Could not connect to the model service. Check the service status and address.",
     "model.detail.模型服务暂时不可用": "The model service is temporarily unavailable.",
     "model.detail.模型服务返回了暂时无法处理的错误": "The model service returned an error that could not be handled.",
     "model.detail.模型服务余额不足或计费额度不可用；请检查供应商账单、API Key 类型和接口地址": "The model service has insufficient balance or unavailable billing allowance. Check the provider's billing, API key type, and endpoint.",
