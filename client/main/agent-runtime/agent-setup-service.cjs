@@ -174,7 +174,8 @@ function create({ identity, current, request = deviceAuth.fetchWithDeviceAuthRet
         // change the default outside this conversation while the CLI runs.
         if (!old?.context || result.state !== 'done') return result;
       }
-      const inventory = await json('agent-setup' + (runnerId ? '?runnerId=' + encodeURIComponent(runnerId) : ''));
+      const inventoryPath = 'agent-setup' + (runnerId ? '?runnerId=' + encodeURIComponent(runnerId) : '');
+      const inventory = await json(inventoryPath);
       const machines = await available(inventory.machines);
       if (action === 'list') return { state: 'inventory', machines: machines.map(row => ({
         runnerId: row.runnerId, scope: scopeOf(row),
@@ -225,10 +226,10 @@ function create({ identity, current, request = deviceAuth.fetchWithDeviceAuthRet
       if (action === 'probe' && local?.model) {
         const record = { action, requested: action, turnId, context, scope: scopeOf(machine),
           result: problem('running', '本机正在测试此底座。') };
-        const assertCurrent = () => {
+        const assertCurrent = (runtime = agent) => {
           check();
-          const live = privateSelection(identity, agent);
-          if (record.stale || probeContext(agent, live) !== context || live?.model?.name !== local.model.name ||
+          const live = runtime?.installed === true && runtime.modelPick === true ? privateSelection(identity, runtime) : null;
+          if (record.stale || !live?.model || probeContext(runtime, live) !== context || live.model.name !== local.model.name ||
               live?.model?.baseUrl !== local.model.baseUrl || live?.model?.key !== local.model.key) {
             record.stale = true;
             throw Error('model changed');
@@ -237,7 +238,11 @@ function create({ identity, current, request = deviceAuth.fetchWithDeviceAuthRet
         jobs.set(target, record);
         try {
           const result = await privateProbe({ runner: require('../runner-runtime'), agentId: agentKey, model: local.model, assertCurrent });
-          assertCurrent();
+          // The Runner receipt describes the installation at launch. Recheck once
+          // at completion, without fetching the inventory on every private poll.
+          const latest = await available((await json(inventoryPath)).machines);
+          const device = latest.length === 1 && scopeOf(latest[0]) === 'current-instance' ? latest[0] : null;
+          assertCurrent(device?.agents?.find(a => a.key === agentKey) || null);
           return record.result = { state: 'done', ok: result.ok === true, operation: 'probe', probeKind: 'agent-execution',
             message: result.ok === true ? '本机私有模型与底座实测通过。' : '本机私有模型与底座实测失败。' };
         } catch (error) {

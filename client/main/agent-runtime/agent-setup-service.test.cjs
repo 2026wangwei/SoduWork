@@ -327,6 +327,25 @@ test('a changed local model definition invalidates an in-flight test even when i
   assert.equal((await f.run('status')).state, 'stale');
 });
 
+test('the first private probe receipt checks the current installation even without an intervening inspect', async () => {
+  for (const change of [
+    f => { f.agent.version = '2.0.0'; },
+    f => { f.agent.dependencyEnvironment.installedVersion = '22.23.3'; },
+    f => { f.agent.installed = false; },
+    f => { f.machine.agents = []; },
+    f => { f.machine.scope = 'bound-runner'; },
+  ]) {
+    const f = fixture({ agent: { installed: true, modelPick: true, setupState: 'ready', version: '1.0.0' },
+      privateSelection: () => ({ revision: 1, model: { modelRef: 'same' } }),
+      privateProbe: async () => { change(f); return { ok: true }; } });
+    f.agent.dependencyEnvironment.installedVersion = '22.23.2';
+    const receipt = await f.run('probe');
+    assert.equal(receipt.state, 'stale');
+    assert.deepEqual(await f.run('status'), receipt);
+    assert.equal(f.submitted, 0);
+  }
+});
+
 test('a duplicate SDK probe after completion reuses this user turn receipt; the next user turn can test again', async () => {
   const f = fixture({ agent: { installed: true, setupState: 'ready' }, job: { action: 'probe', state: 'done', ok: true } });
   const probe = id => f.service.run({ ...target, action: 'probe' }, undefined, undefined, id);
