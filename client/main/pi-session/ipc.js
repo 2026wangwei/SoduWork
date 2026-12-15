@@ -783,6 +783,10 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       }
       const selectNativeSource = async native => {
         await assertHistoryCurrent();
+        // An account alias may reattach a running FreeHand session, but only a
+        // local open can start one. Keep the passive view intact on refusal.
+        if (native.adapterId === 'freehand' && session.findBySessionId(native.id)?.adapterId !== 'freehand')
+          throw Error('FreeHand 仅支持本机普通对话');
         // A previously attached account projection may have hidden an archive
         // while local history was unavailable. Retire only that passive view;
         // an existing execution runtime must be reattached below, never closed.
