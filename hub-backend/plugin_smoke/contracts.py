@@ -11,6 +11,7 @@ from datetime import timedelta
 from datetime import timezone
 from types import SimpleNamespace
 from app import automation_models as am
+from app.agent_catalog import DISPATCH_AGENTS
 from app.services import agent_route_selection
 from app.services import ai_exec
 from app.services import immutable_cache
@@ -30,9 +31,8 @@ from .support import BASE, FLOW, package, external_package
 
 async def catalog(chk):
     'Public authoring, routing and typed manifest contracts.'
-    chk("工作流自动降级覆盖平台登记的全部本地执行底座",
-        set(ai_exec.LOCAL_AGENT_KINDS) == {
-            "local:" + key for key in local_base._PROFILES}
+    chk("工作流自动降级仅覆盖平台登记的全部可派发本地底座",
+        set(ai_exec.LOCAL_AGENT_KINDS) == {"local:" + key for key in DISPATCH_AGENTS}
         and "ai_exec.LOCAL_AGENT_KINDS" in inspect.getsource(
             agent_route_selection.resolve_sync)
         and "_PROFILES" in inspect.getsource(ai_exec._declared_local_agent_kinds),

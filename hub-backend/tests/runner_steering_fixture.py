@@ -19,6 +19,7 @@ os.environ["SODUWORK_LOCAL_STALL_RETRIES"] = "0"
 if "--stop-followup" in sys.argv:
     os.environ["SODUWORK_STEER_STOP_FOLLOWUP"] = "1"
 
+from app.agent_catalog import LOCAL_DIALOGUE_ONLY
 from app.services import local_base, local_stream, local_process, acp_agents
 import runner_main
 
@@ -96,6 +97,15 @@ async def run(worker=None):
         return (await machine._job({"op": "job.session", "ref": ref, "limit": 1000}))["data"]
 
     try:
+        if agent in LOCAL_DIALOGUE_ONLY:
+            # Remote Runner scenarios must reject local-only agents before launch.
+            denied = await machine._job({"op": "job.dispatch", "cli": agent,
+                "task": {"id": "fixture-" + agent, "title": "STEER_FIRST"},
+                "ctx": {"workDir": str(workspace), "workRoot": str(workspace)}, "cfg": {}})
+            assert denied.get("ok") is False and denied.get("code") == "ACCESS_POLICY_UNSUPPORTED", denied
+            assert not commands and not local_base._RUNS
+            print(json.dumps({"ok": True, "agent": agent, "remoteDenied": True}))
+            return
         if "--drawings" in sys.argv:
             from runner_drawing_checks import exercise
             await exercise(machine, agent, workspace, until, refs)

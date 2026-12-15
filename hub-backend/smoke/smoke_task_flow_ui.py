@@ -168,9 +168,9 @@ chk("转人工确认条独占完整一行，不会把任务标题挤成竖排",
 chk("直接派给 AI 后返回服务端最终任务，客户端立即校正进行中状态",
     'return await dispatch(tid, body, client, session)' in task_api
     and 'out["task"] = task_api' in task_dispatch and "return acceptTaskResult(r)" in api)
+claim = api.partition("async claimInboxTask(tid)")[2].partition("async dispatchClaimedIssue")[0]
 chk("认领任务同样立即接收最终任务，不出现领完后短暂找不到",
-    "async claimInboxTask(tid)" in api and "return acceptTaskResult(data)" in
-    api[api.index("async claimInboxTask(tid)"):api.index("async assignInboxTask", api.index("async claimInboxTask(tid)"))])
+    0 <= claim.find("acceptTaskResult(data);") < claim.find("RequirementBots?.claimed(data.task)") < claim.find("return data;"))
 chk("首次打开新对话和定向人审时，关键参数写入 URL 防止 IPC 竞态丢失",
     "if (p.newSession) q.newSession = '1'" in main_js
     and "if (p.approvalId) q.approvalId" in main_js
