@@ -17,6 +17,16 @@ function remoteRequirement() {
   location:{mode:'remote'},runner:{runnerId:'isolated-cloud'}}}};
 }
 
+test('an abandoned review cannot navigate after a delayed task lookup', async () => {
+  let release, active = true;
+  const f = fixture({SoduWorkAPI:{getTask:id=>new Promise(resolve=>{release=()=>resolve({id});})}});
+  const open = f.api.open('review','',{source:'acceptance',chatId:'original'},()=>active);
+  active = false;
+  release();
+  assert.equal(await open,false);
+  assert.deepEqual(f.calls,[]);
+});
+
 test('an assigned review-only viewer can open the matching standalone review session', async () => {
  const f=fixture({SoduWorkAPI:{getTask:async()=>({id:'review',canViewExecution:false,canReview:true})},
    soduWorkAPI:{conversationSession:{history:async()=>({chats:[{id:'discussion',acceptanceReview:{

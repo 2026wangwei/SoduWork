@@ -1545,7 +1545,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         throw Error('请在来源电脑的验收入口继续这次验收');
       if (acceptance) rawOptions = { ...(rawOptions || {}), taskId: acceptance.taskRef,
         taskExecution: { acceptanceOnly: true, acceptanceMode: acceptance.acceptanceMode, approvalId: acceptance.approvalId,
-          ...Object.fromEntries(['acceptanceDraft', 'acceptanceInstruction'].filter(key =>
+          ...Object.fromEntries(['acceptanceDraft', 'acceptanceInstruction', 'acceptanceArtifactVersionId'].filter(key =>
             typeof rawOptions?.taskExecution?.[key] === 'string').map(key => [key, rawOptions.taskExecution[key]])),
           ...(acceptance.acceptanceAttachmentIds ? { acceptanceAttachmentIds: acceptance.acceptanceAttachmentIds } : {}) } };
       else if (rawOptions?.taskExecution?.acceptanceOnly) {

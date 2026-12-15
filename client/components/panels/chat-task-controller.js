@@ -386,10 +386,11 @@
     ctx._discardComposerRework?.();
     const taskId = String(opts.taskId || taskSnapshot?.id || ctx._sessionOptions.taskRef || '').trim();
     const approvalId = String(opts.approvalId || ''), mode = opts.acceptanceMode === 'auto' ? 'auto' : 'manual';
-    const scope = JSON.stringify([taskId,approvalId,mode]);
+    const version = opts.acceptanceArtifactVersionId || '';
+    const scope = JSON.stringify([taskId,approvalId,mode,version]);
     let priorScope = [];
     try { priorScope = JSON.parse(ctx._sessionOptions.acceptanceDraftScope || '[]'); } catch (_) { /* An unrelated draft has no reusable review template. */ }
-    const sameReview = priorScope[0] === taskId && priorScope[1] === approvalId;
+    const sameReview = priorScope[0] === taskId && priorScope[1] === approvalId && (priorScope[3] || '') === version;
     const previousDraft = sameReview ? ctx._sessionOptions.acceptanceDraft || '' : '';
     const previousInstruction = sameReview ? ctx._sessionOptions.acceptanceInstruction || '' : '';
     const visibleInstruction = sameReview
@@ -414,6 +415,7 @@
       acceptanceSession: opts.acceptanceSession === true,
       acceptanceExecutionSession: opts.acceptanceExecutionSession === true,
       acceptanceMode: mode,
+      acceptanceArtifactVersionId: version,
       approvalId,
       acceptanceDraft: replace ? draft : previousDraft,
       acceptanceInstruction: replace ? draftInstruction : previousDraft ? previousInstruction : instruction,
@@ -893,6 +895,21 @@
     ctx._render();
     const exactChatId = opts.forceNew ? '' : String(opts.chatId || taskSnapshot?.workRouting?.conversationTurn?.conversationId ||
       (mapped && mapped.conversationId) || '');
+    const draftConflict = () => {
+      if (!opts.acceptanceExecutionSession) return false;
+      const key = exactChatId || ctx._sessionId;
+      const review = ctx._conversationDrafts?.get(key)?.review;
+      if (!review || review.owner !== ctx._draftOwnerScope?.() ||
+          (review.taskId === id && review.approvalId === (opts.approvalId || '') &&
+           opts.acceptanceMode === 'auto' && review.version === opts.acceptanceArtifactVersionId)) return false;
+      ctx._taskOpenPending = false;
+      ctx._taskOpenError = '输入框中有其他验收草稿。请先保存需要的内容，清空输入框后再打开本次验收。';
+      if (opts.onDraftConflict) opts.onDraftConflict(ctx._taskOpenError);
+      else global.petSay?.(ctx._taskOpenError);
+      ctx._render();
+      return true;
+    };
+    if (draftConflict()) return false;
     const reuseCurrent = Boolean(opts.reuseCurrent || opts.source === 'task-add');
     const sameProject = Boolean(!opts.navigation && !exactChatId && ctx._ref && ctx._snap && !_taskSnapshotIsStale() && taskProjectId &&
       currentProjectId && taskProjectId === currentProjectId && (ctx._collabTasks.size || reuseCurrent));
@@ -920,6 +937,7 @@
       if (opts.acceptanceExecutionSession === true || opts.preferredConversation === true) {
         const bound = await _persistTaskBinding(id, label);
         if (seq !== ctx._taskOpenSeq || !current()) return false;
+        if (draftConflict()) return false;
         if (!bound) { ctx._taskOpenPending = false; ctx._render(); return false; }
       }
       _bindCollaborationTask(id, label, { persist: false, activate: opts.reworkSession, taskMeta: taskSnapshot || {},
@@ -1119,6 +1137,7 @@
         } catch (_) { /* attachment names are an enhancement; send-time loading remains authoritative */ }
       }
       if (seq !== ctx._taskOpenSeq || !current()) return false;
+      if (draftConflict()) return false;
       _activateAcceptanceContext(opts,acceptanceTask,label);
     }
     const newReworkSession = opts.reworkSession === true && (opts.forceNew === true || recoverDeletedRework);

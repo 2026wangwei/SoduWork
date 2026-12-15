@@ -143,6 +143,29 @@ function executionReviewFixture(bind) {
       acceptanceExecutionSession: true, acceptanceMode: mode, approvalId: 'pending-review',...options }) };
 }
 
+test('a new version cannot inherit unsent review edits before or during native binding', async () => {
+  for (const phase of ['before', 'during']) {
+    const f = executionReviewFixture(async () => {
+      if (phase === 'during') savePrior();
+      return {ok:true};
+    });
+    const key = f.ctx._sessionId;
+    f.ctx._conversationDrafts = new Map();
+    f.ctx._draftOwnerScope = () => 'current-owner';
+    function savePrior() {
+      f.input.value = 'old edits';
+      f.ctx._conversationDrafts.set(key,{text:f.input.value,review:{owner:'current-owner',
+        taskId:f.task.id,approvalId:'pending-review',version:'v1'}});
+    }
+    if (phase === 'before') savePrior();
+    assert.equal(await f.open('auto',{acceptanceArtifactVersionId:'v2'}),false);
+    assert.equal(f.input.value,'old edits');
+    assert.match(f.ctx._taskOpenError,/清空输入框/);
+    assert.equal(f.ctx._taskOpenPending,false);
+    assert.equal(f.calls.length,phase === 'before' ? 0 : 1);
+  }
+});
+
 test('a cached previous review cannot clear the newly opened acceptance context', async () => {
  const f=executionReviewFixture();
  f.ctx._collabTasks.get(f.task.id).trace={approvals:[{id:'old-review',action:'review',status:'rejected'}]};
