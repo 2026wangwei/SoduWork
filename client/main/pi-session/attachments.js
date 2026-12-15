@@ -8,6 +8,7 @@
 const fs = require('fs/promises');
 const path = require('path');
 const os = require('node:os');
+const { isSvgAttachment } = require('../conversation/svg-source.cjs');
 
 const MAX_FILES = 20;
 const MAX_BYTES = 256 * 1024 * 1024;
@@ -28,10 +29,12 @@ const IMAGE_ANALYSIS_TYPES = Object.freeze({
 });
 
 function analysisImageMime(file) {
-  const declared = String(file?.mimeType || '').toLowerCase().split(';')[0].trim()
+  // The shared material reader supplies SVG as XML even on vision models.
+  if (file?.kind === 'dir' || isSvgAttachment(file)) return '';
+  const declared = String(file?.mimeType || file?.type || file?.contentType || '').toLowerCase().split(';')[0].trim()
     .replace(/^image\/(?:jpg|pjpeg)$/, 'image/jpeg');
   if (/^image\/[a-z0-9][a-z0-9.+-]*$/i.test(declared)) return declared;
-  return IMAGE_ANALYSIS_TYPES[path.extname(file?.path || '').toLowerCase()] || '';
+  return IMAGE_ANALYSIS_TYPES[path.extname(file?.path || file?.name || '').toLowerCase()] || '';
 }
 
 function safeName(value) {
@@ -129,14 +132,20 @@ async function stageFiles(cwd, rawItems, options) {
     const data = bytesFromTransport(rawData);
     if (!source && !data) { warnings.push('有一个附件没有可用内容'); continue; }
     try {
+      const svg = isSvgAttachment(item);
+      const mimeType = svg ? 'image/svg+xml' : String(item.type || item.mimeType || item.contentType || '');
+      const name = safeName(item.name || (data ? '粘贴附件' : source));
+      // A pasted SVG may have only a MIME type. Give the private copy an
+      // extension so a path-only preview can still choose the safe SVG decoder.
+      const stagedName = svg && !/\.svg$/i.test(name) ? name.slice(0, 176) + '.svg' : name;
       if (data) {
         if (bytes + data.byteLength > MAX_BYTES) { warnings.push('附件总大小超过 256 MB，超出的文件已忽略'); break; }
         bytes += data.byteLength;
-        const target = await writeInput(await inputDirectory(), safeName(item.name || '粘贴附件'),
+        const target = await writeInput(await inputDirectory(), stagedName,
           file => fs.writeFile(file, data, { flag: 'wx', mode: 0o600 }));
         files.push({ name: safeName(item.name || target), path: target,
           relative: inside(cwd, target) ? path.relative(cwd, target).replace(/\\/g, '/') : target,
-          size: data.byteLength, mimeType: String(item.type || item.mimeType || item.contentType || ''),
+          size: data.byteLength, mimeType,
           ...(item.attachmentId ? {attachmentId: String(item.attachmentId)} : {}),
           ...(item.role ? {role: String(item.role)} : {}),
           ...(item.sourceRef ? {sourceRef: String(item.sourceRef)} : {}),
@@ -165,13 +174,13 @@ async function stageFiles(cwd, rawItems, options) {
        * that file. Directories remain references because copying an entire tree
        * is unbounded and is handled by the explicit folder-input contract.
        */
-      const target = await writeInput(await inputDirectory(), safeName(item.name || source),
+      const target = await writeInput(await inputDirectory(), stagedName,
         file => fs.copyFile(source, file, fs.constants.COPYFILE_EXCL));
       files.push({
         name: safeName(item.name || target), path: target,
         relative: inside(cwd, target) ? path.relative(cwd, target).replace(/\\/g, '/') : target,
         size: stat.size,
-        mimeType: String((item && (item.type || item.mimeType || item.contentType)) || ''),
+        mimeType,
         ...(item.attachmentId ? {attachmentId: String(item.attachmentId)} : {}),
         ...(item.role ? {role: String(item.role)} : {}),
         ...(item.sourceRef ? {sourceRef: String(item.sourceRef)} : {}),
@@ -200,9 +209,8 @@ function prompt(files) {
 async function images(files) {
   const out = [];
   for (const file of (files || []).slice(0, MAX_FILES)) {
-    if (file.kind === 'dir') continue;
     const mimeType = analysisImageMime(file);
-    if (!/^image\/[a-z0-9][a-z0-9.+-]*$/i.test(mimeType) || Number(file.size || 0) > IMAGE_BYTES) continue;
+    if (!mimeType || Number(file.size || 0) > IMAGE_BYTES) continue;
     const stat = await fs.stat(file.path);
     if (!stat.isFile() || stat.size > IMAGE_BYTES) continue;
     const data = await fs.readFile(file.path);
@@ -246,5 +254,5 @@ async function readImage(target, acceptsSize) {
   } finally { await input.file.close(); }
 }
 
-module.exports = { stage, prompt, images, readImage, openInput, safeName, inside, bytesFromTransport,
+module.exports = { stage, prompt, images, analysisImageMime, readImage, openInput, safeName, inside, bytesFromTransport,
   MAX_FILES, MAX_BYTES, IMAGE_BYTES };
