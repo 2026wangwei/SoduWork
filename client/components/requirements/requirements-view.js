@@ -99,6 +99,25 @@
   }
   function menuButton(task) { return '<button type="button" class="rq-card-menu" data-rq-actions="' + esc(task.id) +
     '" aria-label="需求操作：' + esc(R.content(task).title) + '" aria-haspopup="menu" aria-expanded="false">' + icon('more') + '</button>'; }
+  // Use the synced issue's repository, never a URL supplied by an execution.
+  function issueLinks(task) {
+    const issue = task.repositoryIssue;
+    if (!issue || !['github','gitlab'].includes(issue.provider)) return [];
+    let url;
+    try { url = new URL(issue.url); } catch (_) { return []; }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return [];
+    const path = url.pathname.match(/^(.+)\/issues\/(\d+)\/?$/);
+    if (!path || path[2] !== String(issue.issueIid)) return [];
+    const gitlab = issue.provider === 'gitlab';
+    url.search = ''; url.hash = '';
+    const links = [{label:'Issue #' + path[2], url:url.href}];
+    const pull = task.workRouting?.issueDelivery?.pullRequest;
+    if (pull?.provider === issue.provider && Number.isSafeInteger(pull.number) && pull.number > 0) {
+      url.pathname = path[1] + (gitlab ? '/merge_requests/' : '/pull/') + pull.number;
+      links.push({label:(gitlab ? 'MR !' : 'PR #') + pull.number, url:url.href});
+    }
+    return links;
+  }
   function card(task, state, ctx) {
     const id = esc(task.id);
     const moving = state.movingId === String(task.id);
@@ -106,13 +125,15 @@
     const projectName = task.projectId || task.projectName ? esc(project(task, ctx)) : '';
     const projectMarkup = projectName ? '<span class="rq-project">' + icon('project') +
       '<span data-user-content title="' + projectName + '">' + projectName + '</span></span>' : '';
+    const pull = issueLinks(task)[1];
     return '<article class="rq-card" data-hbid="' + id + '" aria-busy="' + moving + '" draggable="' + (!moving && state.group === 'stage' && R.canTriage(task)) + '">' +
       '<div class="rq-card-top">' + cardLabels(task, ctx) + priorityFlag(task) + menuButton(task) + '</div>' +
       '<button type="button" class="rq-card-open" data-rq-open="' + id + '"><span class="rq-card-title" data-user-content title="' +
       esc(R.content(task).title) + '">' + esc(R.content(task).title || '未命名需求') + '</span>' +
       tags(task) +
       (state.group !== 'stage' ? stageBadge(task) : '') +
-      (projectMarkup || date ? '<span class="rq-card-context">' + projectMarkup +
+      (projectMarkup || date || pull ? '<span class="rq-card-context">' + projectMarkup +
+        (pull ? '<span class="rq-pull-ref">' + pull.label + '</span>' : '') +
         (date ? '<span class="rq-card-due">' + date + '</span>' : '') + '</span>' : '') +
       '<span class="rq-card-meta">' + owner(task, true) + '<span class="rq-card-trailing">' + timestamp(task, true) + '</span></span></button>' +
       (moving ? '<div class="rq-card-moving" role="status"><span class="rq-moving-spinner" aria-hidden="true"></span>正在变更状态…</div>' : '') + '</article>';
@@ -142,6 +163,7 @@
           '<header class="rq-lane-head"><div class="rq-lane-heading"><h2 class="rq-lane-title" id="' + domId + '-title" title="' + esc(hint || title) + '">' +
           (stage ? icon(id) : icon(state.group === 'owner' ? 'person' : 'project')) + '<span' + (stage || id === '__none' ? '' : ' data-user-content') + '>' + esc(title) +
           '</span><em>' + items.length + '</em></h2>' + (stage && hint ? '<p class="rq-lane-hint" title="' + esc(hint) + '">' + esc(compactHints[id] || hint) + '</p>' : '') + '</div>' +
+          (!archived && stage && id === 'reviewing' ? global.RequirementBotPanel?.button('review') || '' : '') +
           (!archived && stage && ['intake', 'ready'].includes(id) ? '<button type="button" class="rq-column-add" data-rq-create="' + id +
             '" aria-label="在' + esc(title) + '新建需求">' + icon('plus') + '</button>' : '') + '</header>' +
           '<div class="rq-lane-cards" id="' + domId + '" tabindex="0" role="region" aria-labelledby="' + domId + '-title">' +
@@ -207,5 +229,5 @@
       actionButton(R.stage(task) === 'closed' ? 'restore' : 'archive', R.stage(task) === 'closed' ? '恢复需求' : '归档需求') +
       actionButton('delete', '删除需求');
   }
-  global.RequirementsView = { esc, icon, options, project, human, assignable, creator, board, list, labels, filters, chips, actions };
+  global.RequirementsView = { esc, icon, options, project, human, assignable, creator, board, list, labels, filters, chips, actions, issueLinks };
 })(window);

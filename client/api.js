@@ -1684,6 +1684,7 @@
     },
     /* Claim a task for this SoduWork instance; HTTP 409 means another member already claimed it. */
     async claimInboxTask(tid) {
+      var scope = taskStorageKey('ops'), epoch = _registrationEpoch;
       var res = await hubFetch(apiUrl('/team/inbox/' + encodeURIComponent(tid) + '/claim'),
         { method: 'POST', headers: authHeaders(true), body: '{}', signal: _abortSignal(DEFAULT_TIMEOUT) });
       var txt = await res.text();
@@ -1693,7 +1694,21 @@
        * Apply the claimed task locally and broadcast it to the other window before waiting for
        * WS, so it appears as the inbox card disappears.
        */
-      mark(true); return acceptTaskResult(data);
+      if (epoch !== _registrationEpoch || scope !== taskStorageKey('ops')) throw staleTaskScope();
+      mark(true);
+      acceptTaskResult(data);
+      if (data?.ok && data.task?.id === tid) void global.RequirementBots?.claimed(data.task);
+      return data;
+    },
+    async dispatchClaimedIssue(task) {
+      var scope = taskStorageKey('ops'), epoch = _registrationEpoch;
+      var result = await jfetch('/team/inbox/' + encodeURIComponent(task.id) + '/dispatch-issue', {
+        method: 'POST', taskScope: scope, noAuthReplay: true, signal: _abortSignal(150000),
+        body: JSON.stringify({ projectId: task.projectId, repoId: task.repoId,
+          catalogId: task.repositoryIssue?.catalogId, requirementVersion: task.requirementVersion }),
+      });
+      if (epoch !== _registrationEpoch || scope !== taskStorageKey('ops')) throw staleTaskScope();
+      return result;
     },
     /* Let a manager assign an inbox task directly; 403 means unauthorized and 409 means already claimed. */
     async assignInboxTask(tid, userId) {

@@ -147,6 +147,28 @@ app.whenReady().then(async()=>{
   const archive=async value=>{if(await js('document.querySelector("#rqArchive").value')!==value)await click('#rqArchiveEntry');assert.equal(await js('document.querySelector("#rqArchive").value'),value);};
   await win.loadFile(path.join(__dirname,'fixtures/requirements-board.html'));await wait(150);
   await js('for(const key of Object.keys(localStorage))if(key.startsWith("fixture:"))localStorage.removeItem(key)');await reload();await wait(180);
+  await js(`Object.assign(tasks.find(t=>t.id==='ready-2'), {ownerClientId:'fixture',projectId:'project-a'});
+    SoduWorkAPI.clientId='fixture';SoduWorkAPI.clientAuthSnapshot=()=>({user:{id:'alice'},clientId:'fixture',online:true,requestsAllowed:true});
+    void 0`);
+  for(const mode of ['execute','review']){
+   await click('[data-rq-bot="'+mode+'"]');
+   const pop='.rq-bot-pop';
+   const result=await js(`(()=>{const n=document.querySelector('.rq-bot-pop:popover-open');
+     const r=n.getBoundingClientRect();return {visible:r.x>=0&&r.right<=innerWidth&&r.bottom<=innerHeight,
+       off:n.querySelector('[role=switch]').getAttribute('aria-checked'), label:n.getAttribute('aria-label')}})()`);
+   assert.deepEqual(result,{visible:true,off:'false',label:mode==='review'?'自动验收':'自动处理'});
+   if(mode==='execute'){
+    await click(pop+' [role=switch]');
+    assert.equal(await js("RequirementBots.read().execute"),'project-a');
+    assert.equal(await js("RequirementBots.read().jobs.length"),0);
+   }
+   fs.writeFileSync(path.join(output,'robot-'+mode+'.png'),(await win.webContents.capturePage()).toPNG());
+   if(mode==='execute')await click(pop+' [role=switch]');
+   await click(pop+' [data-close]');
+   assert.equal(await js("RequirementBots.read().execute"),null);
+  }
+  report.checks.push('both opt-in robot panels open on-screen, execution switch does not process existing claims');
+  await reload();await wait(180);
   await drag('ready-2','intake');
   assert.equal(await js('tasks.find(t=>t.id==="ready-2").triageStage'),'intake');
   await drag('ready-2','ready');

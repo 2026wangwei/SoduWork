@@ -200,6 +200,12 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   if (!identity || !identity.hub) throw new Error('请先连接 SoduWork 服务');
   const route = '/tasks/' + encodeURIComponent(taskId);
   const task = await request(identity, route);
+  const bot = requested.requirementBot;
+  if (bot && (requested.executionChoice !== 'native' || requested.agentId !== 'local:pi' ||
+      requested.submissionMode !== 'auto' || requested.followUp || requested.reuseConversation ||
+      task.repoId || bot.requirementVersion !== task.requirementVersion || bot.updatedAt !== task.updatedAt ||
+      bot.projectId !== (task.projectId || '')))
+    throw Error('自动处理范围已变化，请重新确认需求');
   require('../requirement-diagnostics.cjs').record('native.prepared', {
     ...require('../../core/requirement-diagnostics').task(task),taskId,conversationId,turnId,
     selectedMode:requested.submissionMode,hubKey:identity.hub});
@@ -236,6 +242,8 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
     return { ...acceptance, attachments };
   }
   const controlled = require('./controlled-task-turn');
+  if (bot && controlled.executionSpec(task).mode !== 'native')
+    throw Error('需求已有指定执行方式，请手动安排');
   if (requested.followUp === true && ['done', 'cancel'].includes(task.status)) {
     const error = new Error('需求已经结束'); error.code = 'TASK_FINISHED'; throw error;
   }
@@ -378,6 +386,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   };
   const transition = action => freshIdentity()
     .then(id => request(id, route + '/conversation-turn', { action, ...scope, executor: spec.mode,
+      ...(bot && (action === 'prepare' || action === 'start') ? {requirementBot: bot} : {}),
       ...(capturedModel.source === 'device' ? { modelSource: 'device', agentId: capturedModel.agentId } : {}),
       ...(action === 'prepare' ? reworkScope : {}),
       ...(action === 'prepare' && dispatchInstructions ? {dispatchInstructions} : {}),
@@ -461,6 +470,10 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   if (releaseRecovery) scope.turnId = previous.turnId;
   const receipt = releaseRecovery ? { turn: previous, task } : await transition('prepare');
   if (!releaseRecovery && receipt.turn.state !== 'queued') throw new Error('这项需求已经执行，请刷新后查看结果');
+  if (bot && receipt.turn.requirementBot?.requirementVersion !== bot.requirementVersion) {
+    await transition('cancel').catch(() => {});
+    throw Error('服务端未确认自动处理，请更新 Hub 后重试');
+  }
   const requireSubmissionAck = inferSubmission &&
     (Object.hasOwn(requested, 'submissionMode') || dispatchInstructions?.submissionMode === 'default');
   if (!releaseRecovery && requireSubmissionAck && receipt.task?.workRouting?.executionSubmissionChoice !== 'infer') {

@@ -535,6 +535,44 @@ async def _restore_rework_obligation(session, task, routing, current):
         task.work_routing = routing
 
 
+def _artifact_bot_scope(task, guard, *, preparing):
+    """Validate a single local file-delivery request under the task write lock."""
+    from ..schemas import _ms
+    from . import task_access, task_requirements
+
+    if not isinstance(guard, dict) or type(guard.get("artifactOnly")) is not bool:
+        raise HTTPException(422, "缺少自动处理范围")
+    explicit = guard["artifactOnly"]
+    owner = task.owner_user_id
+    responsible = owner and (task.assignee_user_id == owner or (
+        explicit and not task.assignee_user_id and task.origin == "local" and
+        task_access.is_creator(task, user_id=owner, client_id=task.owner_client_id)))
+    if (not responsible or task.status != "todo" or task_requirements.stage(task) != "ready" or
+            type(guard.get("requirementVersion")) is not int or guard["requirementVersion"] != task.requirement_version or
+            guard.get("projectId") != (task.project_id or "") or
+            preparing and (type(guard.get("updatedAt")) is not int or guard["updatedAt"] != _ms(task.updated_at))):
+        raise HTTPException(409, "负责人或需求版本已变化，请重新确认")
+    routing = task.work_routing or {}
+    context = routing.get("executionContext") or {}
+    repo = context.get("repo") or {}
+    runner = context.get("runner") or {}
+    needs_confirmation = (task.origin in {"github_issue", "gitlab_issue"} or task.ext_repo or
+                          (task.requirement_content or {}).get("sourceIssue") or task.kind == "bug")
+    if (task.repo_id or task.automation_schedule_id or task.origin in {"cloud-conversation", "conversation-handoff"} or
+            (needs_confirmation and not explicit) or context.get("assigneeType") == "squad" or
+            (preparing and routing.get("conversationTurn")) or routing.get("issueDelivery") or
+            routing.get("reworkPending") or routing.get("workflowBindingId") or routing.get("selectedWorkflowBindingId") or
+            routing.get("selectedStrategy") in {"workflow", "plugin"} or context.get("strategy") in {"workflow", "plugin"} or
+            context.get("workflowId") or context.get("workflowBindingId") or (context.get("plugin") or {}).get("bindingId") or
+            (routing.get("outputContract") or {}).get("kind") in {"repository-change", "production-release"} or
+            repo.get("id") or repo.get("path") or context.get("repoId") or runner.get("remote") or
+            (runner.get("mode") or "local") != "local" or
+            ((context.get("location") or {}).get("mode") or "local") != "local" or
+            ((context.get("agent") or {}).get("id") or "local:pi") != "local:pi"):
+        raise HTTPException(409, "这条需求需要确认执行方式，不能自动交付文件")
+    return {key: guard[key] for key in ("requirementVersion", "updatedAt", "projectId", "artifactOnly")}
+
+
 async def apply(session, task, body, actor=""):
     model_source = receipt_model_source(task, body)
     action = str(body.get("action") or "prepare")
@@ -560,6 +598,13 @@ async def apply(session, task, body, actor=""):
         await _restore_rework_obligation(session, task, routing, current)
     native_choice = body.get("executionChoice") == "native"
     if action == "prepare":
+        bot = None
+        if "requirementBot" in body:
+            if (not native_choice or executor != "native" or body.get("agentId") != "local:pi" or
+                    submission_mode != "auto" or body.get("submissionChoice") or continuation_ref or
+                    (same and current.get("requirementBot") != body["requirementBot"])):
+                raise HTTPException(409, "自动处理方式已变化")
+            bot = _artifact_bot_scope(task, body["requirementBot"], preparing=not same)
         expected_rework = body.get("expectedReworkRequestId")
         rework_context = {}
         if expected_rework is not None:
@@ -694,6 +739,8 @@ async def apply(session, task, body, actor=""):
         else:
             routing.pop("executionSubmissionChoice", None)
         current = {"turnId": turn_id, "conversationId": conversation_id, "state": "queued", "executor": executor}
+        if bot:
+            current["requirementBot"] = bot
         if expected_rework:
             current["reworkRequestId"] = expected_rework
             if rework_context.get("feedback"):
@@ -724,6 +771,8 @@ async def apply(session, task, body, actor=""):
     else:
         if not same:
             raise HTTPException(409, "需求执行标识已变化，请刷新会话")
+        if action == "start" and current.get("requirementBot") and current.get("state") == "queued":
+            _artifact_bot_scope(task, current["requirementBot"], preparing=False)
         if action == "started":
             # `start` claims the queue head before runtime preparation. This
             # separate receipt is emitted only by the native Agent start event.
