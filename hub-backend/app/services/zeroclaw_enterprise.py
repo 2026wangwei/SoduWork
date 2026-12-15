@@ -12,9 +12,13 @@ PROVIDERS = {"zeroclaw": "zeroclaw-openai"}
 _CONFIG = """schema_version = 4
 [providers.models.custom.soduwork]
 native_tools = {native}
+context_window = {window}
+max_tokens = {output}
 [risk_profiles.default]
 [runtime_profiles.default]
 strict_tool_parsing = {native}
+max_context_tokens = {budget}
+max_tool_result_chars = {tool_limit}
 [agents.soduwork]
 enabled = true
 risk_profile = "default"
@@ -68,7 +72,9 @@ def restore_windows_provider_names(env: dict) -> None:
 
 
 def configure(key: str, env: dict, llm: dict, home: Path) -> None:
+    from . import context_window, runtime_images
     from .enterprise_acp import write_config_text
+    from .runtime_defaults import DEFAULT_OUTPUT
 
     if key not in PROVIDERS:
         raise ValueError("Unsupported ZeroClaw adapter")
@@ -82,7 +88,17 @@ def configure(key: str, env: dict, llm: dict, home: Path) -> None:
     profile = llm.get("capabilityProfile")
     tools = profile.get("toolCalling") if isinstance(profile, dict) else None
     unsupported = isinstance(tools, dict) and tools.get("state") == "unsupported"
-    write_config_text(home, "config.toml", _CONFIG.format(native="false" if unsupported else "true"))
+    # ZeroClaw checks the provider window again after each tool result. Its
+    # runtime also has a separate 32k history budget. Reserve the output once
+    # and keep a single tool from crowding out the prompt on small routes.
+    window = context_window.resolve(llm)["contextWindow"]
+    requested = runtime_images.model_fields(llm).get("maxOutputTokens", DEFAULT_OUTPUT)
+    output = min(requested, window - min(window // 2, 8192))
+    budget = window - output
+    write_config_text(home, "config.toml", _CONFIG.format(
+        native="false" if unsupported else "true", window=window, output=output,
+        budget=budget, tool_limit=min(50_000, budget // 2),
+    ))
 
 
 class Turn:

@@ -101,6 +101,54 @@ class ZeroClawAccessTests(unittest.TestCase):
 
 
 class ZeroClawRouteTests(unittest.TestCase):
+    def test_managed_window_reaches_provider_and_runtime_after_a_tool_call(self):
+        # Without context_window, the 0.9 ACP preflight can reject a second
+        # model call after a tool result even on a 128k route.
+        with TemporaryDirectory() as root:
+            env = {}
+            route = {"model": "private-model", "base": "http://127.0.0.1:65432/v1", "key": "",
+                     "localOnly": True, "ctxWindow": 128000, "maxOutputTokens": 16384}
+            enterprise_acp.configure("zeroclaw", env, route, root, "same-session")
+            path = Path(env["HOME"]) / "config.toml"
+            config = tomllib.loads(path.read_text(encoding="utf-8"))
+            provider = config["providers"]["models"]["custom"]["soduwork"]
+            runtime = config["runtime_profiles"]["default"]
+            self.assertEqual(provider["context_window"], 128000)
+            self.assertEqual(provider["max_tokens"], 16384)
+            self.assertGreater(runtime["max_context_tokens"], 32000)
+            self.assertLessEqual(runtime["max_context_tokens"] + provider["max_tokens"], 128000)
+            self.assertEqual(runtime["max_tool_result_chars"], 50000)
+            self.assertNotIn("replay_assistant_reasoning", provider)
+
+            # Changing model limits doesn't change route identity or resurrect
+            # the previous, larger window inside a resumed session.
+            route.update(ctxWindow=16384, maxOutputTokens=4096)
+            enterprise_acp.configure("zeroclaw", env, route, root, "same-session")
+            self.assertEqual(Path(env["HOME"]), path.parent)
+            config = tomllib.loads(path.read_text(encoding="utf-8"))
+            provider = config["providers"]["models"]["custom"]["soduwork"]
+            runtime = config["runtime_profiles"]["default"]
+            self.assertEqual(provider["context_window"], 16384)
+            self.assertEqual(provider["max_tokens"], 4096)
+            self.assertLessEqual(runtime["max_context_tokens"], 12288)
+            self.assertTrue(0 < runtime["max_tool_result_chars"] < runtime["max_context_tokens"])
+
+    def test_incomplete_and_small_routes_leave_space_for_input(self):
+        with TemporaryDirectory() as root:
+            for settings, window in (({}, 128000), ({"contextWindow": 8192}, 8192),
+                                     ({"advertisedContextWindow": "64000"}, 64000)):
+                with self.subTest(settings=settings):
+                    env = {}
+                    enterprise_acp.configure("zeroclaw", env, {
+                        "model": "fixture", "base": "http://127.0.0.1:65432/v1",
+                        "key": "fixture", "maxOutputTokens": "invalid", **settings,
+                    }, root, "managed")
+                    config = tomllib.loads((Path(env["HOME"]) / "config.toml").read_text(encoding="utf-8"))
+                    provider = config["providers"]["models"]["custom"]["soduwork"]
+                    self.assertEqual(provider["context_window"], window)
+                    self.assertEqual(provider["max_tokens"], min(16384, window // 2))
+                    self.assertGreater(config["runtime_profiles"]["default"]["max_context_tokens"], 0)
+
     def test_scoped_route_and_dispatchable_agent(self):
         prefix = "ZEROCLAW_providers__models__custom__soduwork__"
         host = {"PATH": "os-path", "ZEROCLAW_CONFIG_DIR": "foreign",
