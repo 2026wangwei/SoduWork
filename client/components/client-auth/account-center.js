@@ -363,6 +363,7 @@
       sectionBody(tab).setAttribute('aria-labelledby', 'account-tab-' + tab);
       return renderSection(tab, ++revision);
     }
+    dialog.refreshDevices = () => { if (tab === 'devices' && accountAlive()) return show(tab); };
     const scopeChanged = () => { if (owner !== api().clientAuthSnapshot()?.user?.id || hub !== api().hubBase()) dialog.close(); };
     global.addEventListener('soduwork-data-scope-changed', scopeChanged);
     global.addEventListener('soduwork-client-auth-required', scopeChanged);
@@ -413,5 +414,6 @@
       if (waitingPanelTab) openInPanel(waitingPanelTab);
     });
   }
-  global.AccountCenter = { open, openInPanel, closePanel, openProfileEditor };
+  global.AccountCenter = { open, openInPanel, closePanel, openProfileEditor,
+    refreshDevices: () => currentDialog?.refreshDevices() };
 })(window);

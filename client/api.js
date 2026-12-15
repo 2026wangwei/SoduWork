@@ -342,6 +342,10 @@
       return localStorage.getItem('soduwork_work_user_id') || 'u-unknown';
     } catch (e) { return 'u-unknown'; }
   }
+  function deviceName(info) {
+    return readLocal('soduwork_work_user_name') || (typeof User !== 'undefined' && User?.name) ||
+      [info?.username, info?.hostname].filter(Boolean).join(' · ');
+  }
   function apiUrl(path) { return base() + '/api/v1' + path; }
 
   /*
@@ -3673,17 +3677,13 @@
       var version = '1.2.0';
       try { if (window.soduWorkAPI && window.soduWorkAPI.getAppVersion) version = await registration.step(function () { return window.soduWorkAPI.getAppVersion(); }); }
       catch (e) { if (registrationBoundaryError(e)) throw e; }
-      var name = (typeof User !== 'undefined' && User && User.name) || '';
       var sysInfo = null;
       try {
         sysInfo = window.soduWorkAPI && window.soduWorkAPI.getSysInfo ? await registration.step(function () { return window.soduWorkAPI.getSysInfo(); }) : null;
-        if (!name && sysInfo && (sysInfo.username || sysInfo.hostname)) {
-          name = [sysInfo.username, sysInfo.hostname].filter(Boolean).join(' · ');
-        }
       } catch (e) { if (registrationBoundaryError(e)) throw e; }
       var body = {
         device: device(),
-        name: name,
+        name: options?.deviceName || deviceName(sysInfo),
         platform: (sysInfo && sysInfo.platform ? sysInfo.platform :
           ((typeof navigator !== 'undefined' && navigator.platform) || '')) + (sysInfo && sysInfo.arch ? '/' + sysInfo.arch : ''),
         version: version
@@ -3700,6 +3700,7 @@
             hub: base(), clientId: device(), legacySecret: secret(),
             staleSession: options && options.staleSession || '',
             recheckAuth: options?.recheckAuth === true,
+            updateName: !!options?.deviceName,
             name: body.name, platform: body.platform, version: body.version,
             workRoot: body.workRoot || ''
           }); });
@@ -3771,7 +3772,7 @@
         account: String(credentials && credentials.account || '').trim(),
         password: String(credentials && credentials.password || ''),
         displayName: String(credentials && credentials.displayName || '').trim(),
-        name: [sysInfo && sysInfo.username, sysInfo && sysInfo.hostname].filter(Boolean).join(' \u00b7 '),
+        name: deviceName(sysInfo),
         platform: (sysInfo && sysInfo.platform || '') + (sysInfo && sysInfo.arch ? '/' + sysInfo.arch : ''),
         version: version, workRoot: root
       });
@@ -3808,7 +3809,7 @@
       if (epoch !== _registrationEpoch || hub !== base()) throw staleTaskScope();
       var result = await window.soduWorkAPI.deviceAccountAction(Object.assign({}, payload || {}, {
         action: action, hub: hub, clientId: device(), version: version, workRoot: root, preserveLegacyIdentity: !!secret(),
-        name: [info && info.username, info && info.hostname].filter(Boolean).join(' · '),
+        name: signsIn ? deviceName(info) : '',
         platform: info && info.platform || ''
       }));
       if (epoch !== _registrationEpoch || hub !== base()) throw staleTaskScope();

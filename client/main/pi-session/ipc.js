@@ -783,6 +783,10 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       }
       const selectNativeSource = async native => {
         await assertHistoryCurrent();
+        // An account alias may reattach a running FreeHand session, but only a
+        // local open can start one. Keep the passive view intact on refusal.
+        if (native.adapterId === 'freehand' && session.findBySessionId(native.id)?.adapterId !== 'freehand')
+          throw Error('FreeHand 仅支持本机普通对话');
         // A previously attached account projection may have hidden an archive
         // while local history was unavailable. Retire only that passive view;
         // an existing execution runtime must be reattached below, never closed.
@@ -1381,7 +1385,10 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         throw error;
       }
     } catch (e) {
-      if (['HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED', 'WORKSPACE_RELOCATION_CANCELLED', 'WORKSPACE_RECORD_UNAVAILABLE', 'HISTORY_TOO_LARGE'].includes(e?.code)) return { ok: false, code: e.code, reason: e.message };
+      if (e?.code === 'HISTORY_CONCURRENT_UPDATE') return { ok: false, code: e.code, reason: '会话已变化，请重新打开' };
+      if (['HISTORY_INCOMPLETE', 'HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED',
+        'WORKSPACE_RELOCATION_CANCELLED', 'WORKSPACE_RECORD_UNAVAILABLE', 'HISTORY_TOO_LARGE'].includes(e?.code))
+        return { ok: false, code: e.code, reason: e.message };
       return { ok: false, reason: '起会话失败：' + String((e && e.message) || e) };
     } finally {
       accessConsent?.finish();
