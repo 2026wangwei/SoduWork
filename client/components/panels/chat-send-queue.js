@@ -110,6 +110,9 @@
       : recovery?.requiresModelChange ? '切换模型后恢复' : '恢复这一轮';
     const recoveryRequired = ctx._snap?.execution?.recoveryRequired === true && !ctx._snap.execution.observingLocally;
     const checking = Boolean(currentVerification());
+    let pauseReason = state.reason || '队列已暂停';
+    if (recoveryRequired) pauseReason = checking ? '正在核实执行状态…' : ctx._snap.statusText || state.reason || '执行状态尚未确认';
+    else if (recovery && state.reason) pauseReason = global.ChatStatus?.notice?.(state.reason) || state.reason;
     const cloudConversation = ctx._snap?.cloudHandoff?.phase === 'committed' ||
       ctx._snap?.snapshot?.cloudHandoff?.phase === 'committed' ||
       ctx._snap?.execution?.cloud === true || ctx._snap?.execution?.mode === 'cloud' ||
@@ -210,7 +213,7 @@
           '</summary><div>' + (showImmediate ? action('edit', '调整内容', row) : '') + action('up', '向上移动', row) + action('down', '向下移动', row) + '</div></details>' : '') + '</div>';
     }).join('') + '</div>' +
       (recoveryRequired || state.paused && (pendingCount || recovery) ? '<div class="nqueue-paused" role="status"><span>' +
-        ctx.esc(recoveryRequired ? (checking ? '正在核实执行状态…' : ctx._snap.statusText || state.reason || '执行状态尚未确认') : state.reason || '队列已暂停') +
+        ctx.esc(pauseReason) +
         '</span>' + (recoveryRequired ? action('resume', checking ? '核实中…' : '核实执行状态') :
           recovery ? action('retry-model', recoveryLabel, { id: recovery.id }) : action('resume', '继续队列')) + '</div>' : '') +
       (ctx._queueHistoryOpen && completed.length ? '<div class="nqueue-history">' + completed.map(entry => {
