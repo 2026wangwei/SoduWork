@@ -15,11 +15,11 @@ const MAX_BYTES = 256 * 1024 * 1024;
 const IMAGE_BYTES = 20 * 1024 * 1024;
 const IMAGE_TYPES = Object.freeze({
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp', '.gif': 'image/gif',
+  '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml',
 });
 const IMAGE_ANALYSIS_TYPES = Object.freeze({
   ...IMAGE_TYPES,
-  '.avif': 'image/avif', '.bmp': 'image/bmp', '.svg': 'image/svg+xml',
+  '.avif': 'image/avif', '.bmp': 'image/bmp',
   '.tif': 'image/tiff', '.tiff': 'image/tiff', '.heic': 'image/heic',
   '.heif': 'image/heif', '.ico': 'image/x-icon', '.jxl': 'image/jxl',
   '.jp2': 'image/jp2', '.j2k': 'image/jp2', '.raw': 'image/x-raw',
@@ -250,6 +250,11 @@ async function readImage(target, acceptsSize) {
     const data = await require('node:stream/consumers').buffer(input.file.createReadStream({ start: 0, end: size }));
     await input.verify();
     if (data.length !== size) throw Error('附件已变化，请重新打开');
+    if (mimeType === 'image/svg+xml') {
+      const png = await require('../svg-preview.cjs').renderSvg(data);
+      await input.verify();
+      return { file, mimeType: png.mimeType, size, sourceSha256: png.sourceSha256, data: Buffer.from(png.data, 'base64') };
+    }
     return { file, mimeType, size, data };
   } finally { await input.file.close(); }
 }
