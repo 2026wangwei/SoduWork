@@ -89,7 +89,8 @@ test('ordinary Runner turns can invoke the configured local generator through th
       const adapter = createRunnerRuntimeAdapter({ app, runtimeSpec, runnerRuntime,
         modelConfig: { fetchModel: async () => ({ ok: true, model: localChat }) } });
       const session = await adapter.createSession({ runtimeId: runtimeSpec.id, identity: { clientId: 'fixture' },
-        native: { runner: { openOptions: { cwd, ref: 'fixture-' + runtimeSpec.id } } } });
+        native: { runner: { openOptions: { cwd, ref: 'fixture-' + runtimeSpec.id,
+          ...require('./fixture/runner-access.cjs').interactiveGrant(runtimeSpec.id, cwd) } } } });
       try {
         const ask = async text => {
           const result = await session.send({ text }).completion;

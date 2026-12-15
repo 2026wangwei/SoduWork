@@ -51,7 +51,7 @@ function harness(t, opts={}) {
   t.after(async()=>{released=true;hold?.();for(const s of sessions)await s.dispose();fs.rmSync(root,{recursive:true,force:true});});
   async function open(extra={}){
     const session=await adapter.createSession({identity:{},native:{runner:{openOptions:{
-      app,ref,cwd:root,identity:{},capabilityIds:[],...opts.open,...extra}}}});
+      app,ref,cwd:root,identity:{},capabilityIds:[],...require('./fixture/runner-access.cjs').interactiveGrant(spec.id, root),...opts.open,...extra}}}});
     sessions.push(session);return session;
   }
   return {root,app,open,calls,events,id,

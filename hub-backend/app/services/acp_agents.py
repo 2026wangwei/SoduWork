@@ -21,6 +21,8 @@ CATALOG: dict[str, dict] = acp_specs()
 
 def find_bin(key: str) -> str | None:
     """Find an installed ACP agent without mistaking SoduWork itself for one."""
+    if key == "freehand" and sys.platform not in {"linux", "darwin"}:
+        return None
     if key == "museapp":
         from . import museapp_acp
         return sys.executable if museapp_acp.configured() else None
@@ -168,6 +170,8 @@ def _windows_hermes_command(executable: str) -> list[str]:
 
 def executable_command(key: str, executable: str) -> list[str]:
     """Resolve the same managed runtime for probes and actual ACP launches."""
+    if key == "freehand" and sys.platform not in {"linux", "darwin"}:
+        raise RuntimeError("FreeHand 暂仅支持 macOS 和 Linux。")
     if key == "hermes" and sys.platform == "win32":
         return _windows_hermes_command(executable)
     if key == "museapp":

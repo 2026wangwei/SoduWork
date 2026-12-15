@@ -434,7 +434,12 @@ class BridgeAccess:
         # OpenCode uses a concrete deny/ask/allow map injected by the trusted
         # host. Its ACP 'modes' select agents, not permission levels.
         native_mode = "permission-map"
-        if bridge.agent_name == "zeroclaw":
+        if bridge.agent_name == "freehand":
+            if self.mode != "full":
+                raise AccessError("ACCESS_POLICY_UNSUPPORTED: FreeHand requires explicit full access")
+            # FreeHand has no session/set_mode or prompt before Bash commands.
+            native_mode = "full-access-only"
+        elif bridge.agent_name == "zeroclaw":
             if self.mode not in {"standard", "readonly", "full"} or bridge.zeroclaw_profile != self.mode:
                 raise AccessError("ACCESS_POLICY_UNSUPPORTED: ZeroClaw requires a fresh native process")
             native_mode = "risk-profile:" + self.mode

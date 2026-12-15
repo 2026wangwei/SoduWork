@@ -1182,6 +1182,13 @@ class AcpBridge:
             self.dsh_compact_reply = None
 
     def run(self, prompt: str) -> int:
+        if self.agent_name == "freehand" and not self.initialize_only:
+            # A management probe may initialize the CLI. Only a live,
+            # authenticated full grant may open or resume a session.
+            if (not self.access.enabled or self.access.mode != "full" or self.permission != "workspace"
+                    or self.access.policy.get("workspaceRoot") != self.cwd):
+                raise BridgeError("ACCESS_POLICY_UNSUPPORTED: FreeHand 需要在本机对话中明确授权完全访问。")
+            self.access.apply(self, {})
         self.start()
         init = self.request("initialize", {
             "protocolVersion": _PROTOCOL,
@@ -1189,6 +1196,10 @@ class AcpBridge:
             "clientInfo": {
                 "name": "soduwork-runner", "title": "SoduWork Runner", "version": "1"},
         })
+        if self.agent_name == "freehand":
+            info = init.get("agentInfo")
+            if not isinstance(info, dict) or info.get("name") != "freehand" or info.get("version") != "0.1.5":
+                raise BridgeError("FreeHand 版本不兼容，请在引擎管理中安装已验证的版本。")
         if self.initialize_only:
             if type(init.get("protocolVersion")) is not int or init["protocolVersion"] != _PROTOCOL:
                 raise BridgeError("ACP protocol version is incompatible")
@@ -1263,7 +1274,8 @@ class AcpBridge:
         finally:
             if self.catalog_only and (capabilities.get("sessionCapabilities") or {}).get("delete") is not None:
                 self.request("session/delete", {"sessionId": self.session_id})
-        self.access.apply(self, session_config)
+        if self.agent_name != "freehand":
+            self.access.apply(self, session_config)
         _emit({"type": "session", "sessionID": self.session_id})
         _emit({"type": "step_start"})
         continued_output = False

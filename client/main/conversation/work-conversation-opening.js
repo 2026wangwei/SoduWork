@@ -73,7 +73,24 @@ function prepare(app, options, resume, identity, interactive, historySource) {
   };
 }
 
-async function applyPolicy({ app, event, options, resume, work, cwd, automationContext, accessConsent, BrowserWindow, confirmFullAccess }) {
+async function applyPolicy({ app, event, options, resume, work, cwd, automationContext, accessConsent, BrowserWindow, confirmFullAccess,
+  platform = process.platform }) {
+  if (options.adapterId === 'freehand') {
+    if (platform === 'win32') return { ok: false, reason: 'FreeHand 仅支持 macOS 和 Linux' };
+    if (!preferences.isTrusted(event) || automationContext || options.automationId || options.taskRef ||
+        options.taskSession || options.nativeRelay || options.appRequestId || options.intent === 'goal')
+      return { ok: false, reason: 'FreeHand 仅支持本机普通对话' };
+    if (!resume || work.first) {
+      if (options.accessMode !== 'full' || options.mode === 'readonly')
+        return { ok: false, reason: 'FreeHand 需要为本次对话确认完全访问' };
+      // A saved global preference never authorizes an unsandboxed runtime.
+      if (!accessConsent && await confirmFullAccess(BrowserWindow.fromWebContents(event.sender)) !== true)
+        return { ok: false, cancelled: true, reason: '已取消完全访问' };
+      if (!preferences.isTrusted(event)) return { ok: false, reason: '对话窗口已变化，请重新确认权限' };
+      options.accessPolicy = require('../access-control/policy').create('full', cwd);
+      return { ok: true };
+    }
+  }
   if ((resume && !work.first) || !options.accessMode) { delete options.accessPolicy; return { ok: true }; }
   const support = require('../agent-runtime/runtime-catalog').runtime(options.adapterId || 'pi')?.accessControl;
   if (!support?.supported || !support.modes.includes(options.accessMode))

@@ -14,6 +14,7 @@ function matches(choice, identity) {
   try { return choice.owner === connectionScope(identity); } catch { return false; }
 }
 function capture(app, options, identity, runId, trigger) {
+  if (options.adapterId === 'freehand') throw Error('FreeHand 不支持自动化任务');
   if (trigger !== 'manual' || options.chatId || options.taskRef || options.taskSession) return null;
   const value = preferences.snapshot(app);
   if (!supported(options.adapterId)) {
@@ -27,6 +28,7 @@ function capture(app, options, identity, runId, trigger) {
     fullConsentVersion: value.mode === 'full' ? 1 : 0 };
 }
 function authorize(choice, options, identity, runId) {
+  if (options.adapterId === 'freehand') throw Error('FreeHand 不支持自动化任务');
   if (!choice) return null;
   if (choice.schema !== SCHEMA || choice.trigger !== 'manual' || !runIdValid(runId) || choice.runId !== runId ||
       choice.adapterId !== (options.adapterId || 'pi') || !supported(choice.adapterId) ||

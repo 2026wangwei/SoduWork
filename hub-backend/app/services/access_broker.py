@@ -118,7 +118,8 @@ class Channel:
                 return {"ok": True}
             run["appliedAccessPolicy"] = {
                 **self.policy, "agent": self.agent,
-                "enforcement": "native-permissions-and-host-tools", "sandbox": False,
+                "enforcement": "full-access-only" if self.agent == "freehand" else "native-permissions-and-host-tools",
+                "sandbox": False,
                 "nativeMode": str(value.get("nativeMode") or ""),
                 "state": "applied", "appliedAt": time.time()}
         _save_meta(self.ref)
@@ -346,6 +347,14 @@ def attach(ref: str, cfg: dict, env: dict) -> Channel | None:
         agent = str(run.get("cli") or cfg.get("local_cli") or "")
         run.pop("_acpRequestsApplied", None)
         run.pop("_acpRequestLaunch", None)
+        if agent == "freehand":
+            # Recheck the trusted ingress on every launch, including restored
+            # sessions and executor switches that bypass the first dispatch.
+            verified = access_policy.prepare_turn(agent, policy, run.get("ws", ""), mode=run.get("mode"),
+                local_dialogue=run.get("eventDestination") == "local" and run.get("conversationMode") == "adaptive")
+            if verified != run.get("accessPolicy"):
+                raise access_policy.UnsupportedPolicyError(access_policy.FREEHAND_PERMISSION)
+            policy = verified
         if not policy:
             from .runner_event_scope import is_local
             if (agent not in access_policy.REQUEST_AGENTS or not is_local(run, ref)

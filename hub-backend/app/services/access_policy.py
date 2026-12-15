@@ -20,6 +20,7 @@ REQUEST_AGENTS = frozenset(key for key, row in AGENTS.items()
                            if row["runner"]["adapter"] == "acp" and not row["accessControl"]["supported"]
                            and row["accessControl"].get("approval") == "acp-request")
 NATIVE_CONFIG_AGENTS = frozenset({"copilot", "omp", "zeroclaw"})
+FREEHAND_PERMISSION = "FreeHand 仅支持明确授权完全访问的本机对话，命令执行前不会再次询问。"
 
 
 class PolicyError(ValueError):
@@ -57,6 +58,11 @@ def normalize(value, workspace: str = "") -> dict | None:
 
 
 def capability(agent: str, *, requests_available: bool = True) -> dict:
+    if agent == "freehand":
+        return {"schema": SCHEMA, "supported": True, "modes": ["full"],
+                "canChangeDuringSession": False, "changeTakesEffect": "unsupported",
+                "approval": "native-acp", "sandbox": False, "enforcement": "full-access-only",
+                "limitations": [FREEHAND_PERMISSION]}
     supported = agent in ACP_AGENTS
     if requests_available and agent in REQUEST_AGENTS:
         return {"schema": SCHEMA, "supported": False, "modes": [],
@@ -79,6 +85,8 @@ def capability(agent: str, *, requests_available: bool = True) -> dict:
 
 def prepare(agent: str, value, workspace: str) -> dict | None:
     policy = normalize(value, workspace)
+    if agent == "freehand" and (not policy or policy["mode"] != "full"):
+        raise UnsupportedPolicyError(FREEHAND_PERMISSION)
     if policy and agent not in ACP_AGENTS:
         raise UnsupportedPolicyError("This Agent does not support the requested access contract")
     return policy
@@ -86,6 +94,8 @@ def prepare(agent: str, value, workspace: str) -> dict | None:
 
 def prepare_turn(agent: str, value, workspace: str, *, local_dialogue: bool, mode) -> dict | None:
     """Bind old desktop turns to a safe default before reopening native state."""
+    if agent == "freehand" and (not local_dialogue or mode == "plan"):
+        raise UnsupportedPolicyError(FREEHAND_PERMISSION)
     if local_dialogue and value is None:
         if agent in REQUEST_AGENTS and mode == "plan":
             raise UnsupportedPolicyError("此底座无法保证只读，请选择支持只读的底座")

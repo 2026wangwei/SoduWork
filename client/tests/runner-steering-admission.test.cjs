@@ -60,6 +60,7 @@ async function fixture(t, spec, { delayedDispatch = false, delayedPlugin = false
     modelConfig: { fetchModel: async () => model, fetchSelection: async () => model } });
   const session = await adapter.createSession({ identity: {}, native: { runner: { openOptions: {
     app, cwd: root, ref: 'admission-' + spec.id,
+    ...require('./fixture/runner-access.cjs').interactiveGrant(spec.id, root),
     resolvePlugins: async ids => {
       if (delayedPlugin) await plugin.promise;
       return { items: ids.map(pluginId => ({ pluginId, name: 'Fixture', version: '1', context: 'Selected plugin context', capabilities: {} })), grant: { cleanup() {} } };

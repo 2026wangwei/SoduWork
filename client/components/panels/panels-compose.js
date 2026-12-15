@@ -613,6 +613,11 @@
     }
     if (homeDraft && !homeDraft.isCurrent()) return false;
     if (!allowDraftAccess(adapterId)) return false;
+    if (adapterId === 'freehand' && (global.ComposeRuntime?.location?.() !== 'local' ||
+        !global.ComposeRuntime.accessSupported('full') || draftAccessMode() !== 'full')) {
+      global.petSay?.('FreeHand 仅支持本机对话，请先确认本次会话的完全访问权限');
+      return false;
+    }
     p.dataset.stage = 'chat';
     // An unread device preference belongs to the main process; the paint fallback is not a user choice.
     const accessSupported = global.ComposeRuntime?.accessSupported?.();
@@ -797,6 +802,10 @@
     const submitViewSeq = _composeViewSeq;
     const submitOwner = global.SoduWorkAPI?.taskStorageKey?.('ops') || '';
     const submitAdapter = global.ComposeRuntime?.value?.() || 'pi';
+    if (submitAdapter === 'freehand' && ['task', 'schedule', 'goal'].includes(_intent?.current(text)?.mode)) {
+      global.petSay?.('FreeHand 仅支持本机普通对话，请切换底座');
+      return;
+    }
     const submitExecution = global.ComposeExecution?.revision?.();
     const choiceRevision = global.ComposeDirectoryPreferences?.selectionRevision?.();
     const currentWorkEntry = () => submitViewSeq === _composeViewSeq &&

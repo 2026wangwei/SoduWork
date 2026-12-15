@@ -203,6 +203,14 @@ test('account-only runtimes require a usable vendor account while managed and CL
     const required = accountOnly.includes(runtimeSpec);
     const data = { installed: true, state: 'ready', authStatus: 'unauthed' };
     const adapter = createRunnerRuntimeAdapter({ runtimeSpec, runnerRuntime: { rpc: async () => ({ ok: true, data }) } });
+    if (runtimeSpec.id === 'freehand') {
+      assert.equal((await adapter.detect()).state, 'unsupported', 'an older Runner cannot authorize FreeHand');
+      data.accessControl = runtimeSpec.accessControl;
+      if (process.platform === 'win32') {
+        assert.equal((await adapter.detect()).state, 'unsupported', 'native Windows is not supported');
+        continue;
+      }
+    }
     assert.equal((await adapter.detect()).ok, !required, runtimeSpec.id);
     data.authStatus = 'authed';
     assert.equal((await adapter.detect()).ok, true, runtimeSpec.id);
@@ -913,7 +921,8 @@ for (const runtimeSpec of runtimeCatalog.runnerRuntimes()) {
     try {
       session = await adapter.createSession({
         runtimeId: 'test', identity: { clientId: 'test' },
-        native: { runner: { openOptions: { ref: alias, cwd: root } } },
+        native: { runner: { openOptions: { ref: alias, cwd: root,
+          ...require('./fixture/runner-access.cjs').interactiveGrant(runtimeSpec.id, root) } } },
       });
       assert.equal((await timeout(session.send({ text: 'RUN' }).completion)).ok, true);
       const dispatched = calls.find((row) => row.op === 'job.dispatch').payload;

@@ -47,7 +47,8 @@ for (const agent of catalog.runnerRuntimes().filter(row => row.modelMode === 'ma
           items: [{ seq: turn, kind: 'say', text: 'Finished ' + turn }] } };
         return { ok: true, data: { ok: true } };
       } } });
-    const request = { identity, native: { runner: { openOptions: { app, cwd: root, ref: alias, modelName: reference } } } };
+    const request = { identity, native: { runner: { openOptions: { app, cwd: root, ref: alias, modelName: reference,
+      ...require('./fixture/runner-access.cjs').interactiveGrant(agent, root) } } } };
     let session = await adapter.createSession(request);
     t.after(() => session?.dispose());
     let handle = getRunnerSessionDetails(session).handle;
@@ -76,6 +77,7 @@ for (const agent of catalog.runnerRuntimes().filter(row => row.modelMode === 'ma
     missing = true; fetches.length = 0;
     session = await adapter.resumeSession({ ...request, native: { runner: { openOptions: {
       app, cwd: root, ref: alias, resumePath: ref,
+      ...require('./fixture/runner-access.cjs').interactiveGrant(agent, root),
     } } } });
     handle = getRunnerSessionDetails(session).handle;
     await until(() => handle.status() === 'idle');

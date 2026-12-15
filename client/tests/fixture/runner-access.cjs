@@ -13,4 +13,10 @@ function runnerDetected(key, catalog) {
   return { ok: true, data: { installed: true, state: 'ready', accessControl: runnerAccess(key, catalog) } };
 }
 
-module.exports = { runnerAccess, runnerDetected };
+// Direct adapter fixtures bypass the desktop consent dialog. Model its
+// affirmative response only for an explicit interactive full-access test.
+function interactiveGrant(key, cwd) {
+  return key === 'freehand' ? { accessPolicy: require('../../main/access-control/policy').create('full', cwd) } : {};
+}
+
+module.exports = { runnerAccess, runnerDetected, interactiveGrant };

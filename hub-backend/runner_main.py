@@ -1626,8 +1626,23 @@ class Runner:
         """
         op = str(m.get("op") or "")
         if not m.get("_localParent") and op in {"job.dispatch", "job.comment"}:
+            from app.agent_catalog import LOCAL_DIALOGUE_ONLY
             from app.services.model_reference_privacy import is_local_model_reference
-            llm = dict(dict(m.get("cfg") or {}).get("llm") or {})
+            cfg = dict(m.get("cfg") or {})
+            candidates = [m.get("cli"), cfg.get("local_cli")]
+            if op == "job.comment":
+                # A locally authorized conversation must not lend its full
+                # grant to a Hub follow-up, including after Runner restart.
+                from app.services import local_base
+                run = await runner_local_rpc.to_thread(local_base.rehydrate, str(m.get("ref") or ""))
+                candidates.append((run or {}).get("cli"))
+                for selection in (m.get("executionSelection"), cfg.get("_executionSelection")):
+                    if isinstance(selection, dict):
+                        candidates.append(selection.get("agentId"))
+            if any(str(value or "").strip() in LOCAL_DIALOGUE_ONLY for value in candidates):
+                return {"ok": False, "code": "ACCESS_POLICY_UNSUPPORTED",
+                        "error": "所选底座仅支持本机对话，不能远程执行。"}
+            llm = dict(cfg.get("llm") or {})
             if llm.get("localOnly") is True or is_local_model_reference(llm.get("model")):
                 return {"ok": False, "code": "LOCAL_MODEL_REMOTE_FORBIDDEN",
                         "error": "本地模型只能通过本机 SoduWork 执行"}

@@ -96,6 +96,12 @@ function _legacyOptions(request) {
     native.pi && native.pi.openOptions || {};
 }
 
+function freeHandAccess(capability) {
+  return capability?.schema === 'soduwork.access-policy/v1' && capability.supported === true &&
+    capability.approval === 'native-acp' && capability.sandbox === false &&
+    Array.isArray(capability.modes) && capability.modes.length === 1 && capability.modes[0] === 'full';
+}
+
 function _text(value, limit = 20000) {
   return String(value == null ? '' : value).trim().slice(0, limit);
 }
@@ -511,6 +517,12 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const resumedRef = String(opts.resumePath || '');
   const runnerRef = resumedRef || predictedRef;
   const resumeNative = Boolean(resumedRef && opts.nativeSessionStarted !== false);
+  const fullOnly = adapterId === 'freehand';
+  if (fullOnly && (opts.readOnly || opts.taskSession || opts.taskRef || opts.automationId ||
+      opts.nativeRelay || opts.appContext || request.consumer === 'automation' ||
+      (!resumeNative || opts.accessPolicy) && opts.accessPolicy?.mode !== 'full')) {
+    throw new RuntimeContractError('ACCESS_POLICY_UNSUPPORTED', 'FreeHand 仅支持已确认完全访问的本机普通对话');
+  }
   if (opts.nativeDispatchId && predictedRef !== runnerRef)
     throw new RuntimeContractError('RUNNER_SEGMENT_IDENTITY_INVALID', '原会话执行状态尚未确认，请稍后再次核实');
   // File discovery is scoped to the conversation, while startedAt tracks the
@@ -611,6 +623,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
     if (!probe?.ok)
       throw new RuntimeContractError(probe?.code || 'RUNNER_PROBE_FAILED', (probe?.code ? '' : '执行机探测失败：') + String(probe?.error || probe?.reason || '请检查执行机状态后重试'));
     const capability = probe?.data?.accessControl;
+    if (fullOnly && (!freeHandAccess(capability) || policy?.mode !== 'full' || policy.schema !== accessRules.SCHEMA))
+      throw new RuntimeContractError('ACCESS_POLICY_UNSUPPORTED', 'FreeHand 需要本次会话的完全访问授权及兼容的执行机');
     if (requestOnly) {
       if (policy || opts.readOnly || capability?.schema !== accessRules.SCHEMA || capability.supported !== false ||
           capability.approval !== 'acp-request' || !Array.isArray(capability.modes) || capability.modes.length) {
@@ -2138,7 +2152,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
         return skillSelectionFailure;
       });
     };
-    const completion = turnQueue.run(next, requestOnly || nativeConfig ? checkedTurn : startTurn);
+    const completion = turnQueue.run(next, requestOnly || nativeConfig || fullOnly ? checkedTurn : startTurn);
     // beforeTurn and model selection can wait without producing a native
     // event. Publish the cancellable preparation to the original sender too.
     if (turnQueue.active() === next && !next.options.controlled && !next.nativeSubmissionStarted)
@@ -2402,6 +2416,9 @@ async function createRunnerHandle(request, defaults, initialSession) {
       return { ok: true, thinking: { ...next, levels: next.levels.slice() } };
     },
     submit(text, attachments, options) {
+      if (fullOnly && (options?.source === 'automation' || options?.taskId || options?.controlled ||
+          options?.goalMode || state.intent === 'goal' || handle.taskRef || handle.taskIds?.length))
+        return { accepted: false, result: { ok: false, reason: 'FreeHand 仅支持本机普通对话' } };
       const value = String(text ?? '');
       if (!value.trim()) return { accepted: false, result: { ok: false, reason: '请输入内容' } };
       if (value.length > 50000) return { accepted: false, result: { ok: false,
@@ -2804,11 +2821,15 @@ function createRunnerRuntimeAdapter(options) {
     capabilities: runnerCapabilities(runtimeSpec),
     async detect() {
       try {
+        if (adapterId === 'freehand' && process.platform === 'win32')
+          return { ok: false, state: 'unsupported', reason: 'FreeHand 仅支持 macOS 和 Linux' };
         const item = await detectRuntime().catch(async error => {
           if (adapterId !== 'codex' || error.code) throw error;
           await new Promise(resolve => setTimeout(resolve, 500));
           return detectRuntime();
         });
+        if (adapterId === 'freehand' && item.installed && !freeHandAccess(item.accessControl))
+          return { ok: false, state: 'unsupported', reason: '请更新执行机以使用 FreeHand' };
         const requiresAccount = runtimeSpec.modelMode === 'account' && !runtimeSpec.cliModelConfig;
         const loginState = item.authStatus || item.auth || item.setupState || item.state;
         const testedAccountFailure = runtimeSpec.modelMode === 'account' && loginState !== 'authed' && item.probe?.historical === false &&

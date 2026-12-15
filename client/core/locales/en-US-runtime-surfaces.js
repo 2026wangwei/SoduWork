@@ -1,5 +1,8 @@
 (function (global) {
   const messages = {
+    "微软 FreeHand · ACP，支持 OpenAI 兼容模型。": "Microsoft FreeHand via ACP supports OpenAI-compatible models.",
+    "在 macOS 或 Linux 安装独立 Python 环境和 FreeHand，检查 ACP 连接。": "Install FreeHand in an isolated Python environment on macOS or Linux and check the ACP connection.",
+    "选择企业模型或自配模型。仅在可信的本机对话中授权完全访问，命令执行前不会再次询问。": "Select an enterprise or custom model. Grant full access only in trusted local chats. Commands run without further confirmation.",
     "当前底座无法保证只读，请选择支持只读的底座": "This agent cannot guarantee read-only access. Choose an agent that supports it.",
     "此底座仅支持按次确认，请检查执行机版本或选择支持所选权限的底座": "This agent supports per-request approval only. Check the Runner version or choose an agent that supports the selected permissions.",
     "正在核对权限，请稍候": "Checking permissions. Please wait.",

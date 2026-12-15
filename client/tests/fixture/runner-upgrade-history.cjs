@@ -25,6 +25,7 @@ async function setup(t, fixture, cli, runtimeCatalog = catalog) {
   let f;
   const add = (adapterId, ref, prompt, answer, taskId = 'chat-' + randomUUID()) => {
     const run = { ref, cli: adapterId, taskId, workDir: f.root, state: 'done',
+      ...require('./runner-access.cjs').interactiveGrant(adapterId, f.root),
       started: 1700000000, ended: 1700000001, round: 0, items: [] };
     runs.set(ref, run);
     append(run, prompt, answer);
@@ -102,6 +103,12 @@ function register(fixture) {
       const selected = isRetired ? 'qwen' : id;
       const opened = await f.openInstalled({ chatId: ref, ...(isRetired
         ? { historyIntent: 'continue', adapterId: selected, modelName: 'fixture-model' } : {}) });
+      if (id === 'freehand' && process.platform === 'win32') {
+        assert.equal(opened.ok, false);
+        assert.match(opened.reason, /FreeHand.*macOS.*Linux/);
+        assert.deepEqual(f.writes, [], 'Windows can preview the imported history but cannot run FreeHand');
+        return;
+      }
       assert.equal(opened.ok, true, opened.reason);
       const handle = f.bridge.get(opened.ref);
       assert.equal(handle.sessionId, ref);

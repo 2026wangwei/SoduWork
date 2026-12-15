@@ -59,7 +59,7 @@ async function fixture(t, spec, overrides = {}) {
     modelConfig: { fetchModel: async () => ({ ok: true, model }) } });
   const session = await adapter.createSession({ identity: {}, native: { runner: { openOptions: {
     app, cwd, ref, skillDirs: [base.path], capabilityIds: [],
-    accessPolicy: spec.accessControl.supported ? rules.create('standard', cwd) : null,
+    accessPolicy: spec.accessControl.supported ? rules.create(spec.accessControl.modes[0], cwd) : null,
     resolveSkills: async names => { resolutions.push(names.slice());
       if (overrides.holdPrepare) await new Promise(resolve => { preparing = resolve; });
       if (deny) throw Error('技能已撤回');
@@ -100,7 +100,7 @@ for (const spec of specs) {
     assert.deepEqual(next.cfg.skillSelection.map(row => row.name), ['base']);
     assert.equal(next.cfg.skillSelection[0].path, f.refreshed.path, 'same-name selection replaces rather than duplicates metadata');
     assert.equal(next.cfg.automaticSkills, false);
-    if (spec.accessControl.supported) assert.equal(next.cfg.accessPolicy.mode, 'standard');
+    if (spec.accessControl.supported) assert.equal(next.cfg.accessPolicy.mode, spec.accessControl.modes[0]);
     else {
       assert.equal(next.cfg.accessPolicy, undefined);
       assert.equal(f.handle.snapshot().accessControl.approval, 'acp-request');

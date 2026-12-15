@@ -962,6 +962,11 @@ for (const spec of catalog.runnerRuntimes()) test(spec.id + ': controlled receip
   const f = fixture(t); f.strictMissing = true;
   const handle = (await f.bridge.open(options(f))).session;
   await send(handle, 'Requirement draft');
+  if (spec.id === 'freehand') {
+    assert.equal((await handle.selectAgent(spec.id)).ok, false, 'no implicit upgrade to full access');
+    assert.equal(f.requests.some(row => row.op === 'job.dispatch'), false);
+    return;
+  }
   assert.equal((await handle.selectAgent(spec.id)).ok, true);
   const id = handle.sessionId;
   assert.equal(handle.bindTask('requirement', 'Existing requirement').ok, true);

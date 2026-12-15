@@ -40,6 +40,11 @@ for (const { id } of catalog.runtimes()) test(id + ': delegated turn survives vi
           if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected(payload.key);
           return { ok: true, data: {} };
         } } });
+      if (id === 'freehand') {
+        await assert.rejects(adapter.createSession({ native: { runner: { openOptions: { cwd: root, taskRef: 'isolated-task',
+          ...require('./fixture/runner-access.cjs').interactiveGrant(id, root) } } } }), /仅支持已确认完全访问/);
+        return;
+      }
       nativeSession = await adapter.createSession({ native: { runner: { openOptions: { cwd: root } } } });
       handle = getRunnerSessionDetails(nativeSession).handle;
     }

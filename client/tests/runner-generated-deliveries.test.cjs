@@ -46,7 +46,8 @@ test('Runner settlement retains backdated linked files in the chat artifact inde
       } };
       const adapter = createRunnerRuntimeAdapter({ app, runtimeSpec, runnerRuntime,
         modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture', key: 'synthetic', baseUrl: 'http://model.invalid' } }) } });
-      const session = await adapter.createSession({ native: { runner: { openOptions: { app, cwd, ref: 'delivery-' + runtimeSpec.id } } } });
+      const session = await adapter.createSession({ native: { runner: { openOptions: { app, cwd, ref: 'delivery-' + runtimeSpec.id,
+        ...require('./fixture/runner-access.cjs').interactiveGrant(runtimeSpec.id, cwd) } } } });
       const handle = getRunnerSessionDetails(session).handle;
       runnerRef = handle.sessionId;
       try {
@@ -116,7 +117,8 @@ test('Runner settlement keeps mixed final file references together in the chat a
       } };
       const adapter = createRunnerRuntimeAdapter({ app, runtimeSpec, runnerRuntime,
         modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture', key: 'synthetic', baseUrl: 'http://model.invalid' } }) } });
-      const session = await adapter.createSession({ native: { runner: { openOptions: { app, cwd, ref: 'delivery-' + runtimeSpec.id } } } });
+      const session = await adapter.createSession({ native: { runner: { openOptions: { app, cwd, ref: 'delivery-' + runtimeSpec.id,
+        ...require('./fixture/runner-access.cjs').interactiveGrant(runtimeSpec.id, cwd) } } } });
       try {
         const submissionId = runtimeSpec.id === 'qwen' ? '' : 'accepted-' + runtimeSpec.id;
         const result = await session.send({ text: '请交付会议纪要和报名表。', options: { submissionId } }).completion;

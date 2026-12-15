@@ -550,11 +550,12 @@ function _paintSetup() {
     const status = document.getElementById('cpPermissionStatus');
     const statePanel = document.getElementById('cpPermissionState');
     const retry = document.getElementById('cpPermissionRetry');
-    if (statePanel) statePanel.hidden = accessState === 'supported';
-    if (status) status.textContent = !accessSupported && access ? access.detail : '';
+    const fullOnly = accessSupported && global.ComposeRuntime?.value?.() === 'freehand';
+    if (statePanel) statePanel.hidden = accessState === 'supported' && !fullOnly;
+    if (status) status.textContent = fullOnly ? '仅本机对话，命令执行前不再询问。' : !accessSupported && access ? access.detail : '';
     if (retry) retry.hidden = !['unverified', 'unavailable'].includes(accessState);
-    const selectedMode = accessSupported ? ctx._mode : undefined;
-    let permissionLabel = '使用设备设置';
+    const selectedMode = accessSupported && (!fullOnly || ctx._mode === 'full') ? ctx._mode : undefined;
+    let permissionLabel = fullOnly ? '需完全访问' : '使用设备设置';
     if (!accessSupported) permissionLabel = access?.label || '权限未确认';
     else if (selectedMode) permissionLabel = global.WorkComposer?.permissionLabel(selectedMode) ||
       (selectedMode === 'readonly' ? '只读' : '协作');

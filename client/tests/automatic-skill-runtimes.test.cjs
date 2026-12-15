@@ -126,7 +126,8 @@ test('every Runner substrate sends the original request and a live catalog witho
       modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture', key: 'test', baseUrl: 'http://model.invalid' } }) } });
     let enabled = spec;
     const session = await adapter.createSession({ runtimeId: runtimeSpec.id, identity: { clientId: 'fixture-user' },
-      native: { runner: { openOptions: { ...spec, resolveEnabledSkills: async () => enabled, ref: 'skill-test-' + runtimeSpec.id } } } });
+      native: { runner: { openOptions: { ...spec, ...require('./fixture/runner-access.cjs').interactiveGrant(runtimeSpec.id, spec.cwd),
+        resolveEnabledSkills: async () => enabled, ref: 'skill-test-' + runtimeSpec.id } } } });
     try {
       for (const [index, raw] of turns.entries()) {
         if (index === 2) enabled = { ...spec, skillDirs: [] };

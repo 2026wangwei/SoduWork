@@ -44,7 +44,8 @@ for (const spec of catalog.runnerRuntimes()) test(spec.id + ': old outputs remai
       return { ok: true, data: {} };
     } }
   });
-  let session = await adapter.resumeSession({ native: { runner: { openOptions: { cwd, resumePath: 'archive-' + spec.id } } } });
+  let session = await adapter.resumeSession({ native: { runner: { openOptions: { cwd, resumePath: 'archive-' + spec.id,
+    ...require('./fixture/runner-access.cjs').interactiveGrant(spec.id, cwd) } } } });
   t.after(() => session.dispose());
   const handle = getRunnerSessionDetails(session).handle;
   await until(() => handle.snapshot().status === 'idle');

@@ -129,7 +129,8 @@
   }
 
   function rowHtml(runtime) {
-    const mode = runtime.vendorModels && runtime.modelMode === 'managed' && location !== 'cloud' ? _rtText('个人账号') + ' / SoduWork' : _rtText(runtime.modelMode === 'account' ? '个人账号' : '企业模型');
+    const mode = runtime.id === 'freehand' ? _rtText('仅完全访问') :
+      runtime.vendorModels && runtime.modelMode === 'managed' && location !== 'cloud' ? _rtText('个人账号') + ' / SoduWork' : _rtText(runtime.modelMode === 'account' ? '个人账号' : '企业模型');
     return "<button type='button' class='wc-pop-row cp-runtime-row' data-runtime='" + runtime.id +
       "' aria-selected='false'>" + brandIcon(runtime.id) +
       "<span class='cp-runtime-copy'><span class='cp-runtime-head'><b data-user-content title=\"" + escapeText(runtime.displayName) + "\">" +
@@ -464,6 +465,11 @@
     const api = options.api();
     const cloud = location === 'cloud';
     if (cloud) {
+      if (adapterId === 'freehand') {
+        probes[key] = { ok: false, state: 'unsupported', reason: 'FreeHand 仅支持本机普通对话' };
+        if (announce) options.say(probes[key].reason);
+        return false;
+      }
       try {
         if (typeof api?.cloud?.targets !== 'function') throw Error('请重启客户端加载云端会话功能后重试');
         const reply = await bounded(api.cloud.targets(adapterId));

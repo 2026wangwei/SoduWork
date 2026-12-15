@@ -528,7 +528,8 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         state, why = "ready", (name + " 已随 SoduWork 内置，可以直接派活。"
                                "点「测一下」确认模型连接。")
     elif spec.get("probe") == "acp":
-        state, why = "ready", ("当前使用执行机指定的外部程序。卸载只会移除 SoduWork 的私有安装。"
+        state, why = "ready", (spec["config_how"] if key == "freehand" else
+                               "当前使用执行机指定的外部程序。卸载只会移除 SoduWork 的私有安装。"
                                if override and binp != private_command else
                                "已安装 OpenClaw。请配置并启动所选 Gateway，再点「测一下」验证模型对话。" if key == "openclaw" else
                                "已找到执行程序。请点「测一下」验证它能用所选模型完成一轮对话。" if needs_llm else
@@ -1379,6 +1380,14 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
     # First check process startup without spending model tokens.
     revision = _account_acp_probe_revision(key, binp)
     ver = ""
+    if key == "freehand":
+        # Even a one-word prompt could invoke Bash. Never manufacture an
+        # unrestricted session for the management page's connection check.
+        issue = _acp_install_issue(jid, key, binp)
+        detail = issue or "ACP 握手通过。未调用模型，实际对话需明确授权完全访问。"
+        steps.append({"name": "ACP 握手", "ok": not issue, "detail": detail})
+        _fin(not issue, detail)
+        return
     if (_SPECS.get(key) or {}).get("probe") != "acp":
         argv0 = list((prof.get("argv_prefix") or (lambda: []))())      # Pi uses its cli.js entry point.
         _say(jid, "① 先看它跑不跑得起来…")

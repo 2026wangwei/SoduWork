@@ -43,6 +43,7 @@ async function harness(t, spec, failStop = false) {
   const adapter = createRunnerRuntimeAdapter({ app, runtimeSpec: spec, runnerRuntime: runtime,
     modelConfig: { fetchModel: async (_identity, name) => makeModel(name), fetchSelection: async (_identity, name) => makeModel(name) } });
   session = await adapter.createSession({ identity: {}, native: { runner: { openOptions: { app, cwd: root,
+    ...require('./fixture/runner-access.cjs').interactiveGrant(spec.id, root),
     ref: 'fixture-immediate-' + spec.id, resolvePlugins: async ids => {
       resolutions.push(ids);
       return { items: ids.map(pluginId => ({ pluginId, name: 'Fixture', version: '1', context: 'Retain plugin context', capabilities: {} })),
@@ -100,7 +101,8 @@ for (const spec of catalog.runnerRuntimes()) test(spec.id + ' immediate send wai
   const later = f.handle.submit('C', [], { submissionId: 'later' });
   if (spec.modelMode !== 'account') assert.equal((await f.handle.selectModel('picked-model')).ok, true);
   const now = f.handle.submit('B', [{ path: f.attachment, name: 'note.txt' }], { pluginIds: ['fixture'], submissionId: 'now' });
-  const task = f.handle.submit('Task D', [], { taskId: 'd', beforeTurn: () => receipts.push('start'), afterTurn: state => receipts.push(state) });
+  const task = f.handle.submit('Task D', [], { ...(spec.id === 'freehand' ? {} : { taskId: 'd' }),
+    beforeTurn: () => receipts.push('start'), afterTurn: state => receipts.push(state) });
   const request = f.handle.updateQueue(now.queueId, 'send-now'); await until(() => f.askedStop);
   assert.equal(f.handle.cancelQueued(now.queueId).ok, false); assert.equal(f.handle.updateQueue(now.queueId, 'edit', 'wrong').ok, false);
   assert.equal(f.handle.updateQueue('', 'resume').ok, false);
