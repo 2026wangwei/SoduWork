@@ -136,7 +136,7 @@ def _fake_agent(expect_resume: bool = False) -> int:
             decision = json.loads(sys.stdin.readline())
             assert decision["id"] == 900
             assert decision["result"]["outcome"] == {
-                "outcome": "selected", "optionId": "once"}
+                "outcome": "selected", "optionId": "reject"}
             _send({"jsonrpc": "2.0", "method": "session/update", "params": {
                 "sessionId": "fake-session", "update": {"sessionUpdate": "plan", "entries": [
                     {"content": "检查输入", "priority": "high", "status": "completed"},
@@ -204,10 +204,10 @@ def main() -> int:
         AcpBridge, BridgeError, _safe_path, _stderr_detail)
     from app.services import acp_agents, agent_execution_options
 
-    allow = AcpBridge([], str(ROOT), "fake", "workspace")._permission_result({
+    unconfirmed = AcpBridge([], str(ROOT), "fake", "workspace")._permission_result({
         "options": [{"optionId": "always", "kind": "allow_always"},
                     {"optionId": "once", "kind": "allow_once"}]})
-    assert allow["outcome"] == {"outcome": "selected", "optionId": "once"}
+    assert unconfirmed["outcome"] == {"outcome": "cancelled"}
     reject = AcpBridge([], str(ROOT), "fake", "readonly")._permission_result({
         "options": [{"optionId": "once", "kind": "allow_once"},
                     {"optionId": "no", "kind": "reject_once"}]})

@@ -35,6 +35,22 @@ test('active model trigger is compact without shrinking its label or model list'
   assert.match(chatCss, /\.nmodel-pop\{[^}]*width:min\(368px,calc\(100vw - 28px\)\)/);
 });
 
+test('model labels distinguish sources without repeating billing and protocol metadata', () => {
+  const window = {};
+  require('node:vm').runInNewContext(read('components/panels/panels-compose-model-picker.js'), { window });
+  const { modelPresentation } = window.ComposeModelPicker;
+  const runtime = { id: 'codex-harness', modelMode: 'managed' };
+  const model = { label: 'shared-model', providerKind: 'openai-compat', providerName: 'Test gateway' };
+  const local = modelPresentation(runtime, { ...model, name: 'local:test', own: true });
+  const account = modelPresentation(runtime, { ...model, own: true, keyFrom: 'mine' });
+  assert.equal(local.subtitle, '本机 · Test gateway');
+  assert.equal(account.subtitle, '账号 · Test gateway');
+  assert.match(account.details, /账号添加的模型.*Test gateway.*OpenAI 兼容.*自己的额度/);
+  assert.doesNotMatch(local.details, /local:test/);
+  assert.equal(modelPresentation({ vendorModels: true }, model).subtitle, 'SoduWork · Test gateway');
+  assert.equal(modelPresentation({ vendorModels: true }, model, true).subtitle, 'Test gateway');
+});
+
 test('plus menu uses real file and plugin entry points', () => {
   assert.match(composer, /id="cpMoreFile"/);
   assert.doesNotMatch(surface, /id="cpMoreExecution"/);

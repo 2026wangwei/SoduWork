@@ -33,10 +33,16 @@ function evidenceRefKey(value) {
     .map(item => JSON.stringify([item?.kind, item?.ref, item?.fingerprint])).sort());
 }
 
-function assertAutomaticReview(context, auto) {
+function assertAutomaticReview(context, auto, selected) {
   if (auto && (context.readiness?.requiresHumanConfirmation === true ||
       (context.artifact?.kind === 'manual' && context.artifact?.manifest?.manual === true)))
     throw Error(translate(MANUAL_ONLY));
+  if (selected?.acceptanceArtifactId && (!auto || selected.taskRef !== context.task?.id ||
+      selected.approvalId !== context.approvalId || selected.acceptanceArtifactId !== context.artifactVersionId ||
+      selected.acceptanceRequirementVersion !== context.requirementVersion ||
+      selected.acceptanceTimelineRevision !== context.requirementTimelineRevision ||
+      context.task.issueDeliveryAwaitingMerge || context.readiness?.canApprove !== true))
+    throw Error('自动验收指定的版本或验收条件已变化，请刷新需求');
 }
 
 function clipText(value, limit) {
@@ -202,7 +208,8 @@ async function prepare({ identity, taskId, turnId = '', instruction = '', reques
    * review, including reused execution conversations.
    */
   if (context.canDecide !== true) throw Error('当前账号不是本次指定验收人');
-  assertAutomaticReview(context, auto);
+  const selected = runtime?.handle?.acceptanceSession;
+  assertAutomaticReview(context, auto, selected);
   if (auto && (!criteria.length || !snapshot.artifactVersionId))
     throw Error('自动验收需要明确的验收标准和固定交付版本，请先补齐或选择手动验收');
   const render = value => typeof value === 'string' ? value : JSON.stringify(value, null, 2);
@@ -280,7 +287,7 @@ async function prepare({ identity, taskId, turnId = '', instruction = '', reques
           JSON.stringify(current.requirementTimeline || null) !== preparedTimeline)
         throw Error('验收版本已变化（含补充说明或退回意见），请回到需求详情重新发起分析');
       if (current.canDecide !== true) throw Error('本次验收权限已变化，请刷新需求');
-      assertAutomaticReview(current, auto);
+      assertAutomaticReview(current, auto, selected);
       if (auto && evidenceRefKey(current.evidenceRefOptions) !== preparedRefOptions)
         throw Error('验收版本已变化（含补充说明或退回意见），请回到需求详情重新发起分析');
     } };

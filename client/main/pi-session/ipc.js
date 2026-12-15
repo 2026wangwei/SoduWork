@@ -1459,6 +1459,10 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
   async function sendConversation(ref, text, rawAttachments, rawOptions, observe, appRequest, guardFirstSend, desktopEvent) {
     let release;
     const handle = session.get(ref), recovery = handle?.verifyRecoverySend;
+    if (handle?.adapterId === 'freehand' && (!require('../access-control/preferences').isTrusted(desktopEvent) ||
+        appRequest || guardFirstSend || rawOptions?.source === 'automation' || rawOptions?.taskId ||
+        rawOptions?.taskExecution || rawOptions?.goalMode || handle.taskRef || _cloudHandoff.guard(handle)))
+      return { ok: false, accepted: false, notSent: true, reason: 'FreeHand 仅支持本机普通对话' };
     let verifyRecovery;
     if (recovery) {
       const allowed = () => desktopEvent && !appRequest && !guardFirstSend && rawOptions?.source !== 'automation' &&
@@ -1828,7 +1832,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     return s.updateQueue(String(id || ''), action, String(value || '').slice(0, 50000));
   });
 
-  require('./runtime-selection-ipc').install({ app, ipcMain, session,
+  require('./runtime-selection-ipc').install({ app, ipcMain, session, BrowserWindow, confirmFullAccess,
     identityOf: sendIdentityOf || identityOf, memories, cloud: _cloudHandoff,
     publish: (handle, event, snap) => _publish(BrowserWindow, handle, event, snap) });
   ipcMain.handle('pi-session-snapshot', (event, ref, options) => {

@@ -805,6 +805,8 @@ async def _start_unlocked(session: AsyncSession, task: models.Task, binding: am.
         run_context["issueDeliveryOwner"] = {
             "userId": task.owner_user_id, "clientId": task.owner_client_id,
         }
+        if actor_id:
+            run_context["issueReviewRequest"] = True
     if execution_overrides:
         run_context["executionOverrides"] = execution_overrides
     if delivery_readiness:
@@ -881,17 +883,17 @@ async def start_with_id(session: AsyncSession, task: models.Task, binding: am.Pl
                         inputs: dict, *, run_id: str, actor_id: str = "", execution: dict | None = None,
                         instruction: str = "", repo_id: str = "",
                         conversation_turn: dict | None = None,
-                        new_issue_delivery: bool = False) -> am.WorkflowRun:
+                        new_issue_delivery: bool = False, claimed_issue=None) -> am.WorkflowRun:
     """Start or recover the same server-assigned workflow run for a task operation."""
     return await _start_locked(session, task, binding, inputs, actor_id, execution, instruction, repo_id,
                                conversation_turn=conversation_turn, run_id=run_id,
-                               new_issue_delivery=new_issue_delivery)
+                               new_issue_delivery=new_issue_delivery, claimed_issue=claimed_issue)
 
 
 async def _start_locked(session: AsyncSession, task: models.Task, binding: am.PluginBinding,
                         inputs: dict, actor_id: str, execution: dict | None, instruction: str, repo_id: str, *,
                         notify: bool = True, entrypoint: str = "task", conversation_turn: dict | None = None,
-                        run_id: str | None = None, new_issue_delivery: bool = False) -> am.WorkflowRun:
+                        run_id: str | None = None, new_issue_delivery: bool = False, claimed_issue=None) -> am.WorkflowRun:
     from .task_requirements import ensure_executable
     ensure_executable(task)
     expected_owner = task.owner_client_id
@@ -924,7 +926,13 @@ async def _start_locked(session: AsyncSession, task: models.Task, binding: am.Pl
             profile = await session.get(am.ProjectAutomationProfile, task.project_id, populate_existing=True)
             settings = dict((profile.config if profile else {}).get("issueDelivery") or {})
             binding_id = str(settings.get("bindingId") or (profile.binding_id if profile else ""))
-            if (settings.get("autoRun") is not True or binding_id != binding.id
+            if claimed_issue is not None:
+                from . import issue_auto_dispatch
+                mapping = await issue_auto_dispatch.check_claim(session, task, claimed_issue)
+                if (actor_id != claimed_issue.user_id or mapping.binding_id != binding.id
+                        or run_id != issue_auto_dispatch.execution_run_id(task.id)):
+                    raise ValueError("认领的 Issue 流程已变更")
+            if ((claimed_issue is None and (settings.get("autoRun") is not True or actor_id)) or binding_id != binding.id
                     or settings.get("repoId") not in (None, "", task.repo_id)):
                 raise ValueError("Issue 自动交付配置已更新")
         ensure_available(task, conversation_turn, "workflow")

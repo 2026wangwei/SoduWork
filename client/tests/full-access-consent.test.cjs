@@ -120,6 +120,25 @@ test('Windows and macOS keep the native confirmation and its original placement 
   }
 });
 
+test('chat consent keeps the visible permission menu corner through zoom and disclosure', () => {
+  const { create } = require('../main/access-control/consent-position.cjs');
+  const f = fixture();
+  const source = f.parent.webContents;
+  source.getZoomFactor = () => 1.25;
+  const screen = { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) };
+  const anchor = { left: 200, top: 400, height: 28, width: 84, menuEdge: 392 };
+  const above = create(f.parent, { source, anchor }, screen);
+  for (const height of [260, 360, 430]) {
+    const card = above(height);
+    assert.equal(card.x + 6, 200 + 200 * 1.25);
+    assert.equal(card.y + card.height - 6, 100 + 392 * 1.25);
+  }
+  const below = create(f.parent, { source, anchor: { ...anchor, top: 50, menuEdge: 88 } }, screen);
+  assert.equal(below(330).y + 6, 100 + 88 * 1.25);
+  const edge = create(f.parent, { source, anchor: { ...anchor, left: 695 } }, screen);
+  assert.ok(edge(330).x + edge(330).width <= 1200);
+});
+
 test('Wayland anchors the isolated confirmation inside the owner and cancels when the view loses focus', async () => {
   const f = fixture({ platform: 'linux', withViews: true });
   f.parent.getBounds = () => { throw Error('Desktop coordinates unavailable'); };

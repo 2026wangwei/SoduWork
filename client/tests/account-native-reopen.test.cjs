@@ -200,6 +200,12 @@ for (const { id: adapterId } of require('../main/agent-runtime/runtime-catalog')
     const f = fixture(t, { adapterId });
     const result = await f.open({ chatId: f.item.id, adapterId: 'account-sync',
       accountConversation: true, accountProjection: true });
+    if (adapterId === 'freehand') {
+      assert.equal(result.ok, false, 'account alias cannot authorize a new unsandboxed local execution');
+      assert.match(result.reason, /FreeHand/);
+      assert.equal(f.opens.length, 0);
+      return;
+    }
     assert.equal(result.ok, true, result.reason);
     assert.equal(result.snapshot.adapterId, adapterId);
     assert.equal(f.views.length, 0, 'authenticated native history must not attach a readonly account view');

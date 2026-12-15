@@ -13,6 +13,8 @@ import time
 import uuid
 from types import SimpleNamespace
 
+from ..agent_catalog import LOCAL_DIALOGUE_ONLY
+
 from . import (
     access_policy,
     agent_naming,
@@ -230,14 +232,15 @@ _HUB_CLUSTER_MODE = False  # Set only by Hub lifespan, never by standalone Runne
 
 def configured(cfg: dict | None = None) -> bool:
     """A real installed CLI is sufficient for local-provider availability."""
-    if _HUB_CLUSTER_MODE:
+    if _HUB_CLUSTER_MODE or _cfg_profile(cfg or {}) in LOCAL_DIALOGUE_ONLY:
         return False
     prof = _PROFILES.get(_cfg_profile(cfg or {}))
     return bool(prof and prof["bin"]() and not _profile_runtime_issue(prof))
 
 
 def default_assignee(cfg: dict | None = None) -> dict:
-    return {"id": "local:" + _cfg_profile(cfg or {}), "type": "agent"}
+    key = _cfg_profile(cfg or {})
+    return {} if key in LOCAL_DIALOGUE_ONLY else {"id": "local:" + key, "type": "agent"}
 
 
 def assignee_type(cfg: dict | None = None) -> str:
@@ -256,6 +259,8 @@ def list_assignees_sync(cfg: dict) -> dict:
     capability_report = execution_capabilities.runtime_report(_workspace_root(cfg or {}))
     agents = []
     for key, prof in list(_PROFILES.items()):
+        if key in LOCAL_DIALOGUE_ONLY:
+            continue
         exe = prof["bin"]()
         if not exe or _profile_runtime_issue(prof):
             continue
@@ -285,6 +290,8 @@ def _busy(cli: str) -> bool:
 
 def resolve_assignee_sync(cfg: dict, aid: str, atype: str = "") -> dict | None:
     key = (aid or "").split(":", 1)[-1]
+    if key in LOCAL_DIALOGUE_ONLY:
+        return None
     prof = _PROFILES.get(key)
     if not prof or not prof["bin"]() or _profile_runtime_issue(prof):
         return None
@@ -561,7 +568,7 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
                         assignee: dict | None = None, ctx: dict | None = None, *,
                         capability_grants: list[str] | None = None) -> dict:
     ctx = dict(ctx or {})
-    key = ((assignee or {}).get("id") or default_assignee(cfg)["id"]).split(":", 1)[-1]
+    key = ((assignee or {}).get("id") or default_assignee(cfg).get("id", "")).split(":", 1)[-1]
     prof = _PROFILES.get(key)
     if not prof:
         return {"ok": False, "code": "AGENT_UNAVAILABLE",
@@ -690,7 +697,9 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
         return {"ok": False, "error": str(exc)}
     cfg.pop("accessPolicy", None)  # dispatch policy comes from the validated context
     try:
-        policy = access_policy.prepare(key, ctx.get("accessPolicy"), ws)
+        policy = access_policy.prepare_turn(
+            key, ctx.get("accessPolicy"), ws, mode=ctx.get("mode"),
+            local_dialogue=cfg.get("_eventDestination") == "local" and ctx.get("conversationMode") == "adaptive")
     except access_policy.PolicyError as exc:
         return {"ok": False, "code": exc.code, "error": str(exc)}
     if policy:
