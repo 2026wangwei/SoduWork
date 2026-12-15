@@ -255,6 +255,7 @@ async def can_read_attachment(session, client, task, attachment):
 
 async def decorate(session, client, task, api, *, context=None, prepared=None, edit_facts=None):
     from . import task_access
+    review_ids = {key: api.pop(key) for key in ("reviewRequestId", "reviewArtifactId") if key in api}
     execution = await task_access.can_view(session, client, task)
     authority = await can_manage(session, client, task, context, prepared=prepared)
     if "requirementEditBlocked" not in api:
@@ -322,6 +323,8 @@ async def decorate(session, client, task, api, *, context=None, prepared=None, e
         and client.user_ref and str(getattr(task, "created_by", "") or "") == str(client.user_ref)
         )
     )
+    if pending_review:
+        api.update(review_ids)
     from . import repository_issue_access, task_execution_claim
     api["canClaimExecution"] = execution and task_execution_claim.available(task, client, api)
     return await repository_issue_access.decorate(session, client, task, api,

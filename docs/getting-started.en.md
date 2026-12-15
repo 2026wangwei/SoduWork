@@ -90,6 +90,19 @@ For old Pi conversations with no ownership record, use **Archive → Import old 
 
 Some older records identify an account but lack verifiable information about the original Hub. They remain stored but hidden; direct opening or importing explains the ownership restriction. Restoring access requires trusted evidence of the original service; the import action cannot take ownership of these records. Keep a backup of the desktop profile and do not delete or manually rewrite ownership records.
 
+### Use FreeHand
+
+[FreeHand](https://github.com/microsoft/FreeHand) works in local macOS and Linux chats. Install it and select an enterprise or custom model. FreeHand has no built-in sandbox and runs commands without individual prompts. Confirm full access for the current chat only in trusted directories. Native Windows, remote dispatch and scheduled runs are unsupported.
+
+## Handle issues and review deliveries on the requirements board
+
+Both bots start off and store preferences per account and device. Each switch covers one project at a time, including the option for unlinked work. Processing and reviews can incur model usage.
+
+1. Enable GitHub or GitLab issue sync in the admin console. For code changes, map the source repository to a project repository and a delivery workflow with merge approval. Personal claims work independently of project-wide automatic dispatch.
+2. Use the processing bot at the top right, choose a project and enable processing after claim. Only eligible new claims from this device trigger the bot. Start older items individually. Local Pi submits files for ordinary work without a repository. For unmapped issues, explicitly choose file-only delivery per item or configure a repository first if code must change.
+3. Enable the review bot in the pending review column to check current and future deliveries assigned to you. Review incomplete evidence or decisions requiring human judgement manually. Turning off a switch clears automatic jobs still in the queue. Active runs continue.
+4. For code changes, open the PR or MR from the requirement details. Work stays in review until a person authorizes the merge, the provider confirms it and the source issue closes.
+
 ## Start again and stop
 
 - Use the same launcher next time to keep your data and model settings. Select **Remember account** to prefill your account on this device the next time you sign in to the same Hub.

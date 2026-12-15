@@ -1381,7 +1381,10 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         throw error;
       }
     } catch (e) {
-      if (['HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED', 'WORKSPACE_RELOCATION_CANCELLED', 'WORKSPACE_RECORD_UNAVAILABLE', 'HISTORY_TOO_LARGE'].includes(e?.code)) return { ok: false, code: e.code, reason: e.message };
+      if (e?.code === 'HISTORY_CONCURRENT_UPDATE') return { ok: false, code: e.code, reason: '会话已变化，请重新打开' };
+      if (['HISTORY_INCOMPLETE', 'HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED',
+        'WORKSPACE_RELOCATION_CANCELLED', 'WORKSPACE_RECORD_UNAVAILABLE', 'HISTORY_TOO_LARGE'].includes(e?.code))
+        return { ok: false, code: e.code, reason: e.message };
       return { ok: false, reason: '起会话失败：' + String((e && e.message) || e) };
     } finally {
       accessConsent?.finish();
@@ -1459,6 +1462,10 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
   async function sendConversation(ref, text, rawAttachments, rawOptions, observe, appRequest, guardFirstSend, desktopEvent) {
     let release;
     const handle = session.get(ref), recovery = handle?.verifyRecoverySend;
+    if (handle?.adapterId === 'freehand' && (!require('../access-control/preferences').isTrusted(desktopEvent) ||
+        appRequest || guardFirstSend || rawOptions?.source === 'automation' || rawOptions?.taskId ||
+        rawOptions?.taskExecution || rawOptions?.goalMode || handle.taskRef || _cloudHandoff.guard(handle)))
+      return { ok: false, accepted: false, notSent: true, reason: 'FreeHand 仅支持本机普通对话' };
     let verifyRecovery;
     if (recovery) {
       const allowed = () => desktopEvent && !appRequest && !guardFirstSend && rawOptions?.source !== 'automation' &&
@@ -1829,7 +1836,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     return s.updateQueue(String(id || ''), action, String(value || '').slice(0, 50000));
   });
 
-  require('./runtime-selection-ipc').install({ app, ipcMain, session,
+  require('./runtime-selection-ipc').install({ app, ipcMain, session, BrowserWindow, confirmFullAccess,
     identityOf: sendIdentityOf || identityOf, memories, cloud: _cloudHandoff,
     publish: (handle, event, snap) => _publish(BrowserWindow, handle, event, snap) });
   ipcMain.handle('pi-session-snapshot', (event, ref, options) => {

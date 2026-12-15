@@ -124,7 +124,7 @@ async def decorate_many(session, tasks, apis):
     now = datetime.now(timezone.utc)
     issue_delivery = await _issue_delivery_stages(session, pairs, now)
     candidates = [task.id for task, _ in pairs if stage(task) not in {"closed", "delivered"}]
-    reviewing, rejected = set(), set()
+    reviewing, rejected = {}, set()
     timestamps, rejected_rows = {}, {}
     if candidates:
         artifact = am.ArtifactVersion
@@ -154,7 +154,7 @@ async def decorate_many(session, tasks, apis):
         ).subquery()
         # An automatic delivery can save its output and an unassigned ticket together.
         # Keep the submission recoverable until an actual reviewer receives this ticket.
-        pending = select(latest.c.task_id).where(
+        pending = select(latest.c.task_id, latest.c.request_id, latest.c.artifact_id).where(
             latest.c.status == "pending", ~approval_routing.unassigned_review(latest.c.request_id, latest.c.task_id),
             latest.c.artifact_state.not_in({"rejected", "superseded"}),
             or_(latest.c.expires_at.is_(None), latest.c.expires_at > now),
@@ -163,6 +163,8 @@ async def decorate_many(session, tasks, apis):
             latest.c.status == "rejected", latest.c.artifact_state != "superseded").subquery()
         query = select(models.Task.id, models.Task.updated_at,
                        pending.c.task_id.label("reviewing"),
+                       pending.c.request_id.label("pending_request_id"),
+                       pending.c.artifact_id.label("pending_artifact_id"),
                        rejected_now.c.task_id.label("rejected"), rejected_now.c.artifact_id,
                        rejected_now.c.source_ref, rejected_now.c.manifest,
                        rejected_now.c.request_id).outerjoin(
@@ -176,7 +178,7 @@ async def decorate_many(session, tasks, apis):
     for row in (await session.execute(query)).mappings():
         timestamps[row["id"]] = row["updated_at"]
         if row.get("reviewing"):
-            reviewing.add(row["id"])
+            reviewing[row["id"]] = (row["pending_request_id"], row["pending_artifact_id"])
         if row.get("rejected"):
             rejected.add(row["id"])
             rejected_rows[row["id"]] = row
@@ -189,6 +191,8 @@ async def decorate_many(session, tasks, apis):
         elif delivery_stage == "delivered" and stage(task) == "delivered":
             api["issueDeliveryCompleted"] = True
         api["requirementStage"] = "reviewing" if task.id in reviewing or api.get("issueDeliveryAwaitingMerge") else stage(task)
+        if task.id in reviewing:
+            api["reviewRequestId"], api["reviewArtifactId"] = reviewing[task.id]
         if task.id in rejected and api["requirementStage"] != "reviewing":
             # Show rejected acceptance when the latest request was rejected and no newer pending request exists.
             api["reviewRejected"] = True
