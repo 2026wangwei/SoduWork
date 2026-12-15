@@ -691,6 +691,15 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
                     old_runner = await self.http.post(dispatch, headers=headers, json=payload)
                     self.assertIn("Runner", old_runner.json()["detail"])
                     runner.caps.append("issueAccess1")
+                    # A desktop connects before its first CLI scan. An empty
+                    # hello must not permanently consume the claim.
+                    with patch.object(runner, "inventory_ready", False), patch.object(runner, "agents", []):
+                        warming = await self.http.post(dispatch, headers=headers, json=payload)
+                        self.assertEqual(warming.json()["state"], "pending", warming.text)
+                        self.assertEqual(warming.json()["reason"], "DEVICE_UNAVAILABLE")
+                        stale = await self.http.post(dispatch, headers=headers, json={**payload, "repoId": "wrong"})
+                        self.assertEqual(stale.json()["state"], "skipped", stale.text)
+                    self.assertFalse(operations)
                     unsupported = await self.http.post(dispatch, headers=headers,
                         json={**payload, "accessMode": "standard", "agentId": "pi"})
                     self.assertIn("不支持标准权限", unsupported.json()["detail"])

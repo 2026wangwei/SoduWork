@@ -400,6 +400,42 @@ test('an idle, reconfirmed Issue claim supersedes a blocked project-era receipt 
   assert.deepEqual(restarted.calls,[]);
 });
 
+test('a cold-start recovery rechecks only an idle Issue with unchanged bot settings and has a bounded retry budget',async()=>{
+  const {task,bot,api,ctx,records,drain,fire,calls,tick}=fixture();
+  Object.assign(task,{claimedByMe:true,hasExecutionHistory:false});
+  const config={enabled:true,agentId:'pi',accessMode:'full',pluginId:''};
+  const jobs=[];
+  for(const [id,patch,receipt] of [
+    ['one'],['still-offline'],['history',{hasExecutionHistory:true}],['reassigned',{claimedByMe:false}],
+    ['canceled',{},{status:'canceled'}],['in-flight',{},{status:'starting'}],['manual',{},{manual:true}],
+    ['newer',{},{retries:0}],['exhausted',{},{retries:2}],['plugin',{},{pluginId:'other'}],
+    ['standard',{},{accessMode:'standard'}],['other',{},{agentId:'codex'}],['changed'],
+  ]){
+    const t={...task,id,...patch};
+    if(id!=='one') ctx.tasks.push(t);
+    jobs.push({mode:'execute',key:bot.keyFor('execute',t),id,agentId:'pi',accessMode:'full',pluginId:'',
+      recheckIdleClaim:true,version:1,status:'blocked',manual:false,at:1,...receipt});
+  }
+  records.set(api.taskStorageKey()+':requirement-bots-v1',JSON.stringify({execute:config,jobs}));
+  const get=api.getTask;
+  api.getTask=async id=>id==='changed'?{...await get(id),hasExecutionHistory:true}:get(id);
+  api.dispatchClaimedIssue=async(t,id,options)=>{
+    assert.equal(options.requireClaim,true);
+    calls.push(t.id);
+    return t.id==='one' && calls.length>2 ? {state:'started'} : {state:'pending',reason:'DEVICE_UNAVAILABLE'};
+  };
+  fire('focus');await drain();
+  assert.deepEqual(calls,['one','still-offline']);
+  await tick();await tick();await tick();
+  assert.deepEqual(calls,['one','still-offline','one','still-offline','still-offline']);
+  assert.equal(bot.read().jobs.find(j=>j.id==='one').status,'started');
+  const restarted=fixture(records);
+  Object.assign(restarted.task,task);
+  restarted.ctx.tasks.push({...task,id:'still-offline'});
+  restarted.fire('focus');await restarted.drain();
+  assert.deepEqual(restarted.calls,[]);
+});
+
 test('a pending review started by an older client requires an explicit retry and never starts twice',async()=>{
   const {task,bot,api,records,drain,fire,calls}=fixture();
   Object.assign(task,{status:'doing',requirementStage:'reviewing',canReview:true,reviewArtifactId:'a',reviewRequestId:'r'});

@@ -43,6 +43,10 @@ _PENDING = {
 }
 
 
+class _InventoryPending(ValueError):
+    """The embedded Runner has connected but has not reported its first CLI scan."""
+
+
 @dataclass(frozen=True)
 class ClaimedIssue:
     user_id: str
@@ -355,13 +359,15 @@ async def _dispatch_one(session: AsyncSession, task: models.Task, mapping: Issue
     except resource_leases.LeaseBusy:
         await session.rollback()
         return "skipped"
-    except ValueError:
+    except ValueError as exc:
         await session.rollback()
         await session.refresh(task)
         if await session.get(am.WorkflowRun, run_id) is not None:
             return "started"
         if task.status != "todo":
             return "skipped"
+        if isinstance(exc, _InventoryPending):
+            return "DEVICE_UNAVAILABLE"
         return "PREFLIGHT_FAILED"
     return "started"
 
@@ -401,6 +407,8 @@ async def check_claim(session: AsyncSession, task: models.Task, claim: ClaimedIs
         runner = runner_hub.for_client(claim.client_id)
         if runner and claim.access_mode and access_policy.ISSUE_CAP not in runner.caps:
             raise ValueError("请更新本机 Runner 后再使用接单机器人的执行权限")
+        if runner and not runner.inventory_ready:
+            raise _InventoryPending("执行机正在扫描底座，稍后将继续派发。")
         needs_login = spec["modelMode"] == "account" and not spec.get("cliModelConfig")
         if runner and not any(
             seat.get("key") == claim.agent_id and ai_remote._agent_usable(seat)
@@ -435,6 +443,8 @@ async def dispatch_claimed(session: AsyncSession, task_id: str, user_id: str, cl
                              agent_id, require_claim, access_mode)
         try:
             mapping = await check_claim(session, task, claim)
+        except _InventoryPending as exc:
+            return {"state": "pending", "reason": "DEVICE_UNAVAILABLE", "detail": str(exc)}
         except ValueError as exc:
             return {**skipped, "detail": str(exc)}
         from . import github_issue_pull_requests

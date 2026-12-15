@@ -118,13 +118,23 @@
   }
   function job(mode, task, manual, {agentId, accessMode, pluginId}) {
     return {key:keyFor(mode, task), mode, id:task.id, agentId, accessMode, pluginId,
-      version:task.requirementVersion, status:'waiting', manual, at:Date.now()};
+      version:task.requirementVersion, status:'waiting', manual, at:Date.now(), retries:0};
   }
   // Older project-scoped jobs had no selected runtime. A blocked receipt can be
   // superseded only by a new opt-in and a Hub-confirmed, never-started Issue.
   function idleClaim(task) {
     return task.claimedByMe === true && task.hasExecutionHistory === false &&
       !task.requirementEditBlocked && !task.maintenanceBlocked && route(task) === 'issue';
+  }
+  function recoverIdleClaim(old, task, config) {
+    if (old.status !== 'blocked' || old.id !== task.id || old.version !== task.requirementVersion ||
+        !idleClaim(task)) return false;
+    if (!('agentId' in old)) return old.project === project(task);
+    // The first upgrade could check a claim before the Runner finished its
+    // initial scan. Only those recovery jobs lacked an initial retry counter.
+    // New receipts persist it before dispatch, so a failure cannot loop.
+    return old.recheckIdleClaim === true && old.manual === false && old.retries === undefined &&
+      sameOptions(old, config);
   }
   function enqueue(task, manual = false, mode = 'execute') {
     return addJob(task, manual, mode, false);
@@ -243,9 +253,7 @@
         const next = job(mode, t, false, config);
         const old = existing.get(next.key);
         if (old) {
-          if (mode !== 'execute' || old.status !== 'blocked' || 'agentId' in old ||
-              old.project !== project(t) || old.id !== t.id || old.version !== t.requirementVersion ||
-              !idleClaim(t)) continue;
+          if (mode !== 'execute' || !recoverIdleClaim(old, t, config)) continue;
           next.recheckIdleClaim = true;
           state.jobs.splice(state.jobs.indexOf(old), 1);
         }
