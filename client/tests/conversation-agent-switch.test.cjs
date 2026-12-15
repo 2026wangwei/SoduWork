@@ -381,16 +381,28 @@ test('retiring a recovered segment waits for its actual user receipt before free
   assert.equal(segments.read(f.app, row.id).historyRecovery.transcriptTail, undefined);
 });
 
-test('an ended Pi turn with an unknown publication accepts only new messages in the original chat', async t => {
+for (const outcome of ['ended', 'interrupted before restart']) test(
+  'Pi turn ' + outcome + ' with an unknown publication accepts only new messages in the original chat', async t => {
   const f = fixture(t, { persistPiTurns: true }), actor = identity('alice'), id = 'original-pi';
   const file = path.join(f.root, 'pi-agent', 'sessions', 'fixture', id + '.jsonl');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const row = { id, adapterId: 'pi', cwd: f.root, path: file, title: 'Publication', count: 3,
     workOwner: require('../main/platform-connections/runtime.cjs').scope(actor), creator: { account: 'alice', hub: actor.hub } };
-  const entries = [{ type: 'session', id, cwd: row.cwd },
-    { type: 'message', id: 'request', parentId: null, message: { role: 'user', content: 'Publish the agent' } },
-    { type: 'message', id: 'operation', parentId: 'request', message: { role: 'assistant', stopReason: 'toolUse',
-      content: [{ type: 'toolCall', id: 'lost-call', name: 'bash', arguments: { command: 'publish-fixture-agent' } }] } }];
+  const entries = [{ type: 'session', version: 3, id, cwd: row.cwd },
+    { type: 'model_change', id: 'model', parentId: null, provider: 'fixture', modelId: 'model-a' },
+    { type: 'thinking_level_change', id: 'level', parentId: 'model', thinkingLevel: 'low' },
+    { type: 'custom', id: 'selected', parentId: 'level', customType: 'soduwork.model.selection', data: { name: 'model-a' } },
+    { type: 'message', id: 'system', parentId: 'selected', message: { role: 'system', content: '', sections: [],
+      timestamp: 1700000000000, toolsAdded: [{ name: 'bash' }] } },
+    { type: 'message', id: 'request', parentId: 'system', message: { role: 'user', content: 'Publish the agent' } },
+    { type: 'message', id: 'checked', parentId: 'request', message: { role: 'assistant', stopReason: 'toolUse',
+      content: [{ type: 'toolCall', id: 'check', name: 'read', arguments: { path: 'index.txt' } }] } },
+    { type: 'message', id: 'result', parentId: 'checked', message: { role: 'toolResult', toolCallId: 'check',
+      toolName: 'read', content: [{ type: 'text', text: 'Ready' }] } },
+    { type: 'custom', id: 'policy', parentId: 'result', customType: 'soduwork.access.policy', data: { mode: 'standard' } },
+    { type: 'message', id: 'operation', parentId: 'policy', message: { role: 'assistant', stopReason: 'toolUse',
+      content: [{ type: 'thinking', thinking: 'fixture' }, { type: 'text', text: 'Publishing the fixture' },
+        { type: 'toolCall', id: 'lost-call', name: 'bash', arguments: { command: 'publish-fixture-agent' } }] } }];
   fs.writeFileSync(file, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n');
   f.archives.set(file, { raw: { sessionId: id, historyRow: () => row }, messages: [] });
   const openHistory = () => require('../main/conversation/shared-history.cjs').create({ app: f.app, session: f.bridge,
@@ -402,13 +414,25 @@ test('an ended Pi turn with an unknown publication accepts only new messages in 
   };
   try {
     await history.projectRows([row]);
+    f.app.hasSingleInstanceLock = () => true;
     assert.equal((await preview()).execution.canContinueOnDevice, false);
-    fs.appendFileSync(file, JSON.stringify({ type: 'message', id: 'ended', parentId: 'operation', message: {
-      role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Please check whether the agent is listed.' }] } }) + '\n');
+    await assert.rejects(history.prepareContinuation(id, { refresh: true, allowRetiredTools: true }),
+      { code: 'HISTORY_UNRESOLVED_TOOLS' });
+    if (outcome === 'ended') {
+      fs.appendFileSync(file, JSON.stringify({ type: 'message', id: 'ended', parentId: 'operation', message: {
+        role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Please check whether the agent is listed.' }] } }) + '\n');
+    } else {
+      await history.close();
+      await f.restart();
+      history = openHistory();
+      const startup = Date.now() + 1000;
+      t.mock.getter(require('node:perf_hooks').performance, 'timeOrigin', () => startup);
+    }
     const originalJournal = fs.readFileSync(file, 'utf8'), view = await preview();
     assert.equal(view.execution.canContinueOnDevice, true);
     assert.equal(view.historyRecovery.reasonCode, 'HISTORY_RETIRED_TOOL_RECEIPT');
     await assert.rejects(history.exportPortable(id), { code: 'HISTORY_UNRESOLVED_TOOLS' });
+    await assert.rejects(history.prepareContinuation(id, { refresh: true }), { code: 'HISTORY_UNRESOLVED_TOOLS' });
     const recovery = await history.prepareContinuation(id, { refresh: true, allowRetiredTools: true });
     const opened = await f.bridge.open({ ...options(f), deviceHistoryRecovery: recovery });
     assert.ok(opened.ok, opened.reason);
@@ -439,7 +463,7 @@ test('an ended Pi turn with an unknown publication accepts only new messages in 
     await send(resumed.session, 'Summarize the result');
     assert.deepEqual(newArchive.messages.filter(message => message.role === 'user').map(message => message.text),
       ['Check whether the agent is listed', 'Summarize the result']);
-    fs.appendFileSync(file, JSON.stringify({ type: 'message', id: 'new-command', parentId: 'ended',
+    fs.appendFileSync(file, JSON.stringify({ type: 'message', id: 'new-command', parentId: outcome === 'ended' ? 'ended' : 'operation',
       message: { role: 'user', content: 'Another request on the original executor' } }) + '\n');
     await assert.rejects(history.verifyRetiredToolSend(id, active, sources), { code: 'HISTORY_UNRESOLVED_TOOLS' });
   } finally { await history.close(); }

@@ -178,8 +178,7 @@
                    */
                   '<div class="cp-modelwrap">' +
                     '<button class="cp-modelbtn" id="cpModelBtn" title="用哪个模型">' +
-                      '<svg viewBox="0 0 24 24"><path d="M12 3l1.6 4.6L18 9.2l-4.4 1.6L12 15.4l-1.6-4.6L6 9.2l4.4-1.6z"/>' +
-                        '<path d="M18 15l.8 2.2L21 18l-2.2.8L18 21l-.8-2.2L15 18l2.2-.8z"/></svg>' +
+                      WorkComposer.icons.model +
                       '<span id="cpModelName">选择模型</span>' +
                     '</button>' +
                     '<div class="cp-modelpop" id="cpModelPop"></div>' +

@@ -865,8 +865,7 @@
     if (chatRoot?.dataset?.firstSendDraftId) delete chatRoot.dataset.firstSendDraftId;
     if (!first) _restoreConversationDraft(_draftKey);
     if (inputFiles.length) _messageAttachments?.addReferences(inputFiles);
-    if (global.WorkIntent) WorkIntent.showGoal(_mount(), _sessionOptions, 'nchat');
-    _mount();
+    if (global.WorkIntent) WorkIntent.showGoal(chatRoot, _sessionOptions, 'nchat');
     if (cachedSnapshot) {
       if (launchOptions.chatTitle && global.ChatChrome) ChatChrome.resume(launchOptions.chatTitle);
       _render();
@@ -887,6 +886,9 @@
       // chat composer has a different attachment controller and is empty on
       // first mount, so relying on it drops files when switching to a Runner
       // runtime (Qwen/DeepSeek/Codex) before sending.
+      // Focus while the catalog and native receipt are pending, so the next
+      // draft can be typed immediately. Do not steal focus when the send settles.
+      focusLater();
       const accepted = await _send(first, {
         requestedAt, homeDraft,
         inputPreparation: initialInputPreparation,
@@ -894,7 +896,6 @@
         skills: initialSkills,
         attachments: Array.isArray(_sessionOptions.attachments) ? _sessionOptions.attachments : [],
       });
-      focusLater();
       return accepted;
     }
     const cardEpoch = _viewEpoch;

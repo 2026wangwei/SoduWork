@@ -15,6 +15,7 @@
     project: '<path d="M3 7V5a2 2 0 0 1 2-2h5l3 4h6a2 2 0 0 1 2 2v10H3Z"/>',
     date: '<rect x="4" y="5" width="16" height="16" rx="3"/><path d="M8 3v4m8-4v4M4 11h16"/>',
     arrow: '<path d="M4 12h15m-6-6 6 6-6 6"/>',
+    plus: '<path d="M5 12h14M12 5v14"/>',
     check: '<path d="m5 12 4 4L19 6"/>',
     clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/>',
     flag: '<path d="M6 21V4"/><path d="M6 5c4-3 8 3 12 0v9c-4 3-8-3-12 0Z"/>',
@@ -31,17 +32,24 @@
   function assignable(task) { return (global.RequirementAssignment?.eligible(task) ?? global.ChatTaskController?.isPickableTask(task)) === true; }
   function project(task, ctx) { return ctx.projects?.get(String(task.projectId)) || task.projectName || (task.projectId ? '项目 ' + String(task.projectId).slice(0, 8) : '未关联项目'); }
   function human(task) { return task.assigneeName || (task.assigneeUserId ? '成员 ' + String(task.assigneeUserId).slice(0, 6) : '未指定负责人'); }
-  function owner(task) {
+  function owner(task, compact) {
     const value = R.owner(task);
     const brand = global.AgentBrand;
-    const engine = value.kind === 'agent' && brand?.canonical(
-      task.ai.engine || {displayName: String(value.name).split(' · ').at(-1), name: value.name});
+    // Hub seat labels end in the runtime name, even on multi-device accounts.
+    const runtime = value.kind === 'agent' && String(value.name).split(' · ').at(-1).trim();
+    const engine = runtime && brand?.canonical(task.ai.engine || {displayName: runtime, name: value.name});
+    const branded = engine && engine !== 'custom';
+    let name = value.name;
+    if (compact && runtime) {
+      name = (branded && brand.LABELS?.[engine]) || runtime;
+      if (name.endsWith('的电脑')) name = 'AI';
+    }
     const avatar = value.kind === 'person'
       ? '<span class="rq-owner-avatar" aria-hidden="true">' + esc(Array.from(value.name.trim())[0] || '人') + '</span>'
-      : engine && engine !== 'custom' ? brand.html(engine, {className: 'rq-owner-brand'})
+      : branded ? brand.html(engine, {className: 'rq-owner-brand'})
       : '<span class="rq-owner-avatar is-' + esc(value.kind) + '" aria-hidden="true">' + icon(value.kind) + '</span>';
-    return '<span class="rq-owner" title="' + esc((value.kind === 'agent' ? '执行智能体：' : '负责人：') + value.name) + '">' +
-      avatar + '<span' + (value.kind === 'unassigned' ? '' : ' data-user-content') + '>' + esc(value.name) + '</span></span>';
+    return '<span class="rq-owner" title="' + esc((value.kind === 'agent' ? '执行智能体：' : '负责人：') + name) + '">' +
+      avatar + '<span' + (value.kind === 'unassigned' ? '' : ' data-user-content') + '>' + esc(name) + '</span></span>';
   }
   // Creator and owner are distinct roles; display a dash when legacy records lack names.
   function creator(task) {
@@ -106,7 +114,7 @@
       (state.group !== 'stage' ? stageBadge(task) : '') +
       (projectMarkup || date ? '<span class="rq-card-context">' + projectMarkup +
         (date ? '<span class="rq-card-due">' + date + '</span>' : '') + '</span>' : '') +
-      '<span class="rq-card-meta">' + owner(task) + '<span class="rq-card-trailing">' + timestamp(task, true) + '</span></span></button>' +
+      '<span class="rq-card-meta">' + owner(task, true) + '<span class="rq-card-trailing">' + timestamp(task, true) + '</span></span></button>' +
       (moving ? '<div class="rq-card-moving" role="status"><span class="rq-moving-spinner" aria-hidden="true"></span>正在变更状态…</div>' : '') + '</article>';
   }
   function groups(list, state, ctx) {
@@ -135,7 +143,7 @@
           (stage ? icon(id) : icon(state.group === 'owner' ? 'person' : 'project')) + '<span' + (stage || id === '__none' ? '' : ' data-user-content') + '>' + esc(title) +
           '</span><em>' + items.length + '</em></h2>' + (stage && hint ? '<p class="rq-lane-hint" title="' + esc(hint) + '">' + esc(compactHints[id] || hint) + '</p>' : '') + '</div>' +
           (!archived && stage && ['intake', 'ready'].includes(id) ? '<button type="button" class="rq-column-add" data-rq-create="' + id +
-            '" aria-label="在' + esc(title) + '新建需求">＋</button>' : '') + '</header>' +
+            '" aria-label="在' + esc(title) + '新建需求">' + icon('plus') + '</button>' : '') + '</header>' +
           '<div class="rq-lane-cards" id="' + domId + '" tabindex="0" role="region" aria-labelledby="' + domId + '-title">' +
           (items.length ? items.slice(0, limit).map(task => card(task, state, ctx)).join('') : '<p class="rq-lane-empty">暂无需求</p>') +
           (items.length > limit ? '<button type="button" class="rq-more-cards" data-rq-more="' + esc(id) + '">再显示 ' + Math.min(40, items.length - limit) + ' 条</button>' : '') + '</div></section>';

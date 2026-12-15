@@ -161,10 +161,7 @@
       const selected = state.nextAccessPolicy || state.accessPolicy;
       if (row.dataset.accessMode === selected?.mode) { close(true); return; }
       const token = ++generation, activeRef = ref;
-      const anchorRect = button.getBoundingClientRect();
-      const anchor = { left: anchorRect.left, top: anchorRect.top, width: anchorRect.width,
-        height: anchorRect.height, screenX: Number(global.screenX) + anchorRect.left,
-        screenY: Number(global.screenY) + anchorRect.top };
+      const anchor = global.WorkComposer.permissionAnchor(button, pop);
       // Hide the picker before waiting for native confirmation. Leaving it
       // open and disabled makes the UI look frozen behind the second dialog.
       close(false);

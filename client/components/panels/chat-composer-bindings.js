@@ -126,9 +126,28 @@
     }
     return {active, state, async runtimes(force = false) { await load(force === true); return {ok:!error, reason:error, runtimes:catalog,
         availableRuntimes:catalog, missing, checkedAt, retryable}; },
-      selectRuntime(id) {
-        const runtime = catalog.find(item => item.id === id);
-        if (!active() || !runtime) return {ok:false, reason:'请选择当前可用的 Agent'};
+      async selectRuntime(id) {
+        const unavailable = {ok:false, reason:'请选择当前可用的 Agent'};
+        if (!active() || !loaded || error || !catalog.some(item => item.id === id)) return unavailable;
+        const requested = scope(), ref = ctx._ref, bridge = api();
+        let health;
+        // An open draft menu can outlive the vendor login. Recheck only the
+        // chosen Runner and use its current permission contract for this click.
+        if (id !== 'pi') {
+          if (typeof bridge?.probe === 'function') {
+            const generation = loadGeneration;
+            health = await bridge.probe(id);
+            if (generation !== loadGeneration) return unavailable;
+            if (!health?.ok) return { ...unavailable, reason:health?.reason || unavailable.reason,
+              unavailable:{ ok:false, state:health?.state || 'unknown' } };
+          } else {
+            await load(true);
+          }
+        }
+        const row = catalog.find(item => item.id === id);
+        if (!matches(requested) || ctx._ref !== ref || !loaded || error || !row) return unavailable;
+        const runtime = health ? { ...row, availability:health } : row;
+        if (health) catalog = catalog.map(item => item === row ? runtime : item);
         const mode = ctx._sessionOptions.accessMode || (ctx._sessionOptions.mode === 'readonly' || defaultMode === 'readonly' ? 'readonly' : '');
         const accessControl = runtimeAccess(runtime);
         if (mode && (accessControl?.supported !== true || !accessControl.modes?.includes(mode)))

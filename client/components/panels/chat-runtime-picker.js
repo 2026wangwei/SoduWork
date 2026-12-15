@@ -68,6 +68,8 @@
       missing.replaceChildren(...rows.slice(0, 6).map(row => {
         const icon = node('span', '', 'wc-runtime-missing-icon');
         icon.dataset.runtimeMissing = row.id || ''; icon.title = tx(row.displayName || row.id || '');
+        if (row.availability?.state === 'unauthed') icon.title += ' · ' + tx('需登录');
+        if (row.availability?.state === 'unknown') icon.title += ' · ' + tx('待检测');
         icon.setAttribute('aria-hidden', 'true');
         const brand = global.AgentBrand?.element?.(row.id, { document });
         if (brand) icon.append(brand); else icon.textContent = '•';
@@ -78,7 +80,7 @@
       const names = rows.map(row => tx(row.displayName || row.id)).filter(Boolean).join('、');
       missing.setAttribute('aria-label', tx('缺失的执行底座') + (names ? '：' + names : ''));
       const cloud = !!options.state().cloudHandoff;
-      more.textContent = tx('更多'); more.title = tx(cloud ? '打开云端电脑，安装或修复云端底座' : '打开 Agent 管理，安装或修复执行底座');
+      more.textContent = tx(cloud ? '云端电脑' : '管理底座'); more.title = tx(cloud ? '打开云端电脑，安装或修复云端底座' : '打开 Agent 管理，安装或修复执行底座');
       more.setAttribute('aria-label', tx(cloud ? '打开云端电脑' : '打开 Agent 管理'));
     }
     function attachFooter() {
@@ -113,7 +115,7 @@
       const title = node('span'); title.append(node('b', tx('选择执行底座')));
       heading.append(title, node('em', rows.length + ' ' + tx('个底座')));
       const host = node('div', '', 'cp-runtime-rows');
-      const groups = [[tx('推荐'), rows.filter(row => row.group !== 'more')], [tx('更多底座'), rows.filter(row => row.group === 'more')]];
+      const groups = [[tx('推荐'), rows.filter(row => row.group !== 'more')], [tx('其他底座'), rows.filter(row => row.group === 'more')]];
       for (const [label, group] of groups) {
         if (!group.length) continue;
         host.append(node('div', label, 'cp-runtime-group' + (label === tx('推荐') ? ' is-first' : '')));
@@ -128,7 +130,7 @@
           const runtimeHealth = runtime.availability || {};
           const rawVersion = runtime.version || runtimeHealth.version || runtimeHealth.detectedVersion || '';
           const runtimeVersion = global.AgentBrand?.version({ key: runtime.id, version: rawVersion }) || rawVersion;
-          const runtimeReady = runtimeHealth.ok === true || (Array.isArray(result && result.availableRuntimes) && result.availableRuntimes.some(row => row && row.id === runtime.id)) || (!Array.isArray(result && result.availableRuntimes) && runtime.id === 'pi');
+          const runtimeReady = runtimeHealth.authStatus !== 'unknown' && (runtimeHealth.ok === true || (Array.isArray(result && result.availableRuntimes) && result.availableRuntimes.some(row => row && row.id === runtime.id)) || (!Array.isArray(result && result.availableRuntimes) && runtime.id === 'pi'));
           const runtimeChecking = refreshing || checkingId === runtime.id;
           choice.disabled = refreshing;
           const copy = node('span', '', 'cp-runtime-copy');
@@ -143,18 +145,31 @@
           mode.title = mode.textContent; head.append(mode);
           copy.append(head);
           const meta = node('span', '', 'cp-runtime-meta');
-          const state = node('em', runtimeChecking ? tx('检测中') : (runtimeReady ? tx('可用') : (selected ? '' : tx('待检测'))), 'cp-runtime-state');
+          const state = node('em', runtimeChecking ? tx('检测中') : (runtimeReady ? tx('可用') : tx('待检测')), 'cp-runtime-state');
           state.title = state.textContent;
           state.dataset.state = runtimeChecking ? 'checking' : (runtimeReady ? 'ready' : 'unknown'); state.hidden = selected && !runtimeChecking;
-          const check = node('b', '✓', 'wc-check'); check.setAttribute('aria-label', tx('当前底座')); check.hidden = !selected || runtimeChecking;
+          const check = node('b', '', 'wc-check');
+          check.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 8.2 2.4 2.4L12 5.3"/></svg>';
+          check.setAttribute('aria-label', tx('当前底座')); check.hidden = !selected || runtimeChecking;
           meta.append(state, check); choice.append(copy, meta); host.append(choice);
         }
       }
       if (!host.children.length) host.append(node('div', tx('暂时没有可用执行底座'), 'cp-runtime-empty'));
       const status = node('p', '', 'nchat-access-status'); status.setAttribute('role', 'status'); status.hidden = true;
       if (refreshing) { status.hidden = false; status.textContent = tx('正在读取可用执行底座…'); }
-      pop.replaceChildren(heading, host, status);
-      attachFooter();
+      pop.classList.toggle('is-cloud', cloud);
+      const previous = pop.querySelector('.cp-runtime-rows');
+      if (previous?.replaceWith) {
+        // Leave the focused search input in place across inventory updates.
+        pop.querySelector('.cp-runtime-heading em').textContent = rows.length + ' ' + tx('个底座');
+        pop.querySelector('.cp-runtime-heading b').textContent = tx('选择执行底座');
+        previous.replaceWith(host);
+        pop.querySelector('.nchat-access-status').replaceWith(status);
+      } else {
+        pop.replaceChildren(heading, host, status);
+        attachFooter();
+      }
+      if (!pop.hidden) global.WorkComposer.syncRuntimePicker?.(pop, !previous);
     }
     function loadAvailability(force = false) {
       const state = options.state(), identity = syncScope(state);
@@ -253,7 +268,9 @@
       // Keep the same conversation's last inventory visible during ordinary expiry only.
       // Scope changes and explicit invalidations clear availability before this point.
       if (availability?.ok) renderPicker(availability, !cached); else renderLoading();
-      pop.hidden = false; button.setAttribute('aria-expanded', 'true'); position();
+      pop.hidden = false; button.setAttribute('aria-expanded', 'true');
+      global.WorkComposer.syncRuntimePicker?.(pop, true);
+      position();
       if (cached) return;
       const pending = loadAvailability(), token = generation;
       try {
@@ -278,9 +295,18 @@
       const status = pop.querySelector('[role=status]'); if (status) { status.hidden = false; status.textContent = tx('正在切换…'); }
       request = (async () => {
         try {
-          const result = options.state().draftOnly ? options.draft.selectRuntime(selectedId)
+          const result = options.state().draftOnly ? await options.draft.selectRuntime(selectedId)
             : await api().selectAgent(activeRef, selectedId);
           if (token !== generation || !currentScope(identity)) return false;
+          if (result?.unavailable && availability) {
+            const rows = rowsFrom(availability);
+            const failed = rows.find(row => row.id === selectedId);
+            availability = { ...availability, retryable:true,
+              availableRuntimes: rows.filter(row => row.id !== selectedId),
+              missing: [...(availability.missing || []), ...(failed ? [{ ...failed, availability:result.unavailable }] : [])] };
+            paintMissing(availability);
+            options.runtimeAvailability?.(availability);
+          }
           if (!result?.ok) throw Error(result?.reason || '切换未完成，原会话已保留');
           checkingId = ''; options.runtimeSelected?.(result); close(); return true;
         } catch (error) {

@@ -431,7 +431,7 @@ function _agPresentation(a, ak) {
   const missingAdapter = state === 'missing' && a.key === 'dsh';
   const guideLabel = a.key === 'museapp' ? '配置服务' : a.installSupported === false ? '平台说明' : '安装说明';
   const primaryLabel = manualSetup ? _agTx(guideLabel) : { missing: missingAdapter ? '安装适配器' : '装上', setup: '准备组件', disabled: '启用', broken: '修复安装',
-    nollm: '选择模型', unauthed: login ? '连接 Codex' : '查看登录说明', unknown: '重新探测', runnerUpdate: '查看更新说明' }[state] || '测一下';
+    nollm: '选择模型', unauthed: login ? '连接 Codex' : '查看登录说明', unknown: '重新探测', runnerUpdate: '查看更新说明' }[state] || '测试';
   const vendorAlternative = state === 'nollm' && a.vendorModels === true;
   const untestedAccount = state === 'ready' && a.modelPick === false && a.auth !== 'authed';
   const label = remoteSetup ? '待配置' : platformLimited ? '无适用安装包' : missingAdapter ? '缺少适配器'
@@ -439,7 +439,7 @@ function _agPresentation(a, ak) {
   const reason = remoteSetup ? _agTx(a.installHow || a.configHow) : platformLimited ? _agTx('当前执行机没有适用的一键安装包。')
     : vendorAlternative ? _agTx('登录厂商 CLI 后，可在本机对话中选择账号模型。在此选择企业模型可测试企业连接。')
     : untestedAccount && (a.cliModelConfig || a.configurationRequirement === 'gateway') && a.configHow ? _agTx(a.configHow)
-    : untestedAccount ? _agTx('已发现执行程序。在此执行机完成厂商账号配置后，点击「测一下」验证。')
+    : untestedAccount ? _agTx('请先在此执行机配置厂商账号，再点击「测试」。')
     : missingAdapter ? _agTx(a.desktopAppDetected === true
     ? '已检测到 DeepSeek Harness App。安装 dsh-acp 适配器后即可配置执行。' : '未找到命令行适配器 dsh-acp。')
     : state === 'bad' ? _agMessage(null, '已安装，实际测试未通过。请查看下方测试结果并处理后重试。')
@@ -543,13 +543,23 @@ function _agMachineHtml(m) {
       ? '<div class="ag-warn">' + _agTx('尚未配置 SoduWork 模型。需要企业模型的底座可在「我的模型」中配置。') + '</div>'
       : '') +
     (okN === 0 && testN > 0
-      ? '<div class="cfg-notice"><b>还没有测通的助手</b><span>点任一已安装助手上的「测一下」，会真跑一轮最小的活。</span></div>'
+      ? '<div class="cfg-notice"><span>' + esc(_agTx(_AG_PROBE_NOTICE)) + '</span></div>'
       : '') +
     (list.length
       ? '<div class="ag-grid">' + list.map(a => _agRowHtml(a, m)).join('') + '</div>'
       : '<div class="rn-none">' + _AG_ICON + '<div><b>这台机器上探不到助手</b><span>' +
         esc(env.why || '它可能刚掉线，请稍后重新打开这一页。') + '</span></div></div>') +
   '</section>';
+}
+
+const _AG_PROBE_NOTICE = '测试会发起真实请求，可能产生用量。';
+const _AG_DETAIL_CHEVRON = '<svg aria-hidden="true" viewBox="0 0 20 20"><path d="m7.5 4.5 5.5 5.5-5.5 5.5"/></svg>';
+function _agProbeButton(ak) {
+  const job = _agJobs[ak], busy = job?.state === 'running', testing = busy && job.action === 'probe';
+  const icon = testing ? 'M17 10a7 7 0 1 1-7-7' : 'M5.5 4.6a1 1 0 0 1 1.52-.86l9 5.4a1 1 0 0 1 0 1.72l-9 5.4a1 1 0 0 1-1.52-.86z';
+  return '<button type="button" class="btn-mini primary ag-test" data-aprobe="' + esc(ak) + '" title="' +
+    esc(_agTx(_AG_PROBE_NOTICE)) + '"' + (busy ? ' disabled' : '') + (testing ? ' aria-busy="true"' : '') +
+    '><svg aria-hidden="true" viewBox="0 0 20 20"><path d="' + icon + '"/></svg>' + (testing ? '测试中…' : '测试') + '</button>';
 }
 
 /* One card per agent. Brand identifies the runtime; status describes availability. */
@@ -588,12 +598,13 @@ function _agRowHtml(a, m) {
     '</button>' +
 
     '<div class="ag-quick">' +
-      '<button class="btn-mini primary" ' + ({ probe: 'data-aprobe', install: 'data-ainstall',
-        details: 'data-atoggle', refresh: 'data-arefresh', configure: 'data-aconfigure', uninstall: 'data-aunin' }[status.primaryAction]) + '="' + esc(ak) + '"' +
-        (status.configMode ? ' data-config-mode="' + status.configMode + '"' : '') +
-        (busy ? ' disabled' : '') + '>' + status.primaryLabel + '</button>' +
-      (p.at ? '<span class="ag-l2-t">' + (status.probeCurrent ? '上次测：' : '历史测试：') + _agAgo(p.at) + '</span>' : '<span></span>') +
-      (s === 'runnerUpdate' || a.cleanupOnly ? '' : '<button class="btn-mini ag-more" data-atoggle="' + esc(ak) + '">详情</button>') +
+      (status.primaryAction === 'probe' ? _agProbeButton(ak) :
+        '<button type="button" class="btn-mini primary" ' + ({ install: 'data-ainstall',
+          details: 'data-atoggle', refresh: 'data-arefresh', configure: 'data-aconfigure', uninstall: 'data-aunin' }[status.primaryAction]) + '="' + esc(ak) + '"' +
+          (status.configMode ? ' data-config-mode="' + status.configMode + '"' : '') +
+          (busy ? ' disabled' : '') + '>' + status.primaryLabel + '</button>') +
+      (p.at ? '<span class="ag-l2-t">' + (status.probeCurrent ? '上次测试：' : '历史测试：') + _agAgo(p.at) + '</span>' : '') +
+      (s === 'runnerUpdate' || a.cleanupOnly ? '' : '<button type="button" class="btn-mini ag-more" data-atoggle="' + esc(ak) + '" aria-haspopup="dialog">详情' + _AG_DETAIL_CHEVRON + '</button>') +
     '</div>' +
   '</article>';
 }
@@ -812,7 +823,7 @@ function _agBodyHtml(a, s, ak) {
       ('安装包已包含 ' + esc(a.name || a.key) +
           '；升级 SoduWork 时会一起升级，不需要单独安装、更新或卸载。') + '</span></div>' : '') +
     /* Continue directly from an installation or repair to its first execution test. */
-    (status.canProbe ? '<div class="ag-ops"><button class="btn-mini primary" data-aprobe="' + esc(ak) + '"' + dis + '>测一下</button></div>' : '') +
+    (status.canProbe ? '<div class="ag-ops">' + _agProbeButton(ak) + '</div>' : '') +
     (externalSetup ? '<div class="ag-cfg"><b>' + _agTx(status.guideLabel) + '</b>' +
       (a.installHow ? '<span>' + esc(_agTx(a.installHow)) + '</span>' : '') +
       (/^https:\/\//i.test(a.source || '') ? '<button class="btn-mini" data-aguide="' +

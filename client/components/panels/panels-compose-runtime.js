@@ -149,7 +149,7 @@
       ? "<div class='cp-runtime-group is-first'>" + _rtText('推荐') + "</div>" + recommended.map(rowHtml).join('')
       : '';
     if (more.length) {
-      html += "<div class='cp-runtime-group'>" + _rtText('更多底座') + "</div>" +
+      html += "<div class='cp-runtime-group'>" + _rtText('其他底座') + "</div>" +
         more.map(rowHtml).join('');
     }
     return html || "<div class='cp-runtime-empty'>" + _rtText('暂时没有可用执行底座') + "</div>";
@@ -178,14 +178,14 @@
       label: _rtText('执行底座'), value: 'Pi',
       title: _rtText('选择本次会话的 Agent 底座'), popup: true, chevron: false,
     }) +
-      "<div class='wc-popover cp-runtime-pop' id='cpRuntimePop'>" +
+      "<div class='wc-popover cp-runtime-pop' id='cpRuntimePop' role='dialog' aria-label='" + escapeText(_rtText('选择执行底座')) + "'>" +
       "<div class='cp-runtime-heading'><span><b>" + _rtText('选择执行底座') + "</b>" +
       "<small>" + _rtText('选择一个底座完成本次会话') + "</small></span>" +
       "<em id='cpRuntimeCount'>" + catalog.length + " " + _rtText('个底座') + "</em></div>" +
       "<div class='cp-runtime-rows' id='cpRuntimeRows'>" + rowsHtml() + '</div>' +
       "<span class='wc-runtime-availability cp-runtime-availability-footer' id='cpRuntimeAvailability' hidden>" +
         "<span class='wc-runtime-missing' id='cpRuntimeMissing' role='img' aria-label='" + escapeText(_rtText('缺失的执行底座')) + "'></span>" +
-        "<button type='button' class='wc-runtime-more' id='cpRuntimeMore' data-runtime-more hidden>" + escapeText(_rtText('更多')) + "</button>" +
+        "<button type='button' class='wc-runtime-more' id='cpRuntimeMore' data-runtime-more hidden>" + escapeText(_rtText('管理底座')) + "</button>" +
       "</span></div>";
   }
 
@@ -205,6 +205,8 @@
         const item = document.createElement('span');
         item.className = 'wc-runtime-missing-icon'; item.dataset.runtimeMissing = row.id;
         item.title = _rtText(row.displayName);
+        if (row.availability?.state === 'unauthed') item.title += ' · ' + _rtText('需登录');
+        if (row.availability?.state === 'unknown') item.title += ' · ' + _rtText('待检测');
         item.setAttribute('aria-hidden', 'true');
         const brand = global.AgentBrand?.element?.(row.id, { document });
         if (brand) item.append(brand); else item.textContent = '•';
@@ -219,7 +221,7 @@
         missingWrap.parentElement === runtimeWrap);
       const names = rows.map(row => _rtText(row.displayName)).join('、');
       missingHost.setAttribute('aria-label', _rtText('缺失的执行底座') + (names ? '：' + names : ''));
-      missingMore.textContent = _rtText('更多'); missingMore.title = _rtText(location === 'cloud'
+      missingMore.textContent = _rtText(location === 'cloud' ? '云端电脑' : '管理底座'); missingMore.title = _rtText(location === 'cloud'
         ? '打开云端电脑，安装或修复云端底座' : '打开 Agent 管理，安装或修复执行底座');
       missingMore.setAttribute('aria-label', _rtText(location === 'cloud' ? '打开云端电脑' : '打开 Agent 管理'));
     }
@@ -285,10 +287,10 @@
         // without guessing which one is installed on their remote machine.
         status.hidden = location !== 'cloud' && on && !checking && !(result && !result.ok);
         status.dataset.state = checking ? 'checking'
-          : result == null ? 'unknown' : result.ok ? 'ready'
+          : result == null || result.ok && result.authStatus === 'unknown' ? 'unknown' : result.ok ? 'ready'
             : ['auth', 'unauthed', 'nollm'].includes(result.state) ? 'warning' : 'error';
         status.textContent = loadingModels ? _rtText('正在加载模型…') : checking ? _rtText('检测中')
-          : result == null ? _rtText('待检测')
+          : result == null || result.ok && result.authStatus === 'unknown' ? _rtText('待检测')
             : result.ok ? _rtText('可用')
               : (['auth', 'unauthed'].includes(result.state) ? _rtText('需登录')
                 : result.state === 'nollm' ? _rtText('缺少模型') : _rtText('不可用'));
@@ -296,6 +298,7 @@
       }
     });
     if (popup?.classList.contains('show')) {
+      global.WorkComposer.syncRuntimePicker?.(popup);
       global.WorkComposer.placeRuntime(button, popup);
       // Model/access labels can change the centered toolbar after this paint.
       global.requestAnimationFrame?.(() => {

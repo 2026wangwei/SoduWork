@@ -931,26 +931,52 @@
       }
     };
     try {
-    if (ctx._composerControls?.waitForAccess) {
+    const starter = textOverride && (ordinaryFirst || sendOptions?.homeDraft?.readyCapabilities)
+      ? sendOptions?.homeDraft : null;
+    if (ctx._composerControls?.waitForAccess || starter?.readyCapabilities) {
       // Preflight can fetch the model directory before any message is admitted.
       // Keep the draft intact and show the same bounded submission state here.
       const accessToken = ctx._beginSendState?.();
+      // A starter prompt has already left the home composer. Use the same
+      // transient row as history reattachment, never the native transcript.
+      // Skip this render entirely if preflight completes in the same tick.
+      const preview = starter && composerPreflight && setTimeout(() => {
+        if (ctx._sendPreflight !== composerPreflight || accessEpoch !== ctx._viewEpoch ||
+            sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope()) return;
+        composerPreflight.historyMessage = { text: textOverride, sentAt: sendOptions.requestedAt,
+          attachments: ctx._pendingAttachmentNames.slice(), plugins: sendOptions.plugins || [] };
+        if (!ctx._snap) ctx._snap = { status: 'idle', messages: [], tools: [] };
+        ctx._render();
+      }, 0);
       try {
-        if (!await ctx._composerControls.waitForAccess()) return false;
+        if (starter?.readyCapabilities) {
+          const capabilities = await starter.readyCapabilities();
+          if (accessEpoch !== ctx._viewEpoch || sendScopeEpoch !== ctx._draftScopeEpoch ||
+              sendOwnerScope !== ctx._draftOwnerScope()) return false;
+          if (!capabilities || ctx._sessionOptions.adapterId !== starter.adapterId)
+            throw Error('执行选项尚未确认，请稍候重试；输入已保留。');
+          ctx._sessionCaps = ctx._sessionOptions.capabilities = capabilities;
+        }
+        if (ctx._composerControls?.waitForAccess && !await ctx._composerControls.waitForAccess()) return false;
       } catch (error) {
         if (accessEpoch === ctx._viewEpoch && sendScopeEpoch === ctx._draftScopeEpoch &&
             sendOwnerScope === ctx._draftOwnerScope()) {
           const reason = String(error?.message || '发送前检查失败，请重试');
           sendOptions?.onRefusal?.(error?.detail);
           if (ctx._runtimeBusy()) global.petSay?.(reason);
-          else ctx._fail('这一轮没发出去', reason);
+          else ctx._fail('这一轮没发出去', reason, starter ? { text: starter.text, files: starter.files || [],
+            skills: sendOptions.skills || [], plugins: sendOptions.plugins || [] } : null);
         }
         return false;
       } finally {
+        if (preview) clearTimeout(preview);
         ctx._finishSendState?.(accessToken);
       }
     }
     if (accessEpoch !== ctx._viewEpoch || sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope()) return false;
+    // While the check was in flight the user may have kept typing. Never
+    // submit their newer text (even a retyped identical draft) on the old click.
+    if (textOverride == null && (entryInput !== input?.value || entryRevision !== input?.dataset?.editRevision)) return false;
     if ((ctx._snap?.modelSelection?.model || ctx._model)?.unavailable) {
       const reason = '原本地模型已删除或不可用，请主动选择可用模型后继续发送';
       sendOptions?.onRefusal?.(reason);
@@ -1140,6 +1166,7 @@
       if (retrySource && sendDraftKey === recoveryKey) ctx._restoreConversationDraft(intentId);
       else ctx._rememberConversationDraft();
       // Paint the submitted turn while the main process stages its durable receipt.
+      delete composerPreflight.historyMessage;
       ctx._pending = text; ctx._pendingSentAt = sentAt;
       ctx._pendingAttachmentNames = attachmentNames; ctx._pendingPlugins = resolvedPlugins;
       ctx._pendingBaseline = { messageCount: 0, submissionId: attemptId };

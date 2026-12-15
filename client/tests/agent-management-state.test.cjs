@@ -225,6 +225,27 @@ test('unknown Codex login keeps installation facts but offers connection instead
   assert.equal(status.state, 'unknown');
 });
 
+test('agent list and details display the probe warning and distinguish busy jobs', () => {
+  const f = fixture(), agent = { ...base };
+  const card = () => f.context._agRowHtml(agent, machine([agent]));
+  const detail = () => f.context._agBodyHtml(agent, 'ready', 'computer~opencode');
+  const probe = render => render().match(/<button [^>]*data-aprobe="computer~opencode"[^>]*>.*?<\/button>/)?.[0] || '';
+  assert.match(card(), /data-atoggle="computer~opencode" aria-haspopup="dialog">详情<svg aria-hidden="true"/);
+  for (const render of [card, detail]) {
+    const html = probe(render);
+    assert.match(html, /title="测试会发起真实请求，可能产生用量。"/);
+    assert.match(html, /<svg aria-hidden="true".*<\/svg>测试<\/button>/);
+    assert.doesNotMatch(html, /disabled|aria-busy/);
+  }
+  f.run("_agJobs['computer~opencode'] = { state:'running', action:'probe', startedAt:Date.now(), lines:[] }");
+  for (const render of [card, detail]) assert.match(probe(render), /disabled aria-busy="true".*测试中…/);
+  f.run("_agJobs['computer~opencode'].action = 'update'");
+  for (const render of [card, detail]) {
+    assert.match(probe(render), /disabled/);
+    assert.doesNotMatch(probe(render), /aria-busy|测试中/);
+  }
+});
+
 test('unknown Codex installation offers refresh in the card and details', () => {
   const f = fixture(), agent = { ...base, key: 'codex', installed: false, setupState: 'unknown' };
   const card = f.context._agRowHtml(agent, machine([agent]));

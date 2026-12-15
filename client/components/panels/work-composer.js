@@ -16,6 +16,11 @@
     .replace(/>/g, '&gt;').replace(/\"/g, '&quot;');
 
   const ICONS = Object.freeze({
+    thinking: '<svg viewBox="0 0 20 20"><path d="M10 2.5v3m0 9v3M2.5 10h3m9 0h3M4.7 4.7l2.1 2.1m6.4 6.4 2.1 2.1m0-10.6-2.1 2.1m-6.4 6.4-2.1 2.1"/><circle cx="10" cy="10" r="3.2"/></svg>',
+    model: '<svg class="model-mark" viewBox="0 0 32 32" aria-hidden="true">' +
+      '<path fill="#167ed2" d="M2 9.5 15 17v14L3.6 24.4A3.2 3.2 0 0 1 2 21.6Z"/>' +
+      '<path fill="#0cb09c" d="M30 9.5 17 17v14l11.4-6.6a3.2 3.2 0 0 0 1.6-2.8Z"/>' +
+      '<path fill="#f3a135" fill-rule="evenodd" d="M3 7.8 14.4 1.2a3.2 3.2 0 0 1 3.2 0L29 7.8l-13 7.5ZM11 7.8l5 2.9 5-2.9-5-2.9Z"/></svg>',
     folder: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
     shield: '<svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.8-2.8 8-7 10-4.2-2-7-5.2-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg>',
     shieldAlert: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.8-2.8 8-7 10-4.2-2-7-5.2-7-10V6z"/><path d="M12 7.5v5"/><circle cx="12" cy="16" r=".85" fill="currentColor" stroke="none"/></svg>',
@@ -250,6 +255,19 @@
     };
   }
 
+  // Capture the open menu before dismissing it. Its left edge may already
+  // have shifted to fit a narrow panel or a toolbar with several controls.
+  function permissionAnchor(button, popup) {
+    const trigger = button?.getBoundingClientRect();
+    if (!trigger) return;
+    const menu = popup?.getBoundingClientRect();
+    const visible = menu?.width > 0 && menu.height > 0;
+    const left = visible ? menu.left : trigger.left;
+    return { left, top: trigger.top, width: trigger.width, height: trigger.height,
+      screenX: global.screenX + left, screenY: global.screenY + trigger.top,
+      ...(visible ? { menuEdge: menu.top < trigger.top ? menu.bottom : menu.top } : {}) };
+  }
+
   function placeMore(button, popup) {
     if (!button || !popup || popup.hidden) return;
     const host = popup.closest('.desk-panel');
@@ -278,14 +296,16 @@
     const origin = parent ? parent.getBoundingClientRect() : { left: 0, top: 0 };
     const originLeft = origin.left + (parent?.clientLeft || 0) - (parent?.scrollLeft || 0);
     const originTop = origin.top + (parent?.clientTop || 0) - (parent?.scrollTop || 0);
-    const width = Math.min(320, global.innerWidth - edge * 2);
+    const runtimeGrid = popup.classList?.contains('cp-runtime-pop');
+    const width = Math.min(runtimeGrid ? 432 : 320, global.innerWidth - edge * 2);
     const above = Math.max(0, anchor.top - edge - gap);
     const below = Math.max(0, global.innerHeight - anchor.bottom - edge - gap);
     const upward = above >= 240 || above >= below;
     popup.style.width = width + 'px';
-    popup.style.maxHeight = Math.min(400, upward ? above : below) + 'px';
+    popup.style.maxHeight = Math.min(runtimeGrid ? 458 : 400, upward ? above : below) + 'px';
     const rect = popup.getBoundingClientRect();
-    const left = Math.max(edge, Math.min(anchor.left, global.innerWidth - edge - rect.width));
+    const preferredLeft = runtimeGrid ? anchor.right - rect.width : anchor.left;
+    const left = Math.max(edge, Math.min(preferredLeft, global.innerWidth - edge - rect.width));
     const top = upward ? anchor.top - gap - rect.height : anchor.bottom + gap;
     // Do not move the popup to (0, 0) to measure: that transient position can
     // create scrollbars and move a centered composer underneath the anchor.
@@ -294,6 +314,133 @@
     popup.dataset.placement = upward ? 'above' : 'below';
     popup.style.setProperty('--runtime-anchor-x', Math.max(16, Math.min(rect.width - 16,
       anchor.left + anchor.width / 2 - left)) + 'px');
+  }
+
+  // Inventory refreshes can replace the list while the user is typing. Keep
+  // the search field and keyboard handlers alive for the lifetime of the popup.
+  const runtimePickers = new WeakMap();
+  function createRuntimePicker(popup) {
+    const search = document.createElement('label');
+    search.className = 'cp-runtime-search';
+    search.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>' +
+      '<input type="search" autocomplete="off" spellcheck="false">';
+    const input = search.querySelector('input');
+    const footer = document.createElement('div');
+    footer.className = 'cp-runtime-footer';
+    const info = document.createElement('span');
+    info.className = 'cp-runtime-info';
+    info.setAttribute('translate', 'no');
+    footer.append(info);
+    const empty = document.createElement('div');
+    empty.className = 'cp-runtime-empty';
+    empty.setAttribute('role', 'status');
+    const matching = document.createElement('em');
+    matching.className = 'cp-runtime-matches';
+    let list, count, rows = [];
+
+    function describe(row) {
+      const target = row || list.querySelector('.cp-runtime-row.on:not([hidden])') || rows.find(r => !r.hidden);
+      const state = target?.querySelector('.cp-runtime-state');
+      const details = [state?.textContent, target?.querySelector('.cp-runtime-mode')?.textContent,
+        target?.querySelector('.cp-runtime-version')?.textContent].filter(Boolean).join('  ·  ');
+      info.dataset.state = state?.dataset.state || '';
+      info.title = target?.title || details;
+      if (info.textContent !== details) info.textContent = details;
+    }
+    function filter(resetScroll) {
+      const query = input.value.trim().toLowerCase();
+      // Filtering a short list must not move the search input under the pointer
+      // or detach the bottom of the popup from its trigger.
+      if (query && !popup.style.height) popup.style.height = popup.getBoundingClientRect().height + 'px';
+      if (!query) popup.style.height = '';
+      let matches = 0;
+      for (const row of rows) {
+        const name = row.querySelector('.cp-runtime-head b').textContent;
+        row.hidden = !!query && !(name + ' ' + row.dataset.runtime).toLowerCase().includes(query);
+        if (!row.hidden) matches++;
+      }
+      // Filtering produces a single compact grid, without empty sections.
+      list.querySelectorAll('.cp-runtime-group').forEach(group => { group.hidden = !!query; });
+      empty.hidden = !query || !rows.length || matches > 0;
+      count.hidden = !!query;
+      matching.hidden = !query;
+      matching.textContent = matches + ' / ' + rows.length;
+      if (resetScroll) list.scrollTop = 0;
+      describe(list.querySelector('.cp-runtime-row:focus:not([hidden]), .cp-runtime-row:hover:not([hidden])'));
+    }
+
+    input.addEventListener('input', () => filter(true));
+    popup.addEventListener('mouseover', event => {
+      const row = event.target.closest('.cp-runtime-row');
+      if (row !== event.relatedTarget?.closest?.('.cp-runtime-row')) describe(row);
+    });
+    popup.addEventListener('mouseleave', () => describe(list.querySelector('.cp-runtime-row:focus')));
+    popup.addEventListener('focusin', event => describe(event.target.closest('.cp-runtime-row')));
+    popup.addEventListener('keydown', event => {
+      if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+      const key = event.key;
+      if (key === 'Escape' && input.value) {
+        event.preventDefault(); event.stopPropagation();
+        input.value = ''; filter(true); input.focus(); return;
+      }
+      const row = event.target.closest('.cp-runtime-row');
+      if (!row && event.target !== input) return;
+      const vertical = key === 'ArrowDown' || key === 'ArrowUp';
+      if (!vertical && !(row ? ['Home', 'End', 'ArrowRight', 'ArrowLeft'].includes(key) : key === 'Enter')) return;
+      event.preventDefault(); event.stopPropagation();
+      const choices = rows.filter(r => !r.hidden && !r.disabled && !r.classList.contains('checking'));
+      if (!choices.length) return;
+      if (key === 'Enter') { choices[0].click(); return; }
+      let next;
+      if (key === 'Home' || (!row && key === 'ArrowDown')) next = choices[0];
+      else if (key === 'End' || !row) next = choices.at(-1);
+      else {
+        const forward = key === 'ArrowDown' || key === 'ArrowRight';
+        const index = choices.indexOf(row);
+        const rest = forward ? choices.slice(index + 1) : choices.slice(0, index).reverse();
+        // Use rendered positions so odd-sized groups and narrow windows work alike.
+        if (vertical) {
+          const adjacent = rest.filter(r => r.offsetTop !== row.offsetTop);
+          next = adjacent.find(r => r.offsetTop === adjacent[0].offsetTop && r.offsetLeft === row.offsetLeft) || adjacent[0];
+        } else next = rest[0];
+      }
+      (next || input).focus();
+    });
+    return (opening) => {
+      list = popup.querySelector('.cp-runtime-rows');
+      const heading = popup.querySelector('.cp-runtime-heading');
+      count = heading.querySelector('em');
+      if (opening) input.value = '';
+      input.placeholder = tx('搜索执行底座');
+      input.setAttribute('aria-label', input.placeholder);
+      if (search.parentNode !== heading) heading.prepend(search);
+      if (matching.parentNode !== heading) heading.append(matching);
+      rows = Array.from(list.querySelectorAll('.cp-runtime-row'));
+      empty.textContent = tx('没有匹配的底座');
+      if (empty.parentNode !== list) list.append(empty);
+      if (footer.parentNode !== popup) popup.append(footer);
+      const management = popup.querySelector('.cp-runtime-availability-footer');
+      if (management && management.parentNode !== footer) footer.append(management);
+      filter(opening);
+      if (opening) {
+        input.focus({ preventScroll: true });
+        const current = list.querySelector('.cp-runtime-row.on');
+        if (current) {
+          // Scroll only the list, after placement has set the available height.
+          global.requestAnimationFrame(() => {
+            if (!current.isConnected || input.value || list.scrollTop) return;
+            const delta = current.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom;
+            if (delta > 0) list.scrollTop = delta + 4;
+          });
+        }
+      }
+    };
+  }
+
+  function syncRuntimePicker(popup, opening = false) {
+    if (!popup?.querySelector?.('.cp-runtime-rows')) return;
+    if (!runtimePickers.has(popup)) runtimePickers.set(popup, createRuntimePicker(popup));
+    runtimePickers.get(popup)(opening);
   }
 
   function handleModelListKey(event, popup, rowSelector) {
@@ -487,7 +634,7 @@
       sendId: 'nchatSend', sendClass: 'nsend', sendTitle: '发送', context,
       actions: (meta ? meta.outerHTML : '') + '<div class="nmodel" id="nchatModel">' +
         '<button type="button" class="nmodel-button" aria-haspopup="dialog" aria-expanded="false" aria-label="选择会话模型">' +
-        '<svg class="nmodel-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9zM4.5 7.8l7.5 4.3 7.5-4.3M12 12.1V21"/></svg><span>选择模型</span><i class="nmodel-thinking-dot" aria-hidden="true"></i><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>' +
+        ICONS.model.replace('model-mark', 'nmodel-icon') + '<span>选择模型</span><i class="nmodel-thinking-dot" aria-hidden="true"></i><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>' +
         '<div class="nmodel-pop" role="dialog" aria-label="切换模型" hidden></div></div>' +
         '<button type="button" class="wc-agent-badge" id="nchatRuntime" title="本次会话执行底座"><span id="nchatRuntimeIcon"></span><b id="nchatRuntimeName" data-user-content>Agent</b></button>' +
         '<span class="wc-runtime-availability" id="nchatRuntimeAvailability" hidden>' +
@@ -594,7 +741,7 @@
 
   global.WorkComposer = { html, replace, upgradeChat, contextButton, permissionLabel, permissionInfo, permissionAppearance, syntaxHint, executionMode, syncExecutionMenu, closeExecutionMenu,
     openPlugins, pluginSection, pluginRows, loadMenuPlugins, peekMenuPlugins, menuPluginRevision,
-    bindMoreKeyboard, handleModelListKey, screenshotRow, bindScreenshot, placeMore, placeRuntime, bindPlaceholder, icons: ICONS };
+    bindMoreKeyboard, handleModelListKey, screenshotRow, bindScreenshot, placeMore, placeRuntime, syncRuntimePicker, permissionAnchor, bindPlaceholder, icons: ICONS };
   global.addEventListener('resize', () => {
     document.querySelectorAll('.cp-runtime-pop.show').forEach(popup =>
       placeRuntime(popup.parentElement.querySelector('#cpRuntime'), popup));

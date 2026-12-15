@@ -24,6 +24,7 @@ const sources = [
   '当前执行机没有适用的一键安装包。', '请重新探测此执行机，确认当前安装状态。',
   '账号型助手使用厂商账号，共享模型可在详情中选择。',
   '已发现执行程序。在此执行机完成厂商账号配置后，点击「测一下」验证。',
+  '测试', '测试中…', '上次测试：12:30', '测试会发起真实请求，可能产生用量。', '请先在此执行机配置厂商账号，再点击「测试」。',
   ...require('../../hub-backend/app/agent_catalog.json').agents
     .filter(row => row.install?.probe === 'acp' || row.install?.installer === 'manual')
     .flatMap(row => [row.install.blurb, row.install.install_how, row.install.config_how, row.install.accountHow])
