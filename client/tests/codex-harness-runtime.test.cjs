@@ -195,6 +195,37 @@ test('Runner substrate is selectable only when installation and authentication a
   }
 });
 
+test('account-only runtimes require a usable vendor account while managed and CLI-configured routes stay selectable', async () => {
+  const specs = runtimeCatalog.runnerRuntimes();
+  const accountOnly = specs.filter(item => item.modelMode === 'account' && !item.cliModelConfig);
+  assert.deepEqual(accountOnly.map(item => item.id).sort(), ['antigravity', 'codex', 'cursor', 'devin', 'traecli']);
+  for (const runtimeSpec of specs) {
+    const required = accountOnly.includes(runtimeSpec);
+    const data = { installed: true, state: 'ready', authStatus: 'unauthed' };
+    const adapter = createRunnerRuntimeAdapter({ runtimeSpec, runnerRuntime: { rpc: async () => ({ ok: true, data }) } });
+    assert.equal((await adapter.detect()).ok, !required, runtimeSpec.id);
+    data.authStatus = 'authed';
+    assert.equal((await adapter.detect()).ok, true, runtimeSpec.id);
+    if (runtimeSpec.id === 'codex') continue;
+    data.authStatus = 'unknown';
+    assert.equal((await adapter.detect()).ok, !required, runtimeSpec.id + ' unresolved account check');
+    delete data.authStatus;
+    assert.equal((await adapter.detect()).ok, true, runtimeSpec.id + ' older CLI without a status command');
+    Object.assign(data, { setupState: 'bad', probe: { ok: false, historical: false } });
+    assert.equal((await adapter.detect()).ok, !required, runtimeSpec.id + ' current account failure');
+    data.probe.failureKind = 'account_auth_required';
+    assert.equal((await adapter.detect()).ok, runtimeSpec.modelMode !== 'account', runtimeSpec.id + ' tested auth failure');
+    data.probe.historical = true;
+    assert.equal((await adapter.detect()).ok, true, runtimeSpec.id + ' stale account failure');
+    data.probe.requiresAccountVerification = true;
+    const unresolved = await adapter.detect();
+    assert.equal(unresolved.ok, runtimeSpec.modelMode !== 'account', runtimeSpec.id + ' rejected route awaiting retest');
+    if (!unresolved.ok) assert.equal(unresolved.state, 'unknown');
+    data.authStatus = 'authed';
+    assert.equal((await adapter.detect()).ok, true, runtimeSpec.id + ' currently verified account');
+  }
+});
+
 test('Codex Harness queues follow-ups FIFO, keeps transcript order and supports cancellation', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-harness-runtime-'));
   const skill = skillDir(root);

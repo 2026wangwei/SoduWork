@@ -33,6 +33,7 @@ function normalize(row) {
   return freeze({
     id: row.id, displayName: row.displayName.trim(), summary: String(row.summary || ''),
     transport: row.transport, modelMode: row.modelMode, goalMode: row.goalMode,
+    ...(row.cliModelConfig === true ? { cliModelConfig: true } : {}),
     ...(row.runner?.managedProvider || row.managedProvider ?
       { managedProvider: row.runner?.managedProvider || row.managedProvider } : {}),
     ...((row.runner?.vendorModels || row.vendorModels) === true ? { vendorModels: true } : {}),

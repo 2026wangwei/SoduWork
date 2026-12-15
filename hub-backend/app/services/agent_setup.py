@@ -33,7 +33,7 @@ from . import (
     managed_agents,
 )
 from .acp_agents import runtime_issue as _acp_runtime_issue
-from .agent_account_command import account_command
+from .agent_account_command import account_command, profile_variables
 from .agent_messages import decorate as _decorate_agent
 from .agent_npm_runtime import node_env
 from .agent_setup_probe import (
@@ -41,6 +41,7 @@ from .agent_setup_probe import (
 )
 from .agent_setup_probe import (
     _why_failed,
+    vendor_login_required,
 )
 from .agent_setup_probe import (
     probe_succeeded as _probe_succeeded,
@@ -168,7 +169,7 @@ def _private_acp_package(key: str) -> bool:
 
 
 def _account_acp_probe_revision(key: str, executable: str) -> str:
-    """Bind a recent account probe to this Runner process and selected launch files."""
+    """Identify the installed launch files and account profile without storing their paths."""
     spec = _SPECS.get(key) or {}
     if not executable or spec.get("probe") != "acp" or _PROFILES[key].get("needs_llm") or key == "museapp":
         return ""
@@ -182,9 +183,8 @@ def _account_acp_probe_revision(key: str, executable: str) -> str:
         except OSError:
             return ""
         stamps.append((os.path.realpath(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
-    # Most vendor accounts can rotate in a keychain or service outside the Runner.
-    # The common opaque-account freshness window also applies to these probes.
-    return "opaque-" + uuid.uuid5(_ACP_PROBE_GENERATION, repr((key, stamps))).hex
+    profile = [(name, os.environ.get(name, "")) for name in profile_variables(key)]
+    return "opaque-acp-" + uuid.uuid5(uuid.NAMESPACE_URL, repr((key, stamps, profile))).hex
 
 
 def _account_setup(key: str, executable: str) -> dict:
@@ -291,11 +291,19 @@ def _load_probes() -> dict:
 def _save_probe(key: str, rec: dict) -> None:
     with _PROBE_LOCK:
         cur = _load_probes()
+        if rec.get("ok") is False and AGENTS.get(key, {}).get("modelMode") == "account":
+            prior = cur.get(key) or {}
+            rejected_revision = prior.get("rejectedAccountRevision")
+            if prior.get("ok") is False and vendor_login_required(key, prior.get("detail")):
+                rejected_revision = prior.get("runtimeRevision") or rejected_revision
+            if rec.get("runtimeRevision") and vendor_login_required(key, rec.get("detail")):
+                rejected_revision = rec["runtimeRevision"]
+            if rejected_revision:
+                # A timeout on the next explicit test does not demonstrate a successful login.
+                rec = {**rec, "rejectedAccountRevision": rejected_revision}
         cur[key] = rec
         try:
-            os.makedirs(os.path.dirname(_PROBE_FILE), exist_ok=True)
-            with open(_PROBE_FILE, "w", encoding="utf-8") as f:
-                json.dump(cur, f, ensure_ascii=False)
+            managed_agents._atomic_json(Path(_PROBE_FILE), cur)
         except Exception as e:  # noqa: BLE001
             log.warning("探活结果没存下来: %s", type(e).__name__)
 
@@ -392,6 +400,9 @@ def _auth_probe(key: str, *, executable: str | None = None) -> tuple[str, str]:
             return codex_account_home.status(executable or _bin_of(key), env)
         except Exception:
             return "", "Codex 独立登录设置无法读取，请检查 Runner 数据目录后重新登录"
+    if (_SPECS.get(key) or {}).get("probe") == "acp":
+        from .enterprise_acp import vendor_environment
+        return _account_auth_probe(key, executable or _bin_of(key), env=vendor_environment(os.environ, key))
     return _account_auth_probe(key, executable or _bin_of(key))
 
 
@@ -528,9 +539,16 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
                                "装好了。它用自己的账号，没登录过的话第一次跑会让你登录。")
     auth, auth_detail = ("", "")
     auth_status = ""
-    if installed and not needs_llm and not bundled and spec.get("probe") != "acp":
+    requires_account = AGENTS.get(key, {}).get("modelMode") == "account" and not AGENTS[key].get("cliModelConfig")
+    # Older agy versions have no non-interactive login --status command.
+    if requires_account and key == "antigravity":
+        match = re.match(r"^(\d+)\.(\d+)\.(\d+)\b", ver or "")
+        requires_account = bool(match and tuple(map(int, match.groups())) >= (1, 5, 28))
+    if installed and not needs_llm and not bundled and (spec.get("probe") != "acp" or requires_account):
         auth, auth_detail = _auth_probe(key, executable=binp)
         auth_status = auth
+        if auth == "unknown":
+            auth = ""
         if key == "codex" and not auth:
             # Older Hubs only understand authed/unauthed. Fail closed for
             # dispatch while preserving uncertainty for current clients.
@@ -539,7 +557,7 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         if auth == "authed" and state == "ready":
             why = auth_detail + "，可以直接派活。它用自己的模型，不占共享模型。"
         elif auth == "unauthed":
-            state, why = "unauthed", "装好了，但" + auth_detail +                 "。它用自己的账号和模型，SoduWork 不会给它配共享模型。"
+            state, why = "unauthed", auth_detail + "。它用自己的账号和模型，SoduWork 不会给它配共享模型。"
     # Keep the legacy state vocabulary for older desktop clients, which index
     # it directly. New clients use setupState without changing dispatch gates.
     setup_state = state
@@ -580,14 +598,33 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         except (OSError, RuntimeError):
             pass
     if p:
-        current = bool(revision and revision == p.get("runtimeRevision"))
+        same_installation = bool(revision and revision == p.get("runtimeRevision"))
+        current = same_installation
+        if current and revision.startswith("opaque-acp-"):
+            current = p.get("probeGeneration") == _ACP_PROBE_GENERATION.hex
         if current and revision.startswith("opaque-"):
             # Only a recent test can describe an account that may rotate outside the Runner.
             at = p.get("at")
             current = isinstance(at, (int, float)) and not isinstance(at, bool) and 0 <= time.time() - at < 60
         p = {**p, "historical": not current}
-        if current and setup_state == "ready" and p.get("ok") is False:
-            setup_state, why = "bad", p.get("detail") or "已安装，实际测试未通过。"
+        previous_rejection = bool(revision and revision == p.get("rejectedAccountRevision"))
+        if (same_installation or previous_rejection) and setup_state in {"ready", "unknown"} and p.get("ok") is False:
+            auth_failure = (same_installation and AGENTS.get(key, {}).get("modelMode") == "account" and
+                            vendor_login_required(key, p.get("detail")))
+            if (auth_failure or previous_rejection) and auth != "authed":
+                if current and auth_failure:
+                    p["failureKind"] = "account_auth_required"
+                    auth = auth_status = state = "unauthed"
+                    setup_state = "bad"  # Keep the explicit execution test available after configuration.
+                    auth_detail = why = "当前执行机的底座在实际测试中要求登录，请在 Agent 管理完成授权后重新检测。"
+                else:
+                    # Expiry means the account might have changed. It does not
+                    # prove that a previously rejected execution route recovered.
+                    auth_status, setup_state = "unknown", "ready"  # Installed and eligible for an explicit retest.
+                    p["requiresAccountVerification"] = True
+                    auth_detail = why = "上次测试需要账号授权，请在 Agent 管理中重新测试。"
+            elif current and not auth_failure:
+                setup_state, why = "bad", p.get("detail") or "已安装，实际测试未通过。"
 
     agent = {
         "key": key,
@@ -1328,6 +1365,8 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
         rec = {"ok": ok, "detail": detail, "at": time.time(), "steps": steps}
         if revision:
             rec["runtimeRevision"] = revision
+            if revision.startswith("opaque-acp-"):
+                rec["probeGeneration"] = _ACP_PROBE_GENERATION.hex
         _save_probe(key, rec)
         _done(jid, ok, detail)
 

@@ -2809,15 +2809,31 @@ function createRunnerRuntimeAdapter(options) {
           await new Promise(resolve => setTimeout(resolve, 500));
           return detectRuntime();
         });
-        if (adapterId === 'codex' && item.setupState === 'bad' && item.probe?.historical === false && item.probe.ok === false) {
+        const requiresAccount = runtimeSpec.modelMode === 'account' && !runtimeSpec.cliModelConfig;
+        const loginState = item.authStatus || item.auth || item.setupState || item.state;
+        const testedAccountFailure = runtimeSpec.modelMode === 'account' && loginState !== 'authed' && item.probe?.historical === false &&
+          item.probe.ok === false && item.probe.failureKind === 'account_auth_required';
+        if (item.installed && (requiresAccount && loginState === 'unauthed' || testedAccountFailure)) {
+          return { ok: false, state: 'unauthed', reason: item.why || '请先登录此底座的厂商账号' };
+        }
+        if (item.installed && runtimeSpec.modelMode === 'account' && loginState !== 'authed' && item.probe?.requiresAccountVerification === true) {
+          return { ok: false, state: 'unknown', reason: item.why || '请在 Agent 管理中重新测试底座' };
+        }
+        if (requiresAccount && item.installed && loginState === 'unknown') {
+          return { ok: false, state: 'unknown', reason: item.why || '暂时无法确认底座登录状态，请重新检测' };
+        }
+        if (requiresAccount && item.setupState === 'bad' && item.probe?.historical === false && item.probe.ok === false &&
+            !(loginState === 'authed' && item.probe.failureKind === 'account_auth_required')) {
           return { ok: false, state: 'probeFailed', reason: item.why || item.probe.detail };
         }
         // nollm describes the managed route. An updated Runner can still open the
         // installed CLI with its account. Verify that account when choosing a model.
-        const vendorAccountOnly = item.state === 'nollm' && runtimeSpec.vendorModels === true && item.vendorModels === true;
-        return item.installed && (vendorAccountOnly || !['unauthed', 'nollm', 'missing'].includes(item.state))
-          ? { ok: true, version: item.version || '', path: item.bin || '', state: vendorAccountOnly ? 'ready' : item.state || 'ready',
+        const vendorAccountOnly = item.state === 'nollm' && loginState !== 'unauthed' && runtimeSpec.vendorModels === true && item.vendorModels === true;
+        return item.installed && (vendorAccountOnly || !['nollm', 'missing'].includes(item.state))
+          ? { ok: true, version: item.version || '', path: item.bin || '', state: vendorAccountOnly || item.state === 'unauthed' ? 'ready' : item.state || 'ready',
             ...(vendorAccountOnly ? { vendorAccountOnly: true } : {}),
+            ...(runtimeSpec.modelMode === 'account' && adapterId !== 'codex' && loginState !== 'authed' && !(item.probe?.ok === true && item.probe.historical === false)
+              ? { authStatus: 'unknown' } : {}),
             ...(item.accessControl ? { accessControl: item.accessControl } : {}) }
           : { ok: false, reason: item.why || '这台电脑还没安装 ' + displayName,
             state: item.state || 'missing',
