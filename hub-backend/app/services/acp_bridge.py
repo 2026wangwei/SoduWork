@@ -35,6 +35,7 @@ if TYPE_CHECKING or __package__:
         opencode_turn_outcome,
         qwen_runtime,
         runtime_images,
+        svg_source,
         zeroclaw_enterprise,
     )
     from .acp_access import AccessError, BridgeAccess
@@ -51,6 +52,7 @@ else:  # direct script entry used by source Runner
     import opencode_turn_outcome
     import qwen_runtime
     import runtime_images
+    import svg_source
     import zeroclaw_enterprise
     from acp_access import AccessError, BridgeAccess
     from access_scope import protected
@@ -522,7 +524,15 @@ class AcpBridge:
             raw = handle.read(_MAX_FILE_BYTES + 1)
         if len(raw) > _MAX_FILE_BYTES:
             raise BridgeError("A single file read cannot exceed 4 MB")
-        content = raw.decode("utf-8", errors="replace")
+        # Follow-up tool calls can read the original SVG after the bounded
+        # attachment excerpt. Decode before selecting lines, without trimming.
+        if svg_source.is_svg(path):
+            try:
+                content = svg_source.decode_text(raw)
+            except ValueError as exc:
+                raise BridgeError(str(exc)) from exc
+        else:
+            content = raw.decode("utf-8", errors="replace")
         if first == 1 and limit is None:
             return {"content": content}
         lines = content.splitlines(keepends=True)
