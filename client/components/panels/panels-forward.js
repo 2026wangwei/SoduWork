@@ -90,7 +90,7 @@ async function _dispatchAITo(tid, who, name, plugin) {
         repoId: repo && repo.id, model: model,
       }) : preview ? {strategy: 'direct'} : null;
     const result = await SoduWorkAPI.dispatchToAI(tid, who, brief.trim(), repo, model, executionContext,
-      _fwdSubmissionMode(), preview?.manifest, plugin);
+      _fwdSubmissionMode(), preview?.manifest, plugin, modelState.providerId);
     if (!window.RequirementAssignment.inScope(scope)) return;
     if (!result || result.ok === false) {
       const error = new Error((result && (result.reason || result.error || result.message)) ||

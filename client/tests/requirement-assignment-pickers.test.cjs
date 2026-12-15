@@ -752,6 +752,24 @@ function discoveryFixture(t) {
   return {...h, start, box, calls, completed};
 }
 
+for (const providers of [['company'], ['first','second'], ['first',undefined], []]) {
+  test('direct dispatch only pins a uniquely identified Hub provider: ' + providers.join('/'), async t => {
+    const h = discoveryFixture(t);
+    h.ctx.SoduWorkAPI.taskExecutionOptions = async () => ({substrates:[], models:[], defaultModel:'glm-5.3-flash',
+      modelOptions:[...providers.map(providerId => ({name:'glm-5.3-flash', providerId})),
+        {name:'glm-5.3-flash', providerId:'retired', available:false},
+        {name:'glm-5.3-flash', providerId:'disabled', unavailable:true}]});
+    const gates = await h.start();
+    gates.pi.resolve({ok:true});
+    gates.models.resolve({usable:[]});
+    await flushDiscovery();
+    await h.ctx._fwdConfirm('task');
+    assert.equal(h.calls.length, 1);
+    assert.equal(h.calls[0][4], 'glm-5.3-flash');
+    assert.equal(h.calls[0][9] || '', providers.length === 1 ? 'company' : '');
+  });
+}
+
 for (const first of ['models', 'pi']) {
   test('assignment can submit a verified managed Agent before other probes finish, first result: ' + first, async t => {
     const h = discoveryFixture(t);

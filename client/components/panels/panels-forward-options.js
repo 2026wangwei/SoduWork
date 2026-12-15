@@ -460,8 +460,9 @@ function _fwdDirectModelState(agent, selected) {
     return { models: [], labels: {}, value: selected, loading: true, stale: false };
   }
   const allowed = name => localAllowed || !String(name || '').startsWith('local:');
-  const rows = (_fwdOptions?.modelOptions || []).filter(row => localAllowed ||
-    row?.localOnly !== true && allowed(row?.name));
+  const rows = (_fwdOptions?.modelOptions || []).filter(row =>
+    row?.available !== false && row?.unavailable !== true &&
+    (localAllowed || row?.localOnly !== true && allowed(row?.name)));
   const state = _fwpModelState({ ...(_fwdOptions || {}), modelOptions: rows,
     models: (_fwdOptions?.models || []).filter(allowed),
     defaultModel: allowed(_fwdOptions?.defaultModel) ? _fwdOptions?.defaultModel : '' }, selected);
@@ -469,7 +470,16 @@ function _fwdDirectModelState(agent, selected) {
     return { ...state, stale: true, catalogError: true };
   }
   if ((!state.value || state.stale) && state.models.length) {
-    return { ...state, value: state.models[0], stale: false };
+    state.value = state.models[0];
+    state.stale = false;
+  }
+  // The picker groups rows by name. Never guess a provider for an ambiguous
+  // name, an older catalog or an opaque reference to a device-owned model.
+  const matches = rows.filter(row => row?.name === state.value);
+  const providerId = matches[0]?.providerId;
+  if (state.value && !state.value.startsWith('local:') && typeof providerId === 'string' && providerId &&
+      matches.every(row => !row.localOnly && row.source !== 'local' && row.providerId === providerId)) {
+    state.providerId = providerId;
   }
   return state;
 }

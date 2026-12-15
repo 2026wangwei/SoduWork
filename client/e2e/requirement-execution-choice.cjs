@@ -269,7 +269,7 @@ if (typeof electron === 'string') {
       await js(`document.querySelector('.pis-form [name="region"]').value='华东';void 0;`);
       await click('.pis-form [type="submit"]');
       await until(`calls.some(c=>c.kind==='direct')`);
-      row.dispatched=await js(`calls.find(c=>c.kind==='direct').args.at(-1)`);
+      row.dispatched=await js(`calls.find(c=>c.kind==='direct').args[8]`);
       assert.deepEqual(row.dispatched.inputValues,{region:'华东'});
       assert.equal(row.dispatched.pluginId,'enterprise-method');
       assert.equal(await js(`calls.filter(c=>['plugin','direct','native'].includes(c.kind)).length`),1);
