@@ -125,6 +125,11 @@ function register(fixture) {
     });
   }
 
+  registerContinuation(fixture);
+}
+
+// Give the archive scan its own file-level timeout without reducing coverage.
+function registerOversized(fixture) {
   test('retired device registration opens an oversized Runner archive only for the original account on the original Hub', async t => {
     const f = await setup(t, fixture, 'opencode'), history = f.installed.deviceHistory;
     const runtime = require('../../main/platform-connections/runtime.cjs');
@@ -232,7 +237,9 @@ function register(fixture) {
     assert.deepEqual(f.writes, []);
     assert.deepEqual(f.turns, []);
   });
+}
 
+function registerContinuation(fixture) {
   test('cold Runner upgrade IPC: unregistered journal cannot select an executable or disclose undiscovered history', async t => {
     const id = 'custom-no-longer-installed', f = await setup(t, fixture, id);
     const ref = randomUUID();
@@ -356,4 +363,4 @@ function register(fixture) {
     assert.deepEqual(f.writes, [{ op: 'job.comment', ref: id, cli, text: 'My follow-up' }]);
   });
 }
-module.exports = { register };
+module.exports = { register, registerOversized };
