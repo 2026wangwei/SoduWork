@@ -112,6 +112,7 @@
 .connector-manage{position:absolute;inset:0;width:100%;border:0;border-radius:inherit;background:transparent;cursor:pointer}
 .connector-connection-row>.connector-row-actions{position:absolute;right:6px;top:6px;z-index:1}
 .connector-state.attention{color:var(--crit)}
+.cap-connections-view .connector-connection-row .connector-state>.connector-row-tags{display:inline;line-height:inherit;font-size:inherit;overflow-wrap:anywhere;color:var(--ink-3)}
 .connector-row-menu,.connector-toolbar-menu{position:relative;flex:none;font:var(--ui-font-13, 13px)/1.5 var(--font-ui)}
 :is(.connector-row-menu,.connector-toolbar-menu)>summary{list-style:none;cursor:pointer;border-radius:7px;color:var(--ink-3);padding:6px 8px;min-height:32px;display:flex;align-items:center;justify-content:center}
 .connector-row-menu>summary{box-sizing:border-box;width:32px;height:32px;padding:0}

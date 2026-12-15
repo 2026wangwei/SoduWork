@@ -65,16 +65,21 @@ app.whenReady().then(async()=>{try{
  }
  await js(`window.conflictingRow={id:'other-personal',name:'feishu',type:'http',url:'https://fixture.invalid/mcp',enabled:true,canEdit:true};
  SoduWorkAPI.myMcpServers=async()=>({personal:[conflictingRow],company:[],enabledCompany:[]});
- const platformState=async key=>({ok:true,provider:key,state:key==='feishu'?'error':'needs_setup',
+ const platformState=async key=>({ok:true,provider:key,connectionId:'default',state:key==='feishu'?'error':'needs_setup',
    installed:true,added:key==='feishu',conflictId:key==='feishu'?conflictingRow.id:''});
- soduWorkAPI.platformConnections={status:platformState,refresh:platformState};
+ soduWorkAPI.platformConnections={status:platformState,refresh:(key,target)=>{
+   window.refreshedAccount=target?.connectionId;
+   return platformState(key);
+ }};
  SoduWorkPlatformDirectory.reset();openConnector();void 0`);
  await wait('!!document.querySelector(\'[data-connection-manage="native:feishu"]\')');
  await click('[data-connection-manage="native:feishu"]');
  await wait('document.querySelector("#capPlatformNote + button")?.hidden===false');
+ assert.equal(await js('refreshedAccount'),'default');
  await click('#capPlatformNote + button');
  await wait('document.activeElement.id==="capMcpName"');assert.equal(await js('document.activeElement.value'),'feishu');
  assert.equal(await js('saved.length'),5);
+ assert.deepEqual(await js('errors'),[]);
  results.push('foreign Feishu registration opens its existing editor with the name focused and no implicit write');
  fs.writeFileSync(path.join(out,'results.json'),JSON.stringify({ok:true,results},null,2));console.log(JSON.stringify({ok:true,results}));app.exit(0);
 }catch(e){console.error(e.stack);if(win)console.error(await js('({errors:window.errors,body:document.body.innerText.slice(0,700)})'));if(win)await shot('failure');app.exit(1)}});

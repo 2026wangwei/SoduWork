@@ -77,6 +77,7 @@ from ..services.desktop_login_policy import DESKTOP_PLATFORMS
 from ..services.task_access import publish_owner
 from ..timestamps import iso_utc
 from .first_chat import REPORT_KEY
+from ..services.mcp_tags import COMPANY_KEY as MCP_COMPANY_TAGS
 from .input_validation import parse_integer
 from .scope import integration_target_org, require_integration_org
 from .scope import require_existing_org as _require_existing_org
@@ -85,9 +86,8 @@ log = logging.getLogger("uvicorn.error")
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
 settings = get_settings()
 
-# Device-owned model settings and first-chat reports stay out of generic
-# administrative device reads and patches.
-_CLIENT_PRIVATE_CONFIG_KEYS = frozenset(("modelProviders", REPORT_KEY))
+# Device-private settings stay out of generic administrative reads and patches.
+_CLIENT_PRIVATE_CONFIG_KEYS = frozenset(("modelProviders", REPORT_KEY, MCP_COMPANY_TAGS))
 
 
 def _admin_client_config(value) -> dict:
@@ -2842,6 +2842,8 @@ async def client_push(
         if not isinstance(patch, dict):
             raise HTTPException(status_code=400, detail="config.patch 必须是对象")
         forbidden = sorted(_CLIENT_PRIVATE_CONFIG_KEYS.intersection(patch))
+        if MCP_COMPANY_TAGS in forbidden:
+            raise HTTPException(status_code=403, detail="个人连接标签只能由当前用户管理")
         if forbidden:
             raise HTTPException(status_code=403,
                                 detail="本地模型配置由客户端管理，后台不能读取或修改" if "modelProviders" in forbidden

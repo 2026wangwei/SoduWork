@@ -4,6 +4,9 @@
   let cleanup = null;
   const platform = () => global.SoduWorkPlatformDirectory;
   const entries = () => platform()?.entries?.() || [];
+  const guided = () => global.SoduWorkCreation?.enabled('connector') === true;
+  const tags = () => global.SoduWorkConnectorTags;
+  const display = item => tags()?.format(item?.tags) || '';
   const text = (tag, cls, value) => { const el=document.createElement(tag); el.className=cls||''; if(value!==undefined)el.textContent=value; return el; };
   function button(label, handler, cls='btn-mini') { const el=text('button',cls,label);el.type='button';el.onclick=handler;return el; }
   function mark(value) {
@@ -21,10 +24,16 @@
   };
   function models(mcp) {
     const native=entries().filter(x=>x.added);
-    const nativeFeishu=native.find(x=>x.key==='feishu');
+    const nativeFeishu=native.filter(x=>x.key==='feishu');
     return [
-      ...native.map(item=>({kind:'native',key:'native:'+item.key,item,name:item.label,description:item.description,source:'本机'})),
-      ...(mcp.personal||[]).filter(x=>!(nativeFeishu&&(platform()?.ownsRegistration?.(nativeFeishu,x) ?? String(x.id).startsWith('soduwork-feishu-')))).map(item=>({kind:'personal',key:'personal:'+item.id,item,name:item.name,description:item.description,source:item.builtIn?'系统提供 · 本机':'本机'})),
+      ...native.map(item=>{
+        const extra = item.connectionId && item.connectionId !== 'default';
+        const multiple = native.some(other => other !== item && other.key === item.key);
+        const suffix = multiple && (item.account || (extra ? item.connectionId.slice(0, 8) : tSegment('默认账号')));
+        return {kind:'native',key:'native:'+item.key+(extra?':'+item.connectionId:''),item,
+          name:item.label+(suffix?' · '+suffix:''),description:item.description,source:'本机'};
+      }),
+      ...(mcp.personal||[]).filter(x=>!nativeFeishu.some(owner=>platform()?.ownsRegistration?.(owner,x) ?? String(x.id).startsWith('soduwork-feishu-'))).map(item=>({kind:'personal',key:'personal:'+item.id,item,name:item.name,description:item.description,source:item.builtIn?'系统提供 · 本机':'本机'})),
       ...(mcp.company||[]).filter(x=>(mcp.enabledCompany||[]).includes(x.name)).map(item=>({kind:'company',key:'company:'+item.id,item,name:item.name,description:item.description,source:'企业提供'+(item.type==='http'?'':' · 本机')})),
     ];
   }
@@ -46,6 +55,60 @@
       action.disabled=false;update();if(!ok)action.textContent='重试保存';note.textContent=ok?'已保存':'保存未完成，可以重试。';};
   }
   function findModel(ctx,key){return models(ctx.getMcp()).find(x=>x.key===key);}
+  function editTags(ctx, model) {
+    const original = tags().safe(model.item.tags);
+    const layer = ctx.openModal('编辑标签', model.name,
+      '<label class="cap-field"><span>请用逗号分隔多个标签，最多 10 个，每个最多 24 字。请勿填写敏感信息。</span>' +
+      '<input class="cap-input" data-connection-tags maxlength="512" autocomplete="off"></label>' +
+      '<p data-tags-preview data-user-content></p><p role="status" data-tags-error></p>',
+      '<button class="btn-mini" data-tags-clear>清空标签</button><button class="btn-mini primary" data-tags-save>保存标签</button>');
+    const input = layer.querySelector('[data-connection-tags]'), save = layer.querySelector('[data-tags-save]');
+    const reset = layer.querySelector('[data-tags-clear]'), error = layer.querySelector('[data-tags-error]');
+    const live = () => ctx.isCurrent?.() !== false && layer.isConnected && !layer.hidden &&
+      layer.querySelector('[data-tags-save]') === save;
+    input.value = original.join(', ');
+    input.oninput = () => {
+      const preview = layer.querySelector('[data-tags-preview]');
+      try {
+        preview.textContent = tags().format(tags().parse(input.value));
+        save.disabled = false; error.textContent = '';
+      } catch {
+        preview.textContent = ''; save.disabled = true;
+        error.textContent = tSegment('标签无效，请检查格式和长度。');
+      }
+    };
+    input.oninput();
+    reset.onclick = () => { input.value = ''; input.oninput(); input.focus(); };
+    input.onkeydown = event => { if (event.key === 'Enter' && !event.isComposing) save.click(); };
+    save.onclick = async () => {
+      if (!live() || save.disabled) return;
+      save.disabled = input.disabled = reset.disabled = true;
+      try {
+        const values = tags().parse(input.value);
+        const current = findModel(ctx, model.key);
+        if (!current || JSON.stringify(tags().safe(current.item.tags)) !== JSON.stringify(original)) throw Error();
+        const item = current.item;
+        if (current.kind === 'native') {
+          if (model.item.draftToken !== item.draftToken) throw Error();
+          const result = await global.soduWorkAPI.platformConnections.update(item.key,
+            {connectionId:item.connectionId, tags:values, originalTags:original,
+              ...(item.draftToken && {draftToken:item.draftToken})});
+          if (!result?.ok || result.connectionId !== item.connectionId) throw Error();
+          if (ctx.isCurrent?.() !== false) await platform().load({force:true});
+        } else {
+          const result = await ctx.editorContext().api.updateConnectorTags(item.id, values, original, current.kind === 'company');
+          if (!result?.ok) throw Error();
+        }
+        if (ctx.isCurrent?.() !== false) await ctx.onPlatformConnectionChanged();
+        if (live()) ctx.closeModal();
+      } catch {
+        if (!live()) return;
+        error.textContent = tSegment('标签未保存，请刷新连接列表后重试。');
+        save.disabled = input.disabled = reset.disabled = false;
+      }
+    };
+    input.focus();
+  }
   function menu(label='更多操作') {
     const el=text('details','connector-row-menu');const summary=text('summary');summary.setAttribute('aria-label',label);summary.append(global.SoduWorkMcpManagement.moreIcon());
     const body=text('div','connector-menu-body');el.append(summary,body);
@@ -66,39 +129,60 @@
     const row=text('article','cap-template cap-mcp-card connector-connection-row');row.dataset.connectionKey=model.key;
     const latest=()=>ctx.isCurrent?.()===false?null:findModel(ctx,model.key);
     const manage=button('',()=>{const now=latest();if(!now)return;
-      if(now.kind==='native')platform().open(now.item.key,nativeContext(ctx));
+      if(now.kind==='native')platform().open(now.item.key,nativeContext(ctx),now.item);
       else if(now.kind==='company')actions.company(now.item);
       else managePersonal(ctx,now.item,null);
     },'connector-manage');manage.dataset.connectionManage=model.key;manage.setAttribute('aria-label','管理'+model.name);
     const copy=text('span','cap-template-copy');copy.append(text('b','connector-row-name',model.name),text('span','connector-row-description',short(model.description)||'连接你的工作工具'),text('em','connector-state'));
     row.append(mark(model.item),copy,manage);
     const ops=text('div','connector-row-actions');row.append(ops);
-    if (model.key === 'native:wecom' && global.SoduWorkIMRemote && ctx.editorContext().api.im) {
-      const more = menu(model.name+'的更多操作');
-      const settings = button('机器人聊天设置', () => {
-        more.el.open = false;
-        if (latest()) row.closest('.cap-connections-view')?.querySelector('.im-remote')?.focus();
-      });
-      settings.dataset.wecomChatSettings = '';
-      more.body.append(settings);
-      ops.append(more.el);
-    }
-    if(model.kind!=='native'){
+    {
       const more=menu(model.name+'的更多操作');ops.append(more.el);
       const action=(label,fn)=>{const b=button(label,()=>{more.el.open=false;const now=latest();if(now)fn(now);},'');more.body.append(b);return b;};
-      if(model.kind==='personal'){
+      const native = model.kind === 'native';
+      const personal = model.kind === 'personal' && !model.item.builtIn && model.item.canEdit !== false;
+      if(tags() && (!native || global.soduWorkAPI?.platformConnections?.update))
+        action('编辑标签', now=>editTags(ctx,now)).dataset.editConnectionTags=model.key;
+      const system = model.kind === 'personal' && tags()?.isSystem(model.item.templateKey);
+      if(guided() && (personal || system || native && global.soduWorkAPI?.platformConnections?.create))
+        action(system ? '新增连接' : '连接其他账号', now=>{
+          if(native) return ctx.createConnection(null,now.item);
+          const template=ctx.data?.mcpTemplates?.find(x=>x.key===now.item.templateKey);
+          if(!template && (now.item.type==='http'||now.item.apiDefinition) &&
+             !Object.keys(now.item.keycloak||{}).length && !String(now.item.url||'').includes('?'))
+            return global.SoduWorkCreation.open('connector',{assetId:now.item.id,brief:tSegment('为当前连接添加另一个账号')});
+          return ctx.createConnection(template);
+        }).dataset.addConnection=model.key;
+      if(native){
+        if(model.key==='native:wecom' && global.SoduWorkIMRemote && ctx.editorContext().api.im)
+          action('机器人聊天设置',()=>row.closest('.cap-connections-view')?.querySelector('.im-remote')?.focus()).dataset.wecomChatSettings='';
+        if (model.item.draft) action('放弃未完成的连接',async now=>{
+          if (!now.item.draft || !now.item.draftToken || now.item.draftToken !== model.item.draftToken) return;
+          const result=await global.soduWorkAPI.platformConnections.discard(now.item.key,
+            {connectionId:now.item.connectionId,draftToken:now.item.draftToken});
+          if(ctx.isCurrent?.()!==false && result?.ok) await platform().load({force:true});
+        }).classList.add('danger');
+      }else if(model.kind==='personal'){
         const toggle=action('停用',now=>ctx.toggle('personal',now.item.id));toggle.dataset.toggleMcp=model.item.id;
+        if(guided()&&model.item.canEdit&&!model.item.builtIn)action('用对话改进',now=>{
+          if(!now.item.canEdit||now.item.builtIn||!guided())return;
+          // Offer a new candidate without forwarding the existing endpoint, environment, or credentials.
+          const template=ctx.data?.mcpTemplates?.find(x=>x.key===now.item.templateKey);
+          const brief=global.SoduWorkI18n?.t?.('为「{name}」制作改进版，保留原连接。',null,{name:now.name})||'为「'+now.name+'」制作改进版，保留原连接。';
+          global.SoduWorkCreation.open('connector',{operation:'improve',assetId:now.item.id,brief,templateKey:template?.key});
+        });
         action('导出配置',now=>global.SoduWorkConnectorExport?.open(ctx.editorContext(),{ids:[now.item.id]}));
         if(model.item.canEdit&&!model.item.builtIn)action('共享到公司',now=>actions.share(now.item));
-        if(model.item.canDelete&&!model.item.builtIn)action('删除连接',now=>ctx.capabilityEditors().openDeleteMcp(now.item)).classList.add('danger');
+        if(model.item.canDelete === true)action('删除连接',now=>ctx.capabilityEditors().openDeleteMcp(now.item)).classList.add('danger');
       }else action('移出我的连接器',now=>ctx.toggle('company',now.item.name));
+      if(!more.body.children.length)more.el.remove();
     }
     return row;
   }
   function reconcile(root,ctx,actions,imAvailable) {
     const list=root.querySelector('[data-my-connections]');if(!list)return;
     const all=models(ctx.getMcp()),needle=String(ctx.query||'').trim().toLowerCase();
-    const shown=all.filter(x=>[x.name,x.description,x.item.templateKey,x.item.key,x.source].some(v=>String(v||'').toLowerCase().includes(needle)));
+    const shown=all.filter(x=>[x.name,x.description,x.item.templateKey,x.item.key,x.source,display(x.item)].some(v=>String(v||'').toLowerCase().includes(needle)));
     const keep=new Set(shown.map(x=>x.key));
     for(const row of [...list.children])if(!keep.has(row.dataset.connectionKey)){
       if(row.contains(document.activeElement)){const next=[...list.children].find(x=>x!==row&&keep.has(x.dataset.connectionKey));(next?.querySelector('.connector-manage')||document.getElementById('capAddButton'))?.focus({preventScroll:true});}row.remove();
@@ -108,6 +192,13 @@
       if(!row){row=makeRow(model,ctx,actions);list.append(row);}
       const state=status(model),badge=row.querySelector('.connector-state');badge.textContent=state.label;badge.className='connector-state '+state.tone;
       row.querySelector('.connector-row-name').textContent=model.name;
+      const labels = display(model.item);
+      if (labels) {
+        const label = text('span','connector-row-tags',labels);
+        label.dataset.userContent = '';
+        badge.append(' · ', label);
+      }
+      row.title = [model.name, labels].filter(Boolean).join(' · ');
       row.querySelector('.connector-row-description').textContent =
         model.key === 'native:wecom' && model.item.connected && imAvailable === false
           ? '尚未启用机器人聊天，请联系管理员开启手机远程对话。'
@@ -129,7 +220,7 @@
       '<section class="cap-section cap-template-section connector-common-section" aria-labelledby="commonConnectorsHeading"><header class="connector-section-heading"><div class="cap-section-head"><b id="commonConnectorsHeading" tabindex="-1">常用连接器</b><span>连接一次，供对话、插件和自动化复用</span><em data-connector-results></em></div><div class="connector-library-tools"><button class="connector-link" data-connector-custom>使用连接地址</button><button class="connector-link" data-connector-import>导入配置</button></div></header>'+
       '<div class="cap-template-row connector-library-grid" data-connector-library></div><p class="connector-library-empty" data-library-empty hidden>没有找到匹配的产品，试试其他名称，或使用连接地址添加。</p></section></div>';
     content.querySelector('[data-connector-retry]').onclick=ctx.retry;
-    content.querySelector('[data-connection-empty-add]').onclick=()=>openLibrary(ctx);
+    content.querySelector('[data-connection-empty-add]').onclick=()=>guided()?ctx.createConnection():openLibrary(ctx);
     const actions=global.SoduWorkMcpManagement.enhance(content,{...ctx.editorContext(),compactConnections:true});
     const bar=content.querySelector('.cap-mcp-manage-bar');content.querySelector('[data-connection-tools]').append(bar);
     let imAvailable;
@@ -164,26 +255,51 @@
     heading.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
     heading.focus({preventScroll:true});
   }
+  function openPlatform(key,ctx,item,onConnected) {
+    if(ctx.isCurrent?.()===false||!entries().some(x=>x.key===key))return;
+    return platform().open(key,{...nativeContext(ctx),onConnected},item);
+  }
+  function selectPlatform(key,ctx) {
+    const provider=entries().find(x=>x.key===key);
+    if(!provider||ctx.isCurrent?.()===false)return;
+    const existing = entries().filter(item => item.key === key && item.added);
+    if(existing.length && guided() && global.soduWorkAPI?.platformConnections?.create) {
+      const chooser=ctx.openModal(provider.label,'选择要管理的连接','<div data-connector-accounts></div>',
+        '<button class="btn-mini" data-connector-another>连接其他账号</button>');
+      chooser.querySelector('.cap-modal').classList.add('cap-connector-library');
+      for(const item of existing){
+        const account = item.account || (item.connectionId === 'default' ? tSegment('默认账号') : item.connectionId.slice(0,8));
+        chooser.querySelector('[data-connector-accounts]').append(button([account,display(item)].filter(Boolean).join(' · '),
+          ()=>openPlatform(key,ctx,item),'connector-account-choice'));
+      }
+      chooser.querySelector('[data-connector-another]').onclick=()=>ctx.createConnection(null,provider);
+      return;
+    }
+    if(!provider.added&&provider.auth!=='qr'&&guided())return ctx.createConnection(null,provider);
+    return openPlatform(key,ctx);
+  }
+  const selected=(ctx,key)=>(ctx.getMcp()?.personal||[]).filter(x=>x.templateKey===key);
+  function manageTemplate(item,ctx,fromDirectory=false) {
+    if(ctx.isCurrent?.()===false)return;
+    const rows=selected(ctx,item.key);
+    if(!rows.length)return fromDirectory&&guided()?ctx.createConnection(item):ctx.openMcpEditor(null,item);
+    if(rows.length===1&&fromDirectory)return managePersonal(ctx,rows[0],item);
+    const chooser=ctx.openModal(item.name,'选择要管理的连接','<div data-connector-accounts></div>','<button class="btn-mini" data-connector-another>连接其他账号</button>');
+    chooser.querySelector('.cap-modal').classList.add('cap-connector-library');
+    for(const row of rows)chooser.querySelector('[data-connector-accounts]').append(button([row.name,display(row)].filter(Boolean).join(' · '),()=>managePersonal(ctx,row,item),'connector-account-choice'));
+    // The guide has already collected intent. Do not send "another account" back to the guide.
+    chooser.querySelector('[data-connector-another]').onclick=()=>fromDirectory&&guided()?ctx.createConnection(item):ctx.openMcpEditor(null,item);
+  }
   function mountLibrary(content,ctx) {
     const editor=ctx.editorContext(),api=editor.api,owner=api.taskStorageKey?.('ops');
     const holder=content.querySelector('[data-connector-library]');
     const current=()=>content.isConnected&&content._connectorContext===ctx&&content.querySelector('[data-connector-library]')===holder&&api.taskStorageKey?.('ops')===owner;
-    const selected=key=>(ctx.getMcp().personal||[]).filter(x=>x.templateKey===key);
-    function manageTemplate(item){
-      const rows=selected(item.key);
-      if(rows.length===0)return ctx.openMcpEditor(null,item);
-      if(rows.length===1)return managePersonal(ctx,rows[0],item);
-      const chooser=ctx.openModal(item.name,'选择要管理的连接','<div data-connector-accounts></div>','<button class="btn-mini" data-connector-another>连接其他账号</button>');
-      chooser.querySelector('.cap-modal').classList.add('cap-connector-library');
-      for(const row of rows)chooser.querySelector('[data-connector-accounts]').append(button(row.name,()=>managePersonal(ctx,row,item),'connector-account-choice'));
-      chooser.querySelector('[data-connector-another]').onclick=()=>ctx.openMcpEditor(null,item);
-    }
     const cards=[];
     function addCard(kind,item){
       const card=button('',async()=>{
         if(!current()||card.disabled)return;
-        if(kind==='native')return platform().open(item.key,nativeContext(ctx));
-        if(kind==='template')return manageTemplate(item);
+        if(kind==='native')return selectPlatform(item.key,ctx);
+        if(kind==='template')return manageTemplate(item,ctx,true);
         const live=(ctx.getMcp().company||[]).find(x=>x.id===item.id);if(!live)return;
         if(ctx.state().pending||ctx.state().error){card.disabled=true;const ok=await ctx.retry();if(current()){card.disabled=false;refresh();if(!ok)label.textContent='重试保存';}return;}
         if((ctx.getMcp().enabledCompany||[]).includes(live.name))return contentActions().company(live);
@@ -200,7 +316,7 @@
       cards.push({kind,item,card,label,search:[name,item.key,item.description,item.category].join(' ').toLowerCase()});
     }
     function contentActions(){return content?._connectorActions||global.SoduWorkMcpManagement.enhance(document.createElement('div'),{...ctx.editorContext(),compactConnections:true});}
-    entries().forEach(item=>addCard('native',item));
+    entries().filter(item=>!item.connectionId||item.connectionId==='default').forEach(item=>addCard('native',item));
     (ctx.getMcp().company||[]).forEach(item=>addCard('company',item));
     [...(ctx.data?.mcpTemplates||[])].sort((a,b)=>Number(String(b.key||'').startsWith('connector-'))-Number(String(a.key||'').startsWith('connector-'))).forEach(item=>addCard('template',item));
     function refresh(){
@@ -208,16 +324,16 @@
       cards.forEach(x=>{
         x.card.hidden=!!needle&&!x.search.includes(needle);if(!x.card.hidden)count++;
         let added=false;
-        if(x.kind==='native')added=!!entries().find(e=>e.key===x.item.key)?.added;
-        else if(x.kind==='template')added=selected(x.item.key).length>0;
+        if(x.kind==='native')added=entries().some(e=>e.key===x.item.key && e.added);
+        else if(x.kind==='template')added=selected(ctx,x.item.key).length>0;
         else added=(ctx.getMcp().enabledCompany||[]).includes(x.item.name);
         x.card.classList.toggle('is-added',added);x.label.textContent=x.kind==='company'&&ctx.state().error?'重试保存':added?'已添加 · 管理':x.kind==='company'?'企业提供 · 待添加':x.kind==='native'?'账号授权 · 待连接':[x.item.category,x.item.risk==='read'?'只读':x.item.risk==='network'?'网络访问':'可能写入','待配置'].filter(Boolean).map(part => tSegment(part)).join(' · ');
       });
       content.querySelector('[data-connector-results]').textContent=String(count);content.querySelector('[data-library-empty]').hidden=!!count;
     }
     content._connectorLibrarySync=refresh;refresh();
-    content.querySelector('[data-connector-custom]').onclick=()=>{if(current())ctx.openMcpEditor(null,null);};
+    content.querySelector('[data-connector-custom]').onclick=()=>{if(current())guided()?ctx.createConnection():ctx.openMcpEditor(null,null);};
     content.querySelector('[data-connector-import]').onclick=()=>{if(current())global.SoduWorkMcpManagement.openImport(ctx.editorContext());};
   }
-  global.SoduWorkConnectorDirectory={render,sync,dispose,openLibrary,count:mcp=>models(mcp).length};
+  global.SoduWorkConnectorDirectory={render,sync,dispose,openLibrary,openPlatform,manageTemplate,count:mcp=>models(mcp).length};
 })(window);

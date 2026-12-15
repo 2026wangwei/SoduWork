@@ -492,6 +492,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
     ...(spec.mode === 'native' && !reuse ? { modelName: capturedModel.source === 'device'
       ? capturedModel.name : String(spec.model || '') } : {}),
     controlled: spec.mode === 'native' ? null : controlled.create({ task: receipt.task || task, spec, scope,
+      connectorUserText: String(instruction || ''),
       request: async (route, body) => request(await freshIdentity(), route, body) }),
     ...(startReceipt ? { onStarted: async () => {
       executionStarted = true;

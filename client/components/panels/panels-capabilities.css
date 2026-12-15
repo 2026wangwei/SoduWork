@@ -126,7 +126,9 @@ button.cap-card{cursor:default}
   background:var(--bg-0,#fff);color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px));line-height:1.7}
 .cap-empty b{display:block;color:var(--ink);font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-14, 14px));font-weight:620;margin-bottom:4px}
 
-.cap-add-wrap{position:relative}
+.cap-add-wrap{position:relative;display:flex;align-items:center;gap:4px}
+.cap-actions .cap-add-more{display:flex;align-items:center;justify-content:center;width:32px;padding:0}
+.cap-add-more svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
 .cap-add-menu{position:absolute;z-index:30;right:0;top:calc(100% + 7px);width:238px;padding:6px;
   border:1px solid var(--line);border-radius:11px;background:var(--bg-0,#fff);
   box-shadow:0 16px 42px rgba(15,23,42,.15)}

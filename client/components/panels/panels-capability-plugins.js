@@ -683,6 +683,7 @@
       const label = button.textContent; button.textContent = '正在安装…';
       let result;
       try {
+        if (ctx.receipt) await ctx.receipt.verify();
         result = await SoduWorkAPI.createPluginDraft(body);
         if (!result || result.ok === false || !result.plugin) throw Error(result?.reason || result?.error || '个人插件没有安装成功');
       } catch (error) {
@@ -693,6 +694,7 @@
       }
       // Installation is already committed. Catalog or trial failures must not
       // turn success into "install failed" or trigger another installation.
+      ctx.receipt?.installed?.();
       void load().then(() => ctx.refresh()).catch(() => {});
       ctx.say(result.message || '个人插件已安装');
       if (layer.querySelector('#capLocalInstall') !== installButton) return;

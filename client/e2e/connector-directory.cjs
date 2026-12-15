@@ -1,6 +1,6 @@
 'use strict';
 const {app,BrowserWindow}=require('electron'),fs=require('fs'),path=require('path'),assert=require('node:assert/strict');
-const out=path.resolve(__dirname,'../../outputs/connector-layout-20261017');
+const out=process.argv[2] ? path.resolve(process.argv[2]) : path.resolve(__dirname,'../../outputs/connector-layout-20261017');
 fs.mkdirSync(out,{recursive:true});app.setPath('userData',path.join(out,'profile'));app.disableHardwareAcceleration();
 const report={ok:false,checks:[]};let win;
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -28,6 +28,188 @@ async function fill(selector,value){
 const count=()=>js('document.querySelectorAll("[data-connection-key]").length');
 const modalClosed=()=>js('!document.querySelector("#capModalLayer")||document.querySelector("#capModalLayer").hidden');
 async function shot(name){await delay(160);fs.writeFileSync(path.join(out,name+'.png'),(await win.webContents.capturePage()).toPNG());}
+async function checkConnectionTags() {
+ await page(async () => {
+   window.tagWrites = [];
+   window.newAccounts = [];
+   window.SoduWorkCreation = {enabled: () => true, open: (kind, options) => newAccounts.push({kind, ...options})};
+   SoduWorkAPI.updateConnectorTags = async (id, tags, originalTags, company) => {
+     const row = (company?connectionData.company:connectionData.personal).find(x => x.id === id);
+     if (!row || JSON.stringify(row.tags || []) !== JSON.stringify(originalTags)) return {ok:false};
+     tagWrites.push({id, tags, originalTags});
+     row.tags = tags;
+     return {ok:true,...connectionData};
+   };
+   window.secondary = {ok:true,provider:'feishu',connectionId:'east',added:true,connected:true,state:'connected',
+     tags:['华东','订单'],account:'华东团队',registrationId:'soduwork-feishu-east'};
+   connectionData.personal.push({id:secondary.registrationId,name:'feishu-east',enabled:true,tags:secondary.tags});
+   Object.assign(soduWorkAPI.platformConnections, {
+     create: async () => { throw Error('Only the guide may create accounts'); },
+     list: async key => ({ok:true,items:[{...nativeStates[key],connectionId:'default'},
+       ...(key==='feishu'?[structuredClone(secondary)]:[])]}),
+     update: async (key, data) => {
+       if(key!=='feishu'||data.connectionId!=='east'||data.originalTags.join(',')!=='华东,订单')return {ok:false};
+       secondary.tags=data.tags;
+       return structuredClone(secondary);
+     },
+   });
+   await SoduWorkPlatformDirectory.load({force:true});
+   await SoduWorkCapabilities.openConnectorDirectory();
+ });
+ const edit=async(key,tags)=>{
+   const selector='[data-connection-key="'+key+'"]';
+   await click(selector+' summary');
+   await click(selector+' [data-edit-connection-tags]');
+   await fill('[data-connection-tags]',tags);
+   await click('[data-tags-save]');
+   await wait('document.querySelector("#capModalLayer").hidden');
+ };
+ await fill('#capSearch','');
+ await wait('document.querySelector("[data-connection-key=\\\"native:feishu:east\\\"]")');
+ assert.equal(await js('document.querySelectorAll("[data-connection-key^=personal\\\\:soduwork-feishu-]").length'),0);
+ await edit('native:feishu:east','运营，华东');
+ await edit('personal:figma-1','设计, 产品, 设计');
+ assert.deepEqual(await js('tagWrites'),[{id:'figma-1',tags:['设计','产品'],originalTags:[]}]);
+ assert.deepEqual(await js('secondary.tags'),['运营','华东']);
+ await edit('company:company-2','客户, 销售');
+ assert.deepEqual(await js('connectionData.company.find(row=>row.id==="company-2").tags'),['客户','销售']);
+ await edit('personal:readonly-1','资料, 归档');
+ assert.deepEqual(await js('connectionData.personal.find(row=>row.id==="readonly-1").tags'),['资料','归档']);
+ await js('SoduWorkCapabilities.openConnectorDirectory()');
+ await fill('#capSearch','华东');
+ assert.equal(await count(),1);
+ assert.equal(await js('document.querySelector("[data-connection-key]").dataset.connectionKey'),'native:feishu:east');
+ await fill('#capSearch','#设计');
+ assert.equal(await count(),1);
+ await fill('#capSearch','');
+ await js('document.querySelector("#myConnectorsHeading").scrollIntoView({block:"start"})');
+ await shot('multiple-accounts');
+ await click('[data-platform-connect=feishu]');
+ assert.equal(await js('document.querySelectorAll(".connector-account-choice").length'),2);
+ await click('[data-connector-another]');
+ assert.equal(await js('newAccounts.pop().provider'),'feishu');
+ await click('[data-connection-key="personal:custom-1"] summary');
+ await click('[data-add-connection="personal:custom-1"]');
+ assert.equal(await js('newAccounts.pop().assetId'),'custom-1');
+ await edit('personal:figma-1','');
+ assert.deepEqual(await js('tagWrites.at(-1)'),{id:'figma-1',tags:[],originalTags:['设计','产品']});
+ await page(async()=>{
+   delete soduWorkAPI.platformConnections.list;
+   delete soduWorkAPI.platformConnections.create;
+   delete soduWorkAPI.platformConnections.update;
+   connectionData.personal=connectionData.personal.filter(row=>row.id!==secondary.registrationId);
+   SoduWorkPlatformDirectory.reset();
+   await SoduWorkPlatformDirectory.load({force:true});
+ });
+ report.checks.push('同平台多账号独立显示和修改标签，标签可搜索及清空，飞书注册不重复显示');
+}
+async function checkSystemCopyDeletion() {
+ await page(async () => {
+   const first = {id:'clock', name:'Clock', type:'stdio', templateKey:'mcp-time',
+     enabled:true, builtIn:true, canEdit:false, canDelete:false};
+   connectionData.personal.push(first, {...first,id:'clock-copy',name:'Clock (2)',canDelete:true});
+   window.removedCopies = [];
+   SoduWorkAPI.deleteMyMcpServer = async id => {
+     removedCopies.push(id);
+     connectionData.personal = connectionData.personal.filter(row => row.id !== id);
+     return structuredClone(connectionData);
+   };
+   await SoduWorkCapabilities.openConnectorDirectory();
+ });
+ const first = '[data-connection-key="personal:clock"]';
+ const copy = '[data-connection-key="personal:clock-copy"]';
+ await fill('#capSearch','Clock');
+ await wait('document.querySelectorAll("[data-connection-key]").length===2');
+ assert.equal(await page(selector => !!document.querySelector(selector+' .danger'),first),false);
+ for (const action of ['cancel','confirm']) {
+   await click(copy+' summary');
+   await click(copy+' .danger');
+   assert.deepEqual(await js('removedCopies'),[]);
+   await click('[data-delete-'+action+']');
+   await wait('document.querySelector("#capModalLayer").hidden');
+ }
+ await wait('!connectionData.personal.some(row=>row.id==="clock-copy")');
+ assert.deepEqual(await js('removedCopies'),['clock-copy']);
+ assert.equal(await js('connectionData.personal.find(row=>row.id==="clock").enabled'),true);
+ await fill('#capSearch','');
+ report.checks.push('Only an additional system instance can be deleted, and only after confirmation');
+}
+async function checkCreationEntries() {
+ await page(async () => {
+   window.creators = [];
+   Object.assign(catalog.skills[0], {scope:'personal',available:true,portable:true});
+   window.SoduWorkCreation = {
+     enabled: () => true,
+     open: (kind, options = {}) => creators.push({ kind, ...options }),
+   };
+   for (const key of ['wecom', 'feishu', 'dingtalk']) {
+     nativeStates[key] = {ok:true, provider:key, state:'needs_setup', connected:false, added:false};
+   }
+   SoduWorkPlatformDirectory.reset();
+   await SoduWorkPlatformDirectory.load();
+   await SoduWorkCapabilities.openConnectorDirectory();
+ });
+ await click('#capAddButton');
+ assert.deepEqual(await js('creators.pop()'), {kind:'connector'});
+ for (const key of ['wecom','feishu']) {
+   await click('[data-platform-connect='+key+']');
+   assert.equal(await js('nativeOpened.at(-1)'),key);
+   await click('#capModalClose');
+ }
+ assert.equal(await js('creators.length'),0);
+ await click('[data-platform-connect=dingtalk]');
+ assert.deepEqual(await js('JSON.parse(JSON.stringify(creators.pop()))'),
+   {kind:'connector',brief:'连接「钉钉」',provider:'dingtalk'});
+ await js('closeCapabilityPanel(); SoduWorkCapabilities.openPlatform("dingtalk")');
+ assert.equal(await js('nativeOpened.at(-1)'),'dingtalk');
+ await click('#capModalClose');
+ assert.equal(await js('document.querySelector("#capPanel").classList.contains("show")'),false);
+ await js('SoduWorkCapabilities.openConnectorDirectory()');
+ await click('[data-template=connector-google-drive]');
+ assert.deepEqual(await js('JSON.parse(JSON.stringify(creators.pop()))'),
+   {kind:'connector',brief:'连接「Google Drive」',templateKey:'connector-google-drive'});
+ await js('closeCapabilityPanel(); SoduWorkCapabilities.openTemplate("connector-google-drive")');
+ await wait('document.querySelector("#capMcpSave")');
+ assert.equal(await js('creators.length'),0);
+ await click('#capModalCancel');
+ await js('SoduWorkCapabilities.openConnectorDirectory()');
+ await click('[data-template=connector-figma]');
+ await wait('document.querySelectorAll(".connector-account-choice").length===2');
+ await click('[data-connector-another]');
+ assert.equal(await js('creators.pop().templateKey'),'connector-figma');
+ assert.equal(await modalClosed(),true);
+ await js('SoduWorkCapabilities.openTemplate("connector-figma")');
+ await click('[data-connector-another]');
+ await wait('document.querySelector("#capMcpName")?.value==="Figma"');
+ assert.equal(await js('creators.length'),0);
+ await click('#capModalCancel');
+ report.checks.push('扫码直达原生窗口，设备码和模板从对话进入，已添加的账号仍可单独管理');
+ for (const kind of ['plugin','skill']) {
+   await click('[data-cap-tab='+kind+'s]');
+   await click('#capAddMore');
+   assert.deepEqual(await js('[...document.querySelectorAll("[data-cap-add]")].map(el=>el.dataset.capAdd)'),[kind+'-import']);
+   await click('#capAddButton');
+   assert.deepEqual(await js('creators.pop()'),{kind});
+ }
+ await page(() => {
+   window.preview = {kind:'text', text:'Test skill', nextOffset:null};
+   SoduWorkAPI.skillDetails = async name => ({name,scope:'personal',checksum:'test-checksum',
+     canDelete:true,fileCount:1,files:[{path:'SKILL.md'}]});
+   SoduWorkAPI.skillContent = async () => preview;
+ });
+ await click('[data-skill-details]');
+ await wait('document.querySelector("[data-skill-improve]")');
+ await click('details:has([data-skill-improve]) summary');
+ await js('preview.nextOffset = 8');
+ await click('[data-skill-improve]');
+ assert.equal(await js('creators.length'),0);
+ await js('preview.nextOffset = null');
+ await click('[data-skill-improve]');
+ assert.equal(await js('creators[0].operation'),'improve');
+ assert.equal(await js('creators[0].assetId'),'test-checksum');
+ assert.ok(await js('creators[0].contextPrompts[0].endsWith("Test skill")'));
+ report.checks.push('主按钮直接创建，导入仍可用，个人技能仅引用完整版本');
+}
 async function checkGeometry(width,columns){
  win.setContentSize(width,780);await delay(80);
  const geometry=await page(()=>{
@@ -178,6 +360,9 @@ app.whenReady().then(async()=>{try{
  await click('[data-template=connector-figma]');await wait('document.querySelectorAll(".connector-account-choice").length===2');
  await click('.connector-account-choice');await wait('document.querySelector("#capMcpName").value==="Figma 工作账号"');
  await click('#capModalCancel');report.checks.push('多个账号可选择管理，原有账号仍可访问');
+ await checkConnectionTags();
+ await checkSystemCopyDeletion();
+ await checkCreationEntries();
  assert.deepEqual(await js('errors'),[]);report.ok=true;
 }catch(error){
  report.error=error.stack;if(win){report.runtimeErrors=await js('errors');await shot('failure');}

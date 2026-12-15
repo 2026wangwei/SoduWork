@@ -843,7 +843,14 @@
     return result;
   }
 
+  async function checkUpload(file) {
+    var owner = taskStorageKey('ops');
+    await global.ConnectorSecretFile.assertUpload(file);
+    if (owner !== taskStorageKey('ops')) throw staleTaskScope();
+  }
+
   async function uploadFile(path, file, retried, metadata, requestScope) {
+    if (global.ConnectorSecretFile) await checkUpload(file);
     var startedAt = Date.now();
     var restoration = restoreSavedHub(); if (restoration) await restoration;
     var admission = admitRequest(path, startedAt); if (admission) await admission;
@@ -2442,6 +2449,7 @@
       mark(true); return r || {};
     },
     async uploadApprovalEvidence(requestId, file) {
+      if (global.ConnectorSecretFile) await checkUpload(file);
       var fd = new FormData();
       fd.append('file', file);
       var res = await hubFetch(apiUrl('/approvals/' + encodeURIComponent(requestId) + '/evidence'),
@@ -2622,6 +2630,11 @@
     async myMcpServers() {
       var r = await jfetch('/mcp-servers');
       mark(true); return r || { company: [], personal: [], enabledCompany: [] };
+    },
+    async updateConnectorTags(id, tags, originalTags, company = false) {
+      return jfetch('/mcp-servers/' + (company ? 'company/' : '') + encodeURIComponent(id) + '/tags', {
+        method: 'PATCH', taskScope: taskStorageKey('ops'), body: JSON.stringify({tags, originalTags})
+      });
     },
     async selectMcpServers(changes) {
       var scope = taskStorageKey('ops');
@@ -3266,6 +3279,8 @@
       if (!payload?.manifest || typeof payload.data !== 'string') throw new Error('成果内容尚未准备好');
       var raw = atob(payload.data), bytes = new Uint8Array(raw.length);
       for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      if (global.ConnectorSecretFile?.named(payload.filename) || global.ConnectorSecretFile?.marked(bytes))
+        throw Error(global.ConnectorSecretFile.warning);
       var form = new FormData(); form.append('manifest', JSON.stringify(payload.manifest));
       form.append('file', new Blob([bytes], { type: payload.contentType }), payload.filename);
       var res = await hubFetch(apiUrl('/deliveries'), { method: 'POST', headers: authHeaders(false), body: form, signal: _abortSignal(120000) });
@@ -3385,6 +3400,7 @@
     async uploadLibraryFile(file, folderId, storage, source) {
       var requestScope = taskStorageKey('ops'), auth = requestAuth();
       if (!file) throw new Error('请选择文件');
+      if (global.ConnectorSecretFile) await checkUpload(file);
       var form = new FormData(); form.append('file', file); form.append('folderId', folderId || ''); form.append('storage', storage || '');
       var meta = source && typeof source === 'object' ? source : {};
       if (meta.type) form.append('sourceType', String(meta.type));

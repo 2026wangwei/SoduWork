@@ -73,6 +73,7 @@
     let catalog = [];
     let actions = [];
     let selected = [];
+    let creator = null;
     let selectedAction = null;
     let query = null;
     let active = 0;
@@ -225,11 +226,11 @@
       }
     }
 
-    function renderStrip() {
+    function renderStrip(persist = true) {
       strip.replaceChildren();
-      strip.hidden = !selectedAction && !selected.length;
+      strip.hidden = !selectedAction && !selected.length && !creator;
       const rows = selectedAction ? [selectedAction].concat(selected) : selected;
-      rows.forEach((item) => {
+      (creator ? [creator, ...rows.filter(row => row.pluginId !== creator.pluginId)] : rows).forEach((item) => {
         const action = isAction(item);
         const chip = document.createElement('span');
         chip.className = 'nplugin-chip' + (action ? ' is-action' : '');
@@ -256,7 +257,7 @@
         if (!action) label.setAttribute('data-user-content', '');
         label.textContent = model.displayText(item, 'name', _uiText);
         const hint = document.createElement('small');
-        hint.textContent = action ? '工作表单' : '插件';
+        hint.textContent = item === creator ? creator.hint : action ? '工作表单' : '插件';
         if (!action && item.inputs && item.inputs.length) {
           const plan = prepareConversationInputs(item.inputs, currentInputText(), inputDrafts.get(item.pluginId),
             currentInputContext());
@@ -267,9 +268,14 @@
         remove.type = 'button';
         remove.setAttribute('aria-label', (action ? '退出' : '移除插件 ') + item.name);
         remove.title = action ? '退出这个录入模式' : '本轮不再使用';
+        if (item === creator) {
+          remove.title = _uiText('退出创建');
+          remove.setAttribute('aria-label', remove.title);
+        }
         remove.textContent = '×';
         remove.addEventListener('click', (event) => {
           event.stopPropagation();
+          if (item === creator) { creator.exit(); return; }
           if (!action && eventRoot && eventRoot.PluginInputSheet) eventRoot.PluginInputSheet.close(item.pluginId);
           if (action) selectedAction = null;
           else {
@@ -290,7 +296,7 @@
         }
       });
       // Persist plugin selection, removal, and parameter edits immediately as draft changes.
-      if (typeof o.onChange === 'function') o.onChange();
+      if (persist && typeof o.onChange === 'function') o.onChange();
     }
 
     function row(item, index) {
@@ -635,6 +641,25 @@
     eventRoot?.addEventListener('soduwork-locale-change', onLocaleChanged);
 
     return {
+      setCreator(item) {
+        if (!creator && !item) return;
+        creator = item;
+        renderStrip(false);
+      },
+      async resolveCreator(pluginId, values, text, attachmentNames) {
+        const revision = catalogRevision;
+        const rows = normalizeCatalog(await o.catalog({ fresh: true }));
+        if (destroyed || revision !== catalogRevision) return null;
+        const item = rows.find(row => row.pluginId === pluginId && row.builtIn);
+        if (!item || item.enabled === false || !availability(item, currentProjectId()).available) return null;
+        // A manually selected creator may be targeting a different host. Do
+        // not replace its prior instructions with catalog defaults on resume.
+        if (values === null) return { pluginId, name: item.name, version: item.version, scopeLabel: scope(item) };
+        const prepared = prepareConversationInputs(item.inputs, text, values, { attachmentNames });
+        if (prepared.missing.length) return null;
+        return { pluginId, name: item.name, version: item.version, scopeLabel: scope(item),
+          inputValues: { ...prepared.values, ...values } };
+      },
       selected: () => selected.slice(),
       draft: () => selected.map(item => ({
         pluginId: item.pluginId, name: item.name, version: item.version,

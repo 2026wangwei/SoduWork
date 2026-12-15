@@ -293,6 +293,8 @@ function _mount() {
     if (global.WorkComposer) {
       WorkComposer.upgradeChat(host.querySelector('.nbox'), {
         picker: () => ctx._pluginMention,
+        onCreate: (kind, brief) => global.SoduWorkCreation.start(ctx, kind, { brief }),
+        isConnecting: () => global.SoduWorkCreation.current(ctx)?.kind === 'connector',
         scope: () => JSON.stringify([ctx._viewEpoch, ctx._ref, ctx._draftScopeEpoch,
           ctx._draftOwnerScope(), ctx._pluginResolveSeq]),
         state: () => ({ cloudHandoff: ctx._snap?.cloudHandoff,
@@ -322,6 +324,9 @@ function _mount() {
   }
 
 function _openPluginBuilder(seed, context) {
+    if (global.SoduWorkCreation?.enabled('plugin')) {
+      return global.SoduWorkCreation.start(ctx, 'plugin', { brief: seed });
+    }
     /*
      * Within an existing conversation, treat the plugin-development helper as this turn's
      * personal plugin. Do not create another WorkspaceHost session and lose context.
@@ -1028,8 +1033,16 @@ function _bind(el) {
       if (handleDeliveryAction(e.target)) return;
       if (handleLibraryAction(e.target)) return;
       const preview = outputPreviewButton(e.target);
+      const connectorDraft = e.target.closest('[data-open-connector-draft]');
+      if (connectorDraft) {
+        if (global.SoduWorkCreationDialogue?.open(ctx, connectorDraft)) return;
+        void global.openConversationConnectorDraft?.(connectorDraft.dataset.connectorDraftRef,
+          connectorDraft.dataset.openConnectorDraft, connectorDraft);
+        return;
+      }
       const pluginDraft = e.target.closest('[data-install-plugin-draft]');
       if (pluginDraft) {
+        if (global.SoduWorkCreationDialogue?.open(ctx, pluginDraft)) return;
         if (typeof global.openConversationPluginDraft === 'function') {
           void global.openConversationPluginDraft(pluginDraft.dataset.pluginDraftRef,
             pluginDraft.dataset.installPluginDraft, pluginDraft);

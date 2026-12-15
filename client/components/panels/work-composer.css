@@ -537,6 +537,9 @@ html[data-desk-panel="workspace"] .cp-runtime-pop .cp-runtime-search input:focus
 .compose-panel .cp-recs{width:min(800px,calc(100% - 32px));min-width:280px;max-width:800px;margin:0 auto}
 .compose-panel[data-stage='compose'] .cp-recs{margin-top:10px}
 .compose-panel .cp-recs-module{padding:0;border:0;background:none;box-shadow:none}
+.compose-panel [data-creation-guide] .cp-hero-note{margin-inline:auto}
+.compose-panel [data-creation-guide] .cp-recs-head{justify-content:center;flex-wrap:wrap}
+.compose-panel [data-creation-guide] button{max-width:100%;height:auto;white-space:normal;line-height:1.5}
 /* Title and row content share one left origin (14px = the row card's own padding): fixes the
    misalignment illusion caused by three coexisting origins ("title 2px, content 14px, hover
    block 0px"). The vertical bar is gone; hierarchy is now carried by size/weight/color. */
