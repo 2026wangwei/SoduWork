@@ -129,6 +129,32 @@ test('legacy duplicate filenames keep independent bytes and can be repaired one 
   }
 });
 
+test('cached filename diagnostics refresh after a repair and external index replacement', async t => {
+  const f = fixture(t);
+  const first = await legacyItem(f, 'same.txt', 'first bytes', { favorite: true });
+  const second = await legacyItem(f, 'same.txt', 'second bytes');
+  assert.ok((await f.call('list', { scope: 'all' })).items.every(row => row.filenameIssue === 'duplicate'));
+  const favorites = await f.call('list', { scope: 'favorites' });
+  assert.equal(favorites.items.length, 1);
+  assert.equal(favorites.items[0].filenameIssue, 'duplicate', 'a filtered-out item still occupies its filename');
+
+  await f.call('repairFilename', { id: first.id, filename: 'unique.txt' });
+  assert.ok((await f.call('list', { scope: 'all' })).items.every(row => !row.filenameIssue));
+  const indexPath = path.join(f.account(), 'index.json');
+  const index = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+  const row = index.items.find(item => item.id === second.id);
+  row.title = row.filename = 'unique.txt';
+  const replacement = JSON.stringify(index);
+  fs.writeFileSync(indexPath + '.replacement', replacement);
+  fs.renameSync(indexPath + '.replacement', indexPath);
+  const listed = await f.call('list', { scope: 'all' });
+  assert.equal(listed.items.length, 2);
+  assert.ok(listed.items.every(item => item.filenameIssue === 'duplicate'));
+  assert.equal(fs.readFileSync(indexPath, 'utf8'), replacement, 'diagnostics remain read-only');
+  assert.equal((await f.call('readContent', { id: first.id })).content, 'first bytes');
+  assert.equal((await f.call('readContent', { id: second.id })).content, 'second bytes');
+});
+
 test('filename diagnostics preserve normal extensionless files and intentional conversation revisions', async t => {
   const f = fixture(t);
   for (const filename of ['README', '.gitignore', 'unknown.foo', 'a'.repeat(156) + '.txt', '报'.repeat(58) + 'ab.txt']) {
