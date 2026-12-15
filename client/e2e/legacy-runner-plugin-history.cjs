@@ -100,13 +100,29 @@ async function verifyDelayedJournal(chat) {
   await open(chat);
   // The desktop has a newer complete reply than the Runner when the user
   // tries to send from a preview that was previously safe to continue.
-  const store = services.deviceHistory.store, row = await store.get(chat.id);
-  const first = await store.conversationTranscript(chat.id);
+  const store = services.deviceHistory.store;
+  const first = await store.conversationTranscript(chat.id, { includeDraftState: true });
+  assert.deepEqual(first, [{ role: 'user', text: chat.original + '\n' }, { role: 'assistant', text: chat.answer }]);
   const prompt = 'Describe the next specimen.', answer = 'The next specimen has been cataloged.';
   const updated = [...first, { role: 'user', text: prompt }, { role: 'assistant', text: answer }];
-  const saved = await store.saveConversationTranscript(chat.id, updated,
-    { expectedRevision: row.replicaRevision, expectedCatalogRevision: row.revision, expectedTransferId: '' });
-  assert.equal(saved.ok, true);
+  // Opening a preview can still update the catalog. Retry only the fixture
+  // append, and only while the original replica and transcript are unchanged.
+  let row = await store.get(chat.id);
+  await until(async () => {
+    const saved = await store.saveConversationTranscript(chat.id, updated,
+      { expectedRevision: row.replicaRevision, expectedCatalogRevision: row.revision, expectedTransferId: '' });
+    if (!saved.stale) {
+      assert.deepEqual(saved, { ok: true });
+      return true;
+    }
+    const latest = await store.get(chat.id);
+    assert.equal(latest.replicaRevision, row.replicaRevision);
+    assert.ok(latest.revision > row.revision);
+    assert.deepEqual(await store.conversationTranscript(chat.id, { includeDraftState: true }), first);
+    row = latest;
+    return false;
+  }, 'Append the delayed reply to the original transcript');
+  assert.deepEqual(await store.conversationTranscript(chat.id, { includeDraftState: true }), updated);
   await js('document.querySelector("#nchatInput").focus()');
   await win.webContents.insertText(followup);
   await js('document.querySelector("#nchatSend").click()');
