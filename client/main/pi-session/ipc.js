@@ -1285,7 +1285,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           ..._entryContextPrompts(opts.contextPrompts),
           ...(editSource ? [editSource.guide] : []),
           ...(memoryContext.prompt ? [memoryContext.prompt] : []),
-          ...(staged.files.length ? [attachments.prompt(staged.files)] : []),
+          ...(staged.files.length ? [attachments.prompt(staged.files, {
+            turnScoped: (opts.adapterId || 'pi') === 'pi' && !spec.taskRef,
+          })] : []),
         ],
         ...dormantRunner,
         resumePath: resume && !work.bootstrap ? resume.path : '',

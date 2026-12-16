@@ -977,6 +977,7 @@
     _workCards?.detach();
     _resetMessageRenderer();
     global.AccessControls?.destroy(document.querySelector('#cpChat .nchat'));
+    _sendPreflight?.restoreHistoryDraft?.();
     _rememberConversationDraft();
     _sendPreflight?.releaseStarterDraft?.();
     _flushConversationDrafts();
