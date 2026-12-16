@@ -450,8 +450,9 @@ def test_contract():
         and "runnerComponentJob" in api and "安装记录" in js)
     chk("界面·活跃会话可进入任务详情和真实控制台",
         "data-rn-task" in js and "data-rn-console" in js and "openConsoleEntry" in js)
-    chk("界面·明确展示首选节点与自动绕行策略",
-        'class="rn-preferred">首选</span>' in js and "自动调度" in js
+    chk("界面·明确展示首选节点与手动选择其他环境的提示",
+        'class="rn-preferred">首选</span>' in js and "新任务会自动绕行" not in js
+        and "canTake(x) && (x.scope === 'current-instance' || x.isCurrentDevice === true)" in js
         and "当前优先使用「" in js
         and "使用其他环境时，请明确选择云端或指定执行机。" in js
         and "当前没有可接单节点，任务会保留等待。" in js)
