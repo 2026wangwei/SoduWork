@@ -1,27 +1,21 @@
 /* Creation uses the ordinary composer, plugin catalog and turn queue. */
 (function (global) {
   'use strict';
-  const types = Object.freeze({
-    plugin: { id: 'local:plugin-builder', label: '制作插件', title: '想做一个什么插件？',
-      note: '描述输入和期望的结果。生成后可以检查并安装到本机。',
-      examples: ['把每周销售表做成一页周报，标出异常区域', '从合同中提取付款日期和金额，生成提醒清单'] },
-    skill: { id: 'local:skill-studio', label: '创建技能', title: '希望 AI 学会什么方法？',
-      note: '说说何时使用、怎么做。生成技能包后，由你决定是否提交到当前 Hub 预检。',
-      examples: ['整理会议纪要时，按负责人列出行动项和截止日期', '审核报销单时，单独列出缺少发票的条目'] },
-    connector: { id: 'local:mcp-studio', label: '添加连接', title: '想连接什么服务？',
-      note: '说明服务和用途。请勿发送密码、令牌或密钥，授权时再安全填写。',
-      examples: ['连接订单系统，只查询发货状态', '连接 Google Drive，查找共享给我的文档'] },
+  const pluginIds = Object.freeze({
+    plugin: 'local:plugin-builder',
+    skill: 'local:skill-studio',
+    connector: 'local:mcp-studio',
   });
   let views = new WeakMap();
   let restored = new WeakMap();
   const translate = text => global.SoduWorkI18n?.translateText?.(text) || text;
   const notify = text => global.petSay?.(translate(text));
-  const valid = kind => Object.hasOwn(types, kind);
+  const valid = kind => Object.hasOwn(pluginIds, kind);
   const enabled = kind => valid(kind) && global.SoduWorkCreationFlags?.[kind] !== false;
-  const selected = rows => rows?.some(row => Object.values(types).some(type => row.pluginId === type.id));
+  const selected = rows => rows?.some(row => Object.values(pluginIds).includes(row.pluginId));
   const owner = () => global.SoduWorkAPI?.taskStorageKey?.('ops') || '';
   const field = ctx => global.document.getElementById(ctx.creationStarter ? 'cpInput' : 'nchatInput');
-  const activeKind = ctx => Object.keys(types).find(key => ctx._snap?.activePlugins?.includes(types[key].id));
+  const activeKind = ctx => Object.keys(pluginIds).find(key => ctx._snap?.activePlugins?.includes(pluginIds[key]));
   const draftKey = ctx => views.get(ctx)?.key || 'new';
   function restricted(ctx) {
     const options = ctx._sessionOptions || {}, snap = ctx._snap || {};
@@ -76,59 +70,11 @@
     }
     input.focus();
   }
-  function removeGuide() {
-    const panel = global.document.getElementById('composePanel');
-    const guide = panel?.querySelector?.('[data-creation-guide]');
-    if (!guide) return;
-    guide.remove();
-    for (const node of panel.querySelectorAll('[data-creation-hidden]')) {
-      node.hidden = false;
-      delete node.dataset.creationHidden;
-    }
-  }
-  function guide(ctx, state) {
-    removeGuide();
-    const input = field(ctx), box = input?.closest?.('.cp-box'), mid = box?.closest('.cp-mid');
-    if (!mid) return;
-    const type = types[state.kind];
-    const node = (tag, cls, text) => {
-      const el = global.document.createElement(tag);
-      el.className = cls;
-      if (text) el.textContent = translate(text);
-      return el;
-    };
-    for (const el of mid.querySelectorAll('.cp-hero,.cp-hero-note,#cpRecs')) {
-      if (!el.hidden) { el.dataset.creationHidden = 'true'; el.hidden = true; }
-    }
-    const header = node('div', 'cp-recs');
-    header.dataset.creationGuide = state.kind;
-    header.append(node('div', 'cp-hero', type.title), node('div', 'cp-hero-note', type.note));
-    const actions = node('div', 'cp-recs-head');
-    function action(label, fn) {
-      const button = node('button', 'btn-mini', label);
-      button.type = 'button';
-      button.addEventListener('click', () => { if (views.get(ctx) === state) fn(); });
-      actions.append(button);
-    }
-    if (state.kind === 'connector') {
-      const caps = global.SoduWorkCapabilities;
-      if (!state.provider && !state.templateKey && !state.assetId) {
-        action('飞书扫码', () => caps?.openPlatform('feishu'));
-        action('企业微信扫码', () => caps?.openPlatform('wecom'));
-      }
-    }
-    if (state.operation !== 'improve' && !state.templateKey && !state.provider && !state.assetId) {
-      for (const sample of type.examples) action(sample, () => fill(input, translate(sample)));
-    }
-    header.append(actions);
-    mid.insertBefore(header, mid.querySelector('.cp-requirement-dock') || box);
-  }
   function reset(ctx) {
     global.SoduWorkCreationDialogue?.reset(ctx);
     views.delete(ctx);
     restored.delete(ctx);
     ctx._pluginMention?.setCreator?.(null);
-    if (ctx.creationStarter) removeGuide();
   }
   function exit(ctx, state) {
     if (views.get(ctx) !== state) return;
@@ -141,19 +87,16 @@
       views.set(ctx, cleared);
       sessionState(ctx, cleared);
     }
-    if (ctx._pluginMention?.selected?.().some(row => row.pluginId === types[state.kind].id)) ctx._pluginMention.clear();
+    if (ctx._pluginMention?.selected?.().some(row => row.pluginId === pluginIds[state.kind])) ctx._pluginMention.clear();
     if (previous.plugins?.length) ctx._pluginMention.restore(previous.plugins);
     if (previous.skills?.length) ctx._skillPicker?.restore?.(previous.skills);
     field(ctx)?.focus();
   }
   function paint(ctx, state) {
     if (state.exit) return;
-    const { label, id } = types[state.kind];
     ctx._pluginMention?.setCreator?.({
-      pluginId: id, name: translate(label), hint: translate(state.parent ? '返回插件' : '创建中'),
-      exit: () => exit(ctx, state),
+      pluginId: pluginIds[state.kind], exit: () => exit(ctx, state),
     });
-    if (ctx.creationStarter) guide(ctx, state);
   }
   function start(ctx, kind, options = {}) {
     if (!ctx || !enabled(kind)) return false;
@@ -178,7 +121,6 @@
     sessionState(ctx, state);
     const input = field(ctx);
     fill(input, options.brief);
-    if (!ctx.creationStarter && !input?.value) notify(types[kind].note);
     input?.focus();
     return true;
   }
@@ -260,7 +202,7 @@
     }
     if (!state?.kind || state.exit) return state;
     if (restricted(ctx) || ctx.creationStarter && global.ComposeExecution?.value?.() === 'cloud' ||
-        picker?.action?.() || picker?.selected?.().some(row => row.pluginId !== types[state.kind].id) ||
+        picker?.action?.() || picker?.selected?.().some(row => row.pluginId !== pluginIds[state.kind]) ||
         ctx._skillPicker?.selected?.()?.length) {
       notify('请退出创建后再使用其他能力，或切换到本机普通对话');
       return false;
@@ -272,23 +214,23 @@
     return state;
   }
   async function resolve(ctx, state, text, attachmentNames) {
-    const type = types[state.kind];
+    const pluginId = pluginIds[state.kind];
     const inputs = state.inherited ? null : state.kind === 'skill'
       ? { operation: state.operation, target: 'soduwork' } : {};
     let row;
     try {
-      row = await ctx._pluginMention?.resolveCreator?.(type.id, inputs, text, attachmentNames);
+      row = await ctx._pluginMention?.resolveCreator?.(pluginId, inputs, text, attachmentNames);
     } catch (_) { /* The user can retry without displaying raw catalog failures. */ }
     if (state !== views.get(ctx)) return null;
-    if (row?.pluginId !== type.id) throw Error(translate('创建助手不可用，内容已保留，请重试'));
+    if (row?.pluginId !== pluginId) throw Error(translate('创建助手不可用，内容已保留，请重试'));
     return row;
   }
   global.addEventListener?.('soduwork-data-scope-changed', () => {
-    views = new WeakMap(); restored = new WeakMap(); removeGuide();
+    views = new WeakMap(); restored = new WeakMap();
   });
   global.SoduWorkCreation = {
     enabled, open, start, starter, draftKey, resume, reset, prepare, resolve, intent, exit, sent, selected, restricted,
     current: ctx => views.get(ctx),
-    pluginId: kind => types[kind]?.id,
+    pluginId: kind => valid(kind) ? pluginIds[kind] : undefined,
   };
 })(window);

@@ -8,7 +8,7 @@ The desktop uses Electron and native HTML/CSS/JavaScript. The React management U
 
 ## Create in chat
 
-Choose **Build a plugin**, **Create a skill** or **Add connection** in the capability center to open a separate draft. Use **+** in a regular chat to work with the current conversation and attachments. Examples fill the composer without sending. Use the × on the creator tag to leave creation mode.
+Choose **Build a plugin**, **Create a skill** or **Add connection** in the capability center to open a regular new chat with the corresponding built-in plugin selected. The welcome message and recommendations stay the same. Creation drafts are saved separately. Use **+** in an existing chat to keep the current conversation and attachments. Use the × on the plugin chip to leave creation mode.
 
 Review a generated plugin in the conversation before installing it locally. For a skill, the client asks permission to send the full archive to the current Hub for validation. Installation and replacement require separate confirmation.
 

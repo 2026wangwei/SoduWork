@@ -20,9 +20,17 @@ if (typeof electron === 'string') {
   const dir = path.join(__dirname, '..'), out = process.argv[3] || process.argv[2];
   const read = file => fs.readFileSync(path.join(dir, file), 'utf8');
   const desk = path.join(dir, 'desk.html');
+  const creators = {
+    plugin: { pluginId: 'local:plugin-builder', name: '插件开发助手' },
+    skill: { pluginId: 'local:skill-studio', name: 'Skill 创建与优化' },
+    connector: { pluginId: 'local:mcp-studio', name: '连接器快速配置' },
+  };
   function configure(items, connectors, orders) {
     const api = window.soduWorkAPI.conversationSession;
-    window.fixtureData.pluginCatalog = { items };
+    const recommended = { pluginId: 'fixture-weekly', name: '周报工具', enabled: true, template: 'app',
+      ui: { contributions: [{ slot: 'workspace.navigation' }] } };
+    window.fixtureData.pluginCatalog = { items: [...items, recommended] };
+    window.fixtureData.composeRecommendations = { items: [{ targetId: recommended.pluginId }] };
     window.fixtureData.capabilityCatalog.mcpTemplates = connectors.map(item => ({
       key: 'connector-' + item.id, name: item.name, configurable: true, connectionFields: item.fields, tools: item.tools,
       template: { type: 'stdio', command: 'soduwork-connector', args: [item.id] },
@@ -216,6 +224,17 @@ if (typeof electron === 'string') {
   async function type(selector, text) {
     await js('document.querySelector(' + JSON.stringify(selector) + ').focus()');
     await win.webContents.insertText(text);
+  }
+  async function expectChip(host, kind) {
+    const selector = JSON.stringify(host + ' .nplugin-chip > span');
+    await until('document.querySelector(' + selector + ')?.textContent === ' + JSON.stringify(creators[kind].name));
+    assert.ok(await js('document.querySelector(' + selector + ').checkVisibility()'));
+    assert.deepEqual(await js('Array.from(document.querySelectorAll(' + selector + '), el => el.textContent)'),
+      [creators[kind].name]);
+  }
+  function starterContent() {
+    return js(`Array.from(document.querySelectorAll('#composePanel .cp-hero, #composePanel .cp-hero-note, #cpRecs .appsx-card'))
+      .filter(el => el.checkVisibility()).map(el => el.innerText)`);
   }
   async function gmailFlow() {
     const choice = key => '[data-creation-dialogue] [data-creation-choice="' + key + '"]';
@@ -448,7 +467,9 @@ if (typeof electron === 'string') {
     const orders = require('../main/conversation/connector-draft.cjs').prepare(Buffer.from(JSON.stringify({
       mcpServers: { Orders: { enabled: false, url: 'https://orders.invalid/mcp' } },
     })));
-    assert.ok(plugins.some(item => item.pluginId === 'local:skill-studio'));
+    for (const { pluginId, name } of Object.values(creators)) {
+      assert.equal(plugins.find(item => item.builtIn && item.pluginId === pluginId)?.name, name);
+    }
     session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
       (_request, cb) => cb({ cancel: true }));
     session.defaultSession.protocol.handle('file', request => {
@@ -465,6 +486,10 @@ if (typeof electron === 'string') {
     await win.loadFile(desk, { query: { panel: 'workspace', view: 'create' } });
     await until('fixtureReady && document.querySelector("#cpInput")');
     await js("SoduWorkI18n.setLocale('zh-CN'); void 0");
+    await until('document.querySelector("#cpRecs .appsx-card")?.checkVisibility()');
+    const welcome = await starterContent();
+    assert.equal(welcome.length, 3, 'the ordinary starter shows its title, subtitle and recommendation');
+    await capture('new-chat');
     await type('#cpInput', '普通草稿');
     await js(`(() => {
       const data = new DataTransfer(), picker = document.querySelector('#cpFile');
@@ -476,25 +501,28 @@ if (typeof electron === 'string') {
       await js("WorkspaceHost.open('skills', {}); void 0");
       await click('[data-cap-tab="' + tab + '"]');
       await click('#capAddButton');
-      await until('document.querySelector("[data-creation-guide]")?.dataset.creationGuide === ' + JSON.stringify(kind));
+      await expectChip('.cp-box', kind);
+      assert.deepEqual(await starterContent(), welcome);
+      assert.equal(await js('!!document.querySelector("[data-creation-guide]")'), false);
       assert.equal(await js('document.getElementById("cpInput").value'), '');
       assert.equal(await js('document.getElementById("cpAtts").innerText.includes("original.txt")'), false);
       assert.equal(await js('submitted.length'), 0);
       await capture(kind);
       if (kind === 'skill') break;
-      if (kind === 'plugin') await click('[data-creation-guide] button');
+      if (kind === 'plugin') await type('#cpInput', '生成销售周报');
       await click('.cp-box .nplugin-chip button');
       assert.equal(await js('document.getElementById("cpInput").value'), '普通草稿');
       assert.ok(await js('document.getElementById("cpAtts").innerText.includes("original.txt")'));
     }
-    await click('[data-creation-guide] button');
+    await type('#cpInput', '整理会议纪要时，按负责人列出行动项和截止日期');
     assert.equal(await js('submitted.length'), 0);
     await click('#cpGo');
     await until('submitted.length === 1 && NativeChat.sessionInfo()?.sessionId === "thread"');
     const plugin = await js('submitted[0].plugins[0]');
-    assert.equal(plugin.pluginId, 'local:skill-studio');
+    assert.equal(plugin.pluginId, creators.skill.pluginId);
     assert.equal(plugin.inputValues.operation, 'create');
     assert.equal(plugin.inputValues.target, 'soduwork');
+    await expectChip('.nbox', 'skill');
     await type('#nchatInput', '再单独列出未认领事项');
     await click('#nchatSend');
     await until('submitted.length === 2');
@@ -507,20 +535,22 @@ if (typeof electron === 'string') {
     assert.equal(await js('submitted[2].clearPluginSelection && !submitted[2].plugins.length'), true);
     await click('#nchatMore');
     await click('#nchatMorePop [data-create-kind="connector"]');
+    await expectChip('.nbox', 'connector');
     await type('#nchatInput', '连接测试订单服务');
     await click('#nchatSend');
     await until('submitted.length === 4');
-    assert.equal(await js('submitted[3].plugins[0].pluginId'), 'local:mcp-studio');
+    assert.deepEqual(await js('submitted[3].plugins.map(row => row.pluginId)'), [creators.connector.pluginId]);
     await click('#nchatMore');
     await until('document.querySelectorAll("#nchatMorePop [data-creation-platform]").length === 3');
     await click('#nchatMore');
     await click('.nbox .nplugin-chip button');
     await click('#nchatMore');
     await click('#nchatMorePop [data-create-kind="plugin"]');
+    await expectChip('.nbox', 'plugin');
     await type('#nchatInput', '生成销售周报');
     await click('#nchatSend');
     await until('submitted.length === 5');
-    assert.equal(await js('submitted[4].plugins[0].pluginId'), 'local:plugin-builder');
+    assert.deepEqual(await js('submitted[4].plugins.map(row => row.pluginId)'), [creators.plugin.pluginId]);
     await gmailFlow();
     await packageFlow('plugin');
     await packageFlow('skill');

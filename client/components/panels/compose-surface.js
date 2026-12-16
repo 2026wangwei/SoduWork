@@ -444,10 +444,6 @@ function _renderMorePlugins() {
      (appsx-card), one row per line; click = the apps-page behavior (sync first when not
      installed, then open in a standalone window). */
   function _renderComposeRecs(host, picks, p) {
-    if (global.SoduWorkCreation?.current(ctx)?.kind) {
-      host.hidden = true;
-      host.dataset.creationHidden = 'true';
-    }
     host.textContent = '';
     if (!picks.length || !global.SoduWorkApps || !global.PluginUIHost) { host.remove(); return; }
     const module = document.createElement('section');

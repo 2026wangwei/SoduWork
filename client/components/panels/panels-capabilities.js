@@ -982,10 +982,9 @@
     async openTemplate(key) {
       const scope = SoduWorkAPI.taskStorageKey(), revision = viewRevision;
       const navigation = window.WorkspaceNavigation?.generation;
-      const guide = document.querySelector('[data-creation-guide]');
       await Promise.all([loadCurrent('skills'), loadCurrent('connections')]);
       if (scope !== SoduWorkAPI.taskStorageKey() || revision !== viewRevision ||
-          navigation !== window.WorkspaceNavigation?.generation || guide && !guide.isConnected) return;
+          navigation !== window.WorkspaceNavigation?.generation) return;
       const template = data?.mcpTemplates?.find(row => row.key === key);
       if (!template || !mcp || loadErrors.has('skills') || loadErrors.has('connections')) {
         say('连接器目录不可用，请刷新后重试'); return;
