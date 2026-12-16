@@ -274,6 +274,19 @@ test('one interrupted model retry and its paused queue keep the original item ti
   }
 });
 
+test('a Hub connection failure keeps the HTTP status and the translated action', () => {
+  const status = require('../components/panels/panels-chat-status');
+  const events = require('../main/pi-session/event-stream');
+  const message = events.statusText({ settled: true, lastStopReason: 'error',
+    lastAssistantError: '无法连接模型服务，请检查服务状态和地址（HTTP 502）' });
+  for (const [locale, expected] of [['en-US', 'service status'], ['ja-JP', 'サービスの状態'],
+    ['ko-KR', '서비스 상태'], ['zh-CN', '请检查服务状态和地址']]) {
+    loadI18n(locale);
+    const notice = status.notice(message);
+    assert.ok(notice.includes(expected) && notice.includes('HTTP 502'), notice);
+  }
+});
+
 test('model authentication notices translate the recovery action and retain the Hub trace', () => {
   const status = require('../components/panels/panels-chat-status');
   const trace = ' [soduwork-trace:0123456789abcdef0123456789abcdef]';

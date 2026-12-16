@@ -255,14 +255,15 @@
       const display = field => global.ChatPluginMentionModel?.displayText(item, field,
         value => global.SoduWorkI18n?.translateText?.(value) || value) || item[field] || '';
       const name = display('name');
-      const description = display('description') || '选择后用于本轮对话';
+      const description = display('description');
       const icons = global.SoduWorkPluginIcon;
       const icon = icons?.markup?.(item) || icons?.imageFor?.(item) || ICONS.ability;
       return '<button type="button" class="wc-more-plugin" data-more-plugin="' + esc(item.pluginId || '') +
         '" aria-pressed="' + selected.has(item.pluginId) + '"' + (!state.available ? ' disabled' : '') +
-        ' title="' + esc(name + '：' + (state.available ? description : state.label)) + '">' +
+        ' title="' + esc([name, state.available ? description : state.label].filter(Boolean).join(' · ')) + '">' +
         '<i class="wc-plugin-icon" aria-hidden="true">' + icon + '</i>' +
-        '<span><b data-user-content>' + esc(name) + '</b><small' + (item.description ? ' data-user-content' : '') + '>' + esc(description) + '</small></span>' +
+        '<span><b data-user-content>' + esc(name) + '</b>' +
+        (description ? '<small data-user-content>' + esc(description) + '</small>' : '') + '</span>' +
         (selected.has(item.pluginId) ? '<em class="wc-plugin-selected" aria-label="已选择">✓</em>' :
           !state.available ? '<em>' + esc(state.label) + '</em>' : '') + '</button>';
     }).join('');
@@ -276,6 +277,7 @@
     const render = () => { list.innerHTML = pluginRows(items, o.picker?.()?.selected() || []); };
     const message = (value, retry = false) => {
       const label = document.createElement('span');
+      if (!retry) label.className = 'wc-more-loading';
       label.textContent = value; list.replaceChildren(label);
       if (!retry) return;
       const button = document.createElement('button');
@@ -339,6 +341,9 @@
 
   function placeMore(button, popup) {
     if (!button || !popup || popup.hidden) return;
+    if (popup.classList?.contains('cp-more-pop')) {
+      return global.ComposeCandidateNavigation.place(popup, button.closest('.work-composer'), global);
+    }
     const host = popup.closest('.desk-panel');
     const frame = host ? host.getBoundingClientRect() : { left: 0, right: innerWidth, top: 0, bottom: innerHeight };
     const bounds = { left: Math.max(12, frame.left + 12), right: Math.min(innerWidth - 12, frame.right - 12),
@@ -733,6 +738,7 @@
       closeMore();
       if (show) {
         morePop.hidden = false; morePop.classList.add('show');
+        morePop.scrollTop = 0;
         moreButton.setAttribute('aria-expanded', 'true');
         placeMore(moreButton, morePop);
         loadPlugins();

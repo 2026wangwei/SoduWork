@@ -766,11 +766,6 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
                 "error": "项目上下文准备失败：" + type(exc).__name__,
             }
     staged = _stage_inputs(sid, files)
-    from . import runtime_images
-    try:
-        cfg = runtime_images.prepare(cfg, staged, os.path.join(_store_dir(sid), "inputs"))
-    except (runtime_images.ImageInputError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
     if staged:
         ctx["inputFiles"] = staged
     from . import local_task_goal
@@ -782,6 +777,11 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
         return {"ok": False, "error": "当前底座尚未验证任务级自动续跑，请使用受支持的底座"}
     # Runner attaches its current, bounded skill catalog at each process launch.
     prompt = _compose(t, {**ctx, "skills": []})
+    from . import runtime_images
+    try:
+        cfg, prompt = runtime_images.prepare_turn(cfg, staged, os.path.join(_store_dir(sid), "inputs"), prompt)
+    except (runtime_images.ImageInputError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
     mode = "plan" if ctx.get("mode") == "plan" or (policy or {}).get("mode") == "readonly" else "work"
     artifact_mode = str(ctx.get("deliveryMode") or "").strip().lower()
     if artifact_mode not in ("files", "git", "mixed"):
