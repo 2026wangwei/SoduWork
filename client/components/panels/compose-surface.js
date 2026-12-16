@@ -307,7 +307,11 @@
       pop.hidden = !show;
       pop.classList.toggle('show', show);
       button.setAttribute('aria-expanded', String(show));
-      if (show) { ctx._loadMorePlugins(); WorkComposer.placeMore(button, pop); }
+      if (show) {
+        pop.scrollTop = 0;
+        ctx._loadMorePlugins();
+        WorkComposer.placeMore(button, pop);
+      }
     });
     p.querySelector('#cpMorePop').addEventListener('click', (e) => e.stopPropagation());
     p.querySelector('#cpMoreFile').addEventListener('click', () => {

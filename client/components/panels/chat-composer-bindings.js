@@ -552,6 +552,32 @@ function bindHistoryScroll(el) {
     });
   }
 
+function _bindWorkbenchReference(el) {
+    el.addEventListener('soduwork-workbench-reference', (event) => {
+      const detail = event.detail || {}, value = String(detail.text || '').trim();
+      const target = el.querySelector('#nchatInput');
+      if (!value || !target) return;
+      if (detail.attachment) {
+        const picker = ctx._messageAttachments;
+        if (!picker || global.ChatStatus?.canSendHistoryDraft?.(ctx._snap) || ctx._snap?.cloudHandoff?.workflow === true) {
+          global.petSay?.('当前对话暂不支持引用附件');
+          return;
+        }
+        if (!(detail.attachment instanceof File) || detail.attachment.type !== 'image/svg+xml') return;
+        picker.add([detail.attachment], 'workbench');
+        // The picker may refuse a duplicate or an input over its limits.
+        if (!picker.files().includes(detail.attachment)) return;
+      }
+      const current = String(target.value || '').trimEnd();
+      target.value = current ? current + '\n' + value : value;
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+      target.focus();
+      if (typeof petSay === 'function') petSay(detail.kind === 'browser-element'
+        ? '网页元素已引用到对话输入框'
+        : detail.kind === 'browser' ? '网页已引用到对话输入框' : '文件已引用到对话输入框');
+    });
+  }
+
 function _bind(el) {
     bindHistoryScroll(el);
     const input = el.querySelector('#nchatInput');
@@ -815,18 +841,7 @@ function _bind(el) {
       ref: () => ctx._ref, send: batch => ctx._sendCore(null, { annotationBatch: batch }),
       changed: () => { if (global.ChatWorkbench) ChatWorkbench.syncAnnotations(); },
     });
-    el.addEventListener('soduwork-workbench-reference', (event) => {
-      const detail = event.detail || {}, value = String(detail.text || '').trim();
-      const target = el.querySelector('#nchatInput');
-      if (!value || !target) return;
-      const current = String(target.value || '').trimEnd();
-      target.value = current ? current + '\n' + value : value;
-      target.dispatchEvent(new Event('input', { bubbles: true }));
-      target.focus();
-      if (typeof petSay === 'function') petSay(detail.kind === 'browser-element'
-        ? '网页元素已引用到对话输入框'
-        : detail.kind === 'browser' ? '网页已引用到对话输入框' : '文件已引用到对话输入框');
-    });
+    _bindWorkbenchReference(el);
     el.addEventListener('soduwork-workbench-send-annotations', () => {
       if (global.ChatWorkbenchAnnotations) {
         void ChatWorkbenchAnnotations.submit(batch => ctx._sendCore(null, { annotationBatch: batch }));
@@ -1115,7 +1130,7 @@ function _toggleChatMic() {
     } catch (error) { ctx._speech = null; if (button) button.classList.remove('on'); }
   }
 
-  return { _bind, _mount, _loadChatSkills, _openPluginBuilder, _toggleChatMic };
+  return { _bind, _bindWorkbenchReference, _mount, _loadChatSkills, _openPluginBuilder, _toggleChatMic };
   }
   global.ChatComposerBindings = { create, createDraftControls, outputPreviewButton, _nextMessageWindowSize: nextMessageWindowSize };
 })(window);
