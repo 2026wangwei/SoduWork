@@ -39,7 +39,15 @@ test('future module directories and independent windows stay covered',()=>{
     assert.equal(isRendererStyle(name),false);
 });
 test('gradient-capable tokens need the background shorthand',()=>{
-  const css='.primary{background-color:var(--action-primary,var(--accent))}';
-  assert.equal(added('',css,file).length,1);
-  assert.equal(added('',css.replace('background-color','background'),file).length,0);
+  for(const token of ['action-primary','control-track','action-subtle','action-outline','conversation-surface']){
+    const css='.primary{background-color:var(--'+token+',var(--accent))}';
+    assert.equal(added('',css,file).length,1);
+    assert.equal(added('',css.replace('background-color','background'),file).length,0);
+  }
+});
+test('skill glyphs may derive a hue from a theme token while literal colors are still checked',()=>{
+  const css='.glyph{color:oklch(from var(--cap-primary) l c calc(h + var(--skill-hue, 0)))}';
+  assert.equal(added('',css,file).length,0);
+  assert.equal(added('',css.replace('var(--cap-primary)','#123'),file).length,1);
+  assert.equal(added('','.glyph{color:oklch(60% .12 45)}',file).length,1);
 });

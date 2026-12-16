@@ -82,7 +82,10 @@ window.statusRaw=s=>'var(--s-'+s+')';
 window._fmtDate=value=>new Date(value).toLocaleDateString('zh-CN');
 window.WorkspaceHost={open:(...args)=>fixtureCalls.push(args)};
 window.WorkEntrySheet={openTask:o=>fixtureCalls.push(['requirement',o])};
-window.openDetailEntry=id=>fixtureCalls.push(['detail',id]);
+window.TaskExecutionJourney={
+  mount:(target,{taskId})=>{target.textContent='执行记录';fixtureCalls.push(['trace',taskId])},
+  unmount:target=>{target.replaceChildren();fixtureCalls.push(['trace-closed'])}
+};
 window.petSay=s=>fixtureCalls.push(['notice',s]);
 window.expandForOverlay=()=>{};window.shrinkFromOverlay=()=>{};window.makeDraggable=()=>{};
 window._dkView='overview';window._dkBoardShellHtml=()=>'';window._dkUnmountTaskFlow=()=>{};

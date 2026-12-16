@@ -39,6 +39,8 @@ function findings(source, file) {
     if (d && !allowRule) {
       const prop = d[1], value = normalize(d[2]);
       let color = value.replace(/url\([^)]*\)/gi,'');
+      // A relative color derived from a theme token still follows the palette.
+      color = color.replace(/\b(?:oklch|oklab|lab|lch|rgba?|hsla?|hwb|color)\(\s*from\s+(?=var\(\s*--)/gi,'');
       // A literal fallback in a token reference is allowed.
       while (/var\(\s*--[\w-]+/.test(color)) {
         const start = color.search(/var\(\s*--[\w-]+/);
@@ -52,7 +54,7 @@ function findings(source, file) {
         color = color.slice(0,start) + color.slice(end);
       }
       const fixed = /^(?:background(?:-color|-image)?|color|border(?:-.*)?|outline(?:-color)?|fill|stroke|box-shadow|--.*)$/i.test(prop) && literal.test(color);
-      const invalidGradient = prop === 'background-color' && /var\(\s*--(?:ws-main-bg|workspace-surface|action-primary|action-subtle)\b/.test(value);
+      const invalidGradient = prop === 'background-color' && /var\(\s*--(?:ws-main-bg|workspace-surface|action-primary|action-subtle|control-track|action-outline|conversation-surface)\b/.test(value);
       if (reserved.test(prop) || fixed || invalidGradient) {
         const offset = m.index + m[1].search(/\S/);
         if (!allowed(offset)) {
