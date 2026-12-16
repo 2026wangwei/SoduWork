@@ -252,6 +252,8 @@ class RecommendationEndpointTests(unittest.IsolatedAsyncioTestCase):
         image = preview.json()["coverImage"]
         self.assertTrue(image.startswith("data:image/webp;base64,"))
         self.assertEqual((preview.json()["width"], preview.json()["height"]), (1200, 500))
+        async with self.sessions() as session:
+            self.assertIsNone(await plugin_marketplace.get(session, "p-both"))
         spoof = await self.patch_policy("p-both", {"featured": True, "coverImage": image})
         self.assertEqual(spoof.status_code, 422, "Preview must not persist or authorize client-supplied data")
         saved = await self.patch_policy("p-both", {"coverUpload": upload})
