@@ -959,6 +959,7 @@
     if (composerPreflight) ctx._sendPreflight = composerPreflight;
     const releasePreflight = () => {
       if (!composerPreflight || ctx._sendPreflight !== composerPreflight) return;
+      composerPreflight.restoreHistoryDraft?.();
       ctx._sendPreflight = null;
       if (composerPreflight.historyMessage) {
         ctx._finishSendState?.(composerPreflight.token);
@@ -1100,27 +1101,66 @@
       if (routed.handled) return routed.accepted;
     }
     if (accessEpoch !== ctx._viewEpoch || sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope() || ctx._pluginResolveBusy) return false;
+    const sameComposer = () => input === el.querySelector('#nchatInput') &&
+      (!input?.ownerDocument || input.ownerDocument.getElementById('nchatInput') === input);
+    const sameInput = () => sameComposer() &&
+      input?.value === composerInput && input?.dataset?.editRevision === composerRevision;
+    let checkHistorySelection;
     if (ctx._snap?.execution?.canContinueOnDevice === true) {
       const previewRef = ctx._ref;
-      if (!previewRef || !ctx._sessionId) return false;
+      if (!previewRef || !ctx._sessionId || (useComposer && !sameInput())) return false;
       const fileIdentity = global.ConversationAttachments?.fileIdentity || (file => file);
-      const selectedFiles = fromComposer ? ctx._messageAttachments.files().map(fileIdentity) : [];
+      const previewFiles = fromComposer ? ctx._messageAttachments.files().slice() : [];
+      const selectedFiles = previewFiles.map(fileIdentity);
+      const previewPlugins = ctx._pluginMention?.selected?.().slice() || [];
+      if (fromComposer) {
+        // The file tray and plugin resolver read live selections. Recheck
+        // after both asynchronous steps, before using or consuming them.
+        checkHistorySelection = () => {
+          const files = ctx._messageAttachments.files();
+          const plugins = previewPlugins.length ? ctx._pluginMention.selected() : [];
+          if (files.length === selectedFiles.length && files.every((file, i) => fileIdentity(file) === selectedFiles[i]) &&
+              plugins.length === previewPlugins.length && plugins.every((p, i) => p.pluginId === previewPlugins[i].pluginId)) return true;
+          if (!sameInput() && input?.value) ctx._fail('这一轮没发出去');
+          return false;
+        };
+      }
       if (composerPreflight && !wasRunning) {
         // Reopening verifies the archived turn and its permissions. Keep the
         // new message in the view only until the writable session is ready.
         composerPreflight.historyMessage = { text: typed.trim() ? typed : '请查看并处理我附上的文件。',
-          attachments: attachmentNames, plugins: ctx._pluginMention?.selected?.() || [], sentAt: Date.now() };
+          attachments: attachmentNames, plugins: previewPlugins, sentAt: Date.now() };
+        // Review and rework text must stay bound to its original task until
+        // the reopened session confirms the binding and the unchanged input.
+        const key = useComposer && ctx._draftKeyForCurrentSession();
+        if (input && useComposer && !draftRework && !ctx._conversationDrafts?.get(key)?.review) {
+          // The temporary bubble owns this text. Further edits, including a
+          // second identical message, belong to the next turn.
+          const draft = { text: composerText, files: previewFiles,
+            plugins: ctx._pluginMention?.draft?.() || composerPreflight.historyMessage.plugins,
+            skills: selectedSkills.slice() };
+          composerPreflight.restoreHistoryDraft = () => {
+            if (accessEpoch !== ctx._viewEpoch || sendScopeEpoch !== ctx._draftScopeEpoch ||
+                sendOwnerScope !== ctx._draftOwnerScope() || key !== ctx._draftKeyForCurrentSession() ||
+                !sameComposer()) return;
+            if (!input.value && input.dataset?.editRevision === composerRevision) {
+              input.value = composerInput;
+              ctx._rememberConversationDraft();
+            } else {
+              ctx._retryDraft = draft;
+              ctx._retainFailedConversationDraft(key, draft, ctx._snap?.statusText || '这一轮没发出去');
+            }
+          };
+          input.value = '';
+          input.style.height = 'auto';
+        }
         composerPreflight.token = ctx._beginSendState?.();
         ctx._render();
       }
       if (!await _ensure(ctx._sessionId, previewRef) || ctx._ref === previewRef ||
           ctx._snap?.localReplica || accessEpoch !== ctx._viewEpoch ||
           sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope()) return false;
-      if (fromComposer) {
-        const files = ctx._messageAttachments.files();
-        if (String(input?.value || '') !== composerInput ||
-            files.length !== selectedFiles.length || files.some((file, i) => fileIdentity(file) !== selectedFiles[i])) return false;
-      }
+      if (fromComposer && ((!composerPreflight?.restoreHistoryDraft && !sameInput()) || !checkHistorySelection())) return false;
       retainedRef = ctx._ref;
       retainedApi = ctx._api();
     }
@@ -1151,12 +1191,14 @@
       global.petSay?.('请重新打开验收草稿，或先清空输入框再输入普通消息。');
       return false;
     }
-    const selectedPlugins = fromComposer && ctx._pluginMention ? ctx._pluginMention.selected() : []; let resolvedPlugins = Array.isArray(sendOptions && sendOptions.plugins) ? sendOptions.plugins.slice() : [];
+    const selectedPlugins = fromComposer && ctx._pluginMention
+      ? composerPreflight?.historyMessage?.plugins ?? ctx._pluginMention.selected() : [];
+    let resolvedPlugins = Array.isArray(sendOptions && sendOptions.plugins) ? sendOptions.plugins.slice() : [];
     try {
       if (creation?.kind && !resolvedPlugins.length) {
         ctx._pluginResolveBusy = true;
         const item = await creators.resolve(ctx, creation, typed, attachmentNames);
-        if (!item || input?.value !== composerInput || input?.dataset?.editRevision !== composerRevision) return false;
+        if (!item) return false;
         resolvedPlugins = [item];
       } else if (!resolvedPlugins.length && selectedPlugins.length) {
         ctx._pluginResolveBusy = true;
@@ -1174,6 +1216,9 @@
     }
     if (sendEpoch !== ctx._viewEpoch || sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope() ||
         draftRework && !unchangedRework(capturedInput, capturedRevision)) return false;
+    const historyInputTaken = Boolean(composerPreflight?.restoreHistoryDraft);
+    if (useComposer && !(historyInputTaken ? sameComposer() : sameInput())) return false;
+    if (checkHistorySelection && !checkHistorySelection()) return false;
     if (reworkSession) {
       const current = ctx._composerRework(useComposer);
       if (current?.taskId !== reworkTaskId || current.requestId !== reworkRequestId || !matchingReworkTask()) return false;
@@ -1343,7 +1388,8 @@
       }));
     }
     if (fromComposer) ctx._messageAttachments.clear();
-    if (input && useComposer) { input.value = ''; input.style.height = 'auto'; }
+    if (historyInputTaken) delete composerPreflight.restoreHistoryDraft;
+    else if (input && useComposer) { input.value = ''; input.style.height = 'auto'; }
     if (useComposer) {
       // The submitted turn owns this intent. A new draft can be typed before its receipt arrives.
       ctx._discardComposerRework();
@@ -1356,6 +1402,7 @@
     // Consume the sent draft only; snapshots never refill it from runtime state.
     if (fromComposer) ctx._pluginMention?.consume?.(resolvedPlugins);
     if (fromComposer) ctx._skillPicker?.consume(selectedSkills);
+    if (historyInputTaken) ctx._rememberConversationDraft();
     if (!ctx._snap) ctx._snap = { status: 'idle', statusText: '', messages: [], tools: [], usage: null, pendingUi: null };
     ctx._render();
       const attachmentRefs = await attachmentRefsPromise;
