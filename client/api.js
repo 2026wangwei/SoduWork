@@ -1765,7 +1765,7 @@
      * who={id,type} selects an agent or squad; omit it to use the configured default. brief
      * adds task-specific instructions.
      */
-    async dispatchToAI(tid, who, brief, repo, model, executionContext, submissionMode, inputManifest, plugin) {
+    async dispatchToAI(tid, who, brief, repo, model, executionContext, submissionMode, inputManifest, plugin, modelProviderId) {
       // All interactive task entries use the same conversation send queue.
       // The main process invokes the authorized executor only at the head.
       const confirmed = inputManifest !== undefined;
@@ -1773,6 +1773,7 @@
       if (native && typeof native.enqueueTask === 'function') {
         const result = await native.enqueueTask(tid, { source: 'task-dispatch', agentId: who && who.id || '',
           assigneeType: who && who.type || 'agent', brief, repo, model, executionContext,
+          ...(modelProviderId ? { modelProviderId } : {}),
           ...(submissionMode ? { submissionMode } : {}), ...(confirmed ? { inputManifest } : {}), ...(plugin !== undefined ? { assignmentPlugin: plugin } : {}), ...(inputManifest ? { inputManifest } : {}) });
         if (!result || result.ok === false) {
           const error = new Error(result && (result.reason || result.error || result.message) || '需求未能进入会话队列');
