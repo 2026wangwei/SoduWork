@@ -27,6 +27,30 @@ async function openCachedCopy(f) {
   return handle;
 }
 
+test('creator IPC checks explicit and inherited selection before queuing a message', async t => {
+  const f = await fixture(t, catalog.runtime('pi')), handle = await f.open();
+  const pluginId = 'local:skill-studio';
+  const original = handle.snapshot;
+  handle.snapshot = () => ({ ...original(), activePlugins: [pluginId] });
+  const send = (text, options = {}, inputs = []) => f.handlers.get('pi-session-send')(f.event, handle.ref, text, inputs, options);
+  for (const result of [
+    await send('Make a skill', { plugins: [{ pluginId }, { pluginId: 'unrelated' }] }),
+    await send('Make a skill', { skills: ['other'] }),
+    await send('Make a skill', { source: 'automation' }),
+    await send('Make a skill', { plugins: [{ pluginId, inputValues: { brief: 'password=synthetic-only' } }] }),
+    await send('password=synthetic-only'),
+    await send('Make a skill', {}, [{ name: 'config.txt', data: Buffer.from('password=synthetic-only') }]),
+  ]) {
+    assert.equal(result.ok, false);
+    assert.equal(result.notSent, true);
+    assert.doesNotMatch(JSON.stringify(result), /synthetic-only/);
+  }
+  assert.deepEqual(f.turns, []);
+  assert.equal((await send('Continue the draft')).ok, true);
+  assert.equal((await send('Ordinary chat', { clearPluginSelection: true })).ok, true);
+  assert.deepEqual(f.turns.map(row => row.text), ['Continue the draft', 'Ordinary chat']);
+});
+
 test('first-send unwraps only the automatic title and preserves the complete native prompt', async t => {
   const f = await fixture(t, catalog.runtime('pi'));
   const handle = await f.open();

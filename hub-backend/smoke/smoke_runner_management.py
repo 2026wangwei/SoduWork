@@ -451,7 +451,8 @@ def test_contract():
     chk("界面·活跃会话可进入任务详情和真实控制台",
         "data-rn-task" in js and "data-rn-console" in js and "openConsoleEntry" in js)
     chk("界面·首选节点标明当前优先使用的执行机",
-        'class="rn-preferred">首选</span>' in js and 'title="当前优先使用「' in js)
+        'class="rn-preferred">首选</span>' in js and 'title="当前优先使用「' in js
+        and "canTake(x) && (x.scope === 'current-instance' || x.isCurrentDevice === true)" in js)
     chk("界面·本机不可用时提示明确选择其他环境或等待",
         'class="rn-route-note">' in js
         and "当前客户端的执行机尚未就绪。使用其他环境时，请明确选择云端或指定执行机。" in js

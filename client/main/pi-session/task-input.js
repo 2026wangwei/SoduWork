@@ -511,6 +511,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
       requested.model === spec.model && typeof providerId === 'string'
       ? { modelProviderId: providerId } : {}),
     controlled: spec.mode === 'native' ? null : controlled.create({ task: receipt.task || task, spec, scope,
+      connectorUserText: String(instruction || ''),
       request: async (route, body) => request(await freshIdentity(), route, body) }),
     ...(startReceipt ? { onStarted: async () => {
       executionStarted = true;
