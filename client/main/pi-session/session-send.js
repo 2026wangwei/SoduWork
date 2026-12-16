@@ -7,7 +7,7 @@ const drawingDelivery = require('./drawing-delivery.cjs');
 const creation = require('./creation-turn.cjs');
 
 function create(ctx) {
-  let initialAttachments = ctx.opts.inputAttachments || [];
+  let openingImagesRejected = false;
   const {
     _openTiming, _pluginIds, attachmentContract, attachments, finalAnswer,
     goalFinalizer, goalLoop, goalQuality, goalReview, goalToolStages,
@@ -266,8 +266,8 @@ async send(text, turnAttachments, sendOptions) {
             ctx.qualityReason = '\u6b63\u5728\u6309\u9a8c\u6536\u6807\u51c6\u8fde\u7eed\u5b8c\u6210\u5de5\u4f5c';
             ctx._setHarness('execute', 'running', ctx.qualityReason);
           }
-          const first = !ctx.opts.resumePath && !ctx.acc.state.messages.some((item) => item.role === 'user')
-            ? initialAttachments : [];
+          const first = !openingImagesRejected && !ctx.opts.resumePath && !ctx.acc.state.messages.some((item) => item.role === 'user')
+            ? (ctx.opts.inputAttachments || []) : [];
           const files = (turnAttachments && turnAttachments.length) ? turnAttachments : first;
           const initialFromMessage = ctx.acc.state.messages.length;
           const inputPrepText = Object.prototype.hasOwnProperty.call(turn.inputPreparation || {}, 'userText')
@@ -621,7 +621,7 @@ async send(text, turnAttachments, sendOptions) {
         } catch (e) {
           // On a rejected first send the composer owns the restored files.
           // Do not silently reattach them if the user removes them before retry.
-          if (checkingImageInput) initialAttachments = [];
+          if (checkingImageInput) openingImagesRejected = true;
           if (interrupted() || ctx.closed || e?.code === 'EVIDENCE_INTERRUPTED' &&
               ctx.acc.status() === 'aborted' && !ctx.goalCancelled && !ctx.limitRequest)
             return { ok: true, cancelled: true, manualStop: true };
