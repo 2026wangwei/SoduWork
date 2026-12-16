@@ -967,6 +967,17 @@
       }
     };
     try {
+    // Do not activate a passive archive as ordinary chat while review activation is in flight.
+    const reopening = textOverride == null && ctx._reviewReopen;
+    if (reopening) {
+      const session = ctx._sessionId;
+      if (!await reopening || session !== ctx._sessionId || accessEpoch !== ctx._viewEpoch ||
+          sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope() ||
+          ctx._sendPreflight !== composerPreflight || ctx._reviewReopen ||
+          input !== ctx._mount()?.querySelector('#nchatInput') || input?.value !== entryInput ||
+          input?.dataset?.editRevision !== entryRevision || ctx._sessionOptions.acceptanceMode !== 'auto' ||
+          !(ctx._sessionOptions.acceptanceSession || ctx._sessionOptions.acceptanceExecutionSession)) return false;
+    }
     const starter = textOverride && (ordinaryFirst || sendOptions?.homeDraft?.readyCapabilities)
       ? sendOptions?.homeDraft : null;
     if (ctx._composerControls?.waitForAccess || starter?.readyCapabilities) {
@@ -1125,12 +1136,21 @@
       sendOptions?.taskExecution ||
       ((ctx._sessionOptions?.acceptanceSession === true || ctx._sessionOptions?.acceptanceExecutionSession === true) && sendTaskId ? { acceptanceOnly: true,
         acceptanceMode: ctx._sessionOptions.acceptanceMode, approvalId: ctx._sessionOptions.approvalId,
+        ...(ctx._sessionOptions.acceptanceArtifactVersionId ? {acceptanceArtifactVersionId:ctx._sessionOptions.acceptanceArtifactVersionId} : {}),
         ...(typeof ctx._sessionOptions.acceptanceDraft === 'string' ? {acceptanceDraft:ctx._sessionOptions.acceptanceDraft} : {}),
         ...(typeof ctx._sessionOptions.acceptanceInstruction === 'string' ? {acceptanceInstruction:ctx._sessionOptions.acceptanceInstruction} : {}),
         ...(ctx._sessionOptions?.acceptanceExecutionSession === true ? {acceptanceExecutionSession: true} : {}),
         ...(ctx._sessionOptions.acceptanceAttachmentIds ? {acceptanceAttachmentIds: ctx._sessionOptions.acceptanceAttachmentIds.slice()} : {}) } :
         sendTaskId ? { reuseConversation: true, followUp: !pendingBrief && !reworkSession,
           ...(reworkSession ? { reworkSession: true, ...(reworkRequestId ? { expectedReworkRequestId: reworkRequestId } : {}) } : {}) } : undefined);
+    const review = useComposer && ctx._conversationDrafts?.get(sendDraftKey)?.review;
+    if (review && (review.owner !== sendOwnerScope || review.taskId !== sendTaskId ||
+        !sendTaskExecution?.acceptanceOnly || sendTaskExecution.acceptanceMode !== 'auto' ||
+        review.approvalId !== (sendTaskExecution.approvalId || '') ||
+        review.version !== sendTaskExecution.acceptanceArtifactVersionId)) {
+      global.petSay?.('请重新打开验收草稿，或先清空输入框再输入普通消息。');
+      return false;
+    }
     const selectedPlugins = fromComposer && ctx._pluginMention ? ctx._pluginMention.selected() : []; let resolvedPlugins = Array.isArray(sendOptions && sendOptions.plugins) ? sendOptions.plugins.slice() : [];
     try {
       if (creation?.kind && !resolvedPlugins.length) {
