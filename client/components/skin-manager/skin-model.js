@@ -31,18 +31,7 @@ const SKINS = new Proxy({}, {
 
 /* Current skin ID. */
 function currentSkinId() {
-  const ch = cfg.character || 'soduwork';
-  const pal = cfg.theme || 'vivid';
-  const tube = cfg.tube || 'glass';
-  const skins = _getSkins();
-  const chosen = skins.find(s => s.id === cfg._lastSkinId);
-  if (chosen && chosen.character === ch && chosen.palette === pal && chosen.tube === tube) return chosen.id;
-  const exact = skins.find(s => s.character === ch && s.palette === pal && s.tube === tube);
-  if (exact) return exact.id;
-  const partial = skins.find(s => s.character === ch && s.palette === pal);
-  if (partial) return partial.id;
-  const any = skins.find(s => s.character === ch);
-  return any ? any.id : 'bear-vivid';
+  return typeof SkinRegistry !== 'undefined' ? SkinRegistry.resolveSkin(cfg).id : 'soduwork-logo';
 }
 
 /*
@@ -60,9 +49,6 @@ function applySkin(skinId) {
   cfg._defaultLogoVersion = 1;
   saveCfg();
   refreshSkinAppearance(previousSkinId);
-  /* Translate the name before inserting it into the localized bubble template. */
-  const shownName = (typeof SoduWorkI18n !== 'undefined' && SoduWorkI18n.translateText) ? SoduWorkI18n.translateText(s.name) : s.name;
-  if (typeof petSay === 'function') petSay('换上「' + shownName + '」~');
 }
 
 // Local choices and remote config patches share the same visual effects without saving twice.

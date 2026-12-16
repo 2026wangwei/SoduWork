@@ -10,7 +10,7 @@ const http = require('node:http');
 const assert = require('node:assert/strict');
 
 const root = path.resolve(__dirname, '..');
-const output = path.join(root, '../outputs/default-logo-20261019');
+const output = process.argv[2] || path.join(root, '../outputs/default-logo-20261019');
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-default-logo-'));
 const cfgKey = 'soduwork_work_cfg_v5';
 const channel = 'default-logo-fixture-broadcast';
@@ -179,10 +179,14 @@ app.whenReady().then(async () => {
   for (const saved of [
     {character:'box',theme:'vivid',_lastSkinId:'box-biz',hubX:36,hubY:36},
     {character:'soduwork',theme:'signature',_lastSkinId:'soduwork-signature',hubX:36,hubY:36},
+    {character:'box',theme:'ruby',_lastSkinId:'box-ruby',hubX:36,hubY:36},
+    {character:'bear',theme:'vivid',_lastSkinId:'missing',hubX:36,hubY:36},
   ]) {
     pet = await open(true, saved);
-    await assertLogo(pet);
-    assert.equal(await run(pet, `JSON.parse(localStorage.getItem(${JSON.stringify(cfgKey)}))._lastSkinId`), 'soduwork-logo');
+    const expected = ['box-biz','soduwork-signature'].includes(saved._lastSkinId) ? saved._lastSkinId : 'soduwork-logo';
+    if (expected === 'soduwork-logo') await assertLogo(pet);
+    assert.equal(await run(pet, 'currentSkinId()'), expected);
+    assert.equal(await run(pet, `JSON.parse(localStorage.getItem(${JSON.stringify(cfgKey)}))._lastSkinId`), expected);
     report.cases.push('Upgrade persisted for ' + saved._lastSkinId);
     await close(pet);
   }
@@ -245,8 +249,8 @@ app.whenReady().then(async () => {
   report.cases.push('Explicit old skin choice survives closing and reopening the renderer');
   await close(pet);
   pet = await open(true, {character:'bear',theme:'azure',_lastSkinId:'flat-azure-glass'});
-  assert.equal(await run(pet, 'currentSkinId()'), 'flat-azure-glass');
-  report.cases.push('Existing non-default skin is preserved');
+  await assertLogo(pet);
+  report.cases.push('Retired glass variant restores the default logo');
   for (const window of windows) report.errors.push(...await run(window, 'fixtureErrors'));
   assert.deepEqual(report.errors, []);
   report.ok = true;

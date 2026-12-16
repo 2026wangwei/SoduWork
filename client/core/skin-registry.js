@@ -72,7 +72,7 @@ const SkinRegistry = (function () {
     return Array.from(map.values());
   }
 
-  // Keep legacy IDs resolvable for saved configurations, outside both pickers.
+  // Keep legacy metadata available for cleanup, outside both pickers.
   function getSelectableSkins() {
     return getSkins().filter(s => !s.legacy);
   }
@@ -81,29 +81,34 @@ const SkinRegistry = (function () {
     return getSkins().find(s => s.id === id) || null;
   }
 
-  /* Upgrade the former defaults once; explicit skin selections opt out even
-     when the user switches back to an old default. A fresh default needs no
-     save: delayed Hub settings must still be able to restore a custom skin. */
-  function migrateDefaultLogo(cfg) {
-    if (!cfg || cfg._defaultLogoVersion >= 1 || (cfg.tube && cfg.tube !== 'glass')) return false;
-    const id = cfg._lastSkinId;
-    // Store merges defaults before saved settings, so older partial settings
-    // can inherit the new id while retaining their original character.
-    const inheritedId = !id || id === 'soduwork-logo';
-    const oldBox = cfg.character === 'box' && (!cfg.theme || cfg.theme === 'vivid') && (inheritedId || id === 'box-biz');
-    const oldBrand = cfg.character === 'soduwork' && (!cfg.theme || cfg.theme === 'signature') && (inheritedId || id === 'soduwork-signature');
-    if (!oldBox && !oldBrand) return false;
-    clearSkinCSSVars(getSkin(id));
-    Object.assign(cfg, { character:'soduwork', theme:'vivid', tube:'glass', _lastSkinId:'soduwork-logo', _defaultLogoVersion:1 });
-    return true;
+  // An explicit ID wins over stale saved colors. Only pre-ID profiles may
+  // match by character and palette. Hidden legacy entries are not choices.
+  function selectedSkin(cfg) {
+    const available = getSelectableSkins();
+    return cfg._lastSkinId
+      ? available.find(s => s.id === cfg._lastSkinId)
+      : available.find(s => s.character === cfg.character && s.palette === cfg.theme);
   }
 
-  // An explicit text or view scale takes precedence over the retired skin.
-  function migrateEnlarged(cfg) {
-    if (!cfg || cfg.theme !== 'enlarged' || cfg.character !== 'soduwork' ||
-        (cfg._lastSkinId && !['soduwork-logo','soduwork-enlarged'].includes(cfg._lastSkinId))) return false;
-    if (!cfg.fontScale) cfg.fontScale = 'large';
-    Object.assign(cfg, { theme:'vivid', _lastSkinId:'soduwork-logo', _defaultLogoVersion:1 });
+  function resolveSkin(cfg) {
+    return selectedSkin(cfg) || getSkin('soduwork-logo');
+  }
+
+  function migrateSkin(cfg) {
+    const selected = selectedSkin(cfg);
+    const skin = selected || getSkin('soduwork-logo');
+    if (cfg._lastSkinId === skin.id && cfg.character === skin.character && cfg.theme === skin.palette) {
+      // Filling an implicit default must not race a delayed Hub restore.
+      cfg.tube ||= skin.tube;
+      return false;
+    }
+    const enlarged = cfg._lastSkinId === 'soduwork-enlarged' ||
+      (skin.id === 'soduwork-logo' && cfg.character === 'soduwork' && cfg.theme === 'enlarged');
+    if (enlarged && !cfg.fontScale) cfg.fontScale = 'large';
+    clearSkinCSSVars(getSkin(cfg._lastSkinId));
+    Object.assign(cfg, { character:skin.character, theme:skin.palette, tube:(selected && cfg.tube) || skin.tube,
+      _lastSkinId:skin.id, _defaultLogoVersion:1 });
+    applySkinCSSVars(skin);
     return true;
   }
 
@@ -255,8 +260,8 @@ const SkinRegistry = (function () {
     getSkins,
     getSelectableSkins,
     getSkin,
-    migrateDefaultLogo,
-    migrateEnlarged,
+    resolveSkin,
+    migrateSkin,
     getTubeStyles,
     isRemote,
     isMine(skinId) {

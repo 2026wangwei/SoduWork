@@ -136,8 +136,6 @@ if (typeof electron === 'string') {
     };
     await win.loadFile(desk, { query: { panel: 'workspace', view: 'create' } });
     await until('window.fixtureReady');
-    // Suppress only the transient "Skin changed" toast in the offscreen fixture.
-    await js('window.petSay = () => {}; void 0');
     await js("SoduWorkI18n.setLocale('zh-CN'); WorkspaceHost.open('skills', {}); void 0");
     await until('document.querySelector(".cap-library-pick")');
     const skins = await js('SkinRegistry.getSelectableSkins().map(s => s.id)');

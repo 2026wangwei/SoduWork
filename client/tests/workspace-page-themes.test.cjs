@@ -41,7 +41,7 @@ test('workspace colors distinguish characters that share a palette or material',
 // A selector can occur in multiple rules, including grouped declarations.
 function declarations(css,selector){
   return [...css.replace(/\/\*[\s\S]*?\*\//g,'').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
-    .filter(([,selectors])=>selectors.split(',').some(s=>s.trim()===selector))
+    .filter(([,selectors])=>selectors.trim()===selector || selectors.split(',').some(s=>s.trim()===selector))
     .map(([, ,body])=>body).join(';');
 }
 test('app actions consume skin colors and outgoing chat messages stay transparent',()=>{
@@ -52,7 +52,24 @@ test('app actions consume skin colors and outgoing chat messages stay transparen
     assert.match(rule,/var\(--action-subtle,/,selector);
   }
   assert.match(apps,/\.appsx-fav\.is-fav\s*\{[^}]*color:\s*var\(--accent\)/);
-  assert.match(read('components/panels/panels-chat.css'),/\.nmsg\.user \.nbubble\{[^}]*background:transparent/);
+  const chat=read('components/panels/panels-chat.css');
+  for(const selector of ['.nmsg.user .nbubble','#cpChat .pui-turn-prompt-bubble']){
+    const sent=declarations(chat,selector);
+    assert.match(sent,/background:transparent/);
+    assert.match(sent,/overflow-wrap:anywhere/);
+  }
+  assert.match(declarations(chat,'.nuser-long summary:focus-visible'),/outline:/);
+});
+
+test('the creation receipt and running engine probe use the current skin',()=>{
+  const receipt=declarations(read('components/workspace/workspace-shell.css'),'.cp-ok .cp-okh');
+  assert.match(receipt,/color:var\(--accent\)/);
+  assert.match(receipt,/background:var\(--action-subtle,/);
+  const agents=read('components/panels/panels-agents.css');
+  const busy=declarations(agents,'.ag-ops .btn-mini.primary.ag-test[aria-busy="true"]');
+  assert.match(busy,/background:var\(--action-primary,/);
+  assert.match(busy,/color:var\(--action-on-primary,/);
+  assert.match(declarations(agents,'.ag-test svg'),/stroke:currentColor/);
 });
 
 test('pickers inherit the active palette instead of choosing a local box color',()=>{
@@ -94,10 +111,12 @@ test('both composers share an outlined send action, including attachment-only dr
   }
 });
 
-test('conversation tint stays in the sidebar and the multicolor skin supplies gradient paint',()=>{
+test('one joined frame supplies the conversation tint and the multicolor skin supplies gradient paint',()=>{
   const navigation=read('components/workspace/workspace-navigation.css');
-  const surface=declarations(navigation,'.workspace-shell[data-layout="conversation"] .ws-side::before');
-  assert.match(surface,/background:var\(--conversation-surface,color-mix\(in srgb,var\(--accent\)/);
+  const frame='html[data-desk-panel="workspace"][data-workspace-layout="conversation"]';
+  assert.match(declarations(navigation,frame+' .workspace-shell'),/--ws-joined-bg:var\(--conversation-surface,color-mix\(in srgb,var\(--accent\)/);
+  assert.match(declarations(navigation,frame+' #composePanel'),/background:transparent/);
+  assert.match(declarations(navigation,frame+' #cpChat :is(.nchat,.nchat-main,.nchat-head,.nchat-content-area)'),/background:transparent/);
   assert.match(declarations(navigation,'.ws-task:hover'),/--ws-row-hover/);
   assert.match(declarations(navigation,'.ws-chat-actions'),/--chat-actions-bg:var\(--ws-row-hover\)/);
   assert.match(declarations(navigation,'.ws-chat.is-active'),/--ws-active/);

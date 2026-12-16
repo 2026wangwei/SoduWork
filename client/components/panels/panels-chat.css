@@ -184,8 +184,16 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
 .nchat-inner>[data-streaming="true"],
 .nchat-inner>[data-chat-node]:has(.ntool.running,.nthink.is-live){content-visibility:visible}
 .nmsg.user{align-self:flex-end;align-items:flex-end;width:auto;max-width:80%}
-.nmsg.user .nbubble{position:relative;background:transparent;border-radius:14px 14px 4px 14px;
-  padding:9px 14px;font-size:var(--ui-font-14, 14px);line-height:1.7;color:var(--ink);white-space:pre-wrap;word-break:break-word}
+.nmsg.user .nbubble{position:relative;white-space:pre-wrap}
+/* Sent text and the originating request in a work card share one quiet right
+   edge. Keep the actual message selectable, including unbroken URLs. */
+.nmsg.user .nbubble,#cpChat .pui-turn-prompt-bubble{
+  box-sizing:border-box;min-width:0;max-width:100%;padding:3px 12px 3px 0;
+  border-inline-end:2px solid color-mix(in srgb,var(--ink-2) 19%,transparent);
+  border-radius:0;background:transparent;color:var(--ink-2);overflow-wrap:anywhere;
+  font-size:var(--ui-font-14, 14px);line-height:1.72;letter-spacing:normal
+}
+#cpChat .pui-turn-prompt-bubble{max-width:88%}
 .nmsg.ai{align-self:stretch;width:100%}
 
 /* Message body */
@@ -193,17 +201,36 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
    but marked emits real HTML (<p>/<ol>/<li>...) with newlines between tags. pre-wrap renders those
    newlines as extra blank lines between paragraphs and list items; adjusting margins cannot fix it. */
 
-.nmsg.user.long{width:min(610px,88%);max-width:88%}
-.nmsg.user.long .nbubble{width:100%;box-sizing:border-box}
-.nuser-long summary{list-style:none;display:flex;align-items:flex-start;gap:12px;cursor:pointer;user-select:none}
+.nmsg.user.long{width:min(620px,88%);max-width:88%}
+.nmsg.user.long .nbubble{width:100%}
+.nuser-long summary,#cpChat .pui-prompt-long summary{
+  list-style:none;display:flex;align-items:baseline;gap:12px;cursor:pointer;user-select:none;white-space:normal
+}
+.nuser-long summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
 .nuser-long summary::-webkit-details-marker{display:none}
 .nuser-long summary>span{min-width:0;flex:1;white-space:normal}
 .nuser-long[open] summary>span{display:none}
-.nuser-long[open] summary::before{content:'完整内容';min-width:0;flex:1;color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 11.5px);line-height:1.5}
-.nuser-long summary>i{flex:none;color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 11.5px);font-style:normal;white-space:nowrap}
+.nuser-long[open] summary::before{content:'完整内容';min-width:0;flex:1}
+.nuser-long[open] summary::before,#cpChat .pui-prompt-long[open] .pui-prompt-heading,
+.nuser-long summary>i,#cpChat :is(.pui-prompt-more,.pui-prompt-less){
+  color:color-mix(in srgb,var(--ink-2) 76%,var(--bg-0));font-size:var(--ui-font-13,13px);
+  font-weight:500;font-style:normal;line-height:1.6
+}
+.nuser-long summary>i,#cpChat :is(.pui-prompt-more,.pui-prompt-less){flex:none;white-space:nowrap}
+.nuser-long summary>i::after,#cpChat :is(.pui-prompt-more,.pui-prompt-less)::after{
+  content:"";display:inline-block;width:6px;height:6px;margin-inline:7px 2px;
+  border-bottom:1.5px solid currentColor;border-right:1.5px solid currentColor;transform:translateY(-3px) rotate(45deg)
+}
+.nuser-long[open] summary>i::after,#cpChat .pui-prompt-less::after{transform:rotate(225deg)}
+.nuser-long summary:hover>i,#cpChat summary:hover :is(.pui-prompt-more,.pui-prompt-less){color:var(--ink-2)}
 .nuser-long .nuser-less{display:none}.nuser-long[open] .nuser-more{display:none}.nuser-long[open] .nuser-less{display:inline}
-.nuser-full{margin-top:9px;padding-top:9px;border-top:1px solid color-mix(in srgb,var(--line) 62%,transparent);
+.nuser-full,#cpChat .pui-prompt-full{margin-top:7px;padding-top:9px;border-top:1px solid color-mix(in srgb,var(--ink-2) 12%,transparent);
   white-space:pre-wrap;user-select:text}
+@container chat-column (max-width:520px){
+  .nmsg.user.long,#cpChat .pui-turn-prompt-bubble{width:fit-content;max-width:96%}
+  .nuser-long:not([open]) summary,#cpChat .pui-prompt-long:not([open]) summary{flex-direction:column;gap:3px}
+  .nuser-long summary>i,#cpChat .pui-prompt-more{align-self:flex-end}
+}
 .nuser-goalmeta{display:flex;align-items:center;gap:6px;margin-top:9px;padding-top:8px;border-top:1px solid
   color-mix(in srgb,var(--line) 58%,transparent);color:var(--ink-3);font-size:max(var(--font-min-readable, 14.5px), 11.5px);line-height:1.35}
 .nuser-goalmeta svg{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;

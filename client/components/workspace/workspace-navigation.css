@@ -363,11 +363,17 @@ html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-side
   margin-block:var(--ws-frame-top) var(--ws-frame-bottom);
   border-radius:var(--ws-frame-radius) 0 0 var(--ws-frame-radius);
 }
-/* Paint inside the shared frame without tinting the transcript or covering its border. */
-.workspace-shell[data-layout="conversation"] .ws-side::before{
-  content:"";position:absolute;z-index:-1;inset:1px 0 1px 1px;pointer-events:none;
-  border-radius:calc(var(--ws-frame-radius) - 1px) 0 0 calc(var(--ws-frame-radius) - 1px);
-  background:var(--conversation-surface,color-mix(in srgb,var(--accent) 2.5%,var(--bg-0)));
+/* Paint the tint once across the joined frame. In particular, the box gradient
+   must not start over at the sidebar divider, title or composer. */
+html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .workspace-shell{
+  --ws-joined-bg:var(--conversation-surface,color-mix(in srgb,var(--accent) 2.5%,var(--bg-0)));
+}
+html[data-desk-panel="workspace"][data-workspace-layout="conversation"] #composePanel{
+  background:transparent!important;
+  box-shadow:none!important;
+}
+html[data-desk-panel="workspace"][data-workspace-layout="conversation"] #cpChat :is(.nchat,.nchat-main,.nchat-head,.nchat-content-area){
+  background:transparent
 }
 html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-side,
 html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-side .ws-recent{

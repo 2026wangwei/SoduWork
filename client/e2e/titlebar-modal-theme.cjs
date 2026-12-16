@@ -127,31 +127,28 @@ async function verifySkinPicker() {
     const samples = [.24,.4,.52,.87].map(fraction => pixel(fraction, 24));
     const edge = pixel(.998, 24);
     assertColor(edge, captionColors[skin.id], skin.id + ' native edge');
-    if (['soduwork-logo','jade-orb'].includes(skin.id)) {
-      assert.deepEqual(samples, Array(4).fill(edge), skin.id + ' menu surface');
-    } else {
-      assert.ok(new Set([...samples, pixel(.64, 3)]).size > 1, skin.id + ' material');
-    }
+    const wave = await js(`(() => {
+      const layer = getComputedStyle(document.querySelector('.window-menu'),'::before');
+      return { background:layer.backgroundImage, animation:layer.animationName,
+        reduced:matchMedia('(prefers-reduced-motion:reduce)').matches };
+    })()`);
+    assert.ok(wave.background.includes(skin.id + '-hero.png'), skin.id + ' shares the appearance artwork');
+    assert.equal(wave.animation, wave.reduced ? 'none' : 'wm-tide');
+    assert.ok(new Set([...samples, pixel(.64, 3)]).size > 2, skin.id + ' material');
     if (skin.id === 'box-biz') {
       const lid = ['#ff9f2e','#4f8ff5','#1ec79b','#ef5f92'];
       [.20,.40,.64,.87].forEach((x,i) => assertColor(pixel(x,32), lid[i], 'box lid '+i));
       assert.ok([.25,.50,.75].every(x => !lid.includes(pixel(x,32))), 'neighboring lid colors blend');
       assert.ok(samples.every(hex => luminance([...Buffer.from(hex.slice(1),'hex')]) > .75), 'light menu surface');
     }
-    if (['bear-vivid','bear-ruby','diamond-ice'].includes(skin.id)) {
+    {
       const fullSurface = await js(`(() => {
         const bar = document.querySelector('.window-menu'), layer = getComputedStyle(bar,'::before');
         return Math.abs(parseFloat(layer.width)-bar.getBoundingClientRect().width)<1 &&
           layer.clipPath==='none' && layer.borderRadius==='0px' && layer.pointerEvents==='none';
       })()`);
       assert.ok(fullSurface, skin.id + ' material covers the menu without a separate ornament');
-      if (skin.id === 'diamond-ice') {
-        assert.ok(new Set([.32,.43,.61,.82].map(x => pixel(x,20))).size >= 3, 'distinct crystal facets');
-        // The last face needs a visible edge before the native caption area.
-        const rightBand = Array.from({length:51}, (_, i) => Buffer.from(pixel(.85+i*.002,16).slice(1),'hex'));
-        assert.ok(rightBand.some((rgb,i) => i && rgb.reduce((d,v,k) => d+Math.abs(v-rightBand[i-1][k]),0)>15),
-          'right end contains a facet edge');
-      } else assert.notEqual(pixel(.55, 3), pixel(.55, 28), skin.id + ' vertical glass reflection');
+      assert.ok([.32,.43,.61,.82].some(x => pixel(x,3) !== pixel(x,26)), skin.id + ' vertical relief');
     }
     if (!mac) {
       assert.equal(themes.at(-1).color, edge, skin.id + ' native caption');
