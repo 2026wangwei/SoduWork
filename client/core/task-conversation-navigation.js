@@ -6,6 +6,7 @@
   const acceptanceSessions = new Map();
   let generation = 0;
   const text = value => String(value || '').trim();
+  const reviewKey = (id, approval, mode) => JSON.stringify([text(id), text(approval), mode || 'manual']);
   function remoteExecutionId(payload, task) {
     if (payload.navigation === false || payload.reuseCurrent || payload.forceNew ||
         payload.acceptanceSession || payload.acceptanceExecutionSession ||
@@ -67,7 +68,8 @@
     const currentExecutionAcceptance = info?.acceptanceExecutionSession === true;
     const currentStandaloneAcceptance = info?.acceptanceSession === true && !currentExecutionAcceptance;
     const activeModeCompatible = requestedExecutionAcceptance === currentExecutionAcceptance &&
-      (requestedExecutionAcceptance || requestedStandaloneAcceptance === currentStandaloneAcceptance);
+      (requestedExecutionAcceptance || (requestedStandaloneAcceptance === currentStandaloneAcceptance &&
+        (info?.acceptanceMode || 'manual') === (out.acceptanceMode || 'manual')));
     const activeAcceptance = acceptance && activeModeCompatible && info?.acceptanceSession === true &&
       text(info.acceptanceTaskId || info.taskId) === id &&
       (!requestedApproval || text(info.acceptanceApprovalId) === requestedApproval) &&
@@ -177,8 +179,9 @@
   }
   async function navigate(id, title, options, seq, isCurrent) {
     const payload = Object.assign({tab: 'chat', taskSession: true, taskId: id, taskTitle: text(title)}, options);
+    // Dedicated review archives retain the mode authorized by the main process.
     const acceptanceKey = (payload.acceptanceSession || payload.source === 'acceptance')
-      ? id + ':' + text(payload.approvalId)
+      ? reviewKey(id, payload.approvalId, payload.acceptanceMode)
       : '';
     if (acceptanceKey && !payload.forceNew) {
       const cached = acceptanceSessions.get(acceptanceKey);
@@ -352,7 +355,7 @@
     return work;
   }
   global.TaskConversationNavigation = {resolve, open, preferredConversation, forgetAcceptance(taskId, approvalId) {
-    acceptanceSessions.delete(text(taskId) + ':' + text(approvalId));
+    for (const mode of ['manual', 'auto']) acceptanceSessions.delete(reviewKey(taskId, approvalId, mode));
   }};
   global.openTaskConversation = open;
   global.addEventListener?.('soduwork-data-scope-changed', () => { generation++; pending.clear(); acceptanceSessions.clear(); });

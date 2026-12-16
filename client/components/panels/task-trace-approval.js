@@ -177,7 +177,8 @@
         acceptanceSession: !reuseExecutionSession,
         ...(reuseExecutionSession ? {chatId: originalId, reuseExecutionSession: true, acceptanceExecutionSession: true} : {}),
         acceptanceMode: mode, approvalId,
-        ...(mode === 'auto' ? {acceptanceArtifactVersionId: context.artifactVersionId} : {}),
+        // Both modes must identify the same frozen delivery when switching an unsent draft.
+        ...(context?.artifactVersionId ? {acceptanceArtifactVersionId: context.artifactVersionId} : {}),
         acceptanceInstruction,
         ...(context?.requirementTimeline ? {requirementTimeline:context.requirementTimeline} : {}),
         ...(acceptanceAttachmentIds.length ? {acceptanceAttachmentIds} : {}),

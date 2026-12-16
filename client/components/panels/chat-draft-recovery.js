@@ -215,7 +215,15 @@
     const rework = resolvedKey === ctx._sessionId ? _composerRework() : storedRework;
     // Restored text alone must never authorize a review or silently become a chat turn.
     const opts = ctx._sessionOptions;
-    let review = _visibleDraft(resolvedKey)?.review;
+    const previous = _visibleDraft(resolvedKey);
+    let review = previous?.review;
+    // Keep the manual template in memory across chat switches. It grants no send context.
+    let manualTemplate = previous?.manualTemplate;
+    if (resolvedKey === ctx._sessionId && opts?.acceptanceExecutionSession && opts.acceptanceMode === 'manual' &&
+        opts.acceptanceArtifactVersionId && opts.acceptanceDraft && owner) {
+      manualTemplate = { owner, acceptanceDraftScope: opts.acceptanceDraftScope, acceptanceDraft: opts.acceptanceDraft,
+        acceptanceInstruction: opts.acceptanceInstruction, acceptanceVisibleInstruction: opts.acceptanceVisibleInstruction };
+    }
     if (resolvedKey === ctx._sessionId && opts?.acceptanceExecutionSession && opts.acceptanceMode === 'auto' &&
         opts.acceptanceArtifactVersionId && owner && !review) {
       review = { owner, taskId: opts.taskRef, approvalId: opts.approvalId || '', version: opts.acceptanceArtifactVersionId };
@@ -223,6 +231,7 @@
     if (text.trim() || skills.length || rework?.owner || firstSendRetry && (attachmentDrafts.get(resolvedKey)?.length ||
         keepsEmptyFirstSend(resolvedKey, firstSendRetry)))
       ctx._conversationDrafts.set(resolvedKey, { text, skills, updatedAt: Date.now(),
+        ...(manualTemplate && !review && !rework && text.trim() ? { manualTemplate } : {}),
         ...(review && !rework && text.trim() ? { review } : {}),
         ...(rework?.owner ? { rework } : {}), ...(firstSendRetry ? { firstSendRetry } : {}) });
     else ctx._conversationDrafts.delete(resolvedKey);

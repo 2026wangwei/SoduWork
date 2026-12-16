@@ -288,6 +288,7 @@ for(const mode of ['manual','auto'])test(`${mode} review carries authoritative t
   f.window.openTaskConversation=async(...args)=>{calls.push(args);return true;};
   assert.equal(await f.api.openAcceptance({id:'task-1'},{acceptanceMode:mode,acceptanceInstruction:'New reviewer instruction'}),true);
   assert.equal(calls.length,1);assert.equal(calls[0][2].requirementTimeline,timeline);
+  assert.equal(calls[0][2].acceptanceArtifactVersionId,'fixed-v1');
   assert.equal(calls[0][2].acceptanceInstruction,'New reviewer instruction');
 });
 

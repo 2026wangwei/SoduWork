@@ -225,6 +225,89 @@ test('a fresh timeline replaces only the unedited generated prefill for the same
   assert.equal(f.ctx._sessionOptions.acceptanceDraft,f.input.value);
 });
 
+test('a versioned switch keeps edits made before or during binding and updates only the manual instructions', async () => {
+  for (const edit of ['append', 'inside']) {
+    let finish, bindings = 0;
+    const f = executionReviewFixture(() => ++bindings === 2 ? new Promise(done => { finish = done; }) : {ok:true});
+    const options = {acceptanceArtifactVersionId:'v1', acceptanceInstruction:'Check the wording'};
+    assert.equal(await f.open('manual', options), true);
+    if (edit === 'append') f.input.value += '\n\nAlso verify the ending';
+    const opening = f.open('auto', options);
+    await new Promise(setImmediate);
+    if (edit === 'inside') f.input.value = f.input.value.replace('Review delivery', 'Review the ending');
+    finish({ok:true});
+    assert.equal(await opening, true);
+    assert.match(f.input.value, /^【自动验收】/);
+    assert.match(f.input.value, /自动验收约定/);
+    assert.doesNotMatch(f.input.value, /最终由我确认/);
+    assert.match(f.input.value, /the ending/);
+    assert.equal(f.input.value.split('Check the wording').length, 2);
+    const shown = f.input.value;
+    assert.equal(await f.open('auto', options), true);
+    assert.equal(f.input.value, shown);
+  }
+});
+
+test('switching a draft with an edited note leaves quoted review instructions intact', async () => {
+  const f = executionReviewFixture();
+  const quote = '请先分析并输出验收建议；本轮不改变需求状态，最终由我确认。';
+  f.task.note = 'Quote: ' + quote;
+  const options = {acceptanceArtifactVersionId:'v1', acceptanceInstruction:'Check length'};
+  await f.open('manual', options);
+  f.input.value = 'Keep my preface\n' + f.input.value.replace('Review delivery', 'Edited subject').replace('Check length', 'Check punctuation');
+  assert.equal(await f.open('auto', options), true);
+  assert.match(f.input.value, /^Keep my preface\n【自动验收】/);
+  assert.ok(f.input.value.includes('Quote: ' + quote));
+  assert.equal(f.input.value.split(quote).length, 2);
+  assert.match(f.input.value, /Edited subject/);
+  assert.match(f.input.value, /自动验收约定/);
+  assert.match(f.input.value, /Check punctuation/);
+  assert.doesNotMatch(f.input.value, /Check length|【验收分析】/);
+});
+
+test('a restored manual draft without its template cannot silently authorize automatic review', async () => {
+  for (const editIntro of [false, true]) {
+    const f = executionReviewFixture();
+    const options = {acceptanceArtifactVersionId:'v1'};
+    await f.open('manual', options);
+    const before = 'Preserved comment\n' + (editIntro ? f.input.value.replace('请核对', '请仔细核对') : f.input.value);
+    f.input.value = before;
+    f.ctx._sessionOptions = {adapterId:'pi'};
+    assert.equal(await f.open('auto', options), false);
+    assert.equal(f.input.value, before);
+    assert.equal(f.ctx._sessionOptions.acceptanceMode, undefined);
+    assert.match(f.ctx._taskOpenError, /清空输入框/);
+  }
+});
+
+test('changing the manual confirmation clause during binding cancels a pending mode switch', async () => {
+  let finish, bindings = 0;
+  const f = executionReviewFixture(() => ++bindings === 2 ? new Promise(done => { finish = done; }) : {ok:true});
+  const options = {acceptanceArtifactVersionId:'v1'};
+  await f.open('manual', options);
+  const opening = f.open('auto', options);
+  await new Promise(setImmediate);
+  const edited = f.input.value.replace('最终由我确认', 'I will confirm after checking the report');
+  f.input.value = edited;
+  finish({ok:true});
+  assert.equal(await opening, false);
+  assert.equal(f.ctx._sessionOptions.acceptanceMode, 'manual');
+  assert.equal(f.input.value, edited);
+});
+
+test('an unsent manual template must not become an automatic review for another delivery', async () => {
+  const f = executionReviewFixture();
+  assert.equal(await f.open('manual', {acceptanceArtifactVersionId:'v1'}), true);
+  const before = f.input.value;
+  assert.equal(await f.open('auto', {acceptanceArtifactVersionId:'v2'}), false);
+  assert.equal(f.ctx._sessionOptions.acceptanceMode, 'manual');
+  assert.equal(f.input.value, before);
+  assert.match(f.ctx._taskOpenError, /清空输入框/);
+  f.input.value = '';
+  assert.equal(await f.open('auto', {acceptanceArtifactVersionId:'v2'}), true);
+  assert.match(f.input.value, /^【自动验收】/);
+});
+
 test('reopening an edited review without a new card note preserves the baseline-note pair',async()=>{
   const f=executionReviewFixture();await f.open('manual',{requirementTimeline:timeline(),acceptanceInstruction:'Original reviewer note'});
   const draft=f.input.value;f.input.value+='\n\nNew typed clarification';

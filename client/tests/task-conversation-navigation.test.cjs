@@ -295,6 +295,34 @@ test('provenance lookup failure or an account switch must not authorize a replac
  await assert.rejects(pending);
 });
 
+test('an active or cached standalone review cannot change its native acceptance mode', async () => {
+  for (const away of [false, true]) {
+    let info = {};
+    const f = fixture({ NativeChat: { sessionInfo: () => info },
+      SoduWorkAPI: {getTask: async id => ({id, status:'done'})},
+      WorkspaceHost: {open: async (_, payload) => {
+        f.calls.push(payload);
+        info = {sessionId: payload.chatId || 'review-' + payload.acceptanceMode, acceptanceSession: true,
+          acceptanceMode: payload.acceptanceMode, acceptanceTaskId:'a', acceptanceApprovalId:'gate'};
+        return true;
+      }},
+    });
+    const open = acceptanceMode => f.api.open('a','Delivery',{source:'acceptance',acceptanceSession:true,approvalId:'gate',acceptanceMode});
+    await open('manual');
+    if (away) info = {};
+    await open('auto');
+    assert.equal(f.calls[1].chatId, '');
+    assert.equal(f.calls[1].forceNew, true);
+    await open('manual');
+    assert.equal(f.calls[2].chatId, 'review-manual');
+    assert.equal(f.calls[2].forceNew, false);
+    f.api.forgetAcceptance('a', 'gate');
+    info = {};
+    await open('auto');
+    assert.equal(f.calls[3].forceNew, true);
+  }
+});
+
 test('验收会话语义变化时不复用旧的本地去重缓存', async () => {
  let current = '';
  const f = fixture({
