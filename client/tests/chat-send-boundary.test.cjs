@@ -926,7 +926,7 @@ for (const failure of ['rejected', 'transport']) {
 
 test('a rejected image preflight restores the original attachment without overwriting a newer draft', async () => {
   const controller = fs.readFileSync(path.join(__dirname, '../components/panels/chat-session-controller.js'), 'utf8');
-  const handler = controller.slice(controller.indexOf('const handleEvent ='), controller.indexOf('ctx._off = (api.onEventBatch'));
+  const handler = controller.slice(controller.indexOf('const followUpGuard ='), controller.indexOf('ctx._off = (api.onEventBatch'));
   for (const newer of ['', 'My next message']) {
     const image = { name: 'paste.png', type: 'image/png', path: 'fixture-paste.png' };
     const f = fixture({ files: [image], attachments: Promise.resolve([image]) });
@@ -935,7 +935,8 @@ test('a rejected image preflight restores the original attachment without overwr
     f.input.value = 'Describe this image';
     assert.equal(await f.ctx._sendCore(), true);
     f.input.value = newer;
-    const receive = vm.runInContext('const activeRef = ctx._ref, epoch = ctx._viewEpoch; ' + handler + 'handleEvent', f.ctx);
+    const receive = vm.runInContext(
+      "const activeRef = ctx._ref, epoch = ctx._viewEpoch, firstIntentId = '', firstAttemptId = ''; " + handler + 'handleEvent', f.ctx);
     receive({ kind: 'error', ref: f.ctx._ref, submissionId: f.requests[0][3].submissionId,
       retrySafe: true, failureKind: 'image-input', reason: 'Image input unavailable', snapshot: f.ctx._snap }, {});
     assert.equal(f.input.value, newer || 'Describe this image');

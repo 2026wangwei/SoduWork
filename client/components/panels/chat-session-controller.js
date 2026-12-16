@@ -556,6 +556,8 @@
           }
         }, 150);
       }
+      // The session listener outlives the composer. Only retain a flag.
+      const followUpGuard = firstIntentId && ctx._sendPreflight?.followUpGuard;
       const handleEvent = (p, effects) => {
         if (!p || p.ref !== activeRef || activeRef !== ctx._ref || epoch !== ctx._viewEpoch) return;
         if (Array.isArray(p?.events)) {
@@ -569,6 +571,8 @@
           if (batchEffects.history) ctx.refreshHistory();
           return;
         }
+        if (followUpGuard && p.submissionId === firstAttemptId &&
+            (p.kind === 'error' || p.kind === 'turn-queue-cancelled')) followUpGuard.cancelled = true;
         const eventTaskId = String(p.taskId || p.task_id || (p.scope || {}).taskId || '').trim();
         let eventEntry = eventTaskId ? ctx._collabTasks.get(eventTaskId) : null;
         if (eventTaskId && !eventEntry) {
@@ -905,7 +909,55 @@
     }
   }
 
+  // While the starter has no writable handle, reserve only an explicit send of
+  // the visible second draft. Editing it revokes that request, even if retyped.
+  function starterFollowUp(input, el, preflight) {
+    let draft;
+    const guard = { cancelled: false };
+    preflight.followUpGuard = guard;
+    const current = () => !guard.cancelled && preflight.view === ctx._viewEpoch &&
+      preflight.scope === ctx._draftScopeEpoch && preflight.owner === ctx._draftOwnerScope() &&
+      el.querySelector('#nchatInput') === input && !input.disabled && ctx._stopState !== 'requested';
+    const plain = () => input.value.trim() && !ctx._messageAttachments?.names?.().length &&
+      !ctx._skillPicker?.selected?.().length && !ctx._pluginMention?.selected?.().length &&
+      !Number(el.dataset.annotationCount) && !ctx._activeCollabTaskId && !ctx._snap?.cloudHandoff;
+    const matches = () => draft && draft.text === input.value && draft.revision === input.dataset.editRevision;
+    return {
+      state: () => guard.cancelled || !input.value.trim() ? '' : matches() ? 'waiting-follow-up' : 'follow-up',
+      reserve() {
+        if (!current() || matches() || !input.value.trim()) return false;
+        if (!plain()) {
+          global.petSay?.('请等会话就绪后再发送附件、技能或插件');
+          return false;
+        }
+        draft = { text: input.value, revision: input.dataset.editRevision, requestedAt: Date.now() };
+        ctx._paintActionState?.();
+        global.petSay?.('下一条已排队，编辑可取消');
+        return true;
+      },
+      release(sessionId) {
+        ctx._paintActionState?.();
+        if (!matches() || !current()) return;
+        const ref = ctx._ref;
+        const ready = () => current() && matches() && plain() && ref && ref === ctx._ref &&
+          sessionId && sessionId === ctx._sessionId && !ctx._snap?.execution?.turnQueue?.failure &&
+          !ctx._snap?.execution?.turnQueue?.paused && !ctx._snap?.openBlocked &&
+          !['unreachable', 'quota', 'aborted', 'incomplete', 'no-output'].includes(ctx._snap?.status);
+        if (!ready()) {
+          global.petSay?.('下一条尚未发送，输入已保留');
+          return;
+        }
+        // Use normal permission checks and native FIFO admission. The first
+        // receipt must never wait for the next turn or inherit its failure.
+        void _sendCore(undefined, { requestedAt: draft.requestedAt, afterStarter: ready, followUpGuard: guard })
+          .catch(() => { if (current()) global.petSay?.('下一条未能发送，请检查会话状态'); });
+      },
+    };
+  }
+
   async function _send(textOverride, sendOptions) {
+    if (textOverride == null && !sendOptions?.taskId && ctx._sendPreflight?.followUp)
+      return ctx._sendPreflight.followUp.reserve();
     if (textOverride == null && global.ChatStatus?.canSendHistoryDraft?.(ctx._snap)) {
       return _openHistoryDraft({ submit: true });
     }
@@ -956,7 +1008,10 @@
     const composerPreflight = textOverride == null || ordinaryFirst ? { view: accessEpoch, scope: sendScopeEpoch, owner: sendOwnerScope } : null;
     if (composerPreflight && previousPreflight?.view === accessEpoch &&
         previousPreflight.scope === sendScopeEpoch && previousPreflight.owner === sendOwnerScope) return false;
-    if (composerPreflight) ctx._sendPreflight = composerPreflight;
+    if (composerPreflight) {
+      composerPreflight.followUpGuard = sendOptions?.followUpGuard;
+      ctx._sendPreflight = composerPreflight;
+    }
     const releasePreflight = () => {
       if (!composerPreflight || ctx._sendPreflight !== composerPreflight) return;
       composerPreflight.restoreHistoryDraft?.();
@@ -966,6 +1021,7 @@
         if (!ctx._pending && accessEpoch === ctx._viewEpoch && sendScopeEpoch === ctx._draftScopeEpoch &&
             sendOwnerScope === ctx._draftOwnerScope()) ctx._render();
       }
+      composerPreflight.followUp?.release(composerPreflight.attachedSession);
     };
     try {
     // Do not activate a passive archive as ordinary chat while review activation is in flight.
@@ -981,6 +1037,15 @@
     }
     const starter = textOverride && (ordinaryFirst || sendOptions?.homeDraft?.readyCapabilities)
       ? sendOptions?.homeDraft : null;
+    const allowFollowUp = () => {
+      if (ordinaryFirst && input && !composerPreflight.followUp &&
+          !String(ctx._sessionOptions.adapterId || '').startsWith('runner:'))
+        composerPreflight.followUp = starterFollowUp(input, el, composerPreflight);
+    };
+    if (starter && ordinaryFirst) {
+      composerPreflight.firstStage = 'checking';
+      allowFollowUp();
+    }
     if (ctx._composerControls?.waitForAccess || starter?.readyCapabilities) {
       // Preflight can fetch the model directory before any message is admitted.
       // Keep the draft intact and show the same bounded submission state here.
@@ -1025,6 +1090,7 @@
     // While the check was in flight the user may have kept typing. Never
     // submit their newer text (even a retyped identical draft) on the old click.
     if (textOverride == null && (entryInput !== input?.value || entryRevision !== input?.dataset?.editRevision)) return false;
+    if (sendOptions?.afterStarter && !sendOptions.afterStarter()) return false;
     if ((ctx._snap?.modelSelection?.model || ctx._model)?.unavailable) {
       const reason = '原本地模型已删除或不可用，请主动选择可用模型后继续发送';
       sendOptions?.onRefusal?.(reason);
@@ -1216,6 +1282,7 @@
     }
     if (sendEpoch !== ctx._viewEpoch || sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope() ||
         draftRework && !unchangedRework(capturedInput, capturedRevision)) return false;
+    if (sendOptions?.afterStarter && !sendOptions.afterStarter()) return false;
     const historyInputTaken = Boolean(composerPreflight?.restoreHistoryDraft);
     if (useComposer && !(historyInputTaken ? sameComposer() : sameInput())) return false;
     if (checkHistorySelection && !checkHistorySelection()) return false;
@@ -1275,7 +1342,9 @@
       // Edits for the next turn may already be waiting under the intent ID.
       if (retrySource && sendDraftKey === recoveryKey) ctx._restoreConversationDraft(intentId);
       else ctx._rememberConversationDraft();
+      allowFollowUp();
       // Paint the submitted turn while the main process stages its durable receipt.
+      composerPreflight.firstStage = 'saving';
       delete composerPreflight.historyMessage;
       ctx._pending = text; ctx._pendingSentAt = sentAt;
       ctx._pendingAttachmentNames = attachmentNames; ctx._pendingPlugins = resolvedPlugins;
@@ -1293,6 +1362,7 @@
         if (!admission?.ok) throw Error(admission?.reason || '首条消息未保存');
         saved = true;
         if (currentSendView()) {
+          composerPreflight.firstStage = 'opening';
           if (admission.attachmentWarnings?.length) global.petSay?.(admission.attachmentWarnings[0]);
           releaseStarterDraft();
           if (admission.attachmentWarnings?.length) ctx._pendingAttachmentNames = admission.row.attachmentNames;
@@ -1322,14 +1392,18 @@
         }
         if (!await _ensure(undefined, '', intentId, attemptId)) return true;
         // Completion may have arrived before this renderer subscribed to the handle.
+        let accepted = result.row.status === 'accepted' && !result.workflowRun;
         if (currentSendView() && ctx._submissionDrafts?.has(attemptId)) {
           const latest = await api.waitFirstSend(intentId);
+          accepted = accepted && latest?.ok && latest.row?.status === 'accepted' &&
+            latest.row.sessionId === result.row.sessionId && (!latest.row.attemptId || latest.row.attemptId === attemptId);
           if (currentSendView() && latest?.row?.status === 'failed' && latest.row.attemptId === attemptId &&
               ctx._submissionDrafts.delete(attemptId)) {
             if (latest.row.canAttachFailed) ctx._retainFailedConversationDraft(result.row.sessionId, failedDraft, latest.row.reason);
             ctx._fail('这一轮没跑成', latest.row.reason, failedDraft);
           }
         }
+        if (accepted && currentSendView()) composerPreflight.attachedSession = result.row.sessionId;
         if (currentSendView() && result.workflowRun && global.PluginDebugCard) void PluginDebugCard.open({ ref: ctx._ref, mode: 'conversation' });
         if (currentSendView()) void ctx.refreshHistory();
         return true;
@@ -1452,6 +1526,7 @@
         plugins: resolvedPlugins,
         sentAt,
         projectId: sendProjectId,
+        requestedAt: sendOptions?.requestedAt,
         ...(creation?.exit && !resolvedPlugins.length ? { clearPluginSelection: true } : {}),
         inputPreparation: sendOptions?.inputPreparation || {
           userText: composerText,
