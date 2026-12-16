@@ -40,7 +40,7 @@ ipcMain.on(channel, (event, kind, payload) => {
 
 function html(pet) {
   const files = ['core/task-sync.js', 'core/store-lifecycle.js', 'core/store.js',
-    'core/skin-registry.js', 'core/win-bridge.js'];
+    'core/skin-registry.js', 'core/win-bridge.js', 'components/skin-manager/skin-art.js'];
   if (pet) files.push('components/pet/characters.js', 'components/pet/pet-ui.js');
   files.push('components/skin-manager/skin-model.js');
   files.push(pet ? 'components/pet/soduwork-pet-skin.js' : 'components/skin-manager/skin-manager.js');
@@ -68,6 +68,7 @@ async function until(window, code, label) {
     await delay(25);
   }
   throw Error('Timed out: ' + label + ' ' + JSON.stringify({ viewport: await run(window, '[innerWidth, innerHeight, devicePixelRatio]'),
+    visibility: await run(window, '({pet:cfg.petVisible,hidden:document.hidden,skin:currentSkinId(),errors:fixtureErrors})'),
     content: window.getContentSize(), zoom: window.webContents.getZoomFactor() }));
 }
 
@@ -189,9 +190,20 @@ app.whenReady().then(async () => {
   await assertLogo(pet);
   const desk = await open(false);
   assert.equal(await run(desk, `document.querySelector('.skin-card').dataset.id`), 'soduwork-logo');
-  assert.equal(await run(desk, `document.querySelector('.skin-card[data-id="soduwork-logo"] img').getAttribute('src')`), 'icon.png');
+  async function verifyArtwork(id) {
+    await until(desk, `document.querySelector('.skin-hero[data-id="${id}"] .skin-scene')?.naturalWidth > 0 &&
+      [...document.querySelectorAll('.skin-choice')].every(card => {
+        const img = card.querySelector('.skin-scene');
+        return img?.naturalWidth > 0 && img.src.endsWith('/' + card.dataset.id + '-card.png');
+      })`, 'decoded artwork ' + id);
+    assert.ok(await run(desk, `document.querySelector('.skin-hero .skin-scene').src.endsWith('/${id}-hero.png')`));
+  }
+  await verifyArtwork('soduwork-logo');
+  // The companion intentionally skips sprites when the user has hidden the pet.
+  await run(desk, 'cfg.petVisible = true');
   const before = broadcasts;
   await click(desk, 'soduwork-signature');
+  await verifyArtwork('soduwork-signature');
   await until(pet, `SoduWorkPetSkin.isSpriteReady() && document.querySelector('#pet').classList.contains('soduwork-sprite-active')`, 'old skin manually selectable');
   await click(desk, 'soduwork-logo');
   await until(pet, `cfg._lastSkinId === 'soduwork-logo' && !document.querySelector('#pet').classList.contains('soduwork-sprite-active')`, 'new skin synchronized');
@@ -200,6 +212,24 @@ app.whenReady().then(async () => {
   assert.equal(broadcasts - before, 2, 'one broadcast per selection, no feedback loop');
   await screenshot(desk, 'appearance.png');
   report.cases.push('Native appearance-card clicks update the other renderer via IPC, clear old sprite, and do not echo');
+  for (const id of ['bear-vivid','box-biz','diamond-ice','bear-ruby','jade-orb']) {
+    await click(desk, id);
+    await until(pet, `currentSkinId() === '${id}' && document.querySelector('#petSvg image')?.href.baseVal.endsWith('/${id}-pet.png')`, 'pet mark ' + id);
+    await verifyArtwork(id);
+    assert.equal(await run(pet, `(async () => {
+      const img = new Image();
+      img.src = document.querySelector('#petSvg image').href.baseVal;
+      await img.decode();
+      return img.naturalWidth > 0;
+    })()`), true, 'pet artwork ' + id);
+    const badge = await run(desk, `(() => {
+      const style = getComputedStyle(document.querySelector('.skin-in-use'));
+      return {gradient:style.backgroundImage !== 'none',text:style.color};
+    })()`);
+    assert.equal(badge.gradient, id === 'box-biz', id);
+    assert.equal(badge.text === 'rgb(255, 255, 255)', id !== 'box-biz', id);
+  }
+  report.cases.push('Five transparent cutouts match the active hero and the synchronized pet');
   const remoteBefore = broadcasts;
   await run(desk, `Store.applyServerEvent({type:'config.patch',patch:{character:'diamond',theme:'vivid',tube:'glass',_lastSkinId:'diamond-ice',_defaultLogoVersion:1}})`);
   await until(desk, `currentSkinId() === 'diamond-ice' && document.querySelector('.skin-card[data-id="diamond-ice"]').classList.contains('active')`, 'remote skin is selected in the receiving window');

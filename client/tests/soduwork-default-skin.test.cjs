@@ -163,3 +163,54 @@ test('a server-restored old default also upgrades and is saved for the next star
   assert.equal(f.saved()._lastSkinId, 'soduwork-logo');
   assert.equal(f.broadcasts(), 1);
 });
+
+test('appearance and pet pickers share seven skins and restore every choice without changing scale', () => {
+  const f = fixture({fontScale:'small', uiScale:'large'});
+  const ids = ['soduwork-logo','bear-vivid','box-biz','diamond-ice','bear-ruby','jade-orb','soduwork-signature'];
+  assert.deepEqual(Array.from(f.run('SkinRegistry.getSelectableSkins()'), s => s.id), ids);
+  for (const id of ids) {
+    f.select(id);
+    const restart = fixture(f.saved());
+    restart.apply();
+    assert.equal(restart.run('currentSkinId()'), id);
+    assert.equal(restart.Store.cfg.fontScale, 'small');
+    assert.equal(restart.Store.cfg.uiScale, 'large');
+    assert.equal(restart.broadcasts(), 0);
+  }
+});
+
+test('retired enlarged choice migrates once, preserving explicit text and window scale', () => {
+  for (const fontScale of [undefined, 'small', 'medium', 'large']) {
+    const f = fixture({character:'soduwork', theme:'enlarged', _lastSkinId:'soduwork-enlarged', fontScale, uiScale:'small'});
+    f.apply(); f.apply();
+    assert.equal(f.saved()._lastSkinId, 'soduwork-logo');
+    assert.equal(f.saved().fontScale, fontScale || 'large');
+    assert.equal(f.saved().uiScale, 'small');
+    assert.equal(f.broadcasts(), 1);
+    f.select('jade-orb');
+    assert.equal(f.saved().fontScale, fontScale || 'large');
+  }
+});
+
+test('each featured skin has separate banner and thumbnail art, with transparent cutouts for static pets', () => {
+  const f = fixture();
+  f.run(fs.readFileSync(path.join(root, 'components/skin-manager/skin-art.js'), 'utf8'));
+  const source = f.run('SkinArt.source');
+  for (const {id} of f.run('SkinRegistry.getSelectableSkins()')) {
+    for (const kind of ['hero', 'card', 'pet']) {
+      const file = source(id, kind);
+      if (kind === 'pet' && ['soduwork-logo', 'soduwork-signature'].includes(id)) {
+        assert.equal(file, '');
+        continue;
+      }
+      assert.equal(file, 'components/skin-manager/previews/featured/' + id + '-' + kind + '.png');
+      const png = fs.readFileSync(path.join(root, file));
+      assert.equal(png.toString('ascii', 1, 4), 'PNG', file);
+      if (kind === 'pet') assert.equal(png[25], 6, file + ' needs RGBA');
+      if (kind === 'hero') assert.ok(png.readUInt32BE(16) >= 1280, file);
+    }
+  }
+  assert.equal(source('../remote', 'card'), '');
+  assert.equal(source('diamond-ice', '../other'), '');
+  assert.equal(source('box-ruby', 'pet'), '');
+});

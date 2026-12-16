@@ -978,7 +978,10 @@ function _fireReminder(t){
  */
 const applyTheme=()=>{
   const el=document.documentElement;
-  if(typeof SkinRegistry!=='undefined' && SkinRegistry.migrateDefaultLogo?.(cfg)){
+  if(typeof SkinRegistry!=='undefined' && SkinRegistry.migrateEnlarged?.(cfg)){
+    if(typeof applyFontScale==='function') applyFontScale(cfg.fontScale);
+    saveCfg();
+  }else if(typeof SkinRegistry!=='undefined' && SkinRegistry.migrateDefaultLogo?.(cfg)){
     saveCfg();
   }
   /* Retire the removed bunny skin without leaving existing installations in a dead state. */

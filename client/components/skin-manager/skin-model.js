@@ -35,6 +35,8 @@ function currentSkinId() {
   const pal = cfg.theme || 'vivid';
   const tube = cfg.tube || 'glass';
   const skins = _getSkins();
+  const chosen = skins.find(s => s.id === cfg._lastSkinId);
+  if (chosen && chosen.character === ch && chosen.palette === pal && chosen.tube === tube) return chosen.id;
   const exact = skins.find(s => s.character === ch && s.palette === pal && s.tube === tube);
   if (exact) return exact.id;
   const partial = skins.find(s => s.character === ch && s.palette === pal);
@@ -49,7 +51,7 @@ function currentSkinId() {
  */
 function applySkin(skinId) {
   const s = SkinRegistry ? SkinRegistry.getSkin(skinId) : _getSkins().find(x => x.id === skinId);
-  if (!s) return;
+  if (!s || s.legacy) return;
   const previousSkinId = cfg._lastSkinId;
   cfg.character = s.character;
   cfg.theme = s.palette;
