@@ -69,25 +69,33 @@ def _facts_query(ids):
                   closed.label("closed")).where(task.id.in_(ids))
 
 
-async def facts_many(session, tasks, *, unclaimed_ids=None):
+def _edit_facts(row):
+    history = bool(row["history"])
+    reason = (STARTED_REASON if history else PENDING_REASON if row["pending"]
+              else CLOSED_REASON if row["closed"] else "")
+    return history, reason
+
+
+async def receipt_facts(session, task):
+    """Check for claim history in the same post-save read as the edit flags."""
+    event = models.TaskEvent
+    has_claim = exists(select(event.id).where(event.task_id == models.Task.id, event.kind == "claim"))
+    query = _facts_query([task.id]).add_columns(has_claim.label("has_claim"))
+    row = (await session.execute(query)).mappings().one_or_none()
+    if row is None:
+        return {}, False
+    return {task.id: _edit_facts(row)}, bool(row["has_claim"])
+
+
+async def facts_many(session, tasks):
     """Use fixed-size correlated queries rather than fetching every task's timeline."""
     ids = list(dict.fromkeys(task.id for task in tasks))
     result = {}
     # Leave room for the JSON/state predicates under legacy SQLite's
     # 999-variable limit while keeping permission queries batched.
     for offset in range(0, len(ids), _BATCH_SIZE):
-        query = _facts_query(ids[offset:offset + _BATCH_SIZE])
-        if unclaimed_ids is not None:
-            event = models.TaskEvent
-            query = query.add_columns(exists(select(event.id).where(
-                event.task_id == models.Task.id, event.kind == "claim")).label("has_claim"))
-        for row in (await session.execute(query)).mappings():
-            if unclaimed_ids is not None and not row["has_claim"]:
-                unclaimed_ids.add(row["id"])
-            history = bool(row["history"])
-            reason = (STARTED_REASON if history else PENDING_REASON if row["pending"]
-                      else CLOSED_REASON if row["closed"] else "")
-            result[row["id"]] = (history, reason)
+        for row in (await session.execute(_facts_query(ids[offset:offset + _BATCH_SIZE]))).mappings():
+            result[row["id"]] = _edit_facts(row)
     return result
 
 

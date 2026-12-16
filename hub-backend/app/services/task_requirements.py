@@ -259,13 +259,15 @@ async def decorate(session, client, task, api, *, context=None, prepared=None, e
     review_ids = {key: api.pop(key) for key in ("reviewRequestId", "reviewArtifactId") if key in api}
     execution = await task_access.can_view(session, client, task)
     authority = await can_manage(session, client, task, context, prepared=prepared)
-    unclaimed_ids: set[str] = set()
+    claimed = prepared.claimed if prepared is not None else None
     if "requirementEditBlocked" not in api:
         from . import requirement_edit_policy
-        # Only a fresh absence of claim events can rule out a claim. Positive
-        # matches still require the full account and latest ownership checks.
-        if edit_facts is None and prepared is None:
-            edit_facts = await requirement_edit_policy.facts_many(session, [task], unclaimed_ids=unclaimed_ids)
+        if api.get("projectionPending") and edit_facts is None and prepared is None:
+            edit_facts, has_claim = await requirement_edit_policy.receipt_facts(session, task)
+            # Absence rules out a claim. A positive match still needs the latest
+            # ownership event and the current account and device checks below.
+            if not has_claim:
+                claimed = set()
         await requirement_edit_policy.decorate_many(session, [task], [api], facts=edit_facts)
     editable = authority and not api.get("requirementEditBlocked", False)
     content = public_content(task)
@@ -335,9 +337,6 @@ async def decorate(session, client, task, api, *, context=None, prepared=None, e
     api["canClaimExecution"] = execution and task_execution_claim.available(task, client, api)
     issues = prepared.repository_issues if prepared is not None else await repository_issue_access.projection(
         session, client, [task])
-    claimed = prepared.claimed if prepared is not None else None
-    if task.id in unclaimed_ids:
-        claimed = set()
     if claimed is None:
         claimed = await task_execution_claim.claimed_ids(session, client, [(task, api)])
     api["claimedByMe"] = task.id in claimed
