@@ -114,11 +114,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.plugin-catalog-fields input[type="url"]{box-sizing:border-box;min-width:0;width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg-0);color:var(--ink);font:inherit}
 
-/* ── Recommendation settings dialog v4: editorial feel ──
-   The recommendation placement is the protagonist (pinned to top, pop-in selected motion);
-   cover art is demoted to a supporting role; narrow dialog; selection overrides. */
 .rec-modal{width:min(520px,calc(100vw - 48px))}
 .rec-modal ::selection{background:rgba(50,108,255,.22)}
 .rec-section{margin-top:18px}
@@ -147,9 +143,6 @@
 .rec-pos.on .rec-switch i{transform:translateX(16px)}
 .rec-pos.on .rec-pos-check{background:var(--accent);border-color:var(--accent)}
 .rec-pos.on .rec-pos-check svg{opacity:1;transform:scale(1)}
-.rec-cover-preview{margin-top:8px}
-.rec-cover-preview .plugin-cover-preview{height:96px;aspect-ratio:auto;max-height:none;border:1px dashed var(--line-2);border-radius:10px;background:color-mix(in srgb,var(--ink) 2%,var(--surface))}
-.rec-cover-preview .plugin-cover-preview img{object-fit:cover}
 .rec-note{margin:16px 0 0;font-size:12px;color:var(--ink-3);line-height:1.5}
 .rec-note{margin:16px 0 0;font-size:12px;color:var(--ink-3);line-height:1.5}
 .rec-note-warn{color:var(--warn)}

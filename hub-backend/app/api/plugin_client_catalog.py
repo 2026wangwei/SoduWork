@@ -165,7 +165,7 @@ async def set_client_plugin_installation(
             detail=("插件目录已经变化，请刷新后重新查看版本与权限，再确认安装"
                     if expected_version_id else
                     "安装前必须确认当前不可变版本，请刷新插件目录后重试"))
-    policy = dict(item.get("marketPolicy") or {})
+    policy = plugin_marketplace.public_policy(item.get("marketPolicy"))
     if enabled and policy.get("installation") == plugin_marketplace.NOT_AVAILABLE:
         raise HTTPException(
             status_code=409,

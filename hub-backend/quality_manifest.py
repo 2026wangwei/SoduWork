@@ -164,6 +164,7 @@ RELEASE_SMOKES = tuple(sorted((
     "test_plugin_access.py",
     "test_plugin_rollout_body_types.py",
     "test_plugin_lifecycle_notifications.py",
+    "test_plugin_cover_images.py",
     "smoke/smoke_agent_model.py",
     "smoke/smoke_agent_naming.py",
     "smoke/smoke_agent_product_design.py",

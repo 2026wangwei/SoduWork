@@ -327,7 +327,7 @@ export default function PluginCenter({ setupContext, onNavigate }) {
     setBusy('catalog:' + plugin.id)
     try {
       const policy = await api.updatePluginCatalogPolicy(plugin.id, {
-        ...current, installation: nextInstallation,
+        installation: nextInstallation,
       })
       setData((old) => (old || []).map((item) => item.id === plugin.id
         ? { ...item, catalogPolicy: policy } : item))
