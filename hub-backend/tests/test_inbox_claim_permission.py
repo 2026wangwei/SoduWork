@@ -83,9 +83,13 @@ class InboxClaimPermissionTests(unittest.IsolatedAsyncioTestCase):
     async def test_owner_clearing_then_self_assigning_does_not_revive_the_claim(self):
         response = await self.call("POST", "team/inbox/pool-task/claim", "peer", json={})
         self.assertEqual(response.status_code, 200, response.text)
+        response = await self.call("PATCH", "tasks/pool-task", "peer", json={"title": "Still claimed"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIs(response.json().get("claimedByMe"), True)
         for assignee in (None, "peer"):
             response = await self.call("PATCH", "tasks/pool-task", "peer", json={"assigneeUserId": assignee})
             self.assertEqual(response.status_code, 200, response.text)
+            self.assertIs(response.json().get("claimedByMe"), False)
         await self.assert_claim("pool-task", "peer", False)
 
     async def test_claim_projection_uses_latest_ownership_event_in_one_batch(self):
