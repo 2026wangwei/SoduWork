@@ -74,6 +74,7 @@ window.Store={taskState:'ready'};
 window.tasks=[
 {id:'task-a',title:'整理新产品发布方案与交付清单',note:'保留背景与验收条件',source:'需求池',status:'todo',myRoles:['assignee'],createdAt:Date.now()},
 {id:'task-b',title:'验证官网导航与移动端展示',source:'我的',status:'doing',myRoles:['executor'],createdAt:Date.now()},
+{id:'task-d',title:'补充上线前的验收说明',source:'我的',status:'todo',myRoles:['assignee'],createdAt:Date.now()},
 {id:'task-c',title:'输出本周用户反馈简报',source:'我的',status:'done',myRoles:['creator'],createdAt:Date.now()}];
 window.statusRaw=s=>'var(--s-'+s+')';
 window._fmtDate=value=>new Date(value).toLocaleDateString('zh-CN');
@@ -96,13 +97,14 @@ window.SoduWorkAPI={
 window.SoduWorkSkillCatalogSync={runtimeApi:()=>null,runtimeMap:()=>new Map(),create:()=>({sync(){},stop(){},state:()=>({}),refresh:async()=>({})})};
 window.SoduWorkPluginCatalogSync={create:()=>({start(){},stop(){},refresh(){},isRunning:()=>false})};
 window.SoduWorkCapabilityPlugins={load:async()=>({items:[]}),snapshot:()=>({items:[],submissions:[]}),managedCount:()=>0,
-hasPendingReview:()=>false,render:root=>{root.textContent='隔离样式验收：插件内容不在本次变更范围。'}};
+hasCompleteCatalog:()=>true,revision:()=>0,hasPendingReview:()=>false,render:root=>{root.textContent='隔离样式验收：插件内容不在本次变更范围。'}};
 </script>
 <script src="../core/skin-registry.js"></script>
 <script src="../components/panels/panels-misc.js"></script>
 <script src="../components/panels/panels-desk.js"></script>
 <script src="../components/panels/task-priority.js"></script>
 <script src="../core/requirements.js"></script>
+<script src="../components/requirements/requirements-view.js"></script>
 <script src="../components/requirements/requirements-detail.js"></script>
 <script src="../components/requirements/requirements-board.js"></script>
 <script src="../components/requirements/requirement-confirm.js"></script>

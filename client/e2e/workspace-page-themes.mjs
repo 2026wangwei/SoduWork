@@ -34,7 +34,7 @@ try{
   await page.waitFor(()=>document.querySelectorAll('.rq-card').length===3,null,10000);
   await page.call('Page.bringToFront');
   await page.call('Emulation.setFocusEmulationEnabled',{enabled:true});
-  const skins=await page.run(()=>SkinRegistry.getSkins().map(s=>({id:s.id,name:s.name,theme:s.palette,skin:s.material})));
+  const skins=await page.run(()=>SkinRegistry.getSkins().map(s=>({id:s.id,name:s.name,theme:s.palette,skin:s.material,character:s.character})));
   async function click(selector){
     const r=await page.run(s=>{const e=document.querySelector(s);if(!e)throw Error('Missing '+s);e.scrollIntoView({block:'nearest'});
       const r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}},selector);
@@ -44,7 +44,7 @@ try{
   async function shot(name){const s=await page.call('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(output,name+'.png'),Buffer.from(s.data,'base64'));}
   const views=['schedules','history','briefs','skills','aidesk'];
   for(const skin of skins){
-    await page.run(s=>{document.documentElement.dataset.theme=s.theme;document.documentElement.dataset.skin=s.skin},skin);
+    await page.run(s=>{document.documentElement.dataset.theme=s.theme;document.documentElement.dataset.skin=s.skin;document.documentElement.dataset.character=s.character},skin);
     await page.call('Emulation.setDeviceMetricsOverride',{width:1680,height:1000,deviceScaleFactor:1,mobile:false});
     for(const view of views){
       await click('[data-test-view="'+view+'"]');
