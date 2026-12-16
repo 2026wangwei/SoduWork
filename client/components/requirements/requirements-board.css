@@ -127,7 +127,7 @@
 .rq-card-top{display:flex;align-items:center;gap:5px;min-width:0;padding:10px 8px 0 12px}
 .rq-card-menu{flex-shrink:0;display:grid;place-items:center;width:26px;height:26px;margin-left:auto;border:0;border-radius:7px;background:transparent;color:var(--ink-3)!important}
 .rq-card-menu:hover{background:var(--bg-1);color:var(--ink)!important}
-.rq-card-open .rq-card-title{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;font-size:var(--ui-font-15, 15px);line-height:1.5;font-weight:650;color:var(--ink);user-select:text}
+.rq-card-open .rq-card-title{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;font-size:var(--ui-font-15, 15px);line-height:1.5;font-weight:400;color:var(--ink);user-select:text}
 .rq-card-tags,.rq-card-meta{display:flex;align-items:center;gap:8px;min-width:0;max-width:100%;font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3)}
 .rq-card-labels{display:flex;align-items:center;gap:6px;min-width:0;flex:1;font-size:var(--font-min-readable,14.5px);line-height:1.45}
 .rq-card-labels>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 6px;border-radius:5px}

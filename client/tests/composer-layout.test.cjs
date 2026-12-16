@@ -63,9 +63,28 @@ test('plus menu uses real file and plugin entry points', () => {
   assert.match(shell, /pluginSection\('nchatMorePlugins', 'nchatPlugins'\)/);
 });
 
-test('default and active chat composers open menus into available space', () => {
-  assert.match(css, /data-stage='compose'.*#cpMorePop\{top:calc\(100% \+ 9px\);bottom:auto/s);
-  assert.match(css, /\.wc-chat-more-pop\{left:0;bottom:calc\(100% \+ 9px\);top:auto/);
+test('add and mention menus align with the composer and stay within the workspace', () => {
+  const {place} = require('../components/panels/compose-candidate-navigation');
+  const view = {innerWidth: 1000, innerHeight: 800};
+  const menu = {style: {}};
+  const host = {
+    closest: () => ({getBoundingClientRect: () => ({left: 200, top: 0, right: 960, bottom: 780})}),
+    getBoundingClientRect: () => ({left: 240, width: 680, top: 365, bottom: 505}),
+  };
+  place(menu, host, view);
+  assert.equal(menu.style.width, '680px');
+  assert.equal(menu.style.left, '240px');
+  assert.equal(menu.style.bottom, '440px');
+  assert.equal(menu.style.top, 'auto');
+  host.getBoundingClientRect = () => ({left: 180, width: 830, top: 100, bottom: 240});
+  place(menu, host, view);
+  assert.equal(menu.style.left, '208px');
+  assert.equal(menu.style.width, '744px');
+  assert.equal(menu.style.top, '245px');
+  assert.equal(menu.style.bottom, 'auto');
+});
+
+test('default and active chat composers retain their input and toolbar dimensions', () => {
   assert.match(css, /work-composer\.cp-box\{width:min\(800px/);
   assert.match(css, /cp-box>\.wc-input\{height:auto;min-height:98px/);
   assert.match(css, /cp-box>\.wc-toolbar\{min-height:43px/);
@@ -94,6 +113,12 @@ test('transcript and composer share column width and responsive gutters without 
   assert.match(chatCss, /margin:0 0 0 max\(var\(--nchat-column-gutter\),calc\(\(100cqw - var\(--nchat-column-max\)\) \/ 2\)\)/);
   assert.match(chatCss, /\.nchat-foot\{[^}]*padding:10px var\(--nchat-column-gutter\) 20px/);
   assert.match(chatCss, /@container chat-column \(max-width:380px\)\{\.nchat-inner,\.nchat-foot\{--nchat-column-gutter:10px\}\}/);
+});
+
+test('a session memory chip pauses the rotating hint and restores the in-field placeholder', () => {
+  assert.match(css, /\.work-composer:has\(> \.cmem-context-chip\) \.wc-placeholder-rail[^{]*\{[^}]*visibility:hidden/);
+  assert.match(css, /\.work-composer:has\(> \.cmem-context-chip\) \.wc-placeholder-track[^{]*\{[^}]*animation-play-state:paused/);
+  assert.match(css, /\.work-composer:has\(> \.cmem-context-chip\)>\.wc-input::placeholder\{color:var\(--ink-5\)/);
 });
 
 test('rotating placeholder yields to composer overlays', () => {

@@ -234,7 +234,7 @@
     if (cached) {
       _plugins = ChatPluginMention.normalizeCatalog(cached).filter(item => item.installed || item.personal);
       _renderMorePlugins();
-    } else if (list) list.innerHTML = '<span>正在加载插件…</span>';
+    } else if (list) list.innerHTML = '<span class="wc-more-loading">正在加载插件…</span>';
     try {
       const result = await WorkComposer.loadMenuPlugins(force);
       if (!current()) return;
