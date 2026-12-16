@@ -300,7 +300,9 @@ sequenceDiagram
 }
 ```
 
-自定义主按钮要配对使用 `background:var(--action-primary,var(--accent))` 和 `color:var(--action-on-primary,#fff)`。五彩盒子有渐变，所以用 `background`。禁用按钮用原生 `disabled`，保留键盘焦点。对话中自己发出的消息保持透明。独立窗口需要通过现有通信机制接收初始配色和后续变化，切换时清除旧值，参考[窗口标题栏](app-window-chrome.html)。
+自定义主按钮要配对使用 `background:var(--action-primary,var(--accent))` 和 `color:var(--action-on-primary,#fff)`。五彩盒子有渐变，所以用 `background`。禁用按钮用原生 `disabled`，保留键盘焦点。
+
+默认 SoduWork 主题的标题栏保持纯色静态。所有主题下，自己发出的消息和工作卡片中的原始提问统一使用浅灰色圆角背景。独立窗口需要通过现有通信机制接收初始配色和后续变化，切换时清除旧值，参考[窗口标题栏](app-window-chrome.html)。
 
 在 `client/` 运行 `npm run check:theme`，检查相对 HEAD 的本地改动，包含新增文件。追加 `-- --staged` 只查暂存区，追加 `-- --base origin/main` 与指定分支比较。PR 的 CI 比较合并结果和第一父提交。检查覆盖桌面 CSS 和 HTML 中常见的新增固定颜色及全局变量覆盖，跳过调色板源文件 `theme/variables.css` 和 `theme/box-theme.css`。状态、图表和品牌确需固定颜色时，在对应声明或单个专用规则前紧贴原因注释，例如 `/* theme-allow: 逾期状态 */`。
 

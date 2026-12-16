@@ -132,9 +132,18 @@ async function verifySkinPicker() {
       return { background:layer.backgroundImage, animation:layer.animationName,
         reduced:matchMedia('(prefers-reduced-motion:reduce)').matches };
     })()`);
-    assert.ok(wave.background.includes(skin.id + '-hero.png'), skin.id + ' shares the appearance artwork');
-    assert.equal(wave.animation, wave.reduced ? 'none' : 'wm-tide');
-    assert.ok(new Set([...samples, pixel(.64, 3)]).size > 2, skin.id + ' material');
+    if (skin.id === 'soduwork-logo') {
+      assert.match(wave.background, /^none(, none)*$/);
+      assert.equal(wave.animation, 'none');
+      for (const color of [...samples, pixel(.64, 3), pixel(.64, 26)]) {
+        assertColor(color, captionColors[skin.id], 'plain SoduWork titlebar');
+      }
+    } else {
+      assert.ok(wave.background.includes(skin.id + '-hero.png'), skin.id + ' shares the appearance artwork');
+      assert.equal(wave.animation, wave.reduced ? 'none' : 'wm-tide');
+      assert.ok(new Set([...samples, pixel(.64, 3)]).size > 2, skin.id + ' material');
+      assert.ok([.32,.43,.61,.82].some(x => pixel(x,3) !== pixel(x,26)), skin.id + ' vertical relief');
+    }
     if (skin.id === 'box-biz') {
       const lid = ['#ff9f2e','#4f8ff5','#1ec79b','#ef5f92'];
       [.20,.40,.64,.87].forEach((x,i) => assertColor(pixel(x,32), lid[i], 'box lid '+i));
@@ -148,7 +157,6 @@ async function verifySkinPicker() {
           layer.clipPath==='none' && layer.borderRadius==='0px' && layer.pointerEvents==='none';
       })()`);
       assert.ok(fullSurface, skin.id + ' material covers the menu without a separate ornament');
-      assert.ok([.32,.43,.61,.82].some(x => pixel(x,3) !== pixel(x,26)), skin.id + ' vertical relief');
     }
     if (!mac) {
       assert.equal(themes.at(-1).color, edge, skin.id + ' native caption');

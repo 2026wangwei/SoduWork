@@ -44,7 +44,7 @@ function declarations(css,selector){
     .filter(([,selectors])=>selectors.trim()===selector || selectors.split(',').some(s=>s.trim()===selector))
     .map(([, ,body])=>body).join(';');
 }
-test('app actions consume skin colors and outgoing chat messages stay transparent',()=>{
+test('app actions consume skin colors',()=>{
   const apps=read('components/panels/panels-apps.css');
   assert.match(apps,/\.appsx-pill\s*\{[^}]*var\(--action-primary,[^}]*var\(--action-on-primary,/);
   for(const selector of ['.appsx-card-open','.appsx-create-install','.appsx-create-opt.selected b']){
@@ -52,10 +52,15 @@ test('app actions consume skin colors and outgoing chat messages stay transparen
     assert.match(rule,/var\(--action-subtle,/,selector);
   }
   assert.match(apps,/\.appsx-fav\.is-fav\s*\{[^}]*color:\s*var\(--accent\)/);
+});
+
+test('sent messages and work prompts share a neutral rounded background across skins',()=>{
   const chat=read('components/panels/panels-chat.css');
   for(const selector of ['.nmsg.user .nbubble','#cpChat .pui-turn-prompt-bubble']){
     const sent=declarations(chat,selector);
-    assert.match(sent,/background:transparent/);
+    assert.match(sent,/background:color-mix\(in srgb,var\(--ink-2\) \d+%,var\(--bg-0\)\)/);
+    assert.match(sent,/border-radius:22px/);
+    assert.doesNotMatch(sent,/border-inline-end|--accent/);
     assert.match(sent,/overflow-wrap:anywhere/);
   }
   assert.match(declarations(chat,'.nuser-long summary:focus-visible'),/outline:/);

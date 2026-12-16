@@ -185,12 +185,11 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
 .nchat-inner>[data-chat-node]:has(.ntool.running,.nthink.is-live){content-visibility:visible}
 .nmsg.user{align-self:flex-end;align-items:flex-end;width:auto;max-width:80%}
 .nmsg.user .nbubble{position:relative;white-space:pre-wrap}
-/* Sent text and the originating request in a work card share one quiet right
-   edge. Keep the actual message selectable, including unbroken URLs. */
+/* A single line forms a pill. Taller messages keep the same corner radius. */
 .nmsg.user .nbubble,#cpChat .pui-turn-prompt-bubble{
-  box-sizing:border-box;min-width:0;max-width:100%;padding:3px 12px 3px 0;
-  border-inline-end:2px solid color-mix(in srgb,var(--ink-2) 19%,transparent);
-  border-radius:0;background:transparent;color:var(--ink-2);overflow-wrap:anywhere;
+  box-sizing:border-box;min-width:0;max-width:100%;padding:9px 16px;
+  border:0;border-radius:22px;background:color-mix(in srgb,var(--ink-2) 8%,var(--bg-0));
+  color:var(--ink);overflow-wrap:anywhere;
   font-size:var(--ui-font-14, 14px);line-height:1.72;letter-spacing:normal
 }
 #cpChat .pui-turn-prompt-bubble{max-width:88%}

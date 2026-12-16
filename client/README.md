@@ -247,7 +247,9 @@ Both desktop entries load [theme tokens](theme/variables.css) and [shared button
 }
 ```
 
-For custom primary controls pair `background:var(--action-primary,var(--accent))` with `color:var(--action-on-primary,#fff)`. Use `background` because Multicolor Box supplies gradients. Use native `disabled` and keep keyboard focus visible. Sent chat messages stay transparent. Independent windows need an initial palette and subsequent changes through their existing bridge. Clear stale values on switch as in [window chrome](app-window-chrome.html).
+For custom primary controls pair `background:var(--action-primary,var(--accent))` with `color:var(--action-on-primary,#fff)`. Use `background` because Multicolor Box supplies gradients. Use native `disabled` and keep keyboard focus visible.
+
+Keep the default SoduWork title bar plain and static. Sent messages and the original prompts in work cards share a light gray rounded background across skins. Independent windows need an initial palette and subsequent changes through their existing bridge. Clear stale values on switch as in [window chrome](app-window-chrome.html).
 
 Run `npm run check:theme` in `client/` to compare local changes, including new files, with HEAD. Append `-- --staged` for the index or `-- --base origin/main` for a branch comparison. Pull request CI compares the merge result with its first parent. The check flags common new fixed UI colors and global token overrides in renderer CSS and HTML. The palette sources `theme/variables.css` and `theme/box-theme.css` are exempt. For deliberate status, chart or brand colors, put a reason such as `/* theme-allow: overdue status */` immediately before the declaration or a single dedicated rule.
 

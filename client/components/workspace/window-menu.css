@@ -78,16 +78,14 @@ html[data-skin="box"]:is([data-theme="vivid"],[data-theme="enlarged"]) .window-m
   --titlebar-base:var(--bg-0);
   --titlebar-ink:var(--ink-2);
 }
-/* Reuse just the unlettered waves of each appearance banner. Fixed percentages
-   keep the preview window and mascot outside the crop at any window width. */
+/* Keep the default SoduWork titlebar plain. Other skins use the unlettered
+   waves of their banners, cropped to exclude the preview window and mascot. */
 @media (prefers-reduced-motion:no-preference){
-  html[data-desk-panel="workspace"]:is([data-theme="vivid"],[data-theme="ruby"],[data-theme="jade"],[data-theme="signature"]) .window-menu::before{
+  html[data-desk-panel="workspace"]:is([data-theme="vivid"]:not([data-character="soduwork"]),
+    [data-theme="ruby"],[data-theme="jade"],[data-theme="signature"]) .window-menu::before{
     animation:wm-tide 14s ease-in-out infinite alternate
   }
   @keyframes wm-tide{to{transform:translateX(-5%)}}
-}
-html[data-character="soduwork"][data-theme="vivid"] .window-menu{
-  --titlebar-surface:url("../skin-manager/previews/featured/soduwork-logo-hero.png") left bottom / 204% 274% no-repeat;
 }
 html[data-skin="box"][data-character="box"][data-theme="vivid"] .window-menu{
   --titlebar-base:color-mix(in srgb,var(--boxlid-4) 7%,var(--bg-0));
