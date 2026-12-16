@@ -194,6 +194,28 @@ for (const next of ['下一句', '继续']) {
   });
 }
 
+test('clearing a restored review while history opens never sends the captured review as ordinary chat', async () => {
+  const f = fixture({ files: [] }), opening = deferred();
+  f.ctx.global.SoduWorkAPI = { taskStorageKey: () => 'owner' };
+  f.ctx._snap = { localReplica: true, messages: [], execution: { canContinueOnDevice: true } };
+  f.ctx._ensure = async () => {
+    await opening.promise;
+    f.ctx._ref = 'live'; f.ctx._snap = { messages: [] };
+    return true;
+  };
+  f.input.value = 'Review draft'; f.input.dataset = { editRevision: '1' };
+  f.ctx._conversationDrafts.set('archive-a', { text: f.input.value,
+    review: { owner: 'owner', taskId: 'task-a', approvalId: 'approval-a', version: 'v1' } });
+  const pending = f.ctx._sendCore(); await flush();
+  f.input.value = ''; f.input.dataset.editRevision = '2'; f.ctx._rememberConversationDraft();
+  f.input.value = 'New question'; f.input.dataset.editRevision = '3'; f.ctx._rememberConversationDraft();
+  opening.resolve();
+  assert.equal(await pending, false);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.input.value, 'New question');
+  assert.equal(f.ctx._conversationDraftText('archive-a'), 'New question');
+});
+
 test('a creation request from history keeps the submitted text when the user starts the next message', async () => {
   const f = fixture({ files: [] }), resolving = deferred();
   f.ctx._snap = { localReplica: true, messages: [], execution: { canContinueOnDevice: true } };
