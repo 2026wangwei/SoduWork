@@ -76,8 +76,8 @@ def _edit_facts(row):
     return history, reason
 
 
-async def receipt_facts(session, task):
-    """Check for claim history in the same post-save read as the edit flags."""
+async def response_facts(session, task):
+    """Check for a possible claim in the existing single-task permission read."""
     event = models.TaskEvent
     has_claim = exists(select(event.id).where(event.task_id == models.Task.id, event.kind == "claim"))
     query = _facts_query([task.id]).add_columns(has_claim.label("has_claim"))

@@ -262,10 +262,9 @@ async def decorate(session, client, task, api, *, context=None, prepared=None, e
     claimed = prepared.claimed if prepared is not None else None
     if "requirementEditBlocked" not in api:
         from . import requirement_edit_policy
-        if api.get("projectionPending") and edit_facts is None and prepared is None:
-            edit_facts, has_claim = await requirement_edit_policy.receipt_facts(session, task)
-            # Absence rules out a claim. A positive match still needs the latest
-            # ownership event and the current account and device checks below.
+        if edit_facts is None and prepared is None:
+            edit_facts, has_claim = await requirement_edit_policy.response_facts(session, task)
+            # A claim still requires the full account, device and ownership checks below.
             if not has_claim:
                 claimed = set()
         await requirement_edit_policy.decorate_many(session, [task], [api], facts=edit_facts)
