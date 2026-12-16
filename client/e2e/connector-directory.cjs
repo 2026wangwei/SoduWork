@@ -82,8 +82,15 @@ async function checkConnectionTags() {
  await fill('#capSearch','#设计');
  assert.equal(await count(),1);
  await fill('#capSearch','');
- await js('document.querySelector("#myConnectorsHeading").scrollIntoView({block:"start"})');
+ await js('document.querySelector("#capContent").scrollTop=0');
  await shot('multiple-accounts');
+ await click('[data-connection-key="personal:figma-1"] .connector-row-tags');
+ assert.equal(await js('document.querySelectorAll("[data-tags-preview] .connector-tag").length'),2);
+ await shot('edit-tags');
+ await click('[data-tags-preview] .connector-tag-remove');
+ assert.equal(await js('document.querySelector("[data-connection-tags]").value'),'产品');
+ await click('#capModalClose');
+ assert.equal(await js('tagWrites.filter(entry=>entry.id==="figma-1").length'),1);
  await click('[data-platform-connect=feishu]');
  assert.equal(await js('document.querySelectorAll(".connector-account-choice").length'),2);
  await click('[data-connector-another]');
@@ -212,6 +219,7 @@ async function checkCreationEntries() {
 }
 async function checkGeometry(width,columns){
  win.setContentSize(width,780);await delay(80);
+ if(await js('document.querySelector("[data-library-expand]").getAttribute("aria-expanded")==="false"'))await click('[data-library-expand]');
  const geometry=await page(()=>{
   const mine=document.querySelector('[data-my-connections]'),common=document.querySelector('[data-connector-library]');
   const grid=el=>({columns:getComputedStyle(el).gridTemplateColumns.split(' ').length,
@@ -225,7 +233,7 @@ async function checkGeometry(width,columns){
    ordered:mine.getBoundingClientRect().bottom<=common.getBoundingClientRect().top,
    noSeparateSearch:!document.querySelector('[data-connector-search]')};
  });
- assert.equal(geometry.mine.columns,columns,JSON.stringify(geometry));
+ assert.equal(geometry.mine.columns,1,JSON.stringify(geometry));
  assert.equal(geometry.common.columns,columns,JSON.stringify(geometry));
  assert.ok(geometry.ordered&&geometry.noSeparateSearch,JSON.stringify(geometry));
  assert.ok(geometry.documentWidth<=geometry.width+1,JSON.stringify(geometry));
@@ -235,14 +243,31 @@ async function checkGeometry(width,columns){
  }
  assert.deepEqual(geometry.scrollParents,['capContent'],'两区应共用页面滚动，不增加内嵌滚动：'+JSON.stringify(geometry));
  await page(()=>{document.querySelector('#capContent').scrollTo({top:0,behavior:'instant'});});
+ await wait('document.querySelector("[data-connection-group=all]").getBoundingClientRect().top>=document.querySelector("#capContent").getBoundingClientRect().top-1');
  if(width===1180||width===390)await shot('connections-'+(width===1180?'wide':'narrow'));
+ if(width===1180){
+  await fill('#capSearch','客户服务');
+  assert.equal(await js('document.querySelector(".connector-common-section").hidden'),true);
+ }
  await click('#capAddButton');
+ assert.equal(await js('document.querySelector("#capSearch").value'),'');
+ assert.equal(await js('document.querySelector(".connector-common-section").hidden'),false);
  assert.equal(await modalClosed(),true,'添加连接应定位页面常用区，不另开目录弹层');
  await wait('document.querySelector("[data-connector-library]").getBoundingClientRect().top<innerHeight&&document.querySelector("#capContent").scrollTop>0');
+ // Do not resize the window halfway through a smooth scroll to the library.
+ await page(async()=>{
+  const el=document.querySelector('#capContent');
+  let position,stable=0;
+  for(let i=0;i<45 && stable<3;i++){
+   await new Promise(resolve=>setTimeout(resolve,30));
+   stable=position===el.scrollTop?stable+1:0;
+   position=el.scrollTop;
+  }
+ });
  const located=await page(()=>{const content=document.querySelector('#capContent');const grid=document.querySelector('[data-connector-library]').getBoundingClientRect();return{scroll:content.scrollTop,top:grid.top,bottom:grid.bottom,height:innerHeight};});
  assert.ok(located.scroll>0&&located.top<located.height&&located.bottom>0,JSON.stringify(located));
  if(width===1180||width===390)await shot('catalog-'+(width===1180?'wide':'narrow'));
- report.checks.push('两区共用页面滚动且同步 '+columns+' 列：'+width+'px');
+ report.checks.push('列表与服务目录共用页面滚动，目录显示 '+columns+' 列：'+width+'px');
 }
 app.whenReady().then(async()=>{try{
  win=new BrowserWindow({show:false,width:1180,height:850,webPreferences:{contextIsolation:true,nodeIntegration:false,offscreen:true,backgroundThrottling:false}});
@@ -256,6 +281,31 @@ app.whenReady().then(async()=>{try{
  assert.ok(initial.titles[0].startsWith('我的连接器')&&initial.titles[1].startsWith('常用连接器'),JSON.stringify(initial));
  assert.equal(await modalClosed(),true);
  report.checks.push('页面直接展示我的连接器与常用连接器，原生和企业来源正确且飞书去重');
+ assert.equal(await js('document.querySelectorAll(".connector-library-card:not([hidden])").length'),7);
+ await click('[data-connection-group=disabled]');
+ assert.equal(await count(),1);assert.equal(await js('document.querySelector(".connector-quick").textContent'),'启用');
+ await click('[data-connection-group=all]');assert.equal(await count(),5);
+ assert.equal(await js('!!document.querySelector(".connector-mine.has-check-time")'),false);
+ await page(()=>{
+  nativeStates.feishu.checkedAt='2026-01-14T06:00:00Z';
+  Object.assign(connectionData.personal.find(row=>row.id==='custom-1'),{displayName:'客户服务',health:{connectionState:'needs_auth'}});
+ });
+ await click('.connector-refresh');
+ await wait('document.querySelector(".connector-mine.has-check-time")&&document.querySelector("[data-connection-group=attention] span").textContent==="1"');
+ await shot('connections-initial');
+ await click('[data-connection-group=attention]');
+ assert.equal(await count(),1);
+ assert.equal(await js('document.querySelector(".connector-row-name").textContent'),'客户服务');
+ assert.equal(await js('document.querySelector(".connector-quick").textContent'),'重新授权');
+ await click('[data-connection-group=all]');
+ await page(()=>{
+  const sort=document.querySelector('[data-connection-order]');
+  sort.value='name';sort.dispatchEvent(new Event('change'));
+ });
+ const names=await js('[...document.querySelectorAll(".connector-row-name")].map(el=>el.textContent)');
+ assert.deepEqual(names,await js(JSON.stringify(names)+'.sort((a,b)=>a.localeCompare(b))'));
+ await page(()=>{const sort=document.querySelector('[data-connection-order]');sort.value='default';sort.dispatchEvent(new Event('change'));});
+ report.checks.push('常用服务默认精简展示，筛选按账号状态区分');
  await fill('#capSearch','Figma');
  assert.equal(await count(),1);assert.equal(await js('document.querySelectorAll(".connector-library-card:not([hidden])").length'),1);
  assert.equal(await js('[...document.querySelectorAll(".connector-library-card")].filter(card=>card.getClientRects().length).length'),1);
@@ -289,13 +339,21 @@ app.whenReady().then(async()=>{try{
  assert.equal(await js('beforeRow===document.querySelector("[data-connection-key=\\"personal:figma-1\\"]")&&beforeCatalog===document.querySelector("[data-template=connector-figma]")'),true);
  report.checks.push('启停仅更新原卡片状态，不重建任一目录');
  const wecom='[data-connection-key="native:wecom"]';
- await wait(`document.querySelector('${wecom} .connector-row-description')?.textContent.includes('尚未启用机器人聊天')`);
+ assert.equal(await js('!!document.querySelector("#capRemoteSlot .im-remote-open")'),true);
+ assert.equal(await js('!!document.querySelector(".im-remote")'),false);
  await click(wecom+' summary');await click('[data-wecom-chat-settings]');
- assert.equal(await js('document.activeElement.classList.contains("im-remote")'),true);
- assert.match(await js('document.querySelector(".im-remote [role=status]").textContent'), /IM_ENABLED.*deployment\.json/);
+ await wait('document.querySelector(".im-unavailable")?.hidden===false');
+ await fill('#capSearch','');
+ assert.equal(await js('document.querySelectorAll(".im-remote-open").length'),1);
+ assert.equal(await js('document.querySelector(".im-remote details").open'),false);
+ assert.doesNotMatch(await js('document.querySelector(".im-remote").innerText'), /IM_ENABLED|deployment\.json/);
+ await shot('im-unavailable');
+ await click('.im-remote details summary');
+ assert.match(await js('document.querySelector(".im-remote").innerText'), /IM_ENABLED.*deployment\.json/);
  assert.equal(await js('document.querySelector(".im-remote .im-actions button:last-child").disabled'),true);
- await js('window.imAvailable=true;document.querySelector(".im-remote .im-actions button").click()');
- await wait(`!document.querySelector('${wecom} .connector-row-description').textContent.includes('尚未启用机器人聊天')`);
+ await js('window.imAvailable=true');
+ await click('.im-remote .im-actions button');
+ await wait('document.querySelector(".im-unavailable").hidden&&!document.querySelector(".im-actions button:last-child").disabled');
  await click('.im-remote .im-actions button:last-child');
  await wait('document.querySelector("[data-im-body] select")?.value==="wecom"');
  assert.equal(await js('!!document.querySelector("[data-im-credential=corp_id]")'),true);
@@ -306,38 +364,20 @@ app.whenReady().then(async()=>{try{
  assert.equal(await js('document.querySelector("[data-connection-key=\\"native:wecom\\"] .connector-state").textContent'),'已断开');
  assert.equal(await count(),6);assert.equal(await js('document.querySelector("[data-platform-connect=wecom] .connector-library-action").textContent'),'已添加 · 管理');
  report.checks.push('原生账号断开后保留在我的连接器，常用卡片状态同步');
- await click('[data-connector-import]');await wait('document.querySelector("[data-mcp-file]")');await click('#capModalClose');
- report.checks.push('常用连接器区域可直接导入配置');
+ await click('.connector-toolbar-menu summary');await click('[data-connector-import]');await wait('document.querySelector("[data-mcp-file]")');await click('#capModalClose');
+ report.checks.push('连接管理菜单可直接导入配置');
  for(const [width,columns] of [[1180,3],[760,2],[390,1]])await checkGeometry(width,columns);
- // Compare against the original card HTML and shared CSS rather than treating new thresholds as the baseline design.
- win.webContents.sendInputEvent({type:'mouseMove',x:1,y:1});
- report.legacyStyle=[];
- for(const theme of ['azure','warm','minimal','steady']){
-  await js('document.documentElement.dataset.theme='+JSON.stringify(theme));
-  const styles=await page(()=>{
-   const reference=document.createElement('section');reference.className='cap-section cap-template-section';
-   reference.style.cssText='position:absolute;left:-10000px;top:0;width:340px;pointer-events:none';
-   reference.innerHTML='<button class="cap-template cap-mcp-card"><span class="cap-card-icon cap-plugin-brand cap-ability-icon icon-mcp"><img class="cap-connector-product-icon" src="assets/connector-brands/figma.svg"></span><span class="cap-template-copy"><b>Figma</b><span>读取设计文件、查看项目与评论</span><em>只读 · 待配置</em></span></button>';
-   document.querySelector('#capContent').append(reference);
-   const pick=(el,keys)=>{const style=getComputedStyle(el);return Object.fromEntries(keys.map(key=>[key,style[key]]));};
-   const inspect=el=>({
-    card:pick(el,['display','alignItems','columnGap','minHeight','paddingTop','paddingBottom','paddingLeft','borderTopWidth','borderTopStyle','borderTopColor','borderRadius','backgroundColor']),
-    icon:pick(el.querySelector('.cap-ability-icon'),['width','height','flexBasis','borderRadius','backgroundColor']),
-    title:pick(el.querySelector('.cap-template-copy>b'),['fontSize','fontWeight','lineHeight','color','marginBottom']),
-    description:pick(el.querySelector('.cap-template-copy>span'),['fontSize','fontWeight','lineHeight','color','display','webkitLineClamp']),
-    meta:pick(el.querySelector('.cap-template-copy>em'),['fontSize','fontWeight','lineHeight','marginTop']),
-    copy:pick(el.querySelector('.cap-template-copy'),['display','flex','webkitLineClamp'])
-   });
-   const result={reference:inspect(reference.firstElementChild),mine:inspect(document.querySelector('[data-connection-key="personal:figma-1"]')),common:inspect(document.querySelector('[data-template="connector-figma"]'))};
-   reference.remove();return result;
-  });
-  assert.deepEqual(styles.common,styles.reference,'常用区应复用旧卡原样式：'+theme);
-  assert.deepEqual(styles.mine,styles.reference,'我的区应复用旧卡原样式：'+theme);
-  assert.equal(styles.reference.card.minHeight,'104px');
-  assert.equal(styles.reference.title.fontSize,'15px');assert.equal(styles.reference.description.fontSize,'13px');
-  report.legacyStyle.push({theme,...styles.reference});
+ win.setContentSize(1180,850);await delay(80);
+ report.appearance=[];
+ for(const [theme,accent] of [['azure','rgb(49, 89, 192)'],['warm','rgb(168, 91, 39)'],['minimal','rgb(55, 55, 55)'],['steady','rgb(12, 110, 86)']]){
+  await page((theme,accent)=>{document.documentElement.dataset.theme=theme;document.documentElement.style.setProperty('--accent',accent);},theme,accent);
+  await delay(200);
+  const color=await js('getComputedStyle(document.querySelector("[data-template=connector-figma] .connector-library-action")).color');
+  assert.equal(color,accent,theme);report.appearance.push({theme,color});
  }
- report.checks.push('四种皮肤的两区卡片均与原常用卡实际样式一致：104px、原图标及原字体');
+ await js('document.documentElement.style.removeProperty("--accent")');
+ report.checks.push('四种外观下已添加的连接器跟随自定义主题色');
+ await click('.connector-toolbar-menu summary');
  await click('[data-connector-custom]');await wait('document.querySelector("#capMcpQuickConfig")');await click('#capModalCancel');
  report.checks.push('连接地址方式仍可直接创建');
  win.setContentSize(1180,850);await delay(80);

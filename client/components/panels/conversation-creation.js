@@ -129,6 +129,9 @@
     const data = payload.creation;
     if (!data) {
       if (payload.pluginTrial && payload.pluginId) views.set(ctx, { key: 'trial:' + payload.pluginId });
+      else if (typeof payload.skillTrial === 'string' && payload.skillTrial) {
+        views.set(ctx, { key: 'skill-trial:' + payload.skillTrial, skillTrial: payload.skillTrial });
+      }
       return;
     }
     if (!enabled(data.kind)) return false;

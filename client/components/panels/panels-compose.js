@@ -1019,9 +1019,11 @@
       _loadSetup();
       if (global.NativeChat) NativeChat.reset();
       const input = p.querySelector('#cpInput');
-      if ((q.creation || q.pluginTrial) && global.SoduWorkCreation) {
+      const trial = global.SoduWorkCreation?.current?.(context)?.skillTrial;
+      if ((q.creation || q.pluginTrial || trial) && global.SoduWorkCreation) {
         _intent?.reset();
         _restoreComposeDraft();
+        if (trial && _skillPicker) _skillPicker.restore([trial, ..._skillPicker.selected()]);
         if (input && !input.value && q.prefill) {
           input.value = String(q.prefill).slice(0, 50000);
           input.dispatchEvent(new Event('input', { bubbles: true }));

@@ -65,7 +65,17 @@ test('restore per-asset drafts without treating a trial as a creation', () => {
   f.api.starter(f.ctx, { pluginTrial: true, pluginId: 'local:sample' });
   assert.notEqual(f.api.draftKey(f.ctx), 'new');
   assert.equal(f.chip(), null);
+  const pluginKey = f.api.draftKey(f.ctx);
+  f.api.starter(f.ctx, { skillTrial: 'sample' });
+  const skillKey = f.api.draftKey(f.ctx);
+  assert.notEqual(skillKey, pluginKey);
+  assert.notEqual(skillKey, 'new');
+  assert.equal(f.api.current(f.ctx).kind, undefined);
+  assert.equal(f.chip(), null);
+  f.api.starter(f.ctx, { skillTrial: 'other' });
+  assert.notEqual(f.api.draftKey(f.ctx), skillKey);
   f.api.starter(f.ctx, {});
+  assert.equal(f.api.current(f.ctx), undefined);
   assert.equal(f.api.draftKey(f.ctx), 'new');
 });
 

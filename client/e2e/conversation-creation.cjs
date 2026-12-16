@@ -236,6 +236,58 @@ if (typeof electron === 'string') {
     return js(`Array.from(document.querySelectorAll('#composePanel .cp-hero, #composePanel .cp-hero-note, #cpRecs .appsx-card'))
       .filter(el => el.checkVisibility()).map(el => el.innerText)`);
   }
+  async function trySkill(welcome) {
+    const before = await js('submitted.length');
+    await js(`(() => {
+      fixtureData.capabilityCatalog.skills = ['trial-skill', 'disabled-skill'].map(name => ({
+        name, scope: 'local', sourceKey: 'pi', localOnly: true, runtimeAvailable: true, enabled: false, available: true,
+      }));
+      SoduWorkAPI.setMySkills = enabled => new Promise(resolve => {
+        window.finishSkillSave = () => {
+          for (const row of fixtureData.capabilityCatalog.skills) row.enabled = enabled.includes(row.name);
+          resolve({ enabled });
+        };
+      });
+      SoduWorkAPI.refreshMySkills = async () => structuredClone(fixtureData.capabilityCatalog);
+      SoduWorkAPI.localSkillPreview = async () => ({ ok: true, text: 'Sample instructions' });
+      WorkspaceHost.open('skills', {});
+    })()`);
+    await click('[data-cap-tab="skills"]');
+    await click('[data-skill-details="disabled-skill"]');
+    await until('document.querySelector("#capModalBody .cap-source-prose")');
+    assert.equal(await js('!!document.querySelector("[data-skill-trial]")'), false);
+    await click('#capModalClose');
+    await click('[data-skill="trial-skill"]');
+    await click('[data-skill-details="trial-skill"]');
+    await until('window.finishSkillSave && document.querySelector("#capModalBody .cap-source-prose")');
+    assert.equal(await js('!!document.querySelector("[data-skill-trial]")'), false);
+    await js('window.finishSkillSave()');
+    await click('[data-skill-trial="trial-skill"]');
+    await until('document.querySelector(".cp-box .cp-skill-tag")?.checkVisibility()');
+    assert.equal(await js('document.querySelector(".cp-box .cp-skill-tag b").textContent'), 'trial-skill');
+    assert.equal(await js('document.getElementById("cpInput").value'), '');
+    assert.equal(await js('document.getElementById("cpAtts").innerText.includes("original.txt")'), false);
+    assert.equal(await js('!!document.querySelector(".cp-box .nplugin-chip")'), false);
+    assert.deepEqual(await starterContent(), welcome);
+    await click('.cp-box .cp-skill-tag [data-remove-skill]');
+    await js("WorkspaceHost.open('create', { newSession: true }); void 0");
+    await until('document.getElementById("cpInput").value === "普通草稿"');
+    assert.ok(await js('document.getElementById("cpAtts").innerText.includes("original.txt")'));
+    assert.equal(await js('!!document.querySelector(".cp-box .cp-skill-tag")'), false);
+    assert.equal(await js('submitted.length'), before);
+    await js("openCapabilitySearchResult('skill', 'trial-skill', 'trial-skill'); void 0");
+    await click('[data-skill-trial="trial-skill"]');
+    await until('document.querySelector(".cp-box .cp-skill-tag")?.checkVisibility()');
+    await type('#cpInput', '整理这份测试记录');
+    await click('#cpGo');
+    await until('submitted.length === ' + (before + 1));
+    assert.deepEqual(await js('submitted.at(-1).skills'), ['trial-skill']);
+    assert.equal(await js('submitted.at(-1).text'), '整理这份测试记录');
+    assert.deepEqual(await js('submitted.at(-1).plugins'), []);
+    await click('.ws-new-chat [data-view="create"]');
+    await until('document.getElementById("cpInput").value === "普通草稿"');
+    assert.ok(await js('document.getElementById("cpAtts").innerText.includes("original.txt")'));
+  }
   async function gmailFlow() {
     const choice = key => '[data-creation-dialogue] [data-creation-choice="' + key + '"]';
     await click('.nbox .nplugin-chip button');
@@ -560,8 +612,9 @@ if (typeof electron === 'string') {
     await click('.ws-new-chat [data-view="create"]');
     await until('document.querySelector("#cpInput").value === "普通草稿"');
     assert.ok(await js('document.getElementById("cpAtts").innerText.includes("original.txt")'));
+    await trySkill(welcome);
     assert.deepEqual(await js('fixtureErrors'), []);
-    console.log('PASS: creator entries, drafts, continuation, Gmail, custom MCP, plugin setup, skill installation, database and QR checks');
+    console.log('PASS: creator entries, drafts, continuation, Gmail, custom MCP, plugin setup, skill installation and trial, database and QR checks');
     win.destroy(); app.exit(0);
   }).catch(async error => {
     console.error(error);
