@@ -64,6 +64,41 @@ test('first-send unwraps only the automatic title and preserves the complete nat
   assert.equal(title?.generatedTitle, topic);
 });
 
+test('native requirement IPC keeps the chosen provider through attachment preparation and queue capture', async t => {
+  const f = await fixture(t, catalog.runtime('pi'));
+  const handle = await f.open();
+  const model = 'glm-5.3-flash', task = {id:'task', title:'Write an example', status:'todo',
+    ownerClientId:f.localIdentity().clientId, workRouting:{}};
+  const selection = require('../main/conversation/model-selection').create({
+    name:model, providerId:'company', model:{id:model},
+    resolve:async name => ({ok:true, model:{id:name}}),
+  });
+  const receipts = [], original = global.fetch;
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url.endsWith('/tasks/task')) return Response.json(task);
+    if (url.endsWith('/tasks/task/attachments')) {
+      assert.equal((await selection.select(model, 'other')).ok, true);
+      return Response.json([]);
+    }
+    if (url.endsWith('/tasks/task/conversation-turn')) {
+      receipts.push(JSON.parse(options.body));
+      return Response.json({ok:true, task, turn:{state:'queued'}});
+    }
+    return original(url, options);
+  });
+  const result = await f.send(handle, 'Start', f.event, {taskId:'task', submissionId:'assigned-turn',
+    taskExecution:{source:'task-dispatch', agentId:'local:pi', model, modelProviderId:'company'}});
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(receipts.map(row => row.action), ['prepare']);
+  assert.doesNotMatch(JSON.stringify(receipts), /company|other/);
+  assert.equal(f.piSubmissions.length, 1);
+  const captured = selection.captureTurn(f.piSubmissions[0].options);
+  assert.equal(selection.view().providerId, 'other');
+  assert.equal(captured.modelName, model);
+  assert.equal(captured.modelProviderId, 'company');
+  assert.equal(f.turns.length, 1);
+});
+
 test('confirmed task materials are rejected before issuing an existing cloud continuation', async t => {
   const cloudSends = [];
   let cloudSessionId;
