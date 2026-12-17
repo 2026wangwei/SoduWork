@@ -70,7 +70,7 @@
     panel.id = 'sessionMemoryPanel';
     panel.className = 'sch-panel cmem-panel';
     panel.innerHTML = '<header class="sch-head cmem-head ws-page-head"><div class="sch-h-txt">' +
-      '<h1 class="sch-h-title">我的记忆</h1>' +
+      '<h1 class="sch-h-title" data-i18n="nav.settings.memory">个人记忆</h1>' +
       '<span class="cmem-private" title="从已完成的日常对话自动积累，后续工作会自动参考；仅保存在当前账号的本机">' +
       icon('lock') + '仅自己可见</span></div>' +
       '<div class="cmem-head-actions"><button type="button" data-import class="cmem-secondary">' +
@@ -320,10 +320,19 @@
       (draft && step !== 'confirm' ? ' hidden disabled' : '') + '>' +
       (draft ? '确认导入' : '保存修改') + '</button>' +
       (draft ? '<button type="button" class="cmem-primary" data-wizard-next>下一步</button><button type="button" data-wizard-back hidden>返回检查</button><button type="button" data-cancel>取消预览</button>' :
-        '<button type="button" data-use>用于新对话</button><button type="button" data-archive>' + (current.archived ? UI.restore : UI.archive) + '</button><button type="button" data-delete>删除记忆</button>') +
+        '<button type="button" class="sw-btn" data-personal-return>返回个人记忆</button><button type="button" data-use>用于新对话</button><button type="button" data-archive>' + (current.archived ? UI.restore : UI.archive) + '</button><button type="button" data-delete>删除记忆</button>') +
       '</footer></form>';
     const form = root.querySelector('form');
     const use = form.querySelector('[data-use]');
+    const returnButton = form.querySelector('[data-personal-return]');
+    if (returnButton) {
+      let modified = false;
+      form.addEventListener('input', () => { modified = true; });
+      returnButton.addEventListener('click', () => {
+        if (busy || (modified && !global.confirm((global.SoduWorkI18n?.translateText || String)('放弃未保存的会话记忆修改？')))) return;
+        open();
+      });
+    }
     const wizard = root.querySelector('[data-wizard]');
     const next = form.querySelector('[data-wizard-next]');
     const back = form.querySelector('[data-wizard-back]');

@@ -999,6 +999,7 @@ const applyTheme=()=>{
     }
   }catch(e){}
   el.setAttribute('data-skin', mat || (cfg.character==='box'?'box':'glass'));
+  globalThis.SkinFlow?.sync();
   reportNativeAppearance();
 };
 function reportNativeAppearance() {

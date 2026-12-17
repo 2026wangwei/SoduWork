@@ -283,9 +283,9 @@ ipcMain.handle('work-root-default', () => {
   return root;
 });
 /* Allow only HTTP(S) external task links. */
-ipcMain.handle('open-external', (e, url) => {
+ipcMain.handle('open-external', async (e, url) => {
   try {
-    if (typeof url === 'string' && /^https?:\/\//i.test(url)) { shell.openExternal(url); return { ok: true }; }
+    if (typeof url === 'string' && /^https?:\/\//i.test(url)) { await shell.openExternal(url); return { ok: true }; }
   } catch (err) { return { ok: false, error: String(err) }; }
   return { ok: false, error: 'invalid url' };
 });
@@ -382,6 +382,8 @@ function openDeskWindow(payload, sourceWin) {
     /* Keep OS resizing and native window controls; the command row shares their titlebar. */
     frame: !preferences,
     ...(preferences ? { maximizable: false, fullscreenable: false } : titlebarOptions),
+    // On macOS, let the click that activates the workspace or settings also reach its control.
+    acceptFirstMouse: panel === 'workspace' || preferences || panel === 'settings',
     skipTaskbar: false,
     alwaysOnTop: false,
     show: false,
@@ -393,6 +395,33 @@ function openDeskWindow(payload, sourceWin) {
     }
   });
   _workWindows.set(windowKey, win);
+  // The workspace intentionally keeps background tasks running. Gate only decorative
+  // motion, since visibilityState can remain "visible" even in a hidden window.
+  if (panel === 'workspace') {
+    let suspended = false;
+    const reportMotion = () => {
+      if (win.isDestroyed() || win.webContents.isDestroyed()) return;
+      const gpu = app.getGPUFeatureStatus().gpu_compositing;
+      const thermal = process.platform === 'darwin' && powerMonitor.getCurrentThermalState?.();
+      win.webContents.send('workspace-motion-state', {
+        previewFlow: !app.isPackaged && process.argv.includes('--preview-flow'),
+        active: !suspended && win.isVisible() && !win.isMinimized() && win.isFocused(),
+        limited: /disabled|software|unavailable/.test(gpu) || ['serious', 'critical'].includes(thermal)
+      });
+    };
+    const suspendMotion = () => { suspended = true; reportMotion(); };
+    const resumeMotion = () => { suspended = false; reportMotion(); };
+    for (const event of ['focus','blur','show','hide','minimize','restore']) win.on(event, reportMotion);
+    win.webContents.on('did-finish-load', reportMotion);
+    powerMonitor.on('suspend', suspendMotion);
+    powerMonitor.on('resume', resumeMotion);
+    powerMonitor.on('thermal-state-change', reportMotion);
+    win.once('closed', () => {
+      powerMonitor.removeListener('suspend', suspendMotion);
+      powerMonitor.removeListener('resume', resumeMotion);
+      powerMonitor.removeListener('thermal-state-change', reportMotion);
+    });
+  }
   win.setMenuBarVisibility(false);
   _workspaceTitlebar.attach(win, preferences ? { frame: false } : titlebarOptions);
   /*

@@ -372,7 +372,7 @@
       if (!(global.soduWorkAPI && soduWorkAPI.reportDeskFlags)) return;
       const c = (typeof Store !== 'undefined' && Store._cfg) || {};
       soduWorkAPI.reportDeskFlags({
-        dock: c.dockVisible === true, pet: c.petVisible === true, tray: c.trayVisible !== false,
+        dock: c.dockVisible === true && c.tasksOn !== false, pet: c.petVisible === true, tray: c.trayVisible !== false,
       });
     } catch (e) { /* Browser previews have no main process or tray. */ }
   }
@@ -383,7 +383,7 @@
       /index\.html|desk\.html/.test(location.pathname)) {
     soduWorkAPI.onDeskFlags((f) => {
       if (typeof Store === 'undefined' || !Store._cfg) return;
-      if ('dock' in f) Store._cfg.dockVisible = !!f.dock;
+      if ('dock' in f) { Store._cfg.dockVisible = !!f.dock; Store._cfg.tasksOn = true; }
       if ('pet' in f) Store._cfg.petVisible = !!f.pet;
       if ('tray' in f) Store._cfg.trayVisible = !!f.tray;
       if (typeof saveCfg === 'function') saveCfg();

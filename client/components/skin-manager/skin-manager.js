@@ -36,13 +36,16 @@ const SKIN_SECTIONS = _getSections();
 
 /* Render the skin grid. */
 function renderSkinGrid() {
-  const body = document.getElementById('skinBody');
+  const body = document.getElementById('skinCatalog') || document.getElementById('skinBody');
   if (!body) return;
   const curId = currentSkinId();
   const sections = _getSections();
   const current = SkinRegistry.getSkin(curId);
   const focused = body.contains(document.activeElement) && document.activeElement.closest('.skin-card');
-  let html = current ? skinHero(current) : '';
+  const preview = document.getElementById('skinPreview');
+  const hero = current ? skinHero(current) : '';
+  if (preview) preview.innerHTML = hero;
+  let html = preview ? '' : hero;
   sections.forEach(sec => {
     let list;
     if (sec.mine) {
@@ -81,10 +84,31 @@ function renderSkinGrid() {
   });
 }
 
-/* Each built-in has two compositions. Keep all labels and controls in the DOM. */
+/* start/end bracket the baked-in pet horizontally in the 1303 × 306 banner.
+   crop is the SVG viewBox of the visible pixels in the separate pet image. */
+const SKIN_HERO_ART = {
+  'soduwork-logo':      { start:854, end:1154, crop:'151 135 825 804', src:'icon.png' },
+  'bear-vivid':         { start:927, end:1199, crop:'3 7 266 258', round:true },
+  'box-biz':            { start:875, end:1155, crop:'6 7 275 260' },
+  'diamond-ice':        { start:901, end:1165, crop:'7 6 259 258' },
+  'bear-ruby':          { start:936, end:1144, crop:'3 2 201 203', round:true },
+  'jade-orb':           { start:851, end:1088, crop:'2 3 230 229', round:true },
+  'soduwork-signature': { start:961, end:1258, crop:'128 139 994 1001', src:'assets/pet-skins/soduwork-actions/working/frame-01.png' },
+};
+
 function skinScene(s, kind = 'card') {
   const src = SkinArt.source(s.id, kind);
-  return src ? '<img class="skin-scene" src="' + src + '" alt="" draggable="false">' : '';
+  if (!src) return '';
+  const scene = '<img class="skin-scene" src="' + src + '" alt="" draggable="false">';
+  const art = kind === 'hero' && SKIN_HERO_ART[s.id];
+  if (!art) return scene;
+  const pet = art.src || SkinArt.source(s.id, 'pet');
+  return '<div class="skin-hero-art" aria-hidden="true">' +
+    '<div class="skin-backdrop" style="background-image:url(' + src +
+    ');--start:' + art.start + ';--end:' + art.end + '">' + scene + '</div>' +
+    '<div class="skin-hero-pet"><svg viewBox="' + art.crop + '" preserveAspectRatio="' +
+    (art.round ? 'none' : 'xMaxYMax meet') + '">' +
+    '<image href="' + pet + '"/></svg></div></div>';
 }
 
 function skinSwatches() {
@@ -216,6 +240,10 @@ window.addEventListener('soduwork-locale-change', () => {
 function openSkinManager() {
   const sm = document.getElementById('skinManager');
   if (!sm) return;
+  if (typeof _syncSeg === 'function' && typeof cfg !== 'undefined') {
+    _syncSeg('scaleSeg', 'scale', cfg.uiScale || 'medium');
+    _syncSeg('fontSeg', 'font', cfg.fontScale || 'medium');
+  }
   renderSkinGrid();
   sm.classList.add('show');
   if (typeof expandForOverlay === 'function') expandForOverlay();

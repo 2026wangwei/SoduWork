@@ -175,6 +175,8 @@ Work-form conversations show their saved runtime selection in the sidebar before
 
 Remote notice history and receipt markers use account-scoped IndexedDB transactions and Web Locks when both browser capabilities are available. Local reminders remain in the existing localStorage cache. Migration retires a legacy snapshot only after a successful durable commit, and a failed write preserves that snapshot for retry. Environments without these capabilities keep the existing cache behavior.
 
+Opening the notification center leaves the unread count unchanged. Selecting a received notification, expanding its text, or successfully opening its attachment or web preview marks that message as read. Downloading a file or saving it to the library leaves the count unchanged. **Mark all as read** keeps the history and covers the unread messages already in the inbox, including those below **Load more**. Colleague messages send read receipts. Messages without a confirmed receipt stay unread for retry.
+
 Business alerts use one presentation: a bubble when the desktop pet is enabled and visible, otherwise a bottom-right toast. Ordinary operation feedback uses toasts. Disabling the pet immediately dismisses its bubble; startup no longer shows the requirement-pool greeting. Notification history and unread records remain independent of this presentation choice.
 
 On Windows, Linux and macOS, the pet and shortcut dock stay on the primary display and can be dragged within its work area, clear of the Dock, menu bar and taskbar. On first display, the pet sits at the bottom-right with a 24 px margin from the right and bottom edges; the shortcut dock sits at the right edge, vertically centered. Valid saved positions on the primary display are restored. Legacy positions on another display and out-of-bounds positions fall back inside the primary work area. Display and resolution changes keep both widgets within that area; automatic position corrections preserve unrelated preferences.
@@ -332,6 +334,8 @@ npm start
 ```
 
 Use Node.js 22.19+. A separately started client retains its own profile and Hub connection settings. See the [developer guide](../docs/development.en.md) for service addresses and profile isolation.
+
+After sign-in and onboarding, the default SoduWork skin shows the flow guide once per Hub and account in each local profile if no style was chosen and motion was not explicitly disabled. To replay it from source, quit the desktop and stop any existing root launcher session first. Run `sh start.sh --desktop --preview-flow` from the repository root on macOS or Linux, or `.\start.cmd --desktop --preview-flow` in Windows PowerShell. For independent development with Hub running, use `npm start -- --preview-flow` in `client/`. Replay ignores the seen marker and leaves it unchanged. Explicit choices still save.
 
 The root source launcher prepares both Hub and Runner dependencies in its private `venv/` and explicitly binds the generated desktop to that Python interpreter. For independent `npm start` development, activate `../hub-backend/.venv` and run `python -m pip install -r ../hub-backend/requirements-runner.txt -r ../hub-backend/requirements-image.txt` from `client/`. Pillow validates generated images before the desktop publishes them. Both paths execute the current backend source; do not substitute a Runner copied from an old release.
 

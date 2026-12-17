@@ -653,3 +653,7 @@
 @media (max-width: 620px){
   .ag-drawer{width:100vw;border-left:none}
 }
+
+#agPanel .ag-blank { background:var(--bg-0); border:1px solid var(--line); border-radius:12px; padding:clamp(32px,7vh,72px) 20px; overflow-wrap:anywhere }
+#agPanel .ag-blank > svg { color:var(--accent); opacity:1 }
+#agPanel .ag-blank > b { color:var(--ink); font-size:var(--ui-font-16,16px) }

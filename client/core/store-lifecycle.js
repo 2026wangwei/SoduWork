@@ -21,12 +21,23 @@
     if (!('_lastSkinId' in incoming) && ('character' in incoming || 'theme' in incoming)) {
       delete target._lastSkinId;
     }
-    return Object.assign(target, incoming);
+    return preserveExplicitLocale(Object.assign(target, incoming));
   }
   function normalizeLocale(value) {
     const locale = String(value || '').trim();
     const registry = global.SoduWorkI18n?.LOCALES;
     return (registry && Object.prototype.hasOwnProperty.call(registry, locale)) || SUPPORTED_LOCALES.has(locale) ? locale : '';
+  }
+  // A window can save unrelated settings before receiving the language change.
+  // Only the picker updates the explicit choice. Full snapshots may lag behind it.
+  function preserveExplicitLocale(config) {
+    try {
+      if (global.localStorage.getItem(LS_CFG_LOCALE_EXPLICIT) === '1') {
+        const chosen = normalizeLocale(global.localStorage.getItem(LS_CFG_LOCALE));
+        if (chosen) config.locale = chosen;
+      }
+    } catch (_) { /* Use the snapshot when storage is unavailable. */ }
+    return config;
   }
   function localLocaleIntent() {
     try {
@@ -52,7 +63,8 @@
   function pendingConfig(key) {
     try {
       const raw = key && global.localStorage.getItem(LS_CFG_PENDING + '@' + key);
-      if (raw) return JSON.parse(raw);
+      // Compare drafts and live settings with the same device preference.
+      if (raw) return preserveExplicitLocale(JSON.parse(raw));
     } catch (_) {}
     return null;
   }
@@ -165,6 +177,7 @@
       saveCfg() {
         if (this._initializing) return;
         const key = scope(), epoch = this._taskEpoch;
+        preserveExplicitLocale(this._cfg);
         this._cfgRevision++; global.localStorage.setItem(LS_CFG, JSON.stringify(this._cfg)); markConfig(key, this._cfg);
         global.WinSync?.pushCfg();
         clearTimeout(this._syncC);

@@ -2269,7 +2269,7 @@
       var scope = taskStorageKey('ops'), epoch = _registrationEpoch;
       var bridge = window.soduWorkAPI?.conversationSession || window.soduWorkAPI?.piSession;
       var [hub, local, profile] = await Promise.allSettled([
-        jfetch('/usage/me?days=' + span, { taskScope: scope }),
+        jfetch('/usage/me?days=' + span + '&work_view=true', { taskScope: scope }),
         bridge?.localUsage?.(span),
         SoduWorkAPI.clientAuthMe(),
       ]);

@@ -71,7 +71,7 @@ function openCodeAcctPanel() {
       '<div class="sch-h-txt"><span class="sch-h-kicker" data-i18n="eyebrow.source_control">SOURCE CONTROL</span><b class="sch-h-title">代码账号</b>' +
       '<i class="sch-h-sub">管理提交署名与仓库推送权限</i></div>' +
       '<div class="sch-h-acts">' +
-      '<button class="btn-mini primary" id="caSave" disabled>保存</button>' +
+      '<button class="sw-btn sw-btn-primary btn-mini primary" id="caSave" disabled>保存</button>' +
       '<button class="np-close" id="caClose">✕</button></div></div>' +
       '<div class="sch-body" id="caBody"></div>';
     document.body.appendChild(p);
@@ -96,7 +96,7 @@ async function _caLoad() {
   const box = document.getElementById('caBody');
   if (!box) return;
   const seq = ++_caLoadSeq, epoch = _caEpoch, owner = _caOwner;
-  if (!_caData) box.innerHTML = '<div class="ag-load"><i></i><i></i><i></i><span>正在读…</span></div>';
+  if (!_caData) box.innerHTML = '<div class="ag-load"><i></i><i></i><i></i><span>正在读取代码账号…</span></div>';
   let r = null;
   try { r = await SoduWorkAPI.myGit(); } catch (e) { r = null; }
   if (seq !== _caLoadSeq || !_caCurrent(epoch, owner) ||
@@ -307,15 +307,23 @@ function _caBind(box) {
     const f = el.getAttribute('data-cf');
     /* Blank secret fields leave stored credentials unchanged; unrelated edits must not require re-entering a token. */
     if ((f === 'token' || f === 'key') && !el.value) delete _caEdit[f];
+    else if ((f === 'name' || f === 'email') && el.value === String(_caData.git?.[f] || '')) delete _caEdit[f];
     else _caEdit[f] = el.value;
     _caMark();
+    const summary = box.querySelector('.ca-master-state');
+    if (summary) {
+      const ready = _caVal('name') && _caVal('email') && (_caData.git?.tokenSet || _caData.git?.keySet);
+      summary.className = 'cfg-state ca-master-state ' + (_caDirty() ? 'is-dirty' : ready ? 'is-ready' : 'is-warn');
+      const text = _caDirty() ? '有未保存改动' : ready ? '可以提交' : '待完善';
+      summary.textContent = window.SoduWorkI18n?.translateText?.(text) || text;
+    }
     const pv = box.querySelector('.ca-preview');
     if (pv && (f === 'name' || f === 'email')) {
       const n = _caVal('name'), m = _caVal('email');
       pv.className = 'ca-preview' + (n && m ? '' : ' is-empty');
       pv.innerHTML = n && m
-        ? '提交记录里会长这样：<code>' + esc(n) + ' &lt;' + esc(m) + '&gt;</code>'
-        : '填完上面两格，这里会显示提交记录里的样子';
+        ? '提交记录预览 <code>' + esc(n) + ' &lt;' + esc(m) + '&gt;</code>'
+        : '填写姓名和邮箱后，这里会显示代码提交中的作者信息。';
     }
   }));
   box.querySelectorAll('[data-ck]').forEach(el => el.addEventListener('click', () => {

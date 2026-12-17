@@ -198,8 +198,8 @@ function create({ app, BrowserWindow, View, WebContentsView, ipcMain, screen, pl
         wc.session.setPermissionCheckHandler(() => false);
         wc.session.on('will-download', event => event.preventDefault());
         // Even the isolated page has no network or arbitrary file access.
-        const resources = new Set([PAGE_URL, ...['full-access-consent.css', 'full-access-consent-view.js'].map(file =>
-          pathToFileURL(path.join(__dirname, file)).href), pathToFileURL(path.join(__dirname, '../../theme/variables.css')).href]);
+        const resources = new Set([PAGE_URL, ...['full-access-consent.css', 'full-access-consent-view.js',
+          '../../theme/variables.css', '../../theme/buttons.css'].map(file => pathToFileURL(path.join(__dirname, file)).href)]);
         wc.session.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !resources.has(details.url) }));
         wc.setWindowOpenHandler(() => { cancel(); return { action: 'deny' }; });
         on(wc, 'will-navigate', event => { event.preventDefault(); cancel(); });

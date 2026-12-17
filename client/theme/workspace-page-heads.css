@@ -100,6 +100,8 @@ html[data-desk-panel="workspace"] #aiDeskPanel > .ws-page-head .dk-agent-manage{
 html[data-desk-panel="workspace"] #aiDeskPanel > .ws-page-head .dk-agent-manage:hover{
   border-color:var(--accent);background:var(--accent-soft);color:var(--accent);
 }
+:is(#personalAccountPanel, #settingsPanel) { --settings-form-width: 1040px; }
+
 /* Use the same content edges whether a settings page or just its body scrolls. */
 html[data-desk-panel="workspace"]:not([data-preferences-window]) {
   --settings-heading-inset:8px;
@@ -109,18 +111,20 @@ html[data-desk-panel="workspace"]:not([data-preferences-window]) {
   --settings-page-max:1420px;
   --settings-page-gutter:max(var(--ws-head-gutter),
     (100vw - var(--ws-main-left) - var(--ws-frame-right) - var(--settings-page-max)) / 2 - 6px);
-  & :is(#personalAccountPanel,#usagePanel,#mdPanel,#caPanel,#agPanel,#cloudEnvironmentPanel,#skinManager,#archivePanel,#settingsPanel,#shortcutsPanel) {
+  & :is(#personalAccountPanel,#sessionMemoryPanel,#usagePanel,#mdPanel,#caPanel,#agPanel,#cloudEnvironmentPanel,#skinManager,#archivePanel,#settingsPanel,#shortcutsPanel) {
     --ws-head-gutter:var(--settings-page-gutter);
   }
   & :is(#personalAccountPanel,#archivePanel.workspace-hosted) {right:var(--ws-frame-right)!important}
-  & :is(#personalAccountPanel,#usagePanel,#mdPanel,#caPanel,#agPanel,#cloudEnvironmentPanel,#skinManager,#archivePanel,#settingsPanel,#shortcutsPanel) > .ws-page-head {
+  & :is(#personalAccountPanel,#sessionMemoryPanel,#usagePanel,#mdPanel,#caPanel,#agPanel,#cloudEnvironmentPanel,#skinManager,#archivePanel,#settingsPanel,#shortcutsPanel) > .ws-page-head {
     align-items:center!important;
     padding-inline:calc(var(--ws-head-gutter) + var(--settings-heading-inset))!important;
     overflow:hidden;
   }
+  & #sessionMemoryPanel > .cmem-head {--ws-head-gutter:var(--settings-page-gutter)}
+  & #sessionMemoryPanel .cmem-detail {max-width:none;padding-inline:var(--settings-page-gutter)}
   & #agPanel .sch-h-acts:not(:has(.btn-mini:not([hidden]))) {display:none!important}
   & :is(#settingsPanel,#archivePanel),
-  & :is(#personalAccountPanel,#usagePanel,#mdPanel,#caPanel,#agPanel,#cloudEnvironmentPanel,#skinManager) > :is(.ws-page-head,.personal-account-body,.usage-body,.sch-body,.sm-body),
+  & :is(#personalAccountPanel,#sessionMemoryPanel,#usagePanel,#mdPanel,#caPanel,#agPanel,#cloudEnvironmentPanel,#skinManager) > :is(.ws-page-head,.personal-account-body,.usage-body,.sch-body,.sm-body,.cmem-document-layout),
   & #shortcutsPanel > :is(.ws-page-head,.shortcuts-main,.shortcuts-toolbar) {
     scrollbar-gutter:stable both-edges;
     scrollbar-width:auto;

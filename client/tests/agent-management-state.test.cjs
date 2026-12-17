@@ -134,8 +134,8 @@ test('cloud-only and legacy backend inventories cannot become a local fallback',
     f.run('_agData=' + payload);
     f.context._agRender();
     assert.equal(f.run('_agMachines().length'), 0);
-    assert.match(f.body.innerHTML, /本机底座暂不可用/);
-    assert.match(f.body.innerHTML, /云端底座请在「云端电脑」中管理/);
+    assert.match(f.body.innerHTML, /本机引擎暂不可用/);
+    assert.match(f.body.innerHTML, /请在「云端环境」中管理远程执行机/);
     assert.doesNotMatch(f.body.innerHTML, /data-ak=|一个模型都用不了/);
   }
 });
