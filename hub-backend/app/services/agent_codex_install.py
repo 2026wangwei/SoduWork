@@ -14,8 +14,11 @@ def _linked(path: Path) -> bool:
 
 def verify_account(external, reported, publish, initialize):
     """Bind both the CLI and the permission bridge to this installation."""
-    from . import agent_environments as environments, agent_npm_runtime as npm
-    from . import agent_setup as setup, codex_account_acp as account
+    from . import agent_environments as environments
+    from . import agent_npm_runtime as npm
+    from . import agent_setup as setup
+    from . import codex_account_acp as account
+
     stage = environments.prefix("codex")
     root = Path(npm.private_root(key="codex"))
     adapter = npm.isolated_bin("codex", ["codex-acp"])
