@@ -46,12 +46,13 @@ if (typeof electron === 'string') {
     await frames(); const image = await win.webContents.debugger.sendCommand('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
     const file = path.join(out, name + '.png'); fs.writeFileSync(file, Buffer.from(image.data, 'base64')); report.screenshots.push(file);
   }
-  async function fresh(mode = 'emailCode', options = {}) {
+  async function fresh(mode = 'password', options = {}) {
     await js(`document.querySelectorAll('.ac-mask').forEach(e=>e.remove());window.view?.dispose();
       document.documentElement.classList.add('soduwork-auth-pending');gate.hidden=false;
       window.view=EmailAuth.mount(gate,{api:()=>SoduWorkAPI,retry:()=>{window.policyRetries=(window.policyRetries||0)+1;},success:r=>{successes.push(r);document.documentElement.classList.remove('soduwork-auth-pending');gate.hidden=true;}});
       view.setPolicy(Object.assign({},policy,${JSON.stringify(options)}));calls.length=0;successes.length=0;`);
-    if (mode) await click('[data-auth-mode="' + mode + '"]');
+    if (mode !== 'password') await click('[data-auth-mode="' + mode + '"]');
+    assert.equal(await js("gate.querySelector('#acAuthService').querySelectorAll('[data-copy-device-pairing]').length"), 0, mode);
   }
   app.whenReady().then(async () => {
     const fixture = path.join(temp, 'fixture.html');
@@ -90,31 +91,36 @@ if (typeof electron === 'string') {
       window.ClientAuth={updateIdentity:next=>{user=next},changePassword:()=>calls.push({operation:'changePassword'}),logout:()=>calls.push({operation:'logoutMenu'})};void 0;`);
     for (const file of ['account-ui.js', 'email-auth.js', 'account-verification.js', 'account-center.js']) await js(fs.readFileSync(path.join(client, 'components/client-auth', file), 'utf8') + '\n;void 0;');
     await fresh();
-    await js("new Promise((resolve,reject)=>{const image=document.querySelector('.ac-brand img');if(image.naturalWidth)return resolve();image.onload=()=>resolve();image.onerror=()=>reject(Error('Brand image failed to load'));})");
+    await js("new Promise((resolve,reject)=>{const image=document.querySelector('.ac-mark img');if(image.naturalWidth)return resolve();image.onload=()=>resolve();image.onerror=()=>reject(Error('Brand image failed to load'));})");
     await js('view.setBusy(true);view.setPolicy({...policy,mailReady:false});view.setBusy(false)');
     assert.equal(await js("document.querySelector('[data-auth-password]').hidden"), false);
+    assert.equal(await js("document.querySelector('[data-mail-availability]').hidden"), true);
+    await click('[data-auth-mode="resetPassword"]');
+    assert.equal(await js("document.querySelector('[data-mail-availability]').hidden"), false);
     assert.match(await js("document.querySelector('[data-mail-message]').textContent"), /管理员尚未配置或启用邮件服务/);
-    record('mail-unavailable policy during boot falls back to password login with administrator guidance');
+    record('mail-unavailable policy during boot keeps password login available and explains the limitation in recovery');
     await js('view.setPolicy({allowSelfRegistration:true,passwordMinLength:8})');
     assert.match(await js("document.querySelector('[data-mail-message]').textContent"), /服务版本不支持邮箱验证/);
     await click('[data-recheck-policy]'); assert.equal(await js('policyRetries'), 1);
     record('old Hub policy has a version explanation and clickable recheck action');
-    await fill('#soduWorkAuthAccount', 'old@example.test'); await fill('#soduWorkAuthPassword', 'fixture-old-password'); await click('[type="submit"]');
+    await click('.ac-auth-back'); await fill('#soduWorkAuthAccount', 'old@example.test'); await fill('#soduWorkAuthPassword', 'fixture-old-password'); await click('[type="submit"]');
     assert.equal(await js('calls.at(-1).operation'), 'legacyLogin');
     record('old Hub email-shaped password login uses its existing login endpoint'); await fresh();
     await js("document.documentElement.style.setProperty('--accent','#7955b8');document.documentElement.style.setProperty('--accent-hover','#6745a3');document.documentElement.style.setProperty('--accent-soft','#f1ecf8');");
-    await shot('email-login-purple');
+    await shot('password-login-blue');
     await click('.ac-auth-footer [data-legal="privacy"]'); await wait("document.querySelector('.ac-legal-copy')?.textContent.includes('隐私政策内容')");
     assert.equal(await js("getComputedStyle(document.querySelector('.ac-legal')).visibility"), 'visible');
-    await shot('legal-dialog'); await click('.ac-legal [data-ac-close]'); record('privacy document is visible and operable inside auth gate');
+    await shot('legal-dialog'); await click('.ac-legal [data-legal-back]'); record('privacy document is visible and operable inside auth gate');
     await click('[type="submit"]'); assert.equal(await js('calls.length'), 0); record('invalid email never sends or authenticates');
-    await fill('#soduWorkAuthAccount', 'first@example.test'); await js('failMail=true'); await click('[data-send-code]');
+    await click('[data-auth-mode="resetPassword"]'); await fill('#soduWorkAuthAccount', 'first@example.test'); await js('failMail=true'); await click('[data-send-code]');
     await wait("document.querySelector('.soduwork-auth-status').textContent.includes('邮件服务')");
     assert.equal(await js("document.querySelector('[data-send-code]').disabled"), false); record('SMTP unavailable does not start success cooldown');
     await js('failMail=false'); await click('[data-send-code]');
     assert.equal(await js("document.querySelector('[data-send-code]').disabled"), true); record('accepted challenge applies resend cooldown');
     await fill('#acEmailCode', '123456'); await click('[type="submit"]');
-    assert.equal(await js('successes.length'), 1); assert.equal(await js('calls.at(-1).operation'), 'emailCode'); record('six-digit paste and email code login');
+    assert.equal(await js('successes.length'), 0);
+    assert.equal(await js('document.activeElement.id'), 'soduWorkAuthPassword');
+    record('a six-digit recovery code alone cannot start a session');
     await fresh('register'); await fill('#soduWorkAuthAccount', 'new@example.test'); await click('[data-send-code]'); await fill('#acEmailCode', '123456');
     await fill('#soduWorkAuthPassword', 'long-fixture-password'); await fill('#acConfirmPassword', 'long-fixture-password');
     await click('[type="submit"]'); assert.equal(await js("calls.some(x=>x.operation==='register')"), false);
@@ -122,11 +128,11 @@ if (typeof electron === 'string') {
     await click('#acConsent');
     assert.equal(await js("document.querySelector('.soduwork-auth-status').textContent"), '');
     assert.equal(await js("document.querySelector('.soduwork-auth-status').classList.contains('is-error')"), false);
-    record('accepting valid agreements immediately clears only the consent validation error'); await shot('registration-purple');
+    record('accepting valid agreements immediately clears only the consent validation error'); await shot('registration-blue');
     await fill('#acConfirmPassword', 'different-fixture-password'); await click('[type="submit"]');
-    const passwordError = await js("document.querySelector('.soduwork-auth-status.is-error').textContent"); assert.match(passwordError, /密码不一致/);
+    const passwordError = await js("document.querySelector('#acConfirmError:not([hidden])').textContent"); assert.match(passwordError, /密码不一致/);
     await click('#acConsent'); await click('#acConsent');
-    assert.equal(await js("document.querySelector('.soduwork-auth-status.is-error').textContent"), passwordError);
+    assert.equal(await js("document.querySelector('#acConfirmError:not([hidden])').textContent"), passwordError);
     assert.equal(await js("calls.some(x=>x.operation==='register')"), false); record('agreement changes preserve unrelated password validation errors');
     await fill('#acConfirmPassword', 'long-fixture-password');
     assert.deepEqual(await js("({consent:document.querySelector('#acConsent').checked,passwordsMatch:document.querySelector('#soduWorkAuthPassword').value===document.querySelector('#acConfirmPassword').value,codeReady:/^[0-9]{6}$/.test(document.querySelector('#acEmailCode').value)})"),
@@ -141,7 +147,7 @@ if (typeof electron === 'string') {
     assert.equal(await js('calls.at(-1).operation'), 'legacyLogin'); record('existing non-email account remains supported');
     await fresh('password'); await fill('#soduWorkAuthAccount', 'legacy.email@example.test'); await fill('#soduWorkAuthPassword', 'fixture-password'); await click('[type="submit"]');
     assert.equal(await js('calls.at(-1).operation'), 'password'); assert.equal(await js('successes.length'), 1); record('email-shaped legacy username uses the password compatibility endpoint');
-    await fresh(); await fill('#soduWorkAuthAccount', 'late@example.test'); await js('holdMail=true'); await click('[data-send-code]');
+    await fresh('resetPassword'); await fill('#soduWorkAuthAccount', 'late@example.test'); await js('holdMail=true'); await click('[data-send-code]');
     await fill('#soduWorkAuthAccount', 'other@example.test'); await js("holdMail=false;finishMail({ok:true,challengeId:'stale',expiresIn:300,retryAfter:60})"); await frames();
     await fill('#acEmailCode', '123456'); await click('[type="submit"]');
     assert.equal(await js('successes.length'), 0); record('late email challenge cannot bind to edited email');
@@ -277,6 +283,8 @@ if (typeof electron === 'string') {
     assert.equal(await js(`document.querySelector('${security} .ac-account-id-value')`), null);
     assert.equal(await js(`document.querySelectorAll('${devices} .ac-device-row').length`), 1);
     assert.equal(await js("document.querySelector('#personalAccountPanel .personal-account-device').hidden"), false);
+    assert.equal(await js(visible('#personalAccountPanel .personal-account-device')), true);
+    assert.equal(await js(visible('#personalAccountContent [data-copy-device-pairing]')), true);
     await click('[data-rename]');
     assert.equal(await js("document.activeElement.id"), 'boxNameInput');
     await click('[data-cancel-rename]');
