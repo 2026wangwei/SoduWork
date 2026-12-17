@@ -279,8 +279,11 @@ try {
     note.dispatchEvent(new Event('input', { bubbles: true })); await pause()
     reviewFails = true; await click(button('确认退回')); await pause()
     check(Boolean(q('.modal-mask')) && q('.modal textarea').value === '请补充用途和权限说明', 'failed review preserves dialog and written feedback')
-    reviewFails = false; await escape()
-    if (button('放弃改动')) await click(button('放弃改动'))
+    reviewFails = false
+    await escape()
+    await until(() => button('放弃改动'))
+    await click(button('放弃改动'))
+    await until(() => !q('.modal-mask'))
     await escape()
     plugins.find((item) => item.id === 'contracts').latestVersion.provenance.signatureState = 'verified'
     await open('contracts'); await click(button('审核与版本', q('.plugin-detail-drawer')))
@@ -320,7 +323,9 @@ try {
     check(all('.plugin-card').length === 0, 'tab switch retains the search query')
     await click(q('#plugin-catalog-tab-app'))
     check(all('.plugin-card').length === 1, 'application matches combined search and recommendation filters')
-    await click(q('.filter-clear[aria-label="清空搜索插件"]'))
+    await click(q('.plugin-catalog-result button'))
+    check(q('[aria-label="搜索插件"]').value === '' && q('[aria-label="插件状态"]').textContent.includes('全部应用'), 'reset action clears search and status together')
+    check(q('#plugin-catalog-tab-app').getAttribute('aria-selected') === 'true', 'reset action preserves the active application tab')
   } else if (view === 'simulation') {
     await open(plugins[0].id)
     await click(button('审核与版本'))
@@ -554,6 +559,7 @@ try {
       check(q('#optCompose').getAttribute('aria-checked') === String(compose) && q('#optApp').getAttribute('aria-checked') === String(featured), 'settings echo saved app placements')
       await click(q('#optCompose')); await click(q('#optApp'))
       await click(button('关闭', q('.rec-modal')))
+      await until(() => button('放弃改动'))
       await click(button('放弃改动'))
       await until(() => !q('.rec-modal'))
       check(Boolean(button(label, q('.plugin-cover-actions'))), 'closing unsaved changes preserves the saved recommendation label')

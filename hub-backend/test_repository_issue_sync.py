@@ -623,6 +623,103 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([r["method"] for r in remote.requests if r["method"] != "GET"], ["POST", "PUT", "PUT"])
             self.assertEqual(operations.count("job.dispatch"), 1)
 
+    async def _check_claim_preflight(self, task_id, dispatch, headers, payload):
+        from app.connectors.github import GitHubConnectionError, GitHubHTTPError
+        from app.connectors.gitlab_repository_issues import GitLabConnectionError, GitLabHTTPError
+        from app.services import github_issue_pull_requests, issue_auto_dispatch, requirement_edit_policy
+
+        async def check(code, retryable):
+            response = await self.http.post(dispatch, headers=headers, json=payload)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertNotIn("private-fixture", response.text)
+            data = response.json()
+            self.assertEqual(data["preflightCode"], code, response.text)
+            self.assertIs(data["retryable"], retryable)
+            self.assertEqual(data["state"], "pending" if retryable else "skipped")
+            return data["reason"]
+
+        for error, code, retryable in (
+            (GitHubHTTPError(403, "GET"), "ISSUE_FORBIDDEN", False),
+            (GitHubHTTPError(403, "GET", rate_limited=True), "ISSUE_UNAVAILABLE", True),
+            (GitLabHTTPError(404, "GET"), "ISSUE_NOT_FOUND", False),
+            (GitLabHTTPError(503, "GET"), "ISSUE_UNAVAILABLE", True),
+            (GitHubConnectionError("private-fixture"), "ISSUE_UNAVAILABLE", True),
+            (GitLabConnectionError("private-fixture"), "ISSUE_UNAVAILABLE", True),
+            (ValueError("private-fixture"), "ISSUE_INVALID", False),
+        ):
+            with self.subTest(error=error, code=code), patch.object(
+                    github_issue_pull_requests, "issue_open", side_effect=error):
+                self.assertEqual(await check(code, retryable), "SOURCE_UNAVAILABLE")
+        with patch.object(github_issue_pull_requests, "issue_open", return_value=None):
+            await check("ISSUE_INVALID", False)
+        with patch.object(issue_auto_dispatch, "_eligible_users", return_value=set()):
+            await check("CLAIM_FORBIDDEN", False)
+        with patch.object(runner_hub, "supports_capabilities", return_value=False):
+            await check("CLAIM_FORBIDDEN", False)
+        with patch.object(runner_hub, "call_sync", return_value={
+                "ok": False, "capabilityPreflight": {"ok": False}, "error": "private-fixture"}):
+            await check("CLAIM_FORBIDDEN", False)
+        with patch.object(github_issue_pull_requests, "issue_open", side_effect=TimeoutError()), \
+                patch.object(requirement_edit_policy, "facts_many", return_value={
+                    task_id: (False, requirement_edit_policy.PENDING_REASON)}):
+            await check("NOT_READY", False)
+        for error, code, retryable in (
+            ("Failed to connect to private-fixture", "BRANCH_UNAVAILABLE", True),
+            ("Authentication failed for private-fixture", "BRANCH_FORBIDDEN", False),
+            ("The requested URL returned error: 403 private-fixture", "BRANCH_FORBIDDEN", False),
+            ("couldn't find remote ref private-fixture", "BRANCH_INVALID", False),
+        ):
+            with self.subTest(code=code), patch.object(runner_hub, "call_sync", return_value={
+                    "ok": False, "data": {"ok": False, "error": error}}):
+                self.assertEqual(await check(code, retryable), "SOURCE_UNAVAILABLE")
+        for response in ({}, {"ok": True, "data": "private-fixture"},
+                         {"ok": False, "uncertain": True, "error": "timeout"}):
+            with patch.object(runner_hub, "call_sync", return_value=response):
+                await check("PREFLIGHT_FAILED", False)
+
+    async def _check_claim_review_retry(self, session, task, remote, headers, operations):
+        from app.connectors.github import GitHubHTTPError
+        from app.services import release_control, workflow_contracts
+
+        # This GET lists PRs after the implementation has pushed its verified commit.
+        with patch.object(remote, "pages", side_effect=GitHubHTTPError(403, "GET")):
+            for _ in range(5):
+                await workflow_engine.tick(session)
+                run = await session.scalar(select(am.WorkflowRun).execution_options(populate_existing=True))
+                if run.state == "failed":
+                    break
+        await session.refresh(task)
+        self.assertEqual(run.state, "failed")
+        self.assertEqual(task.status, "todo")
+        self.assertIn("GitHub", run.error)
+        self.assertIn("403", run.error)
+        self.assertIn("重试当前关口", run.error)
+        self.assertFalse(await session.scalar(select(am.ApprovalRequest.id)))
+        self.assertFalse(remote.writes)
+        self.assertEqual(operations.count("job.dispatch"), 1)
+        candidate = await release_control.latest_artifact(session, task.id, stream="delivery")
+        self.assertEqual(candidate.commit_sha, remote.head)
+        api = await workflow_engine.run_api(session, run)
+        review = next(node for node in api["nodes"] if node["type"] == "human_review")
+        self.assertTrue(review["diagnosis"]["retryable"])
+        self.assertEqual(review["output"]["failureKind"], "authorization")
+        self.assertEqual(review["output"]["failureCode"], "ISSUE_REVIEW_FORBIDDEN")
+        self.assertEqual(review["output"]["artifactVersionId"], candidate.id)
+        self.assertTrue(workflow_contracts.rework_forbidden(review["output"]))
+        self.assertTrue(workflow_contracts.terminal_failure(review["output"]))
+        await session.commit()
+        detail = await self.http.get(f"/api/v1/tasks/{task.id}", headers=headers)
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertEqual(detail.json()["requirementStage"], "delivering")
+        self.assertEqual(detail.json()["issueDeliveryBlock"], "review_access")
+        self.assertFalse(detail.json()["canSubmitReview"] or detail.json()["canReview"])
+
+        response = await self.http.post(f"/api/v1/plugin-runs/{run.id}/retry-gate",
+                                        headers=headers, json={"nodeKey": review["key"]})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["node"]["attempt"], 2)
+        self.assertEqual(response.json()["node"]["type"], "human_review")
+
     async def _github_delivery(self, *, claimed):
         from app.connectors import github_pull_requests
         from app.connectors.github import _Client
@@ -697,8 +794,11 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
                         warming = await self.http.post(dispatch, headers=headers, json=payload)
                         self.assertEqual(warming.json()["state"], "pending", warming.text)
                         self.assertEqual(warming.json()["reason"], "DEVICE_UNAVAILABLE")
+                        self.assertEqual(warming.json()["preflightCode"], "DEVICE_STARTING")
+                        self.assertIs(warming.json()["retryable"], True)
                         stale = await self.http.post(dispatch, headers=headers, json={**payload, "repoId": "wrong"})
                         self.assertEqual(stale.json()["state"], "skipped", stale.text)
+                        self.assertIs(stale.json()["retryable"], False)
                     self.assertFalse(operations)
                     unsupported = await self.http.post(dispatch, headers=headers,
                         json={**payload, "accessMode": "standard", "agentId": "pi"})
@@ -715,6 +815,8 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
                         blocked = await self.http.post(dispatch, headers=headers, json=payload)
                         self.assertEqual(blocked.json()["state"], "skipped", blocked.text)
                         self.assertIn("底座", blocked.json()["detail"])
+                        self.assertEqual(blocked.json()["preflightCode"], "AGENT_UNAVAILABLE")
+                        self.assertIs(blocked.json()["retryable"], False)
                     runner.agents = [runner.agents[0], {**codex, "auth": "authed"}]
                     for override in ({"projectId": "wrong"}, {"repoId": "wrong"}, {"catalogId": "catalog"},
                                      {"requirementVersion": task.requirement_version + 1}):
@@ -723,22 +825,30 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
                     remote.issue["state"] = "closed"
                     closed = await self.http.post(dispatch, headers=headers, json=payload)
                     self.assertEqual(closed.json()["reason"], "ISSUE_CLOSED", closed.text)
+                    self.assertIs(closed.json()["retryable"], False)
                     remote.issue["state"] = "open"
+                    self.assertFalse(operations)
+                    await self._check_claim_preflight(task.id, dispatch, headers, payload)
                     self.assertFalse(operations)
                     with patch.object(runner_hub, "_RUNNERS", {}):
                         pending = await self.http.post(dispatch, headers=headers, json=payload)
                     self.assertEqual(pending.json()["reason"], "DEVICE_UNAVAILABLE", pending.text)
+                    self.assertEqual(pending.json()["preflightCode"], "DEVICE_UNAVAILABLE")
+                    self.assertIs(pending.json()["retryable"], True)
                     await session.refresh(task)
                     self.assertFalse((task.work_routing or {}).get("issueDelivery"))
                     await session.commit()
                     response = await self.http.post(dispatch, headers=headers, json=payload)
                     self.assertEqual(response.json()["state"], "started", response.text)
+                    self.assertIs(response.json()["retryable"], False)
                     duplicate = await self.http.post(dispatch, headers=headers, json=payload)
                     self.assertEqual(duplicate.json()["state"], "skipped", duplicate.text)
+                    self.assertIs(duplicate.json()["retryable"], False)
                     self.assertFalse(await session.scalar(select(models.TaskEvent.id).where(
                         models.TaskEvent.kind == "issue.auto_dispatch_enrolled")))
                     await session.refresh(task)
                     await session.commit()
+                    await self._check_claim_review_retry(session, task, remote, headers, operations)
                 for _ in range(5):
                     await workflow_engine.tick(session)
                     gate = await session.scalar(select(am.ApprovalRequest).where(am.ApprovalRequest.action == "merge"))
@@ -748,6 +858,7 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(gate, await workflow_engine.run_api(session, run))
                 self.assertNotEqual(task.status, "done")
                 if claimed:
+                    self.assertEqual(operations.count("job.dispatch"), 1)
                     self.assertEqual(run.context["executionOverrides"]["implement"],
                                      {"agentKind": "local:codex", "fallbackMode": "strict"})
                     self.assertEqual([method for method, *_ in remote.writes], ["POST"])
@@ -759,6 +870,7 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
                     detail = await self.http.get(f"/api/v1/tasks/{task.id}", headers=headers)
                     self.assertEqual(detail.status_code, 200, detail.text)
                     self.assertEqual(detail.json()["workRouting"]["issueDelivery"]["pullRequest"], pull)
+                    self.assertNotIn("issueDeliveryBlock", detail.json())
                     self.assertTrue(detail.json()["issueDeliveryAwaitingMerge"])
                     self.assertEqual(detail.json()["requirementStage"], "reviewing")
                 else:

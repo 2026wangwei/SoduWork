@@ -26,7 +26,7 @@ function normalized(value) {
 export function PluginCatalogPolicy({
   pluginId, value, isApp, manifestCover, capabilities = {}, canManage = false, disabled = false, categoryRevision = 0, onChanged,
 }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [cover, setCover] = useState(() => initialCover(value, manifestCover))
   const [draft, setDraft] = useState(normalized(value))
   const [saving, setSaving] = useState(false)
