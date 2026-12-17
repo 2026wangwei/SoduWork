@@ -25,6 +25,7 @@ const { root: deliveryRoot } = require('./delivery-workspace.cjs');
 const facadeSources = new WeakMap();
 const archiveSource = handle => facadeSources.get(handle) || handle;
 const turnArchives = new WeakMap();
+const replyFiles = new WeakMap();
 const continuationArchives = new WeakMap();
 const archiveReaders = new WeakMap();
 const duplicateVersions = new WeakMap();
@@ -1061,9 +1062,12 @@ module.exports = {
     const source = facadeSources.get(facade);
     facadeSources.delete(facade);
     turnArchives.delete(source);
+    replyFiles.delete(source);
     continuationArchives.delete(source);
   },
   bindTurnArchives(handle, readers) { turnArchives.set(archiveSource(handle), readers); },
+  bindReplyFiles(handle, access) { replyFiles.set(archiveSource(handle), access); },
+  replyFiles(handle, token) { return replyFiles.get(archiveSource(handle))?.(token); },
   bindContinuationArchive(handle, reader) { continuationArchives.set(archiveSource(handle), reader); },
   snapshotAsync,
   decorate,

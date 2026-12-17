@@ -115,6 +115,7 @@ const conversationSession = {
   setAccessMode: (ref, mode, expectedRevision, options) => ipcRenderer.invoke('pi-session-set-access-mode', ref, mode, expectedRevision, options || {}),
   snapshot: (ref, options) => ipcRenderer.invoke('pi-session-snapshot', ref, options || {}),
   outputs: (ref, options) => ipcRenderer.invoke('pi-session-outputs', ref, options),
+  readReplyFile: (ref, token) => ipcRenderer.invoke('pi-session-read-reply-file', ref, token),
   artifactAction: (ref, artifactId, action) =>
     ipcRenderer.invoke('pi-session-artifact-action', ref, artifactId, action),
   prepareMateOutput: (ref, id, expected) => ipcRenderer.invoke('mate-message-prepare-output', ref, id, expected),

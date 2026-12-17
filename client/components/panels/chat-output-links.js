@@ -728,7 +728,13 @@
     const hasTurnFiles = files.some(file => file.versionId || file.publishedTurnId || file.turnId && (isImage(file) || isVideo(file)));
     if (snapshot && (hasTurnFiles || snapshot.historyRecovery?.prefixMessageCount) &&
         root.querySelector?.('.nmsg.ai[data-chat-node]:not([data-delivery-turn])')) assignDeliveryTurns(root, snapshot, files);
-    if (!files.length) return 0;
+    const replies = new Map();
+    for (const file of snapshot?.replyFiles || []) {
+      const owner = String(file.messageIndex);
+      if (!replies.has(owner)) replies.set(owner, []);
+      replies.get(owner).push(file);
+    }
+    if (!files.length && !replies.size) return 0;
     const owns = mediaOwnership(root, snapshot);
     function canLink(node, file) {
       if (!isImage(file) && !isVideo(file)) return true;
@@ -736,11 +742,17 @@
       return !message || owns(message, file);
     }
     const doc = root.ownerDocument, filter = doc.defaultView?.NodeFilter || global.NodeFilter;
-    const byMessage = new Map(), versioned = hasTurnFiles || Boolean(root.querySelector?.('[data-delivery-restored]'));
+    const byMessage = new Map(), versioned = hasTurnFiles || replies.size || Boolean(root.querySelector?.('[data-delivery-restored]'));
     function localFiles(node) {
       if (!versioned) return scoped(node, files);
       const owner = node.closest('[data-output-task]');
-      if (!byMessage.has(owner)) byMessage.set(owner, scoped(node, files));
+      if (!byMessage.has(owner)) {
+        let available = scoped(node, files);
+        const older = replies.get(owner?.dataset.messageOwner);
+        if (older && (snapshot.localReplica || owner.dataset.deliveryCurrent === 'false'))
+          available = available.filter(file => !file.change || file.artifactId || !older.some(row => row.relative === file.relative));
+        byMessage.set(owner, available);
+      }
       return byMessage.get(owner);
     }
     let count=0;
@@ -799,6 +811,22 @@
         frag.appendChild(button(doc,hit.file,hit.text));cursor=hit.end;count++;});
       frag.appendChild(doc.createTextNode(text.slice(cursor)));node.replaceWith(frag);
     });
+    // Only exact, host-authorized remnants of the ordinary link pass. Keep
+    // them separate from output cards, package membership and library saves.
+    if (replies.size) for (const message of root.querySelectorAll('.nmsg.ai[data-message-owner][data-delivery-final="true"]')) {
+      const rows = replies.get(message.dataset.messageOwner);
+      if (!rows || message.dataset.outputTask || !snapshot.localReplica && message.dataset.deliveryCurrent === 'true') continue;
+      for (const node of message.querySelectorAll('.ntext a,.ntext code')) {
+        if (node.closest('blockquote,del,pre,button,.ntool,.nthink') || node.querySelector('a,button')) continue;
+        const name = node.tagName === 'A' ? markdownPath(node.getAttribute('data-output-href') || node.getAttribute('href')) : node.textContent;
+        const file = workspaceFileTarget(name, rows);
+        if (!file) continue;
+        const link = button(doc, { artifactId: 'reply:' + file.token, name: file.relative }, node.textContent);
+        link.title = '查看当时的版本：' + file.relative;
+        node.replaceWith(link);
+        count++;
+      }
+    }
     return count;
   }
   /* Fingerprint of the live decorator cards in previousRoot. The settled carry
@@ -860,7 +888,7 @@
       return decorateMemo.decorated;
     const localMedia = html.includes('data-local-media-declaration') || snapshot.localReplica === true && html.includes('<pre>');
     const mediaLines = html.includes('data-media-candidate=') || html.includes('soduwork-media') && /language-(?:image|gallery|video)/.test(html);
-    if (!files.length && !localMedia && !mediaLines && !snapshot?.artifactUrl && !snapshot?.cloudHandoff?.artifactUrl && !snapshot?.execution?.artifactUrl && !carrySig) return html;
+    if (!files.length && !snapshot.replyFiles?.length && !localMedia && !mediaLines && !snapshot?.artifactUrl && !snapshot?.cloudHandoff?.artifactUrl && !snapshot?.execution?.artifactUrl && !carrySig) return html;
     const root = document.createElement('div'); root.innerHTML = html;
     const hasVersions = files.some(file => file.versionId);
     if (hasVersions || files.some(file => file.publishedTurnId || file.requirementScreenshot || file.turnId && (isImage(file) || isVideo(file))) ||
@@ -889,7 +917,7 @@
     // attachments. Still run the delivery decorator so that URL-only output
     // is visible and clickable in the conversation.
     if (mediaLines) recoverMediaLines(root, files, ref, snapshot);
-    if (files.length) linkify(root,files,(ref || '') + '\u0000' + filesSig,snapshot.localReplica === true,snapshot);
+    if (files.length || snapshot.replyFiles?.length) linkify(root,files,(ref || '') + '\u0000' + filesSig,snapshot.localReplica === true,snapshot);
     if (files.length || localMedia) inlineImages(root, files, ref, snapshot);
     if (files.length) {
       inlineVideos(root,files,ref,snapshot);
@@ -1615,7 +1643,7 @@
   async function load(api, ref, taskIds, previous, hub, options = {}) {
     const index = options.requirementDeliveryReceipts;
     let local;
-    try { local = await api.outputs(ref); }
+    try { local = options.onReplyFiles ? await api.outputs(ref, { replyFiles: true }) : await api.outputs(ref); }
     catch (error) { if (!index) throw error; }
     if (!local || local.ok === false) {
       // An unavailable working directory does not invalidate delivery receipts
@@ -1623,6 +1651,7 @@
       if (!index) throw Error('成果索引暂时不可用');
       local = { artifacts: [] };
     }
+    if (Array.isArray(local.replyFiles)) options.onReplyFiles?.(local.replyFiles);
     if (!index) return withTaskOutputs(local, taskIds, previous, hub, options);
     const receipts = new Map(Object.entries(index.tasks || {}));
     const lookup = { listAttachments: taskId => receipts.get(taskId) || [] };

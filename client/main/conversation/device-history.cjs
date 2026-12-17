@@ -166,10 +166,14 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       const collected = await artifacts.capture({ row: { ...row, cwd: root },
         previous: prior, journal: journal.cwd === root ? journal : { ...journal, cwd: root },
         verifiedTurn: true, snapshot, executionCwd: workspace?.projectRoot || root });
-      if (!collected) return;
       check();
       const profile = app.getPath('userData');
-      const history = await archive.preserve(profile, row.id, collected, prior, check, { pinLegacyDeliveries: !row.deviceTransferId });
+      const history = collected ? await archive.preserve(profile, row.id, collected, prior, check,
+        { pinLegacyDeliveries: !row.deviceTransferId }) : prior;
+      const replies = require('./reply-files.cjs');
+      const replyFiles = !requirement && !priorBody?.imported && !row.deviceTransferId && row.workOwner
+        ? replies.capture(root, journal, snapshot, history?.archive).filter(file => replies.safeSource(root, file)) : [];
+      if (!collected && !replyFiles.length) return;
       if (row.deviceTransferId) history.transferId = row.deviceTransferId;
       const { digest: oldDigest, savedAt, ...body } = priorBody || {
         snapshot: native.publicSnapshot(snapshot), coverage: { complete: false, sources: [] },
@@ -177,10 +181,12 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       check();
       const saved = await store.saveDeviceHistory(row.id, { ...body, ...(requirement ? { historyProtection: 'account' } : {}), localArtifactHistory: history }, {
         expectedRevision: row.replicaRevision, expectedTransferId: row.deviceTransferId || '', expectedHistoryDigest: oldDigest ?? null,
+        replyFiles,
       });
-      await archive.retire(profile, row.id, prior?.archive, history.archive, saved.ok).catch(() => {});
+      if (collected) await archive.retire(profile, row.id, prior?.archive, history.archive, saved.ok).catch(() => {});
       check();
       if (!saved.ok) throw Error('会话成果保存时历史已变化');
+      if (!collected) return;
       artifactsChanged(row.id, priorBody?.localArtifactHistory, history);
       let publicationError;
       if (workspace && history.archive && !journal.failedTurn) {

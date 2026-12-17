@@ -350,7 +350,7 @@ function diffBody(tab) {
 
 function tabBody(tab) {
       if (!tab) return '';
-      if (tab.kind === 'pending-output') return ctx.context().outputsReady
+      if (tab.kind === 'pending-output') return !tab.replyRequest && ctx.context().outputsReady
         ? '<div class="ncw-empty" role="status">这条会话中没有可打开的对应文件</div>'
         : '<div class="ncw-loading" role="status"><span></span>正在准备预览…</div>';
       if (tab.kind === 'files') return ctx.filesHtml();
