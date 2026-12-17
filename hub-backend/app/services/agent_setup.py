@@ -1098,7 +1098,7 @@ def _run_npm_installation(jid: str, key: str, action: str) -> None:
         else:
             _run_npm(jid, key, action)
     except Exception as exc:
-        phase = (job(jid) or {}).get("phase")
+        phase = (job(jid) or {}).get("phase", "prepare")
         stage = {"install": "安装软件包", "supplement": "补齐依赖", "verify": "校验安装",
                  "activate": "启用新版本"}.get(phase, "准备独立依赖环境")
         _done(jid, False, f"{stage}失败：{str(exc)[:220]}")
