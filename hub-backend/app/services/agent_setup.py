@@ -225,7 +225,7 @@ def _verified_cli_issue(key: str, reported: str) -> str:
     return ""
 
 
-def _selected_cli_version(key: str, *, cached: bool = True, executable: str | None = None) -> str:
+def _selected_cli_version(key: str, *, cached: bool = True, executable: str | None = None, probe=None) -> str:
     if executable is None:
         executable = _bin_of(key)
     if not executable:
@@ -240,12 +240,12 @@ def _selected_cli_version(key: str, *, cached: bool = True, executable: str | No
             return ''
         executable, prefix = command[0], [*command[1:], *prefix]
     if not cached:
-        return _short(executable, [*prefix, "--version"])
+        return (probe or _short)(executable, [*prefix, "--version"])
     return _cached_version_probe(executable, [*prefix, "--version"], run=_short,
                                  files=_package_files((_SPECS.get(key) or {}).get("pkg", ""), executable=entry))
 
 
-def _runtime_issue(key: str, *, package_version: str | None = None) -> str:
+def _runtime_issue(key: str, *, package_version: str | None = None, native_probe=None) -> str:
     if _verified_version(key):
         if package_version is None:
             package_version = _pkg_version((_SPECS.get(key) or {}).get("pkg", ""))
@@ -273,7 +273,7 @@ def _runtime_issue(key: str, *, package_version: str | None = None) -> str:
         expected = ("（需要 " + codex_version + "）") if codex_version else ""
         return ("Codex Harness 安装不完整：缺少与适配器匹配的官方执行包 "
                 + native + expected + "。请点一次“更新”自动补齐。")
-    reported = _cached_version_probe(_codex_native_binary(), ["--version"], run=_short, timeout=8)
+    reported = _cached_version_probe(_codex_native_binary(), ["--version"], run=native_probe or _short, timeout=8)
     if not reported or reported.split()[-1] != codex_version:
         return "Codex Harness 原生执行包启动自检失败，请检查系统运行库、目录权限或重新安装。"
     return ""
@@ -1179,6 +1179,7 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
         return
     # Install and update use the catalog pin when one is declared; other
     # packages retain their existing latest-version behavior.
+    install_deadline = time.monotonic() + 900
     runtime_detail = ""
     options = ["--include=optional", "--engine-strict"]
     if pkg == "openclaw" and agent_npm_runtime.version_tuple(env.get("npm", "")) >= (11, 16, 0):
@@ -1268,17 +1269,45 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
             code = code or 2
         finally:
             dsh_runtime.discard_stage(stage)
+    recoverable = (_WIN and publish and key in {"codex", "codex-harness"}
+                   and agent_environments.installing_key() == key)
     if code == 0 and key == "codex-harness" and not _codex_native_matches(
             _codex_dependency_version(), _codex_native_version()):
         from .agent_codex_install import repair_native
+        recoverable = False
         _say(jid, "正在补齐当前平台的 Codex 官方执行包…")
         code, runtime_detail = repair_native(run)
         if runtime_detail:
             _say(jid, runtime_detail)
+    # Only the call that actually attempted CreateProcess may request a retry.
+    # In particular, cache waiters cannot infer a path error from an empty result.
+    long_paths = []
+
+    def on_launch_error(executable, exc):
+        if getattr(exc, "winerror", None) == 206:
+            long_paths.append(executable)
+
+    def probe(executable, args, **kwargs):
+        return _short(executable, args, on_launch_error=on_launch_error, **kwargs)
+
     ver = _pkg_version(pkg, root=agent_npm_runtime.private_root()) if verified else _pkg_version(pkg)
-    issue = _verified_version_issue(key, ver) or _runtime_issue(key)
+    native_check = {"native_probe": probe} if recoverable and key == "codex-harness" else {}
+    issue = _verified_version_issue(key, ver) or _runtime_issue(key, **native_check)
     if code == 0 and not issue:
-        reported = _selected_cli_version(key, cached=False)
+        cli_check = {"probe": probe} if recoverable and key == "codex" else {}
+        reported = _selected_cli_version(key, cached=False, **cli_check)
+    if code == 0 and long_paths:
+        from .agent_codex_paths import recover
+        _say(jid, "Windows 启动路径过长，正在离线调整本次 Codex 安装目录…")
+        try:
+            reported = recover(key, long_paths[0], install_deadline, lambda args, timeout:
+                               _stream(jid, [*npm, *args], env=process_env, timeout=timeout))
+            ver = _pkg_version(pkg, root=agent_npm_runtime.private_root())
+            issue = ""
+        except (OSError, ValueError, RuntimeError) as exc:
+            _done(jid, False, f"Windows 启动路径过长（206），离线调整失败：{str(exc)[:180]}", 2)
+            return
+    if code == 0 and not issue:
         if not reported:
             issue = "安装包已写入，但 Agent 启动自检失败；请检查 Node 版本、系统架构和原生依赖。"
         else:
