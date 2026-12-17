@@ -28,6 +28,7 @@ const turnArchives = new WeakMap();
 const continuationArchives = new WeakMap();
 const archiveReaders = new WeakMap();
 const duplicateVersions = new WeakMap();
+const imageScans = new WeakMap();
 const RECORDS = new Map();
 const PENDING = new Map();
 const IDLE_MS = 20 * 60 * 1000;
@@ -90,11 +91,39 @@ function draftDiscovery(session, scanned, continued) {
   return { ...scanned, checkedRevisions, ...(continued && { excludedDrafts: continued.paths }) };
 }
 
-async function snapshotAsync(session, verified) {
+async function snapshotAsync(session, verified, shareImages = false) {
   if (!session) return null;
   if (session.historyArtifacts) return session.historyArtifacts.snapshotAsync(verified);
+  // A gallery can request many images in one turn. Share only the live
+  // inventory in flight, never file reads, archive grants or settled results.
+  const pending = shareImages && imageScans.get(session);
+  if (pending && pending.current()) return pending.request;
   const cwd = deliveryRoot(session.cwd, session.deliveryWorkspace), sessionId = session.sessionId, owner = session.deliveryOwner, history = session.artifactHistory;
   const asynchronous = session.outputSnapshotAsync, synchronous = session.outputSnapshot, list = session.outputs;
+  const source = archiveSource(session), changes = session.deliveryWorkspace ? session.deliveryFileChanges : session.fileChanges;
+  const current = () => deliveryRoot(session.cwd, session.deliveryWorkspace) === cwd && session.sessionId === sessionId &&
+    session.deliveryOwner === owner && session.artifactHistory === history && session.outputSnapshotAsync === asynchronous &&
+    session.outputSnapshot === synchronous && session.outputs === list && (!shareImages || !session.historyArtifacts &&
+      archiveSource(session) === source && (session.deliveryWorkspace ? session.deliveryFileChanges : session.fileChanges) === changes);
+  const request = scanLive(session, { cwd, history, asynchronous, synchronous, list, current });
+  if (!shareImages) return request;
+  imageScans.set(session, { current, request });
+  try { return await request; }
+  finally { if (imageScans.get(session)?.request === request) imageScans.delete(session); }
+}
+
+function retainedDrafts(cwd, history, continued) {
+  if (!Array.isArray(history?.items)) return [];
+  // Probe only potential package receipts before validation. Keep competing
+  // IDs in order. The final snapshot still revalidates every retained file.
+  const draft = file => file?.pluginDraft || pluginDrafts.SKILL_ARCHIVE.test(file?.relative);
+  const ids = new Set(history.items.filter(row => draft(row.metadata)).map(row => row.metadata.artifactId));
+  if (!ids.size) return [];
+  const items = history.items.filter(row => ids.has(row.metadata?.artifactId));
+  return versions.restore(cwd, { ...history, items }).filter(file => !continued?.paths.includes(file.path) && draft(file));
+}
+
+async function scanLive(session, { cwd, history, asynchronous, synchronous, list, current }) {
   const recovered = recoveredFiles(session);
   let scanned = typeof asynchronous === 'function'
     ? await asynchronous.call(session)
@@ -104,8 +133,7 @@ async function snapshotAsync(session, verified) {
   if (continued) await continued.refresh(scanned?.fileChanges);
   const discovery = draftDiscovery(session, scanned, continued);
   const candidates = cwd ? await pluginDrafts.collectAsync(cwd, discovery) : [];
-  const retained = versions.restore(cwd, history).filter(file =>
-    !continued?.paths.includes(file.path) && (file.pluginDraft || pluginDrafts.SKILL_ARCHIVE.test(file.relative)));
+  const retained = retainedDrafts(cwd, history, continued);
   if (retained.length) {
     // Recheck only exact retained package paths, including their current
     // resource revisions. A saved validation receipt is never authority.
@@ -125,8 +153,7 @@ async function snapshotAsync(session, verified) {
   const validation = await require('../pi-session/plugin-generation-gate.cjs').inspect({ handle: session, snapshot: scanned,
     files: merged.filter(file => !continued?.paths.includes(file.path)) });
   scanned = { ...scanned, pluginValidation: validation };
-  if (deliveryRoot(session.cwd, session.deliveryWorkspace) !== cwd || session.sessionId !== sessionId || session.deliveryOwner !== owner || session.artifactHistory !== history ||
-      session.outputSnapshotAsync !== asynchronous || session.outputSnapshot !== synchronous || session.outputs !== list)
+  if (!current())
     throw Object.assign(Error('会话成果来源已变化，请刷新后重试'), { code: 'ARTIFACT_SOURCE_CHANGED' });
   return sessionSnapshot(session, scanned, recovered, merged);
 }
@@ -239,6 +266,8 @@ async function appendArchivedItems(session, current) {
   const reader = await getArchive();
   if (!reader) return current;
   await reader.authorize();
+  // Fallback readers belong to this request, not the shared live inventory.
+  current = { ...current, items: [...current.items] };
   const ids = new Set(current.items.map(item => item.artifactId));
   const relative = new Set(current.items.map(item => item.relative));
   for (const item of reader.snapshot().items) {
@@ -454,7 +483,7 @@ async function resolveView(session, artifactId, actionName) {
     if (!continuationArchives.has(archiveSource(session)))
       return { ok: false, reason: '这份成果已经更新，请刷新后重试' };
   }
-  const current = await snapshotAsync(session);
+  const current = await snapshotAsync(session, undefined, actionName === 'image' || actionName === 'image-full');
   const selected = current?.items.find(row => row.artifactId === artifactId);
   if (selected) {
     if (session.historyArtifacts?.prepare && !await session.historyArtifacts.prepare(selected.path))

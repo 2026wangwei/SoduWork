@@ -209,10 +209,14 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     registered = repaired;
     registered = registered.filter(Boolean);
     upgradeStoredReceipts(actor);
-    deviceHistory.schedule(registered.filter(row => scoped.readable(row, actor)));
     const byId = new Map();
     for (const row of registered) for (const id of [row.id, ...row.historyAliasIds]) byId.set(id, row);
-    return rows.map(row => byId.get(row.id) || row).filter(row => !row.deleted && (row.archived === true) === archived && scoped.readable(row, actor));
+    const projected = rows.map(row => byId.get(row.id) || row).filter(row => !row.deleted && (row.archived === true) === archived);
+    // The scheduling and presentation filters run synchronously on the same
+    // rows. Discard this batch's ownership snapshot before any other request.
+    const visible = scoped.readableSet(new Set([...registered, ...projected]), scoped.guard(actor));
+    deviceHistory.schedule(registered.filter(row => visible.has(row)));
+    return projected.filter(row => visible.has(row));
   }
   async function resolveRaw(id) {
     let row = await store.get(id);
@@ -502,6 +506,10 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     if (!readable(row)) return null;
     const checkAccess = candidate => {
       current();
+      if (!received && !imported) {
+        access.assertDeviceChatReadable(app, row.id, currentActor(captured), candidate);
+        return;
+      }
       access.assertDeviceReadable(app, row.id, currentActor(captured), candidate);
       if (!readable(candidate)) throw Error('会话归属已变化，请重新打开成果');
     };

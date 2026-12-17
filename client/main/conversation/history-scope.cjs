@@ -119,6 +119,19 @@ function create({ app, store, identityOf, actorOf = () => access.actor(app, iden
     try { access.assertDeviceReadable(app, row.id, captured, row); return true; }
     catch (_) { return false; }
   }
+  function readableSet(rows, captured) {
+    const allowed = partitions.filter(app, captured), ordinary = [], visible = new Set();
+    for (const row of rows) {
+      if (automaticAccountCache(row) || !allowed(row)) continue;
+      // The batch reader uses sessionId first. Keep logical-ID authorization
+      // for a projection whose execution handle has a different identity.
+      if (row.sessionId && row.sessionId !== row.id) {
+        if (readable(row, captured)) visible.add(row);
+      } else ordinary.push(row);
+    }
+    for (const row of access.authorizedRows(app, ordinary, captured.identity, true, captured)) visible.add(row);
+    return visible;
+  }
   const currentEnrollment = (captured, owners) => legacyDevices.owners(app, captured) === owners &&
     (!owners?.size || legacyDevices.verified(app, captured, [...owners]));
   async function catalog(captured, refresh = false, retry = false) {
@@ -234,6 +247,6 @@ function create({ app, store, identityOf, actorOf = () => access.actor(app, iden
     const view = await catalog(captured), rows = await store.lifecycleRows();
     await assertCatalogCurrent(captured, view); return rows.filter(row => view.allowed.has(row.id));
   }
-  return { actor, guard, captureActor, readable, page, list, directory, lifecycleRows };
+  return { actor, guard, captureActor, readable, readableSet, page, list, directory, lifecycleRows };
 }
 module.exports = { create, createPageBudget };
