@@ -288,7 +288,8 @@ test('an upgrade carries forward only an explicit legacy choice when the native 
 });
 
 test('upgrading preserves saved chat folders when the default changes, including archive-only sessions', async t => {
-  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sw-work-root-upgrade-')));
+  // Match workspace-binding's native path when Windows TEMP contains an 8.3 alias.
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'sw-work-root-upgrade-')));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const app = { getPath: () => home };
   const { createConfiguration } = require('../main/pi-session/environment-ipc');

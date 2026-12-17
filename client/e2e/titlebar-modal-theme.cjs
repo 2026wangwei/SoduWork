@@ -95,6 +95,12 @@ async function verifyGlassMotion() {
   const motion = value => devtools.sendCommand('Emulation.setEmulatedMedia', {
     features: value ? [{ name: 'prefers-reduced-motion', value }] : []
   });
+  async function verifyStill() {
+    await motion('reduce');
+    await until(() => js(`!document.documentElement.hasAttribute('data-flow-running') &&
+      document.querySelector('.window-menu').getAnimations({subtree:true}).length === 0`), 'still titlebar');
+    assert.ok(await js(`document.querySelector('.wm-flow').checkVisibility()`));
+  }
   // Sample the actual strip at fixed times. A slow pan can have a running
   // animation but produce almost identical frames during the first second.
   async function frame(ms) {
@@ -108,7 +114,11 @@ async function verifyGlassMotion() {
     return (await win.webContents.capturePage({x:300,y:0,width:600,height:34})).toBitmap();
   }
   try {
+    // Exercise the transition even on hosts that allow motion by default.
+    await verifyStill();
     await motion('no-preference');
+    // DevTools can return before SkinFlow receives the media query change.
+    await until(() => js("document.documentElement.hasAttribute('data-flow-running')"), 'titlebar resumes motion');
     const start = await frame(0), later = await frame(1000);
     assert.equal(start.length, later.length);
     let changed = 0;
@@ -116,9 +126,7 @@ async function verifyGlassMotion() {
       if (Math.abs(start[i+2] - later[i+2]) >= 10) changed++;
     }
     assert.ok(changed > start.length / 4 * .05, 'visible glass motion in the first second');
-    await motion('reduce');
-    await until(() => js(`document.querySelector('.window-menu').getAnimations({subtree:true}).length === 0`), 'still titlebar');
-    assert.ok(await js(`document.querySelector('.wm-flow').checkVisibility()`));
+    await verifyStill();
   } finally {
     await motion('');
   }
