@@ -667,7 +667,6 @@ function _wireSchForm() {
     return values;
   };
   const readBody = () => {
-    const plugin = document.getElementById('schPlugin');
     const methodSelect = document.getElementById('schMethod');
     const personalKey = mode === 'direct' && methodSelect ? (methodSelect.value || '') : '';
     const { versionPolicy, personalVersion, personalChecksum, preserveSnapshot } =

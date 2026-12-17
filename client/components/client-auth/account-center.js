@@ -128,7 +128,6 @@
       if (dialog.active()) dialog.close(); global.location.reload();
     }
     function openProfileEditor() {
-      const trigger = document.querySelector('[data-account-profile-editor]');
       const stamp = revision;
       const child = ui().modal(document.body, '编辑个人资料',
         '<form class="ac-form ac-profile-form" novalidate><section class="ac-profile-head"><div class="ac-profile-avatar">' + picture(user) + '</div><div class="ac-profile-fields"><label>昵称<input name="displayName" value="' + text(user.displayName || '') + '" maxlength="64" autocomplete="nickname" required></label>' +

@@ -10,7 +10,7 @@
     return svg;
   }
   function enhance(content, ctx) {
-    const {api,h,say,errorText,openModal,closeModal,load,mcp,openMcpEditor} = ctx;
+    const {api,h,errorText,openModal,mcp} = ctx;
     const bar = document.createElement('div');
     bar.className = 'cap-mcp-manage-bar';
     bar.innerHTML = (ctx.compactConnections ? '<details class="connector-toolbar-menu"><summary aria-label="连接管理选项">更多</summary><div class="connector-menu-body">' : '<div><span>管理连接配置、检查状态或共享给团队</span></div>') +

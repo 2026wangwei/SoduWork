@@ -179,12 +179,27 @@
   };
   const _readingPosition = global.ChatReadingPosition?.create(context);
   const _workCards = global.ChatWorkCards?.create(context);
-  const { _dismissHistoryWait, _ensureOnce, _ensure, _retryOpenChat, _openHistoryDraft, _retryRemoteWorkflow, _awaitBounded, _send, _sendCore, _paintOpening } = global.ChatSessionController.create(context);
-  const { _bind, _mount, _loadChatSkills, _openPluginBuilder, _toggleChatMic } = global.ChatComposerBindings.create(context);
-  const { _offerReworkDraft, _collabState, _ensureCollabView, _collabAction, _openTaskPicker, _selectCollabTask, _loadCollabTask, _clearFinishedAcceptanceContext, _loadCollabRun, _scheduleCollabPoll, _taskSnapshotIsStale, _isEmptyStalledSnapshot, _collabTerminal, _collabRunning, _collabStatus, _collabEntryStatus, _collabEntries, _collabQueueMode, _collabProjectId, _setCollabEntryStatus, _nextCollabEntry, _persistTaskBinding, _bindCollaborationTask, _restoreCollaboration, _openTask, _renderTaskStartPrompt, _startTask, _startTaskCommand, enqueueTask } = global.ChatTaskController.create(context);
-  const { reset: _resetMessageRenderer, _historyMessageHtml, _historyReviewCards, _commandTimeline, _messageFooter, _finalReplyIndexes, rich, _richPlain, CARET, _ensureHlCss, _inject, _blockHtml, _MCP_SAY, _friendlyTool, _toolHtml, _render, _ctxText, _tokenText, _ctxHtml, _uiHtml } = global.ChatMessageRenderer.create(context);
-  const { _queueRows, _renderQueue, _queueAction, _updateQueueOrder, _cancelQueued } = global.ChatSendQueue.create(context);
-  const { _chatDraftBridge, _workModel, _workConversationContext, _openPluginDebug, _openWorkAction, _pickProposal, _maybeProposal, _renderProposal, _dismissProposal, _proposalAction } = global.ChatWorkIntent.create(context);
+  const {
+    _dismissHistoryWait, _ensure, _retryOpenChat, _openHistoryDraft, _retryRemoteWorkflow, _send,
+    _sendCore, _paintOpening,
+  } = global.ChatSessionController.create(context);
+  const { _mount } = global.ChatComposerBindings.create(context);
+  const {
+    _offerReworkDraft, _collabState, _ensureCollabView, _collabAction, _openTaskPicker,
+    _selectCollabTask, _loadCollabTask, _clearFinishedAcceptanceContext, _isEmptyStalledSnapshot,
+    _collabTerminal, _collabStatus, _collabEntryStatus, _collabEntries, _setCollabEntryStatus,
+    _bindCollaborationTask, _restoreCollaboration, _openTask, _renderTaskStartPrompt, _startTask,
+    _startTaskCommand, enqueueTask,
+  } = global.ChatTaskController.create(context);
+  const {
+    reset: _resetMessageRenderer, _historyMessageHtml, _historyReviewCards, _commandTimeline,
+    _messageFooter, _finalReplyIndexes, rich, _ensureHlCss, _toolHtml, _render, _tokenText,
+  } = global.ChatMessageRenderer.create(context);
+  const { _renderQueue, _queueAction, _updateQueueOrder, _cancelQueued } = global.ChatSendQueue.create(context);
+  const {
+    _chatDraftBridge, _workModel, _workConversationContext, _openPluginDebug, _openWorkAction,
+    _maybeProposal, _dismissProposal, _proposalAction,
+  } = global.ChatWorkIntent.create(context);
   const { firstSendEditState, restoreFirstSendForEdit, _hasConversationDraft, _composerRework, _setComposerRework, _discardComposerRework, _withConversationDraftRestore, _draftKeyForCurrentSession, _draftOwnerScope, _clearConversationDraftScope, _flushConversationDrafts, _rememberConversationText, _rememberConversationDraft, _conversationDraftText, _conversationDraftSkills, _clearConversationDraft, _moveConversationDraft, _restoreConversationDraft, _retainFailedConversationDraft, _restoreRetainedConversationFailure, _restoreRetryDraft, _openPluginAuthRecovery, _restoreFailedDraft } = global.ChatDraftRecovery.create(context);
   let _ref = '';            // Current conversation reference.
   let _sessionId = '';      // Persistent Pi session ID for resuming the same live session.
@@ -301,7 +316,6 @@
   const _collabTasks = new Map();
   let _activeCollabTaskId = '';
   let _collabPicker = { open: false, loading: false, tasks: [] };
-  let _collabLoadSeq = 0;
   let _collabView = null;
   let _taskSession = null;
   let _taskOpenError = '';
@@ -310,7 +324,6 @@
   let _sessionOpenedAt = 0;
   let _boundFromServer = false;
   let _collaborationTrace = null;
-  let _collaborationHistoryAnnounced = false;
   let _taskStartPrompt = null;
   const _collabStarts = new Set();
   let _collabPollTimer = null;
@@ -1034,13 +1047,11 @@
     _collabTasks.clear(); _activeCollabTaskId = ''; _collabPicker = { open: false, loading: false, tasks: [] };
     _collaborationTaskId = '';
     _collaborationTrace = null;
-    _collaborationHistoryAnnounced = false;
     _taskSession = null;
     _taskOpenError = '';
     _taskOpenPending = false;
     _sessionOpenedAt = 0;
     _boundFromServer = false;
-    _collabLoadSeq += 1;
     _taskStartPrompt = null;
     _queueEdit = null;
     _queueHistoryOpen = false;
