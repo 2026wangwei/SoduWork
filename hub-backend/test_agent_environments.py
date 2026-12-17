@@ -18,6 +18,39 @@ class AgentEnvironmentTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.dict(os.environ, SODUWORK_DATA_ROOT=str(self.root)))
 
+    def test_account_publish_checks_real_selection_and_restores_receipt(self):
+        key = "codex"
+        for has_previous in (False, True):
+            if has_previous:
+                with environments.staging_npm(key) as publish:
+                    publish()
+            before = environments.prefix(key)
+            with self.assertRaisesRegex(RuntimeError, "unusable"), environments.staging_npm(key) as publish:
+                stage = environments.prefix(key)
+
+                def verify():
+                    self.assertFalse(environments.installing_key())
+                    self.assertEqual(environments.prefix(key), stage)
+                    raise RuntimeError("unusable")
+
+                publish(verify=verify)
+            self.assertEqual(environments.prefix(key), before)
+            self.assertEqual(environments.owns_npm(key), has_previous)
+            self.assertFalse(stage.exists())
+
+    def test_rollback_never_replaces_another_selection(self):
+        key = "codex"
+        with self.assertRaisesRegex(RuntimeError, "changed"), environments.staging_npm(key) as publish:
+            def verify():
+                with environments.staging_npm(key) as replace:
+                    replace()
+                raise RuntimeError("changed")
+
+            stage = environments.prefix(key)
+            publish(verify=verify)
+        self.assertTrue(environments.owns_npm(key))
+        self.assertNotEqual(environments.prefix(key), stage)
+
     def test_updater_only_claims_the_selected_managed_executable(self):
         key = "copilot"
         spec = {"installer": "npm"}

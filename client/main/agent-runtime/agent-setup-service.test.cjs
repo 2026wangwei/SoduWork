@@ -8,6 +8,16 @@ const policies = require('../access-control/policy');
 
 const identity = { hub: 'https://hub.example', clientId: 'device', session: 'fixture-session' };
 const target = { runnerId: 'office-1', agentKey: 'copilot' };
+test('only a guided broken account Codex install requests component repair', async () => {
+  for (const state of ['broken', 'missing']) {
+    const f = fixture({ agent: { key: 'codex', setupState: state } });
+    const result = await f.run('install', { agentKey: 'codex' });
+    assert.equal(result.state, 'running');
+    assert.deepEqual(f.calls.at(-1).body, { runnerId: target.runnerId, key: 'codex',
+      ...(state === 'broken' ? { action: 'update', repair: true } : { action: 'install' }) });
+  }
+});
+
 function fixture(options = {}) {
   const agent = { key: target.agentKey, setupState: 'missing', installed: false, installer: 'npm',
     dependencyEnvironment: { scope: 'agent', runtime: 'node', version: '22.23.3', supported: true }, ...options.agent };

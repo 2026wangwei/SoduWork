@@ -884,7 +884,7 @@ def can_uninstall(key: str) -> bool:
     return key in _SPECS and key != "pi" and spec.get("installer") != "manual" and not is_bundled(key)
 
 
-def start_install(key: str, action: str, *, owner_id: str = "") -> str:
+def start_install(key: str, action: str, *, owner_id: str = "", repair: bool = False) -> str:
     """Start an explicit lifecycle or account-login job and return its polling ID."""
     if key not in _SPECS:
         if key == agent_python_packages.RETIRED_QWENPAW and action == "uninstall" and can_uninstall(key):
@@ -938,6 +938,8 @@ def start_install(key: str, action: str, *, owner_id: str = "") -> str:
 
     if spec.get("installer") == "managed":
         _spawn(jid, _run_managed, key, action)
+    elif key == "codex" and action == "update" and repair:
+        _spawn(jid, _run_npm_installation, key, action, True)
     else:
         _spawn(jid, _run_npm_installation, key, action)
     return jid
@@ -1010,8 +1012,18 @@ def _acp_install_issue(jid: str, key: str, executable: str) -> str:
         with tempfile.TemporaryDirectory(prefix="soduwork-acp-install-") as workspace:
             prof = _PROFILES[key]
             cfg = {"local_cli": key, "local_workspace_root": workspace}
+            if key == "codex":
+                cfg["accessPolicy"] = {"mode": "readonly"}
             args = prof["start"]("", "work", workspace, cfg)
-            if managed_provider(key):
+            if key == "codex":
+                from . import codex_account_acp
+                keep = {"PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "LANG"}
+                env = {k: v for k, v in os.environ.items() if k.upper() in keep}
+                env.update(HOME=workspace, USERPROFILE=workspace, APPDATA=workspace, LOCALAPPDATA=workspace,
+                           CODEX_HOME=workspace, TMP=workspace, TEMP=workspace, TMPDIR=workspace)
+                codex_account_acp.prepare_env(env, cfg, executable, runtime_root=workspace)
+                env.pop("OPENAI_API_KEY", None)
+            elif managed_provider(key):
                 env = _env_for(prof, cfg, require_model=False, runtime_root=workspace)
             else:
                 env = _env_for(prof, cfg, require_model=False)
@@ -1053,15 +1065,37 @@ def _openclaw_install_issue(jid: str, executable: str, version: str) -> str:
     return ""
 
 
-def _run_npm_installation(jid: str, key: str, action: str) -> None:
+def _codex_repair_cli() -> str:
+    """Pin a working external CLI only for an explicit adapter repair, before staging."""
+    from . import codex_account_acp as account
+    errors = []
+    executable = _bin_of("codex", errors=errors)
+    issue = _runtime_issue("codex")
+    if errors or issue == _CODEX_LOOKUP_ISSUE:
+        raise RuntimeError(_CODEX_LOOKUP_ISSUE)
+    if executable and not issue and _selected_cli_version("codex", cached=False, executable=executable):
+        raise RuntimeError("Codex 当前已可启动，请重新探测后再决定是否更新。")
+    if not executable or issue != account.BROKEN_ADAPTER:
+        return ""
+    path = Path(executable).resolve(strict=True)
+    root = Path(agent_npm_runtime.private_prefix(shared=True)).parent.resolve()
+    if path.is_relative_to(root) or _private_codex_present():
+        return ""
+    if not _selected_cli_version("codex", cached=False, executable=executable):
+        raise RuntimeError("无法确认系统 Codex 是否可运行，请重新探测。")
+    return str(path)
+
+
+def _run_npm_installation(jid: str, key: str, action: str, repair: bool = False) -> None:
     # Previous installations remain usable. Only explicit setup creates a new
     # toolchain and prefix; removing an old copy uses its original prefix.
     try:
         if action in {"install", "update"}:
             with agent_environments.install_lock(key):
+                external = _codex_repair_cli() if key == "codex" and repair else ""
                 agent_environments.ensure(key, lambda line: _say(jid, line))
                 with agent_environments.staging_npm(key) as publish:
-                    _run_npm(jid, key, action, publish=publish)
+                    _run_npm(jid, key, action, publish=publish, **({"external": external} if external else {}))
         elif action == "uninstall":
             with agent_environments.install_lock(key):
                 if not agent_environments.owns_npm(key):
@@ -1080,7 +1114,7 @@ def _run_npm_installation(jid: str, key: str, action: str) -> None:
 
 
 @agent_npm_runtime.serial_install
-def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
+def _run_npm(jid: str, key: str, action: str, *, publish=None, external: str = "") -> None:
     if action == "uninstall" and not can_uninstall(key):
         _done(jid, False, "该底座是 SoduWork 必需组件，不能单独卸载。")
         return
@@ -1180,11 +1214,14 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
     # Install and update use the catalog pin when one is declared; other
     # packages retain their existing latest-version behavior.
     runtime_detail = ""
+    reported = ""
     options = ["--include=optional", "--engine-strict"]
     if pkg == "openclaw" and agent_npm_runtime.version_tuple(env.get("npm", "")) >= (11, 16, 0):
         options.append("--allow-scripts=openclaw")
-    code, _ = run(["install", "-g", *options, target_pkg], timeout=900)
-    agent_npm_runtime.activate_environment()
+    code = 0
+    if not external:
+        code, _ = run(["install", "-g", *options, target_pkg], timeout=900)
+        agent_npm_runtime.activate_environment()
     if npm_acp:
         if code:
             _done(jid, False, f"安装失败（npm 退出码 {code}），请查看安装日志。", code)
@@ -1283,6 +1320,15 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
             issue = "安装包已写入，但 Agent 启动自检失败；请检查 Node 版本、系统架构和原生依赖。"
         else:
             issue = _verified_cli_issue(key, reported)
+    if key == "codex" and publish and not code and not issue:
+        from .agent_codex_install import verify_account
+        try:
+            version = verify_account(external, reported, publish, lambda exe: _acp_install_issue(jid, key, exe))
+        except (OSError, ValueError, RuntimeError) as exc:
+            _done(jid, False, f"Codex 安装校验失败：{str(exc)[:220]}", 2)
+            return
+        _done(jid, True, f"Codex {version} 已通过启动和权限通道自检。", 0)
+        return
     runtime_ready = not issue
     if code == 0 and ver and runtime_ready:
         if publish:
