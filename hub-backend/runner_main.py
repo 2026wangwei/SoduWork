@@ -2201,8 +2201,10 @@ class Runner:
                 env = await runner_local_rpc.to_thread(agent_setup.node_env, key)
                 if not env.get("ok"):
                     return {"ok": False, "error": env.get("why") or "这台电脑没有 Node.js"}
-            jid = await runner_local_rpc.to_thread(agent_setup.start_install, key, action,
-                **({"owner_id": str(m.get("ownerId") or "")} if action.startswith("login") else {}))
+            options = {"owner_id": str(m.get("ownerId") or "")} if action.startswith("login") else {}
+            if key == "codex" and action == "update" and m.get("repair") is True:
+                options["repair"] = True
+            jid = await runner_local_rpc.to_thread(agent_setup.start_install, key, action, **options)
             return {"ok": True, "data": {"jobId": jid}}
         if op == "agent.probe":
             private = bool(m.get("_localParent") and llm.get("localOnly") is True)

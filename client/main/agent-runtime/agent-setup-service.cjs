@@ -254,7 +254,8 @@ function create({ identity, current, request = deviceAuth.fetchWithDeviceAuthRet
       const op = action === 'install' && inspected.runtimeState === 'broken' ? 'update' : action;
       posting = true;
       const started = action === 'probe' ? await json('agent-setup/probe', { runnerId, key: agentKey, model: '' })
-        : await json('agent-setup/install', { runnerId, key: agentKey, action: op });
+        : await json('agent-setup/install', { runnerId, key: agentKey, action: op,
+          ...(agentKey === 'codex' && op !== action ? { repair: true } : {}) });
       const parts = typeof started.jobId === 'string' ? started.jobId.split('|') : [];
       if (parts.length !== 3 || parts[0] !== 'runner' || parts[1] !== runnerId || !JOB.test(parts[2])) throw Error('job');
       jobs.set(target, { id: started.jobId, action: op, requested: action, turnId, context, scope: scopeOf(machine) });
