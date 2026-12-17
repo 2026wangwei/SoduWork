@@ -90,6 +90,12 @@ For old Pi conversations with no ownership record, use **Archive → Import old 
 
 Some older records identify an account but lack verifiable information about the original Hub. They remain stored but hidden; direct opening or importing explains the ownership restriction. Restoring access requires trusted evidence of the original service; the import action cannot take ownership of these records. Keep a backup of the desktop profile and do not delete or manually rewrite ownership records.
 
+### Why does a scheduled automation show “Skipped”?
+
+Open the automation’s run history to see the scheduled time and reason. A slot is skipped if the selected device is offline, unavailable, or fails to accept in time, or if the Hub resumes after the scheduling window. The window allows one polling interval plus 30 seconds for normal delays (150 seconds by default).
+
+A skipped slot creates no chat, sends no failure alert, and does not affect the success rate. It is never rerouted, retried or replayed on reconnect. Recurring schedules check again at the next slot. One-time appointments end there. Model errors and interruptions after acceptance still count as execution outcomes. A desktop that stays in the system tray can still accept work.
+
 ### Use FreeHand
 
 [FreeHand](https://github.com/microsoft/FreeHand) works in local macOS and Linux chats. Install it and select an enterprise or custom model. FreeHand has no built-in sandbox and runs commands without individual prompts. Confirm full access for the current chat only in trusted directories. Native Windows, remote dispatch and scheduled runs are unsupported.
