@@ -738,6 +738,8 @@ def _new_job(key: str, action: str, *, private: bool = False) -> str:
         _JOBS[jid] = {"id": jid, "key": key, "action": action, "state": "running",
                       "lines": [], "ok": None, "detail": "", "code": None,
                       "startedAt": time.time(), "endedAt": None, "_private": private}
+        if action in {"install", "update"} and not private:
+            _JOBS[jid].update(phase="prepare", _activity=_JOBS[jid]["startedAt"])
         # Retain active jobs so a live login can always be cancelled by its ID.
         if len(_JOBS) > 30:
             finished = [j for j in _JOBS.values() if j["state"] == "done"]
@@ -746,17 +748,26 @@ def _new_job(key: str, action: str, *, private: bool = False) -> str:
     return jid
 
 
+def _phase(jid: str, phase: str) -> None:
+    with _JOB_LOCK:
+        j = _JOBS.get(jid)
+        if j and "phase" in j and j["state"] == "running":
+            j.update(phase=phase, _activity=time.time())
+
+
 def _say(jid: str, line: str) -> None:
     with _JOB_LOCK:
         j = _JOBS.get(jid)
         if j is None or j.get("_private"):
             return
         j["lines"].append(line[:400])
+        if "phase" in j:
+            j["_activity"] = time.time()
         if len(j["lines"]) > _LOG_CAP:
             del j["lines"][:len(j["lines"]) - _LOG_CAP]
 
 
-def _done(jid: str, ok: bool, detail: str, code: int | None = None) -> None:
+def _done(jid: str, ok: bool, detail: str, code: int | None = None, *, failure: str = "") -> None:
     with _JOB_LOCK:
         j = _JOBS.get(jid)
         if j is None:
@@ -764,6 +775,8 @@ def _done(jid: str, ok: bool, detail: str, code: int | None = None) -> None:
         if j.get("_private"):
             detail = "本地 Agent 实际测试通过" if ok else "本地 Agent 实际测试失败，请检查本机模型和执行底座"
         j.update(state="done", ok=ok, detail=detail, code=code, endedAt=time.time())
+        if not ok and failure and "phase" in j:
+            j["failureKind"] = failure
 
 
 def job(jid: str, *, owner_id: str | None = None, include_private: bool = False) -> dict | None:
@@ -778,7 +791,14 @@ def job(jid: str, *, owner_id: str | None = None, include_private: bool = False)
         if (j and owner_id is not None and j.get("action") in {"login", "login-reuse", "login-isolated"}
                 and j.get("_owner", "") != owner_id):
             return None
-        return {k: v for k, v in j.items() if not k.startswith("_")} if j else None
+        if not j:
+            return None
+        result = {k: v for k, v in j.items() if not k.startswith("_")}
+        if "phase" in j and j["state"] == "running":
+            now = time.time()
+            result.update(elapsedSeconds=max(0, int(now - j["startedAt"])),
+                          idleSeconds=max(0, int(now - j["_activity"])))
+        return result
 
 
 def _spawn(jid: str, fn, *args) -> None:
@@ -972,11 +992,13 @@ def cancel_login(jid: str, *, owner_id: str = "") -> dict:
 
 def _run_managed(jid: str, key: str, action: str) -> None:
     try:
+        _phase(jid, "install")
         def say(line):
             _say(jid, line)
         spec = _SPECS[key]
         if spec.get("nativeRelease") or spec.get("pythonPackage"):
             def verify(exe):
+                _phase(jid, "verify")
                 return _acp_install_issue(jid, key, exe)
             if spec.get("pythonPackage"):
                 ok, detail = agent_python_packages.manage(key, spec, action, say,
@@ -1076,7 +1098,10 @@ def _run_npm_installation(jid: str, key: str, action: str) -> None:
         else:
             _run_npm(jid, key, action)
     except Exception as exc:
-        _done(jid, False, f"准备独立依赖环境失败：{str(exc)[:220]}")
+        phase = (job(jid) or {}).get("phase")
+        stage = {"install": "安装软件包", "supplement": "补齐依赖", "verify": "校验安装",
+                 "activate": "启用新版本"}.get(phase, "准备独立依赖环境")
+        _done(jid, False, f"{stage}失败：{str(exc)[:220]}")
 
 
 @agent_npm_runtime.serial_install
@@ -1100,10 +1125,32 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
         return
     npm = [env["nodePath"], env["npmPath"]]
     process_env = agent_npm_runtime.environment(env, install=True)
+    _phase(jid, "install")
+    if publish:
+        commit = publish
+
+        def publish(**kwargs):
+            _phase(jid, "activate")
+            commit(**kwargs)
+
+    failure = ""
+
     def run(args, **kwargs):
-        return agent_npm_network.run(npm, args, env=process_env,
+        nonlocal failure
+        code, output = agent_npm_network.run(npm, args, env=process_env,
             execute=lambda argv, **opts: _stream(jid, argv, **opts),
             say=lambda line: _say(jid, line), **kwargs)
+        if code and action in {"install", "update"}:
+            failure = agent_npm_network.failure_kind(code, output)
+        return code, output
+
+    def check_install(code, step="安装"):
+        if code:
+            _done(jid, False, f"{step}失败（npm 退出码 {code}），请查看安装日志。", code, failure=failure)
+            return False
+        _phase(jid, "verify")
+        return True
+
     if action == "check":
         # Registry version checks are read-only.
         # Checking a version does not modify installed software.
@@ -1186,8 +1233,7 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
     code, _ = run(["install", "-g", *options, target_pkg], timeout=900)
     agent_npm_runtime.activate_environment()
     if npm_acp:
-        if code:
-            _done(jid, False, f"安装失败（npm 退出码 {code}），请查看安装日志。", code)
+        if not check_install(code):
             return
         exe = agent_npm_runtime.private_bin(acp_agents.CATALOG[key]["bins"])
         if not exe or _pkg_version(pkg, executable=exe) != version:
@@ -1207,7 +1253,9 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
             publish()
         _done(jid, not issue, issue or completed, 2 if issue else 0)
         return
-    if code == 0 and verified:
+    if not check_install(code):
+        return
+    if verified:
         # Inspect the tree npm was asked to install. Legacy/global metadata
         # must not hide a missing or wrong private installation, particularly
         # before DSH activates a runtime derived from that adapter.
@@ -1218,11 +1266,14 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
         if key == "dsh" and (issue := _verified_cli_issue(key, _selected_cli_version(key, cached=False))):
             _done(jid, False, issue, 2)
             return
-    if code == 0 and key == "codex":
+    if key == "codex":
         from .codex_account_acp import PACKAGE
+        _phase(jid, "supplement")
         _say(jid, "正在补齐 Codex 安全权限适配器，保留个人账号登录…")
         code, _ = run(["install", "-g", "--include=optional", "--engine-strict", PACKAGE], timeout=900)
         agent_npm_runtime.activate_environment()
+        if not check_install(code, "权限适配器安装"):
+            return
     if code == 0 and key == "dsh":
         stage = ""
         try:
@@ -1231,6 +1282,7 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
                 _data_root(), _bin_of(key), agent_npm_runtime.private_root() or _npm_root())
             stage = str(plan["path"])
             for native in plan.get("nativePackages") or []:
+                _phase(jid, "supplement")
                 label = f"{native['name']}@{native['version']}"
                 _say(jid, "正在补齐当前系统原生组件：" + label)
                 pack_argv = dsh_runtime.native_pack_argv(env["npmPath"], stage, native)
@@ -1241,6 +1293,7 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
                     code = native_code
                     raise RuntimeError("原生组件下载失败：" + label)
                 dsh_runtime.install_native_pack(stage, native)
+            _phase(jid, "verify")
             _say(jid, "正在启动临时运行时，验证完整插件树…")
             # A freshly extracted Windows plugin tree can exceed 20 seconds on
             # its first boot. Keep the complete ACP handshake and a bounded
@@ -1272,7 +1325,10 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
             _codex_dependency_version(), _codex_native_version()):
         from .agent_codex_install import repair_native
         _say(jid, "正在补齐当前平台的 Codex 官方执行包…")
+        _phase(jid, "supplement")
         code, runtime_detail = repair_native(run)
+        if not code:
+            _phase(jid, "verify")
         if runtime_detail:
             _say(jid, runtime_detail)
     ver = _pkg_version(pkg, root=agent_npm_runtime.private_root()) if verified else _pkg_version(pkg)
