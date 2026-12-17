@@ -56,7 +56,7 @@ def _short(exe: str | None, args: list[str], timeout: int = 12, *, on_launch_err
         elif os.path.basename(exe).lower() in {"node", "node.exe"}:
             from .agent_installation import prepend_node_path
             prepend_node_path(env, exe)
-        options = {}
+        options: dict = {}
         if _WIN:
             options["creationflags"] = (getattr(subprocess, "CREATE_NO_WINDOW", 0) |
                                         getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))

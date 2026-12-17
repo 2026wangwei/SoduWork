@@ -1291,11 +1291,15 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
         return _short(executable, args, on_launch_error=on_launch_error, **kwargs)
 
     ver = _pkg_version(pkg, root=agent_npm_runtime.private_root()) if verified else _pkg_version(pkg)
-    native_check = {"native_probe": probe} if recoverable and key == "codex-harness" else {}
-    issue = _verified_version_issue(key, ver) or _runtime_issue(key, **native_check)
+    issue = _verified_version_issue(key, ver)
+    if not issue:
+        issue = (_runtime_issue(key, native_probe=probe) if recoverable and key == "codex-harness"
+                 else _runtime_issue(key))
     if code == 0 and not issue:
-        cli_check = {"probe": probe} if recoverable and key == "codex" else {}
-        reported = _selected_cli_version(key, cached=False, **cli_check)
+        if recoverable and key == "codex":
+            reported = _selected_cli_version(key, cached=False, probe=probe)
+        else:
+            reported = _selected_cli_version(key, cached=False)
     if code == 0 and long_paths:
         from .agent_codex_paths import recover
         _say(jid, "Windows 启动路径过长，正在离线调整本次 Codex 安装目录…")
