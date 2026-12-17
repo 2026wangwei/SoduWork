@@ -99,10 +99,19 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
   // another window has already restored its authenticated or offline owner.
   const signedOut = historyScope.create({ app, store, actorOf: () => access.signedOutActor, pageBudget });
   const ordinaryDeviceChat = row => !row.cached && !row.historyProtection && access.usesDeviceChatContext(app, { chatId: row.id }, row);
+  // Ordinary Pi chats can have only the immutable creator and Hub. Device
+  // sharing alone must never authorize a private source file.
+  function allowsReplyFiles(row, actor = scoped.actor()) {
+    if (!row.workOwner && !row.creator) return false;
+    try {
+      access.assertReadable(app, row.id, actor, row);
+      return true;
+    } catch { return false; }
+  }
   const deviceHistory = require('./device-history.cjs').create({ app, session, store, resolve, identityOf, register, workRoot,
     onToolsSettled: id => receipts.emit(id),
     onArtifactsChanged: id => artifactUpdates.emit(id),
-    allowsArtifacts: ordinaryDeviceChat, usesDeviceDialogue: ordinaryDeviceChat,
+    allowsArtifacts: ordinaryDeviceChat, usesDeviceDialogue: ordinaryDeviceChat, allowsReplyFiles,
     authorize: row => access.assertOwner(app, row.id, scoped.actor(), row),
     authorizeContinuation: row => {
       const captured = scoped.actor();
@@ -502,8 +511,9 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     if (!readable(row)) return null;
     const checkAccess = candidate => {
       current();
-      access.assertDeviceReadable(app, row.id, currentActor(captured), candidate);
-      if (replyOnly) access.assertOwner(app, row.id, currentActor(captured), candidate);
+      const actor = currentActor(captured);
+      access.assertDeviceReadable(app, row.id, actor, candidate);
+      if (replyOnly && !allowsReplyFiles(candidate, actor)) throw Error('无法确认历史原件归属');
       if (!readable(candidate)) throw Error('会话归属已变化，请重新打开成果');
     };
     const guard = () => checkAccess(row);
@@ -552,7 +562,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       const row = await resolve(id, captured), content = await store.deviceHistory(id);
       if (content?.digest !== version || !row) return null;
       const provider = !replyOnly && await archiveProvider(row, content, id, version);
-      if (!row.workOwner || row.id !== id || content.imported || content.historyProtection || !ordinaryDeviceChat(row) ||
+      if (row.id !== id || content.imported || content.historyProtection || !ordinaryDeviceChat(row) ||
           previewRevision !== undefined && messageDigest(content.snapshot?.messages) !== previewRevision)
         return { provider };
       // Reuse the normal archive load. Keep only file metadata, not a second

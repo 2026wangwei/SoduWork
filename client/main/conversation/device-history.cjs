@@ -43,7 +43,7 @@ function pendingTailChanged() {
 function historyChanged() {
   return Object.assign(Error('历史记录已变化，请重新读取'), { code: 'HISTORY_CONCURRENT_UPDATE' });
 }
-function create({ app, session, store, resolve, guard, authorize, authorizeContinuation = authorize,
+function create({ app, session, store, resolve, guard, authorize, authorizeContinuation = authorize, allowsReplyFiles = () => false,
   onToolsSettled = () => {}, onArtifactsChanged = () => {}, requiresNativeEvidence = () => false, usesDeviceDialogue = () => false, allowsArtifacts = () => false, workRoot, identityOf, register, runtime }) {
   const pending = new Map(), writers = new Map();
   const indexedMessages = new WeakMap();
@@ -171,7 +171,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       const history = collected ? await archive.preserve(profile, row.id, collected, prior, check,
         { pinLegacyDeliveries: !row.deviceTransferId }) : prior;
       const replies = require('./reply-files.cjs');
-      const replyFiles = !requirement && !priorBody?.imported && !row.deviceTransferId && row.workOwner
+      const replyFiles = !requirement && !priorBody?.imported && !row.deviceTransferId && allowsReplyFiles(check.evidence())
         ? replies.capture(root, journal, snapshot, history?.archive).filter(file => replies.safeSource(root, file)) : [];
       if (!collected && !replyFiles.length) return;
       if (row.deviceTransferId) history.transferId = row.deviceTransferId;

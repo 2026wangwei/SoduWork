@@ -77,6 +77,50 @@ test('private source survives restart, stays out of history and sync, and follow
   await assert.rejects(files.read(root, id, store, stored[0]));
 });
 
+test('Pi creator can reopen first-turn source links after adding a website, device sharing cannot', async t => {
+  const { identity } = require('./helpers/platform-session-fixture.cjs');
+  const runtime = require('../main/conversation/artifact-runtime');
+  const changes = require('../main/conversation/file-change-journal');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'pi-replies-')));
+  const ref = 'chat-test-1234', cwd = path.join(root, 'temp', ref);
+  fs.mkdirSync(cwd, { recursive: true });
+  const row = { id: crypto.randomUUID(), cwd, adapterId: 'pi' };
+  const session = { historyEntry: async () => ({ ok: false, notFound: true }) };
+  let current = identity();
+  const history = require('../main/conversation/shared-history.cjs').create({
+    app: { getPath: () => root }, session, identityOf: () => current, workRoot: () => root,
+  });
+  t.after(async () => { await history.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const messages = [], handle = { ref, cwd, sessionId: row.id, adapterId: 'pi',
+    snapshot: () => ({ messages, tools: [] }), historyRow: () => messages.length ? row : null };
+  history.observe(handle, current);
+  async function turn(submissionId, files, answer) {
+    const before = await changes.snapshot(cwd);
+    for (const [name, data] of Object.entries(files)) fs.writeFileSync(path.join(cwd, name), data);
+    messages.push({ role: 'user', submissionId }, assistant('Writing files'), assistant(answer));
+    await handle.captureArtifactTurn(changes.compare(before, await changes.snapshot(cwd), { turnId: submissionId }));
+  }
+  const originals = { 'game.js': 'const version = 1;', 'style.css': 'p{color:seagreen}', 'clean.py': text };
+  await turn('first', originals, '[game.js](game.js)\n[style.css](style.css)\n[clean.py](clean.py)');
+  await turn('second', { 'index.html': '<link rel="stylesheet" href="style.css"><script src="game.js"></script>' },
+    '[index.html](index.html)');
+  const saved = await history.store.get(row.id);
+  assert.equal(saved.workOwner, undefined);
+  assert.equal(saved.creator.account, 'one');
+  const links = await runtime.replyFiles(handle);
+  assert.deepEqual(links.map(link => link.relative).sort(), Object.keys(originals).sort());
+  for (const { relative, token, messageIndex } of links) {
+    assert.equal(messageIndex, 2);
+    assert.equal((await runtime.replyFiles(handle, token)).text, originals[relative]);
+  }
+  for (const viewer of [identity('two'), { ...identity(), hub: 'https://other.invalid' }]) {
+    current = viewer;
+    const shared = { ...handle, historyRow: () => null };
+    history.observe(shared, current);
+    await assert.rejects(runtime.replyFiles(shared, links[0].token), /无法确认历史原件归属/);
+  }
+});
+
 test('absolute message positions and unambiguous originals bind links across pages and revisions', () => {
   const name = 'app.js', sha256 = digest(text);
   const version = { turnId, relative: name, resource: true, source, sha256, versionId: versionId(turnId, name, sha256),
