@@ -130,6 +130,7 @@
     get _openTool() { return _openTool; },
     get _openToolGroup() { return _openToolGroup; },
     get _outs() { return _outs; }, set _outs(value) { _outs = value; },
+    get _replyFiles() { return _replyFiles; },
     get _outAt() { return _outAt; },
     get _pendingSentAt() { return _pendingSentAt; }, set _pendingSentAt(value) { _pendingSentAt = value; },
     get _pendingBaseline() { return _pendingBaseline; }, set _pendingBaseline(value) { _pendingBaseline = value; },
@@ -328,6 +329,7 @@
       document: global.document, esc, tokenText: _tokenText, workStatus: _workStatus,
     })) : null;
   let _outs = [];
+  let _replyFiles = [];
   let _outAt = '';
   let _outRequest = 0, _outRetryTimer = null;
   function refreshTaskOutputs() {
@@ -384,10 +386,11 @@
     clearTimeout(_outRetryTimer); _outRetryTimer = null;
     const requirementPreview = _snap?.execution?.requirementPreview === true;
     const isCurrent = () => request === _outRequest && ref === _ref && epoch === _viewEpoch;
+    let replyFiles = [];
     const paint = files => {
       if (!isCurrent()) return;
-      const key = JSON.stringify(files);
-      if (key !== _outAt) { _outAt = key; _outs = files.slice(); _render(); }
+      const key = JSON.stringify(replyFiles.length ? [files, replyFiles] : files);
+      if (key !== _outAt) { _outAt = key; _outs = files.slice(); _replyFiles = replyFiles; _render(); }
     };
     let shouldRetry = false;
     const latestUser = (_snap?.messages || []).findLastIndex(message => message?.role === 'user');
@@ -419,6 +422,7 @@
           conversationId: _sessionId, currentTurnId: latestUser >= 0
             ? _snap.messages[latestUser].submissionId : _snap?.history?.leadingUserSubmissionId,
           historyOnly: Boolean(_snap?.localReplica),
+          onReplyFiles: rows => { replyFiles = rows; },
           ...(requirementPreview ? {
             requirementDeliveryReceipts: _snap.requirementDeliveryReceipts || {},
             onLocal: files => { if (files.length) paint(files); }, isCurrent,
@@ -1021,7 +1025,7 @@
     _wd = { dir: '', name: '准备工作区' }; _mode = 'full'; _sessionCaps = []; _sessionInputs = [];
     _pendingProposal = null; _proposalMuted = false;
     clearTimeout(_outRetryTimer); _outRetryTimer = null; _outRequest++;
-    _outs = []; _outAt = ''; _lastStatus = '';
+    _outs = []; _replyFiles = []; _outAt = ''; _lastStatus = '';
     if (_messageAttachments) _messageAttachments.clear();
     _messageAttachments = null;
     _skillPicker = null; // The composer is removed below; do not persist its old input as a new-chat draft.

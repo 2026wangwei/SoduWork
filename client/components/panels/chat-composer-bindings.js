@@ -916,7 +916,8 @@ function _bind(el) {
             typeof global.soduWorkAPI.openExternal === 'function') {
           global.soduWorkAPI.openExternal(href);
         } else if (!opened && global.ChatOutputLinks?.markdownPath(href)) {
-          global.petSay?.('这条会话中没有可打开的对应文件');
+          const previous = link.closest('.nmsg.ai[data-delivery-current="false"]') || ctx._snap?.localReplica;
+          global.petSay?.(previous ? '找不到可核验的历史原件，无法还原当时的版本' : '这条会话中没有可打开的对应文件');
         }
         return true;
       }
