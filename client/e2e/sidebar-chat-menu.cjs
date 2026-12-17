@@ -165,8 +165,18 @@ if (typeof electron === 'string') {
     await until(()=>{win=BrowserWindow.getAllWindows().find(w=>/\/desk\.html(?:[?#]|$)/.test(w.webContents.getURL()));return win;},'production desk window',60000);
     win.setContentSize(1100,760);
     await wait(`document.querySelector('#soduWorkClientAuthGate')?.checkVisibility()`, 'production login gate',45000);
-    await click('[data-auth-mode=password]');await delay(600);await fill('#soduWorkAuthAccount',ready.account);await fill('#soduWorkAuthPassword',ready.password);await click('#soduWorkClientAuthGate [type=submit]');
+    await wait(`document.querySelector('#soduWorkAuthPassword:enabled')?.checkVisibility()`, 'password login ready', 45000);
+    await fill('#soduWorkAuthAccount',ready.account);await fill('#soduWorkAuthPassword',ready.password);
+    // Only open a session in the newly authenticated document.
+    await Promise.all([
+      require('node:events').once(win.webContents, 'did-finish-load', { signal: AbortSignal.timeout(45000) }),
+      click('#soduWorkClientAuthGate [type=submit]')
+    ]);
     await wait(`!document.querySelector('#soduWorkClientAuthGate')?.checkVisibility() && !!document.querySelector('#wsProjectAdd')`,'authenticated production workspace',45000);
+    if(await js("document.querySelector('#soduworkFirstRun[open]')?.checkVisibility()")){
+      await click('#soduworkFirstRun .sw-intro-top .sw-intro-quiet');
+      await wait("!document.querySelector('#soduworkFirstRun[open]')");
+    }
     mark('full production desktop login to isolated real Hub');
     const opened=await js(`soduWorkAPI.conversationSession.open({adapterId:'pi',modelName:'platform-model',cwd:${JSON.stringify(workspace)}})`);
     assert.equal(opened.ok,true,JSON.stringify(opened));
@@ -204,8 +214,12 @@ if (typeof electron === 'string') {
     await openMenu(opened.sessionId);win.setContentSize(1050,730);await wait(`!document.querySelector('.ws-chat-menu:not([hidden])')`);assert.equal(await js(`!!document.querySelector('.ws-chat-more[aria-expanded=true]')`),false);mark('window resize dismisses menu and clears expanded state');
     await openMenu(opened.sessionId);await js(`document.querySelector('#wsSideScroll').scrollTop=0`);await delay(100);assert.equal(await js(`!!document.querySelector('.ws-chat-menu:not([hidden])')`),false);mark('scroll closes anchored menu instead of leaving stale hit targets');
     await openMenu(opened.sessionId);
-    win.webContents.reload();await wait(`!!document.querySelector('.ws-chat-row')`,'production renderer reload',45000);
-    assert.equal(await js(`[...document.querySelectorAll('.ws-chat-title')].some(e=>e.textContent==='B29 renamed successfully')`),true);assert.equal(await js(`!!document.querySelector('.ws-chat-menu:not([hidden]),.ws-chat-more[aria-expanded=true]')`),false);await openMenu(opened.sessionId);assert.ok(visibleGeometry(await menuGeometry('reopened-after-reload')));key('Escape');await wait(`!document.querySelector('.ws-chat-menu:not([hidden])')`);mark('renamed conversation persists and menu reopens cleanly after renderer reload');
+    const reloaded = require('node:events').once(win.webContents, 'did-finish-load', { signal: AbortSignal.timeout(45000) });
+    win.webContents.reload();
+    await reloaded;
+    const restoredTitle = `[data-chat-id="${opened.sessionId}"] .ws-chat-title-text`;
+    await wait(`document.querySelector(${JSON.stringify(restoredTitle)})?.textContent === 'B29 renamed successfully'`, 'renamed session after reload', 45000);
+    assert.equal(await js(`!!document.querySelector('.ws-chat-menu:not([hidden]),.ws-chat-more[aria-expanded=true]')`),false);await openMenu(opened.sessionId);assert.ok(visibleGeometry(await menuGeometry('reopened-after-reload')));key('Escape');await wait(`!document.querySelector('.ws-chat-menu:not([hidden])')`);mark('renamed conversation persists and menu reopens cleanly after renderer reload');
     report.ok=true;
   })().catch(async error=>{report.error=String(error.stack||error);await shot('failure').catch(()=>{});console.error(report.error);}).finally(async()=>{
     await require('../main/agent-runtime/process-session.js').dispose().catch(error=>{report.ok=false;report.cleanupError=String(error)});
