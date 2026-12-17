@@ -25,7 +25,7 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
   };
 
   await js('fixtureOverrides.syncConfig = () => true; void 0');
-  await go('settings');
+  await go('skin');
   for (const size of ['small', 'large', 'medium']) {
     await click('#fontSeg [data-font="' + size + '"]');
     for (const [width, height] of [[560, 440], [960, 700]]) {
@@ -42,7 +42,7 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
               singleLine:text.height <= parseFloat(getComputedStyle(button).lineHeight) + 1 };
           }) };
       })`);
-      assert.deepEqual(groups.map(group => group.rows.length), [2, 4, 4]);
+      assert.deepEqual(groups.map(group => group.rows.length), [2, 4, 2, 3]);
       const first = groups[0].rows[0];
       for (const group of groups) {
         near(group.label - first.left, 12, 'section heading inset');
@@ -62,7 +62,7 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
     const node = {runnerId:'demo', label:'示例执行机', owned:true, online:true, scope:'current-instance', agents:[{key:'pi',name:'Pi',installed:true}]};
     fixtureData.runners.runners = [node]; fixtureData.localAgentSetup = {machines:[node], modelCount:0}; void 0`);
   await go('account');
-  await edges('#personalAccountSummary', '#personalAccountContent');
+  await edges('#personalAccountContent', '[data-account-section="devices"]');
   for (const key of ['devices', 'privacy', 'security']) {
     const section = '[data-account-section="' + key + '"]';
     await edges(section + ' .ac-section-head', section + ' .ac-section-body');
@@ -131,11 +131,14 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
   await edges('.usage-grid', '.usage-analysis');
   await edges('.usage-grid', '.usage-records');
   await go('skin');
+  // The marker scales with the heading font. Measure the gutter before it.
   const skinTitleLeft = await js(`(() => {
-    const range = document.createRange(); range.selectNodeContents(document.querySelector('.skin-section-title').firstChild);
-    return range.getBoundingClientRect().left;
+    const title = document.querySelector('.skin-section-title');
+    const range = document.createRange(); range.selectNodeContents(title.firstChild);
+    return range.getBoundingClientRect().left - parseFloat(getComputedStyle(title, '::before').width)
+      - parseFloat(getComputedStyle(title).columnGap);
   })()`);
-  near(skinTitleLeft - (await rect('.skin-grid')).left, 14, 'appearance section title');
+  near(skinTitleLeft - (await rect('.skin-grid')).left, 8, 'appearance section title marker');
   await shot('appearance-groups');
   await go('shortcuts');
   for (const width of [560, 960]) {

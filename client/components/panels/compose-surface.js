@@ -6,6 +6,14 @@
       typeof window.SoduWorkI18n.translateText === 'function')
       ? window.SoduWorkI18n.translateText(value) : value;
   }
+  // Keep the panel and workspace styles in sync without a document-wide :has()
+  // dependency on the composer, which invalidates styles during chat updates.
+  function setStage(panel, stage) {
+    if (panel.dataset.stage !== stage) panel.dataset.stage = stage;
+    const root = global.document?.documentElement;
+    if (root && root.dataset.composeStage !== stage) root.dataset.composeStage = stage;
+  }
+
   function create(ctx) {
   const starterKey = () => global.SoduWorkCreation?.draftKey(ctx) || 'new';
   function _composeDraftControls() {
@@ -706,8 +714,7 @@ function _paintSetup() {
     const id = String(taskId || '').trim();
     if (!id || !global.NativeChat || typeof NativeChat.openTask !== 'function') return Promise.resolve(false);
     const label = String(title || '当前协作需求');
-    const p = panel;
-    if (p) p.dataset.stage = 'chat';
+    if (panel) setStage(panel, 'chat');
     if (global.WorkEntrySheet && typeof WorkEntrySheet.close === 'function' &&
         typeof WorkEntrySheet.active === 'function' && WorkEntrySheet.active()) {
       WorkEntrySheet.close(true, true);
@@ -749,5 +756,5 @@ function _paintSetup() {
       panel.removeEventListener('scroll', position, true); host.remove();
     } };
   }
-  global.ComposeSurface = { openCreatedTask, renderLegacyModelPicker, create, taskBridge, newSessionWorkspace, createAccessConsent, requirementPickerHost };
+  global.ComposeSurface = { setStage, openCreatedTask, renderLegacyModelPicker, create, taskBridge, newSessionWorkspace, createAccessConsent, requirementPickerHost };
 })(window);

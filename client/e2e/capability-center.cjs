@@ -273,11 +273,15 @@ if (typeof electron === 'string') {
         await checkAction(tab === 'market' ? '.cap-market-hero .primary' : '#capAddButton', id);
         if (tab === 'skills') {
           const track = await js(`(() => {
-            const s = getComputedStyle(document.querySelector('.cap-skill-card .cap-dir-switch.on'));
-            return [s.backgroundColor, s.backgroundImage];
+            const on = getComputedStyle(document.querySelector('.cap-skill-card .cap-dir-switch.on'));
+            const off = getComputedStyle(document.querySelector('.cap-skill-card .cap-dir-switch:not(.on)'));
+            return { color:on.backgroundColor, image:on.backgroundImage, off:off.backgroundImage };
           })()`);
-          if (id === 'box-biz') assert.match(track[1], /linear-gradient/, label);
-          else assert.deepEqual(track, [result.accent, 'none'], label);
+          assert.equal(track.off, 'none', label);
+          if (id === 'box-biz') {
+            assert.match(track.image, /linear-gradient/, label);
+            assert.equal(new Set(track.image.match(/rgb\([^)]+\)/g)).size, 4, 'four lid colors in the on track');
+          } else assert.deepEqual([track.color, track.image], [result.accent, 'none'], label);
         }
         colors.add(result.accent);
         fills.add(result.fill);

@@ -182,3 +182,9 @@ html[data-desk-panel="workspace"] #shortcutsPanel { overflow: hidden !important;
   #shortcutsPanel .shortcut-keycaps { justify-content: flex-start; }
 }
 @media (prefers-reduced-motion: reduce) { #shortcutsPanel .shortcut-btn, #shortcutsPanel .shortcut-row { transition: none; } }
+
+#shortcutsPanel .shortcut-filters { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 14px }
+#shortcutsPanel .shortcut-filters button { gap:8px; font-weight:500; border-radius:9px }
+#shortcutsPanel .shortcut-filters span { font-variant-numeric:tabular-nums; font-size:var(--ui-font-13,13px); color:var(--ink-3) }
+#shortcutsPanel .shortcut-filters [aria-pressed=true] { border-color:var(--accent); background:var(--action-subtle,var(--accent-soft)); color:var(--accent) }
+#shortcutsPanel .shortcut-filters [aria-pressed=true] span { color:inherit }

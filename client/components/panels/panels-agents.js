@@ -74,7 +74,7 @@ function openAgentsPanel(options) {
       '<div class="sch-head ws-page-head">' +
       '<span class="sch-h-ico">' + _AG_ICON + '</span>' +
       '<div class="sch-h-txt"><span class="sch-h-kicker" id="agKicker" data-i18n="eyebrow.agent_runtime">AGENT RUNTIME</span>' +
-      '<b class="sch-h-title" id="agTitle">Agent 管理</b>' +
+      '<b class="sch-h-title" id="agTitle">引擎管理</b>' +
       '<i class="sch-h-sub" id="agSubtitle">管理本机的 Agent、模型与可用状态</i></div>' +
       '<nav class="ag-tabs" role="tablist" aria-label="Agent 管理视图">' +
         '<button role="tab" data-agtab="agents">Agent</button>' +
@@ -207,7 +207,7 @@ function _agSyncHeader() {
   const addRuntime = p.querySelector('#agAddRuntime');
   if (addRuntime) addRuntime.hidden = true;
   if (kicker) kicker.textContent = runners ? 'EXECUTION CONTROL' : 'AGENT RUNTIME';
-  if (title) title.textContent = runners ? 'Runner 管理' : 'Agent 管理';
+  if (title) title.textContent = '引擎管理';
   if (subtitle) subtitle.textContent = runners
     ? '节点健康与接单状态'
     : '管理本机的 Agent、模型与可用状态';
@@ -249,7 +249,7 @@ async function _agLoad(force, target, notified = false) {
   if (!loaded) {
     if (runners) { _agOpen = ''; _agConfirm = ''; _agDrawerSync(); }
     box.innerHTML = '<div class="ag-load"><i></i><i></i><i></i>' +
-      '<span>' + (runners ? '正在读取运行节点…' : '正在查看本机底座…') + '</span></div>';
+      '<span>' + (runners ? '正在读取运行节点…' : '正在检测本机引擎…') + '</span></div>';
     _agTranslate(box);
   }
   let flight = !force && _agFlights[view], result;
@@ -505,9 +505,9 @@ function _agRender() {
   const machines = _agMachines();
   box.innerHTML = '<div id="agCustomAgents"></div>' +
     (machines.length ? machines.map(_agMachineHtml).join('')
-      : '<div class="ag-blank">' + _AG_ICON + '<b>本机底座暂不可用</b><span>' +
-        esc(_agData.env?.why || '当前客户端的 Runner 尚未连接，连接后会显示本机底座。') +
-        '</span><span>云端底座请在「云端电脑」中管理。</span>' +
+      : '<div class="ag-blank">' + _AG_ICON + '<b>本机引擎暂不可用</b><span>' +
+        esc(_agData.env?.why || '本机 Runner 尚未连接，连接后会显示可用引擎。') +
+        '</span><span>请在「云端环境」中管理远程执行机。</span>' +
         '<button class="btn-mini" data-arefresh>重新探测</button></div>');
   _agDrawerSync();
   const wrap = document.getElementById('agDrawerWrap');

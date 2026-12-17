@@ -150,7 +150,7 @@ const conversationSession = {
   openInApp: (ref, p) => ipcRenderer.invoke('pi-session-open-in-app', ref, p),
   workdir: () => ipcRenderer.invoke('pi-session-workdir'),
   pickWorkdir: (options) => ipcRenderer.invoke('pi-session-pick-workdir', options || {}),
-  saveWorkdir: (dir) => ipcRenderer.invoke('pi-session-save-workdir', dir),
+  saveWorkdir: (dir, options) => ipcRenderer.invoke('pi-session-save-workdir', dir, options),
   pickCwd: (options) => ipcRenderer.invoke('pi-session-pick-cwd', options || {}),
   openWorkdir: () => ipcRenderer.invoke('pi-session-open-workdir'),
   openSessionWorkdir: (ref) => ipcRenderer.invoke('pi-session-open-session-workdir', ref),
@@ -454,6 +454,13 @@ const soduWorkBridge = {
   setWindowMenuState: (state) => ipcRenderer.invoke('window-menu-state', state || {}),
   setWindowShortcuts: (state) => ipcRenderer.invoke('window-shortcuts-state', state || {}),
   openWindowMenu: (name) => ipcRenderer.invoke('window-menu-open', name),
+  onWorkspaceMotion: (callback) => {
+    const listener = (_event, state) => callback({
+      active: !!state.active, limited: !!state.limited, previewFlow: state.previewFlow === true
+    });
+    ipcRenderer.on('workspace-motion-state', listener);
+    return () => ipcRenderer.removeListener('workspace-motion-state', listener);
+  },
   onWindowMenuCommand: (callback) => {
     const allowed = new Set(['new', 'sidebar', 'history', 'website', 'about', 'quit']);
     const handler = (_event, command) => { if (allowed.has(command)) callback(command); };

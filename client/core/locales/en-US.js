@@ -525,7 +525,6 @@
     '团队概况尚未形成': 'Team overview is not ready', '当前团队没有直属下级团队。': 'This team has no direct child teams.', '快忙不过来了': 'is close to capacity',
   };
   Object.assign(messages, {
-    '图标已隐藏，可在此恢复。下次启动时将直接打开主窗口。': 'Restore the icon here. The main window will open on startup.',
     '决定任务视图窗口在桌面上占多大空间。': "Choose how much space the issue view uses on your desktop.",
     '窗口大小保持不变。': 'Window size stays the same.',
     '如 C:\\Program Files\\code': 'For example, C:\\Program Files\\code',

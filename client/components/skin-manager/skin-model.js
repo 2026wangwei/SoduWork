@@ -29,6 +29,11 @@ const SKINS = new Proxy({}, {
   }
 });
 
+function currentVisualStyle() {
+  if (cfg.visualStyle === 'flow' || cfg.visualStyle === 'minimal') return cfg.visualStyle;
+  return currentSkinId() === 'soduwork-logo' ? 'minimal' : 'flow';
+}
+
 /* Current skin ID. */
 function currentSkinId() {
   return typeof SkinRegistry !== 'undefined' ? SkinRegistry.resolveSkin(cfg).id : 'soduwork-logo';
@@ -42,6 +47,8 @@ function applySkin(skinId) {
   const s = SkinRegistry ? SkinRegistry.getSkin(skinId) : _getSkins().find(x => x.id === skinId);
   if (!s || s.legacy) return;
   const previousSkinId = cfg._lastSkinId;
+  // Resolve the pre-upgrade default once, before changing the skin it came from.
+  cfg.visualStyle ??= currentVisualStyle();
   cfg.character = s.character;
   cfg.theme = s.palette;
   cfg.tube = s.tube;

@@ -663,8 +663,8 @@ function _bind(el) {
           ? global.ChatTools.composerHasPayload(el, ctx._messageAttachments)
           : Boolean(String(input.value || '').trim());
         if ((ctx._sendState === 'sending' && !_canStop()) || ctx._stopState === 'requested') return;
-        if (ctx._stopState === 'timeout' && _canStop()) { ctx._cancel(); return; }
-        if (_canStop() && !hasPayload) { ctx._cancel(); return; }
+        // Enter queues follow-ups. Only the stop button can cancel or retry a stop.
+        if (_canStop() && !hasPayload) return;
         ctx._send();
       }
     });
@@ -686,7 +686,6 @@ function _bind(el) {
         ctx._send(); return;
       }
       if ((ctx._sendState === 'sending' && !_canStop()) || ctx._stopState === 'requested') return;
-      if (ctx._stopState === 'timeout' && _canStop()) { ctx._cancel(); return; }
       if (_canStop()) { ctx._cancel(); return; }
       ctx._send();
     });

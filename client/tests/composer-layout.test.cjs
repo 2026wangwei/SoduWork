@@ -13,6 +13,14 @@ const css = read('components/panels/work-composer.css');
 const chatCss = read('components/panels/panels-chat.css');
 const intentCss = read('components/panels/work-intent.css');
 
+test('workspace and titlebar styles read the compose stage without searching the document', () => {
+  for (const file of ['workspace/workspace-navigation.css', 'skin-manager/skin-flow.css']) {
+    const styles = read('components/' + file);
+    assert.doesNotMatch(styles, /:has\([^)]*#composePanel/, file);
+    assert.match(styles, /\[data-compose-stage=["']compose["']\]/, file);
+  }
+});
+
 test('new composer groups add/access/workspace separately from compact model and Agent controls', () => {
   assert.match(composer, /querySelector\('\.wc-tools'\)\.appendChild\(more\)/);
   assert.match(composer, /toolbarContext\.insertBefore\(permission, workspace\)/);

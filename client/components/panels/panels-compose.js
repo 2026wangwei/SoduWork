@@ -493,7 +493,7 @@
     const p = _panel();
     if (chatId) {
       _leaveStarterForHistory();
-      p.dataset.stage = 'chat';
+      global.ComposeSurface.setStage(p, 'chat');
       return global.NativeChat
         ? NativeChat.enter('', String(chatId), { ...(intentOptions || {}),
           sidebarProjectId: (intentOptions && intentOptions.sidebarProjectId) || '',
@@ -522,7 +522,7 @@
       if (cloudViewSeq !== _composeViewSeq) return false;
       if (accepted) {
         global.ComposeDirectoryPreferences?.stop();
-        p.dataset.stage = 'chat'; _attachments?.clear(); _entryContextPrompts = []; _entryPluginEditId = "";
+        global.ComposeSurface.setStage(p, 'chat'); _attachments?.clear(); _entryContextPrompts = []; _entryPluginEditId = "";
         _pluginMention?.clear?.();
         _skillPicker?.consume(selectedSkills);
         _accessConsent?.reset(); global.SessionMemoryEntry?.clear();
@@ -624,7 +624,7 @@
       global.petSay?.('FreeHand 仅支持本机对话，请先确认本次会话的完全访问权限');
       return false;
     }
-    p.dataset.stage = 'chat';
+    global.ComposeSurface.setStage(p, 'chat');
     // An unread device preference belongs to the main process; the paint fallback is not a user choice.
     const accessSupported = global.ComposeRuntime?.accessSupported?.();
     const selectedAccess = accessSupported && (_accessExplicit || accessPreference) ? _mode : '';
@@ -747,7 +747,7 @@
         onClose: remove, canConfirm,
         onConfirm: isCurrent => {
           if (!canConfirm(isCurrent)) return false;
-          _rememberComposeDraft(); remove(); p.dataset.stage = 'chat'; return true;
+          _rememberComposeDraft(); remove(); global.ComposeSurface.setStage(p, 'chat'); return true;
         },
       });
       if (button) button.disabled = false;
@@ -888,7 +888,7 @@
     } else if (intent.mode === 'task') {
       if (!allowDraftAccess(submitAdapter)) return;
       const p = _panel();
-      p.dataset.stage = 'chat';
+      global.ComposeSurface.setStage(p, 'chat');
       if (global.NativeChat && typeof NativeChat.prepare === 'function') NativeChat.prepare();
       if (global.ComposeDraft) {
         ComposeDraft.open(text, Object.assign(submittedBridge, { workIntent: intent, attachmentContext }));
@@ -963,7 +963,7 @@
     if (q.firstSendDraft) {
       _rememberComposeDraft();
       _leaveStarterForHistory();
-      p.dataset.stage = 'chat'; setTab();
+      global.ComposeSurface.setStage(p, 'chat'); setTab();
       global.WorkspaceShell?.setActiveChat?.('');
       return global.NativeChat?.openFirstSendDraft(q.firstSendDraft) === true;
     }
@@ -971,7 +971,7 @@
       _rememberComposeDraft();
       _leaveStarterForHistory();
       global.NativeChat?.reset();
-      p.dataset.stage = 'chat';
+      global.ComposeSurface.setStage(p, 'chat');
       global.WorkspaceShell.setActiveChat('');
       const host = p.querySelector('#cpChat');
       const opened = global.WorkspaceShell.mountFirstSend(q.firstSendIntentId, host);
@@ -1055,7 +1055,7 @@
     if (!q.chatId && global.NativeChat && typeof NativeChat.refreshHistory === 'function') NativeChat.refreshHistory();
     if (q.fileOpen?.file && global.NativeChat) {
       global.ComposeDirectoryPreferences?.stop();
-      p.dataset.stage = 'chat'; setTab();
+      global.ComposeSurface.setStage(p, 'chat'); setTab();
       const accessMode = global.AccessPreferences?.snapshot?.().mode === 'readonly' ? 'readonly' : 'standard';
       return NativeChat.enter('', '', {
         source: 'file-open',
@@ -1073,7 +1073,7 @@
       (q.source === 'acceptance' || q.acceptanceSession || q.acceptanceExecutionSession);
     if (q.chatId && !acceptanceTask) {
       _rememberComposeDraft();
-      p.dataset.stage = 'chat';
+      global.ComposeSurface.setStage(p, 'chat');
       setTab();
       return Promise.resolve(_enterChat('', String(q.chatId), {
         ...(q.restoreReadingPosition === false || q.focusApproval || q.taskId ? { restoreReadingPosition: false } : {}),
@@ -1124,7 +1124,7 @@
       global.ComposeDirectoryPreferences?.stop();
       if (chatOpenSeq !== _chatOpenSeq) return false;
       _accessConsent?.reset();
-      p.dataset.stage = 'chat';
+      global.ComposeSurface.setStage(p, 'chat');
       setTab();
       if (!global.NativeChat || typeof NativeChat.openTask !== 'function') {
         if (typeof petSay === 'function') petSay('\u4efb\u52a1\u4f1a\u8bdd\u6a21\u5757\u8fd8\u6ca1\u6709\u52a0\u8f7d\u5b8c\u6210');
@@ -1161,7 +1161,7 @@
     if (q.taskMode === 'create' && global.NativeChat && global.WorkEntrySheet) {
       global.ComposeDirectoryPreferences?.stop();
       _accessConsent?.reset();
-      p.dataset.stage = 'chat';
+      global.ComposeSurface.setStage(p, 'chat');
       NativeChat.prepare();
       setTab();
       return NativeChat.openWorkAction({ id: 'work.requirement.create', text: '' }, {
@@ -1174,11 +1174,11 @@
     }
     if (global.NativeChat && NativeChat.hasSession()) {
       global.ComposeDirectoryPreferences?.stop();
-      p.dataset.stage = 'chat';
+      global.ComposeSurface.setStage(p, 'chat');
       setTab();
       return NativeChat.enter('');
     }
-    p.dataset.stage = 'compose';
+    global.ComposeSurface.setStage(p, 'compose');
     setTab();
     if (historySubmissions.delete(q.historySubmission)) {
       if (!q.historyAdapterId) return submitStarter();

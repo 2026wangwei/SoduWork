@@ -382,8 +382,6 @@ html[data-desk-panel="workspace"] #schPanel .sch-body>*{width:100%;max-width:148
 
 
 
-.ws-profile-row{display:flex;flex-shrink:0;align-items:center;gap:6px}
-.ws-profile-row .ws-profile{flex:1;min-width:0;width:auto}  /* Override the full-width base rule to leave room for the update action. */
 .ws-update{flex:0 0 auto;position:relative;width:30px;height:30px;display:grid;place-items:center;
   border:1px solid color-mix(in srgb,var(--accent) 30%,var(--line-2));border-radius:9px;
   background:var(--accent-soft);color:var(--accent);cursor:pointer;
