@@ -17,7 +17,7 @@
     let modelRuntime;
     const vendorRef = name => global.SoduWorkModelChoice?.parseVendorModelRef?.(name);
     const sharedMode = state => modelRuntime?.id === state.adapterId && !state.cloudHandoff &&
-      (modelRuntime.vendorModels === true || modelRuntime.managedProvider || Array.isArray(modelRuntime.managedReasoning) ||
+      (modelRuntime.vendorModels === true || (Array.isArray(modelRuntime.managedReasoning) && modelRuntime.managedReasoning.length > 0) ||
         state.adapterId === 'pi' && (state.draftOnly ? pickedModelRow(state.selection || {}, state.model)?.reasoningLevels?.length :
           state.thinking?.supported && state.thinking.adjustable !== false && state.thinking.levels?.length)) && Boolean(effortView());
     const usesCard = state => nativeMode(state) || sharedMode(state);
