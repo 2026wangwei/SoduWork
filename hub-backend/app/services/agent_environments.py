@@ -202,16 +202,18 @@ def under(path, directory):
 
 @contextmanager
 def staging_npm(key):
-    from .managed_agents import _atomic_json
+    from .managed_agents import _atomic_json, _atomic_write
     base = agent_root(key) / "npm"
     directory = base / ("release-" + uuid.uuid4().hex)
     directory.mkdir(parents=True)
     published = False
     receipt = base / "active.json"
 
-    def read_receipt():
+    def read_receipt() -> bytes | None:
+        # A damaged receipt must not block repair. Keep its exact bytes for
+        # change detection and rollback, even when it cannot be decoded.
         try:
-            return json.loads(receipt.read_text(encoding="utf8"))
+            return receipt.read_bytes()
         except FileNotFoundError:
             return None
 
@@ -228,14 +230,14 @@ def staging_npm(key):
             reset = _INSTALLING.set(None)
             try:
                 verify()
-                if read_receipt() != record:
+                if _binding(key) != record:
                     raise RuntimeError("安装选择已更改，请重新探测。")
             except BaseException:
-                if read_receipt() == record:
+                if _binding(key) == record:
                     if previous is None:
                         receipt.unlink()
                     else:
-                        _atomic_json(receipt, previous)
+                        _atomic_write(receipt, previous)
                     published = False
                 raise
             finally:

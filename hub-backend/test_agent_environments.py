@@ -18,6 +18,41 @@ class AgentEnvironmentTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.dict(os.environ, SODUWORK_DATA_ROOT=str(self.root)))
 
+    def test_account_repair_can_replace_a_damaged_receipt_and_roll_back_exact_bytes(self):
+        key = "codex"
+        receipt = environments.agent_root(key) / "npm" / "active.json"
+        receipt.parent.mkdir(parents=True)
+        for previous in (b'{"directory":', b"\xff", b"null", b""):
+            with self.subTest(previous=previous):
+                receipt.write_bytes(previous)
+                self.assertFalse(environments.owns_npm(key))
+                with self.assertRaisesRegex(RuntimeError, "unusable"), environments.staging_npm(key) as publish:
+                    stage = environments.prefix(key)
+
+                    def reject(expected=stage):
+                        self.assertEqual(environments.prefix(key), expected)
+                        raise RuntimeError("unusable")
+
+                    publish(verify=reject)
+                self.assertEqual(receipt.read_bytes(), previous)
+                self.assertFalse(stage.exists())
+                with environments.staging_npm(key) as publish:
+                    fresh = environments.prefix(key)
+                    publish(verify=lambda expected=fresh: self.assertEqual(environments.prefix(key), expected))
+                self.assertEqual(environments.prefix(key), fresh)
+
+    def test_damaged_receipt_changed_during_staging_is_never_replaced(self):
+        key = "codex"
+        receipt = environments.agent_root(key) / "npm" / "active.json"
+        receipt.parent.mkdir(parents=True)
+        receipt.write_bytes(b'{"old":')
+        with self.assertRaises(RuntimeError), environments.staging_npm(key) as publish:
+            stage = environments.prefix(key)
+            receipt.write_bytes(b'{"other":')
+            publish(verify=lambda: self.fail("A newer receipt must block publication"))
+        self.assertEqual(receipt.read_bytes(), b'{"other":')
+        self.assertFalse(stage.exists())
+
     def test_account_publish_checks_real_selection_and_restores_receipt(self):
         key = "codex"
         for has_previous in (False, True):
