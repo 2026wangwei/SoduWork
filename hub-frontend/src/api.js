@@ -374,7 +374,9 @@ export const api = {
   pluginAccessCandidates: (id) => call('GET', '/admin/plugins/' + encodeURIComponent(id) + '/access-candidates'),
   updatePluginAccessPolicy: (id, body) => call('PATCH', '/admin/plugins/' + encodeURIComponent(id) + '/access-policy', body),
   updatePluginCatalogPolicy: (id, body) => call(
-    'PATCH', '/admin/plugins/' + id + '/catalog-policy', body),
+    'PATCH', '/admin/plugins/' + encodeURIComponent(id) + '/catalog-policy', body),
+  previewPluginCover: (id, body) => call(
+    'POST', '/admin/plugins/' + encodeURIComponent(id) + '/cover-preview', body),
   pluginRecommendation: (id) => call('GET', '/admin/plugins/' + encodeURIComponent(id) + '/recommendation'),
   deletePlugin: (id, force = false) => call('DELETE', '/admin/plugins/' + encodeURIComponent(id) + (force ? '?force=true' : '')),
   pluginCategories: () => call('GET', '/admin/plugins/categories'),

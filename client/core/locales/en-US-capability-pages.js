@@ -9,6 +9,8 @@
     "其他插件": "Other plugins",
     "全部来源": "All sources",
     "精选插件": "Featured plugin",
+    "暂停轮播": "Pause slideshow",
+    "继续轮播": "Resume slideshow",
     "查看插件": "View plugin",
     "仅看未安装": "Not installed",
     "暂无未安装的插件": "All plugins are installed",
