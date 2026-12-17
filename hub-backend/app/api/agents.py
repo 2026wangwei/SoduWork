@@ -302,8 +302,10 @@ async def post_agent_install(
             return {"jobId": agent_setup.start_install(key, "uninstall")}
         except ValueError:
             raise HTTPException(status_code=404, detail="找不到该执行机的受管安装记录。") from None
+    if repair:
+        return {"jobId": agent_setup.start_install(key, action, repair=True)}
     return {"jobId": agent_setup.start_install(key, action, owner_id=str(client.id))
-            if action.startswith("login") else agent_setup.start_install(key, action, **repair)}
+            if action.startswith("login") else agent_setup.start_install(key, action)}
 
 
 async def _setup_model(session, client, key, name):

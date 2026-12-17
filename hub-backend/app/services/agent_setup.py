@@ -1011,7 +1011,7 @@ def _acp_install_issue(jid: str, key: str, executable: str) -> str:
     try:
         with tempfile.TemporaryDirectory(prefix="soduwork-acp-install-") as workspace:
             prof = _PROFILES[key]
-            cfg = {"local_cli": key, "local_workspace_root": workspace}
+            cfg: dict = {"local_cli": key, "local_workspace_root": workspace}
             if key == "codex":
                 cfg["accessPolicy"] = {"mode": "readonly"}
             args = prof["start"]("", "work", workspace, cfg)
@@ -1068,7 +1068,7 @@ def _openclaw_install_issue(jid: str, executable: str, version: str) -> str:
 def _codex_repair_cli() -> str:
     """Pin a working external CLI only for an explicit adapter repair, before staging."""
     from . import codex_account_acp as account
-    errors = []
+    errors: list[Exception] = []
     executable = _bin_of("codex", errors=errors)
     issue = _runtime_issue("codex")
     if errors or issue == _CODEX_LOOKUP_ISSUE:
