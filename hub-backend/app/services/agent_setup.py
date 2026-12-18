@@ -11,6 +11,7 @@ import logging
 import os
 import platform
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -933,6 +934,37 @@ def _stream(jid: str, argv: list[str], *, cwd: str | None = None, env: dict | No
 
 
 # ---- Install / uninstall / update ----
+_SHARED_NPM_AGENTS = {"codex", "codex-harness", "kimi", "qwen", "dsh"}
+
+
+def _shared_npm_targets(key: str) -> tuple[Path, ...]:
+    """Capture only the package names and shims owned by this shared-prefix operation."""
+    spec = _SPECS[key]
+    root = Path(agent_npm_runtime.private_root(shared=True))
+    directory = Path(agent_npm_runtime.private_bin_dir(agent_npm_runtime.private_prefix(shared=True)))
+    names = ["codex"] if key == "codex" else acp_agents.CATALOG[key]["bins"]
+    commands = {Path(name).stem for name in names}
+    suffixes = ("", ".cmd", ".ps1", ".exe") if _WIN else ("",)
+    packages = [root / pkg for pkg in (spec["pkg"], *spec.get("previousPackages", ()))]
+    shims = [directory / (command + suffix) for command in commands for suffix in suffixes]
+    return tuple(packages + shims)
+
+
+def _shared_npm_present(key: str, targets: tuple[Path, ...]) -> bool:
+    for target in targets:
+        try:
+            info = target.lstat()
+        except FileNotFoundError:
+            continue
+        # Removing the personal Codex wrapper can leave an empty directory beside the shared native package.
+        if key == "codex" and stat.S_ISDIR(info.st_mode) and not getattr(info, "st_reparse_tag", 0):
+            with os.scandir(target) as entries:
+                if next(entries, None) is None:
+                    continue
+        return True
+    return False
+
+
 def can_uninstall(key: str) -> bool:
     """Pi is required even when its bundled payload is absent or being repaired."""
     spec = _SPECS.get(key) or {}
@@ -940,6 +972,11 @@ def can_uninstall(key: str) -> bool:
         return agent_python_packages.owns_install(key)
     if spec.get("nativeRelease"):
         return acp_native_packages.owns_install(key)
+    if key in _SHARED_NPM_AGENTS:
+        try:
+            return agent_environments.owns_npm(key) or _shared_npm_present(key, _shared_npm_targets(key))
+        except OSError:
+            return False
     if spec.get("installer") == "npm" and spec.get("probe") == "acp":
         return _private_acp_package(key)
     return key in _SPECS and key != "pi" and spec.get("installer") != "manual" and not is_bundled(key)
@@ -962,7 +999,8 @@ def start_install(key: str, action: str, *, owner_id: str = "", repair: bool = F
         _done(jid, False, issue)
         return jid
     if action == "uninstall" and not can_uninstall(key):
-        detail = ("请通过原安装渠道卸载此外部底座。" if _SPECS[key].get("probe") == "acp"
+        external = key in _SHARED_NPM_AGENTS or _SPECS[key].get("probe") == "acp"
+        detail = ("未确认受管安装，外部底座请通过原安装渠道卸载。" if external
                   else "该底座是 SoduWork 必需组件，不能单独卸载。")
         _done(jid, False, detail)
         return jid
@@ -1181,7 +1219,17 @@ def _run_npm_installation(jid: str, key: str, action: str, repair: bool = False)
 
 @agent_npm_runtime.serial_install
 def _run_npm(jid: str, key: str, action: str, *, publish=None, external: str = "") -> None:
-    if action == "uninstall" and not can_uninstall(key):
+    targets: tuple[Path, ...] = ()
+    if action == "uninstall" and key in _SHARED_NPM_AGENTS:
+        targets = _shared_npm_targets(key)
+        try:
+            if not _shared_npm_present(key, targets):
+                _done(jid, False, "未找到受管安装，外部程序请通过原安装渠道卸载。", 2)
+                return
+        except OSError:
+            _done(jid, False, "无法核实受管安装，请检查目录权限后重试。", 2)
+            return
+    elif action == "uninstall" and not can_uninstall(key):
         _done(jid, False, "该底座是 SoduWork 必需组件，不能单独卸载。")
         return
     spec = _SPECS.get(key) or {}
@@ -1283,21 +1331,31 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None, external: str = "
                     detail += "这台执行机仍可使用外部安装的执行程序。"
                 _done(jid, True, detail, code)
             return
+        if targets and code == 0:
+            try:
+                if _shared_npm_present(key, targets):
+                    _done(jid, False, "受管目录中仍有此底座的文件，请重新卸载。", 2)
+                    return
+            except OSError:
+                _done(jid, False, "无法核实卸载结果，请检查目录权限后重试。", 2)
+                return
         if code == 0 and key == "dsh":
             try:
                 dsh_runtime.remove_host(_data_root())
             except Exception as exc:  # noqa: BLE001
                 _done(jid, False, "适配器已卸载，但 SoduWork 运行时清理失败：" + str(exc)[:220], 2)
                 return
-        # Verify executable removal after uninstall; npm's exit code alone is insufficient.
-        # Leftover executables may remain runnable.
-        left = _bin_of(key)
-        if code == 0 and not left:
-            _done(jid, True, "卸干净了", code)
-        elif code == 0:
+        if code:
+            _done(jid, False, f"卸载失败（npm 退出码 {code}）", code)
+        elif targets:
+            detail = "已卸载受管安装。"
+            if _bin_of(key):
+                detail += "执行机上仍有其他安装的执行程序。"
+            _done(jid, True, detail, code)
+        elif left := _bin_of(key):
             _done(jid, False, "npm 说卸掉了，但可执行文件还在：" + left, code)
         else:
-            _done(jid, False, f"卸载失败（npm 退出码 {code}）", code)
+            _done(jid, True, "卸干净了", code)
         return
     # Install and update use the catalog pin when one is declared; other
     # packages retain their existing latest-version behavior.
