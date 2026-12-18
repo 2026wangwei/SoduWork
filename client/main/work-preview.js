@@ -655,8 +655,14 @@ async function show(event, raw) {
   const owner = ownerFor(event);
   const id = cleanTabId(payload.tabId);
   if (!owner || !id) return { ok: false, reason: '工作画布没有准备好' };
+  // ResizeObserver repaints the current page while an authorized reload may
+  // still be waiting for its reader. A new source or tab must supersede it.
+  const shown = owner.views.get(id);
+  const layoutOnly = owner.active === id && shown?.sourceKind === 'file' && shown.shownOrder === owner.showOrder &&
+    (!payload.ref || payload.ref === shown.ref) && !payload.kind && !payload.url && !payload.target &&
+    !payload.artifactId && !payload.reload && !payload.appBridge && !shown.appBridge;
   const opening = {};
-  const order = ++owner.showOrder;
+  const order = layoutOnly ? owner.showOrder : ++owner.showOrder;
   owner.pendingShows.set(id, opening);
   const pendingLease = ownerSession(owner);
   const lease = pendingLease && typeof pendingLease.then === 'function' ? await pendingLease : pendingLease;
@@ -688,7 +694,8 @@ async function show(event, raw) {
         loginWebsite && requestedTarget && item.loginWebsite !== requestedTarget))) return closedResult();
   item = item || createView(owner, id, requestedBridge, false, null, null, loginWebsite && requestedTarget);
   if (requestedBridge) item.appBridge = requestedBridge;
-  const generation = item.showGeneration = (item.showGeneration || 0) + 1;
+  if (!layoutOnly) item.showGeneration = (item.showGeneration || 0) + 1;
+  const generation = item.showGeneration;
   item.ref = String(nextRef || item.ref || '');
   item.label = String(payload.label || item.label || '').slice(0, 160);
   item.artifactId = String(payload.artifactId || item.artifactId || '');
@@ -752,6 +759,7 @@ async function show(event, raw) {
     // while a nested confirmation temporarily hides all native views.
     if (!owner.active) owner.active = id;
   } else owner.active = id;
+  item.shownOrder = order;
   const bounds = setBounds(owner, item, payload.bounds || {});
   syncVisibility(owner);
   if (target) item.sourceKind = payload.kind === 'artifact' || payload.kind === 'file' ? 'file' : 'url';
@@ -772,6 +780,16 @@ function current(event, raw) {
   return owner && id ? { owner, item: owner.views.get(id) } : { owner, item: null };
 }
 
+function pinnedPage(item, original) {
+  if (item.sourceKind !== 'file' || !/^version:[a-f0-9]{64}$/.test(item.artifactId)) return null;
+  try {
+    const page = new URL(original), entry = new URL(item.requested);
+    if (!/^https?:$/.test(entry.protocol) || page.origin !== entry.origin || page.pathname !== entry.pathname ||
+        page.username || page.password) return null;
+    return page;
+  } catch { return null; }
+}
+
 async function command(event, raw) {
   const payload = raw || {};
   const found = current(event, payload);
@@ -786,8 +804,7 @@ async function command(event, raw) {
   else if (action === 'forward' && history.canGoForward()) history.goForward();
   else if (action === 'reload') {
     const original = wc.getURL();
-    const pinned = item.sourceKind === 'file' && original === item.requested &&
-      /^version:[a-f0-9]{64}$/.test(item.artifactId);
+    const pinned = pinnedPage(item, original);
     if (!pinned) wc.reload();
     else {
       const source = sessions.get(item.ref);
@@ -799,8 +816,12 @@ async function command(event, raw) {
       if (!restored) wc.reload();
       else if (!restored.ok) return restored;
       else {
+        // Only the authorized reader supplies the new server and mount.
+        const target = new URL(restored.url);
+        target.search = pinned.search;
+        target.hash = pinned.hash;
         item.requested = restored.url;
-        loadTarget(owner, item, restored.url);
+        loadTarget(owner, item, target.href);
       }
     }
   }

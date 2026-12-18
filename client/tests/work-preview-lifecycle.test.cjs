@@ -281,6 +281,47 @@ test('restored website tabs own separate readers and discard stale recovery resu
   }
 });
 
+test('restoring a pinned page preserves page state across layout updates, but never follows another URL', async () => {
+  const artifactId = 'version:' + 'b'.repeat(64);
+  const original = 'http://127.0.0.1:8001/old/index.html';
+  const restored = 'http://127.0.0.1:8002/fresh/index.html';
+  for (const suffix of ['', '#section', '?page=2', '?next=https%3A%2F%2Fexample.test#part']) {
+    const pending = deferred();
+    let closes = 0;
+    const f = fixture({ artifact: async () => ({ ok: true, url: original }), recoverPreview: () => pending.promise });
+    await f.show({ kind: 'artifact', artifactId, url: undefined });
+    const wc = f.views[0].originalContents;
+    wc.url += suffix;
+    wc.emit('did-navigate-in-page');
+    wc.reload = () => assert.fail('must not reload the expired URL');
+    const reload = f.call('command', { tabId: 'tab', action: 'reload' });
+    await flush();
+    for (const width of [510, 520]) {
+      const resized = await f.show({ url: undefined, bounds: { width, height: 300 } });
+      assert.equal(resized.bounds.width, width);
+    }
+    pending.resolve({ url: restored, close: () => { closes++; } });
+    assert.equal((await reload).ok, true);
+    assert.equal(wc.url, restored + suffix);
+    assert.equal(closes, 0);
+    f.call('destroy', '');
+    assert.equal(closes, 1);
+  }
+  const f = fixture({ artifact: async () => ({ ok: true, url: original }),
+    recoverPreview: () => assert.fail('another origin or path must not reopen the archive') });
+  await f.show({ kind: 'artifact', artifactId, url: undefined });
+  const wc = f.views[0].originalContents;
+  let reloads = 0;
+  wc.reload = () => { reloads++; };
+  for (const url of ['http://127.0.0.1:8003/old/index.html#x', 'http://127.0.0.1:8001/old/other.html?x']) {
+    wc.url = url;
+    assert.equal((await f.call('command', { tabId: 'tab', action: 'reload' })).ok, true);
+    assert.equal(wc.url, url);
+  }
+  assert.equal(reloads, 2);
+  f.call('destroy', '');
+});
+
 test('a changing artifact source retries one read in the original session while its tab is still selected', async () => {
   const changed = () => Object.assign(Error('Source changed'), { code: 'ARTIFACT_SOURCE_CHANGED' });
   for (const interrupt of ['none', 'hide', 'replace', 'replace-before-success', 'denied']) {
