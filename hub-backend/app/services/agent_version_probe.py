@@ -11,13 +11,20 @@ import shutil
 import threading
 import time
 from concurrent.futures import Future
-from typing import Callable, Iterable
+from typing import Callable, Iterable, NamedTuple
 
 TTL_SECONDS = 60.0
 MAX_ENTRIES = 128
+
+
+class ProbeResult(NamedTuple):
+    version: str = ""
+    timed_out: bool = False
+
+
 _lock = threading.Lock()
-_values: dict[tuple, tuple[float, str]] = {}
-_pending: dict[tuple, Future[str]] = {}
+_values: dict[tuple, tuple[float, ProbeResult]] = {}
+_pending: dict[tuple, Future[ProbeResult]] = {}
 
 
 def _file_identity(value: str) -> tuple:
@@ -46,11 +53,24 @@ def _key(executable: str, args: list[str], files: Iterable[str]) -> tuple:
 
 
 def probe(executable: str, args: list[str], *, run: Callable,
-          files: Iterable[str] = (), timeout: int = 15, ttl: float = TTL_SECONDS,
+          files: Iterable[str] = (), timeout: int = 15, ttl: float | None = None,
           refresh: bool = False, failure_ttl: float = 0) -> str:
-    """Coalesce concurrent checks; retry failures immediately by default."""
+    """Return only the version for callers that do not need failure details."""
+    def run_version(*args, **kwargs):
+        return ProbeResult(str(run(*args, **kwargs) or "").strip())
+
+    return probe_result(executable, args, run=run_version, files=files, timeout=timeout,
+                        ttl=ttl, refresh=refresh, failure_ttl=failure_ttl).version
+
+
+def probe_result(executable: str, args: list[str], *, run: Callable[..., ProbeResult],
+                 files: Iterable[str] = (), timeout: int = 15, ttl: float | None = None,
+                 refresh: bool = False, failure_ttl: float = 0) -> ProbeResult:
+    """Share the complete outcome with waiting callers and subsequent cache hits."""
     if not executable:
-        return ""
+        return ProbeResult()
+    if ttl is None:
+        ttl = TTL_SECONDS
     files = tuple(files)
     key = _key(executable, args, files)
     with _lock:
@@ -66,17 +86,17 @@ def probe(executable: str, args: list[str], *, run: Callable,
     if not owner:
         return future.result()
 
-    value = ""
+    value = ProbeResult()
     unchanged = False
     try:
-        value = str(run(executable, list(args), timeout=timeout) or "").strip()
-        if not value:
+        value = run(executable, list(args), timeout=timeout)
+        if not value.version:
             ttl = failure_ttl
         unchanged = ttl > 0 and key == _key(executable, args, files)
     except Exception:
         # Match the underlying bounded version helper's empty failure result.
         # Waiting callers are released and the next call can immediately retry.
-        value = ""
+        value = ProbeResult()
     finally:
         with _lock:
             if unchanged:
