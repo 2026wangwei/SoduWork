@@ -75,6 +75,7 @@ async function projectSummary(file, stat, project, wanted, oversized, branchChoi
       header = entry;
       continue;
     }
+    if (entry.type === 'message' && entry.soduworkInherited === true) continue;
     turn.observe(entry);
     if (Object.hasOwn(entry, 'parentId')) choice = branchChoices.get(entry.parentId);
     if (entry.type === 'custom' && entry.customType === 'soduwork.model.selection')

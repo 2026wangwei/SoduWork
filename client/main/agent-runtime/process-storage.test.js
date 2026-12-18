@@ -104,3 +104,18 @@ test('a symlinked archive directory is rejected before the SDK can create anythi
   await assert.rejects(plan(f.app, f.cwd, 'Denied path', owner), { code: 'INVALID_ARCHIVE_PLAN' });
   assert.deepEqual(fs.readdirSync(external), []);
 });
+
+test('a fork is an immediately resumable native session without a new model turn', async t => {
+  const f = await fixture(t);
+  const turns = [['first', 'done'], ['second', '🧪'.repeat(72000)]];
+  const result = await commit(f.app, f.planned, turns);
+  const sdk = await import('@earendil-works/pi-coding-agent');
+  const manager = sdk.SessionManager.open(result.file, path.dirname(result.file));
+  assert.equal(manager.getSessionId(), f.planned.id);
+  const rows = manager.buildSessionContext().messages;
+  assert.deepEqual(rows.map(m => m.role), ['user', 'assistant', 'user', 'assistant']);
+  assert.deepEqual(rows.map(m => m.content[0].text), turns.flat());
+  assert.equal(manager.getEntries().filter(e => e.soduworkInherited).length, 4);
+  assert.equal(fs.existsSync(path.join(f.root, 'pi-agent', 'models.json')), false);
+  assert.equal(abandon(f.app, f.planned).abandoned, true);
+});

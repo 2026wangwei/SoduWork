@@ -1467,6 +1467,22 @@ class LocalStartupTests(unittest.TestCase):
         with patch.object(start, 'check_dependencies'), patch.object(start, 'prepare_desktop', side_effect=KeyboardInterrupt):
             self.assertEqual(start.main(['--prepare-runtime', 'electron', '--data-dir', str(self.state)]), 130)
 
+    def test_local_fork_flags_are_opt_in_and_desktop_only(self):
+        start.initialize(self.state, 'owner')
+        flags = dict.fromkeys(('SODUWORK_LOCAL_FORK', 'SODUWORK_FORK_SHARED', 'SODUWORK_FORK_WORKTREE',
+                               'SODUWORK_FORK_MEMORY', 'SODUWORK_FORK_RECALL'), '1')
+        for enabled in ('0', '1'):
+            with patch.dict(os.environ, {**flags, 'SODUWORK_LOCAL_FORK': enabled, 'SODUWORK_FORK_TEST': '1'}), \
+                    patch.object(start.subprocess, 'Popen') as popen:
+                service = start.runtime_environment(self.state, {'adminUser': 'owner', 'authSecret': 'x' * 48},
+                                                    'fixture-only-password', '127.0.0.1', 18990)
+                start.launch_desktop(self.state, self.state / 'application/client', service,
+                                     'http://127.0.0.1:18990', io.BytesIO())
+                desktop = popen.call_args.kwargs['env']
+                self.assertFalse(flags.keys() & service.keys())
+                self.assertNotIn('SODUWORK_FORK_TEST', desktop)
+                self.assertEqual({key: desktop[key] for key in flags if key in desktop}, flags if enabled == '1' else {})
+
     def test_desktop_profile_targets_the_started_service_without_inherited_credentials(self):
         start.initialize(self.state, 'owner')
         env = start.runtime_environment(self.state, {'adminUser': 'owner', 'authSecret': 'x' * 48},

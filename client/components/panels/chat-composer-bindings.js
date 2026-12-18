@@ -855,13 +855,14 @@ function _bind(el) {
       if (!e.target.matches('[data-chat-app]') || !['Enter', ' '].includes(e.key)) return;
       e.preventDefault(); e.target.click();
     });
-    function handleMessageContent(e) {
+    function handleMessageContent(e, historyPage) {
       const attachmentImage = e.target.closest('[data-catt-message-image]');
       const attachmentFile = e.target.closest('[data-catt-message-file]');
       if (attachmentImage || attachmentFile) {
         if (!global.ConversationAttachments) return true;
-        const ref = ctx._ref, epoch = ctx._viewEpoch, owner = ctx._draftScopeEpoch;
-        const isCurrent = () => ctx._ref === ref && ctx._viewEpoch === epoch && ctx._draftScopeEpoch === owner;
+        const ref = historyPage?.ref || ctx._ref, epoch = ctx._viewEpoch, owner = ctx._draftScopeEpoch;
+        const isCurrent = () => ctx._viewEpoch === epoch && ctx._draftScopeEpoch === owner &&
+          (historyPage ? e.target.isConnected && global.LocalChatFork.pageFor(e.target) === historyPage : ctx._ref === ref);
         const options = { ref, api: ctx._api(), isCurrent, say: text => { if (isCurrent()) global.petSay?.(text); } };
         if (attachmentImage) void ConversationAttachments.openMessageImage(attachmentImage, options);
         else void ConversationAttachments.openMessageFile(attachmentFile, options);
@@ -939,6 +940,42 @@ function _bind(el) {
     // Archived pages expose reading actions. Live task and session commands
     // stay delegated to the active message list.
     el.querySelector('#nchatScroll').addEventListener('click', event => {
+      const page = global.LocalChatFork?.pageFor?.(event.target);
+      if (page) {
+        if (handleMessageContent(event, page)) return;
+        if (handleLibraryAction(event.target)) return;
+        if (global.ChatTools.toggleGroup(event.target, page.groups)) return;
+        const link = event.target.closest('.nmd a[href],.nmd a[data-output-href]');
+        if (link) {
+          event.preventDefault();
+          const href = link.getAttribute('data-output-href') || link.getAttribute('href');
+          if (/^https?:\/\//i.test(href)) {
+            if (!global.ChatWorkbench?.openLink(href)) global.soduWorkAPI?.openExternal?.(href);
+          } else global.petSay?.('找不到可核验的历史原件，无法还原当时的版本');
+          return;
+        }
+        const preview = outputPreviewButton(event.target);
+        if (preview) return global.ChatWorkbench?.openOutput(preview.dataset.openApp, { source: preview });
+        const thinking = event.target.closest('[data-think]');
+        if (thinking) return thinking.setAttribute('aria-expanded', String(thinking.closest('.nthink').classList.toggle('open')));
+        const tool = event.target.closest('[data-tool]');
+        if (tool) {
+          const item = page.snapshot.tools.find(t => String(t.id) === tool.dataset.tool);
+          const box = tool.closest('.ntool');
+          if (item?.name === 'write' && typeof item.args?.content === 'string' && global.LocalChatFork.openWrite(item)) return;
+          const kind = item && global.ChatTools?.render(item);
+          if (kind?.readSnapshot && global.ChatTools.openSide(item)) return;
+          const body = box?.querySelector('.ntool-body');
+          if (body && !body.hasChildNodes()) {
+            if (kind?.body) body.innerHTML = kind.body;
+            else body.textContent = item?.result || '这一步没有可显示的详细内容。';
+          }
+          box?.classList.toggle('open');
+        }
+        const action = event.target.closest('[data-delivery-export-version],[data-delivery-reveal],[data-delivery-archive],[data-delivery-retry]');
+        if (action) void global.ChatDeliveries?.handle(action, ctx._api(), page.ref);
+        return;
+      }
       if (!event.target.closest('.nchat-archive') || handleMessageContent(event) || openMarkdownLink(event)) return;
       if (handleLibraryAction(event.target)) return;
       if (handleDeliveryAction(event.target)) return;
@@ -972,6 +1009,8 @@ function _bind(el) {
         }
         return;
       }
+      const localBranch = e.target.closest('[data-local-fork]');
+      if (localBranch) { global.LocalChatFork?.reply(ctx, localBranch); return; }
       const branchButton = e.target.closest('[data-branch-conversation]');
       if (branchButton) {
         if (ctx._ref) void global.ChatCloudHandoff?.branch?.(ctx._ref);

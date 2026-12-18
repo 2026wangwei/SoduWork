@@ -378,6 +378,7 @@
       ctx._ref = openedRef;
       attachedRef = openedRef;
       ctx._sessionId = openedSessionId;
+      if (chatId) global.LocalChatFork?.reopen(openedSessionId, ctx);
       if (ctx._draftKey === 'new' || ctx._draftKey === 'file-input' || !ctx._draftKey) ctx._draftKey = openedSessionId;
       if (!chatId) {
         const draftIds = Array.isArray(ctx._pendingLibraryIds) ? ctx._pendingLibraryIds.slice() : [];
@@ -1005,6 +1006,7 @@
     const accessEpoch = ctx._viewEpoch, sendScopeEpoch = ctx._draftScopeEpoch, sendOwnerScope = ctx._draftOwnerScope();
     const previousPreflight = ctx._sendPreflight;
     const ordinaryFirst = global.ChatSessionController?.ordinaryFirstSend?.(ctx, sendOptions);
+    if (ctx._sessionOptions.localForkId && !ctx._sessionId && !ordinaryFirst) return false;
     const composerPreflight = textOverride == null || ordinaryFirst ? { view: accessEpoch, scope: sendScopeEpoch, owner: sendOwnerScope } : null;
     if (composerPreflight && previousPreflight?.view === accessEpoch &&
         previousPreflight.scope === sendScopeEpoch && previousPreflight.owner === sendOwnerScope) return false;
@@ -1361,6 +1363,7 @@
         refusedBeforeOpen = admission?.row?.status === 'failed' && !admission.row.sessionId && admission.row.attemptId === attemptId;
         if (!admission?.ok) throw Error(admission?.reason || '首条消息未保存');
         saved = true;
+        if (open.localForkId) global.LocalChatFork?.finish(open.localForkId);
         if (currentSendView()) {
           composerPreflight.firstStage = 'opening';
           if (admission.attachmentWarnings?.length) global.petSay?.(admission.attachmentWarnings[0]);

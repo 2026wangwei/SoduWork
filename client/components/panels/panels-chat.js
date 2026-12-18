@@ -858,7 +858,9 @@
       : '';
     const nextDraftKey = inputFiles.length ? 'file-input' : String(chatId || launchOptions.sessionId || launchOptions.conversationId ||
       homeDraft?.key || activeDraftKey || 'new').trim() || 'new';
-    if (chatId && (_ref || _sessionId || _busy) && (String(chatId) !== _sessionId || (_busy && !_ref))) reset();
+    // An unsent fork owns a transcript and input listeners before it has a native handle.
+    if (chatId && (_ref || _sessionId || _busy || _sessionOptions.localForkId) &&
+        (String(chatId) !== _sessionId || (_busy && !_ref))) reset();
     else if (chatId && String(chatId) !== _sessionId) {
       // New navigation invalidates earlier asynchronous history restoration, even from an empty page.
       _viewEpoch += 1;
@@ -989,6 +991,8 @@
     return true;
   }
   function reset() {
+    global.LocalChatFork?.closeHistory?.();
+    if (_sessionOptions.localForkId) global.LocalChatFork?.finish(_sessionOptions.localForkId);
     _dismissHistoryWait();
     global.ConversationAttachments?.closeMessagePreview?.();
     if (_ref && _sessionId) _readingPosition?.leave?.(_sessionId, _draftOwnerScope());
@@ -1116,6 +1120,19 @@
     };
   }
   function hasSession() { return !!(_ref || _sessionId); }
+  function openLocalFork(row) {
+    reset();
+    _draftKey = 'local-fork:' + row.id;
+    _sessionOptions = { localForkId: row.id, adapterId: 'pi', cwd: row.cwd, mode: 'chat' };
+    _wd = { dir: row.cwd, name: row.commit ? '独立 Git 工作树' : row.cwd || '临时工作区' };
+    prepare(_sessionOptions);
+    _restoreConversationDraft(_draftKey);
+    global.ChatChrome?.resume?.(row.title || '聊天分支');
+    _render();
+    global.LocalChatFork.history(row, context);
+    global.LocalChatFork.edit(row, document.getElementById('nchatInput'));
+    return true;
+  }
   function openFirstSendDraft(row) {
     if (firstSendEditState(row, false) !== 'starter') return false;
     reset();
@@ -1233,7 +1250,7 @@
     rememberComposerDraft: _rememberConversationDraft,
     restoreComposerDraft: _restoreConversationDraft,
     withDraftRestore: _withConversationDraftRestore,
-    firstSendEditState, restoreFirstSendForEdit, openFirstSendDraft,
+    firstSendEditState, restoreFirstSendForEdit, openFirstSendDraft, openLocalFork,
     getDraft: (key) => _conversationDraftText(key),
     getDraftSkills: (key) => _conversationDraftSkills(key),
     clearDraft: (key) => _clearConversationDraft(key),

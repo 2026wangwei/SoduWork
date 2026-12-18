@@ -207,6 +207,8 @@
     if (restoringDraft) return;
     _loadConversationDrafts();
     const resolvedKey = draftKey(key || _draftKeyForCurrentSession());
+    // Unsent forks use the owner-bound journal and must not evict any ordinary drafts.
+    if (resolvedKey.startsWith('local-fork:')) return;
     const text = String(value || '');
     const skills = _skillDraftNames(selections === undefined ? ctx._conversationDrafts.get(resolvedKey)?.skills : selections);
     const firstSendRetry = ctx._conversationDrafts.get(resolvedKey)?.firstSendRetry;
@@ -252,7 +254,7 @@
     if (restoringDraft) return;
     const controls = composer || _draftComposer(), input = controls.input;
     const resolvedKey = draftKey(key || _draftKeyForCurrentSession());
-    if (!input) return;
+    if (!input || resolvedKey.startsWith('local-fork:')) return;
     // Persist the complete logical body once. Input-card Files are a view of
     // that body and must not be restored alongside the same saved text.
     const files = _ordinaryDraftFiles(controls.attachments?.files?.());

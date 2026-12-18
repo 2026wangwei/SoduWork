@@ -203,6 +203,18 @@ Runner conversations distinguish queue waiting, execution-environment startup an
 
 Closing a conversation automation form preserves a draft card at its original position in the transcript, with **Continue editing** to restore the saved fields. Reopening the conversation retains that entry and its collapsed state. Closing or reopening a draft does not create a schedule.
 
+## Local chat forks (experimental)
+
+Set `SODUWORK_LOCAL_FORK=1` for the desktop development profile. From a completed local Pi chat, choose **… → Fork** in the sidebar, or choose **… → Branch to new chat** below an answer to stop at that reply. Each action creates a regular chat in the same sidebar project. It has its own ID and title immediately. You can fork it again before sending. Titles use (2), (3) and so on. Renaming starts a new sequence.
+
+The Pi archive stores the conversation pairs, subject to any exclusions saved by earlier versions. Normal model context limits apply. Original cards, images and available file versions are loaded through authorized history references. A missing source can limit playback or preview. Creation makes no model request, replays no tools and transfers no approvals.
+
+Temporary chats get separate directories. Set `SODUWORK_FORK_SHARED=1` to allow a verified existing project folder. Edits in a shared folder affect both chats. Private delivery directories stay separate. `SODUWORK_FORK_WORKTREE=1` retains the optional detached checkout in the local service, outside the menus. It uses a verified commit and leaves uncommitted changes in place. Cloud forks are unavailable.
+
+`SODUWORK_FORK_MEMORY=1` enables separate branch summaries and local evidence indexing. `SODUWORK_FORK_RECALL=1` enables retrieval using that index. Only new, eligible turns count towards branch learning. Personal memory controls and ordinary summary budgets stay unchanged. Retrieval uses local rules and makes no extra model calls.
+
+For isolated Electron tests, set the local, shared, memory and recall flags above, `SODUWORK_FORK_E2E=1`, `SODUWORK_FORK_WORKER=1` and `SODUWORK_FORK_FILES=1`. Point `SODUWORK_TEST_PYTHON` at Python with the Hub test dependencies. Run `node e2e/sidebar-chat-menu.cjs`. Use either `SODUWORK_FORK_SCRATCH=1` for temporary chats or the worktree flag for the Git case. The tests use a synthetic account, a deterministic provider and an isolated recycle directory.
+
 ## Local conversation history and access
 
 Ordinary conversations, requirement conversations and schedules targeting a personal computer keep their messages, tool receipts and workspace on the executing computer. The Hub owns the business requirement, versioned schedule definition, run status and explicitly submitted deliverables. Cloud conversations use cloud storage. A desktop can authorize another paired desktop to view its history through a directional read-only connection.
