@@ -120,14 +120,32 @@ module.exports = async function run({ win, js, click, wait, key, shot, mark, ope
       .catch(async error => { throw Error(error.message + ' ' + await js("document.querySelector('#cpChat').innerText.slice(-350)")); });
     assert.deepEqual(report.dispatches, [{ id: 'opencode', model: 'platform-other', mode: 'readonly', previous: true }]);
     mark('Runner dispatch receives inherited context with the original access policy');
-    await see('#nchatList [data-local-fork]');
-    await click('#nchatList [data-local-fork]');
-    await see('.ws-chat-menu:popover-open [data-fork-reply]');
-    await click('.ws-chat-menu:popover-open [data-fork-reply]');
-    await wait("document.getElementById('nchatTitle')?.textContent === 'B29 original conversation (4)'", 'mixed history');
-    await wait("document.querySelector('.ws-fork-history')?.innerText.includes('RUNNER_DONE')", 'Runner history');
-    assert.equal(await js('NativeChat.sessionInfo().adapterId'), 'opencode');
-    mark('reply fork after a Runner send preserves both native segments');
+    // Keep discovery pending on this reply fork until the permission label has been observed.
+    let resume, started;
+    const pending = new Promise(resolve => { resume = resolve; });
+    const probing = new Promise(resolve => { started = resolve; });
+    report.holdProbe = () => { started(); return pending; };
+    try {
+      win.webContents.send('agent-runtimes-changed');
+      await Promise.race([probing, delay(5000).then(() => { throw Error('Runtime refresh did not start'); })]);
+      await see('#nchatList [data-local-fork]');
+      await click('#nchatList [data-local-fork]');
+      await see('.ws-chat-menu:popover-open [data-fork-reply]');
+      await click('.ws-chat-menu:popover-open [data-fork-reply]');
+      await wait("document.getElementById('nchatTitle')?.textContent === 'B29 original conversation (4)'", 'mixed history');
+      await wait("document.querySelector('.ws-fork-history')?.innerText.includes('RUNNER_DONE')", 'Runner history');
+      assert.equal(await js('NativeChat.sessionInfo().adapterId'), 'opencode');
+      mark('reply fork after a Runner send preserves both native segments');
+      report.initialMode = await js("document.getElementById('nchatModeName').textContent");
+      assert.equal(report.initialMode, '只读');
+      await click('#nchatMode');
+      assert.equal(await js("document.querySelector('#nchatAccessPop .nchat-access-options')?.hidden"), true);
+      key('Escape');
+      report.pendingMode = await js("document.getElementById('nchatModeName').textContent");
+      assert.equal(report.pendingMode, '只读');
+    } finally { delete report.holdProbe; resume(); }
+    await wait("document.querySelector('#nchatAccessPop .nchat-access-options')?.hidden === false", 'verified controls');
+    mark('reply fork shows its own permission before discovery completes and keeps changes gated');
     report.runtimeRemoved = true;
     await fill('#nchatInput', 'NO_FALLBACK');
     await click('#nchatSend');
@@ -455,6 +473,7 @@ module.exports.installRunner = report => {
   const runs = new Map();
   report.dispatches = [];
   runtime.rpc = async (op, input) => {
+    if (op === 'runtime.detect' && input.key === 'opencode') await report.holdProbe?.();
     if (op === 'runtime.detect' && input.key === 'opencode' && report.runtimeRemoved) {
       report.removalDetected = true;
       return { ok: true, data: { installed: false, state: 'missing', reason: 'Fixture runtime removed' } };

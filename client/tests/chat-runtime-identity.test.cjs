@@ -108,6 +108,39 @@ test('a live policy or an actual approval channel determines the current chat pe
   }
 });
 
+test('a history preview shows its own saved mode during discovery without granting access', async t => {
+  const f = fixture(t);
+  const pending = [];
+  f.ctx._api = () => ({ runtimes: () => new Promise(resolve => pending.push(resolve)) });
+  const label = () => f.root.querySelector('#nchatModeName').textContent;
+  const show = (adapterId, mode, savedAdapter = adapterId) => {
+    const id = String(++f.ctx._viewEpoch);
+    f.ctx._sessionId = id;
+    f.ctx._ref = 'reader-' + id;
+    f.ctx._sessionOptions = { adapterId };
+    f.ctx._snap = { adapterId, localReplica: true, execution: { canContinueOnDevice: true,
+      continuationAccess: { adapterId: savedAdapter, mode } } };
+    f.ctx._paintBar();
+    assert.equal(f.state().accessPolicy, null);
+    assert.equal(f.state().accessControl, null);
+  };
+  show('pi', 'full');
+  assert.equal(label(), '完全访问');
+  show('opencode', 'readonly');
+  assert.equal(label(), '只读');
+  show('pi', 'full', 'opencode');
+  assert.equal(label(), '权限未确认');
+  show('pi', 'standard');
+  assert.equal(label(), '默认权限');
+  const latest = pending.pop();
+  for (const stale of pending) stale({ ok: false });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(label(), '默认权限');
+  latest({ ok: true, availableRuntimes: [] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(label(), '权限未确认');
+});
+
 test('a draft rechecks the chosen runtime on click, even when the open picker still lists it', async t => {
   const f = fixture(t);
   const runtime = { id: 'cursor', modelMode: 'account', availability: { ok: true } };

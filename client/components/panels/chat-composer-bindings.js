@@ -96,7 +96,7 @@
     function state() {
       discardStaleChoice();
       if (!active()) return {};
-      if (!loaded && !loading) void load();
+      if (!loaded && (!loading || !matches(loading.scope))) void load();
       const previewAdapter = devicePreview() && ctx._snap.adapterId;
       // Discovery can temporarily return only Pi while the Runner starts.
       // A history snapshot or an explicit switch already identifies the selected runtime.
@@ -111,12 +111,16 @@
         devicePreview() ? previewMode() : defaultMode);
       const selection = ctx._snap?.modelSelection;
       const access = runtimeAccess(runtime);
-      const accessControl = devicePreview() && !continuationAccess() && Array.isArray(access?.modes)
+      const saved = continuationAccess();
+      const accessControl = devicePreview() && !saved && Array.isArray(access?.modes)
         ? { ...access, modes: access.modes.filter(value => value === 'readonly' || value === 'standard') } : access;
       return {draftOnly:true, devicePreview:devicePreview(), archivedModelName:ctx._sessionOptions.archivedModelName,
         draftId:ctx._sessionId || 'new:' + ctx._viewEpoch, adapterId,
         displayName:runtime?.displayName || (previewAdapter && ctx._snap.displayName) || ctx._sessionOptions.displayName,
         accessPolicy:accessControl?.supported === true && accessControl.modes?.includes(mode) ? {mode} : null,
+        // Show the current archive's verified choice while discovery is pending.
+        // Only the live capability response can enable changes.
+        previewAccessMode: !loaded && saved?.mode === mode ? mode : undefined,
         nextAccessPolicy:null, accessControl:accessControl || null,
         draftAccessHint:ctx._workCards?.draftSelectionError?.() || error || (!loaded ? '正在读取执行选项…' : ''),
         selection:(selection && (!devicePreview() || selection.name || selection.model?.unavailable) ? selection : null) || {name:ctx._sessionOptions.modelName || '',
