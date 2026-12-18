@@ -89,7 +89,13 @@ test('saving only a requirement card publishes its native conversation in ordina
     assert.equal(page.chats[0].workOnly, true);
     assert.equal(page.chats[0].count, 0);
     f.changeIdentity(identity('account-b'));
-    assert.deepEqual((await shared.page({})).chats, []);
+    assert.deepEqual((await shared.page({})).chats.map(row => row.id), [made.sessionId]);
+    t.mock.method(require('../main/conversation/requirement-context'), 'cachedIdentity', f.current);
+    const sharedCards = await controller.read(made.sessionId, require('../main/conversation/history-access').actor(f.app));
+    assert.equal(sharedCards.sharedOnDevice, true, sharedCards.reason);
+    assert.equal(sharedCards.sameHub, true, 'A local form without a catalog creator recovers its verified Hub');
+    assert.equal(sharedCards.cards[0].state.receipt.id, 'task');
+    assert.equal((await controller.save(made.sessionId, saved.card)).ok, false);
   } finally { await shared.close(); }
 });
 
@@ -371,7 +377,7 @@ test('legacy work-card protection hashes bounded contents beyond the header desp
   } finally { fs.lstatSync = original; }
 });
 
-test('a legacy work card that disappears after the header read still restricts device history', t => {
+test('an incomplete legacy work-card header read still blocks desktop history until metadata stabilizes', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-work-cards-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const app = { getPath: () => root }, cards = require('../main/conversation/work-conversation-cards');
@@ -383,7 +389,8 @@ test('a legacy work card that disappears after the header read still restricts d
   fs.mkdirSync(path.dirname(file));
   fs.writeFileSync(file, JSON.stringify({ version: 1, sessionId: id, owner: scope(identity()),
     cards: [{ actionId: 'work.requirement.create' }] }));
-  assert.deepEqual(visible(), []);
+  assert.deepEqual(visible(), [row]);
+  assert.deepEqual(access.visible(app, [row], viewer), []);
 
   const read = metadata.read;
   t.mock.method(metadata, 'read', (root, target, options) => {

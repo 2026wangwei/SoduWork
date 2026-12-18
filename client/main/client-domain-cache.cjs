@@ -238,7 +238,12 @@ function install({ app, ipcMain, webContents, deviceAuth, modelsChanged = () => 
         : await cache.invalidate(domain, expected);
       return { ok: true, value, online };
     }
-    catch (error) { return { ok: false, reason: error.message, status: error.status, code: error.code, body: error.httpBody, online }; }
+    catch (error) {
+      // A cached network failure may be retried without reporting a new
+      // connectivity event. Never infer an outage from a missing HTTP status.
+      return { ok: false, reason: error.message, status: error.status, code: error.code, body: error.httpBody, online,
+        ...(domain === 'models' && error.networkOnline === false ? { networkFailure: true } : {}) };
+    }
   });
   app.once('will-quit', () => cache.close());
   return cache;

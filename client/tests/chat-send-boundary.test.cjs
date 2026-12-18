@@ -1537,3 +1537,35 @@ test('a local admission failure retries only its cancelled rework receipt after 
   assert.equal(starts[0].options.taskExecution.expectedReworkRequestId, 'review-a');
   assert.equal(starts[0].options.taskExecution.retryOfTurnId, submitted);
 });
+
+test('a device dialogue continues from its composer without inheriting the old runtime or repeating a tool', async () => {
+  const f = fixture(), submitted = [];
+  const method = name => require('./renderer-source.cjs').factoryFunction('chat-session-controller.js', 'ChatSessionController', name);
+  vm.runInContext(method('_send') + method('_openHistoryDraft'), f.ctx);
+  f.ctx.global.ChatStatus = require('../components/panels/panels-chat-status.js');
+  f.ctx.global.submitHistoryContinuation = (draft, current) => {
+    assert.equal(current(), true);
+    submitted.push(structuredClone(draft));
+    return true;
+  };
+  f.ctx._snap = { localReplica: true, execution: { readOnly: true, canForkOnDevice: true, canContinueOnDevice: false },
+    historyRecovery: { reasonCode: 'HISTORY_INCOMPLETE' }, tools: [{ name: 'write', state: 'unknown' }] };
+  f.ctx._sessionOptions = { adapterId: 'pi', taskRef: 'old', accessMode: 'full', cwd: '/old' };
+  f.bridge.newChatWorkdir = async (ref, dialogueOnly) => {
+    assert.equal(ref, 'ref-a');
+    assert.equal(dialogueOnly, true);
+    return { ok: true, contextPrompt: 'Visible dialogue', cwd: '/old' };
+  };
+  f.input.value = 'Check what happened';
+  assert.equal(await f.ctx._send(), true);
+  assert.deepEqual(submitted, [{ newSession: true, tab: 'chat', historyDraftText: 'Check what happened',
+    contextPrompts: ['Visible dialogue'] }]);
+  assert.equal(f.requests.length, 0);
+  f.bridge.newChatWorkdir = async () => {
+    f.input.value = 'New draft';
+    return { ok: true, contextPrompt: 'Stale dialogue' };
+  };
+  assert.equal(await f.ctx._send(), false);
+  assert.equal(submitted.length, 1);
+  assert.equal(f.input.value, 'New draft');
+});

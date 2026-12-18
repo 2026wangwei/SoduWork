@@ -89,7 +89,8 @@ async function seed(adapterId, conflict, key = adapterId + (conflict ? '-conflic
   return { id, adapterId, original, answer };
 }
 async function open(chat) {
-  assert.equal(await js('NativeChat.enter("",' + JSON.stringify(chat.id) + ',{adapterId:' + JSON.stringify(chat.adapterId) + '})'), true);
+  const opened = await js('NativeChat.enter("",' + JSON.stringify(chat.id) + ',{adapterId:' + JSON.stringify(chat.adapterId) + '})');
+  if (!opened) throw Error('Open ' + chat.id + ': ' + JSON.stringify(await js('({info:NativeChat.sessionInfo(),notices,errors,body:document.querySelector("#cpChat")?.innerText.slice(-800)})')));
   await until(() => js('document.querySelector("#nchatList")?.innerText.includes(' + JSON.stringify(chat.answer) + ')'), 'Original answer opens');
 }
 async function rendered() {
@@ -129,24 +130,36 @@ async function verifyDelayedJournal(chat) {
   const visibleRetries = (panel = '') => js('[...document.querySelectorAll(' +
     JSON.stringify(panel + ' [data-session-retry]') +
     ')].filter(b => b.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && b.innerText.trim()).length');
-  for (const panel of ['.nbad.show', '.nstatus.show']) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const panel = '.nstatus.show';
     const selector = JSON.stringify(panel + ' [data-session-retry]');
     await until(() => visibleRetries(panel), 'Reopen action in ' + panel);
     assert.equal(await visibleRetries(), 1);
     assert.equal(await js('document.querySelector("#nchatInput").value'), followup);
-    assert.equal((await rendered()).disabled, true);
+    assert.equal((await rendered()).disabled, false);
+    assert.equal(await js('document.querySelector("#nchatInput").placeholder'), '发送后将在新对话中继续…');
+    const fork = await js('soduWorkAPI.conversationSession.newChatWorkdir(NativeChat.sessionInfo().ref, true)');
+    assert.equal(fork.ok, true, fork.reason);
+    assert.ok(fork.contextPrompt.includes(chat.answer));
+    assert.ok(!fork.contextPrompt.includes(followup), 'Unsent text must not appear twice in a new chat');
     assert.equal(admissions.length, before);
-    // Keep the first reopen read-only. Only the second can verify the reply.
-    if (panel === '.nstatus.show') {
+    // The first reopen still offers a new chat. The second verifies the reply.
+    if (attempt === 1) {
       const journal = records.get(chat.id), seq = journal.length;
       journal.push({ seq: seq + 1, kind: 'user', text: prompt, submissionId: 'late-turn' },
         { seq: seq + 2, kind: 'say', text: answer }, { seq: seq + 3, kind: 'turn-end', status: 'done' });
     }
+    const previous = await js('NativeChat.sessionInfo().ref');
     await js('document.querySelector(' + selector + ').click()');
+    await until(async () => {
+      const ref = await js('NativeChat.sessionInfo().ref');
+      return ref && ref !== previous;
+    }, 'A new preview replaces the previous one');
   }
   await until(async () => {
     const view = await rendered();
-    return !view.disabled && view.answers.some(text => text.includes(answer));
+    return !view.disabled && view.answers.some(text => text.includes(answer)) &&
+      await js('document.querySelector("#nchatInput").placeholder !== "发送后将在新对话中继续…" && !document.querySelector("#nchatSend").disabled');
   }, 'Verified journal enables the original draft');
   assert.equal(await visibleRetries(), 0);
   assert.equal(await js('document.querySelector("#nchatInput").value'), followup);
@@ -188,7 +201,7 @@ async function main() {
   for (const chat of matches) {
     const before = admissions.length;
     await open(chat); await open(conflict);
-    assert.deepEqual([(await rendered()).boundary, (await rendered()).disabled], [true, true]);
+    assert.deepEqual([(await rendered()).boundary, (await rendered()).disabled], [true, false]);
     await open(chat);
     const state = await rendered();
     assert.deepEqual([state.boundary, state.disabled], [false, false], chat.adapterId + ' should continue from matching history');
