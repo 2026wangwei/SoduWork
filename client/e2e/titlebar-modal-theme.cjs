@@ -33,7 +33,7 @@ async function click(selector) {
   for (const type of ['mouseMove', 'mouseDown', 'mouseUp']) win.webContents.sendInputEvent({ type, ...point, button: 'left', clickCount: 1 });
   await delay(60);
 }
-async function matchesBar(label) {
+async function matchesBar(label, expectedMacColor, retries = 15) {
   await delay(80);
   const point = await js(`(() => {const r = document.querySelector('.window-menu').getBoundingClientRect();
     return {x: r.left + r.width - 20, y: r.top + 10, width: innerWidth};})()`);
@@ -44,7 +44,16 @@ async function matchesBar(label) {
   if (mac) {
     // Compare the rendered strip beside the traffic lights with the far end of the bar.
     const start = (y * size.width + Math.floor(84 * scale)) * 4;
-    assert.deepEqual([bitmap[start + 2], bitmap[start + 1], bitmap[start]], pixel);
+    const left = [bitmap[start + 2], bitmap[start + 1], bitmap[start]];
+    // The macOS compositor can still return the previous Flow frame after
+    // the DOM has switched to Minimal. Sample both edges from the same frame.
+    if (expectedMacColor && retries > 0) {
+      const target = Buffer.from(expectedMacColor.slice(1), 'hex');
+      if (left.some((v, i) => v !== pixel[i] || Math.abs(v - target[i]) > 2)) {
+        return matchesBar(label, expectedMacColor, retries - 1);
+      }
+    }
+    assert.deepEqual(left, pixel, label + ' caption edges');
     const color = '#' + Buffer.from(pixel).toString('hex');
     report.colors.push({ label, color, pixel });
     return color;
@@ -329,7 +338,7 @@ async function verifySkinPicker() {
   await checkDragRegion();
   for (const { id } of [...skins, skins[0]]) {
     await selectSkin(id);
-    const color = await matchesBar(id + ' minimal');
+    const color = await matchesBar(id + ' minimal', minimalColors[id]);
     assertColor(color, minimalColors[id], id + ' minimal caption');
     if (!mac) {
       await verifyMenuContrast(report.colors.at(-1));
